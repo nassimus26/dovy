@@ -245,6 +245,25 @@ impl Cx {
                 self.not_yet(file, node.text_range(), "the `dyn` type");
                 Ty::Error
             }
+            ANY_TYPE => {
+                let Some(inner) = child(node, PATH_TYPE) else { return Ty::Error };
+                let t = self.resolve_type(file, &inner, self_adt);
+                if t != Ty::Error && self.hir.dyn_of(t).is_none() {
+                    let shown = self.show(t);
+                    self.error(
+                        file,
+                        node.text_range(),
+                        format!("`any` is written before a trait, and `{shown}` is not one"),
+                        None,
+                    );
+                    return Ty::Error;
+                }
+                t
+            }
+            SOME_TYPE => {
+                self.not_yet(file, node.text_range(), "a `some` type");
+                Ty::Error
+            }
             NULLABLE_TYPE => match node.children().find(|n| is_type_node(n.kind())) {
                 Some(inner) => {
                     let t = self.resolve_type(file, &inner, self_adt);
@@ -435,7 +454,7 @@ fn type_args(node: &SyntaxNode) -> Option<Vec<SyntaxNode>> {
 }
 
 pub(crate) fn is_type_node(kind: SyntaxKind) -> bool {
-    matches!(kind, PATH_TYPE | NULLABLE_TYPE | TUPLE_TYPE | FUN_TYPE | DYN_TYPE | SELF_TYPE)
+    matches!(kind, PATH_TYPE | NULLABLE_TYPE | TUPLE_TYPE | FUN_TYPE | DYN_TYPE | ANY_TYPE | SOME_TYPE | SELF_TYPE)
 }
 
 /// The type node written after `:` among `node`'s children.
