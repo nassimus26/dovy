@@ -196,6 +196,14 @@ struct Loop {
     has_break: bool,
 }
 
+/// A lambda being checked.
+struct LambdaFrame {
+    /// Locals numbered from here are its own.
+    start: u32,
+    /// Locals of enclosing scopes it uses.
+    captures: Vec<LocalId>,
+}
+
 struct BodyCk<'a> {
     cx: &'a mut Cx,
     file: usize,
@@ -222,6 +230,10 @@ struct BodyCk<'a> {
     /// the value of `a[i] = v`.
     extra_arg: Option<SyntaxNode>,
     loops: Vec<Loop>,
+    lambdas: Vec<LambdaFrame>,
+    /// While a lambda argument of a generic call is checked: the type
+    /// parameters still unknown, which its parameter or result types may name.
+    open_inf: Option<Infer>,
 }
 
 impl<'a> BodyCk<'a> {
@@ -263,6 +275,8 @@ impl<'a> BodyCk<'a> {
             explicit_targs: None,
             extra_arg: None,
             loops: Vec::new(),
+            lambdas: Vec::new(),
+            open_inf: None,
         };
         if is_method {
             let self_ty = match (self_adt, self_trait) {
@@ -325,9 +339,193 @@ impl<'a> BodyCk<'a> {
     }
 
     fn alloc(&mut self, kind: ExprKind, ty: Ty, range: TextRange) -> ExprId {
+        if let ExprKind::Local(l) = kind
+            && !self.lambdas.is_empty()
+        {
+            self.capture(l, range);
+        }
         let id = ExprId(self.body.exprs.len() as u32);
         self.body.exprs.push(Expr { kind, ty, span: self.span(range) });
         id
+    }
+
+    /// `l` is used here: each enclosing lambda it is outside of captures it.
+    fn capture(&mut self, l: LocalId, range: TextRange) {
+        let mut captured = false;
+        for frame in self.lambdas.iter_mut().rev() {
+            if l.0 >= frame.start {
+                break;
+            }
+            captured = true;
+            if !frame.captures.contains(&l) {
+                frame.captures.push(l);
+            }
+        }
+        if !captured {
+            return;
+        }
+        let def = &self.body.locals[l.0 as usize];
+        if def.is_self && self.mutates {
+            self.error_help(
+                range,
+                "a lambda cannot use `self` in a `mut fun`, which changes the value in place",
+                "copy what it needs into a `let` first",
+            );
+        } else if def.mutable && !self.body.params.contains(&l) {
+            self.body.locals[l.0 as usize].boxed = true;
+        }
+    }
+
+    /// `{ params -> body }`, typed from the function type expected here.
+    fn lambda(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
+        let range = node.text_range();
+        let want = expect.hint().map(|t| self.cx.hir.inner(t).unwrap_or(t));
+        let want = want.and_then(|t| self.cx.hir.fn_of(t).map(|(p, r)| (p.to_vec(), r)));
+        let open = self.open_inf.take();
+        let unknown = |hir: &crate::Hir, t: Ty| open.as_ref().is_some_and(|inf| inf.open(hir, t));
+        let want = want.map(|(p, r)| {
+            let p: Vec<Option<Ty>> = p.into_iter().map(|t| (!unknown(&self.cx.hir, t)).then_some(t)).collect();
+            (p, (!unknown(&self.cx.hir, r)).then_some(r))
+        });
+        let start = self.body.locals.len() as u32;
+        self.scopes.push(Vec::new());
+        let written: Vec<SyntaxNode> = child(node, LAMBDA_PARAMS)
+            .map(|ps| ps.children().filter(|n| n.kind() == LAMBDA_PARAM).collect())
+            .unwrap_or_default();
+        let mut params = Vec::new();
+        let mut ok = true;
+        if written.is_empty() && want.as_ref().is_some_and(|(p, _)| p.len() == 1) {
+            let Some(ty) = want.as_ref().unwrap().0[0] else {
+                self.error_help(
+                    range,
+                    "the type of `it` is not known here",
+                    "name the parameter with its type: `{ x: Type -> ... }`",
+                );
+                return self.error_expr(range);
+            };
+            params.push(self.add_local("it".into(), ty, false, false));
+        } else {
+            if let Some((wp, _)) = &want
+                && wp.len() != written.len()
+            {
+                let n = wp.len();
+                self.error(
+                    range,
+                    format!(
+                        "this lambda takes {} parameter{}, and {n} {} expected",
+                        written.len(),
+                        if written.len() == 1 { "" } else { "s" },
+                        if n == 1 { "is" } else { "are" }
+                    ),
+                );
+                ok = false;
+            }
+            for (i, p) in written.iter().enumerate() {
+                let Some(name) = p.children().find(|n| n.kind() == BIND_PAT).and_then(|b| name_of(&b)) else {
+                    self.not_yet(p.text_range(), "a pattern as a lambda parameter");
+                    ok = false;
+                    continue;
+                };
+                let ty = match p.children().find(|n| crate::collect::is_type_node(n.kind())) {
+                    Some(t) => self.cx.resolve_type(self.file, &t, self.self_adt),
+                    None => match want.as_ref().and_then(|(wp, _)| wp.get(i).copied().flatten()) {
+                        Some(t) => t,
+                        // Reported above: the lambda has too many parameters.
+                        None if !ok => Ty::Error,
+                        None => {
+                            self.error_help(
+                                name.1,
+                                format!("the type of `{}` is not known here", name.0),
+                                format!("write it: `{{ {}: Type -> ... }}`", name.0),
+                            );
+                            ok = false;
+                            Ty::Error
+                        }
+                    },
+                };
+                params.push(self.add_local(name.0, ty, false, false));
+            }
+        }
+        let want_ret = want.as_ref().and_then(|(_, r)| *r);
+        let outer_ret = self.ret.replace(want_ret.unwrap_or(Ty::Error));
+        let outer_loops = std::mem::take(&mut self.loops);
+        self.lambdas.push(LambdaFrame { start, captures: Vec::new() });
+        let body = match want_ret {
+            Some(Ty::Unit) => self.block(node, Expect::Discard),
+            Some(r) => self.block(node, Expect::Ty(r)),
+            None => self.block(node, Expect::Infer),
+        };
+        let frame = self.lambdas.pop().unwrap();
+        self.loops = outer_loops;
+        self.ret = outer_ret;
+        self.scopes.pop();
+        let ret = match want_ret {
+            Some(r) => r,
+            None => self.ty(body),
+        };
+        let ptys: Vec<Ty> = params.iter().map(|p| self.body.locals[p.0 as usize].ty).collect();
+        if !ok || ptys.contains(&Ty::Error) {
+            return self.error_expr(range);
+        }
+        let ty = self.cx.hir.fn_(ptys, ret);
+        let end = self.body.locals.len() as u32;
+        self.alloc(ExprKind::Lambda { params, body, captures: frame.captures, locals: (start, end) }, ty, range)
+    }
+
+    /// `{ ... }` without `->` is a lambda where a value of a function type
+    /// is expected, and a block anywhere else (chapter 3.6).
+    fn block_is_lambda(&self, node: &SyntaxNode, expect: Expect) -> bool {
+        let in_expr = node.parent().is_some_and(|p| {
+            matches!(
+                p.kind(),
+                ARG | CALL_EXPR
+                    | RETURN_EXPR
+                    | LOCAL_DECL
+                    | ASSIGN_STMT
+                    | PAREN_EXPR
+                    | LIST_EXPR
+                    | MAP_ENTRY
+                    | BIN_EXPR
+                    | FIELD
+            )
+        });
+        in_expr
+            && expect.hint().is_some_and(|t| {
+                let t = self.cx.hir.inner(t).unwrap_or(t);
+                self.cx.hir.fn_of(t).is_some()
+            })
+    }
+
+    /// `f(args)` where `f` is a value of a function type.
+    fn call_value(&mut self, callee: ExprId, args: &[ast::Arg], range: TextRange) -> ExprId {
+        let fty = self.ty(callee);
+        let (params, ret) = match self.cx.hir.fn_of(fty) {
+            Some((p, r)) => (p.to_vec(), r),
+            None => return self.error_expr(range),
+        };
+        let mut exprs: Vec<SyntaxNode> = args.iter().filter_map(|a| a.expr()).collect();
+        exprs.extend(self.extra_arg.take());
+        if args.iter().any(|a| a.name().is_some() || a.is_spread()) {
+            self.error(range, "a function value takes its arguments by position");
+        }
+        if exprs.len() != params.len() {
+            let n = params.len();
+            self.error(
+                range,
+                format!(
+                    "this function takes {n} argument{}, and {} {} given",
+                    if n == 1 { "" } else { "s" },
+                    exprs.len(),
+                    if exprs.len() == 1 { "is" } else { "are" }
+                ),
+            );
+            for e in &exprs {
+                self.expr(e, Expect::Infer);
+            }
+            return self.error_expr(range);
+        }
+        let args: Vec<ExprId> = exprs.iter().zip(params).map(|(e, p)| self.expr(e, Expect::Ty(p))).collect();
+        self.alloc(ExprKind::CallValue { callee, args }, ret, range)
     }
 
     fn error_expr(&mut self, range: TextRange) -> ExprId {
@@ -348,7 +546,7 @@ impl<'a> BodyCk<'a> {
 
     fn add_local(&mut self, name: String, ty: Ty, mutable: bool, is_self: bool) -> LocalId {
         let id = LocalId(self.body.locals.len() as u32);
-        self.body.locals.push(LocalDef { name: name.clone(), ty, mutable, is_self });
+        self.body.locals.push(LocalDef { name: name.clone(), ty, mutable, is_self, boxed: false });
         if !is_self {
             self.scopes.last_mut().unwrap().push((name, id));
         }
@@ -358,7 +556,7 @@ impl<'a> BodyCk<'a> {
     /// A local the compiler introduces; it has no name in scope.
     fn temp(&mut self, ty: Ty) -> LocalId {
         let id = LocalId(self.body.locals.len() as u32);
-        self.body.locals.push(LocalDef { name: "<temp>".into(), ty, mutable: false, is_self: false });
+        self.body.locals.push(LocalDef { name: "<temp>".into(), ty, mutable: false, is_self: false, boxed: false });
         id
     }
 
@@ -735,7 +933,8 @@ impl<'a> BodyCk<'a> {
     fn block(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
         self.scopes.push(Vec::new());
         let narrowed = self.narrow.len();
-        let children: Vec<SyntaxNode> = node.children().filter(|n| n.kind() != ERROR).collect();
+        let children: Vec<SyntaxNode> =
+            node.children().filter(|n| !matches!(n.kind(), ERROR | LAMBDA_PARAMS)).collect();
         let mut stmts = Vec::new();
         let mut tail = None;
         let mut diverges = false;
@@ -1343,7 +1542,9 @@ impl<'a> BodyCk<'a> {
             MATCH_EXPR => self.match_expr(node, expect),
             TRY_EXPR => self.try_expr(node),
             FIELD_EXPR => self.field(node, expect),
+            BLOCK if self.block_is_lambda(node, expect) => self.lambda(node, expect),
             BLOCK => self.block(node, expect),
+            LAMBDA => self.lambda(node, expect),
             IF_EXPR => self.if_expr(node, expect),
             RETURN_EXPR => self.return_expr(node),
             BREAK_EXPR | CONTINUE_EXPR => {
@@ -2278,10 +2479,7 @@ impl<'a> BodyCk<'a> {
         let range = node.text_range();
         let call = ast::CallExpr::cast(node.clone()).unwrap();
         let Some(callee) = call.callee() else { return self.error_expr(range) };
-        if call.trailing_lambda().is_some() {
-            self.not_yet(range, "a trailing lambda");
-            return self.error_expr(range);
-        }
+        let trailing = call.trailing_lambda();
         let args: Vec<ast::Arg> = call.arg_list().map(|l| l.args().collect()).unwrap_or_default();
         self.explicit_targs = child(node, TYPE_ARGS).map(|ta| {
             let tys: Vec<Ty> = ta
@@ -2292,7 +2490,11 @@ impl<'a> BodyCk<'a> {
                 .collect();
             (tys, ta.text_range())
         });
+        let outer_extra = std::mem::replace(&mut self.extra_arg, trailing);
         let e = self.call_inner(&callee, &args, range, expect);
+        if let Some(l) = std::mem::replace(&mut self.extra_arg, outer_extra) {
+            self.error(l.text_range(), "this call does not take a trailing lambda");
+        }
         if let Some((_, trange)) = self.explicit_targs.take() {
             self.error(trange, "type arguments are given only to a generic function or type");
         }
@@ -2305,9 +2507,17 @@ impl<'a> BodyCk<'a> {
             PATH_EXPR => {
                 let name = callee.text().to_string();
                 let name_range = callee.text_range();
-                if self.lookup_local(&name).is_some() {
-                    self.error(name_range, format!("`{name}` is not a function"));
-                    return self.error_expr(range);
+                if let Some(l) = self.lookup_local(&name) {
+                    let ty = self.body.locals[l.0 as usize].ty;
+                    if self.cx.hir.fn_of(ty).is_none() {
+                        if ty != Ty::Error {
+                            self.error(name_range, format!("`{name}` is not a function"));
+                        }
+                        self.extra_arg = None;
+                        return self.error_expr(range);
+                    }
+                    let callee = self.alloc(ExprKind::Local(l), ty, name_range);
+                    return self.call_value(callee, &args, range);
                 }
                 if let Some(m) = self.member(&name) {
                     return match m {
@@ -2339,7 +2549,12 @@ impl<'a> BodyCk<'a> {
                             self.finish_call(f, Some(recv), &args, range, expect)
                         }
                         Member::Static(f) => self.finish_call(f, None, &args, range, expect),
-                        Member::Field(_) => {
+                        Member::Field(index) => {
+                            let ty = self.field_ty(self.self_adt.unwrap(), index);
+                            if self.cx.hir.fn_of(ty).is_some() {
+                                let callee = self.member_value(m, &name, name_range);
+                                return self.call_value(callee, &args, range);
+                            }
                             self.error(name_range, format!("`{name}` is a field, not a function"));
                             self.error_expr(range)
                         }
@@ -2392,8 +2607,19 @@ impl<'a> BodyCk<'a> {
             }
             FIELD_EXPR => self.method_call(callee, &args, range, expect),
             _ => {
-                self.not_yet(callee.text_range(), "calling the result of an expression");
-                self.error_expr(range)
+                let extra = self.extra_arg.take();
+                let f = self.expr(callee, Expect::Infer);
+                self.extra_arg = extra;
+                let ty = self.ty(f);
+                if self.cx.hir.fn_of(ty).is_none() {
+                    if ty != Ty::Error {
+                        let shown = self.cx.hir.show(ty);
+                        self.error(callee.text_range(), format!("a `{shown}` cannot be called"));
+                    }
+                    self.extra_arg = None;
+                    return self.error_expr(range);
+                }
+                self.call_value(f, &args, range)
             }
         }
     }
@@ -2431,7 +2657,9 @@ impl<'a> BodyCk<'a> {
                 }
             };
         }
+        let extra = self.extra_arg.take();
         let recv = self.expr(&base, Expect::Infer);
+        self.extra_arg = extra;
         if safe {
             return self
                 .safe_access(recv, range, |ck, r| ck.method_of(r, &name, name_range, args, range, Expect::Infer));
@@ -2485,6 +2713,10 @@ impl<'a> BodyCk<'a> {
                         self.error_expr(range)
                     }
                     Some(Member::Field(_)) => {
+                        let callee = self.member_of(recv, &name, name_range, name_range);
+                        if self.cx.hir.fn_of(self.ty(callee)).is_some() {
+                            return self.call_value(callee, args, range);
+                        }
                         self.error(name_range, format!("`{name}` is a field, not a function"));
                         self.error_expr(range)
                     }
@@ -2788,6 +3020,7 @@ impl<'a> BodyCk<'a> {
             list.push((arg.name(), expr, a.clone()));
         }
         list.extend(extra.map(|e| (None, e.clone(), e)));
+        let mut deferred = Vec::new();
         for (name, expr, a) in list {
             let a = &a;
             let index = match name {
@@ -2831,6 +3064,11 @@ impl<'a> BodyCk<'a> {
                 }
             };
             let pt = inf.apply(&mut self.cx.hir, params[index].1);
+            if matches!(expr.kind(), LAMBDA | BLOCK) && inf.open(&self.cx.hir, pt) && self.cx.hir.fn_of(pt).is_some() {
+                // Checked after the other arguments, which may fix its types.
+                deferred.push((index, expr, a.clone()));
+                continue;
+            }
             let e = if inf.open(&self.cx.hir, pt) {
                 let e = self.expr(&expr, Expect::Infer);
                 inf.unify(&self.cx.hir, pt, self.ty(e));
@@ -2842,6 +3080,24 @@ impl<'a> BodyCk<'a> {
             } else {
                 self.expr(&expr, Expect::Ty(pt))
             };
+            if given[index].is_some() {
+                self.error(a.text_range(), format!("`{}` is given twice", params[index].0));
+                ok = false;
+                continue;
+            }
+            given[index] = Some(e);
+            written.push((index, e));
+        }
+        for (index, expr, a) in deferred {
+            let pt = inf.apply(&mut self.cx.hir, params[index].1);
+            self.open_inf = Some(inf.clone());
+            let e = self.lambda(&expr, Expect::Ty(pt));
+            self.open_inf = None;
+            inf.unify(&self.cx.hir, pt, self.ty(e));
+            let pt = inf.apply(&mut self.cx.hir, pt);
+            if !inf.open(&self.cx.hir, pt) {
+                self.coerce(e, pt);
+            }
             if given[index].is_some() {
                 self.error(a.text_range(), format!("`{}` is given twice", params[index].0));
                 ok = false;

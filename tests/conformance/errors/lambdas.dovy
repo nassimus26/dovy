@@ -1,0 +1,20 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+fun apply(x: Int, f: (Int) -> Int): Int = f(x)
+
+fun main() {
+    let unknown = { x -> x }
+    let three = { a: Int, b: Int, c: Int -> a }
+    apply(1) { a, b -> a }
+    apply(1, { s: String -> 0 })
+    let n = 5
+    n(1)
+    let f = { x: Int -> x }
+    f(1, 2)
+    f(x = 1)
+    let g: (Int) -> String = { it }
+    let block = { 42 }
+    block()
+    print(1) { it }
+}

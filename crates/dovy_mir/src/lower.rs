@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use dovy_hir as hir;
 use dovy_hir::{AdtKind, ExprId, ExprKind, FuncKind, Hir, Ty};
 
+mod closure;
 mod eq;
 mod list;
 mod rc;
@@ -49,6 +50,9 @@ pub fn lower(
         queue: VecDeque::new(),
         locate,
         dyn_layout: None,
+        fn_layout: None,
+        lambdas: HashMap::new(),
+        envs: HashMap::new(),
         class_ids: HashMap::new(),
         pending_classes: Vec::new(),
         vtables: HashMap::new(),
@@ -78,6 +82,8 @@ pub fn lower(
             Work::Drop(ty) => l.drop_glue(ty, id, package),
             Work::RetainElems(ty) => l.retain_elems_glue(ty, id, package),
             Work::Trace(ty) => l.trace_glue(ty, id, package),
+            Work::Lambda(f, targs, e) => FnLower::lower_lambda(&mut l, f, &targs, e, package),
+            Work::EnvGlue(slots, trace) => l.env_glue(&slots, trace, id, package),
         };
         crate::opt::moves(&mut func);
         l.program.functions.push(func);
@@ -109,6 +115,11 @@ enum Work {
     RetainElems(Ty),
     /// What visits the blocks a heap block holding this type references.
     Trace(Ty),
+    /// The function a lambda of a function instance lowers to.
+    Lambda(hir::FuncId, Vec<Ty>, ExprId),
+    /// What releases (or, when true, visits) the contents of a closure's
+    /// environment or of a captured `var`'s cell.
+    EnvGlue(Vec<closure::Slot>, bool),
 }
 
 struct Lower<'a> {
@@ -142,6 +153,13 @@ struct Lower<'a> {
     /// The layout of a trait type: the data's address, then the method
     /// table's.
     dyn_layout: Option<LayoutId>,
+    /// The layout of a function value: the code's address, then the
+    /// environment's.
+    fn_layout: Option<LayoutId>,
+    /// The function made for each lambda of each function instance.
+    lambdas: HashMap<(hir::FuncId, Vec<Ty>, ExprId), FuncId>,
+    /// The type information and glue of each environment shape.
+    envs: HashMap<Vec<closure::Slot>, Option<crate::TypeInfoId>>,
     /// Layout ids given to classes before their layouts are made, so that
     /// a class can describe a field of its own type.
     class_ids: HashMap<Ty, LayoutId>,
@@ -200,21 +218,36 @@ impl Lower<'_> {
         if let Some(l) = self.dyn_layout {
             return l;
         }
+        let l = self.pair_layout("dyn", "data", "vtable");
+        self.dyn_layout = Some(l);
+        l
+    }
+
+    fn fn_layout(&mut self) -> LayoutId {
+        if let Some(l) = self.fn_layout {
+            return l;
+        }
+        let l = self.pair_layout("fn", "code", "env");
+        self.fn_layout = Some(l);
+        l
+    }
+
+    /// Two pointer-sized words.
+    fn pair_layout(&mut self, name: &str, a: &str, b: &str) -> LayoutId {
         let p = self.program.ptr_bytes;
         let word = DbgTy::Int { bits: 8 * p as u8, signed: false };
         let l = LayoutId(self.program.layouts.len() as u32);
         self.program.layouts.push(Layout {
             size: 2 * p,
             align: p,
-            name: "dyn".into(),
+            name: name.into(),
             class: false,
             variants: Vec::new(),
             fields: vec![
-                LayoutField { name: "data".into(), offset: 0, ty: word },
-                LayoutField { name: "vtable".into(), offset: p, ty: word },
+                LayoutField { name: a.into(), offset: 0, ty: word },
+                LayoutField { name: b.into(), offset: p, ty: word },
             ],
         });
-        self.dyn_layout = Some(l);
         l
     }
 
@@ -485,6 +518,7 @@ impl Lower<'_> {
                 AdtKind::Class => MTy::Ptr,
             },
             Ty::Dyn(_) => MTy::Agg(self.dyn_layout()),
+            Ty::Fn(_) => MTy::Agg(self.fn_layout()),
             Ty::Param(_) => unreachable!("a type parameter in an instance"),
             Ty::Error => unreachable!("lowering a program with type errors"),
         })
@@ -508,6 +542,7 @@ impl Lower<'_> {
                 AdtKind::Class => DbgTy::Class(self.class_layout_id(ty)),
             },
             Ty::Dyn(_) => DbgTy::Value(self.dyn_layout()),
+            Ty::Fn(_) => DbgTy::Value(self.fn_layout()),
             Ty::Param(_) => return None,
         })
     }
@@ -590,6 +625,16 @@ struct FnLower<'l, 'a> {
     expr_tys: Vec<Ty>,
     ret_ty: Ty,
     local_tys: Vec<Ty>,
+    /// The function instance being lowered, or the one whose lambda is.
+    owner: hir::FuncId,
+    targs: Vec<Ty>,
+    /// The parameters of the function or lambda being lowered.
+    params: Vec<hir::LocalId>,
+    /// Per local: it is a `var` a lambda captures, so its local holds the
+    /// address of a heap cell holding the value.
+    cells: Vec<bool>,
+    /// The locals holding cells this function owns.
+    cell_locals: HashSet<LocalId>,
 }
 
 impl<'l, 'a> FnLower<'l, 'a> {
@@ -638,27 +683,15 @@ impl<'l, 'a> FnLower<'l, 'a> {
             expr_tys,
             local_tys,
             ret_ty,
+            owner: id,
+            targs: targs.to_vec(),
+            params: body.params.clone(),
+            cells: body.locals.iter().map(|x| x.boxed).collect(),
+            cell_locals: HashSet::new(),
         };
         f.loc = f.func.loc;
-        for (i, local) in body.locals.iter().enumerate() {
-            let lty = f.local_tys[i];
-            let ty = if local.is_self && self_by_ref { Some(MTy::Ptr) } else { f.l.mty(lty) };
-            let id = ty.map(|t| f.new_local(t));
-            f.locals.push(id);
-            // Compiler temporaries have names such as `<temp>`.
-            if let Some(id) = id
-                && !local.name.starts_with('<')
-                && let Some(dty) = f.l.dbg_ty(lty)
-            {
-                f.func.vars.push(Var {
-                    name: local.name.clone(),
-                    local: id,
-                    ty: dty,
-                    param: body.params.contains(&hir::LocalId(i as u32)),
-                    by_ref: local.is_self && self_by_ref,
-                });
-            }
-        }
+        let lambda_of = closure::lambda_of_locals(body);
+        f.make_locals(|i| lambda_of[i].is_none());
         f.func.params = body.params.iter().filter_map(|p| f.locals[p.0 as usize]).collect();
         if let Some(t) = ret {
             let r = f.new_local(t);
@@ -684,6 +717,51 @@ impl<'l, 'a> FnLower<'l, 'a> {
             f.term(Terminator::Return);
         }
         f.func
+    }
+
+    /// Give a local to each variable of the body `keep` selects. A `var`
+    /// a lambda captures gets a local holding the address of its cell.
+    fn make_locals(&mut self, keep: impl Fn(usize) -> bool) {
+        let body = self.body;
+        for (i, local) in body.locals.iter().enumerate() {
+            if !keep(i) {
+                self.locals.push(None);
+                continue;
+            }
+            let lty = self.local_tys[i];
+            let by_ref = local.is_self && self.self_by_ref;
+            let ty = if by_ref { Some(MTy::Ptr) } else { self.l.mty(lty) };
+            let ty = if self.cells[i] { Some(MTy::Ptr) } else { ty };
+            let id = ty.map(|t| self.new_local(t));
+            self.locals.push(id);
+            // Compiler temporaries have names such as `<temp>`.
+            if let Some(id) = id
+                && !local.name.starts_with('<')
+                && !self.cells[i]
+                && let Some(dty) = self.l.dbg_ty(lty)
+            {
+                self.func.vars.push(Var {
+                    name: local.name.clone(),
+                    local: id,
+                    ty: dty,
+                    param: self.params.contains(&hir::LocalId(i as u32)),
+                    by_ref,
+                });
+            }
+        }
+    }
+
+    /// Where the variable `l` lives: its local, or the cell or caller's
+    /// value its local points to.
+    fn var_place(&mut self, l: hir::LocalId) -> Option<Place> {
+        let local = self.locals[l.0 as usize]?;
+        let i = l.0 as usize;
+        if self.cells[i] || (self.body.local(l).is_self && self.self_by_ref) {
+            let mty = self.l.mty(self.local_tys[i])?;
+            let offset = if self.cells[i] { OBJECT_HEADER } else { 0 };
+            return Some(Place { base: Base::Deref(local), offset, ty: mty });
+        }
+        Some(Place::local(local, self.func.locals[local.0 as usize]))
     }
 
     // ------------------------------------------------------------ building
@@ -796,7 +874,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
     /// Whether evaluating `e` can change a variable or a field.
     fn may_write(&self, e: ExprId) -> bool {
         match &self.body.expr(e).kind {
-            ExprKind::Lit(_) | ExprKind::Local(_) => false,
+            ExprKind::Lit(_) | ExprKind::Local(_) | ExprKind::Lambda { .. } => false,
             ExprKind::Field { base, .. } => self.may_write(*base),
             ExprKind::Unary(_, a) | ExprKind::Lift(a) | ExprKind::NonNull(a) => self.may_write(*a),
             ExprKind::IsNull { value, .. } => self.may_write(*value),
@@ -913,6 +991,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 self.wrap(v, ty)
             }
             ExprKind::ToDyn(x) => self.box_dyn(*x, ty),
+            ExprKind::Lambda { captures, .. } => self.make_closure(e, captures, ty),
+            ExprKind::CallValue { callee, args } => self.call_value(*callee, args, ty),
             ExprKind::NonNull(x) => {
                 let v = self.expr(*x);
                 self.payload(v, self.ty(*x))
@@ -1124,15 +1204,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
     fn place(&mut self, e: ExprId) -> Option<Place> {
         let ty = self.ty(e);
         match self.body.expr(e).kind {
-            ExprKind::Local(l) => {
-                let local = self.locals[l.0 as usize]?;
-                let def = self.body.local(l);
-                if def.is_self && self.self_by_ref {
-                    let mty = self.l.mty(self.local_tys[l.0 as usize])?;
-                    return Some(Place { base: Base::Deref(local), offset: 0, ty: mty });
-                }
-                Some(Place::local(local, self.func.locals[local.0 as usize]))
-            }
+            ExprKind::Local(l) => self.var_place(l),
             ExprKind::Field { base, index } => {
                 let bt = self.ty(base);
                 let (adt, _) = self.l.tys.adt_of(bt).unwrap();
@@ -1648,9 +1720,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
         match &pat.kind {
             hir::PatKind::Wild => {}
             hir::PatKind::Bind(l) => {
-                if let Some(local) = self.locals[l.0 as usize] {
-                    let lty = self.func.locals[local.0 as usize];
-                    self.store(Place::local(local, lty), value(place));
+                if let Some(p) = self.var_place(*l) {
+                    self.store(p, value(place));
                 }
             }
             hir::PatKind::Lit(lit) => {
@@ -2040,7 +2111,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     Some(e) => self.expr(*e),
                     None => Val::None,
                 };
-                if let Some(l) = self.locals[local.0 as usize] {
+                if self.cells[local.0 as usize] {
+                    let lty = self.local_tys[local.0 as usize];
+                    let v = self.take(v, lty);
+                    self.new_cell(*local, v);
+                } else if let Some(l) = self.locals[local.0 as usize] {
                     let ty = self.func.locals[l.0 as usize];
                     let lty = self.local_tys[local.0 as usize];
                     let v = self.take(v, lty);

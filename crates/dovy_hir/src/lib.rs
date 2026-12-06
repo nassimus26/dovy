@@ -159,6 +159,22 @@ impl TyTable {
         }
     }
 
+    /// A function type.
+    pub fn fn_(&mut self, params: Vec<Ty>, ret: Ty) -> Ty {
+        Ty::Fn(self.intern(TyData::Fn(params, ret)))
+    }
+
+    /// The parameters and result of a function type.
+    pub fn fn_of(&self, ty: Ty) -> Option<(&[Ty], Ty)> {
+        match ty {
+            Ty::Fn(id) => match &self.types[id.0 as usize] {
+                TyData::Fn(params, ret) => Some((params, *ret)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// `ty` with the parameters in `subst` replaced.
     pub fn subst(&mut self, ty: Ty, subst: &Subst) -> Ty {
         if subst.is_empty() {
@@ -181,6 +197,13 @@ impl TyTable {
                 let args = tr.args.iter().map(|a| self.subst(*a, subst)).collect();
                 self.dyn_(TraitRef { trait_: tr.trait_, args })
             }
+            Ty::Fn(_) => {
+                let (params, ret) = self.fn_of(ty).unwrap();
+                let (params, ret) = (params.to_vec(), ret);
+                let params = params.into_iter().map(|p| self.subst(p, subst)).collect();
+                let ret = self.subst(ret, subst);
+                self.fn_(params, ret)
+            }
             _ => ty,
         }
     }
@@ -192,6 +215,10 @@ impl TyTable {
             Ty::Nullable(_) => self.has_params(self.inner(ty).unwrap()),
             Ty::App(_) => self.adt_of(ty).unwrap().1.iter().any(|a| self.has_params(*a)),
             Ty::Dyn(_) => self.dyn_of(ty).unwrap().args.iter().any(|a| self.has_params(*a)),
+            Ty::Fn(_) => {
+                let (params, ret) = self.fn_of(ty).unwrap();
+                params.iter().any(|p| self.has_params(*p)) || self.has_params(ret)
+            }
             _ => false,
         }
     }
@@ -202,6 +229,7 @@ pub enum TyData {
     Nullable(Ty),
     App(AdtId, Vec<Ty>),
     Dyn(TraitRef),
+    Fn(Vec<Ty>, Ty),
 }
 
 #[derive(Debug)]
@@ -281,6 +309,14 @@ impl Hir {
         self.tys.dyn_of(ty)
     }
 
+    pub fn fn_(&mut self, params: Vec<Ty>, ret: Ty) -> Ty {
+        self.tys.fn_(params, ret)
+    }
+
+    pub fn fn_of(&self, ty: Ty) -> Option<(&[Ty], Ty)> {
+        self.tys.fn_of(ty)
+    }
+
     /// `T` and `E` of `Result<T, E>`.
     pub fn result_of(&self, ty: Ty) -> Option<(Ty, Ty)> {
         self.result_of_in(&self.tys, ty)
@@ -316,7 +352,18 @@ impl Hir {
     pub fn show_with(&self, tys: &TyTable, ty: Ty) -> String {
         match ty {
             Ty::Adt(id) => self.adts[id.0 as usize].name.clone(),
-            Ty::Nullable(_) => format!("{}?", self.show_with(tys, tys.inner(ty).unwrap())),
+            Ty::Nullable(_) => {
+                let inner = tys.inner(ty).unwrap();
+                match inner {
+                    Ty::Fn(_) => format!("({})?", self.show_with(tys, inner)),
+                    _ => format!("{}?", self.show_with(tys, inner)),
+                }
+            }
+            Ty::Fn(_) => {
+                let (params, ret) = tys.fn_of(ty).unwrap();
+                let params: Vec<String> = params.iter().map(|p| self.show_with(tys, *p)).collect();
+                format!("({}) -> {}", params.join(", "), self.show_with(tys, ret))
+            }
             Ty::App(_) => {
                 let (adt, args) = tys.adt_of(ty).unwrap();
                 let args: Vec<String> = args.iter().map(|a| self.show_with(tys, *a)).collect();
@@ -604,6 +651,9 @@ pub struct LocalDef {
     pub mutable: bool,
     /// `self` of a method: refers to the receiver.
     pub is_self: bool,
+    /// A `var` that a lambda captures: it lives in a heap cell shared by
+    /// the scope and the lambdas (chapter 3.7).
+    pub boxed: bool,
 }
 
 #[derive(Debug)]
@@ -709,6 +759,19 @@ pub enum InterpPart {
 pub enum ExprKind {
     Lit(Lit),
     Local(LocalId),
+    /// `{ params -> body }`: its own locals are `locals.0..locals.1`; the
+    /// enclosing function's locals it uses are `captures`.
+    Lambda {
+        params: Vec<LocalId>,
+        body: ExprId,
+        captures: Vec<LocalId>,
+        locals: (u32, u32),
+    },
+    /// Calling a value of a function type.
+    CallValue {
+        callee: ExprId,
+        args: Vec<ExprId>,
+    },
     /// A field of a value or class instance.
     Field {
         base: ExprId,

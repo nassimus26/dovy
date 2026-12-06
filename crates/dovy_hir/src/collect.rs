@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// Said when a feature parses but is not compiled yet.
-pub(crate) const NOT_YET: &str = "this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result` and traits; the rest of the language arrives in the next steps of the roadmap";
+pub(crate) const NOT_YET: &str = "this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits and lambdas; the rest of the language arrives in the next steps of the roadmap";
 
 /// A name at the top level of the package.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -291,8 +291,14 @@ impl Cx {
                 Ty::Error
             }
             FUN_TYPE => {
-                self.not_yet(file, node.text_range(), "a function type");
-                Ty::Error
+                let tys: Vec<SyntaxNode> = node.children().filter(|n| is_type_node(n.kind())).collect();
+                let Some((ret, params)) = tys.split_last() else { return Ty::Error };
+                let params: Vec<Ty> = params.iter().map(|t| self.resolve_type(file, t, self_adt)).collect();
+                let ret = self.resolve_type(file, ret, self_adt);
+                if params.contains(&Ty::Error) || ret == Ty::Error {
+                    return Ty::Error;
+                }
+                self.hir.fn_(params, ret)
             }
             _ => {
                 self.not_yet(file, node.text_range(), "this kind of type");

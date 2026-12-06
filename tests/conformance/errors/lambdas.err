@@ -1,0 +1,50 @@
+error: the type of `x` is not known here
+ --> lambdas.dovy:7:21
+  |
+7 |     let unknown = { x -> x }
+  |                     ^
+  |
+help: write it: `{ x: Type -> ... }`
+error: this lambda takes 2 parameters, and 1 is expected
+ --> lambdas.dovy:9:14
+  |
+9 |     apply(1) { a, b -> a }
+  |              ^^^^^^^^^^^^^
+error: expected `(Int) -> Int`, found `(String) -> Int`
+  --> lambdas.dovy:10:14
+   |
+10 |     apply(1, { s: String -> 0 })
+   |              ^^^^^^^^^^^^^^^^^^
+error: `n` is not a function
+  --> lambdas.dovy:12:5
+   |
+12 |     n(1)
+   |     ^
+error: this function takes 1 argument, and 2 are given
+  --> lambdas.dovy:14:5
+   |
+14 |     f(1, 2)
+   |     ^^^^^^^
+error: a function value takes its arguments by position
+  --> lambdas.dovy:15:5
+   |
+15 |     f(x = 1)
+   |     ^^^^^^^^
+error: expected `String`, found `Int`
+  --> lambdas.dovy:16:32
+   |
+16 |     let g: (Int) -> String = { it }
+   |                                ^^
+   |
+help: make text from it with interpolation: "$x"
+error: `block` is not a function
+  --> lambdas.dovy:18:5
+   |
+18 |     block()
+   |     ^^^^^
+error: this call does not take a trailing lambda
+  --> lambdas.dovy:19:14
+   |
+19 |     print(1) { it }
+   |              ^^^^^^
+error: could not compile `lambdas`: 9 errors
