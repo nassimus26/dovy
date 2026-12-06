@@ -159,7 +159,7 @@ There is no `++`, `--`, `&&`, `||` or `!`. `?.` and `?[` are single tokens with 
 There are no semicolons. A line break ends a statement unless one of these holds:
 
 - the line ends with a binary operator, a comma, `=`, `->` or an opening bracket;
-- the next line starts with `.`, `?.`, a binary operator other than `-`, or a closing bracket;
+- the next line starts with `.`, `?.`, a closing bracket, or a binary operator that cannot also begin an expression or a pattern (so not `-`, `..`, `..<` or `is`);
 - the break is inside `()` or `[]`.
 
 ```dovy
@@ -171,6 +171,6 @@ let total = price +
     tax
 ```
 
-A line starting with `-` always begins a new statement, so that `-x` on its own line is never read as a subtraction from the previous line. A line starting with `@` is always an annotation; the matrix product `@` must have its left operand on the same line.
+A line starting with `-` always begins a new statement, so that `-x` on its own line is never read as a subtraction from the previous line. The same holds for `..` and `..<` (an open range) and for `is` (a type-test pattern in a `match` arm). A line starting with `@` is always an annotation; the matrix product `@` must have its left operand on the same line.
 
 Identifiers may use any Unicode letter, so mathematical code can name things as the paper does: `let θ = α * Δt`.

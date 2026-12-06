@@ -1,0 +1,14 @@
+[package]
+name = "dovy_cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+dovy_syntax.workspace = true
+dovy_mir.workspace = true
+dovy_codegen_cranelift.workspace = true
+cc = "1.13.0"
+target-lexicon = "0.13.6"

@@ -61,7 +61,7 @@ FunDecl       = { FunModifier } "fun" [ TypeParams ] [ Type "." ] Ident [ TypePa
                 "(" [ Param { "," Param } [ "," ] ] ")" [ ":" Type ] [ Where ]
                 [ "=" Expr | Block ] ;
 FunModifier   = "static" | "open" | "override" | "mut" | "unsafe" | "comptime" ;
-Param         = { Annotation } Ident ":" [ "inout" ] Type [ "..." ] [ "=" Expr ] ;
+Param         = { Annotation } Ident ":" [ "inout" | "lazy" ] Type [ "..." ] [ "=" Expr ] ;
 
 TypeParams    = "<" TypeParam { "," TypeParam } ">" ;
 TypeParam     = [ "in" | "out" ] Ident [ ":" Bound ] [ "=" Type ] ;
@@ -92,7 +92,7 @@ TypeArg       = Type | Expr ;
 
 ```ebnf
 Block         = "{" { Statement } "}" ;
-Statement     = LocalDecl | Assignment | For | While | UseStmt | Assert | Expr | FunDecl ;
+Statement     = LocalDecl | Assignment | [ "comptime" ] For | While | UseStmt | Assert | Expr | FunDecl ;
 LocalDecl     = ( "let" | "var" ) Pattern [ ":" Type ] [ "=" Expr ] ;
 UseStmt       = "use" Ident [ ":" Type ] "=" Expr ;
 Assignment    = Target AssignOp Expr ;
@@ -135,7 +135,7 @@ Primary       = Literal | Ident | "self" | "super" [ "<" Type ">" ]
               | "[" ( ":" | Expr ":" Expr { "," Expr ":" Expr } ) "]"
               | Block | Lambda | If | Match | Async | Await | Select
               | "return" [ Expr ] | "break" [ Ident ] | "continue" [ Ident ]
-              | "unsafe" Block | "comptime" Block | "seq" Block | "blocking" Block ;
+              | "unsafe" Block | "comptime" ( Block | If ) | "seq" Block | "blocking" Block ;
 
 Lambda        = "{" [ LambdaParam { "," LambdaParam } "->" ] { Statement } "}" ;
 LambdaParam   = Pattern [ ":" Type ] ;

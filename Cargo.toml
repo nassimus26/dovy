@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/dovy_syntax",
+    "crates/dovy_mir",
+    "crates/dovy_codegen_cranelift",
+    "crates/dovy_cli",
+]
+# The runtime is a freestanding static library with its own profile
+# (panic = "abort", no std). The `dovy` tool builds it and embeds it.
+exclude = ["crates/dovy_runtime"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+authors = ["Nassim Moualek"]
+repository = "https://github.com/dovy-lang/dovy"
+rust-version = "1.97"
+
+[workspace.dependencies]
+dovy_syntax = { path = "crates/dovy_syntax" }
+dovy_mir = { path = "crates/dovy_mir" }
+dovy_codegen_cranelift = { path = "crates/dovy_codegen_cranelift" }
+
+[profile.dev]
+debug = "line-tables-only"

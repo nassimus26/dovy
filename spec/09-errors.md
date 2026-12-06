@@ -143,7 +143,7 @@ In `main`, an unhandled failure prints the message and the stack trace and exits
 A boundary that must survive a bug in the code it runs, such as a server handling one request, isolates it:
 
 ```dovy
-match catchFailure { handle(request) } {
+match catchFailure({ handle(request) }) {
     Ok(response) -> send(response)
     Err(failure) -> send(Response.error(500))        // failure.message, failure.trace
 }
