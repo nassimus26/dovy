@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! The conformance suite in `tests/conformance`: see its README.
 
 use std::path::{Path, PathBuf};

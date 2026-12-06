@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Every kind of token and node in a Dovy syntax tree.
 //!
 //! Tokens come first, then nodes. A few punctuation tokens (`>=`, `>>`,

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 class Account(id: Int, var balance: Int = 0) {
     let label = "account #$id"
     var deposits = 0

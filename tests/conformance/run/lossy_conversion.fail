@@ -1,2 +1,2 @@
 failure: the number does not fit in the type it is converted to
-  at main  lossy_conversion.dovy:4
+  at main  lossy_conversion.dovy:7

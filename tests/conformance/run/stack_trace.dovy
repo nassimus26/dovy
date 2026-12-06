@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 class Order(id: Int, var items: Int) {
     fun discount(percent: Int): Int {
         require(percent <= 100, "discount of $percent% on order $id")

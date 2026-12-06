@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 fun fib(n: Int): Int = if n < 2 then n else fib(n - 1) + fib(n - 2)
 
 fun greet(name: String, greeting: String = "Hello", punctuation: String = "!") = "$greeting, $name$punctuation"

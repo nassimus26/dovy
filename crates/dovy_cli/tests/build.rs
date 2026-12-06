@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! End-to-end: `dovy` builds native executables that run.
 
 use std::path::Path;

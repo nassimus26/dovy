@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Lowering from the checked HIR to MIR.
 //!
 //! The HIR has no errors left when it gets here: the driver lowers only a

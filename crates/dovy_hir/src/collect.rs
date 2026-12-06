@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! The first pass: every declaration of the package and its signature.
 
 use std::collections::HashMap;

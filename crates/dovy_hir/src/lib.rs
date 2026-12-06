@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! HIR: the program after name resolution and type checking.
 //!
 //! Checking runs in two passes (chapter 21.3). The first collects every

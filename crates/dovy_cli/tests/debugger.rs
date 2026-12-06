@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! `dovy dap` drives a real debugger over the Debug Adapter Protocol: it
 //! stops on a line, shows the call stack with Dovy names, and shows
 //! variables as Dovy values (chapter 20). Skipped, with a note, on machines

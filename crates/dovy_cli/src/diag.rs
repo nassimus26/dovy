@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Diagnostics in the format of chapter 18.2: a message, the location, the
 //! source line with the span underlined, and a suggestion when there is one.
 

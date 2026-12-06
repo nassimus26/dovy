@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Dovy's target names (chapter 23.2) and the triples behind them.
 
 use dovy_codegen_cranelift::Triple;

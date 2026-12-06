@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Linking the program's object file with the runtime into one executable.
 //!
 //! The platform's own linker is used for now: the C compiler driver on

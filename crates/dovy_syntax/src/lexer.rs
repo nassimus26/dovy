@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! The lexer: source text to a flat list of tokens, losslessly.
 //!
 //! Ordinary tokens are recognised by a `logos` automaton. Strings are lexed

@@ -40,3 +40,12 @@ Hidden debugging commands: `dovy parse <file>` prints the syntax tree, `dovy mir
 - `tests/conformance` holds programs with their expected output or diagnostics; see its README. Every compiler change keeps it green on every CI target, and new behaviour comes with a program there.
 - Every Dovy example in the specification must parse (`spec_examples` test). When the parser and the grammar disagree, fix whichever is wrong and record it in the [decision log](spec/decisions.md).
 - `cargo fmt` and `cargo clippy --workspace --all-targets` are clean; CI denies warnings.
+
+Every source file (`.rs`, `.dovy`, `.toml`, `.yml`) starts with the copyright and licence header, in the file's comment style:
+
+```
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+```
+
+The `headers` test (`cargo test --test headers`) fails on a file without it, so CI catches a new file that misses it.

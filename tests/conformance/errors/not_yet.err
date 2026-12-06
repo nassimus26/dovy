@@ -1,21 +1,21 @@
 error: a trait is not compiled yet
- --> not_yet.dovy:1:1
+ --> not_yet.dovy:4:1
   |
-1 | trait Named { fun name(): String }
+4 | trait Named { fun name(): String }
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
 help: this build compiles primitives, strings, functions, values, classes, enums and `match`; the rest of the language arrives in the next steps of the roadmap
 error: a list is not compiled yet
- --> not_yet.dovy:4:14
+ --> not_yet.dovy:7:14
   |
-4 |     let xs = [1, 2, 3]
+7 |     let xs = [1, 2, 3]
   |              ^^^^^^^^^
   |
 help: this build compiles primitives, strings, functions, values, classes, enums and `match`; the rest of the language arrives in the next steps of the roadmap
 error: a lambda is not compiled yet
- --> not_yet.dovy:5:13
+ --> not_yet.dovy:8:13
   |
-5 |     let f = { x: Int -> x * 2 }
+8 |     let f = { x: Int -> x * 2 }
   |             ^^^^^^^^^^^^^^^^^^^
   |
 help: this build compiles primitives, strings, functions, values, classes, enums and `match`; the rest of the language arrives in the next steps of the roadmap

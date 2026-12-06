@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Exhaustiveness of `match`, by the usefulness algorithm (Maranget,
 //! "Warnings for pattern matching", 2007): a `match` is exhaustive when a
 //! wildcard is not useful after its arms. The search returns a witness, a

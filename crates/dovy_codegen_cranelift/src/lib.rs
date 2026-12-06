@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! The development backend: MIR to a native object file through Cranelift.
 //!
 //! Cranelift compiles quickly, which is what dev builds, `dovy run` and the
