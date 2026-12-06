@@ -28,7 +28,7 @@ None of the code in this specification has been compiled: there is no compiler y
 | # | Chapter | Covers |
 |---|---|---|
 | 1 | [Lexical structure](spec/01-lexical.md) | Source text, comments, identifiers, keywords, literals, statement termination |
-| 2 | [Types](spec/02-types.md) | Primitives, strings, values, classes, enums, tuples, nullable types, generics, traits, `dyn`, inference |
+| 2 | [Types](spec/02-types.md) | Primitives, strings, values, classes, enums, tuples, nullable types, generics, traits, `any` and `some`, `dyn`, inference |
 | 3 | [Bindings and functions](spec/03-bindings-and-functions.md) | `let`, `var`, `const`, parameters, named and default arguments, lambdas, closures, extensions, `main` |
 | 4 | [Type members](spec/04-type-members.md) | Fields, construction, methods, properties, static members, nested types, `extend`, operators |
 | 5 | [Traits and inheritance](spec/05-traits-and-inheritance.md) | Traits as interfaces and abstract classes, state, delegation, class inheritance, closed hierarchies |

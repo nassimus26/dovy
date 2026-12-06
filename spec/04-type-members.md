@@ -178,7 +178,7 @@ A method with no parameters keeps its parentheses. The convention: a property fo
 ```kotlin dovy
 value Color(r: u8, g: u8, b: u8) {
     pub static const BLACK = Color(0, 0, 0)
-    pub static let palette = loadPalette()     // initialized on first use
+    pub static lazy let palette = loadPalette()    // initialized on first use
     pub static fun hex(code: String): Color? { ... }
 }
 
@@ -186,7 +186,7 @@ Color.BLACK
 Color.hex("#ff8800")
 ```
 
-`static` members belong to the type, not to an instance. `static let` follows the rules of top-level `let`. There are no companion objects and no static initializer blocks.
+`static` members belong to the type, not to an instance. `static const` is computed by the compiler and `static lazy let` follows the rules of a top-level `lazy let` ([3.2](03-bindings-and-functions.md#32-constants-and-top-level-bindings)). There are no companion objects and no static initializer blocks.
 
 ## 4.6 Nested types
 
@@ -231,6 +231,8 @@ To keep behaviour predictable, a trait can be implemented for a type only in the
 | Ordering (`Ord`) | With `@Derive(Ord)` | With `@Derive(Ord)` | Only if implemented |
 
 Any generated member can be replaced by writing it.
+
+**Generated members never bypass the constructor.** `copy`, `T.default()`, a builder's `build()` and every derived decoder (`Json`, `Row`, `Config`, `Args` and the rest) create the instance by calling the constructor, so `init` blocks, `require`, `check` and field guards run every time. Each of them also has the constructor's visibility: for `pub(read) value Email(raw: String)` (4.2), the constructor is private and so is `copy`, so `email.copy(raw = "not an address")` does not compile outside `Email`. Rules that every instance must satisfy belong in `init`, which every one of these paths runs, rather than only in a `static fun parse`. A generated `copy` that skipped validation, or that stayed public while the constructor was private, would let any caller forge an instance that `parse` would have refused.
 
 ### Data classes: `@Data`
 

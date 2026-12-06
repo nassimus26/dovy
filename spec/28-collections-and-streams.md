@@ -22,7 +22,7 @@ Everything in this chapter is **Locked**. It defines how the standard collection
 | `Keyed<K, V>` | `[k]` returning `V?`, `keys`, `values`, `entries`, `getOrPut` | `Map`, `SortedMap`, `PersistentMap`, `ConcurrentMap`, `ConcurrentSortedMap` |
 | `Buildable<T>` | Building from elements, used by `collect(into = ...)` and literals | Every collection |
 
-Functions take the weakest trait they need: `fun total(xs: Iterable<Money>)` accepts a list, a set, a range or a sequence.
+Functions take the weakest trait they need: `fun total(xs: some Iterable<Money>)` accepts a list, a set, a range or a sequence, with static dispatch and no box ([2.14](02-types.md#214-traits)).
 
 ## 28.3 The collections
 
@@ -61,7 +61,7 @@ import sync.{ConcurrentMap, CopyOnWriteList}
 
 shared class Sessions {
     let byToken = ConcurrentMap<Token, Session>()
-    let listeners = CopyOnWriteList<Listener>()
+    let listeners = CopyOnWriteList<any Listener>()
 
     pub fun open(user: User): Session {
         let session = byToken.getOrPut(Token.random()) { Session(user) }      // atomic per key
@@ -146,7 +146,7 @@ Results are collected with `toList`, `toSet`, `toMap`, `groupBy`, `partition`, `
 
 `Seq<T>` is the single stream type for data produced on demand, whether it comes from memory, a computation, a file, a socket or a database. It is described in [chapter 8](08-control-flow.md#86-sequences-and-yield).
 
-- **Lazy.** `list.lazy()`, `seq { ... }`, ranges and I/O sources produce a `Seq`. Nothing runs until a terminal operation (`for`, `toList`, `fold`, `first`, `count`, `forEach`) pulls elements.
+- **Lazy.** `list.lazy()`, `seq { ... }`, ranges and I/O sources produce a `Seq`. Nothing runs until a terminal operation (`for`, `toList`, `fold`, `first`, `countAll`, `forEach`) pulls elements.
 - **Asynchronous with no second type.** A `Seq` may park on I/O. Because fibers have no function colouring ([chapter 11](11-concurrency.md)), the same `Seq`, `map` and `filter` serve in-memory data and network streams.
 - **Backpressure by construction.** A producer runs only when its consumer asks for the next element, so a slow consumer can never be flooded and no buffer grows without bound.
 - **Single pass and cleanup.** A `Seq` is consumed once. A source that holds a resource closes it when the consumer finishes, stops early with `break` or `take`, or fails.

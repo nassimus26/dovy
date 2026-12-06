@@ -114,7 +114,9 @@ fun toJson<T>(x: T): String {
 }
 ```
 
-For `Customer`, this compiles to straight-line code that reads three fields. There is no lookup by name at run time, and a field that cannot be serialized is a compile error at the call.
+For `Customer`, this compiles to straight-line code that reads three fields.
+
+**Reflection respects visibility.** `T.fields`, `T.methods` and `x.get(field)` list and reach only the members visible where the generic function is instantiated, as ordinary code there would. The one exception is code the type's author attached: an annotation on the type, `@Derive`, `@Data` and `@Builder` see every member, private ones included ([6.2](06-visibility.md#62-rules)), because the author asked for them. So a type opts in to having its private fields serialized, and no generic function elsewhere can read or write a private field by reflection. There is no lookup by name at run time, and a field that cannot be serialized is a compile error at the call.
 
 ## 13.6 Annotations that act
 
