@@ -12,10 +12,10 @@ fun find(id: Int): User? = if id == 1 then User("ada", null) else null
 
 fun greet(name: String?) {
     if name == null then return
-    print("Hello $name, ${name.count} chars")
+    print("Hello $name, ${name.charCount()} chars")
 }
 
-fun len(s: String?): Int = s?.count ?? 0
+fun len(s: String?): Int = s?.charCount() ?? 0
 
 fun first(a: Int?, b: Int?): Int? = a ?? b
 

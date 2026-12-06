@@ -1,15 +1,15 @@
 error: `s` may be null (its type is `String?`)
  --> nullable.dovy:4:27
   |
-4 | fun count(s: String?) = s.count
-  |                           ^^^^^
+4 | fun count(s: String?) = s.byteCount
+  |                           ^^^^^^^^^
   |
 help: check it first (`if x != null`), or use `?.` or `??`
 error: `s` may be null (its type is `String?`)
  --> nullable.dovy:9:17
   |
-9 |         print(s.count)
-  |                 ^^^^^
+9 |         print(s.byteCount)
+  |                 ^^^^^^^^^
   |
 help: a `var` is not narrowed by a null check, since it can change; copy it to a `let` first, or use `?.` or `??`
 error: `null` is not an `Int`
@@ -43,7 +43,7 @@ help: declare the type `Int?` if it can be missing
 error: `?.` is for values that may be null, and an `Int` never is
   --> nullable.dovy:19:11
    |
-19 |     print(k?.count)
+19 |     print(k?.byteCount)
    |           ^
    |
 help: use `.`

@@ -6,7 +6,7 @@ fun shout(s: String) = s + "!"
 fun main() {
     let name = "Ada"
     print("Hello, $name")
-    print("${name.count} characters, ${"héllo".byteCount} bytes in héllo")
+    print("${name.charCount()} characters, ${"héllo".byteCount} bytes in héllo")
     print(shout("hey"))
     print("tab\there, quote \", dollar \$, unicode \u{1F680}")
     print("a" == "a")

@@ -12,31 +12,38 @@ error: cannot find `pritn`
    |     ^^^^^
    |
 help: did you mean `print`?
-error: missing argument `name` for `greet`
-  --> names.dovy:11:11
+error: a `String` has no `count`: its length is counted in bytes or in characters
+  --> names.dovy:11:17
    |
-11 |     print(greet())
+11 |     print("abc".count)
+   |                 ^^^^^
+   |
+help: use `byteCount` (immediate) or `charCount()` (reads the text)
+error: missing argument `name` for `greet`
+  --> names.dovy:12:11
+   |
+12 |     print(greet())
    |           ^^^^^^^
 error: too many arguments: `greet` takes 2 arguments
-  --> names.dovy:12:27
+  --> names.dovy:13:27
    |
-12 |     print(greet("a", "b", "c"))
+13 |     print(greet("a", "b", "c"))
    |                           ^^^
 error: `greet` has no parameter named `nme`
-  --> names.dovy:13:17
+  --> names.dovy:14:17
    |
-13 |     print(greet(nme = "a"))
+14 |     print(greet(nme = "a"))
    |                 ^^^
    |
 help: did you mean `name`?
 error: cannot find `undefined`
-  --> names.dovy:14:11
+  --> names.dovy:15:11
    |
-14 |     print(undefined)
+15 |     print(undefined)
    |           ^^^^^^^^^
 error: cannot find `Pont`
-  --> names.dovy:15:13
+  --> names.dovy:16:13
    |
-15 |     let p = Pont(1, 2)
+16 |     let p = Pont(1, 2)
    |             ^^^^
-error: could not compile `names`: 7 errors
+error: could not compile `names`: 8 errors

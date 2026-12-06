@@ -8,6 +8,7 @@ let port = 8080
 
 fun main() {
     pritn("x")
+    print("abc".count)
     print(greet())
     print(greet("a", "b", "c"))
     print(greet(nme = "a"))

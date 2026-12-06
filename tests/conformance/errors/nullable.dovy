@@ -1,12 +1,12 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-fun count(s: String?) = s.count
+fun count(s: String?) = s.byteCount
 
 fun changing() {
     var s: String? = "a"
     if s != null {
-        print(s.count)
+        print(s.byteCount)
     }
 }
 
@@ -16,7 +16,7 @@ fun main() {
     let k = 3
     print(k ?? 1)
     print(k == null)
-    print(k?.count)
+    print(k?.byteCount)
 }
 
 fun f(n: Int?) = match n {
