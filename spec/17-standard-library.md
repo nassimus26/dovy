@@ -16,7 +16,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | Module | Contents |
 |---|---|
 | `core` (prelude) | Primitives, `String`, `List`, `Map`, `Set`, `Range`, `Result`, `Error`, core traits, `print`, `require`, `fail` |
-| `collections` | `Deque`, `SortedMap`, `SortedSet`, `PriorityQueue`, `LinkedList`, `BitSet`, `Seq` |
+| `collections` | `Deque`, `SortedMap`, `SortedSet`, `PriorityQueue`, `LinkedList`, `BitSet`, `SmallList`, `MultiMap`, persistent collections, `Seq` operators, `Broadcast`, `Signal`; [chapter 28](28-collections-and-streams.md) |
 | `text` | `StringBuilder`, `Regex`, Unicode, formatting, encodings |
 | `math` | Functions, constants, `BigInt`, `Decimal`, `Rational`, `Complex`, `random`, `simd` (portable vectors, stable from the first release), `diff` (automatic differentiation) |
 | `time` | `Instant`, `Duration`, `Date`, `Time`, `DateTime`, `ZonedDateTime`, `TimeZone`, formatting |
@@ -56,12 +56,16 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 
 | Type | Notes |
 |---|---|
-| `List<T>` | Growable array. Value semantics, copy-on-write |
-| `Map<K, V>` | Hash map that keeps insertion order |
+| `List<T>`, `SmallList<T, N>` | Growable array. Value semantics, copy-on-write |
+| `Map<K, V>`, `MultiMap<K, V>` | Hash map that keeps insertion order |
 | `Set<T>` | Hash set that keeps insertion order |
-| `Deque<T>`, `PriorityQueue<T>` | |
-| `SortedMap<K, V>`, `SortedSet<T>` | Ordered by key |
-| `Seq<T>` | Lazy sequence |
+| `Deque<T>`, `PriorityQueue<T>`, `LinkedList<T>`, `BitSet` | |
+| `SortedMap<K, V>`, `SortedSet<T>` | B-trees ordered by key, with range queries |
+| `PersistentList<T>`, `PersistentMap<K, V>`, `PersistentSet<T>` | Many versions sharing structure |
+| `ConcurrentMap<K, V>`, `ConcurrentQueue<T>` | Changed by several fibers at once; in `sync` |
+| `Seq<T>`, `ParSeq<T>`, `Broadcast<T>`, `Signal<T>` | Lazy, parallel and push-based streams |
+
+How each type is built, the cost of every operation, fusion of pipelines and the streaming API are specified in [chapter 28](28-collections-and-streams.md).
 
 Common operations, available on every `Iterable`:
 

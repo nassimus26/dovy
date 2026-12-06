@@ -140,6 +140,7 @@ Invalid input gets a 400 with every violation listed. The SQL is checked against
 - **Interoperability** with C, C++, Rust, Python and Java libraries, with the C ABI as the hub.
 - **Migration** from Java first, then Python, then PHP.
 - **Single or modular builds.** One static executable by default; any dependency can instead be a dynamic library, loaded at startup or lazily on first call, changed with one line in `dovy.toml`; plugins with stable, versioned interfaces ([23.9](spec/23-targets-and-execution.md#239-libraries-dynamic-linking-and-plugins)).
+- **Collections and streams.** Value collections with guaranteed costs, persistent and concurrent variants, pipelines fused into single loops, and one `Seq` type for lazy, asynchronous, parallel, push-based and I/O streams with backpressure ([chapter 28](spec/28-collections-and-streams.md)).
 - **One tool**, `dovy`: build, run, test, format, lint, document, debug, profile, manage packages and migrate.
 
 ## The specification

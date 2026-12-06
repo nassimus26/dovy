@@ -66,7 +66,8 @@ Migrated code must keep its exact behaviour. Where a native Dovy construct behav
 | `enum`, `sealed` hierarchy | `enum` |
 | `Optional<T>`, `@Nullable T` | `T?` |
 | Generics with wildcards | Generics with `in`/`out` |
-| Lambdas, streams | Lambdas, collection pipelines |
+| Lambdas, streams | Lambdas, fused collection pipelines, `Seq`, `parallel()` |
+| Reactive streams and reactive web frameworks | `Seq` with concurrent stages, `Broadcast`, `Signal` ([chapter 28](28-collections-and-streams.md)) |
 | `try`-with-resources | `use` |
 | `Thread`, `ExecutorService`, `CompletableFuture` | Fibers, `async`, `await` |
 | Annotations | Annotations |
