@@ -194,7 +194,7 @@ impl FnLower<'_, '_> {
     // ------------------------------------------------------------ helpers
 
     /// The length of the list `p`: 0 when null.
-    fn list_len(&mut self, p: Operand) -> Operand {
+    pub(super) fn list_len(&mut self, p: Operand) -> Operand {
         let out = self.temp(MTy::I64);
         let zero = self.int(0, MTy::I64);
         self.assign(out, Rvalue::Use(zero));
@@ -233,7 +233,7 @@ impl FnLower<'_, '_> {
 
     /// Where element `index` of the list block `p` is; `None` when the
     /// elements take no space.
-    fn elem_place(&mut self, p: Operand, index: Operand, elem: Ty) -> Option<Place> {
+    pub(super) fn elem_place(&mut self, p: Operand, index: Operand, elem: Ty) -> Option<Place> {
         let emty = self.l.mty(elem)?;
         let size = self.int(i64::from(self.l.program.size_of(emty)), MTy::Ptr);
         let num = self.l.ptr_num();

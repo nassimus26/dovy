@@ -237,6 +237,36 @@ fn out_of_memory() -> ! {
     sys::exit(FAILURE_STATUS)
 }
 
+// ---------------------------------------------------------------- hashing
+
+/// Combine a hash with the hash of one more part.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_hash_mix(h: u64, x: u64) -> u64 {
+    let v = (h ^ x.rotate_left(23)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    v ^ (v >> 29)
+}
+
+/// The hash of a string's bytes (FNV-1a).
+///
+/// # Safety
+/// `s` must point to a string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_hash_str(s: *const Str) -> u64 {
+    // SAFETY: guaranteed by the caller.
+    let bytes = unsafe { (*s).bytes() };
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        h = (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    dovy_rt_hash_mix(h, bytes.len() as u64)
+}
+
+/// The hash of a float; `0.0` and `-0.0`, which are equal, hash the same.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_hash_f64(x: f64) -> u64 {
+    if x == 0.0 { 0 } else { x.to_bits() }
+}
+
 /// A Dovy `String` as compiled code lays it out: UTF-8 bytes and their
 /// length. Compiled code passes strings by address.
 #[repr(C)]
