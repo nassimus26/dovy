@@ -123,3 +123,7 @@ Tier 1 (tested on every change): `macos-arm64`, `linux-x64`, `linux-arm64`. Wind
 ## 21.11 Self-hosting
 
 Rewriting the compiler in Dovy is not a goal before 1.0. The standard library, the test framework and the migrators' output are the proving ground for the language.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

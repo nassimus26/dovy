@@ -225,3 +225,7 @@ fun main(): Result<Unit> = Server(port = 8080, openapi = true).serve(wire<TodoAp
 ```
 dovy migrate ./my-spring-app --from java --out ./my-app-dovy
 ```
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

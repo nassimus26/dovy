@@ -136,3 +136,7 @@ Compilation results are cached by content hash, per function where possible. The
 - `dovy.lock` records the commit and a content checksum for every dependency; a mismatch, or a version tag moved to another commit, fails the build.
 - Compile-time code cannot reach the network or the file system outside the project ([chapter 13](13-annotations-and-comptime.md)), so building a dependency cannot run arbitrary actions.
 - `dovy audit` reports dependencies with known vulnerabilities, and uses of `unsafe` and foreign code in the dependency tree.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

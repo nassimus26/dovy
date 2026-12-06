@@ -126,3 +126,7 @@ The `wasm32-wasi` target runs Dovy on server-side WebAssembly runtimes. The `was
 | Python, Java | Memory safety; types are checked at run time unless stubs or signatures are known |
 
 Objects handed to foreign code must be shareable or pinned for the duration of the call, so the data-race guarantee holds as long as the foreign code keeps its side of the contract.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

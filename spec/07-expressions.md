@@ -156,3 +156,7 @@ The left side must be a `var`, a mutable field, an index expression or a propert
 ## 7.15 Evaluation order
 
 Operands, arguments and initializers are evaluated left to right. `and`, `or`, `??` and `?.` evaluate their right side only when needed. There is no undefined order of evaluation.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

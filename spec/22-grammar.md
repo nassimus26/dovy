@@ -174,3 +174,7 @@ ListPattern   = Pattern | "..." [ Ident ] ;
 | A line break | Ends the statement unless the rules of [chapter 1](01-lexical.md#17-statement-termination) continue it |
 | A name in a pattern | A new binding if it starts with a lowercase letter or `_`; otherwise a variant, constant or type, which must resolve |
 | `value`, `type`, `get`, `set` and other contextual words | Keywords only where a declaration of that kind can start |
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

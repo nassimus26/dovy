@@ -180,3 +180,7 @@ fun allCustomers(api: CrmApi) = seq {
 ```
 
 Collection pipelines are eager by default, and release builds fuse them into one loop. `list.lazy()` gives a `Seq` whose `map` and `filter` run element by element. Concurrent stages, push-based streams, parallel pipelines and I/O streams are in [chapter 28](28-collections-and-streams.md).
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

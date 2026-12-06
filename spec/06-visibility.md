@@ -86,3 +86,7 @@ A sub-package is a separate package: it sees only the `pub` declarations of its 
 | Python `_name` | No modifier when no other file uses it, `internal` otherwise |
 | Python public names | `pub` when another package imports them, `internal` when another file of the package uses them, no modifier otherwise |
 | Rust `pub`, `pub(crate)`, private | `pub`, `internal`, no modifier |
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

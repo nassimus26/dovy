@@ -139,3 +139,7 @@ Reference counting, bounds checks and overflow checks would cost speed if they r
 <p align="center">
   <img alt="Dovy app icon" src="assets/logo/dovy-app-icon-gradient-512.png" width="128">
 </p>
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](LICENSE-DOCS), like the documentation.

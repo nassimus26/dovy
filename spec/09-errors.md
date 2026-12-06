@@ -203,3 +203,7 @@ This replaces `finally`, try-with-resources, context managers and Go's `defer`.
 | A catch-all at the top of a request handler | `catchFailure { ... }` |
 
 Migrated code that depends on exception semantics uses the compatibility library first; see [chapter 16](16-migration.md).
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

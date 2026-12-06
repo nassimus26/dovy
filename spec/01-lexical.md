@@ -179,3 +179,7 @@ let total = price +
 A line starting with `-` always begins a new statement, so that `-x` on its own line is never read as a subtraction from the previous line. The same holds for `..` and `..<` (an open range) and for `is` (a type-test pattern in a `match` arm). A line starting with `@` is always an annotation; the matrix product `@` must have its left operand on the same line.
 
 Identifiers may use any Unicode letter, so mathematical code can name things as the paper does: `let θ = α * Δt`.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.
