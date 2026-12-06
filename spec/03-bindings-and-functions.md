@@ -75,7 +75,7 @@ What a function receives depends only on the parameter's type and on `inout`, ne
 
 ```kotlin dovy
 value Point(x: Int, y: Int)
-class Counter(var n: Int)
+class Counter(pub var n: Int)
 
 fun moveAway(p: Point): Point {
     var q = p                  // q is a copy; p itself is not a `var`

@@ -36,7 +36,7 @@ value Complex(re: f64, im: f64) : Add, Sub, Mul, Div, Neg {
     fun add(o: Complex) = Complex(re + o.re, im + o.im)
     fun mul(o: Complex) = Complex(re * o.re - im * o.im, re * o.im + im * o.re)
     // ...
-    get abs = sqrt(re ** 2 + im ** 2)
+    pub get abs = sqrt(re ** 2 + im ** 2)
 }
 
 let z = (a + b) * c / -d

@@ -81,7 +81,7 @@ value Sku(id: Int, code: String) : Entity(id) {
 - The implementing type passes the trait's header arguments after the trait name.
 - The trait's fields become part of the implementing type's own layout, placed first. Access is as fast as for the type's own fields.
 - Values may implement a trait with state. This is something an abstract class cannot offer to a record in most languages.
-- A trait with state may have `init` blocks and private fields.
+- A trait with state may have `init` blocks. Its fields are private to the trait unless marked `protected` or `pub` ([chapter 6](06-visibility.md#62-rules)).
 
 **One line of state.** A type may implement many traits, but may inherit fields from only one parent: either one trait with state or, for a class, one superclass. That parent may itself have a single parent with state, forming a line. This keeps field offsets fixed and removes the diamond problem.
 
@@ -146,7 +146,7 @@ class CachedRepo(inner: Repo, cache: Cache) : Repo by inner {
 open class Account(id: Int, var balance: Money) {
     open fun fee(): Money = Money(0)
 
-    fun withdraw(amount: Money) {                // final: cannot be overridden
+    pub fun withdraw(amount: Money) {            // final: cannot be overridden
         balance -= amount + fee()
     }
 }

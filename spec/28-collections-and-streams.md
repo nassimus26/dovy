@@ -63,13 +63,13 @@ shared class Sessions {
     let byToken = ConcurrentMap<Token, Session>()
     let listeners = CopyOnWriteList<Listener>()
 
-    fun open(user: User): Session {
+    pub fun open(user: User): Session {
         let session = byToken.getOrPut(Token.random()) { Session(user) }      // atomic per key
         for l in listeners { l.opened(session) }                              // reads a snapshot, never locks
         return session
     }
 
-    fun close(token: Token) {
+    pub fun close(token: Token) {
         let session = byToken.remove(token) ?? return     // atomic: one caller gets it
         for l in listeners { l.closed(session) }
     }

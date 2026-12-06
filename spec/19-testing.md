@@ -15,7 +15,7 @@ test "deposit increases the balance" {
 ```
 
 - A `test` block has a name in plain language and a body. It may appear in any file. By convention, tests for `pricing.dovy` live in `pricing_test.dovy` in the same package.
-- Tests see everything in their package, so internal functions are tested directly.
+- Tests see every `internal` declaration of their package, and a test file sees the private declarations of the file it tests (`pricing_test.dovy` those of `pricing.dovy`), so helpers are tested directly without being widened ([6.2](06-visibility.md#62-rules)).
 - Test code is compiled only by `dovy test`. It adds nothing to a normal build.
 - Tests run in parallel, each on its own fiber. A test that must run alone is marked `@Serial`.
 
