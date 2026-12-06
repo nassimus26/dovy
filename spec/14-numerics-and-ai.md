@@ -1,0 +1,162 @@
+# 14. Numerics, mathematics and AI
+
+[Back to the index](../SPEC.md)
+
+Everything in this chapter is **Locked**. Sections 14.7 to 14.9 describe work scheduled after the first release.
+
+## 14.1 Goals
+
+- Mathematical code should read like the mathematics.
+- Existing scientific and machine-learning libraries must be usable from the first release, with their own operators and slicing.
+- Plain loops over numbers must be fast, so that code does not have to be bent into library calls to perform, as it does in interpreted languages.
+
+## 14.2 Operator overloading
+
+Operator overloading is part of the language. The long-running debate about it is settled here in favour of mathematics: `a + b * c` on matrices, money, vectors, complex numbers and big integers reads better than `a.add(b.multiply(c))`, and is less error-prone.
+
+The safeguards against abuse:
+
+- An operator exists on a type only through its standard trait, so its meaning is documented in one place.
+- The set of symbols is fixed, and so is precedence. Nobody can invent `<=>>` or make `+` bind tighter than `*`.
+- `==` and `<` return `Bool` for every type that implements `Eq` and `Ord`. Only types that opt into element-wise comparison differ, and they cannot be used where `Eq` is required.
+
+| Mathematics | Dovy | Trait |
+|---|---|---|
+| a + b, a − b, −a | `a + b`, `a - b`, `-a` | `Add`, `Sub`, `Neg` |
+| a · b (element-wise or scalar), a / b | `a * b`, `a / b` | `Mul`, `Div` |
+| AB (matrix product) | `a @ b` | `MatMul` |
+| xⁿ | `x ** n` | `Pow` |
+| a mod n | `a % n` | `Rem` |
+| aᵢⱼ | `a[i, j]` | `Index` |
+| a < b element-wise | `a < b` | `Compare` |
+
+```dovy
+value Complex(re: f64, im: f64) : Add, Sub, Mul, Div, Neg {
+    fun add(o: Complex) = Complex(re + o.re, im + o.im)
+    fun mul(o: Complex) = Complex(re * o.re - im * o.im, re * o.im + im * o.re)
+    // ...
+    get abs = sqrt(re ** 2 + im ** 2)
+}
+
+let z = (a + b) * c / -d
+```
+
+### Mixed operands and scalars on the left
+
+```dovy
+extend Matrix : Mul<f64, Matrix> { fun mul(k: f64) = scaled(k) }       // m * 2.0
+extend f64 : Mul<Matrix, Matrix> { fun mul(m: Matrix) = m.scaled(self) } // 2.0 * m
+```
+
+A numeric literal adapts to the type the operator needs, so `2 * m` works for a matrix of `f64` without writing `2.0`.
+
+### In-place updates
+
+`a += b` calls `addAssign` when the type implements `AddAssign`, which lets a tensor update its buffer. Otherwise it means `a = a + b`, which the compiler still performs in place when `a`'s storage is not shared.
+
+### Element-wise comparison
+
+```dovy
+let mask = scores > 0.5               // Tensor<Bool>
+let kept = scores[mask]
+if (a == b).all() { ... }             // whole-tensor equality is a method
+```
+
+## 14.3 Indexing and slicing
+
+```dovy
+m[i, j]                   // one element
+m[i]                      // row i
+m[.., j]                  // column j
+t[0..<3, .., 2]           // rows 0 to 2, every column, plane 2
+t[1.., ..<5]              // open-ended ranges
+t[(0..<10).step(2)]       // every second element
+t[mask]                   // boolean mask
+t[[0, 3, 4]]              // a list of indices
+t[i, j] = 0.0             // assignment through IndexSet
+t[.., 0] = column         // assigning a slice
+```
+
+An index list in brackets is passed to `Index.get` as a tuple. Each element may be an integer, a range, the full range `..`, a mask or a list, according to what the type's `Index` implementations accept.
+
+## 14.4 Numeric types
+
+| Type | Where | Purpose |
+|---|---|---|
+| `i8` to `i64`, `u8` to `u64`, `f32`, `f64` | Built in | Machine numbers |
+| `BigInt` | `math` | Unbounded integers |
+| `Decimal` | `math` | Exact decimal arithmetic, for money |
+| `Rational` | `math` | Exact fractions |
+| `Complex<T>` | `math` | Complex numbers over `f32` or `f64` |
+| `Array<T, N>` | Built in | Fixed-size inline array |
+| `Simd<T, N>` | `math.simd` | Explicit vector registers |
+| `Tensor<T>` | `tensor` | N-dimensional arrays; 14.7 |
+
+- `math` provides the usual functions (`sqrt`, `exp`, `log`, trigonometry, `gamma`, `erf`), constants (`PI`, `E`, `TAU`) and their Unicode aliases (`π`, `τ`).
+- `Float` follows IEEE 754. `NaN` is not equal to itself; `x.isNaN` tests for it. `f64` implements `Eq` and `Ord` with IEEE semantics, and `totalOrder` gives a total order for sorting.
+- Generic numeric code is written against the `Number`, `Integer` and `Real` traits: `fun mean<T: Real>(xs: List<T>): T`.
+
+## 14.5 Fast loops
+
+```dovy
+fun dot(a: List<f64>, b: List<f64>): f64 {
+    require(a.count == b.count)
+    var sum = 0.0
+    for i in 0..<a.count {
+        sum += a[i] * b[i]
+    }
+    sum
+}
+```
+
+In a release build this compiles to a vectorized loop over two contiguous buffers, with the bounds checks removed by the `require`. A `List<Point>` or `List<Complex>` is equally flat. There is no boxing and no interpreter, so there is no reason to vectorize by hand.
+
+`list.parallel().map { ... }` and `parMap` spread a computation over all cores with the safety rules of [chapter 11](11-concurrency.md).
+
+## 14.6 Using NumPy and PyTorch
+
+```dovy
+import py "numpy" as np
+import py "torch" as torch
+
+fun normalize(x: np.NDArray<f64>): np.NDArray<f64> {
+    let centered = x - x.mean(axis = 0)
+    centered / (centered.std(axis = 0) + 1e-8)
+}
+
+let a = np.array([[1.0, 2.0], [3.0, 4.0]])
+let b = a @ a.T + 2 * np.eye(2)
+let col = b[.., 0]
+
+let model = torch.nn.Linear(784, 10)
+let loss = torch.nn.functional.cross_entropy(model(batch), labels)
+loss.backward()
+```
+
+- **Operators forward to Python.** `+`, `@`, `**`, comparisons, indexing and slicing on a Python object call `__add__`, `__matmul__`, `__pow__`, `__lt__` and `__getitem__`. A Dovy range becomes a Python `slice`, `..` becomes `:`, and several indices become a tuple.
+- **Typed where stubs exist.** When a Python package ships type stubs, Dovy generates typed bindings from them, so `x.mean(axis = 0)` is checked and completed in the editor. Without stubs, values are `dyn`.
+- **No copies.** A `List<f64>`, an `Array` or a Dovy `Tensor` is passed to NumPy as a view of the same memory through the buffer protocol, and to PyTorch through DLPack. Arrays returned from Python are viewed the same way.
+- **Keyword arguments** map to named arguments.
+- **Python exceptions** become `Err(PyError)` at the boundary.
+- **The interpreter lock.** Calls into Python take the interpreter lock on a dedicated thread; the other fibers keep running. With free-threaded Python builds, calls run in parallel.
+
+Details of the bridge are in [chapter 15](15-interop.md).
+
+## 14.7 Native tensors *(after the first release)*
+
+`Tensor<T>` is a value type with copy-on-write storage, strided views, broadcasting and the operators above. It calls BLAS and LAPACK for linear algebra and shares memory with NumPy and PyTorch. It lets numeric code run without an embedded interpreter where deployment size and startup time matter.
+
+## 14.8 Shapes in types *(research)*
+
+```dovy
+fun forward(x: Tensor<f32, [B, 784]>, w: Tensor<f32, [784, 10]>): Tensor<f32, [B, 10]> = x @ w
+```
+
+With shapes as compile-time parameters, a mismatched matrix product is a compile error instead of a failure an hour into training. The design is open; it must not make simple code harder to write.
+
+## 14.9 Automatic differentiation and accelerators *(research)*
+
+- `@Differentiable` on a function asks the compiler to generate its derivative as a source transformation.
+- A GPU backend through MLIR compiles tensor code to CUDA, Metal and other accelerators.
+
+Until these exist, training goes through PyTorch as in 14.6, and Dovy's contribution is everything around the model: data loading, preprocessing, serving and orchestration, at native speed.

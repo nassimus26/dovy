@@ -1,0 +1,182 @@
+# 8. Control flow and pattern matching
+
+[Back to the index](../SPEC.md)
+
+Everything in this chapter is **Locked**.
+
+## 8.1 `if`
+
+```dovy
+if user.isAdmin {
+    audit(user)
+} else if user.isGuest {
+    limit(user)
+} else {
+    serve(user)
+}
+
+let label = if score > 90 then "A" else "B"      // one-line form
+if name == null then return
+```
+
+- The condition is a `Bool`. There are no parentheses around it.
+- The body is a block, or `then` followed by a single expression ([Q1](open-questions.md)).
+- Used as an expression, `if` needs an `else`.
+
+A condition may test and destructure with `is`. The bindings are in scope in the body:
+
+```dovy
+if response is Ok(body) {
+    print(body)
+}
+
+if shape is Circle and shape.radius > 10 {       // shape is narrowed to Circle
+    warn("large circle")
+}
+```
+
+## 8.2 `match`
+
+```dovy
+let description = match shape {
+    Circle(r) if r > 100 -> "huge circle"
+    Circle(r)            -> "circle of radius $r"
+    Rect(w, h)           -> "rectangle $w by $h"
+    Empty                -> "nothing"
+}
+```
+
+- Arms are tried top to bottom. The first that matches is taken.
+- An arm is `pattern -> expression` or `pattern -> { block }`.
+- `match` must be exhaustive. The compiler checks enums, `Bool`, nullable types and tuples of them completely. For other types an `else ->` arm is required.
+- An arm that can never match is a warning.
+- Adding a variant to an enum makes every non-exhaustive `match` on it a compile error, which is how the compiler finds the code to update.
+
+### `match` without a subject
+
+```dovy
+let fee = match {
+    total > 1000      -> 0
+    customer.isMember -> 5
+    else              -> 10
+}
+```
+
+Each arm is a `Bool` condition, tried top to bottom. An `else` arm is required. This replaces chains of `else if` that compute a value.
+
+### Patterns
+
+```dovy
+match value {
+    0                       -> "zero"                      // literal
+    1..9                    -> "one digit"                 // range
+    "GET" | "HEAD"          -> "read"                      // alternatives
+    null                    -> "nothing"                   // null
+    n if n < 0              -> "negative"                  // binding with a guard
+    Circle(r)               -> "circle"                    // enum variant, by position
+    Rect(height = h)        -> "rect of height $h"         // by field name; other fields ignored
+    Point(0, y)             -> "on the y axis"             // value destructuring
+    (x, _)                  -> "pair starting with $x"     // tuple, with a wildcard
+    []                      -> "empty list"                // list patterns
+    [only]                  -> "one element"
+    [first, ...rest]        -> "starts with $first"
+    is Admin                -> "an admin"                  // type test; narrows the subject
+    u is User               -> "user ${u.name}"            // type test with a binding
+    else                    -> "something else"
+}
+```
+
+- A lowercase name in a pattern binds a new variable, unless it resolves to a `const` or an enum variant.
+- Patterns nest: `Ok(Point(x, 0))`, `[Circle(r), ...rest]`.
+- All alternatives in `a | b` must bind the same names with the same types.
+- A guard `if cond` may use the names the pattern binds.
+
+Patterns are also used in `let`, in `for` and after `is`:
+
+```dovy
+let (q, r) = divmod(a, b)
+for (key, value) in map { ... }
+if event is KeyPress(key = Enter) { submit() }
+```
+
+## 8.3 Loops
+
+```dovy
+for user in users { ... }
+for i in 0..<count { ... }
+for (i, user) in users.indexed() { ... }
+for (key, value) in map { ... }
+for line in file.lines() { ... }
+
+while queue.isNotEmpty {
+    process(queue.removeFirst())
+}
+
+while true {
+    let line = readLine() ?? break
+    handle(line)
+}
+```
+
+- `for` works on anything that implements `Iterable<T>`.
+- `while true` is the infinite loop. There is no `do ... while` and no C-style `for (;;)`.
+- Loops are statements. To build a value from a loop, use the collection methods: `map`, `filter`, `fold`, `sumOf` and the rest.
+
+### `break`, `continue` and labels
+
+```dovy
+search: for row in grid {
+    for cell in row {
+        if cell.isTarget {
+            found = cell
+            break search
+        }
+        if cell.isBlocked then continue search
+    }
+}
+```
+
+`break` and `continue` apply to the innermost loop, or to the loop whose label they name.
+
+## 8.4 `return`
+
+`return` leaves the enclosing function, or the enclosing lambda if there is one. `return` with no value returns `Unit`. `return`, `break`, `continue` and `fail(...)` are expressions of type `Never`, so they may appear on the right of `??`, in an `if ... then` and in a `match` arm.
+
+## 8.5 Scoped cleanup with `use`
+
+```dovy
+use file = File.open(path)?
+use lock = mutex.lock()
+```
+
+`use` binds a `Closeable` and closes it when the enclosing block ends, on every path. Several `use` bindings close in reverse order. See [chapter 9](09-errors.md#95-deterministic-cleanup).
+
+## 8.6 Sequences and `yield`
+
+```dovy
+fun fibonacci(): Seq<Int> = seq {
+    var (a, b) = (0, 1)
+    while true {
+        yield(a)
+        (a, b) = (b, a + b)
+    }
+}
+
+fibonacci().take(10).toList()
+```
+
+`seq { ... }` builds a lazy `Seq<T>`. Each `yield(x)` produces one element and suspends until the next is requested. The compiler turns the block into a state machine, so a sequence costs no fiber and no allocation per element.
+
+A `seq` block may call functions that park, such as reading a socket or querying a database. The consumer's fiber parks with it, so a paged API or a stream of rows is an ordinary `Seq` read with `for`, with no separate asynchronous stream type:
+
+```dovy
+fun allCustomers(api: CrmApi) = seq {
+    var page = api.customers(page = 1)?
+    while true {
+        for c in page.items { yield(c) }
+        page = api.customers(page = page.next ?? break)?
+    }
+}
+```
+
+Collection pipelines are eager by default. `list.lazy()` gives a `Seq` whose `map` and `filter` run element by element.

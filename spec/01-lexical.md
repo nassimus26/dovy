@@ -1,0 +1,176 @@
+# 1. Lexical structure
+
+[Back to the index](../SPEC.md)
+
+Everything in this chapter is **Locked**.
+
+## 1.1 Source text
+
+- Source files are UTF-8 and end in `.dovy`. *(Locked)*
+- Line endings are LF or CRLF. The formatter writes LF.
+- Indentation is four spaces. Tab characters are rejected outside string literals.
+
+## 1.2 Comments
+
+```dovy
+// line comment
+/* block comment, /* which nests */ */
+/// documentation comment, attached to the declaration that follows
+```
+
+Documentation comments are Markdown. Code blocks inside them are compiled and run by `dovy test`.
+
+## 1.3 Identifiers
+
+An identifier starts with a Unicode letter or `_` and continues with letters, digits or `_`.
+
+| Kind | Convention | Example |
+|---|---|---|
+| Types, traits, enum variants | `UpperCamel` | `HttpServer`, `NotFound` |
+| Functions, methods, variables, fields | `lowerCamel` | `readAll`, `userCount` |
+| Constants | `UPPER_SNAKE` | `MAX_RETRIES` |
+| Packages and files | `lower_snake` | `http_client.dovy` |
+
+The conventions are enforced by a lint, not by the compiler, so migrated code with other names still compiles. A lone `_` is a discard: it can be assigned to and never read.
+
+## 1.4 Keywords
+
+Reserved words, which cannot be used as identifiers:
+
+```
+and       as        assert    async     await     break     class     const
+continue  else      enum      extend    false     for       fun       if
+import    in        inout     is        let       match     mut       not
+null      or        override  private   protected pub       return    self
+Self      static    super     then      trait     true      unsafe    var
+weak      where     while
+```
+
+Contextual words, which are keywords only in the position where they are meaningful and are ordinary identifiers elsewhere:
+
+```
+value   type   shared   open   by   use   get   set   init   it
+lazy    test   bench    comptime    annotation    on    select    after    from
+seq     blocking    field
+```
+
+`value` is contextual on purpose: it is one of the most common variable names in real code. There is no `interface` and no `abstract` keyword: `trait` covers both ([chapter 5](05-traits-and-inheritance.md)).
+
+## 1.5 Literals
+
+### Integers
+
+```dovy
+42        1_000_000        0xFF_FF        0b1010        0o755
+```
+
+An integer literal takes its type from where it is used: `let b: u8 = 200`. With no other information it is `Int`. A literal that does not fit its type is a compile error.
+
+### Floating point
+
+```dovy
+3.14      1e9      6.022e23      1_000.5
+```
+
+A float literal is `Float` unless the context asks for `f32`. A digit is required on both sides of the point.
+
+### Durations
+
+```dovy
+250ms     5s     2min     1h     7d     1h + 30min
+```
+
+An integer followed by `ns`, `us`, `ms`, `s`, `min`, `h` or `d` is a `Duration`.
+
+### Booleans and null
+
+`true`, `false`, `null`.
+
+### Characters
+
+```dovy
+'a'     '\n'     '\u{1F600}'
+```
+
+A `Char` is one Unicode scalar value.
+
+### Strings
+
+```dovy
+"Hello $name, you have ${items.count} items"
+"Price: ${price:.2}"                    // format specification after a colon
+"A literal \$ sign"
+```
+
+| Escape | Meaning |
+|---|---|
+| `\n` `\r` `\t` | Newline, carriage return, tab |
+| `\\` `\"` `\'` `\$` | The character itself |
+| `\0` | Null character |
+| `\u{...}` | Unicode scalar, 1 to 6 hex digits |
+
+`$name` interpolates a single identifier. `${expr}` interpolates any expression, optionally followed by `:` and a format specification.
+
+Multi-line strings use three quotes. The common leading indentation and the first and last line breaks are removed:
+
+```dovy
+let sql = """
+    select id, name
+    from users
+    where active
+    """
+```
+
+Raw strings have no escapes and no interpolation: `r"C:\temp\$file"` and `r"""..."""`.
+
+### Collections and tuples
+
+```dovy
+[1, 2, 3]                    // List<Int>
+["a": 1, "b": 2]             // Map<String, Int>
+[]                           // empty list, type from context
+[:]                          // empty map, type from context
+(1, "one")                   // tuple
+```
+
+A list literal becomes a `Set` or a fixed-size `Array` when the context asks for one: `let s: Set<Int> = [1, 2, 3]`. A trailing comma is allowed in every bracketed list.
+
+## 1.6 Operators and punctuation
+
+```
++   -   *   /   %   **     arithmetic and power
+@                          matrix product (binary); annotation (before a declaration)
+&   |   ^   ~   <<  >>     bitwise
+==  !=  === !==            equality and identity
+<   <=  >   >=             comparison
+??  ?.  ?[  ?              null and error handling
+..  ..<                    ranges
+=   +=  -=  *=  /=  %=  **=  @=  ??=  &=  |=  ^=  <<=  >>=      assignment
+->  :   ,   .   ...    $
+(   )   [   ]   {   }
+```
+
+Word operators: `and`, `or`, `not`, `in`, `not in`, `is`, `is not`, `as`, `as?`.
+
+There is no `++`, `--`, `&&`, `||` or `!`. `?.` and `?[` are single tokens with no space inside.
+
+## 1.7 Statement termination
+
+There are no semicolons. A line break ends a statement unless one of these holds:
+
+- the line ends with a binary operator, a comma, `=`, `->` or an opening bracket;
+- the next line starts with `.`, `?.`, a binary operator other than `-`, or a closing bracket;
+- the break is inside `()` or `[]`.
+
+```dovy
+let names = users
+    .filter { it.active }
+    .map { it.name }
+
+let total = price +
+    tax
+```
+
+A line starting with `-` always begins a new statement, so that `-x` on its own line is never read as a subtraction from the previous line. A line starting with `@` is always an annotation; the matrix product `@` must have its left operand on the same line.
+
+Identifiers may use any Unicode letter, so mathematical code can name things as the paper does: `let θ = α * Δt`.

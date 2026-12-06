@@ -1,0 +1,7 @@
+/target/
+**/target/
+.claude/
+.idea/caches/
+.idea/workspace.xml
+.idea/shelf/
+.DS_Store

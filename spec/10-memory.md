@@ -1,0 +1,104 @@
+# 10. Memory model
+
+[Back to the index](../SPEC.md)
+
+The principle is **Locked**: flat, inline value types, and memory managed by optimized reference counting with no tracing garbage collector and no borrow checker. This is decision F8 in [design foundations](design-foundations.md), where the alternatives are compared. The details below are **Locked** as well.
+
+## 10.1 Summary
+
+| Kind | Storage | Reclaimed by |
+|---|---|---|
+| Value, enum, tuple, `Array<T, N>` | Inline, no header | Scope exit, or the owner being freed |
+| Class instance | Heap, 16-byte header (count and type) | Reference counting |
+| Buffers of `String`, `List`, `Map`, `Set` | Heap, shared copy-on-write | Reference counting |
+| `Box<T>` | Heap | Reference counting |
+
+## 10.2 Layout
+
+- A value occupies exactly the space of its fields plus alignment padding. The compiler may reorder fields to reduce padding, unless the type is marked `@Layout(C)`.
+- `T?` for a value adds a tag, placed in unused bits when there are any. `T?` for a class is a nullable pointer and adds nothing.
+- An enum is as large as its largest variant plus a tag. The tag also uses unused bits when possible, so `Result<Bool, Unit>` is one byte.
+- `List<Point>` stores points contiguously. `List<Account>` stores pointers.
+- A class instance that the compiler can prove never leaves its function is placed on the stack.
+
+## 10.3 Copies
+
+Copying a value is a semantic copy. The compiler avoids the physical copy wherever it can:
+
+- A value passed to a function that only reads it is passed by reference.
+- A value returned from a function is constructed directly in the caller's storage.
+- The last use of a value is a move, not a copy.
+- Collections and strings share their buffer until one copy is mutated. Mutating a collection whose buffer is not shared updates it in place.
+
+A lint reports value types larger than 64 bytes that are copied in a loop.
+
+## 10.4 Optimized reference counting
+
+The compiler inserts count updates in its mid-level IR and then removes most of them, following the Perceus approach used by Koka and Lean 4:
+
+- **Borrow inference.** A parameter that is only read is passed without touching the count.
+- **Reuse.** When a count is one, an update writes in place instead of allocating.
+- **Drop specialization.** Freeing code is generated per type, with no generic walk.
+- **Non-atomic counts.** An object confined to one fiber uses plain increments. Only instances of a `shared class` and shared buffers pay for atomic counts.
+
+Objects are freed at a known point: when the last reference goes. There are no pauses.
+
+## 10.5 Cycles
+
+Reference counting alone leaks cycles.
+
+- **`weak var`** breaks a known back-pointer, such as a child's link to its parent. It does not count, and reads as null once the object is gone.
+- **Acyclic by type.** From the field types, the compiler computes which classes can never be part of a cycle. Most can't, and they need nothing more.
+- **Backup collector.** For the rest, each fiber runs a cycle collector over its own objects (trial deletion). The objects are confined to the fiber, so the collector needs no locks and never stops other fibers. It runs when the fiber is idle or after a threshold of candidate objects.
+- **Shared objects.** Cycles among instances of `shared class` are the hard case; see [Q5](open-questions.md).
+
+A lint points to class fields that make a type potentially cyclic and suggests `weak` where the field looks like a back-pointer.
+
+## 10.6 Lifetime of resources
+
+A class that implements `Closeable` has `close()` called when its last reference goes away, unless it was already closed. `use` closes at the end of a block. See [chapter 9](09-errors.md#97-deterministic-cleanup).
+
+## 10.7 Safety guarantees
+
+In code without `unsafe`:
+
+| Guarantee | How |
+|---|---|
+| No use after free | Reference counting |
+| No null dereference | `T` is never null; `T?` must be checked |
+| No out-of-bounds access | Bounds checks, removed where provable |
+| No uninitialized memory | Definite assignment; construction order |
+| No data races | Fiber confinement and `shared class`; [chapter 11](11-concurrency.md) |
+| No torn values | A consequence of no data races |
+| No integer overflow going unnoticed | Checked arithmetic |
+
+Not guaranteed: absence of deadlock, absence of leaks through cycles of shared objects that are never broken, and termination.
+
+## 10.8 `unsafe`
+
+```dovy
+unsafe {
+    let p: Ptr<u8> = buffer.pointer()
+    p.offset(4).write(0xFF)
+}
+```
+
+- `unsafe` blocks may use raw pointers (`Ptr<T>`), call C functions directly, and reinterpret memory.
+- A function that requires the caller to uphold a condition is declared `unsafe fun` and can be called only inside an `unsafe` block.
+- `unsafe` is meant for bindings and for the lowest layer of the standard library. A lint reports it in application packages.
+
+## 10.9 Controlling layout
+
+| Annotation | Effect |
+|---|---|
+| `@Layout(C)` | Field order and padding as a C compiler would lay them out |
+| `@Layout(Packed)` | No padding |
+| `@Align(n)` | Minimum alignment |
+
+These apply to value types and are needed for C interop and for some numeric code.
+
+## 10.10 Allocation
+
+- The runtime uses per-thread free lists with size classes; freeing on the allocating thread takes no lock.
+- `List.withCapacity(n)` and `StringBuilder(capacity = n)` reserve storage in advance.
+- `Arena` in the standard library allocates many objects that are freed together, for parsers and request handlers that build large temporary graphs.

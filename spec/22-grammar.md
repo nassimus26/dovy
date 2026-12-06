@@ -1,0 +1,174 @@
+# 22. Grammar
+
+[Back to the index](../SPEC.md)
+
+This grammar is **Locked** and **normative** for syntax ([chapter 25](25-semantics.md#251-normative-sources)). The parser is tested against it through the conformance suite, and a difference between the two is a defect to be fixed in whichever one is wrong, recorded in the decision log.
+
+Notation: `[ x ]` optional, `{ x }` zero or more, `( a | b )` choice, `"x"` a token. `Sep` is a line break or a comma, as the context allows.
+
+## 22.1 Files
+
+```ebnf
+File          = { Import } { TopDecl } ;
+Import        = { Annotation } [ "pub" ] "import"
+                ( Path [ "." ( "{" Ident { "," Ident } "}" | "*" ) ] | Foreign StringLit )
+                [ "as" Ident ] ;
+Foreign       = "c" | "py" | "java" ;
+Path          = Ident { "." Ident } ;
+
+TopDecl       = { Annotation } [ Visibility ]
+                ( FunDecl | ValueDecl | ClassDecl | TraitDecl | EnumDecl | ExtendDecl
+                | ConstDecl | LetDecl | TypeAlias | AnnotationDecl | TestDecl | BenchDecl ) ;
+Annotation    = "@" Path [ "(" [ Args ] ")" ] ;
+Visibility    = "pub" [ "(" "read" ")" ] | "private" | "protected" ;
+```
+
+## 22.2 Types
+
+```ebnf
+ValueDecl     = "value" Ident [ TypeParams ] [ Visibility ] Header
+                [ Parents ] [ Where ] [ Body ] ;
+ClassDecl     = [ "shared" ] [ "open" ] "class" Ident [ TypeParams ] [ [ Visibility ] Header ]
+                [ Parents ] [ Where ] [ Body ] ;
+TraitDecl     = "trait" Ident [ TypeParams ] [ Header ] [ Parents ] [ Where ] [ Body ] ;
+EnumDecl      = "enum" Ident [ TypeParams ] [ Parents ] "{" { Variant Sep } { Member } "}" ;
+ExtendDecl    = "extend" [ TypeParams ] Type [ Parents ] [ Where ] Body ;
+TypeAlias     = "type" Ident [ TypeParams ] "=" Type ;
+AnnotationDecl= "annotation" Ident [ Header ] [ "on" Ident { "," Ident } ] [ Body ] ;
+
+Header        = "(" [ Field { "," Field } [ "," ] ] ")" ;
+Field         = { Annotation } [ Visibility ] [ "var" ] Ident ":" Type [ "=" Expr ] ;
+Parents       = ":" Parent { "," Parent } ;
+Parent        = Type [ "(" [ Args ] ")" ] [ "by" Expr ] ;
+Variant       = { Annotation } Ident [ "(" VariantField { "," VariantField } ")" ] [ "=" Expr ] ;
+VariantField  = [ Ident ":" ] Type ;
+
+Body          = "{" { Member } "}" ;
+Member        = { Annotation } [ Visibility ]
+                ( FunDecl | Property | BodyField | ConstDecl | InitBlock
+                | ValueDecl | ClassDecl | TraitDecl | EnumDecl | TypeAlias ) ;
+BodyField     = [ "static" ] [ "lazy" | "weak" ] ( "let" | "var" ) Ident [ ":" Type ] "=" Expr ;
+Property      = [ "static" ] [ "open" | "override" ] "get" [ Type "." ] Ident [ ":" Type ]
+                [ "=" Expr | Block ]
+              | "set" Ident "(" Ident ")" Block ;     (* on a stored field, a guard; "field" names the storage *)
+InitBlock     = "init" Block ;
+```
+
+## 22.3 Functions
+
+```ebnf
+FunDecl       = { FunModifier } "fun" [ TypeParams ] [ Type "." ] Ident [ TypeParams ]
+                "(" [ Param { "," Param } [ "," ] ] ")" [ ":" Type ] [ Where ]
+                [ "=" Expr | Block ] ;
+FunModifier   = "static" | "open" | "override" | "mut" | "unsafe" | "comptime" ;
+Param         = { Annotation } Ident ":" [ "inout" ] Type [ "..." ] [ "=" Expr ] ;
+
+TypeParams    = "<" TypeParam { "," TypeParam } ">" ;
+TypeParam     = [ "in" | "out" ] Ident [ ":" Bound ] [ "=" Type ] ;
+Bound         = Type { "+" Type } ;
+Where         = "where" Ident ":" Bound { "," Ident ":" Bound } ;
+
+ConstDecl     = [ "static" ] "const" Ident [ ":" Type ] "=" Expr ;
+LetDecl       = [ "comptime" ] "let" Pattern [ ":" Type ] "=" Expr ;
+TestDecl      = "test" StringLit [ "for" Pattern "in" Expr ] Block ;
+BenchDecl     = "bench" StringLit Block ;
+```
+
+Type parameters come before the receiver in an extension function (`fun <T> List<T>.second()`) and after the name otherwise (`fun max<T: Ord>(...)`).
+
+## 22.4 Type expressions
+
+```ebnf
+Type          = TypeAtom { "?" } ;
+TypeAtom      = Path [ "<" TypeArg { "," TypeArg } ">" ]
+              | "(" [ Type { "," Type } ] ")" [ "->" Type ]
+              | "dyn" | "Self" ;
+TypeArg       = Type | Expr ;
+```
+
+`(A, B)` is a tuple type; followed by `->` it is a function type. An expression is allowed as a type argument only where a compile-time integer or shape is expected.
+
+## 22.5 Statements
+
+```ebnf
+Block         = "{" { Statement } "}" ;
+Statement     = LocalDecl | Assignment | For | While | UseStmt | Assert | Expr | FunDecl ;
+LocalDecl     = ( "let" | "var" ) Pattern [ ":" Type ] [ "=" Expr ] ;
+UseStmt       = "use" Ident [ ":" Type ] "=" Expr ;
+Assignment    = Target AssignOp Expr ;
+Target        = Postfix | "(" Target { "," Target } ")" ;
+AssignOp      = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "**=" | "@=" | "??="
+              | "&=" | "|=" | "^=" | "<<=" | ">>=" ;
+For           = [ Ident ":" ] "for" Pattern "in" Expr Block ;
+While         = [ Ident ":" ] "while" Expr Block ;
+Assert        = "assert" Expr [ "," Expr ] ;
+```
+
+## 22.6 Expressions
+
+Levels are listed loosest first; each refers to the next tighter one.
+
+```ebnf
+Expr          = OrExpr ;
+OrExpr        = AndExpr { "or" AndExpr } ;
+AndExpr       = NotExpr { "and" NotExpr } ;
+NotExpr       = [ "not" ] Equality ;
+Equality      = Comparison [ ( "==" | "!=" | "===" | "!==" ) Comparison ] ;
+Comparison    = RangeExpr [ ( "<" | "<=" | ">" | ">=" | "in" | "not" "in" ) RangeExpr
+                          | ( "is" | "is" "not" ) Pattern ] ;
+RangeExpr     = [ Additive ] [ ( ".." | "..<" ) [ Additive ] ] ;
+Additive      = Multiplicative { ( "+" | "-" | "|" | "^" ) Multiplicative } ;
+Multiplicative= Cast { ( "*" | "/" | "%" | "@" | "<<" | ">>" | "&" ) Cast } ;
+Cast          = Unary { ( "as" | "as?" ) Type } ;
+Unary         = ( "-" | "~" ) Unary | Power ;
+Power         = Coalesce [ "**" Unary ] ;
+Coalesce      = Postfix [ "??" Coalesce ] ;
+
+Postfix       = Primary { "." Ident | "?." Ident | Call | "[" Args "]" | "?[" Args "]" | "?" } ;
+Call          = [ "<" Type { "," Type } ">" ] "(" [ Args ] ")" [ Lambda ] | Lambda ;
+Args          = Arg { "," Arg } [ "," ] ;
+Arg           = [ Ident "=" ] [ "..." | "&" ] Expr ;
+
+Primary       = Literal | Ident | "self" | "super" [ "<" Type ">" ]
+              | "(" Expr { "," Expr } ")"
+              | "[" [ Expr { "," Expr } ] "]"
+              | "[" ( ":" | Expr ":" Expr { "," Expr ":" Expr } ) "]"
+              | Block | Lambda | If | Match | Async | Await | Select
+              | "return" [ Expr ] | "break" [ Ident ] | "continue" [ Ident ]
+              | "unsafe" Block | "comptime" Block | "seq" Block | "blocking" Block ;
+
+Lambda        = "{" [ LambdaParam { "," LambdaParam } "->" ] { Statement } "}" ;
+LambdaParam   = Pattern [ ":" Type ] ;
+If            = "if" Expr ( Block [ "else" ( If | Block ) ] | "then" Expr [ "else" Expr ] ) ;
+Match         = "match" Expr "{" { Arm } "}" ;
+Arm           = ( Pattern { "|" Pattern } [ "if" Expr ] | "else" ) "->" ( Expr | Block ) ;
+Async         = "async" Block ;
+Await         = "await" Unary ;
+Select        = "select" "{" { ( Pattern "from" Expr | "after" Expr ) "->" ( Expr | Block ) } "}" ;
+```
+
+## 22.7 Patterns
+
+```ebnf
+Pattern       = "_"
+              | Literal [ ( ".." | "..<" ) Literal ]
+              | Ident [ "is" Type ]
+              | "is" Type
+              | Path "(" [ FieldPattern { "," FieldPattern } ] ")"
+              | "(" Pattern { "," Pattern } ")"
+              | "[" [ ListPattern { "," ListPattern } ] "]" ;
+FieldPattern  = [ Ident "=" ] Pattern ;
+ListPattern   = Pattern | "..." [ Ident ] ;
+```
+
+## 22.8 Disambiguation rules
+
+| Situation | Rule |
+|---|---|
+| `{` after an expression | A trailing lambda, except in the head of `if`, `while`, `for` and `match`, where it starts the body |
+| `<` after an identifier | Type arguments if the matching `>` is followed by `(`, `.` or `{`; otherwise a comparison |
+| `@` | An annotation at the start of a declaration; a binary operator after an operand on the same line |
+| `?` after an expression | `?.` and `?[` are single tokens; `??` is a single token; a lone `?` is propagation |
+| A line break | Ends the statement unless the rules of [chapter 1](01-lexical.md#17-statement-termination) continue it |
+| A lowercase name in a pattern | A new binding, unless it resolves to a constant or a variant |
+| `value`, `type`, `get`, `set` and other contextual words | Keywords only where a declaration of that kind can start |

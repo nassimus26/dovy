@@ -1,0 +1,125 @@
+# 25. Semantic rules and conformance
+
+[Back to the index](../SPEC.md)
+
+Everything in this chapter is **Locked**.
+
+The other chapters describe the language by example. This chapter states the rules that an implementation must follow where examples leave room for doubt: how names resolve, how types relate, in what order things happen, what concurrent code may observe, what `unsafe` code must not do, and how Dovy types look across the C boundary. Where this chapter and an example elsewhere disagree, this chapter wins and the example is a defect.
+
+## 25.1 Normative sources
+
+The definition of Dovy is, in order of precedence:
+
+1. This chapter.
+2. The grammar in [chapter 22](22-grammar.md), which is normative for syntax.
+3. The other chapters of this specification.
+4. The conformance suite (25.10), which is normative for any behaviour the text does not decide.
+
+An implementation conforms when it accepts every program the specification accepts, rejects every program it rejects with a diagnostic, and gives every accepted program the behaviour specified, in both build modes.
+
+## 25.2 Names and scopes
+
+- **Scopes**, from innermost outwards: block, function (parameters and type parameters), type (members, then type parameters), file (imports), package (all top-level declarations of every file in the directory), prelude.
+- A name resolves to the innermost declaration that is visible ([chapter 6](06-visibility.md)). A local may shadow a name from an outer scope; two declarations of one name in one scope are an error.
+- **Imports never shadow package declarations.** An import of a name that the package also declares is an error, so a file's meaning does not change when another file of the package changes.
+- **Members.** In `x.name`, a member of `x`'s type wins over an extension. Among extensions, one declared in the current package wins over an imported one; two imported extensions of one name that both apply are an error at the use, resolved by importing only one.
+- **Inside a type**, an unqualified name is looked up as a local, then a member of `self`, then outer scopes. `self.name` and `Type.name` force member lookup.
+- **Patterns.** A lowercase name in a pattern is a constant or a fieldless variant if one with that name is visible, and a new binding otherwise. A lint reports a binding that shadows a visible constant.
+
+## 25.3 Types and subtyping
+
+The subtype relation `A <: B` is the smallest relation closed under these rules:
+
+| Rule | |
+|---|---|
+| Reflexive and transitive | `A <: A`; `A <: B` and `B <: C` give `A <: C` |
+| `Never` | `Never <: T` for every `T` |
+| Null | `T <: T?`, and `Null <: T?` for the type of `null` |
+| Traits | A type that implements trait `R` is a subtype of `R` used as a type |
+| Classes | A class is a subtype of its superclass |
+| `dyn` | `T <: dyn` for every `T`. The reverse needs `as` or `is` |
+| Variance | `G<A> <: G<B>` when `A <: B` and the parameter is `out`; when `B <: A` and it is `in`; only when `A = B` otherwise |
+| Value collections | `List<A> <: List<B>`, `Set<A> <: Set<B>`, `Map<K, A> <: Map<K, B>` when `A <: B`, as a copying conversion |
+| Functions | `(P1) -> R1 <: (P2) -> R2` when `P2 <: P1` and `R1 <: R2` |
+| Tuples | Element-wise |
+
+- There are **no implicit conversions** outside this relation: no numeric widening, no string conversion, no truthiness.
+- **Least upper bound.** The type of `if`, `match` and list literals is the least upper bound of the branches or elements: their common supertype, made nullable if any branch is `null`. If the only common supertype is `dyn`, a type annotation is required, so `dyn` is never inferred.
+- **Narrowing.** After `x is T`, `x != null` or a pattern match, `x` has the narrower type in the branch where the test holds, and in the code after an `if` whose other branch leaves the scope. Narrowing applies to local `let` bindings, parameters, and local `var` bindings not captured by a lambda that may run in between. A field is narrowed only when read through a local `let`.
+- **Trait coherence.** For any type and trait there is at most one implementation in a program. Where an implementation may be written is defined in [chapter 4](04-type-members.md#47-extending-a-type), and the rule guarantees that two packages can never both supply one.
+
+## 25.4 Inference
+
+- Inference is local to a function body ([chapter 2](02-types.md#217-type-inference)). Signatures of functions, fields and top-level bindings with non-literal initializers are written.
+- Within a body, types flow in two directions: from initializers to bindings, and from an expected type into expressions such as lambdas, empty collection literals, `null`, numeric literals and generic calls.
+- A numeric literal with no expected type is `Int` or `f64`. An expected type fixes it, and a literal that does not fit that type is a compile error.
+- Type arguments of a generic call are solved from the arguments and the expected result type together. When a solution is not unique, or a parameter is not constrained at all, the call needs explicit type arguments.
+- Inference never chooses `dyn`, never inserts a conversion, and never depends on code outside the function.
+
+## 25.5 Order of evaluation and initialization
+
+- **Expressions** evaluate left to right, operands before the operator, arguments in the order written (named arguments in the order written, not the order of the parameters), then the call ([chapter 7](07-expressions.md#715-evaluation-order)).
+- **Assignment** evaluates the target's sub-expressions (the receiver, the index) before the right-hand side, and stores last. In `a[i] += f()`, `a` and `i` are evaluated once.
+- **Default arguments** are evaluated at the call, after the explicit arguments, in parameter order.
+- **Construction** follows [chapter 4](04-type-members.md#order-of-construction).
+- **Destruction.** When the last reference to an object goes, its `close()` runs if it is `Closeable`, then its fields are released in reverse order of declaration. Locals are released in reverse order of declaration at the end of their scope, and `use` bindings close before the plain locals of the same scope.
+- **Top-level `let` and `static let`** are initialized on first use, once, safely from any fiber. If initializing one requires itself, directly or through others, the program fails with the cycle in the message. The compiler reports a cycle it can see as an error.
+- **`main`** runs after the runtime has started and before any top-level `let` has been initialized, except constants, which have no run-time initialization.
+
+## 25.6 Memory model for concurrent code
+
+Safe code has no data races ([chapter 11](11-concurrency.md)), so its behaviour is sequentially consistent: every execution is equivalent to some interleaving of the fibers' steps. The rules below define what that means precisely and what `Atomic<T>` and `unsafe` code may observe.
+
+- **Happens-before** is the transitive closure of: program order within a fiber; starting a task, which happens before its first step; the end of a task, which happens before `await` on it returns, and before its scope ends; a send on a channel, which happens before the matching receive returns; releasing a lock, which happens before the next acquisition of it; the end of a method of a `shared class` that holds the object's lock, which happens before the next such method starts; and a synchronizing operation on an atomic, as below.
+- **Atomics** default to sequentially consistent ordering. `load(order = Acquire)`, `store(order = Release)`, `update(order = AcqRel)` and `Relaxed` are available. Their meaning is that of the C++ and Rust memory models for the same orderings, which are the model Dovy adopts. `Relaxed` is lint-reported outside the `sync` module.
+- **Reference counts** of shared objects use atomic operations whose ordering guarantees that an object's destruction happens after every use of it in every fiber.
+- **Data races in `unsafe` code** (two accesses to one location, at least one a write, not ordered by happens-before, not both atomic) are undefined behaviour (25.7).
+
+## 25.7 What `unsafe` code must not do
+
+Safe code cannot cause undefined behaviour. Inside `unsafe`, the programmer takes on these obligations, and breaking one makes the behaviour of the whole program undefined:
+
+1. Dereference a pointer that is null, dangling, misaligned or outside the allocation it came from.
+2. Read memory that has not been initialized, or read a value whose bits are not valid for its type, such as a `Bool` other than 0 or 1, an enum tag with no variant, or a `String` that is not UTF-8.
+3. Create a data race (25.6).
+4. Change the reference count of an object other than through the runtime's functions, or free an object that is still referenced.
+5. Call a function through a pointer of the wrong type or calling convention.
+6. Unwind a failure across a C frame. A Dovy function exported to C catches failures at the boundary and aborts, unless it is declared to return a `Result`.
+7. Break an invariant that a safe API relies on, such as the length of a `List` or the immutability of a `let` binding.
+
+Sanitizer builds ([chapter 20](20-debugging.md#208-sanitizers)) detect most of these in testing.
+
+## 25.8 Layout at the C boundary
+
+Dovy's own layout is unspecified and may change between compiler versions (F7). Only these types have a guaranteed layout, and only they may cross the C ABI by value:
+
+| Dovy | C |
+|---|---|
+| `i8` to `i64`, `u8` to `u64` | `int8_t` to `int64_t`, `uint8_t` to `uint64_t` |
+| `f32`, `f64` | `float`, `double` |
+| `Bool` | `bool`, one byte |
+| `Char` | `uint32_t`, a Unicode scalar value |
+| `c.Int`, `c.Long`, `c.Size` and the other `c` aliases | The platform's C type |
+| `Ptr<T>`, `Ptr<T>?` | `T*`; null only for the nullable form |
+| A `value` with `@Layout(C)` | A `struct` with the same fields in the same order |
+| An enum with an integer backing type and no fields, with `@Layout(C)` | An integer of that type |
+| `Array<T, N>` of a C-compatible `T`, inside a `@Layout(C)` value | `T[N]` |
+| A function type with `@Convention(C)` | A function pointer |
+
+- `String`, `List`, classes, enums with fields and `T?` for non-pointer `T` do not cross by value. Bindings pass them through `Ptr`, `c.Str` or handles, which the binding generator produces.
+- Exported symbols use the name given in `@Export`, or the Dovy name prefixed by its package path with `_` separators. No other symbol of a Dovy program is part of any interface.
+- Callbacks from C into Dovy may arrive on any thread. The runtime attaches the thread for the duration of the call.
+
+## 25.9 Floating point
+
+- `f32` and `f64` are IEEE 754 binary32 and binary64. Operations round to nearest, ties to even. There is no fast-math by default; `@FastMath` on a function allows reassociation inside it.
+- Fused multiply-add is used only when written as `fma(a, b, c)`, so results are identical across targets and build modes.
+- `==` on floats follows IEEE 754: `NaN != NaN`. `Eq` and `Hash` for floats, used by maps and sets, compare bit patterns after normalizing `-0.0` to `0.0` and every `NaN` to one value. `Ord` for floats is the IEEE 754 total order.
+- Converting a float to an integer fails when the value is `NaN` or out of range. `i64.truncating(x)` and `i64.saturating(x)` are the explicit alternatives.
+
+## 25.10 Conformance suite
+
+- The conformance suite is a set of Dovy programs, each with the diagnostics or the output it must produce. It lives in the compiler repository and is part of the specification.
+- Every rule in this specification has at least one test that names its section. A rule without a test is a defect of the specification.
+- Every test runs on every tier-1 target in both build modes, and the results must be identical except where a section says otherwise.
+- A behaviour found in an implementation and not covered by the text is settled by adding a test and, where needed, a sentence to the relevant chapter, recorded in the decision log.

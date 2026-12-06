@@ -1,0 +1,212 @@
+# 17. Standard library
+
+[Back to the index](../SPEC.md)
+
+Everything in this chapter is **Locked**. It lists what ships with the language and the shape of the most used APIs. Full signatures are written with the implementation.
+
+## 17.1 Principles
+
+- **Batteries for services.** A web service with a database, JSON and logging needs no third-party package.
+- **One way.** One HTTP client, one JSON library, one test framework, one logging API.
+- **Fibers everywhere.** Every blocking API parks the fiber. There are no callback or future-based variants.
+- **Small core, versioned extras.** `core` changes only with the language. Larger modules (`http`, `sql`, `tensor`) are versioned packages maintained with it.
+
+## 17.2 Modules
+
+| Module | Contents |
+|---|---|
+| `core` (prelude) | Primitives, `String`, `List`, `Map`, `Set`, `Range`, `Result`, `Error`, core traits, `print`, `require`, `fail` |
+| `collections` | `Deque`, `SortedMap`, `SortedSet`, `PriorityQueue`, `LinkedList`, `BitSet`, `Seq` |
+| `text` | `StringBuilder`, `Regex`, Unicode, formatting, encodings |
+| `math` | Functions, constants, `BigInt`, `Decimal`, `Rational`, `Complex`, `random`, `simd` |
+| `time` | `Instant`, `Duration`, `Date`, `Time`, `DateTime`, `ZonedDateTime`, `TimeZone`, formatting |
+| `io` | `Reader`, `Writer`, buffering, `stdin`, `stdout`, `stderr` |
+| `fs` | `Path`, `File`, directories, watching, temporary files |
+| `net` | TCP, UDP, DNS, TLS 1.3, QUIC, Unix sockets |
+| `http` | Client, server, routing, middleware, HTTP/1.1, HTTP/2 and HTTP/3, WebSocket, server-sent events |
+| `json`, `toml`, `yaml`, `csv`, `xml` | Parsing and writing; `@Derive` support |
+| `sql` | Connection pool, queries, transactions, row mapping; drivers for PostgreSQL, MySQL, SQLite |
+| `sync` | `Channel`, `Lock`, `Mutex`, `RwLock`, `Condition`, `Semaphore`, `Atomic`, `Once`, `Latch`, `Barrier`, `Promise`, `ConcurrentMap`, `ConcurrentQueue`, `Thread`, `TaskScope`, `Supervisor` |
+| `crypto` | Hashes, HMAC, key derivation, AEAD ciphers, signatures, key exchange, post-quantum ML-KEM and ML-DSA, secure random, password hashing, X.509 |
+| `encoding` | Base64, hex, URL, binary serialization |
+| `compress` | gzip, zstd, brotli |
+| `log` | Structured logging with levels and context |
+| `metrics`, `trace` | Counters, histograms, spans; OpenTelemetry export |
+| `os` | Environment, arguments, processes, signals |
+| `test` | Assertions, fixtures, mocks, property testing, benchmarks |
+| `cli` | Argument parsing with `@Derive(Args)` |
+| `term` | Colours, tables, progress bars, prompts, terminal size |
+| `validate` | Constraints and `ValidationErrors`; [chapter 24](24-conveniences.md#241-validation) |
+| `config` | Typed configuration from files, environment and arguments; [chapter 24](24-conveniences.md#243-configuration) |
+| `inject` | `@Component`, `@Provides`, `wire`; [chapter 24](24-conveniences.md#244-dependency-injection) |
+| `cache`, `schedule`, `resilience` | `@Cached`, `@Every`, `@Cron`, `@Retry`, `@Timeout`, `@CircuitBreaker`, `@RateLimit`; [chapter 24](24-conveniences.md#247-caching-scheduling-and-resilience) |
+| `events` | In-process events with `@On`; [chapter 24](24-conveniences.md#249-events) |
+| `grpc` | gRPC clients and servers, generated from `import proto` |
+| `mail` | SMTP sending, MIME messages |
+| `uuid` | UUID versions 4 and 7, parsing and formatting |
+| `i18n` | Message catalogues, plural rules, locale-aware formatting of numbers, dates and money |
+| `template` | Compiled, type-checked text and HTML templates |
+| `tensor` | N-dimensional arrays; after the first release |
+| `ffi` | `Ptr`, C types, Python bridge |
+| `compat.java`, `compat.py`, `compat.php` | Types for migrated code |
+
+## 17.3 Collections
+
+| Type | Notes |
+|---|---|
+| `List<T>` | Growable array. Value semantics, copy-on-write |
+| `Map<K, V>` | Hash map that keeps insertion order |
+| `Set<T>` | Hash set that keeps insertion order |
+| `Deque<T>`, `PriorityQueue<T>` | |
+| `SortedMap<K, V>`, `SortedSet<T>` | Ordered by key |
+| `Seq<T>` | Lazy sequence |
+
+Common operations, available on every `Iterable`:
+
+| Group | Methods |
+|---|---|
+| Transform | `map`, `flatMap`, `filter`, `filterNot`, `mapNotNull`, `zip`, `indexed`, `chunked`, `windowed` |
+| Reduce | `fold`, `reduce`, `sum`, `sumOf`, `count`, `min`, `max`, `minBy`, `maxBy`, `average`, `join` |
+| Search | `first`, `last`, `find`, `any`, `all`, `none`, `contains`, `indexOf` |
+| Order | `sorted`, `sortedBy`, `sortedDescending`, `reversed`, `shuffled` |
+| Slice | `take`, `drop`, `takeWhile`, `dropWhile`, `distinct`, `distinctBy` |
+| Group | `groupBy`, `partition`, `associate`, `associateBy`, `countBy` |
+| Convert | `toList`, `toSet`, `toMap`, `lazy`, `parallel` |
+
+`results.collect()` turns a `List<Result<T, E>>` into a `Result<List<T>, E>` that holds the first error, and `results.partitionResults()` returns the successes and the errors separately.
+
+Methods that return an element return `T?` when the collection may be empty: `list.first`, `list.max()`, `list.find { ... }`.
+
+In-place operations on a `var` collection: `add`, `addAll`, `insert`, `remove`, `removeAt`, `removeWhere`, `clear`, `sort`, `sortBy`, `reverse`.
+
+## 17.4 Strings
+
+`count`, `byteCount`, `isEmpty`, `isBlank`, `upper`, `lower`, `trim`, `split`, `lines`, `chars`, `bytes`, `contains`, `startsWith`, `endsWith`, `indexOf`, `replace`, `slice`, `padStart`, `padEnd`, `repeat`, `reversed`, `toInt`, `toFloat`, `toDecimal`, `matches(regex)`.
+
+`Regex` literals are checked at compile time: `Regex(r"\d{4}-\d{2}")` with an invalid pattern is a build error.
+
+## 17.5 A web service
+
+```dovy
+import http.{Server, Request, Response, Router}
+import sql.{Pool, Row}
+import log
+
+@Derive(Json, Row)
+value Todo(id: Int, title: String, done: Bool = false)
+
+@Derive(Json)
+value NewTodo(title: String)
+
+shared class TodoRepo(db: Pool) {
+    fun all(): Result<List<Todo>> =
+        db.query<Todo>("select id, title, done from todos order by id")
+
+    fun add(todo: NewTodo): Result<Todo> =
+        db.queryOne<Todo>("insert into todos (title) values (?) returning *", todo.title)
+}
+
+fun routes(repo: TodoRepo) = Router()
+    .get("/todos") { _ -> Response.json(repo.all()?) }
+    .post("/todos") { req ->
+        let body = req.json<NewTodo>() ?? return Response.badRequest("invalid body")
+        Response.json(repo.add(body)?, status = 201)
+    }
+    .use(log.requests())
+
+fun main(): Result<Unit> {
+    let db = Pool.connect(os.env("DATABASE_URL") ?? "postgres://localhost/todos")?
+    Server(port = 8080).serve(routes(TodoRepo(db)))
+}
+```
+
+- Each request runs on its own fiber. The handler is ordinary blocking code.
+- A handler may return a `Response` or a `Result<Response>`; an `Err` becomes a 500 with the error logged.
+- Query parameters are always bound, never interpolated. `db.query("... $id")` with an interpolated string is a compile error.
+- `req.json<T>()` parses and validates in one step, using the `Json` implementation derived at compile time.
+
+The same service written with declarative routes, dependency injection, configuration and checked queries is in [chapter 24](24-conveniences.md#245-http-endpoints-and-clients).
+
+## 17.6 Time
+
+`Instant` is a point on the timeline; `Duration` is a length of time; `Date`, `Time` and `DateTime` are calendar values without a zone; `ZonedDateTime` has one. They are distinct types, so a local time cannot be compared with an instant by accident. Arithmetic uses operators: `deadline - Instant.now() > 5s`.
+
+| Type | Holds | Example |
+|---|---|---|
+| `Instant` | A point on the timeline, in nanoseconds since 1970 UTC | `Instant.now()` |
+| `Duration` | An exact length of time | `90s`, `2h + 30min` |
+| `Period` | A calendar length in years, months and days | `Period(months = 1)` |
+| `Date`, `Time`, `DateTime` | A calendar date, a time of day, both, with no zone | `Date(2026, 12, 6)` |
+| `ZonedDateTime` | A date and time in a time zone | `dt.atZone("Europe/Paris")` |
+| `TimeZone` | A zone from the IANA time-zone database | `TimeZone("America/New_York")` |
+
+- `Duration` is exact and `Period` follows the calendar: adding `Period(months = 1)` to 31 January gives 28 or 29 February, and adding `24h` across a daylight-saving change is not the same as adding `Period(days = 1)`. The types keep the two apart.
+- A local time that a daylight-saving change skips or repeats is resolved explicitly: `atZone` takes `ambiguous = Earlier | Later | Fail`, with `Earlier` as the default.
+- Parsing and formatting use ISO 8601 by default and patterns checked at compile time otherwise: `date.format("dd MMM yyyy", locale = fr)`.
+- The current time comes from the `Clock` in context ([chapter 11](11-concurrency.md#119-context-values)), so tests replace it with `test.clock`.
+
+**The implementation is Dovy's own**, written in Dovy, not a binding to a platform library. Only the current time and the monotonic clock come from the operating system. This gives the same results on every target, WebAssembly included, with no dependency on what the machine has installed. The IANA time-zone database is embedded in the binary by default, compressed and including only the zones a program can reach when they are known at compile time. `[time] tzdata = "system"` in `dovy.toml` uses the operating system's copy instead. The embedded copy is updated with each release of the `dovy` tool.
+
+## 17.7 Logging and observability
+
+```dovy
+log.info("order placed", orderId = order.id, total = order.total)
+```
+
+Logging is structured: a message plus named fields, written as text in development and JSON in production. Fields from the surrounding context ([chapter 11](11-concurrency.md#119-context-values)) are added automatically. `trace.span("name") { ... }` records timing and propagates across tasks and HTTP calls.
+
+## 17.8 What is written in Dovy, and what is bound
+
+A standard library that behaves the same on every target has to be mostly Dovy's own. Each area is one of three kinds:
+
+- **Native**: written in Dovy, the same code on every target.
+- **Audited binding**: an established, audited library compiled from source into the binary through the C ABI ([chapter 15](15-interop.md)), with a Dovy API on top. Nothing is loaded from the machine at run time.
+- **Host**: provided by the operating system, or by the WebAssembly host through WASI or browser APIs.
+
+The rule: **Dovy writes its own code wherever behaviour must be identical everywhere and correctness can be tested exhaustively. It binds where an independent implementation would add risk, above all in cryptography. It uses the host only for what only the host can do**: clocks, entropy, files, sockets and the time-zone data when asked to.
+
+| Area | Kind | What is in it | Why |
+|---|---|---|---|
+| Collections | Native | `List`, `Map`, `Set`, `Deque`, `PriorityQueue`, `SortedMap`, `SortedSet`, `BitSet`, `LinkedList`, `Seq`, concurrent collections | They depend on value types, copy-on-write and reference counting, which no foreign library knows about |
+| Strings and Unicode | Native | UTF-8 `String`, grapheme clusters, normalization (NFC, NFD, NFKC, NFKD), case mapping and folding, segmentation, collation | Results must match across targets. The Unicode tables are generated from the Unicode data files at build time and updated with each release |
+| Regular expressions | Native | Linear-time engine with no backtracking, compiled at build time from literals | Predictable time on hostile input, and checking at compile time |
+| Formatting and parsing | Native | Interpolation specs, numbers, `Decimal`, dates; locale data from CLDR in `i18n` | Same output on every target |
+| Numbers | Native | `BigInt`, `Decimal`, `Rational`, `Complex`, `math` functions, SIMD | Exact, portable results. Elementary functions are correctly rounded where the cost allows and documented where it does not |
+| Linear algebra | Audited binding | BLAS and LAPACK for `tensor` | Decades of tuning that cannot be matched; a portable native fallback exists for WebAssembly |
+| Date and time | Native | 17.6 | Same results everywhere; only the clocks are host |
+| Random numbers | Native generators, host entropy | Seeded generators for simulations and tests; `crypto.random` reads the system's secure source | Reproducible sequences need a fixed algorithm; secrets need the operating system |
+| I/O and files | Native over host | `Reader`, `Writer`, buffering, `Path`, `File`, directories, watching | Calls to the operating system or to WASI, integrated with the fiber scheduler |
+| Networking | Native over host | TCP, UDP, DNS resolution, Unix sockets | Sockets are host; the event loop, timeouts and cancellation are Dovy's |
+| HTTP | Native | HTTP/1.1, HTTP/2, HTTP/3 over QUIC, WebSocket, server-sent events | Protocol code is parsing and state machines that Dovy writes safely and tests with fuzzing. In the browser, `http` uses `fetch` and the browser's WebSocket |
+| TLS | Audited binding for the primitives, native protocol | TLS 1.3 and 1.2, certificate validation, ALPN, hybrid post-quantum key exchange | The state machine is written in Dovy, which removes the memory-safety bugs that have dominated TLS vulnerabilities; every cryptographic operation goes to the audited library. Root certificates come from the operating system, or from an embedded bundle where there is none |
+| Data formats | Native | JSON, TOML, YAML, CSV, XML, MessagePack, Protocol Buffers, Base64, hex, URL encoding | Generated per type at compile time (chapter 24); a foreign library could not use the derived code |
+| Compression | Audited binding | gzip and deflate, zstd, brotli | Mature implementations, tuned and fuzzed for years. Rewriting them adds risk for no gain |
+| Cryptography | Audited binding | Below | Below |
+| Databases | Native | PostgreSQL and MySQL wire protocols; SQLite as an audited binding | Network protocols are parsing; SQLite is an embedded engine best used as it is |
+| Time-zone data | Embedded, or host | 17.6 | |
+
+### Cryptography
+
+**Dovy does not implement cryptographic primitives itself.** Writing them correctly is not enough: they must run in constant time, resist side channels and be validated, and an independent implementation is a source of exactly the bugs users can least afford. The `crypto` module is a Dovy API over one audited library compiled into every binary: **AWS-LC**. It is maintained, fuzzed and formally verified in parts, it includes ML-KEM in a FIPS 140-3 validated module, and it implements ML-DSA.
+
+| Group | Algorithms |
+|---|---|
+| Hashes | SHA-256, SHA-384, SHA-512, SHA3-256, SHA3-512, BLAKE2b; SHAKE128 and SHAKE256 |
+| Message authentication and key derivation | HMAC, HKDF |
+| Authenticated encryption | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 |
+| Classical signatures and key exchange | Ed25519, ECDSA P-256 and P-384, RSA-PSS for verification and legacy use, X25519, ECDH P-256 |
+| Post-quantum | ML-KEM-768 and ML-KEM-1024 (FIPS 203) for key encapsulation; ML-DSA-65 and ML-DSA-87 (FIPS 204) for signatures |
+| Hybrid key exchange | X25519 + ML-KEM-768, used by default in TLS 1.3 |
+| Passwords | Argon2id by default, scrypt and bcrypt for verification of migrated hashes |
+| Randomness | `crypto.random`, from the operating system's secure source |
+| Certificates | X.509 parsing and chain validation, PEM and DER |
+
+- **Safe by construction.** The API takes and returns typed keys, nonces and tags, not byte arrays: a 256-bit AES key cannot be passed where an Ed25519 key is expected. Nonces for AEAD are generated by default. Comparing secrets is constant-time, and secret types are `@Hidden` and wiped when freed.
+- **No obsolete algorithms by default.** MD5, SHA-1, DES, RC4 and unauthenticated modes are absent from `crypto`. They exist only in `crypto.legacy`, for reading old data and migrated code, and every use draws a lint.
+- **Post-quantum by default where it matters.** TLS negotiates the hybrid X25519 + ML-KEM exchange first. `crypto.sign` and `crypto.seal` take an algorithm parameter whose default can move to post-quantum algorithms in a new edition without changing call sites.
+- **On WebAssembly**, the same library is compiled into the module and draws entropy from the host, so the same algorithms are available in the browser and at the edge.
+- **FIPS mode.** `[crypto] fips = true` in `dovy.toml` restricts the module to validated algorithms and the validated build of the library.
+
+## 17.9 Stability
+
+Every public API carries a stability level: stable, `@Experimental`, or `@Deprecated`. Stable APIs change only with a new edition. The standard library follows the same visibility and documentation rules as user code and is written almost entirely in Dovy.

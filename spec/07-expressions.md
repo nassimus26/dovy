@@ -1,0 +1,158 @@
+# 7. Expressions and operators
+
+[Back to the index](../SPEC.md)
+
+Everything in this chapter is **Locked**.
+
+## 7.1 Everything useful is an expression
+
+Blocks, `if` and `match` produce values. Assignment, loops and declarations are statements and produce nothing.
+
+```dovy
+let fee = if premium then 0 else 5
+
+let size = {
+    let base = width * height
+    base + margin * 2            // the value of the block
+}
+```
+
+## 7.2 Precedence
+
+From tightest to loosest. Operators on one level associate left to right unless noted.
+
+| Level | Operators | Notes |
+|---|---|---|
+| 1 | `.` `?.` `()` `[]` `?[]` postfix `?` | Access, call, index, propagation |
+| 2 | `??` | Right-associative. **Locked: binds tighter than arithmetic** |
+| 3 | `**` | Right-associative. Its right operand may start with a unary `-` |
+| 4 | unary `-` `~` | |
+| 5 | `as` `as?` | |
+| 6 | `*` `/` `%` `@` `<<` `>>` `&` | |
+| 7 | `+` `-` `\|` `^` | |
+| 8 | `..` `..<` | Not associative |
+| 9 | `<` `<=` `>` `>=` `in` `not in` `is` `is not` | Not associative |
+| 10 | `==` `!=` `===` `!==` | Not associative |
+| 11 | `not` | |
+| 12 | `and` | |
+| 13 | `or` | |
+
+- The level of `??` is the deliberate difference from C#, Swift and Kotlin. There, `a ?? "x" + m` silently drops `m` when `a` is not null. In Dovy it means `(a ?? "x") + m`. It also binds tighter than unary minus, so `-a ?? 0` means `-(a ?? 0)`.
+- `-x ** 2` means `-(x ** 2)`, as in mathematics.
+- Bitwise operators bind tighter than comparison, so `flags & MASK == 0` means `(flags & MASK) == 0`. C gets this wrong.
+- `a < b < c` and `a == b == c` are compile errors; write `a < b and b < c`.
+
+## 7.3 Arithmetic
+
+`+ - * / %` work on numbers of the same type. Mixed types need a conversion: `f64(count) * rate`. Overflow, division and remainder are specified in [chapter 2](02-types.md#22-primitive-types). `+` also concatenates strings and lists. `**` is power and `@` is the matrix product. All of them can be given to user types through operator traits ([chapter 2](02-types.md#operator-traits)).
+
+## 7.4 Comparison, equality and identity
+
+| Operator | Meaning | Requires |
+|---|---|---|
+| `==` `!=` | Structural equality | `Eq` |
+| `===` `!==` | Same object | A class type |
+| `<` `<=` `>` `>=` | Ordering | `Ord` |
+
+`==` between unrelated types is a compile error. Numeric array types may define these operators element-wise instead, through `Equal` and `Compare` ([chapter 14](14-numerics-and-ai.md)).
+
+## 7.5 Logic
+
+`and`, `or` and `not` work on `Bool` only and short-circuit. There is no truthiness: `if list` is an error; write `if not list.isEmpty`.
+
+## 7.6 Bitwise
+
+`&`, `|`, `^`, `~`, `<<`, `>>` work on integers. `>>` is arithmetic on signed types and logical on unsigned types. A shift by more than the width fails.
+
+## 7.7 Null and error operators *(Locked)*
+
+| Form | Meaning |
+|---|---|
+| `a ?? b` | `a` if it is not null and not an `Err`, otherwise `b` |
+| `a?.m()` | Call `m` if `a` is not null, otherwise null |
+| `a?[i]` | Element `i`, or null if `a` is null, the index is out of range or the key is absent |
+| `a?` | The value of `a`, or leave the function with the null or the `Err` |
+| `a ??= b` | Assign `b` to `a` if `a` is null |
+
+Details are in [chapter 9](09-errors.md).
+
+## 7.8 Ranges
+
+```dovy
+1..10          // 1 to 10 inclusive
+0..<n          // 0 to n-1
+(0..<100).step(10)
+'a'..'z'
+x in 1..10
+2..            // from 2, no upper bound
+..<5           // up to 4, no lower bound
+..             // everything; used as an index
+```
+
+A range is a value of type `Range<T>`. It is iterable when `T` is an integer or a `Char` and it has a lower bound. Open-ended ranges are used for slicing and in patterns.
+
+## 7.9 Membership
+
+`x in c` and `x not in c` work on any type implementing `Contains<T>`: ranges, lists, sets, map keys and strings.
+
+## 7.10 Indexing and slicing
+
+```dovy
+list[0]                // fails if out of range
+list?[0]               // T?, null if out of range
+map["key"]             // V?, null if absent
+list[2..5]             // a List sharing storage, copied on write
+list[2..]              // from index 2 to the end
+list[..<3]             // the first three
+matrix[i, j]           // several indices form a tuple
+tensor[0..<3, .., 2]   // `..` alone is the whole axis
+```
+
+On `List`, negative indices do not count from the end; `first`, `last`, `dropFirst(n)` and `dropLast(n)` say it in words. A numeric library is free to give negative indices that meaning in its own `Index` implementation.
+
+## 7.11 Calls and member access
+
+```dovy
+connect("db", timeout = 2s)       // positional, then named
+Point(1, 2)                       // construction is a call
+list.map { it * 2 }               // trailing lambda
+Color.BLACK                       // static member
+user?.address?.city               // safe chain
+```
+
+Arguments are evaluated left to right, in the order written.
+
+## 7.12 Type tests and casts
+
+`x is T`, `x is not T`, `x as T`, `x as? T`; see [chapter 2](02-types.md#216-type-tests-and-casts). `is` also takes a pattern: `if result is Ok(v) { use(v) }`.
+
+## 7.13 Assignment
+
+Assignment is a statement. `a = b = c` and `if (x = y)` do not compile.
+
+```dovy
+x = 1
+x += 1                      // and -= *= /= %= &= |= ^= <<= >>=
+name ??= "anonymous"
+(a, b) = (b, a)             // destructuring assignment
+list[i] = v
+point.x = 3
+```
+
+The left side must be a `var`, a mutable field, an index expression or a property with a setter. There is no `++` or `--`.
+
+## 7.14 String interpolation
+
+`"$name"` and `"${expr}"` call `show()` on the value. `"${x:spec}"` passes a format specification:
+
+| Spec | Example | Result |
+|---|---|---|
+| `.N` | `"${3.14159:.2}"` | `3.14` |
+| `0N` | `"${7:03}"` | `007` |
+| `>N` `<N` `^N` | `"${name:>10}"` | Right, left, centre aligned in 10 columns |
+| `x` `b` `o` | `"${255:x}"` | `ff` |
+| `,` | `"${1234567:,}"` | `1,234,567` |
+
+## 7.15 Evaluation order
+
+Operands, arguments and initializers are evaluated left to right. `and`, `or`, `??` and `?.` evaluate their right side only when needed. There is no undefined order of evaluation.

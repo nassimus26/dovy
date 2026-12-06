@@ -1,0 +1,201 @@
+# 3. Bindings and functions
+
+[Back to the index](../SPEC.md)
+
+Everything in this chapter is **Locked**.
+
+## 3.1 Local bindings
+
+```dovy
+let name = "Ada"                 // immutable
+var count = 0                    // mutable
+let ratio: f32 = 0.5             // explicit type
+let (x, y) = point               // destructuring a value or a tuple
+let Point(px, py) = point        // the same, naming the type
+let _ = compute()                // discard the result on purpose
+```
+
+- `let` cannot be reassigned. `var` can.
+- A `let` may be declared without a value and assigned later, if the compiler can prove it is assigned exactly once before every use:
+
+```dovy
+let label: String
+if score > 90 { label = "A" } else { label = "B" }
+```
+
+- Destructuring assignment works on existing variables: `(a, b) = (b, a + b)`.
+- A binding may shadow one from an outer scope. Declaring the same name twice in one scope is an error.
+- An unused binding is a warning. Prefix the name with `_` to silence it.
+
+## 3.2 Constants and top-level bindings
+
+```dovy
+const MAX_RETRIES = 3
+const DEFAULT_TIMEOUT = 30s
+const PRIMES = [2, 3, 5, 7, 11]
+
+let config = loadConfig()        // top-level: computed once, on first use
+```
+
+- `const` is evaluated by the compiler. Its initializer may call any function that can run at compile time ([chapter 13](13-annotations-and-comptime.md)).
+- A top-level `let` is initialized on first use, exactly once, safely from any fiber. Its type must be shareable between fibers: a value type or a `shared class`.
+- There is no top-level `var`. Global mutable state is a `shared class` instance or an `Atomic<T>` held in a top-level `let`, so every access is synchronized by construction.
+
+## 3.3 Functions
+
+```dovy
+fun area(width: f64, height: f64): f64 {
+    return width * height
+}
+
+fun area(width: f64, height: f64) = width * height       // expression body
+
+fun log(message: String) {                               // returns Unit
+    print("[log] $message")
+}
+```
+
+- The last expression of a block is its value, so `return` is needed only to leave early.
+- Parameters are immutable inside the function.
+- Parameter types are always written. The return type may be omitted only with an expression body.
+- Functions may be declared at the top level, inside types, and inside other functions.
+- Recursion is allowed. Tail calls are optimized in release builds but not guaranteed.
+
+## 3.4 Parameters and arguments
+
+### Default and named arguments
+
+```dovy
+fun connect(host: String, port: Int = 5432, timeout: Duration = 5s, tls: Bool = true): Connection
+
+connect("db")
+connect("db", 6432)
+connect("db", timeout = 2s)
+connect(host = "db", tls = false)
+```
+
+- Any parameter may be passed by name.
+- Positional arguments come first. After the first named argument, the rest are named.
+- A default value is an expression evaluated at each call. It may refer to earlier parameters.
+
+This replaces builders and most overloads.
+
+### Variable arguments
+
+```dovy
+fun sum(numbers: Int...): Int = numbers.sum()
+
+sum(1, 2, 3)
+sum(...list)            // spread a list
+```
+
+The last parameter may be variadic. Inside the function it is a `List<T>`.
+
+### `inout` parameters
+
+```dovy
+fun normalize(p: inout Point) {
+    let len = p.length
+    p.x /= len
+    p.y /= len
+}
+
+var v = Point(3, 4)
+normalize(&v)
+```
+
+An `inout` parameter lets a function mutate the caller's value. The call site marks it with `&`, so mutation is always visible where it happens. The argument must be a `var`. The same variable cannot be passed to two `inout` parameters of one call.
+
+### Lazy parameters
+
+```dovy
+fun debug(message: lazy String) {
+    if level <= Debug then write(message)
+}
+
+debug("state: ${expensiveDump()}")     // expensiveDump runs only if debug logging is on
+```
+
+A `lazy` parameter receives its argument unevaluated. The argument is evaluated the first time the parameter is read, and at most once. The call site looks like any other call. This is how `require`, `assert` messages, `??`-like helpers and the logging functions avoid work that is not needed. A `lazy` parameter cannot be `inout` or variadic.
+
+### Function-typed parameters and trailing lambdas
+
+```dovy
+fun retry<T>(times: Int, delay: Duration = 1s, action: () -> T): T
+
+let page = retry(3) { fetch(url) }
+```
+
+When the last parameter is a function, the lambda may be written after the parentheses. If it is the only argument, the parentheses may be omitted: `users.filter { it.active }`.
+
+## 3.5 Overloading
+
+Two functions in the same scope cannot share a name ([Q13](open-questions.md)). Default and named arguments, generics and traits cover the uses of overloading, and one name always means one function, which keeps type inference fast and error messages short.
+
+The same method name on different types, and the same extension function name on different receiver types, are not overloads and are allowed.
+
+## 3.6 Lambdas
+
+```dovy
+let double = { x: Int -> x * 2 }
+let add: (Int, Int) -> Int = { a, b -> a + b }
+
+users.filter { it.active }                       // `it` is the single implicit parameter
+users.sortedBy { u -> u.name }
+orders.fold(0) { total, o -> total + o.price }
+```
+
+- A lambda is `{ parameters -> body }`. Parameter types are inferred when the expected type is known.
+- A lambda with one parameter may omit it and use `it`.
+- A parameter may be a pattern: `map.forEach { (key, value) -> ... }`, `points.map { Point(x, y) -> x + y }`.
+- The value of a lambda is its last expression.
+- `return` inside a lambda returns from the lambda, not from the enclosing function.
+- In the head of `if`, `while`, `for` and `match`, a trailing lambda must be inside the parentheses, so the parser can tell it from the body.
+
+## 3.7 Closures
+
+A lambda or local function may use bindings from the enclosing scope.
+
+- A captured `let` is captured by value: a copy for value types, the reference for classes.
+- A captured `var` is shared with the enclosing scope, so a `forEach { sum += it.price }` can add to a `var sum` declared before it ([Q18](open-questions.md)). The compiler places the variable on the heap only if the closure outlives the scope.
+- An `async` block cannot capture a `var`. This would be a data race, and the compiler rejects it. Copy it into a `let` first.
+- A closure that captures a non-shared class instance cannot be sent to another fiber.
+
+## 3.8 Extension functions
+
+```dovy
+fun String.shout() = upper() + "!"
+fun <T> List<T>.second(): T? = self?[1]
+
+"hello".shout()
+```
+
+- An extension function adds a method to an existing type without modifying it. Inside, `self` is the receiver and its visible members are in scope.
+- It is resolved statically from the declared type of the receiver. It cannot be overridden and it cannot access private members.
+- A member of the type always wins over an extension of the same name.
+- An extension is visible where it is imported, like any other function.
+
+Extension properties use the same form: `get String.isBlank = trim().isEmpty`.
+
+Two extensions on every type are in the prelude:
+
+```dovy
+let user = repo.find(id)?.also { log.info("loaded ${it.name}") }   // runs the block, returns the receiver
+let label = user?.run { "${it.name} <${it.email}>" } ?? "guest"     // returns the block's result
+```
+
+## 3.9 Program entry
+
+```dovy
+fun main() {
+    print("Hello")
+}
+
+fun main(args: List<String>): Result<Unit> {
+    let path = args?[0] ?? return Err(UsageError("missing file"))
+    process(path)?
+    Ok(Unit)
+}
+```
+
+A program starts at `fun main` in `src/main.dovy`. It may take the command-line arguments and may return `Result<Unit>` or `Int`. An `Err` prints the error and exits with status 1.

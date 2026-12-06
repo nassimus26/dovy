@@ -1,0 +1,137 @@
+# 18. Tooling
+
+[Back to the index](../SPEC.md)
+
+One tool for everything is **Locked**. The details are **Locked** as well.
+
+## 18.1 The `dovy` command
+
+| Command | Does |
+|---|---|
+| `dovy new <name>` | Create a project. `--template` picks a starting point: `app` (the default), `lib`, `web`, `cli`, `wasm-web`, `python`, `c` |
+| `dovy init` | Turn the current directory into a project |
+| `dovy task <name>` | Run a task declared under `[tasks]` in `dovy.toml`, such as `dev = "run --watch"` or `seed = "run --bin seed"` |
+| `dovy db new` / `migrate` / `status` | Manage database migrations; [chapter 24](24-conveniences.md#246-databases) |
+| `dovy outdated` | List dependencies with newer versions |
+| `dovy upgrade` | Update the `dovy` tool itself |
+| `dovy run` | Build and run. `dovy run script.dovy` runs a single file |
+| `dovy build` | Build. `--release` for an optimized binary, `--target` to cross-compile |
+| `dovy check` | Type-check without generating code; the fastest feedback |
+| `dovy test` | Run tests; [chapter 19](19-testing.md) |
+| `dovy bench` | Run benchmarks |
+| `dovy fmt` | Format the project |
+| `dovy lint` | Run the lints; `--fix` applies the automatic fixes |
+| `dovy fix` | Apply compiler suggestions; `--edition` migrates to the next edition |
+| `dovy doc` | Generate HTML documentation; `--open` to view it |
+| `dovy repl` | Interactive session |
+| `dovy add` / `remove` / `update` | Manage dependencies |
+| `dovy tree` | Show the dependency graph |
+| `dovy audit` | Check dependencies against known vulnerabilities |
+| `dovy publish` | Publish a package to the registry |
+| `dovy migrate` | Translate a Java, Python or PHP project; [chapter 16](16-migration.md) |
+| `dovy bind` | Generate bindings for a C, C++ or Rust library; [chapter 15](15-interop.md) |
+| `dovy profile` | Run under the CPU or memory profiler |
+| `dovy lsp` / `dovy dap` | Language server and debug adapter, started by editors |
+| `dovy clean` | Remove build output |
+| `dovy explain E0412` | Explain an error code with an example |
+
+The tool is one static binary with no dependencies. It contains the compiler, both backends, the formatter, the test runner, the language server and the package manager.
+
+## 18.2 Diagnostics
+
+```
+error[E0412]: this value may be null
+  --> src/orders/pricing.dovy:42:17
+   |
+41 |     let user = repo.find(id)
+   |                ------------- `find` returns `User?`
+42 |     let name = user.name
+   |                 ^^^^ `user` is `User?` here
+   |
+help: handle the missing case
+   |
+42 |     let name = user?.name ?? "unknown"
+   |
+```
+
+- Every error has a code, a primary location, the related locations that explain it, and a suggested fix when one exists.
+- The compiler reports as many independent errors as it can in one run.
+- A misspelled name gets a "did you mean" suggestion, from the names in scope and from importable packages, with the import to add.
+- Suggestions are machine-applicable: `dovy fix` and the editor apply them.
+- Output is available as JSON for other tools.
+
+## 18.3 Formatter
+
+`dovy fmt` has one style and no options. It sorts imports, uses four-space indentation, a 100-column limit and trailing commas in multi-line lists. Formatting never changes meaning, and formatted code formats to itself. Projects do not debate style.
+
+## 18.4 Lints
+
+| Level | Meaning | Examples |
+|---|---|---|
+| Error | Rejected by the compiler | Unused `Result`, unreachable `match` arm on an enum |
+| Warning | Reported by every build | Unused binding or import, `dyn` in a non-migrated package, deprecated API |
+| Suggestion | Reported by `dovy lint` | `class` that could be a `value`, `open class` that could be a trait, large value copied in a loop, possible reference cycle, tuple with more than three elements |
+
+A lint is silenced with `@Suppress("name")` on a declaration, or configured for the project in `dovy.toml`. `dovy lint --deny warnings` is the usual setting for continuous integration.
+
+## 18.5 Editor support
+
+`dovy lsp` implements the Language Server Protocol, so one implementation serves VS Code, IntelliJ, Neovim, Zed and the rest.
+
+| Feature | |
+|---|---|
+| Completion | Members, imports, named arguments, `match` arms, annotation arguments |
+| Navigation | Definition, implementations of a trait, references, call hierarchy, type hierarchy |
+| Information | Types on hover, inferred types and parameter names inline, documentation |
+| Editing | Rename, extract function or variable, inline, change signature, convert `class` to `value` |
+| Diagnostics | Errors and lints as you type, with quick fixes |
+| Generated code | Show what `@Derive` and other annotations produced |
+| Migration | Show the original Java, Python or PHP for a migrated declaration |
+
+The language server uses the same incremental queries as the compiler, so it never disagrees with a build.
+
+## 18.6 Documentation
+
+```dovy
+/// Returns the price of `order` including tax.
+///
+/// Fails if the order has no lines.
+///
+/// ```dovy
+/// let total = price(order, taxRate = 0.2)
+/// assert total > order.subtotal
+/// ```
+pub fun price(order: Order, taxRate: f64): Money
+```
+
+`dovy doc` generates searchable HTML from `///` comments for every public declaration, with cross-links, source links and the trait implementations of each type. Code blocks in documentation are compiled and run by `dovy test`, so examples cannot go stale. A public declaration without documentation is a lint in library packages.
+
+## 18.7 REPL and scripts
+
+- `dovy repl` evaluates expressions and declarations interactively, with completion and type display, using the Cranelift JIT. It can load the current project.
+- A single file with a `main` function, or with top-level statements when run as a script, runs with `dovy run file.dovy`. A first line `#!/usr/bin/env dovy run` makes it executable. A script may declare dependencies in a leading comment block.
+- `dovy run --watch` rebuilds and restarts on change. Where possible it replaces changed functions in the running process without restarting.
+
+## 18.8 Code from schemas
+
+Interface descriptions are imported like packages, and the compiler generates typed code from them at build time. Nothing generated is checked in.
+
+```dovy
+import proto "proto/orders.proto"            // messages as values, services as traits, gRPC clients and servers
+import openapi "api/payments.yaml" as pay    // a typed HTTP client, or controller traits to implement
+import sql "migrations/"                     // the schema used to check queries
+```
+
+## 18.9 Profiling
+
+`dovy profile cpu` samples stacks, attributed to fibers and to source lines, and writes a flame graph. `dovy profile memory` records allocations by site and reports live objects, reference-count traffic and cycle-collector work. `dovy profile tasks` shows how long fibers waited and on what.
+
+## 18.10 Build cache
+
+Compilation results are cached by content hash, per function where possible. The cache is shared between projects on one machine and can be shared across a team through a remote store. A clean checkout of an already-built commit builds from cache.
+
+## 18.11 Supply-chain safety
+
+- `dovy.lock` records a checksum for every dependency; a mismatch fails the build.
+- Compile-time code cannot reach the network or the file system outside the project ([chapter 13](13-annotations-and-comptime.md)), so building a dependency cannot run arbitrary actions.
+- `dovy audit` reports dependencies with known vulnerabilities, and uses of `unsafe` and foreign code in the dependency tree.

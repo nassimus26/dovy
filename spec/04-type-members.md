@@ -1,0 +1,338 @@
+# 4. Type members
+
+[Back to the index](../SPEC.md)
+
+This chapter covers what goes inside `value`, `class`, `enum` and `trait` declarations: fields, construction, methods, properties, static members and nested types. Everything here is **Locked**.
+
+## 4.1 Fields
+
+### Header fields
+
+```dovy
+value Money(amount: Decimal, currency: String = "EUR")
+
+class User(id: Int, var name: String, var email: String? = null)
+```
+
+The parameters in the header are the fields, and the header is the constructor. A header field may have a default value.
+
+| In a | Written | Meaning |
+|---|---|---|
+| `value` | `x: T` | Mutable when the binding holding the value is `var` |
+| `class` | `x: T` | Immutable |
+| `class` | `var x: T` | Mutable |
+
+### Body fields
+
+A class may declare more fields in its body, each with an initializer:
+
+```dovy
+class Cache(capacity: Int) {
+    private var entries: Map<String, Entry> = [:]
+    let createdAt = Instant.now()
+    lazy let index = buildIndex()           // computed on first access
+    weak var owner: Session? = null         // does not keep the session alive
+}
+```
+
+- A value type declares all its fields in the header, so that its layout and its generated `copy` and equality are visible in one place.
+- `lazy let` runs its initializer on first access and stores the result.
+- `weak var` holds a reference that does not count. It reads as null once the object is gone. Its type must be a nullable class type.
+
+## 4.2 Construction
+
+```dovy
+let m = Money(Decimal("9.99"))
+let u = User(id = 1, name = "Ada")
+```
+
+There is no `new`. Arguments follow the rules of function calls, including names and defaults.
+
+### Validation and setup
+
+```dovy
+value Percent(raw: Int) {
+    init {
+        require(raw in 0..100, "percent out of range: $raw")
+    }
+}
+```
+
+`init` blocks run after the header fields are set, in the order written. A failed `require` fails construction.
+
+### Alternative constructors
+
+There is one constructor per type. Other ways of building an instance are static functions with a name that says what they do:
+
+```dovy
+value Point(x: f64, y: f64) {
+    static fun origin() = Point(0, 0)
+    static fun polar(radius: f64, angle: f64) = Point(radius * cos(angle), radius * sin(angle))
+}
+
+let p = Point.polar(1, PI / 2)
+```
+
+### Restricting construction
+
+```dovy
+value Email private (raw: String) {
+    static fun parse(text: String): Email? =
+        if text.contains("@") then Email(text) else null
+}
+```
+
+A visibility modifier before the header applies to the constructor. Here an `Email` can be created only through `parse`.
+
+### Order of construction
+
+1. Parent state, if the type has a stateful trait or a superclass ([chapter 5](05-traits-and-inheritance.md)).
+2. Header fields.
+3. Body fields and `init` blocks, top to bottom.
+
+Until step 3 is finished, the object cannot be passed anywhere and no overridable method can be called on it. The compiler enforces this, which removes the classic bug where an overridden method runs on a half-built object.
+
+## 4.3 Methods
+
+```dovy
+class Account(id: Int, var balance: Money) {
+    fun deposit(amount: Money) {
+        balance += amount                  // fields are in scope; self.balance also works
+    }
+}
+
+value Vec(x: f64, y: f64) {
+    fun dot(other: Vec) = x * other.x + y * other.y
+
+    mut fun normalize() {
+        let len = sqrt(dot(self))
+        x /= len
+        y /= len
+    }
+}
+```
+
+- `self` is implicit. Members are used by name; write `self.x` only to disambiguate from a local.
+- A method of a value that changes it is declared `mut fun`, and can be called only on a `var`. The call site needs no marker: `v.normalize()`.
+- Methods of a class may change `var` fields freely.
+
+## 4.4 Properties
+
+```dovy
+value Rect(width: f64, height: f64) {
+    get area = width * height
+    get isSquare = width == height
+}
+
+class Thermostat(var celsius: f64) {
+    get fahrenheit = celsius * 9 / 5 + 32
+    set fahrenheit(f) {
+        celsius = (f - 32) * 5 / 9
+    }
+}
+
+let t = Thermostat(20)
+t.fahrenheit = 86         // calls the setter
+print(t.celsius)          // 30
+```
+
+- `get name = expr` declares a computed property, read as `x.name` with no parentheses. A longer body uses a block: `get name: T { ... }`.
+- `set name(v) { ... }` makes it assignable.
+- A property is computed on every access. Use `lazy let` to compute once.
+- From outside, a property and a field look the same, so a field can later become a property without changing callers.
+
+### No getters and setters
+
+Dovy has no getter and setter methods and no annotations that generate them. A field is read and written directly, and every need that accessors usually serve has a shorter form:
+
+| Need | Written |
+|---|---|
+| Readable everywhere, writable only inside the type | `pub(read) var balance: Money` ([chapter 6](06-visibility.md)) |
+| Readable everywhere, never reassigned | `pub let id: Int`, or a header field without `var` |
+| A value derived from other fields | `get area = width * height` |
+| Checking or reacting to every write | A guard on the stored field, below |
+| Computing once, on first use | `lazy let` |
+
+A `set` block whose name is a stored field guards that field. Inside it, `field` is the storage:
+
+```dovy
+class Person(name: String, var age: Int) {
+    set age(v) {
+        require(v in 0..150, "age out of range: $v")
+        field = v
+    }
+}
+
+let p = Person("Ada", 36)
+p.age = 37                // runs the guard
+```
+
+The guard runs on every write, including the value passed to the constructor. Callers still write `p.age = 37`, so a guard can be added later without changing them.
+
+A method with no parameters keeps its parentheses. The convention: a property for something that is cheap and has no side effects, a method for anything else.
+
+## 4.5 Static members
+
+```dovy
+value Color(r: u8, g: u8, b: u8) {
+    static const BLACK = Color(0, 0, 0)
+    static let palette = loadPalette()         // initialized on first use
+    static fun hex(code: String): Color? { ... }
+}
+
+Color.BLACK
+Color.hex("#ff8800")
+```
+
+`static` members belong to the type, not to an instance. `static let` follows the rules of top-level `let`. There are no companion objects and no static initializer blocks.
+
+## 4.6 Nested types
+
+```dovy
+class Parser(source: String) {
+    enum Token { Number(Int), Plus, Minus, End }
+    private value Position(line: Int, column: Int)
+}
+
+let t: Parser.Token = Plus
+```
+
+A type declared inside another is namespaced by it. It has no hidden reference to an instance of the outer type; if it needs one, it takes it as a field.
+
+## 4.7 Extending a type
+
+```dovy
+extend Point : Show {
+    fun show() = "($x, $y)"
+}
+
+extend List<Int> {
+    fun mean() = if isEmpty then 0.0 else f64(sum()) / f64(count)
+}
+```
+
+`extend` adds methods, properties, static members and trait implementations to an existing type, including types from other packages and built-in types. It cannot add fields and cannot see private members.
+
+To keep behaviour predictable, a trait can be implemented for a type only in the package that declares the trait, the package that declares the type, or a package that declares one of the trait's type arguments. The last case is what lets a matrix library write `extend f64 : Mul<Matrix, Matrix>`, so that `2.0 * m` works.
+
+## 4.8 Generated members
+
+| Member | `value` | `enum` | `class` |
+|---|---|---|---|
+| `==`, `!=` (`Eq`) | Generated | Generated | With `@Data` or `@Derive(Eq, Hash)`, by `@Key` fields if any; or written by hand |
+| `hash()` (`Hash`) | Generated | Generated | Always together with `Eq`, over the same fields |
+| `show()` (`Show`) | Generated: `Point(x=1, y=2)` | Generated | Generated: type name and identity. With `@Data`: `Customer(id=1, name=Ada)` |
+| `copy(field = ...)` | Generated | | With `@Data` |
+| Destructuring `let Point(x, y) = p` | Generated | In patterns | With `@Data` |
+| `T.default()` (`Default`) | With `@Derive(Default)` | | With `@Derive(Default)` |
+| `T.builder()` | With `@Builder` | | With `@Builder` |
+| Ordering (`Ord`) | With `@Derive(Ord)` | With `@Derive(Ord)` | Only if implemented |
+
+Any generated member can be replaced by writing it.
+
+### Data classes: `@Data`
+
+A class keeps its identity and can be shared and mutated in place, but often it should still compare, hash and print by content. `@Data` gives a class everything a value type gets for free:
+
+```dovy
+@Data
+class Customer(id: Int, var name: String, @Hidden var password: String)
+
+let a = Customer(1, "Ada", "s3cret")
+let b = a.copy(name = "Grace")     // a new object
+a == Customer(1, "Ada", "s3cret")  // true: compared by content
+a === b                            // false: identity still exists
+print(a)                           // Customer(id=1, name=Ada)
+let Customer(id, name, _) = a
+```
+
+- `@Data` generates `Eq`, `Hash`, `Show`, `copy` and destructuring from the header fields. Body fields are not included.
+- On a `value` it is redundant, and a lint says so.
+- Hashing reads `var` fields, so a lint warns when a `@Data` class with `var` fields is used as a map key or set element.
+
+### Equality and hashing for identity classes
+
+An entity, such as a customer or an order, has an identity that outlives changes to its other fields. Two objects are the same entity when their keys match. `@Key` says which fields those are:
+
+```dovy
+@Derive(Eq, Hash)
+class Order(@Key id: OrderId, var status: Status, var lines: List<Line>)
+
+let a = Order(OrderId(7), Pending, [])
+let b = Order(OrderId(7), Shipped, lines)
+a == b              // true: same key
+a === b             // false: two objects
+let seen: Set<Order> = [a, b]   // one element
+```
+
+- `@Derive(Eq, Hash)` on a class compares and hashes the header fields. When any field is marked `@Key`, only the `@Key` fields count. Several fields may be marked, forming a composite key.
+- `Eq` and `Hash` always use the same fields, so equal objects always have equal hashes. Deriving `Eq` derives `Hash` with it, and writing `==` by hand without writing `hash()` is a compile error.
+- `@Key` works the same under `@Data`: `show()` and `copy` still cover every field, while `==` and `hash()` use the keys.
+- A `@Key` field should not change. A lint reports `var` on a `@Key` field.
+- Without `Eq`, `==` on a class is a compile error. `===` always compares identity.
+
+### Controlling `show()`
+
+- `@Hidden` on a field leaves it out of the generated `show()`, so passwords, tokens and keys never reach logs. The debugger still shows the field.
+- For any other format, write `show()` yourself.
+
+### Builders: `@Builder`
+
+Named and default arguments cover most construction in one call. When an instance is assembled over several steps, `@Builder` generates a builder:
+
+```dovy
+@Builder
+pub value HttpRequest(
+    url: String,
+    method: Method = Get,
+    headers: Map<String, String> = [:],
+    timeout: Duration = 30s,
+)
+
+var b = HttpRequest.builder().url("https://example.com/api")
+if slow then b = b.timeout(2min)
+let request = b.build()?            // Err(MissingField("url")) if url was never set
+```
+
+- The builder is a value type, `HttpRequest.Builder`, with one method per header field. Each returns an updated builder, so a partly filled builder can be kept and reused as a template.
+- `build()` returns `Result<T, BuildError>`. It reports header fields that have no default and were never set, then calls the constructor, so `init` blocks and field guards still run.
+- `@Builder` works on values and classes, and respects the constructor's visibility.
+
+### Constructors without arguments
+
+The header is the only constructor, so there is no annotation for constructors:
+
+| Need | Written |
+|---|---|
+| All fields as arguments | The header: `User(id = 1, name = "Ada")` |
+| No arguments | Give every header field a default; then `User()` works |
+| No arguments, without writing defaults | `@Derive(Default)`: `User.default()` uses each field's header default, or else its type's `Default` (`0`, `""`, empty collections, `null` for `T?`). It does not compile if a field's type has no `Default` |
+| Some required, some optional | Defaults on the optional fields only |
+| Other named ways to build | `static fun` ([4.2](#42-construction)) |
+
+## 4.9 Operators on your own types
+
+```dovy
+value Vec(x: f64, y: f64) : Add, Sub, Neg, Mul<f64, Vec> {
+    fun add(other: Vec) = Vec(x + other.x, y + other.y)
+    fun sub(other: Vec) = Vec(x - other.x, y - other.y)
+    fun neg() = Vec(-x, -y)
+    fun mul(k: f64) = Vec(x * k, y * k)
+}
+
+extend f64 : Mul<Vec, Vec> {
+    fun mul(v: Vec) = v * self                      // scalar on the left
+}
+
+class Matrix(rows: Int, cols: Int) : MatMul, Index<(Int, Int), f64>, IndexSet<(Int, Int), f64> {
+    fun matmul(other: Matrix): Matrix { ... }
+    fun get(at: (Int, Int)): f64 { ... }
+    fun set(at: (Int, Int), v: f64) { ... }
+}
+
+let v = -Vec(1, 2) + 2.0 * Vec(3, 4)
+let c = a @ b
+c[0, 1] = 3.5
+```
+
+A type gets operators by implementing the operator traits listed in [chapter 2](02-types.md#operator-traits). There are no user-defined operator symbols, and precedence cannot be changed. [Chapter 14](14-numerics-and-ai.md) covers numeric code in depth.

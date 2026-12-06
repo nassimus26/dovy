@@ -1,0 +1,56 @@
+# Decision log
+
+[Back to the index](../SPEC.md)
+
+Decisions made by the project owner. Since Draft 0.3, every decision in the specification is Locked: nothing is Proposed or Open.
+
+| Date | Decision | Chapter |
+|---|---|---|
+| 2026-12-06 | The language is named Dovy; command `dovy`, extension `.dovy` | [1](01-lexical.md) |
+| 2026-12-06 | The language is object-oriented and functional, general purpose, with web and AI as lead domains | [Index](../SPEC.md) |
+| 2026-12-06 | Both `value` and `class` exist, with no default kind; the developer chooses | [2](02-types.md) |
+| 2026-12-06 | Values are stored inline, guaranteed, with mutable value semantics | [2](02-types.md), [10](10-memory.md) |
+| 2026-12-06 | Null operators `??`, `??=`, `?.`, `?[]`; `??` binds tighter than arithmetic | [7](07-expressions.md), [9](09-errors.md) |
+| 2026-12-06 | Readability and conciseness are the first goal | [Index](../SPEC.md) |
+| 2026-12-06 | Lightweight fibers, with `async`/`await`, and no function colouring | [11](11-concurrency.md) |
+| 2026-12-06 | Debugging support is part of the first release | [20](20-debugging.md) |
+| 2026-12-06 | Automatic, verified migration from existing languages; the source languages and their order are in chapter 16 | [16](16-migration.md) |
+| 2026-12-06 | Easy bindings to libraries written in other languages; the list is in chapter 15 | [15](15-interop.md) |
+| 2026-12-06 | The compiler is written in Rust; Cranelift for dev builds, LLVM for release builds | [21](21-implementation.md) |
+| 2026-12-06 | Interfaces and abstract classes are merged into one construct, `trait` | [5](05-traits-and-inheritance.md) |
+| 2026-12-06 | Operator overloading is included; the language must suit mathematics and AI, and existing numeric libraries must be easy to wrap | [14](14-numerics-and-ai.md) |
+| 2026-12-06 | The specification covers a complete modern language and is organized as many files | [Index](../SPEC.md) |
+| 2026-12-06 | Programs compile directly to native code for each platform. No bytecode and no virtual machine | [23](23-targets-and-execution.md), [F1](design-foundations.md) |
+| 2026-12-06 | WebAssembly is a supported build target | [23](23-targets-and-execution.md), [F3](design-foundations.md) |
+| 2026-12-06 | Foundational choices are made explicitly at design level and recorded with their alternatives | [Design foundations](design-foundations.md) |
+| 2026-12-06 | Memory is managed by compile-time-optimized reference counting, with a backup collector for cycles. No tracing garbage collector and no borrow checker | [10](10-memory.md), [F8](design-foundations.md) |
+| 2026-12-06 | Native builds for every major operating system (macOS, Linux and Windows, on x64 and arm64) and the WebAssembly build (`wasm32-wasi`, `wasm32-web`) are required: all are tier 1 | [23](23-targets-and-execution.md) |
+| 2026-12-06 | Every foundation that was Proposed (F2, F4, F5, F7, F12, F13, F16, F18, F19, F22 to F26, F28 to F33, F35, F36, F39) is locked on its recommended choice | [Design foundations](design-foundations.md) |
+| 2026-12-06 | Licence: Apache-2.0 (F41). Superseded the same day by the dual licence below | [Design foundations](design-foundations.md) |
+| 2026-12-06 | Every open question (Q1 to Q23) is settled on its recommended option | [Settled questions](open-questions.md) |
+| 2026-12-06 | Every chapter's details, previously Proposed, are locked as written | All chapters |
+| 2026-12-06 | No getter or setter methods: fields are accessed directly, with `get`/`set` properties, field guards and `pub(read) var`. Visibility stays keyword-based, not name-based. `@Data`, `@Builder`, `@Hidden`, `@Key` (identity-based equality and hashing) and `@Derive(Default)` are provided natively; there is no constructor annotation, because the header is the constructor | [4](04-type-members.md), [6](06-visibility.md), [13](13-annotations-and-comptime.md) |
+| 2026-12-06 | Built-in conveniences ship with the language, resolved at compile time: validation constraints and `checked`, shared serialization annotations, typed configuration, compile-time dependency injection, HTTP controllers with generated OpenAPI and typed clients, checked SQL with migrations and repositories, caching, scheduling, resilience, observability annotations and in-process events | [24](24-conveniences.md) |
+| 2026-12-06 | Language additions: `lazy` parameters, `match` without a subject, patterns in lambda parameters, traits implemented by lambdas, `also` and `run`, `name` and `parse` on enums, `seq` blocks that may park, `check` for validation rules, `isTransient` on errors | [2](02-types.md), [3](03-bindings-and-functions.md), [5](05-traits-and-inheritance.md), [8](08-control-flow.md), [9](09-errors.md) |
+| 2026-12-06 | Tooling additions: project templates, `dovy init`, tasks, database commands, code generated from proto, OpenAPI and SQL schemas, "did you mean" suggestions; testing additions: fuzzing, time limits, tags, in-process service tests | [18](18-tooling.md), [19](19-testing.md) |
+| 2026-12-06 | Date and time are implemented natively in Dovy, not bound to platform libraries; only the clocks come from the operating system. The IANA time-zone database is embedded by default, with an option to use the system copy. `Period` is added next to `Duration` | [17](17-standard-library.md#176-time) |
+| 2026-12-06 | The standard library is native wherever behaviour must match on every target (collections, Unicode, regex, numbers, time, formats, HTTP/1.1, 2 and 3, WebSocket, database protocols, the TLS state machine); audited libraries are compiled in for cryptography, compression, BLAS and SQLite; the host provides only clocks, entropy, files, sockets and optionally time-zone data | [17](17-standard-library.md#178-what-is-written-in-dovy-and-what-is-bound) |
+| 2026-12-06 | Cryptographic primitives are never implemented by Dovy: `crypto` wraps one audited library, AWS-LC. Post-quantum ML-KEM and ML-DSA are included, hybrid X25519 + ML-KEM is the TLS default, obsolete algorithms live only in `crypto.legacy`, and a FIPS mode exists | [17](17-standard-library.md#cryptography) |
+| 2026-12-06 | Normative semantic rules added: name resolution, subtyping and least upper bounds, inference, evaluation, initialization and destruction order, a happens-before memory model with C++/Rust atomic orderings, the list of undefined behaviour in `unsafe`, C layout guarantees, IEEE 754 floating point with no fast-math by default. The grammar becomes normative, and a conformance suite is part of the specification | [25](25-semantics.md), [22](22-grammar.md) |
+| 2026-12-06 | Evolution policy: semantic versioning of the tool, an eight-week release train, editions at most every three years, a source-compatibility guarantee from 1.0, yearly long-term-support releases, a written-proposal process, and a security process | [26](26-evolution.md) |
+| 2026-12-06 | Roadmap re-estimated with the full specification in view, for one developer with Claude and for a team of four | [Roadmap](roadmap.md) |
+| 2026-12-06 | Licence: MIT or Apache-2.0 at the user's choice, plus the Dovy Runtime Library Exception: output of the compiler and of `dovy migrate` needs no attribution. Everything, the migration tool included, lives in one repository under this licence (F41, Q23) | [26](26-evolution.md#267-licence) |
+| 2026-12-06 | The project is funded by a hosted migration service: free for small projects, paid for whole code bases, and a self-hosted edition for enterprises. The service runs the same open-source `dovy migrate`; what is sold is compute, verification at scale, support and guarantees | [16](16-migration.md#1611-the-migration-service) |
+| 2026-12-06 | Explanations of design decisions do not cite Java or Python; those languages appear only where Dovy migrates from them or binds to them | All chapters |
+
+The full list of foundational decisions, with the alternatives considered, is in [design foundations](design-foundations.md). The settled questions and their options are in [settled questions](open-questions.md).
+
+## Names considered and rejected
+
+| Name | Reason |
+|---|---|
+| Selko | Already a company name |
+| Kova | Existing Kotlin libraries of that name |
+| Seda | SEDA is a well-known server concurrency architecture |
+| Rock, Rokk | Sound like the Roc language and AMD ROCm |
+| Weft, Brio, Tela | Existing languages |
