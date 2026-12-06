@@ -7,7 +7,8 @@ Every backend and every target must pass all of them (chapter 21).
   `run/NAME.out`. If `run/NAME.fail` exists, the program must fail instead:
   exit with status 70 and write exactly that text to standard error.
   Programs run with `DOVY_CHECK_LEAKS=1`, so one that ends normally must
-  have freed every heap block it made.
+  have freed every heap block it made. If `run/NAME.in` exists, it is the
+  program's standard input; otherwise the input is empty.
 - `errors/NAME.dovy` must not compile. `dovy check` must report exactly
   the diagnostics in `errors/NAME.err`.
 

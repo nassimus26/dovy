@@ -615,6 +615,9 @@ pub enum RuntimeFn {
     IsTimeout,
     /// `() -> nanos` on a clock that only goes forward.
     Now,
+    /// `(out: *String) -> Bool`: the next line of the standard input, or
+    /// 0 at its end.
+    ReadLine,
 }
 
 /// The bytes of a `shared class` instance's lock, before its fields.
@@ -671,6 +674,7 @@ impl RuntimeFn {
             RuntimeFn::TimeoutDisarm => "dovy_rt_timeout_disarm",
             RuntimeFn::IsTimeout => "dovy_rt_is_timeout",
             RuntimeFn::Now => "dovy_rt_now",
+            RuntimeFn::ReadLine => "dovy_rt_read_line",
         }
     }
 
@@ -712,6 +716,7 @@ impl RuntimeFn {
             RuntimeFn::TimeoutDisarm => (&[I64], None),
             RuntimeFn::IsTimeout => (&[Ptr, I64], Some(I8)),
             RuntimeFn::Now => (&[], Some(I64)),
+            RuntimeFn::ReadLine => (&[Ptr], Some(I8)),
         }
     }
 

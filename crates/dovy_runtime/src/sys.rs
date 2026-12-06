@@ -13,6 +13,7 @@ mod imp {
 
     unsafe extern "C" {
         fn write(fd: c_int, buf: *const c_void, count: usize) -> isize;
+        fn read(fd: c_int, buf: *mut c_void, count: usize) -> isize;
         #[link_name = "abort"]
         fn c_abort() -> !;
         #[link_name = "exit"]
@@ -47,6 +48,22 @@ mod imp {
 
     pub fn write_stdout(bytes: &[u8]) {
         write_fd(1, bytes)
+    }
+
+    /// Read from the standard input, blocking: the number of bytes read,
+    /// 0 at its end or on an error.
+    pub fn read_stdin(buf: &mut [u8]) -> usize {
+        loop {
+            // SAFETY: `buf` is a valid, writable slice.
+            let n = unsafe { read(0, buf.as_mut_ptr().cast(), buf.len()) };
+            if n >= 0 {
+                return n as usize;
+            }
+            // SAFETY: errno is thread-local and always readable.
+            if unsafe { *errno_location() } != EINTR {
+                return 0;
+            }
+        }
     }
 
     pub fn write_stderr(bytes: &[u8]) {
@@ -319,11 +336,13 @@ mod imp {
     type Handle = *mut c_void;
     const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
     const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+    const STD_INPUT_HANDLE: u32 = -10i32 as u32;
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetStdHandle(which: u32) -> Handle;
         fn WriteFile(file: Handle, buf: *const u8, len: u32, written: *mut u32, overlapped: *mut c_void) -> i32;
+        fn ReadFile(file: Handle, buf: *mut u8, len: u32, read: *mut u32, overlapped: *mut c_void) -> i32;
         fn ExitProcess(code: u32) -> !;
     }
 
@@ -353,6 +372,18 @@ mod imp {
 
     pub fn write_stdout(bytes: &[u8]) {
         write_handle(STD_OUTPUT_HANDLE, bytes)
+    }
+
+    /// Read from the standard input, blocking: the number of bytes read,
+    /// 0 at its end or on an error (a closed pipe included).
+    pub fn read_stdin(buf: &mut [u8]) -> usize {
+        // SAFETY: GetStdHandle has no preconditions.
+        let handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+        let mut n = 0u32;
+        let len = buf.len().min(u32::MAX as usize) as u32;
+        // SAFETY: `buf` is writable for `len` bytes; no overlapped I/O.
+        let ok = unsafe { ReadFile(handle, buf.as_mut_ptr(), len, &mut n, core::ptr::null_mut()) };
+        if ok == 0 { 0 } else { n as usize }
     }
 
     pub fn write_stderr(bytes: &[u8]) {
