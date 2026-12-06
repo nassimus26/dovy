@@ -28,6 +28,26 @@ fun pick(s: Shape) = match s {
     Empty -> "none"
 }
 
+// An arm the arms above already cover is an error.
+fun twice(s: Shape) = match s {
+    Circle(r) -> 1
+    Empty -> 2
+    Circle(_) -> 3
+    Rect(_, _) -> 4
+    else -> 5
+}
+
+fun after(n: Int) = match n {
+    _ -> 0
+    1 -> 1
+}
+
+// A lowercase name binds; an uppercase one must name something.
+fun kind(n: Int?) = match n {
+    null -> "none"
+    Value -> "some"
+}
+
 fun main() {
     let s = Shape(1)
     let t: Shape = Circle
