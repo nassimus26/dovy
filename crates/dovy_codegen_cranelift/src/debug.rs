@@ -3,8 +3,8 @@
 
 //! Debug information (chapter 20.1): DWARF for macOS and Linux, so `lldb`,
 //! `gdb` and `dovy dap` see Dovy functions, lines, variables and types as
-//! written in the source. Windows gets PDB from its own writer later; its
-//! objects carry no debug sections until then.
+//! written in the source. Windows objects carry CodeView instead
+//! (codeview.rs), from which the linker makes a PDB.
 //!
 //! Variables of the source live in stack slots in dev builds, so each one
 //! has a single location for the whole function: an offset from the frame
@@ -114,6 +114,9 @@ pub fn emit(
     cie: Option<CommonInformationEntry>,
 ) -> Result<(), Error> {
     let format = product.object.format();
+    if format == BinaryFormat::Coff && !program.files.is_empty() {
+        return crate::codeview::emit(product, program, funcs, compiled, triple);
+    }
     if !matches!(format, BinaryFormat::Elf | BinaryFormat::MachO) || program.files.is_empty() {
         return Ok(());
     }

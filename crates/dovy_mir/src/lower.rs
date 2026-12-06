@@ -43,6 +43,8 @@ pub fn lower(
         queue: VecDeque::new(),
         locate,
         dyn_layout: None,
+        class_ids: HashMap::new(),
+        pending_classes: Vec::new(),
         vtables: HashMap::new(),
         type_ids: HashMap::new(),
     };
@@ -59,6 +61,10 @@ pub fn lower(
     while let Some((f, targs)) = l.queue.pop_front() {
         let func = FnLower::lower(&mut l, f, &targs, package);
         l.program.functions.push(func);
+    }
+    // Classes named only in debug information get their layouts now.
+    while let Some(ty) = l.pending_classes.pop() {
+        l.layout(ty);
     }
     l.program.entry = hir.entry.map(|f| l.funcs[&(f, Vec::new())]);
     l.program
@@ -93,6 +99,10 @@ struct Lower<'a> {
     /// The layout of a trait type: the data's address, then the method
     /// table's.
     dyn_layout: Option<LayoutId>,
+    /// Layout ids given to classes before their layouts are made, so that
+    /// a class can describe a field of its own type.
+    class_ids: HashMap<Ty, LayoutId>,
+    pending_classes: Vec<Ty>,
     /// The method table of each type for each trait type.
     vtables: HashMap<(Ty, Ty), VTableId>,
     /// A number for each type stored in a trait type.
@@ -210,13 +220,39 @@ impl Lower<'_> {
             }
         }
         let size = size.next_multiple_of(align);
-        let layout = LayoutId(self.program.layouts.len() as u32);
         let class = self.hir.adt(id).kind == AdtKind::Class;
         let name = self.show(ty);
-        self.program.layouts.push(Layout { size, align, name, class, fields, variants: Vec::new() });
+        let made = Layout { size, align, name, class, fields, variants: Vec::new() };
+        let layout = match self.class_ids.get(&ty) {
+            Some(&l) => {
+                self.program.layouts[l.0 as usize] = made;
+                l
+            }
+            None => {
+                self.program.layouts.push(made);
+                LayoutId(self.program.layouts.len() as u32 - 1)
+            }
+        };
         let a = AdtLayout { layout, offsets, variants: Vec::new() };
         self.adts.insert(ty, a.clone());
         a
+    }
+
+    /// The layout id of a class, made later if it is not made yet.
+    fn class_layout_id(&mut self, ty: Ty) -> LayoutId {
+        if let Some(a) = self.adts.get(&ty) {
+            return a.layout;
+        }
+        if let Some(&l) = self.class_ids.get(&ty) {
+            return l;
+        }
+        let l = LayoutId(self.program.layouts.len() as u32);
+        let name = self.show(ty);
+        let placeholder = Layout { size: 0, align: 1, name, class: true, fields: Vec::new(), variants: Vec::new() };
+        self.program.layouts.push(placeholder);
+        self.class_ids.insert(ty, l);
+        self.pending_classes.push(ty);
+        l
     }
 
     fn layout(&mut self, ty: Ty) -> LayoutId {
@@ -400,7 +436,7 @@ impl Lower<'_> {
             Ty::Float(hir::FloatTy::F64) => DbgTy::Float { bits: 64 },
             Ty::Adt(_) | Ty::App(_) => match self.hir.adt(self.tys.adt_of(ty).unwrap().0).kind {
                 AdtKind::Value | AdtKind::Enum => DbgTy::Value(self.layout(ty)),
-                AdtKind::Class => DbgTy::Class(self.layout(ty)),
+                AdtKind::Class => DbgTy::Class(self.class_layout_id(ty)),
             },
             Ty::Dyn(_) => DbgTy::Value(self.dyn_layout()),
             Ty::Param(_) => return None,

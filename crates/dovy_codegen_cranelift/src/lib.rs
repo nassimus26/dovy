@@ -31,6 +31,7 @@ use dovy_mir::{
     Stmt, TRAP_SYMBOL, Terminator, TrapKind, UnOp,
 };
 
+mod codeview;
 mod debug;
 mod trace;
 pub use target_lexicon::Triple;
@@ -891,6 +892,25 @@ mod tests {
             let isa = target_isa(Some(&Triple::from_str(triple).unwrap())).unwrap();
             let object = compile(&hello(), isa, "hello").unwrap_or_else(|e| panic!("{triple}: {e}"));
             assert!(!object.is_empty(), "{triple}");
+        }
+    }
+
+    /// Windows objects carry CodeView symbols and types for the linker's PDB.
+    #[test]
+    fn coff_carries_codeview() {
+        use object::{Object, ObjectSection};
+        for triple in ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"] {
+            let isa = target_isa(Some(&Triple::from_str(triple).unwrap())).unwrap();
+            let bytes = compile(&hello(), isa, "hello").unwrap();
+            let file = object::File::parse(&*bytes).unwrap();
+            for name in [".debug$S", ".debug$T"] {
+                let section = file.section_by_name(name).unwrap_or_else(|| panic!("{triple}: no {name}"));
+                let data = section.data().unwrap();
+                // The CodeView C13 signature.
+                assert_eq!(&data[..4], &4u32.to_le_bytes(), "{triple} {name}");
+            }
+            let symbols = file.section_by_name(".debug$S").unwrap();
+            assert_eq!(symbols.relocations().count(), 4, "{triple}: the function's symbol and lines");
         }
     }
 
