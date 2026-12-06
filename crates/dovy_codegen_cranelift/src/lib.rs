@@ -89,6 +89,8 @@ struct Ctx {
     data_len: Vec<usize>,
     /// One read-only object per method table.
     vtables: Vec<ClDataId>,
+    /// One read-only object per type information: drop, trace, flags.
+    type_infos: Vec<ClDataId>,
     funcs: Vec<ClFuncId>,
     runtime: HashMap<&'static str, ClFuncId>,
 }
@@ -159,6 +161,7 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
         data: Vec::new(),
         data_len: Vec::new(),
         vtables: Vec::new(),
+        type_infos: Vec::new(),
         funcs: Vec::new(),
         runtime: HashMap::new(),
     };
@@ -173,6 +176,10 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
     for _ in &program.vtables {
         let id = cx.module.declare_anonymous_data(false, false).map_err(|e| err("declaring a method table")(&e))?;
         cx.vtables.push(id);
+    }
+    for _ in &program.type_infos {
+        let id = cx.module.declare_anonymous_data(false, false).map_err(|e| err("declaring type information")(&e))?;
+        cx.type_infos.push(id);
     }
 
     // Declare every function before defining any, so calls can go forward.
@@ -234,6 +241,26 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
             desc.write_function_addr((word * (first + i)) as u32, fref);
         }
         cx.module.define_data(*id, &desc).map_err(|e| err("defining a method table")(&e))?;
+    }
+    for (info, id) in program.type_infos.iter().zip(&cx.type_infos) {
+        let mut desc = DataDescription::new();
+        let mut bytes = vec![0u8; word * 3];
+        let flags = u64::from(info.cyclic);
+        let big_endian = triple.endianness().is_ok_and(|e| e == target_lexicon::Endianness::Big);
+        let at = &mut bytes[2 * word..];
+        if big_endian {
+            at.copy_from_slice(&flags.to_be_bytes()[8 - word..]);
+        } else {
+            at.copy_from_slice(&flags.to_le_bytes()[..word]);
+        }
+        desc.define(bytes.into_boxed_slice());
+        for (i, f) in [info.drop, info.trace].into_iter().enumerate() {
+            if let Some(f) = f {
+                let fref = cx.module.declare_func_in_data(cx.funcs[f.0 as usize], &mut desc);
+                desc.write_function_addr((word * i) as u32, fref);
+            }
+        }
+        cx.module.define_data(*id, &desc).map_err(|e| err("defining type information")(&e))?;
     }
     trace::define_table(&mut cx.module, program, &cx.funcs, &compiled)?;
 
@@ -494,6 +521,7 @@ impl<'c, 'b> FnGen<'c, 'b> {
                 self.b.ins().iadd_imm_s(base, i64::from(off))
             }
             Operand::Const(Const::VTable(v)) => self.data_addr(self.cx.vtables[v.0 as usize]),
+            Operand::Const(Const::TypeInfo(id)) => self.data_addr(self.cx.type_infos[id.0 as usize]),
             Operand::Const(Const::FuncAddr(id)) => {
                 let fref = self.cx.module.declare_func_in_func(self.cx.funcs[id.0 as usize], self.b.func);
                 if self.cx.absolute_data {
@@ -512,7 +540,9 @@ impl<'c, 'b> FnGen<'c, 'b> {
             Operand::Const(Const::F32(_)) => types::F32,
             Operand::Const(Const::F64(_)) => types::F64,
             Operand::Addr(_)
-            | Operand::Const(Const::Data(_) | Const::DataAt(..) | Const::VTable(_) | Const::FuncAddr(_)) => self.cx.ptr,
+            | Operand::Const(
+                Const::Data(_) | Const::DataAt(..) | Const::VTable(_) | Const::FuncAddr(_) | Const::TypeInfo(_),
+            ) => self.cx.ptr,
         }
     }
 

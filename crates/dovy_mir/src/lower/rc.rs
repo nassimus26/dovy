@@ -23,7 +23,7 @@ use dovy_hir::{AdtKind, Ty};
 use super::{FnLower, Lower, Val, Work};
 use crate::{
     Base, BinOp, Block, BlockId, Callee, Const, FuncId, Function, Loc, LocalId, MTy, Num, OBJECT_HEADER, Operand,
-    Place, RuntimeFn, Rvalue, Statement, Stmt, Terminator, mangle,
+    Place, RuntimeFn, Rvalue, Statement, Stmt, Terminator, TypeInfo, TypeInfoId, mangle,
 };
 
 /// Appends code to a function being built.
@@ -289,6 +289,18 @@ impl Lower<'_> {
 
     /// Retain or release every element of the list block in `block`.
     fn rc_elems(&mut self, b: &mut Builder, block: LocalId, elem: Ty, release: bool) {
+        self.each_elem(b, block, elem, &mut |l, b, place| l.rc(b, at(place), elem, release));
+    }
+
+    /// Run `body` with the place of each element of the list block in
+    /// `block`.
+    fn each_elem(
+        &mut self,
+        b: &mut Builder,
+        block: LocalId,
+        elem: Ty,
+        body: &mut dyn FnMut(&mut Self, &mut Builder, Place),
+    ) {
         let Some(emty) = self.mty(elem) else { return };
         let size = self.program.size_of(emty);
         let num = self.ptr_num();
@@ -307,15 +319,272 @@ impl Lower<'_> {
         let k = Operand::Const(Const::Int(i64::from(size), MTy::Ptr));
         b.push(Stmt::Assign(bytes, Rvalue::Bin(BinOp::Mul, num, Operand::Copy(len), k, site)));
         b.push(Stmt::Assign(end, Rvalue::Bin(BinOp::Add, num, Operand::Copy(at_elem), Operand::Copy(bytes), site)));
-        let (head, body, exit) = (b.new_block(), b.new_block(), b.new_block());
+        let (head, body_b, exit) = (b.new_block(), b.new_block(), b.new_block());
         b.term_to(Terminator::Goto(head), head);
         let more = b.local(MTy::I8);
         b.push(Stmt::Assign(more, Rvalue::Bin(BinOp::Lt, num, Operand::Copy(at_elem), Operand::Copy(end), site)));
-        b.term_to(Terminator::Branch { cond: Operand::Copy(more), then: body, els: exit }, body);
+        b.term_to(Terminator::Branch { cond: Operand::Copy(more), then: body_b, els: exit }, body_b);
         let Base::Local(p) = at_elem.base else { unreachable!() };
-        self.rc(b, at(Place { base: Base::Deref(p), offset: 0, ty: emty }), elem, release);
+        body(self, b, Place { base: Base::Deref(p), offset: 0, ty: emty });
         b.push(Stmt::Assign(at_elem, Rvalue::Bin(BinOp::Add, num, Operand::Copy(at_elem), k, site)));
         b.term_to(Terminator::Goto(head), exit);
+    }
+
+    /// The type information for a heap block holding a `ty`; `None` when
+    /// the block holds nothing to release or visit.
+    pub(super) fn type_info(&mut self, ty: Ty) -> Option<TypeInfoId> {
+        if let Some(i) = self.infos.get(&ty) {
+            return *i;
+        }
+        let drop = self.drop_fn(ty);
+        let trace = self.trace_fn(ty);
+        let cyclic = self.is_class(ty) && self.may_cycle(ty);
+        let info = (drop.is_some() || trace.is_some() || cyclic).then(|| {
+            let name = self.show(ty);
+            self.program.type_infos.push(TypeInfo { name, drop, trace, cyclic });
+            TypeInfoId(self.program.type_infos.len() as u32 - 1)
+        });
+        self.infos.insert(ty, info);
+        info
+    }
+
+    /// The parts of a heap block holding a `ty`: a class's fields, a
+    /// list's elements, or a boxed value.
+    fn parts(&mut self, ty: Ty) -> Vec<Ty> {
+        if let Some(elem) = self.list_elem(ty) {
+            return vec![elem];
+        }
+        if self.is_class(ty) {
+            let (id, _) = self.tys.adt_of(ty).unwrap();
+            let n = self.hir.adt(id).fields.len();
+            let strong: Vec<usize> = (0..n).filter(|i| !self.is_weak(ty, *i)).collect();
+            return strong.into_iter().map(|i| self.field_ty(ty, i)).collect();
+        }
+        vec![ty]
+    }
+
+    /// Whether a value of `ty` references heap blocks the cycle collector
+    /// visits: class instances, lists and trait values.
+    fn holds_refs(&mut self, ty: Ty) -> bool {
+        match ty {
+            Ty::Str => false,
+            Ty::Dyn(_) => true,
+            Ty::Nullable(_) => {
+                let inner = self.tys.inner(ty).unwrap();
+                self.holds_refs(inner)
+            }
+            _ if self.is_class(ty) || self.list_elem(ty).is_some() => true,
+            Ty::Adt(_) | Ty::App(_) => {
+                let (id, _) = self.tys.adt_of(ty).unwrap();
+                let def = self.hir.adt(id);
+                let shape: Vec<Vec<usize>> = std::iter::once((0..def.fields.len()).collect())
+                    .chain(def.variants.iter().map(|v| (0..v.fields.len()).collect()))
+                    .collect();
+                shape.into_iter().enumerate().any(|(k, fields)| {
+                    fields.into_iter().any(|i| {
+                        let f = if k == 0 { self.field_ty(ty, i) } else { self.variant_field_ty(ty, k - 1, i) };
+                        self.holds_refs(f)
+                    })
+                })
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether an instance of the class `ty` can reach itself through
+    /// strong references, so it can be part of a cycle (chapter 10.5).
+    fn may_cycle(&mut self, ty: Ty) -> bool {
+        if let Some(c) = self.cyclic.get(&ty) {
+            return *c;
+        }
+        let mut seen = Vec::new();
+        let parts = self.parts(ty);
+        let c = parts.into_iter().any(|p| self.reaches(p, ty, &mut seen));
+        self.cyclic.insert(ty, c);
+        c
+    }
+
+    fn reaches(&mut self, ty: Ty, target: Ty, seen: &mut Vec<Ty>) -> bool {
+        match ty {
+            Ty::Dyn(_) => true,
+            Ty::Nullable(_) => {
+                let inner = self.tys.inner(ty).unwrap();
+                self.reaches(inner, target, seen)
+            }
+            _ if self.is_class(ty) || self.list_elem(ty).is_some() => {
+                if ty == target {
+                    return true;
+                }
+                if seen.contains(&ty) {
+                    return false;
+                }
+                seen.push(ty);
+                let parts = self.parts(ty);
+                parts.into_iter().any(|p| self.reaches(p, target, seen))
+            }
+            Ty::Adt(_) | Ty::App(_) => {
+                if seen.contains(&ty) {
+                    return false;
+                }
+                seen.push(ty);
+                let (id, _) = self.tys.adt_of(ty).unwrap();
+                let def = self.hir.adt(id);
+                let mut fields: Vec<Ty> = Vec::new();
+                let (nf, shape): (usize, Vec<usize>) =
+                    (def.fields.len(), def.variants.iter().map(|v| v.fields.len()).collect());
+                for i in 0..nf {
+                    fields.push(self.field_ty(ty, i));
+                }
+                for (v, n) in shape.into_iter().enumerate() {
+                    for i in 0..n {
+                        fields.push(self.variant_field_ty(ty, v, i));
+                    }
+                }
+                fields.into_iter().any(|f| self.reaches(f, target, seen))
+            }
+            _ => false,
+        }
+    }
+
+    /// The function that visits the blocks a heap block holding a `ty`
+    /// references; `None` when it references none.
+    fn trace_fn(&mut self, ty: Ty) -> Option<FuncId> {
+        if let Some(t) = self.traces.get(&ty) {
+            return *t;
+        }
+        let parts = self.parts(ty);
+        let holds = parts.into_iter().any(|p| self.holds_refs(p));
+        let t = holds.then(|| self.new_func(Work::Trace(ty)));
+        self.traces.insert(ty, t);
+        t
+    }
+
+    /// The function made by `Work::Trace(ty)`: takes the block's address
+    /// and the function to call with each block it references.
+    pub(super) fn trace_glue(&mut self, ty: Ty, id: FuncId, package: &[&str]) -> Function {
+        let mut func = self.drop_glue(ty, id, package);
+        func.name = format!("trace {}", self.show(ty));
+        func.symbol = func.symbol.replacen("drop", "trace", 1);
+        func.blocks = vec![Block::default()];
+        func.locals = vec![MTy::Ptr, MTy::Ptr];
+        func.params = vec![LocalId(0), LocalId(1)];
+        let loc = func.loc;
+        let mut b = Builder { func: &mut func, cur: BlockId(0), loc };
+        let visit = Place::local(LocalId(1), MTy::Ptr);
+        let block = Place { base: Base::Deref(LocalId(0)), offset: OBJECT_HEADER, ty: MTy::I64 };
+        if let Some(elem) = self.list_elem(ty) {
+            self.each_elem(&mut b, LocalId(0), elem, &mut |l, b, place| l.visit(b, at(place), elem, visit));
+        } else if self.is_class(ty) {
+            let (adt, _) = self.tys.adt_of(ty).unwrap();
+            for i in 0..self.hir.adt(adt).fields.len() {
+                let fty = self.field_ty(ty, i);
+                if self.is_weak(ty, i) {
+                    continue;
+                }
+                if let Some((off, mty)) = self.field(ty, i) {
+                    self.visit(&mut b, at(block.field(off, mty)), fty, visit);
+                }
+            }
+        } else if let Some(mty) = self.mty(ty) {
+            self.visit(&mut b, at(Place { ty: mty, ..block }), ty, visit);
+        }
+        let end = b.new_block();
+        b.term_to(Terminator::Return, end);
+        func
+    }
+
+    /// Call `visit` with each block `v`, a `ty`, references.
+    fn visit(&mut self, b: &mut Builder, v: Val, ty: Ty, visit: Place) {
+        if matches!(v, Val::None) || !self.holds_refs(ty) {
+            return;
+        }
+        let word = self.program.ptr_bytes;
+        let call = |b: &mut Builder, block: Operand| {
+            b.push(Stmt::Call { dest: None, callee: Callee::Indirect(visit), args: vec![block] });
+        };
+        let mem = |v: Val| match v {
+            Val::Mem(p) => p,
+            v => panic!("{v:?} is not an aggregate"),
+        };
+        match ty {
+            Ty::Dyn(_) => {
+                let p = mem(v);
+                let table = b.local(MTy::Ptr);
+                b.push(Stmt::Assign(table, Rvalue::Use(Operand::Copy(p.field(word, MTy::Ptr)))));
+                let site = self.program.add_data(Vec::new());
+                let num = self.ptr_num();
+                let set = b.local(MTy::I8);
+                let null = Operand::Const(Const::Int(0, MTy::Ptr));
+                b.push(Stmt::Assign(set, Rvalue::Bin(BinOp::Ne, num, Operand::Copy(table), null, site)));
+                let (yes, join) = (b.new_block(), b.new_block());
+                b.term_to(Terminator::Branch { cond: Operand::Copy(set), then: yes, els: join }, yes);
+                let LocalId(t) = match table.base {
+                    Base::Local(l) => l,
+                    Base::Deref(_) => unreachable!(),
+                };
+                let off = Place { base: Base::Deref(LocalId(t)), offset: word, ty: MTy::Ptr };
+                let block = b.local(MTy::Ptr);
+                let data = Operand::Copy(p.field(0, MTy::Ptr));
+                b.push(Stmt::Assign(block, Rvalue::Bin(BinOp::Sub, num, data, Operand::Copy(off), site)));
+                call(b, Operand::Copy(block));
+                b.term_to(Terminator::Goto(join), join);
+            }
+            Ty::Nullable(_) if self.niche(ty) => {
+                if let Val::Op(o) = v {
+                    call(b, o);
+                }
+            }
+            Ty::Nullable(_) => {
+                let p = mem(v);
+                let inner = self.tys.inner(ty).unwrap();
+                let (_, off) = self.nullable_layout(ty);
+                let imty = self.mty(inner).unwrap();
+                let (yes, join) = (b.new_block(), b.new_block());
+                let cond = Operand::Copy(p.field(0, MTy::I8));
+                b.term_to(Terminator::Branch { cond, then: yes, els: join }, yes);
+                self.visit(b, at(p.field(off, imty)), inner, visit);
+                b.term_to(Terminator::Goto(join), join);
+            }
+            _ if self.is_class(ty) || self.list_elem(ty).is_some() => {
+                if let Val::Op(o) = v {
+                    call(b, o);
+                }
+            }
+            _ => {
+                let p = mem(v);
+                let (id, _) = self.tys.adt_of(ty).unwrap();
+                if self.hir.adt(id).kind == AdtKind::Value {
+                    for i in 0..self.hir.adt(id).fields.len() {
+                        let fty = self.field_ty(ty, i);
+                        if let Some((off, mty)) = self.field(ty, i) {
+                            self.visit(b, at(p.field(off, mty)), fty, visit);
+                        }
+                    }
+                    return;
+                }
+                let tag = self.tag_mty(id);
+                let num = Num::Int { bits: (self.program.size_of(tag) * 8) as u8, signed: false };
+                let shape: Vec<usize> = self.hir.adt(id).variants.iter().map(|v| v.fields.len()).collect();
+                for (vi, n) in shape.into_iter().enumerate() {
+                    let fields: Vec<Ty> = (0..n).map(|i| self.variant_field_ty(ty, vi, i)).collect();
+                    if !fields.iter().any(|f| self.holds_refs(*f)) {
+                        continue;
+                    }
+                    let (yes, next) = (b.new_block(), b.new_block());
+                    let is = b.local(MTy::I8);
+                    let site = self.program.add_data(Vec::new());
+                    let k = Operand::Const(Const::Int(vi as i64, tag));
+                    b.push(Stmt::Assign(is, Rvalue::Bin(BinOp::Eq, num, Operand::Copy(p.field(0, tag)), k, site)));
+                    b.term_to(Terminator::Branch { cond: Operand::Copy(is), then: yes, els: next }, yes);
+                    for (i, fty) in fields.into_iter().enumerate() {
+                        if let Some((off, mty)) = self.variant_field(ty, vi, i) {
+                            self.visit(b, at(p.field(off, mty)), fty, visit);
+                        }
+                    }
+                    b.term_to(Terminator::Goto(next), next);
+                }
+            }
+        }
     }
 
     fn rc_ptr(&mut self, b: &mut Builder, v: Val, release: bool) {
