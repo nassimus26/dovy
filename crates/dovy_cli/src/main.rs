@@ -110,12 +110,16 @@ fn frontend(path: Option<&Path>, single_out: &Path) -> Result<(project::Unit, do
     let (hir, diags) = dovy_hir::check_package(&parses);
     if diags.is_empty() {
         let locate = |span: dovy_hir::Span| {
-            let source = &sources[span.file];
-            let (line, col) = diag::line_col(source.text, span.range.start().into());
-            format!("{}:{line}:{col}", source.path)
+            let (line, col) = diag::line_col(sources[span.file].text, span.range.start().into());
+            dovy_mir::Loc { file: span.file as u32, line: line as u32, col: col as u32 }
         };
+        let files = unit
+            .files
+            .iter()
+            .map(|f| dovy_mir::SourceFile { display: f.display.clone(), path: f.path.display().to_string() })
+            .collect();
         // Native targets are 64-bit; WebAssembly (4-byte pointers) arrives in Phase 4.
-        let program = dovy_mir::lower::lower(&hir, &[unit.name.as_str()], 8, &locate);
+        let program = dovy_mir::lower::lower(&hir, &[unit.name.as_str()], 8, files, &locate);
         return Ok((unit, program));
     }
     let errors = diags.len();

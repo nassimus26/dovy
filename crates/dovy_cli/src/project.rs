@@ -7,6 +7,8 @@ pub struct File {
     /// The path shown in diagnostics, relative to where `dovy` runs when
     /// possible.
     pub display: String,
+    /// The absolute path, for debug information.
+    pub path: PathBuf,
     pub text: String,
 }
 
@@ -31,6 +33,10 @@ fn display(path: &Path) -> String {
     shown.display().to_string()
 }
 
+fn absolute(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).or_else(|_| std::path::absolute(path)).unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// Find the project or file to build. `path` may be a `.dovy` file, a
 /// directory inside a project, or nothing (the current directory).
 pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path) -> Result<Unit, String> {
@@ -43,7 +49,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path) -> Result
             executable: single_file_out.join(exe_name(&name, triple)),
             out_dir: single_file_out.join(".dovy-build"),
             name,
-            files: vec![File { display: display(&path), text }],
+            files: vec![File { display: display(&path), path: absolute(&path), text }],
         });
     }
     let start = std::fs::canonicalize(&path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
@@ -83,7 +89,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path) -> Result
     let mut files = Vec::new();
     for p in paths {
         let text = std::fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
-        files.push(File { display: display(&p), text });
+        files.push(File { display: display(&p), path: absolute(&p), text });
     }
     let out_dir = root.join("target").join("dev");
     Ok(Unit { executable: out_dir.join(exe_name(&name, triple)), name, files, out_dir })

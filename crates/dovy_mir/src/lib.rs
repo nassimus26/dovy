@@ -35,9 +35,28 @@ pub struct LayoutId(pub u32);
 /// targets).
 pub const OBJECT_HEADER: u32 = 16;
 
+/// A source file of the program.
+#[derive(Debug, Clone)]
+pub struct SourceFile {
+    /// The path shown in failures, such as `src/main.dovy`.
+    pub display: String,
+    /// The absolute path, for debug information.
+    pub path: String,
+}
+
+/// A position in the source: an index into [`Program::files`], and a line
+/// and column counted from 1. Line 0 means no position.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct Loc {
+    pub file: u32,
+    pub line: u32,
+    pub col: u32,
+}
+
 /// A whole program, ready for a backend.
 #[derive(Debug)]
 pub struct Program {
+    pub files: Vec<SourceFile>,
     pub functions: Vec<Function>,
     /// Constant bytes, such as the text of string literals.
     pub data: Vec<Vec<u8>>,
@@ -51,8 +70,21 @@ pub struct Program {
 
 impl Program {
     pub fn new(ptr_bytes: u32) -> Program {
-        let s = Layout { size: 2 * ptr_bytes, align: ptr_bytes, name: "String".into() };
-        Program { functions: Vec::new(), data: Vec::new(), layouts: vec![s], entry: None, ptr_bytes }
+        let s = Layout {
+            size: 2 * ptr_bytes,
+            align: ptr_bytes,
+            name: "String".into(),
+            class: false,
+            fields: vec![
+                LayoutField { name: "ptr".into(), offset: 0, ty: DbgTy::Bytes },
+                LayoutField {
+                    name: "len".into(),
+                    offset: ptr_bytes,
+                    ty: DbgTy::Int { bits: 8 * ptr_bytes as u8, signed: false },
+                },
+            ],
+        };
+        Program { files: Vec::new(), functions: Vec::new(), data: Vec::new(), layouts: vec![s], entry: None, ptr_bytes }
     }
 
     pub fn function(&self, id: FuncId) -> &Function {
@@ -100,6 +132,51 @@ pub struct Layout {
     pub size: u32,
     pub align: u32,
     pub name: String,
+    /// The fields of a class instance; they follow the object header.
+    pub class: bool,
+    /// The fields that take space, for debug information.
+    pub fields: Vec<LayoutField>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LayoutField {
+    pub name: String,
+    /// From the start of the layout (after the header of a class instance).
+    pub offset: u32,
+    pub ty: DbgTy,
+}
+
+/// The source-level type of a variable or field, for debug information.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DbgTy {
+    Bool,
+    Char,
+    Int {
+        bits: u8,
+        signed: bool,
+    },
+    Float {
+        bits: u8,
+    },
+    String,
+    /// The UTF-8 bytes a string points to.
+    Bytes,
+    /// A value, stored in place.
+    Value(LayoutId),
+    /// A class instance, a pointer to its object.
+    Class(LayoutId),
+}
+
+/// A variable of the source, for the debugger.
+#[derive(Debug, Clone)]
+pub struct Var {
+    pub name: String,
+    pub local: LocalId,
+    pub ty: DbgTy,
+    pub param: bool,
+    /// The local holds the address of the variable (`self` of a `mut fun`
+    /// on a value).
+    pub by_ref: bool,
 }
 
 /// Machine-level types of locals and places.
@@ -158,12 +235,32 @@ pub struct Function {
     pub ret: Option<MTy>,
     pub ret_local: Option<LocalId>,
     pub blocks: Vec<Block>,
+    /// Where the function is declared.
+    pub loc: Loc,
+    /// The variables of the source, in order of declaration.
+    pub vars: Vec<Var>,
+}
+
+impl Function {
+    /// Whether a local holds a variable of the source. Dev builds keep such
+    /// locals in memory so the debugger can always show them.
+    pub fn is_var(&self, l: LocalId) -> bool {
+        self.vars.iter().any(|v| v.local == l)
+    }
 }
 
 #[derive(Debug, Default)]
 pub struct Block {
-    pub stmts: Vec<Stmt>,
+    pub stmts: Vec<Statement>,
     pub term: Terminator,
+    pub term_loc: Loc,
+}
+
+/// A statement and the source position it comes from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Statement {
+    pub kind: Stmt,
+    pub loc: Loc,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -256,7 +353,7 @@ pub enum TrapKind {
     Assertion = 7,
 }
 
-/// Where a check sits in the source, as text such as `src/main.dovy:3:9`.
+/// Where a check sits in the source, as text such as `src/main.dovy:3`.
 pub type Site = DataId;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -456,7 +553,7 @@ impl fmt::Display for Program {
             for (b, block) in func.blocks.iter().enumerate() {
                 writeln!(f, "  b{b}:")?;
                 for s in &block.stmts {
-                    match s {
+                    match &s.kind {
                         Stmt::Assign(p, rv) => {
                             let rv = match rv {
                                 Rvalue::Use(o) => o.to_string(),

@@ -1,2 +1,2 @@
-error: integer overflow
-  --> overflow.dovy:4:11
+failure: integer overflow
+  at main  overflow.dovy:4

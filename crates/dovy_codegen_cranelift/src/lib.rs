@@ -13,8 +13,8 @@ use std::collections::HashMap;
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
-    AbiParam, Block as ClBlock, GlobalValueData, InstBuilder, MemFlagsData, Signature, StackSlotData, StackSlotKind,
-    TrapCode, Type, UserFuncName, Value, types,
+    AbiParam, Block as ClBlock, GlobalValueData, InstBuilder, MemFlagsData, Signature, SourceLoc, StackSlotData,
+    StackSlotKey, StackSlotKind, TrapCode, Type, UserFuncName, Value, types,
 };
 use cranelift_codegen::isa::{self, OwnedTargetIsa};
 use cranelift_codegen::settings::{self, Configurable};
@@ -24,9 +24,12 @@ use cranelift_module::{
 };
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use dovy_mir::{
-    Base, BinOp, Callee, Const, FAIL_SYMBOL, Function, MTy, Num, Operand, Place, Program, RuntimeFn, Rvalue, Site,
+    Base, BinOp, Callee, Const, FAIL_SYMBOL, Function, Loc, MTy, Num, Operand, Place, Program, RuntimeFn, Rvalue, Site,
     Stmt, TRAP_SYMBOL, Terminator, TrapKind, UnOp,
 };
+
+mod debug;
+mod trace;
 pub use target_lexicon::Triple;
 
 /// The function the runtime's `main` calls.
@@ -62,7 +65,11 @@ pub fn target_isa(target: Option<&Triple>) -> Result<OwnedTargetIsa, Error> {
     // relocation table instead.
     let pic = if windows { "false" } else { "true" };
     flags.set("is_pic", pic).map_err(|e| err("setting is_pic")(&e))?;
-    flags.set("opt_level", "speed").map_err(|e| err("setting opt_level")(&e))?;
+    // Dev builds are unoptimized, so every line can hold a breakpoint
+    // (chapter 20.1), and keep frame pointers, which failure stack traces
+    // walk (20.4).
+    flags.set("opt_level", "none").map_err(|e| err("setting opt_level")(&e))?;
+    flags.set("preserve_frame_pointers", "true").map_err(|e| err("setting preserve_frame_pointers")(&e))?;
     let flags = settings::Flags::new(flags);
     builder.finish(flags).map_err(|e| err("configuring the target")(&e))
 }
@@ -113,7 +120,12 @@ impl Ctx {
             return Ok(*id);
         }
         let mut sig = self.module.make_signature();
-        sig.params.extend(params.iter().map(|t| AbiParam::new(*t)));
+        // The C calling convention widens narrow integer arguments; the
+        // runtime, compiled as C ABI code, relies on it.
+        sig.params.extend(params.iter().map(|t| {
+            let p = AbiParam::new(*t);
+            if t.is_int() && t.bits() < 32 { p.uext() } else { p }
+        }));
         sig.returns.extend(ret.map(AbiParam::new));
         let id = self
             .module
@@ -168,18 +180,21 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
 
     let mut ctx = cx.module.make_context();
     let mut fctx = FunctionBuilderContext::new();
+    let mut compiled = Vec::with_capacity(program.functions.len());
     for (index, func) in program.functions.iter().enumerate() {
         ctx.func.signature = cx.signature(program, func);
         ctx.func.name = UserFuncName::user(0, index as u32);
-        {
+        let locs = {
             let b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
-            FnGen::run(&mut cx, program, func, b)?;
-        }
+            FnGen::run(&mut cx, program, func, index as u32, b)?
+        };
         cx.module
             .define_function(cx.funcs[index], &mut ctx)
             .map_err(|e| Error(format!("compiling `{}`: {e:?}", func.name)))?;
+        compiled.push(debug::Compiled::new(&ctx, cx.module.isa(), func, &locs));
         cx.module.clear_context(&mut ctx);
     }
+    trace::define_table(&mut cx.module, program, &cx.funcs, &compiled)?;
 
     // `dovy_entry`, called by the runtime, runs `fun main`.
     if let Some(entry) = program.entry {
@@ -204,7 +219,11 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
         cx.module.clear_context(&mut ctx);
     }
 
-    cx.module.finish().emit().map_err(|e| err("writing the object file")(&e))
+    let funcs = cx.funcs.clone();
+    let cie = cx.module.isa().create_systemv_cie();
+    let mut product = cx.module.finish();
+    debug::emit(&mut product, program, &funcs, &compiled, &triple, cie)?;
+    product.emit().map_err(|e| err("writing the object file")(&e))
 }
 
 /// Where a MIR local lives.
@@ -222,29 +241,46 @@ struct FnGen<'c, 'b> {
     slots: Vec<Slot>,
     blocks: Vec<ClBlock>,
     sret: Option<Value>,
+    /// The function's index in the program, which failures pass to the
+    /// runtime to name the failing function.
+    index: u32,
+    /// Source positions; Cranelift's `SourceLoc(n)` is `locs[n - 1]`.
+    locs: Vec<Loc>,
 }
 
 impl<'c, 'b> FnGen<'c, 'b> {
-    fn run(cx: &'c mut Ctx, program: &'c Program, func: &'c Function, mut b: FunctionBuilder<'b>) -> Result<(), Error> {
+    /// Generate the body; returns the source positions its `SourceLoc`s index.
+    fn run(
+        cx: &'c mut Ctx,
+        program: &'c Program,
+        func: &'c Function,
+        index: u32,
+        mut b: FunctionBuilder<'b>,
+    ) -> Result<Vec<Loc>, Error> {
         let mut slots = Vec::with_capacity(func.locals.len());
-        for ty in &func.locals {
-            slots.push(match ty {
-                MTy::Agg(_) => {
-                    let size = program.size_of(*ty);
-                    let align = program.align_of(*ty).max(1);
-                    Slot::Mem(b.create_sized_stack_slot(StackSlotData::new(
-                        StackSlotKind::ExplicitSlot,
-                        size,
-                        align.trailing_zeros() as u8,
-                    )))
-                }
-                t => Slot::Var(b.declare_var(cx.cl(*t))),
+        for (i, ty) in func.locals.iter().enumerate() {
+            // Variables of the source live in memory, where the debugger
+            // finds them at any point (chapter 20.1). The key is the local.
+            let var = func.is_var(dovy_mir::LocalId(i as u32));
+            slots.push(if ty.is_agg() || var {
+                let size = program.size_of(*ty);
+                let align = program.align_of(*ty).max(1);
+                Slot::Mem(b.create_sized_stack_slot(StackSlotData::new_with_key(
+                    StackSlotKind::ExplicitSlot,
+                    size,
+                    align.trailing_zeros() as u8,
+                    StackSlotKey::new(i as u64),
+                )))
+            } else {
+                Slot::Var(b.declare_var(cx.cl(*ty)))
             });
         }
+        b.func.params.ensure_base_srcloc(SourceLoc::new(0));
         let blocks: Vec<ClBlock> = func.blocks.iter().map(|_| b.create_block()).collect();
         let entry = b.create_block();
         b.append_block_params_for_function_params(entry);
-        let mut g = FnGen { cx, program, func, b, slots, blocks, sret: None };
+        let mut g = FnGen { cx, program, func, b, slots, blocks, sret: None, index, locs: Vec::new() };
+        g.set_loc(func.loc);
         g.b.switch_to_block(entry);
         let params: Vec<Value> = g.b.block_params(entry).to_vec();
         let mut params = params.into_iter();
@@ -262,10 +298,11 @@ impl<'c, 'b> FnGen<'c, 'b> {
             let ty = func.locals[p.0 as usize];
             match g.slots[p.0 as usize] {
                 Slot::Var(v) => g.b.def_var(v, value),
-                Slot::Mem(_) => {
+                Slot::Mem(_) if ty.is_agg() => {
                     let dst = g.addr(Place::local(*p, ty));
                     g.copy(dst, value, ty);
                 }
+                Slot::Mem(_) => g.store(Place::local(*p, ty), value),
             }
         }
         let first = g.blocks[0];
@@ -273,13 +310,37 @@ impl<'c, 'b> FnGen<'c, 'b> {
         for (i, block) in func.blocks.iter().enumerate() {
             g.b.switch_to_block(g.blocks[i]);
             for s in &block.stmts {
-                g.stmt(s)?;
+                g.set_loc(s.loc);
+                g.stmt(&s.kind)?;
             }
+            g.set_loc(block.term_loc);
             g.term(&block.term)?;
         }
         g.b.seal_all_blocks();
         g.b.finalize(g.cx.module.target_config());
-        Ok(())
+        Ok(g.locs)
+    }
+
+    fn set_loc(&mut self, loc: Loc) {
+        if loc.line == 0 {
+            return;
+        }
+        let n = match self.locs.iter().rposition(|l| *l == loc) {
+            Some(i) => i,
+            None => {
+                self.locs.push(loc);
+                self.locs.len() - 1
+            }
+        };
+        self.b.set_srcloc(SourceLoc::new(n as u32 + 1));
+    }
+
+    /// The address held in a pointer local.
+    fn pointer(&mut self, l: dovy_mir::LocalId) -> Value {
+        match self.slots[l.0 as usize] {
+            Slot::Var(v) => self.b.use_var(v),
+            Slot::Mem(ss) => self.b.ins().stack_load(self.cx.ptr, self.cx.ptr, ss, 0),
+        }
     }
 
     fn zero(&mut self, ty: MTy) -> Value {
@@ -299,8 +360,7 @@ impl<'c, 'b> FnGen<'c, 'b> {
                 Slot::Var(_) => panic!("the address of scalar local _{} was taken", l.0),
             },
             Base::Deref(l) => {
-                let Slot::Var(v) = self.slots[l.0 as usize] else { panic!("dereferencing an aggregate") };
-                let base = self.b.use_var(v);
+                let base = self.pointer(l);
                 if p.offset == 0 { base } else { self.b.ins().iadd_imm_s(base, p.offset as i64) }
             }
         }
@@ -314,8 +374,7 @@ impl<'c, 'b> FnGen<'c, 'b> {
                 Slot::Mem(ss) => self.b.ins().stack_load(self.cx.ptr, ty, ss, p.offset as i32),
             },
             Base::Deref(l) => {
-                let Slot::Var(v) = self.slots[l.0 as usize] else { panic!("dereferencing an aggregate") };
-                let base = self.b.use_var(v);
+                let base = self.pointer(l);
                 self.b.ins().load(ty, MemFlagsData::trusted(), base, p.offset as i32)
             }
         }
@@ -330,8 +389,7 @@ impl<'c, 'b> FnGen<'c, 'b> {
                 }
             },
             Base::Deref(l) => {
-                let Slot::Var(v) = self.slots[l.0 as usize] else { panic!("dereferencing an aggregate") };
-                let base = self.b.use_var(v);
+                let base = self.pointer(l);
                 self.b.ins().store(MemFlagsData::trusted(), value, base, p.offset as i32);
             }
         }
@@ -383,19 +441,23 @@ impl<'c, 'b> FnGen<'c, 'b> {
         Ok(())
     }
 
-    fn site_args(&mut self, site: Site) -> [Value; 2] {
+    /// The site, then what the runtime needs for the stack trace: this
+    /// frame's frame pointer and this function's index.
+    fn site_args(&mut self, site: Site) -> [Value; 4] {
         let p = self.data_addr(site);
         let len = self.b.ins().iconst(self.cx.ptr, self.cx.data_len[site.0 as usize] as i64);
-        [p, len]
+        let fp = self.b.ins().get_frame_pointer(self.cx.ptr);
+        let index = self.b.ins().iconst(types::I32, self.index as i64);
+        [p, len, fp, index]
     }
 
     fn trap(&mut self, kind: TrapKind, site: Site) -> Result<(), Error> {
         let ptr = self.cx.ptr;
-        let f = self.cx.import(TRAP_SYMBOL, &[types::I32, ptr, ptr], None)?;
+        let f = self.cx.import(TRAP_SYMBOL, &[types::I32, ptr, ptr, ptr, types::I32], None)?;
         let fref = self.cx.module.declare_func_in_func(f, self.b.func);
         let k = self.b.ins().iconst(types::I32, kind as i64);
-        let [p, len] = self.site_args(site);
-        self.b.ins().call(fref, &[k, p, len]);
+        let [p, len, fp, index] = self.site_args(site);
+        self.b.ins().call(fref, &[k, p, len, fp, index]);
         self.b.ins().trap(TrapCode::user(1).unwrap());
         Ok(())
     }
@@ -670,11 +732,11 @@ impl<'c, 'b> FnGen<'c, 'b> {
             },
             Terminator::Fail { message, site } => {
                 let ptr = self.cx.ptr;
-                let f = self.cx.import(FAIL_SYMBOL, &[ptr, ptr, ptr], None)?;
+                let f = self.cx.import(FAIL_SYMBOL, &[ptr, ptr, ptr, ptr, types::I32], None)?;
                 let fref = self.cx.module.declare_func_in_func(f, self.b.func);
                 let m = self.operand(message);
-                let [p, len] = self.site_args(*site);
-                self.b.ins().call(fref, &[m, p, len]);
+                let [p, len, fp, index] = self.site_args(*site);
+                self.b.ins().call(fref, &[m, p, len, fp, index]);
                 self.b.ins().trap(TrapCode::user(1).unwrap());
             }
             Terminator::Trap { kind, site } => self.trap(*kind, *site)?,
@@ -698,11 +760,16 @@ fn int_range(bits: u8, signed: bool) -> (i128, i128) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dovy_mir::{Block, Const, FuncId, Function, MTy, Operand, Place, Program, RuntimeFn, STRING, Stmt};
+    use dovy_mir::{
+        Block, Const, FuncId, Function, Loc, MTy, Operand, Place, Program, RuntimeFn, STRING, SourceFile, Statement,
+        Stmt,
+    };
     use std::str::FromStr;
 
     fn hello() -> Program {
         let mut program = Program::new(8);
+        program.files.push(SourceFile { display: "main.dovy".into(), path: "/src/main.dovy".into() });
+        let at_line = |line| Loc { file: 0, line, col: 5 };
         let text = program.add_data(b"Hello".to_vec());
         let s = MTy::Agg(STRING);
         let at = |off, ty| Place::local(dovy_mir::LocalId(0), s).field(off, ty);
@@ -722,8 +789,20 @@ mod tests {
                         callee: Callee::Runtime(RuntimeFn::Print),
                         args: vec![Operand::Addr(Place::local(dovy_mir::LocalId(0), s))],
                     },
-                ],
+                ]
+                .into_iter()
+                .map(|kind| Statement { kind, loc: at_line(2) })
+                .collect(),
                 term: Terminator::Return,
+                term_loc: at_line(3),
+            }],
+            loc: at_line(1),
+            vars: vec![dovy_mir::Var {
+                name: "greeting".into(),
+                local: dovy_mir::LocalId(0),
+                ty: dovy_mir::DbgTy::String,
+                param: false,
+                by_ref: false,
             }],
         });
         program.entry = Some(FuncId(0));

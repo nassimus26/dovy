@@ -222,32 +222,174 @@ pub extern "C" fn dovy_rt_rem_f32(a: f32, b: f32) -> f32 {
     a % b
 }
 
-fn fail_with(message: &[u8], site: &[u8]) -> ! {
-    sys::write_stderr(b"error: ");
+/// The stack trace of a failure (chapter 20.4), from the table the
+/// compiler emits; see `dovy_codegen_cranelift::trace` for its layout.
+mod trace {
+    unsafe extern "C" {
+        static dovy_trace_table: u8;
+    }
+
+    const HEADER: usize = 24;
+    const FUNCTION: usize = 32;
+    const FILE: usize = 8;
+    const ROW: usize = 12;
+    /// Frames printed; deeper stacks end with a count of the rest.
+    const MAX_FRAMES: usize = 64;
+
+    fn table() -> *const u8 {
+        // SAFETY: only the address is taken.
+        unsafe { &raw const dovy_trace_table }
+    }
+
+    fn u32_at(off: usize) -> usize {
+        // SAFETY: the compiler emits a table that holds every offset read here.
+        u32::from_le_bytes(unsafe { table().add(off).cast::<[u8; 4]>().read_unaligned() }) as usize
+    }
+
+    fn u64_at(off: usize) -> usize {
+        // SAFETY: as above.
+        u64::from_ne_bytes(unsafe { table().add(off).cast::<[u8; 8]>().read_unaligned() }) as usize
+    }
+
+    fn bytes(off: usize, len: usize) -> &'static [u8] {
+        // SAFETY: as above; the table lives as long as the program.
+        unsafe { core::slice::from_raw_parts(table().add(u32_at(16) + off), len) }
+    }
+
+    fn function_name(f: usize) -> &'static [u8] {
+        let at = HEADER + f * FUNCTION;
+        bytes(u32_at(at + 12), u32_at(at + 16))
+    }
+
+    fn file_name(file: usize) -> &'static [u8] {
+        let at = u32_at(8) + file * FILE;
+        bytes(u32_at(at), u32_at(at + 4))
+    }
+
+    /// The function and source line a return address is in.
+    fn lookup(ret: usize) -> Option<(usize, usize, usize)> {
+        let pc = ret.checked_sub(1)?;
+        for f in 0..u32_at(0) {
+            let at = HEADER + f * FUNCTION;
+            let start = u64_at(at);
+            if pc < start || pc >= start + u32_at(at + 8) {
+                continue;
+            }
+            let (first, count) = (u32_at(at + 20), u32_at(at + 24));
+            let mut found = None;
+            for r in first..first + count {
+                let row = u32_at(12) + r * ROW;
+                if start + u32_at(row) > pc {
+                    break;
+                }
+                found = Some((u32_at(row + 4), u32_at(row + 8)));
+            }
+            let (file, line) = found?;
+            return Some((f, file, line));
+        }
+        None
+    }
+
+    #[derive(Clone, Copy)]
+    struct Frame {
+        function: usize,
+        /// `None` for the failing frame, whose position is the failure's site.
+        at: Option<(usize, usize)>,
+    }
+
+    /// Print `at function file:line` for each frame of the failing fiber,
+    /// starting with the frame of `function` whose frame pointer is `fp`.
+    pub fn print(site: &[u8], fp: usize, function: usize) {
+        let mut frames = [Frame { function, at: None }; MAX_FRAMES];
+        let mut count = 1;
+        let mut more = 0;
+        let mut fp = fp;
+        // Compiled Dovy code keeps frame pointers: the caller's frame
+        // pointer is saved at `fp`, the return address just above it.
+        while fp != 0 && fp % core::mem::align_of::<usize>() == 0 {
+            // SAFETY: `fp` is the frame pointer of a Dovy function, which
+            // the compiler laid out as described.
+            let (next, ret) = unsafe { (*(fp as *const usize), *(fp as *const usize).add(1)) };
+            let Some((f, file, line)) = lookup(ret) else { break };
+            if count < MAX_FRAMES {
+                frames[count] = Frame { function: f, at: Some((file, line)) };
+                count += 1;
+            } else {
+                more += 1;
+            }
+            if next <= fp {
+                break;
+            }
+            fp = next;
+        }
+        let width = frames[..count].iter().map(|f| function_name(f.function).len()).max().unwrap_or(0);
+        for frame in &frames[..count] {
+            let name = function_name(frame.function);
+            super::sys::write_stderr(b"  at ");
+            super::sys::write_stderr(name);
+            for _ in name.len()..width + 2 {
+                super::sys::write_stderr(b" ");
+            }
+            match frame.at {
+                None => super::sys::write_stderr(site),
+                Some((file, line)) => {
+                    super::sys::write_stderr(file_name(file));
+                    super::sys::write_stderr(b":");
+                    let mut digits = [0u8; 20];
+                    let mut i = digits.len();
+                    let mut n = line;
+                    loop {
+                        i -= 1;
+                        digits[i] = b'0' + (n % 10) as u8;
+                        n /= 10;
+                        if n == 0 {
+                            break;
+                        }
+                    }
+                    super::sys::write_stderr(&digits[i..]);
+                }
+            }
+            super::sys::write_stderr(b"\n");
+        }
+        if more > 0 {
+            super::sys::write_stderr(b"  ... more frames\n");
+        }
+    }
+}
+
+fn fail_with(message: &[u8], site: &[u8], fp: usize, function: u32) -> ! {
+    sys::write_stderr(b"failure: ");
     sys::write_stderr(message);
-    sys::write_stderr(b"\n  --> ");
-    sys::write_stderr(site);
     sys::write_stderr(b"\n");
+    trace::print(site, fp, function as usize);
     sys::exit(FAILURE_STATUS)
 }
 
-/// `fail(message)`, and `require` with a message.
+/// `fail(message)`, and `require` with a message. `fp` and `function` are
+/// the frame pointer and index of the failing function, for the trace.
 ///
 /// # Safety
-/// `message` must point to a valid string and `site` to `site_len` bytes.
+/// `message` must point to a valid string and `site` to `site_len` bytes;
+/// `fp` must be the frame pointer of compiled Dovy code.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dovy_rt_fail(message: *const Str, site: *const u8, site_len: usize) -> ! {
+pub unsafe extern "C" fn dovy_rt_fail(
+    message: *const Str,
+    site: *const u8,
+    site_len: usize,
+    fp: usize,
+    function: u32,
+) -> ! {
     // SAFETY: guaranteed by the caller.
     let (m, s) = unsafe { ((*message).bytes(), core::slice::from_raw_parts(site, site_len)) };
-    fail_with(m, s)
+    fail_with(m, s, fp, function)
 }
 
 /// A failed check in compiled code. `kind` follows `dovy_mir::TrapKind`.
 ///
 /// # Safety
-/// `site` must point to `site_len` bytes.
+/// As for `dovy_rt_fail`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dovy_rt_trap(kind: u32, site: *const u8, site_len: usize) -> ! {
+pub unsafe extern "C" fn dovy_rt_trap(kind: u32, site: *const u8, site_len: usize, fp: usize, function: u32) -> ! {
     let message: &[u8] = match kind {
         1 => b"integer overflow",
         2 => b"division by zero",
@@ -259,7 +401,7 @@ pub unsafe extern "C" fn dovy_rt_trap(kind: u32, site: *const u8, site_len: usiz
         _ => b"check failed",
     };
     // SAFETY: guaranteed by the caller.
-    fail_with(message, unsafe { core::slice::from_raw_parts(site, site_len) })
+    fail_with(message, unsafe { core::slice::from_raw_parts(site, site_len) }, fp, function)
 }
 
 #[panic_handler]

@@ -1,2 +1,3 @@
-error: percent out of range: 150
-  --> require_message.dovy:3:9
+failure: percent out of range: 150
+  at Percent  require_message.dovy:3
+  at main     require_message.dovy:9
