@@ -172,7 +172,10 @@ impl Lower<'_> {
             let (id, _) = self.tys.adt_of(ty).unwrap();
             for i in 0..self.hir.adt(id).fields.len() {
                 let fty = self.field_ty(ty, i);
-                if let Some((off, mty)) = self.field(ty, i) {
+                let Some((off, mty)) = self.field(ty, i) else { continue };
+                if self.is_weak(ty, i) {
+                    b.call(RuntimeFn::WeakRelease, vec![Operand::Copy(block.field(off, mty))]);
+                } else {
                     self.rc(&mut b, at(block.field(off, mty)), fty, true);
                 }
             }

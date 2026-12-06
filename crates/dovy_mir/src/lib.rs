@@ -534,6 +534,10 @@ pub enum RuntimeFn {
     HashMix,
     HashStr,
     HashF64,
+    /// Weak references to class instances (chapter 10.5).
+    WeakRetain,
+    WeakRelease,
+    WeakLoad,
 }
 
 impl RuntimeFn {
@@ -563,6 +567,9 @@ impl RuntimeFn {
             RuntimeFn::HashMix => "dovy_rt_hash_mix",
             RuntimeFn::HashStr => "dovy_rt_hash_str",
             RuntimeFn::HashF64 => "dovy_rt_hash_f64",
+            RuntimeFn::WeakRetain => "dovy_rt_weak_retain",
+            RuntimeFn::WeakRelease => "dovy_rt_weak_release",
+            RuntimeFn::WeakLoad => "dovy_rt_weak_load",
         }
     }
 
@@ -589,6 +596,8 @@ impl RuntimeFn {
             RuntimeFn::HashMix => (&[I64, I64], Some(I64)),
             RuntimeFn::HashStr => (&[Ptr], Some(I64)),
             RuntimeFn::HashF64 => (&[F64], Some(I64)),
+            RuntimeFn::WeakRetain | RuntimeFn::WeakRelease => (&[Ptr], None),
+            RuntimeFn::WeakLoad => (&[Ptr], Some(Ptr)),
         }
     }
 }

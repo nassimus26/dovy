@@ -42,6 +42,11 @@ pub extern "C" fn main(_argc: c_int, _argv: *const *const c_char) -> c_int {
 // header when it allocates. Blocks in constant data carry an immortal count
 // and are never changed.
 
+/// The count word: strong references in the low 32 bits, weak ones in the
+/// next 28, then flags.
+const STRONG: u64 = 0xFFFF_FFFF;
+const WEAK_ONE: u64 = 1 << 32;
+const WEAK: u64 = 0x0FFF_FFFF << 32;
 /// The count of a block that is never freed, such as a string literal.
 const IMMORTAL: u64 = 1 << 63;
 
@@ -99,14 +104,72 @@ pub unsafe extern "C" fn dovy_rt_release(block: *mut u8) {
             return;
         }
         (*h).count -= 1;
-        if (*h).count == 0 {
+        if (*h).count & STRONG == 0 {
+            // The block stays while its contents are released, even if a
+            // weak reference to it goes away meanwhile.
+            (*h).count += WEAK_ONE;
             if let Some(drop) = (*h).drop {
                 drop(h);
             }
+            dovy_rt_weak_release(block);
+        }
+    }
+}
+
+/// A weak reference to a block more: its memory stays, but not its
+/// contents.
+///
+/// # Safety
+/// `block` must be null or point to a block header.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_weak_retain(block: *mut u8) {
+    let h = block.cast::<Header>();
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        if !h.is_null() && (*h).count & IMMORTAL == 0 {
+            (*h).count += WEAK_ONE;
+        }
+    }
+}
+
+/// A weak reference to a block less: the block is freed when no
+/// reference of either kind is left.
+///
+/// # Safety
+/// `block` must be null or point to a block header with a weak reference
+/// that the caller gives up.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_weak_release(block: *mut u8) {
+    let h = block.cast::<Header>();
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        if h.is_null() || (*h).count & IMMORTAL != 0 {
+            return;
+        }
+        (*h).count -= WEAK_ONE;
+        if (*h).count & (STRONG | WEAK) == 0 {
             LIVE -= 1;
             sys::dealloc(block);
         }
     }
+}
+
+/// Read a weak reference: the block with a strong reference more, or null
+/// when its contents are gone.
+///
+/// # Safety
+/// `block` must be null or point to a block header with a weak reference.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_weak_load(block: *mut u8) -> *mut u8 {
+    let h = block.cast::<Header>();
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        if h.is_null() || (*h).count & STRONG == 0 {
+            return core::ptr::null_mut();
+        }
+        dovy_rt_retain(block);
+    }
+    block
 }
 
 /// The header of a string's bytes, or null for an empty string.
@@ -200,7 +263,7 @@ pub unsafe extern "C" fn dovy_rt_list_reserve(
         let head = old.cast::<ListHead>();
         let (len, cap) = ((*head).len, (*head).cap);
         let need = len + extra;
-        let unique = (*head).header.count == 1;
+        let unique = (*head).header.count & (STRONG | WEAK | IMMORTAL) == 1;
         if unique && need <= cap {
             return;
         }

@@ -297,6 +297,11 @@ impl Lower<'_> {
         l
     }
 
+    /// Whether field `index` of the class `ty` is `weak`.
+    fn is_weak(&self, ty: Ty, index: usize) -> bool {
+        self.tys.adt_of(ty).is_some_and(|(id, _)| self.hir.adt(id).fields.get(index).is_some_and(|f| f.weak))
+    }
+
     /// The element type of a `List`.
     fn list_elem(&self, ty: Ty) -> Option<Ty> {
         match self.tys.adt_of(ty) {
@@ -868,6 +873,17 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let ty = self.ty(e);
         match &self.body.expr(e).kind {
             ExprKind::Lit(lit) => self.lit(lit, ty),
+            ExprKind::Field { base, index } if self.l.is_weak(self.ty(*base), *index) => {
+                // A weak reference reads as a strong one, or null.
+                let Some(p) = self.place(e) else { return Val::None };
+                let out = self.temp(MTy::Ptr);
+                self.push(Stmt::Call {
+                    dest: Some(out),
+                    callee: Callee::Runtime(RuntimeFn::WeakLoad),
+                    args: vec![Operand::Copy(p)],
+                });
+                self.own(Val::Op(Operand::Copy(out)), ty)
+            }
             ExprKind::Local(_) | ExprKind::Field { .. } => match self.place(e) {
                 Some(p) if p.ty.is_agg() => Val::Mem(p),
                 Some(p) => Val::Op(Operand::Copy(p)),
@@ -1321,6 +1337,14 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 self.header(obj, ty);
                 for (i, f) in fields.iter().enumerate() {
                     let v = self.expr(*f);
+                    if self.l.is_weak(ty, i) {
+                        let o = self.op(v, MTy::Ptr);
+                        let args = vec![o];
+                        self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::WeakRetain), args });
+                        let off = self.l.field(ty, i).unwrap().0;
+                        self.assign(obj.field(OBJECT_HEADER + off, MTy::Ptr), Rvalue::Use(o));
+                        continue;
+                    }
                     let v = self.take(v, self.ty(*f));
                     if let Some((off, mty)) = self.l.field(ty, i) {
                         self.store(obj.field(OBJECT_HEADER + off, mty), v);
@@ -2004,8 +2028,14 @@ impl<'l, 'a> FnLower<'l, 'a> {
             hir::Stmt::Assign { target, value } => {
                 let p = self.place(*target);
                 let v = self.expr(*value);
-                if let Some(p) = p {
-                    self.replace(p, v, self.ty(*target));
+                let weak = match self.body.expr(*target).kind {
+                    ExprKind::Field { base, index } => self.l.is_weak(self.ty(base), index),
+                    _ => false,
+                };
+                match p {
+                    Some(p) if weak => self.replace_weak(p, v),
+                    Some(p) => self.replace(p, v, self.ty(*target)),
+                    None => {}
                 }
             }
             hir::Stmt::CompoundAssign { target, op, value } => {
@@ -2018,6 +2048,17 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 self.replace(p, r, self.ty(*target));
             }
         }
+    }
+
+    /// Store `v` in a weak field, which takes a weak reference to it.
+    fn replace_weak(&mut self, p: Place, v: Val) {
+        let new = self.op(v, MTy::Ptr);
+        self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::WeakRetain), args: vec![new] });
+        let old = self.temp(MTy::Ptr);
+        self.assign(old, Rvalue::Use(Operand::Copy(p)));
+        self.assign(p, Rvalue::Use(new));
+        let old = Operand::Copy(old);
+        self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::WeakRelease), args: vec![old] });
     }
 
     /// Store `v` where a value of `ty` is, releasing that value.
