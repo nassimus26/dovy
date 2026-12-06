@@ -11,6 +11,8 @@ Dovy is a statically typed, compiled, general-purpose programming language. It a
 
 **Author:** Nassim MOUALEK
 
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/mknassim)
+
 > **Status:** specification, Draft 0.3. There is no compiler yet, and every performance figure below is a target, not a measurement.
 
 ## Why another new language?
@@ -231,6 +233,10 @@ The compiler will be written in Rust, with Cranelift for fast development builds
 ## Migration service
 
 Besides running `dovy migrate` locally, projects can be migrated through a hosted website, or through the same service installed inside a company's own network. Both run the same open-source tool. Details are in [chapter 16](spec/16-migration.md#1611-the-migration-service).
+
+## Support
+
+If Dovy is useful to you, you can support its development at [buymeacoffee.com/mknassim](https://buymeacoffee.com/mknassim).
 
 ## Licence
 
