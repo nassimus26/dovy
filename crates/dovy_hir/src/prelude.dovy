@@ -65,6 +65,178 @@ pub value List<T>() {
         removeLast()
         return removed
     }
+
+    // Removes the elements `predicate` holds for, keeping the order of the
+    // others.
+    pub mut fun removeWhere(predicate: (T) -> Bool) {
+        var kept = 0
+        var i = 0
+        while i < count {
+            let e = get(i)
+            if not predicate(e) {
+                set(kept, e)
+                kept += 1
+            }
+            i += 1
+        }
+        while count > kept {
+            removeLast()
+        }
+    }
+
+    pub fun forEach(action: (T) -> Unit) {
+        for e in self {
+            action(e)
+        }
+    }
+
+    pub fun map<R>(transform: (T) -> R): List<R> {
+        var out: List<R> = []
+        for e in self {
+            out.add(transform(e))
+        }
+        return out
+    }
+
+    pub fun flatMap<R>(transform: (T) -> List<R>): List<R> {
+        var out: List<R> = []
+        for e in self {
+            out.addAll(transform(e))
+        }
+        return out
+    }
+
+    pub fun mapNotNull<R>(transform: (T) -> R?): List<R> {
+        var out: List<R> = []
+        for e in self {
+            let r = transform(e) ?? continue
+            out.add(r)
+        }
+        return out
+    }
+
+    pub fun filter(predicate: (T) -> Bool): List<T> {
+        var out: List<T> = []
+        for e in self {
+            if predicate(e) {
+                out.add(e)
+            }
+        }
+        return out
+    }
+
+    pub fun filterNot(predicate: (T) -> Bool): List<T> = filter { not predicate(it) }
+
+    pub fun fold<A>(initial: A, operation: (A, T) -> A): A {
+        var acc = initial
+        for e in self {
+            acc = operation(acc, e)
+        }
+        return acc
+    }
+
+    // Combines the elements from the first; null when the list is empty.
+    pub fun reduce(operation: (T, T) -> T): T? {
+        if count == 0 {
+            return null
+        }
+        var acc = get(0)
+        var i = 1
+        while i < count {
+            acc = operation(acc, get(i))
+            i += 1
+        }
+        return acc
+    }
+
+    pub fun countWhere(predicate: (T) -> Bool): Int {
+        var n = 0
+        for e in self {
+            if predicate(e) {
+                n += 1
+            }
+        }
+        return n
+    }
+
+    // The first element `predicate` holds for, or null.
+    pub fun find(predicate: (T) -> Bool): T? {
+        for e in self {
+            if predicate(e) {
+                return e
+            }
+        }
+        return null
+    }
+
+    pub fun any(predicate: (T) -> Bool): Bool {
+        for e in self {
+            if predicate(e) {
+                return true
+            }
+        }
+        return false
+    }
+
+    pub fun all(predicate: (T) -> Bool): Bool = not any { not predicate(it) }
+
+    pub fun none(predicate: (T) -> Bool): Bool = not any(predicate)
+
+    // The first `n` elements, or all of them when there are fewer.
+    pub fun take(n: Int): List<T> {
+        var out: List<T> = []
+        var i = 0
+        while i < n and i < count {
+            out.add(get(i))
+            i += 1
+        }
+        return out
+    }
+
+    // All but the first `n` elements.
+    pub fun drop(n: Int): List<T> {
+        var out: List<T> = []
+        var i = if n < 0 then 0 else n
+        while i < count {
+            out.add(get(i))
+            i += 1
+        }
+        return out
+    }
+
+    pub fun takeWhile(predicate: (T) -> Bool): List<T> {
+        var out: List<T> = []
+        for e in self {
+            if not predicate(e) {
+                break
+            }
+            out.add(e)
+        }
+        return out
+    }
+
+    pub fun dropWhile(predicate: (T) -> Bool): List<T> {
+        var out: List<T> = []
+        var dropping = true
+        for e in self {
+            if dropping and predicate(e) {
+                continue
+            }
+            dropping = false
+            out.add(e)
+        }
+        return out
+    }
+
+    pub fun reversed(): List<T> {
+        var out: List<T> = []
+        var i = count - 1
+        while i >= 0 {
+            out.add(get(i))
+            i -= 1
+        }
+        return out
+    }
 }
 
 // `==` and `!=` (chapter 2.14). Values, enums, strings, the other built-in
