@@ -50,14 +50,14 @@ The standard library adds `BigInt` (unbounded integer) and `Decimal` (128-bit de
 
 ```kotlin dovy
 value Point(x: f64, y: f64) {
-    get length = sqrt(x * x + y * y)
+    pub get length = sqrt(x * x + y * y)
 
-    mut fun scale(k: f64) {
+    pub mut fun scale(k: f64) {
         x *= k
         y *= k
     }
 
-    static fun origin() = Point(0, 0)
+    pub static fun origin() = Point(0, 0)
 }
 
 var p = Point(1, 2)
@@ -85,7 +85,7 @@ value Email(raw: String)
 
 ```kotlin dovy
 class Account(id: Int, var balance: Money) {
-    fun deposit(amount: Money) {
+    pub fun deposit(amount: Money) {
         balance += amount
     }
 }
@@ -113,7 +113,7 @@ enum Shape {
     Rect(width: f64, height: f64)
     Empty
 
-    get area = match self {
+    pub get area = match self {
         Circle(r)  -> PI * r * r
         Rect(w, h) -> w * h
         Empty      -> 0.0

@@ -37,7 +37,7 @@ connect("db", timeout = 2s)
 
 ```kotlin dovy
 value Point(x: f64, y: f64)                // no identity, stored inline, copied on assignment
-class Account(id: Int, var balance: Money) // identity, shared by reference
+class Account(id: Int, pub var balance: Money) // identity, shared by reference; members are private unless marked
 
 var p = Point(1, 2)
 var q = p
@@ -116,8 +116,8 @@ A trait is both an interface and an abstract class: it may also carry fields.
 
 ```kotlin dovy
 value Rect(width: f64, height: f64) {
-    get area = width * height
-    static fun square(side: f64) = Rect(side, side)
+    pub get area = width * height                  // members are private unless marked
+    pub static fun square(side: f64) = Rect(side, side)
 }
 
 fun String.shout() = upper() + "!"
