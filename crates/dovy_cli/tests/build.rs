@@ -37,6 +37,12 @@ fn new_project_builds_and_prints_hello() {
     assert!(run.status.success());
     assert_eq!(stdout(&run), "Hello, Dovy\n");
 
+    // Windows debuggers read the PDB the linker writes beside the program.
+    if cfg!(windows) {
+        let pdb = project.join("target/dev/hello.pdb");
+        assert!(std::fs::metadata(&pdb).is_ok_and(|m| m.len() > 0), "no {}", pdb.display());
+    }
+
     // Hello world stays small (chapter 23.7 aims for under 500 KB).
     let size = std::fs::metadata(&exe).unwrap().len();
     assert!(size < 500 * 1024, "hello world is {size} bytes");

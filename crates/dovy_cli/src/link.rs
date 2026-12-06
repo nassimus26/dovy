@@ -59,11 +59,15 @@ fn linker_command(object: &Path, runtime: &Path, output: &Path, triple: &str) ->
     };
     let mut out = std::ffi::OsString::from("/OUT:");
     out.push(output);
-    cmd.arg("/NOLOGO").arg("/SUBSYSTEM:CONSOLE").arg("/OPT:REF").arg(out).arg(object).arg(runtime).args([
-        "kernel32.lib",
-        "msvcrt.lib",
-        "ucrt.lib",
-        "vcruntime.lib",
-    ]);
+    // `/DEBUG` gathers the objects' CodeView into a PDB beside the program.
+    cmd.arg("/NOLOGO")
+        .arg("/SUBSYSTEM:CONSOLE")
+        .arg("/DEBUG")
+        .arg("/INCREMENTAL:NO")
+        .arg("/OPT:REF")
+        .arg(out)
+        .arg(object)
+        .arg(runtime)
+        .args(["kernel32.lib", "msvcrt.lib", "ucrt.lib", "vcruntime.lib"]);
     Ok(cmd)
 }
