@@ -45,4 +45,16 @@ error: cannot tell which type `E` is in this `Result`
    |             ^^^^^
    |
 help: write the type, as in `let x: Result<Type, Type> = Ok(...)`
-error: could not compile `result`: 7 errors
+error: `??` is for values that may be null; a `Result` drops its error only through a word that says so
+  --> result.dovy:36:13
+   |
+36 |     let p = parse("2") ?? 0              // `??` does not drop an error
+   |             ^^^^^^^^^^
+   |
+help: write `parse("2").ok() ?? 0`, `.orElse(...)` or `.orFail("message")`
+error: expected `Int`, found `String`
+  --> result.dovy:37:31
+   |
+37 |     let q = parse("3").orElse("zero")
+   |                               ^^^^^^
+error: could not compile `result`: 9 errors

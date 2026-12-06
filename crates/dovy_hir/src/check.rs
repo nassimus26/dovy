@@ -1937,6 +1937,40 @@ impl<'a> BodyCk<'a> {
         if op.is_comparison() { Ty::Bool } else { ty }
     }
 
+    /// `r.ok()`, `r.orElse(default)` and `r.orFail(message)` on a `Result`:
+    /// the words that drop its error (chapter 9.3).
+    fn result_method(&mut self, recv: ExprId, rt: Ty, name: &str, args: &[ast::Arg], range: TextRange) -> ExprId {
+        let (ok, _) = self.cx.hir.result_of(rt).unwrap();
+        let exprs: Vec<SyntaxNode> = args.iter().filter_map(|a| a.expr()).collect();
+        let want = usize::from(name != "ok");
+        if exprs.len() != want || args.iter().any(|a| a.name().is_some() || a.is_spread()) {
+            let s = if want == 1 { "" } else { "s" };
+            self.error(range, format!("`{name}` takes {want} argument{s}"));
+            for e in &exprs {
+                self.expr(e, Expect::Infer);
+            }
+            return self.error_expr(range);
+        }
+        match name {
+            "ok" => {
+                let ty = self.cx.hir.nullable(ok);
+                let default = self.alloc(ExprKind::Lit(Lit::Null), Ty::Null, range);
+                self.coerce(default, ty);
+                self.alloc(ExprKind::Elvis { value: recv, default }, ty, range)
+            }
+            "orElse" => {
+                let default = self.expr(&exprs[0], Expect::Ty(ok));
+                self.alloc(ExprKind::Elvis { value: recv, default }, ok, range)
+            }
+            _ => {
+                let msg = self.expr(&exprs[0], Expect::Ty(Ty::Str));
+                let mrange = self.range(msg);
+                let default = self.alloc(ExprKind::Builtin(Builtin::Fail, vec![msg]), Ty::Never, mrange);
+                self.alloc(ExprKind::Elvis { value: recv, default }, ok, range)
+            }
+        }
+    }
+
     /// `a ?? b`.
     fn elvis(&mut self, lhs: &SyntaxNode, rhs: &SyntaxNode, expect: Expect, range: TextRange) -> ExprId {
         let hint = match expect.hint() {
@@ -1945,7 +1979,16 @@ impl<'a> BodyCk<'a> {
         };
         let value = self.expr(lhs, hint);
         let vt = self.ty(value);
-        let inner = match self.cx.hir.inner(vt).or_else(|| self.cx.hir.result_of(vt).map(|(t, _)| t)) {
+        if self.cx.hir.result_of(vt).is_some() {
+            self.error_help(
+                self.range(value),
+                "`??` is for values that may be null; a `Result` drops its error only through a word that says so",
+                format!("write `{}.ok() ?? {}`, `.orElse(...)` or `.orFail(\"message\")`", lhs.text(), rhs.text()),
+            );
+            self.expr(rhs, Expect::Infer);
+            return self.error_expr(range);
+        }
+        let inner = match self.cx.hir.inner(vt) {
             Some(t) => t,
             None if matches!(vt, Ty::Error | Ty::Never) => {
                 self.expr(rhs, Expect::Infer);
@@ -1956,7 +1999,7 @@ impl<'a> BodyCk<'a> {
                 self.error_help(
                     self.range(value),
                     format!(
-                        "`??` needs a value that may be null or a `Result` on its left, and {} is neither",
+                        "`??` needs a value that may be null on its left, and {} never is",
                         a(t.as_str())
                     ),
                     "remove `??` and what follows it",
@@ -2411,6 +2454,9 @@ impl<'a> BodyCk<'a> {
     ) -> ExprId {
         let name = name.to_string();
         match self.ty(recv) {
+            t if self.cx.hir.result_of(t).is_some() && matches!(name.as_str(), "ok" | "orElse" | "orFail") => {
+                self.result_method(recv, t, &name, args, range)
+            }
             t if let Some((adt, _)) = self.cx.hir.adt_of(t) => {
                 match self.cx.members[adt.0 as usize].get(&name).copied() {
                     Some(Member::Method(f)) => {
