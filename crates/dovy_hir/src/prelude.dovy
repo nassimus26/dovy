@@ -509,4 +509,9 @@ pub shared class Channel<T>(capacity: Int = 0) {
     pub fun close() {
         closed = true
     }
+
+    // `for item in channel` receives until the channel is closed and empty.
+    pub fun iterator(): Channel<T> = self
+
+    pub fun next(): T? = receive()
 }
