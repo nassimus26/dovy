@@ -14,6 +14,8 @@ mod imp {
         #[link_name = "exit"]
         fn c_exit(code: c_int) -> !;
         fn malloc(size: usize) -> *mut c_void;
+        fn free(p: *mut c_void);
+        fn getenv(name: *const core::ffi::c_char) -> *const core::ffi::c_char;
         #[cfg_attr(any(target_os = "macos", target_os = "ios"), link_name = "__error")]
         #[cfg_attr(target_os = "linux", link_name = "__errno_location")]
         #[cfg_attr(any(target_os = "freebsd", target_os = "android"), link_name = "__error")]
@@ -60,6 +62,19 @@ mod imp {
         // fundamental type, which covers every Dovy layout.
         unsafe { malloc(size.max(1)).cast() }
     }
+
+    /// # Safety
+    /// `p` must come from `alloc` and not be freed yet.
+    pub unsafe fn dealloc(p: *mut u8) {
+        // SAFETY: guaranteed by the caller.
+        unsafe { free(p.cast()) }
+    }
+
+    /// Whether the environment variable `name` (with a final NUL) is set.
+    pub fn env_set(name: &[u8]) -> bool {
+        // SAFETY: `name` ends with a NUL byte.
+        !unsafe { getenv(name.as_ptr().cast()) }.is_null()
+    }
 }
 
 #[cfg(windows)]
@@ -79,6 +94,8 @@ mod imp {
 
     unsafe extern "C" {
         fn malloc(size: usize) -> *mut c_void;
+        fn free(p: *mut c_void);
+        fn getenv(name: *const core::ffi::c_char) -> *const core::ffi::c_char;
     }
 
     fn write_handle(which: u32, mut bytes: &[u8]) {
@@ -119,6 +136,19 @@ mod imp {
         // SAFETY: `malloc` accepts any size; its result is 16-byte aligned on
         // 64-bit Windows, which covers every Dovy layout.
         unsafe { malloc(size.max(1)).cast() }
+    }
+
+    /// # Safety
+    /// `p` must come from `alloc` and not be freed yet.
+    pub unsafe fn dealloc(p: *mut u8) {
+        // SAFETY: guaranteed by the caller.
+        unsafe { free(p.cast()) }
+    }
+
+    /// Whether the environment variable `name` (with a final NUL) is set.
+    pub fn env_set(name: &[u8]) -> bool {
+        // SAFETY: `name` ends with a NUL byte.
+        !unsafe { getenv(name.as_ptr().cast()) }.is_null()
     }
 }
 
