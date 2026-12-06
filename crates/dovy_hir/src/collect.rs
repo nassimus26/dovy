@@ -101,6 +101,8 @@ pub(crate) struct Cx {
     /// type is known: the parameter, its file, the `BOUND` node and the
     /// type parameters in scope there.
     pending_bounds: Vec<(ParamId, usize, SyntaxNode, Vec<ParamId>)>,
+    /// Traits used as types, with where: checked once members are known.
+    pending_dyn: Vec<(TraitId, usize, TextRange)>,
 }
 
 impl Cx {
@@ -189,10 +191,7 @@ impl Cx {
                         }
                         self.hir.app(id, args)
                     }
-                    Some(Item::Trait(_)) => {
-                        self.not_yet(file, node.text_range(), "a trait used as a type (a trait object)");
-                        Ty::Error
-                    }
+                    Some(Item::Trait(_)) => self.dyn_type(file, node, self_adt),
                     Some(_) => {
                         self.error(file, node.text_range(), format!("`{name}` is not a type"), None);
                         Ty::Error
@@ -205,6 +204,10 @@ impl Cx {
                 }
             }
             SELF_TYPE => self.self_type(file, node, self_adt),
+            DYN_TYPE => {
+                self.not_yet(file, node.text_range(), "the `dyn` type");
+                Ty::Error
+            }
             NULLABLE_TYPE => match node.children().find(|n| is_type_node(n.kind())) {
                 Some(inner) => {
                     let t = self.resolve_type(file, &inner, self_adt);
@@ -225,6 +228,55 @@ impl Cx {
                 self.not_yet(file, node.text_range(), "this kind of type");
                 Ty::Error
             }
+        }
+    }
+
+    /// A trait used as a type. Whether the trait can be one is checked once
+    /// its members are known.
+    fn dyn_type(&mut self, file: usize, node: &SyntaxNode, self_adt: Option<AdtId>) -> Ty {
+        match self.resolve_trait_ref(file, node, self_adt) {
+            Some(tr) => {
+                self.pending_dyn.push((tr.trait_, file, node.text_range()));
+                self.hir.dyn_(tr)
+            }
+            None => Ty::Error,
+        }
+    }
+
+    /// A trait whose members all work through a method table can be used
+    /// as a type (chapter 5.8): none takes or gives `Self` other than as
+    /// the receiver, and none has type parameters of its own.
+    pub fn check_dyn(&mut self) {
+        for (t, file, range) in std::mem::take(&mut self.pending_dyn) {
+            let def = &self.hir.traits[t.0 as usize];
+            let (name, self_param, outer) = (def.name.clone(), def.self_param, def.generics.len() + 1);
+            let problem = def.members.iter().find_map(|m| {
+                let f = &self.hir.funcs[m.func.0 as usize];
+                if f.generics.len() > outer {
+                    return Some(format!("its member `{}` has type parameters of its own", m.name));
+                }
+                let mentions = |ty: Ty| self.mentions(ty, self_param);
+                (f.params.iter().any(|p| mentions(p.ty)) || mentions(f.ret))
+                    .then(|| format!("its member `{}` takes or gives `Self`", m.name))
+            });
+            if let Some(why) = problem {
+                self.error(
+                    file,
+                    range,
+                    format!("`{name}` cannot be used as a type: {why}"),
+                    Some(format!("a `{name}` value does not know its type; use a type parameter: `<T: {name}>`")),
+                );
+            }
+        }
+    }
+
+    fn mentions(&self, ty: Ty, p: ParamId) -> bool {
+        match ty {
+            Ty::Param(q) => q == p,
+            Ty::Nullable(_) => self.mentions(self.hir.inner(ty).unwrap(), p),
+            Ty::App(_) => self.hir.adt_of(ty).unwrap().1.iter().any(|a| self.mentions(*a, p)),
+            Ty::Dyn(_) => self.hir.dyn_of(ty).unwrap().args.iter().any(|a| self.mentions(*a, p)),
+            _ => false,
         }
     }
 
@@ -419,6 +471,7 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
         checked: Vec::new(),
         scope: Vec::new(),
         pending_bounds: Vec::new(),
+        pending_dyn: Vec::new(),
     };
     for (file, parse) in files.iter().enumerate() {
         for e in parse.errors() {
@@ -534,6 +587,7 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
         adt_members(&mut cx, adt);
     }
     resolve_bounds(&mut cx);
+    cx.check_dyn();
     check_value_cycles(&mut cx, &adts);
     cx
 }

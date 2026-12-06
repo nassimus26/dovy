@@ -24,6 +24,7 @@ pub(crate) fn check_bodies(cx: &mut Cx) {
     for i in 0..cx.hir.funcs.len() {
         ensure_body(cx, FuncId(i as u32));
     }
+    cx.check_dyn();
 }
 
 /// Each function implementing a trait member has the member's signature,
@@ -370,6 +371,9 @@ impl<'a> BodyCk<'a> {
     /// The trait arguments with which `ty` implements `trait_`: from the
     /// bounds of a type parameter, or from the type's declaration.
     fn trait_args(&mut self, ty: Ty, trait_: TraitId) -> Option<Vec<Ty>> {
+        if let Some(tr) = self.cx.hir.dyn_of(ty) {
+            return (tr.trait_ == trait_).then(|| tr.args.clone());
+        }
         match ty {
             Ty::Param(p) => {
                 self.cx.hir.params[p.0 as usize].bounds.iter().find(|b| b.trait_ == trait_).map(|b| b.args.clone())
@@ -397,6 +401,21 @@ impl<'a> BodyCk<'a> {
             let m = self.cx.hir.trait_def(b.trait_).members.iter().find(|m| m.name == name)?;
             Some((m.func, m.getter))
         })
+    }
+
+    /// A member of a trait type.
+    fn dyn_member(&self, ty: Ty, name: &str) -> Option<(FuncId, bool)> {
+        let tr = self.cx.hir.dyn_of(ty)?;
+        let m = self.cx.hir.trait_def(tr.trait_).members.iter().find(|m| m.name == name)?;
+        Some((m.func, m.getter))
+    }
+
+    fn unknown_dyn_member(&mut self, ty: Ty, name: &str, range: TextRange) {
+        let tr = self.cx.hir.dyn_of(ty).unwrap();
+        let def = self.cx.hir.trait_def(tr.trait_);
+        let help = closest(name, def.members.iter().map(|m| m.name.as_str())).map(|s| format!("did you mean `{s}`?"));
+        let msg = format!("`{}` has no member `{name}`", def.name);
+        self.cx.error(self.file, range, msg, help);
     }
 
     fn unknown_param_member(&mut self, p: ParamId, name: &str, range: TextRange) {
@@ -466,6 +485,18 @@ impl<'a> BodyCk<'a> {
 
     fn coerce(&mut self, e: ExprId, want: Ty) {
         let got = self.ty(e);
+        let target = self.strip(want);
+        if let Some(tr) = self.cx.hir.dyn_of(target).cloned()
+            && got != target
+            && !matches!(got, Ty::Null | Ty::Error | Ty::Never | Ty::Nullable(_))
+            && self.implements(got, &tr)
+        {
+            self.wrap(e, ExprKind::ToDyn, target);
+            if want != target {
+                self.lift(e, want);
+            }
+            return;
+        }
         if let Ty::Nullable(_) = want {
             if got == Ty::Null {
                 self.body.exprs[e.0 as usize].ty = want;
@@ -491,6 +522,10 @@ impl<'a> BodyCk<'a> {
             let range = self.range(e);
             let help = match (got, want) {
                 (a, b) if a.is_numeric() && b.is_numeric() => Some(format!("convert it: `{w}(...)`")),
+                (a, Ty::Dyn(_)) if let Some((adt, _)) = self.cx.hir.adt_of(a) => {
+                    let n = self.cx.hir.adts[adt.0 as usize].name.clone();
+                    Some(format!("`{g}` does not implement `{w}`; list it after `:` where `{n}` is declared"))
+                }
                 (_, Ty::Str) => Some("make text from it with interpolation: \"$x\"".to_string()),
                 _ => None,
             };
@@ -527,10 +562,14 @@ impl<'a> BodyCk<'a> {
         if self.ty(e) != inner {
             self.lift(e, inner);
         }
+        self.wrap(e, ExprKind::Lift, want);
+    }
+
+    /// Put `kind` around `e`, of type `ty`, keeping the id `e`.
+    fn wrap(&mut self, e: ExprId, kind: fn(ExprId) -> ExprKind, ty: Ty) {
         let span = self.body.exprs[e.0 as usize].span;
         let moved = ExprId(self.body.exprs.len() as u32);
-        let old =
-            std::mem::replace(&mut self.body.exprs[e.0 as usize], Expr { kind: ExprKind::Lift(moved), ty: want, span });
+        let old = std::mem::replace(&mut self.body.exprs[e.0 as usize], Expr { kind: kind(moved), ty, span });
         self.body.exprs.push(old);
     }
 
@@ -2156,6 +2195,21 @@ impl<'a> BodyCk<'a> {
                     }
                 }
             }
+            t @ Ty::Dyn(_) => match self.dyn_member(t, &name) {
+                Some((f, false)) => self.finish_call(f, Some(recv), args, range, expect),
+                Some((_, true)) => {
+                    self.error_help(
+                        name_range,
+                        format!("`{name}` is a property"),
+                        format!("read it without `()`: `x.{name}`"),
+                    );
+                    self.error_expr(range)
+                }
+                None => {
+                    self.unknown_dyn_member(t, &name, name_range);
+                    self.error_expr(range)
+                }
+            },
             Ty::Param(p) => match self.bound_member(p, &name) {
                 Some((f, false)) => self.finish_call(f, Some(recv), args, range, expect),
                 Some((_, true)) => {
@@ -2609,6 +2663,17 @@ impl<'a> BodyCk<'a> {
                     }
                 }
             }
+            t @ Ty::Dyn(_) => match self.dyn_member(t, &name) {
+                Some((f, true)) => self.finish_call(f, Some(base), &[], range, Expect::Infer),
+                Some((_, false)) => {
+                    self.error_help(name_range, format!("`{name}` is a function"), format!("call it: `{name}(...)`"));
+                    self.error_expr(range)
+                }
+                None => {
+                    self.unknown_dyn_member(t, &name, name_range);
+                    self.error_expr(range)
+                }
+            },
             Ty::Param(p) => match self.bound_member(p, &name) {
                 Some((f, true)) => self.finish_call(f, Some(base), &[], range, Expect::Infer),
                 Some((_, false)) => {

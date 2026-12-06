@@ -33,6 +33,18 @@ pub struct LocalId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LayoutId(pub u32);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct VTableId(pub u32);
+
+/// The method table of one type for one trait: a pointer-sized number
+/// that identifies the type, then the address of the function for each
+/// member of the trait, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VTable {
+    pub type_id: u64,
+    pub funcs: Vec<FuncId>,
+}
+
 /// Bytes before the fields of every class instance: the reference count
 /// (8 bytes) and the type descriptor (8 bytes, a pointer on 64-bit
 /// targets).
@@ -64,6 +76,7 @@ pub struct Program {
     /// Constant bytes, such as the text of string literals.
     pub data: Vec<Vec<u8>>,
     pub layouts: Vec<Layout>,
+    pub vtables: Vec<VTable>,
     /// The function `fun main` lowers to; the backend emits `dovy_entry`,
     /// which the runtime calls, as a call to it.
     pub entry: Option<FuncId>,
@@ -87,7 +100,15 @@ impl Program {
                 },
             ],
         };
-        Program { files: Vec::new(), functions: Vec::new(), data: Vec::new(), layouts: vec![s], entry: None, ptr_bytes }
+        Program {
+            files: Vec::new(),
+            functions: Vec::new(),
+            data: Vec::new(),
+            layouts: vec![s],
+            vtables: Vec::new(),
+            entry: None,
+            ptr_bytes,
+        }
     }
 
     pub fn function(&self, id: FuncId) -> &Function {
@@ -298,6 +319,8 @@ pub enum Const {
     F64(f64),
     /// The address of constant data.
     Data(DataId),
+    /// The address of a method table.
+    VTable(VTableId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -397,6 +420,9 @@ pub enum Stmt {
 pub enum Callee {
     Func(FuncId),
     Runtime(RuntimeFn),
+    /// The function whose address is in the place: its parameters are the
+    /// types of the arguments, its result the type of the destination.
+    Indirect(Place),
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -537,6 +563,7 @@ impl fmt::Display for Operand {
             Operand::Const(Const::F32(v)) => write!(f, "{v}f32"),
             Operand::Const(Const::F64(v)) => write!(f, "{v}f64"),
             Operand::Const(Const::Data(d)) => write!(f, "&d{}", d.0),
+            Operand::Const(Const::VTable(v)) => write!(f, "&vtable{}", v.0),
         }
     }
 }
@@ -571,6 +598,7 @@ impl fmt::Display for Program {
                             let callee = match callee {
                                 Callee::Func(id) => format!("f{}", id.0),
                                 Callee::Runtime(rt) => rt.symbol().to_string(),
+                                Callee::Indirect(p) => format!("*{p}"),
                             };
                             let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
                             match dest {

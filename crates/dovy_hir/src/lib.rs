@@ -112,7 +112,7 @@ impl TyTable {
         match ty {
             Ty::Nullable(id) => match &self.types[id.0 as usize] {
                 TyData::Nullable(t) => Some(*t),
-                TyData::App(..) => None,
+                _ => None,
             },
             _ => None,
         }
@@ -125,7 +125,23 @@ impl TyTable {
             Ty::Adt(id) => Some((id, &[])),
             Ty::App(id) => match &self.types[id.0 as usize] {
                 TyData::App(adt, args) => Some((*adt, args)),
-                TyData::Nullable(_) => None,
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// A trait used as a type.
+    pub fn dyn_(&mut self, tr: TraitRef) -> Ty {
+        Ty::Dyn(self.intern(TyData::Dyn(tr)))
+    }
+
+    /// The trait of a trait type.
+    pub fn dyn_of(&self, ty: Ty) -> Option<&TraitRef> {
+        match ty {
+            Ty::Dyn(id) => match &self.types[id.0 as usize] {
+                TyData::Dyn(tr) => Some(tr),
+                _ => None,
             },
             _ => None,
         }
@@ -148,6 +164,11 @@ impl TyTable {
                 let args = args.into_iter().map(|a| self.subst(a, subst)).collect();
                 self.app(adt, args)
             }
+            Ty::Dyn(_) => {
+                let tr = self.dyn_of(ty).unwrap().clone();
+                let args = tr.args.iter().map(|a| self.subst(*a, subst)).collect();
+                self.dyn_(TraitRef { trait_: tr.trait_, args })
+            }
             _ => ty,
         }
     }
@@ -158,6 +179,7 @@ impl TyTable {
             Ty::Param(_) => true,
             Ty::Nullable(_) => self.has_params(self.inner(ty).unwrap()),
             Ty::App(_) => self.adt_of(ty).unwrap().1.iter().any(|a| self.has_params(*a)),
+            Ty::Dyn(_) => self.dyn_of(ty).unwrap().args.iter().any(|a| self.has_params(*a)),
             _ => false,
         }
     }
@@ -167,6 +189,7 @@ impl TyTable {
 pub enum TyData {
     Nullable(Ty),
     App(AdtId, Vec<Ty>),
+    Dyn(TraitRef),
 }
 
 #[derive(Debug)]
@@ -236,6 +259,14 @@ impl Hir {
         self.tys.inner(ty)
     }
 
+    pub fn dyn_(&mut self, tr: TraitRef) -> Ty {
+        self.tys.dyn_(tr)
+    }
+
+    pub fn dyn_of(&self, ty: Ty) -> Option<&TraitRef> {
+        self.tys.dyn_of(ty)
+    }
+
     /// `T` and `E` of `Result<T, E>`.
     pub fn result_of(&self, ty: Ty) -> Option<(Ty, Ty)> {
         self.result_of_in(&self.tys, ty)
@@ -278,6 +309,15 @@ impl Hir {
                 format!("{}<{}>", self.adts[adt.0 as usize].name, args.join(", "))
             }
             Ty::Param(p) => self.params[p.0 as usize].name.clone(),
+            Ty::Dyn(_) => {
+                let tr = tys.dyn_of(ty).unwrap();
+                let name = self.traits[tr.trait_.0 as usize].name.clone();
+                if tr.args.is_empty() {
+                    return name;
+                }
+                let args: Vec<String> = tr.args.iter().map(|a| self.show_with(tys, *a)).collect();
+                format!("{name}<{}>", args.join(", "))
+            }
             _ => TyDisplay { ty, adt_names: &[] }.to_string(),
         }
     }
@@ -640,6 +680,9 @@ pub enum ExprKind {
     Builtin(Builtin, Vec<ExprId>),
     /// A `T` used where a `T?` is expected.
     Lift(ExprId),
+    /// A value used where a trait type it implements is expected: boxed,
+    /// with its method table.
+    ToDyn(ExprId),
     /// A `T?` known to hold a `T` here, read as the `T` (after narrowing).
     NonNull(ExprId),
     /// `x == null`, or `x != null` when `negated`.

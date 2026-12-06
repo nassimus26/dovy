@@ -1,0 +1,59 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A trait used as a type holds any type that implements it. Values are
+// boxed, and calls go through the type's method table (chapter 5.8).
+
+trait Shape {
+    get name: String
+    fun area(): f64
+    fun describe() = "$name with area ${area()}"
+    fun scaled(k: f64): f64 = area() * k
+}
+
+value Circle(radius: f64) : Shape {
+    get name = "circle"
+    fun area() = 3.0 * radius * radius
+}
+
+class Square(name: String, side: f64) : Shape {
+    fun area() = side * side
+    override fun describe() = "the square $name"
+}
+
+enum Tri : Shape {
+    Right(a: f64, b: f64)
+    Flat
+    get name = "triangle"
+    fun area() = match self {
+        Right(a, b) -> a * b / 2.0
+        Flat -> 0.0
+    }
+}
+
+fun show(s: Shape) {
+    print(s.describe())
+    print(s.name)
+    print(s.scaled(2.0))
+}
+
+fun pick(big: Bool): Shape = if big { Square("big", 10.0) } else { Circle(1.0) }
+
+fun maybe(n: Int): Shape? = if n > 0 { Circle(2.0) } else { null }
+
+fun gen<T: Shape>(t: T): f64 = t.area()
+
+fun main() {
+    show(Circle(2.0))
+    show(Square("sq", 3.0))
+    show(Tri.Right(3.0, 4.0))
+    let s: Shape = pick(true)
+    print(s.area())
+    print(pick(false).describe())
+    print(maybe(1)?.area() ?? -1.0)
+    print(maybe(0)?.area() ?? -1.0)
+    print(gen(s))
+    var v: Shape = Circle(1.0)
+    v = Tri.Flat
+    print(v.describe())
+}
