@@ -602,6 +602,12 @@ pub extern "C" fn check_cancelled(_: usize) -> *mut u8 {
     cancelled()
 }
 
+/// The time on a clock that only goes forward, in nanoseconds.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_now() -> i64 {
+    sys::now() as i64
+}
+
 /// Arm a timeout of `nanos` for the current fiber; its number.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_timeout_arm(nanos: i64) -> i64 {

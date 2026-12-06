@@ -6,6 +6,7 @@
 
 mod infer;
 mod pattern;
+mod select;
 
 use infer::Infer;
 
@@ -1740,6 +1741,7 @@ impl<'a> BodyCk<'a> {
             TRY_EXPR => self.try_expr(node),
             FIELD_EXPR => self.field(node, expect),
             ASYNC_EXPR => self.async_expr(node, expect),
+            SELECT_EXPR => self.select_expr(node, expect),
             AWAIT_EXPR => self.await_expr(node, expect),
             BLOCK if self.block_is_lambda(node, expect) => self.lambda(node, expect),
             BLOCK => self.block(node, expect),
