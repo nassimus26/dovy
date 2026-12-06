@@ -3,14 +3,30 @@
 //! Cranelift compiles quickly, which is what dev builds, `dovy run` and the
 //! REPL need (chapter 21.1). Release builds go through LLVM (Phase 2) from
 //! the same MIR.
+//!
+//! Calling convention between Dovy functions: scalars are passed as
+//! machine values; an aggregate argument is passed as the address of the
+//! caller's copy, and the callee copies it on entry; an aggregate result
+//! is written through an address passed as a hidden first parameter.
 
-use cranelift_codegen::ir::{AbiParam, GlobalValueData, InstBuilder, Type, UserFuncName};
+use std::collections::HashMap;
+
+use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
+use cranelift_codegen::ir::{
+    AbiParam, Block as ClBlock, GlobalValueData, InstBuilder, MemFlagsData, Signature, StackSlotData, StackSlotKind,
+    TrapCode, Type, UserFuncName, Value, types,
+};
 use cranelift_codegen::isa::{self, OwnedTargetIsa};
 use cranelift_codegen::settings::{self, Configurable};
-use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
-use cranelift_module::{DataDescription, Linkage, Module, default_libcall_names};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
+use cranelift_module::{
+    DataDescription, DataId as ClDataId, FuncId as ClFuncId, Linkage, Module, default_libcall_names,
+};
 use cranelift_object::{ObjectBuilder, ObjectModule};
-use dovy_mir::{Callee, Inst, Operand, Program, RuntimeFn, Scalar, Terminator};
+use dovy_mir::{
+    Base, BinOp, Callee, Const, FAIL_SYMBOL, Function, MTy, Num, Operand, Place, Program, RuntimeFn, Rvalue, Site,
+    Stmt, TRAP_SYMBOL, Terminator, TrapKind, UnOp,
+};
 pub use target_lexicon::Triple;
 
 /// The function the runtime's `main` calls.
@@ -51,148 +67,663 @@ pub fn target_isa(target: Option<&Triple>) -> Result<OwnedTargetIsa, Error> {
     builder.finish(flags).map_err(|e| err("configuring the target")(&e))
 }
 
+struct Ctx {
+    module: ObjectModule,
+    ptr: Type,
+    /// On Windows on Arm, Cranelift cannot yet write AArch64 page-relative
+    /// relocations to COFF objects, so data is addressed through a 64-bit
+    /// absolute relocation instead of `adrp`/`add`.
+    absolute_data: bool,
+    data: Vec<ClDataId>,
+    data_len: Vec<usize>,
+    funcs: Vec<ClFuncId>,
+    runtime: HashMap<&'static str, ClFuncId>,
+}
+
+impl Ctx {
+    fn cl(&self, ty: MTy) -> Type {
+        match ty {
+            MTy::I8 => types::I8,
+            MTy::I16 => types::I16,
+            MTy::I32 => types::I32,
+            MTy::I64 => types::I64,
+            MTy::F32 => types::F32,
+            MTy::F64 => types::F64,
+            MTy::Ptr | MTy::Agg(_) => self.ptr,
+        }
+    }
+
+    fn signature(&self, program: &Program, func: &Function) -> Signature {
+        let mut sig = self.module.make_signature();
+        if func.ret.is_some_and(MTy::is_agg) {
+            sig.params.push(AbiParam::new(self.ptr));
+        }
+        for p in &func.params {
+            sig.params.push(AbiParam::new(self.cl(func.locals[p.0 as usize])));
+        }
+        if let Some(r) = func.ret.filter(|r| !r.is_agg()) {
+            sig.returns.push(AbiParam::new(self.cl(r)));
+        }
+        let _ = program;
+        sig
+    }
+
+    fn import(&mut self, symbol: &'static str, params: &[Type], ret: Option<Type>) -> Result<ClFuncId, Error> {
+        if let Some(id) = self.runtime.get(symbol) {
+            return Ok(*id);
+        }
+        let mut sig = self.module.make_signature();
+        sig.params.extend(params.iter().map(|t| AbiParam::new(*t)));
+        sig.returns.extend(ret.map(AbiParam::new));
+        let id = self
+            .module
+            .declare_function(symbol, Linkage::Import, &sig)
+            .map_err(|e| err("declaring the runtime")(&e))?;
+        self.runtime.insert(symbol, id);
+        Ok(id)
+    }
+}
+
 /// Compile a program to the bytes of a relocatable object file.
 pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Result<Vec<u8>, Error> {
     let builder =
         ObjectBuilder::new(isa, module_name, default_libcall_names()).map_err(|e| err("creating the object")(&e))?;
-    let mut module = ObjectModule::new(builder);
+    let module = ObjectModule::new(builder);
     let ptr = module.target_config().pointer_type();
-    // Cranelift cannot yet write AArch64 page-relative relocations to COFF
-    // objects, so on Windows on Arm data is addressed through a 64-bit
-    // absolute relocation instead of `adrp`/`add`.
     let triple = module.isa().triple().clone();
     let absolute_data = triple.architecture
         == target_lexicon::Architecture::Aarch64(target_lexicon::Aarch64Architecture::Aarch64)
         && triple.binary_format == target_lexicon::BinaryFormat::Coff;
+    let mut cx = Ctx {
+        module,
+        ptr,
+        absolute_data,
+        data: Vec::new(),
+        data_len: Vec::new(),
+        funcs: Vec::new(),
+        runtime: HashMap::new(),
+    };
 
     // Constant data: one read-only object per item.
-    let mut data_ids = Vec::with_capacity(program.data.len());
     for bytes in &program.data {
-        let id = module.declare_anonymous_data(false, false).map_err(|e| err("declaring data")(&e))?;
+        let id = cx.module.declare_anonymous_data(false, false).map_err(|e| err("declaring data")(&e))?;
         let mut desc = DataDescription::new();
-        desc.define(bytes.clone().into_boxed_slice());
-        module.define_data(id, &desc).map_err(|e| err("defining data")(&e))?;
-        data_ids.push(id);
+        // An empty object would have no address of its own.
+        let contents = if bytes.is_empty() { vec![0] } else { bytes.clone() };
+        desc.define(contents.into_boxed_slice());
+        cx.module.define_data(id, &desc).map_err(|e| err("defining data")(&e))?;
+        cx.data.push(id);
+        cx.data_len.push(bytes.len());
     }
 
     // Declare every function before defining any, so calls can go forward.
-    let unit_sig = module.make_signature();
-    let mut func_ids = Vec::with_capacity(program.functions.len());
     for func in &program.functions {
-        let id = module
-            .declare_function(&func.symbol, Linkage::Local, &unit_sig)
+        let sig = cx.signature(program, func);
+        let id = cx
+            .module
+            .declare_function(&func.symbol, Linkage::Local, &sig)
             .map_err(|e| err("declaring a function")(&e))?;
-        func_ids.push(id);
+        cx.funcs.push(id);
     }
-    let runtime = |module: &mut ObjectModule, rt: RuntimeFn| {
-        let mut sig = module.make_signature();
-        for p in rt.params() {
-            sig.params.push(AbiParam::new(scalar_type(*p, ptr)));
-        }
-        module.declare_function(rt.symbol(), Linkage::Import, &sig).map_err(|e| err("declaring the runtime")(&e))
-    };
 
-    let mut ctx = module.make_context();
+    let mut ctx = cx.module.make_context();
     let mut fctx = FunctionBuilderContext::new();
     for (index, func) in program.functions.iter().enumerate() {
-        ctx.func.signature = unit_sig.clone();
+        ctx.func.signature = cx.signature(program, func);
         ctx.func.name = UserFuncName::user(0, index as u32);
         {
-            let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
-            let blocks: Vec<_> = func.blocks.iter().map(|_| b.create_block()).collect();
-            for (block, mir) in blocks.iter().zip(&func.blocks) {
-                b.switch_to_block(*block);
-                for inst in &mir.insts {
-                    match inst {
-                        Inst::Call { callee, args } => {
-                            let target = match callee {
-                                Callee::Func(id) => func_ids[id.0 as usize],
-                                Callee::Runtime(rt) => runtime(&mut module, *rt)?,
-                            };
-                            let fref = module.declare_func_in_func(target, b.func);
-                            let values: Vec<_> = args
-                                .iter()
-                                .map(|a| match a {
-                                    Operand::DataAddr(d) => {
-                                        let gv = module.declare_data_in_func(data_ids[d.0 as usize], b.func);
-                                        if absolute_data
-                                            && let GlobalValueData::Symbol { colocated, .. } =
-                                                &mut b.func.global_values[gv]
-                                        {
-                                            *colocated = false;
-                                        }
-                                        b.ins().symbol_value(ptr, gv)
-                                    }
-                                    Operand::Size(n) => b.ins().iconst(ptr, *n as i64),
-                                })
-                                .collect();
-                            b.ins().call(fref, &values);
-                        }
-                    }
-                }
-                match mir.terminator {
-                    Terminator::Return => {
-                        b.ins().return_(&[]);
-                    }
-                }
-            }
-            b.seal_all_blocks();
-            b.finalize(module.target_config());
+            let b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
+            FnGen::run(&mut cx, program, func, b)?;
         }
-        module
-            .define_function(func_ids[index], &mut ctx)
+        cx.module
+            .define_function(cx.funcs[index], &mut ctx)
             .map_err(|e| Error(format!("compiling `{}`: {e:?}", func.name)))?;
-        module.clear_context(&mut ctx);
+        cx.module.clear_context(&mut ctx);
     }
 
     // `dovy_entry`, called by the runtime, runs `fun main`.
     if let Some(entry) = program.entry {
-        let id = module
-            .declare_function(ENTRY_SYMBOL, Linkage::Export, &unit_sig)
+        let sig = cx.module.make_signature();
+        let id = cx
+            .module
+            .declare_function(ENTRY_SYMBOL, Linkage::Export, &sig)
             .map_err(|e| err("declaring the entry point")(&e))?;
-        ctx.func.signature = unit_sig.clone();
+        ctx.func.signature = sig;
         ctx.func.name = UserFuncName::user(0, program.functions.len() as u32);
         {
             let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
             let block = b.create_block();
             b.switch_to_block(block);
-            let main = module.declare_func_in_func(func_ids[entry.0 as usize], b.func);
+            let main = cx.module.declare_func_in_func(cx.funcs[entry.0 as usize], b.func);
             b.ins().call(main, &[]);
             b.ins().return_(&[]);
             b.seal_all_blocks();
-            b.finalize(module.target_config());
+            b.finalize(cx.module.target_config());
         }
-        module.define_function(id, &mut ctx).map_err(|e| Error(format!("compiling the entry point: {e:?}")))?;
-        module.clear_context(&mut ctx);
+        cx.module.define_function(id, &mut ctx).map_err(|e| Error(format!("compiling the entry point: {e:?}")))?;
+        cx.module.clear_context(&mut ctx);
     }
 
-    module.finish().emit().map_err(|e| err("writing the object file")(&e))
+    cx.module.finish().emit().map_err(|e| err("writing the object file")(&e))
 }
 
-fn scalar_type(s: Scalar, ptr: Type) -> Type {
-    match s {
-        Scalar::Ptr | Scalar::Size => ptr,
+/// Where a MIR local lives.
+#[derive(Clone, Copy)]
+enum Slot {
+    Var(Variable),
+    Mem(cranelift_codegen::ir::StackSlot),
+}
+
+struct FnGen<'c, 'b> {
+    cx: &'c mut Ctx,
+    program: &'c Program,
+    func: &'c Function,
+    b: FunctionBuilder<'b>,
+    slots: Vec<Slot>,
+    blocks: Vec<ClBlock>,
+    sret: Option<Value>,
+}
+
+impl<'c, 'b> FnGen<'c, 'b> {
+    fn run(cx: &'c mut Ctx, program: &'c Program, func: &'c Function, mut b: FunctionBuilder<'b>) -> Result<(), Error> {
+        let mut slots = Vec::with_capacity(func.locals.len());
+        for ty in &func.locals {
+            slots.push(match ty {
+                MTy::Agg(_) => {
+                    let size = program.size_of(*ty);
+                    let align = program.align_of(*ty).max(1);
+                    Slot::Mem(b.create_sized_stack_slot(StackSlotData::new(
+                        StackSlotKind::ExplicitSlot,
+                        size,
+                        align.trailing_zeros() as u8,
+                    )))
+                }
+                t => Slot::Var(b.declare_var(cx.cl(*t))),
+            });
+        }
+        let blocks: Vec<ClBlock> = func.blocks.iter().map(|_| b.create_block()).collect();
+        let entry = b.create_block();
+        b.append_block_params_for_function_params(entry);
+        let mut g = FnGen { cx, program, func, b, slots, blocks, sret: None };
+        g.b.switch_to_block(entry);
+        let params: Vec<Value> = g.b.block_params(entry).to_vec();
+        let mut params = params.into_iter();
+        if func.ret.is_some_and(MTy::is_agg) {
+            g.sret = params.next();
+        }
+        // Every scalar starts at zero, so no path reads an undefined one.
+        for (i, ty) in func.locals.iter().enumerate() {
+            if let Slot::Var(v) = g.slots[i] {
+                let zero = g.zero(*ty);
+                g.b.def_var(v, zero);
+            }
+        }
+        for (p, value) in func.params.iter().zip(params) {
+            let ty = func.locals[p.0 as usize];
+            match g.slots[p.0 as usize] {
+                Slot::Var(v) => g.b.def_var(v, value),
+                Slot::Mem(_) => {
+                    let dst = g.addr(Place::local(*p, ty));
+                    g.copy(dst, value, ty);
+                }
+            }
+        }
+        let first = g.blocks[0];
+        g.b.ins().jump(first, &[]);
+        for (i, block) in func.blocks.iter().enumerate() {
+            g.b.switch_to_block(g.blocks[i]);
+            for s in &block.stmts {
+                g.stmt(s)?;
+            }
+            g.term(&block.term)?;
+        }
+        g.b.seal_all_blocks();
+        g.b.finalize(g.cx.module.target_config());
+        Ok(())
     }
+
+    fn zero(&mut self, ty: MTy) -> Value {
+        match ty {
+            MTy::F32 => self.b.ins().f32const(0.0),
+            MTy::F64 => self.b.ins().f64const(0.0),
+            t => self.b.ins().iconst(self.cx.cl(t), 0),
+        }
+    }
+
+    // -------------------------------------------------------------- places
+
+    fn addr(&mut self, p: Place) -> Value {
+        match p.base {
+            Base::Local(l) => match self.slots[l.0 as usize] {
+                Slot::Mem(ss) => self.b.ins().stack_addr(self.cx.ptr, ss, p.offset as i32),
+                Slot::Var(_) => panic!("the address of scalar local _{} was taken", l.0),
+            },
+            Base::Deref(l) => {
+                let Slot::Var(v) = self.slots[l.0 as usize] else { panic!("dereferencing an aggregate") };
+                let base = self.b.use_var(v);
+                if p.offset == 0 { base } else { self.b.ins().iadd_imm_s(base, p.offset as i64) }
+            }
+        }
+    }
+
+    fn load(&mut self, p: Place) -> Value {
+        let ty = self.cx.cl(p.ty);
+        match p.base {
+            Base::Local(l) => match self.slots[l.0 as usize] {
+                Slot::Var(v) => self.b.use_var(v),
+                Slot::Mem(ss) => self.b.ins().stack_load(self.cx.ptr, ty, ss, p.offset as i32),
+            },
+            Base::Deref(l) => {
+                let Slot::Var(v) = self.slots[l.0 as usize] else { panic!("dereferencing an aggregate") };
+                let base = self.b.use_var(v);
+                self.b.ins().load(ty, MemFlagsData::trusted(), base, p.offset as i32)
+            }
+        }
+    }
+
+    fn store(&mut self, p: Place, value: Value) {
+        match p.base {
+            Base::Local(l) => match self.slots[l.0 as usize] {
+                Slot::Var(v) => self.b.def_var(v, value),
+                Slot::Mem(ss) => {
+                    self.b.ins().stack_store(self.cx.ptr, value, ss, p.offset as i32);
+                }
+            },
+            Base::Deref(l) => {
+                let Slot::Var(v) = self.slots[l.0 as usize] else { panic!("dereferencing an aggregate") };
+                let base = self.b.use_var(v);
+                self.b.ins().store(MemFlagsData::trusted(), value, base, p.offset as i32);
+            }
+        }
+    }
+
+    fn copy(&mut self, dst: Value, src: Value, ty: MTy) {
+        let size = self.program.size_of(ty) as u64;
+        let align = self.program.align_of(ty).clamp(1, 8) as u8;
+        let config = self.cx.module.target_config();
+        self.b.emit_small_memory_copy(config, dst, src, size, align, align, false, MemFlagsData::trusted());
+    }
+
+    fn operand(&mut self, o: &Operand) -> Value {
+        match *o {
+            Operand::Copy(p) => self.load(p),
+            Operand::Addr(p) => self.addr(p),
+            Operand::Const(Const::Int(v, ty)) => {
+                let t = self.cx.cl(ty);
+                let bits = t.bits();
+                let v = if bits < 64 { v & ((1i64 << bits) - 1) } else { v };
+                self.b.ins().iconst(t, v)
+            }
+            Operand::Const(Const::F32(v)) => self.b.ins().f32const(v),
+            Operand::Const(Const::F64(v)) => self.b.ins().f64const(v),
+            Operand::Const(Const::Data(d)) => self.data_addr(d),
+        }
+    }
+
+    fn data_addr(&mut self, d: dovy_mir::DataId) -> Value {
+        let gv = self.cx.module.declare_data_in_func(self.cx.data[d.0 as usize], self.b.func);
+        if self.cx.absolute_data
+            && let GlobalValueData::Symbol { colocated, .. } = &mut self.b.func.global_values[gv]
+        {
+            *colocated = false;
+        }
+        self.b.ins().symbol_value(self.cx.ptr, gv)
+    }
+
+    // -------------------------------------------------------------- checks
+
+    /// Fail with `kind` at `site` when `cond` is not zero.
+    fn check(&mut self, cond: Value, kind: TrapKind, site: Site) -> Result<(), Error> {
+        let (bad, ok) = (self.b.create_block(), self.b.create_block());
+        self.b.set_cold_block(bad);
+        self.b.ins().brif(cond, bad, &[], ok, &[]);
+        self.b.switch_to_block(bad);
+        self.trap(kind, site)?;
+        self.b.switch_to_block(ok);
+        Ok(())
+    }
+
+    fn site_args(&mut self, site: Site) -> [Value; 2] {
+        let p = self.data_addr(site);
+        let len = self.b.ins().iconst(self.cx.ptr, self.cx.data_len[site.0 as usize] as i64);
+        [p, len]
+    }
+
+    fn trap(&mut self, kind: TrapKind, site: Site) -> Result<(), Error> {
+        let ptr = self.cx.ptr;
+        let f = self.cx.import(TRAP_SYMBOL, &[types::I32, ptr, ptr], None)?;
+        let fref = self.cx.module.declare_func_in_func(f, self.b.func);
+        let k = self.b.ins().iconst(types::I32, kind as i64);
+        let [p, len] = self.site_args(site);
+        self.b.ins().call(fref, &[k, p, len]);
+        self.b.ins().trap(TrapCode::user(1).unwrap());
+        Ok(())
+    }
+
+    // ---------------------------------------------------------- statements
+
+    fn stmt(&mut self, s: &Stmt) -> Result<(), Error> {
+        match s {
+            Stmt::Assign(dst, rv) => {
+                let v = self.rvalue(rv)?;
+                self.store(*dst, v);
+            }
+            Stmt::Copy { dst, src } => {
+                let (d, s) = (self.addr(*dst), self.addr(*src));
+                self.copy(d, s, dst.ty);
+            }
+            Stmt::Call { dest, callee, args } => {
+                let mut values = Vec::with_capacity(args.len() + 1);
+                let sret = dest.is_some_and(|d| d.ty.is_agg());
+                if sret {
+                    values.push(self.addr(dest.unwrap()));
+                }
+                for a in args {
+                    values.push(self.operand(a));
+                }
+                let target = match callee {
+                    Callee::Func(id) => self.cx.funcs[id.0 as usize],
+                    Callee::Runtime(rt) => {
+                        let (params, ret) = rt.signature();
+                        let params: Vec<Type> = params.iter().map(|t| self.cx.cl(*t)).collect();
+                        let ret = ret.map(|t| self.cx.cl(t));
+                        self.cx.import(rt.symbol(), &params, ret)?
+                    }
+                };
+                let fref = self.cx.module.declare_func_in_func(target, self.b.func);
+                let call = self.b.ins().call(fref, &values);
+                if let Some(d) = dest
+                    && !sret
+                {
+                    let r = self.b.inst_results(call)[0];
+                    self.store(*d, r);
+                }
+                let _ = RuntimeFn::Print;
+            }
+        }
+        Ok(())
+    }
+
+    fn rvalue(&mut self, rv: &Rvalue) -> Result<Value, Error> {
+        Ok(match rv {
+            Rvalue::Use(o) => self.operand(o),
+            Rvalue::Bin(op, num, a, b, site) => {
+                let (a, b) = (self.operand(a), self.operand(b));
+                self.binary(*op, *num, a, b, *site)?
+            }
+            Rvalue::Un(op, num, a, site) => {
+                let a = self.operand(a);
+                match (op, num) {
+                    (UnOp::Neg, Num::Float { .. }) => self.b.ins().fneg(a),
+                    (UnOp::Neg, Num::Int { bits, signed }) => {
+                        if *signed {
+                            let min = self.b.ins().iconst(self.cx.cl(num.mty()), int_min(*bits));
+                            let is_min = self.b.ins().icmp(IntCC::Equal, a, min);
+                            self.check(is_min, TrapKind::Overflow, *site)?;
+                        }
+                        self.b.ins().ineg(a)
+                    }
+                    (UnOp::Not, _) => self.b.ins().bnot(a),
+                }
+            }
+            Rvalue::Cast { from, to, value, site } => {
+                let v = self.operand(value);
+                self.cast(*from, *to, v, *site)?
+            }
+        })
+    }
+
+    fn binary(&mut self, op: BinOp, num: Num, a: Value, b: Value, site: Site) -> Result<Value, Error> {
+        Ok(match num {
+            Num::Float { .. } => match op {
+                BinOp::Add => self.b.ins().fadd(a, b),
+                BinOp::Sub => self.b.ins().fsub(a, b),
+                BinOp::Mul => self.b.ins().fmul(a, b),
+                BinOp::Div => self.b.ins().fdiv(a, b),
+                BinOp::Eq => self.b.ins().fcmp(FloatCC::Equal, a, b),
+                BinOp::Ne => self.b.ins().fcmp(FloatCC::NotEqual, a, b),
+                BinOp::Lt => self.b.ins().fcmp(FloatCC::LessThan, a, b),
+                BinOp::Le => self.b.ins().fcmp(FloatCC::LessThanOrEqual, a, b),
+                BinOp::Gt => self.b.ins().fcmp(FloatCC::GreaterThan, a, b),
+                BinOp::Ge => self.b.ins().fcmp(FloatCC::GreaterThanOrEqual, a, b),
+                other => panic!("{other:?} on floats"),
+            },
+            Num::Int { bits, signed } => {
+                let ty = self.cx.cl(num.mty());
+                match op {
+                    BinOp::Add | BinOp::Sub | BinOp::Mul => {
+                        let (r, of) = match (op, signed) {
+                            (BinOp::Add, true) => self.b.ins().sadd_overflow(a, b),
+                            (BinOp::Add, false) => self.b.ins().uadd_overflow(a, b),
+                            (BinOp::Sub, true) => self.b.ins().ssub_overflow(a, b),
+                            (BinOp::Sub, false) => self.b.ins().usub_overflow(a, b),
+                            (_, true) => self.b.ins().smul_overflow(a, b),
+                            (_, false) => self.b.ins().umul_overflow(a, b),
+                        };
+                        self.check(of, TrapKind::Overflow, site)?;
+                        r
+                    }
+                    BinOp::Div | BinOp::Rem => {
+                        let zero = self.b.ins().icmp_imm_s(IntCC::Equal, b, 0);
+                        self.check(zero, TrapKind::DivideByZero, site)?;
+                        if !signed {
+                            return Ok(if op == BinOp::Div {
+                                self.b.ins().udiv(a, b)
+                            } else {
+                                self.b.ins().urem(a, b)
+                            });
+                        }
+                        let minus_one = self.b.ins().icmp_imm_s(IntCC::Equal, b, -1);
+                        if op == BinOp::Div {
+                            let min = self.b.ins().iconst(ty, int_min(bits));
+                            let is_min = self.b.ins().icmp(IntCC::Equal, a, min);
+                            let of = self.b.ins().band(is_min, minus_one);
+                            self.check(of, TrapKind::Overflow, site)?;
+                            self.b.ins().sdiv(a, b)
+                        } else {
+                            // `x % -1` is 0, as `x % 1`; the machine instruction
+                            // would fault for the most negative `x`.
+                            let one = self.b.ins().iconst(ty, 1);
+                            let d = self.b.ins().select(minus_one, one, b);
+                            self.b.ins().srem(a, d)
+                        }
+                    }
+                    BinOp::Shl | BinOp::Shr => {
+                        let out = self.b.ins().icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, b, bits as i64);
+                        self.check(out, TrapKind::ShiftOutOfRange, site)?;
+                        match (op, signed) {
+                            (BinOp::Shl, _) => self.b.ins().ishl(a, b),
+                            (_, true) => self.b.ins().sshr(a, b),
+                            (_, false) => self.b.ins().ushr(a, b),
+                        }
+                    }
+                    BinOp::And => self.b.ins().band(a, b),
+                    BinOp::Or => self.b.ins().bor(a, b),
+                    BinOp::Xor => self.b.ins().bxor(a, b),
+                    BinOp::Eq => self.b.ins().icmp(IntCC::Equal, a, b),
+                    BinOp::Ne => self.b.ins().icmp(IntCC::NotEqual, a, b),
+                    BinOp::Lt => {
+                        self.b.ins().icmp(if signed { IntCC::SignedLessThan } else { IntCC::UnsignedLessThan }, a, b)
+                    }
+                    BinOp::Le => self.b.ins().icmp(
+                        if signed { IntCC::SignedLessThanOrEqual } else { IntCC::UnsignedLessThanOrEqual },
+                        a,
+                        b,
+                    ),
+                    BinOp::Gt => self.b.ins().icmp(
+                        if signed { IntCC::SignedGreaterThan } else { IntCC::UnsignedGreaterThan },
+                        a,
+                        b,
+                    ),
+                    BinOp::Ge => self.b.ins().icmp(
+                        if signed { IntCC::SignedGreaterThanOrEqual } else { IntCC::UnsignedGreaterThanOrEqual },
+                        a,
+                        b,
+                    ),
+                }
+            }
+        })
+    }
+
+    fn cast(&mut self, from: Num, to: Num, v: Value, site: Site) -> Result<Value, Error> {
+        let to_ty = self.cx.cl(to.mty());
+        let lossy = TrapKind::LossyConversion;
+        Ok(match (from, to) {
+            (Num::Int { bits: fb, signed: fs }, Num::Int { bits: tb, signed: ts }) => {
+                let wide = match (fb < 64, fs) {
+                    (false, _) => v,
+                    (true, true) => self.b.ins().sextend(types::I64, v),
+                    (true, false) => self.b.ins().uextend(types::I64, v),
+                };
+                let (tmin, tmax) = int_range(tb, ts);
+                let (fmin, fmax) = int_range(fb, fs);
+                if fs {
+                    if tmin > fmin {
+                        let low = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, wide, tmin as i64);
+                        self.check(low, lossy, site)?;
+                    }
+                    if tmax < fmax {
+                        let high = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThan, wide, tmax as i64);
+                        self.check(high, lossy, site)?;
+                    }
+                } else if tmax < fmax {
+                    let high = self.b.ins().icmp_imm_u(IntCC::UnsignedGreaterThan, wide, tmax as i64);
+                    self.check(high, lossy, site)?;
+                }
+                if tb < 64 { self.b.ins().ireduce(to_ty, wide) } else { wide }
+            }
+            (Num::Int { bits, signed }, Num::Float { .. }) => {
+                let wide = match (bits < 64, signed) {
+                    (false, _) => v,
+                    (true, true) => self.b.ins().sextend(types::I64, v),
+                    (true, false) => self.b.ins().uextend(types::I64, v),
+                };
+                if signed { self.b.ins().fcvt_from_sint(to_ty, wide) } else { self.b.ins().fcvt_from_uint(to_ty, wide) }
+            }
+            (Num::Float { bits: fb }, Num::Int { bits, signed }) => {
+                // Fails for NaN, for a fraction and for a value out of range.
+                let x = if fb == 32 { self.b.ins().fpromote(types::F64, v) } else { v };
+                let t = self.b.ins().trunc(x);
+                let frac = self.b.ins().fcmp(FloatCC::NotEqual, t, x);
+                self.check(frac, lossy, site)?;
+                let (lo, hi) = if signed {
+                    (-(2f64.powi(bits as i32 - 1)), 2f64.powi(bits as i32 - 1))
+                } else {
+                    (0.0, 2f64.powi(bits as i32))
+                };
+                let lo_v = self.b.ins().f64const(lo);
+                let hi_v = self.b.ins().f64const(hi);
+                let below = self.b.ins().fcmp(FloatCC::LessThan, x, lo_v);
+                let above = self.b.ins().fcmp(FloatCC::GreaterThanOrEqual, x, hi_v);
+                let out = self.b.ins().bor(below, above);
+                self.check(out, lossy, site)?;
+                let r = if signed {
+                    self.b.ins().fcvt_to_sint(types::I64, x)
+                } else {
+                    self.b.ins().fcvt_to_uint(types::I64, x)
+                };
+                if bits < 64 { self.b.ins().ireduce(to_ty, r) } else { r }
+            }
+            (Num::Float { bits: 32 }, Num::Float { .. }) => self.b.ins().fpromote(types::F64, v),
+            (Num::Float { .. }, Num::Float { .. }) => {
+                // Rounds to the nearest `f32`; fails only when it is too large.
+                let r = self.b.ins().fdemote(types::F32, v);
+                let ar = self.b.ins().fabs(r);
+                let av = self.b.ins().fabs(v);
+                let inf32 = self.b.ins().f32const(f32::INFINITY);
+                let inf64 = self.b.ins().f64const(f64::INFINITY);
+                let r_inf = self.b.ins().fcmp(FloatCC::Equal, ar, inf32);
+                let v_fin = self.b.ins().fcmp(FloatCC::LessThan, av, inf64);
+                let over = self.b.ins().band(r_inf, v_fin);
+                self.check(over, lossy, site)?;
+                r
+            }
+        })
+    }
+
+    // --------------------------------------------------------- terminators
+
+    fn term(&mut self, t: &Terminator) -> Result<(), Error> {
+        match t {
+            Terminator::Goto(b) => {
+                self.b.ins().jump(self.blocks[b.0 as usize], &[]);
+            }
+            Terminator::Branch { cond, then, els } => {
+                let c = self.operand(cond);
+                let (t, e) = (self.blocks[then.0 as usize], self.blocks[els.0 as usize]);
+                self.b.ins().brif(c, t, &[], e, &[]);
+            }
+            Terminator::Return => match (self.func.ret, self.func.ret_local) {
+                (Some(ty), Some(r)) if ty.is_agg() => {
+                    let src = self.addr(Place::local(r, ty));
+                    let dst = self.sret.expect("aggregate results have a hidden parameter");
+                    self.copy(dst, src, ty);
+                    self.b.ins().return_(&[]);
+                }
+                (Some(ty), Some(r)) => {
+                    let v = self.load(Place::local(r, ty));
+                    self.b.ins().return_(&[v]);
+                }
+                _ => {
+                    self.b.ins().return_(&[]);
+                }
+            },
+            Terminator::Fail { message, site } => {
+                let ptr = self.cx.ptr;
+                let f = self.cx.import(FAIL_SYMBOL, &[ptr, ptr, ptr], None)?;
+                let fref = self.cx.module.declare_func_in_func(f, self.b.func);
+                let m = self.operand(message);
+                let [p, len] = self.site_args(*site);
+                self.b.ins().call(fref, &[m, p, len]);
+                self.b.ins().trap(TrapCode::user(1).unwrap());
+            }
+            Terminator::Trap { kind, site } => self.trap(*kind, *site)?,
+            Terminator::Unreachable => {
+                self.b.ins().trap(TrapCode::user(2).unwrap());
+            }
+        }
+        Ok(())
+    }
+}
+
+fn int_min(bits: u8) -> i64 {
+    if bits >= 64 { i64::MIN } else { -(1i64 << (bits - 1)) }
+}
+
+/// The range of an integer type, as `i128`.
+fn int_range(bits: u8, signed: bool) -> (i128, i128) {
+    if signed { (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1) } else { (0, (1i128 << bits) - 1) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dovy_mir::{Block, Callee, FuncId, Function, Inst, Operand, RuntimeFn};
+    use dovy_mir::{Block, Const, FuncId, Function, MTy, Operand, Place, Program, RuntimeFn, STRING, Stmt};
     use std::str::FromStr;
 
     fn hello() -> Program {
-        let mut program = Program::default();
+        let mut program = Program::new(8);
         let text = program.add_data(b"Hello".to_vec());
+        let s = MTy::Agg(STRING);
+        let at = |off, ty| Place::local(dovy_mir::LocalId(0), s).field(off, ty);
         program.functions.push(Function {
             name: "main".into(),
             symbol: "_DV5hello4main".into(),
+            locals: vec![s],
+            params: vec![],
+            ret: None,
+            ret_local: None,
             blocks: vec![Block {
-                insts: vec![Inst::Call {
-                    callee: Callee::Runtime(RuntimeFn::Print),
-                    args: vec![Operand::DataAddr(text), Operand::Size(5)],
-                }],
-                ..Block::default()
+                stmts: vec![
+                    Stmt::Assign(at(0, MTy::Ptr), Rvalue::Use(Operand::Const(Const::Data(text)))),
+                    Stmt::Assign(at(8, MTy::Ptr), Rvalue::Use(Operand::Const(Const::Int(5, MTy::Ptr)))),
+                    Stmt::Call {
+                        dest: None,
+                        callee: Callee::Runtime(RuntimeFn::Print),
+                        args: vec![Operand::Addr(Place::local(dovy_mir::LocalId(0), s))],
+                    },
+                ],
+                term: Terminator::Return,
             }],
         });
         program.entry = Some(FuncId(0));

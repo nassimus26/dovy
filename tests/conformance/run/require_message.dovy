@@ -1,0 +1,10 @@
+value Percent(raw: Int) {
+    init {
+        require(raw in 0..100, "percent out of range: $raw")
+    }
+}
+
+fun main() {
+    print(Percent(50).raw)
+    print(Percent(150).raw)
+}

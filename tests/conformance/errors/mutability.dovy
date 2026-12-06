@@ -1,0 +1,19 @@
+value Point(x: f64, y: f64) {
+    mut fun reset() {
+        x = 0
+    }
+    fun move() {
+        x = 1
+    }
+}
+
+class Account(id: Int)
+
+fun main() {
+    let p = Point(1, 2)
+    p.x = 5
+    p.reset()
+    let n = 1
+    n = 2
+    Account(1).id = 3
+}

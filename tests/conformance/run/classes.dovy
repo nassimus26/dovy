@@ -1,0 +1,47 @@
+class Account(id: Int, var balance: Int = 0) {
+    let label = "account #$id"
+    var deposits = 0
+
+    init {
+        require(balance >= 0, "negative opening balance")
+    }
+
+    fun deposit(amount: Int) {
+        balance += amount
+        deposits += 1
+    }
+
+    get summary = "$label: $balance after $deposits deposits"
+}
+
+class Thermostat(var celsius: f64) {
+    get fahrenheit = celsius * 9 / 5 + 32
+}
+
+class Node(value: Int, var next: Node2)
+
+class Node2(value: Int)
+
+value Wallet(owner: String, account: Account)
+
+fun main() {
+    let a = Account(1)
+    let b = a
+    b.deposit(50)
+    a.deposit(25)
+    print(a.summary)
+    print(a === b)
+    print(a !== Account(1))
+    let t = Thermostat(30)
+    print(t.fahrenheit)
+    t.celsius = 100
+    print(t.fahrenheit)
+    let w = Wallet("Ada", a)
+    var w2 = w
+    w2.owner = "Grace"
+    w2.account.deposit(1)
+    print("${w.owner} ${w.account.balance} ${w2.owner} ${w2.account.balance}")
+    let n = Node(1, Node2(2))
+    n.next = Node2(3)
+    print(n.next.value)
+}

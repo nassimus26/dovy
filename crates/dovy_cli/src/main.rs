@@ -106,31 +106,29 @@ fn frontend(path: Option<&Path>, single_out: &Path) -> Result<(project::Unit, do
         unit.files.iter().map(|f| diag::Source { path: &f.display, text: &f.text }).collect();
     let parses: Vec<_> = unit.files.iter().map(|f| dovy_syntax::parse(&f.text)).collect();
 
-    let mut errors = 0;
-    for (parse, source) in parses.iter().zip(&sources) {
-        for e in parse.errors() {
-            errors += 1;
-            eprint!("{}", diag::render(&diag::Diagnostic { source, range: e.range, message: &e.message, help: None }));
-        }
+    // Syntax errors come back with the type errors, in source order.
+    let (hir, diags) = dovy_hir::check_package(&parses);
+    if diags.is_empty() {
+        let locate = |span: dovy_hir::Span| {
+            let source = &sources[span.file];
+            let (line, col) = diag::line_col(source.text, span.range.start().into());
+            format!("{}:{line}:{col}", source.path)
+        };
+        // Native targets are 64-bit; WebAssembly (4-byte pointers) arrives in Phase 4.
+        let program = dovy_mir::lower::lower(&hir, &[unit.name.as_str()], 8, &locate);
+        return Ok((unit, program));
     }
-    if errors == 0 {
-        match dovy_mir::lower::lower_package(&[unit.name.as_str()], &parses) {
-            Ok(program) => return Ok((unit, program)),
-            Err(diags) => {
-                for d in &diags {
-                    errors += 1;
-                    eprint!(
-                        "{}",
-                        diag::render(&diag::Diagnostic {
-                            source: &sources[d.file],
-                            range: d.range,
-                            message: &d.message,
-                            help: d.help.as_deref()
-                        })
-                    );
-                }
-            }
-        }
+    let errors = diags.len();
+    for d in &diags {
+        eprint!(
+            "{}",
+            diag::render(&diag::Diagnostic {
+                source: &sources[d.file],
+                range: d.range,
+                message: &d.message,
+                help: d.help.as_deref()
+            })
+        );
     }
     eprintln!("error: could not compile `{}`: {errors} error{}", unit.name, if errors == 1 { "" } else { "s" });
     Err(Failure::Reported)

@@ -8,6 +8,9 @@ mod imp {
         fn write(fd: c_int, buf: *const c_void, count: usize) -> isize;
         #[link_name = "abort"]
         fn c_abort() -> !;
+        #[link_name = "exit"]
+        fn c_exit(code: c_int) -> !;
+        fn malloc(size: usize) -> *mut c_void;
         #[cfg_attr(any(target_os = "macos", target_os = "ios"), link_name = "__error")]
         #[cfg_attr(target_os = "linux", link_name = "__errno_location")]
         #[cfg_attr(any(target_os = "freebsd", target_os = "android"), link_name = "__error")]
@@ -43,6 +46,17 @@ mod imp {
         // SAFETY: always safe to call.
         unsafe { c_abort() }
     }
+
+    pub fn exit(code: i32) -> ! {
+        // SAFETY: always safe to call; the runtime buffers no output.
+        unsafe { c_exit(code) }
+    }
+
+    pub fn alloc(size: usize) -> *mut u8 {
+        // SAFETY: `malloc` accepts any size. Its result is aligned for any
+        // fundamental type, which covers every Dovy layout.
+        unsafe { malloc(size.max(1)).cast() }
+    }
 }
 
 #[cfg(windows)]
@@ -58,6 +72,10 @@ mod imp {
         fn GetStdHandle(which: u32) -> Handle;
         fn WriteFile(file: Handle, buf: *const u8, len: u32, written: *mut u32, overlapped: *mut c_void) -> i32;
         fn ExitProcess(code: u32) -> !;
+    }
+
+    unsafe extern "C" {
+        fn malloc(size: usize) -> *mut c_void;
     }
 
     fn write_handle(which: u32, mut bytes: &[u8]) {
@@ -87,6 +105,17 @@ mod imp {
     pub fn abort() -> ! {
         // SAFETY: always safe to call.
         unsafe { ExitProcess(134) }
+    }
+
+    pub fn exit(code: i32) -> ! {
+        // SAFETY: always safe to call; the runtime buffers no output.
+        unsafe { ExitProcess(code as u32) }
+    }
+
+    pub fn alloc(size: usize) -> *mut u8 {
+        // SAFETY: `malloc` accepts any size; its result is 16-byte aligned on
+        // 64-bit Windows, which covers every Dovy layout.
+        unsafe { malloc(size.max(1)).cast() }
     }
 }
 

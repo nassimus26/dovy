@@ -1,0 +1,35 @@
+error: cannot find `pritn`
+ --> names.dovy:4:5
+  |
+4 |     pritn("x")
+  |     ^^^^^
+  |
+help: did you mean `print`?
+error: missing argument `name` for `greet`
+ --> names.dovy:5:11
+  |
+5 |     print(greet())
+  |           ^^^^^^^
+error: too many arguments: `greet` takes 2 arguments
+ --> names.dovy:6:27
+  |
+6 |     print(greet("a", "b", "c"))
+  |                           ^^^
+error: `greet` has no parameter named `nme`
+ --> names.dovy:7:17
+  |
+7 |     print(greet(nme = "a"))
+  |                 ^^^
+  |
+help: did you mean `name`?
+error: cannot find `undefined`
+ --> names.dovy:8:11
+  |
+8 |     print(undefined)
+  |           ^^^^^^^^^
+error: cannot find `Pont`
+ --> names.dovy:9:13
+  |
+9 |     let p = Pont(1, 2)
+  |             ^^^^
+error: could not compile `names`: 6 errors

@@ -1,0 +1,86 @@
+//! The conformance suite in `tests/conformance`: see its README.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+fn suite() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/conformance")
+}
+
+fn dovy(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(args)
+        .current_dir(dir)
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("dovy runs")
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).replace("\r\n", "\n")
+}
+
+fn programs(dir: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "dovy"))
+        .collect();
+    out.sort();
+    out
+}
+
+fn bless() -> bool {
+    std::env::var_os("DOVY_BLESS").is_some()
+}
+
+/// Compare with the expected file, or write it when blessing. Returns a
+/// description of the difference.
+fn expect(path: &Path, actual: &str) -> Option<String> {
+    if bless() {
+        std::fs::write(path, actual).unwrap();
+        return None;
+    }
+    let expected = std::fs::read_to_string(path).map(|s| s.replace("\r\n", "\n")).unwrap_or_default();
+    (expected != actual).then(|| format!("{}:\n--- expected\n{expected}--- actual\n{actual}", path.display()))
+}
+
+#[test]
+fn programs_run_as_specified() {
+    let dir = suite().join("run");
+    let mut failures = Vec::new();
+    for program in programs(&dir) {
+        let name = program.file_name().unwrap().to_str().unwrap();
+        let out = dovy(&dir, &["run", name]);
+        let fail_file = program.with_extension("fail");
+        let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+        if fail_file.exists() || (bless() && out.status.code() == Some(70)) {
+            if out.status.code() != Some(70) {
+                failures.push(format!("{name}: expected a failure (status 70), got {:?}\n{stderr}", out.status.code()));
+                continue;
+            }
+            failures.extend(expect(&fail_file, &stderr));
+        } else if !out.status.success() {
+            failures.push(format!("{name}: failed with {:?}\n{stderr}", out.status.code()));
+            continue;
+        }
+        failures.extend(expect(&program.with_extension("out"), &stdout));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn errors_are_reported_as_specified() {
+    let dir = suite().join("errors");
+    let mut failures = Vec::new();
+    for program in programs(&dir) {
+        let name = program.file_name().unwrap().to_str().unwrap();
+        let out = dovy(&dir, &["check", name]);
+        if out.status.success() {
+            failures.push(format!("{name}: compiled, but must not"));
+            continue;
+        }
+        failures.extend(expect(&program.with_extension("err"), &text(&out.stderr)));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

@@ -1,0 +1,27 @@
+fun shout(s: String) = s + "!"
+
+fun main() {
+    let name = "Ada"
+    print("Hello, $name")
+    print("${name.count} characters, ${"héllo".byteCount} bytes in héllo")
+    print(shout("hey"))
+    print("tab\there, quote \", dollar \$, unicode \u{1F680}")
+    print("a" == "a")
+    print("a" != "b")
+    print("apple" < "banana")
+    print("b" >= "c")
+    print('x')
+    print('\u{e9}')
+    print(true)
+    print("""
+        two
+          lines
+        """)
+    print(r"raw \n $name")
+    var s = ""
+    for i in 1..3 {
+        s += "$i;"
+    }
+    print(s)
+    print("")
+}

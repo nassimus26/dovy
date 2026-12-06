@@ -1,0 +1,1832 @@
+//! The second pass: each function body, checked on its own against the
+//! signatures the first pass collected.
+
+use dovy_syntax::SyntaxKind::{self, *};
+use dovy_syntax::ast::{self, AstNode, StringPart};
+use dovy_syntax::{SyntaxNode, SyntaxToken, TextRange};
+
+use crate::collect::{Cx, Item, Member, Progress, RetState, Source, child, initializer, name_of, token, written_type};
+use crate::{
+    AdtId, AdtKind, BinOp, Body, Builtin, Expr, ExprId, ExprKind, FuncId, FuncKind, IntTy, InterpPart, Lit, LocalDef,
+    LocalId, Logic, Span, Stmt, Ty, UnOp,
+};
+
+pub(crate) fn check_bodies(cx: &mut Cx) {
+    for i in 0..cx.hir.funcs.len() {
+        ensure_body(cx, FuncId(i as u32));
+    }
+}
+
+/// Check a body now, if it has not been checked yet: called in order, and
+/// early when another body needs the result type it infers.
+fn ensure_body(cx: &mut Cx, id: FuncId) {
+    let i = id.0 as usize;
+    if cx.checked[i] != Progress::NotStarted {
+        return;
+    }
+    cx.checked[i] = Progress::Running;
+    if cx.ret_state[i] == RetState::Infer {
+        cx.ret_state[i] = RetState::Inferring;
+    }
+    let body = BodyCk::run(cx, id);
+    cx.hir.funcs[i].body = Some(body);
+    cx.ret_state[i] = RetState::Known;
+    cx.checked[i] = Progress::Done;
+}
+
+/// The candidate closest to `name` by edit distance, if it is close.
+pub(crate) fn closest<'a>(name: &str, candidates: impl Iterator<Item = &'a str>) -> Option<String> {
+    let limit = (name.chars().count() / 3).max(1);
+    candidates
+        .filter(|c| *c != name)
+        .map(|c| (edit_distance(name, c), c))
+        .filter(|(d, _)| *d <= limit)
+        .min()
+        .map(|(_, c)| c.to_string())
+}
+
+/// Edit distance counting a swap of two neighbours as one edit, since
+/// `pritn` for `print` is the most common typo.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, cell) in d[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            d[i][j] = (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
+            }
+        }
+    }
+    d[a.len()][b.len()]
+}
+
+const BUILTINS: [&str; 3] = ["print", "require", "fail"];
+const CONVERSIONS: [&str; 13] =
+    ["Int", "Float", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "Char"];
+
+/// What the context wants from an expression.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Expect {
+    /// A value of whatever type it has.
+    Infer,
+    /// A value whose type is preferred, but not required, to be this one:
+    /// it decides the type of a literal operand.
+    Hint(Ty),
+    /// A value of exactly this type.
+    Ty(Ty),
+    /// No value: the expression is a statement.
+    Discard,
+}
+
+impl Expect {
+    fn hint(self) -> Option<Ty> {
+        match self {
+            Expect::Hint(t) | Expect::Ty(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    fn as_hint(self) -> Expect {
+        match self.hint() {
+            Some(t) => Expect::Hint(t),
+            None => Expect::Infer,
+        }
+    }
+}
+
+/// `t` can be used where `want` is expected.
+fn fits(t: Ty, want: Ty) -> bool {
+    t == want || t == Ty::Never || t == Ty::Error || want == Ty::Error
+}
+
+struct Loop {
+    has_break: bool,
+}
+
+struct BodyCk<'a> {
+    cx: &'a mut Cx,
+    file: usize,
+    func: FuncId,
+    /// The type whose members are in scope.
+    self_adt: Option<AdtId>,
+    /// `self`, in a method.
+    self_local: Option<LocalId>,
+    /// In a `mut fun`.
+    mutates: bool,
+    /// In a constructor: fields are locals until all are set.
+    in_ctor: bool,
+    /// The result type `return` checks against; `None` while inferring.
+    ret: Option<Ty>,
+    body: Body,
+    scopes: Vec<Vec<(String, LocalId)>>,
+    loops: Vec<Loop>,
+}
+
+impl<'a> BodyCk<'a> {
+    fn run(cx: &'a mut Cx, func: FuncId) -> Body {
+        let def = &cx.hir.funcs[func.0 as usize];
+        let (self_adt, is_method, mutates) = match def.kind {
+            FuncKind::Free => (None, false, false),
+            FuncKind::Method { adt, mutates } => (Some(adt), true, mutates),
+            FuncKind::Static { adt } | FuncKind::Ctor { adt } => (Some(adt), false, false),
+        };
+        let in_ctor = matches!(def.kind, FuncKind::Ctor { .. });
+        let ret = (cx.ret_state[func.0 as usize] == RetState::Known).then_some(def.ret);
+        let source = cx.sources[func.0 as usize].clone();
+        let file = match &source {
+            Source::Fun { file, .. }
+            | Source::Const { file, .. }
+            | Source::Ctor { file, .. }
+            | Source::Default { file, .. } => *file,
+        };
+        let mut ck = BodyCk {
+            cx,
+            file,
+            func,
+            self_adt,
+            self_local: None,
+            mutates,
+            in_ctor,
+            ret,
+            body: Body::default(),
+            scopes: vec![Vec::new()],
+            loops: Vec::new(),
+        };
+        if is_method {
+            let adt = self_adt.unwrap();
+            let l = ck.add_local("self".into(), Ty::Adt(adt), mutates, true);
+            ck.self_local = Some(l);
+            ck.body.params.push(l);
+        }
+        match source {
+            Source::Fun { node, .. } => ck.fun_body(&node),
+            Source::Const { node, .. } | Source::Default { expr: node, .. } => {
+                let expr = if node.kind() == CONST_DECL { initializer(&node) } else { Some(node) };
+                if let Some(expr) = expr {
+                    let root = match ck.ret {
+                        Some(t) => ck.expr(&expr, Expect::Ty(t)),
+                        None => ck.expr(&expr, Expect::Infer),
+                    };
+                    ck.finish_inferred(root);
+                    ck.body.root = Some(root);
+                }
+            }
+            Source::Ctor { node, .. } => ck.ctor_body(&node),
+        }
+        ck.body
+    }
+
+    // ------------------------------------------------------------ helpers
+
+    fn span(&self, range: TextRange) -> Span {
+        Span { file: self.file, range }
+    }
+
+    fn error(&mut self, range: TextRange, message: impl Into<String>) {
+        self.cx.error(self.file, range, message, None);
+    }
+
+    fn error_help(&mut self, range: TextRange, message: impl Into<String>, help: impl Into<String>) {
+        self.cx.error(self.file, range, message, Some(help.into()));
+    }
+
+    fn not_yet(&mut self, range: TextRange, what: &str) {
+        self.cx.not_yet(self.file, range, what);
+    }
+
+    fn show(&self, ty: Ty) -> String {
+        self.cx.show(ty)
+    }
+
+    fn alloc(&mut self, kind: ExprKind, ty: Ty, range: TextRange) -> ExprId {
+        let id = ExprId(self.body.exprs.len() as u32);
+        self.body.exprs.push(Expr { kind, ty, span: self.span(range) });
+        id
+    }
+
+    fn error_expr(&mut self, range: TextRange) -> ExprId {
+        self.alloc(ExprKind::Error, Ty::Error, range)
+    }
+
+    fn ty(&self, e: ExprId) -> Ty {
+        self.body.exprs[e.0 as usize].ty
+    }
+
+    fn kind(&self, e: ExprId) -> &ExprKind {
+        &self.body.exprs[e.0 as usize].kind
+    }
+
+    fn range(&self, e: ExprId) -> TextRange {
+        self.body.exprs[e.0 as usize].span.range
+    }
+
+    fn add_local(&mut self, name: String, ty: Ty, mutable: bool, is_self: bool) -> LocalId {
+        let id = LocalId(self.body.locals.len() as u32);
+        self.body.locals.push(LocalDef { name: name.clone(), ty, mutable, is_self });
+        if !is_self {
+            self.scopes.last_mut().unwrap().push((name, id));
+        }
+        id
+    }
+
+    /// A local the compiler introduces; it has no name in scope.
+    fn temp(&mut self, ty: Ty) -> LocalId {
+        let id = LocalId(self.body.locals.len() as u32);
+        self.body.locals.push(LocalDef { name: "<temp>".into(), ty, mutable: false, is_self: false });
+        id
+    }
+
+    fn lookup_local(&self, name: &str) -> Option<LocalId> {
+        self.scopes.iter().rev().flat_map(|s| s.iter().rev()).find(|(n, _)| n == name).map(|(_, l)| *l)
+    }
+
+    fn member(&self, name: &str) -> Option<Member> {
+        self.cx.members[self.self_adt?.0 as usize].get(name).copied()
+    }
+
+    fn ret_of(&mut self, func: FuncId, range: TextRange) -> Ty {
+        let i = func.0 as usize;
+        match self.cx.ret_state[i] {
+            RetState::Known => self.cx.hir.funcs[i].ret,
+            RetState::Infer => {
+                ensure_body(self.cx, func);
+                self.cx.hir.funcs[i].ret
+            }
+            RetState::Inferring => {
+                let name = self.cx.hir.funcs[i].name.clone();
+                self.error_help(
+                    range,
+                    format!("the result type of `{name}` depends on itself"),
+                    format!("write it: `fun {name}(...): Type = ...`"),
+                );
+                Ty::Error
+            }
+        }
+    }
+
+    fn field_ty(&mut self, adt: AdtId, index: usize) -> Ty {
+        let ty = self.cx.hir.adts[adt.0 as usize].fields[index].ty;
+        if ty == Ty::Error {
+            // A body field without a written type: its constructor finds it.
+            let ctor = self.cx.hir.adts[adt.0 as usize].ctor;
+            if ctor != self.func {
+                ensure_body(self.cx, ctor);
+            }
+            let def = &self.cx.hir.adts[adt.0 as usize];
+            let ty = def.fields[index].ty;
+            if ty == Ty::Error && self.cx.checked[ctor.0 as usize] == Progress::Running {
+                let (name, adt_name) = (def.fields[index].name.clone(), def.name.clone());
+                let span = self.cx.hir.funcs[ctor.0 as usize].span;
+                self.cx.error(
+                    span.file,
+                    span.range,
+                    format!("the type of the field `{name}` of `{adt_name}` depends on itself"),
+                    Some(format!("write it: `let {name}: Type = ...`")),
+                );
+            }
+            return ty;
+        }
+        ty
+    }
+
+    fn coerce(&mut self, e: ExprId, want: Ty) {
+        let got = self.ty(e);
+        if !fits(got, want) {
+            let (g, w) = (self.show(got), self.show(want));
+            let range = self.range(e);
+            let help = match (got, want) {
+                (a, b) if a.is_numeric() && b.is_numeric() => Some(format!("convert it: `{w}(...)`")),
+                (_, Ty::Str) => Some("make text from it with interpolation: \"$x\"".to_string()),
+                _ => None,
+            };
+            match help {
+                Some(h) => self.error_help(range, format!("expected `{w}`, found `{g}`"), h),
+                None => self.error(range, format!("expected `{w}`, found `{g}`")),
+            }
+        }
+    }
+
+    fn finish_inferred(&mut self, root: ExprId) {
+        if self.ret.is_none() {
+            let ty = self.ty(root);
+            self.cx.hir.funcs[self.func.0 as usize].ret = ty;
+        }
+    }
+
+    // ------------------------------------------------------------- bodies
+
+    fn fun_body(&mut self, decl: &SyntaxNode) {
+        let params: Vec<(String, Ty)> =
+            self.cx.hir.funcs[self.func.0 as usize].params.iter().map(|p| (p.name.clone(), p.ty)).collect();
+        for (name, ty) in params {
+            let l = self.add_local(name, ty, false, false);
+            self.body.params.push(l);
+        }
+        let Some(body) = child(decl, FUN_BODY) else { return };
+        let root = if let Some(block) = child(&body, BLOCK) {
+            let ret = self.ret.unwrap_or(Ty::Error);
+            let expect = if ret == Ty::Unit { Expect::Discard } else { Expect::Ty(ret) };
+            self.block(&block, expect)
+        } else if let Some(expr) = body.children().next() {
+            let root = match self.ret {
+                Some(Ty::Unit) => self.expr(&expr, Expect::Discard),
+                Some(t) => self.expr(&expr, Expect::Ty(t)),
+                None => self.expr(&expr, Expect::Infer),
+            };
+            self.finish_inferred(root);
+            root
+        } else {
+            return;
+        };
+        self.body.root = Some(root);
+    }
+
+    /// The constructor: header fields are parameters; body fields and
+    /// `init` blocks run in order; then the instance is made.
+    fn ctor_body(&mut self, decl: &SyntaxNode) {
+        let adt = self.self_adt.unwrap();
+        let def = &self.cx.hir.adts[adt.0 as usize];
+        let header: Vec<(String, Ty, bool)> =
+            self.cx.hir.funcs[self.func.0 as usize].params.iter().map(|p| (p.name.clone(), p.ty, false)).collect();
+        let header_len = header.len();
+        let mutable: Vec<bool> = def.fields.iter().map(|f| f.mutable).collect();
+        let range = name_of(decl).map(|(_, r)| r).unwrap_or(decl.text_range());
+        let mut field_locals = Vec::new();
+        for (i, (name, ty, _)) in header.into_iter().enumerate() {
+            let l = self.add_local(name, ty, mutable[i], false);
+            self.body.params.push(l);
+            field_locals.push(l);
+        }
+        let mut stmts = Vec::new();
+        let mut next_field = header_len;
+        if let Some(body) = child(decl, BODY) {
+            for m in body.children() {
+                match m.kind() {
+                    BODY_FIELD => {
+                        let Some((name, _)) = name_of(&m) else { continue };
+                        // Fields the first pass rejected are not in the list.
+                        let fields = &self.cx.hir.adts[adt.0 as usize].fields;
+                        if next_field >= fields.len() || fields[next_field].name != name {
+                            continue;
+                        }
+                        let declared = fields[next_field].ty;
+                        let typed = written_type(&m).is_some();
+                        let init = initializer(&m).map(|e| {
+                            if typed { self.expr(&e, Expect::Ty(declared)) } else { self.expr(&e, Expect::Infer) }
+                        });
+                        let ty = match (typed, init) {
+                            (true, _) => declared,
+                            (false, Some(e)) => self.ty(e),
+                            (false, None) => Ty::Error,
+                        };
+                        self.cx.hir.adts[adt.0 as usize].fields[next_field].ty = ty;
+                        let l = self.add_local(name, ty, mutable[next_field], false);
+                        stmts.push(Stmt::Let { local: l, init });
+                        field_locals.push(l);
+                        next_field += 1;
+                    }
+                    INIT_BLOCK => {
+                        if let Some(b) = child(&m, BLOCK) {
+                            let e = self.block(&b, Expect::Discard);
+                            stmts.push(Stmt::Expr(e));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let fields: Vec<ExprId> = field_locals
+            .iter()
+            .map(|l| self.alloc(ExprKind::Local(*l), self.body.locals[l.0 as usize].ty, range))
+            .collect();
+        let new = self.alloc(ExprKind::New { adt, fields }, Ty::Adt(adt), range);
+        let root = self.alloc(ExprKind::Block { stmts, tail: Some(new) }, Ty::Adt(adt), range);
+        self.body.root = Some(root);
+    }
+
+    // -------------------------------------------------------------- blocks
+
+    fn block(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
+        self.scopes.push(Vec::new());
+        let children: Vec<SyntaxNode> = node.children().filter(|n| n.kind() != ERROR).collect();
+        let mut stmts = Vec::new();
+        let mut tail = None;
+        let mut diverges = false;
+        for (i, s) in children.iter().enumerate() {
+            let last = i + 1 == children.len();
+            if last && s.kind() == EXPR_STMT && expect != Expect::Discard {
+                if let Some(e) = s.children().next() {
+                    tail = Some(match expect {
+                        // A tail that is a statement, such as a call returning
+                        // `Unit`, means the block has no value.
+                        Expect::Ty(want) => {
+                            let t = self.expr(&e, Expect::Hint(want));
+                            if self.ty(t) == Ty::Unit && want != Ty::Unit && want != Ty::Error {
+                                self.no_value(node, want);
+                            } else {
+                                self.coerce(t, want);
+                            }
+                            t
+                        }
+                        _ => self.expr(&e, expect),
+                    });
+                }
+                continue;
+            }
+            if let Some(st) = self.stmt(s) {
+                let ty = match &st {
+                    Stmt::Expr(e) => self.ty(*e),
+                    Stmt::Let { init: Some(e), .. } => self.ty(*e),
+                    Stmt::Assign { value, .. } | Stmt::CompoundAssign { value, .. } => self.ty(*value),
+                    _ => Ty::Unit,
+                };
+                diverges |= ty == Ty::Never;
+                stmts.push(st);
+            }
+        }
+        self.scopes.pop();
+        let ty = match tail {
+            Some(t) => self.ty(t),
+            None if diverges => Ty::Never,
+            None => Ty::Unit,
+        };
+        let id = self.alloc(ExprKind::Block { stmts, tail }, ty, node.text_range());
+        if tail.is_none()
+            && let Expect::Ty(want) = expect
+            && !fits(ty, want)
+        {
+            self.no_value(node, want);
+        }
+        id
+    }
+
+    fn no_value(&mut self, block: &SyntaxNode, want: Ty) {
+        let end = block.last_token().map_or(block.text_range(), |t| t.text_range());
+        self.error_help(
+            end,
+            format!("this block ends without a value of type `{}`", self.show(want)),
+            "the last expression of a block is its value",
+        );
+    }
+
+    fn stmt(&mut self, node: &SyntaxNode) -> Option<Stmt> {
+        match node.kind() {
+            EXPR_STMT => {
+                let e = node.children().next()?;
+                Some(Stmt::Expr(self.expr(&e, Expect::Discard)))
+            }
+            LOCAL_DECL => self.local_decl(node),
+            ASSIGN_STMT => self.assign(node),
+            WHILE_STMT => Some(Stmt::Expr(self.while_loop(node))),
+            FOR_STMT => Some(Stmt::Expr(self.for_loop(node))),
+            ASSERT_STMT => {
+                let mut parts = node.children();
+                let cond = parts.next()?;
+                let cond = self.expr(&cond, Expect::Ty(Ty::Bool));
+                let mut args = vec![cond];
+                if let Some(m) = parts.next() {
+                    args.push(self.expr(&m, Expect::Ty(Ty::Str)));
+                }
+                Some(Stmt::Expr(self.alloc(ExprKind::Builtin(Builtin::Assert, args), Ty::Unit, node.text_range())))
+            }
+            FUN_DECL => {
+                self.not_yet(node.text_range(), "a local function");
+                None
+            }
+            USE_STMT => {
+                self.not_yet(node.text_range(), "`use`");
+                None
+            }
+            _ => {
+                self.not_yet(node.text_range(), "this statement");
+                None
+            }
+        }
+    }
+
+    fn local_decl(&mut self, node: &SyntaxNode) -> Option<Stmt> {
+        let mutable = token(node, VAR_KW).is_some();
+        let pat = node.children().next()?;
+        let name = match pat.kind() {
+            BIND_PAT if token(&pat, IS_KW).is_none() => Some(name_of(&pat)?),
+            WILDCARD_PAT => None,
+            _ => {
+                self.not_yet(pat.text_range(), "destructuring");
+                return None;
+            }
+        };
+        let declared = written_type(node).map(|t| self.cx.resolve_type(self.file, &t, self.self_adt));
+        let Some(init) = initializer(node) else {
+            self.not_yet(node.text_range(), "a binding without an initial value");
+            return None;
+        };
+        let init = match declared {
+            Some(t) => self.expr(&init, Expect::Ty(t)),
+            None => self.expr(&init, Expect::Infer),
+        };
+        let ty = declared.unwrap_or(self.ty(init));
+        let Some((name, range)) = name else {
+            return Some(Stmt::Expr(init));
+        };
+        if self.scopes.last().unwrap().iter().any(|(n, _)| *n == name) {
+            self.error_help(
+                range,
+                format!("`{name}` is already declared in this block"),
+                "give it another name, or assign to the existing binding",
+            );
+        }
+        let local = self.add_local(name, ty, mutable, false);
+        Some(Stmt::Let { local, init: Some(init) })
+    }
+
+    fn assign(&mut self, node: &SyntaxNode) -> Option<Stmt> {
+        let mut parts = node.children();
+        let (lhs, rhs) = (parts.next()?, parts.next());
+        let op = node
+            .children_with_tokens()
+            .filter_map(|e| e.into_token())
+            .find(|t| !t.kind().is_trivia() && t.parent().as_ref() == Some(node))?;
+        let target = self.expr(&lhs, Expect::Infer);
+        let target_ty = self.ty(target);
+        let ok = self.check_assignable(target);
+        let rhs = rhs?;
+        let bin = match op.kind() {
+            EQ => None,
+            PLUS_EQ => Some(BinOp::Add),
+            MINUS_EQ => Some(BinOp::Sub),
+            STAR_EQ => Some(BinOp::Mul),
+            SLASH_EQ => Some(BinOp::Div),
+            PERCENT_EQ => Some(BinOp::Rem),
+            STAR2_EQ => Some(BinOp::Pow),
+            AMP_EQ => Some(BinOp::BitAnd),
+            PIPE_EQ => Some(BinOp::BitOr),
+            CARET_EQ => Some(BinOp::BitXor),
+            SHL_EQ => Some(BinOp::Shl),
+            SHR_EQ => Some(BinOp::Shr),
+            _ => {
+                self.not_yet(op.text_range(), &format!("`{}`", op.text()));
+                return None;
+            }
+        };
+        let value = self.expr(&rhs, Expect::Ty(target_ty));
+        if !ok {
+            return None;
+        }
+        match bin {
+            None => Some(Stmt::Assign { target, value }),
+            Some(op_kind) => {
+                self.binary_result(op_kind, op.text(), target, value, op.text_range());
+                Some(Stmt::CompoundAssign { target, op: op_kind, value })
+            }
+        }
+    }
+
+    /// Report, once, why `target` cannot be assigned to.
+    fn check_assignable(&mut self, target: ExprId) -> bool {
+        match self.assignable(target) {
+            Ok(()) => true,
+            Err((msg, help)) => {
+                let range = self.range(target);
+                match help {
+                    Some(h) => self.error_help(range, msg, h),
+                    None => self.error(range, msg),
+                }
+                false
+            }
+        }
+    }
+
+    fn assignable(&self, target: ExprId) -> Result<(), (String, Option<String>)> {
+        match *self.kind(target) {
+            ExprKind::Error => Ok(()),
+            ExprKind::Local(l) => {
+                let local = &self.body.locals[l.0 as usize];
+                if local.mutable {
+                    Ok(())
+                } else if local.is_self {
+                    Err((
+                        "this method changes `self`".into(),
+                        Some("declare it `mut fun`; it can then be called only on a `var`".into()),
+                    ))
+                } else if self.body.params.contains(&l) && !self.in_ctor {
+                    Err((format!("`{}` is a parameter, and parameters cannot be assigned", local.name), None))
+                } else if self.in_ctor && self.body.params.contains(&l) {
+                    Err((
+                        format!("`{}` is not a `var` field", local.name),
+                        Some("declare it `var` in the header".into()),
+                    ))
+                } else {
+                    Err((
+                        format!("`{}` is declared with `let`, so it cannot be assigned", local.name),
+                        Some(format!("declare it with `var {}`", local.name)),
+                    ))
+                }
+            }
+            ExprKind::Field { base, index } => {
+                let Ty::Adt(adt) = self.ty(base) else { return Ok(()) };
+                let def = &self.cx.hir.adts[adt.0 as usize];
+                let field = &def.fields[index];
+                match def.kind {
+                    AdtKind::Class if field.mutable => Ok(()),
+                    AdtKind::Class => Err((
+                        format!("`{}` is not a `var` field of `{}`", field.name, def.name),
+                        Some(format!("declare it `var {}`", field.name)),
+                    )),
+                    AdtKind::Value => match self.kind(base) {
+                        ExprKind::Local(_) | ExprKind::Field { .. } | ExprKind::Error => {
+                            self.assignable(base).map_err(|(m, h)| {
+                                if let ExprKind::Local(l) = self.kind(base) {
+                                    let local = &self.body.locals[l.0 as usize];
+                                    if !local.is_self && !self.body.params.contains(l) {
+                                        return (
+                                            format!(
+                                                "`{}` is declared with `let`, so its fields cannot change",
+                                                local.name
+                                            ),
+                                            Some(format!("declare it with `var {}`", local.name)),
+                                        );
+                                    }
+                                }
+                                (m, h)
+                            })
+                        }
+                        _ => Err((
+                            "this changes a field of a temporary value, which is then lost".into(),
+                            Some("store the value in a `var` first".into()),
+                        )),
+                    },
+                }
+            }
+            ExprKind::Call { func, .. }
+                if self.cx.members.iter().any(|m| m.values().any(|v| *v == Member::Getter(func))) =>
+            {
+                Err(("a property without a setter cannot be assigned".into(), None))
+            }
+            _ => Err(("this cannot be assigned to".into(), None)),
+        }
+    }
+
+    // --------------------------------------------------------------- loops
+
+    fn while_loop(&mut self, node: &SyntaxNode) -> ExprId {
+        if child(node, LABEL).is_some() {
+            self.not_yet(node.text_range(), "a labelled loop");
+        }
+        let mut parts = node.children().filter(|n| n.kind() != LABEL);
+        let cond = match parts.next() {
+            Some(c) if c.kind() != BLOCK => self.expr(&c, Expect::Ty(Ty::Bool)),
+            _ => self.error_expr(node.text_range()),
+        };
+        self.loops.push(Loop { has_break: false });
+        let body = match child(node, BLOCK) {
+            Some(b) => self.block(&b, Expect::Discard),
+            None => self.error_expr(node.text_range()),
+        };
+        let l = self.loops.pop().unwrap();
+        let forever = matches!(self.kind(cond), ExprKind::Lit(Lit::Bool(true)));
+        let ty = if forever && !l.has_break { Ty::Never } else { Ty::Unit };
+        self.alloc(ExprKind::While { cond, body }, ty, node.text_range())
+    }
+
+    fn for_loop(&mut self, node: &SyntaxNode) -> ExprId {
+        if child(node, LABEL).is_some() {
+            self.not_yet(node.text_range(), "a labelled loop");
+        }
+        let parts: Vec<SyntaxNode> = node.children().filter(|n| n.kind() != LABEL).collect();
+        let (Some(pat), Some(head)) = (parts.first(), parts.get(1)) else {
+            return self.error_expr(node.text_range());
+        };
+        let name = match pat.kind() {
+            BIND_PAT if token(pat, IS_KW).is_none() => name_of(pat).map(|(n, _)| n),
+            WILDCARD_PAT => None,
+            _ => {
+                self.not_yet(pat.text_range(), "destructuring in `for`");
+                return self.error_expr(node.text_range());
+            }
+        };
+        let ends: Vec<SyntaxNode> = head.children().collect();
+        if head.kind() != RANGE_EXPR || ends.len() != 2 || ends[0].text_range().start() != head.text_range().start() {
+            self.not_yet(head.text_range(), "`for` over anything but a range of integers `a..b` or `a..<b`");
+            return self.error_expr(node.text_range());
+        }
+        let inclusive = token(head, DOT2).is_some();
+        let (start, end) = self.operands(&ends[0], &ends[1], Expect::Infer);
+        let ty = self.same_type(start, end, "..", head.text_range());
+        if !matches!(ty, Ty::Int(_) | Ty::Error) {
+            self.not_yet(head.text_range(), &format!("`for` over a range of `{}`", self.show(ty)));
+        }
+        self.scopes.push(Vec::new());
+        let var = match name {
+            Some(n) => self.add_local(n, ty, false, false),
+            None => self.temp(ty),
+        };
+        self.loops.push(Loop { has_break: false });
+        let body = match parts.iter().find(|n| n.kind() == BLOCK) {
+            Some(b) => self.block(b, Expect::Discard),
+            None => self.error_expr(node.text_range()),
+        };
+        self.loops.pop();
+        self.scopes.pop();
+        self.alloc(ExprKind::ForRange { var, start, end, inclusive, body }, Ty::Unit, node.text_range())
+    }
+
+    // --------------------------------------------------------- expressions
+
+    fn expr(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
+        let id = self.expr_inner(node, expect);
+        if let Expect::Ty(want) = expect {
+            self.coerce(id, want);
+        }
+        id
+    }
+
+    fn expr_inner(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
+        let range = node.text_range();
+        match node.kind() {
+            LITERAL => self.literal(node, expect, false),
+            STRING_LIT => self.string(node),
+            PATH_EXPR => self.path(node),
+            SELF_EXPR => match self.self_local {
+                Some(l) => {
+                    let ty = self.body.locals[l.0 as usize].ty;
+                    self.alloc(ExprKind::Local(l), ty, range)
+                }
+                None if self.in_ctor => {
+                    self.not_yet(range, "`self` during construction");
+                    self.error_expr(range)
+                }
+                None => {
+                    self.error(range, "`self` is available only in methods");
+                    self.error_expr(range)
+                }
+            },
+            PAREN_EXPR => match node.children().next() {
+                Some(inner) => self.expr_inner(&inner, expect),
+                None => self.error_expr(range),
+            },
+            PREFIX_EXPR => self.prefix(node, expect),
+            BIN_EXPR => self.binary(node, expect),
+            CALL_EXPR => self.call(node),
+            FIELD_EXPR => self.field(node),
+            BLOCK => self.block(node, expect),
+            IF_EXPR => self.if_expr(node, expect),
+            RETURN_EXPR => self.return_expr(node),
+            BREAK_EXPR | CONTINUE_EXPR => {
+                if child(node, NAME_REF).is_some() {
+                    self.not_yet(range, "a labelled `break` or `continue`");
+                }
+                let is_break = node.kind() == BREAK_EXPR;
+                match self.loops.last_mut() {
+                    Some(l) => {
+                        l.has_break |= is_break;
+                        let kind = if is_break { ExprKind::Break } else { ExprKind::Continue };
+                        self.alloc(kind, Ty::Never, range)
+                    }
+                    None => {
+                        let word = if is_break { "break" } else { "continue" };
+                        self.error(range, format!("`{word}` outside a loop"));
+                        self.error_expr(range)
+                    }
+                }
+            }
+            ERROR => self.error_expr(range),
+            kind => {
+                self.not_yet(range, describe_expr(kind));
+                self.error_expr(range)
+            }
+        }
+    }
+
+    fn literal(&mut self, node: &SyntaxNode, expect: Expect, negate: bool) -> ExprId {
+        let range = node.text_range();
+        let Some(tok) = node.first_token() else { return self.error_expr(range) };
+        let text = tok.text().replace('_', "");
+        match tok.kind() {
+            INT_NUMBER => {
+                let parsed = match text.get(..2) {
+                    Some("0x") => u128::from_str_radix(&text[2..], 16),
+                    Some("0b") => u128::from_str_radix(&text[2..], 2),
+                    Some("0o") => u128::from_str_radix(&text[2..], 8),
+                    _ => text.parse::<u128>(),
+                };
+                let Ok(v) = parsed.map_err(|_| ()).and_then(|v| i128::try_from(v).map_err(|_| ())) else {
+                    self.error(range, "this number is too large for any integer type");
+                    return self.error_expr(range);
+                };
+                let v = if negate { -v } else { v };
+                match expect.hint() {
+                    Some(Ty::Float(f)) => self.alloc(ExprKind::Lit(Lit::Float(v as f64)), Ty::Float(f), range),
+                    Some(Ty::Int(t)) => self.int_lit(v, t, range),
+                    _ => self.int_lit(v, IntTy::I64, range),
+                }
+            }
+            FLOAT_NUMBER => {
+                let Ok(v) = text.parse::<f64>() else {
+                    self.error(range, "this is not a valid number");
+                    return self.error_expr(range);
+                };
+                let v = if negate { -v } else { v };
+                let ty = match expect.hint() {
+                    Some(Ty::Float(f)) => Ty::Float(f),
+                    _ => Ty::FLOAT,
+                };
+                if ty == Ty::Float(crate::FloatTy::F32) && v.is_finite() && (v as f32).is_infinite() {
+                    self.error(range, "this number is too large for `f32`");
+                }
+                self.alloc(ExprKind::Lit(Lit::Float(v)), ty, range)
+            }
+            TRUE_KW | FALSE_KW => self.alloc(ExprKind::Lit(Lit::Bool(tok.kind() == TRUE_KW)), Ty::Bool, range),
+            CHAR => match unescape_char(&tok.text()[1..tok.text().len() - 1]) {
+                Some(c) => self.alloc(ExprKind::Lit(Lit::Char(c)), Ty::Char, range),
+                None => self.error_expr(range),
+            },
+            RAW_STRING => {
+                let t = tok.text();
+                let t = t.strip_prefix('r').unwrap_or(t);
+                let q = if t.starts_with("\"\"\"") { 3 } else { 1 };
+                let inner = t.get(q..t.len().saturating_sub(q)).unwrap_or("").to_string();
+                self.alloc(ExprKind::Lit(Lit::Str(inner)), Ty::Str, range)
+            }
+            NULL_KW => {
+                self.not_yet(range, "`null`");
+                self.error_expr(range)
+            }
+            DURATION => {
+                self.not_yet(range, "a duration literal");
+                self.error_expr(range)
+            }
+            _ => self.error_expr(range),
+        }
+    }
+
+    fn int_lit(&mut self, v: i128, t: IntTy, range: TextRange) -> ExprId {
+        if v < t.min() || v > t.max() {
+            let ty = self.show(Ty::Int(t));
+            self.error_help(
+                range,
+                format!("`{v}` does not fit in `{ty}`"),
+                format!("`{ty}` holds {} to {}", t.min(), t.max()),
+            );
+            return self.error_expr(range);
+        }
+        self.alloc(ExprKind::Lit(Lit::Int(v)), Ty::Int(t), range)
+    }
+
+    fn string(&mut self, node: &SyntaxNode) -> ExprId {
+        let range = node.text_range();
+        let lit = ast::StringLit::cast(node.clone()).unwrap();
+        let parts = lit.parts();
+        if parts.iter().all(|p| matches!(p, StringPart::Text(_))) {
+            return self.alloc(ExprKind::Lit(Lit::Str(lit.value().unwrap_or_default())), Ty::Str, range);
+        }
+        let mut out = Vec::new();
+        for p in parts {
+            match p {
+                StringPart::Text(t) => out.push(InterpPart::Text(t)),
+                StringPart::Interp(i) => {
+                    if i.format_spec().is_some() {
+                        self.not_yet(i.syntax().text_range(), "a format specification");
+                    }
+                    let Some(e) = i.expr() else { continue };
+                    let e = self.expr(&e, Expect::Infer);
+                    self.check_showable(e);
+                    out.push(InterpPart::Expr(e));
+                }
+            }
+        }
+        self.alloc(ExprKind::Interp(out), Ty::Str, range)
+    }
+
+    fn check_showable(&mut self, e: ExprId) {
+        match self.ty(e) {
+            Ty::Str | Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Error | Ty::Never => {}
+            Ty::Adt(_) => {
+                let range = self.range(e);
+                self.not_yet(range, "showing a value or class as text");
+            }
+            t => {
+                let range = self.range(e);
+                let t = self.show(t);
+                self.error(range, format!("a `{t}` cannot be shown as text"));
+            }
+        }
+    }
+
+    /// A name used as a value.
+    fn path(&mut self, node: &SyntaxNode) -> ExprId {
+        let range = node.text_range();
+        let name = node.text().to_string();
+        if let Some(l) = self.lookup_local(&name) {
+            let ty = self.body.locals[l.0 as usize].ty;
+            return self.alloc(ExprKind::Local(l), ty, range);
+        }
+        if let Some(m) = self.member(&name) {
+            return self.member_value(m, &name, range);
+        }
+        match self.cx.items.get(&name).copied() {
+            Some(Item::Const(f)) => {
+                let ty = self.ret_of(f, range);
+                self.alloc(ExprKind::Call { func: f, receiver: None, args: vec![], defaults: vec![] }, ty, range)
+            }
+            Some(Item::Func(_)) => {
+                self.not_yet(range, "a function used as a value");
+                self.error_expr(range)
+            }
+            Some(Item::Adt(_)) => {
+                self.error_help(range, format!("`{name}` is a type"), format!("make one with `{name}(...)`"));
+                self.error_expr(range)
+            }
+            None => {
+                if BUILTINS.contains(&name.as_str()) || CONVERSIONS.contains(&name.as_str()) {
+                    self.not_yet(range, "a function used as a value");
+                } else {
+                    self.unknown(&name, range);
+                }
+                self.error_expr(range)
+            }
+        }
+    }
+
+    fn unknown(&mut self, name: &str, range: TextRange) {
+        let mut candidates: Vec<String> = self.scopes.iter().flatten().map(|(n, _)| n.clone()).collect();
+        if let Some(adt) = self.self_adt {
+            candidates.extend(self.cx.members[adt.0 as usize].keys().cloned());
+        }
+        candidates.extend(self.cx.items.keys().cloned());
+        candidates.extend(BUILTINS.iter().map(|s| s.to_string()));
+        let help = closest(name, candidates.iter().map(String::as_str)).map(|s| format!("did you mean `{s}`?"));
+        self.cx.error(self.file, range, format!("cannot find `{name}`"), help);
+    }
+
+    /// A member of `self` named without `self.`.
+    fn member_value(&mut self, m: Member, name: &str, range: TextRange) -> ExprId {
+        match m {
+            Member::Field(index) => {
+                if self.in_ctor {
+                    self.error_help(
+                        range,
+                        format!("`{name}` is used before it is initialized"),
+                        "fields are initialized from top to bottom",
+                    );
+                    return self.error_expr(range);
+                }
+                let Some(s) = self.self_local else {
+                    self.error(range, format!("`{name}` is a field, and a static function has no instance"));
+                    return self.error_expr(range);
+                };
+                let adt = self.self_adt.unwrap();
+                let ty = self.field_ty(adt, index);
+                let base = self.alloc(ExprKind::Local(s), Ty::Adt(adt), range);
+                self.alloc(ExprKind::Field { base, index }, ty, range)
+            }
+            Member::Getter(f) => {
+                let Some(s) = self.self_local else {
+                    let msg = if self.in_ctor {
+                        format!("the property `{name}` reads the instance, which is not complete yet")
+                    } else {
+                        format!("`{name}` is a property, and a static function has no instance")
+                    };
+                    self.error(range, msg);
+                    return self.error_expr(range);
+                };
+                let adt = self.self_adt.unwrap();
+                let ty = self.ret_of(f, range);
+                let base = self.alloc(ExprKind::Local(s), Ty::Adt(adt), range);
+                self.alloc(ExprKind::Call { func: f, receiver: Some(base), args: vec![], defaults: vec![] }, ty, range)
+            }
+            Member::Method(_) | Member::Static(_) => {
+                self.error_help(range, format!("`{name}` is a function"), format!("call it: `{name}(...)`"));
+                self.error_expr(range)
+            }
+        }
+    }
+
+    fn prefix(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
+        let range = node.text_range();
+        let Some(op) = first_token(node) else { return self.error_expr(range) };
+        let Some(operand) = node.children().next() else { return self.error_expr(range) };
+        if op.kind() == MINUS
+            && operand.kind() == LITERAL
+            && matches!(operand.first_token().map(|t| t.kind()), Some(INT_NUMBER | FLOAT_NUMBER))
+        {
+            let e = self.literal(&operand, expect, true);
+            self.body.exprs[e.0 as usize].span.range = range;
+            return e;
+        }
+        match op.kind() {
+            NOT_KW => {
+                let e = self.expr(&operand, Expect::Ty(Ty::Bool));
+                self.alloc(ExprKind::Unary(UnOp::Not, e), Ty::Bool, range)
+            }
+            MINUS => {
+                let e = self.expr(&operand, expect.as_hint());
+                let ty = self.ty(e);
+                match ty {
+                    Ty::Int(t) if !t.signed() => {
+                        let t = self.show(ty);
+                        self.error(range, format!("`-` cannot be applied to the unsigned type `{t}`"));
+                        self.error_expr(range)
+                    }
+                    Ty::Int(_) | Ty::Float(_) | Ty::Error => self.alloc(ExprKind::Unary(UnOp::Neg, e), ty, range),
+                    Ty::Never => e,
+                    _ => {
+                        let t = self.show(ty);
+                        self.error(range, format!("`-` is not defined for `{t}`"));
+                        self.error_expr(range)
+                    }
+                }
+            }
+            TILDE => {
+                let e = self.expr(&operand, expect.as_hint());
+                let ty = self.ty(e);
+                match ty {
+                    Ty::Int(_) | Ty::Error => self.alloc(ExprKind::Unary(UnOp::BitNot, e), ty, range),
+                    _ => {
+                        let t = self.show(ty);
+                        self.error(range, format!("`~` is defined for integers, not for `{t}`"));
+                        self.error_expr(range)
+                    }
+                }
+            }
+            _ => self.error_expr(range),
+        }
+    }
+
+    /// Check two operands that must have the same type. A literal takes
+    /// the type of the other operand, whichever side it is on.
+    fn operands(&mut self, lhs: &SyntaxNode, rhs: &SyntaxNode, expect: Expect) -> (ExprId, ExprId) {
+        let hint = expect.as_hint();
+        // `1 + 2.5` is a float: an integer literal follows a float literal.
+        let rhs_first =
+            is_number_literal(lhs) && (!is_number_literal(rhs) || (!is_float_literal(lhs) && is_float_literal(rhs)));
+        if rhs_first {
+            let r = self.expr(rhs, hint);
+            let l = self.expr(lhs, Expect::Hint(self.ty(r)));
+            (l, r)
+        } else {
+            let l = self.expr(lhs, hint);
+            let r = self.expr(rhs, Expect::Hint(self.ty(l)));
+            (l, r)
+        }
+    }
+
+    /// The common type of two operands, or an error.
+    fn same_type(&mut self, l: ExprId, r: ExprId, op: &str, range: TextRange) -> Ty {
+        let (a, b) = (self.ty(l), self.ty(r));
+        match (a, b) {
+            _ if a == b => a,
+            (Ty::Error, _) | (_, Ty::Error) => Ty::Error,
+            (Ty::Never, t) | (t, Ty::Never) => t,
+            _ => {
+                let (sa, sb) = (self.show(a), self.show(b));
+                let help = if a.is_numeric() && b.is_numeric() {
+                    format!("numbers are never converted implicitly; convert one, as in `{sb}(x)` or `{sa}(x)`")
+                } else {
+                    format!("`{op}` needs two operands of the same type")
+                };
+                self.error_help(range, format!("`{op}` cannot combine `{sa}` and `{sb}`"), help);
+                Ty::Error
+            }
+        }
+    }
+
+    fn binary(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
+        let range = node.text_range();
+        let ops: Vec<SyntaxToken> =
+            node.children_with_tokens().filter_map(|e| e.into_token()).filter(|t| !t.kind().is_trivia()).collect();
+        let mut sides = node.children();
+        let (Some(lhs), Some(rhs)) = (sides.next(), sides.next()) else { return self.error_expr(range) };
+        let Some(op) = ops.last() else { return self.error_expr(range) };
+        let negated = ops.iter().any(|t| t.kind() == NOT_KW);
+        let op_text = if negated { "not in".to_string() } else { op.text().to_string() };
+        let kind = match op.kind() {
+            AND_KW | OR_KW => {
+                let l = self.expr(&lhs, Expect::Ty(Ty::Bool));
+                let r = self.expr(&rhs, Expect::Ty(Ty::Bool));
+                let logic = if op.kind() == AND_KW { Logic::And } else { Logic::Or };
+                return self.alloc(ExprKind::Logic(logic, l, r), Ty::Bool, range);
+            }
+            IN_KW => return self.in_range(&lhs, &rhs, negated, range),
+            PLUS => BinOp::Add,
+            MINUS => BinOp::Sub,
+            STAR => BinOp::Mul,
+            SLASH => BinOp::Div,
+            PERCENT => BinOp::Rem,
+            STAR2 => BinOp::Pow,
+            AMP => BinOp::BitAnd,
+            PIPE => BinOp::BitOr,
+            CARET => BinOp::BitXor,
+            SHL => BinOp::Shl,
+            SHR => BinOp::Shr,
+            EQ2 => BinOp::Eq,
+            NEQ => BinOp::Ne,
+            LT => BinOp::Lt,
+            LTEQ => BinOp::Le,
+            GT => BinOp::Gt,
+            GTEQ => BinOp::Ge,
+            EQ3 => BinOp::Identical,
+            NEQ2 => BinOp::NotIdentical,
+            _ => {
+                self.not_yet(op.text_range(), &format!("`{op_text}`"));
+                return self.error_expr(range);
+            }
+        };
+        let expect = if kind.is_comparison() { Expect::Infer } else { expect };
+        let (l, r) = self.operands(&lhs, &rhs, expect);
+        let ty = self.binary_result(kind, &op_text, l, r, range);
+        if ty == Ty::Error {
+            return self.error_expr(range);
+        }
+        self.alloc(ExprKind::Binary(kind, l, r), ty, range)
+    }
+
+    /// The type of `l op r`, or `Error` after reporting why it has none.
+    fn binary_result(&mut self, op: BinOp, text: &str, l: ExprId, r: ExprId, range: TextRange) -> Ty {
+        let ty = self.same_type(l, r, text, range);
+        let ok = match op {
+            BinOp::Add => ty.is_numeric() || ty == Ty::Str,
+            BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => ty.is_numeric(),
+            BinOp::Pow => {
+                if matches!(ty, Ty::Float(_)) {
+                    self.not_yet(range, "`**` on floating-point numbers");
+                    return Ty::Error;
+                }
+                matches!(ty, Ty::Int(_))
+            }
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => matches!(ty, Ty::Int(_)),
+            BinOp::Eq | BinOp::Ne => {
+                if let Ty::Adt(id) = ty {
+                    let def = &self.cx.hir.adts[id.0 as usize];
+                    if def.kind == AdtKind::Class {
+                        self.error_help(
+                            range,
+                            format!(
+                                "`{text}` on a class compares contents, and `{}` does not implement `Eq`",
+                                def.name
+                            ),
+                            "compare identity with `===`",
+                        );
+                    } else {
+                        self.not_yet(range, "`==` on values");
+                    }
+                    return Ty::Error;
+                }
+                matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str)
+            }
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Char | Ty::Str)
+            }
+            BinOp::Identical | BinOp::NotIdentical => match ty {
+                Ty::Adt(id) if self.cx.hir.adts[id.0 as usize].kind == AdtKind::Class => true,
+                Ty::Adt(_) => {
+                    self.error_help(range, "a value has no identity, so `===` does not apply", "compare it with `==`");
+                    return Ty::Error;
+                }
+                _ => false,
+            },
+        };
+        if ty == Ty::Error || ty == Ty::Never {
+            return if op.is_comparison() && ty == Ty::Never { Ty::Bool } else { ty };
+        }
+        if !ok {
+            let t = self.show(ty);
+            self.error(range, format!("`{text}` is not defined for `{t}`"));
+            return Ty::Error;
+        }
+        if op.is_comparison() { Ty::Bool } else { ty }
+    }
+
+    /// `x in a..b` and `x not in a..<b`, with each operand evaluated once.
+    fn in_range(&mut self, lhs: &SyntaxNode, rhs: &SyntaxNode, negated: bool, range: TextRange) -> ExprId {
+        let ends: Vec<SyntaxNode> = rhs.children().collect();
+        if rhs.kind() != RANGE_EXPR || ends.len() != 2 {
+            self.not_yet(rhs.text_range(), "`in` on anything but a range `a..b` or `a..<b`");
+            return self.error_expr(range);
+        }
+        let inclusive = token(rhs, DOT2).is_some();
+        let (value, start) = self.operands(lhs, &ends[0], Expect::Infer);
+        let end = self.expr(&ends[1], Expect::Hint(self.ty(value)));
+        let ty = self.same_type(value, start, "in", range);
+        let ty2 = self.same_type(value, end, "in", range);
+        if ty == Ty::Error || ty2 == Ty::Error {
+            return self.error_expr(range);
+        }
+        if !matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Char) {
+            let t = self.show(ty);
+            self.not_yet(range, &format!("`in` on a range of `{t}`"));
+            return self.error_expr(range);
+        }
+        let (tv, ts, te) = (self.temp(ty), self.temp(ty), self.temp(ty));
+        let stmts = vec![
+            Stmt::Let { local: tv, init: Some(value) },
+            Stmt::Let { local: ts, init: Some(start) },
+            Stmt::Let { local: te, init: Some(end) },
+        ];
+        let v1 = self.alloc(ExprKind::Local(tv), ty, range);
+        let v2 = self.alloc(ExprKind::Local(tv), ty, range);
+        let s = self.alloc(ExprKind::Local(ts), ty, range);
+        let e = self.alloc(ExprKind::Local(te), ty, range);
+        let lo = self.alloc(ExprKind::Binary(BinOp::Le, s, v1), Ty::Bool, range);
+        let hi_op = if inclusive { BinOp::Le } else { BinOp::Lt };
+        let hi = self.alloc(ExprKind::Binary(hi_op, v2, e), Ty::Bool, range);
+        let mut test = self.alloc(ExprKind::Logic(Logic::And, lo, hi), Ty::Bool, range);
+        if negated {
+            test = self.alloc(ExprKind::Unary(UnOp::Not, test), Ty::Bool, range);
+        }
+        self.alloc(ExprKind::Block { stmts, tail: Some(test) }, Ty::Bool, range)
+    }
+
+    fn if_expr(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
+        let range = node.text_range();
+        let parts: Vec<SyntaxNode> = node.children().collect();
+        let Some(cond) = parts.first() else { return self.error_expr(range) };
+        let cond = self.expr(cond, Expect::Ty(Ty::Bool));
+        let Some(then_node) = parts.get(1).filter(|n| n.kind() != ELSE_BRANCH) else {
+            return self.error_expr(range);
+        };
+        let else_node = parts.iter().find(|n| n.kind() == ELSE_BRANCH).and_then(|e| e.children().next());
+        let (then, els, ty) = match (expect, else_node) {
+            (Expect::Discard, els) => {
+                let t = self.expr(then_node, Expect::Discard);
+                let e = els.map(|e| self.expr(&e, Expect::Discard));
+                let never = self.ty(t) == Ty::Never && e.is_some_and(|e| self.ty(e) == Ty::Never);
+                (t, e, if never { Ty::Never } else { Ty::Unit })
+            }
+            (_, None) => {
+                if let Expect::Ty(want) = expect
+                    && want != Ty::Unit
+                    && want != Ty::Error
+                {
+                    self.error_help(
+                        range,
+                        format!("an `if` without `else` has no value, and a `{}` is expected here", self.show(want)),
+                        "add an `else` branch",
+                    );
+                }
+                let t = self.expr(then_node, Expect::Discard);
+                (t, None, Ty::Unit)
+            }
+            (Expect::Ty(want), Some(els)) => {
+                let t = self.expr(then_node, Expect::Ty(want));
+                let e = self.expr(&els, Expect::Ty(want));
+                let never = self.ty(t) == Ty::Never && self.ty(e) == Ty::Never;
+                (t, Some(e), if never { Ty::Never } else { want })
+            }
+            (_, Some(els)) => {
+                let t = self.expr(then_node, expect);
+                let tt = self.ty(t);
+                let e = if tt == Ty::Never { self.expr(&els, expect) } else { self.expr(&els, Expect::Hint(tt)) };
+                let et = self.ty(e);
+                let ty = match (tt, et) {
+                    _ if tt == et => tt,
+                    (Ty::Never, t) | (t, Ty::Never) => t,
+                    (Ty::Error, _) | (_, Ty::Error) => Ty::Error,
+                    _ => {
+                        let (a, b) = (self.show(tt), self.show(et));
+                        self.error_help(
+                            self.range(e),
+                            format!("the branches of this `if` have different types: `{a}` and `{b}`"),
+                            "both branches must give a value of the same type",
+                        );
+                        Ty::Error
+                    }
+                };
+                (t, Some(e), ty)
+            }
+        };
+        self.alloc(ExprKind::If { cond, then, els }, ty, range)
+    }
+
+    fn return_expr(&mut self, node: &SyntaxNode) -> ExprId {
+        let range = node.text_range();
+        if matches!(
+            self.cx.sources[self.func.0 as usize],
+            Source::Ctor { .. } | Source::Default { .. } | Source::Const { .. }
+        ) {
+            self.error(range, "`return` is allowed only in functions");
+            return self.error_expr(range);
+        }
+        let value = node.children().next();
+        let Some(ret) = self.ret else {
+            let name = self.cx.hir.funcs[self.func.0 as usize].name.clone();
+            self.error_help(
+                range,
+                "a function that uses `return` needs a written result type",
+                format!("write it: `fun {name}(...): Type = ...`"),
+            );
+            return self.error_expr(range);
+        };
+        let value = match value {
+            Some(v) => Some(self.expr(&v, Expect::Ty(ret))),
+            None => {
+                if ret != Ty::Unit && ret != Ty::Error {
+                    self.error(range, format!("this function returns `{}`; give `return` a value", self.show(ret)));
+                }
+                None
+            }
+        };
+        self.alloc(ExprKind::Return(value), Ty::Never, range)
+    }
+
+    // --------------------------------------------------------------- calls
+
+    fn call(&mut self, node: &SyntaxNode) -> ExprId {
+        let range = node.text_range();
+        let call = ast::CallExpr::cast(node.clone()).unwrap();
+        let Some(callee) = call.callee() else { return self.error_expr(range) };
+        if call.trailing_lambda().is_some() {
+            self.not_yet(range, "a trailing lambda");
+            return self.error_expr(range);
+        }
+        let args: Vec<ast::Arg> = call.arg_list().map(|l| l.args().collect()).unwrap_or_default();
+        match callee.kind() {
+            PATH_EXPR => {
+                let name = callee.text().to_string();
+                let name_range = callee.text_range();
+                if self.lookup_local(&name).is_some() {
+                    self.error(name_range, format!("`{name}` is not a function"));
+                    return self.error_expr(range);
+                }
+                if let Some(m) = self.member(&name) {
+                    return match m {
+                        Member::Method(f) => {
+                            let Some(s) = self.self_local else {
+                                let msg = if self.in_ctor {
+                                    format!("`{name}` is a method, and the instance is not complete yet")
+                                } else {
+                                    format!("`{name}` is a method, and a static function has no instance")
+                                };
+                                if self.in_ctor {
+                                    self.not_yet(name_range, "calling a method during construction");
+                                } else {
+                                    self.error(name_range, msg);
+                                }
+                                return self.error_expr(range);
+                            };
+                            let mutates =
+                                matches!(self.cx.hir.funcs[f.0 as usize].kind, FuncKind::Method { mutates: true, .. });
+                            if mutates && !self.mutates {
+                                self.error_help(
+                                    name_range,
+                                    format!("`{name}` changes `self`, so this method changes it too"),
+                                    "declare this method `mut fun`",
+                                );
+                            }
+                            let adt = self.self_adt.unwrap();
+                            let recv = self.alloc(ExprKind::Local(s), Ty::Adt(adt), name_range);
+                            self.finish_call(f, Some(recv), &args, range)
+                        }
+                        Member::Static(f) => self.finish_call(f, None, &args, range),
+                        Member::Field(_) => {
+                            self.error(name_range, format!("`{name}` is a field, not a function"));
+                            self.error_expr(range)
+                        }
+                        Member::Getter(_) => {
+                            self.error_help(
+                                name_range,
+                                format!("`{name}` is a property"),
+                                format!("read it without `()`: `{name}`"),
+                            );
+                            self.error_expr(range)
+                        }
+                    };
+                }
+                match self.cx.items.get(&name).copied() {
+                    Some(Item::Func(f)) => self.finish_call(f, None, &args, range),
+                    Some(Item::Adt(id)) => {
+                        let ctor = self.cx.hir.adts[id.0 as usize].ctor;
+                        self.finish_call(ctor, None, &args, range)
+                    }
+                    Some(Item::Const(_)) => {
+                        self.error(name_range, format!("`{name}` is a constant, not a function"));
+                        self.error_expr(range)
+                    }
+                    None => self.builtin_call(&name, name_range, &args, range),
+                }
+            }
+            FIELD_EXPR => self.method_call(&callee, &args, range),
+            _ => {
+                self.not_yet(callee.text_range(), "calling the result of an expression");
+                self.error_expr(range)
+            }
+        }
+    }
+
+    /// `x.m(...)` and `Type.f(...)`.
+    fn method_call(&mut self, callee: &SyntaxNode, args: &[ast::Arg], range: TextRange) -> ExprId {
+        if token(callee, QUESTION_DOT).is_some() {
+            self.not_yet(callee.text_range(), "`?.`");
+            return self.error_expr(range);
+        }
+        let Some(base) = callee.children().next() else { return self.error_expr(range) };
+        let Some(name_node) = child(callee, NAME_REF) else {
+            self.not_yet(callee.text_range(), "a tuple element");
+            return self.error_expr(range);
+        };
+        let name = name_node.text().to_string();
+        let name_range = name_node.text_range();
+        if let Some(adt) = self.static_base(&base) {
+            let adt_name = self.cx.hir.adts[adt.0 as usize].name.clone();
+            return match self.cx.members[adt.0 as usize].get(&name).copied() {
+                Some(Member::Static(f)) => self.finish_call(f, None, args, range),
+                Some(_) => {
+                    self.error_help(
+                        name_range,
+                        format!("`{name}` belongs to each `{adt_name}`, not to the type"),
+                        format!("call it on an instance: `x.{name}(...)`"),
+                    );
+                    self.error_expr(range)
+                }
+                None => {
+                    self.unknown_member(adt, &name, name_range);
+                    self.error_expr(range)
+                }
+            };
+        }
+        let recv = self.expr(&base, Expect::Infer);
+        match self.ty(recv) {
+            Ty::Adt(adt) => match self.cx.members[adt.0 as usize].get(&name).copied() {
+                Some(Member::Method(f)) => {
+                    if matches!(self.cx.hir.funcs[f.0 as usize].kind, FuncKind::Method { mutates: true, .. })
+                        && let Err((msg, help)) = self.assignable(recv)
+                    {
+                        let msg = match self.kind(recv) {
+                            ExprKind::Local(l) if !self.body.locals[l.0 as usize].is_self => {
+                                let n = &self.body.locals[l.0 as usize].name;
+                                format!("`{name}` changes `{n}`, which is not a `var`")
+                            }
+                            _ => format!("`{name}` is a `mut fun`: {msg}"),
+                        };
+                        match help {
+                            Some(h) => self.error_help(name_range, msg, h),
+                            None => self.error(name_range, msg),
+                        }
+                    }
+                    self.finish_call(f, Some(recv), args, range)
+                }
+                Some(Member::Static(_)) => {
+                    let adt_name = self.cx.hir.adts[adt.0 as usize].name.clone();
+                    self.error_help(
+                        name_range,
+                        format!("`{name}` is a static function of `{adt_name}`"),
+                        format!("call it on the type: `{adt_name}.{name}(...)`"),
+                    );
+                    self.error_expr(range)
+                }
+                Some(Member::Field(_)) => {
+                    self.error(name_range, format!("`{name}` is a field, not a function"));
+                    self.error_expr(range)
+                }
+                Some(Member::Getter(_)) => {
+                    self.error_help(
+                        name_range,
+                        format!("`{name}` is a property"),
+                        format!("read it without `()`: `x.{name}`"),
+                    );
+                    self.error_expr(range)
+                }
+                None => {
+                    self.unknown_member(adt, &name, name_range);
+                    self.error_expr(range)
+                }
+            },
+            Ty::Error => self.error_expr(range),
+            t => {
+                let t = self.show(t);
+                self.not_yet(name_range, &format!("the method `{name}` of `{t}`"));
+                self.error_expr(range)
+            }
+        }
+    }
+
+    /// `base` names a type, as in `Point.origin()`.
+    fn static_base(&self, base: &SyntaxNode) -> Option<AdtId> {
+        if base.kind() != PATH_EXPR {
+            return None;
+        }
+        let name = base.text().to_string();
+        if self.lookup_local(&name).is_some() || self.member(&name).is_some() {
+            return None;
+        }
+        match self.cx.items.get(&name) {
+            Some(Item::Adt(id)) => Some(*id),
+            _ => None,
+        }
+    }
+
+    fn unknown_member(&mut self, adt: AdtId, name: &str, range: TextRange) {
+        let def = &self.cx.hir.adts[adt.0 as usize];
+        let adt_name = def.name.clone();
+        let help = closest(name, self.cx.members[adt.0 as usize].keys().map(String::as_str))
+            .map(|s| format!("did you mean `{s}`?"));
+        self.cx.error(self.file, range, format!("`{adt_name}` has no member `{name}`"), help);
+    }
+
+    /// Match the arguments to the parameters and check each.
+    fn finish_call(&mut self, func: FuncId, receiver: Option<ExprId>, args: &[ast::Arg], range: TextRange) -> ExprId {
+        let def = &self.cx.hir.funcs[func.0 as usize];
+        let fname = def.name.clone();
+        let params: Vec<(String, Ty, bool)> =
+            def.params.iter().map(|p| (p.name.clone(), p.ty, p.default.is_some())).collect();
+        let mut given: Vec<Option<ExprId>> = vec![None; params.len()];
+        let mut written = Vec::new();
+        let mut seen_named = false;
+        let mut positional = 0;
+        let mut ok = true;
+        for arg in args {
+            let a = arg.syntax();
+            let Some(expr) = arg.expr() else { continue };
+            if arg.is_spread() || token(a, AMP).is_some() {
+                self.not_yet(a.text_range(), "a spread or `inout` argument");
+                ok = false;
+                continue;
+            }
+            let index = match arg.name() {
+                Some(n) => {
+                    seen_named = true;
+                    let n_text = n.text();
+                    match params.iter().position(|p| p.0 == n_text) {
+                        Some(i) => i,
+                        None => {
+                            let help = closest(&n_text, params.iter().map(|p| p.0.as_str()))
+                                .map(|s| format!("did you mean `{s}`?"));
+                            self.cx.error(
+                                self.file,
+                                n.syntax().text_range(),
+                                format!("`{fname}` has no parameter named `{n_text}`"),
+                                help,
+                            );
+                            self.expr(&expr, Expect::Infer);
+                            ok = false;
+                            continue;
+                        }
+                    }
+                }
+                None => {
+                    if seen_named {
+                        self.error(a.text_range(), "positional arguments come before named ones");
+                        self.expr(&expr, Expect::Infer);
+                        ok = false;
+                        continue;
+                    }
+                    positional += 1;
+                    if positional > params.len() {
+                        let n = params.len();
+                        let s = if n == 1 { "" } else { "s" };
+                        self.error(a.text_range(), format!("too many arguments: `{fname}` takes {n} argument{s}"));
+                        self.expr(&expr, Expect::Infer);
+                        ok = false;
+                        continue;
+                    }
+                    positional - 1
+                }
+            };
+            let e = self.expr(&expr, Expect::Ty(params[index].1));
+            if given[index].is_some() {
+                self.error(a.text_range(), format!("`{}` is given twice", params[index].0));
+                ok = false;
+                continue;
+            }
+            given[index] = Some(e);
+            written.push((index, e));
+        }
+        let missing: Vec<&str> =
+            params.iter().zip(&given).filter(|(p, g)| g.is_none() && !p.2).map(|(p, _)| p.0.as_str()).collect();
+        if !missing.is_empty() && ok {
+            let list = missing.iter().map(|m| format!("`{m}`")).collect::<Vec<_>>().join(", ");
+            let s = if missing.len() == 1 { "" } else { "s" };
+            self.error(range, format!("missing argument{s} {list} for `{fname}`"));
+            ok = false;
+        }
+        let ty = self.ret_of(func, range);
+        if !ok {
+            return self.error_expr(range);
+        }
+        let defaults =
+            params.iter().zip(&given).enumerate().filter(|(_, (_, g))| g.is_none()).map(|(i, _)| i).collect();
+        self.alloc(ExprKind::Call { func, receiver, args: written, defaults }, ty, range)
+    }
+
+    fn builtin_call(&mut self, name: &str, name_range: TextRange, args: &[ast::Arg], range: TextRange) -> ExprId {
+        let exprs: Vec<SyntaxNode> = args.iter().filter_map(|a| a.expr()).collect();
+        if args.iter().any(|a| a.name().is_some() || a.is_spread()) {
+            self.not_yet(range, &format!("named or spread arguments to `{name}`"));
+            return self.error_expr(range);
+        }
+        let arity = |ck: &mut Self, lo: usize, hi: usize| {
+            if exprs.len() < lo || exprs.len() > hi {
+                let want = if lo == hi { format!("{lo}") } else { format!("{lo} or {hi}") };
+                let s = if hi == 1 { "" } else { "s" };
+                ck.error(range, format!("`{name}` takes {want} argument{s}"));
+                for e in &exprs {
+                    ck.expr(e, Expect::Infer);
+                }
+                false
+            } else {
+                true
+            }
+        };
+        match name {
+            "print" => {
+                if !arity(self, 1, 1) {
+                    return self.error_expr(range);
+                }
+                let e = self.expr(&exprs[0], Expect::Infer);
+                self.check_showable(e);
+                self.alloc(ExprKind::Builtin(Builtin::Print, vec![e]), Ty::Unit, range)
+            }
+            "fail" => {
+                if !arity(self, 1, 1) {
+                    return self.error_expr(range);
+                }
+                let e = self.expr(&exprs[0], Expect::Ty(Ty::Str));
+                self.alloc(ExprKind::Builtin(Builtin::Fail, vec![e]), Ty::Never, range)
+            }
+            "require" => {
+                if !arity(self, 1, 2) {
+                    return self.error_expr(range);
+                }
+                let mut v = vec![self.expr(&exprs[0], Expect::Ty(Ty::Bool))];
+                if let Some(m) = exprs.get(1) {
+                    v.push(self.expr(m, Expect::Ty(Ty::Str)));
+                }
+                self.alloc(ExprKind::Builtin(Builtin::Require, v), Ty::Unit, range)
+            }
+            _ if CONVERSIONS.contains(&name) => {
+                let target = if name == "Char" { Ty::Char } else { Ty::primitive(name).unwrap_or(Ty::FLOAT) };
+                if !arity(self, 1, 1) {
+                    return self.error_expr(range);
+                }
+                if target == Ty::Char {
+                    self.not_yet(range, "`Char(...)`");
+                    return self.error_expr(range);
+                }
+                let e = if is_number_literal(&exprs[0]) {
+                    self.expr(&exprs[0], Expect::Hint(target))
+                } else {
+                    self.expr(&exprs[0], Expect::Infer)
+                };
+                match self.ty(e) {
+                    Ty::Int(_) | Ty::Float(_) => {
+                        self.alloc(ExprKind::Builtin(Builtin::Convert, vec![e]), target, range)
+                    }
+                    Ty::Error | Ty::Never => self.error_expr(range),
+                    t => {
+                        let t = self.show(t);
+                        self.not_yet(range, &format!("converting `{t}` to `{name}`"));
+                        self.error_expr(range)
+                    }
+                }
+            }
+            _ => {
+                self.unknown(name, name_range);
+                for e in &exprs {
+                    self.expr(e, Expect::Infer);
+                }
+                self.error_expr(range)
+            }
+        }
+    }
+
+    /// `x.name` without a call.
+    fn field(&mut self, node: &SyntaxNode) -> ExprId {
+        let range = node.text_range();
+        if token(node, QUESTION_DOT).is_some() {
+            self.not_yet(range, "`?.`");
+            return self.error_expr(range);
+        }
+        let Some(base) = node.children().next() else { return self.error_expr(range) };
+        let Some(name_node) = child(node, NAME_REF) else {
+            self.not_yet(range, "a tuple element");
+            return self.error_expr(range);
+        };
+        let name = name_node.text().to_string();
+        let name_range = name_node.text_range();
+        if let Some(adt) = self.static_base(&base) {
+            match self.cx.members[adt.0 as usize].get(&name).copied() {
+                Some(Member::Static(_)) => {
+                    self.error_help(name_range, format!("`{name}` is a function"), format!("call it: `{name}(...)`"));
+                }
+                Some(_) => {
+                    let adt_name = self.cx.hir.adts[adt.0 as usize].name.clone();
+                    self.error(name_range, format!("`{name}` belongs to each `{adt_name}`, not to the type"));
+                }
+                None => self.unknown_member(adt, &name, name_range),
+            }
+            return self.error_expr(range);
+        }
+        let base = self.expr(&base, Expect::Infer);
+        match self.ty(base) {
+            Ty::Adt(adt) => match self.cx.members[adt.0 as usize].get(&name).copied() {
+                Some(Member::Field(index)) => {
+                    let ty = self.field_ty(adt, index);
+                    self.alloc(ExprKind::Field { base, index }, ty, range)
+                }
+                Some(Member::Getter(f)) => {
+                    let ty = self.ret_of(f, range);
+                    self.alloc(
+                        ExprKind::Call { func: f, receiver: Some(base), args: vec![], defaults: vec![] },
+                        ty,
+                        range,
+                    )
+                }
+                Some(Member::Method(_) | Member::Static(_)) => {
+                    self.error_help(name_range, format!("`{name}` is a function"), format!("call it: `{name}(...)`"));
+                    self.error_expr(range)
+                }
+                None => {
+                    self.unknown_member(adt, &name, name_range);
+                    self.error_expr(range)
+                }
+            },
+            Ty::Str if name == "byteCount" => {
+                self.alloc(ExprKind::Builtin(Builtin::ByteCount, vec![base]), Ty::INT, range)
+            }
+            Ty::Str if name == "count" => self.alloc(ExprKind::Builtin(Builtin::CharCount, vec![base]), Ty::INT, range),
+            Ty::Error => self.error_expr(range),
+            t => {
+                let t = self.show(t);
+                self.not_yet(name_range, &format!("the member `{name}` of `{t}`"));
+                self.error_expr(range)
+            }
+        }
+    }
+}
+
+fn first_token(node: &SyntaxNode) -> Option<SyntaxToken> {
+    node.children_with_tokens().filter_map(|e| e.into_token()).find(|t| !t.kind().is_trivia())
+}
+
+/// A number written directly, possibly negated or in parentheses.
+fn is_number_literal(node: &SyntaxNode) -> bool {
+    match node.kind() {
+        LITERAL => matches!(node.first_token().map(|t| t.kind()), Some(INT_NUMBER | FLOAT_NUMBER)),
+        PREFIX_EXPR => {
+            first_token(node).is_some_and(|t| t.kind() == MINUS)
+                && node.children().next().is_some_and(|n| is_number_literal(&n))
+        }
+        PAREN_EXPR => node.children().next().is_some_and(|n| is_number_literal(&n)),
+        _ => false,
+    }
+}
+
+fn is_float_literal(node: &SyntaxNode) -> bool {
+    match node.kind() {
+        LITERAL => node.first_token().is_some_and(|t| t.kind() == FLOAT_NUMBER),
+        PREFIX_EXPR | PAREN_EXPR => node.children().next().is_some_and(|n| is_float_literal(&n)),
+        _ => false,
+    }
+}
+
+fn unescape_char(text: &str) -> Option<char> {
+    let mut chars = text.chars();
+    let c = chars.next()?;
+    if c != '\\' {
+        return Some(c);
+    }
+    Some(match chars.next()? {
+        'n' => '\n',
+        'r' => '\r',
+        't' => '\t',
+        '0' => '\0',
+        'u' => {
+            let hex = chars.as_str().trim_start_matches('{').trim_end_matches('}');
+            char::from_u32(u32::from_str_radix(hex, 16).ok()?)?
+        }
+        other => other,
+    })
+}
+
+fn describe_expr(kind: SyntaxKind) -> &'static str {
+    match kind {
+        LAMBDA => "a lambda",
+        MATCH_EXPR => "`match`",
+        LIST_EXPR => "a list",
+        MAP_EXPR => "a map",
+        TUPLE_EXPR => "a tuple",
+        INDEX_EXPR => "indexing",
+        RANGE_EXPR => "a range used as a value",
+        CAST_EXPR => "`as`",
+        IS_EXPR => "`is`",
+        TRY_EXPR => "`?`",
+        ASYNC_EXPR => "`async`",
+        AWAIT_EXPR => "`await`",
+        SELECT_EXPR => "`select`",
+        UNSAFE_EXPR => "`unsafe`",
+        COMPTIME_EXPR => "`comptime`",
+        SEQ_EXPR => "`seq`",
+        BLOCKING_EXPR => "`blocking`",
+        SUPER_EXPR => "`super`",
+        GENERIC_EXPR => "type arguments",
+        _ => "this expression",
+    }
+}

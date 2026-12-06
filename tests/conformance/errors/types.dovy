@@ -1,0 +1,7 @@
+fun main() {
+    let a: Int = "text"
+    let one = 1
+    let b = one + 2.5
+    let c: u8 = 300
+    let d: String = 4
+}

@@ -1,0 +1,31 @@
+fun fib(n: Int): Int = if n < 2 then n else fib(n - 1) + fib(n - 2)
+
+fun greet(name: String, greeting: String = "Hello", punctuation: String = "!") = "$greeting, $name$punctuation"
+
+fun area(width: f64, height: f64) = width * height
+
+fun log(message: String) {
+    print("[log] $message")
+}
+
+const LIMIT = 3
+const GREETING: String = "hi"
+
+fun next(): Int {
+    print("next")
+    return 1
+}
+
+fun pair(a: Int, b: Int) = "$a $b"
+
+fun main() {
+    print(fib(25))
+    print(greet("Ada"))
+    print(greet("Grace", "Hi"))
+    print(greet(punctuation = "?", name = "Alan"))
+    print(area(2, 3.5))
+    log("started")
+    print(LIMIT * 2)
+    print(GREETING)
+    print(pair(b = next(), a = 2))
+}

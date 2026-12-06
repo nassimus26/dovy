@@ -7,4 +7,4 @@ authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-dovy_syntax.workspace = true
+dovy_hir.workspace = true

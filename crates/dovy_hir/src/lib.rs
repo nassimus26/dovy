@@ -1,0 +1,354 @@
+//! HIR: the program after name resolution and type checking.
+//!
+//! Checking runs in two passes (chapter 21.3). The first collects every
+//! declaration of the package and resolves the types in its signature. The
+//! second checks each function body on its own against those signatures,
+//! so a change inside one body never changes how another type-checks
+//! (chapter 2.17). Types flow both ways inside a body: from initializers to
+//! bindings, and from the expected type into literals (chapter 25.4).
+//!
+//! The checks are written as plain functions over the package today; they
+//! become cached queries when the language server needs incremental
+//! re-checking (Phase 2), without changing their shape.
+
+mod check;
+mod collect;
+pub mod ty;
+
+use dovy_syntax::{Parse, TextRange};
+pub use ty::{AdtId, FloatTy, IntTy, Ty, TyDisplay};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FuncId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LocalId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ExprId(pub u32);
+
+/// A problem in the program, pointing into one of the package's files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub file: usize,
+    pub range: TextRange,
+    pub message: String,
+    pub help: Option<String>,
+}
+
+/// A source location, for failure messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Span {
+    pub file: usize,
+    pub range: TextRange,
+}
+
+/// The checked package.
+#[derive(Debug, Default)]
+pub struct Hir {
+    pub adts: Vec<AdtDef>,
+    pub funcs: Vec<FuncDef>,
+    /// `fun main`.
+    pub entry: Option<FuncId>,
+}
+
+impl Hir {
+    pub fn adt(&self, id: AdtId) -> &AdtDef {
+        &self.adts[id.0 as usize]
+    }
+
+    pub fn func(&self, id: FuncId) -> &FuncDef {
+        &self.funcs[id.0 as usize]
+    }
+
+    pub fn adt_names(&self) -> Vec<String> {
+        self.adts.iter().map(|a| a.name.clone()).collect()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdtKind {
+    /// No identity, stored inline, copied on assignment.
+    Value,
+    /// Identity, on the heap, shared by reference.
+    Class,
+}
+
+#[derive(Debug)]
+pub struct AdtDef {
+    pub name: String,
+    pub kind: AdtKind,
+    /// Header fields, then body fields.
+    pub fields: Vec<FieldDef>,
+    /// The constructor: takes the header fields, runs the body field
+    /// initializers and `init` blocks, and returns the instance.
+    pub ctor: FuncId,
+}
+
+#[derive(Debug)]
+pub struct FieldDef {
+    pub name: String,
+    pub ty: Ty,
+    /// Assignable: every field of a value (when its binding is `var`), and
+    /// `var` fields of a class.
+    pub mutable: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FuncKind {
+    Free,
+    /// A method or getter: takes `self` first. `mutates` for `mut fun` on a
+    /// value, which receives its receiver by reference.
+    Method {
+        adt: AdtId,
+        mutates: bool,
+    },
+    Static {
+        adt: AdtId,
+    },
+    Ctor {
+        adt: AdtId,
+    },
+}
+
+#[derive(Debug)]
+pub struct FuncDef {
+    /// For diagnostics and symbols: `area`, `Point.scale`.
+    pub name: String,
+    pub kind: FuncKind,
+    pub params: Vec<Param>,
+    pub ret: Ty,
+    pub body: Option<Body>,
+    pub span: Span,
+}
+
+#[derive(Debug)]
+pub struct Param {
+    pub name: String,
+    pub ty: Ty,
+    /// The default value: a function without parameters, called for each
+    /// call that leaves this parameter out.
+    pub default: Option<FuncId>,
+}
+
+/// A checked function body (or default value).
+#[derive(Debug, Default)]
+pub struct Body {
+    pub locals: Vec<LocalDef>,
+    /// The parameters, in order; for methods `self` comes first.
+    pub params: Vec<LocalId>,
+    pub exprs: Vec<Expr>,
+    pub root: Option<ExprId>,
+}
+
+impl Body {
+    pub fn expr(&self, id: ExprId) -> &Expr {
+        &self.exprs[id.0 as usize]
+    }
+
+    pub fn local(&self, id: LocalId) -> &LocalDef {
+        &self.locals[id.0 as usize]
+    }
+}
+
+#[derive(Debug)]
+pub struct LocalDef {
+    pub name: String,
+    pub ty: Ty,
+    pub mutable: bool,
+    /// `self` of a method: refers to the receiver.
+    pub is_self: bool,
+}
+
+#[derive(Debug)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub ty: Ty,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Lit {
+    Int(i128),
+    Float(f64),
+    Bool(bool),
+    Char(char),
+    Str(String),
+    Unit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnOp {
+    Neg,
+    BitNot,
+    Not,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Pow,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    /// `===`: the same class instance.
+    Identical,
+    /// `!==`
+    NotIdentical,
+}
+
+impl BinOp {
+    pub fn is_comparison(self) -> bool {
+        matches!(
+            self,
+            BinOp::Eq
+                | BinOp::Ne
+                | BinOp::Lt
+                | BinOp::Le
+                | BinOp::Gt
+                | BinOp::Ge
+                | BinOp::Identical
+                | BinOp::NotIdentical
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Logic {
+    And,
+    Or,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Builtin {
+    /// `print(x)`: `x` shown, then a line break.
+    Print,
+    /// `fail(message)`.
+    Fail,
+    /// `require(condition, message)`: the message is evaluated only on failure.
+    Require,
+    /// `assert condition, message`: as `require`.
+    Assert,
+    /// `f64(x)`, `u8(n)`: a numeric conversion that fails if it loses the value.
+    Convert,
+    /// `s.byteCount`
+    ByteCount,
+    /// `s.count`: the number of characters.
+    CharCount,
+}
+
+#[derive(Debug)]
+pub enum InterpPart {
+    Text(String),
+    Expr(ExprId),
+}
+
+#[derive(Debug)]
+pub enum ExprKind {
+    Lit(Lit),
+    Local(LocalId),
+    /// A field of a value or class instance.
+    Field {
+        base: ExprId,
+        index: usize,
+    },
+    /// A call. `args` are in the order written, with the parameter each
+    /// fills; parameters not given use their defaults, evaluated after the
+    /// written arguments in parameter order (chapter 25.5). For a method,
+    /// `receiver` is `self`.
+    Call {
+        func: FuncId,
+        receiver: Option<ExprId>,
+        args: Vec<(usize, ExprId)>,
+        defaults: Vec<usize>,
+    },
+    /// Inside a constructor: a new instance from all its field values.
+    New {
+        adt: AdtId,
+        fields: Vec<ExprId>,
+    },
+    Builtin(Builtin, Vec<ExprId>),
+    Unary(UnOp, ExprId),
+    /// Arithmetic, bitwise and comparison on numbers, `Bool` and `Char`;
+    /// `+`, `==` and the comparisons also on strings.
+    Binary(BinOp, ExprId, ExprId),
+    Logic(Logic, ExprId, ExprId),
+    Block {
+        stmts: Vec<Stmt>,
+        tail: Option<ExprId>,
+    },
+    If {
+        cond: ExprId,
+        then: ExprId,
+        els: Option<ExprId>,
+    },
+    While {
+        cond: ExprId,
+        body: ExprId,
+    },
+    /// `for i in start..end` (or `..<`) over integers.
+    ForRange {
+        var: LocalId,
+        start: ExprId,
+        end: ExprId,
+        inclusive: bool,
+        body: ExprId,
+    },
+    Return(Option<ExprId>),
+    Break,
+    Continue,
+    Interp(Vec<InterpPart>),
+    Error,
+}
+
+#[derive(Debug)]
+pub enum Stmt {
+    Let {
+        local: LocalId,
+        init: Option<ExprId>,
+    },
+    Expr(ExprId),
+    /// `target = value`; the target is a `Local` or `Field` expression.
+    Assign {
+        target: ExprId,
+        value: ExprId,
+    },
+    /// `target op= value`.
+    CompoundAssign {
+        target: ExprId,
+        op: BinOp,
+        value: ExprId,
+    },
+}
+
+/// Check a package: every file of one directory.
+pub fn check_package(files: &[Parse]) -> (Hir, Vec<Diagnostic>) {
+    let mut cx = collect::collect(files);
+    check::check_bodies(&mut cx);
+    let mut diags = std::mem::take(&mut cx.diags);
+    if cx.hir.entry.is_none() && diags.is_empty() {
+        diags.push(Diagnostic {
+            file: 0,
+            range: TextRange::empty(0.into()),
+            message: "this program has no `fun main`".into(),
+            help: Some("a program starts at `fun main() { ... }` in `src/main.dovy`".into()),
+        });
+    }
+    diags.sort_by_key(|d| (d.file, d.range.start()));
+    (cx.hir, diags)
+}
+
+#[cfg(test)]
+mod tests;

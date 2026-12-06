@@ -1,0 +1,6 @@
+fun main() {
+    let big: Int = 9223372036854775807
+    print("before")
+    print(big + 1)
+    print("after")
+}

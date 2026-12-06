@@ -1,0 +1,50 @@
+fun sign(x: Int): Int {
+    if x < 0 {
+        return -1
+    }
+    if x == 0 then 0 else 1
+}
+
+fun classify(n: Int) = if n % 15 == 0 then "FizzBuzz" else if n % 3 == 0 then "Fizz" else if n % 5 == 0 then "Buzz" else "$n"
+
+fun main() {
+    print(sign(-5))
+    print(sign(0))
+    print(sign(8))
+    for i in 1..15 {
+        print(classify(i))
+    }
+    var n = 0
+    while true {
+        n += 1
+        if n % 2 == 1 {
+            continue
+        }
+        if n > 6 {
+            break
+        }
+        print(n)
+    }
+    for i in 3..<3 {
+        print("never")
+    }
+    for _ in 0..<2 {
+        print("twice")
+    }
+    let big: u8 = 255
+    var count = 0
+    for i in big - 2..big {
+        count += 1
+    }
+    print(count)
+    print(5 in 1..5)
+    print(5 in 1..<5)
+    print(0 not in 1..5)
+    print(true and false or true)
+    print(not (1 > 2))
+    let label = {
+        let a = 2
+        a * 21
+    }
+    print(label)
+}

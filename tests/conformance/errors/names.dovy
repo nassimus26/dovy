@@ -1,0 +1,10 @@
+fun greet(name: String, greeting: String = "Hello") = "$greeting, $name"
+
+fun main() {
+    pritn("x")
+    print(greet())
+    print(greet("a", "b", "c"))
+    print(greet(nme = "a"))
+    print(undefined)
+    let p = Pont(1, 2)
+}

@@ -1,0 +1,36 @@
+error: this method changes `self`
+ --> mutability.dovy:6:9
+  |
+6 |         x = 1
+  |         ^
+  |
+help: declare it `mut fun`; it can then be called only on a `var`
+error: `p` is declared with `let`, so its fields cannot change
+  --> mutability.dovy:14:5
+   |
+14 |     p.x = 5
+   |     ^^^
+   |
+help: declare it with `var p`
+error: `reset` changes `p`, which is not a `var`
+  --> mutability.dovy:15:7
+   |
+15 |     p.reset()
+   |       ^^^^^
+   |
+help: declare it with `var p`
+error: `n` is declared with `let`, so it cannot be assigned
+  --> mutability.dovy:17:5
+   |
+17 |     n = 2
+   |     ^
+   |
+help: declare it with `var n`
+error: `id` is not a `var` field of `Account`
+  --> mutability.dovy:18:5
+   |
+18 |     Account(1).id = 3
+   |     ^^^^^^^^^^^^^
+   |
+help: declare it `var id`
+error: could not compile `mutability`: 5 errors

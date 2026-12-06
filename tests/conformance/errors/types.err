@@ -1,0 +1,27 @@
+error: expected `Int`, found `String`
+ --> types.dovy:2:18
+  |
+2 |     let a: Int = "text"
+  |                  ^^^^^^
+error: `+` cannot combine `Int` and `f64`
+ --> types.dovy:4:13
+  |
+4 |     let b = one + 2.5
+  |             ^^^^^^^^^
+  |
+help: numbers are never converted implicitly; convert one, as in `f64(x)` or `Int(x)`
+error: `300` does not fit in `u8`
+ --> types.dovy:5:17
+  |
+5 |     let c: u8 = 300
+  |                 ^^^
+  |
+help: `u8` holds 0 to 255
+error: expected `String`, found `Int`
+ --> types.dovy:6:21
+  |
+6 |     let d: String = 4
+  |                     ^
+  |
+help: make text from it with interpolation: "$x"
+error: could not compile `types`: 4 errors

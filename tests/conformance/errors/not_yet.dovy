@@ -1,0 +1,6 @@
+enum Color { Red, Green }
+
+fun main() {
+    let xs = [1, 2, 3]
+    let f = { x: Int -> x * 2 }
+}

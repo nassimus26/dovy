@@ -1,0 +1,22 @@
+error: an enum is not compiled yet
+ --> not_yet.dovy:1:1
+  |
+1 | enum Color { Red, Green }
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+help: this build compiles primitives, strings, functions, values and classes; the rest of the language arrives in the next steps of the roadmap
+error: a list is not compiled yet
+ --> not_yet.dovy:4:14
+  |
+4 |     let xs = [1, 2, 3]
+  |              ^^^^^^^^^
+  |
+help: this build compiles primitives, strings, functions, values and classes; the rest of the language arrives in the next steps of the roadmap
+error: a lambda is not compiled yet
+ --> not_yet.dovy:5:13
+  |
+5 |     let f = { x: Int -> x * 2 }
+  |             ^^^^^^^^^^^^^^^^^^^
+  |
+help: this build compiles primitives, strings, functions, values and classes; the rest of the language arrives in the next steps of the roadmap
+error: could not compile `not_yet`: 3 errors

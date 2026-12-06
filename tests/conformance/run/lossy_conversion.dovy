@@ -1,0 +1,5 @@
+fun main() {
+    print(u8(255))
+    let n = 256
+    print(u8(n))
+}

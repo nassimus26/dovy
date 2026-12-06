@@ -1,0 +1,49 @@
+value Point(x: f64, y: f64) {
+    get length2 = x * x + y * y
+
+    fun plus(other: Point) = Point(x + other.x, y + other.y)
+
+    mut fun scale(k: f64) {
+        x *= k
+        y *= k
+    }
+
+    mut fun normalize() {
+        let len = length2
+        scale(1 / len)
+    }
+
+    static fun origin() = Point(0, 0)
+}
+
+value Segment(from: Point, to: Point = Point.origin())
+
+value Percent(raw: Int) {
+    init {
+        require(raw in 0..100, "percent out of range: $raw")
+    }
+}
+
+fun show(p: Point) = "(${p.x}, ${p.y})"
+
+fun main() {
+    var p = Point(1, 2)
+    var q = p
+    q.x = 10
+    print(show(p))
+    print(show(q))
+    q.scale(2)
+    print(show(q))
+    print(q.length2)
+    print(show(p.plus(q)))
+    var s = Segment(p)
+    s.from.y = 7
+    print(show(s.from))
+    print(show(s.to))
+    print(show(p))
+    var unit = Point(2, 0)
+    unit.normalize()
+    print(show(unit))
+    print(Percent(42).raw)
+    print(show(Point.origin()))
+}

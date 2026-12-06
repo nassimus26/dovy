@@ -1,8 +1,8 @@
 //! The Dovy runtime library.
 //!
 //! It is linked statically into every Dovy program and provides what
-//! compiled code calls into: today the process entry point and output;
-//! later the allocator, reference counting, the cycle collector, fibers,
+//! compiled code calls into: today the process entry point, output, text
+//! formatting, allocation and failures; later reference counting, the cycle collector, fibers,
 //! the scheduler and I/O (chapter 21.7).
 //!
 //! The runtime does not use Rust's standard library. It talks to the
@@ -30,14 +30,38 @@ pub extern "C" fn main(_argc: c_int, _argv: *const *const c_char) -> c_int {
     0
 }
 
-/// `print(text)`: write the UTF-8 text and a line break to standard output.
+/// A Dovy `String` as compiled code lays it out: UTF-8 bytes and their
+/// length. Compiled code passes strings by address.
+#[repr(C)]
+pub struct Str {
+    ptr: *const u8,
+    len: usize,
+}
+
+impl Str {
+    /// # Safety
+    /// `self.ptr` must point to `self.len` readable bytes, or `len` be 0.
+    unsafe fn bytes(&self) -> &[u8] {
+        if self.len == 0 {
+            return &[];
+        }
+        // SAFETY: guaranteed by the caller.
+        unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
+    }
+}
+
+/// Exit status of a program that fails.
+const FAILURE_STATUS: i32 = 70;
+
+/// `print(text)`: write the text and a line break to standard output.
 ///
 /// # Safety
-/// `ptr` must point to `len` readable bytes.
+/// `s` must point to a valid string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dovy_rt_print(ptr: *const u8, len: usize) {
+pub unsafe extern "C" fn dovy_rt_print(s: *const Str) {
     // SAFETY: guaranteed by the caller.
-    let text = unsafe { core::slice::from_raw_parts(ptr, len) };
+    let text = unsafe { (*s).bytes() };
+    let len = text.len();
     // One write for the common case, so lines from concurrent writers do
     // not interleave mid-line.
     let mut line = [0u8; 1024];
@@ -49,6 +73,193 @@ pub unsafe extern "C" fn dovy_rt_print(ptr: *const u8, len: usize) {
         sys::write_stdout(text);
         sys::write_stdout(b"\n");
     }
+}
+
+/// Memory for a class instance or a string. Nothing is freed until
+/// reference counting arrives (roadmap Phase 1, step 4).
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_alloc(size: usize, _align: usize) -> *mut u8 {
+    let p = sys::alloc(size);
+    if p.is_null() {
+        sys::write_stderr(b"error: out of memory\n");
+        sys::exit(FAILURE_STATUS);
+    }
+    p
+}
+
+fn new_str(len: usize, fill: impl FnOnce(&mut [u8])) -> Str {
+    if len == 0 {
+        return Str { ptr: core::ptr::null(), len: 0 };
+    }
+    let p = dovy_rt_alloc(len, 1);
+    // SAFETY: `p` is a fresh allocation of `len` bytes.
+    fill(unsafe { core::slice::from_raw_parts_mut(p, len) });
+    Str { ptr: p, len }
+}
+
+/// `a + b` on strings.
+///
+/// # Safety
+/// The pointers must point to valid strings; `out` to writable memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_concat(out: *mut Str, a: *const Str, b: *const Str) {
+    // SAFETY: guaranteed by the caller.
+    let (a, b) = unsafe { ((*a).bytes(), (*b).bytes()) };
+    let s = new_str(a.len() + b.len(), |buf| {
+        buf[..a.len()].copy_from_slice(a);
+        buf[a.len()..].copy_from_slice(b);
+    });
+    // SAFETY: guaranteed by the caller.
+    unsafe { out.write(s) };
+}
+
+/// Counts bytes, then writes them: formatting needs no buffer of a fixed size.
+struct Counter(usize);
+
+impl core::fmt::Write for Counter {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        self.0 += s.len();
+        Ok(())
+    }
+}
+
+struct Filler<'a>(&'a mut [u8], usize);
+
+impl core::fmt::Write for Filler<'_> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        self.0[self.1..self.1 + s.len()].copy_from_slice(s.as_bytes());
+        self.1 += s.len();
+        Ok(())
+    }
+}
+
+fn format(out: *mut Str, value: &dyn core::fmt::Display) {
+    use core::fmt::Write;
+    let mut c = Counter(0);
+    let _ = write!(c, "{value}");
+    let s = new_str(c.0, |buf| {
+        let _ = write!(Filler(buf, 0), "{value}");
+    });
+    // SAFETY: compiled code passes a writable string slot.
+    unsafe { out.write(s) };
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_fmt_i64(out: *mut Str, v: i64) {
+    format(out, &v)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_fmt_u64(out: *mut Str, v: u64) {
+    format(out, &v)
+}
+
+/// Floats print in the shortest form that reads back as the same number,
+/// without a fraction when they are whole: `30`, `0.1`, `1.5`.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_fmt_f64(out: *mut Str, v: f64) {
+    format(out, &v)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_fmt_f32(out: *mut Str, v: f32) {
+    format(out, &v)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_fmt_bool(out: *mut Str, v: u8) {
+    format(out, &(v != 0))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_fmt_char(out: *mut Str, v: u32) {
+    format(out, &char::from_u32(v).unwrap_or(char::REPLACEMENT_CHARACTER))
+}
+
+/// `a == b` on strings.
+///
+/// # Safety
+/// The pointers must point to valid strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_str_eq(a: *const Str, b: *const Str) -> u8 {
+    // SAFETY: guaranteed by the caller.
+    unsafe { ((*a).bytes() == (*b).bytes()) as u8 }
+}
+
+/// Order of strings by code point, which for UTF-8 is the order of bytes.
+///
+/// # Safety
+/// The pointers must point to valid strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_str_cmp(a: *const Str, b: *const Str) -> i32 {
+    // SAFETY: guaranteed by the caller.
+    match unsafe { (*a).bytes().cmp((*b).bytes()) } {
+        core::cmp::Ordering::Less => -1,
+        core::cmp::Ordering::Equal => 0,
+        core::cmp::Ordering::Greater => 1,
+    }
+}
+
+/// `s.count`: the number of characters.
+///
+/// # Safety
+/// `s` must point to a valid string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_str_count(s: *const Str) -> i64 {
+    // SAFETY: guaranteed by the caller.
+    let bytes = unsafe { (*s).bytes() };
+    bytes.iter().filter(|b| (**b as i8) >= -0x40).count() as i64
+}
+
+/// `a % b` on floats: the remainder of truncated division.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_rem_f64(a: f64, b: f64) -> f64 {
+    a % b
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_rem_f32(a: f32, b: f32) -> f32 {
+    a % b
+}
+
+fn fail_with(message: &[u8], site: &[u8]) -> ! {
+    sys::write_stderr(b"error: ");
+    sys::write_stderr(message);
+    sys::write_stderr(b"\n  --> ");
+    sys::write_stderr(site);
+    sys::write_stderr(b"\n");
+    sys::exit(FAILURE_STATUS)
+}
+
+/// `fail(message)`, and `require` with a message.
+///
+/// # Safety
+/// `message` must point to a valid string and `site` to `site_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_fail(message: *const Str, site: *const u8, site_len: usize) -> ! {
+    // SAFETY: guaranteed by the caller.
+    let (m, s) = unsafe { ((*message).bytes(), core::slice::from_raw_parts(site, site_len)) };
+    fail_with(m, s)
+}
+
+/// A failed check in compiled code. `kind` follows `dovy_mir::TrapKind`.
+///
+/// # Safety
+/// `site` must point to `site_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_trap(kind: u32, site: *const u8, site_len: usize) -> ! {
+    let message: &[u8] = match kind {
+        1 => b"integer overflow",
+        2 => b"division by zero",
+        3 => b"shift amount out of range",
+        4 => b"the number does not fit in the type it is converted to",
+        5 => b"negative exponent in an integer power",
+        6 => b"requirement failed",
+        7 => b"assertion failed",
+        _ => b"check failed",
+    };
+    // SAFETY: guaranteed by the caller.
+    fail_with(message, unsafe { core::slice::from_raw_parts(site, site_len) })
 }
 
 #[panic_handler]

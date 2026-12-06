@@ -1,0 +1,27 @@
+fun main() {
+    print(7 / 2)
+    print(-7 / 2)
+    print(7 % 3)
+    print(-7 % 3)
+    print(7 % -3)
+    print(2 ** 10)
+    print((-2) ** 63)
+    print(0x_ff + 0b1010 + 0o17)
+    print(1_000_000 * 1_000_000)
+    let small: i8 = -128
+    print(small)
+    let byte: u8 = 255
+    print(byte)
+    let big: u64 = 18446744073709551615
+    print(big)
+    print(i32(70000) * 2)
+    print(u8(200) / 3)
+    print(1 << 62)
+    print(-16 >> 2)
+    print(~0)
+    print(6 & 3)
+    print(6 | 3)
+    print(6 ^ 3)
+    print(9223372036854775807)
+    print(-9223372036854775807 - 1)
+}

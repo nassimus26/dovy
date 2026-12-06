@@ -1,0 +1,11 @@
+fun check(n: Int): Int {
+    if n < 0 {
+        fail("negative: $n")
+    }
+    return n
+}
+
+fun main() {
+    print(check(1))
+    print(check(-2))
+}

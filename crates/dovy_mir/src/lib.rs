@@ -1,12 +1,15 @@
 //! MIR: the mid-level representation both backends consume.
 //!
-//! MIR makes control flow and, later, ownership explicit (chapter 21.4).
-//! Everything observable is decided here, before code generation, so that
-//! the Cranelift and LLVM backends cannot disagree.
+//! MIR makes control flow, memory layout and every check explicit (chapter
+//! 21.4). Everything observable is decided here, before code generation, so
+//! that the Cranelift and LLVM backends cannot disagree: the order of
+//! evaluation, where values live, which operations can fail and with which
+//! message.
 //!
-//! This first version carries what the Phase 0 milestone needs: functions
-//! made of basic blocks, calls to other functions and to the runtime, and
-//! constant data. It grows with the type checker in Phase 1.
+//! A function is a list of basic blocks over typed locals. Scalar locals
+//! are machine values; aggregate locals (strings, values) are memory. A
+//! place is a local, or memory reached through a pointer held in a local,
+//! plus a byte offset.
 
 pub mod lower;
 
@@ -21,20 +24,43 @@ pub struct DataId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BlockId(pub u32);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LocalId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LayoutId(pub u32);
+
+/// Bytes before the fields of every class instance: the reference count
+/// (8 bytes) and the type descriptor (8 bytes, a pointer on 64-bit
+/// targets).
+pub const OBJECT_HEADER: u32 = 16;
+
 /// A whole program, ready for a backend.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Program {
     pub functions: Vec<Function>,
     /// Constant bytes, such as the text of string literals.
     pub data: Vec<Vec<u8>>,
+    pub layouts: Vec<Layout>,
     /// The function `fun main` lowers to; the backend emits `dovy_entry`,
     /// which the runtime calls, as a call to it.
     pub entry: Option<FuncId>,
+    /// 8 on 64-bit targets, 4 on WebAssembly.
+    pub ptr_bytes: u32,
 }
 
 impl Program {
+    pub fn new(ptr_bytes: u32) -> Program {
+        let s = Layout { size: 2 * ptr_bytes, align: ptr_bytes, name: "String".into() };
+        Program { functions: Vec::new(), data: Vec::new(), layouts: vec![s], entry: None, ptr_bytes }
+    }
+
     pub fn function(&self, id: FuncId) -> &Function {
         &self.functions[id.0 as usize]
+    }
+
+    pub fn layout(&self, id: LayoutId) -> &Layout {
+        &self.layouts[id.0 as usize]
     }
 
     pub fn add_data(&mut self, bytes: Vec<u8>) -> DataId {
@@ -44,6 +70,77 @@ impl Program {
         self.data.push(bytes);
         DataId(self.data.len() as u32 - 1)
     }
+
+    pub fn size_of(&self, ty: MTy) -> u32 {
+        match ty {
+            MTy::I8 => 1,
+            MTy::I16 => 2,
+            MTy::I32 | MTy::F32 => 4,
+            MTy::I64 | MTy::F64 => 8,
+            MTy::Ptr => self.ptr_bytes,
+            MTy::Agg(l) => self.layout(l).size,
+        }
+    }
+
+    pub fn align_of(&self, ty: MTy) -> u32 {
+        match ty {
+            MTy::Agg(l) => self.layout(l).align,
+            t => self.size_of(t),
+        }
+    }
+}
+
+/// The layout of a string (pointer, then byte length).
+pub const STRING: LayoutId = LayoutId(0);
+
+/// A block of memory with a size and alignment: a string, a value, or the
+/// fields of a class instance.
+#[derive(Debug, Clone)]
+pub struct Layout {
+    pub size: u32,
+    pub align: u32,
+    pub name: String,
+}
+
+/// Machine-level types of locals and places.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MTy {
+    I8,
+    I16,
+    I32,
+    I64,
+    F32,
+    F64,
+    /// A pointer, or a pointer-sized integer.
+    Ptr,
+    /// Memory of the given layout.
+    Agg(LayoutId),
+}
+
+impl MTy {
+    pub fn is_agg(self) -> bool {
+        matches!(self, MTy::Agg(_))
+    }
+}
+
+/// How the bits of an operation are read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Num {
+    Int { bits: u8, signed: bool },
+    Float { bits: u8 },
+}
+
+impl Num {
+    pub fn mty(self) -> MTy {
+        match self {
+            Num::Int { bits: 8, .. } => MTy::I8,
+            Num::Int { bits: 16, .. } => MTy::I16,
+            Num::Int { bits: 32, .. } => MTy::I32,
+            Num::Int { .. } => MTy::I64,
+            Num::Float { bits: 32 } => MTy::F32,
+            Num::Float { .. } => MTy::F64,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -52,18 +149,148 @@ pub struct Function {
     pub name: String,
     /// The linker symbol.
     pub symbol: String,
+    pub locals: Vec<MTy>,
+    /// The parameters, in order. An aggregate parameter arrives as a
+    /// pointer to the caller's copy and is copied into the local on entry.
+    pub params: Vec<LocalId>,
+    /// The result, held in `ret_local` until `Return`. An aggregate result
+    /// is written through a hidden first parameter.
+    pub ret: Option<MTy>,
+    pub ret_local: Option<LocalId>,
     pub blocks: Vec<Block>,
 }
 
 #[derive(Debug, Default)]
 pub struct Block {
-    pub insts: Vec<Inst>,
-    pub terminator: Terminator,
+    pub stmts: Vec<Stmt>,
+    pub term: Terminator,
 }
 
-#[derive(Debug)]
-pub enum Inst {
-    Call { callee: Callee, args: Vec<Operand> },
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Base {
+    Local(LocalId),
+    /// The memory a pointer local points to.
+    Deref(LocalId),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Place {
+    pub base: Base,
+    pub offset: u32,
+    pub ty: MTy,
+}
+
+impl Place {
+    pub fn local(l: LocalId, ty: MTy) -> Place {
+        Place { base: Base::Local(l), offset: 0, ty }
+    }
+
+    pub fn field(self, offset: u32, ty: MTy) -> Place {
+        Place { base: self.base, offset: self.offset + offset, ty }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Const {
+    /// An integer of the given type, as bits.
+    Int(i64, MTy),
+    F32(f32),
+    F64(f64),
+    /// The address of constant data.
+    Data(DataId),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Operand {
+    /// The scalar stored at a place.
+    Copy(Place),
+    /// The address of a place, which is in memory: an aggregate local, or
+    /// memory behind a pointer.
+    Addr(Place),
+    Const(Const),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    And,
+    Or,
+    Xor,
+    Shl,
+    Shr,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+impl BinOp {
+    pub fn is_comparison(self) -> bool {
+        matches!(self, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnOp {
+    Neg,
+    /// Bitwise complement.
+    Not,
+}
+
+/// Why a check fails. The runtime has the message for each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum TrapKind {
+    Overflow = 1,
+    DivideByZero = 2,
+    ShiftOutOfRange = 3,
+    LossyConversion = 4,
+    NegativeExponent = 5,
+    Requirement = 6,
+    Assertion = 7,
+}
+
+/// Where a check sits in the source, as text such as `src/main.dovy:3:9`.
+pub type Site = DataId;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Rvalue {
+    Use(Operand),
+    /// Arithmetic fails on integer overflow, division by zero and shifts
+    /// of the full width or more. Comparisons give an `I8` that is 0 or 1.
+    Bin(BinOp, Num, Operand, Operand, Site),
+    Un(UnOp, Num, Operand, Site),
+    /// A numeric conversion that fails if an integer result cannot hold the
+    /// value. A float result is the nearest one; it fails only if the value
+    /// is too large for it.
+    Cast {
+        from: Num,
+        to: Num,
+        value: Operand,
+        site: Site,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stmt {
+    /// Store a scalar.
+    Assign(Place, Rvalue),
+    /// Copy an aggregate.
+    Copy {
+        dst: Place,
+        src: Place,
+    },
+    Call {
+        dest: Option<Place>,
+        callee: Callee,
+        args: Vec<Operand>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,60 +299,146 @@ pub enum Callee {
     Runtime(RuntimeFn),
 }
 
-/// Functions the runtime library provides.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum Terminator {
+    Goto(BlockId),
+    /// To `then` if the `I8` condition is not zero.
+    Branch {
+        cond: Operand,
+        then: BlockId,
+        els: BlockId,
+    },
+    Return,
+    /// `fail(message)`: the message is the address of a string.
+    Fail {
+        message: Operand,
+        site: Site,
+    },
+    /// A failed check.
+    Trap {
+        kind: TrapKind,
+        site: Site,
+    },
+    /// Never reached.
+    #[default]
+    Unreachable,
+}
+
+/// Functions the runtime library provides. Strings are passed by address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeFn {
-    /// `print(text)`: (pointer, length) of UTF-8 text.
+    /// `(text: *String)`
     Print,
+    /// `(out: *String, a: *String, b: *String)`
+    Concat,
+    /// `(out: *String, v: i64)`
+    FmtI64,
+    /// `(out: *String, v: u64)`
+    FmtU64,
+    /// `(out: *String, v: f64)`
+    FmtF64,
+    /// `(out: *String, v: f32)`
+    FmtF32,
+    /// `(out: *String, v: Bool)`
+    FmtBool,
+    /// `(out: *String, v: Char)`
+    FmtChar,
+    /// `(a: *String, b: *String) -> Bool`
+    StrEq,
+    /// `(a: *String, b: *String) -> i32`: negative, zero or positive.
+    StrCmp,
+    /// `(s: *String) -> i64`: the number of characters.
+    StrCount,
+    /// `(size, align) -> pointer`
+    Alloc,
+    /// `(a: f64, b: f64) -> f64`: the remainder, with the sign of `a`.
+    RemF64,
+    /// `(a: f32, b: f32) -> f32`
+    RemF32,
 }
 
 impl RuntimeFn {
     pub fn symbol(self) -> &'static str {
         match self {
             RuntimeFn::Print => "dovy_rt_print",
+            RuntimeFn::Concat => "dovy_rt_concat",
+            RuntimeFn::FmtI64 => "dovy_rt_fmt_i64",
+            RuntimeFn::FmtU64 => "dovy_rt_fmt_u64",
+            RuntimeFn::FmtF64 => "dovy_rt_fmt_f64",
+            RuntimeFn::FmtF32 => "dovy_rt_fmt_f32",
+            RuntimeFn::FmtBool => "dovy_rt_fmt_bool",
+            RuntimeFn::FmtChar => "dovy_rt_fmt_char",
+            RuntimeFn::StrEq => "dovy_rt_str_eq",
+            RuntimeFn::StrCmp => "dovy_rt_str_cmp",
+            RuntimeFn::StrCount => "dovy_rt_str_count",
+            RuntimeFn::Alloc => "dovy_rt_alloc",
+            RuntimeFn::RemF64 => "dovy_rt_rem_f64",
+            RuntimeFn::RemF32 => "dovy_rt_rem_f32",
         }
     }
 
-    /// The scalar parameters, in order.
-    pub fn params(self) -> &'static [Scalar] {
+    /// The parameter types and the result type.
+    pub fn signature(self) -> (&'static [MTy], Option<MTy>) {
+        use MTy::*;
         match self {
-            RuntimeFn::Print => &[Scalar::Ptr, Scalar::Size],
+            RuntimeFn::Print => (&[Ptr], None),
+            RuntimeFn::Concat => (&[Ptr, Ptr, Ptr], None),
+            RuntimeFn::FmtI64 | RuntimeFn::FmtU64 => (&[Ptr, I64], None),
+            RuntimeFn::FmtF64 => (&[Ptr, F64], None),
+            RuntimeFn::FmtF32 => (&[Ptr, F32], None),
+            RuntimeFn::FmtBool => (&[Ptr, I8], None),
+            RuntimeFn::FmtChar => (&[Ptr, I32], None),
+            RuntimeFn::StrEq => (&[Ptr, Ptr], Some(I8)),
+            RuntimeFn::StrCmp => (&[Ptr, Ptr], Some(I32)),
+            RuntimeFn::StrCount => (&[Ptr], Some(I64)),
+            RuntimeFn::Alloc => (&[Ptr, Ptr], Some(Ptr)),
+            RuntimeFn::RemF64 => (&[F64, F64], Some(F64)),
+            RuntimeFn::RemF32 => (&[F32, F32], Some(F32)),
         }
     }
 }
 
-/// Machine-level scalar kinds passed to and from the runtime.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Scalar {
-    /// A pointer: 64-bit on native targets, 32-bit on WebAssembly.
-    Ptr,
-    /// `c.Size`: pointer-sized.
-    Size,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub enum Operand {
-    /// The address of constant data.
-    DataAddr(DataId),
-    /// A pointer-sized constant.
-    Size(u64),
-}
-
-#[derive(Debug, Default)]
-pub enum Terminator {
-    #[default]
-    Return,
-}
+/// The runtime function a failed check or `fail` calls; it does not return.
+pub const FAIL_SYMBOL: &str = "dovy_rt_fail";
+pub const TRAP_SYMBOL: &str = "dovy_rt_trap";
 
 /// A linker symbol for a Dovy function: `_DV`, then each component of the
 /// package path and the name, each preceded by its length in bytes.
 pub fn mangle(package: &[&str], name: &str) -> String {
     let mut out = String::from("_DV");
-    for part in package.iter().copied().chain([name]) {
+    for part in package.iter().copied().chain(name.split('.')) {
         out.push_str(&part.len().to_string());
         out.push_str(part);
     }
     out
+}
+
+// ------------------------------------------------------------------ display
+
+impl fmt::Display for Place {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.base {
+            Base::Local(l) => write!(f, "_{}", l.0)?,
+            Base::Deref(l) => write!(f, "*_{}", l.0)?,
+        }
+        if self.offset != 0 {
+            write!(f, "+{}", self.offset)?;
+        }
+        write!(f, ":{:?}", self.ty)
+    }
+}
+
+impl fmt::Display for Operand {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Operand::Copy(p) => write!(f, "{p}"),
+            Operand::Addr(p) => write!(f, "&{p}"),
+            Operand::Const(Const::Int(v, t)) => write!(f, "{v}{t:?}"),
+            Operand::Const(Const::F32(v)) => write!(f, "{v}f32"),
+            Operand::Const(Const::F64(v)) => write!(f, "{v}f64"),
+            Operand::Const(Const::Data(d)) => write!(f, "&d{}", d.0),
+        }
+    }
 }
 
 impl fmt::Display for Program {
@@ -135,29 +448,45 @@ impl fmt::Display for Program {
         }
         for (i, func) in self.functions.iter().enumerate() {
             let entry = if self.entry == Some(FuncId(i as u32)) { " (entry)" } else { "" };
-            writeln!(f, "fn f{i} {} [{}]{entry} {{", func.name, func.symbol)?;
+            let params: Vec<String> = func.params.iter().map(|p| format!("_{}", p.0)).collect();
+            writeln!(f, "fn f{i} {}({}) -> {:?} [{}]{entry} {{", func.name, params.join(", "), func.ret, func.symbol)?;
+            for (l, ty) in func.locals.iter().enumerate() {
+                writeln!(f, "  let _{l}: {ty:?}")?;
+            }
             for (b, block) in func.blocks.iter().enumerate() {
                 writeln!(f, "  b{b}:")?;
-                for inst in &block.insts {
-                    match inst {
-                        Inst::Call { callee, args } => {
+                for s in &block.stmts {
+                    match s {
+                        Stmt::Assign(p, rv) => {
+                            let rv = match rv {
+                                Rvalue::Use(o) => o.to_string(),
+                                Rvalue::Bin(op, n, a, b, _) => format!("{op:?}.{n:?}({a}, {b})"),
+                                Rvalue::Un(op, n, a, _) => format!("{op:?}.{n:?}({a})"),
+                                Rvalue::Cast { from, to, value, .. } => format!("cast {from:?} -> {to:?} ({value})"),
+                            };
+                            writeln!(f, "    {p} = {rv}")?;
+                        }
+                        Stmt::Copy { dst, src } => writeln!(f, "    copy {dst} <- {src}")?,
+                        Stmt::Call { dest, callee, args } => {
                             let callee = match callee {
                                 Callee::Func(id) => format!("f{}", id.0),
                                 Callee::Runtime(rt) => rt.symbol().to_string(),
                             };
-                            let args: Vec<String> = args
-                                .iter()
-                                .map(|a| match a {
-                                    Operand::DataAddr(d) => format!("&d{}", d.0),
-                                    Operand::Size(n) => n.to_string(),
-                                })
-                                .collect();
-                            writeln!(f, "    call {callee}({})", args.join(", "))?;
+                            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+                            match dest {
+                                Some(d) => writeln!(f, "    {d} = call {callee}({})", args.join(", "))?,
+                                None => writeln!(f, "    call {callee}({})", args.join(", "))?,
+                            }
                         }
                     }
                 }
-                match block.terminator {
+                match &block.term {
+                    Terminator::Goto(t) => writeln!(f, "    goto b{}", t.0)?,
+                    Terminator::Branch { cond, then, els } => writeln!(f, "    if {cond} b{} else b{}", then.0, els.0)?,
                     Terminator::Return => writeln!(f, "    return")?,
+                    Terminator::Fail { message, .. } => writeln!(f, "    fail {message}")?,
+                    Terminator::Trap { kind, .. } => writeln!(f, "    trap {kind:?}")?,
+                    Terminator::Unreachable => writeln!(f, "    unreachable")?,
                 }
             }
             writeln!(f, "}}")?;
@@ -172,5 +501,6 @@ mod tests {
     fn mangling() {
         assert_eq!(super::mangle(&["hello"], "main"), "_DV5hello4main");
         assert_eq!(super::mangle(&["a", "bc"], "θ"), "_DV1a2bc2θ");
+        assert_eq!(super::mangle(&["app"], "Point.scale"), "_DV3app5Point5scale");
     }
 }

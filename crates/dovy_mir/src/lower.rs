@@ -1,311 +1,963 @@
-//! Lowering from syntax trees to MIR.
+//! Lowering from the checked HIR to MIR.
 //!
-//! In the full pipeline this step reads the typed HIR. Until the type
-//! checker exists (Phase 1, step 1), it lowers the subset of the language
-//! that needs no types: functions without parameters or results, calls
-//! between them, and `print` of a string literal. Everything else is
-//! reported precisely as not compiled yet, never miscompiled.
+//! The HIR has no errors left when it gets here: the driver lowers only a
+//! package whose checking reported nothing.
 
-use dovy_syntax::ast::{self, AstNode};
-use dovy_syntax::{Parse, SyntaxKind, SyntaxNode, TextRange};
-use std::collections::HashMap;
+use std::collections::HashSet;
 
-use crate::{Block, Callee, FuncId, Function, Inst, Operand, Program, RuntimeFn, mangle};
+use dovy_hir as hir;
+use dovy_hir::{AdtKind, ExprId, ExprKind, FuncKind, Hir, Ty};
 
-/// A problem in the program, pointing into one of the package's files.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Diagnostic {
-    /// Index into the files passed to [`lower_package`].
-    pub file: usize,
-    pub range: TextRange,
-    pub message: String,
-    pub help: Option<String>,
+use crate::{
+    Base, BinOp, Block, BlockId, Callee, Const, FuncId, Function, Layout, LayoutId, LocalId, MTy, Num, OBJECT_HEADER,
+    Operand, Place, Program, RuntimeFn, Rvalue, STRING, Site, Stmt, Terminator, TrapKind, UnOp, mangle,
+};
+
+/// Lower a checked package. `locate` turns a span into the text failures
+/// print, such as `src/main.dovy:3:9`.
+pub fn lower(hir: &Hir, package: &[&str], ptr_bytes: u32, locate: &dyn Fn(hir::Span) -> String) -> Program {
+    let mut l = Lower { hir, program: Program::new(ptr_bytes), layouts: Vec::new(), offsets: Vec::new(), locate };
+    for id in 0..hir.adts.len() {
+        l.layout(hir::AdtId(id as u32));
+    }
+    for def in &hir.funcs {
+        let f = FnLower::lower(&mut l, def, package);
+        l.program.functions.push(f);
+    }
+    l.program.entry = hir.entry.map(|f| FuncId(f.0));
+    l.program
 }
 
-const SUBSET: &str = "this build compiles functions without parameters or results, calls between them, and `print` of a string literal; the rest of the language arrives with the type checker";
-
-/// Lower every file of the package `package` into one program.
-pub fn lower_package(package: &[&str], files: &[Parse]) -> Result<Program, Vec<Diagnostic>> {
-    let mut cx = Lowering { package, program: Program::default(), diags: Vec::new(), funcs: HashMap::new() };
-    let decls = cx.collect(files);
-    for (file, id, decl) in &decls {
-        cx.lower_fun(*file, *id, decl);
-    }
-    if cx.program.entry.is_none() && cx.diags.is_empty() {
-        cx.diags.push(Diagnostic {
-            file: 0,
-            range: TextRange::empty(0.into()),
-            message: "this program has no `fun main`".into(),
-            help: Some("a program starts at `fun main() { ... }` in `src/main.dovy`".into()),
-        });
-    }
-    if cx.diags.is_empty() { Ok(cx.program) } else { Err(cx.diags) }
-}
-
-struct Lowering<'a> {
-    package: &'a [&'a str],
+struct Lower<'a> {
+    hir: &'a Hir,
     program: Program,
-    diags: Vec<Diagnostic>,
-    funcs: HashMap<String, FuncId>,
+    /// Per type: the layout of a value, or of a class instance's fields.
+    layouts: Vec<Option<LayoutId>>,
+    /// Per type and field: the byte offset, if the field takes space.
+    offsets: Vec<Vec<Option<u32>>>,
+    locate: &'a dyn Fn(hir::Span) -> String,
 }
 
-impl Lowering<'_> {
-    fn error(&mut self, file: usize, node: &SyntaxNode, message: impl Into<String>, help: Option<&str>) {
-        self.diags.push(Diagnostic {
-            file,
-            range: node.text_range(),
-            message: message.into(),
-            help: help.map(str::to_string),
-        });
-    }
-
-    fn not_yet(&mut self, file: usize, node: &SyntaxNode, what: &str) {
-        self.error(file, node, format!("{what} is not compiled yet"), Some(SUBSET));
-    }
-
-    /// Declare every function first, so calls may refer to functions
-    /// declared later or in another file of the package.
-    fn collect(&mut self, files: &[Parse]) -> Vec<(usize, FuncId, ast::FunDecl)> {
-        let mut out = Vec::new();
-        for (file, parse) in files.iter().enumerate() {
-            for decl in parse.tree().decls() {
-                let Some(fun) = ast::FunDecl::cast(decl.clone()) else {
-                    if decl.kind() != SyntaxKind::IMPORT {
-                        self.not_yet(file, &decl, &format!("a {}", describe_decl(decl.kind())));
-                    } else {
-                        self.not_yet(file, &decl, "an import");
-                    }
-                    continue;
-                };
-                let Some(name) = fun.name() else { continue };
-                let name = name.text();
-                if self.funcs.contains_key(&name) {
-                    self.error(file, fun.name().unwrap().syntax(), format!("`{name}` is declared twice"), None);
-                    continue;
+impl Lower<'_> {
+    fn layout(&mut self, id: hir::AdtId) -> LayoutId {
+        let i = id.0 as usize;
+        if self.layouts.len() <= i {
+            self.layouts.resize(self.hir.adts.len(), None);
+            self.offsets.resize(self.hir.adts.len(), Vec::new());
+        }
+        if let Some(l) = self.layouts[i] {
+            return l;
+        }
+        let adt = self.hir.adt(id);
+        let mut size = 0u32;
+        let mut align = 1u32;
+        let mut offsets = Vec::new();
+        for f in &adt.fields {
+            match self.mty(f.ty) {
+                Some(t) => {
+                    let (s, a) = (self.program.size_of(t), self.program.align_of(t));
+                    size = size.next_multiple_of(a);
+                    offsets.push(Some(size));
+                    size += s;
+                    align = align.max(a);
                 }
-                let id = FuncId(self.program.functions.len() as u32);
-                self.program.functions.push(Function {
-                    name: name.clone(),
-                    symbol: mangle(self.package, &name),
-                    blocks: Vec::new(),
-                });
-                if name == "main" {
-                    self.program.entry = Some(id);
-                }
-                self.funcs.insert(name, id);
-                out.push((file, id, fun));
+                None => offsets.push(None),
             }
+        }
+        let size = size.next_multiple_of(align);
+        let id = LayoutId(self.program.layouts.len() as u32);
+        self.program.layouts.push(Layout { size, align, name: adt.name.clone() });
+        self.layouts[i] = Some(id);
+        self.offsets[i] = offsets;
+        id
+    }
+
+    /// The machine type of a value of `ty`; `None` for types without values.
+    fn mty(&mut self, ty: Ty) -> Option<MTy> {
+        Some(match ty {
+            Ty::Unit | Ty::Never => return None,
+            Ty::Bool => MTy::I8,
+            Ty::Char => MTy::I32,
+            Ty::Str => MTy::Agg(STRING),
+            Ty::Int(t) => match t.bits() {
+                8 => MTy::I8,
+                16 => MTy::I16,
+                32 => MTy::I32,
+                _ => MTy::I64,
+            },
+            Ty::Float(hir::FloatTy::F32) => MTy::F32,
+            Ty::Float(hir::FloatTy::F64) => MTy::F64,
+            Ty::Adt(id) => match self.hir.adt(id).kind {
+                AdtKind::Value => MTy::Agg(self.layout(id)),
+                AdtKind::Class => MTy::Ptr,
+            },
+            Ty::Error => unreachable!("lowering a program with type errors"),
+        })
+    }
+
+    fn num(&self, ty: Ty) -> Num {
+        match ty {
+            Ty::Int(t) => Num::Int { bits: t.bits() as u8, signed: t.signed() },
+            Ty::Float(hir::FloatTy::F32) => Num::Float { bits: 32 },
+            Ty::Float(hir::FloatTy::F64) => Num::Float { bits: 64 },
+            Ty::Bool => Num::Int { bits: 8, signed: false },
+            Ty::Char => Num::Int { bits: 32, signed: false },
+            _ => self.ptr_num(),
+        }
+    }
+
+    fn ptr_num(&self) -> Num {
+        Num::Int { bits: (self.program.ptr_bytes * 8) as u8, signed: false }
+    }
+
+    fn field(&mut self, adt: hir::AdtId, index: usize) -> Option<(u32, MTy)> {
+        self.layout(adt);
+        let ty = self.hir.adt(adt).fields[index].ty;
+        let off = self.offsets[adt.0 as usize][index]?;
+        Some((off, self.mty(ty)?))
+    }
+}
+
+/// An expression's result.
+#[derive(Debug, Clone, Copy)]
+enum Val {
+    /// No value: `Unit`, or code that is never reached.
+    None,
+    Op(Operand),
+    /// An aggregate, in memory.
+    Mem(Place),
+}
+
+struct FnLower<'l, 'a> {
+    l: &'l mut Lower<'a>,
+    body: &'a hir::Body,
+    func: Function,
+    cur: BlockId,
+    locals: Vec<Option<LocalId>>,
+    /// `self` of a `mut fun` is a pointer to the caller's value.
+    self_by_ref: bool,
+    loops: Vec<(BlockId, BlockId)>,
+    /// Locals made for intermediate results, which nothing else changes.
+    temps: HashSet<LocalId>,
+}
+
+impl<'l, 'a> FnLower<'l, 'a> {
+    fn lower(l: &'l mut Lower<'a>, def: &'a hir::FuncDef, package: &[&str]) -> Function {
+        let body = def.body.as_ref().expect("checked functions have bodies");
+        let self_by_ref =
+            matches!(def.kind, FuncKind::Method { adt, mutates: true } if l.hir.adt(adt).kind == AdtKind::Value);
+        let ret = l.mty(def.ret);
+        let func = Function {
+            name: def.name.clone(),
+            symbol: mangle(package, &def.name),
+            locals: Vec::new(),
+            params: Vec::new(),
+            ret,
+            ret_local: None,
+            blocks: vec![Block::default()],
+        };
+        let mut f = FnLower {
+            l,
+            body,
+            func,
+            cur: BlockId(0),
+            locals: Vec::new(),
+            self_by_ref,
+            loops: Vec::new(),
+            temps: HashSet::new(),
+        };
+        for local in &body.locals {
+            let ty = if local.is_self && self_by_ref { Some(MTy::Ptr) } else { f.l.mty(local.ty) };
+            let id = ty.map(|t| f.new_local(t));
+            f.locals.push(id);
+        }
+        f.func.params = body.params.iter().filter_map(|p| f.locals[p.0 as usize]).collect();
+        if let Some(t) = ret {
+            let r = f.new_local(t);
+            f.func.ret_local = Some(r);
+        }
+        if let Some(root) = body.root {
+            let v = f.expr(root);
+            if let Some(r) = f.func.ret_local {
+                f.store(Place::local(r, ret.unwrap()), v);
+            }
+            f.term(Terminator::Return);
+        }
+        f.func
+    }
+
+    // ------------------------------------------------------------ building
+
+    fn new_local(&mut self, ty: MTy) -> LocalId {
+        self.func.locals.push(ty);
+        LocalId(self.func.locals.len() as u32 - 1)
+    }
+
+    fn temp(&mut self, ty: MTy) -> Place {
+        let l = self.new_local(ty);
+        self.temps.insert(l);
+        Place::local(l, ty)
+    }
+
+    fn new_block(&mut self) -> BlockId {
+        self.func.blocks.push(Block::default());
+        BlockId(self.func.blocks.len() as u32 - 1)
+    }
+
+    fn switch(&mut self, b: BlockId) {
+        self.cur = b;
+    }
+
+    fn push(&mut self, s: Stmt) {
+        self.func.blocks[self.cur.0 as usize].stmts.push(s);
+    }
+
+    /// End the current block. Code after this goes to a new block that
+    /// nothing jumps to.
+    fn term(&mut self, t: Terminator) {
+        self.func.blocks[self.cur.0 as usize].term = t;
+        let dead = self.new_block();
+        self.switch(dead);
+    }
+
+    /// End the current block, continuing in `next`.
+    fn term_to(&mut self, t: Terminator, next: BlockId) {
+        self.func.blocks[self.cur.0 as usize].term = t;
+        self.switch(next);
+    }
+
+    fn site(&mut self, e: ExprId) -> Site {
+        let span = self.body.expr(e).span;
+        let text = (self.l.locate)(span);
+        self.l.program.add_data(text.into_bytes())
+    }
+
+    fn ty(&self, e: ExprId) -> Ty {
+        self.body.expr(e).ty
+    }
+
+    fn assign(&mut self, dst: Place, rv: Rvalue) {
+        self.push(Stmt::Assign(dst, rv));
+    }
+
+    /// Compute `rv` into a new scalar temporary.
+    fn compute(&mut self, ty: MTy, rv: Rvalue) -> Operand {
+        let t = self.temp(ty);
+        self.assign(t, rv);
+        Operand::Copy(t)
+    }
+
+    fn store(&mut self, dst: Place, v: Val) {
+        match v {
+            Val::None => {}
+            Val::Op(o) => self.assign(dst, Rvalue::Use(o)),
+            Val::Mem(src) => {
+                if src != dst {
+                    self.push(Stmt::Copy { dst, src });
+                }
+            }
+        }
+    }
+
+    fn op(&mut self, v: Val, ty: MTy) -> Operand {
+        match v {
+            Val::Op(o) => o,
+            // Unreachable code: any value will do.
+            Val::None => Operand::Const(match ty {
+                MTy::F32 => Const::F32(0.0),
+                MTy::F64 => Const::F64(0.0),
+                t => Const::Int(0, t),
+            }),
+            Val::Mem(p) => panic!("aggregate {p} used as a scalar"),
+        }
+    }
+
+    fn mem(&mut self, v: Val, ty: MTy) -> Place {
+        match v {
+            Val::Mem(p) => p,
+            Val::None => self.temp(ty),
+            Val::Op(o) => panic!("scalar {o} used as an aggregate"),
+        }
+    }
+
+    fn int(&self, v: i64, ty: MTy) -> Operand {
+        Operand::Const(Const::Int(v, ty))
+    }
+
+    // --------------------------------------------------------------- order
+
+    /// Whether evaluating `e` can change a variable or a field.
+    fn may_write(&self, e: ExprId) -> bool {
+        match &self.body.expr(e).kind {
+            ExprKind::Lit(_) | ExprKind::Local(_) => false,
+            ExprKind::Field { base, .. } => self.may_write(*base),
+            ExprKind::Unary(_, a) => self.may_write(*a),
+            ExprKind::Binary(_, a, b) | ExprKind::Logic(_, a, b) => self.may_write(*a) || self.may_write(*b),
+            ExprKind::Interp(parts) => {
+                parts.iter().any(|p| matches!(p, hir::InterpPart::Expr(e) if self.may_write(*e)))
+            }
+            ExprKind::Builtin(hir::Builtin::Convert | hir::Builtin::ByteCount | hir::Builtin::CharCount, a) => {
+                a.iter().any(|e| self.may_write(*e))
+            }
+            _ => true,
+        }
+    }
+
+    /// Evaluate in order. A value read from a variable is copied when a
+    /// later expression could change the variable before it is used.
+    fn eval_list(&mut self, exprs: &[ExprId]) -> Vec<Val> {
+        let mut out = Vec::with_capacity(exprs.len());
+        for (i, &e) in exprs.iter().enumerate() {
+            let v = self.expr(e);
+            let later_writes = exprs[i + 1..].iter().any(|&x| self.may_write(x));
+            out.push(if later_writes { self.snapshot(v) } else { v });
         }
         out
     }
 
-    fn lower_fun(&mut self, file: usize, id: FuncId, fun: &ast::FunDecl) {
-        let node = fun.syntax();
-        if node.children().any(|c| matches!(c.kind(), SyntaxKind::ANNOTATION | SyntaxKind::MODIFIERS)) {
-            self.not_yet(file, node, "a function with annotations or modifiers");
-            return;
+    fn snapshot(&mut self, v: Val) -> Val {
+        match v {
+            Val::Op(Operand::Copy(p)) if !self.is_temp(p) => {
+                let t = self.temp(p.ty);
+                self.assign(t, Rvalue::Use(Operand::Copy(p)));
+                Val::Op(Operand::Copy(t))
+            }
+            Val::Mem(p) if !self.is_temp(p) => {
+                let t = self.temp(p.ty);
+                self.push(Stmt::Copy { dst: t, src: p });
+                Val::Mem(t)
+            }
+            v => v,
         }
-        if fun.has_receiver() || fun.has_type_params() {
-            self.not_yet(file, node, "an extension or generic function");
-            return;
+    }
+
+    fn is_temp(&self, p: Place) -> bool {
+        matches!(p.base, Base::Local(l) if self.temps.contains(&l))
+    }
+
+    // --------------------------------------------------------- expressions
+
+    fn expr(&mut self, e: ExprId) -> Val {
+        let v = self.expr_inner(e);
+        if self.ty(e) == Ty::Never {
+            self.term(Terminator::Unreachable);
+            return Val::None;
         }
-        if let Some(params) = fun.param_list()
-            && params.params().next().is_some()
-        {
-            self.not_yet(file, params.syntax(), "a function with parameters");
-            return;
-        }
-        if let Some(ret) = fun.ret_type() {
-            self.not_yet(file, ret.syntax(), "a declared result type");
-            return;
-        }
-        let mut block = Block::default();
-        match fun.body() {
-            None => self.error(file, node, "this function has no body", Some("add `{ ... }` or `= expression`")),
-            Some(body) => {
-                if let Some(b) = body.block() {
-                    for stmt in b.stmts() {
-                        self.lower_stmt(file, &stmt, &mut block);
+        v
+    }
+
+    fn expr_inner(&mut self, e: ExprId) -> Val {
+        let ty = self.ty(e);
+        match &self.body.expr(e).kind {
+            ExprKind::Lit(lit) => self.lit(lit, ty),
+            ExprKind::Local(_) | ExprKind::Field { .. } => match self.place(e) {
+                Some(p) if p.ty.is_agg() => Val::Mem(p),
+                Some(p) => Val::Op(Operand::Copy(p)),
+                None => Val::None,
+            },
+            ExprKind::Call { func, receiver, args, defaults } => self.call(*func, *receiver, args, defaults, ty),
+            ExprKind::New { adt, fields } => self.new_instance(*adt, fields),
+            ExprKind::Builtin(b, args) => self.builtin(e, *b, args),
+            ExprKind::Unary(op, a) => self.unary(e, *op, *a),
+            ExprKind::Binary(op, a, b) => {
+                let vals = self.eval_list(&[*a, *b]);
+                let operand_ty = self.ty(*a);
+                self.binary(e, *op, operand_ty, vals[0], vals[1])
+            }
+            ExprKind::Logic(op, a, b) => self.logic(*op, *a, *b),
+            ExprKind::Block { stmts, tail } => {
+                for s in stmts {
+                    self.stmt(s);
+                }
+                match tail {
+                    Some(t) => self.expr(*t),
+                    None => Val::None,
+                }
+            }
+            ExprKind::If { cond, then, els } => self.if_expr(ty, *cond, *then, *els),
+            ExprKind::While { cond, body } => {
+                let (head, body_b, exit) = (self.new_block(), self.new_block(), self.new_block());
+                self.term_to(Terminator::Goto(head), head);
+                let c = self.expr(*cond);
+                let c = self.op(c, MTy::I8);
+                self.term_to(Terminator::Branch { cond: c, then: body_b, els: exit }, body_b);
+                self.loops.push((head, exit));
+                self.expr(*body);
+                self.loops.pop();
+                self.term_to(Terminator::Goto(head), exit);
+                Val::None
+            }
+            ExprKind::ForRange { var, start, end, inclusive, body } => {
+                self.for_range(*var, *start, *end, *inclusive, *body);
+                Val::None
+            }
+            ExprKind::Return(value) => {
+                if let Some(v) = value {
+                    let v = self.expr(*v);
+                    if let Some(r) = self.func.ret_local {
+                        let t = self.func.ret.unwrap();
+                        self.store(Place::local(r, t), v);
                     }
-                } else if let Some(e) = body.expr() {
-                    self.lower_expr(file, &e, &mut block);
                 }
+                self.term(Terminator::Return);
+                Val::None
             }
-        }
-        self.program.functions[id.0 as usize].blocks.push(block);
-    }
-
-    fn lower_stmt(&mut self, file: usize, stmt: &SyntaxNode, block: &mut Block) {
-        match ast::ExprStmt::cast(stmt.clone()) {
-            Some(s) => {
-                if let Some(e) = s.expr() {
-                    self.lower_expr(file, &e, block);
+            ExprKind::Break | ExprKind::Continue => {
+                let (cont, brk) = *self.loops.last().expect("checked: inside a loop");
+                let target = if matches!(self.body.expr(e).kind, ExprKind::Break) { brk } else { cont };
+                self.term(Terminator::Goto(target));
+                Val::None
+            }
+            ExprKind::Interp(parts) => {
+                let mut acc: Option<Place> = None;
+                for part in parts {
+                    let s = match part {
+                        hir::InterpPart::Text(t) => self.str_lit(t),
+                        hir::InterpPart::Expr(x) => {
+                            let v = self.expr(*x);
+                            self.show(v, self.ty(*x))
+                        }
+                    };
+                    acc = Some(match acc {
+                        None => s,
+                        Some(a) => self.concat(a, s),
+                    });
                 }
+                Val::Mem(acc.unwrap_or_else(|| self.str_lit("")))
             }
-            None if stmt.kind() == SyntaxKind::ERROR => {}
-            None => self.not_yet(file, stmt, &format!("a {}", describe_stmt(stmt.kind()))),
+            ExprKind::Error => unreachable!("lowering a program with errors"),
         }
     }
 
-    fn lower_expr(&mut self, file: usize, expr: &SyntaxNode, block: &mut Block) {
-        let Some(call) = ast::CallExpr::cast(expr.clone()) else {
-            if expr.kind() != SyntaxKind::ERROR {
-                self.not_yet(file, expr, "this expression");
-            }
-            return;
-        };
-        let callee = call.callee().and_then(ast::PathExpr::cast).and_then(|p| p.name_ref());
-        let Some(callee) = callee else {
-            self.not_yet(file, expr, "a call of anything but a function name");
-            return;
-        };
-        if let Some(lambda) = call.trailing_lambda() {
-            self.not_yet(file, &lambda, "a lambda");
-            return;
-        }
-        let args: Vec<ast::Arg> = call.arg_list().map(|l| l.args().collect()).unwrap_or_default();
-        let name = callee.text();
-        if let Some(&id) = self.funcs.get(&name) {
-            if let Some(arg) = args.first() {
-                self.error(file, arg.syntax(), format!("`{name}` takes no arguments"), None);
-                return;
-            }
-            block.insts.push(Inst::Call { callee: Callee::Func(id), args: vec![] });
-            return;
-        }
-        if name == "print" {
-            self.lower_print(file, expr, &args, block);
-            return;
-        }
-        let help = closest(&name, self.funcs.keys().map(String::as_str).chain(["print"]))
-            .map(|s| format!("did you mean `{s}`?"));
-        self.error(file, callee.syntax(), format!("cannot find `{name}`"), help.as_deref());
+    fn lit(&mut self, lit: &hir::Lit, ty: Ty) -> Val {
+        let mty = self.l.mty(ty);
+        Val::Op(Operand::Const(match *lit {
+            hir::Lit::Int(v) => Const::Int(v as i64, mty.unwrap()),
+            hir::Lit::Float(v) if mty == Some(MTy::F32) => Const::F32(v as f32),
+            hir::Lit::Float(v) => Const::F64(v),
+            hir::Lit::Bool(b) => Const::Int(b as i64, MTy::I8),
+            hir::Lit::Char(c) => Const::Int(c as i64, MTy::I32),
+            hir::Lit::Str(ref s) => return Val::Mem(self.str_lit(s)),
+            hir::Lit::Unit => return Val::None,
+        }))
     }
 
-    fn lower_print(&mut self, file: usize, call: &SyntaxNode, args: &[ast::Arg], block: &mut Block) {
-        let [arg] = args else {
-            self.error(file, call, "`print` takes one argument: the text to print", None);
-            return;
+    fn str_lit(&mut self, s: &str) -> Place {
+        let t = self.temp(MTy::Agg(STRING));
+        let pb = self.l.program.ptr_bytes;
+        let ptr = if s.is_empty() {
+            self.int(0, MTy::Ptr)
+        } else {
+            Operand::Const(Const::Data(self.l.program.add_data(s.as_bytes().to_vec())))
         };
-        if arg.name().is_some() || arg.is_spread() {
-            self.error(file, arg.syntax(), "`print` takes one plain argument", None);
-            return;
-        }
-        let text = arg.expr().and_then(ast::StringLit::cast);
-        let Some(text) = text else {
-            self.not_yet(file, arg.syntax(), "printing anything but a string literal");
-            return;
-        };
-        let Some(value) = text.value() else {
-            self.not_yet(file, text.syntax(), "string interpolation");
-            return;
-        };
-        let len = value.len() as u64;
-        let data = self.program.add_data(value.into_bytes());
-        block.insts.push(Inst::Call {
-            callee: Callee::Runtime(RuntimeFn::Print),
-            args: vec![Operand::DataAddr(data), Operand::Size(len)],
+        self.assign(t.field(0, MTy::Ptr), Rvalue::Use(ptr));
+        let len = self.int(s.len() as i64, MTy::Ptr);
+        self.assign(t.field(pb, MTy::Ptr), Rvalue::Use(len));
+        t
+    }
+
+    fn concat(&mut self, a: Place, b: Place) -> Place {
+        let out = self.temp(MTy::Agg(STRING));
+        self.push(Stmt::Call {
+            dest: None,
+            callee: Callee::Runtime(RuntimeFn::Concat),
+            args: vec![Operand::Addr(out), Operand::Addr(a), Operand::Addr(b)],
         });
+        out
     }
-}
 
-fn describe_decl(kind: SyntaxKind) -> &'static str {
-    match kind {
-        SyntaxKind::VALUE_DECL => "`value` declaration",
-        SyntaxKind::CLASS_DECL => "`class` declaration",
-        SyntaxKind::TRAIT_DECL => "`trait` declaration",
-        SyntaxKind::ENUM_DECL => "`enum` declaration",
-        SyntaxKind::EXTEND_DECL => "`extend` block",
-        SyntaxKind::CONST_DECL => "`const` declaration",
-        SyntaxKind::LET_DECL => "top-level `let`",
-        SyntaxKind::TYPE_ALIAS => "type alias",
-        SyntaxKind::TEST_DECL => "test",
-        SyntaxKind::BENCH_DECL => "benchmark",
-        SyntaxKind::ANNOTATION_DECL => "annotation declaration",
-        _ => "declaration",
+    /// The text of a value, for `print` and interpolation.
+    fn show(&mut self, v: Val, ty: Ty) -> Place {
+        let (rt, value) = match ty {
+            Ty::Str => return self.mem(v, MTy::Agg(STRING)),
+            Ty::Int(t) => {
+                let from = self.l.num(ty);
+                let to = Num::Int { bits: 64, signed: t.signed() };
+                let o = self.op(v, from.mty());
+                let o = if t.bits() == 64 {
+                    o
+                } else {
+                    // Widening always fits; the site is never used.
+                    let site = self.l.program.add_data(Vec::new());
+                    self.compute(MTy::I64, Rvalue::Cast { from, to, value: o, site })
+                };
+                (if t.signed() { RuntimeFn::FmtI64 } else { RuntimeFn::FmtU64 }, o)
+            }
+            Ty::Float(hir::FloatTy::F64) => (RuntimeFn::FmtF64, self.op(v, MTy::F64)),
+            Ty::Float(hir::FloatTy::F32) => (RuntimeFn::FmtF32, self.op(v, MTy::F32)),
+            Ty::Bool => (RuntimeFn::FmtBool, self.op(v, MTy::I8)),
+            Ty::Char => (RuntimeFn::FmtChar, self.op(v, MTy::I32)),
+            Ty::Never => return self.temp(MTy::Agg(STRING)),
+            _ => unreachable!("checked: only primitives are shown"),
+        };
+        let out = self.temp(MTy::Agg(STRING));
+        self.push(Stmt::Call { dest: None, callee: Callee::Runtime(rt), args: vec![Operand::Addr(out), value] });
+        out
     }
-}
 
-fn describe_stmt(kind: SyntaxKind) -> &'static str {
-    match kind {
-        SyntaxKind::LOCAL_DECL => "local binding",
-        SyntaxKind::ASSIGN_STMT => "assignment",
-        SyntaxKind::FOR_STMT => "`for` loop",
-        SyntaxKind::WHILE_STMT => "`while` loop",
-        SyntaxKind::USE_STMT => "`use` binding",
-        SyntaxKind::ASSERT_STMT => "`assert`",
-        SyntaxKind::FUN_DECL => "local function",
-        _ => "statement",
-    }
-}
-
-/// The candidate closest to `name` by edit distance, if it is close.
-fn closest<'a>(name: &str, candidates: impl Iterator<Item = &'a str>) -> Option<&'a str> {
-    let limit = (name.chars().count() / 3).max(1);
-    candidates.map(|c| (edit_distance(name, c), c)).filter(|(d, _)| *d <= limit).min().map(|(_, c)| c)
-}
-
-/// Edit distance counting a swap of two neighbours as one edit, since
-/// `pritn` for `print` is the most common typo.
-fn edit_distance(a: &str, b: &str) -> usize {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-    let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
-    for (i, row) in d.iter_mut().enumerate() {
-        row[0] = i;
-    }
-    for (j, cell) in d[0].iter_mut().enumerate() {
-        *cell = j;
-    }
-    for i in 1..=a.len() {
-        for j in 1..=b.len() {
-            let cost = usize::from(a[i - 1] != b[j - 1]);
-            d[i][j] = (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + cost);
-            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
-                d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
+    /// The place an expression denotes, or a temporary holding its value.
+    fn place(&mut self, e: ExprId) -> Option<Place> {
+        let ty = self.ty(e);
+        match self.body.expr(e).kind {
+            ExprKind::Local(l) => {
+                let local = self.locals[l.0 as usize]?;
+                let def = self.body.local(l);
+                if def.is_self && self.self_by_ref {
+                    let mty = self.l.mty(def.ty)?;
+                    return Some(Place { base: Base::Deref(local), offset: 0, ty: mty });
+                }
+                Some(Place::local(local, self.func.locals[local.0 as usize]))
+            }
+            ExprKind::Field { base, index } => {
+                let Ty::Adt(adt) = self.ty(base) else { unreachable!() };
+                let (off, mty) = match self.l.field(adt, index) {
+                    Some(f) => f,
+                    None => {
+                        self.expr(base);
+                        return None;
+                    }
+                };
+                match self.l.hir.adt(adt).kind {
+                    AdtKind::Value => {
+                        let bp = self.place(base)?;
+                        Some(bp.field(off, mty))
+                    }
+                    AdtKind::Class => {
+                        let v = self.expr(base);
+                        let ptr = self.op(v, MTy::Ptr);
+                        let t = self.temp(MTy::Ptr);
+                        self.assign(t, Rvalue::Use(ptr));
+                        let Base::Local(tl) = t.base else { unreachable!() };
+                        Some(Place { base: Base::Deref(tl), offset: OBJECT_HEADER + off, ty: mty })
+                    }
+                }
+            }
+            _ => {
+                let mty = self.l.mty(ty)?;
+                match self.expr(e) {
+                    Val::Mem(p) => Some(p),
+                    Val::Op(o) => {
+                        let t = self.temp(mty);
+                        self.assign(t, Rvalue::Use(o));
+                        Some(t)
+                    }
+                    Val::None => Some(self.temp(mty)),
+                }
             }
         }
     }
-    d[a.len()][b.len()]
+
+    fn call(
+        &mut self,
+        func: hir::FuncId,
+        receiver: Option<ExprId>,
+        args: &[(usize, ExprId)],
+        defaults: &[usize],
+        ret_ty: Ty,
+    ) -> Val {
+        let def = self.l.hir.func(func);
+        let by_ref =
+            matches!(def.kind, FuncKind::Method { adt, mutates: true } if self.l.hir.adt(adt).kind == AdtKind::Value);
+        let mut operands = Vec::new();
+        let mut exprs: Vec<ExprId> = Vec::new();
+        if let Some(r) = receiver {
+            if by_ref {
+                let p = self.place(r).expect("values take space");
+                operands.push(Operand::Addr(p));
+            } else {
+                exprs.push(r);
+            }
+        }
+        exprs.extend(args.iter().map(|(_, e)| *e));
+        let vals = self.eval_list(&exprs);
+        let mut vals = vals.into_iter();
+        if let Some(r) = receiver
+            && !by_ref
+        {
+            let v = vals.next().unwrap();
+            let mty = self.l.mty(self.ty(r)).unwrap();
+            operands.push(self.arg(v, mty));
+        }
+        let mut by_param: Vec<Option<Val>> = vec![None; def.params.len()];
+        for ((index, _), v) in args.iter().zip(vals) {
+            by_param[*index] = Some(v);
+        }
+        for &d in defaults {
+            let thunk = def.params[d].default.expect("checked: the parameter has a default");
+            let v = self.call(thunk, None, &[], &[], def.params[d].ty);
+            by_param[d] = Some(v);
+        }
+        for (p, v) in def.params.iter().zip(by_param) {
+            if let Some(mty) = self.l.mty(p.ty) {
+                operands.push(self.arg(v.unwrap_or(Val::None), mty));
+            }
+        }
+        let dest = self.l.mty(ret_ty).map(|t| self.temp(t));
+        self.push(Stmt::Call { dest, callee: Callee::Func(FuncId(func.0)), args: operands });
+        match dest {
+            Some(d) if d.ty.is_agg() => Val::Mem(d),
+            Some(d) => Val::Op(Operand::Copy(d)),
+            None => Val::None,
+        }
+    }
+
+    fn arg(&mut self, v: Val, mty: MTy) -> Operand {
+        if mty.is_agg() { Operand::Addr(self.mem(v, mty)) } else { self.op(v, mty) }
+    }
+
+    fn new_instance(&mut self, adt: hir::AdtId, fields: &[ExprId]) -> Val {
+        let layout = self.l.layout(adt);
+        match self.l.hir.adt(adt).kind {
+            AdtKind::Value => {
+                let t = self.temp(MTy::Agg(layout));
+                for (i, f) in fields.iter().enumerate() {
+                    let v = self.expr(*f);
+                    if let Some((off, mty)) = self.l.field(adt, i) {
+                        self.store(t.field(off, mty), v);
+                    }
+                }
+                Val::Mem(t)
+            }
+            AdtKind::Class => {
+                let l = self.l.program.layout(layout).clone();
+                let size = self.int((OBJECT_HEADER + l.size) as i64, MTy::Ptr);
+                let align = self.int(l.align.max(8) as i64, MTy::Ptr);
+                let ptr = self.temp(MTy::Ptr);
+                self.push(Stmt::Call {
+                    dest: Some(ptr),
+                    callee: Callee::Runtime(RuntimeFn::Alloc),
+                    args: vec![size, align],
+                });
+                let Base::Local(pl) = ptr.base else { unreachable!() };
+                let obj = Place { base: Base::Deref(pl), offset: 0, ty: MTy::I64 };
+                let one = self.int(1, MTy::I64);
+                self.assign(obj, Rvalue::Use(one));
+                let null = self.int(0, MTy::Ptr);
+                self.assign(obj.field(8, MTy::Ptr), Rvalue::Use(null));
+                for (i, f) in fields.iter().enumerate() {
+                    let v = self.expr(*f);
+                    if let Some((off, mty)) = self.l.field(adt, i) {
+                        self.store(obj.field(OBJECT_HEADER + off, mty), v);
+                    }
+                }
+                Val::Op(Operand::Copy(ptr))
+            }
+        }
+    }
+
+    fn builtin(&mut self, e: ExprId, b: hir::Builtin, args: &[ExprId]) -> Val {
+        match b {
+            hir::Builtin::Print => {
+                let v = self.expr(args[0]);
+                let s = self.show(v, self.ty(args[0]));
+                self.push(Stmt::Call {
+                    dest: None,
+                    callee: Callee::Runtime(RuntimeFn::Print),
+                    args: vec![Operand::Addr(s)],
+                });
+                Val::None
+            }
+            hir::Builtin::Fail => {
+                let v = self.expr(args[0]);
+                let s = self.mem(v, MTy::Agg(STRING));
+                let site = self.site(e);
+                self.term(Terminator::Fail { message: Operand::Addr(s), site });
+                Val::None
+            }
+            hir::Builtin::Require | hir::Builtin::Assert => {
+                let c = self.expr(args[0]);
+                let c = self.op(c, MTy::I8);
+                let (ok, bad) = (self.new_block(), self.new_block());
+                self.term_to(Terminator::Branch { cond: c, then: ok, els: bad }, bad);
+                let site = self.site(e);
+                match args.get(1) {
+                    Some(m) => {
+                        let v = self.expr(*m);
+                        let s = self.mem(v, MTy::Agg(STRING));
+                        self.term_to(Terminator::Fail { message: Operand::Addr(s), site }, ok);
+                    }
+                    None => {
+                        let kind = if b == hir::Builtin::Assert { TrapKind::Assertion } else { TrapKind::Requirement };
+                        self.term_to(Terminator::Trap { kind, site }, ok);
+                    }
+                }
+                Val::None
+            }
+            hir::Builtin::Convert => {
+                let v = self.expr(args[0]);
+                let (from, to) = (self.l.num(self.ty(args[0])), self.l.num(self.ty(e)));
+                if from == to {
+                    return v;
+                }
+                let value = self.op(v, from.mty());
+                let site = self.site(e);
+                Val::Op(self.compute(to.mty(), Rvalue::Cast { from, to, value, site }))
+            }
+            hir::Builtin::ByteCount => {
+                let v = self.expr(args[0]);
+                let s = self.mem(v, MTy::Agg(STRING));
+                let len = Operand::Copy(s.field(self.l.program.ptr_bytes, MTy::Ptr));
+                let from = self.l.ptr_num();
+                let to = Num::Int { bits: 64, signed: true };
+                if from == (Num::Int { bits: 64, signed: false }) && self.l.program.ptr_bytes == 8 {
+                    // Lengths never reach 2^63; the bits are the same.
+                    return Val::Op(self.compute(MTy::I64, Rvalue::Use(len)));
+                }
+                let site = self.site(e);
+                Val::Op(self.compute(MTy::I64, Rvalue::Cast { from, to, value: len, site }))
+            }
+            hir::Builtin::CharCount => {
+                let v = self.expr(args[0]);
+                let s = self.mem(v, MTy::Agg(STRING));
+                let out = self.temp(MTy::I64);
+                self.push(Stmt::Call {
+                    dest: Some(out),
+                    callee: Callee::Runtime(RuntimeFn::StrCount),
+                    args: vec![Operand::Addr(s)],
+                });
+                Val::Op(Operand::Copy(out))
+            }
+        }
+    }
+
+    fn unary(&mut self, e: ExprId, op: hir::UnOp, a: ExprId) -> Val {
+        let ty = self.ty(a);
+        let num = self.l.num(ty);
+        let v = self.expr(a);
+        let o = self.op(v, num.mty());
+        let site = self.site(e);
+        let rv = match op {
+            hir::UnOp::Not => Rvalue::Bin(BinOp::Xor, num, o, self.int(1, MTy::I8), site),
+            hir::UnOp::Neg => Rvalue::Un(UnOp::Neg, num, o, site),
+            hir::UnOp::BitNot => Rvalue::Un(UnOp::Not, num, o, site),
+        };
+        Val::Op(self.compute(num.mty(), rv))
+    }
+
+    fn binary(&mut self, e: ExprId, op: hir::BinOp, ty: Ty, a: Val, b: Val) -> Val {
+        if ty == Ty::Str {
+            let s = MTy::Agg(STRING);
+            let (pa, pb) = (self.mem(a, s), self.mem(b, s));
+            return match op {
+                hir::BinOp::Add => Val::Mem(self.concat(pa, pb)),
+                hir::BinOp::Eq | hir::BinOp::Ne => {
+                    let eq = self.temp(MTy::I8);
+                    self.push(Stmt::Call {
+                        dest: Some(eq),
+                        callee: Callee::Runtime(RuntimeFn::StrEq),
+                        args: vec![Operand::Addr(pa), Operand::Addr(pb)],
+                    });
+                    if op == hir::BinOp::Eq {
+                        return Val::Op(Operand::Copy(eq));
+                    }
+                    let site = self.site(e);
+                    let num = Num::Int { bits: 8, signed: false };
+                    let one = self.int(1, MTy::I8);
+                    Val::Op(self.compute(MTy::I8, Rvalue::Bin(BinOp::Xor, num, Operand::Copy(eq), one, site)))
+                }
+                _ => {
+                    let c = self.temp(MTy::I32);
+                    self.push(Stmt::Call {
+                        dest: Some(c),
+                        callee: Callee::Runtime(RuntimeFn::StrCmp),
+                        args: vec![Operand::Addr(pa), Operand::Addr(pb)],
+                    });
+                    let site = self.site(e);
+                    let num = Num::Int { bits: 32, signed: true };
+                    let zero = self.int(0, MTy::I32);
+                    Val::Op(self.compute(MTy::I8, Rvalue::Bin(cmp_op(op), num, Operand::Copy(c), zero, site)))
+                }
+            };
+        }
+        let num = self.l.num(ty);
+        let (oa, ob) = (self.op(a, num.mty()), self.op(b, num.mty()));
+        let site = self.site(e);
+        let mop = match op {
+            hir::BinOp::Pow => return Val::Op(self.pow(num, oa, ob, site)),
+            hir::BinOp::Rem if matches!(num, Num::Float { .. }) => {
+                let rt = if num == (Num::Float { bits: 32 }) { RuntimeFn::RemF32 } else { RuntimeFn::RemF64 };
+                let out = self.temp(num.mty());
+                self.push(Stmt::Call { dest: Some(out), callee: Callee::Runtime(rt), args: vec![oa, ob] });
+                return Val::Op(Operand::Copy(out));
+            }
+            hir::BinOp::Add => BinOp::Add,
+            hir::BinOp::Sub => BinOp::Sub,
+            hir::BinOp::Mul => BinOp::Mul,
+            hir::BinOp::Div => BinOp::Div,
+            hir::BinOp::Rem => BinOp::Rem,
+            hir::BinOp::BitAnd => BinOp::And,
+            hir::BinOp::BitOr => BinOp::Or,
+            hir::BinOp::BitXor => BinOp::Xor,
+            hir::BinOp::Shl => BinOp::Shl,
+            hir::BinOp::Shr => BinOp::Shr,
+            hir::BinOp::Identical => BinOp::Eq,
+            hir::BinOp::NotIdentical => BinOp::Ne,
+            cmp => cmp_op(cmp),
+        };
+        let result = if mop.is_comparison() { MTy::I8 } else { num.mty() };
+        Val::Op(self.compute(result, Rvalue::Bin(mop, num, oa, ob, site)))
+    }
+
+    /// `base ** exp` by repeated squaring, with every product checked.
+    fn pow(&mut self, num: Num, base: Operand, exp: Operand, site: Site) -> Operand {
+        let ty = num.mty();
+        let Num::Int { signed, .. } = num else { unreachable!("checked: integer power") };
+        let r = self.temp(ty);
+        let b = self.temp(ty);
+        let x = self.temp(ty);
+        let one = self.int(1, ty);
+        let zero = self.int(0, ty);
+        self.assign(r, Rvalue::Use(one));
+        self.assign(b, Rvalue::Use(base));
+        self.assign(x, Rvalue::Use(exp));
+        if signed {
+            let neg = self.compute(MTy::I8, Rvalue::Bin(BinOp::Lt, num, Operand::Copy(x), zero, site));
+            let (bad, ok) = (self.new_block(), self.new_block());
+            self.term_to(Terminator::Branch { cond: neg, then: bad, els: ok }, bad);
+            self.term_to(Terminator::Trap { kind: TrapKind::NegativeExponent, site }, ok);
+        }
+        let (head, mul, step, square, done) =
+            (self.new_block(), self.new_block(), self.new_block(), self.new_block(), self.new_block());
+        self.term_to(Terminator::Goto(head), head);
+        let bit = self.compute(ty, Rvalue::Bin(BinOp::And, num, Operand::Copy(x), one, site));
+        let odd = self.compute(MTy::I8, Rvalue::Bin(BinOp::Ne, num, bit, zero, site));
+        self.term_to(Terminator::Branch { cond: odd, then: mul, els: step }, mul);
+        self.assign(r, Rvalue::Bin(BinOp::Mul, num, Operand::Copy(r), Operand::Copy(b), site));
+        self.term_to(Terminator::Goto(step), step);
+        self.assign(x, Rvalue::Bin(BinOp::Shr, num, Operand::Copy(x), one, site));
+        let more = self.compute(MTy::I8, Rvalue::Bin(BinOp::Ne, num, Operand::Copy(x), zero, site));
+        self.term_to(Terminator::Branch { cond: more, then: square, els: done }, square);
+        self.assign(b, Rvalue::Bin(BinOp::Mul, num, Operand::Copy(b), Operand::Copy(b), site));
+        self.term_to(Terminator::Goto(head), done);
+        Operand::Copy(r)
+    }
+
+    fn logic(&mut self, op: hir::Logic, a: ExprId, b: ExprId) -> Val {
+        let result = self.temp(MTy::I8);
+        let va = self.expr(a);
+        let ca = self.op(va, MTy::I8);
+        let (rhs, short, join) = (self.new_block(), self.new_block(), self.new_block());
+        let (then, els) = match op {
+            hir::Logic::And => (rhs, short),
+            hir::Logic::Or => (short, rhs),
+        };
+        self.term_to(Terminator::Branch { cond: ca, then, els }, rhs);
+        let vb = self.expr(b);
+        self.store(result, vb);
+        self.term_to(Terminator::Goto(join), short);
+        let k = self.int(matches!(op, hir::Logic::Or) as i64, MTy::I8);
+        self.assign(result, Rvalue::Use(k));
+        self.term_to(Terminator::Goto(join), join);
+        Val::Op(Operand::Copy(result))
+    }
+
+    fn if_expr(&mut self, ty: Ty, cond: ExprId, then: ExprId, els: Option<ExprId>) -> Val {
+        let c = self.expr(cond);
+        let c = self.op(c, MTy::I8);
+        let result = self.l.mty(ty).map(|t| self.temp(t));
+        let (tb, eb, join) = (self.new_block(), self.new_block(), self.new_block());
+        self.term_to(Terminator::Branch { cond: c, then: tb, els: eb }, tb);
+        let v = self.expr(then);
+        if let Some(r) = result {
+            self.store(r, v);
+        }
+        self.term_to(Terminator::Goto(join), eb);
+        if let Some(e) = els {
+            let v = self.expr(e);
+            if let Some(r) = result {
+                self.store(r, v);
+            }
+        }
+        self.term_to(Terminator::Goto(join), join);
+        match result {
+            Some(r) if r.ty.is_agg() => Val::Mem(r),
+            Some(r) => Val::Op(Operand::Copy(r)),
+            None => Val::None,
+        }
+    }
+
+    fn for_range(&mut self, var: hir::LocalId, start: ExprId, end: ExprId, inclusive: bool, body: ExprId) {
+        let ty = self.ty(start);
+        let num = self.l.num(ty);
+        let mty = num.mty();
+        let i = match self.locals[var.0 as usize] {
+            Some(l) => Place::local(l, mty),
+            None => self.temp(mty),
+        };
+        let vals = self.eval_list(&[start, end]);
+        let s = self.op(vals[0], mty);
+        self.assign(i, Rvalue::Use(s));
+        let e = self.op(vals[1], mty);
+        let last = self.temp(mty);
+        self.assign(last, Rvalue::Use(e));
+        let site = self.site(start);
+        let (cond, body_b, latch, step, exit) =
+            (self.new_block(), self.new_block(), self.new_block(), self.new_block(), self.new_block());
+        self.term_to(Terminator::Goto(cond), cond);
+        let cmp = if inclusive { BinOp::Le } else { BinOp::Lt };
+        let go = self.compute(MTy::I8, Rvalue::Bin(cmp, num, Operand::Copy(i), Operand::Copy(last), site));
+        self.term_to(Terminator::Branch { cond: go, then: body_b, els: exit }, body_b);
+        self.loops.push((latch, exit));
+        self.expr(body);
+        self.loops.pop();
+        self.term_to(Terminator::Goto(latch), latch);
+        if inclusive {
+            // Stop at the last value before stepping, so `..MAX` does not overflow.
+            let at_end =
+                self.compute(MTy::I8, Rvalue::Bin(BinOp::Eq, num, Operand::Copy(i), Operand::Copy(last), site));
+            self.term_to(Terminator::Branch { cond: at_end, then: exit, els: step }, step);
+        } else {
+            self.term_to(Terminator::Goto(step), step);
+        }
+        let one = self.int(1, mty);
+        self.assign(i, Rvalue::Bin(BinOp::Add, num, Operand::Copy(i), one, site));
+        self.term_to(Terminator::Goto(cond), exit);
+    }
+
+    // ---------------------------------------------------------- statements
+
+    fn stmt(&mut self, s: &hir::Stmt) {
+        match s {
+            hir::Stmt::Let { local, init } => {
+                let v = match init {
+                    Some(e) => self.expr(*e),
+                    None => Val::None,
+                };
+                if let Some(l) = self.locals[local.0 as usize] {
+                    let ty = self.func.locals[l.0 as usize];
+                    self.store(Place::local(l, ty), v);
+                }
+            }
+            hir::Stmt::Expr(e) => {
+                self.expr(*e);
+            }
+            hir::Stmt::Assign { target, value } => {
+                let p = self.place(*target);
+                let v = self.expr(*value);
+                if let Some(p) = p {
+                    self.store(p, v);
+                }
+            }
+            hir::Stmt::CompoundAssign { target, op, value } => {
+                let Some(p) = self.place(*target) else { return };
+                let current = if p.ty.is_agg() { Val::Mem(p) } else { Val::Op(Operand::Copy(p)) };
+                let current = if self.may_write(*value) { self.snapshot(current) } else { current };
+                let v = self.expr(*value);
+                let r = self.binary(*value, *op, self.ty(*target), current, v);
+                self.store(p, r);
+            }
+        }
+    }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn lower(src: &str) -> Result<Program, Vec<Diagnostic>> {
-        lower_package(&["app"], &[dovy_syntax::parse(src)])
-    }
-
-    #[test]
-    fn hello_world() {
-        let program =
-            lower("fun main() {\n    print(\"Hello, Dovy\")\n    greet()\n}\nfun greet() = print(\"hi\")\n").unwrap();
-        let text = program.to_string();
-        assert!(text.contains("call dovy_rt_print(&d0, 11)"), "{text}");
-        assert!(text.contains("call f1()"), "{text}");
-        assert_eq!(program.entry, Some(FuncId(0)));
-        assert_eq!(program.functions[1].symbol, "_DV3app5greet");
-    }
-
-    #[test]
-    fn unsupported_is_reported_not_miscompiled() {
-        let errs = lower("fun main() {\n    let x = 1\n    print(\"a $x\")\n}\n").unwrap_err();
-        assert_eq!(errs.len(), 2);
-        assert!(errs[0].message.contains("local binding"));
-        assert!(errs[1].message.contains("interpolation"));
-    }
-
-    #[test]
-    fn suggestions() {
-        let errs = lower("fun main() {\n    pritn(\"x\")\n}\n").unwrap_err();
-        assert_eq!(errs[0].message, "cannot find `pritn`");
-        assert_eq!(errs[0].help.as_deref(), Some("did you mean `print`?"));
-    }
-
-    #[test]
-    fn missing_main() {
-        let errs = lower("fun helper() {}\n").unwrap_err();
-        assert!(errs[0].message.contains("no `fun main`"));
+fn cmp_op(op: hir::BinOp) -> BinOp {
+    match op {
+        hir::BinOp::Eq => BinOp::Eq,
+        hir::BinOp::Ne => BinOp::Ne,
+        hir::BinOp::Lt => BinOp::Lt,
+        hir::BinOp::Le => BinOp::Le,
+        hir::BinOp::Gt => BinOp::Gt,
+        hir::BinOp::Ge => BinOp::Ge,
+        other => unreachable!("{other:?} is not a comparison"),
     }
 }

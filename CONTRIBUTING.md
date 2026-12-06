@@ -13,21 +13,27 @@ target/debug/dovy new hello && cd hello && ../target/debug/dovy run
 | Crate | What it does |
 |---|---|
 | `crates/dovy_syntax` | Lexer (`logos` plus hand-written string interpolation), recursive-descent parser for the whole grammar of [chapter 22](spec/22-grammar.md), lossless `rowan` tree, typed AST views |
-| `crates/dovy_mir` | MIR, and the lowering from syntax to MIR |
+| `crates/dovy_hir` | Name resolution and type checking: signatures first, then each body on its own ([chapter 21.3](spec/21-implementation.md)) |
+| `crates/dovy_mir` | MIR (typed locals, places, basic blocks, explicit checks), and the lowering from HIR |
 | `crates/dovy_codegen_cranelift` | The dev backend: MIR to a native object file |
 | `crates/dovy_runtime` | The runtime linked into every program. Freestanding (`no_std`, abort on panic), so it has its own Cargo workspace; `dovy_cli`'s build script builds it and embeds it in the tool |
 | `crates/dovy_cli` | The `dovy` command: `new`, `build`, `run`, `check` |
 
 ## Pipeline today
 
-`dovy build` parses every `.dovy` file of `src/`, lowers the package to MIR, compiles it with Cranelift, writes the embedded runtime next to the object file, and links both with the platform linker into `target/dev/<name>`. A single file works too: `dovy run script.dovy`.
+`dovy build` parses every `.dovy` file of `src/`, type-checks the package into HIR, lowers it to MIR, compiles it with Cranelift, writes the embedded runtime next to the object file, and links both with the platform linker into `target/dev/<name>`. A single file works too: `dovy run script.dovy`.
 
-Until the type checker exists, lowering accepts functions without parameters or results, calls between them, and `print` of a string literal (escapes, Unicode and `"""` strings included). Anything else is reported as not compiled yet, at its exact location, rather than miscompiled.
+The compiler covers primitives, strings with interpolation, functions (default and named arguments, inferred result types for expression bodies), `const`, values, classes, properties, `init` blocks, static functions, `if`, `while`, `for` over integer ranges, and the checks of chapter 2 (overflow, division by zero, lossy conversions). Anything else is reported as not compiled yet, at its exact location, rather than miscompiled.
+
+The checker is written as plain functions over the package; they become cached queries (salsa) when the language server needs incremental re-checking in Phase 2, without changing their shape.
+
+Calling convention between Dovy functions: scalars are machine values; a value or string argument is passed as the address of the caller's copy, which the callee copies on entry; a value or string result is written through a hidden first parameter; `self` of a `mut fun` is the address of the caller's variable. A class instance is a pointer to a 16-byte header (reference count, type descriptor) followed by its fields. Nothing is freed until reference counting arrives (roadmap Phase 1, step 4).
 
 Hidden debugging commands: `dovy parse <file>` prints the syntax tree, `dovy mir [path]` prints the MIR.
 
 ## Conventions
 
 - Symbols of Dovy functions are `_DV` followed by each package path component and the name, each prefixed by its length in bytes: `fun main` in package `hello` is `_DV5hello4main`. The runtime calls `dovy_entry`, which the compiler emits to run `fun main`; runtime functions are `dovy_rt_*`.
+- `tests/conformance` holds programs with their expected output or diagnostics; see its README. Every compiler change keeps it green on every CI target, and new behaviour comes with a program there.
 - Every Dovy example in the specification must parse (`spec_examples` test). When the parser and the grammar disagree, fix whichever is wrong and record it in the [decision log](spec/decisions.md).
 - `cargo fmt` and `cargo clippy --workspace --all-targets` are clean; CI denies warnings.

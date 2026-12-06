@@ -1,0 +1,2 @@
+error: integer overflow
+  --> overflow.dovy:4:11

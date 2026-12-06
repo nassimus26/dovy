@@ -10,6 +10,7 @@ rust-version.workspace = true
 
 [dependencies]
 dovy_syntax.workspace = true
+dovy_hir.workspace = true
 dovy_mir.workspace = true
 dovy_codegen_cranelift.workspace = true
 clap = { version = "4.6.10", features = ["derive"] }

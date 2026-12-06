@@ -1,0 +1,16 @@
+fun main() {
+    print(1.5 + 2)
+    print(1 + 2.5)
+    print(30.0)
+    print(0.1 + 0.2)
+    print(f64(7) / 2)
+    print(7.5 % 2)
+    print(-0.5 * 4)
+    let x: f32 = 1.25
+    print(x * 2)
+    print(Int(2.0e3))
+    print(f64(3) == 3.0)
+    print(1.0 / 0)
+    let c: f64 = 20
+    print(c * 9 / 5 + 32)
+}

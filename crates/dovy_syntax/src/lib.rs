@@ -11,7 +11,7 @@ mod parser;
 mod syntax_kind;
 
 use rowan::{GreenNode, GreenNodeBuilder};
-pub use rowan::{TextRange, TextSize};
+pub use rowan::{NodeOrToken, TextRange, TextSize};
 pub use syntax_kind::{DovyLanguage, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use parser::{Event, Input, Parser};
