@@ -11,10 +11,14 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use dovy_hir as hir;
 use dovy_hir::{AdtKind, ExprId, ExprKind, FuncKind, Hir, Ty};
 
+mod rc;
+
+use rc::at;
+
 use crate::{
     Base, BinOp, Block, BlockId, Callee, Const, DbgTy, FuncId, Function, Layout, LayoutField, LayoutId, Loc, LocalId,
     MTy, Num, OBJECT_HEADER, Operand, Place, Program, RuntimeFn, Rvalue, STRING, Site, SourceFile, Statement, Stmt,
-    Terminator, TrapKind, UnOp, VTable, VTableId, Var, mangle,
+    Terminator, TrapKind, UnOp, VTABLE_HEADER_WORDS, VTable, VTableId, Var, mangle,
 };
 
 /// Lower a checked package. `files` are the package's source files, in
@@ -47,6 +51,9 @@ pub fn lower(
         pending_classes: Vec::new(),
         vtables: HashMap::new(),
         type_ids: HashMap::new(),
+        next_func: 0,
+        managed_tys: HashMap::new(),
+        drops: HashMap::new(),
     };
     for (id, def) in hir.adts.iter().enumerate() {
         if def.generics.is_empty() {
@@ -58,8 +65,12 @@ pub fn lower(
             l.func_id(hir::FuncId(i as u32), Vec::new());
         }
     }
-    while let Some((f, targs)) = l.queue.pop_front() {
-        let func = FnLower::lower(&mut l, f, &targs, package);
+    while let Some(work) = l.queue.pop_front() {
+        let id = FuncId(l.program.functions.len() as u32);
+        let func = match work {
+            Work::Hir(f, targs) => FnLower::lower(&mut l, f, &targs, package),
+            Work::Drop(ty) => l.drop_glue(ty, id, package),
+        };
         l.program.functions.push(func);
     }
     // Classes named only in debug information get their layouts now.
@@ -80,6 +91,13 @@ struct AdtLayout {
     variants: Vec<Vec<Option<u32>>>,
 }
 
+/// A function to make, in the order of the ids given out.
+enum Work {
+    Hir(hir::FuncId, Vec<Ty>),
+    /// What releases the contents of a heap block holding this type.
+    Drop(Ty),
+}
+
 struct Lower<'a> {
     hir: &'a Hir,
     /// The program's types, and the instances of generic types made here.
@@ -93,8 +111,13 @@ struct Lower<'a> {
     nullables: HashMap<Ty, (LayoutId, u32)>,
     /// The function made for each function and list of type arguments.
     funcs: HashMap<(hir::FuncId, Vec<Ty>), FuncId>,
-    /// Functions given an id and not lowered yet, in the order of their ids.
-    queue: VecDeque<(hir::FuncId, Vec<Ty>)>,
+    /// Functions given an id and not made yet, in the order of their ids.
+    queue: VecDeque<Work>,
+    next_func: u32,
+    /// Whether each type holds counted references.
+    managed_tys: HashMap<Ty, bool>,
+    /// The drop function of each type stored in a heap block.
+    drops: HashMap<Ty, Option<FuncId>>,
     locate: &'a dyn Fn(hir::Span) -> Loc,
     /// The layout of a trait type: the data's address, then the method
     /// table's.
@@ -116,9 +139,15 @@ impl Lower<'_> {
             return *id;
         }
         assert!(self.funcs.len() < 100_000, "too many instances of generic functions: a type grows without end");
-        let id = FuncId(self.funcs.len() as u32);
-        self.funcs.insert((f, targs.clone()), id);
-        self.queue.push_back((f, targs));
+        let id = self.new_func(Work::Hir(f, targs.clone()));
+        self.funcs.insert((f, targs), id);
+        id
+    }
+
+    fn new_func(&mut self, work: Work) -> FuncId {
+        let id = FuncId(self.next_func);
+        self.next_func += 1;
+        self.queue.push_back(work);
         id
     }
 
@@ -182,7 +211,8 @@ impl Lower<'_> {
             funcs.push(self.func_id(f, t));
         }
         let id = VTableId(self.program.vtables.len() as u32);
-        self.program.vtables.push(VTable { type_id, funcs });
+        let obj_offset = if self.is_class(concrete) { 0 } else { OBJECT_HEADER };
+        self.program.vtables.push(VTable { type_id, obj_offset, funcs });
         self.vtables.insert((concrete, dyn_ty), id);
         id
     }
@@ -475,6 +505,16 @@ impl Lower<'_> {
     }
 }
 
+/// A loop being lowered: where `continue` and `break` go, and the depths
+/// of the ownership scopes they leave.
+#[derive(Debug, Clone, Copy)]
+struct Loop {
+    cont: BlockId,
+    brk: BlockId,
+    temps: usize,
+    scopes: usize,
+}
+
 /// An expression's result.
 #[derive(Debug, Clone, Copy)]
 enum Val {
@@ -493,7 +533,14 @@ struct FnLower<'l, 'a> {
     locals: Vec<Option<LocalId>>,
     /// `self` of a `mut fun` is a pointer to the caller's value.
     self_by_ref: bool,
-    loops: Vec<(BlockId, BlockId)>,
+    loops: Vec<Loop>,
+    /// Temporaries holding references not stored anywhere yet, which the
+    /// statement making them releases (see `rc`).
+    owned: Vec<(Place, Ty)>,
+    /// Where each open temporary scope starts in `owned`.
+    temp_scopes: Vec<usize>,
+    /// The variables owning references, per block.
+    scopes: Vec<Vec<(LocalId, Ty)>>,
     /// Locals made for intermediate results, which nothing else changes.
     temps: HashSet<LocalId>,
     /// The source position of the code being lowered.
@@ -543,6 +590,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
             locals: Vec::new(),
             self_by_ref,
             loops: Vec::new(),
+            owned: Vec::new(),
+            temp_scopes: Vec::new(),
+            scopes: vec![Vec::new()],
             temps: HashSet::new(),
             loc: Loc::default(),
             subst,
@@ -576,12 +626,15 @@ impl<'l, 'a> FnLower<'l, 'a> {
             f.func.ret_local = Some(r);
         }
         if let Some(root) = body.root {
+            f.start_ownership();
             let v = f.expr(root);
             // The implicit return stops at the end of the body.
             f.loc = f.l.end_loc(f.body.expr(root).span);
             if let Some(r) = f.func.ret_local {
+                let v = f.take(v, f.ret_ty);
                 f.store(Place::local(r, ret.unwrap()), v);
             }
+            f.unwind(0, 0);
             f.term(Terminator::Return);
         }
         f.func
@@ -716,11 +769,33 @@ impl<'l, 'a> FnLower<'l, 'a> {
     /// Evaluate in order. A value read from a variable is copied when a
     /// later expression could change the variable before it is used.
     fn eval_list(&mut self, exprs: &[ExprId]) -> Vec<Val> {
+        self.eval_args(exprs, None)
+    }
+
+    /// Evaluate in order; a reference that a later expression could
+    /// release gets a reference of its own. With `call`, the expressions
+    /// are a call's arguments, borrowed for the call, which could release
+    /// what is in the heap; `Some(true)` pins every reference, for a call
+    /// that can change the caller's variable through `self`.
+    fn eval_args(&mut self, exprs: &[ExprId], call: Option<bool>) -> Vec<Val> {
         let mut out = Vec::with_capacity(exprs.len());
         for (i, &e) in exprs.iter().enumerate() {
             let v = self.expr(e);
             let later_writes = exprs[i + 1..].iter().any(|&x| self.may_write(x));
-            out.push(if later_writes { self.snapshot(v) } else { v });
+            let ty = self.ty(e);
+            let v = if self.l.managed(ty) {
+                let in_heap = matches!(v, Val::Mem(p) | Val::Op(Operand::Copy(p)) if matches!(p.base, Base::Deref(_)));
+                let pin = match call {
+                    Some(all) => all || in_heap,
+                    None => false,
+                };
+                if pin || later_writes { self.pin(v, ty) } else { v }
+            } else if later_writes {
+                self.snapshot(v)
+            } else {
+                v
+            };
+            out.push(v);
         }
         out
     }
@@ -817,24 +892,26 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
             ExprKind::Logic(op, a, b) => self.logic(*op, *a, *b),
             ExprKind::Block { stmts, tail } => {
+                self.open_scope();
                 for s in stmts {
                     self.stmt(s);
                 }
-                match tail {
+                let v = match tail {
                     Some(t) => self.expr(*t),
                     None => Val::None,
-                }
+                };
+                self.close_scope(v, ty)
             }
             ExprKind::If { cond, then, els } => self.if_expr(ty, *cond, *then, *els),
             ExprKind::While { cond, body } => {
                 let (head, body_b, exit) = (self.new_block(), self.new_block(), self.new_block());
                 self.term_to(Terminator::Goto(head), head);
+                self.open_temps();
                 let c = self.expr(*cond);
                 let c = self.op(c, MTy::I8);
+                self.close_temps();
                 self.term_to(Terminator::Branch { cond: c, then: body_b, els: exit }, body_b);
-                self.loops.push((head, exit));
-                self.expr(*body);
-                self.loops.pop();
+                self.loop_body(head, exit, *body);
                 self.term_to(Terminator::Goto(head), exit);
                 Val::None
             }
@@ -847,15 +924,18 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     let v = self.expr(*v);
                     if let Some(r) = self.func.ret_local {
                         let t = self.func.ret.unwrap();
+                        let v = self.take(v, self.ret_ty);
                         self.store(Place::local(r, t), v);
                     }
                 }
+                self.unwind(0, 0);
                 self.term(Terminator::Return);
                 Val::None
             }
             ExprKind::Break | ExprKind::Continue => {
-                let (cont, brk) = *self.loops.last().expect("checked: inside a loop");
-                let target = if matches!(self.body.expr(e).kind, ExprKind::Break) { brk } else { cont };
+                let lp = *self.loops.last().expect("checked: inside a loop");
+                let target = if matches!(self.body.expr(e).kind, ExprKind::Break) { lp.brk } else { lp.cont };
+                self.unwind(lp.temps, lp.scopes);
                 self.term(Terminator::Goto(target));
                 Val::None
             }
@@ -880,6 +960,15 @@ impl<'l, 'a> FnLower<'l, 'a> {
         }
     }
 
+    /// A loop's body, which `continue` leaves for `cont`.
+    fn loop_body(&mut self, cont: BlockId, brk: BlockId, body: ExprId) {
+        self.loops.push(Loop { cont, brk, temps: self.owned.len(), scopes: self.scopes.len() });
+        self.open_temps();
+        self.expr(body);
+        self.close_temps();
+        self.loops.pop();
+    }
+
     fn lit(&mut self, lit: &hir::Lit, ty: Ty) -> Val {
         let mty = if *lit == hir::Lit::Null { None } else { self.l.mty(ty) };
         Val::Op(Operand::Const(match *lit {
@@ -900,7 +989,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let ptr = if s.is_empty() {
             self.int(0, MTy::Ptr)
         } else {
-            Operand::Const(Const::Data(self.l.program.add_data(s.as_bytes().to_vec())))
+            // A block header that is never counted, then the bytes.
+            let mut data = crate::IMMORTAL.to_le_bytes().to_vec();
+            data.extend_from_slice(&[0; 8]);
+            data.extend_from_slice(s.as_bytes());
+            Operand::Const(Const::DataAt(self.l.program.add_data(data), OBJECT_HEADER))
         };
         self.assign(t.field(0, MTy::Ptr), Rvalue::Use(ptr));
         let len = self.int(s.len() as i64, MTy::Ptr);
@@ -915,6 +1008,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             callee: Callee::Runtime(RuntimeFn::Concat),
             args: vec![Operand::Addr(out), Operand::Addr(a), Operand::Addr(b)],
         });
+        self.own(Val::Mem(out), Ty::Str);
         out
     }
 
@@ -927,13 +1021,15 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let some = self.some_flag(v, ty);
                 let (yes, no, join) = (self.new_block(), self.new_block(), self.new_block());
                 self.term_to(Terminator::Branch { cond: some, then: yes, els: no }, yes);
-                let inner = self.payload(v, ty);
-                let s = self.show(inner, self.l.tys.inner(ty).unwrap());
-                self.push(Stmt::Copy { dst: out, src: s });
+                self.branch_into(Some(out), Ty::Str, |f| {
+                    let inner = f.payload(v, ty);
+                    let s = f.show(inner, f.l.tys.inner(ty).unwrap());
+                    Val::Mem(s)
+                });
                 self.term_to(Terminator::Goto(join), no);
-                let s = self.str_lit("null");
-                self.push(Stmt::Copy { dst: out, src: s });
+                self.branch_into(Some(out), Ty::Str, |f| Val::Mem(f.str_lit("null")));
                 self.term_to(Terminator::Goto(join), join);
+                self.own(Val::Mem(out), Ty::Str);
                 return out;
             }
             Ty::Int(t) => {
@@ -958,6 +1054,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         };
         let out = self.temp(MTy::Agg(STRING));
         self.push(Stmt::Call { dest: None, callee: Callee::Runtime(rt), args: vec![Operand::Addr(out), value] });
+        self.own(Val::Mem(out), Ty::Str);
         out
     }
 
@@ -1047,7 +1144,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
         }
         exprs.extend(args.iter().map(|(_, e)| *e));
-        let vals = self.eval_list(&exprs);
+        let vals = self.eval_args(&exprs, Some(by_ref));
         let mut vals = vals.into_iter();
         if let Some(r) = receiver
             && !by_ref
@@ -1061,7 +1158,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     let table = self.temp(MTy::Ptr);
                     self.assign(table, Rvalue::Use(Operand::Copy(fat.field(p, MTy::Ptr))));
                     let Base::Local(t) = table.base else { unreachable!() };
-                    let slot = Place { base: Base::Deref(t), offset: p * (1 + index as u32), ty: MTy::Ptr };
+                    let slot =
+                        Place { base: Base::Deref(t), offset: p * (VTABLE_HEADER_WORDS + index as u32), ty: MTy::Ptr };
                     indirect = Some(slot);
                     operands.push(Operand::Copy(fat.field(0, MTy::Ptr)));
                 }
@@ -1092,11 +1190,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             None => Callee::Func(self.l.func_id(func, targs)),
         };
         self.push(Stmt::Call { dest, callee, args: operands });
-        match dest {
-            Some(d) if d.ty.is_agg() => Val::Mem(d),
-            Some(d) => Val::Op(Operand::Copy(d)),
-            None => Val::None,
-        }
+        let v = self.result_of(dest);
+        self.own(v, ret_ty)
     }
 
     /// Box a value as the trait type `ty`: a class instance is already a
@@ -1112,6 +1207,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             return v;
         }
         let mty = self.l.mty(concrete);
+        let v = self.take(v, concrete);
         let data = match mty {
             Some(MTy::Ptr) => self.op(v, MTy::Ptr),
             Some(m) => {
@@ -1125,10 +1221,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 });
                 let Base::Local(pl) = ptr.base else { unreachable!() };
                 let obj = Place { base: Base::Deref(pl), offset: 0, ty: MTy::I64 };
-                let one = self.int(1, MTy::I64);
-                self.assign(obj, Rvalue::Use(one));
-                let null = self.int(0, MTy::Ptr);
-                self.assign(obj.field(8, MTy::Ptr), Rvalue::Use(null));
+                self.header(obj, concrete);
                 let payload = obj.field(OBJECT_HEADER, m);
                 self.store(payload, v);
                 Operand::Addr(payload)
@@ -1142,7 +1235,19 @@ impl<'l, 'a> FnLower<'l, 'a> {
         self.assign(fat.field(0, MTy::Ptr), Rvalue::Use(data));
         let p = self.l.program.ptr_bytes;
         self.assign(fat.field(p, MTy::Ptr), Rvalue::Use(Operand::Const(Const::VTable(table))));
-        Val::Mem(fat)
+        self.own(Val::Mem(fat), ty)
+    }
+
+    /// Write the header of a new heap block holding a `ty`: one reference,
+    /// and the function that releases what it holds.
+    fn header(&mut self, obj: Place, ty: Ty) {
+        let one = self.int(1, MTy::I64);
+        self.assign(obj.field(0, MTy::I64), Rvalue::Use(one));
+        let drop = match self.l.drop_fn(ty) {
+            Some(f) => Operand::Const(Const::FuncAddr(f)),
+            None => self.int(0, MTy::Ptr),
+        };
+        self.assign(obj.field(8, MTy::Ptr), Rvalue::Use(drop));
     }
 
     fn arg(&mut self, v: Val, mty: MTy) -> Operand {
@@ -1156,11 +1261,12 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let t = self.temp(MTy::Agg(layout));
                 for (i, f) in fields.iter().enumerate() {
                     let v = self.expr(*f);
+                    let v = self.take(v, self.ty(*f));
                     if let Some((off, mty)) = self.l.field(ty, i) {
                         self.store(t.field(off, mty), v);
                     }
                 }
-                Val::Mem(t)
+                self.own(Val::Mem(t), ty)
             }
             AdtKind::Class => {
                 let l = self.l.program.layout(layout).clone();
@@ -1174,17 +1280,15 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 });
                 let Base::Local(pl) = ptr.base else { unreachable!() };
                 let obj = Place { base: Base::Deref(pl), offset: 0, ty: MTy::I64 };
-                let one = self.int(1, MTy::I64);
-                self.assign(obj, Rvalue::Use(one));
-                let null = self.int(0, MTy::Ptr);
-                self.assign(obj.field(8, MTy::Ptr), Rvalue::Use(null));
+                self.header(obj, ty);
                 for (i, f) in fields.iter().enumerate() {
                     let v = self.expr(*f);
+                    let v = self.take(v, self.ty(*f));
                     if let Some((off, mty)) = self.l.field(ty, i) {
                         self.store(obj.field(OBJECT_HEADER + off, mty), v);
                     }
                 }
-                Val::Op(Operand::Copy(ptr))
+                self.own(Val::Op(Operand::Copy(ptr)), ty)
             }
         }
     }
@@ -1212,8 +1316,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 self.make_variant(adt, rt, 1, vec![(0, err)])
             };
             let t = self.func.ret.unwrap();
+            let out = self.take(out, rt);
             self.store(Place::local(r, t), out);
         }
+        self.unwind(0, 0);
         self.term_to(Terminator::Return, cont);
         self.payload(v, vt)
     }
@@ -1290,9 +1396,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
         self.assign(t.field(0, MTy::I8), Rvalue::Use(one));
         let inner = self.l.tys.inner(ty).unwrap();
         if let Some(imty) = self.l.mty(inner) {
+            let v = self.take(v, inner);
             self.store(t.field(off, imty), v);
         }
-        Val::Mem(t)
+        self.own(Val::Mem(t), ty)
     }
 
     fn null_of(&mut self, ty: Ty) -> Val {
@@ -1321,17 +1428,12 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let some = self.some_flag(v, vt);
         let (yes, no, join) = (self.new_block(), self.new_block(), self.new_block());
         self.term_to(Terminator::Branch { cond: some, then: yes, els: no }, yes);
-        let inner = if ty == vt { v } else { self.payload(v, vt) };
-        if let Some(r) = result {
-            self.store(r, inner);
-        }
+        self.branch_into(result, ty, |f| if ty == vt { v } else { f.payload(v, vt) });
         self.term_to(Terminator::Goto(join), no);
-        let d = self.expr(default);
-        if let Some(r) = result {
-            self.store(r, d);
-        }
+        self.branch_into(result, ty, |f| f.expr(default));
         self.term_to(Terminator::Goto(join), join);
-        self.result_of(result)
+        let v = self.result_of(result);
+        self.own(v, ty)
     }
 
     fn safe_access(&mut self, ty: Ty, base: ExprId, tmp: hir::LocalId, access: ExprId) -> Val {
@@ -1341,23 +1443,23 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let some = self.some_flag(v, bt);
         let (yes, no, join) = (self.new_block(), self.new_block(), self.new_block());
         self.term_to(Terminator::Branch { cond: some, then: yes, els: no }, yes);
-        let inner = self.payload(v, bt);
-        if let Some(l) = self.locals[tmp.0 as usize] {
-            let lty = self.func.locals[l.0 as usize];
-            self.store(Place::local(l, lty), inner);
-        }
-        let a = self.expr(access);
-        if let Some(r) = result {
-            let a = if self.ty(access) == ty { a } else { self.wrap(a, ty) };
-            self.store(r, a);
-        }
+        self.branch_into(result, ty, |f| {
+            let inner = f.payload(v, bt);
+            if let Some(l) = f.locals[tmp.0 as usize] {
+                let lty = f.func.locals[l.0 as usize];
+                f.store(Place::local(l, lty), inner);
+            }
+            let a = f.expr(access);
+            if result.is_some() && f.ty(access) != ty { f.wrap(a, ty) } else { a }
+        });
         self.term_to(Terminator::Goto(join), no);
         if let Some(r) = result {
             let n = self.null_of(ty);
             self.store(r, n);
         }
         self.term_to(Terminator::Goto(join), join);
-        self.result_of(result)
+        let v = self.result_of(result);
+        self.own(v, ty)
     }
 
     fn variant(&mut self, adt: hir::AdtId, ty: Ty, variant: usize, fields: &[(usize, ExprId)]) -> Val {
@@ -1375,10 +1477,12 @@ impl<'l, 'a> FnLower<'l, 'a> {
         self.assign(t.field(0, tag), Rvalue::Use(k));
         for (i, v) in fields {
             if let Some((off, fty)) = self.l.variant_field(ty, variant, i) {
+                let vty = self.l.variant_field_ty(ty, variant, i);
+                let v = self.take(v, vty);
                 self.store(t.field(off, fty), v);
             }
         }
-        Val::Mem(t)
+        self.own(Val::Mem(t), ty)
     }
 
     // --------------------------------------------------------------- match
@@ -1391,7 +1495,17 @@ impl<'l, 'a> FnLower<'l, 'a> {
             // A guard may change the variable matched; later arms test the
             // value as it was.
             let guard_writes = arms.iter().any(|a| a.guard.is_some_and(|g| self.may_write(g)));
-            let v = if guard_writes { self.snapshot(v) } else { v };
+            // Bindings borrow from the value; an arm that could release it
+            // gets it pinned.
+            let sty = self.ty(s);
+            let v = if self.l.managed(sty) {
+                let writes = guard_writes || arms.iter().any(|a| self.may_write(a.body));
+                if writes { self.pin(v, sty) } else { v }
+            } else if guard_writes {
+                self.snapshot(v)
+            } else {
+                v
+            };
             let p = match v {
                 Val::Mem(p) | Val::Op(Operand::Copy(p)) => Some(p),
                 Val::Op(o) => {
@@ -1412,24 +1526,20 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 self.match_pat(p, place, sty, next);
             }
             if let Some(g) = arm.guard {
+                self.open_temps();
                 let c = self.expr(g);
                 let c = self.op(c, MTy::I8);
+                self.close_temps();
                 let body = self.new_block();
                 self.term_to(Terminator::Branch { cond: c, then: body, els: next }, body);
             }
-            let v = self.expr(arm.body);
-            if let Some(r) = result {
-                self.store(r, v);
-            }
+            self.branch_into(result, ty, |f| f.expr(arm.body));
             self.term_to(Terminator::Goto(join), next);
         }
         // Checked: some arm always matches.
         self.term_to(Terminator::Unreachable, join);
-        match result {
-            Some(r) if r.ty.is_agg() => Val::Mem(r),
-            Some(r) => Val::Op(Operand::Copy(r)),
-            None => Val::None,
-        }
+        let v = self.result_of(result);
+        self.own(v, ty)
     }
 
     /// Continue in a new block if `cond` holds; otherwise go to `fail`.
@@ -1557,8 +1667,12 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let site = self.site(e);
                 match args.get(1) {
                     Some(m) => {
+                        // The program ends here, so the message is never
+                        // released.
+                        self.open_temps();
                         let v = self.expr(*m);
                         let s = self.mem(v, MTy::Agg(STRING));
+                        self.forget_temps();
                         self.term_to(Terminator::Fail { message: Operand::Addr(s), site }, ok);
                     }
                     None => {
@@ -1735,8 +1849,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             hir::Logic::Or => (short, rhs),
         };
         self.term_to(Terminator::Branch { cond: ca, then, els }, rhs);
-        let vb = self.expr(b);
-        self.store(result, vb);
+        self.branch_into(Some(result), Ty::Bool, |f| f.expr(b));
         self.term_to(Terminator::Goto(join), short);
         let k = self.int(matches!(op, hir::Logic::Or) as i64, MTy::I8);
         self.assign(result, Rvalue::Use(k));
@@ -1750,23 +1863,14 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let result = self.l.mty(ty).map(|t| self.temp(t));
         let (tb, eb, join) = (self.new_block(), self.new_block(), self.new_block());
         self.term_to(Terminator::Branch { cond: c, then: tb, els: eb }, tb);
-        let v = self.expr(then);
-        if let Some(r) = result {
-            self.store(r, v);
-        }
+        self.branch_into(result, ty, |f| f.expr(then));
         self.term_to(Terminator::Goto(join), eb);
         if let Some(e) = els {
-            let v = self.expr(e);
-            if let Some(r) = result {
-                self.store(r, v);
-            }
+            self.branch_into(result, ty, |f| f.expr(e));
         }
         self.term_to(Terminator::Goto(join), join);
-        match result {
-            Some(r) if r.ty.is_agg() => Val::Mem(r),
-            Some(r) => Val::Op(Operand::Copy(r)),
-            None => Val::None,
-        }
+        let v = self.result_of(result);
+        self.own(v, ty)
     }
 
     fn for_range(&mut self, var: hir::LocalId, start: ExprId, end: ExprId, inclusive: bool, body: ExprId) {
@@ -1790,9 +1894,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let cmp = if inclusive { BinOp::Le } else { BinOp::Lt };
         let go = self.compute(MTy::I8, Rvalue::Bin(cmp, num, Operand::Copy(i), Operand::Copy(last), site));
         self.term_to(Terminator::Branch { cond: go, then: body_b, els: exit }, body_b);
-        self.loops.push((latch, exit));
-        self.expr(body);
-        self.loops.pop();
+        self.loop_body(latch, exit, body);
         self.term_to(Terminator::Goto(latch), latch);
         if inclusive {
             // Stop at the last value before stepping, so `..MAX` does not overflow.
@@ -1821,7 +1923,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
         if let Some(e) = first {
             self.loc = self.l.loc(self.body.expr(e).span);
         }
+        self.open_temps();
         self.stmt_inner(s);
+        self.close_temps();
         self.loc = outer;
     }
 
@@ -1834,7 +1938,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 };
                 if let Some(l) = self.locals[local.0 as usize] {
                     let ty = self.func.locals[l.0 as usize];
+                    let lty = self.local_tys[local.0 as usize];
+                    let v = self.take(v, lty);
                     self.store(Place::local(l, ty), v);
+                    self.add_var(l, lty);
                 }
             }
             hir::Stmt::Expr(e) => {
@@ -1844,7 +1951,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let p = self.place(*target);
                 let v = self.expr(*value);
                 if let Some(p) = p {
-                    self.store(p, v);
+                    self.replace(p, v, self.ty(*target));
                 }
             }
             hir::Stmt::CompoundAssign { target, op, value } => {
@@ -1854,9 +1961,22 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let v = self.expr(*value);
                 let site = self.site(*value);
                 let r = self.binary(site, *op, self.ty(*target), current, v);
-                self.store(p, r);
+                self.replace(p, r, self.ty(*target));
             }
         }
+    }
+
+    /// Store `v` where a value of `ty` is, releasing that value.
+    fn replace(&mut self, p: Place, v: Val, ty: Ty) {
+        if !self.l.managed(ty) {
+            self.store(p, v);
+            return;
+        }
+        let v = self.take(v, ty);
+        let old = self.temp(p.ty);
+        self.store(old, at(p));
+        self.store(p, v);
+        self.release(at(old), ty);
     }
 }
 

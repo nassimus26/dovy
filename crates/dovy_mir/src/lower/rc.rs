@@ -1,0 +1,445 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Reference counting (spec chapter 10.4).
+//!
+//! Strings, class instances and boxed trait values live in heap blocks
+//! that count their references. Lowering follows one rule: every
+//! expression that makes a value (a call, a constructor, a concatenation)
+//! gives an *owned* reference, held in a temporary; reading a variable or
+//! a field gives a *borrowed* one. Storing a value takes ownership of it:
+//! an owned temporary is moved, a borrowed value is retained. Temporaries
+//! still owned at the end of their statement are released, and so are
+//! `let` variables at the end of their block, or earlier when `return`,
+//! `break`, `continue` or `?` leaves it. Parameters are borrowed.
+//!
+//! Variables are zeroed when the function starts, and released variables
+//! are zeroed again, because releasing a zero is a no-op: then a variable
+//! can be released on any path out of its block, set or not.
+
+use dovy_hir as hir;
+use dovy_hir::{AdtKind, Ty};
+
+use super::{FnLower, Lower, Val, Work};
+use crate::{
+    Base, BinOp, Block, BlockId, Callee, Const, FuncId, Function, Loc, LocalId, MTy, Num, OBJECT_HEADER, Operand,
+    Place, RuntimeFn, Rvalue, Statement, Stmt, Terminator, mangle,
+};
+
+/// Appends code to a function being built.
+pub(super) struct Builder<'f> {
+    pub func: &'f mut Function,
+    pub cur: BlockId,
+    pub loc: Loc,
+}
+
+impl Builder<'_> {
+    fn push(&mut self, kind: Stmt) {
+        let loc = self.loc;
+        self.func.blocks[self.cur.0 as usize].stmts.push(Statement { kind, loc });
+    }
+
+    fn new_block(&mut self) -> BlockId {
+        self.func.blocks.push(Block::default());
+        BlockId(self.func.blocks.len() as u32 - 1)
+    }
+
+    fn term_to(&mut self, t: Terminator, next: BlockId) {
+        let block = &mut self.func.blocks[self.cur.0 as usize];
+        block.term = t;
+        block.term_loc = self.loc;
+        self.cur = next;
+    }
+
+    fn local(&mut self, ty: MTy) -> Place {
+        self.func.locals.push(ty);
+        Place::local(LocalId(self.func.locals.len() as u32 - 1), ty)
+    }
+
+    fn call(&mut self, rt: RuntimeFn, args: Vec<Operand>) {
+        self.push(Stmt::Call { dest: None, callee: Callee::Runtime(rt), args });
+    }
+}
+
+/// The value at a place.
+pub(super) fn at(p: Place) -> Val {
+    if p.ty.is_agg() { Val::Mem(p) } else { Val::Op(Operand::Copy(p)) }
+}
+
+/// The place a value is read from, if any.
+fn place_of(v: Val) -> Option<Place> {
+    match v {
+        Val::Mem(p) | Val::Op(Operand::Copy(p)) => Some(p),
+        _ => None,
+    }
+}
+
+impl Lower<'_> {
+    /// Whether values of `ty` hold counted references.
+    pub(super) fn managed(&mut self, ty: Ty) -> bool {
+        match ty {
+            Ty::Str | Ty::Dyn(_) => true,
+            Ty::Nullable(_) => {
+                let inner = self.tys.inner(ty).unwrap();
+                self.managed(inner)
+            }
+            Ty::Adt(_) | Ty::App(_) => {
+                if let Some(&m) = self.managed_tys.get(&ty) {
+                    return m;
+                }
+                let (id, _) = self.tys.adt_of(ty).unwrap();
+                // A type that contains itself goes through a class, which
+                // answers before the recursion.
+                self.managed_tys.insert(ty, false);
+                let def = self.hir.adt(id);
+                let m = match def.kind {
+                    AdtKind::Class => true,
+                    AdtKind::Value => (0..def.fields.len()).any(|i| {
+                        let f = self.field_ty(ty, i);
+                        self.managed(f)
+                    }),
+                    AdtKind::Enum => {
+                        let shape: Vec<usize> = def.variants.iter().map(|v| v.fields.len()).collect();
+                        shape.into_iter().enumerate().any(|(v, n)| {
+                            (0..n).any(|i| {
+                                let f = self.variant_field_ty(ty, v, i);
+                                self.managed(f)
+                            })
+                        })
+                    }
+                };
+                self.managed_tys.insert(ty, m);
+                m
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn is_class(&self, ty: Ty) -> bool {
+        self.tys.adt_of(ty).is_some_and(|(id, _)| self.hir.adt(id).kind == AdtKind::Class)
+    }
+
+    /// The function that releases what a heap block holding a `ty` holds:
+    /// a class instance's fields, or a boxed value. `None` when there is
+    /// nothing to release.
+    pub(super) fn drop_fn(&mut self, ty: Ty) -> Option<FuncId> {
+        if let Some(d) = self.drops.get(&ty) {
+            return *d;
+        }
+        let holds = if self.is_class(ty) {
+            let (id, _) = self.tys.adt_of(ty).unwrap();
+            (0..self.hir.adt(id).fields.len()).any(|i| {
+                let f = self.field_ty(ty, i);
+                self.managed(f)
+            })
+        } else {
+            self.managed(ty)
+        };
+        let d = holds.then(|| self.new_func(Work::Drop(ty)));
+        self.drops.insert(ty, d);
+        d
+    }
+
+    /// The function made by `Work::Drop(ty)`: takes the block's address.
+    pub(super) fn drop_glue(&mut self, ty: Ty, id: FuncId, package: &[&str]) -> Function {
+        let shown = self.show(ty);
+        let plain: String = shown.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
+        let loc = match self.tys.adt_of(ty) {
+            Some((id, _)) if self.hir.adt(id).kind != AdtKind::Enum => {
+                self.loc(self.hir.func(self.hir.adt(id).ctor).span)
+            }
+            _ => Loc { file: 0, line: 1, col: 1 },
+        };
+        let mut func = Function {
+            name: format!("drop {shown}"),
+            symbol: mangle(package, &format!("drop$${}$${plain}", id.0)),
+            locals: vec![MTy::Ptr],
+            params: vec![LocalId(0)],
+            ret: None,
+            ret_local: None,
+            blocks: vec![Block::default()],
+            loc,
+            vars: Vec::new(),
+        };
+        let mut b = Builder { func: &mut func, cur: BlockId(0), loc };
+        let block = Place { base: Base::Deref(LocalId(0)), offset: OBJECT_HEADER, ty: MTy::I64 };
+        if self.is_class(ty) {
+            let (id, _) = self.tys.adt_of(ty).unwrap();
+            for i in 0..self.hir.adt(id).fields.len() {
+                let fty = self.field_ty(ty, i);
+                if let Some((off, mty)) = self.field(ty, i) {
+                    self.rc(&mut b, at(block.field(off, mty)), fty, true);
+                }
+            }
+        } else if let Some(mty) = self.mty(ty) {
+            self.rc(&mut b, at(Place { ty: mty, ..block }), ty, true);
+        }
+        let end = b.new_block();
+        b.term_to(Terminator::Return, end);
+        func
+    }
+
+    /// Retain, or release, the references `v` (a `ty`) holds.
+    pub(super) fn rc(&mut self, b: &mut Builder, v: Val, ty: Ty, release: bool) {
+        if matches!(v, Val::None) || !self.managed(ty) {
+            return;
+        }
+        let pick = |retain: RuntimeFn, rel: RuntimeFn| if release { rel } else { retain };
+        let word = self.program.ptr_bytes;
+        let mem = |v: Val| match v {
+            Val::Mem(p) => p,
+            v => panic!("{v:?} is not an aggregate"),
+        };
+        match ty {
+            Ty::Str => {
+                let p = mem(v);
+                b.call(pick(RuntimeFn::RetainStr, RuntimeFn::ReleaseStr), vec![Operand::Copy(p.field(0, MTy::Ptr))]);
+            }
+            Ty::Dyn(_) => {
+                let p = mem(v);
+                let args = vec![Operand::Copy(p.field(0, MTy::Ptr)), Operand::Copy(p.field(word, MTy::Ptr))];
+                b.call(pick(RuntimeFn::RetainDyn, RuntimeFn::ReleaseDyn), args);
+            }
+            Ty::Nullable(_) if self.niche(ty) => self.rc_ptr(b, v, release),
+            Ty::Nullable(_) => {
+                let p = mem(v);
+                let inner = self.tys.inner(ty).unwrap();
+                let (_, off) = self.nullable_layout(ty);
+                let imty = self.mty(inner).unwrap();
+                let (yes, join) = (b.new_block(), b.new_block());
+                let cond = Operand::Copy(p.field(0, MTy::I8));
+                b.term_to(Terminator::Branch { cond, then: yes, els: join }, yes);
+                self.rc(b, at(p.field(off, imty)), inner, release);
+                b.term_to(Terminator::Goto(join), join);
+            }
+            _ if self.is_class(ty) => self.rc_ptr(b, v, release),
+            _ => {
+                let p = mem(v);
+                let (id, _) = self.tys.adt_of(ty).unwrap();
+                let def = self.hir.adt(id);
+                if def.kind == AdtKind::Value {
+                    for i in 0..def.fields.len() {
+                        let fty = self.field_ty(ty, i);
+                        if let Some((off, mty)) = self.field(ty, i) {
+                            self.rc(b, at(p.field(off, mty)), fty, release);
+                        }
+                    }
+                    return;
+                }
+                let tag = self.tag_mty(id);
+                let num = Num::Int { bits: (self.program.size_of(tag) * 8) as u8, signed: false };
+                let shape: Vec<usize> = def.variants.iter().map(|v| v.fields.len()).collect();
+                for (vi, n) in shape.into_iter().enumerate() {
+                    let fields: Vec<Ty> = (0..n).map(|i| self.variant_field_ty(ty, vi, i)).collect();
+                    if !fields.iter().any(|f| self.managed(*f)) {
+                        continue;
+                    }
+                    let (yes, next) = (b.new_block(), b.new_block());
+                    let is = b.local(MTy::I8);
+                    let site = self.program.add_data(Vec::new());
+                    let k = Operand::Const(Const::Int(vi as i64, tag));
+                    b.push(Stmt::Assign(is, Rvalue::Bin(BinOp::Eq, num, Operand::Copy(p.field(0, tag)), k, site)));
+                    b.term_to(Terminator::Branch { cond: Operand::Copy(is), then: yes, els: next }, yes);
+                    for (i, fty) in fields.into_iter().enumerate() {
+                        if let Some((off, mty)) = self.variant_field(ty, vi, i) {
+                            self.rc(b, at(p.field(off, mty)), fty, release);
+                        }
+                    }
+                    b.term_to(Terminator::Goto(next), next);
+                }
+            }
+        }
+    }
+
+    fn rc_ptr(&mut self, b: &mut Builder, v: Val, release: bool) {
+        let o = match v {
+            Val::Op(Operand::Const(Const::Int(0, _))) => return,
+            Val::Op(o) => o,
+            v => panic!("{v:?} is not a reference"),
+        };
+        b.call(if release { RuntimeFn::Release } else { RuntimeFn::Retain }, vec![o]);
+    }
+}
+
+impl FnLower<'_, '_> {
+    fn emit_rc(&mut self, v: Val, ty: Ty, release: bool) {
+        let mut b = Builder { func: &mut self.func, cur: self.cur, loc: self.loc };
+        self.l.rc(&mut b, v, ty, release);
+        self.cur = b.cur;
+    }
+
+    pub(super) fn retain(&mut self, v: Val, ty: Ty) {
+        self.emit_rc(v, ty, false);
+    }
+
+    pub(super) fn release(&mut self, v: Val, ty: Ty) {
+        self.emit_rc(v, ty, true);
+    }
+
+    /// Record `v`, a new temporary, as owned by the current statement.
+    pub(super) fn own(&mut self, v: Val, ty: Ty) -> Val {
+        if self.l.managed(ty)
+            && let Some(p) = place_of(v)
+        {
+            self.owned.push((p, ty));
+        }
+        v
+    }
+
+    /// `v` with a reference the caller keeps: an owned temporary of the
+    /// current scope is moved, anything else is retained.
+    pub(super) fn take(&mut self, v: Val, ty: Ty) -> Val {
+        if !self.l.managed(ty) {
+            return v;
+        }
+        let start = self.temp_scopes.last().copied().unwrap_or(0);
+        if let Some(p) = place_of(v)
+            && let Some(i) = self.owned[start..].iter().position(|(q, _)| *q == p)
+        {
+            self.owned.remove(start + i);
+            return v;
+        }
+        self.retain(v, ty);
+        v
+    }
+
+    /// `v` copied to a temporary that owns a reference of its own, unless
+    /// it is one already.
+    pub(super) fn pin(&mut self, v: Val, ty: Ty) -> Val {
+        let Some(p) = place_of(v) else { return v };
+        if self.owned.iter().any(|(q, _)| *q == p) {
+            return v;
+        }
+        self.retain(v, ty);
+        let t = self.temp(p.ty);
+        self.store(t, v);
+        self.own(at(t), ty)
+    }
+
+    pub(super) fn open_temps(&mut self) {
+        self.temp_scopes.push(self.owned.len());
+    }
+
+    /// Release the temporaries made since the matching `open_temps`.
+    pub(super) fn close_temps(&mut self) {
+        let start = self.temp_scopes.pop().expect("an open scope");
+        let done: Vec<(Place, Ty)> = self.owned.drain(start..).collect();
+        for (p, ty) in done.into_iter().rev() {
+            self.release(at(p), ty);
+        }
+    }
+
+    /// Compute a branch's value into `result`, releasing the branch's own
+    /// temporaries before it joins the others.
+    pub(super) fn branch_into(&mut self, result: Option<Place>, ty: Ty, f: impl FnOnce(&mut Self) -> Val) {
+        self.open_temps();
+        let v = f(self);
+        if let Some(r) = result {
+            let v = self.take(v, ty);
+            self.store(r, v);
+        }
+        self.close_temps();
+    }
+
+    /// Close a temporary scope on a path that ends the program.
+    pub(super) fn forget_temps(&mut self) {
+        let start = self.temp_scopes.pop().expect("an open scope");
+        self.owned.truncate(start);
+    }
+
+    pub(super) fn open_scope(&mut self) {
+        self.scopes.push(Vec::new());
+    }
+
+    /// End a block whose value is `v`: release its variables, after
+    /// moving the value out if it may be one of them.
+    pub(super) fn close_scope(&mut self, v: Val, ty: Ty) -> Val {
+        let vars = self.scopes.pop().expect("an open scope");
+        if vars.is_empty() {
+            return v;
+        }
+        let v = match (place_of(v), self.l.managed(ty)) {
+            (Some(p), true) => {
+                let v = self.take(v, ty);
+                let t = self.temp(p.ty);
+                self.store(t, v);
+                self.own(at(t), ty)
+            }
+            _ => v,
+        };
+        for (l, lty) in vars.into_iter().rev() {
+            self.release_var(l, lty);
+        }
+        v
+    }
+
+    /// A `let` variable owns its value from here to the end of its block.
+    pub(super) fn add_var(&mut self, l: LocalId, ty: Ty) {
+        if self.l.managed(ty) {
+            self.scopes.last_mut().expect("an open scope").push((l, ty));
+        }
+    }
+
+    fn release_var(&mut self, l: LocalId, ty: Ty) {
+        let p = Place::local(l, self.func.locals[l.0 as usize]);
+        self.release(at(p), ty);
+        self.zero(p);
+    }
+
+    /// Release the temporaries and variables of the scopes from these
+    /// depths on, for code that leaves them (`return`, `break`, `?`).
+    pub(super) fn unwind(&mut self, temps: usize, scopes: usize) {
+        let owned: Vec<(Place, Ty)> = self.owned[temps..].to_vec();
+        for (p, ty) in owned.into_iter().rev() {
+            self.release(at(p), ty);
+        }
+        let vars: Vec<(LocalId, Ty)> = self.scopes[scopes..].iter().flatten().copied().collect();
+        for (l, ty) in vars.into_iter().rev() {
+            self.release_var(l, ty);
+        }
+    }
+
+    /// Fill a place with zero bytes.
+    pub(super) fn zero(&mut self, p: Place) {
+        let MTy::Agg(l) = p.ty else {
+            let z = match p.ty {
+                MTy::F32 => Const::F32(0.0),
+                MTy::F64 => Const::F64(0.0),
+                t => Const::Int(0, t),
+            };
+            self.assign(p, Rvalue::Use(Operand::Const(z)));
+            return;
+        };
+        let (size, align) = (self.l.program.layout(l).size, self.l.program.layout(l).align);
+        let mut off = 0;
+        for (w, t) in [(8, MTy::I64), (4, MTy::I32), (2, MTy::I16), (1, MTy::I8)] {
+            if align < w && w > 1 {
+                continue;
+            }
+            while off + w <= size {
+                self.assign(p.field(off, t), Rvalue::Use(Operand::Const(Const::Int(0, t))));
+                off += w;
+            }
+        }
+    }
+
+    /// Zero the variables that will own references, and take a reference
+    /// to each `var` parameter, which the body may replace.
+    pub(super) fn start_ownership(&mut self) {
+        for (i, def) in self.body.locals.iter().enumerate() {
+            let Some(l) = self.locals[i] else { continue };
+            let ty = self.local_tys[i];
+            let param = self.body.params.contains(&hir::LocalId(i as u32));
+            if !self.l.managed(ty) || (def.is_self && self.self_by_ref) {
+                continue;
+            }
+            let p = Place::local(l, self.func.locals[l.0 as usize]);
+            if !param {
+                self.zero(p);
+            } else if def.mutable {
+                self.retain(at(p), ty);
+                self.add_var(l, ty);
+            }
+        }
+    }
+}

@@ -42,8 +42,18 @@ pub struct VTableId(pub u32);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VTable {
     pub type_id: u64,
+    /// How far the data's address is from the start of its heap block:
+    /// 0 for a class instance, `OBJECT_HEADER` for a boxed value.
+    pub obj_offset: u32,
     pub funcs: Vec<FuncId>,
 }
+
+/// The words before the first method in a method table: the type's
+/// number and the data's offset in its block.
+pub const VTABLE_HEADER_WORDS: u32 = 2;
+
+/// Bit set in the count of a block that is never freed.
+pub const IMMORTAL: u64 = 1 << 63;
 
 /// Bytes before the fields of every class instance: the reference count
 /// (8 bytes) and the type descriptor (8 bytes, a pointer on 64-bit
@@ -337,8 +347,12 @@ pub enum Const {
     F64(f64),
     /// The address of constant data.
     Data(DataId),
+    /// The address `offset` bytes into constant data.
+    DataAt(DataId, u32),
     /// The address of a method table.
     VTable(VTableId),
+    /// The address of a function.
+    FuncAddr(FuncId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -499,6 +513,16 @@ pub enum RuntimeFn {
     RemF64,
     /// `(a: f32, b: f32) -> f32`
     RemF32,
+    /// Count a reference to a heap block (null does nothing).
+    Retain,
+    /// Give up a reference to a heap block, freeing it with the last one.
+    Release,
+    /// `Retain` on the block of a string's bytes.
+    RetainStr,
+    ReleaseStr,
+    /// `Retain` on the block of a trait value: its data and method table.
+    RetainDyn,
+    ReleaseDyn,
 }
 
 impl RuntimeFn {
@@ -518,6 +542,12 @@ impl RuntimeFn {
             RuntimeFn::Alloc => "dovy_rt_alloc",
             RuntimeFn::RemF64 => "dovy_rt_rem_f64",
             RuntimeFn::RemF32 => "dovy_rt_rem_f32",
+            RuntimeFn::Retain => "dovy_rt_retain",
+            RuntimeFn::Release => "dovy_rt_release",
+            RuntimeFn::RetainStr => "dovy_rt_retain_str",
+            RuntimeFn::ReleaseStr => "dovy_rt_release_str",
+            RuntimeFn::RetainDyn => "dovy_rt_retain_dyn",
+            RuntimeFn::ReleaseDyn => "dovy_rt_release_dyn",
         }
     }
 
@@ -538,6 +568,8 @@ impl RuntimeFn {
             RuntimeFn::Alloc => (&[Ptr, Ptr], Some(Ptr)),
             RuntimeFn::RemF64 => (&[F64, F64], Some(F64)),
             RuntimeFn::RemF32 => (&[F32, F32], Some(F32)),
+            RuntimeFn::Retain | RuntimeFn::Release | RuntimeFn::RetainStr | RuntimeFn::ReleaseStr => (&[Ptr], None),
+            RuntimeFn::RetainDyn | RuntimeFn::ReleaseDyn => (&[Ptr, Ptr], None),
         }
     }
 }
@@ -581,7 +613,9 @@ impl fmt::Display for Operand {
             Operand::Const(Const::F32(v)) => write!(f, "{v}f32"),
             Operand::Const(Const::F64(v)) => write!(f, "{v}f64"),
             Operand::Const(Const::Data(d)) => write!(f, "&d{}", d.0),
+            Operand::Const(Const::DataAt(d, o)) => write!(f, "&d{}+{o}", d.0),
             Operand::Const(Const::VTable(v)) => write!(f, "&vtable{}", v.0),
+            Operand::Const(Const::FuncAddr(id)) => write!(f, "&f{}", id.0),
         }
     }
 }

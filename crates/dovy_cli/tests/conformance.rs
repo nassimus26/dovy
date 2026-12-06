@@ -15,6 +15,7 @@ fn dovy(dir: &Path, args: &[&str]) -> Output {
         .args(args)
         .current_dir(dir)
         .env("NO_COLOR", "1")
+        .env("DOVY_CHECK_LEAKS", "1")
         .output()
         .expect("dovy runs")
 }
