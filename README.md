@@ -47,49 +47,49 @@ A complete web service: configuration, storage, an HTTP API, events, a scheduled
 import log
 import time.{Duration, Instant}
 
-@Derive(Config)                                     // filled from config file, env vars and flags
+@Derive(Config)                                  // filled from config file, env vars and flags
 value AppConfig(port: Int = 8080, @Name("database_url") db: String, keepDone: Duration = 30d)
 
-@Provides fun config() = Config.load<AppConfig>()   // how the injector builds an AppConfig
+@Provides fun config() = Config.load<AppConfig>()  // how the injector builds an AppConfig
 
-@Derive(Json, Row)                                  // JSON and SQL row mapping, generated
+@Derive(Json, Row)                               // JSON and SQL row mapping, generated
 @Table("todos")
 value Todo(@Id id: Int, @Length(1..200) title: String, done: Bool = false, doneAt: Instant? = null)
 
-value TodoDone(id: Int, title: String)              // an in-process event
+value TodoDone(id: Int, title: String)           // an in-process event
 
-@Repository                                         // implementation generated
-trait TodoRepo : Crud<Todo, Int> {                  // find, all, insert, update, delete
-    @Query("delete from todos where done and done_at < ?")   // SQL checked at build time
+@Repository                                      // implementation generated
+trait TodoRepo : Crud<Todo, Int> {               // find, all, insert, update, delete
+    @Query("delete from todos where done and done_at < ?")  // SQL checked at build time
     fun purgeDoneBefore(time: Instant): Result<Int>
 }
 
-@Controller("/todos")                               // HTTP routes under /todos
-@Component                                          // built by the injector
+@Controller("/todos")                            // HTTP routes under /todos
+@Component                                       // built by the injector
 class TodoApi(repo: TodoRepo) {
-    @Get fun list(): Result<List<Todo>> = repo.all()                // GET /todos
+    @Get fun list(): Result<List<Todo>> = repo.all()             // GET /todos
     @Get("/{id}") fun find(id: Int): Result<Todo?> = repo.find(id)  // null becomes 404
 
-    @Post                                           // POST /todos
-    @Timed                                          // latency metric
-    fun add(@Body todo: Todo): Result<Created<Todo>> {   // invalid body: 400
-        let saved = repo.insert(todo)?              // `?` returns the error early
-        log.info("todo created", id = saved.id)     // structured log
-        Ok(Created(saved))                          // 201
+    @Post                                        // POST /todos
+    @Timed                                       // latency metric
+    fun add(@Body todo: Todo): Result<Created<Todo>> {  // invalid body: 400
+        let saved = repo.insert(todo)?           // `?` returns the error early
+        log.info("todo created", id = saved.id)  // structured log
+        Ok(Created(saved))                       // 201
     }
 
     @Patch("/{id}/done")
     fun complete(id: Int): Result<Todo?> {
-        let todo = repo.find(id)? ?? return Ok(null)            // `??`: fallback for null
+        let todo = repo.find(id)? ?? return Ok(null)         // `??`: fallback for null
         let done = repo.update(todo.copy(done = true, doneAt = Instant.now()))?
-        events.publish(TodoDone(done.id, done.title))           // handlers run on fibers
+        events.publish(TodoDone(done.id, done.title))        // handlers run on fibers
         Ok(done)
     }
 }
 
-@On(TodoDone) fun celebrate(e: TodoDone) = log.info("done: ${e.title}")   // event handler
+@On(TodoDone) fun celebrate(e: TodoDone) = log.info("done: ${e.title}")  // event handler
 
-@Every(1h)                                          // scheduled job; parameters injected
+@Every(1h)                                       // scheduled job; parameters injected
 fun purge(repo: TodoRepo, config: AppConfig) {
     match repo.purgeDoneBefore(Instant.now() - config.keepDone) {
         Ok(n)  -> log.info("purged old todos", count = n)
@@ -98,7 +98,7 @@ fun purge(repo: TodoRepo, config: AppConfig) {
 }
 
 fun main(): Result<Unit> {
-    let config = wire<AppConfig>()?                 // wire<T>() builds T and its dependencies
+    let config = wire<AppConfig>()?              // wire<T>() builds T and its dependencies
     print("Todo service on http://localhost:${config.port}")
     Server(port = config.port, openapi = true, metrics = true).serve(wire<TodoApi>()?)
 }
@@ -244,14 +244,14 @@ If Dovy is useful to you, you can support its development at [buymeacoffee.com/m
 
 Copyright (c) 2026 Nassim MOUALEK.
 
-The Dovy compiler, runtime, standard library and tools are licensed under either of
+**A - The Dovy compiler, runtime, standard library and tools are licensed under:**
 
-- the MIT License ([LICENSE-MIT](LICENSE-MIT)), or
-- the Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)),
+- The MIT License ([LICENSE-MIT](LICENSE-MIT)), or
+- The Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
 
 at your option. The copyright and licence notices, and the [NOTICE](NOTICE) file for the Apache licence, must be kept as those licences require.
 
-The specification and documentation ([SPEC.md](SPEC.md), [`spec/`](spec/), and `docs/` when it exists) are licensed under [CC BY-NC-SA 4.0](LICENSE-DOCS): free to read, share, translate and adapt for non-commercial use. A paid book, course, training or certification that reproduces or adapts them needs a [commercial licence](COMMERCIAL-LICENSE.md) (10% royalty). Writing your own original material about Dovy needs no licence.
+**B - The specification and documentation** ([SPEC.md](SPEC.md), [`spec/`](spec/), and `docs/` when it exists) are licensed under [CC BY-NC-SA 4.0](LICENSE-DOCS): free to read, share, translate and adapt for non-commercial use. A paid book, course, training or certification that reproduces or adapts them needs a [commercial licence](COMMERCIAL-LICENSE.md) (10% royalty). Writing your own original material about Dovy needs no licence.
 
 Contributions are accepted on the terms in [CONTRIBUTING.md](CONTRIBUTING.md#licence-of-contributions).
 
