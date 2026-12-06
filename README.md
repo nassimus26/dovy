@@ -37,6 +37,85 @@ Dovy is designed to remove those trade-offs together:
 
 The bet is that **automatic, verified migration** is what lets a new language reach real systems, and that **native performance with an easy language** is what makes the move worth it.
 
+## A taste
+
+A complete web service: configuration, storage, an HTTP API, events, a scheduled job, logging and metrics, in one file.
+
+```kotlin dovy
+import log
+import time.{Duration, Instant}
+
+@Derive(Config)
+value AppConfig(port: Int = 8080, @Name("database_url") db: String, keepDone: Duration = 30d)
+
+@Provides fun config(): Result<AppConfig> = Config.load<AppConfig>()     // defaults, file, environment, flags
+
+@Derive(Json, Row)
+@Table("todos")
+value Todo(@Id id: Int, @Length(1..200) title: String, done: Bool = false, doneAt: Instant? = null)
+
+value TodoDone(id: Int, title: String)                       // an in-process event
+
+@Repository
+trait TodoRepo : Crud<Todo, Int> {
+    @Query("delete from todos where done and done_at < ?")
+    fun purgeDoneBefore(time: Instant): Result<Int>
+}
+
+@Controller("/todos")
+@Component
+class TodoApi(repo: TodoRepo) {
+    @Get
+    fun list(@Query done: Bool? = null): Result<List<Todo>> =
+        Ok(repo.all()?.filter { done == null || it.done == done })
+
+    @Get("/{id}")
+    fun find(id: Int): Result<Todo?> = repo.find(id)          // null becomes 404
+
+    @Post
+    @Timed
+    fun add(@Body todo: Todo): Result<Created<Todo>> {
+        let saved = repo.insert(todo)?
+        log.info("todo created", id = saved.id, title = saved.title)
+        Ok(Created(saved))
+    }
+
+    @Patch("/{id}/done")
+    fun complete(id: Int): Result<Todo?> {
+        let todo = repo.find(id)? ?? return Ok(null)
+        let done = repo.update(todo.copy(done = true, doneAt = Instant.now()))?
+        events.publish(TodoDone(done.id, done.title))
+        Ok(done)
+    }
+}
+
+@On(TodoDone)
+fun celebrate(event: TodoDone) = log.info("done: ${event.title}")
+
+@Every(1h)
+fun purge(repo: TodoRepo, config: AppConfig) {
+    match repo.purgeDoneBefore(Instant.now() - config.keepDone) {
+        Ok(n)  -> if n > 0 { log.info("purged old todos", count = n) }
+        Err(e) -> log.warn("purge failed", error = e)
+    }
+}
+
+fun main(): Result<Unit> {
+    let config = wire<AppConfig>()?
+    print("Todo service on http://localhost:${config.port} (OpenAPI at /openapi.json)")
+    Server(port = config.port, openapi = true, metrics = true).serve(wire<TodoApi>()?)
+}
+```
+
+- **Configuration** comes from defaults, `config/app.toml`, the environment and the command line, validated at startup.
+- **Invalid input** gets a 400 with every violation listed, from `@Length` alone.
+- **The SQL** of `@Query` and of the generated `Crud` methods is checked against the schema at build time.
+- **The dependency graph**, the routes, the event handlers and the schedule are resolved by the compiler. Nothing is discovered at run time.
+- **Logs** are structured, with their fields kept as data; `@Timed` adds a latency histogram, served with the other metrics at `/metrics`.
+- **The OpenAPI document** is generated from the same declarations.
+
+The result is one executable that starts in milliseconds, or, with one line in `dovy.toml`, an executable plus libraries loaded only when first used.
+
 ## The ambition: the best language for AI, the web and mathematics
 
 Dovy is not meant to be a decent alternative. It is meant to be the best choice for its three lead domains, in speed and in readability at the same time. If it is not faster than the established languages of AI, mathematics and the web, it has failed. That is written into the specification as a rule: the targets are normative, a benchmark suite runs on every change, and a release that misses a target or slows down by more than 2% does not ship ([chapter 27](spec/27-performance.md)).
@@ -103,29 +182,6 @@ Nothing has been measured yet; these are the gates every release must pass.
 | Startup of a web service | Under 10 ms |
 | Memory against virtual-machine stacks | 2x to 5x lower |
 | Incremental dev rebuild | Under 1 second |
-
-## A taste
-
-```kotlin dovy
-@Derive(Json, Row)
-@Table("todos")
-value Todo(@Id id: Int, @Length(1..200) title: String, done: Bool = false)
-
-@Repository
-trait TodoRepo : Crud<Todo, Int>
-
-@Controller("/todos")
-@Component
-class TodoApi(repo: TodoRepo) {
-    @Get fun list(): Result<List<Todo>> = repo.all()
-    @Get("/{id}") fun find(id: Int): Result<Todo?> = repo.find(id)        // null becomes 404
-    @Post fun add(@Body todo: Todo): Result<Created<Todo>> = Ok(Created(repo.insert(todo)?))
-}
-
-fun main(): Result<Unit> = Server(port = 8080, openapi = true).serve(wire<TodoApi>()?)
-```
-
-Invalid input gets a 400 with every violation listed. The SQL is checked against the schema at build time. The dependency graph is resolved by the compiler. The OpenAPI document is generated from the same declarations. The result is one executable that starts in milliseconds, or, with one line in `dovy.toml`, an executable plus libraries loaded only when first used.
 
 ## What is in the language
 
