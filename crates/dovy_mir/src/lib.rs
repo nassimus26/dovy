@@ -15,6 +15,7 @@
 //! plus a byte offset.
 
 pub mod lower;
+pub mod opt;
 
 use std::fmt;
 

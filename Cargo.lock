@@ -391,6 +391,7 @@ name = "dovy_mir"
 version = "0.0.1"
 dependencies = [
  "dovy_hir",
+ "dovy_syntax",
 ]
 
 [[package]]
