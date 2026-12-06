@@ -452,6 +452,25 @@ pub value Duration(pub nanos: Int)
 // Parks the current fiber for `duration`; other fibers run meanwhile.
 pub fun sleep(duration: Duration): Unit = intrinsic()
 
+// A failure caught by `catchFailure` (chapter 9.6): its message, and the
+// stack trace where it happened. Only the runtime makes one.
+pub(read) class Failure() : Error {
+    pub get message: String = intrinsic()
+    pub get trace: String = intrinsic()
+}
+
+// Runs `body`; the failure that ended it, if it failed.
+fun runCaught(body: () -> Unit): Failure? = intrinsic()
+
+// Runs `body`, turning a failure into an `Err`. It is for boundaries that
+// must survive a bug in the code they run, such as a server handling one
+// request, not for control flow.
+pub fun catchFailure<T>(body: () -> T): Result<T, Failure> {
+    var out = List<T>()
+    let failure = runCaught { out.add(body()) } ?? return Ok(out[0])
+    return Err(failure)
+}
+
 // A queue between fibers (chapter 11.7). `send` parks while the channel is
 // full; `receive` parks while it is empty, and gives null once it is
 // closed and empty. With a capacity of 0, each `send` waits for a

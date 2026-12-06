@@ -15,13 +15,15 @@ use dovy_hir::{ExprId, Ty};
 use super::rc::at;
 use super::{FnLower, Lower, Val, Work};
 use crate::{
-    Base, Block, Callee, Const, FuncId, Function, Loc, LocalId, MTy, OBJECT_HEADER, Operand, Place, RuntimeFn, Rvalue,
-    Statement, Stmt, Terminator, mangle,
+    Base, Block, BlockId, Callee, Const, FuncId, Function, Loc, LocalId, MTy, OBJECT_HEADER, Operand, Place, RuntimeFn,
+    Rvalue, Statement, Stmt, Terminator, mangle,
 };
 
 /// Where the parts of a task's block are.
 pub(super) const TASK_FN: u32 = OBJECT_HEADER;
 pub(super) const TASK_FIBER: u32 = OBJECT_HEADER + 16;
+/// The task's failure, if it failed; bit 0 is set once it is awaited.
+pub(super) const TASK_FAILURE: u32 = OBJECT_HEADER + 24;
 pub(super) const TASK_RESULT: u32 = OBJECT_HEADER + 32;
 
 impl Lower<'_> {
@@ -57,16 +59,35 @@ impl Lower<'_> {
             callee: Callee::Indirect(block(TASK_FN, MTy::Ptr)),
             args: vec![Operand::Copy(block(TASK_FN + p, MTy::Ptr))],
         };
+        // A failure of the task's function is kept in the block, for
+        // `await` to raise again.
+        let exn = Operand::Copy(Place::local(LocalId(1), MTy::Ptr));
+        let stored = Stmt::Assign(block(TASK_FAILURE, MTy::Ptr), Rvalue::Use(exn));
         Function {
             name: format!("start {}", self.show(ty)),
             symbol: mangle(package, &format!("task$${}", id.0)),
-            locals: vec![MTy::Ptr],
+            locals: vec![MTy::Ptr, MTy::Ptr],
             params: vec![LocalId(0)],
             ret: None,
             ret_local: None,
-            blocks: vec![Block { stmts: vec![Statement { kind: call, loc }], term: Terminator::Return, term_loc: loc }],
+            blocks: vec![
+                Block {
+                    stmts: vec![Statement { kind: call, loc, unwind: Some(BlockId(1)) }],
+                    term: Terminator::Return,
+                    term_loc: loc,
+                    unwind: None,
+                },
+                Block {
+                    stmts: vec![Statement { kind: stored, loc, unwind: None }],
+                    term: Terminator::Return,
+                    term_loc: loc,
+                    unwind: None,
+                },
+            ],
             loc,
             vars: Vec::new(),
+            abi: crate::Abi::C,
+            exn: Some(LocalId(1)),
         }
     }
 }
@@ -86,6 +107,8 @@ impl FnLower<'_, '_> {
         let Base::Local(pl) = ptr.base else { unreachable!() };
         let obj = Place { base: Base::Deref(pl), offset: 0, ty: MTy::I64 };
         self.header(obj, ty);
+        let none = self.int(0, MTy::Ptr);
+        self.assign(obj.field(TASK_FAILURE, MTy::Ptr), Rvalue::Use(none));
         let layout = self.l.fn_layout();
         self.store(obj.field(TASK_FN, MTy::Agg(layout)), closure);
         let entry = self.l.task_entry_id(ty);
@@ -106,6 +129,21 @@ impl FnLower<'_, '_> {
         let fiber = Place { base: Base::Deref(tl), offset: TASK_FIBER, ty: MTy::Ptr };
         let args = vec![Operand::Copy(fiber)];
         self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::FiberWait), args });
+        // A failed task fails the fiber awaiting it.
+        let slot = Place { base: Base::Deref(tl), offset: TASK_FAILURE, ty: MTy::Ptr };
+        let failure = self.temp(MTy::Ptr);
+        let args = vec![Operand::Addr(slot)];
+        self.push(Stmt::Call { dest: Some(failure), callee: Callee::Runtime(RuntimeFn::TaskFailure), args });
+        let site = self.l.program.add_data(Vec::new());
+        let zero = self.int(0, MTy::Ptr);
+        let bits = self.l.program.ptr_bytes as u8 * 8;
+        let num = crate::Num::Int { bits, signed: false };
+        let failed = self.compute(MTy::I8, Rvalue::Bin(crate::BinOp::Ne, num, Operand::Copy(failure), zero, site));
+        let (bad, ok) = (self.new_block(), self.new_block());
+        self.term_to(Terminator::Branch { cond: failed, then: bad, els: ok }, bad);
+        let args = vec![Operand::Copy(failure)];
+        self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Rethrow), args });
+        self.term_to(Terminator::Unreachable, ok);
         match self.l.mty(ty) {
             Some(m) => at(Place { base: Base::Deref(tl), offset: TASK_RESULT, ty: m }),
             None => Val::None,
@@ -146,15 +184,68 @@ impl FnLower<'_, '_> {
         }
         let Some(me) = self.locals[i] else { return };
         let me = Operand::Copy(Place::local(me, MTy::Ptr));
-        let call = |rt| Statement {
+        let floc = self.func.loc;
+        let call = move |rt| Statement {
             kind: Stmt::Call { dest: None, callee: Callee::Runtime(rt), args: vec![me] },
-            loc: self.func.loc,
+            loc: floc,
+            unwind: None,
         };
         self.func.blocks[0].stmts.insert(0, call(RuntimeFn::MonitorEnter));
-        for b in &mut self.func.blocks {
+        let rethrows = |b: &Block| {
+            b.stmts
+                .last()
+                .is_some_and(|s| matches!(s.kind, Stmt::Call { callee: Callee::Runtime(RuntimeFn::Rethrow), .. }))
+        };
+        // A failure gives the lock back too: handlers do before raising
+        // again, and code with no handler gets one that only does that.
+        let mut plain = None;
+        let count = self.func.blocks.len();
+        for i in 0..count {
+            let b = &self.func.blocks[i];
             if b.term == Terminator::Return {
                 let loc = b.term_loc;
-                b.stmts.push(Statement { loc, ..call(RuntimeFn::MonitorExit) });
+                self.func.blocks[i].stmts.push(Statement { loc, ..call(RuntimeFn::MonitorExit) });
+            } else if rethrows(b) {
+                let at = b.stmts.len() - 1;
+                let loc = b.stmts[at].loc;
+                self.func.blocks[i].stmts.insert(at, Statement { loc, ..call(RuntimeFn::MonitorExit) });
+                continue;
+            }
+            let needs = |s: &Statement| s.unwind.is_none() && super::unwind::may_raise(&s.kind);
+            let b = &self.func.blocks[i];
+            let term_raises = matches!(b.term, Terminator::Fail { .. } | Terminator::Trap { .. }) && b.unwind.is_none();
+            if !(term_raises || b.stmts.iter().any(needs)) {
+                continue;
+            }
+            let h = match plain {
+                Some(h) => h,
+                None => {
+                    let exn = self.exn_local();
+                    let loc = self.func.loc;
+                    let rethrow = Stmt::Call {
+                        dest: None,
+                        callee: Callee::Runtime(RuntimeFn::Rethrow),
+                        args: vec![Operand::Copy(Place::local(exn, MTy::Ptr))],
+                    };
+                    self.func.blocks.push(Block {
+                        stmts: vec![call(RuntimeFn::MonitorExit), Statement { kind: rethrow, loc, unwind: None }],
+                        term: Terminator::Unreachable,
+                        term_loc: loc,
+                        unwind: None,
+                    });
+                    let h = BlockId(self.func.blocks.len() as u32 - 1);
+                    plain = Some(h);
+                    h
+                }
+            };
+            let b = &mut self.func.blocks[i];
+            for s in &mut b.stmts {
+                if needs(s) {
+                    s.unwind = Some(h);
+                }
+            }
+            if term_raises {
+                b.unwind = Some(h);
             }
         }
     }

@@ -153,7 +153,7 @@ match catchFailure({ handle(request) }) {
 }
 ```
 
-`catchFailure` runs the block as a child task and turns a failure into an `Err`. It is for boundaries, not for control flow.
+`catchFailure` runs the block in the current fiber and turns a failure into an `Err`: the failure unwinds only the frames inside the block, running their cleanups. It is for boundaries, not for control flow.
 
 ## 9.7 Deterministic cleanup
 

@@ -16,6 +16,7 @@ mod eq;
 mod list;
 mod rc;
 mod task;
+mod unwind;
 
 use rc::at;
 
@@ -643,6 +644,11 @@ struct FnLower<'l, 'a> {
     cells: Vec<bool>,
     /// The locals holding cells this function owns.
     cell_locals: HashSet<LocalId>,
+    /// The failure handlers made so far, by the ownership state they
+    /// release (see `unwind`).
+    handlers: HashMap<String, BlockId>,
+    /// Lowering a handler, whose own code raises nothing.
+    in_handler: bool,
 }
 
 impl<'l, 'a> FnLower<'l, 'a> {
@@ -673,6 +679,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             blocks: vec![Block::default()],
             loc: l.loc(def.span),
             vars: Vec::new(),
+            abi: crate::Abi::Dovy,
+            exn: None,
         };
         let mut f = FnLower {
             l,
@@ -696,6 +704,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             params: body.params.clone(),
             cells: body.locals.iter().map(|x| x.boxed).collect(),
             cell_locals: HashSet::new(),
+            handlers: HashMap::new(),
+            in_handler: false,
         };
         f.loc = f.func.loc;
         let lambda_of = closure::lambda_of_locals(body);
@@ -711,6 +721,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             match def.kind {
                 FuncKind::Trait { trait_, .. } if Some(trait_) == f.l.hir.hash_trait => f.hash_intrinsic(),
                 FuncKind::Free if def.name == "sleep" => f.sleep_intrinsic(),
+                FuncKind::Free if def.name == "runCaught" => f.run_caught_intrinsic(),
+                FuncKind::Method { adt, .. } if Some(adt) == f.l.hir.failure => f.failure_intrinsic(&def.name),
                 _ => f.intrinsic(&def.name),
             }
         } else if let Some(root) = body.root {
@@ -800,7 +812,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
 
     fn push(&mut self, s: Stmt) {
         let loc = self.loc;
-        self.func.blocks[self.cur.0 as usize].stmts.push(Statement { kind: s, loc });
+        let unwind = if unwind::may_raise(&s) { self.handler() } else { None };
+        self.func.blocks[self.cur.0 as usize].stmts.push(Statement { kind: s, loc, unwind });
     }
 
     /// End the current block. Code after this goes to a new block that
@@ -818,9 +831,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
     }
 
     fn set_term(&mut self, t: Terminator) {
+        let unwind = if matches!(t, Terminator::Fail { .. } | Terminator::Trap { .. }) { self.handler() } else { None };
         let block = &mut self.func.blocks[self.cur.0 as usize];
         block.term = t;
         block.term_loc = self.loc;
+        block.unwind = unwind;
     }
 
     fn site(&mut self, e: ExprId) -> Site {
@@ -1847,13 +1862,13 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let site = self.site(e);
                 match args.get(1) {
                     Some(m) => {
-                        // The program ends here, so the message is never
-                        // released.
+                        // The failure's handler releases the message; the
+                        // code after the failure never does.
                         self.open_temps();
                         let v = self.expr(*m);
                         let s = self.mem(v, MTy::Agg(STRING));
-                        self.forget_temps();
                         self.term_to(Terminator::Fail { message: Operand::Addr(s), site }, ok);
+                        self.forget_temps();
                     }
                     None => {
                         let kind = if b == hir::Builtin::Assert { TrapKind::Assertion } else { TrapKind::Requirement };

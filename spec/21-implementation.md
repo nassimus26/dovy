@@ -97,7 +97,7 @@ The internal calling convention and layouts are not stable. The stable boundarie
 - **Foreign calls.** On the carrier thread's own stack, with a replacement carrier started when a call runs long.
 - **Allocator.** Per-thread free lists with size classes; large objects from the OS.
 - **Cycle collector.** Per fiber, trial deletion over candidate objects.
-- **Failures.** Unwinding uses the platform's unwind tables, the same data the debugger uses.
+- **Failures.** Dovy functions use a calling convention that keeps no register across a call that fails, so unwinding needs no register restore: the runtime walks the frame pointers and resumes the first frame whose call has a handler in the compiler's table, which runs that frame's cleanups and raises again. Frames with nothing to clean up cost nothing. Debuggers and profilers read the platform's unwind tables, which are emitted as well.
 
 The runtime is linked statically. An empty program is a few hundred kilobytes.
 

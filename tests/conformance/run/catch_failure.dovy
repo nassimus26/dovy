@@ -1,0 +1,80 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A failure unwinds the fiber, releasing what each frame holds and giving
+// back the locks it holds; `catchFailure` turns it into an `Err` at a
+// boundary, and `await` passes a task's failure on (chapter 9.6). The
+// leak check shows that every frame's cleanups ran.
+
+class Resource(name: String) {
+}
+
+fun risky(n: Int): Int {
+    let r = Resource("held by risky")
+    let label = "value $n"
+    if n > 2 {
+        fail("too big: $label")
+    }
+    return n * 10
+}
+
+fun divide(a: Int, b: Int): Int = a / b
+
+fun main() {
+    print(catchFailure { risky(1) }.ok() ?? -1)
+    let caught = catchFailure { risky(5) }
+    match caught {
+        Ok(v) -> print("ok $v")
+        Err(f) -> print("caught: ${f.message}")
+    }
+    let zero = catchFailure { divide(1, 0) }
+    match zero {
+        Ok(v) -> print("ok $v")
+        Err(f) -> {
+            print("caught: ${f.message}")
+            print(f.trace)
+        }
+    }
+    let task = async { risky(7) }
+    let r = catchFailure { await task }
+    match r {
+        Ok(v) -> print("ok $v")
+        Err(f) -> print("from task: ${f.message}")
+    }
+    let list = [1, 2, 3]
+    let oob = catchFailure { list[10] }
+    match oob {
+        Ok(v) -> print("ok $v")
+        Err(f) -> print("caught: ${f.message}")
+    }
+    locks()
+    print("done")
+}
+
+shared class Account {
+    var balance = 0
+
+    pub fun withdraw(amount: Int) {
+        let note = "withdraw $amount"
+        require(amount <= balance, "not enough for $note")
+        balance -= amount
+    }
+
+    pub fun deposit(amount: Int) {
+        balance += amount
+    }
+
+    pub get total: Int = balance
+}
+
+fun locks() {
+    let account = Account()
+    account.deposit(5)
+    let r = catchFailure { account.withdraw(10) }
+    match r {
+        Ok(_) -> print("withdrew")
+        Err(f) -> print(f.message)
+    }
+    account.deposit(1)
+    print(account.total)
+}

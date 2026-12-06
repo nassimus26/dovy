@@ -76,6 +76,8 @@ pub struct Hir {
     /// literals make.
     pub task: Option<AdtId>,
     pub duration: Option<AdtId>,
+    /// The prelude's `Failure`, whose instances the runtime makes.
+    pub failure: Option<AdtId>,
     /// The index of the prelude among the files.
     pub prelude_file: usize,
     /// The prelude's `Eq` and `Hash`, which values, enums, strings and

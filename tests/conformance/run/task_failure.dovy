@@ -1,0 +1,20 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A task's failure continues in the fiber that awaits it; nothing handles
+// it here, so the program fails with the task's message and trace.
+
+fun parse(text: String): Int {
+    if text.byteCount > 3 {
+        fail("cannot parse $text")
+    }
+    return text.byteCount
+}
+
+fun main() {
+    let short = async { parse("abc") }
+    let long = async { parse("abcdef") }
+    print(await short)
+    print(await long)
+    print("not reached")
+}
