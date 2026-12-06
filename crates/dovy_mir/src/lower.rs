@@ -145,6 +145,7 @@ impl Lower<'_> {
             align: p,
             name: "dyn".into(),
             class: false,
+            variants: Vec::new(),
             fields: vec![
                 LayoutField { name: "data".into(), offset: 0, ty: word },
                 LayoutField { name: "vtable".into(), offset: p, ty: word },
@@ -212,7 +213,7 @@ impl Lower<'_> {
         let layout = LayoutId(self.program.layouts.len() as u32);
         let class = self.hir.adt(id).kind == AdtKind::Class;
         let name = self.show(ty);
-        self.program.layouts.push(Layout { size, align, name, class, fields });
+        self.program.layouts.push(Layout { size, align, name, class, fields, variants: Vec::new() });
         let a = AdtLayout { layout, offsets, variants: Vec::new() };
         self.adts.insert(ty, a.clone());
         a
@@ -274,13 +275,18 @@ impl Lower<'_> {
         let start = tag_size.next_multiple_of(payload_align);
         let align = payload_align.max(tag_size);
         let mut size = tag_size;
-        let mut fields = vec![LayoutField {
-            name: "tag".into(),
-            offset: 0,
-            ty: DbgTy::Int { bits: 8 * tag_size as u8, signed: false },
-        }];
+        let tag_names = crate::TagNames {
+            name: format!("{}.tag", self.show(ty)),
+            bytes: tag_size as u8,
+            variants: self.hir.adt(id).variants.iter().map(|v| v.name.clone()).collect(),
+        };
+        let tag_id = self.program.tags.len() as u32;
+        self.program.tags.push(tag_names);
+        let fields = vec![LayoutField { name: "variant".into(), offset: 0, ty: DbgTy::Tag(tag_id) }];
         let mut all = Vec::new();
+        let mut dbg_variants = Vec::new();
         for (vi, (offsets, vsize)) in per_variant.into_iter().enumerate() {
+            let mut vfields = Vec::new();
             if vsize > 0 {
                 size = size.max(start + vsize);
             }
@@ -289,19 +295,16 @@ impl Lower<'_> {
                 let fty = self.variant_field_ty(ty, vi, fi);
                 if let (Some(off), Some(dty)) = (off, self.dbg_ty(fty)) {
                     let v = &self.hir.adt(id).variants[vi];
-                    fields.push(LayoutField {
-                        name: format!("{}.{}", v.name, v.fields[fi].name),
-                        offset: *off,
-                        ty: dty,
-                    });
+                    vfields.push(LayoutField { name: v.fields[fi].name.clone(), offset: *off, ty: dty });
                 }
             }
+            dbg_variants.push((self.hir.adt(id).variants[vi].name.clone(), vfields));
             all.push(offsets);
         }
         let size = size.next_multiple_of(align);
         let layout = LayoutId(self.program.layouts.len() as u32);
         let name = self.show(ty);
-        self.program.layouts.push(Layout { size, align, name, class: false, fields });
+        self.program.layouts.push(Layout { size, align, name, class: false, fields, variants: dbg_variants });
         let a = AdtLayout { layout, offsets: Vec::new(), variants: all };
         self.adts.insert(ty, a.clone());
         a
@@ -336,7 +339,7 @@ impl Lower<'_> {
         };
         let layout = LayoutId(self.program.layouts.len() as u32);
         let name = self.show(ty);
-        self.program.layouts.push(Layout { size, align, name, class: false, fields });
+        self.program.layouts.push(Layout { size, align, name, class: false, fields, variants: Vec::new() });
         self.nullables.insert(ty, (layout, off));
         (layout, off)
     }
