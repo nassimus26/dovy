@@ -288,19 +288,28 @@ impl Hir {
     /// Whether values of `ty` can be used from two fibers at once without
     /// a data race (chapter 11.5).
     pub fn shareable(&self, ty: Ty) -> bool {
-        self.shareable_in(ty, &mut Vec::new())
+        self.shareable_with(&mut self.tys.clone(), ty)
     }
 
-    fn shareable_in(&self, ty: Ty, seen: &mut Vec<Ty>) -> bool {
+    /// As `shareable`, for a type in `tys`, a table extended from `self.tys`.
+    pub fn shareable_with(&self, tys: &mut TyTable, ty: Ty) -> bool {
+        self.shareable_in(tys, ty, &mut Vec::new())
+    }
+
+    fn shareable_in(&self, tys: &mut TyTable, ty: Ty, seen: &mut Vec<Ty>) -> bool {
         match ty {
-            Ty::Nullable(_) => self.shareable_in(self.inner(ty).unwrap(), seen),
+            Ty::Nullable(_) => {
+                let inner = tys.inner(ty).unwrap();
+                self.shareable_in(tys, inner, seen)
+            }
             Ty::Dyn(_) | Ty::Fn(_) => false,
             Ty::Adt(_) | Ty::App(_) => {
                 if seen.contains(&ty) {
                     return true;
                 }
                 seen.push(ty);
-                let (id, args) = self.adt_of(ty).unwrap();
+                let (id, args) = tys.adt_of(ty).unwrap();
+                let args = args.to_vec();
                 let def = self.adt(id);
                 if Some(id) == self.task {
                     return false;
@@ -309,7 +318,6 @@ impl Hir {
                     AdtKind::Class => def.shared,
                     // A value is copied, so it is safe when what it holds is.
                     _ => {
-                        let args = args.to_vec();
                         let subst: Vec<(ParamId, Ty)> =
                             def.generics.iter().copied().zip(args.iter().copied()).collect();
                         let fields: Vec<Ty> = def
@@ -318,11 +326,10 @@ impl Hir {
                             .chain(def.variants.iter().flat_map(|v| v.fields.iter()))
                             .map(|f| f.ty)
                             .collect();
-                        let mut tys = self.tys.clone();
-                        args.iter().all(|a| self.shareable_in(*a, seen))
+                        args.iter().all(|a| self.shareable_in(tys, *a, seen))
                             && fields.into_iter().all(|f| {
                                 let f = tys.subst(f, &subst);
-                                self.shareable_in(f, seen)
+                                self.shareable_in(tys, f, seen)
                             })
                     }
                 }

@@ -259,7 +259,10 @@ impl FnLower<'_, '_> {
             Some(i) => Operand::Const(Const::TypeInfo(i)),
             None => self.int(0, MTy::Ptr),
         };
-        let args = vec![slot, self.int(i64::from(size), MTy::Ptr), self.int(extra, MTy::Ptr), retain, info];
+        // The top bit of the size: the list may go to other threads.
+        let top = 1i64.wrapping_shl(self.l.program.ptr_bytes * 8 - 1);
+        let size = if self.l.hir.shareable_with(&mut self.l.tys, lt) { i64::from(size) | top } else { i64::from(size) };
+        let args = vec![slot, self.int(size, MTy::Ptr), self.int(extra, MTy::Ptr), retain, info];
         self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::ListReserve), args });
     }
 

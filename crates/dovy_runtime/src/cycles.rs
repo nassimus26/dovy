@@ -22,7 +22,7 @@
 //! collector looks at it even if it is freed meanwhile.
 
 use crate::sys;
-use crate::{BUFFERED, COLOR, COLOR_SHIFT, Header, IMMORTAL, STRONG};
+use crate::{ATOMIC, BUFFERED, COLOR, COLOR_SHIFT, Header, IMMORTAL, STRONG};
 
 const BLACK: u64 = 0;
 const GRAY: u64 = 1;
@@ -86,12 +86,27 @@ impl Drop for Blocks {
     }
 }
 
-// SAFETY (for every `static mut` below): the runtime runs on one thread
-// until fibers arrive; each fiber carrier will then get its own.
-static mut ROOTS: Blocks = Blocks::new();
-/// Where `visit` puts the blocks a block references.
-static mut FOUND: Blocks = Blocks::new();
-static mut COLLECTING: bool = false;
+/// A worker's collector: the candidates of the blocks its fibers own.
+/// Only the worker's own thread touches it.
+pub struct State {
+    roots: Blocks,
+    /// Where `visit` puts the blocks a block references.
+    found: Blocks,
+    collecting: bool,
+}
+
+impl State {
+    pub const fn new() -> Self {
+        State { roots: Blocks::new(), found: Blocks::new(), collecting: false }
+    }
+}
+
+/// This thread's collector.
+fn state() -> &'static mut State {
+    // SAFETY: each worker's state is used only by its own thread, and no
+    // reference to it is held across a call that takes another.
+    unsafe { &mut (*crate::fiber::worker()).cycles }
+}
 
 fn header(b: *mut u8) -> *mut Header {
     b.cast()
@@ -120,9 +135,10 @@ fn adjust(b: *mut u8, d: i64) {
 
 unsafe extern "C" fn visit(b: *mut u8) {
     // SAFETY: `b` is null or a block; immortal blocks never change.
-    if !b.is_null() && unsafe { (*header(b)).count } & IMMORTAL == 0 {
-        // SAFETY: see the statics.
-        unsafe { (*&raw mut FOUND).push(b) };
+    // Blocks other threads may hold change only atomically, so they stay
+    // out of the graph: a cycle through one is not collected.
+    if !b.is_null() && crate::load(b.cast()) & (IMMORTAL | ATOMIC) == 0 {
+        state().found.push(b);
     }
 }
 
@@ -136,10 +152,10 @@ fn children(b: *mut u8, out: &mut Blocks) {
             return;
         }
         let Some(trace) = (*info).trace else { return };
-        // No reference to `FOUND` is held across the call, which adds to it.
-        let start = (*&raw const FOUND).len;
+        // No reference to `found` is held across the call, which adds to it.
+        let start = state().found.len;
         trace(b, visit);
-        let found = &mut *&raw mut FOUND;
+        let found = &mut state().found;
         for i in start..found.len {
             out.push(found.get(i));
         }
@@ -150,9 +166,9 @@ fn children(b: *mut u8, out: &mut Blocks) {
 /// Called by `release` when a block of a cyclic type keeps references: it
 /// may now be garbage held only by a cycle.
 pub(crate) fn candidate(b: *mut u8) {
-    // SAFETY: `b` is a live block; see the statics.
+    // SAFETY: `b` is a live block.
     unsafe {
-        if COLLECTING && color(b) == WHITE {
+        if state().collecting && color(b) == WHITE {
             return;
         }
         set_color(b, PURPLE);
@@ -160,9 +176,9 @@ pub(crate) fn candidate(b: *mut u8) {
         if (*h).count & BUFFERED == 0 {
             (*h).count |= BUFFERED;
             crate::dovy_rt_weak_retain(b);
-            let roots = &mut *&raw mut ROOTS;
-            roots.push(b);
-            if roots.len >= THRESHOLD && !COLLECTING {
+            let st = state();
+            st.roots.push(b);
+            if st.roots.len >= THRESHOLD && !st.collecting {
                 collect();
             }
         }
@@ -171,14 +187,14 @@ pub(crate) fn candidate(b: *mut u8) {
 
 /// Free every garbage cycle reachable from the candidates.
 pub(crate) fn collect() {
-    // SAFETY: see the statics; every block handled is live, or kept by the
-    // candidate's weak reference.
+    // SAFETY: every block handled is live, or kept by the candidate's weak
+    // reference.
     unsafe {
-        if COLLECTING {
+        if state().collecting || state().roots.len == 0 {
             return;
         }
-        COLLECTING = true;
-        let mut roots = core::mem::replace(&mut *&raw mut ROOTS, Blocks::new());
+        state().collecting = true;
+        let mut roots = core::mem::replace(&mut state().roots, Blocks::new());
         let mut candidates = Blocks::new();
         let mut stack = Blocks::new();
         while let Some(b) = roots.pop() {
@@ -208,11 +224,10 @@ pub(crate) fn collect() {
         for i in 0..candidates.len {
             crate::dovy_rt_weak_release(candidates.get(i));
         }
-        COLLECTING = false;
+        state().collecting = false;
     }
     // Releases while freeing may have found new candidates.
-    // SAFETY: see the statics.
-    if unsafe { (*&raw const ROOTS).len } >= THRESHOLD {
+    if state().roots.len >= THRESHOLD {
         collect();
     }
 }
