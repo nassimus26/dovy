@@ -73,12 +73,13 @@ pub fn lower(
     }
     while let Some(work) = l.queue.pop_front() {
         let id = FuncId(l.program.functions.len() as u32);
-        let func = match work {
+        let mut func = match work {
             Work::Hir(f, targs) => FnLower::lower(&mut l, f, &targs, package),
             Work::Drop(ty) => l.drop_glue(ty, id, package),
             Work::RetainElems(ty) => l.retain_elems_glue(ty, id, package),
             Work::Trace(ty) => l.trace_glue(ty, id, package),
         };
+        crate::opt::moves(&mut func);
         l.program.functions.push(func);
     }
     // Classes named only in debug information get their layouts now.
