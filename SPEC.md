@@ -133,3 +133,7 @@ Reference counting, bounds checks and overflow checks would cost speed if they r
 - Runtime reflection. Compile-time reflection replaces it.
 - User-defined operator symbols and syntax macros.
 - A compiler written in Dovy.
+
+<p align="center">
+  <img alt="Dovy app icon" src="assets/logo/dovy-app-icon-gradient-512.png" width="128">
+</p>
