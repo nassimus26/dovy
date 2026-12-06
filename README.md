@@ -210,6 +210,7 @@ Start with [SPEC.md](SPEC.md). It links to:
 - The language chapters, 1 to 14
 - The ecosystem chapters: interoperability, migration, standard library, tooling, testing, debugging and [built-in conveniences](spec/24-conveniences.md)
 - [Semantic rules and conformance](spec/25-semantics.md), [versions, evolution and governance](spec/26-evolution.md) and [performance goals and benchmark gates](spec/27-performance.md)
+- [Getting started](docs/01-getting-started.md): build the tool, then create, build, run, check and debug a program today
 - [The roadmap](spec/roadmap.md) and [the decision log](spec/decisions.md)
 
 ## Roadmap
@@ -230,7 +231,7 @@ Phase 1 so far: the type checker, the Cranelift backend and `dovy run`; debug in
 
 ## Implementation
 
-The compiler is written in Rust, with Cranelift for fast development builds and, from Phase 2, LLVM for optimized release builds and WebAssembly. It is in this repository under `crates/`, and its conformance tests are under `tests/`.
+The compiler is written in Rust, with Cranelift for fast development builds and, from Phase 2, LLVM for optimized release builds and WebAssembly. It is in this repository under `crates/`, and its conformance tests are under `tests/`. To try it, follow [Getting started](docs/01-getting-started.md).
 
 ## Migration service
 
