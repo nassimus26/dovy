@@ -14,11 +14,11 @@ class Account(id: Int, pub var balance: Int = 0) {
         deposits += 1
     }
 
-    pub get summary = "$label: $balance after $deposits deposits"
+    pub get summary: String = "$label: $balance after $deposits deposits"
 }
 
 class Thermostat(pub var celsius: f64) {
-    pub get fahrenheit = celsius * 9 / 5 + 32
+    pub get fahrenheit: f64 = celsius * 9 / 5 + 32
 }
 
 class Node(value: Int, pub var next: Node2)

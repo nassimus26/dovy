@@ -685,7 +685,17 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
                     }
                     let (ret, state) = match written_type(&decl) {
                         Some(t) => (cx.resolve_type(file, &t, None), RetState::Known),
-                        None => (Ty::Error, RetState::Infer),
+                        None => {
+                            if matches!(vis_of(&decl), Vis::Pub | Vis::PubRead) {
+                                cx.error(
+                                    file,
+                                    range,
+                                    format!("`{name}` is `pub`, so it spells out its type"),
+                                    Some(format!("write it: `pub const {name}: Type = ...`")),
+                                );
+                            }
+                            (Ty::Error, RetState::Infer)
+                        }
                     };
                     let def = FuncDef {
                         name: name.clone(),
@@ -707,7 +717,9 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
                         file,
                         range,
                         format!("a top-level `let` is computed at run time, so it is written `lazy let {name}`"),
-                        Some(format!("use `const {name} = ...` for a value known at compile time, or `lazy let {name} = ...`")),
+                        Some(format!(
+                            "use `const {name} = ...` for a value known at compile time, or `lazy let {name} = ...`"
+                        )),
                     );
                 }
                 LET_DECL if token(&decl, LET_KW).is_some() => cx.not_yet(file, decl.text_range(), "a `lazy let`"),
@@ -941,7 +953,18 @@ fn fun_signature(
     let expression_body = body.as_ref().is_some_and(|b| b.expr().is_some());
     let (ret, state) = match fun.ret_type().and_then(|r| r.syntax().children().find(|n| is_type_node(n.kind()))) {
         Some(t) => (cx.resolve_type(file, &t, self_adt), RetState::Known),
-        None if expression_body => (Ty::Error, RetState::Infer),
+        None if expression_body => {
+            if matches!(vis_of(fun.syntax()), Vis::Pub | Vis::PubRead) {
+                let short = name.rsplit('.').next().unwrap_or(&name).to_string();
+                cx.error(
+                    file,
+                    range,
+                    format!("`{short}` is `pub`, so it spells out its result type"),
+                    Some(format!("write it: `pub fun {short}(...): Type = ...`")),
+                );
+            }
+            (Ty::Error, RetState::Infer)
+        }
         None => (Ty::Unit, RetState::Known),
     };
     if body.is_none() && !body_optional {
@@ -1262,7 +1285,17 @@ fn property_signature(
     let expression_body = body.as_ref().is_some_and(|b| token(b, EQ).is_some());
     let (ret, state) = match written_type(m) {
         Some(t) => (cx.resolve_type(file, &t, self_adt), RetState::Known),
-        None if expression_body => (Ty::Error, RetState::Infer),
+        None if expression_body => {
+            if matches!(vis_of(m), Vis::Pub | Vis::PubRead) {
+                cx.error(
+                    file,
+                    prange,
+                    format!("`{pname}` is `pub`, so it spells out its type"),
+                    Some(format!("write it: `pub get {pname}: Type = ...`")),
+                );
+            }
+            (Ty::Error, RetState::Infer)
+        }
         None => {
             cx.error(file, prange, format!("the property `{pname}` needs a type: `get {pname}: Type {{ ... }}`"), None);
             (Ty::Error, RetState::Known)

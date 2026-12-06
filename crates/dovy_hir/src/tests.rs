@@ -46,7 +46,7 @@ class Account(id: Int, pub(read) var balance: Int) {
     fun note() { log += 1 }
 }
 pub(read) value Email(raw: String) {
-    pub static fun of(s: String) = Email(s)
+    pub static fun of(s: String): Email = Email(s)
 }
 fun main() {
     let a = Account(1, 0)
@@ -76,12 +76,12 @@ fun main() {
 fn values_and_classes() {
     ok(r#"
 value Point(x: f64, y: f64) {
-    pub get length2 = x * x + y * y
+    pub get length2: f64 = x * x + y * y
     pub mut fun scale(k: f64) {
         x *= k
         y *= k
     }
-    pub static fun origin() = Point(0, 0)
+    pub static fun origin(): Point = Point(0, 0)
 }
 
 class Account(id: Int, pub var balance: Int) {
@@ -165,7 +165,7 @@ enum Shape {
     Rect(width: f64, height: f64)
     Empty
 
-    pub get area = match self {
+    pub get area: f64 = match self {
         Circle(r)  -> 3.14 * r * r
         Rect(w, h) -> w * h
         Empty      -> 0.0
