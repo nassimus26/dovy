@@ -558,6 +558,14 @@ pub enum RuntimeFn {
     WeakRetain,
     WeakRelease,
     WeakLoad,
+    /// `(entry, arg) -> fiber`: start a fiber running `entry(arg)`.
+    FiberStart,
+    /// `(fiber)`: park until the fiber has finished.
+    FiberWait,
+    /// `(fiber)`: wait for the fiber, then free it.
+    FiberJoin,
+    /// `(nanos)`: park the current fiber.
+    Sleep,
 }
 
 impl RuntimeFn {
@@ -590,6 +598,10 @@ impl RuntimeFn {
             RuntimeFn::WeakRetain => "dovy_rt_weak_retain",
             RuntimeFn::WeakRelease => "dovy_rt_weak_release",
             RuntimeFn::WeakLoad => "dovy_rt_weak_load",
+            RuntimeFn::FiberStart => "dovy_rt_fiber_start",
+            RuntimeFn::FiberWait => "dovy_rt_fiber_wait",
+            RuntimeFn::FiberJoin => "dovy_rt_fiber_join",
+            RuntimeFn::Sleep => "dovy_rt_sleep",
         }
     }
 
@@ -618,6 +630,9 @@ impl RuntimeFn {
             RuntimeFn::HashF64 => (&[F64], Some(I64)),
             RuntimeFn::WeakRetain | RuntimeFn::WeakRelease => (&[Ptr], None),
             RuntimeFn::WeakLoad => (&[Ptr], Some(Ptr)),
+            RuntimeFn::FiberStart => (&[Ptr, Ptr], Some(Ptr)),
+            RuntimeFn::FiberWait | RuntimeFn::FiberJoin => (&[Ptr], None),
+            RuntimeFn::Sleep => (&[I64], None),
         }
     }
 }

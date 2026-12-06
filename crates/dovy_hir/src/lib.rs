@@ -72,6 +72,10 @@ pub struct Hir {
     pub map: Option<AdtId>,
     /// `Set<T>` from the prelude.
     pub set: Option<AdtId>,
+    /// `Task<T>`, which `async` makes, and `Duration`, which duration
+    /// literals make.
+    pub task: Option<AdtId>,
+    pub duration: Option<AdtId>,
     /// The index of the prelude among the files.
     pub prelude_file: usize,
     /// The prelude's `Eq` and `Hash`, which values, enums, strings and
@@ -767,6 +771,10 @@ pub enum ExprKind {
         captures: Vec<LocalId>,
         locals: (u32, u32),
     },
+    /// `async { ... }`: the lambda the new fiber runs; a `Task<T>`.
+    Async(ExprId),
+    /// `await task`.
+    Await(ExprId),
     /// Calling a value of a function type.
     CallValue {
         callee: ExprId,

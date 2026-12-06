@@ -472,6 +472,98 @@ impl<'a> BodyCk<'a> {
         self.alloc(ExprKind::Lambda { params, body, captures: frame.captures, locals: (start, end) }, ty, range)
     }
 
+    /// `async { ... }`: a fiber running the block, as a `Task<T>`.
+    fn async_expr(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
+        let range = node.text_range();
+        let (Some(block), Some(task)) = (child(node, BLOCK), self.cx.hir.task) else { return self.error_expr(range) };
+        let want = expect.hint().and_then(|t| match self.cx.hir.adt_of(t) {
+            Some((a, args)) if a == task => Some(args[0]),
+            _ => None,
+        });
+        let lambda_expect = match want {
+            Some(t) => {
+                let f = self.cx.hir.fn_(Vec::new(), t);
+                Expect::Ty(f)
+            }
+            None => Expect::Infer,
+        };
+        let f = self.lambda(&block, lambda_expect);
+        if let ExprKind::Lambda { captures, .. } = self.kind(f) {
+            let vars: Vec<String> = captures
+                .iter()
+                .filter(|c| self.body.locals[c.0 as usize].boxed)
+                .map(|c| self.body.locals[c.0 as usize].name.clone())
+                .collect();
+            for v in vars {
+                self.error_help(
+                    range,
+                    format!("an `async` block cannot capture the `var` `{v}`: two fibers would change it at once"),
+                    format!("copy it into a `let` first: `let {v}Now = {v}`"),
+                );
+            }
+        }
+        let ret = match self.cx.hir.fn_of(self.ty(f)) {
+            Some((_, r)) => r,
+            None => return self.error_expr(range),
+        };
+        let ty = self.cx.hir.app(task, vec![ret]);
+        self.alloc(ExprKind::Async(f), ty, range)
+    }
+
+    /// `await task`: waits for the task and gives its result.
+    fn await_expr(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
+        let range = node.text_range();
+        let Some(inner) = node.children().next() else { return self.error_expr(range) };
+        let hint = match (expect.hint(), self.cx.hir.task) {
+            (Some(t), Some(task)) => Expect::Hint(self.cx.hir.app(task, vec![t])),
+            _ => Expect::Infer,
+        };
+        let e = self.expr(&inner, hint);
+        let ty = self.ty(e);
+        match self.cx.hir.adt_of(ty) {
+            Some((a, args)) if Some(a) == self.cx.hir.task => {
+                let t = args[0];
+                self.alloc(ExprKind::Await(e), t, range)
+            }
+            _ => {
+                if ty != Ty::Error {
+                    let shown = self.show(ty);
+                    self.error_help(
+                        inner.text_range(),
+                        format!("`await` waits for a `Task`, not a value of type `{shown}`"),
+                        "start one with `async { ... }`",
+                    );
+                }
+                self.error_expr(range)
+            }
+        }
+    }
+
+    /// `250ms`: a `Duration`.
+    fn duration(&mut self, node: &SyntaxNode, range: TextRange) -> ExprId {
+        let text = node.text().to_string();
+        let split = text.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(text.len());
+        let (digits, unit) = text.split_at(split);
+        let scale: i128 = match unit {
+            "ns" => 1,
+            "us" => 1_000,
+            "ms" => 1_000_000,
+            "s" => 1_000_000_000,
+            "min" => 60_000_000_000,
+            "h" => 3_600_000_000_000,
+            "d" => 86_400_000_000_000,
+            _ => 0,
+        };
+        let Some(adt) = self.cx.hir.duration else { return self.error_expr(range) };
+        let nanos = digits.replace('_', "").parse::<i128>().ok().map(|v| v * scale).filter(|v| *v <= i64::MAX as i128);
+        let Some(nanos) = nanos.filter(|_| scale > 0) else {
+            self.error(range, "this duration does not fit in 64-bit nanoseconds (about 292 years)");
+            return self.error_expr(range);
+        };
+        let lit = self.alloc(ExprKind::Lit(Lit::Int(nanos)), Ty::Int(IntTy::I64), range);
+        self.alloc(ExprKind::New { adt, fields: vec![lit] }, Ty::Adt(adt), range)
+    }
+
     /// `{ ... }` without `->` is a lambda where a value of a function type
     /// is expected, and a block anywhere else (chapter 3.6).
     fn block_is_lambda(&self, node: &SyntaxNode, expect: Expect) -> bool {
@@ -1542,6 +1634,8 @@ impl<'a> BodyCk<'a> {
             MATCH_EXPR => self.match_expr(node, expect),
             TRY_EXPR => self.try_expr(node),
             FIELD_EXPR => self.field(node, expect),
+            ASYNC_EXPR => self.async_expr(node, expect),
+            AWAIT_EXPR => self.await_expr(node, expect),
             BLOCK if self.block_is_lambda(node, expect) => self.lambda(node, expect),
             BLOCK => self.block(node, expect),
             LAMBDA => self.lambda(node, expect),
@@ -1635,10 +1729,7 @@ impl<'a> BodyCk<'a> {
                 };
                 self.alloc(ExprKind::Lit(Lit::Null), ty, range)
             }
-            DURATION => {
-                self.not_yet(range, "a duration literal");
-                self.error_expr(range)
-            }
+            DURATION => self.duration(node, range),
             _ => self.error_expr(range),
         }
     }

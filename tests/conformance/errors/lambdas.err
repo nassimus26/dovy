@@ -47,4 +47,18 @@ error: this call does not take a trailing lambda
    |
 19 |     print(1) { it }
    |              ^^^^^^
-error: could not compile `lambdas`: 9 errors
+error: an `async` block cannot capture the `var` `count`: two fibers would change it at once
+  --> lambdas.dovy:24:13
+   |
+24 |     let t = async { count + 1 }
+   |             ^^^^^^^^^^^^^^^^^^^
+   |
+help: copy it into a `let` first: `let countNow = count`
+error: `await` waits for a `Task`, not a value of type `Int`
+  --> lambdas.dovy:25:24
+   |
+25 |     let n: Int = await 5
+   |                        ^
+   |
+help: start one with `async { ... }`
+error: could not compile `lambdas`: 11 errors

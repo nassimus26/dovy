@@ -440,3 +440,14 @@ pub value Set<T: Hash>(map: Map<T, Bool> = Map()) {
     // The elements, in insertion order.
     pub get elements: List<T> = map.keys
 }
+
+// A fiber started by `async { ... }` (chapter 11.2). `await` gives its
+// result. A task belongs to the block that started it, which waits for it
+// at its end.
+pub class Task<T>()
+
+// An exact length of time (chapter 17.6), written `250ms`, `5s`, `2min`.
+pub value Duration(pub nanos: Int)
+
+// Parks the current fiber for `duration`; other fibers run meanwhile.
+pub fun sleep(duration: Duration): Unit = intrinsic()

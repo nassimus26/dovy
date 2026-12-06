@@ -18,3 +18,9 @@ fun main() {
     block()
     print(1) { it }
 }
+
+fun tasks() {
+    var count = 0
+    let t = async { count + 1 }
+    let n: Int = await 5
+}
