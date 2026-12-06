@@ -1,0 +1,24 @@
+Dovy specification and documentation
+Copyright (c) 2026 Nassim MOUALEK
+
+The Dovy specification and documentation (SPEC.md, everything under spec/,
+and everything under docs/ when it exists) are licensed under the Creative
+Commons Attribution-NonCommercial-ShareAlike 4.0 International licence
+(CC BY-NC-SA 4.0):
+
+    https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode
+
+The licence lets anyone read, copy, translate and adapt these texts for
+non-commercial purposes, with attribution and under the same licence.
+
+Commercial use of these texts, in whole or in part, including adapted or
+translated versions (for example in a paid book, e-book, course, training,
+video or certification), needs a separate commercial licence from the
+copyright holder. Its terms are in COMMERCIAL-LICENSE.md.
+
+The Dovy compiler, runtime, standard library and tools are not covered by
+this licence: they are licensed under the MIT License or the Apache License,
+Version 2.0, at your option (LICENSE-MIT, LICENSE-APACHE). Code examples in
+the specification may be used in your own programs under those code
+licences; reproducing them as part of the documentation text is covered by
+this licence.

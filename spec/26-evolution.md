@@ -49,10 +49,13 @@ From 1.0:
 
 ## 26.7 Licence
 
-Everything in the Dovy repository is licensed under **either the MIT License or the Apache License 2.0, at the user's choice**: the compiler, the runtime, the standard library, the compatibility libraries, `dovy migrate` and the other tools, and this specification. The copyright holder is Nassim MOUALEK. The texts are in `LICENSE-MIT` and `LICENSE-APACHE`, and the attribution notice required by the Apache licence is in `NOTICE`.
+The copyright holder is Nassim MOUALEK. The repository has two licences:
+
+- **Code: either the MIT License or the Apache License 2.0, at the user's choice.** This covers the compiler, the runtime, the standard library, the compatibility libraries, `dovy migrate` and the other tools. The texts are in `LICENSE-MIT` and `LICENSE-APACHE`, and the attribution notice required by the Apache licence is in `NOTICE`.
+- **Specification and documentation: CC BY-NC-SA 4.0** (`LICENSE-DOCS`). This covers `SPEC.md`, `spec/` and `docs/`. They are free to read, share, translate and adapt for non-commercial use, with attribution and under the same licence. Commercial use of these texts, such as a paid book, course, training or certification that reproduces or adapts them, needs a commercial licence with a 10% royalty (`COMMERCIAL-LICENSE.md`). Original material about the language that does not reproduce these texts needs no licence. Code examples in the specification may be used in programs under the code licence.
 
 **Attribution.** The standard notice requirements of both licences apply: the copyright notice and the licence text are kept in copies and substantial portions of Dovy, and under the Apache licence the `NOTICE` file is kept as well.
 
 The migration tool is not separated or licensed differently, including when it runs as a hosted or self-hosted service ([chapter 16](16-migration.md#1611-the-migration-service)).
 
-Contributions are accepted under the same dual licence, with a Developer Certificate of Origin sign-off and no copyright assignment.
+Contributions are accepted with a Developer Certificate of Origin sign-off and no copyright assignment: code under the code licence, and specification or documentation text under CC BY-NC-SA 4.0 together with a grant to the copyright holder to also license that text commercially ([CONTRIBUTING.md](../CONTRIBUTING.md#licence-of-contributions)).

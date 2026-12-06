@@ -236,11 +236,17 @@ Besides running `dovy migrate` locally, projects can be migrated through a hoste
 
 Copyright (c) 2026 Nassim MOUALEK.
 
-Dovy is licensed under either of
+The Dovy compiler, runtime, standard library and tools are licensed under either of
 
 - the MIT License ([LICENSE-MIT](LICENSE-MIT)), or
 - the Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)),
 
 at your option. The copyright and licence notices, and the [NOTICE](NOTICE) file for the Apache licence, must be kept as those licences require.
 
-Unless you state otherwise, any contribution you submit is licensed as above, without any additional terms.
+The specification and documentation ([SPEC.md](SPEC.md), [`spec/`](spec/), and `docs/` when it exists) are licensed under [CC BY-NC-SA 4.0](LICENSE-DOCS): free to read, share, translate and adapt for non-commercial use. A paid book, course, training or certification that reproduces or adapts them needs a [commercial licence](COMMERCIAL-LICENSE.md) (10% royalty). Writing your own original material about Dovy needs no licence.
+
+Contributions are accepted on the terms in [CONTRIBUTING.md](CONTRIBUTING.md#licence-of-contributions).
+
+<p align="center">
+  <img alt="Dovy app icon" src="assets/logo/dovy-app-icon-gradient-512.png" width="128">
+</p>
