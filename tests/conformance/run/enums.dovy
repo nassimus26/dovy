@@ -7,7 +7,7 @@ enum Shape {
     Rect(width: f64, height: f64)
     Empty
 
-    pub get area = match self {
+    pub get area: f64 = match self {
         Circle(r)  -> 3.0 * r * r
         Rect(w, h) -> w * h
         Empty      -> 0.0

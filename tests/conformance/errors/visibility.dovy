@@ -17,6 +17,9 @@ class Account(id: Int, pub(read) var balance: Int) {
     static fun audit() = 0
 }
 
+// A `pub` declaration spells out its types.
+pub fun answer() = 42
+
 pub(read) value Email(raw: String) {
     pub static fun parse(text: String): Email? = if text.count > 2 then Email(text) else null
 }
