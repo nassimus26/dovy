@@ -25,7 +25,7 @@ The principle is **Locked**: flat, inline value types, and memory managed by opt
 
 Copying a value is a semantic copy. The compiler avoids the physical copy wherever it can:
 
-- A value passed to a function that only reads it is passed by reference.
+- A value argument is passed as a pointer to the caller's storage when that storage cannot change during the call; otherwise it is copied. Either way the function sees its own unchanging copy ([3.4](03-bindings-and-functions.md#how-arguments-are-passed-locked)).
 - A value returned from a function is constructed directly in the caller's storage.
 - The last use of a value is a move, not a copy.
 - Collections and strings share their buffer until one copy is mutated. Mutating a collection whose buffer is not shared updates it in place.
