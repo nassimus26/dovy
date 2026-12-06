@@ -2,13 +2,14 @@
 
 [Back to the index](../SPEC.md)
 
-Everything in this chapter is **Locked**. Sections 14.7 to 14.9 describe work scheduled after the first release.
+Everything in this chapter is **Locked**. Section 14.8 is the only research topic; everything else is part of 1.0. The performance targets these features must meet, and the benchmark gates that check them on every release, are in [chapter 27](27-performance.md).
 
 ## 14.1 Goals
 
 - Mathematical code should read like the mathematics.
 - Existing scientific and machine-learning libraries must be usable from the first release, with their own operators and slicing.
 - Plain loops over numbers must be fast, so that code does not have to be bent into library calls to perform, as it does in interpreted languages.
+- Dovy must be the fastest practical language for mathematics and AI: vectors, tensors, GPU kernels and automatic differentiation are native, readable and first class, and existing GPU and ML libraries run through it at their full speed.
 
 ## 14.2 Operator overloading
 
@@ -89,7 +90,7 @@ An index list in brackets is passed to `Index.get` as a tuple. Each element may 
 | `Rational` | `math` | Exact fractions |
 | `Complex<T>` | `math` | Complex numbers over `f32` or `f64` |
 | `Array<T, N>` | Built in | Fixed-size inline array |
-| `Simd<T, N>` | `math.simd` | Explicit vector registers |
+| `Simd<T, N>`, `Mask<N>` | `math.simd` | Portable vector registers, stable from the first release; [27.5](27-performance.md#275-simd-portable-vectors-first-class-from-the-first-release) |
 | `Tensor<T>` | `tensor` | N-dimensional arrays; 14.7 |
 
 - `math` provides the usual functions (`sqrt`, `exp`, `log`, trigonometry, `gamma`, `erf`), constants (`PI`, `E`, `TAU`) and their Unicode aliases (`π`, `τ`).
@@ -142,9 +143,25 @@ loss.backward()
 
 Details of the bridge are in [chapter 15](15-interop.md).
 
-## 14.7 Native tensors *(after the first release)*
+## 14.7 Native tensors
 
-`Tensor<T>` is a value type with copy-on-write storage, strided views, broadcasting and the operators above. It calls BLAS and LAPACK for linear algebra and shares memory with NumPy and PyTorch. It lets numeric code run without an embedded interpreter where deployment size and startup time matter.
+`Tensor<T>` is part of 1.0. It is a value type with copy-on-write storage, strided views, broadcasting and the operators above, and it lives on a device: the CPU or a GPU.
+
+```kotlin dovy
+import tensor.{Tensor}
+import gpu.{Device}
+
+let gpu = Device.best()?
+let x = Tensor.randn([64, 784], on = gpu)
+let w = Tensor.randn([784, 10], on = gpu)
+let y = (x @ w).softmax(axis = 1)                // vendor matmul, then one fused kernel
+```
+
+- Chains of element-wise operations and reductions are fused into one loop or one GPU kernel, with no temporaries.
+- Matrix products, convolutions and attention call the fastest library for the device: an optimized BLAS on the CPU, cuBLAS and cuDNN, rocBLAS and MIOpen, Metal Performance Shaders, oneDNN.
+- Tensors share memory with NumPy and PyTorch through the buffer protocol and DLPack, on the CPU and the GPU.
+
+Details are in [27.6](27-performance.md#276-tensors).
 
 ## 14.8 Shapes in types *(research)*
 
@@ -152,11 +169,13 @@ Details of the bridge are in [chapter 15](15-interop.md).
 fun forward(x: Tensor<f32, [B, 784]>, w: Tensor<f32, [784, 10]>): Tensor<f32, [B, 10]> = x @ w
 ```
 
-With shapes as compile-time parameters, a mismatched matrix product is a compile error instead of a failure an hour into training. The design is open; it must not make simple code harder to write.
+With shapes as compile-time parameters, a mismatched matrix product is a compile error instead of a failure an hour into training. The design is open; it must not make simple code harder to write. Until it is settled, shapes are checked at run time when a tensor operation starts, and the compiler checks them already wherever they are constants.
 
-## 14.9 Automatic differentiation and accelerators *(research)*
+## 14.9 GPU kernels and automatic differentiation
 
-- `@Differentiable` on a function asks the compiler to generate its derivative as a source transformation.
-- A GPU backend through MLIR compiles tensor code to CUDA, Metal and other accelerators.
+Both are part of 1.0.
 
-Until these exist, training goes through PyTorch as in 14.6, and Dovy's contribution is everything around the model: data loading, preprocessing, serving and orchestration, at native speed.
+- **GPU kernels.** A function marked `@Kernel` is written in ordinary Dovy and compiled for CUDA, ROCm, Metal, Vulkan and WebGPU by the same compiler. Existing GPU libraries are bound through the C interop and their device buffers are used directly. See [27.7](27-performance.md#277-gpu-programming).
+- **Automatic differentiation.** `@Differentiable` on a function makes the compiler generate its derivative as a source transformation, optimized with the rest of the code. `grad`, `valueAndGrad`, `vjp` and `jvp` are in `math.diff`, and the `ml` package provides layers, optimizers and training on top. See [27.8](27-performance.md#278-automatic-differentiation).
+
+PyTorch and other frameworks remain usable through 14.6, for existing models and checkpoints; they are not required to train or serve a model.

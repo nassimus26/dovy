@@ -2,7 +2,7 @@
 
 [Back to the index](../SPEC.md)
 
-These estimates are made with the whole specification in view, including the built-in conveniences of chapter 24, the native standard library of chapter 17, every tier-1 target and the migration tools. They are estimates, not commitments.
+These estimates are made with the whole specification in view, including the native AI stack and benchmark gates of chapter 27, the built-in conveniences of chapter 24, the native standard library of chapter 17, every tier-1 target and the migration tools. They are estimates, not commitments.
 
 ## Assumptions
 
@@ -19,17 +19,18 @@ These estimates are made with the whole specification in view, including the bui
 |---|---|---|---|---|
 | 0. Foundation | 1 month | 2 weeks | Specification locked (Draft 0.3, done); repository, continuous integration on macOS, Linux and Windows; lexer and parser for the whole grammar; "hello world" through Cranelift | A native binary produced by `dovy build` prints a line on all three operating systems |
 | 1. Core language | 10 to 14 months | 5 to 7 months | Type checker for the whole language, Cranelift backend, reference counting with its optimizations, fibers and the scheduler, debugger, packages, `dovy test`, formatter, C interop | The conformance suite for chapters 1 to 13 and 25 passes on every native tier-1 target, and a program can be stepped through in an editor |
-| 2. Services | 6 to 9 months | 3 to 4 months | LLVM backend and release builds; standard library for services (chapter 17); built-in conveniences (chapter 24); Python interop; language server | The web service of the tour runs from one binary, starts in under 10 ms, and passes its tests in both build modes |
+| 2. Services | 7 to 10 months | 3.5 to 4.5 months | LLVM backend and release builds with PGO; portable `Simd`; the benchmark suite and its gates (chapter 27); `io_uring` I/O; standard library for services (chapter 17); built-in conveniences (chapter 24); Python interop; language server | The web service of the tour runs from one binary, starts in under 10 ms, and passes its tests in both build modes, and the scalar, numeric, SIMD and web targets of chapter 27 are met |
 | 3. Migration demo | 6 to 9 months | 3 to 4 months | `dovy migrate` for one source language on a real web service of 20,000 to 50,000 lines, with its framework mapped | The migrated service passes its original tests, and a benchmark of memory, startup and throughput against the original is published |
-| 4. Usable 0.x | 16 to 22 months | 8 to 11 months | WebAssembly targets (`wasm32-wasi`, `wasm32-web`); package registry; migration from the second source language; Rust and Java interop; native tensors; stable APIs; security review of the runtime and of `crypto` | Outside teams ship services on it, and the same package builds for every tier-1 target |
-| 5. 1.0 | 10 to 14 months | 5 to 7 months | Migration from the third source language; C++ bindings; mobile library targets; complete conformance suite; documentation and a book; long-term-support release | The stability guarantee of chapter 26 begins |
+| 4. Usable 0.x | 20 to 27 months | 10 to 13.5 months | WebAssembly targets (`wasm32-wasi`, `wasm32-web`); package registry; migration from the second source language; Rust and Java interop; native tensors with fusion and CPU linear algebra; the `gpu` package with `@Kernel` for CUDA and Metal and bindings to the vendor libraries; stable APIs; security review of the runtime and of `crypto` | Outside teams ship services on it, and the same package builds for every tier-1 target |
+| 5. 1.0 | 12 to 17 months | 6 to 8.5 months | `@Kernel` for Vulkan, WebGPU and ROCm; automatic differentiation and the `ml` package; GPU, training and inference targets met; migration from the third source language; C++ bindings; mobile library targets; complete conformance suite; documentation and a book; long-term-support release | The stability guarantee of chapter 26 begins |
 
 | Milestone | Solo | Team |
 |---|---|---|
 | First native binary | 1 month | 2 weeks |
-| A real web service on Dovy | about 1.5 to 2 years | about 9 to 12 months |
-| Public migration demo | about 2 to 2.75 years | about 1 to 1.5 years |
-| 1.0 | about 4 to 5.75 years | about 2 to 3 years |
+| A real web service on Dovy, at its performance targets | about 1.5 to 2 years | about 9 to 12 months |
+| Public migration demo | about 2 to 3 years | about 1 to 1.5 years |
+| Native tensors and GPU kernels | about 3.75 to 5 years | about 1.75 to 2.5 years |
+| 1.0 | about 4.75 to 6.5 years | about 2.25 to 3.25 years |
 
 For comparison, the languages that reached a stable release in this space each took several years with teams larger than four. The solo estimate is realistic only because the scope is fixed by this specification and the work is ordered so that each phase ends in something usable.
 
@@ -50,14 +51,15 @@ Each step ends with conformance tests that run in both build modes once the seco
 
 ## Phase 2 in order
 
-1. LLVM backend and release builds; differential testing against Cranelift.
-2. Native standard library core: Unicode, regex, numbers, date and time, I/O, networking.
-3. TLS over the audited cryptography library; HTTP/1.1 and HTTP/2, then HTTP/3.
-4. Data formats, validation, configuration, dependency injection.
-5. Controllers, typed clients, checked SQL, migrations, repositories.
-6. Caching, scheduling, resilience, observability, events.
-7. Python interop.
-8. Language server.
+1. LLVM backend and release builds; differential testing against Cranelift; PGO and the `--explain` report.
+2. `Simd<T, N>` and the benchmark suite with its gates, running on every merge from here on.
+3. Native standard library core: Unicode, regex, numbers, date and time, I/O, networking.
+4. TLS over the audited cryptography library; HTTP/1.1 and HTTP/2, then HTTP/3.
+5. Data formats, validation, configuration, dependency injection.
+6. Controllers, typed clients, checked SQL, migrations, repositories.
+7. Caching, scheduling, resilience, observability, events.
+8. Python interop.
+9. Language server.
 
 ## Main risks
 
@@ -68,10 +70,12 @@ Each step ends with conformance tests that run in both build modes once the seco
 | 3 | Migration fidelity for frameworks built on runtime reflection | Interop first, then mapped frameworks, one at a time |
 | 4 | The per-object lock of `shared class` allows deadlock ([Q4](open-questions.md)) | Deadlock detection in the runtime and the test scheduler; lock-free types in `sync` |
 | 5 | Scope: the full feature list is several years of work | Each phase ends in something that can be shown; later phases are cut before earlier ones are diluted |
-| 6 | Performance claims not holding | Publish benchmarks from Phase 2 onward against the main compiled, virtual-machine and interpreted alternatives, including the unfavourable results |
+| 6 | Performance targets not met | They are release gates (chapter 27): the suite runs on every merge from Phase 2, a regression is fixed before more work lands, and results are published with the losses |
 | 7 | An existing, well-funded language in the same space | The differentiator is verified automatic migration; Phase 3 exists to prove it early |
 | 8 | Chapter 24 and the native standard library are as large as the compiler | They are written in Dovy, so they also test the language; Phase 2 ships the minimum a service needs and the rest follows in Phase 4 |
+| 9 | GPU vendors differ and move fast | Heavy operations call the vendor libraries; one kernel language compiled through LLVM; CUDA and Metal first, Vulkan, WebGPU and ROCm next |
+| 10 | Automatic differentiation across control flow and mutation is hard to get right | A transform on the MIR with derivatives checked against finite differences on every operation in the conformance suite; `@Derivative` for the cases it handles badly |
 
 ## What is not scheduled
 
-A native automatic-differentiation and GPU stack, shapes in tensor types, self-hosting and a browser-side UI framework are research or post-1.0 topics. They are described where relevant so the language does not close the door on them.
+Shapes in tensor types, self-hosting and a browser-side UI framework are research or post-1.0 topics. They are described where relevant so the language does not close the door on them.

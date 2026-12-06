@@ -2,7 +2,7 @@
 
 Draft 0.3, 2026-12-06
 
-Dovy is a statically typed, compiled, general-purpose language. It aims to be as readable as Kotlin or Swift, to run close to the speed of Rust with predictable memory use, to build fast, and to take existing Java, Python and PHP projects with it through automatic, verified migration.
+Dovy is a statically typed, compiled, general-purpose language. It aims to be as readable as Kotlin or Swift, to be the fastest practical language for AI, mathematics and web services with predictable memory use, to build fast, and to take existing Java, Python and PHP projects with it through automatic, verified migration.
 
 This file is the entry point. The specification is split into chapters under [`spec/`](spec/).
 
@@ -18,7 +18,7 @@ None of the code in this specification has been compiled: there is no compiler y
 
 | Document | Covers |
 |---|---|
-| [Design foundations](spec/design-foundations.md) | The 41 decisions that shape everything else, each with its alternatives and reasons: no virtual machine, memory management, type system, concurrency, targets |
+| [Design foundations](spec/design-foundations.md) | The 42 decisions that shape everything else, each with its alternatives and reasons: no virtual machine, memory management, type system, concurrency, targets |
 | [A tour of Dovy](spec/00-tour.md) | The language in fifteen minutes |
 
 ### The language
@@ -38,7 +38,7 @@ None of the code in this specification has been compiled: there is no compiler y
 | 11 | [Concurrency](spec/11-concurrency.md) | Fibers, `async`/`await`, structured concurrency, `shared class`, channels |
 | 12 | [Modules, packages and projects](spec/12-modules-and-packages.md) | Packages, imports, `dovy.toml`, dependencies, features, editions, profiles |
 | 13 | [Annotations and compile-time code](spec/13-annotations-and-comptime.md) | Annotations, `const`, compile-time reflection, `@Derive` |
-| 14 | [Numerics, mathematics and AI](spec/14-numerics-and-ai.md) | Operator overloading, slicing, numeric types, NumPy and PyTorch, tensors |
+| 14 | [Numerics, mathematics and AI](spec/14-numerics-and-ai.md) | Operator overloading, slicing, numeric types, SIMD, NumPy and PyTorch, tensors, GPU kernels, automatic differentiation |
 
 ### The ecosystem
 
@@ -62,6 +62,7 @@ None of the code in this specification has been compiled: there is no compiler y
 | | [Settled questions](spec/open-questions.md) | The questions settled in Draft 0.3, with the options that were weighed |
 | 25 | [Semantic rules and conformance](spec/25-semantics.md) | Name resolution, subtyping, inference, evaluation and initialization order, concurrent memory model, undefined behaviour in `unsafe`, C layout, floating point, the conformance suite |
 | 26 | [Versions, evolution and governance](spec/26-evolution.md) | Release cadence, stability guarantee, deprecation, design proposals, security process, licence |
+| 27 | [Performance goals and benchmark gates](spec/27-performance.md) | Normative targets for AI, mathematics and web, the release backend, SIMD, tensors, GPU, automatic differentiation, zero-copy I/O, benchmark gates on every release |
 | | [Roadmap](spec/roadmap.md) | Phases, effort estimates, deliverables, risks |
 | | [Decision log](spec/decisions.md) | What was decided, and when |
 
@@ -70,7 +71,7 @@ None of the code in this specification has been compiled: there is no compiler y
 In priority order:
 
 1. **Readable and concise.** Code should say what it does with the fewest tokens that stay obvious to a reader six months later.
-2. **Native performance with predictable memory.** Compiled ahead of time to machine code, with no virtual machine and no bytecode. No JIT warm-up, no tracing garbage collector pauses, flat data layout.
+2. **The fastest practical choice for AI, mathematics and the web.** Compiled ahead of time to machine code, with no virtual machine and no bytecode. No JIT warm-up, no tracing garbage collector pauses, flat data layout. Portable SIMD, tensors, GPU kernels and automatic differentiation are native, and vendor GPU and ML libraries run at full speed. This goal is normative: if Dovy is not faster than the established languages of these domains, it has failed, and a missed target blocks a release ([chapter 27](spec/27-performance.md)).
 3. **Runs everywhere that matters.** Native binaries for macOS, Linux and Windows, and WebAssembly for browsers and edge platforms, cross-compiled from any machine.
 4. **Fast builds.** A dev build after a one-function change should take under a second on a 100k-line project.
 5. **Debuggable from day one.** Breakpoints, stepping, value inspection and fiber-aware stack traces are part of the first release.
@@ -80,17 +81,22 @@ In priority order:
 
 ### Performance targets
 
-These are targets. Nothing has been measured.
+These targets are normative and are checked by the benchmark gates of [chapter 27](spec/27-performance.md) on every release. Nothing has been measured yet. "Reference" means the fastest widely used C, C++ or Rust implementation; "managed stacks" means the most used virtual-machine and interpreted languages of the domain in their best production configuration.
 
 | Metric | Target |
 |---|---|
-| Release-build CPU-bound code | Within 1.3x of equivalent Rust |
-| Numeric code over value types | Parity with Rust |
-| Memory against the same program on the JVM | 2x to 5x lower |
+| Release-build scalar code | Within 1.1x of reference (geometric mean); no benchmark worse than 1.5x |
+| Numeric loops, SIMD, auto-vectorized loops | Parity with reference (within 1.05x) |
+| CPU tensor operations | At least 95% of the fastest BLAS-based library; fused element-wise chains at least 2x faster than eager libraries |
+| GPU matrix products, convolutions, attention | At least 95% of the vendor libraries; `@Kernel` code within 1.15x of hand-written CUDA or Metal |
+| Training and inference | Step time at least equal to the leading frameworks; lower inference latency than their eager mode |
+| Web throughput | Within 10% of the fastest C, C++ or Rust frameworks; at least 3x managed stacks |
+| Web p99 latency | At most a third of managed stacks |
+| Memory against managed stacks | 2x to 5x lower |
 | Startup of a web service | Under 10 ms |
 | Dev-build incremental rebuild | Under 1 s |
 
-Dovy will not match Rust everywhere. Reference counting, bounds checks and overflow checks have a cost that Rust's ownership model avoids. The claim is "close to Rust, far easier to write", and the benchmarks published from Phase 2 onward must show the real gap.
+Reference counting, bounds checks and overflow checks would cost speed if they ran in hot loops; [chapter 27](spec/27-performance.md#274-checks-that-cost-nothing-in-hot-loops) requires the compiler to remove them there and to report any that remain.
 
 ## Design rules
 
@@ -117,10 +123,11 @@ Dovy will not match Rust everywhere. Reference counting, bounds checks and overf
 | Tooling | Go, Cargo | One `dovy` command, one static binary |
 | Ergonomics | Kotlin, Swift | Interpolation, named and default arguments, lambdas with `it` |
 | Fault tolerance | Erlang | Supervisors, as a library |
+| Accelerators and gradients | Julia, Swift, CUDA | Portable `Simd`, `@Kernel` for every GPU vendor, `@Differentiable` as a compiler transform |
 
 ## Out of scope for 1.0
 
-- A native automatic-differentiation and GPU stack. AI training goes through interop with existing frameworks first.
+- Tensor shapes in types ([14.8](spec/14-numerics-and-ai.md#148-shapes-in-types-research)). Shapes are checked at run time, and at compile time where they are constants.
 - Full C++ interop. A practical subset comes after 1.0.
 - Runtime reflection. Compile-time reflection replaces it.
 - User-defined operator symbols and syntax macros.

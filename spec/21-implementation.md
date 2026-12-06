@@ -91,7 +91,7 @@ The internal calling convention and layouts are not stable. The stable boundarie
 
 - **Scheduler.** Work-stealing, with one carrier thread per core and one run queue per thread.
 - **Fiber stacks.** Each fiber gets a reserved virtual stack with a guard page; physical memory is committed as it is used ([Q8](open-questions.md)).
-- **I/O.** `kqueue` on macOS and `epoll` on Linux first, then `io_uring` and Windows IOCP.
+- **I/O.** `io_uring` on Linux with `epoll` as the fallback for older kernels, `kqueue` on macOS, IOCP on Windows. Buffers are reference-counted `Bytes` slices, so data is not copied between the kernel, the parser and the handler ([27.10](27-performance.md#2710-web-and-io)).
 - **Preemption.** Fibers yield at I/O, at `await`, at lock and channel operations, and at a check on loop back-edges.
 - **Timers.** A hierarchical timer wheel per thread.
 - **Foreign calls.** On the carrier thread's own stack, with a replacement carrier started when a call runs long.

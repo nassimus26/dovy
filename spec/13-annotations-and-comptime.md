@@ -51,7 +51,9 @@ fun getCustomer(id: Int): Customer? = repo.find(id)
 | `@Export`, `@Export("name")` | Functions, types | Expose to C or Python, optionally under another name; [chapter 15](15-interop.md) |
 | `@Convention(C)` | Function types | Use the C calling convention |
 | `@Serial`, `@Ignore("reason")` | Tests | Run alone; skip. [Chapter 19](19-testing.md) |
-| `@Differentiable` | Functions | Reserved; [chapter 14](14-numerics-and-ai.md) |
+| `@Differentiable`, `@Derivative(of = f)`, `@Checkpoint` | Functions; calls | Automatic differentiation; [chapter 27](27-performance.md#278-automatic-differentiation) |
+| `@Kernel` | Functions | Compile for GPUs; [chapter 27](27-performance.md#277-gpu-programming) |
+| `@Hot` | Functions | Report every remaining check, count and allocation in its loops; [chapter 27](27-performance.md#274-checks-that-cost-nothing-in-hot-loops) |
 
 ## 13.3 Declaring an annotation
 

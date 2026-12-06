@@ -78,7 +78,7 @@ Every foundation is **Locked**. Those that were Proposed were settled on their r
 |---|---|---|---|---|---|
 | F37 | Foreign code | The C ABI is the hub. Interpreted languages are embedded in-process; compiled and managed languages reach Dovy through generated bridges. The languages covered are listed in [chapter 15](15-interop.md) | Run on another language's virtual machine or interpreter to reuse its libraries directly | Running on a host VM would give up F1. Bridges keep libraries reachable while the native ecosystem grows | Locked |
 | F38 | Adoption path | Automatic, test-verified migration from existing languages (listed in [chapter 16](16-migration.md)), with compatibility libraries that preserve behaviour and are refined away over time | Manual porting; source-compatible dialects | Nobody rewrites a working system by hand for a new language. Proof by the project's own tests is what makes the result trustworthy | Locked |
-| F39 | AI workloads | Through interop with existing AI libraries first; native tensors next; automatic differentiation and accelerators later | Build a native AI stack before anything else | Established AI frameworks and CUDA cannot be matched in the first years. Interop makes Dovy useful for AI immediately | Locked |
+| F39 | AI workloads | Native and first class in 1.0: portable `Simd`, `Tensor` on CPU and GPU with fusion, `@Kernel` for CUDA, ROCm, Metal, Vulkan and WebGPU, `@Differentiable`, and direct bindings to vendor GPU and ML libraries; existing frameworks stay usable through interop | Interop with existing frameworks only, and a native stack after 1.0 | AI is a lead domain and Dovy must be the fastest practical choice for it. A language that has to call into another runtime to train or run a model cannot beat that runtime; one that compiles the model, its kernels and its gradients together, and calls vendor libraries directly, can | Locked |
 
 ## 8. Project
 
@@ -86,6 +86,7 @@ Every foundation is **Locked**. Those that were Proposed were settled on their r
 |---|---|---|---|---|---|
 | F40 | Implementation language | Rust | C++; OCaml; self-hosting from the start | The best compiler-building libraries (Cranelift, LLVM bindings, incremental query engines), memory safety, and the owner's experience | Locked |
 | F41 | Licence | Dual licence: MIT or Apache-2.0, at the user's choice, with their standard notice requirements. One repository and one licence for everything, the migration tool included | Apache-2.0 alone; MIT alone; copyleft; source-available | MIT is the simplest for adopters; Apache-2.0 adds a patent grant that companies' lawyers ask for; offering both removes every objection. Keeping the standard notice requirements preserves attribution to Dovy and its author | Locked |
+| F42 | Performance as a release gate | Normative per-domain targets for AI, mathematics and web against the fastest C, C++ and Rust code and against managed stacks; a benchmark suite on dedicated machines on every merge; a release is blocked by a missed target or a regression over 2% ([chapter 27](27-performance.md)) | Targets as aspirations; benchmarks published occasionally | Speed is half of Dovy's reason to exist. Targets that nothing enforces erode release by release; gates make every regression a bug that is fixed before it ships | Locked |
 
 ## What follows from these
 

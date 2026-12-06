@@ -9,7 +9,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 - **Batteries for services.** A web service with a database, JSON and logging needs no third-party package.
 - **One way.** One HTTP client, one JSON library, one test framework, one logging API.
 - **Fibers everywhere.** Every blocking API parks the fiber. There are no callback or future-based variants.
-- **Small core, versioned extras.** `core` changes only with the language. Larger modules (`http`, `sql`, `tensor`) are versioned packages maintained with it.
+- **Small core, versioned extras.** `core` changes only with the language. Larger modules (`http`, `sql`, `tensor`, `gpu`, `ml`) are versioned packages maintained with it.
 
 ## 17.2 Modules
 
@@ -18,7 +18,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `core` (prelude) | Primitives, `String`, `List`, `Map`, `Set`, `Range`, `Result`, `Error`, core traits, `print`, `require`, `fail` |
 | `collections` | `Deque`, `SortedMap`, `SortedSet`, `PriorityQueue`, `LinkedList`, `BitSet`, `Seq` |
 | `text` | `StringBuilder`, `Regex`, Unicode, formatting, encodings |
-| `math` | Functions, constants, `BigInt`, `Decimal`, `Rational`, `Complex`, `random`, `simd` |
+| `math` | Functions, constants, `BigInt`, `Decimal`, `Rational`, `Complex`, `random`, `simd` (portable vectors, stable from the first release), `diff` (automatic differentiation) |
 | `time` | `Instant`, `Duration`, `Date`, `Time`, `DateTime`, `ZonedDateTime`, `TimeZone`, formatting |
 | `io` | `Reader`, `Writer`, buffering, `stdin`, `stdout`, `stderr` |
 | `fs` | `Path`, `File`, directories, watching, temporary files |
@@ -46,7 +46,9 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `uuid` | UUID versions 4 and 7, parsing and formatting |
 | `i18n` | Message catalogues, plural rules, locale-aware formatting of numbers, dates and money |
 | `template` | Compiled, type-checked text and HTML templates |
-| `tensor` | N-dimensional arrays; after the first release |
+| `tensor` | N-dimensional arrays on CPU and GPU, fusion, linear algebra; [27.6](27-performance.md#276-tensors) |
+| `gpu` | Devices, `@Kernel`, memory, streams, collectives, bindings to vendor GPU libraries; [27.7](27-performance.md#277-gpu-programming) |
+| `ml` | Layers, losses, optimizers, data loading, mixed precision, distributed training, safetensors and ONNX; [27.8](27-performance.md#278-automatic-differentiation) |
 | `ffi` | `Ptr`, C types, Python bridge |
 | `compat.java`, `compat.py`, `compat.php` | Types for migrated code |
 
@@ -173,6 +175,8 @@ The rule: **Dovy writes its own code wherever behaviour must be identical everyw
 | Formatting and parsing | Native | Interpolation specs, numbers, `Decimal`, dates; locale data from CLDR in `i18n` | Same output on every target |
 | Numbers | Native | `BigInt`, `Decimal`, `Rational`, `Complex`, `math` functions, SIMD | Exact, portable results. Elementary functions are correctly rounded where the cost allows and documented where it does not |
 | Linear algebra | Audited binding | BLAS and LAPACK for `tensor` | Decades of tuning that cannot be matched; a portable native fallback exists for WebAssembly |
+| GPU libraries | Audited binding | cuBLAS, cuDNN and NCCL; rocBLAS and MIOpen; Metal Performance Shaders; oneDNN | Vendor-tuned kernels are the fastest code for their hardware; Dovy calls them directly, with no copies |
+| GPU kernels, fusion, autodiff | Native | `@Kernel`, tensor fusion, `math.diff`, `ml` | Compiled by the Dovy compiler, so they are optimized together with the program |
 | Date and time | Native | 17.6 | Same results everywhere; only the clocks are host |
 | Random numbers | Native generators, host entropy | Seeded generators for simulations and tests; `crypto.random` reads the system's secure source | Reproducible sequences need a fixed algorithm; secrets need the operating system |
 | I/O and files | Native over host | `Reader`, `Writer`, buffering, `Path`, `File`, directories, watching | Calls to the operating system or to WASI, integrated with the fiber scheduler |

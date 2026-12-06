@@ -1,0 +1,204 @@
+# 27. Performance goals and benchmark gates
+
+[Back to the index](../SPEC.md)
+
+Everything in this chapter is **Locked** and **normative**. A release that misses a target of this chapter is not a release.
+
+## 27.1 The rule
+
+Dovy's lead domains are AI, mathematics and web services. In each of them, a Dovy program written in the plain, readable style of this specification must run at least as fast as the same program in the fastest widely used language of that domain, and faster than the most used virtual-machine and interpreted languages in their best production configuration. If it does not, the language has failed at its purpose, and the gap is treated as a release-blocking defect, not as a known limitation.
+
+Three consequences shape the rest of the specification:
+
+- **Readable code is the fast code.** The targets are measured on idiomatic programs, not on hand-tuned ones. A feature whose idiomatic use is slow is redesigned until it is not.
+- **No second language for speed.** Hot paths, numeric kernels and GPU kernels are written in Dovy. Vendor-tuned libraries are called directly, at their native speed, with no runtime or interpreter in between.
+- **Measured, not claimed.** Every target below is checked by the benchmark gates of 27.9 on every release, and the results are published, including the losses.
+
+## 27.2 Targets
+
+"Reference" means the fastest widely used implementation of the same benchmark program in C, C++ or Rust, compiled with the best stable compiler and flags. "Managed stacks" means the most used virtual-machine and interpreted languages of the domain, run in their best production configuration: latest stable runtime, tuned collector, warmed up, with their fastest native libraries.
+
+| Area | Metric | Target |
+|---|---|---|
+| Scalar code | Geometric mean over the general suite, release build | Within 1.1x of reference; no single benchmark worse than 1.5x |
+| Numeric loops over value types | Geometric mean over the numeric suite | Parity with reference (within 1.05x) |
+| SIMD | `Simd<T, N>` code against reference code using intrinsics | Parity (within 1.05x) |
+| Auto-vectorized loops | Plain loops of 14.5 against the same loops in reference | Parity (within 1.05x) |
+| CPU tensors | Matrix products, convolutions, reductions | At least 95% of the fastest BLAS-based library on the same machine |
+| CPU tensors | Chains of element-wise operations | At least 2x faster than eager tensor libraries, through fusion (27.6) |
+| GPU | Matrix products, convolutions, attention | At least 95% of the vendor library (cuBLAS, cuDNN, Metal Performance Shaders, rocBLAS) |
+| GPU | Kernels written with `@Kernel` | Within 1.15x of the same kernel hand-written in CUDA C++ or Metal Shading Language |
+| Training | Step time on the reference models of 27.9 | At least equal to the leading eager frameworks on the same GPU; lower host overhead per step |
+| Inference | Latency of the reference models, batch 1, CPU and GPU | Lower than the leading frameworks' eager mode; at least equal to their compiled mode |
+| Web | Plaintext, JSON, single query, multiple queries, fortunes, updates | Within 10% of the fastest framework in C, C++ or Rust on every test; at least 3x the throughput of managed stacks |
+| Web | p99 latency at 75% of peak load | At most the reference; at most a third of managed stacks |
+| Web | Memory of an idle service; per open connection | Under 10 MB; under 4 KB |
+| Startup | A web service to its first served request | Under 10 ms native; under 5 ms for a WebAssembly module on an edge runtime |
+| Memory | Peak resident memory against managed stacks on the same workload | 2x to 5x lower |
+| Concurrency | Fiber spawn; context switch; committed memory of an idle fiber | Under 200 ns; under 50 ns; 4 KB |
+| Data | JSON parsing and writing with `@Derive(Json)` | At least the fastest reference library that produces typed structures |
+| Builds | Dev-build incremental rebuild of a 100,000-line project | Under 1 s |
+
+The targets apply on every tier-1 native target. On WebAssembly the scalar, numeric and SIMD targets apply against reference code compiled to the same WebAssembly target.
+
+## 27.3 The release backend
+
+- **LLVM at full optimization** for release builds, as in [chapter 23](23-targets-and-execution.md). Cranelift is used only where build speed matters more than peak speed: dev builds, the REPL and hot reload.
+- **Whole-program optimization by default.** A release build sees every package from source and optimizes across them, with link-time optimization over the bound C libraries where their bitcode is available.
+- **Monomorphization.** Generic code is specialized per type in release builds. `dyn` and trait objects are devirtualized when the compiler can see every implementation, which closed hierarchies and whole-program builds make common.
+- **Profile-guided optimization.** `--pgo profile.data` uses a recorded profile. `--pgo auto` runs the project's own benchmarks ([chapter 19](19-testing.md)) to record one, so every project gets PGO with no extra step. Profiles recorded in production with `dovy profile` are accepted as well.
+- **Post-link layout.** `--layout-opt` reorders functions and blocks of the final binary using the profile.
+- **CPU selection.** `--cpu native`, named baselines such as `x86-64-v3` and `armv9`, and `@MultiVersion` for functions that choose their instruction set at startup.
+
+## 27.4 Checks that cost nothing in hot loops
+
+Safety is not traded for speed. The compiler removes the cost instead, and reports what it could not remove.
+
+- **Bounds checks** are removed when the index is provably in range: loops over `0..<x.count`, `for x in list`, ranges checked by `require`, slices of known length. A check that remains in a loop is hoisted before the loop when possible.
+- **Overflow checks** are removed by range analysis and hoisted out of loops the same way. The explicit wrapping and saturating operations of `math` have no checks.
+- **Reference counting** never touches value types that hold no class references, so loops over `List<f64>`, `List<Point>` or a `Tensor` do no counting at all. For classes, borrow inference makes parameters and loop variables borrowed, increments and decrements of the same object cancel, and an object confined to one fiber uses a non-atomic count. Atomic counts are used only for objects shared across fibers.
+- **Reuse.** A value or object that is dropped and rebuilt with the same shape reuses its memory in place, so functional updates in a loop do not allocate.
+- **Cycle collection** runs per fiber, off the hot path, and never over value types.
+
+`dovy build --release --explain` writes a report, per function, of every check and reference-count operation that remains inside a loop, every loop that was not vectorized with the reason, and every allocation in a loop. The lint `perf-hot-loop` turns each of these into a warning in functions marked `@Hot` or listed by the profile.
+
+## 27.5 SIMD: portable vectors, first class from the first release
+
+`Simd<T, N>` is a stable part of the standard library from the first release that has an LLVM backend. It has no incubation or experimental stage. It is portable: the same code compiles to SSE, AVX2 and AVX-512 on x64, to NEON and SVE on arm64, and to `simd128` on WebAssembly.
+
+```kotlin dovy
+import math.simd.{Simd, Mask}
+
+fun dot(a: List<f32>, b: List<f32>): f32 {
+    require(a.count == b.count)
+    var acc = Simd<f32, auto>.zero
+    for (x, y) in a.lanes(acc) zip b.lanes(acc) {      // full vectors, then a masked tail
+        acc = x.fma(y, acc)
+    }
+    acc.sum()
+}
+
+fun clampAll(xs: inout List<f32>, lo: f32, hi: f32) {
+    for i, v in xs.lanes(Simd<f32, auto>) {
+        xs.store(i, v.max(lo).min(hi))
+    }
+}
+```
+
+- **Types.** `Simd<T, N>` for any numeric `T` and power-of-two `N`, and `Mask<N>` for lane conditions. `N = auto` picks the widest efficient width of the target, including the scalable widths of SVE.
+- **Operators.** The arithmetic, bitwise and comparison operators of [chapter 14](14-numerics-and-ai.md) apply lane by lane. A comparison returns a `Mask`, and `mask.select(a, b)` chooses lanes.
+- **Operations.** `load`, `store`, masked `loadPartial` and `storePartial`, `gather`, `scatter`, `shuffle`, `fma`, `min`, `max`, `abs`, `sqrt`, conversions between lane types, and reductions `sum`, `product`, `min`, `max`, `any`, `all`.
+- **Iteration.** `list.lanes(width)` yields full vectors and then one masked tail, so loops need no separate scalar tail.
+- **Mathematics.** `math` functions such as `exp`, `log`, `sin` and `tanh` accept `Simd` values and use vectorized implementations.
+- **Auto-vectorization** stays the default for plain loops (14.5). `Simd` is for code the compiler cannot vectorize on its own, and `--explain` says when that is the case.
+
+## 27.6 Tensors
+
+`Tensor<T>` is part of 1.0, in the `tensor` package described in [chapter 14](14-numerics-and-ai.md#147-native-tensors).
+
+- **One type for CPU and GPU.** A tensor lives on a device: `Tensor.zeros([1024, 1024], on = gpu)`. Operations run where their operands are; moving data is explicit with `x.to(device)`.
+- **Fusion.** Chains of element-wise operations and reductions are fused into one loop on the CPU and one kernel on the GPU, with no temporaries. The fusion is done at compile time where the expression is visible, and at run time by a small graph compiler for code built dynamically.
+- **Vendor libraries for the heavy operations.** Matrix products, convolutions and attention call the best library for the device: an optimized BLAS on the CPU, cuBLAS and cuDNN on NVIDIA, rocBLAS and MIOpen on AMD, Metal Performance Shaders on Apple, and oneDNN where it is faster. They run at the library's own speed: buffers are passed directly, with no copies and no wrapper runtime.
+- **Zero-copy exchange.** Tensors share memory with other frameworks through DLPack and the buffer protocol, on the CPU and on the GPU.
+
+## 27.7 GPU programming
+
+GPU support is first class. Kernels are written in Dovy, read like ordinary Dovy, and are compiled by the same compiler.
+
+```kotlin dovy
+import gpu.{Device, GpuSlice, Kernel, thread}
+
+@Kernel
+fun saxpy(a: f32, x: GpuSlice<f32>, y: inout GpuSlice<f32>) {
+    let i = thread.global.x
+    if i < x.count { y[i] = a * x[i] + y[i] }
+}
+
+fun main(): Result<Unit> {
+    let dev = Device.best()?                         // CUDA, ROCm, Metal, Vulkan or WebGPU
+    let x = dev.upload(xs)?
+    var y = dev.upload(ys)?
+    saxpy.launch(on = dev, threads = xs.count)(2.0, x, &y)?
+    print(y.download()?.take(4))
+    Ok(())
+}
+```
+
+- **One kernel language, every vendor.** A `@Kernel` function is compiled through LLVM to PTX for CUDA, to AMDGPU code for ROCm and to SPIR-V for Vulkan. For Metal and WebGPU, the SPIR-V is translated to Metal Shading Language and to WGSL at build time. The kernel is embedded in the binary for every enabled backend, and `Device.best()` chooses at run time.
+- **What a kernel may use.** Value types, `Simd`, `Array`, `math` functions, `GpuSlice` and shared memory through `gpu.shared<T>(n)`. Allocation, class references, fibers and I/O are compile errors inside a kernel, so a kernel can never hide a slow path.
+- **Control.** `thread`, `block` and `grid` indices, `gpu.sync()`, atomics, warp and subgroup operations, tensor-core matrix operations where the device has them, and streams for overlapping copies and kernels.
+- **Libraries.** The `gpu` package binds the vendor libraries of 27.6 and NCCL for multi-GPU collectives. Any other GPU library is bound through the C interop of [chapter 15](15-interop.md), and its device buffers are usable as `GpuSlice` directly.
+- **Debugging and profiling.** Kernels carry debug information; `dovy profile` shows kernel times next to CPU time and exports to the vendor profilers.
+
+| Backend | Platforms | Status |
+|---|---|---|
+| CUDA | Linux and Windows, x64 and arm64 | Tier 1 |
+| Metal | macOS arm64 | Tier 1 |
+| Vulkan compute | Linux and Windows | Tier 1 |
+| WebGPU | `wasm32-web` | Tier 1 |
+| ROCm | Linux x64 | Tier 2 |
+
+## 27.8 Automatic differentiation
+
+`@Differentiable` is part of 1.0. The compiler differentiates functions as a source transformation on its intermediate representation, before optimization, so the derivative is optimized together with the original code and runs as compiled code, with no tape interpreter.
+
+```kotlin dovy
+import math.diff.{valueAndGrad}
+
+@Differentiable
+fun loss(w: Tensor<f32>, b: Tensor<f32>, x: Tensor<f32>, y: Tensor<f32>): f32 {
+    let pred = (x @ w + b).relu()
+    ((pred - y) ** 2).mean()
+}
+
+let (l, (dw, db)) = valueAndGrad(loss, wrt = (0, 1))(w, b, batch.x, batch.y)
+w -= rate * dw
+b -= rate * db
+```
+
+- **Modes.** Reverse mode with `grad`, `valueAndGrad` and `vjp`; forward mode with `jvp`.
+- **What it differentiates.** Scalars, `Simd`, value types made of differentiable fields, and tensors on any device; through `if`, `match`, loops, recursion and calls to other differentiable functions.
+- **Custom derivatives.** `@Derivative(of = f)` supplies a derivative by hand, for numerical stability or to call a fused vendor kernel.
+- **Memory.** Checkpointing is chosen by the compiler for long loops, and `@Checkpoint` forces it for a call.
+- **Training library.** The `ml` package provides layers, losses, optimizers, data loading on fibers, mixed precision, distributed data parallelism over NCCL, and model files in safetensors and ONNX.
+
+## 27.9 Benchmark gates
+
+Every release, including each eight-week release of [chapter 26](26-evolution.md), passes these gates. A release that fails one does not ship until it is fixed or the project owner records a decision in the [decision log](decisions.md).
+
+- **The suite.** `bench/` in the compiler repository holds the benchmark programs, their reference implementations and the comparison programs for managed stacks. It covers:
+  - the general suite: classic benchmark programs (n-body, spectral norm, fannkuch, binary trees, regex, k-nucleotide and similar), plus string, collection and allocation workloads;
+  - the numeric suite: loops over value types, SIMD kernels, linear algebra, FFT, Monte Carlo;
+  - the tensor and GPU suite: matrix products, convolutions, attention, fused element-wise chains;
+  - the AI suite: training steps and inference latency for a multilayer perceptron, a convolutional image classifier and a small transformer language model;
+  - the web suite: the six standard web framework tests (plaintext, JSON, single query, multiple queries, fortunes, updates), p99 latency at fixed load, memory, connection scaling and startup;
+  - the runtime suite: fiber spawn, context switch, channels, JSON, TLS handshakes.
+- **Fair comparisons.** Comparison programs are idiomatic, use each language's fastest maintained libraries, run on its latest stable release with tuned settings and warm-up, and are open to review by those languages' communities.
+- **Machines.** Dedicated, unshared hardware: Linux x64, Linux arm64, macOS arm64 and Windows x64, one NVIDIA GPU, one AMD GPU and an Apple GPU. Each figure is the median of repeated runs with its variance reported.
+- **Gates.**
+  1. Every target of 27.2 that is in force for the phase is met.
+  2. No regression against the previous release over 2% on a suite's geometric mean or over 5% on a single benchmark.
+  3. Compile-time and binary-size budgets hold, so speed is not bought with slow builds.
+- **Continuous runs.** The suite runs on every merge to the main branch. A change that regresses a benchmark beyond the thresholds is reverted or fixed before more work lands on top of it.
+- **Publication.** Results are published with every release on the project site, with the programs, the machines and the raw data, including the benchmarks Dovy loses.
+
+Targets come into force with the phase that builds what they measure ([roadmap](roadmap.md)): scalar, numeric, SIMD, startup, memory, concurrency, data and web targets from Phase 2; CPU tensors from Phase 4; GPU, training and inference from Phase 5, and all of them at 1.0.
+
+## 27.10 Web and I/O
+
+- **Native I/O on each system.** `io_uring` on Linux, with registered buffers and multishot accept and receive; `kqueue` on macOS; IOCP on Windows; the host's event loop on WebAssembly. `epoll` is the fallback for older Linux kernels.
+- **Zero copy.** `Bytes` is a reference-counted slice, so the request body, headers and path are views into the receive buffer, not copies. Static files are sent with `sendfile` or `splice`, and responses are written with vectored writes.
+- **The HTTP stack.** The parser works in place over the buffer and uses SIMD to find delimiters. Routes from `@Controller` are compiled into a matching tree at build time. `@Derive(Json)` generates a parser and writer for each type at compile time, with no reflection and no intermediate tree.
+- **Scheduling.** Each core runs its own accept loop with `SO_REUSEPORT` where available, and a connection's fiber stays on the core that accepted it unless work stealing moves it. No allocation happens per request in the steady state of the plaintext and JSON tests.
+- **Databases.** Drivers pipeline queries and use binary protocols; `@Query` statements are prepared once at startup.
+
+## 27.11 What is written where
+
+| Concern | Chapter |
+|---|---|
+| Backends and build modes | [21](21-implementation.md), [23](23-targets-and-execution.md) |
+| Reference counting and layout | [10](10-memory.md) |
+| Fibers and the scheduler | [11](11-concurrency.md), [21](21-implementation.md#217-runtime) |
+| Numeric types, tensors, AD summary | [14](14-numerics-and-ai.md) |
+| Benchmarks in user projects | [19](19-testing.md) |
+| Floating-point rules and `@FastMath` | [25](25-semantics.md#259-floating-point) |

@@ -160,7 +160,7 @@ Code that uses these is marked with `@When`, and the compiler reports a use that
 | Native, tier 3 | LLVM without optimization | LLVM |
 | WebAssembly | LLVM without optimization | LLVM, then a size and speed pass over the module |
 
-Release options: whole-program optimization (on by default), `--pgo`, `--opt size` for the smallest output, `--strip` to remove symbols, and `debug = true` to keep debug information in a separate file.
+Release options: whole-program optimization (on by default), `--pgo` and `--pgo auto` ([27.3](27-performance.md#273-the-release-backend)), `--layout-opt`, `--opt size` for the smallest output, `--strip` to remove symbols, and `debug = true` to keep debug information in a separate file.
 
 ## 23.7 Startup and footprint targets
 
