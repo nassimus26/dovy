@@ -28,7 +28,7 @@ fun load(n: Int): Result<Int> {
     Ok(p + 1)
 }
 
-fun describe(e: Error): String = "${e.message} (retry: ${e.isTransient}, cause: ${e.cause == null})"
+fun describe(e: any Error): String = "${e.message} (retry: ${e.isTransient}, cause: ${e.cause == null})"
 
 fun main() {
     match load(80) {

@@ -15,7 +15,7 @@ trait Shape {
     fun area(): Int
 }
 
-class Group(pub var shapes: List<Shape> = []) : Shape {
+class Group(pub var shapes: List<any Shape> = []) : Shape {
     fun area(): Int {
         var total = 0
         for s in shapes {

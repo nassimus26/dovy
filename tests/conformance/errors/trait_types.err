@@ -1,34 +1,46 @@
 error: `Shape` cannot be used as a type: its member `bigger` takes or gives `Self`
-  --> trait_types.dovy:23:10
+  --> trait_types.dovy:23:14
    |
-23 | fun a(s: Shape) = 1
-   |          ^^^^^
+23 | fun a(s: any Shape) = 1
+   |              ^^^^^
    |
-help: a `Shape` value does not know its type; use a type parameter: `<T: Shape>`
-error: `Conv` cannot be used as a type: its member `conv` has type parameters of its own
+help: an `any Shape` value does not know its type; use a type parameter: `<T: Shape>`
+error: `Named` is a trait; a value of any type implementing it is `any Named`
   --> trait_types.dovy:24:10
    |
-24 | fun b(c: Conv) = 1
-   |          ^^^^
+24 | fun c(n: Named) = 1          // a trait as a type needs `any`
+   |          ^^^^^
    |
-help: a `Conv` value does not know its type; use a type parameter: `<T: Conv>`
-error: expected `Named`, found `P`
-  --> trait_types.dovy:27:20
+help: write `any Named`, or use `Named` as a bound: `<T: Named>`
+error: `any` is written before a trait, and `P` is not one
+  --> trait_types.dovy:25:10
    |
-27 |     let n: Named = P(1)
-   |                    ^^^^
+25 | fun d(n: any P) = 1
+   |          ^^^^^
+error: `Conv` cannot be used as a type: its member `conv` has type parameters of its own
+  --> trait_types.dovy:26:14
+   |
+26 | fun b(c: any Conv) = 1
+   |              ^^^^
+   |
+help: an `any Conv` value does not know its type; use a type parameter: `<T: Conv>`
+error: expected `any Named`, found `P`
+  --> trait_types.dovy:29:24
+   |
+29 |     let n: any Named = P(1)
+   |                        ^^^^
    |
 help: `P` does not implement `Named`; list it after `:` where `P` is declared
-error: expected `Box<String>`, found `Cell`
-  --> trait_types.dovy:28:26
+error: expected `any Box<String>`, found `Cell`
+  --> trait_types.dovy:30:30
    |
-28 |     let x: Box<String> = Cell(1)
-   |                          ^^^^^^^
+30 |     let x: any Box<String> = Cell(1)
+   |                              ^^^^^^^
    |
 help: `Cell` does not implement `Box<String>`; list it after `:` where `Cell` is declared
 error: `Box` has no member `nope`
-  --> trait_types.dovy:31:13
+  --> trait_types.dovy:33:13
    |
-31 |     print(y.nope())
+33 |     print(y.nope())
    |             ^^^^
-error: could not compile `trait_types`: 5 errors
+error: could not compile `trait_types`: 7 errors

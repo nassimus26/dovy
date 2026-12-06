@@ -14,5 +14,5 @@ fun none(): Result = Ok(1)
 fun many(): Result<Int, Oops, Oops> = Ok(1)
 
 fun main() {
-    let e: Error = Oops(2)
+    let e: any Error = Oops(2)
 }

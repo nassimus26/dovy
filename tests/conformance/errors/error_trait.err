@@ -1,4 +1,4 @@
-error: `?` returns the error, an `Oops`, and this function's errors are `Error`
+error: `?` returns the error, an `Oops`, and this function's errors are `any Error`
  --> error_trait.dovy:9:13
   |
 9 |     let n = bad()?
@@ -17,11 +17,11 @@ error: `Result` takes 1 or 2 type arguments, and 3 are given
    |
 14 | fun many(): Result<Int, Oops, Oops> = Ok(1)
    |             ^^^^^^^^^^^^^^^^^^^^^^^
-error: expected `Error`, found `Oops`
-  --> error_trait.dovy:17:20
+error: expected `any Error`, found `Oops`
+  --> error_trait.dovy:17:24
    |
-17 |     let e: Error = Oops(2)
-   |                    ^^^^^^^
+17 |     let e: any Error = Oops(2)
+   |                        ^^^^^^^
    |
 help: `Oops` does not implement `Error`; list it after `:` where `Oops` is declared
 error: could not compile `error_trait`: 4 errors
