@@ -33,8 +33,22 @@ fn display(path: &Path) -> String {
     shown.display().to_string()
 }
 
+/// The absolute path, with `.` and `..` removed but symbolic links kept,
+/// so it matches the path editors and debuggers were given (on macOS,
+/// `/var/...` rather than `/private/var/...`).
 fn absolute(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).or_else(|_| std::path::absolute(path)).unwrap_or_else(|_| path.to_path_buf())
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Find the project or file to build. `path` may be a `.dovy` file, a
@@ -52,7 +66,8 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path) -> Result
             files: vec![File { display: display(&path), path: absolute(&path), text }],
         });
     }
-    let start = std::fs::canonicalize(&path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    std::fs::metadata(&path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let start = absolute(&path);
     let root = start
         .ancestors()
         .find(|dir| dir.join("dovy.toml").is_file())
