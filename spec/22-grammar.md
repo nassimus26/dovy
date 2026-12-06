@@ -26,9 +26,9 @@ Visibility    = "pub" [ "(" "read" ")" ] | "internal" | "protected" ;
 ## 22.2 Types
 
 ```ebnf
-ValueDecl     = "value" Ident [ TypeParams ] [ Visibility ] Header
+ValueDecl     = "value" Ident [ TypeParams ] Header
                 [ Parents ] [ Where ] [ Body ] ;
-ClassDecl     = [ "shared" ] [ "open" ] "class" Ident [ TypeParams ] [ [ Visibility ] Header ]
+ClassDecl     = [ "shared" ] [ "open" ] "class" Ident [ TypeParams ] [ Header ]
                 [ Parents ] [ Where ] [ Body ] ;
 TraitDecl     = "trait" Ident [ TypeParams ] [ Header ] [ Parents ] [ Where ] [ Body ] ;
 EnumDecl      = "enum" Ident [ TypeParams ] [ Parents ] "{" { Variant Sep } { Member } "}" ;

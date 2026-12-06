@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // `T?` holds a `T` or null. A null check narrows it to `T`.
-class User(name: String, var nick: String?)
+class User(pub name: String, pub var nick: String?)
 
 value Point(x: Int, y: Int)
 
