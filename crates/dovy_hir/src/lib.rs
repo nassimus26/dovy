@@ -60,6 +60,8 @@ pub struct Hir {
     pub entry: Option<FuncId>,
     /// The types built from other types.
     pub tys: TyTable,
+    /// The built-in `Result<T, E>`.
+    pub result: Option<AdtId>,
     /// The type parameters of every generic declaration, by [`ParamId`].
     pub params: Vec<GenericParam>,
 }
@@ -190,6 +192,19 @@ impl Hir {
 
     pub fn inner(&self, ty: Ty) -> Option<Ty> {
         self.tys.inner(ty)
+    }
+
+    /// `T` and `E` of `Result<T, E>`.
+    pub fn result_of(&self, ty: Ty) -> Option<(Ty, Ty)> {
+        self.result_of_in(&self.tys, ty)
+    }
+
+    /// As [`Hir::result_of`], for a type made in a copy of the table.
+    pub fn result_of_in(&self, tys: &TyTable, ty: Ty) -> Option<(Ty, Ty)> {
+        match tys.adt_of(ty) {
+            Some((adt, args)) if Some(adt) == self.result => Some((args[0], args[1])),
+            _ => None,
+        }
     }
 
     pub fn adt_of(&self, ty: Ty) -> Option<(AdtId, &[Ty])> {
@@ -551,8 +566,12 @@ pub enum ExprKind {
         value: ExprId,
         negated: bool,
     },
-    /// `value ?? default`: the `T` in `value`, or `default` when it is null.
-    /// When the expression's type is `T?`, `value` is used whole.
+    /// `value?`: the `T` in a `T?` or a `Result<T, E>`; when it is null or
+    /// an `Err`, the function returns null or that `Err`.
+    Try(ExprId),
+    /// `value ?? default`: the `T` in `value` (a `T?`, or the `Ok` of a
+    /// `Result<T, E>`), or `default` when it is null or an `Err`. When the
+    /// expression's type is `T?`, `value` is used whole.
     Elvis {
         value: ExprId,
         default: ExprId,

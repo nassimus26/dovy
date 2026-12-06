@@ -1,0 +1,9 @@
+ok 42
+'' is not a number
+ok 84
+70000 is out of range
+42
+8080
+42
+-1
+fine

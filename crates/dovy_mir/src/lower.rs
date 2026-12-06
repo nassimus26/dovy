@@ -391,6 +391,7 @@ struct FnLower<'l, 'a> {
     subst: Vec<(hir::ParamId, Ty)>,
     /// The type of each expression and local, in this instance.
     expr_tys: Vec<Ty>,
+    ret_ty: Ty,
     local_tys: Vec<Ty>,
 }
 
@@ -436,6 +437,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             subst,
             expr_tys,
             local_tys,
+            ret_ty,
         };
         f.loc = f.func.loc;
         for (i, local) in body.locals.iter().enumerate() {
@@ -691,6 +693,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 )
             }
             ExprKind::Elvis { value, default } => self.elvis(ty, *value, *default),
+            ExprKind::Try(x) => self.try_expr(*x),
             ExprKind::SafeAccess { base, tmp, access } => self.safe_access(ty, *base, *tmp, *access),
             ExprKind::Builtin(b, args) => self.builtin(e, *b, args),
             ExprKind::Unary(op, a) => self.unary(e, *op, *a),
@@ -1005,8 +1008,53 @@ impl<'l, 'a> FnLower<'l, 'a> {
 
     // ------------------------------------------------------------ nullable
 
-    /// 1 when a `T?` holds a value, 0 when it is null.
+    /// `value?`: the value inside, or return the null or the `Err`.
+    fn try_expr(&mut self, x: ExprId) -> Val {
+        let vt = self.ty(x);
+        let v = self.expr(x);
+        let ok = self.some_flag(v, vt);
+        let (fail, cont) = (self.new_block(), self.new_block());
+        self.term_to(Terminator::Branch { cond: ok, then: cont, els: fail }, fail);
+        if let Some(r) = self.func.ret_local {
+            let rt = self.ret_ty;
+            let out = if self.l.tys.inner(vt).is_some() {
+                self.null_of(rt)
+            } else {
+                // Checked: the error types are the same.
+                let err = self.variant_payload(v, vt, 1);
+                let (adt, _) = self.l.tys.adt_of(rt).unwrap();
+                self.make_variant(adt, rt, 1, vec![(0, err)])
+            };
+            let t = self.func.ret.unwrap();
+            self.store(Place::local(r, t), out);
+        }
+        self.term_to(Terminator::Return, cont);
+        self.payload(v, vt)
+    }
+
+    /// The only field of variant `variant` of the `Result` `v`.
+    fn variant_payload(&mut self, v: Val, ty: Ty, variant: usize) -> Val {
+        let mty = self.l.mty(ty).unwrap();
+        let p = self.mem(v, mty);
+        match self.l.variant_field(ty, variant, 0) {
+            Some((off, fty)) if fty.is_agg() => Val::Mem(p.field(off, fty)),
+            Some((off, fty)) => Val::Op(Operand::Copy(p.field(off, fty))),
+            None => Val::None,
+        }
+    }
+
+    /// 1 when a `T?` holds a value (or a `Result` is `Ok`), 0 otherwise.
     fn some_flag(&mut self, v: Val, ty: Ty) -> Operand {
+        if self.l.hir.result_of_in(&self.l.tys, ty).is_some() {
+            let (adt, _) = self.l.tys.adt_of(ty).unwrap();
+            let tag = self.l.tag_mty(adt);
+            let mty = self.l.mty(ty).unwrap();
+            let p = self.mem(v, mty);
+            let num = Num::Int { bits: (self.l.program.size_of(tag) * 8) as u8, signed: false };
+            let zero = self.int(0, tag);
+            let site = self.l.program.add_data(Vec::new());
+            return self.compute(MTy::I8, Rvalue::Bin(BinOp::Eq, num, Operand::Copy(p.field(0, tag)), zero, site));
+        }
         if self.l.niche(ty) {
             let p = self.op(v, MTy::Ptr);
             let zero = self.int(0, MTy::Ptr);
@@ -1019,8 +1067,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
         Operand::Copy(p.field(0, MTy::I8))
     }
 
-    /// The `T` inside a `T?` that holds one.
+    /// The `T` inside a `T?` that holds one, or a `Result` that is `Ok`.
     fn payload(&mut self, v: Val, ty: Ty) -> Val {
+        if self.l.hir.result_of_in(&self.l.tys, ty).is_some() {
+            return self.variant_payload(v, ty, 0);
+        }
         if self.l.niche(ty) {
             return v;
         }
@@ -1124,14 +1175,20 @@ impl<'l, 'a> FnLower<'l, 'a> {
     }
 
     fn variant(&mut self, adt: hir::AdtId, ty: Ty, variant: usize, fields: &[(usize, ExprId)]) -> Val {
+        let exprs: Vec<ExprId> = fields.iter().map(|(_, e)| *e).collect();
+        let vals = self.eval_list(&exprs);
+        let vals = fields.iter().map(|(i, _)| *i).zip(vals).collect();
+        self.make_variant(adt, ty, variant, vals)
+    }
+
+    fn make_variant(&mut self, adt: hir::AdtId, ty: Ty, variant: usize, fields: Vec<(usize, Val)>) -> Val {
         let mty = MTy::Agg(self.l.layout(ty));
         let t = self.temp(mty);
         let tag = self.l.tag_mty(adt);
         let k = self.int(variant as i64, tag);
         self.assign(t.field(0, tag), Rvalue::Use(k));
-        for (i, f) in fields {
-            let v = self.expr(*f);
-            if let Some((off, fty)) = self.l.variant_field(ty, variant, *i) {
+        for (i, v) in fields {
+            if let Some((off, fty)) = self.l.variant_field(ty, variant, i) {
                 self.store(t.field(off, fty), v);
             }
         }

@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// Said when a feature parses but is not compiled yet.
-pub(crate) const NOT_YET: &str = "this build compiles primitives, strings, functions, values, classes, enums, `match`, nullable types and generics; the rest of the language arrives in the next steps of the roadmap";
+pub(crate) const NOT_YET: &str = "this build compiles primitives, strings, functions, values, classes, enums, `match`, nullable types, generics and `Result`; the rest of the language arrives in the next steps of the roadmap";
 
 /// A name at the top level of the package.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +24,8 @@ pub(crate) enum Item {
     Adt(AdtId),
     /// A `const`: a function without parameters, called where it is used.
     Const(FuncId),
+    /// A variant usable by its name alone everywhere: `Ok` and `Err`.
+    Variant(AdtId, usize),
 }
 
 /// A name inside a type.
@@ -336,6 +338,8 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
         }
     }
 
+    builtin_result(&mut cx);
+
     // Types first, so that signatures can name types declared later.
     let mut adts = Vec::new();
     for (file, parse) in files.iter().enumerate() {
@@ -421,6 +425,35 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
     }
     check_value_cycles(&mut cx, &adts);
     cx
+}
+
+/// `enum Result<T, E> { Ok(value: T)  Err(error: E) }` (chapter 9.3), with
+/// `Ok` and `Err` usable by name everywhere.
+fn builtin_result(cx: &mut Cx) {
+    let id = AdtId(cx.hir.adts.len() as u32);
+    let mut generics = Vec::new();
+    for name in ["T", "E"] {
+        generics.push(ParamId(cx.hir.params.len() as u32));
+        cx.hir.params.push(GenericParam { name: name.into() });
+    }
+    let variant = |name: &str, field: &str, p: ParamId| VariantDef {
+        name: name.into(),
+        fields: vec![FieldDef { name: field.into(), ty: Ty::Param(p), mutable: true }],
+        named: true,
+    };
+    cx.hir.adts.push(AdtDef {
+        name: "Result".into(),
+        kind: AdtKind::Enum,
+        fields: Vec::new(),
+        variants: vec![variant("Ok", "value", generics[0]), variant("Err", "error", generics[1])],
+        ctor: FuncId(u32::MAX),
+        generics,
+    });
+    cx.hir.result = Some(id);
+    cx.members.push(HashMap::from([("Ok".to_string(), Member::Variant(0)), ("Err".to_string(), Member::Variant(1))]));
+    cx.items.insert("Result".into(), Item::Adt(id));
+    cx.items.insert("Ok".into(), Item::Variant(id, 0));
+    cx.items.insert("Err".into(), Item::Variant(id, 1));
 }
 
 /// The type parameters a declaration introduces: `<T, U>`.
