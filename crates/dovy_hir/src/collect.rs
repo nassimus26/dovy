@@ -641,6 +641,7 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
             }
             let id = AdtId(cx.hir.adts.len() as u32);
             let generics = type_params(&mut cx, file, &decl);
+            let shared = modifiers(&decl).iter().any(|t| t.kind() == SHARED_KW);
             cx.hir.adts.push(AdtDef {
                 name: name.clone(),
                 kind,
@@ -649,6 +650,7 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
                 ctor: FuncId(u32::MAX),
                 generics,
                 impls: Vec::new(),
+                shared: shared && kind == AdtKind::Class,
             });
             cx.members.push(HashMap::new());
             cx.member_vis.push(HashMap::new());
@@ -741,6 +743,7 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
         adt_members(&mut cx, adt);
     }
     resolve_bounds(&mut cx);
+    check_shared(&mut cx, &adts);
     cx.check_dyn();
     check_value_cycles(&mut cx, &adts);
     cx.hir.prelude_file = files.len().saturating_sub(1);
@@ -768,6 +771,48 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
         }
     }
     cx
+}
+
+/// The fields of a `shared class` must be safe to share, and its `var`
+/// fields are reached only through its methods, which hold its lock
+/// (chapter 11.6).
+fn check_shared(cx: &mut Cx, adts: &[AdtSyntax]) {
+    for a in adts {
+        let def = &cx.hir.adts[a.id.0 as usize];
+        if !def.shared {
+            continue;
+        }
+        let name = def.name.clone();
+        let fields: Vec<(String, Ty, bool)> = def.fields.iter().map(|f| (f.name.clone(), f.ty, f.mutable)).collect();
+        for (field, ty, mutable) in fields {
+            let Some(node) = field_node(&a.node, &field) else { continue };
+            let range = name_of(&node).map(|n| n.1).unwrap_or(node.text_range());
+            if !cx.hir.shareable(ty) {
+                let shown = cx.hir.show(ty);
+                cx.error(
+                    a.file,
+                    range,
+                    format!("a field of the `shared class` `{name}` must be safe to share, and `{shown}` is not"),
+                    Some("use a `shared class`, a value, or a collection of them".into()),
+                );
+            }
+            if mutable && matches!(vis_of(&node), Vis::Pub | Vis::Internal | Vis::Protected) {
+                cx.error(
+                    a.file,
+                    range,
+                    format!("the `var` field `{field}` of a `shared class` is changed only by its methods, which hold its lock"),
+                    Some("make it private and add a method or a property".into()),
+                );
+            }
+        }
+    }
+}
+
+/// The syntax of the field `name` of a type declaration.
+fn field_node(decl: &SyntaxNode, name: &str) -> Option<SyntaxNode> {
+    decl.descendants()
+        .filter(|n| matches!(n.kind(), FIELD | BODY_FIELD))
+        .find(|n| name_of(n).is_some_and(|(x, _)| x == name))
 }
 
 /// The files with the prelude (the last one) first, so that its names are
@@ -799,6 +844,7 @@ fn builtin_result(cx: &mut Cx) {
         ctor: FuncId(u32::MAX),
         generics,
         impls: Vec::new(),
+        shared: false,
     });
     cx.hir.result = Some(id);
     cx.members.push(HashMap::from([("Ok".to_string(), Member::Variant(0)), ("Err".to_string(), Member::Variant(1))]));
@@ -1014,7 +1060,17 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
 
     reject_annotations(cx, file, node);
     for m in modifiers(node) {
-        cx.not_yet(file, m.text_range(), &format!("a `{}` class", m.text()));
+        if m.kind() == SHARED_KW && kind != AdtKind::Class {
+            cx.error(
+                file,
+                m.text_range(),
+                "only a class can be `shared`: a value or an enum is copied, so it is shared safely already"
+                    .to_string(),
+                None,
+            );
+        } else if m.kind() != SHARED_KW {
+            cx.not_yet(file, m.text_range(), &format!("a `{}` class", m.text()));
+        }
     }
     cx.scope = cx.hir.adts[id.0 as usize].generics.clone();
     where_bounds(cx, file, node);

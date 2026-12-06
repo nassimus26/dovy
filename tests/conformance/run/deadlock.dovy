@@ -1,0 +1,10 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A send on a rendezvous channel that nothing receives waits forever: the
+// runtime reports the deadlock (chapter 11.8).
+
+fun main() {
+    let c = Channel<Int>()
+    c.send(1)
+}

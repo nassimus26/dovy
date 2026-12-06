@@ -289,7 +289,8 @@ impl Lower<'_> {
         if self.hir.adt(id).kind == AdtKind::Enum {
             return self.enum_layout(ty);
         }
-        let mut size = 0u32;
+        // The lock of a `shared class` comes first.
+        let mut size = if self.locked(ty) { crate::MONITOR } else { 0 };
         let mut align = 1u32;
         let mut offsets = Vec::new();
         let mut fields = Vec::new();
@@ -723,6 +724,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
             f.unwind(0, 0);
             f.term(Terminator::Return);
+            if let FuncKind::Method { adt, .. } = def.kind {
+                f.hold_lock(adt);
+            }
         }
         f.func
     }
@@ -1429,6 +1433,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let Base::Local(pl) = ptr.base else { unreachable!() };
                 let obj = Place { base: Base::Deref(pl), offset: 0, ty: MTy::I64 };
                 self.header(obj, ty);
+                if self.l.locked(ty) {
+                    for w in 0..crate::MONITOR / 8 {
+                        self.assign(obj.field(OBJECT_HEADER + 8 * w, MTy::I64), Rvalue::Use(self.int(0, MTy::I64)));
+                    }
+                }
                 for (i, f) in fields.iter().enumerate() {
                     let v = self.expr(*f);
                     if self.l.is_weak(ty, i) {
@@ -1821,6 +1830,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 });
                 Val::None
             }
+            hir::Builtin::WaitUntil => self.wait_until(args[0], args[1]),
             hir::Builtin::Fail => {
                 let v = self.expr(args[0]);
                 let s = self.mem(v, MTy::Agg(STRING));

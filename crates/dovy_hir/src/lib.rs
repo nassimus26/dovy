@@ -285,6 +285,52 @@ pub struct Impl {
 pub type Subst = [(ParamId, Ty)];
 
 impl Hir {
+    /// Whether values of `ty` can be used from two fibers at once without
+    /// a data race (chapter 11.5).
+    pub fn shareable(&self, ty: Ty) -> bool {
+        self.shareable_in(ty, &mut Vec::new())
+    }
+
+    fn shareable_in(&self, ty: Ty, seen: &mut Vec<Ty>) -> bool {
+        match ty {
+            Ty::Nullable(_) => self.shareable_in(self.inner(ty).unwrap(), seen),
+            Ty::Dyn(_) | Ty::Fn(_) => false,
+            Ty::Adt(_) | Ty::App(_) => {
+                if seen.contains(&ty) {
+                    return true;
+                }
+                seen.push(ty);
+                let (id, args) = self.adt_of(ty).unwrap();
+                let def = self.adt(id);
+                if Some(id) == self.task {
+                    return false;
+                }
+                match def.kind {
+                    AdtKind::Class => def.shared,
+                    // A value is copied, so it is safe when what it holds is.
+                    _ => {
+                        let args = args.to_vec();
+                        let subst: Vec<(ParamId, Ty)> =
+                            def.generics.iter().copied().zip(args.iter().copied()).collect();
+                        let fields: Vec<Ty> = def
+                            .fields
+                            .iter()
+                            .chain(def.variants.iter().flat_map(|v| v.fields.iter()))
+                            .map(|f| f.ty)
+                            .collect();
+                        let mut tys = self.tys.clone();
+                        args.iter().all(|a| self.shareable_in(*a, seen))
+                            && fields.into_iter().all(|f| {
+                                let f = tys.subst(f, &subst);
+                                self.shareable_in(f, seen)
+                            })
+                    }
+                }
+            }
+            _ => true,
+        }
+    }
+
     pub fn adt(&self, id: AdtId) -> &AdtDef {
         &self.adts[id.0 as usize]
     }
@@ -517,6 +563,8 @@ pub struct AdtDef {
     pub generics: Vec<ParamId>,
     /// The traits it implements.
     pub impls: Vec<Impl>,
+    /// A `shared class` (chapter 11.6).
+    pub shared: bool,
 }
 
 #[derive(Debug)]
@@ -751,6 +799,9 @@ pub enum Builtin {
     /// `intrinsic()`, the body of a prelude function the compiler
     /// provides.
     Intrinsic,
+    /// `waitUntil { condition }` in a method of a `shared class`: the
+    /// arguments are `self` and the condition.
+    WaitUntil,
 }
 
 #[derive(Debug)]
