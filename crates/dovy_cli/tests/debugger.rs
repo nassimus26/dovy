@@ -112,7 +112,16 @@ fn stops_on_a_line_and_shows_dovy_values() {
     });
     let mut s = Session { input: child.stdin.take().unwrap(), messages: rx, seq: 0 };
 
-    s.send("initialize", json!({ "adapterID": "dovy", "linesStartAt1": true, "columnsStartAt1": true }));
+    s.send(
+        "initialize",
+        json!({
+            "clientID": "dovy-test",
+            "adapterID": "dovy",
+            "pathFormat": "path",
+            "linesStartAt1": true,
+            "columnsStartAt1": true,
+        }),
+    );
     let first = s.messages.recv_timeout(Duration::from_secs(60));
     let Ok(first) = first else {
         let out = child.wait_with_output().unwrap();
