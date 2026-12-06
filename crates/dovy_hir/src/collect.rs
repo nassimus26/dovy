@@ -645,7 +645,7 @@ fn builtin_result(cx: &mut Cx) {
     }
     let variant = |name: &str, field: &str, p: ParamId| VariantDef {
         name: name.into(),
-        fields: vec![FieldDef { name: field.into(), ty: Ty::Param(p), mutable: true }],
+        fields: vec![FieldDef { name: field.into(), ty: Ty::Param(p), mutable: true, weak: false }],
         named: true,
     };
     cx.hir.adts.push(AdtDef {
@@ -662,6 +662,16 @@ fn builtin_result(cx: &mut Cx) {
     cx.items.insert("Result".into(), Item::Adt(id));
     cx.items.insert("Ok".into(), Item::Variant(id, 0));
     cx.items.insert("Err".into(), Item::Variant(id, 1));
+}
+
+/// A `weak` field is a `var` of type `C?`, with `C` a class.
+fn weak_field_ok(cx: &Cx, ty: Ty, mutable: bool) -> bool {
+    let class = cx
+        .hir
+        .inner(ty)
+        .and_then(|t| cx.hir.adt_of(t))
+        .is_some_and(|(id, _)| cx.hir.adts[id.0 as usize].kind == AdtKind::Class);
+    mutable && (class || ty == Ty::Error)
 }
 
 /// The type parameters a declaration introduces: `<T, U>`.
@@ -878,7 +888,7 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
             }
             let default = initializer(&f).map(|expr| add_default(cx, file, &adt_name, &fname, ty, expr));
             names.insert(fname.clone(), Member::Field(fields.len()));
-            fields.push(FieldDef { name: fname.clone(), ty, mutable: kind == AdtKind::Value || var.is_some() });
+            fields.push(FieldDef { name: fname.clone(), ty, mutable: kind == AdtKind::Value || var.is_some(), weak: false });
             params.push(Param { name: fname, ty, default });
         }
     } else if kind == AdtKind::Value {
@@ -921,7 +931,7 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                                 Some(t) => cx.resolve_type(file, &t, Some(id)),
                                 None => Ty::Error,
                             };
-                            vfields.push(FieldDef { name: fname, ty, mutable: true });
+                            vfields.push(FieldDef { name: fname, ty, mutable: true, weak: false });
                         }
                         names.insert(vname.clone(), Member::Variant(variants.len()));
                         variants.push(VariantDef { name: vname, fields: vfields, named });
@@ -1004,7 +1014,9 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                 }
                 BODY_FIELD => {
                     let Some((fname, frange)) = name_of(&m) else { continue };
-                    if let Some(t) = modifiers(&m).first() {
+                    let mods = modifiers(&m);
+                    let weak = mods.iter().any(|t| t.kind() == WEAK_KW);
+                    if let Some(t) = mods.iter().find(|t| t.kind() != WEAK_KW) {
                         cx.not_yet(file, t.text_range(), &format!("a `{}` field", t.text()));
                         continue;
                     }
@@ -1019,8 +1031,17 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                         // Found when the constructor is checked.
                         None => Ty::Error,
                     };
+                    let mutable = token(&m, VAR_KW).is_some();
+                    if weak && !weak_field_ok(cx, ty, mutable) {
+                        cx.error(
+                            file,
+                            frange,
+                            "a `weak` field is a `var` holding a class reference that may be null".to_string(),
+                            Some(format!("declare it `weak var {fname}: Type?`, with a class for `Type`")),
+                        );
+                    }
                     names.insert(fname.clone(), Member::Field(fields.len()));
-                    fields.push(FieldDef { name: fname, ty, mutable: token(&m, VAR_KW).is_some() });
+                    fields.push(FieldDef { name: fname, ty, mutable, weak });
                 }
                 INIT_BLOCK => {}
                 ERROR => {}

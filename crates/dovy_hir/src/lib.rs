@@ -483,6 +483,9 @@ pub struct FieldDef {
     /// Assignable: every field of a value (when its binding is `var`), and
     /// `var` fields of a class.
     pub mutable: bool,
+    /// `weak var`: a class reference that does not keep the instance
+    /// alive, and reads as null once it is gone (chapter 10.5).
+    pub weak: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
