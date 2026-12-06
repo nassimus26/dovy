@@ -197,6 +197,8 @@ pub struct GenericParam {
     pub name: String,
     /// The traits a type standing for it implements: `T: Shape`.
     pub bounds: Vec<TraitRef>,
+    /// The type it stands for when left out: `E = Error`.
+    pub default: Option<Ty>,
 }
 
 /// A trait with its type arguments: `Shape`, `Repository<User, Int>`.
@@ -762,8 +764,16 @@ pub enum Stmt {
 }
 
 /// Check a package: every file of one directory.
+/// Declarations every package sees, such as the `Error` trait. The
+/// package checker adds it after the package's own files.
+pub const PRELUDE: &str = include_str!("prelude.dovy");
+
+/// Check a package. Its files are followed by the prelude, which has the
+/// index `files.len()` in spans.
 pub fn check_package(files: &[Parse]) -> (Hir, Vec<Diagnostic>) {
-    let mut cx = collect::collect(files);
+    let mut all = files.to_vec();
+    all.push(dovy_syntax::parse(PRELUDE));
+    let mut cx = collect::collect(&all);
     check::check_bodies(&mut cx);
     let mut diags = std::mem::take(&mut cx.diags);
     if cx.hir.entry.is_none() && diags.is_empty() {

@@ -1,0 +1,12 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Declarations every package sees (chapter 17).
+
+// An error: anything a `Result` fails with (chapter 9.5). `Error` used as a
+// type holds any error, and `Result<T>` is `Result<T, Error>`.
+trait Error {
+    get message: String
+    get cause: Error? = null
+    get isTransient: Bool = false
+}

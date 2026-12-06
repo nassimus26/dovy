@@ -107,10 +107,15 @@ impl From<String> for Failure {
 }
 
 /// Parse and lower: everything before code generation.
+/// How the prelude's file is named in messages and debug information.
+const PRELUDE_NAME: &str = "<prelude>";
+
 fn frontend(path: Option<&Path>, single_out: &Path) -> Result<(project::Unit, dovy_mir::Program), Failure> {
     let unit = project::load(path, targets::host_triple(), single_out)?;
-    let sources: Vec<diag::Source<'_>> =
+    // The prelude comes after the package's files (see `check_package`).
+    let mut sources: Vec<diag::Source<'_>> =
         unit.files.iter().map(|f| diag::Source { path: &f.display, text: &f.text }).collect();
+    sources.push(diag::Source { path: PRELUDE_NAME, text: dovy_hir::PRELUDE });
     let parses: Vec<_> = unit.files.iter().map(|f| dovy_syntax::parse(&f.text)).collect();
 
     // Syntax errors come back with the type errors, in source order.
@@ -124,6 +129,7 @@ fn frontend(path: Option<&Path>, single_out: &Path) -> Result<(project::Unit, do
             .files
             .iter()
             .map(|f| dovy_mir::SourceFile { display: f.display.clone(), path: f.path.display().to_string() })
+            .chain([dovy_mir::SourceFile { display: PRELUDE_NAME.into(), path: PRELUDE_NAME.into() }])
             .collect();
         // Native targets are 64-bit; WebAssembly (4-byte pointers) arrives in Phase 4.
         let program = dovy_mir::lower::lower(&hir, &[unit.name.as_str()], 8, files, &locate);
