@@ -11,7 +11,7 @@ Everything in this chapter is **Locked**.
 | The `dovy` tool (compiler, runtime, tools) | Semantic versioning: `1.4.2` | Minor releases add features and fix bugs. They never break a program that compiled and passed its tests with the previous release, except to fix a soundness or security bug |
 | The language | Editions, named by year: `2027` | A new edition may change syntax and tighten rules. Every release of the tool compiles every edition it has ever supported |
 | The standard library | Released with the tool | Stable APIs follow the tool's guarantee. `@Experimental` APIs may change in any minor release |
-| Packages in the registry | Semantic versioning, enforced | `dovy publish` compares the public API with the previous version and refuses a breaking change without a major version bump |
+| Packages | Semantic versioning over Git tags, enforced | `dovy release` compares the public API with the previous version tag and refuses a breaking change without a major version bump |
 
 ## 26.2 Release cadence
 
@@ -44,7 +44,7 @@ From 1.0:
 ## 26.6 Security process
 
 - Vulnerabilities in the tool, the runtime or the standard library are reported privately to an address published in the repository, acknowledged within three working days, and fixed in a patch release for every supported release line.
-- The registry supports yanking a version and publishing advisories, which `dovy audit` reads.
+- An advisory database in a public Git repository lists vulnerable and withdrawn package versions; `dovy audit` reads it and `dovy update` avoids withdrawn versions. The registry will carry the same data when it exists.
 - Cryptographic code follows its upstream library's advisories ([chapter 17](17-standard-library.md#cryptography)), and an upstream security release triggers a Dovy patch release.
 
 ## 26.7 Licence

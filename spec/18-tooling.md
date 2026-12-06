@@ -24,10 +24,11 @@ One tool for everything is **Locked**. The details are **Locked** as well.
 | `dovy fix` | Apply compiler suggestions; `--edition` migrates to the next edition |
 | `dovy doc` | Generate HTML documentation; `--open` to view it |
 | `dovy repl` | Interactive session |
-| `dovy add` / `remove` / `update` | Manage dependencies |
-| `dovy tree` | Show the dependency graph |
+| `dovy add` / `remove` / `update` / `outdated` | Manage dependencies from GitHub and other Git hosts; [chapter 12](12-modules-and-packages.md#124-dependencies-versions-and-resolution) |
+| `dovy tree` / `why` | Show the dependency graph |
+| `dovy fetch` / `vendor` | Download locked dependencies; copy them into `vendor/` for offline builds |
 | `dovy audit` | Check dependencies against known vulnerabilities |
-| `dovy publish` | Publish a package to the registry |
+| `dovy release` | Check the public API and create the version tag; publishing to a registry is added when one exists |
 | `dovy migrate` | Translate a Java, Python or PHP project; [chapter 16](16-migration.md) |
 | `dovy bind` | Generate bindings for a C, C++ or Rust library; [chapter 15](15-interop.md) |
 | `dovy profile` | Run under the CPU or memory profiler |
@@ -132,6 +133,6 @@ Compilation results are cached by content hash, per function where possible. The
 
 ## 18.11 Supply-chain safety
 
-- `dovy.lock` records a checksum for every dependency; a mismatch fails the build.
+- `dovy.lock` records the commit and a content checksum for every dependency; a mismatch, or a version tag moved to another commit, fails the build.
 - Compile-time code cannot reach the network or the file system outside the project ([chapter 13](13-annotations-and-comptime.md)), so building a dependency cannot run arbitrary actions.
 - `dovy audit` reports dependencies with known vulnerabilities, and uses of `unsafe` and foreign code in the dependency tree.

@@ -36,7 +36,7 @@ None of the code in this specification has been compiled: there is no compiler y
 | 9 | [Null, errors and cleanup](spec/09-errors.md) | `T?`, `Result`, postfix `?`, error types, `fail`, `use` |
 | 10 | [Memory model](spec/10-memory.md) | Layout, reference counting, cycles, safety guarantees, `unsafe` |
 | 11 | [Concurrency](spec/11-concurrency.md) | Fibers, `async`/`await`, structured concurrency, `shared class`, channels |
-| 12 | [Modules, packages and projects](spec/12-modules-and-packages.md) | Packages, imports, `dovy.toml`, dependencies, features, editions, profiles |
+| 12 | [Modules, packages and projects](spec/12-modules-and-packages.md) | Packages, imports, `dovy.toml`, dependencies from GitHub and Git tags, lock file, vendoring, C, C++, Python, Java, Rust and npm dependencies from their own ecosystems, features, editions, profiles |
 | 13 | [Annotations and compile-time code](spec/13-annotations-and-comptime.md) | Annotations, `const`, compile-time reflection, `@Derive` |
 | 14 | [Numerics, mathematics and AI](spec/14-numerics-and-ai.md) | Operator overloading, slicing, numeric types, SIMD, NumPy and PyTorch, tensors, GPU kernels, automatic differentiation |
 

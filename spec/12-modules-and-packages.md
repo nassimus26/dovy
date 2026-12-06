@@ -59,20 +59,23 @@ description = "Order service"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-http = "1.4"                                   # from the registry, compatible with 1.4
-postgres = { version = "0.9", features = ["tls"] }
-utils = { path = "../utils" }                  # a local package
-metrics = { git = "https://example.com/metrics.git", tag = "v2.1.0" }
+http = "github.com/dovy-lang/http@1.4"                        # newest tag compatible with 1.4
+postgres = { git = "github.com/dovy-lang/postgres", version = "0.9", features = ["tls"] }
+utils = { path = "../utils" }                                  # a local package
+metrics = { git = "https://gitlab.example.com/ops/metrics", tag = "v2.1.0" }
 
-[python-dependencies]
+[c-dependencies]                                               # C and C++ libraries; 12.11
+sqlite3 = { vcpkg = "sqlite3", version = "3.46", header = "sqlite3.h" }
+
+[python-dependencies]                                          # PyPI; 12.11
 numpy = ">=2.0"
 torch = ">=2.5"
 
-[c-dependencies]
-sqlite3 = { header = "sqlite3.h", link = "sqlite3" }
+[java-dependencies]                                            # Maven Central; 12.11
+pdfbox = "org.apache.pdfbox:pdfbox:3.0.3"
 
 [dev-dependencies]
-testcontainers = "0.5"
+testcontainers = "github.com/dovy-lang/testcontainers@0.5"
 
 [features]
 default = ["json"]
@@ -84,13 +87,124 @@ lto = true
 debug = false
 ```
 
-## 12.4 Versions and resolution
+## 12.4 Dependencies, versions and resolution
 
-- Versions follow semantic versioning. `"1.4"` means at least 1.4.0 and below 2.0.0.
-- `dovy.lock` records the exact version and checksum of every dependency. It is committed for applications.
-- The resolver picks one version of each package per major version. Two incompatible major versions of one package may coexist in a build.
-- `dovy add`, `dovy update` and `dovy remove` edit the manifest and the lock file.
-- A registry serves published packages. Until it exists, `git` and `path` dependencies are the only sources.
+Dovy dependencies come from Git repositories, addressed by URL, with GitHub as the primary host. Libraries in other languages come from their own ecosystems ([12.11](#1211-foreign-dependencies)). There is no central registry yet; when one exists it will add a shorter form without changing anything below (see *A registry later*).
+
+### Declaring a dependency
+
+```toml
+[dependencies]
+# Short form: repository and version requirement
+http     = "github.com/dovy-lang/http@1.4"
+
+# Long form, for everything else
+orm      = { git = "github.com/acme/orm", version = "=0.9.3" }                 # exact version
+metrics  = { git = "github.com/acme/metrics", tag = "v2.1.0" }                 # a tag, version or not
+tools    = { git = "github.com/acme/tools", branch = "main" }                  # follows a branch
+parser   = { git = "github.com/me/parser", rev = "4f1c2e9b" }                  # one commit
+core     = { git = "github.com/acme/platform", dir = "packages/core", version = "2" }   # a package in a subdirectory
+internal = { git = "git@github.com:acme/internal.git", version = "1.2" }       # private, over SSH
+utils    = { path = "../utils" }
+```
+
+- **The key is the import name.** `import http` in the code; `dovy add` uses the repository name unless told otherwise.
+- **Exactly one of** `version`, `tag`, `branch` or `rev` selects what to build. With none, the newest version tag is used and written into the manifest.
+- **Repository URLs.** `github.com/owner/repo` is short for `https://github.com/owner/repo`. Any Git host works with a full `https://` or SSH URL: GitLab, Bitbucket, GitHub Enterprise and self-hosted servers. Plain `http://` and `git://` are refused.
+- **A repository may hold several packages.** `dir` names the directory of the package's `dovy.toml`. The default is the repository root.
+- `features`, `optional = true`, `link` and `load` ([12.5](#125-kinds-of-output)) apply to every form.
+
+### Versions are Git tags
+
+- A tag of the form `v1.4.2` or `1.4.2` is version 1.4.2 of the package at the repository root. For a package in a subdirectory, the tag is `<dir>/v1.4.2`, such as `packages/core/v2.0.1`. Other tags are not versions.
+- The `version` in the tagged commit's `dovy.toml` must equal the tag. A tag that disagrees is ignored, with a warning that names it.
+- Pre-releases such as `v2.0.0-beta.1` are chosen only when a requirement names a pre-release.
+
+| Requirement | Means |
+|---|---|
+| `"1.4"` or `"^1.4"` | At least 1.4.0 and below 2.0.0 |
+| `"0.9"` | At least 0.9.0 and below 0.10.0: before 1.0, the minor version is the breaking one |
+| `"~1.4.2"` | At least 1.4.2 and below 1.5.0 |
+| `"=1.4.2"` | Exactly 1.4.2 |
+| `">=1.2, <1.6"` | A range |
+
+### Resolution
+
+- **Identity.** A package is identified by its normalized repository URL and `dir`. `github.com/Acme/ORM.git` and `https://github.com/acme/orm` are the same package; a fork is a different package unless `[patch]` says otherwise.
+- **Choice.** The resolver collects the requirements on each package from the whole graph and picks the newest version tag that satisfies all of them. It allows one version of a package per major version in a build (two major versions may coexist, as different packages).
+- **Algorithm.** Version solving is complete: if a solution exists, it is found. When none exists, the error explains the conflict as a chain: "`api` needs `orm ^1.2`, `billing` needs `orm ^2.0`, and `orm` 1.x and 2.x cannot both satisfy `report`".
+- **Branches and commits.** A `branch` dependency resolves to the branch's current commit when the lock file is created or updated, and stays there until `dovy update`. A library whose own dependencies use `branch` or `rev` gets a warning, because its users cannot share a version with it.
+- **Tag listing** uses the Git protocol, not a host's web API, so it is not subject to API rate limits and works the same on every host.
+
+### The lock file
+
+`dovy.lock` pins the whole graph. It is generated, sorted and diff-friendly:
+
+```toml
+[[package]]
+name     = "http"
+source   = "git+https://github.com/dovy-lang/http"
+version  = "1.4.3"
+tag      = "v1.4.3"
+commit   = "9c52799e1b2f4a7d0c3e5b8a6f1d2c4e7a9b0c1d"
+checksum = "sha256:6f1e0c2a9d4b7e3f..."
+```
+
+- **`commit`** is the full commit hash, and **`checksum`** is a SHA-256 hash of the package's source files, normalized for line endings and independent of Git. Both are verified on every fetch.
+- **A moved tag is an error.** If a version tag now points to a different commit than the lock file records, the build stops and names the tag, the old and the new commit. Updating past it takes an explicit `dovy update <name>`.
+- The lock file is committed for applications and for libraries. A library's lock file is used for its own builds and tests, and ignored when it is a dependency.
+- Builds with the same sources, lock file and compiler are reproducible ([chapter 23](23-targets-and-execution.md)).
+
+### Cache, offline builds and vendoring
+
+- **Cache.** Fetched packages are stored once per machine under `~/.dovy/cache` (`DOVY_HOME` moves it), addressed by checksum and read-only, and shared by every project. Only the locked commit is fetched, never the full history. `dovy cache clean` empties it.
+- **No Git needed.** `dovy` has a built-in Git client, so neither builds nor CI machines need Git installed.
+- **Prefetch.** `dovy fetch` downloads everything in the lock file and does nothing else, for container image layers and CI caches.
+- **Offline.** `dovy build --offline` uses only the cache and `vendor/`, and fails with the list of what is missing rather than reaching the network.
+- **Vendoring.** `dovy vendor` copies every dependency's source into `vendor/`, with the lock file's checksums. When `vendor/` exists and matches the lock file, builds use it and never touch the network. It can be committed, for air-gapped builds and audits.
+- **Mirrors.** `~/.dovy/config.toml` can redirect hosts for an organization: `[mirrors] "github.com" = "https://git.internal.example/github"`. The lock file keeps the original URLs, so it stays portable.
+
+### Private repositories
+
+- Fetching over HTTPS uses the system's Git credential helper, the same login `git` uses on that machine, including GitHub's and the operating system's credential stores.
+- SSH URLs use the SSH agent and `~/.ssh/config`.
+- In CI, `DOVY_GIT_TOKEN`, or a token per host in `~/.dovy/config.toml`, authenticates without a credential helper. Tokens are never written to the lock file, logs or build output.
+
+### Overriding a dependency
+
+```toml
+[patch]
+"github.com/acme/orm" = { path = "../orm" }                          # work on a local checkout
+"github.com/dovy-lang/http" = { git = "github.com/me/http", branch = "fix-timeout" }
+```
+
+`[patch]` replaces a package everywhere in the graph, including inside other dependencies, while keeping its identity. It applies to the project being built and is ignored when that project is itself a dependency.
+
+### Commands
+
+| Command | Effect |
+|---|---|
+| `dovy add github.com/acme/orm@0.9` | Add a dependency, resolve and update the lock file. `--branch`, `--rev`, `--tag`, `--dir`, `--dev` and `--features` select the other forms |
+| `dovy remove orm` | Remove it |
+| `dovy update`, `dovy update orm` | Move to the newest versions the requirements allow, and follow branches |
+| `dovy outdated` | Show newer versions, including those outside the requirements |
+| `dovy tree`, `dovy why orm` | Show the graph, and why a package is in it |
+| `dovy fetch`, `dovy vendor` | Prefetch, or copy into `vendor/` |
+| `dovy release 1.5.0` | Check the public API against the previous version tag, refuse a breaking change without a major bump, set the version in `dovy.toml` and create the tag `v1.5.0` (or `<dir>/v1.5.0`) |
+
+### Safety
+
+- Fetching and resolving never run code from a dependency.
+- Compile-time code cannot reach the network or files outside the project ([chapter 13](13-annotations-and-comptime.md)).
+- `dovy audit` checks the locked versions against an advisory database kept in a public Git repository, and reports `unsafe` and foreign code in the graph ([chapter 18](18-tooling.md#1811-supply-chain-safety)).
+
+### A registry later
+
+A registry, when it exists, adds discovery, search and a shorter form, and changes nothing that works today:
+
+- A bare version, `http = "1.4"`, will mean "from the default registry". Until then it is an error that suggests the `github.com/...` form.
+- A registry indexes Git repositories and their version tags: each published version records its repository, commit and checksum. A package keeps its identity, its versions and its checksums when it is published, so existing manifests and lock files stay valid, and `dovy` can switch between the Git and registry forms of the same package without a rebuild.
+- `[registries]` in `~/.dovy/config.toml` or in the manifest will name additional or private registries.
 
 ## 12.5 Kinds of output
 
@@ -109,8 +223,8 @@ A dependency is linked statically unless its entry says otherwise:
 
 ```toml
 [dependencies]
-reports = { version = "2.1", link = "dynamic" }                  # loaded at startup
-pdf     = { version = "1.0", link = "dynamic", load = "lazy" }   # loaded on first use
+reports = { git = "github.com/acme/reports", version = "2.1", link = "dynamic" }              # loaded at startup
+pdf     = { git = "github.com/acme/pdf", version = "1.0", link = "dynamic", load = "lazy" }   # loaded on first use
 ```
 
 ## 12.6 Workspaces
@@ -157,3 +271,100 @@ Both profiles must produce the same observable behaviour. The test suite runs in
 ## 12.10 Cross-compilation
 
 `dovy build --target linux-arm64` builds for another platform from any host, including WebAssembly with `--target wasm32-wasi` and `--target wasm32-web`. The list of targets and what each supports is in [chapter 23](23-targets-and-execution.md).
+
+## 12.11 Foreign dependencies
+
+Dovy binds C, C++, Rust, Python, Java and JavaScript libraries ([chapter 15](15-interop.md)). Each comes from the place its own community publishes it, declared in `dovy.toml`, resolved by `dovy`, pinned in the same `dovy.lock` and fetched into the same cache. Nobody has to install a package manager by hand or remember a setup step.
+
+```toml
+[c-dependencies]
+sqlite3 = { vcpkg = "sqlite3", version = "3.46", header = "sqlite3.h" }          # built for each target
+zstd    = { conan = "zstd/1.5.6", header = "zstd.h" }
+duckdb  = { git = "github.com/duckdb/duckdb", tag = "v1.1.3", build = "cmake", header = "duckdb.h" }
+cuda    = { system = "cudart", version = ">=12.4", header = "cuda_runtime.h", targets = ["linux-x64", "windows-x64"] }
+png     = { system = "libpng", install = { brew = "libpng", apt = "libpng-dev", dnf = "libpng-devel" } }
+
+[python]
+version = "3.13"                                    # a pinned interpreter that dovy provides; "system" to use the installed one
+
+[python-dependencies]
+numpy = ">=2.0"
+torch = { version = ">=2.5", index = "https://download.pytorch.org/whl/cu124" }
+
+[java]
+jdk = "21"                                          # a pinned JDK that dovy provides; "system" uses JAVA_HOME
+
+[java-dependencies]
+pdfbox = "org.apache.pdfbox:pdfbox:3.0.3"           # Maven Central, with its own dependencies
+
+[rust-dependencies]
+tokenizers = "0.20"                                 # crates.io, through the generated bridge of chapter 15
+
+[js-dependencies]
+chart = "npm:chart.js@4.4"                          # for wasm32-web only
+```
+
+### Where each kind comes from
+
+| Kind | Sources | How `dovy` uses them |
+|---|---|---|
+| C and C++ | vcpkg (default), Conan, a Git repository or source archive built with CMake, Meson or Make, or the system | vcpkg and Conan run in manifest mode inside `dovy`'s cache, with their registry baseline pinned in the lock file, and build each library for the exact target. Static libraries are preferred, so the result is still one executable (F4) |
+| System libraries | Homebrew, apt, dnf, pacman, winget and other system package managers, found through pkg-config or the platform's SDK paths | `dovy` finds an installed library and checks its version. It never installs into the system and never runs `sudo`: when a library is missing, the error prints the exact command for the machine, such as `brew install libpng` or `sudo apt install libpng-dev`, from the `install` table |
+| Python | PyPI or any compatible index | Versions and markers follow the Python packaging standards. Each package resolves to one wheel per target platform, recorded with its hash. Source distributions are built only with `allow-source = true` |
+| Java | Maven Central or other Maven repositories | Coordinates resolve with their transitive dependencies using Maven's own mediation rules, so a library gets the versions it was tested with. Jars are verified against the repository's checksums, and against signatures where published |
+| Rust | crates.io or Git | Built with the Rust toolchain into the C-ABI bridge of [chapter 15](15-interop.md#154-rust); `dovy` provides the toolchain |
+| JavaScript | npm | For `wasm32-web`: modules are resolved and bundled with the generated loader |
+
+- **Interpreters and runtimes.** `[python] version` and `[java] jdk` pin a relocatable CPython and a JDK, which `dovy` downloads into its cache like any other dependency and records in the lock file. The release build ships them next to the executable (`lib/python/`, `lib/java/`), with the JDK reduced to the modules the jars use, so the target machine needs nothing installed. `"system"` uses the installed one instead.
+- **Private sources.** Private Python indexes, Maven repositories, vcpkg and Conan registries and npm registries take credentials the same way as Git: the system's credential store, or a token per host in `~/.dovy/config.toml` or the environment. Tokens never reach the lock file.
+
+### Locking
+
+Every foreign artifact is pinned in `dovy.lock`, per target where it differs:
+
+```toml
+[[foreign]]
+kind     = "python"
+name     = "numpy"
+version  = "2.1.3"
+artifact = { target = "linux-x64", file = "numpy-2.1.3-cp313-cp313-manylinux_2_17_x86_64.whl", sha256 = "4b9d2..." }
+
+[[foreign]]
+kind     = "java"
+name     = "org.apache.pdfbox:pdfbox"
+version  = "3.0.3"
+sha256   = "a1f5c..."
+
+[[foreign]]
+kind     = "c"
+name     = "sqlite3"
+source   = "vcpkg"
+version  = "3.46.1"
+baseline = "c82f74667287d3dc386bce81e44964370c91a289"
+sha256   = "e2c7a..."                                # the port's source archive
+```
+
+A checksum mismatch fails the build, as for Dovy packages. `dovy fetch`, `dovy vendor` and `--offline` cover foreign artifacts too: `vendor/` then holds wheels, jars, source archives and interpreters, everything except system libraries, which are checked but never copied.
+
+### Targets and cross-compilation
+
+Each foreign dependency is resolved for every target the build asks for, and the answer is known before any code is compiled.
+
+| Kind | Native targets, cross-compiled | `wasm32-wasi` | `wasm32-web` |
+|---|---|---|---|
+| C and C++ from vcpkg, Conan, Git or archives | Built for the target with the bundled toolchain | Built for WebAssembly with the bundled WASI sysroot, if the library builds there | Same as `wasm32-wasi`, without threads or sockets |
+| System libraries | Only for the host, or with `--sysroot` pointing at the target's files | Not available | Not available |
+| Python | Wheels for the target's platform tag | CPython for WASI with pure-Python wheels only | Not available |
+| Java | Any native target the JDK supports | Not available | Not available |
+| Rust | Built for the target | Built for WebAssembly | Built for WebAssembly |
+| JavaScript | Not available | Not available | Bundled |
+
+- **`targets`** on a dependency restricts it to some targets, and code that uses it is excluded on the others with `@When` ([12.7](#127-features-and-conditional-compilation)).
+- **Clear failure.** If a build for a target needs a foreign dependency that cannot exist there, such as a JVM on WebAssembly, a wheel with no build for `linux-arm64`, or a system library while cross-compiling, `dovy` stops before compiling and prints one table: the dependency, the target, the reason, and the two fixes (restrict it with `targets` and `@When`, or choose another source). Nothing fails later at run time.
+
+### Safety
+
+- Fetching and resolving foreign dependencies never runs their code.
+- Building C, C++ and Rust sources, and Python source distributions where allowed, runs their build systems. They run with no network access and may write only to their build directory, using the operating system's sandbox where it has one (namespaces on Linux, the sandbox on macOS, job objects and AppContainer on Windows).
+- `dovy audit` checks foreign packages against their ecosystems' advisory databases as well, and lists every foreign dependency with its source and licence.
+

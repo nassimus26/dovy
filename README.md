@@ -39,59 +39,73 @@ The bet is that **automatic, verified migration** is what lets a new language re
 
 ## A taste
 
-A complete web service: configuration, storage, an HTTP API, events, a scheduled job, logging and metrics, in one file.
+A complete web service: configuration, storage, an HTTP API, events, a scheduled job, logging and metrics, in one file. Words starting with `@` are annotations: the compiler reads them and generates the code they describe at build time, so nothing is looked up by reflection at run time.
 
 ```kotlin dovy
 import log
 import time.{Duration, Instant}
 
+// Settings. @Derive(Config) generates the code that fills this value from
+// config/app.toml, environment variables (APP_PORT, APP_DATABASE_URL, ...) and
+// command-line flags, and checks every value at startup.
 @Derive(Config)
 value AppConfig(port: Int = 8080, @Name("database_url") db: String, keepDone: Duration = 30d)
 
-@Provides fun config(): Result<AppConfig> = Config.load<AppConfig>()     // defaults, file, environment, flags
+// @Provides tells the dependency injector how to build an AppConfig when something needs one.
+@Provides fun config(): Result<AppConfig> = Config.load<AppConfig>()
 
+// A `value` is plain data, copied rather than shared. @Derive(Json, Row) generates
+// JSON conversion and database row mapping; @Table names the SQL table, @Id its key.
+// @Length rejects a title that is empty or longer than 200 characters.
 @Derive(Json, Row)
 @Table("todos")
 value Todo(@Id id: Int, @Length(1..200) title: String, done: Bool = false, doneAt: Instant? = null)
 
-value TodoDone(id: Int, title: String)                       // an in-process event
+// An event published inside the program when a todo is completed.
+value TodoDone(id: Int, title: String)
 
+// @Repository writes the implementation of this trait. Crud adds find, all, insert,
+// update and delete; @Query runs the SQL given, checked against the schema at build time.
 @Repository
 trait TodoRepo : Crud<Todo, Int> {
     @Query("delete from todos where done and done_at < ?")
     fun purgeDoneBefore(time: Instant): Result<Int>
 }
 
+// @Controller maps HTTP routes under /todos to these methods. @Component lets the
+// injector create it, passing a TodoRepo to its constructor.
 @Controller("/todos")
 @Component
 class TodoApi(repo: TodoRepo) {
-    @Get
+    @Get                                                      // GET /todos?done=true
     fun list(@Query done: Bool? = null): Result<List<Todo>> =
         Ok(repo.all()?.filter { done == null or it.done == done })
 
-    @Get("/{id}")
+    @Get("/{id}")                                             // GET /todos/42
     fun find(id: Int): Result<Todo?> = repo.find(id)          // null becomes 404
 
-    @Post
-    @Timed
-    fun add(@Body todo: Todo): Result<Created<Todo>> {
-        let saved = repo.insert(todo)?
-        log.info("todo created", id = saved.id, title = saved.title)
-        Ok(Created(saved))
+    @Post                                                     // POST /todos with a JSON body
+    @Timed                                                    // records how long each call takes
+    fun add(@Body todo: Todo): Result<Created<Todo>> {        // an invalid body gets a 400
+        let saved = repo.insert(todo)?                        // `?` returns early with the error, if any
+        log.info("todo created", id = saved.id, title = saved.title)   // structured log fields
+        Ok(Created(saved))                                    // 201 Created
     }
 
-    @Patch("/{id}/done")
+    @Patch("/{id}/done")                                      // PATCH /todos/42/done
     fun complete(id: Int): Result<Todo?> {
-        let todo = repo.find(id)? ?? return Ok(null)
+        let todo = repo.find(id)? ?? return Ok(null)          // `??` gives a fallback when null
         let done = repo.update(todo.copy(done = true, doneAt = Instant.now()))?
-        events.publish(TodoDone(done.id, done.title))
+        events.publish(TodoDone(done.id, done.title))         // handlers run on their own fibers
         Ok(done)
     }
 }
 
+// @On(TodoDone) runs this function for every TodoDone event.
 @On(TodoDone)
 fun celebrate(event: TodoDone) = log.info("done: ${event.title}")
 
+// @Every(1h) runs this function every hour. Its parameters are supplied by the injector.
 @Every(1h)
 fun purge(repo: TodoRepo, config: AppConfig) {
     match repo.purgeDoneBefore(Instant.now() - config.keepDone) {
@@ -101,7 +115,7 @@ fun purge(repo: TodoRepo, config: AppConfig) {
 }
 
 fun main(): Result<Unit> {
-    let config = wire<AppConfig>()?
+    let config = wire<AppConfig>()?                           // wire<T>() builds a T and everything it needs
     print("Todo service on http://localhost:${config.port} (OpenAPI at /openapi.json)")
     Server(port = config.port, openapi = true, metrics = true).serve(wire<TodoApi>()?)
 }
@@ -197,6 +211,7 @@ Nothing has been measured yet; these are the gates every release must pass.
 - **Migration** from Java first, then Python, then PHP.
 - **Single or modular builds.** One static executable by default; any dependency can instead be a dynamic library, loaded at startup or lazily on first call, changed with one line in `dovy.toml`; plugins with stable, versioned interfaces ([23.9](spec/23-targets-and-execution.md#239-libraries-dynamic-linking-and-plugins)).
 - **Collections and streams.** Value collections with guaranteed costs, persistent and concurrent variants, pipelines fused into single loops, and one `Seq` type for lazy, asynchronous, parallel, push-based and I/O streams with backpressure ([chapter 28](spec/28-collections-and-streams.md)).
+- **Dependencies from GitHub**, by URL and version tag, locked by commit and checksum, with vendoring and offline builds; C, C++, Python, Java, Rust and npm libraries fetched from their own ecosystems through the same `dovy.toml` ([chapter 12](spec/12-modules-and-packages.md#124-dependencies-versions-and-resolution)).
 - **One tool**, `dovy`: build, run, test, format, lint, document, debug, profile, manage packages and migrate.
 
 ## The specification

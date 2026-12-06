@@ -70,7 +70,7 @@ let total = np.sum(np.array(data["values"])) as f64
 - Member access, calls, operators, indexing and slicing on a Python object are forwarded to Python.
 - A Python call that can raise returns a `Result`, so `?` works on it.
 - Python objects are reference counted by Python. Dovy holds one reference per handle and releases it when the handle goes away.
-- Python packages are declared in `[python-dependencies]`. `dovy build` creates and manages a private environment for them.
+- Python packages are declared in `[python-dependencies]` and the interpreter in `[python]` ([12.11](12-modules-and-packages.md#1211-foreign-dependencies)). `dovy build` creates and manages a private environment for them and ships it with the release build.
 
 ### Exposing Dovy to Python
 
@@ -100,7 +100,7 @@ Rust has no stable ABI, so Dovy does not link Rust code directly. `dovy bind rus
 
 ## 15.5 Java
 
-`import java "org.apache.pdfbox:pdfbox:3.0"` starts a JVM inside the process on first use and calls it through JNI. It exists so that migrated code can keep using Java libraries that have no Dovy equivalent yet. It costs the JVM's memory and startup, so the migration report lists every remaining use.
+`import java "org.apache.pdfbox.pdmodel" as pd` imports a Java package from the jars declared in `[java-dependencies]` ([12.11](12-modules-and-packages.md#1211-foreign-dependencies)). It starts a JVM inside the process on first use and calls it through JNI; the JDK and the jars are fetched by `dovy` and shipped with the release build. It exists so that migrated code can keep using Java libraries that have no Dovy equivalent yet. It costs the JVM's memory and startup, so the migration report lists every remaining use.
 
 ## 15.6 C++
 

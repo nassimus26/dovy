@@ -79,7 +79,7 @@ dovy build --release --target all            # every target listed in dovy.toml
 ```
 
 - Any host builds for any target. The `dovy` tool bundles a linker and the prebuilt runtime for each target, so no separate toolchain or SDK has to be installed for the common cases.
-- A target that links C libraries needs those libraries built for it. `[c-dependencies]` can name a per-target location.
+- A target that links C or C++ libraries needs them built for it. `dovy` builds vcpkg, Conan and source dependencies for each target, and reports before compiling any foreign dependency that cannot exist on a target ([12.11](12-modules-and-packages.md#1211-foreign-dependencies)).
 - Target-specific code uses `@When(os = ..., arch = ...)` ([chapter 12](12-modules-and-packages.md#127-features-and-conditional-compilation)).
 - `--cpu` selects the instruction-set baseline. `--cpu native` uses everything the build machine has. Functions marked `@MultiVersion` are compiled for several instruction sets and chosen at startup, so one binary uses AVX-512 or SVE where present.
 
@@ -194,7 +194,7 @@ A Dovy dynamic library has no stable ABI across compiler versions (F7): the load
 
 ```toml
 [dependencies]
-pdf = { version = "1.0", link = "dynamic", load = "lazy" }
+pdf = { git = "github.com/acme/pdf", version = "1.0", link = "dynamic", load = "lazy" }
 ```
 
 ```kotlin dovy
