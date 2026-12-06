@@ -10,3 +10,59 @@ trait Error {
     get cause: Error? = null
     get isTransient: Bool = false
 }
+
+// A growable array (chapter 28.3). A list is a value: copies share their
+// elements until one of them changes, so passing or storing a list costs
+// nothing. The members whose body is `intrinsic()` are built into the
+// compiler; the others are written here.
+value List<T>() {
+    get count: Int = intrinsic()
+
+    get isEmpty: Bool = count == 0
+
+    get first: T? = if count == 0 { null } else { get(0) }
+
+    get last: T? = if count == 0 { null } else { get(count - 1) }
+
+    // `list[index]`. Fails when the index is out of range.
+    fun get(index: Int): T = intrinsic()
+
+    // `list[index] = element`.
+    mut fun set(index: Int, element: T): Unit = intrinsic()
+
+    // Adds at the end, in amortized constant time.
+    mut fun add(element: T): Unit = intrinsic()
+
+    mut fun addAll(elements: List<T>) {
+        for e in elements {
+            add(e)
+        }
+    }
+
+    // Removes the last element and returns it, or null when empty.
+    mut fun removeLast(): T? = intrinsic()
+
+    mut fun clear(): Unit = intrinsic()
+
+    mut fun insert(index: Int, element: T) {
+        require(index >= 0 and index <= count, "index $index is out of range for a list of $count")
+        add(element)
+        var i = count - 1
+        while i > index {
+            set(i, get(i - 1))
+            i -= 1
+        }
+        set(index, element)
+    }
+
+    mut fun removeAt(index: Int): T {
+        let removed = get(index)
+        var i = index
+        while i < count - 1 {
+            set(i, get(i + 1))
+            i += 1
+        }
+        removeLast()
+        return removed
+    }
+}

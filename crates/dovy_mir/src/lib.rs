@@ -60,6 +60,10 @@ pub const IMMORTAL: u64 = 1 << 63;
 /// targets).
 pub const OBJECT_HEADER: u32 = 16;
 
+/// The offsets in a list's block of its length and of its first element.
+pub const LIST_LEN: u32 = 16;
+pub const LIST_ELEMS: u32 = 32;
+
 /// A source file of the program.
 #[derive(Debug, Clone)]
 pub struct SourceFile {
@@ -409,6 +413,7 @@ pub enum TrapKind {
     NegativeExponent = 5,
     Requirement = 6,
     Assertion = 7,
+    IndexOutOfRange = 8,
 }
 
 /// Where a check sits in the source, as text such as `src/main.dovy:3`.
@@ -523,6 +528,8 @@ pub enum RuntimeFn {
     /// `Retain` on the block of a trait value: its data and method table.
     RetainDyn,
     ReleaseDyn,
+    /// Make a list's block unique, with room for more elements.
+    ListReserve,
 }
 
 impl RuntimeFn {
@@ -548,6 +555,7 @@ impl RuntimeFn {
             RuntimeFn::ReleaseStr => "dovy_rt_release_str",
             RuntimeFn::RetainDyn => "dovy_rt_retain_dyn",
             RuntimeFn::ReleaseDyn => "dovy_rt_release_dyn",
+            RuntimeFn::ListReserve => "dovy_rt_list_reserve",
         }
     }
 
@@ -570,6 +578,7 @@ impl RuntimeFn {
             RuntimeFn::RemF32 => (&[F32, F32], Some(F32)),
             RuntimeFn::Retain | RuntimeFn::Release | RuntimeFn::RetainStr | RuntimeFn::ReleaseStr => (&[Ptr], None),
             RuntimeFn::RetainDyn | RuntimeFn::ReleaseDyn => (&[Ptr, Ptr], None),
+            RuntimeFn::ListReserve => (&[Ptr, Ptr, Ptr, Ptr, Ptr], None),
         }
     }
 }

@@ -154,6 +154,89 @@ pub unsafe extern "C" fn dovy_rt_release_dyn(data: *mut u8, table: *const usize)
     }
 }
 
+// ------------------------------------------------------------------ lists
+//
+// A list is the address of a block, or null when it has never held an
+// element: the header, the length, the capacity, then the elements, each
+// `size` bytes (chapter 28.3). Copies of a list share the block; a change
+// first makes the block unique.
+
+#[repr(C)]
+struct ListHead {
+    header: Header,
+    len: usize,
+    cap: usize,
+}
+
+const LIST_HEAD: usize = core::mem::size_of::<ListHead>();
+
+/// Retains the elements of a list block.
+type ElemFn = Option<unsafe extern "C" fn(*mut u8)>;
+
+/// Make the list at `slot` the only user of its block, with room for
+/// `extra` more elements. `retain` retains a block's elements (null when
+/// they hold no references); `drop` goes in the header of a new block.
+///
+/// # Safety
+/// `slot` must hold a list of elements of `size` bytes, and the functions
+/// must suit them.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_list_reserve(
+    slot: *mut *mut u8,
+    size: usize,
+    extra: usize,
+    retain: ElemFn,
+    drop: Option<unsafe extern "C" fn(*mut Header)>,
+) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        let old = *slot;
+        if old.is_null() {
+            if extra > 0 {
+                *slot = new_list(size, extra.max(4), drop);
+            }
+            return;
+        }
+        let head = old.cast::<ListHead>();
+        let (len, cap) = ((*head).len, (*head).cap);
+        let need = len + extra;
+        let unique = (*head).header.count == 1;
+        if unique && need <= cap {
+            return;
+        }
+        let cap = if need > cap { need.max(cap + cap / 2).max(4) } else { cap };
+        if unique {
+            let new = sys::realloc(old, LIST_HEAD + cap * size);
+            if new.is_null() {
+                out_of_memory();
+            }
+            (*new.cast::<ListHead>()).cap = cap;
+            *slot = new;
+            return;
+        }
+        let new = new_list(size, cap, (*head).header.drop.or(drop));
+        core::ptr::copy_nonoverlapping(old.add(LIST_HEAD), new.add(LIST_HEAD), len * size);
+        (*new.cast::<ListHead>()).len = len;
+        if let Some(r) = retain {
+            r(new);
+        }
+        dovy_rt_release(old);
+        *slot = new;
+    }
+}
+
+fn new_list(size: usize, cap: usize, drop: Option<unsafe extern "C" fn(*mut Header)>) -> *mut u8 {
+    let block = dovy_rt_alloc(LIST_HEAD + cap * size, 8);
+    // SAFETY: `block` is a fresh allocation large enough for the head.
+    unsafe { block.cast::<ListHead>().write(ListHead { header: Header { count: 1, drop }, len: 0, cap }) };
+    block
+}
+
+fn out_of_memory() -> ! {
+    sys::write_stderr(b"error: out of memory\n");
+    sys::exit(FAILURE_STATUS)
+}
+
 /// A Dovy `String` as compiled code lays it out: UTF-8 bytes and their
 /// length. Compiled code passes strings by address.
 #[repr(C)]
@@ -205,8 +288,7 @@ pub unsafe extern "C" fn dovy_rt_print(s: *const Str) {
 pub extern "C" fn dovy_rt_alloc(size: usize, _align: usize) -> *mut u8 {
     let p = sys::alloc(size);
     if p.is_null() {
-        sys::write_stderr(b"error: out of memory\n");
-        sys::exit(FAILURE_STATUS);
+        out_of_memory();
     }
     // SAFETY: the runtime runs on one thread until fibers arrive.
     unsafe { LIVE += 1 };
@@ -420,6 +502,9 @@ mod trace {
         None
     }
 
+    /// The file name of the prelude (`dovy_hir::PRELUDE`).
+    const PRELUDE: &[u8] = b"<prelude>";
+
     #[derive(Clone, Copy)]
     struct Frame {
         function: usize,
@@ -452,8 +537,16 @@ mod trace {
             }
             fp = next;
         }
-        let width = frames[..count].iter().map(|f| function_name(f.function).len()).max().unwrap_or(0);
-        for frame in &frames[..count] {
+        // A failure inside the prelude (a list index out of range) is shown
+        // where the program called it.
+        let in_prelude = |f: &Frame| match f.at {
+            None => site.starts_with(PRELUDE),
+            Some((file, _)) => file_name(file) == PRELUDE,
+        };
+        let skip = frames[..count].iter().take_while(|f| in_prelude(f)).count().min(count - 1);
+        let frames = &frames[skip..count];
+        let width = frames.iter().map(|f| function_name(f.function).len()).max().unwrap_or(0);
+        for frame in frames {
             let name = function_name(frame.function);
             super::sys::write_stderr(b"  at ");
             super::sys::write_stderr(name);
@@ -528,6 +621,7 @@ pub unsafe extern "C" fn dovy_rt_trap(kind: u32, site: *const u8, site_len: usiz
         5 => b"negative exponent in an integer power",
         6 => b"requirement failed",
         7 => b"assertion failed",
+        8 => b"index out of range",
         _ => b"check failed",
     };
     // SAFETY: guaranteed by the caller.

@@ -133,6 +133,9 @@ fn frontend(path: Option<&Path>, single_out: &Path) -> Result<(project::Unit, do
             .collect();
         // Native targets are 64-bit; WebAssembly (4-byte pointers) arrives in Phase 4.
         let program = dovy_mir::lower::lower(&hir, &[unit.name.as_str()], 8, files, &locate);
+        if std::env::var_os("DOVY_DUMP_MIR").is_some() {
+            eprintln!("{program}");
+        }
         return Ok((unit, program));
     }
     let errors = diags.len();

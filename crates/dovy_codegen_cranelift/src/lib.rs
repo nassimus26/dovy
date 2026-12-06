@@ -289,6 +289,37 @@ struct FnGen<'c, 'b> {
     locs: Vec<Loc>,
 }
 
+/// The locals whose address an operand takes.
+fn addressed_locals(func: &Function) -> std::collections::HashSet<u32> {
+    let mut out = std::collections::HashSet::new();
+    let mut see = |o: &Operand| {
+        if let Operand::Addr(Place { base: Base::Local(l), .. }) = o {
+            out.insert(l.0);
+        }
+    };
+    for block in &func.blocks {
+        for s in &block.stmts {
+            match &s.kind {
+                Stmt::Assign(_, rv) => match rv {
+                    Rvalue::Use(o) | Rvalue::Un(_, _, o, _) | Rvalue::Cast { value: o, .. } => see(o),
+                    Rvalue::Bin(_, _, a, b, _) => {
+                        see(a);
+                        see(b);
+                    }
+                },
+                Stmt::Call { args, .. } => args.iter().for_each(&mut see),
+                Stmt::Copy { .. } => {}
+            }
+        }
+        match &block.term {
+            Terminator::Branch { cond, .. } => see(cond),
+            Terminator::Fail { message, .. } => see(message),
+            _ => {}
+        }
+    }
+    out
+}
+
 impl<'c, 'b> FnGen<'c, 'b> {
     /// Generate the body; returns the source positions its `SourceLoc`s index.
     fn run(
@@ -299,10 +330,12 @@ impl<'c, 'b> FnGen<'c, 'b> {
         mut b: FunctionBuilder<'b>,
     ) -> Result<Vec<Loc>, Error> {
         let mut slots = Vec::with_capacity(func.locals.len());
+        let addressed = addressed_locals(func);
         for (i, ty) in func.locals.iter().enumerate() {
             // Variables of the source live in memory, where the debugger
             // finds them at any point (chapter 20.1). The key is the local.
-            let var = func.is_var(dovy_mir::LocalId(i as u32));
+            // So do scalars whose address is taken.
+            let var = func.is_var(dovy_mir::LocalId(i as u32)) || addressed.contains(&(i as u32));
             slots.push(if ty.is_agg() || var {
                 let size = program.size_of(*ty);
                 let align = program.align_of(*ty).max(1);

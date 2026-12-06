@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// Said when a feature parses but is not compiled yet.
-pub(crate) const NOT_YET: &str = "this build compiles primitives, strings, functions, values, classes, enums, `match`, nullable types, generics, `Result` and traits with static dispatch; the rest of the language arrives in the next steps of the roadmap";
+pub(crate) const NOT_YET: &str = "this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result` and traits; the rest of the language arrives in the next steps of the roadmap";
 
 /// A name at the top level of the package.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -606,6 +606,13 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
     resolve_bounds(&mut cx);
     cx.check_dyn();
     check_value_cycles(&mut cx, &adts);
+    cx.hir.prelude_file = files.len().saturating_sub(1);
+    if let Some(Item::Adt(id)) = cx.items.get("List") {
+        let def = &cx.hir.adts[id.0 as usize];
+        if def.kind == AdtKind::Value && def.fields.is_empty() && def.generics.len() == 1 {
+            cx.hir.list = Some(*id);
+        }
+    }
     cx
 }
 
