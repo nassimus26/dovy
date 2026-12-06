@@ -4,7 +4,7 @@
 //! REPL need (chapter 21.1). Release builds go through LLVM (Phase 2) from
 //! the same MIR.
 
-use cranelift_codegen::ir::{AbiParam, InstBuilder, Type, UserFuncName};
+use cranelift_codegen::ir::{AbiParam, GlobalValueData, InstBuilder, Type, UserFuncName};
 use cranelift_codegen::isa::{self, OwnedTargetIsa};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
@@ -57,6 +57,13 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
         ObjectBuilder::new(isa, module_name, default_libcall_names()).map_err(|e| err("creating the object")(&e))?;
     let mut module = ObjectModule::new(builder);
     let ptr = module.target_config().pointer_type();
+    // Cranelift cannot yet write AArch64 page-relative relocations to COFF
+    // objects, so on Windows on Arm data is addressed through a 64-bit
+    // absolute relocation instead of `adrp`/`add`.
+    let triple = module.isa().triple().clone();
+    let absolute_data = triple.architecture
+        == target_lexicon::Architecture::Aarch64(target_lexicon::Aarch64Architecture::Aarch64)
+        && triple.binary_format == target_lexicon::BinaryFormat::Coff;
 
     // Constant data: one read-only object per item.
     let mut data_ids = Vec::with_capacity(program.data.len());
@@ -108,6 +115,12 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
                                 .map(|a| match a {
                                     Operand::DataAddr(d) => {
                                         let gv = module.declare_data_in_func(data_ids[d.0 as usize], b.func);
+                                        if absolute_data
+                                            && let GlobalValueData::Symbol { colocated, .. } =
+                                                &mut b.func.global_values[gv]
+                                        {
+                                            *colocated = false;
+                                        }
                                         b.ins().symbol_value(ptr, gv)
                                     }
                                     Operand::Size(n) => b.ins().iconst(ptr, *n as i64),
@@ -159,5 +172,47 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
 fn scalar_type(s: Scalar, ptr: Type) -> Type {
     match s {
         Scalar::Ptr | Scalar::Size => ptr,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dovy_mir::{Block, Callee, FuncId, Function, Inst, Operand, RuntimeFn};
+    use std::str::FromStr;
+
+    fn hello() -> Program {
+        let mut program = Program::default();
+        let text = program.add_data(b"Hello".to_vec());
+        program.functions.push(Function {
+            name: "main".into(),
+            symbol: "_DV5hello4main".into(),
+            blocks: vec![Block {
+                insts: vec![Inst::Call {
+                    callee: Callee::Runtime(RuntimeFn::Print),
+                    args: vec![Operand::DataAddr(text), Operand::Size(5)],
+                }],
+                ..Block::default()
+            }],
+        });
+        program.entry = Some(FuncId(0));
+        program
+    }
+
+    /// Every native tier-1 target gets an object file, whatever the host.
+    #[test]
+    fn objects_for_every_native_target() {
+        for triple in [
+            "aarch64-apple-darwin",
+            "x86_64-apple-darwin",
+            "x86_64-unknown-linux-gnu",
+            "aarch64-unknown-linux-gnu",
+            "x86_64-pc-windows-msvc",
+            "aarch64-pc-windows-msvc",
+        ] {
+            let isa = target_isa(Some(&Triple::from_str(triple).unwrap())).unwrap();
+            let object = compile(&hello(), isa, "hello").unwrap_or_else(|e| panic!("{triple}: {e}"));
+            assert!(!object.is_empty(), "{triple}");
+        }
     }
 }
