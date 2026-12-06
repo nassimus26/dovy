@@ -51,8 +51,8 @@ From 1.0:
 
 Everything in the Dovy repository is licensed under **either the MIT License or the Apache License 2.0, at the user's choice**: the compiler, the runtime, the standard library, the compatibility libraries, `dovy migrate` and the other tools, and this specification. The copyright holder is Nassim MOUALEK. The texts are in `LICENSE-MIT` and `LICENSE-APACHE`, and the attribution notice required by the Apache licence is in `NOTICE`.
 
-**Runtime library exception** (`LICENSE-EXCEPTION`). Compiling a program copies parts of the runtime and the standard library into it, and `dovy migrate` adds compatibility libraries and generated code to its output. Programs built or migrated with Dovy may be distributed without any Dovy attribution notice. The exception covers that output only; redistributing Dovy itself follows the chosen licence.
+**Attribution.** The standard notice requirements of both licences apply: the copyright notice and the licence text are kept in copies and substantial portions of Dovy, and under the Apache licence the `NOTICE` file is kept as well.
 
-The migration tool is not separated or licensed differently. The project earns money by running it as a service ([chapter 16](16-migration.md#1611-the-migration-service)), not by restricting it.
+The migration tool is not separated or licensed differently, including when it runs as a hosted or self-hosted service ([chapter 16](16-migration.md#1611-the-migration-service)).
 
 Contributions are accepted under the same dual licence, with a Developer Certificate of Origin sign-off and no copyright assignment.

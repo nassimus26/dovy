@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/dovy-logo-dark.svg">
+    <img alt="Dovy" src="assets/logo/dovy-logo-light.svg" width="440">
+  </picture>
+</p>
+
 # Dovy
 
 Dovy is a statically typed, compiled, general-purpose programming language. It aims to read like the most concise scripting languages, run close to the speed of systems languages, ship as a single native binary or a WebAssembly module, and bring existing code bases with it.
@@ -105,15 +112,9 @@ Effort in months of full-time work, for one developer working with Claude (solo)
 
 The compiler will be written in Rust, with Cranelift for fast development builds and LLVM for optimized release builds and WebAssembly. The first milestone is a "hello world" compiled to a native binary through Cranelift.
 
-## How the project is funded
+## Migration service
 
-Dovy is fully open source, the migration tool included. The project is funded by a **hosted migration service**:
-
-- **Free** for small projects and for open-source projects of any size.
-- **Paid** for migrating whole code bases: the migration runs on the service's machines with the project's own test suite, iterates until the tests pass, and delivers a verified report.
-- **Self-hosted enterprise** edition for code that may not leave the company, with support and guarantees.
-
-What is sold is compute, verification at scale, support and guarantees. Nothing that makes a migration correct is held back from the open-source tool. Details are in [chapter 16](spec/16-migration.md#1611-the-migration-service).
+Besides running `dovy migrate` locally, projects can be migrated through a hosted website, or through the same service installed inside a company's own network. Both run the same open-source tool. Details are in [chapter 16](spec/16-migration.md#1611-the-migration-service).
 
 ## Licence
 
@@ -124,6 +125,6 @@ Dovy is licensed under either of
 - the MIT License ([LICENSE-MIT](LICENSE-MIT)), or
 - the Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)),
 
-at your option, with the [Dovy Runtime Library Exception](LICENSE-EXCEPTION) (see also [NOTICE](NOTICE)): programs compiled or migrated with Dovy can be distributed without any Dovy attribution notice.
+at your option. The copyright and licence notices, and the [NOTICE](NOTICE) file for the Apache licence, must be kept as those licences require.
 
 Unless you state otherwise, any contribution you submit is licensed as above, without any additional terms.

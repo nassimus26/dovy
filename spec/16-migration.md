@@ -138,15 +138,9 @@ Java first, because static types make translation reliable. Then Python, where t
 
 ## 16.11 The migration service
 
-`dovy migrate` is open source and runs anywhere. The project also offers it as a hosted service, which is how Dovy is funded.
+`dovy migrate` is open source and runs anywhere. It is also offered in two other forms, with the same tool and the same results:
 
-| Plan | For | Includes |
-|---|---|---|
-| Free | Individuals, evaluation, open-source projects | Projects up to 20,000 lines, the full report, the translated tests |
-| Pay per project | Teams moving one code base | Whole code bases of any size, migration runs on the service's machines with the project's test suite, iterations until the tests pass, a verified report |
-| Subscription | Organizations migrating many services | Continuous migration of a code base that keeps changing until the switch, framework mappings for their in-house libraries, priority support |
-| Self-hosted enterprise | Code that may not leave the company | The service installed inside the company's network, with the same verification, support and an agreed response time |
+- **A hosted website.** A project is uploaded or connected from its repository, migrated with its own test suite on the service's machines, and returned with the full report, the translated tests and the history of each run.
+- **A self-hosted installation** of the same service, for code that may not leave a company's network.
 
-- **The tool is the same everywhere.** The service adds compute for large test suites, verification at scale, the dashboard and report history, mappings maintained for popular frameworks, support and contractual guarantees. Nothing that makes a migration correct is held back from the open-source tool.
-- **Code stays the customer's.** Uploaded code is used only for that migration, deleted on request and at the end of the contract, and never used to train models or improve mappings without written consent.
-- **Free for open source.** Public open-source projects are migrated free of charge at any size, because every migrated library grows the ecosystem.
+Both run the open-source tool unchanged: nothing that makes a migration correct exists only in the service. Uploaded code is used only for that migration, deleted on request, and never used to train models or to improve mappings without written consent.

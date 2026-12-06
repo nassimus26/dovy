@@ -100,8 +100,18 @@ debug = false
 | Library | `src/lib.dovy` | A package others depend on |
 | C library | `[lib] type = "c"` | A `.a` or `.so` with a generated C header |
 | Python module | `[lib] type = "python"` | An importable extension module |
+| Dovy dynamic library | `[lib] type = "dynamic"` | A `.so`, `.dylib` or `.dll` loaded by Dovy programs built with the same compiler; [chapter 23](23-targets-and-execution.md#239-libraries-dynamic-linking-and-plugins) |
+| Plugin | `[lib] type = "plugin"` | A dynamic library implementing a plugin interface, loadable across compiler versions; [chapter 23](23-targets-and-execution.md#plugins) |
 
 A project may have several executables under `src/bin/`.
+
+A dependency is linked statically unless its entry says otherwise:
+
+```toml
+[dependencies]
+reports = { version = "2.1", link = "dynamic" }                  # loaded at startup
+pdf     = { version = "1.0", link = "dynamic", load = "lazy" }   # loaded on first use
+```
 
 ## 12.6 Workspaces
 

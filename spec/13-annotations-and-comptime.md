@@ -41,6 +41,7 @@ fun getCustomer(id: Int): Customer? = repo.find(id)
 | `@Experimental` | Any declaration | Use requires opting in |
 | `@Suppress("lint-name")` | Any declaration | Silence a lint inside it |
 | `@Inline`, `@NoInline` | Functions | Guide inlining |
+| `@PluginInterface(version = n)`, `@Plugin` | Traits; classes and values | Declare a plugin interface and implement it in a plugin library; [chapter 23](23-targets-and-execution.md#plugins) |
 | `@FastMath` | Functions | Allow floating-point reassociation inside the function; [chapter 25](25-semantics.md#259-floating-point) |
 | `@Cold` | Functions | Mark as rarely called |
 | `@MultiVersion` | Functions | Compile for several instruction sets and choose at startup; [chapter 23](23-targets-and-execution.md) |

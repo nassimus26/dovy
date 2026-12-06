@@ -27,7 +27,7 @@ Dovy is compiled ahead of time to machine code, like Rust, Go, Swift and C++. *(
 |---|---|
 | The JIT optimizes using what the program actually does | Profile-guided optimization: `dovy build --release --pgo profile.data` feeds a recorded run back into the compiler. Whole-program optimization replaces speculative inlining |
 | One artefact runs on every platform | Cross-compilation to every target from any machine (23.4), and WebAssembly as the portable format (23.5) |
-| Loading classes at run time, plugins | Dynamic libraries with a C interface, or WebAssembly plugins run in a sandbox |
+| Loading classes at run time, plugins | Lazily loaded dynamic libraries, versioned plugin interfaces, or WebAssembly components run in a sandbox (23.9) |
 | Runtime reflection | Compile-time reflection ([chapter 13](13-annotations-and-comptime.md)) |
 | Hot code replacement | In dev builds, through `dovy run --watch` |
 | Heap dumps, thread dumps, live management | The diagnostics endpoint, fiber dumps and profilers of [chapter 20](20-debugging.md) |
@@ -63,6 +63,8 @@ Native builds for every major operating system, and the WebAssembly build, are r
 |---|---|---|
 | Executable | `dovy build` | Applications, services, tools |
 | Static or dynamic library with a C header | `[lib] type = "c"` | Calling Dovy from C, C++, Rust, Swift, Go |
+| Dovy dynamic library | `[lib] type = "dynamic"` | Sharing code between Dovy programs built together; loading parts of a program on demand (23.9) |
+| Plugin | `[lib] type = "plugin"` | Extensions loaded at run time, built separately, possibly by others (23.9) |
 | Python extension module | `[lib] type = "python"` | Speeding up part of a Python program |
 | WebAssembly module or component | `--target wasm32-wasi`, `--target wasm32-web` | Browsers, edge platforms, plugins |
 | Container image | `dovy build --image` | A minimal image holding the static binary |
@@ -173,3 +175,76 @@ Targets, not measurements:
 ## 23.8 Running without the runtime
 
 A `freestanding` profile builds without fibers, I/O and the cycle collector, for kernels, firmware and other environments with no operating system. Reference counting and the allocator can be supplied by the program. This is a post-1.0 target; the constraint it places on the design now is that the core language (values, enums, traits, generics, `match`) depends on nothing in the runtime.
+
+## 23.9 Libraries, dynamic linking and plugins
+
+A program is one static executable by default (F4). This costs less memory than it may seem: the operating system maps an executable into memory and loads each page only when it is first used, so code a run never reaches never occupies memory. Whole-program optimization also removes code nothing calls. Dynamic libraries are for the cases where that is not enough: sharing one copy of a library between many processes, shipping parts of an application separately, loading rarely used features on demand, and extensions written by others.
+
+### Three kinds of library
+
+| Kind | Interface | Compatible with | Use |
+|---|---|---|---|
+| Dovy dynamic library, `type = "dynamic"` | The full Dovy API of the package: generics, traits, classes, everything `pub` | Programs built by the same compiler version from the same lock file | Splitting one application, sharing a library between programs deployed together, faster dev builds |
+| Plugin, `type = "plugin"` | One or more plugin interfaces (below), restricted to boundary types | Any host that declares the same interface version, whatever compiler built either side | Extensions, third-party add-ons, features shipped and updated separately |
+| C library, `type = "c"` | Functions marked `@Export`, with C types | Any language through the C ABI ([chapter 25](25-semantics.md#258-layout-at-the-c-boundary)) | Calling Dovy from other languages |
+
+A Dovy dynamic library has no stable ABI across compiler versions (F7): the loader checks a fingerprint of the compiler version and the lock file and refuses a mismatch with a clear error, rather than crashing. Generic functions used across the boundary are specialized in the library for the types the library itself uses, and in the caller for the rest.
+
+### Loading on demand
+
+```toml
+[dependencies]
+pdf = { version = "1.0", link = "dynamic", load = "lazy" }
+```
+
+```dovy
+import pdf
+
+fun exportReport(r: Report): Result<Bytes> = pdf.render(r)     // the library is loaded here, on the first call
+```
+
+- With `load = "lazy"`, the compiler routes calls into the library through stubs that load it on first use. The source code does not change; switching between static, dynamic and lazy linking is a line in `dovy.toml`.
+- Loading happens once, safely from any fiber. If the library is missing or its fingerprint does not match, the call fails with a `LoadError` that names the file and the reason. `pdf.isLoaded()` and `pdf.preload()` give explicit control, for example to load in the background at startup.
+- A lazily loaded library is never unloaded: its code may still be referenced by closures and method tables.
+- `dovy build` places dynamic libraries next to the executable in `lib/`, and the executable finds them there by default, on every operating system.
+
+### Plugins
+
+A plugin interface is a trait marked `@PluginInterface` with a version. The compiler generates a stable boundary for it, independent of the compiler version on either side.
+
+```dovy
+// In the host application's package `exporters`
+@PluginInterface(version = 1)
+pub trait Exporter {
+    get name: String
+    get extensions: List<String>
+    fun export(document: Document): Result<Bytes, ExportError>
+}
+
+// In a separate project with [lib] type = "plugin"
+@Plugin
+pub class MarkdownExporter : Exporter {
+    get name = "Markdown"
+    get extensions = ["md"]
+    fun export(document: Document): Result<Bytes, ExportError> = ...
+}
+
+// In the host
+let plugins = Plugin.loadAll<Exporter>("plugins/")?           // every plugin in the directory implementing Exporter v1
+let md = Plugin.load<Exporter>("plugins/markdown.so")?
+```
+
+- **Boundary types.** The parameters and results of a plugin interface may use only types with a defined boundary layout: primitives, `String`, `Bytes`, `List`, `Map`, `Set`, `T?`, `Result`, tuples, values and fieldless or data-carrying enums made of these, `Duration` and `Instant`, and other plugin interfaces. The compiler rejects anything else, such as a plain class or a generic trait, at the declaration. The layout of these types at the boundary is fixed by the interface version, not by the compiler.
+- **Versioning.** Adding a method with a default implementation keeps the version. Any other change requires a new version number, and a host may accept several: `Plugin.load<Exporter>(path, versions = 1..2)`.
+- **Safety.** A plugin runs in the host's process with the host's permissions. Loading checks the interface name, version and boundary layout before any plugin code runs. A failure inside a plugin call is isolated like `catchFailure` and returned as `Err(PluginFailure)`.
+- **Unloading.** `plugin.unload()` releases a plugin once nothing refers to objects it created. Reference counting makes this checkable: unloading while references remain is refused.
+- **Untrusted plugins** should be WebAssembly components instead, which run sandboxed ([23.5](#hosting-webassembly-from-dovy)).
+
+### On WebAssembly
+
+- `link = "dynamic"` with `load = "lazy"` produces a separate `.wasm` module for the dependency. In the browser it is fetched on first use, which is how a web application splits its code. With WASI, the host loads it from the module's directory.
+- Plugins on WebAssembly are WebAssembly components. A `@PluginInterface` trait is also exported as a component interface, so the same interface serves native plugins and sandboxed components.
+
+### What this costs
+
+Calls across a dynamic boundary cannot be inlined or specialized, and code in a dynamic library is not removed by whole-program optimization. Release builds therefore report, per dynamic dependency, the size it adds and the number of call sites that lost inlining, so the choice is made with numbers.
