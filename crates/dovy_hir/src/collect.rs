@@ -764,6 +764,9 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
     if let Some(Item::Adt(id)) = cx.items.get("Duration") {
         cx.hir.duration = Some(*id);
     }
+    if let Some(Item::Adt(id)) = cx.items.get("Failure") {
+        cx.hir.failure = Some(*id);
+    }
     if let Some(Item::Adt(id)) = cx.items.get("List") {
         let def = &cx.hir.adts[id.0 as usize];
         if def.kind == AdtKind::Value && def.fields.is_empty() && def.generics.len() == 1 {

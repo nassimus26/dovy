@@ -1,0 +1,13 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A failed task nobody awaits is not lost: its block ends the program
+// with the failure when it waits for the task.
+
+fun main() {
+    async {
+        let items = [1, 2]
+        print(items[5])
+    }
+    print("main goes on")
+}

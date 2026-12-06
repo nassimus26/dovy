@@ -241,6 +241,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             blocks: vec![Block::default()],
             loc,
             vars: Vec::new(),
+            abi: crate::Abi::Dovy,
+            exn: None,
         };
         let mut f = FnLower {
             l,
@@ -264,6 +266,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             params: params.clone(),
             cells: body.locals.iter().map(|x| x.boxed).collect(),
             cell_locals: HashSet::new(),
+            handlers: std::collections::HashMap::new(),
+            in_handler: false,
         };
         let lambda_of = lambda_of_locals(body);
         f.make_locals(|i| lambda_of[i] == Some(e) || captures.contains(&hir::LocalId(i as u32)));

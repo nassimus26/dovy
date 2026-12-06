@@ -313,6 +313,21 @@ pub struct Function {
     pub loc: Loc,
     /// The variables of the source, in order of declaration.
     pub vars: Vec<Var>,
+    pub abi: Abi,
+    /// Where a handler finds the failure it handles (see `Statement`).
+    pub exn: Option<LocalId>,
+}
+
+/// How a function is called.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Abi {
+    /// From Dovy code only: Cranelift's `tail` convention, which failures
+    /// unwind through (the runtime's `unwind`).
+    #[default]
+    Dovy,
+    /// The platform's C convention, for functions the runtime calls: drop,
+    /// trace and retain glue, and the start of a task.
+    C,
 }
 
 impl Function {
@@ -328,6 +343,8 @@ pub struct Block {
     pub stmts: Vec<Statement>,
     pub term: Terminator,
     pub term_loc: Loc,
+    /// The handler of a failure the terminator raises.
+    pub unwind: Option<BlockId>,
 }
 
 /// A statement and the source position it comes from.
@@ -335,6 +352,11 @@ pub struct Block {
 pub struct Statement {
     pub kind: Stmt,
     pub loc: Loc,
+    /// Where a failure raised by this statement (a failing call, a failed
+    /// check) goes first: a block that finds the failure in the function's
+    /// `exn` local, runs cleanups and raises it again. None: the failure
+    /// leaves the function directly.
+    pub unwind: Option<BlockId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -571,6 +593,16 @@ pub enum RuntimeFn {
     MonitorEnter,
     MonitorExit,
     MonitorWait,
+    /// `(failure)`: raise a failure again; does not return.
+    Rethrow,
+    /// `(slot) -> failure`: the failure of a finished task, or null.
+    TaskFailure,
+    /// `(slot)`: release a dropped task's failure; one never awaited ends
+    /// the program.
+    TaskDropFailure,
+    /// `(failure, part, out: *String)`: a failure's message (part 0) or
+    /// stack trace (1).
+    FailureText,
 }
 
 /// The bytes of a `shared class` instance's lock, before its fields.
@@ -617,6 +649,10 @@ impl RuntimeFn {
             RuntimeFn::MonitorEnter => "dovy_rt_monitor_enter",
             RuntimeFn::MonitorExit => "dovy_rt_monitor_exit",
             RuntimeFn::MonitorWait => "dovy_rt_monitor_wait",
+            RuntimeFn::Rethrow => "dovy_rt_rethrow",
+            RuntimeFn::TaskFailure => "dovy_rt_task_failure",
+            RuntimeFn::TaskDropFailure => "dovy_rt_task_drop_failure",
+            RuntimeFn::FailureText => "dovy_rt_failure_text",
         }
     }
 
@@ -649,7 +685,16 @@ impl RuntimeFn {
             RuntimeFn::FiberWait | RuntimeFn::FiberJoin => (&[Ptr], None),
             RuntimeFn::Sleep => (&[I64], None),
             RuntimeFn::MonitorEnter | RuntimeFn::MonitorExit | RuntimeFn::MonitorWait => (&[Ptr], None),
+            RuntimeFn::Rethrow | RuntimeFn::TaskDropFailure => (&[Ptr], None),
+            RuntimeFn::TaskFailure => (&[Ptr], Some(Ptr)),
+            RuntimeFn::FailureText => (&[Ptr, I32, Ptr], None),
         }
+    }
+
+    /// Whether it raises failures. Such functions take the `tail`
+    /// convention, like Dovy code, and never return.
+    pub fn raises(self) -> bool {
+        matches!(self, RuntimeFn::Rethrow)
     }
 }
 

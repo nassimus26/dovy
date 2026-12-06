@@ -1,0 +1,107 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Handlers for failures (chapter 9.6).
+//!
+//! A failure unwinds the fiber, so each frame releases what it owns, as it
+//! would on `return`. A statement that may fail while the function owns
+//! temporaries or variables gets a handler: a block that releases them,
+//! as `unwind` does for `return`, then raises the failure again from this
+//! frame. Statements in the same ownership state share one handler. A
+//! statement that fails while nothing is owned has none, and the failure
+//! leaves the function directly.
+
+use super::FnLower;
+use crate::{BlockId, Callee, LocalId, MTy, Num, Operand, Place, RuntimeFn, Rvalue, Statement, Stmt, Terminator};
+
+/// Whether a statement may raise a failure: a call to Dovy code, a raising
+/// runtime function, or arithmetic that is checked.
+pub(super) fn may_raise(s: &Stmt) -> bool {
+    match s {
+        Stmt::Call { callee: Callee::Func(_) | Callee::Indirect(_), .. } => true,
+        Stmt::Call { callee: Callee::Runtime(rt), .. } => rt.raises(),
+        Stmt::Assign(_, Rvalue::Bin(op, Num::Int { .. }, ..)) => !op.is_comparison(),
+        Stmt::Assign(_, Rvalue::Un(_, Num::Int { .. }, ..)) => true,
+        Stmt::Assign(_, Rvalue::Cast { .. }) => true,
+        _ => false,
+    }
+}
+
+impl FnLower<'_, '_> {
+    /// The local a handler finds its failure in.
+    pub(super) fn exn_local(&mut self) -> LocalId {
+        if let Some(l) = self.func.exn {
+            return l;
+        }
+        let l = self.new_local(MTy::Ptr);
+        self.func.exn = Some(l);
+        l
+    }
+
+    /// The handler for a failure raised here, if anything here is owned.
+    pub(super) fn handler(&mut self) -> Option<BlockId> {
+        if self.in_handler {
+            return None;
+        }
+        let vars: Vec<_> = self.scopes.iter().flatten().copied().collect();
+        if self.owned.is_empty() && vars.is_empty() {
+            return None;
+        }
+        let key = format!("{:?}{vars:?}", self.owned);
+        if let Some(b) = self.handlers.get(&key) {
+            return Some(*b);
+        }
+        let exn = self.exn_local();
+        let back = self.cur;
+        let b = self.new_block();
+        self.switch(b);
+        self.in_handler = true;
+        self.unwind(0, 0);
+        let args = vec![Operand::Copy(Place::local(exn, MTy::Ptr))];
+        self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Rethrow), args });
+        self.set_term(Terminator::Unreachable);
+        self.in_handler = false;
+        self.switch(back);
+        self.handlers.insert(key, b);
+        Some(b)
+    }
+
+    /// The prelude's `runCaught(body)`: call the function value, with a
+    /// handler giving its failure as the result; null if it returns.
+    pub(super) fn run_caught_intrinsic(&mut self) {
+        let p = self.body.params[0];
+        let ret = self.func.ret_local.expect("`runCaught` returns a value");
+        let ret = Place::local(ret, MTy::Ptr);
+        if let Some(l) = self.locals[p.0 as usize] {
+            let f = Place::local(l, self.func.locals[l.0 as usize]);
+            let ptr = self.l.program.ptr_bytes;
+            let exn = self.exn_local();
+            let caught = self.new_block();
+            let call = Stmt::Call {
+                dest: None,
+                callee: Callee::Indirect(f.field(0, MTy::Ptr)),
+                args: vec![Operand::Copy(f.field(ptr, MTy::Ptr))],
+            };
+            let loc = self.loc;
+            self.func.blocks[self.cur.0 as usize].stmts.push(Statement { kind: call, loc, unwind: Some(caught) });
+            let null = self.int(0, MTy::Ptr);
+            self.assign(ret, Rvalue::Use(null));
+            self.term_to(Terminator::Return, caught);
+            self.assign(ret, Rvalue::Use(Operand::Copy(Place::local(exn, MTy::Ptr))));
+        }
+        self.term(Terminator::Return);
+    }
+
+    /// The getters of the prelude's `Failure`, whose blocks the runtime
+    /// makes.
+    pub(super) fn failure_intrinsic(&mut self, name: &str) {
+        let i = self.body.locals.iter().position(|l| l.is_self).expect("a getter has `self`");
+        let me = self.locals[i].expect("`self` of a failure");
+        let ret = self.func.ret_local.expect("a failure's getters return a string");
+        let part = self.int(i64::from(name.rsplit('.').next() == Some("trace")), MTy::I32);
+        let out = Place::local(ret, self.func.locals[ret.0 as usize]);
+        let args = vec![Operand::Copy(Place::local(me, MTy::Ptr)), part, Operand::Addr(out)];
+        self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::FailureText), args });
+        self.term(Terminator::Return);
+    }
+}

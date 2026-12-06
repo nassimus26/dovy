@@ -37,7 +37,7 @@ pub(super) struct Builder<'f> {
 impl Builder<'_> {
     fn push(&mut self, kind: Stmt) {
         let loc = self.loc;
-        self.func.blocks[self.cur.0 as usize].stmts.push(Statement { kind, loc });
+        self.func.blocks[self.cur.0 as usize].stmts.push(Statement { kind, loc, unwind: None });
     }
 
     fn new_block(&mut self) -> BlockId {
@@ -166,6 +166,8 @@ impl Lower<'_> {
             blocks: vec![Block::default()],
             loc,
             vars: Vec::new(),
+            abi: crate::Abi::C,
+            exn: None,
         };
         let mut b = Builder { func: &mut func, cur: BlockId(0), loc };
         let block = Place { base: Base::Deref(LocalId(0)), offset: OBJECT_HEADER, ty: MTy::I64 };
@@ -690,7 +692,8 @@ impl FnLower<'_, '_> {
         self.close_temps();
     }
 
-    /// Close a temporary scope on a path that ends the program.
+    /// Close a temporary scope whose code ends in a failure, whose
+    /// handler releases the temporaries.
     pub(super) fn forget_temps(&mut self) {
         let start = self.temp_scopes.pop().expect("an open scope");
         self.owned.truncate(start);
@@ -848,6 +851,8 @@ impl Lower<'_> {
             blocks: vec![Block::default()],
             loc,
             vars: Vec::new(),
+            abi: crate::Abi::C,
+            exn: None,
         };
         let mut b = Builder { func: &mut func, cur: BlockId(0), loc };
         let visit = Place::local(LocalId(1), MTy::Ptr);
@@ -875,9 +880,10 @@ impl Lower<'_> {
     /// The drop of a task: wait for its fiber, then release its function
     /// and its result.
     fn drop_task(&mut self, b: &mut Builder, ty: Ty) {
-        use super::task::{TASK_FIBER, TASK_FN, TASK_RESULT};
+        use super::task::{TASK_FAILURE, TASK_FIBER, TASK_FN, TASK_RESULT};
         let block = |offset, ty| Place { base: Base::Deref(LocalId(0)), offset, ty };
         b.call(RuntimeFn::FiberJoin, vec![Operand::Copy(block(TASK_FIBER, MTy::Ptr))]);
+        b.call(RuntimeFn::TaskDropFailure, vec![Operand::Addr(block(TASK_FAILURE, MTy::Ptr))]);
         let result = self.task_result(ty);
         let fty = self.tys.fn_(Vec::new(), result);
         let layout = self.fn_layout();
