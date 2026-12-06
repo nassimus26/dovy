@@ -58,7 +58,7 @@ fun main() {                             // the entry point needs no modifier
 - **A declaration cannot expose a less visible type** in its signature. The compiler reports it.
 - **Extension functions and `extend` blocks** see only what is visible where they are written. They get no access to private members.
 - **Nested types** see the private members of the type that contains them.
-- **Tests** see every `internal` declaration of their package, and a test file sees the private declarations of the file it tests: `pricing_test.dovy` sees those of `pricing.dovy`, and a `test` block sees those of its own file. Nothing has to be widened or reached by reflection to be tested.
+- **Tests** can use every declaration of the project, whatever its visibility, without widening it: test access belongs to the referring test code, exists only in test builds, and never changes a declaration's visibility or the public API ([19.2](19-testing.md#192-test-access-every-member-whatever-its-visibility)).
 - **Compile-time code** attached to a declaration, such as `@Derive(Json)` or `@Controller`, sees all of its members, and the code it generates may call them.
 
 ## 6.3 Packages and re-exports
