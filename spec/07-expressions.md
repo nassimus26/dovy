@@ -68,7 +68,7 @@ From tightest to loosest. Operators on one level associate left to right unless 
 
 | Form | Meaning |
 |---|---|
-| `a ?? b` | `a` if it is not null and not an `Err`, otherwise `b` |
+| `a ?? b` | `a` if it is not null, otherwise `b`. `a` must be a `T?`: on a `Result`, the error is dropped only on purpose, with `r.ok() ?? b` ([9.3](09-errors.md#handling-a-result)) |
 | `a?.m()` | Call `m` if `a` is not null, otherwise null |
 | `a?[i]` | Element `i`, or null if `a` is null, the index is out of range or the key is absent |
 | `a?` | The value of `a`, or leave the function with the null or the `Err` |

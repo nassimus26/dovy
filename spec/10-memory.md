@@ -56,7 +56,7 @@ A lint points to class fields that make a type potentially cyclic and suggests `
 
 ## 10.6 Lifetime of resources
 
-A class that implements `Closeable` has `close()` called when its last reference goes away, unless it was already closed. `use` closes at the end of a block. See [chapter 9](09-errors.md#97-deterministic-cleanup).
+A class that implements `Closeable` has `close()` called when its last reference goes away, unless it was already closed. `use` closes at the end of a block. A `Finish` is completed only by an explicit `finish()` or by `use` on success; the last reference going away only abandons it. See [chapter 9](09-errors.md#97-deterministic-cleanup).
 
 ## 10.7 Safety guarantees
 

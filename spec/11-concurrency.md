@@ -120,6 +120,11 @@ urls.parMap { url ->
 
 This is the model of a monitor: an object whose methods all hold its lock. It needs no annotation in ordinary code and makes migration direct. It prevents data races but not deadlocks ([Q4](open-questions.md)).
 
+The monitor model has two known traps, and the compiler reports both:
+
+- **Parking while holding the lock.** A method that does I/O, sleeps or awaits a task while holding the object's lock serializes every other caller behind that wait. A lint reports a call that may park inside a method that holds the lock, and suggests reading the state into locals, releasing, and doing the slow work outside.
+- **Check, then act.** Each call is atomic; a sequence of calls is not. `if counter.value < 10 { counter.increment() }` can exceed 10 when two fibers run it. A lint reports two calls on the same `shared class` instance where the result of the first decides the second, and suggests one method that does both under the lock.
+
 ## 11.7 Channels
 
 ```kotlin dovy

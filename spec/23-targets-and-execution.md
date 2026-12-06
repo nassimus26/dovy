@@ -116,9 +116,10 @@ WebAssembly is a first-class target, not a port. *(Locked)* No language feature 
 import web.{document, fetch}
 
 @Export
-pub fun showUser(id: Int) {
-    let user = fetch("/api/users/$id")?.json<User>() ?? return
+pub fun showUser(id: Int): Result<Unit> {
+    let user = fetch("/api/users/$id")?.json<User>()?
     document.query("#name")?.text = user.name
+    Ok(Unit)
 }
 ```
 
