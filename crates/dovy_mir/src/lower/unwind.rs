@@ -27,6 +27,17 @@ pub(super) fn may_raise(s: &Stmt) -> bool {
     }
 }
 
+/// The runtime function a prelude function made of one call to it is.
+pub(super) fn runtime_intrinsic(name: &str) -> Option<RuntimeFn> {
+    Some(match name {
+        "checkCancelled" => RuntimeFn::CheckCancelled,
+        "armTimeout" => RuntimeFn::TimeoutArm,
+        "disarmTimeout" => RuntimeFn::TimeoutDisarm,
+        "isTimeout" => RuntimeFn::IsTimeout,
+        _ => return None,
+    })
+}
+
 impl FnLower<'_, '_> {
     /// The local a handler finds its failure in.
     pub(super) fn exn_local(&mut self) -> LocalId {
@@ -90,6 +101,31 @@ impl FnLower<'_, '_> {
             self.assign(ret, Rvalue::Use(Operand::Copy(Place::local(exn, MTy::Ptr))));
         }
         self.term(Terminator::Return);
+    }
+
+    /// A prelude function that only calls the runtime with its parameters.
+    pub(super) fn call_intrinsic(&mut self, rt: RuntimeFn) {
+        let args: Vec<Operand> = self
+            .body
+            .params
+            .clone()
+            .iter()
+            .filter_map(|p| self.locals[p.0 as usize])
+            .map(|l| Operand::Copy(Place::local(l, self.func.locals[l.0 as usize])))
+            .collect();
+        let dest = self.func.ret_local.map(|r| Place::local(r, self.func.locals[r.0 as usize]));
+        self.push(Stmt::Call { dest, callee: Callee::Runtime(rt), args });
+        self.term(Terminator::Return);
+    }
+
+    /// The prelude's `raise(failure)`: raise a caught failure again.
+    pub(super) fn raise_intrinsic(&mut self) {
+        let p = self.locals[self.body.params[0].0 as usize].expect("`raise` takes a failure");
+        let f = Operand::Copy(Place::local(p, MTy::Ptr));
+        // The failure is borrowed; raising takes a reference.
+        self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Retain), args: vec![f] });
+        self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Rethrow), args: vec![f] });
+        self.term(Terminator::Unreachable);
     }
 
     /// The getters of the prelude's `Failure`, whose blocks the runtime

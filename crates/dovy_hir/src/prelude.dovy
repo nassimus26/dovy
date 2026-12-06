@@ -471,6 +471,33 @@ pub fun catchFailure<T>(body: () -> T): Result<T, Failure> {
     return Err(failure)
 }
 
+// Fails with `cancelled` if the current fiber is cancelled. Parking
+// (sleeping, awaiting, waiting on a channel) checks this already; long
+// computations call it between steps (chapter 11.4).
+pub fun checkCancelled(): Unit = intrinsic()
+
+// Runs `body`, cancelling it once `limit` has passed; null if it was.
+pub fun timeout<T>(limit: Duration, body: () -> T): T? {
+    var out = List<T>()
+    let timer = armTimeout(limit.nanos)
+    let failure = runCaught { out.add(body()) }
+    disarmTimeout(timer)
+    let f = failure ?? return out[0]
+    if not isTimeout(f, timer) {
+        raise(f)
+    }
+    return null
+}
+
+fun armTimeout(nanos: Int): Int = intrinsic()
+
+fun disarmTimeout(timer: Int): Unit = intrinsic()
+
+fun isTimeout(failure: Failure, timer: Int): Bool = intrinsic()
+
+// Raises a caught failure again.
+fun raise(failure: Failure): Unit = intrinsic()
+
 // A queue between fibers (chapter 11.7). `send` parks while the channel is
 // full; `receive` parks while it is empty, and gives null once it is
 // closed and empty. With a capacity of 0, each `send` waits for a

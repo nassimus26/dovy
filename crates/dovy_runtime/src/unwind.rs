@@ -27,7 +27,8 @@
 
 use crate::{ATOMIC, FAILURE_STATUS, Header, Str, TypeInfo, sys, trace};
 
-/// A failure block: the header, then the text, which the block owns:
+/// A failure block: the header, then the text, which the block owns, and
+/// for a cancellation its reason (see `fiber::Fiber::cancel`):
 /// `failure: `, the message, a line break, then the stack trace. This is
 /// the layout of an instance of the prelude's `Failure`, whose getters read
 /// it through `dovy_rt_failure_text`.
@@ -37,6 +38,7 @@ struct Failure {
     text: *mut u8,
     len: usize,
     message_len: usize,
+    cancel: u64,
 }
 
 const PREFIX: &[u8] = b"failure: ";
@@ -79,13 +81,16 @@ impl Buf {
 }
 
 /// A new failure: `failure: message`, then the stack trace from the frame
-/// of `function`, whose frame pointer is `fp`.
-fn new_failure(message: &[u8], site: &[u8], fp: usize, function: u32) -> *mut u8 {
+/// of `function`, whose frame pointer is `fp`, when `at` gives them with
+/// the failure's site.
+fn new_failure(message: &[u8], at: Option<(&[u8], usize, u32)>) -> *mut u8 {
     let mut text = Buf { ptr: core::ptr::null_mut(), len: 0, cap: 0 };
     text.push(PREFIX);
     text.push(message);
     text.push(b"\n");
-    trace::print(site, fp, function as usize, &mut |b| text.push(b));
+    if let Some((site, fp, function)) = at {
+        trace::print(site, fp, function as usize, &mut |b| text.push(b));
+    }
     let block = crate::dovy_rt_alloc(core::mem::size_of::<Failure>(), 8);
     // SAFETY: a fresh block of the right size. Failures go from fiber to
     // fiber, so their counts change atomically.
@@ -95,9 +100,43 @@ fn new_failure(message: &[u8], site: &[u8], fp: usize, function: u32) -> *mut u8
             text: text.ptr,
             len: text.len,
             message_len: message.len(),
+            cancel: 0,
         });
     }
     block
+}
+
+/// The failure of a cancelled fiber: `timed out` for a timeout, with the
+/// timer's number, or `cancelled`.
+pub fn cancellation(reason: u64) -> *mut u8 {
+    let message: &[u8] = if reason == crate::fiber::CANCELLED { b"cancelled" } else { b"timed out" };
+    let f = new_failure(message, None);
+    // SAFETY: a fresh failure block.
+    unsafe { (*f.cast::<Failure>()).cancel = reason };
+    f
+}
+
+/// Whether `failure` is the cancellation by the timeout `id`.
+///
+/// # Safety
+/// `failure` must be a failure block.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_is_timeout(failure: *mut u8, id: i64) -> bool {
+    // SAFETY: guaranteed by the caller.
+    unsafe { (*failure.cast::<Failure>()).cancel == id as u64 }
+}
+
+/// Raise `regs[0]`, a failure, from the frame `regs[2]` at the call
+/// returning to `regs[1]`: for stubs whose function found it.
+///
+/// # Safety
+/// As for `fail_entry`.
+unsafe extern "C" fn raise_entry(regs: *const [usize; 3]) -> ! {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        let r = &*regs;
+        raise(r[0] as *mut u8, r[1], r[2])
+    }
 }
 
 /// Print a failure nothing handled, and end the program.
@@ -149,7 +188,7 @@ unsafe extern "C" fn fail_entry(regs: *const Regs) -> ! {
         let r = &*regs;
         let message = (*(r[0] as *const Str)).bytes();
         let site = core::slice::from_raw_parts(r[1] as *const u8, r[2]);
-        raise(new_failure(message, site, r[3], r[4] as u32), r[6], r[7])
+        raise(new_failure(message, Some((site, r[3], r[4] as u32))), r[6], r[7])
     }
 }
 
@@ -174,7 +213,7 @@ unsafe extern "C" fn trap_entry(regs: *const Regs) -> ! {
             _ => b"check failed",
         };
         let site = core::slice::from_raw_parts(r[1] as *const u8, r[2]);
-        raise(new_failure(message, site, r[3], r[4] as u32), r[6], r[7])
+        raise(new_failure(message, Some((site, r[3], r[4] as u32))), r[6], r[7])
     }
 }
 
@@ -227,8 +266,8 @@ pub unsafe extern "C" fn dovy_rt_failure_text(failure: *mut u8, part: u32, out: 
     }
 }
 
-/// Release a finished task's failure. One nobody awaited ends the program:
-/// a failure is never lost.
+/// Release a finished task's failure. One nobody awaited ends the program,
+/// so a failure is never lost, unless it is the task's cancellation.
 ///
 /// # Safety
 /// `slot` must be a task's failure slot, the task being dropped.
@@ -241,7 +280,10 @@ pub unsafe extern "C" fn dovy_rt_task_drop_failure(slot: *mut usize) {
         if f.is_null() {
             return;
         }
-        if word & 1 == 0 {
+        // A task its scope cancelled ends with that cancellation, which
+        // is no news to anyone.
+        let cancelled = (*f.cast::<Failure>()).cancel == crate::fiber::CANCELLED;
+        if word & 1 == 0 && !cancelled {
             uncaught(f);
         }
         crate::dovy_rt_release(f);
@@ -288,6 +330,47 @@ mod arch {
     stub!(dovy_rt_trap, super::trap_entry);
     stub!(dovy_rt_rethrow, super::rethrow_entry);
 
+    // A parking function: called with its one argument in rdi, it gives
+    // null, and the stub returns, or a failure, which the stub raises from
+    // its caller. It keeps the registers the `tail` convention saves, as
+    // the C convention saves them too.
+    macro_rules! park {
+        ($name:ident, $impl:path) => {
+            #[unsafe(naked)]
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $name() {
+                core::arch::naked_asm!(
+                    "push rbp",
+                    "mov rcx, rdi",
+                    "sub rsp, 32",
+                    "call {imp}",
+                    "add rsp, 32",
+                    "pop rbp",
+                    "test rax, rax",
+                    "jnz 2f",
+                    "ret",
+                    "2:",
+                    "push rbp",
+                    "push qword ptr [rsp + 8]",
+                    "push rax",
+                    "mov rdi, rsp",
+                    "mov rcx, rsp",
+                    "and rsp, -16",
+                    "sub rsp, 32",
+                    "call {raise}",
+                    "ud2",
+                    imp = sym $impl,
+                    raise = sym super::raise_entry,
+                )
+            }
+        };
+    }
+
+    park!(dovy_rt_sleep, crate::fiber::sleep);
+    park!(dovy_rt_fiber_wait, crate::fiber::fiber_wait);
+    park!(dovy_rt_monitor_wait, crate::fiber::monitor_wait);
+    park!(dovy_rt_check_cancelled, crate::fiber::check_cancelled);
+
     /// Continue at `handler` with these stack and frame pointers and the
     /// failure in the first payload register (rax).
     #[cfg(not(windows))]
@@ -330,6 +413,38 @@ mod arch {
     stub!(dovy_rt_fail, super::fail_entry);
     stub!(dovy_rt_trap, super::trap_entry);
     stub!(dovy_rt_rethrow, super::rethrow_entry);
+
+    // As on x86-64; the argument comes in x2.
+    macro_rules! park {
+        ($name:ident, $impl:path) => {
+            #[unsafe(naked)]
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $name() {
+                core::arch::naked_asm!(
+                    "stp x29, x30, [sp, #-16]!",
+                    "mov x0, x2",
+                    "bl {imp}",
+                    "ldp x29, x30, [sp], #16",
+                    "cbnz x0, 2f",
+                    "ret",
+                    "2:",
+                    "sub sp, sp, #32",
+                    "str x0, [sp]",
+                    "stp x30, x29, [sp, #8]",
+                    "mov x0, sp",
+                    "bl {raise}",
+                    "brk #1",
+                    imp = sym $impl,
+                    raise = sym super::raise_entry,
+                )
+            }
+        };
+    }
+
+    park!(dovy_rt_sleep, crate::fiber::sleep);
+    park!(dovy_rt_fiber_wait, crate::fiber::fiber_wait);
+    park!(dovy_rt_monitor_wait, crate::fiber::monitor_wait);
+    park!(dovy_rt_check_cancelled, crate::fiber::check_cancelled);
 
     /// Continue at `handler` with these stack and frame pointers and the
     /// failure in the first payload register (x0).

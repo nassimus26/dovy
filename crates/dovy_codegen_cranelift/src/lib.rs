@@ -41,6 +41,10 @@ mod debug;
 mod trace;
 pub use target_lexicon::Triple;
 
+/// The runtime functions that may raise a failure (`RuntimeFn::raises`).
+const RAISING: [RuntimeFn; 5] =
+    [RuntimeFn::Rethrow, RuntimeFn::Sleep, RuntimeFn::FiberWait, RuntimeFn::MonitorWait, RuntimeFn::CheckCancelled];
+
 /// The function the runtime's `main` calls.
 pub const ENTRY_SYMBOL: &str = "dovy_entry";
 
@@ -138,7 +142,7 @@ impl Ctx {
         let mut sig = self.module.make_signature();
         // The runtime's raising functions are stubs taking the arguments
         // of the `tail` convention (see the runtime's `unwind`).
-        if [FAIL_SYMBOL, TRAP_SYMBOL, RuntimeFn::Rethrow.symbol()].contains(&symbol) {
+        if [FAIL_SYMBOL, TRAP_SYMBOL].contains(&symbol) || RAISING.iter().any(|rt| rt.symbol() == symbol) {
             sig.call_conv = CallConv::Tail;
         }
         // The C calling convention widens narrow integer arguments; the

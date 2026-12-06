@@ -109,6 +109,11 @@ impl FnLower<'_, '_> {
         self.header(obj, ty);
         let none = self.int(0, MTy::Ptr);
         self.assign(obj.field(TASK_FAILURE, MTy::Ptr), Rvalue::Use(none));
+        // A task that fails never writes its result, which its drop
+        // releases: it starts empty.
+        if let Some(m) = self.l.mty(result) {
+            self.zero(obj.field(TASK_RESULT, m));
+        }
         let layout = self.l.fn_layout();
         self.store(obj.field(TASK_FN, MTy::Agg(layout)), closure);
         let entry = self.l.task_entry_id(ty);

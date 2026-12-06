@@ -603,6 +603,16 @@ pub enum RuntimeFn {
     /// `(failure, part, out: *String)`: a failure's message (part 0) or
     /// stack trace (1).
     FailureText,
+    /// `checkCancelled()`: fail if the current fiber is cancelled.
+    CheckCancelled,
+    /// `(task, fiber offset)`: cancel a task's fiber (chapter 11.3).
+    TaskCancel,
+    /// `(nanos) -> timer`: cancel the current fiber after `nanos`.
+    TimeoutArm,
+    /// `(timer)`: disarm a timer, forgetting the cancellation it caused.
+    TimeoutDisarm,
+    /// `(failure, timer) -> Bool`: whether the failure is that timer's.
+    IsTimeout,
 }
 
 /// The bytes of a `shared class` instance's lock, before its fields.
@@ -653,6 +663,11 @@ impl RuntimeFn {
             RuntimeFn::TaskFailure => "dovy_rt_task_failure",
             RuntimeFn::TaskDropFailure => "dovy_rt_task_drop_failure",
             RuntimeFn::FailureText => "dovy_rt_failure_text",
+            RuntimeFn::CheckCancelled => "dovy_rt_check_cancelled",
+            RuntimeFn::TaskCancel => "dovy_rt_task_cancel",
+            RuntimeFn::TimeoutArm => "dovy_rt_timeout_arm",
+            RuntimeFn::TimeoutDisarm => "dovy_rt_timeout_disarm",
+            RuntimeFn::IsTimeout => "dovy_rt_is_timeout",
         }
     }
 
@@ -688,13 +703,26 @@ impl RuntimeFn {
             RuntimeFn::Rethrow | RuntimeFn::TaskDropFailure => (&[Ptr], None),
             RuntimeFn::TaskFailure => (&[Ptr], Some(Ptr)),
             RuntimeFn::FailureText => (&[Ptr, I32, Ptr], None),
+            RuntimeFn::CheckCancelled => (&[], None),
+            RuntimeFn::TaskCancel => (&[Ptr, Ptr], None),
+            RuntimeFn::TimeoutArm => (&[I64], Some(I64)),
+            RuntimeFn::TimeoutDisarm => (&[I64], None),
+            RuntimeFn::IsTimeout => (&[Ptr, I64], Some(I8)),
         }
     }
 
-    /// Whether it raises failures. Such functions take the `tail`
-    /// convention, like Dovy code, and never return.
+    /// Whether it may raise a failure: `Rethrow`, and the functions that
+    /// park, which fail when the fiber is cancelled (chapter 11.4). Such
+    /// functions take the `tail` convention, like Dovy code.
     pub fn raises(self) -> bool {
-        matches!(self, RuntimeFn::Rethrow)
+        matches!(
+            self,
+            RuntimeFn::Rethrow
+                | RuntimeFn::Sleep
+                | RuntimeFn::FiberWait
+                | RuntimeFn::MonitorWait
+                | RuntimeFn::CheckCancelled
+        )
     }
 }
 

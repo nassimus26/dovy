@@ -734,6 +734,13 @@ impl FnLower<'_, '_> {
 
     fn release_var(&mut self, l: LocalId, ty: Ty) {
         let p = Place::local(l, self.func.locals[l.0 as usize]);
+        if self.in_handler && self.l.is_task(ty) {
+            // A failing scope cancels its tasks before waiting for them
+            // (chapter 11.3).
+            let at = self.int(i64::from(super::task::TASK_FIBER), MTy::Ptr);
+            let args = vec![Operand::Copy(p), at];
+            self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::TaskCancel), args });
+        }
         if self.cell_locals.contains(&l) {
             let args = vec![Operand::Copy(p)];
             self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Release), args });
