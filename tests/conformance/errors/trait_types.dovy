@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+trait Shape {
+    fun area(): f64
+    fun bigger(other: Self): Bool = area() > other.area()
+}
+
+trait Conv {
+    fun conv<U>(u: U): U
+}
+
+trait Named { fun name(): String }
+
+trait Box<T> { fun get(): T }
+
+value Cell(v: Int) : Box<Int> {
+    fun get() = v
+}
+
+value P(x: Int)
+
+fun a(s: Shape) = 1
+fun b(c: Conv) = 1
+
+fun main() {
+    let n: Named = P(1)
+    let x: Box<String> = Cell(1)
+    let y: Box<Int> = Cell(1)
+    print(y.get())
+    print(y.nope())
+}

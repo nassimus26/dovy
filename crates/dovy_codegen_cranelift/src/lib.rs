@@ -86,6 +86,8 @@ struct Ctx {
     absolute_data: bool,
     data: Vec<ClDataId>,
     data_len: Vec<usize>,
+    /// One read-only object per method table.
+    vtables: Vec<ClDataId>,
     funcs: Vec<ClFuncId>,
     runtime: HashMap<&'static str, ClFuncId>,
 }
@@ -155,6 +157,7 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
         absolute_data,
         data: Vec::new(),
         data_len: Vec::new(),
+        vtables: Vec::new(),
         funcs: Vec::new(),
         runtime: HashMap::new(),
     };
@@ -165,6 +168,10 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
         let id = cx.module.declare_anonymous_data(false, false).map_err(|e| err("declaring data")(&e))?;
         cx.data.push(id);
         cx.data_len.push(bytes.len());
+    }
+    for _ in &program.vtables {
+        let id = cx.module.declare_anonymous_data(false, false).map_err(|e| err("declaring a method table")(&e))?;
+        cx.vtables.push(id);
     }
 
     // Declare every function before defining any, so calls can go forward.
@@ -203,6 +210,24 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
         let contents = if bytes.is_empty() { vec![0] } else { bytes.clone() };
         desc.define(contents.into_boxed_slice());
         cx.module.define_data(*id, &desc).map_err(|e| err("defining data")(&e))?;
+    }
+    let word = program.ptr_bytes as usize;
+    for (vt, id) in program.vtables.iter().zip(&cx.vtables) {
+        let mut desc = DataDescription::new();
+        let mut bytes = vec![0u8; word * (1 + vt.funcs.len())];
+        let type_id = vt.type_id.to_le_bytes();
+        let big_endian = triple.endianness().is_ok_and(|e| e == target_lexicon::Endianness::Big);
+        if big_endian {
+            bytes[..word].copy_from_slice(&vt.type_id.to_be_bytes()[8 - word..]);
+        } else {
+            bytes[..word].copy_from_slice(&type_id[..word]);
+        }
+        desc.define(bytes.into_boxed_slice());
+        for (i, f) in vt.funcs.iter().enumerate() {
+            let fref = cx.module.declare_func_in_data(cx.funcs[f.0 as usize], &mut desc);
+            desc.write_function_addr((word * (1 + i)) as u32, fref);
+        }
+        cx.module.define_data(*id, &desc).map_err(|e| err("defining a method table")(&e))?;
     }
     trace::define_table(&mut cx.module, program, &cx.funcs, &compiled)?;
 
@@ -424,12 +449,24 @@ impl<'c, 'b> FnGen<'c, 'b> {
             }
             Operand::Const(Const::F32(v)) => self.b.ins().f32const(v),
             Operand::Const(Const::F64(v)) => self.b.ins().f64const(v),
-            Operand::Const(Const::Data(d)) => self.data_addr(d),
+            Operand::Const(Const::Data(d)) => self.data_addr(self.cx.data[d.0 as usize]),
+            Operand::Const(Const::VTable(v)) => self.data_addr(self.cx.vtables[v.0 as usize]),
         }
     }
 
-    fn data_addr(&mut self, d: dovy_mir::DataId) -> Value {
-        let gv = self.cx.module.declare_data_in_func(self.cx.data[d.0 as usize], self.b.func);
+    /// The Cranelift type of an operand.
+    fn operand_ty(&self, o: &Operand) -> Type {
+        match *o {
+            Operand::Copy(p) => self.cx.cl(p.ty),
+            Operand::Const(Const::Int(_, ty)) => self.cx.cl(ty),
+            Operand::Const(Const::F32(_)) => types::F32,
+            Operand::Const(Const::F64(_)) => types::F64,
+            Operand::Addr(_) | Operand::Const(Const::Data(_) | Const::VTable(_)) => self.cx.ptr,
+        }
+    }
+
+    fn data_addr(&mut self, id: ClDataId) -> Value {
+        let gv = self.cx.module.declare_data_in_func(id, self.b.func);
         if self.cx.absolute_data
             && let GlobalValueData::Symbol { colocated, .. } = &mut self.b.func.global_values[gv]
         {
@@ -454,7 +491,7 @@ impl<'c, 'b> FnGen<'c, 'b> {
     /// The site, then what the runtime needs for the stack trace: this
     /// frame's frame pointer and this function's index.
     fn site_args(&mut self, site: Site) -> [Value; 4] {
-        let p = self.data_addr(site);
+        let p = self.data_addr(self.cx.data[site.0 as usize]);
         let len = self.b.ins().iconst(self.cx.ptr, self.cx.data_len[site.0 as usize] as i64);
         let fp = self.b.ins().get_frame_pointer(self.cx.ptr);
         let index = self.b.ins().iconst(types::I32, self.index as i64);
@@ -493,6 +530,26 @@ impl<'c, 'b> FnGen<'c, 'b> {
                 for a in args {
                     values.push(self.operand(a));
                 }
+                if let Callee::Indirect(p) = callee {
+                    let mut sig = self.cx.module.make_signature();
+                    if sret {
+                        sig.params.push(AbiParam::new(self.cx.ptr));
+                    }
+                    sig.params.extend(args.iter().map(|a| AbiParam::new(self.operand_ty(a))));
+                    if let Some(d) = dest.filter(|d| !d.ty.is_agg()) {
+                        sig.returns.push(AbiParam::new(self.cx.cl(d.ty)));
+                    }
+                    let sigref = self.b.import_signature(sig);
+                    let target = self.load(*p);
+                    let call = self.b.ins().call_indirect(sigref, target, &values);
+                    if let Some(d) = dest
+                        && !sret
+                    {
+                        let r = self.b.inst_results(call)[0];
+                        self.store(*d, r);
+                    }
+                    return Ok(());
+                }
                 let target = match callee {
                     Callee::Func(id) => self.cx.funcs[id.0 as usize],
                     Callee::Runtime(rt) => {
@@ -501,6 +558,7 @@ impl<'c, 'b> FnGen<'c, 'b> {
                         let ret = ret.map(|t| self.cx.cl(t));
                         self.cx.import(rt.symbol(), &params, ret)?
                     }
+                    Callee::Indirect(_) => unreachable!("handled above"),
                 };
                 let fref = self.cx.module.declare_func_in_func(target, self.b.func);
                 let call = self.b.ins().call(fref, &values);

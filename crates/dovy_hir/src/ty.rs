@@ -75,6 +75,9 @@ pub enum Ty {
     App(TyId),
     /// A type parameter, inside the generic declaration that has it.
     Param(ParamId),
+    /// A trait used as a type: any type that implements it, boxed, with
+    /// calls sent through its method table (chapter 5.8).
+    Dyn(TyId),
     /// The type of `null` before it meets the nullable type it becomes.
     Null,
     /// The type of an expression that already has an error; it matches
@@ -138,7 +141,7 @@ impl fmt::Display for TyDisplay<'_> {
             Ty::Float(FloatTy::F64) => "f64",
             Ty::Float(FloatTy::F32) => "f32",
             Ty::Adt(id) => return f.write_str(&self.adt_names[id.0 as usize]),
-            Ty::Nullable(_) | Ty::App(_) | Ty::Param(_) => "{compound}",
+            Ty::Nullable(_) | Ty::App(_) | Ty::Param(_) | Ty::Dyn(_) => "{compound}",
             Ty::Null => "Null",
             Ty::Error => "{error}",
         };

@@ -14,7 +14,7 @@ use dovy_hir::{AdtKind, ExprId, ExprKind, FuncKind, Hir, Ty};
 use crate::{
     Base, BinOp, Block, BlockId, Callee, Const, DbgTy, FuncId, Function, Layout, LayoutField, LayoutId, Loc, LocalId,
     MTy, Num, OBJECT_HEADER, Operand, Place, Program, RuntimeFn, Rvalue, STRING, Site, SourceFile, Statement, Stmt,
-    Terminator, TrapKind, UnOp, Var, mangle,
+    Terminator, TrapKind, UnOp, VTable, VTableId, Var, mangle,
 };
 
 /// Lower a checked package. `files` are the package's source files, in
@@ -42,6 +42,9 @@ pub fn lower(
         funcs: HashMap::new(),
         queue: VecDeque::new(),
         locate,
+        dyn_layout: None,
+        vtables: HashMap::new(),
+        type_ids: HashMap::new(),
     };
     for (id, def) in hir.adts.iter().enumerate() {
         if def.generics.is_empty() {
@@ -87,6 +90,13 @@ struct Lower<'a> {
     /// Functions given an id and not lowered yet, in the order of their ids.
     queue: VecDeque<(hir::FuncId, Vec<Ty>)>,
     locate: &'a dyn Fn(hir::Span) -> Loc,
+    /// The layout of a trait type: the data's address, then the method
+    /// table's.
+    dyn_layout: Option<LayoutId>,
+    /// The method table of each type for each trait type.
+    vtables: HashMap<(Ty, Ty), VTableId>,
+    /// A number for each type stored in a trait type.
+    type_ids: HashMap<Ty, u64>,
 }
 
 impl Lower<'_> {
@@ -121,6 +131,49 @@ impl Lower<'_> {
 
     fn show(&self, ty: Ty) -> String {
         self.hir.show_with(&self.tys, ty)
+    }
+
+    fn dyn_layout(&mut self) -> LayoutId {
+        if let Some(l) = self.dyn_layout {
+            return l;
+        }
+        let p = self.program.ptr_bytes;
+        let word = DbgTy::Int { bits: 8 * p as u8, signed: false };
+        let l = LayoutId(self.program.layouts.len() as u32);
+        self.program.layouts.push(Layout {
+            size: 2 * p,
+            align: p,
+            name: "dyn".into(),
+            class: false,
+            fields: vec![
+                LayoutField { name: "data".into(), offset: 0, ty: word },
+                LayoutField { name: "vtable".into(), offset: p, ty: word },
+            ],
+        });
+        self.dyn_layout = Some(l);
+        l
+    }
+
+    /// The method table of `concrete` for the trait type `dyn_ty`.
+    fn vtable(&mut self, concrete: Ty, dyn_ty: Ty) -> VTableId {
+        if let Some(v) = self.vtables.get(&(concrete, dyn_ty)) {
+            return *v;
+        }
+        let tr = self.tys.dyn_of(dyn_ty).expect("a trait type").clone();
+        let next = self.type_ids.len() as u64 + 1;
+        let type_id = *self.type_ids.entry(concrete).or_insert(next);
+        let members: Vec<hir::FuncId> = self.hir.trait_def(tr.trait_).members.iter().map(|m| m.func).collect();
+        let mut funcs = Vec::new();
+        for m in members {
+            let mut targs = tr.args.clone();
+            targs.push(concrete);
+            let (f, t) = self.resolve(m, targs);
+            funcs.push(self.func_id(f, t));
+        }
+        let id = VTableId(self.program.vtables.len() as u32);
+        self.program.vtables.push(VTable { type_id, funcs });
+        self.vtables.insert((concrete, dyn_ty), id);
+        id
     }
 
     fn adt(&mut self, ty: Ty) -> AdtLayout {
@@ -324,6 +377,7 @@ impl Lower<'_> {
                 AdtKind::Value | AdtKind::Enum => MTy::Agg(self.layout(ty)),
                 AdtKind::Class => MTy::Ptr,
             },
+            Ty::Dyn(_) => MTy::Agg(self.dyn_layout()),
             Ty::Param(_) => unreachable!("a type parameter in an instance"),
             Ty::Error => unreachable!("lowering a program with type errors"),
         })
@@ -345,6 +399,7 @@ impl Lower<'_> {
                 AdtKind::Value | AdtKind::Enum => DbgTy::Value(self.layout(ty)),
                 AdtKind::Class => DbgTy::Class(self.layout(ty)),
             },
+            Ty::Dyn(_) => DbgTy::Value(self.dyn_layout()),
             Ty::Param(_) => return None,
         })
     }
@@ -686,6 +741,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let v = self.expr(*x);
                 self.wrap(v, ty)
             }
+            ExprKind::ToDyn(x) => self.box_dyn(*x, ty),
             ExprKind::NonNull(x) => {
                 let v = self.expr(*x);
                 self.payload(v, self.ty(*x))
@@ -928,7 +984,16 @@ impl<'l, 'a> FnLower<'l, 'a> {
         defaults: &[usize],
         ret_ty: Ty,
     ) -> Val {
-        let (func, targs) = self.l.resolve(func, targs);
+        // A trait member called on a trait type goes through the table.
+        let dyn_slot = match self.l.hir.func(func).kind {
+            FuncKind::Trait { trait_, index } => {
+                let g = self.l.hir.trait_def(trait_).generics.len();
+                self.l.tys.dyn_of(targs[g]).map(|_| index)
+            }
+            _ => None,
+        };
+        let (func, targs) = if dyn_slot.is_some() { (func, targs) } else { self.l.resolve(func, targs) };
+        let mut indirect = None;
         let def = self.l.hir.func(func);
         let callee_subst: Vec<(hir::ParamId, Ty)> = def.generics.iter().copied().zip(targs.iter().copied()).collect();
         let by_ref = matches!(def.kind, FuncKind::Method { adt, mutates: true } if self.l.hir.adt(adt).kind.is_value());
@@ -950,7 +1015,19 @@ impl<'l, 'a> FnLower<'l, 'a> {
         {
             let v = vals.next().unwrap();
             let mty = self.l.mty(self.ty(r)).unwrap();
-            operands.push(self.arg(v, mty));
+            match dyn_slot {
+                Some(index) => {
+                    let p = self.l.program.ptr_bytes;
+                    let fat = self.mem(v, mty);
+                    let table = self.temp(MTy::Ptr);
+                    self.assign(table, Rvalue::Use(Operand::Copy(fat.field(p, MTy::Ptr))));
+                    let Base::Local(t) = table.base else { unreachable!() };
+                    let slot = Place { base: Base::Deref(t), offset: p * (1 + index as u32), ty: MTy::Ptr };
+                    indirect = Some(slot);
+                    operands.push(Operand::Copy(fat.field(0, MTy::Ptr)));
+                }
+                None => operands.push(self.arg(v, mty)),
+            }
         }
         let mut by_param: Vec<Option<Val>> = vec![None; def.params.len()];
         for ((index, _), v) in args.iter().zip(vals) {
@@ -971,13 +1048,55 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
         }
         let dest = self.l.mty(ret_ty).map(|t| self.temp(t));
-        let callee = self.l.func_id(func, targs);
-        self.push(Stmt::Call { dest, callee: Callee::Func(callee), args: operands });
+        let callee = match indirect {
+            Some(slot) => Callee::Indirect(slot),
+            None => Callee::Func(self.l.func_id(func, targs)),
+        };
+        self.push(Stmt::Call { dest, callee, args: operands });
         match dest {
             Some(d) if d.ty.is_agg() => Val::Mem(d),
             Some(d) => Val::Op(Operand::Copy(d)),
             None => Val::None,
         }
+    }
+
+    /// Box a value as the trait type `ty`: a class instance is already a
+    /// reference; any other value is copied to the heap.
+    fn box_dyn(&mut self, x: ExprId, ty: Ty) -> Val {
+        let concrete = self.ty(x);
+        let v = self.expr(x);
+        let mty = self.l.mty(concrete);
+        let data = match mty {
+            Some(MTy::Ptr) => self.op(v, MTy::Ptr),
+            Some(m) => {
+                let size = self.int((OBJECT_HEADER + self.l.program.size_of(m)) as i64, MTy::Ptr);
+                let align = self.int(self.l.program.align_of(m).max(8) as i64, MTy::Ptr);
+                let ptr = self.temp(MTy::Ptr);
+                self.push(Stmt::Call {
+                    dest: Some(ptr),
+                    callee: Callee::Runtime(RuntimeFn::Alloc),
+                    args: vec![size, align],
+                });
+                let Base::Local(pl) = ptr.base else { unreachable!() };
+                let obj = Place { base: Base::Deref(pl), offset: 0, ty: MTy::I64 };
+                let one = self.int(1, MTy::I64);
+                self.assign(obj, Rvalue::Use(one));
+                let null = self.int(0, MTy::Ptr);
+                self.assign(obj.field(8, MTy::Ptr), Rvalue::Use(null));
+                let payload = obj.field(OBJECT_HEADER, m);
+                self.store(payload, v);
+                Operand::Addr(payload)
+            }
+            // A value that takes no space: any address will do.
+            None => self.int(OBJECT_HEADER as i64, MTy::Ptr),
+        };
+        let table = self.l.vtable(concrete, ty);
+        let layout = self.l.dyn_layout();
+        let fat = self.temp(MTy::Agg(layout));
+        self.assign(fat.field(0, MTy::Ptr), Rvalue::Use(data));
+        let p = self.l.program.ptr_bytes;
+        self.assign(fat.field(p, MTy::Ptr), Rvalue::Use(Operand::Const(Const::VTable(table))));
+        Val::Mem(fat)
     }
 
     fn arg(&mut self, v: Val, mty: MTy) -> Operand {
