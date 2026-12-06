@@ -305,6 +305,8 @@ mod arch {
 
 #[cfg(target_arch = "aarch64")]
 mod arch {
+    // The `tail` convention passes arguments from x2 (x0 and x1 are kept
+    // for a return area and an indirect callee).
     macro_rules! stub {
         ($name:ident, $entry:path) => {
             #[unsafe(naked)]
@@ -312,9 +314,9 @@ mod arch {
             pub unsafe extern "C" fn $name() -> ! {
                 core::arch::naked_asm!(
                     "sub sp, sp, #64",
-                    "stp x0, x1, [sp]",
-                    "stp x2, x3, [sp, #16]",
-                    "stp x4, x5, [sp, #32]",
+                    "stp x2, x3, [sp]",
+                    "stp x4, x5, [sp, #16]",
+                    "stp x6, x7, [sp, #32]",
                     "stp x30, x29, [sp, #48]",
                     "mov x0, sp",
                     "bl {entry}",
