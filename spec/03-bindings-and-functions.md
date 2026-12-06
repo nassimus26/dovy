@@ -63,6 +63,44 @@ fun log(message: String) {                               // returns Unit
 
 ## 3.4 Parameters and arguments
 
+### How arguments are passed *(Locked)*
+
+What a function receives depends only on the parameter's type and on `inout`, never on size, and never on what the compiler can prove:
+
+| Parameter | The function receives | Can the function change the caller's data? | Call site |
+|---|---|---|---|
+| A value type (primitives, `value`, `enum`, tuples, strings, collections) | Its own copy | No. Changes stay inside the function | `f(x)` |
+| A class | The reference: the same object as the caller's | Yes, through the object's `var` fields, as every holder of the reference can | `f(obj)` |
+| `inout` of any type | The caller's variable itself | Yes. Every change is visible to the caller | `f(&x)` |
+
+```kotlin dovy
+value Point(x: Int, y: Int)
+class Counter(var n: Int)
+
+fun moveAway(p: Point): Point {
+    var q = p                  // q is a copy; p itself is not a `var`
+    q.x += 10
+    return q
+}
+
+fun bump(c: Counter) { c.n += 1 }
+
+fun reset(p: inout Point) { p = Point(0, 0) }
+
+fun main() {
+    var origin = Point(1, 2)
+    let moved = moveAway(origin)   // origin is still (1, 2)
+    let counter = Counter(0)
+    bump(counter)                  // counter.n is 1: the object is shared
+    reset(&origin)                 // origin is (0, 0): `&` says so at the call
+    print("${moved.x} ${counter.n} ${origin.x}")   // 11 1 0
+}
+```
+
+- **A value argument is always a copy, as far as any program can observe.** A value parameter is immutable inside the function, like a `let`. The compiler may avoid the physical copy, by passing a pointer to the caller's storage or by sharing a copy-on-write buffer ([10.3](10-memory.md#103-copies)), but only when no program can tell the difference: it passes a pointer only when the caller's storage cannot change for the duration of the call. When it could change, for example when the argument is a `var` field of a class the function can reach, or memory another fiber can write, the compiler copies. There is no case where a value argument behaves like a reference.
+- **A class argument is never copied.** Sharing is the meaning of a class ([2.5](02-types.md#25-classes-locked)); the type, not the call, tells the reader that the object may change.
+- **`inout` is the only way to change the caller's variable**, and it is always visible at the call site through `&`.
+
 ### Default and named arguments
 
 ```kotlin dovy
