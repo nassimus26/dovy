@@ -26,7 +26,7 @@ pub fn lower(
 ) -> Program {
     let mut program = Program::new(ptr_bytes);
     program.files = files;
-    let mut l = Lower { hir, program, layouts: Vec::new(), offsets: Vec::new(), locate };
+    let mut l = Lower { hir, program, layouts: Vec::new(), offsets: Vec::new(), variant_offsets: Vec::new(), locate };
     for id in 0..hir.adts.len() {
         l.layout(hir::AdtId(id as u32));
     }
@@ -45,6 +45,8 @@ struct Lower<'a> {
     layouts: Vec<Option<LayoutId>>,
     /// Per type and field: the byte offset, if the field takes space.
     offsets: Vec<Vec<Option<u32>>>,
+    /// Per enum, variant and field: the byte offset, if the field takes space.
+    variant_offsets: Vec<Vec<Vec<Option<u32>>>>,
     locate: &'a dyn Fn(hir::Span) -> Loc,
 }
 
@@ -54,11 +56,15 @@ impl Lower<'_> {
         if self.layouts.len() <= i {
             self.layouts.resize(self.hir.adts.len(), None);
             self.offsets.resize(self.hir.adts.len(), Vec::new());
+            self.variant_offsets.resize(self.hir.adts.len(), Vec::new());
         }
         if let Some(l) = self.layouts[i] {
             return l;
         }
         let adt = self.hir.adt(id);
+        if adt.kind == AdtKind::Enum {
+            return self.enum_layout(id);
+        }
         let mut size = 0u32;
         let mut align = 1u32;
         let mut offsets = Vec::new();
@@ -87,6 +93,78 @@ impl Lower<'_> {
         id
     }
 
+    /// An enum: a tag, then the fields of the variant it holds, each
+    /// variant laid out from the same offset.
+    fn enum_layout(&mut self, id: hir::AdtId) -> LayoutId {
+        let adt = self.hir.adt(id);
+        let tag = self.tag_mty(id);
+        let tag_size = self.program.size_of(tag);
+        let mut per_variant = Vec::new();
+        let mut payload_align = 1u32;
+        for v in &adt.variants {
+            let mut size = 0u32;
+            let mut offsets = Vec::new();
+            for f in &v.fields {
+                match self.mty(f.ty) {
+                    Some(t) => {
+                        let (s, a) = (self.program.size_of(t), self.program.align_of(t));
+                        size = size.next_multiple_of(a);
+                        offsets.push(Some(size));
+                        size += s;
+                        payload_align = payload_align.max(a);
+                    }
+                    None => offsets.push(None),
+                }
+            }
+            per_variant.push((offsets, size));
+        }
+        let start = tag_size.next_multiple_of(payload_align);
+        let align = payload_align.max(tag_size);
+        let mut size = tag_size;
+        let mut fields = vec![LayoutField {
+            name: "tag".into(),
+            offset: 0,
+            ty: DbgTy::Int { bits: 8 * tag_size as u8, signed: false },
+        }];
+        let mut all = Vec::new();
+        for (v, (offsets, vsize)) in adt.variants.iter().zip(per_variant) {
+            if vsize > 0 {
+                size = size.max(start + vsize);
+            }
+            let offsets: Vec<Option<u32>> = offsets.into_iter().map(|o| o.map(|o| start + o)).collect();
+            for (f, off) in v.fields.iter().zip(&offsets) {
+                if let (Some(off), Some(ty)) = (off, self.dbg_ty(f.ty)) {
+                    fields.push(LayoutField { name: format!("{}.{}", v.name, f.name), offset: *off, ty });
+                }
+            }
+            all.push(offsets);
+        }
+        let size = size.next_multiple_of(align);
+        let layout = LayoutId(self.program.layouts.len() as u32);
+        let name = self.hir.adt(id).name.clone();
+        self.program.layouts.push(Layout { size, align, name, class: false, fields });
+        let i = id.0 as usize;
+        self.layouts[i] = Some(layout);
+        self.variant_offsets[i] = all;
+        layout
+    }
+
+    /// The type of an enum's tag: the variant's index.
+    fn tag_mty(&self, id: hir::AdtId) -> MTy {
+        match self.hir.adt(id).variants.len() {
+            0..=256 => MTy::I8,
+            257..=65536 => MTy::I16,
+            _ => MTy::I32,
+        }
+    }
+
+    fn variant_field(&mut self, adt: hir::AdtId, variant: usize, index: usize) -> Option<(u32, MTy)> {
+        self.layout(adt);
+        let ty = self.hir.adt(adt).variants[variant].fields[index].ty;
+        let off = self.variant_offsets[adt.0 as usize][variant][index]?;
+        Some((off, self.mty(ty)?))
+    }
+
     /// The machine type of a value of `ty`; `None` for types without values.
     fn mty(&mut self, ty: Ty) -> Option<MTy> {
         Some(match ty {
@@ -103,7 +181,7 @@ impl Lower<'_> {
             Ty::Float(hir::FloatTy::F32) => MTy::F32,
             Ty::Float(hir::FloatTy::F64) => MTy::F64,
             Ty::Adt(id) => match self.hir.adt(id).kind {
-                AdtKind::Value => MTy::Agg(self.layout(id)),
+                AdtKind::Value | AdtKind::Enum => MTy::Agg(self.layout(id)),
                 AdtKind::Class => MTy::Ptr,
             },
             Ty::Error => unreachable!("lowering a program with type errors"),
@@ -121,7 +199,7 @@ impl Lower<'_> {
             Ty::Float(hir::FloatTy::F32) => DbgTy::Float { bits: 32 },
             Ty::Float(hir::FloatTy::F64) => DbgTy::Float { bits: 64 },
             Ty::Adt(id) => match self.hir.adt(id).kind {
-                AdtKind::Value => DbgTy::Value(self.layout(id)),
+                AdtKind::Value | AdtKind::Enum => DbgTy::Value(self.layout(id)),
                 AdtKind::Class => DbgTy::Class(self.layout(id)),
             },
         })
@@ -188,8 +266,7 @@ struct FnLower<'l, 'a> {
 impl<'l, 'a> FnLower<'l, 'a> {
     fn lower(l: &'l mut Lower<'a>, def: &'a hir::FuncDef, package: &[&str]) -> Function {
         let body = def.body.as_ref().expect("checked functions have bodies");
-        let self_by_ref =
-            matches!(def.kind, FuncKind::Method { adt, mutates: true } if l.hir.adt(adt).kind == AdtKind::Value);
+        let self_by_ref = matches!(def.kind, FuncKind::Method { adt, mutates: true } if l.hir.adt(adt).kind.is_value());
         let ret = l.mty(def.ret);
         let func = Function {
             name: def.name.clone(),
@@ -362,6 +439,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             ExprKind::Lit(_) | ExprKind::Local(_) => false,
             ExprKind::Field { base, .. } => self.may_write(*base),
             ExprKind::Unary(_, a) => self.may_write(*a),
+            ExprKind::Variant { fields, .. } => fields.iter().any(|(_, e)| self.may_write(*e)),
             ExprKind::Binary(_, a, b) | ExprKind::Logic(_, a, b) => self.may_write(*a) || self.may_write(*b),
             ExprKind::Interp(parts) => {
                 parts.iter().any(|p| matches!(p, hir::InterpPart::Expr(e) if self.may_write(*e)))
@@ -431,12 +509,15 @@ impl<'l, 'a> FnLower<'l, 'a> {
             },
             ExprKind::Call { func, receiver, args, defaults } => self.call(*func, *receiver, args, defaults, ty),
             ExprKind::New { adt, fields } => self.new_instance(*adt, fields),
+            ExprKind::Variant { adt, variant, fields } => self.variant(*adt, *variant, fields),
+            ExprKind::Match { scrutinee, arms } => self.match_expr(ty, *scrutinee, arms),
             ExprKind::Builtin(b, args) => self.builtin(e, *b, args),
             ExprKind::Unary(op, a) => self.unary(e, *op, *a),
             ExprKind::Binary(op, a, b) => {
                 let vals = self.eval_list(&[*a, *b]);
                 let operand_ty = self.ty(*a);
-                self.binary(e, *op, operand_ty, vals[0], vals[1])
+                let site = self.site(e);
+                self.binary(site, *op, operand_ty, vals[0], vals[1])
             }
             ExprKind::Logic(op, a, b) => self.logic(*op, *a, *b),
             ExprKind::Block { stmts, tail } => {
@@ -592,7 +673,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     }
                 };
                 match self.l.hir.adt(adt).kind {
-                    AdtKind::Value => {
+                    AdtKind::Value | AdtKind::Enum => {
                         let bp = self.place(base)?;
                         Some(bp.field(off, mty))
                     }
@@ -630,8 +711,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         ret_ty: Ty,
     ) -> Val {
         let def = self.l.hir.func(func);
-        let by_ref =
-            matches!(def.kind, FuncKind::Method { adt, mutates: true } if self.l.hir.adt(adt).kind == AdtKind::Value);
+        let by_ref = matches!(def.kind, FuncKind::Method { adt, mutates: true } if self.l.hir.adt(adt).kind.is_value());
         let mut operands = Vec::new();
         let mut exprs: Vec<ExprId> = Vec::new();
         if let Some(r) = receiver {
@@ -682,7 +762,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
     fn new_instance(&mut self, adt: hir::AdtId, fields: &[ExprId]) -> Val {
         let layout = self.l.layout(adt);
         match self.l.hir.adt(adt).kind {
-            AdtKind::Value => {
+            AdtKind::Value | AdtKind::Enum => {
                 let t = self.temp(MTy::Agg(layout));
                 for (i, f) in fields.iter().enumerate() {
                     let v = self.expr(*f);
@@ -717,6 +797,156 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 Val::Op(Operand::Copy(ptr))
             }
         }
+    }
+
+    fn variant(&mut self, adt: hir::AdtId, variant: usize, fields: &[(usize, ExprId)]) -> Val {
+        let mty = MTy::Agg(self.l.layout(adt));
+        let t = self.temp(mty);
+        let tag = self.l.tag_mty(adt);
+        let k = self.int(variant as i64, tag);
+        self.assign(t.field(0, tag), Rvalue::Use(k));
+        for (i, f) in fields {
+            let v = self.expr(*f);
+            if let Some((off, fty)) = self.l.variant_field(adt, variant, *i) {
+                self.store(t.field(off, fty), v);
+            }
+        }
+        Val::Mem(t)
+    }
+
+    // --------------------------------------------------------------- match
+
+    /// Arms are tried in order: each tests its pattern, binding as it
+    /// goes, then its guard; a failed test moves on to the next arm.
+    fn match_expr(&mut self, ty: Ty, scrutinee: Option<ExprId>, arms: &[hir::Arm]) -> Val {
+        let subject = scrutinee.map(|s| {
+            let v = self.expr(s);
+            // A guard may change the variable matched; later arms test the
+            // value as it was.
+            let guard_writes = arms.iter().any(|a| a.guard.is_some_and(|g| self.may_write(g)));
+            let v = if guard_writes { self.snapshot(v) } else { v };
+            let p = match v {
+                Val::Mem(p) | Val::Op(Operand::Copy(p)) => Some(p),
+                Val::Op(o) => {
+                    let mty = self.l.mty(self.ty(s)).unwrap();
+                    let t = self.temp(mty);
+                    self.assign(t, Rvalue::Use(o));
+                    Some(t)
+                }
+                Val::None => None,
+            };
+            (p, self.ty(s))
+        });
+        let result = self.l.mty(ty).map(|t| self.temp(t));
+        let join = self.new_block();
+        for arm in arms {
+            let next = self.new_block();
+            if let (Some(p), Some((place, sty))) = (arm.pat, subject) {
+                self.match_pat(p, place, sty, next);
+            }
+            if let Some(g) = arm.guard {
+                let c = self.expr(g);
+                let c = self.op(c, MTy::I8);
+                let body = self.new_block();
+                self.term_to(Terminator::Branch { cond: c, then: body, els: next }, body);
+            }
+            let v = self.expr(arm.body);
+            if let Some(r) = result {
+                self.store(r, v);
+            }
+            self.term_to(Terminator::Goto(join), next);
+        }
+        // Checked: some arm always matches.
+        self.term_to(Terminator::Unreachable, join);
+        match result {
+            Some(r) if r.ty.is_agg() => Val::Mem(r),
+            Some(r) => Val::Op(Operand::Copy(r)),
+            None => Val::None,
+        }
+    }
+
+    /// Continue in a new block if `cond` holds; otherwise go to `fail`.
+    fn guard_or(&mut self, cond: Operand, fail: BlockId) {
+        let ok = self.new_block();
+        self.term_to(Terminator::Branch { cond, then: ok, els: fail }, ok);
+    }
+
+    /// Test `place` (of type `ty`) against a pattern, binding its names;
+    /// jump to `fail` when it does not match.
+    fn match_pat(&mut self, id: hir::PatId, place: Option<Place>, ty: Ty, fail: BlockId) {
+        let pat = self.body.pat(id);
+        let value = |p: Option<Place>| match p {
+            Some(p) if p.ty.is_agg() => Val::Mem(p),
+            Some(p) => Val::Op(Operand::Copy(p)),
+            None => Val::None,
+        };
+        match &pat.kind {
+            hir::PatKind::Wild => {}
+            hir::PatKind::Bind(l) => {
+                if let Some(local) = self.locals[l.0 as usize] {
+                    let lty = self.func.locals[local.0 as usize];
+                    self.store(Place::local(local, lty), value(place));
+                }
+            }
+            hir::PatKind::Lit(lit) => {
+                let site = self.pat_site(id);
+                let k = self.lit(lit, ty);
+                let eq = self.binary(site, hir::BinOp::Eq, ty, value(place), k);
+                let eq = self.op(eq, MTy::I8);
+                self.guard_or(eq, fail);
+            }
+            hir::PatKind::Range { lo, hi, inclusive } => {
+                let site = self.pat_site(id);
+                let lo = self.lit(lo, ty);
+                let ge = self.binary(site, hir::BinOp::Ge, ty, value(place), lo);
+                let ge = self.op(ge, MTy::I8);
+                self.guard_or(ge, fail);
+                let hi = self.lit(hi, ty);
+                let op = if *inclusive { hir::BinOp::Le } else { hir::BinOp::Lt };
+                let le = self.binary(site, op, ty, value(place), hi);
+                let le = self.op(le, MTy::I8);
+                self.guard_or(le, fail);
+            }
+            hir::PatKind::Variant { adt, variant, fields } => {
+                let (adt, variant) = (*adt, *variant);
+                let place = place.expect("enums take space");
+                let tag = self.l.tag_mty(adt);
+                let site = self.pat_site(id);
+                let num = Num::Int { bits: (self.l.program.size_of(tag) * 8) as u8, signed: false };
+                let k = self.int(variant as i64, tag);
+                let eq =
+                    self.compute(MTy::I8, Rvalue::Bin(BinOp::Eq, num, Operand::Copy(place.field(0, tag)), k, site));
+                self.guard_or(eq, fail);
+                for (i, sub) in fields {
+                    let fty = self.l.hir.adt(adt).variants[variant].fields[*i].ty;
+                    let fp = self.l.variant_field(adt, variant, *i).map(|(off, mty)| place.field(off, mty));
+                    self.match_pat(*sub, fp, fty, fail);
+                }
+            }
+            hir::PatKind::Fields { adt, fields } => {
+                let place = place.expect("values that are matched take space");
+                for (i, sub) in fields {
+                    let fty = self.l.hir.adt(*adt).fields[*i].ty;
+                    let fp = self.l.field(*adt, *i).map(|(off, mty)| place.field(off, mty));
+                    self.match_pat(*sub, fp, fty, fail);
+                }
+            }
+            hir::PatKind::Or(alts) => {
+                let ok = self.new_block();
+                for (i, alt) in alts.iter().enumerate() {
+                    let last = i + 1 == alts.len();
+                    let next = if last { fail } else { self.new_block() };
+                    self.match_pat(*alt, place, ty, next);
+                    self.term_to(Terminator::Goto(ok), if last { ok } else { next });
+                }
+            }
+        }
+    }
+
+    fn pat_site(&mut self, id: hir::PatId) -> Site {
+        let loc = self.l.loc(self.body.pat(id).span);
+        let text = format!("{}:{}", self.l.program.files[loc.file as usize].display, loc.line);
+        self.l.program.add_data(text.into_bytes())
     }
 
     fn builtin(&mut self, e: ExprId, b: hir::Builtin, args: &[ExprId]) -> Val {
@@ -808,7 +1038,18 @@ impl<'l, 'a> FnLower<'l, 'a> {
         Val::Op(self.compute(num.mty(), rv))
     }
 
-    fn binary(&mut self, e: ExprId, op: hir::BinOp, ty: Ty, a: Val, b: Val) -> Val {
+    fn binary(&mut self, site: Site, op: hir::BinOp, ty: Ty, a: Val, b: Val) -> Val {
+        if let Ty::Adt(adt) = ty
+            && self.l.hir.adt(adt).kind == AdtKind::Enum
+        {
+            // Checked: `==` and `!=` on an enum without fields compare tags.
+            let mty = self.l.mty(ty).unwrap();
+            let tag = self.l.tag_mty(adt);
+            let (pa, pb) = (self.mem(a, mty), self.mem(b, mty));
+            let num = Num::Int { bits: (self.l.program.size_of(tag) * 8) as u8, signed: false };
+            let (ta, tb) = (Operand::Copy(pa.field(0, tag)), Operand::Copy(pb.field(0, tag)));
+            return Val::Op(self.compute(MTy::I8, Rvalue::Bin(cmp_op(op), num, ta, tb, site)));
+        }
         if ty == Ty::Str {
             let s = MTy::Agg(STRING);
             let (pa, pb) = (self.mem(a, s), self.mem(b, s));
@@ -824,7 +1065,6 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     if op == hir::BinOp::Eq {
                         return Val::Op(Operand::Copy(eq));
                     }
-                    let site = self.site(e);
                     let num = Num::Int { bits: 8, signed: false };
                     let one = self.int(1, MTy::I8);
                     Val::Op(self.compute(MTy::I8, Rvalue::Bin(BinOp::Xor, num, Operand::Copy(eq), one, site)))
@@ -836,7 +1076,6 @@ impl<'l, 'a> FnLower<'l, 'a> {
                         callee: Callee::Runtime(RuntimeFn::StrCmp),
                         args: vec![Operand::Addr(pa), Operand::Addr(pb)],
                     });
-                    let site = self.site(e);
                     let num = Num::Int { bits: 32, signed: true };
                     let zero = self.int(0, MTy::I32);
                     Val::Op(self.compute(MTy::I8, Rvalue::Bin(cmp_op(op), num, Operand::Copy(c), zero, site)))
@@ -845,7 +1084,6 @@ impl<'l, 'a> FnLower<'l, 'a> {
         }
         let num = self.l.num(ty);
         let (oa, ob) = (self.op(a, num.mty()), self.op(b, num.mty()));
-        let site = self.site(e);
         let mop = match op {
             hir::BinOp::Pow => return Val::Op(self.pow(num, oa, ob, site)),
             hir::BinOp::Rem if matches!(num, Num::Float { .. }) => {
@@ -1033,7 +1271,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let current = if p.ty.is_agg() { Val::Mem(p) } else { Val::Op(Operand::Copy(p)) };
                 let current = if self.may_write(*value) { self.snapshot(current) } else { current };
                 let v = self.expr(*value);
-                let r = self.binary(*value, *op, self.ty(*target), current, v);
+                let site = self.site(*value);
+                let r = self.binary(site, *op, self.ty(*target), current, v);
                 self.store(p, r);
             }
         }

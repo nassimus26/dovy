@@ -6,10 +6,12 @@ use dovy_syntax::SyntaxKind::{self, *};
 use dovy_syntax::ast::{AstNode, FunDecl};
 use dovy_syntax::{NodeOrToken, Parse, SyntaxNode, SyntaxToken, TextRange};
 
-use crate::{AdtDef, AdtId, AdtKind, Diagnostic, FieldDef, FuncDef, FuncId, FuncKind, Hir, Param, Span, Ty};
+use crate::{
+    AdtDef, AdtId, AdtKind, Diagnostic, FieldDef, FuncDef, FuncId, FuncKind, Hir, Param, Span, Ty, VariantDef,
+};
 
 /// Said when a feature parses but is not compiled yet.
-pub(crate) const NOT_YET: &str = "this build compiles primitives, strings, functions, values and classes; the rest of the language arrives in the next steps of the roadmap";
+pub(crate) const NOT_YET: &str = "this build compiles primitives, strings, functions, values, classes, enums and `match`; the rest of the language arrives in the next steps of the roadmap";
 
 /// A name at the top level of the package.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +29,8 @@ pub(crate) enum Member {
     Method(FuncId),
     Getter(FuncId),
     Static(FuncId),
+    /// A variant of an enum, by index.
+    Variant(usize),
 }
 
 /// Where a function's body comes from.
@@ -284,6 +288,7 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
             let kind = match decl.kind() {
                 VALUE_DECL => AdtKind::Value,
                 CLASS_DECL => AdtKind::Class,
+                ENUM_DECL => AdtKind::Enum,
                 _ => continue,
             };
             let Some((name, range)) = name_of(&decl) else { continue };
@@ -291,7 +296,13 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
                 continue;
             }
             let id = AdtId(cx.hir.adts.len() as u32);
-            cx.hir.adts.push(AdtDef { name: name.clone(), kind, fields: Vec::new(), ctor: FuncId(u32::MAX) });
+            cx.hir.adts.push(AdtDef {
+                name: name.clone(),
+                kind,
+                fields: Vec::new(),
+                variants: Vec::new(),
+                ctor: FuncId(u32::MAX),
+            });
             cx.members.push(HashMap::new());
             cx.items.insert(name, Item::Adt(id));
             adts.push(AdtSyntax { id, file, node: decl });
@@ -301,7 +312,7 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
     for (file, parse) in files.iter().enumerate() {
         for decl in parse.tree().decls() {
             match decl.kind() {
-                VALUE_DECL | CLASS_DECL => {}
+                VALUE_DECL | CLASS_DECL | ENUM_DECL => {}
                 FUN_DECL => {
                     if reject_annotations(&mut cx, file, &decl) {
                         continue;
@@ -462,9 +473,8 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
     for m in modifiers(node) {
         cx.not_yet(file, m.text_range(), &format!("a `{}` class", m.text()));
     }
-    for (k, label) in
-        [(TYPE_PARAMS, "a generic type"), (PARENTS, "a parent type or trait"), (WHERE_CLAUSE, "a `where` clause")]
-    {
+    let parents_label = if kind == AdtKind::Enum { "a backing type or a trait" } else { "a parent type or trait" };
+    for (k, label) in [(TYPE_PARAMS, "a generic type"), (PARENTS, parents_label), (WHERE_CLAUSE, "a `where` clause")] {
         if let Some(n) = child(node, k) {
             cx.not_yet(file, n.text_range(), label);
         }
@@ -506,10 +516,46 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
         // The parser reported it.
     }
 
+    let mut variants = Vec::new();
     let mut methods = Vec::new();
     if let Some(body) = child(node, BODY) {
         for m in body.children() {
             match m.kind() {
+                VARIANT_LIST => {
+                    for v in m.children().filter(|n| n.kind() == VARIANT) {
+                        if reject_annotations(cx, file, &v) {
+                            continue;
+                        }
+                        let Some((vname, vrange)) = name_of(&v) else { continue };
+                        if let Some(e) = initializer(&v) {
+                            cx.not_yet(file, e.text_range(), "a backing value of a variant");
+                        }
+                        if is_taken(cx, file, &names, &vname, vrange, &adt_name) {
+                            continue;
+                        }
+                        let mut vfields: Vec<FieldDef> = Vec::new();
+                        let mut named = false;
+                        for (i, f) in v.children().filter(|n| n.kind() == VARIANT_FIELD).enumerate() {
+                            let fname = match name_of(&f) {
+                                Some((n, r)) => {
+                                    named = true;
+                                    if vfields.iter().any(|x| x.name == n) {
+                                        cx.error(file, r, format!("`{n}` is declared twice in `{vname}`"), None);
+                                    }
+                                    n
+                                }
+                                None => i.to_string(),
+                            };
+                            let ty = match f.children().find(|n| is_type_node(n.kind())) {
+                                Some(t) => cx.resolve_type(file, &t, Some(id)),
+                                None => Ty::Error,
+                            };
+                            vfields.push(FieldDef { name: fname, ty, mutable: true });
+                        }
+                        names.insert(vname.clone(), Member::Variant(variants.len()));
+                        variants.push(VariantDef { name: vname, fields: vfields, named });
+                    }
+                }
                 FUN_DECL => {
                     if reject_annotations(cx, file, &m) {
                         continue;
@@ -521,7 +567,7 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                     for t in modifiers(&m) {
                         match t.kind() {
                             STATIC_KW => is_static = true,
-                            MUT_KW if kind == AdtKind::Value => mutates = true,
+                            MUT_KW if kind.is_value() => mutates = true,
                             MUT_KW => {
                                 cx.error(
                                     file,
@@ -588,6 +634,14 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                     let fid = cx.add_func(def, Source::Fun { file, node: m.clone() }, state);
                     names.insert(pname, Member::Getter(fid));
                 }
+                BODY_FIELD if kind == AdtKind::Enum => {
+                    cx.error(
+                        file,
+                        m.text_range(),
+                        "an enum keeps its data in its variants",
+                        Some("give the variants fields: `Circle(radius: f64)`".into()),
+                    );
+                }
                 BODY_FIELD if kind == AdtKind::Value => {
                     cx.error(
                         file,
@@ -623,6 +677,15 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
         }
     }
 
+    if kind == AdtKind::Enum {
+        if variants.is_empty() {
+            let (_, range) = name_of(node).unwrap();
+            cx.not_yet(file, range, "an enum without variants");
+        }
+        cx.hir.adts[id.0 as usize].variants = variants;
+        cx.members[id.0 as usize] = names;
+        return;
+    }
     let (_, range) = name_of(node).unwrap();
     let ctor = FuncDef {
         name: adt_name.clone(),
@@ -657,9 +720,10 @@ fn is_taken(
 /// A value is stored inline, so it cannot contain itself.
 fn check_value_cycles(cx: &mut Cx, adts: &[AdtSyntax]) {
     fn visit(cx: &Cx, id: AdtId, target: AdtId, seen: &mut Vec<AdtId>) -> bool {
-        for f in &cx.hir.adts[id.0 as usize].fields {
+        let def = &cx.hir.adts[id.0 as usize];
+        for f in def.fields.iter().chain(def.variants.iter().flat_map(|v| &v.fields)) {
             if let Ty::Adt(inner) = f.ty {
-                if cx.hir.adts[inner.0 as usize].kind != AdtKind::Value {
+                if !cx.hir.adts[inner.0 as usize].kind.is_value() {
                     continue;
                 }
                 if inner == target {
@@ -676,20 +740,26 @@ fn check_value_cycles(cx: &mut Cx, adts: &[AdtSyntax]) {
         false
     }
     for adt in adts {
-        if cx.hir.adts[adt.id.0 as usize].kind != AdtKind::Value {
+        let kind = cx.hir.adts[adt.id.0 as usize].kind;
+        if !kind.is_value() {
             continue;
         }
         if visit(cx, adt.id, adt.id, &mut Vec::new()) {
             let name = cx.hir.adts[adt.id.0 as usize].name.clone();
             let (_, range) = name_of(&adt.node).unwrap();
-            cx.error(
-                adt.file,
-                range,
-                format!("the value `{name}` contains itself, so it would have no size"),
-                Some("a value is stored inline; hold the inner one in a class, a `Box` or a collection".into()),
-            );
+            if kind == AdtKind::Enum {
+                cx.not_yet(adt.file, range, "a recursive enum");
+            } else {
+                cx.error(
+                    adt.file,
+                    range,
+                    format!("the value `{name}` contains itself, so it would have no size"),
+                    Some("a value is stored inline; hold the inner one in a class, a `Box` or a collection".into()),
+                );
+            }
             // Break the cycle so later passes terminate.
-            for f in &mut cx.hir.adts[adt.id.0 as usize].fields {
+            let def = &mut cx.hir.adts[adt.id.0 as usize];
+            for f in def.fields.iter_mut().chain(def.variants.iter_mut().flat_map(|v| v.fields.iter_mut())) {
                 if matches!(f.ty, Ty::Adt(_)) {
                     f.ty = Ty::Error;
                 }

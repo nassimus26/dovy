@@ -1,6 +1,8 @@
 //! The second pass: each function body, checked on its own against the
 //! signatures the first pass collected.
 
+mod pattern;
+
 use dovy_syntax::SyntaxKind::{self, *};
 use dovy_syntax::ast::{self, AstNode, StringPart};
 use dovy_syntax::{SyntaxNode, SyntaxToken, TextRange};
@@ -75,7 +77,7 @@ const CONVERSIONS: [&str; 13] =
 
 /// What the context wants from an expression.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Expect {
+pub(crate) enum Expect {
     /// A value of whatever type it has.
     Infer,
     /// A value whose type is preferred, but not required, to be this one:
@@ -641,7 +643,7 @@ impl<'a> BodyCk<'a> {
                         format!("`{}` is not a `var` field of `{}`", field.name, def.name),
                         Some(format!("declare it `var {}`", field.name)),
                     )),
-                    AdtKind::Value => match self.kind(base) {
+                    AdtKind::Value | AdtKind::Enum => match self.kind(base) {
                         ExprKind::Local(_) | ExprKind::Field { .. } | ExprKind::Error => {
                             self.assignable(base).map_err(|(m, h)| {
                                 if let ExprKind::Local(l) = self.kind(base) {
@@ -754,7 +756,7 @@ impl<'a> BodyCk<'a> {
         match node.kind() {
             LITERAL => self.literal(node, expect, false),
             STRING_LIT => self.string(node),
-            PATH_EXPR => self.path(node),
+            PATH_EXPR => self.path(node, expect),
             SELF_EXPR => match self.self_local {
                 Some(l) => {
                     let ty = self.body.locals[l.0 as usize].ty;
@@ -775,7 +777,8 @@ impl<'a> BodyCk<'a> {
             },
             PREFIX_EXPR => self.prefix(node, expect),
             BIN_EXPR => self.binary(node, expect),
-            CALL_EXPR => self.call(node),
+            CALL_EXPR => self.call(node, expect),
+            MATCH_EXPR => self.match_expr(node, expect),
             FIELD_EXPR => self.field(node),
             BLOCK => self.block(node, expect),
             IF_EXPR => self.if_expr(node, expect),
@@ -922,7 +925,7 @@ impl<'a> BodyCk<'a> {
     }
 
     /// A name used as a value.
-    fn path(&mut self, node: &SyntaxNode) -> ExprId {
+    fn path(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
         let range = node.text_range();
         let name = node.text().to_string();
         if let Some(l) = self.lookup_local(&name) {
@@ -931,6 +934,9 @@ impl<'a> BodyCk<'a> {
         }
         if let Some(m) = self.member(&name) {
             return self.member_value(m, &name, range);
+        }
+        if let Some((adt, v)) = self.expected_variant(expect, &name) {
+            return self.variant_value(adt, v, range);
         }
         match self.cx.items.get(&name).copied() {
             Some(Item::Const(f)) => {
@@ -941,8 +947,12 @@ impl<'a> BodyCk<'a> {
                 self.not_yet(range, "a function used as a value");
                 self.error_expr(range)
             }
-            Some(Item::Adt(_)) => {
-                self.error_help(range, format!("`{name}` is a type"), format!("make one with `{name}(...)`"));
+            Some(Item::Adt(id)) => {
+                if self.cx.hir.adts[id.0 as usize].kind == AdtKind::Enum {
+                    self.enum_not_constructible(id, range);
+                } else {
+                    self.error_help(range, format!("`{name}` is a type"), format!("make one with `{name}(...)`"));
+                }
                 self.error_expr(range)
             }
             None => {
@@ -1007,7 +1017,60 @@ impl<'a> BodyCk<'a> {
                 self.error_help(range, format!("`{name}` is a function"), format!("call it: `{name}(...)`"));
                 self.error_expr(range)
             }
+            Member::Variant(v) => self.variant_value(self.self_adt.unwrap(), v, range),
         }
+    }
+
+    /// The variant `name` of the enum the context expects, written bare.
+    fn expected_variant(&self, expect: Expect, name: &str) -> Option<(AdtId, usize)> {
+        let Some(Ty::Adt(adt)) = expect.hint() else { return None };
+        match self.cx.members[adt.0 as usize].get(name) {
+            Some(Member::Variant(v)) => Some((adt, *v)),
+            _ => None,
+        }
+    }
+
+    /// A variant named without arguments: valid when it has no fields.
+    fn variant_value(&mut self, adt: AdtId, v: usize, range: TextRange) -> ExprId {
+        let variant = &self.cx.hir.adts[adt.0 as usize].variants[v];
+        if !variant.fields.is_empty() {
+            let name = variant.name.clone();
+            let n = variant.fields.len();
+            let s = if n == 1 { "" } else { "s" };
+            self.error_help(range, format!("`{name}` carries {n} field{s}"), format!("give its fields: `{name}(...)`"));
+            return self.error_expr(range);
+        }
+        self.alloc(ExprKind::Variant { adt, variant: v, fields: Vec::new() }, Ty::Adt(adt), range)
+    }
+
+    /// A variant with arguments for its fields.
+    fn variant_call(&mut self, adt: AdtId, v: usize, args: &[ast::Arg], range: TextRange) -> ExprId {
+        let variant = &self.cx.hir.adts[adt.0 as usize].variants[v];
+        let name = variant.name.clone();
+        let params: Vec<(String, Ty, bool)> = variant.fields.iter().map(|f| (f.name.clone(), f.ty, false)).collect();
+        let named = variant.named;
+        if params.is_empty() {
+            self.error_help(range, format!("`{name}` carries no fields"), format!("write it without `()`: `{name}`"));
+            return self.error_expr(range);
+        }
+        if !named && let Some(a) = args.iter().find(|a| a.name().is_some()) {
+            self.error(a.syntax().text_range(), format!("the fields of `{name}` have no names; give them in order"));
+            return self.error_expr(range);
+        }
+        match self.match_args(&name, &params, args, range) {
+            Some(fields) => self.alloc(ExprKind::Variant { adt, variant: v, fields }, Ty::Adt(adt), range),
+            None => self.error_expr(range),
+        }
+    }
+
+    fn enum_not_constructible(&mut self, adt: AdtId, range: TextRange) {
+        let def = &self.cx.hir.adts[adt.0 as usize];
+        let (name, first) = (def.name.clone(), def.variants.first().map(|v| v.name.clone()));
+        let help = match first {
+            Some(v) => format!("make one of its variants, as in `{name}.{v}`"),
+            None => "it has no variants yet".to_string(),
+        };
+        self.error_help(range, format!("`{name}` is an enum"), help);
     }
 
     fn prefix(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
@@ -1166,6 +1229,9 @@ impl<'a> BodyCk<'a> {
             BinOp::Eq | BinOp::Ne => {
                 if let Ty::Adt(id) = ty {
                     let def = &self.cx.hir.adts[id.0 as usize];
+                    if def.kind == AdtKind::Enum && def.variants.iter().all(|v| v.fields.is_empty()) {
+                        return Ty::Bool;
+                    }
                     if def.kind == AdtKind::Class {
                         self.error_help(
                             range,
@@ -1176,7 +1242,7 @@ impl<'a> BodyCk<'a> {
                             "compare identity with `===`",
                         );
                     } else {
-                        self.not_yet(range, "`==` on values");
+                        self.not_yet(range, "`==` on values and enums with fields");
                     }
                     return Ty::Error;
                 }
@@ -1339,7 +1405,7 @@ impl<'a> BodyCk<'a> {
 
     // --------------------------------------------------------------- calls
 
-    fn call(&mut self, node: &SyntaxNode) -> ExprId {
+    fn call(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
         let range = node.text_range();
         let call = ast::CallExpr::cast(node.clone()).unwrap();
         let Some(callee) = call.callee() else { return self.error_expr(range) };
@@ -1398,10 +1464,18 @@ impl<'a> BodyCk<'a> {
                             );
                             self.error_expr(range)
                         }
+                        Member::Variant(v) => self.variant_call(self.self_adt.unwrap(), v, &args, range),
                     };
+                }
+                if let Some((adt, v)) = self.expected_variant(expect, &name) {
+                    return self.variant_call(adt, v, &args, range);
                 }
                 match self.cx.items.get(&name).copied() {
                     Some(Item::Func(f)) => self.finish_call(f, None, &args, range),
+                    Some(Item::Adt(id)) if self.cx.hir.adts[id.0 as usize].kind == AdtKind::Enum => {
+                        self.enum_not_constructible(id, name_range);
+                        self.error_expr(range)
+                    }
                     Some(Item::Adt(id)) => {
                         let ctor = self.cx.hir.adts[id.0 as usize].ctor;
                         self.finish_call(ctor, None, &args, range)
@@ -1438,6 +1512,7 @@ impl<'a> BodyCk<'a> {
             let adt_name = self.cx.hir.adts[adt.0 as usize].name.clone();
             return match self.cx.members[adt.0 as usize].get(&name).copied() {
                 Some(Member::Static(f)) => self.finish_call(f, None, args, range),
+                Some(Member::Variant(v)) => self.variant_call(adt, v, args, range),
                 Some(_) => {
                     self.error_help(
                         name_range,
@@ -1486,6 +1561,10 @@ impl<'a> BodyCk<'a> {
                     self.error(name_range, format!("`{name}` is a field, not a function"));
                     self.error_expr(range)
                 }
+                Some(Member::Variant(_)) => {
+                    self.variant_on_instance(adt, &name, name_range);
+                    self.error_expr(range)
+                }
                 Some(Member::Getter(_)) => {
                     self.error_help(
                         name_range,
@@ -1523,6 +1602,15 @@ impl<'a> BodyCk<'a> {
         }
     }
 
+    fn variant_on_instance(&mut self, adt: AdtId, name: &str, range: TextRange) {
+        let adt_name = self.cx.hir.adts[adt.0 as usize].name.clone();
+        self.error_help(
+            range,
+            format!("`{name}` is a variant of `{adt_name}`, not a member of each one"),
+            format!("write `{adt_name}.{name}`, or test for it with `match`"),
+        );
+    }
+
     fn unknown_member(&mut self, adt: AdtId, name: &str, range: TextRange) {
         let def = &self.cx.hir.adts[adt.0 as usize];
         let adt_name = def.name.clone();
@@ -1537,6 +1625,22 @@ impl<'a> BodyCk<'a> {
         let fname = def.name.clone();
         let params: Vec<(String, Ty, bool)> =
             def.params.iter().map(|p| (p.name.clone(), p.ty, p.default.is_some())).collect();
+        let written = self.match_args(&fname, &params, args, range);
+        let ty = self.ret_of(func, range);
+        let Some(written) = written else { return self.error_expr(range) };
+        let defaults = (0..params.len()).filter(|i| !written.iter().any(|(w, _)| w == i)).collect();
+        self.alloc(ExprKind::Call { func, receiver, args: written, defaults }, ty, range)
+    }
+
+    /// The arguments matched to `params` (name, type, has a default), in
+    /// the order written; `None` after reporting a mismatch.
+    fn match_args(
+        &mut self,
+        fname: &str,
+        params: &[(String, Ty, bool)],
+        args: &[ast::Arg],
+        range: TextRange,
+    ) -> Option<Vec<(usize, ExprId)>> {
         let mut given: Vec<Option<ExprId>> = vec![None; params.len()];
         let mut written = Vec::new();
         let mut seen_named = false;
@@ -1607,13 +1711,7 @@ impl<'a> BodyCk<'a> {
             self.error(range, format!("missing argument{s} {list} for `{fname}`"));
             ok = false;
         }
-        let ty = self.ret_of(func, range);
-        if !ok {
-            return self.error_expr(range);
-        }
-        let defaults =
-            params.iter().zip(&given).enumerate().filter(|(_, (_, g))| g.is_none()).map(|(i, _)| i).collect();
-        self.alloc(ExprKind::Call { func, receiver, args: written, defaults }, ty, range)
+        ok.then_some(written)
     }
 
     fn builtin_call(&mut self, name: &str, name_range: TextRange, args: &[ast::Arg], range: TextRange) -> ExprId {
@@ -1713,6 +1811,7 @@ impl<'a> BodyCk<'a> {
         let name_range = name_node.text_range();
         if let Some(adt) = self.static_base(&base) {
             match self.cx.members[adt.0 as usize].get(&name).copied() {
+                Some(Member::Variant(v)) => return self.variant_value(adt, v, range),
                 Some(Member::Static(_)) => {
                     self.error_help(name_range, format!("`{name}` is a function"), format!("call it: `{name}(...)`"));
                 }
@@ -1741,6 +1840,10 @@ impl<'a> BodyCk<'a> {
                 }
                 Some(Member::Method(_) | Member::Static(_)) => {
                     self.error_help(name_range, format!("`{name}` is a function"), format!("call it: `{name}(...)`"));
+                    self.error_expr(range)
+                }
+                Some(Member::Variant(_)) => {
+                    self.variant_on_instance(adt, &name, name_range);
                     self.error_expr(range)
                 }
                 None => {

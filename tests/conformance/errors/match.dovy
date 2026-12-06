@@ -1,0 +1,31 @@
+enum Shape {
+    Circle(radius: f64)
+    Rect(width: f64, height: f64)
+    Empty
+}
+
+fun area(s: Shape) = match s {
+    Circle(r) -> r * r
+    Empty -> 0.0
+}
+
+fun name(s: Shape) = match s {
+    Circel(_) -> "circle"
+    Rect(w) -> "rect"
+    else -> "other"
+}
+
+fun digits(n: Int) = match n {
+    0..9 -> 1
+    10..99 -> 2
+}
+
+fun pick(s: Shape) = match s {
+    Circle(x) | Rect(x, _) -> x
+    Empty -> "none"
+}
+
+fun main() {
+    let s = Shape(1)
+    let t: Shape = Circle
+}
