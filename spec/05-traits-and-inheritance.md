@@ -12,6 +12,9 @@ In many object-oriented languages, `extends` and `implements` do several jobs at
 | A closed set of alternatives | `enum` | |
 | Reuse another object's implementation | Delegation with `by` | values, classes |
 | Specialize a concrete class | `open class` | classes |
+| Build a type out of several parts | Many traits, and delegation to several parts | values, classes |
+
+**A class has at most one superclass.** There is no multiple inheritance of classes. Composing many classes is done with traits and with delegation to several parts, and [5.7](#57-inheritance-and-composition) states the whole model and the reasons in one place.
 
 **Interfaces and abstract classes are one construct: `trait`.** *(Locked, 2026-12-06)* There is no `interface` keyword and no `abstract` keyword. An interface with default methods and an abstract class differ only in whether they hold fields, and a Dovy trait may do either.
 
@@ -122,7 +125,29 @@ class Pirate : Greeter {
 - Providing a required member needs no keyword.
 - Replacing an existing implementation requires `override`. That covers a trait default, a delegated method and a superclass method. A reader can see every place where inherited behaviour is changed.
 - `super.greet()` calls the implementation being replaced.
-- If two traits supply a default for the same member, the type must override it. `super<Greeter>.greet()` selects one of them.
+
+### When two parents supply the same member
+
+A type can receive an implementation of a member from several places: a superclass, the defaults of its traits, and its delegates (5.5). The rules are the same for every combination, and none of them depends on the order in which parents are listed:
+
+1. **A requirement never conflicts.** A required member with no body is satisfied by any one implementation that reaches the type, from any parent.
+2. **A more specific implementation wins.** If trait `B` extends trait `A` and overrides `A`'s default, a type that has both gets `B`'s. The same holds for a superclass method that overrides a trait default.
+3. **Otherwise, two implementations are a conflict, and the type must override the member.** The compiler names both sources. Inside the override, `super<Greeter>.greet()` calls one trait's default, `super.greet()` calls the superclass, and a delegate is called through its field.
+4. **Two members with the same name and different signatures** cannot both be implemented, because one name means one function ([3.5](03-bindings-and-functions.md#35-overloading)). The type implements one trait itself and offers the other through a small adapter: `fun asPlayer(): any Player = PlayerView(self)`.
+
+```kotlin dovy
+trait Swimmer {
+    fun move() = "swims"
+}
+
+trait Walker {
+    fun move() = "walks"
+}
+
+class Duck : Swimmer, Walker {
+    override fun move() = "${super<Walker>.move()}, then ${super<Swimmer>.move()}"   // required: both supply move()
+}
+```
 
 ## 5.5 Delegation
 
@@ -139,6 +164,50 @@ class CachedRepo(inner: any Repo, cache: Cache) : Repo by inner {
 ```
 
 `Repo by inner` implements `Repo` by forwarding every member to `inner`, except those overridden. It covers most uses of "extend a class to reuse its code" with no coupling to a base class, and works for values as well as classes.
+
+A type may delegate several traits, each to its own part, which is how one type is composed out of many classes:
+
+```kotlin dovy
+trait Drivable {
+    fun start()
+    fun speed(): f64
+    fun status() = "moving at ${speed()} km/h"
+}
+
+trait Playable {
+    fun play(station: String)
+    fun status() = "radio on"
+}
+
+class Engine(var rpm: Int = 0) : Drivable {
+    fun start() { rpm = 800 }
+    fun speed() = f64(rpm) / 40.0
+}
+
+class Radio(var station: String = "") : Playable {
+    fun play(station: String) { self.station = station }
+}
+
+pub class Car(engine: Engine, radio: Radio) : Drivable by engine, Playable by radio {
+    override fun status() = "${engine.status()}, ${radio.status()}"     // both parts supply status()
+}
+
+let car = Car(Engine(), Radio())
+car.start()                     // forwarded to the engine
+car.play("Jazz FM")             // forwarded to the radio
+print(car.status())             // moving at 20 km/h, radio on
+```
+
+Rules:
+
+- **What may be delegated.** `T by x` requires `T` to be a trait and `x` to be a header field of the type, not `var`, whose type implements `T`. A class is never delegated as such: delegation forwards a trait, so the parts are always reached through a contract. The field may have a concrete type, `engine: Engine`, and then forwarding calls are direct and inlined; or a trait type, `inner: any Repo`, and then they go through the part's method table.
+- **What is forwarded.** Every member of `T`, and of the traits `T` extends, that the type does not implement itself. Members of the part that are not in `T` are not forwarded: `Car` gets `start()`, not `Engine.rpm`.
+- **Overriding.** An `override` in the type replaces a forwarded member. The part is still reached through its field, `engine.status()`, so the override can add to the part's behaviour rather than replace it.
+- **Conflicts.** When two parts, or a part and a trait default or a superclass, supply the same member, the type must override it (rule 3 of 5.4). There is no implicit winner.
+- **Delegation is not inheritance.** A part keeps its own `self`. When `Engine.status()` calls `speed()`, it calls the engine's `speed()`, never an override written in `Car`. This is what keeps a part's behaviour the same wherever it is used, and it is the difference from a superclass, whose `open` methods can be overridden from below.
+- **Visibility.** Forwarded members are the members of `T`, so they have the visibility `T`'s members have in the type (chapter 6). The field holding the part keeps its own visibility, private by default: callers of `Car` can call `car.start()` but cannot reach `car.engine` unless it is marked.
+- **State and layout.** Each part keeps its own fields. A class part is a reference; a value part is stored inline in the type. Since parts are separate, any number of them may have state, which the one line of inherited state (5.3) does not allow.
+- **Subtyping.** `Car` is a subtype of `Drivable` and `Playable`, not of `Engine` or `Radio`.
 
 ## 5.6 Class inheritance
 
@@ -166,7 +235,37 @@ class BasicAccount(id: Int, balance: Money) : Account(id, balance) {
 - **Values and enums cannot be extended.** A value's size must be known to store it inline.
 - **A subclass of a `shared class` is shared.**
 
-## 5.7 Closed hierarchies
+## 5.7 Inheritance and composition
+
+This section is normative and states the whole model in one place.
+
+| A type may have | How many | State |
+|---|---|---|
+| A superclass (`open class`) | At most one, and only a class may have one | Yes |
+| Traits without state | Any number | No |
+| A trait with state | At most one, and not together with a superclass (one line of state, 5.3) | Yes |
+| Delegated parts (`T by field`) | Any number | Yes, each part its own |
+
+**There is no multiple inheritance of classes.** `class C : A(), B()` with two classes is a compile error, whose message points to traits and delegation.
+
+Why one superclass, and not several:
+
+- **No ambiguity to resolve.** With two superclasses that share an ancestor, a call may reach the same method along two paths, and the ancestor's fields may exist once or twice. Languages that allow it need a linearization rule to decide which method runs, and the answer changes when a base class adds a method far away. Dovy's conflict rule (5.4) has no order: two implementations of one member are always a compile error until the type says which one it wants.
+- **Fixed layout, fast code.** With one line of state, every field sits at an offset known at compile time, in the type and in all its subtypes, so a field read is one load and a non-`open` call is direct. Several state-carrying bases would need adjusted pointers or a lookup on every access.
+- **Less fragility.** A subclass depends on how its superclass calls its own methods. Each extra superclass multiplies those hidden dependencies. Parts reached by delegation keep their own `self`, so changing one part cannot change how another behaves.
+
+What multiple superclasses are usually wanted for, and the Dovy form:
+
+| Need | Dovy |
+|---|---|
+| Shared behaviour from several sources, as with mixins | Several traits with default methods and properties (5.2) |
+| Reuse of several existing classes, each with its own state | Delegation to several parts (5.5): `class Car(engine: Engine, radio: Radio) : Drivable by engine, Playable by radio` |
+| One reusable base with fields, specialized | One `open class`, or one trait with state |
+| Shared fields declared once for unrelated types | One trait with state; if a second set is needed, a part holding it |
+
+Delegation gives the composition of many classes that several superclasses promise, with each part's state and behaviour intact, every conflict resolved explicitly, and no change in cost: a forwarded call to a part of a concrete type compiles to a direct call.
+
+## 5.8 Closed hierarchies
 
 A set of alternatives known in advance is an `enum`, not a class hierarchy. `match` then checks that every case is handled.
 
@@ -180,7 +279,7 @@ enum Payment {
 
 An enum variant may wrap an existing type when the alternatives are large or defined elsewhere: `enum Shape { Round(Circle), Boxy(Rect) }`.
 
-## 5.8 Using a trait as a type: `any`
+## 5.9 Using a trait as a type: `any`
 
 ```kotlin dovy
 fun render(shapes: List<any Shape>) { ... }           // any mix of shapes; dynamic dispatch
@@ -191,11 +290,11 @@ fun largest<T: Shape>(shapes: List<T>): T? { ... }    // one concrete type; stat
 - As a type, written `any Shape`, it accepts any implementing type and dispatches through a method table. A value stored as `any Shape` is boxed. The bare trait name is never a type, so the cost is always visible ([2.14](02-types.md#214-traits)).
 - `x is Circle` narrows, `x as Circle` fails on mismatch, `x as? Circle` gives null.
 
-## 5.9 Cost
+## 5.10 Cost
 
 A call to an overridable method goes through the type's method table. A Dovy program is compiled as a whole into one binary, so a release build knows every implementation that exists and turns the call into a direct one whenever there is only one candidate. A virtual machine needs a JIT and a run-time guard to do the same.
 
-## 5.10 Migration mapping
+## 5.11 Migration mapping
 
 | Source | Dovy |
 |---|---|
@@ -206,6 +305,6 @@ A call to an overridable method goes through the type's method table. A Dovy pro
 | Java `sealed interface` with records, Kotlin `sealed class` | `enum` |
 | Python mixin with no state, PHP `trait` without properties | `trait` |
 | PHP `trait` with properties | `trait` with state where the one-line rule allows it, delegation otherwise |
-| Python multiple inheritance with state | `compat.py` objects with Python's method resolution order |
+| Python multiple inheritance with state | Delegation to one part per base class when the bases do not override each other; otherwise `compat.py` objects with Python's method resolution order |
 
 The compiler lints an `open class` that has no fields and is never instantiated, and suggests a trait.
