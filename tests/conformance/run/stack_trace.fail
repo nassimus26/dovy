@@ -1,0 +1,5 @@
+failure: discount of 120% on order 3
+  at Order.discount  stack_trace.dovy:3
+  at price           stack_trace.dovy:10
+  at checkout        stack_trace.dovy:16
+  at main            stack_trace.dovy:21

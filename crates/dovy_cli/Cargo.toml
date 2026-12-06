@@ -14,6 +14,7 @@ dovy_hir.workspace = true
 dovy_mir.workspace = true
 dovy_codegen_cranelift.workspace = true
 clap = { version = "4.6.10", features = ["derive"] }
+serde_json = "1"
 toml = "1.2.3"
 
 # Finds the MSVC linker; other platforms link with the C compiler driver.
@@ -21,6 +22,7 @@ toml = "1.2.3"
 cc = "1.13.0"
 
 [dev-dependencies]
+serde_json = "1"
 tempfile = "3.27.0"
 
 [[bin]]

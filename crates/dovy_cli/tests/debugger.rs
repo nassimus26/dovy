@@ -1,0 +1,165 @@
+//! `dovy dap` drives a real debugger over the Debug Adapter Protocol: it
+//! stops on a line, shows the call stack with Dovy names, and shows
+//! variables as Dovy values (chapter 20). Skipped, with a note, on machines
+//! without `lldb-dap`.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+const PROGRAM: &str = r#"value Point(x: Int, y: Int)
+
+fun add(a: Int, b: Int): Int {
+    let sum = a + b
+    return sum
+}
+
+fun main() {
+    let name = "Dovy"
+    var total = 0
+    let p = Point(3, 4)
+    for i in 1..3 {
+        total = add(total, i)
+    }
+    print("$name $total ${p.x}")
+}
+"#;
+
+struct Session {
+    input: std::process::ChildStdin,
+    messages: mpsc::Receiver<Value>,
+    seq: i64,
+}
+
+impl Session {
+    fn send(&mut self, command: &str, arguments: Value) -> i64 {
+        self.seq += 1;
+        let body = serde_json::to_vec(&json!({
+            "seq": self.seq, "type": "request", "command": command, "arguments": arguments,
+        }))
+        .unwrap();
+        write!(self.input, "Content-Length: {}\r\n\r\n", body.len()).unwrap();
+        self.input.write_all(&body).unwrap();
+        self.input.flush().unwrap();
+        self.seq
+    }
+
+    /// The next message that `matches`, skipping others.
+    fn wait(&self, what: &str, matches: impl Fn(&Value) -> bool) -> Value {
+        loop {
+            let m = self
+                .messages
+                .recv_timeout(Duration::from_secs(60))
+                .unwrap_or_else(|_| panic!("no {what} within 60 seconds"));
+            if matches(&m) {
+                return m;
+            }
+        }
+    }
+
+    fn request(&mut self, command: &str, arguments: Value) -> Value {
+        let seq = self.send(command, arguments);
+        let r = self.wait(command, |m| m["type"] == "response" && m["request_seq"] == seq);
+        assert_eq!(r["success"], true, "{command} failed: {r}");
+        r["body"].clone()
+    }
+}
+
+#[test]
+fn stops_on_a_line_and_shows_dovy_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("prog.dovy");
+    std::fs::write(&source, PROGRAM).unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .arg("dap")
+        .current_dir(dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        loop {
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    return;
+                }
+                let line = line.trim();
+                if line.is_empty() {
+                    break;
+                }
+                if let Some(v) = line.strip_prefix("Content-Length:") {
+                    length = v.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            if reader.read_exact(&mut body).is_err() {
+                return;
+            }
+            if tx.send(serde_json::from_slice(&body).unwrap()).is_err() {
+                return;
+            }
+        }
+    });
+    let mut s = Session { input: child.stdin.take().unwrap(), messages: rx, seq: 0 };
+
+    s.send("initialize", json!({ "adapterID": "dovy", "linesStartAt1": true, "columnsStartAt1": true }));
+    let first = s.messages.recv_timeout(Duration::from_secs(60));
+    let Ok(first) = first else {
+        let out = child.wait_with_output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("lldb-dap was not found"), "dovy dap stopped: {err}");
+        eprintln!("skipped: lldb-dap is not installed");
+        return;
+    };
+    assert_eq!(first["success"], true, "{first}");
+
+    s.send("launch", json!({ "program": source.display().to_string(), "cwd": dir.path().display().to_string() }));
+    s.wait("initialized", |m| m["event"] == "initialized");
+    let bps = s.request(
+        "setBreakpoints",
+        json!({ "source": { "path": source.display().to_string() }, "breakpoints": [{ "line": 5 }] }),
+    );
+    assert_eq!(bps["breakpoints"][0]["verified"], true, "{bps}");
+    s.request("configurationDone", json!({}));
+    let stopped = s.wait("stopped", |m| m["event"] == "stopped");
+    let thread = stopped["body"]["threadId"].clone();
+
+    let stack = s.request("stackTrace", json!({ "threadId": thread }));
+    let frames = stack["stackFrames"].as_array().unwrap();
+    assert_eq!(frames[0]["name"], "add", "{stack}");
+    assert_eq!(frames[0]["line"], 5, "{stack}");
+    assert_eq!(frames[1]["name"], "main", "{stack}");
+    assert_eq!(frames[1]["line"], 13, "{stack}");
+
+    let locals = |s: &mut Session, frame: &Value| -> Vec<(String, String)> {
+        let scopes = s.request("scopes", json!({ "frameId": frame["id"] }));
+        let reference = scopes["scopes"][0]["variablesReference"].clone();
+        let vars = s.request("variables", json!({ "variablesReference": reference }));
+        vars["variables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| (v["name"].as_str().unwrap().to_string(), v["value"].as_str().unwrap().to_string()))
+            .collect()
+    };
+    let add = locals(&mut s, &frames[0]);
+    assert!(add.contains(&("sum".into(), "1".into())), "{add:?}");
+    assert!(add.contains(&("b".into(), "1".into())), "{add:?}");
+    let main = locals(&mut s, &frames[1]);
+    assert!(main.contains(&("name".into(), "\"Dovy\"".into())), "{main:?}");
+    assert!(main.contains(&("total".into(), "0".into())), "{main:?}");
+
+    s.send("disconnect", json!({ "terminateDebuggee": true }));
+    drop(s);
+    let _ = child.wait();
+}

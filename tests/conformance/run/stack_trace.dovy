@@ -1,0 +1,22 @@
+class Order(id: Int, var items: Int) {
+    fun discount(percent: Int): Int {
+        require(percent <= 100, "discount of $percent% on order $id")
+        return items * percent / 100
+    }
+}
+
+fun price(order: Order, percent: Int): Int {
+    let base = order.items * 10
+    return base - order.discount(percent)
+}
+
+fun checkout(orders: Int) {
+    for i in 1..orders {
+        let order = Order(i, i * 2)
+        print(price(order, i * 40))
+    }
+}
+
+fun main() {
+    checkout(5)
+}

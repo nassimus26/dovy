@@ -17,7 +17,7 @@ target/debug/dovy new hello && cd hello && ../target/debug/dovy run
 | `crates/dovy_mir` | MIR (typed locals, places, basic blocks, explicit checks), and the lowering from HIR |
 | `crates/dovy_codegen_cranelift` | The dev backend: MIR to a native object file |
 | `crates/dovy_runtime` | The runtime linked into every program. Freestanding (`no_std`, abort on panic), so it has its own Cargo workspace; `dovy_cli`'s build script builds it and embeds it in the tool |
-| `crates/dovy_cli` | The `dovy` command: `new`, `build`, `run`, `check` |
+| `crates/dovy_cli` | The `dovy` command: `new`, `build`, `run`, `check`, `dap` |
 
 ## Pipeline today
 
@@ -29,10 +29,13 @@ The checker is written as plain functions over the package; they become cached q
 
 Calling convention between Dovy functions: scalars are machine values; a value or string argument is passed as the address of the caller's copy, which the callee copies on entry; a value or string result is written through a hidden first parameter; `self` of a `mut fun` is the address of the caller's variable. A class instance is a pointer to a 16-byte header (reference count, type descriptor) followed by its fields. Nothing is freed until reference counting arrives (roadmap Phase 1, step 4).
 
+Debugging (chapter 20): every MIR statement and terminator carries its source position, which becomes a Cranelift source location and a DWARF line row. Dev builds are unoptimized, keep frame pointers, and keep each variable of the source in its own stack slot, so DWARF describes it as one frame-pointer offset for the whole function (`dovy_codegen_cranelift/src/debug.rs`). macOS and Linux get DWARF 4; Windows objects carry none until the PDB writer exists. A failing check calls the runtime with its frame pointer and its function's index; the runtime walks the frame-pointer chain and names each return address through `dovy_trace_table`, which the compiler emits (`trace.rs` documents its layout). `dovy dap` builds the program a `launch` request names and passes the session to LLVM's `lldb-dap` (`DOVY_LLDB_DAP` overrides where it is found); `tests/debugger.rs` drives it and is skipped where `lldb-dap` is missing.
+
 Hidden debugging commands: `dovy parse <file>` prints the syntax tree, `dovy mir [path]` prints the MIR.
 
 ## Conventions
 
+- Arguments narrower than 32 bits to runtime functions are zero-extended, as the C calling convention requires.
 - Symbols of Dovy functions are `_DV` followed by each package path component and the name, each prefixed by its length in bytes: `fun main` in package `hello` is `_DV5hello4main`. The runtime calls `dovy_entry`, which the compiler emits to run `fun main`; runtime functions are `dovy_rt_*`.
 - `tests/conformance` holds programs with their expected output or diagnostics; see its README. Every compiler change keeps it green on every CI target, and new behaviour comes with a program there.
 - Every Dovy example in the specification must parse (`spec_examples` test). When the parser and the grammar disagree, fix whichever is wrong and record it in the [decision log](spec/decisions.md).
