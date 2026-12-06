@@ -41,10 +41,20 @@ The standard library adds `BigInt` (unbounded integer) and `Decimal` (128-bit de
 
 `String` is immutable UTF-8 text.
 
-- `s.count` is the number of characters and is O(n). `s.byteCount` is O(1).
-- `s[i]` is not defined, because indexing UTF-8 by character is O(n). Use `s.chars()`, `s.bytes()`, `s.at(i)`, or slicing by range with `s.slice(2..5)`.
+"How long is this string?" has three honest answers, and code that picks the wrong one breaks on emoji, accents and non-Latin scripts. So `String` has no `count` and no `length`: every measure names its unit.
+
+| Measure | Unit | Cost |
+|---|---|---|
+| `s.byteCount` | UTF-8 bytes: storage, network and protocol limits | O(1) |
+| `s.charCount()` | Unicode scalar values, the unit of `Char` | O(n) |
+| `s.graphemeCount()` | Grapheme clusters: what a reader sees as one character, such as `é` or 👍🏽 | O(n) |
+
+- `s[i]` is not defined, because no unit makes it O(1) and correct at once. Iterate with `s.chars()`, `s.graphemes()` or `s.bytes()`.
+- Searching returns a `StrIndex`, a byte position that is always on a character boundary: `s.indexOf("@")`, `s.find(regex)`. Slicing takes a range of them and is O(1): `s[start..<end]`. `s.take(n)`, `s.drop(n)` and `s.prefix(n)` count characters and say so in their documentation.
 - `+` concatenates. `StringBuilder` is for loops.
-- Comparison with `==` is by content. Ordering with `<` is by code point; `s.compare(other, locale)` is the locale-aware form.
+- `==` compares the code points, so it is exact and O(n) in the worst case. It does not normalize: text from outside the program is compared after `s.normalized(NFC)`, or with `s.equalsIgnoringCase(other)`, which uses Unicode case folding.
+- Ordering with `<` is by code point, which is also UTF-8 byte order, so it is fast and stable. `s.compare(other, locale)` is the locale-aware collation for text shown to people.
+- Case mapping, `upper()` and `lower()`, follows the Unicode default rules and never depends on the machine's locale; `upper(locale = tr)` is the explicit form. `reversed()` reverses grapheme clusters, so accents stay on their letters.
 
 ## 2.4 Value types *(Locked)*
 
@@ -137,13 +147,13 @@ enum Level: Int {
 }
 
 Level.Info.raw        // 1
-Level.from(2)         // Level?  (Error)
+Level.fromRaw(2)      // Level?  (Error)
 Level.all             // List<Level>
 Level.Info.name       // "Info"
 Level.parse("Info")   // Level?
 ```
 
-`name`, `parse` and `all` exist for every enum whose variants carry no fields, with or without a backing value.
+`fromRaw` is not called `from`, because `From<T>` conversions always succeed and this one may not. `name`, `parse` and `all` exist for every enum whose variants carry no fields, with or without a backing value.
 
 ## 2.7 Tuples
 
@@ -171,7 +181,7 @@ A tuple is an anonymous value type. Tuples of more than three elements draw a li
 ```kotlin dovy
 fun greet(name: String?) {
     if name == null then return
-    print("Hello $name, ${name.count} chars")     // name is String here
+    print("Hello $name, ${name.charCount()} chars")     // name is String here
 }
 ```
 
@@ -211,7 +221,7 @@ fun index<K, V>(items: List<V>, key: (V) -> K): Map<K, V>
 
 - Type parameters may have trait bounds, joined with `+`, either inline or in a `where` clause.
 - Type arguments are inferred at call sites. They can be given explicitly: `parse<Int>(text)`.
-- A type parameter may have a default: `Result<T, E = Error>`.
+- A type parameter may have a default: `Result<T, E = any Error>`.
 - Release builds specialize generic code per type, so `List<Point>` is flat and calls are direct.
 - `Array<T, N>` shows the one kind of non-type parameter: a compile-time integer.
 - There are no associated types. A trait that needs a related type takes it as a parameter: `Iterator<T>`.
@@ -219,7 +229,11 @@ fun index<K, V>(items: List<V>, key: (V) -> K): Map<K, V>
 Variance:
 
 - A generic class or trait is invariant unless a parameter is marked `out` (only produced) or `in` (only consumed): `trait Source<out T>`, `trait Sink<in T>`.
-- Value-type collections are covariant: a `List<Circle>` converts to `List<Shape>`. This is sound because the conversion copies, so the original list cannot receive a non-circle.
+- Value-type collections are covariant when the conversion costs nothing: a `List<PremiumAccount>` is a `List<Account>`, because both hold the same pointers and copy-on-write keeps the original from receiving a plain account. When the element representation would change, the conversion is explicit, because it is O(n): a `List<Circle>` stores circles inline and a `List<any Shape>` stores boxed shapes, so the conversion is written `circles.map { it as any Shape }`. Dovy never hides a loop or an allocation behind an implicit conversion.
+
+Output parameters:
+
+- In the standard traits, some parameters are outputs: they are determined by the others, so a type cannot implement the trait twice with only an output differing. These are `Out` in the operator traits, in `Equal`, `Compare` and `Index`, and `T` in `Iterable<T>` and `Iterator<T>`. Conversion traits such as `From<T>` have no outputs: a type may convert from many others. A type may implement `Mul<f64, Vec>` and `Mul<Vec, f64>`, but not `Mul<f64, Vec>` and `Mul<f64, Matrix>`. This keeps `a * b`, `x[i]` and `for e in c` resolvable from the operand types alone, with no annotation at the use.
 
 ## 2.14 Traits
 
@@ -241,14 +255,16 @@ trait Default {
 - `Self` is the implementing type.
 - A trait with type parameters may be implemented more than once with different arguments: `Add<Vec>` and `Add<f64>`.
 
-A trait name used as a type means dynamic dispatch ([Q12](open-questions.md)):
+A trait used as a type is written `any Shape`, and means a box that holds some implementing type and dispatches through its method table ([Q12](open-questions.md)):
 
 ```kotlin dovy
-fun render(shapes: List<Shape>) { ... }               // any mix of shapes, dynamic dispatch
-fun largest<T: Shape>(shapes: List<T>): T? { ... }    // one concrete type, static dispatch
+fun render(shapes: List<any Shape>) { ... }           // any mix of shapes, boxed, dynamic dispatch
+fun largest<T: Shape>(shapes: List<T>): T? { ... }    // one concrete type, flat, static dispatch
 ```
 
-A trait that mentions `Self` in a parameter or return type, or has static functions, can be used only as a bound.
+The bare name `Shape` is only ever a bound. The word `any` is required because the two forms differ in cost, by a box per element and an indirect call per method, and a reader must see that at the declaration. Languages that let the bare name mean the boxed form have had to add a marker later and migrate their users. A trait that mentions `Self` in a parameter or return type, or has static functions, cannot be used with `any`. `any Error?` reads as `(any Error)?`.
+
+`some Shape` in a parameter type is the short form of a type parameter: `fun draw(s: some Shape)` means `fun draw<T: Shape>(s: T)`. Each `some` is its own anonymous parameter, so the static, flat form is as short to write as the boxed one, and choosing between them is a choice of cost, never of convenience.
 
 ### Standard traits
 
@@ -261,6 +277,7 @@ A trait that mentions `Self` in a parameter or return type, or has static functi
 | `Iterable<T>` | `for x in ...` | |
 | `Iterator<T>` | `next(): T?` | |
 | `Closeable` | `use`, and closing when the last reference goes | |
+| `Finish` | `use` that completes the work on success, and abandons it otherwise ([9.7](09-errors.md#97-deterministic-cleanup)) | |
 | `Default` | `T.default()` | on request |
 | `From<T>` | `Target.from(x)`, and error conversion by `?` | |
 | `Error` | Use as the error of a `Result` | |
@@ -322,5 +339,6 @@ These apply to class hierarchies, trait objects and `dyn`. Numeric conversion us
 
 - Local bindings infer their type from the initializer.
 - Lambda parameter types are inferred from the expected function type.
-- Function parameters are always annotated. A return type may be omitted only on an expression-bodied function.
-- Inference is local to one function body. A change inside a function never changes how another function type-checks, which keeps errors near their cause and incremental builds fast.
+- Function parameters are always annotated.
+- A return type may be omitted only on an expression-bodied function, property or `const` that is not `pub`. Every `pub` declaration spells out its types, so the API of a library is read from its signatures and never changes because a body changed. A recursive function always declares its return type.
+- Inference is local to one function body. A change inside a block-bodied function never changes how another function type-checks, which keeps errors near their cause and incremental builds fast. The one exception is visible at the declaration: the inferred type of a non-`pub` expression-bodied function is its signature.

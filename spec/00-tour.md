@@ -80,7 +80,7 @@ fun loadConfig(path: Path): Result<Config> {
     Config.parse(text)
 }
 
-let config = loadConfig(Path("app.toml")) ?? Config.default()
+let config = loadConfig(Path("app.toml")).ok() ?? Config.default()   // drop the error on purpose
 ```
 
 ## Collections and lambdas ([chapter 17](17-standard-library.md))
@@ -205,7 +205,7 @@ trait TodoRepo : Crud<Todo, Int>
 
 @Controller("/todos")
 @Component
-class TodoApi(repo: TodoRepo) {
+class TodoApi(repo: any TodoRepo) {
     @Get fun list(): Result<List<Todo>> = repo.all()
     @Get("/{id}") fun find(id: Int): Result<Todo?> = repo.find(id)
     @Post fun add(@Body todo: Todo): Result<Created<Todo>> = Ok(Created(repo.insert(todo)?))

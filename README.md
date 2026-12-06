@@ -66,7 +66,7 @@ trait TodoRepo : Crud<Todo, Int> {               // find, all, insert, update, d
 
 @Controller("/todos")                            // HTTP routes under /todos
 @Component                                       // built by the injector
-class TodoApi(repo: TodoRepo) {
+class TodoApi(repo: any TodoRepo) {
     @Get fun list(): Result<List<Todo>> = repo.all()             // GET /todos
     @Get("/{id}") fun find(id: Int): Result<Todo?> = repo.find(id)  // null becomes 404
 
@@ -90,7 +90,7 @@ class TodoApi(repo: TodoRepo) {
 @On(TodoDone) fun celebrate(e: TodoDone) = log.info("done: ${e.title}")  // event handler
 
 @Every(1h)                                       // scheduled job; parameters injected
-fun purge(repo: TodoRepo, config: AppConfig) {
+fun purge(repo: any TodoRepo, config: AppConfig) {
     match repo.purgeDoneBefore(Instant.now() - config.keepDone) {
         Ok(n)  -> log.info("purged old todos", count = n)
         Err(e) -> log.warn("purge failed", error = e)

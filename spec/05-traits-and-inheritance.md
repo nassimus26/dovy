@@ -99,7 +99,7 @@ trait Comparator<T> {
     fun compare(a: T, b: T): Int
 }
 
-let byName: Comparator<User> = { a, b -> a.name.compare(b.name) }
+let byName: any Comparator<User> = { a, b -> a.name.compare(b.name) }
 users.sortedWith(byName)
 ```
 
@@ -133,7 +133,7 @@ trait Repo {
     fun count(): Int
 }
 
-class CachedRepo(inner: Repo, cache: Cache) : Repo by inner {
+class CachedRepo(inner: any Repo, cache: Cache) : Repo by inner {
     override fun find(id: Int) = cache.get(id) ?? inner.find(id)
 }
 ```
@@ -180,15 +180,15 @@ enum Payment {
 
 An enum variant may wrap an existing type when the alternatives are large or defined elsewhere: `enum Shape { Round(Circle), Boxy(Rect) }`.
 
-## 5.8 Using a trait as a type
+## 5.8 Using a trait as a type: `any`
 
 ```kotlin dovy
-fun render(shapes: List<Shape>) { ... }               // any mix of shapes; dynamic dispatch
+fun render(shapes: List<any Shape>) { ... }           // any mix of shapes; dynamic dispatch
 fun largest<T: Shape>(shapes: List<T>): T? { ... }    // one concrete type; static dispatch
 ```
 
 - As a bound on a type parameter, a trait costs nothing at run time.
-- As a type, it accepts any implementing type and dispatches through a method table. A value stored as a trait type is boxed.
+- As a type, written `any Shape`, it accepts any implementing type and dispatches through a method table. A value stored as `any Shape` is boxed. The bare trait name is never a type, so the cost is always visible ([2.14](02-types.md#214-traits)).
 - `x is Circle` narrows, `x as Circle` fails on mismatch, `x as? Circle` gives null.
 
 ## 5.9 Cost
