@@ -77,3 +77,66 @@ A crash writes a core file that `lldb`, `gdb` and `dovy dap` can open with the s
 ## 20.8 Sanitizers
 
 Dev builds accept `--sanitize address`, `--sanitize thread` and `--sanitize leak`. Safe Dovy code cannot trigger them; they exist to find errors in `unsafe` blocks and in foreign code.
+
+## 20.9 Profiling
+
+Profiling is part of the runtime, not an add-on. Every build, release builds included, carries what the profilers need: frame pointers, the function and line table of 20.4, and the runtime's event hooks. Nothing has to be rebuilt or restarted to profile a program. This section is **Locked**.
+
+### Flight recorder
+
+Every program runs with a flight recorder on by default. It keeps the last stretch of the program's life in per-carrier ring buffers in memory:
+
+- CPU samples at a low rate (20 Hz by default), with fiber-aware stacks.
+- Sampled allocations (one sample per 512 KiB allocated by default), with the allocating stack and type.
+- Fiber events: creation, blocking, waking, and waits longer than 10 ms with what they waited on.
+- Lock and channel waits longer than 1 ms, with the holder's stack when known.
+- Cycle-collector runs, their duration and the bytes they freed.
+- Foreign calls longer than 1 ms, and the runtime's own counters (heap size, live fibers, run-queue length) once per second.
+
+Its cost is normative: **under 1% of CPU time and under 8 MiB of memory** on the benchmark suite of [chapter 27](27-performance.md), measured by the benchmark gates. A release that exceeds it is blocked like any other missed target.
+
+The recording is written to a `.dovyrec` file on demand (`dovy profile dump <pid>`, the diagnostics endpoint of 20.6, or `runtime.profile.dump()`), on an uncaught failure, and on a crash signal, where it is written next to the core file. `--flight-recorder off` and `[profile] flight-recorder = false` in `dovy.toml` turn it off; the size of the buffers and the rates are configurable there too.
+
+### CPU profiler
+
+`dovy profile cpu` samples at 99 Hz by default (configurable up to 10 kHz) using the platform's timer signal or performance counters. Each sample records:
+
+- The stack of the running fiber, with inlined functions expanded from the debug information, and the logical stack of the task that spawned it (11, structured concurrency), so a sample inside a worker is attributed to the request that started it.
+- The carrier thread, and whether the time was spent in Dovy code, foreign code, the runtime, reference counting or the cycle collector.
+- Off-CPU time: a fiber that is parked records its wait as a sample of the wait's kind, so `dovy profile cpu --wall` shows where time goes, not only where the processor goes.
+- Hardware counters where the platform exposes them: cycles, instructions, cache and branch misses (`--event cache-misses`).
+
+Output is a flame graph (interactive HTML, and the folded-stack text format), a top-functions table, and source lines annotated with their share of samples. `dovy profile diff a.dovyrec b.dovyrec` shows a differential flame graph.
+
+### Allocation and heap profiler
+
+`dovy profile memory` records allocations by site, type and stack, sampled at a configurable rate or exact with `--all`. It reports:
+
+- Allocation rate and bytes per site, and the live heap by type and by retaining path (which roots keep it alive).
+- Reference-count traffic per site: retains and releases that the compiler could not remove, with the reason, linked to the `--explain` report of [chapter 27](27-performance.md).
+- **Retain cycles.** The cycle collector reports every cycle it frees, by the types and fields that form it and the stack that allocated it, so a leak that only the collector catches is visible and can be fixed with a `weak` field. `--cycles strict` makes such a cycle a warning at exit in dev builds.
+- Leaks: objects still live at exit, with their allocating stacks.
+- Heap snapshots (`dovy profile heap <pid>`), and the comparison of two snapshots by type and by site.
+
+### Lock and contention profiler
+
+`dovy profile locks` records every lock, `Atomic` retry loop, channel and `sync` collection ([28.4](28-collections-and-streams.md#284-thread-safe-collections)) that made a fiber wait: the waiter's stack, the holder's stack, the wait time and the hold time. It reports the most contended locks, the longest holders, and fiber scheduling delay (time between becoming ready and running), per carrier.
+
+### Live and remote collection
+
+- `dovy profile <cpu|memory|locks|tasks> <pid> --for 30s` attaches to a running program by process id, records and detaches. The program needs no flag, no restart and no agent: the runtime listens on a local, owner-only control socket (a named pipe on Windows) that is created on first use.
+- The same requests work remotely through the diagnostics endpoint of 20.6 when it is enabled, authenticated with mutual TLS or a token, and through `dovy profile --remote <url>`.
+- A program can drive its own profiler through `runtime.profile` (start, stop, dump, annotate the recording with spans), for example to record a single slow request.
+- Continuous profiling: `[profile] export = "otlp://collector:4317"` streams the flight recorder's samples to a collector, so a fleet is profiled all the time at flight-recorder cost.
+
+### From production profiles to faster builds
+
+A recording from production is a valid optimization profile. `dovy build --release --pgo prod.dovyrec` (or several recordings, merged and weighted by sample count) uses it for inlining, block layout, hot and cold splitting, devirtualization of `dyn` and trait calls by observed type, loop unrolling and the choice of `@MultiVersion` variants. This is how an ahead-of-time compiler gets the adaptive optimization of a runtime that recompiles hot code: the program is optimized for what it actually did, offline and repeatably. Recordings keep their build id; `dovy build` maps them onto changed sources by function and line, and reports how much of the profile still matched.
+
+### Formats and integration
+
+- Recordings are `.dovyrec`, a documented, versioned format. `dovy profile export` converts them to **pprof**, **OTLP profiles**, the folded-stack text format, the Chrome trace event format and speedscope.
+- `dovy profile` shows GPU kernel time beside CPU time and exports to the vendor profilers, as [27.7](27-performance.md#277-gpu-programming) states.
+- The debug adapter (`dovy dap`) exposes the profilers to editors: start and stop a recording, show the flame graph, and annotate source lines with time and allocations. The language server shows the same annotations inline from the last recording.
+- `dovy test --profile` and `dovy bench --profile` record while tests or benchmarks run, and a benchmark gate failure ([27.9](27-performance.md#279-benchmark-gates)) attaches the differential flame graph against the last passing run.
+- WebAssembly: on `wasi`, the CPU profiler samples with the host's support where it exists and falls back to instrumented function entry; on `web`, recordings export to the browser's performance tools.
