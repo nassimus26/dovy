@@ -502,6 +502,41 @@ fun raise(failure: Failure): Unit = intrinsic()
 // full; `receive` parks while it is empty, and gives null once it is
 // closed and empty. With a capacity of 0, each `send` waits for a
 // `receive`.
+// What a `select` parks on (chapter 11.7): the channels it receives from
+// ping it when they change.
+pub shared class Selector() {
+    var pinged = false
+
+    pub fun ping() {
+        pinged = true
+    }
+
+    pub fun reset() {
+        pinged = false
+    }
+
+    pub fun wait() {
+        waitUntil { pinged }
+    }
+
+    // Waits for a ping until `deadline` (on `nowNanos()`'s clock); false
+    // if the deadline came first.
+    pub fun waitTill(deadline: Int): Bool {
+        let left = deadline - nowNanos()
+        if left <= 0 {
+            return false
+        }
+        let woke = timeout(Duration(left)) {
+            wait()
+            true
+        }
+        return woke ?? false
+    }
+}
+
+// The time on a clock that only goes forward, in nanoseconds.
+fun nowNanos(): Int = intrinsic()
+
 pub shared class Channel<T>(capacity: Int = 0) {
     var items: List<T> = []
     // Items before `head` have been received.
@@ -509,12 +544,15 @@ pub shared class Channel<T>(capacity: Int = 0) {
     var sent = 0
     var received = 0
     var closed = false
+    // The `select`s waiting for this channel to change.
+    var selectors = List<Selector>()
 
     pub fun send(item: T) {
         waitUntil { closed or items.count - head < (if capacity > 0 then capacity else 1) }
         require(not closed, "send on a closed channel")
         items.add(item)
         sent += 1
+        ping()
         if capacity == 0 {
             let ticket = sent
             waitUntil { received >= ticket or closed }
@@ -528,6 +566,7 @@ pub shared class Channel<T>(capacity: Int = 0) {
         }
         items.add(item)
         sent += 1
+        ping()
         return true
     }
 
@@ -554,6 +593,24 @@ pub shared class Channel<T>(capacity: Int = 0) {
     // No more sends; the items already sent can still be received.
     pub fun close() {
         closed = true
+        ping()
+    }
+
+    // Closed, and every item received: a `select` arm for it is done.
+    pub get isDrained: Bool = closed and items.count == head
+
+    pub fun watch(selector: Selector) {
+        selectors.add(selector)
+    }
+
+    pub fun unwatch(selector: Selector) {
+        selectors.removeWhere { it === selector }
+    }
+
+    fun ping() {
+        for s in selectors {
+            s.ping()
+        }
     }
 
     // `for item in channel` receives until the channel is closed and empty.

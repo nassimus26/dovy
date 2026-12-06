@@ -613,6 +613,8 @@ pub enum RuntimeFn {
     TimeoutDisarm,
     /// `(failure, timer) -> Bool`: whether the failure is that timer's.
     IsTimeout,
+    /// `() -> nanos` on a clock that only goes forward.
+    Now,
 }
 
 /// The bytes of a `shared class` instance's lock, before its fields.
@@ -668,6 +670,7 @@ impl RuntimeFn {
             RuntimeFn::TimeoutArm => "dovy_rt_timeout_arm",
             RuntimeFn::TimeoutDisarm => "dovy_rt_timeout_disarm",
             RuntimeFn::IsTimeout => "dovy_rt_is_timeout",
+            RuntimeFn::Now => "dovy_rt_now",
         }
     }
 
@@ -708,6 +711,7 @@ impl RuntimeFn {
             RuntimeFn::TimeoutArm => (&[I64], Some(I64)),
             RuntimeFn::TimeoutDisarm => (&[I64], None),
             RuntimeFn::IsTimeout => (&[Ptr, I64], Some(I8)),
+            RuntimeFn::Now => (&[], Some(I64)),
         }
     }
 
