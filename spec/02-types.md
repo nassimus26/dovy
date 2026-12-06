@@ -31,7 +31,7 @@ Everything in this chapter is **Locked**.
 Arithmetic rules:
 
 - There are no implicit conversions between numeric types. Convert with the type's name: `f64(count)`, `u8(n)`. A conversion that would lose the value fails; `u8.wrapping(n)` and `u8.saturating(n)` are the explicit alternatives.
-- Integer overflow fails in every build ([Q6](open-questions.md)). `a.wrappingAdd(b)`, `a.checkedAdd(b)` (returns `Int?`) and `a.saturatingAdd(b)` are explicit.
+- Integer overflow fails in every build ([Q6](decisions.md#q6)). `a.wrappingAdd(b)`, `a.checkedAdd(b)` (returns `Int?`) and `a.saturatingAdd(b)` are explicit.
 - Integer `/` truncates toward zero and `%` takes the sign of the left operand, as in C. `floorDiv` and `mod` give floored division and a modulus with the sign of the right operand.
 - Integer division by zero fails. Float division follows IEEE 754.
 
@@ -255,7 +255,7 @@ trait Default {
 - `Self` is the implementing type.
 - A trait with type parameters may be implemented more than once with different arguments: `Add<Vec>` and `Add<f64>`.
 
-A trait used as a type is written `any Shape`, and means a box that holds some implementing type and dispatches through its method table ([Q12](open-questions.md)):
+A trait used as a type is written `any Shape`, and means a box that holds some implementing type and dispatches through its method table ([Q12](decisions.md#q12)):
 
 ```kotlin dovy
 fun render(shapes: List<any Shape>) { ... }           // any mix of shapes, boxed, dynamic dispatch

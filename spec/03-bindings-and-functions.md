@@ -177,7 +177,7 @@ When the last parameter is a function, the lambda may be written after the paren
 
 ## 3.5 Overloading
 
-Two functions in the same scope cannot share a name ([Q13](open-questions.md)). Default and named arguments, generics and traits cover the uses of overloading, and one name always means one function, which keeps type inference fast and error messages short.
+Two functions in the same scope cannot share a name ([Q13](decisions.md#q13)). Default and named arguments, generics and traits cover the uses of overloading, and one name always means one function, which keeps type inference fast and error messages short.
 
 The same method name on different types, and the same extension function name on different receiver types, are not overloads and are allowed.
 
@@ -205,7 +205,7 @@ orders.fold(0) { total, o -> total + o.price }
 A lambda or local function may use bindings from the enclosing scope.
 
 - A captured `let` is captured by value: a copy for value types, the reference for classes.
-- A captured `var` is shared with the enclosing scope, so a `forEach { sum += it.price }` can add to a `var sum` declared before it ([Q18](open-questions.md)). The compiler places the variable on the heap only if the closure outlives the scope.
+- A captured `var` is shared with the enclosing scope, so a `forEach { sum += it.price }` can add to a `var sum` declared before it ([Q18](decisions.md#q18)). The compiler places the variable on the heap only if the closure outlives the scope.
 - An `async` block cannot capture a `var`. This would be a data race, and the compiler rejects it. Copy it into a `let` first.
 - A closure that captures a non-shared class instance cannot be sent to another fiber.
 

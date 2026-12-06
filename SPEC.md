@@ -10,7 +10,7 @@ The specification is licensed under [CC BY-NC-SA 4.0](LICENSE-DOCS); commercial 
 
 ## How to read it
 
-Every decision in this specification is **Locked**: decided by the project owner, and changed only by an explicit new decision recorded in the [decision log](spec/decisions.md). Draft 0.3 settled every point that was still Proposed or Open on its recommended option. The options that were weighed are kept in [design foundations](spec/design-foundations.md) and [settled questions](spec/open-questions.md).
+Every decision in this specification is **Locked**: decided by the project owner, and changed only by an explicit new decision recorded in the [decision log](spec/decisions.md). Draft 0.3 settled every point that was still Proposed or Open on its recommended option. The options that were weighed are kept in [design foundations](spec/design-foundations.md) and [settled questions](spec/decisions.md#settled-questions).
 
 None of the code in this specification has been compiled: there is no compiler yet. Examples show intended syntax and behaviour.
 
@@ -62,12 +62,11 @@ None of the code in this specification has been compiled: there is no compiler y
 | 21 | [Implementation architecture](spec/21-implementation.md) | Compiler pipeline, crates, representation, runtime |
 | 22 | [Grammar](spec/22-grammar.md) | EBNF summary and disambiguation rules |
 | 23 | [Targets and execution model](spec/23-targets-and-execution.md) | Ahead-of-time native code with no virtual machine, native platforms, cross-compilation, WebAssembly |
-| | [Settled questions](spec/open-questions.md) | The questions settled in Draft 0.3, with the options that were weighed |
 | 25 | [Semantic rules and conformance](spec/25-semantics.md) | Name resolution, subtyping, inference, evaluation and initialization order, concurrent memory model, undefined behaviour in `unsafe`, C layout, floating point, the conformance suite |
 | 26 | [Versions, evolution and governance](spec/26-evolution.md) | Release cadence, stability guarantee, deprecation, design proposals, security process, licence |
 | 27 | [Performance goals and benchmark gates](spec/27-performance.md) | Normative targets for AI, mathematics and web, the release backend, SIMD, tensors, GPU, automatic differentiation, zero-copy I/O, benchmark gates on every release |
 | | [Roadmap](spec/roadmap.md) | Phases, effort estimates, deliverables, risks |
-| | [Decision log](spec/decisions.md) | What was decided, and when |
+| | [Decision log](spec/decisions.md) | What was decided, and when, and the settled questions with the options that were weighed |
 
 ## Goals
 

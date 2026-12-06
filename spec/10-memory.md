@@ -53,7 +53,7 @@ Reference counting alone leaks cycles.
 - **`weak var`** breaks a known back-pointer, such as a child's link to its parent. It does not count, and reads as null once the object is gone.
 - **Acyclic by type.** From the field types, the compiler computes which classes can never be part of a cycle. Most can't, and they need nothing more.
 - **Backup collector.** For the rest, each fiber runs a cycle collector over its own objects (trial deletion). The objects are confined to the fiber, so the collector needs no locks and never stops other fibers. It runs when the fiber is idle or after a threshold of candidate objects.
-- **Shared objects.** Cycles among instances of `shared class` are the hard case; see [Q5](open-questions.md).
+- **Shared objects.** Cycles among instances of `shared class` are the hard case; see [Q5](decisions.md#q5).
 
 A lint points to class fields that make a type potentially cyclic and suggests `weak` where the field looks like a back-pointer.
 

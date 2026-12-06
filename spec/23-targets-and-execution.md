@@ -103,7 +103,7 @@ WebAssembly is a first-class target, not a port. *(Locked)* No language feature 
 | Code generation | LLVM's WebAssembly backend. Cranelift does not emit WebAssembly, so dev builds for this target also use LLVM, without optimization |
 | Memory | Linear memory with Dovy's own allocator and reference counting. Value types stay flat. The WebAssembly garbage-collection extension is not used |
 | Integers | `Int` remains 64-bit. Pointers and `c.Size` are 32-bit |
-| Fibers | Where the engine provides stack switching, the runtime uses it. Elsewhere the compiler transforms the functions that can park into state machines; it finds them by whole-program analysis, so the other functions pay nothing ([Q22](open-questions.md)) |
+| Fibers | Where the engine provides stack switching, the runtime uses it. Elsewhere the compiler transforms the functions that can park into state machines; it finds them by whole-program analysis, so the other functions pay nothing ([Q22](decisions.md#q22)) |
 | Parallelism | One thread by default: fibers interleave but do not run in parallel. With the threads extension, carrier threads map to workers |
 | Blocking calls | `fetch`, timers and other asynchronous host APIs park the fiber, so Dovy code stays in direct style with no callbacks and no `await` on promises |
 | Failures | Unwind with the exception-handling extension where available, otherwise by explicit return paths |
