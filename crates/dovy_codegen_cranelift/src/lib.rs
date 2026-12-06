@@ -28,7 +28,7 @@ use cranelift_module::{
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use dovy_mir::{
     Base, BinOp, Callee, Const, FAIL_SYMBOL, Function, Loc, MTy, Num, Operand, Place, Program, RuntimeFn, Rvalue, Site,
-    Stmt, TRAP_SYMBOL, Terminator, TrapKind, UnOp,
+    Stmt, TRAP_SYMBOL, Terminator, TrapKind, UnOp, VTABLE_HEADER_WORDS,
 };
 
 mod codeview;
@@ -210,23 +210,28 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
         // An empty object would have no address of its own.
         let contents = if bytes.is_empty() { vec![0] } else { bytes.clone() };
         desc.define(contents.into_boxed_slice());
+        // String literals start with a block header, read as words.
+        desc.set_align(8);
         cx.module.define_data(*id, &desc).map_err(|e| err("defining data")(&e))?;
     }
     let word = program.ptr_bytes as usize;
     for (vt, id) in program.vtables.iter().zip(&cx.vtables) {
         let mut desc = DataDescription::new();
-        let mut bytes = vec![0u8; word * (1 + vt.funcs.len())];
-        let type_id = vt.type_id.to_le_bytes();
+        let first = VTABLE_HEADER_WORDS as usize;
+        let mut bytes = vec![0u8; word * (first + vt.funcs.len())];
         let big_endian = triple.endianness().is_ok_and(|e| e == target_lexicon::Endianness::Big);
-        if big_endian {
-            bytes[..word].copy_from_slice(&vt.type_id.to_be_bytes()[8 - word..]);
-        } else {
-            bytes[..word].copy_from_slice(&type_id[..word]);
+        for (i, v) in [vt.type_id, u64::from(vt.obj_offset)].into_iter().enumerate() {
+            let at = &mut bytes[i * word..(i + 1) * word];
+            if big_endian {
+                at.copy_from_slice(&v.to_be_bytes()[8 - word..]);
+            } else {
+                at.copy_from_slice(&v.to_le_bytes()[..word]);
+            }
         }
         desc.define(bytes.into_boxed_slice());
         for (i, f) in vt.funcs.iter().enumerate() {
             let fref = cx.module.declare_func_in_data(cx.funcs[f.0 as usize], &mut desc);
-            desc.write_function_addr((word * (1 + i)) as u32, fref);
+            desc.write_function_addr((word * (first + i)) as u32, fref);
         }
         cx.module.define_data(*id, &desc).map_err(|e| err("defining a method table")(&e))?;
     }
@@ -451,7 +456,18 @@ impl<'c, 'b> FnGen<'c, 'b> {
             Operand::Const(Const::F32(v)) => self.b.ins().f32const(v),
             Operand::Const(Const::F64(v)) => self.b.ins().f64const(v),
             Operand::Const(Const::Data(d)) => self.data_addr(self.cx.data[d.0 as usize]),
+            Operand::Const(Const::DataAt(d, off)) => {
+                let base = self.data_addr(self.cx.data[d.0 as usize]);
+                self.b.ins().iadd_imm_s(base, i64::from(off))
+            }
             Operand::Const(Const::VTable(v)) => self.data_addr(self.cx.vtables[v.0 as usize]),
+            Operand::Const(Const::FuncAddr(id)) => {
+                let fref = self.cx.module.declare_func_in_func(self.cx.funcs[id.0 as usize], self.b.func);
+                if self.cx.absolute_data {
+                    self.b.func.dfg.ext_funcs[fref].colocated = false;
+                }
+                self.b.ins().func_addr(self.cx.ptr, fref)
+            }
         }
     }
 
@@ -462,7 +478,8 @@ impl<'c, 'b> FnGen<'c, 'b> {
             Operand::Const(Const::Int(_, ty)) => self.cx.cl(ty),
             Operand::Const(Const::F32(_)) => types::F32,
             Operand::Const(Const::F64(_)) => types::F64,
-            Operand::Addr(_) | Operand::Const(Const::Data(_) | Const::VTable(_)) => self.cx.ptr,
+            Operand::Addr(_)
+            | Operand::Const(Const::Data(_) | Const::DataAt(..) | Const::VTable(_) | Const::FuncAddr(_)) => self.cx.ptr,
         }
     }
 

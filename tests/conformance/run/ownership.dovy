@@ -1,0 +1,143 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Reference counting: every string and instance made here is freed by the
+// end (the suite runs with DOVY_CHECK_LEAKS), along every way out of a
+// block: its end, return, break, continue and `?`.
+
+class Box(var label: String)
+
+value Pair(a: String, b: String)
+
+enum Shape {
+    Named(n: String)
+    Empty
+}
+
+fun make(i: Int): String = "item $i"
+
+fun first(xs: Pair): String = xs.a
+
+fun find(limit: Int): String? {
+    var i = 0
+    while i < 100 {
+        let s = make(i)
+        if i == limit {
+            return s
+        }
+        if i > 50 {
+            break
+        }
+        i = i + 1
+        if i % 2 == 0 {
+            continue
+        }
+        let t = s + "!"
+        print(t)
+    }
+    return null
+}
+
+fun label(s: Shape): String = match s {
+    Named(n) -> n + "?"
+    Empty -> "none"
+}
+
+fun parse(x: Int): Result<Int, String> = if x > 0 { Result.Ok(x) } else { Result.Err("bad ${x}") }
+
+fun twice(x: Int): Result<Int, String> {
+    let s = make(x)
+    let v = parse(x)?
+    print(s)
+    return Result.Ok(v * 2)
+}
+
+fun shown(r: Result<Int, String>): String = match r {
+    Ok(v) -> "ok $v"
+    Err(e) -> "err " + e
+}
+
+fun paths() {
+    let b = Box("one")
+    b.label = make(2)
+    b.label = b.label + b.label
+    print(b.label)
+    var p = Pair(make(1), "lit")
+    p = Pair(first(p), make(3))
+    print(p.a + p.b)
+    print(find(5) ?? "nothing")
+    print(find(80) ?? "nothing")
+    print(label(Shape.Named(make(7))))
+    print(label(Shape.Empty))
+    for k in 0..3 {
+        let q = Box(make(k))
+        print(q.label)
+    }
+    print(shown(twice(3)))
+    print(shown(twice(-1)))
+    var s = ""
+    for k in 0..5 {
+        s += "$k,"
+    }
+    print(s)
+}
+
+class Holder(var text: String, var other: Holder?)
+
+fun replace(h: Holder, s: String): String {
+    h.text = "new " + s
+    return s
+}
+
+fun pick(h: Holder?): String = h?.text ?? "none"
+
+fun inner(): String {
+    let r = {
+        let a = "x" + "y"
+        let b = a + "z"
+        b
+    }
+    return r
+}
+
+fun loopy(): Int {
+    var n = 0
+    for i in 0..10 {
+        let s = "v $i"
+        let t = match i {
+            0 -> s
+            1 -> "one"
+            _ -> s + "!"
+        }
+        if t == "one" { continue }
+        if i == 7 { break }
+        n = n + t.byteCount
+    }
+    return n
+}
+
+fun edges() {
+    let h = Holder("start" + "!", null)
+    print(replace(h, h.text))
+    print(h.text)
+    h.other = Holder("child" + "", null)
+    print(pick(h.other))
+    print(pick(null))
+    print(h.other?.text ?? "x")
+    print(inner())
+    print(loopy())
+    var s: String? = "a" + "b"
+    s = null
+    s = "c" + "d"
+    print(s ?? "")
+    let m = match s {
+        null -> "empty"
+        x -> x + x
+    }
+    print(m)
+}
+
+fun main() {
+    paths()
+    edges()
+}
