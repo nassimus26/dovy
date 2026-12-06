@@ -16,12 +16,83 @@ use dovy_syntax::{SyntaxNode, SyntaxToken, TextRange};
 use crate::collect::{Cx, Item, Member, Progress, RetState, Source, child, initializer, name_of, token, written_type};
 use crate::{
     AdtId, AdtKind, BinOp, Body, Builtin, Expr, ExprId, ExprKind, FuncId, FuncKind, IntTy, InterpPart, Lit, LocalDef,
-    LocalId, Logic, ParamId, Span, Stmt, Ty, UnOp,
+    LocalId, Logic, ParamId, Span, Stmt, TraitId, TraitRef, Ty, UnOp,
 };
 
 pub(crate) fn check_bodies(cx: &mut Cx) {
+    check_impls(cx);
     for i in 0..cx.hir.funcs.len() {
         ensure_body(cx, FuncId(i as u32));
+    }
+}
+
+/// Each function implementing a trait member has the member's signature,
+/// with the trait's type arguments and `Self` put in (chapter 5.4).
+fn check_impls(cx: &mut Cx) {
+    for a in 0..cx.hir.adts.len() {
+        let self_ty = cx.hir.self_ty(AdtId(a as u32));
+        for imp in cx.hir.adts[a].impls.clone() {
+            let members: Vec<FuncId> = cx.hir.trait_def(imp.trait_ref.trait_).members.iter().map(|m| m.func).collect();
+            for (m, f) in members.into_iter().zip(imp.funcs.iter().copied()) {
+                if m != f {
+                    check_impl(cx, self_ty, &imp.trait_ref, m, f);
+                }
+            }
+        }
+    }
+}
+
+fn check_impl(cx: &mut Cx, self_ty: Ty, tr: &TraitRef, m: FuncId, f: FuncId) {
+    let s = cx.hir.impl_subst(self_ty, tr, m, f);
+    let ret_of = |cx: &mut Cx, id: FuncId| {
+        if cx.ret_state[id.0 as usize] == RetState::Infer {
+            ensure_body(cx, id);
+        }
+        cx.hir.funcs[id.0 as usize].ret
+    };
+    let (mret, fret) = (ret_of(cx, m), ret_of(cx, f));
+    let want_ret = cx.hir.subst(mret, &s);
+    let (md, fd) = (&cx.hir.funcs[m.0 as usize], &cx.hir.funcs[f.0 as usize]);
+    let mparams: Vec<(String, Ty)> = md.params.iter().map(|p| (p.name.clone(), p.ty)).collect();
+    let fparams: Vec<Ty> = fd.params.iter().map(|p| p.ty).collect();
+    let own_m = md.generics.len() - (cx.hir.trait_def(tr.trait_).generics.len() + 1);
+    let outer = match fd.kind {
+        FuncKind::Method { adt, .. } => cx.hir.adts[adt.0 as usize].generics.len(),
+        _ => 0,
+    };
+    let own_f = fd.generics.len() - outer;
+    let mutates = matches!(fd.kind, FuncKind::Method { mutates: true, .. });
+    let member = cx.hir.trait_def(tr.trait_).members.iter().find(|x| x.func == m).unwrap();
+    let (span, name, getter) = (fd.span, member.name.clone(), member.getter);
+    let want: Vec<(String, Ty)> = mparams.iter().map(|(n, t)| (n.clone(), cx.hir.subst(*t, &s))).collect();
+    let errs = [Ty::Error];
+    let same = |a: Ty, b: Ty| a == b || errs.contains(&a) || errs.contains(&b);
+    let matches = own_m == own_f
+        && want.len() == fparams.len()
+        && want.iter().zip(&fparams).all(|((_, w), g)| same(*w, *g))
+        && same(want_ret, fret);
+    let tname = cx.hir.trait_def(tr.trait_).name.clone();
+    if !matches {
+        let shown = if getter {
+            format!("get {name}: {}", cx.show(want_ret))
+        } else {
+            let ps: Vec<String> = want.iter().map(|(n, t)| format!("{n}: {}", cx.show(*t))).collect();
+            let r = if want_ret == Ty::Unit { String::new() } else { format!(": {}", cx.show(want_ret)) };
+            format!("fun {name}({}){r}", ps.join(", "))
+        };
+        cx.error(
+            span.file,
+            span.range,
+            format!("`{name}` does not match its declaration in `{tname}`"),
+            Some(format!("for `{}` it is `{shown}`", cx.show(self_ty))),
+        );
+    } else if mutates {
+        cx.error(
+            span.file,
+            span.range,
+            format!("`{name}` changes `self`, and `{tname}` declares it without `mut`"),
+            Some("a trait member that changes `self` is not compiled yet; make this method not change `self`".into()),
+        );
     }
 }
 
@@ -128,6 +199,8 @@ struct BodyCk<'a> {
     func: FuncId,
     /// The type whose members are in scope.
     self_adt: Option<AdtId>,
+    /// The trait whose members are in scope, in a trait's default member.
+    self_trait: Option<TraitId>,
     /// `self`, in a method.
     self_local: Option<LocalId>,
     /// In a `mut fun`.
@@ -152,6 +225,11 @@ impl<'a> BodyCk<'a> {
             FuncKind::Free => (None, false, false),
             FuncKind::Method { adt, mutates } => (Some(adt), true, mutates),
             FuncKind::Static { adt } | FuncKind::Ctor { adt } => (Some(adt), false, false),
+            FuncKind::Trait { .. } => (None, true, false),
+        };
+        let self_trait = match def.kind {
+            FuncKind::Trait { trait_, .. } => Some(trait_),
+            _ => None,
         };
         let in_ctor = matches!(def.kind, FuncKind::Ctor { .. });
         let ret = (cx.ret_state[func.0 as usize] == RetState::Known).then_some(def.ret);
@@ -160,13 +238,15 @@ impl<'a> BodyCk<'a> {
             Source::Fun { file, .. }
             | Source::Const { file, .. }
             | Source::Ctor { file, .. }
-            | Source::Default { file, .. } => *file,
+            | Source::Default { file, .. }
+            | Source::FieldGetter { file, .. } => *file,
         };
         let mut ck = BodyCk {
             cx,
             file,
             func,
             self_adt,
+            self_trait,
             self_local: None,
             mutates,
             in_ctor,
@@ -178,8 +258,11 @@ impl<'a> BodyCk<'a> {
             loops: Vec::new(),
         };
         if is_method {
-            let adt = self_adt.unwrap();
-            let self_ty = ck.cx.hir.self_ty(adt);
+            let self_ty = match (self_adt, self_trait) {
+                (Some(adt), _) => ck.cx.hir.self_ty(adt),
+                (_, Some(t)) => Ty::Param(ck.cx.hir.trait_def(t).self_param),
+                _ => unreachable!("a method belongs to a type or a trait"),
+            };
             let l = ck.add_local("self".into(), self_ty, mutates, true);
             ck.self_local = Some(l);
             ck.body.params.push(l);
@@ -198,6 +281,16 @@ impl<'a> BodyCk<'a> {
                 }
             }
             Source::Ctor { node, .. } => ck.ctor_body(&node),
+            Source::FieldGetter { adt, index, .. } => {
+                let s = ck.self_local.unwrap();
+                let range = ck.cx.hir.funcs[func.0 as usize].span.range;
+                let self_ty = ck.body.locals[s.0 as usize].ty;
+                let base = ck.alloc(ExprKind::Local(s), self_ty, range);
+                let ty = ck.field_ty(adt, index);
+                let root = ck.alloc(ExprKind::Field { base, index }, ty, range);
+                ck.finish_inferred(root);
+                ck.body.root = Some(root);
+            }
         }
         ck.body
     }
@@ -267,7 +360,57 @@ impl<'a> BodyCk<'a> {
     }
 
     fn member(&self, name: &str) -> Option<Member> {
+        if let Some(t) = self.self_trait {
+            let m = self.cx.hir.trait_def(t).members.iter().find(|m| m.name == name)?;
+            return Some(if m.getter { Member::Getter(m.func) } else { Member::Method(m.func) });
+        }
         self.cx.members[self.self_adt?.0 as usize].get(name).copied()
+    }
+
+    /// The trait arguments with which `ty` implements `trait_`: from the
+    /// bounds of a type parameter, or from the type's declaration.
+    fn trait_args(&mut self, ty: Ty, trait_: TraitId) -> Option<Vec<Ty>> {
+        match ty {
+            Ty::Param(p) => {
+                self.cx.hir.params[p.0 as usize].bounds.iter().find(|b| b.trait_ == trait_).map(|b| b.args.clone())
+            }
+            _ => self.cx.hir.impl_of(ty, trait_).map(|(_, args)| args),
+        }
+    }
+
+    fn implements(&mut self, ty: Ty, tr: &TraitRef) -> bool {
+        ty == Ty::Error || tr.args.contains(&Ty::Error) || self.trait_args(ty, tr.trait_).as_ref() == Some(&tr.args)
+    }
+
+    fn show_trait(&self, tr: &TraitRef) -> String {
+        let name = self.cx.hir.trait_def(tr.trait_).name.clone();
+        if tr.args.is_empty() {
+            return name;
+        }
+        let args: Vec<String> = tr.args.iter().map(|a| self.show(*a)).collect();
+        format!("{name}<{}>", args.join(", "))
+    }
+
+    /// A member of a type parameter, found through its bounds.
+    fn bound_member(&self, p: ParamId, name: &str) -> Option<(FuncId, bool)> {
+        self.cx.hir.params[p.0 as usize].bounds.iter().find_map(|b| {
+            let m = self.cx.hir.trait_def(b.trait_).members.iter().find(|m| m.name == name)?;
+            Some((m.func, m.getter))
+        })
+    }
+
+    fn unknown_param_member(&mut self, p: ParamId, name: &str, range: TextRange) {
+        let pname = self.cx.hir.params[p.0 as usize].name.clone();
+        let msg = format!("`{pname}` has no member `{name}`");
+        if self.cx.hir.params[p.0 as usize].bounds.is_empty() {
+            self.error_help(
+                range,
+                msg,
+                format!("`{pname}` can be any type; a bound names a trait that has `{name}`: `<{pname}: Trait>`"),
+            );
+        } else {
+            self.error(range, msg);
+        }
     }
 
     fn ret_of(&mut self, func: FuncId, range: TextRange) -> Ty {
@@ -1109,6 +1252,10 @@ impl<'a> BodyCk<'a> {
                 self.not_yet(range, "a function used as a value");
                 self.error_expr(range)
             }
+            Some(Item::Trait(_)) => {
+                self.error(range, format!("`{name}` is a trait"));
+                self.error_expr(range)
+            }
             Some(Item::Adt(id)) => {
                 if self.cx.hir.adts[id.0 as usize].kind == AdtKind::Enum {
                     self.enum_not_constructible(id, range);
@@ -1132,6 +1279,9 @@ impl<'a> BodyCk<'a> {
         let mut candidates: Vec<String> = self.scopes.iter().flatten().map(|(n, _)| n.clone()).collect();
         if let Some(adt) = self.self_adt {
             candidates.extend(self.cx.members[adt.0 as usize].keys().cloned());
+        }
+        if let Some(t) = self.self_trait {
+            candidates.extend(self.cx.hir.trait_def(t).members.iter().map(|m| m.name.clone()));
         }
         candidates.extend(self.cx.items.keys().cloned());
         candidates.extend(BUILTINS.iter().map(|s| s.to_string()));
@@ -1171,15 +1321,9 @@ impl<'a> BodyCk<'a> {
                     self.error(range, msg);
                     return self.error_expr(range);
                 };
-                let ty = self.ret_of(f, range);
                 let self_ty = self.body.locals[s.0 as usize].ty;
                 let base = self.alloc(ExprKind::Local(s), self_ty, range);
-                let targs = self.cx.hir.adt_of(self_ty).map(|(_, a)| a.to_vec()).unwrap_or_default();
-                self.alloc(
-                    ExprKind::Call { func: f, receiver: Some(base), args: vec![], defaults: vec![], targs },
-                    ty,
-                    range,
-                )
+                self.finish_call(f, Some(base), &[], range, Expect::Infer)
             }
             Member::Method(_) | Member::Static(_) => {
                 self.error_help(range, format!("`{name}` is a function"), format!("call it: `{name}(...)`"));
@@ -1893,6 +2037,14 @@ impl<'a> BodyCk<'a> {
                         self.error(name_range, format!("`{name}` is a constant, not a function"));
                         self.error_expr(range)
                     }
+                    Some(Item::Trait(_)) => {
+                        self.error_help(
+                            name_range,
+                            format!("`{name}` is a trait, so it cannot be made"),
+                            format!("make a type that implements it: `class Name : {name} {{ ... }}`"),
+                        );
+                        self.error_expr(range)
+                    }
                     None => self.builtin_call(&name, name_range, &args, range),
                 }
             }
@@ -2004,6 +2156,21 @@ impl<'a> BodyCk<'a> {
                     }
                 }
             }
+            Ty::Param(p) => match self.bound_member(p, &name) {
+                Some((f, false)) => self.finish_call(f, Some(recv), args, range, expect),
+                Some((_, true)) => {
+                    self.error_help(
+                        name_range,
+                        format!("`{name}` is a property"),
+                        format!("read it without `()`: `x.{name}`"),
+                    );
+                    self.error_expr(range)
+                }
+                None => {
+                    self.unknown_param_member(p, &name, name_range);
+                    self.error_expr(range)
+                }
+            },
             Ty::Error => self.error_expr(range),
             t @ Ty::Nullable(_) => {
                 self.maybe_null(recv, t, name_range);
@@ -2098,6 +2265,33 @@ impl<'a> BodyCk<'a> {
         self.cx.error(self.file, range, format!("`{adt_name}` has no member `{name}`"), help);
     }
 
+    /// Each type argument implements the traits its parameter requires.
+    fn check_bounds(&mut self, fname: &str, generics: &[ParamId], targs: &[Ty], range: TextRange) {
+        let s: Vec<(ParamId, Ty)> = generics.iter().copied().zip(targs.iter().copied()).collect();
+        for (p, t) in &s {
+            let param = &self.cx.hir.params[p.0 as usize];
+            if param.name == "Self" {
+                continue;
+            }
+            let pname = param.name.clone();
+            for b in param.bounds.clone() {
+                let args = b.args.iter().map(|a| self.cx.hir.subst(*a, &s)).collect();
+                let tr = TraitRef { trait_: b.trait_, args };
+                if !self.implements(*t, &tr) {
+                    let (ts, trs) = (self.show(*t), self.show_trait(&tr));
+                    let msg = format!("`{ts}` does not implement `{trs}`, which `{pname}` requires in `{fname}`");
+                    match self.cx.hir.adt_of(*t) {
+                        Some((adt, _)) => {
+                            let n = self.cx.hir.adts[adt.0 as usize].name.clone();
+                            self.error_help(range, msg, format!("list it after `:` where `{n}` is declared"));
+                        }
+                        None => self.error(range, msg),
+                    }
+                }
+            }
+        }
+    }
+
     /// Match the arguments to the parameters and check each, finding the
     /// type arguments of a generic function.
     fn finish_call(
@@ -2114,18 +2308,30 @@ impl<'a> BodyCk<'a> {
         let generics = def.generics.clone();
         let params: Vec<(String, Ty, bool)> =
             def.params.iter().map(|p| (p.name.clone(), p.ty, p.default.is_some())).collect();
+        let kind = def.kind;
         let mut inf = Infer::new(&generics);
         if let Some(r) = receiver {
-            for (p, t) in self.cx.hir.adt_subst(self.ty(r)) {
+            let rt = self.ty(r);
+            for (p, t) in self.cx.hir.adt_subst(rt) {
                 inf.set(p, t);
+            }
+            if let FuncKind::Trait { trait_, .. } = kind {
+                let t = self.cx.hir.trait_def(trait_);
+                let (tgen, self_param) = (t.generics.clone(), t.self_param);
+                inf.set(self_param, rt);
+                let args = self.trait_args(rt, trait_).unwrap_or_else(|| vec![Ty::Error; tgen.len()]);
+                for (p, a) in tgen.into_iter().zip(args) {
+                    inf.set(p, a);
+                }
             }
         }
         if let Some((targs, trange)) = explicit {
-            let own: Vec<ParamId> = match def.kind {
+            let own: Vec<ParamId> = match kind {
                 FuncKind::Method { adt, .. } | FuncKind::Static { adt } => {
                     let outer = &self.cx.hir.adts[adt.0 as usize].generics;
                     generics.iter().copied().filter(|p| !outer.contains(p)).collect()
                 }
+                FuncKind::Trait { trait_, .. } => generics[self.cx.hir.trait_def(trait_).generics.len() + 1..].to_vec(),
                 _ => generics.clone(),
             };
             if own.len() != targs.len() {
@@ -2160,6 +2366,7 @@ impl<'a> BodyCk<'a> {
         }
         let ty = inf.apply(&mut self.cx.hir, ret);
         let targs = inf.solution();
+        self.check_bounds(&fname, &generics, &targs, range);
         let defaults = (0..params.len()).filter(|i| !written.iter().any(|(w, _)| w == i)).collect();
         self.alloc(ExprKind::Call { func, receiver, args: written, defaults, targs }, ty, range)
     }
@@ -2383,16 +2590,7 @@ impl<'a> BodyCk<'a> {
                         let ty = self.member_ty(bt, raw);
                         self.alloc(ExprKind::Field { base, index }, ty, range)
                     }
-                    Some(Member::Getter(f)) => {
-                        let raw = self.ret_of(f, range);
-                        let ty = self.member_ty(bt, raw);
-                        let targs = self.cx.hir.adt_of(bt).unwrap().1.to_vec();
-                        self.alloc(
-                            ExprKind::Call { func: f, receiver: Some(base), args: vec![], defaults: vec![], targs },
-                            ty,
-                            range,
-                        )
-                    }
+                    Some(Member::Getter(f)) => self.finish_call(f, Some(base), &[], range, Expect::Infer),
                     Some(Member::Method(_) | Member::Static(_)) => {
                         self.error_help(
                             name_range,
@@ -2411,6 +2609,17 @@ impl<'a> BodyCk<'a> {
                     }
                 }
             }
+            Ty::Param(p) => match self.bound_member(p, &name) {
+                Some((f, true)) => self.finish_call(f, Some(base), &[], range, Expect::Infer),
+                Some((_, false)) => {
+                    self.error_help(name_range, format!("`{name}` is a function"), format!("call it: `{name}(...)`"));
+                    self.error_expr(range)
+                }
+                None => {
+                    self.unknown_param_member(p, &name, name_range);
+                    self.error_expr(range)
+                }
+            },
             Ty::Str if name == "byteCount" => {
                 self.alloc(ExprKind::Builtin(Builtin::ByteCount, vec![base]), Ty::INT, range)
             }

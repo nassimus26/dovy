@@ -1,0 +1,75 @@
+error: `area` does not match its declaration in `Shape`
+  --> traits.dovy:16:9
+   |
+16 |     fun area(): Int = 1
+   |         ^^^^
+   |
+help: for `A` it is `fun area(): f64`
+error: `B` does not implement the member `area` that `Shape` requires
+  --> traits.dovy:19:25
+   |
+19 | value B(name: String) : Shape {
+   |                         ^^^^^
+error: `describe` replaces the default method from `Shape`
+  --> traits.dovy:20:9
+   |
+20 |     fun describe() = "b"
+   |         ^^^^^^^^
+   |
+help: mark it `override`: `override fun`
+error: both `Shape` and `Named` give `C` a default `describe`
+  --> traits.dovy:23:7
+   |
+23 | value C(name: String) : Shape, Named {
+   |       ^
+   |
+help: replace it here: `override fun describe ...`
+error: `area` is required by `Shape`, so it is implemented, not replaced
+  --> traits.dovy:24:5
+   |
+24 |     override fun area(): f64 = 1.0
+   |     ^^^^^^^^
+   |
+help: remove `override`
+error: `other` is marked `override`, and no trait of `C` gives it a default
+  --> traits.dovy:25:5
+   |
+25 |     override fun other() = 1
+   |     ^^^^^^^^
+   |
+help: remove `override`
+error: `Shape` is listed twice
+  --> traits.dovy:28:26
+   |
+28 | value D(x: Int) : Shape, Shape, Int, Nope {
+   |                          ^^^^^
+error: `Int` is not a trait
+  --> traits.dovy:28:33
+   |
+28 | value D(x: Int) : Shape, Shape, Int, Nope {
+   |                                 ^^^
+error: unknown trait `Nope`
+  --> traits.dovy:28:38
+   |
+28 | value D(x: Int) : Shape, Shape, Int, Nope {
+   |                                      ^^^^
+error: `T` has no member `area`
+  --> traits.dovy:34:23
+   |
+34 | fun free<T>(t: T) = t.area()
+   |                       ^^^^
+   |
+help: `T` can be any type; a bound names a trait that has `area`: `<T: Trait>`
+error: `Int` does not implement `Shape`, which `T` requires in `big`
+  --> traits.dovy:37:5
+   |
+37 |     big(1)
+   |     ^^^^^^
+error: `Shape` is a trait, so it cannot be made
+  --> traits.dovy:38:13
+   |
+38 |     let s = Shape()
+   |             ^^^^^
+   |
+help: make a type that implements it: `class Name : Shape { ... }`
+error: could not compile `traits`: 12 errors
