@@ -67,7 +67,7 @@ trait TodoRepo : Crud<Todo, Int> {
 class TodoApi(repo: TodoRepo) {
     @Get
     fun list(@Query done: Bool? = null): Result<List<Todo>> =
-        Ok(repo.all()?.filter { done == null || it.done == done })
+        Ok(repo.all()?.filter { done == null or it.done == done })
 
     @Get("/{id}")
     fun find(id: Int): Result<Todo?> = repo.find(id)          // null becomes 404
@@ -150,7 +150,7 @@ Code reads like the formula and runs at the speed of hand-tuned C.
 ```kotlin dovy
 fun dot(a: List<f32>, b: List<f32>): f32 {
     var acc = Simd<f32, auto>.zero
-    for (x, y) in a.lanes(acc) zip b.lanes(acc) { acc = x.fma(y, acc) }
+    for (x, y) in a.lanes(acc).zip(b.lanes(acc)) { acc = x.fma(y, acc) }
     acc.sum()
 }
 ```

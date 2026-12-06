@@ -119,7 +119,8 @@ When producers push values to subscribers who did not ask for them, such as even
 let prices = Broadcast<Tick>(buffer = 1024, overflow = DropOldest)
 spawn { for t in feed.ticks() { prices.send(t) } }
 
-for t in prices.subscribe().filter { it.symbol == "ACME" }.throttle(100.ms) {
+let acme = prices.subscribe().filter { it.symbol == "ACME" }.throttle(100ms)
+for t in acme {
     chart.update(t)
 }
 

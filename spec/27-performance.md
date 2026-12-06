@@ -72,14 +72,14 @@ import math.simd.{Simd, Mask}
 fun dot(a: List<f32>, b: List<f32>): f32 {
     require(a.count == b.count)
     var acc = Simd<f32, auto>.zero
-    for (x, y) in a.lanes(acc) zip b.lanes(acc) {      // full vectors, then a masked tail
+    for (x, y) in a.lanes(acc).zip(b.lanes(acc)) {     // full vectors, then a masked tail
         acc = x.fma(y, acc)
     }
     acc.sum()
 }
 
 fun clampAll(xs: inout List<f32>, lo: f32, hi: f32) {
-    for i, v in xs.lanes(Simd<f32, auto>) {
+    for (i, v) in xs.lanes(Simd<f32, auto>) {
         xs.store(i, v.max(lo).min(hi))
     }
 }

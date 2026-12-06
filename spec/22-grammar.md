@@ -166,7 +166,7 @@ ListPattern   = Pattern | "..." [ Ident ] ;
 | Situation | Rule |
 |---|---|
 | `{` after an expression | A trailing lambda, except in the head of `if`, `while`, `for` and `match`, where it starts the body |
-| `<` after an identifier | Type arguments if the matching `>` is followed by `(`, `.` or `{`; otherwise a comparison |
+| `<` after an identifier | Type arguments if the matching `>` is followed by `(`, `.`, `{`, `)` or `,`; otherwise a comparison. So `pipe(json.decodeEach<Event>)` passes a generic function with its type argument |
 | `@` | An annotation at the start of a declaration; a binary operator after an operand on the same line |
 | `?` after an expression | `?.` and `?[` are single tokens; `??` is a single token; a lone `?` is propagation |
 | A line break | Ends the statement unless the rules of [chapter 1](01-lexical.md#17-statement-termination) continue it |
