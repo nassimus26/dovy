@@ -2,6 +2,8 @@
 
 [Back to the index](../SPEC.md)
 
+A guide that compares this model with ownership and borrowing, pattern by pattern, is in [Memory without a garbage collector](../docs/02-memory-model.md).
+
 The principle is **Locked**: flat, inline value types, and memory managed by optimized reference counting with no tracing garbage collector and no borrow checker. This is decision F8 in [design foundations](design-foundations.md), where the alternatives are compared. The details below are **Locked** as well.
 
 ## 10.1 Summary
@@ -39,7 +41,8 @@ The compiler inserts count updates in its mid-level IR and then removes most of 
 - **Borrow inference.** A parameter that is only read is passed without touching the count.
 - **Reuse.** When a count is one, an update writes in place instead of allocating.
 - **Drop specialization.** Freeing code is generated per type, with no generic walk.
-- **Non-atomic counts.** An object confined to one fiber uses plain increments. Only instances of a `shared class` and shared buffers pay for atomic counts.
+- **Moves.** A store that is a variable's last use moves the reference instead of retaining it and releasing it later, so passing a freshly built object along costs no count update at all.
+- **Non-atomic counts.** An object confined to one fiber uses plain increments. Only instances of a `shared class` and buffers of shareable types pay for atomic counts; the choice is recorded in the object's header when it is allocated, so the same code handles both.
 
 Objects are freed at a known point: when the last reference goes. There are no pauses.
 
@@ -101,4 +104,4 @@ These apply to value types and are needed for C interop and for some numeric cod
 
 - The runtime uses per-thread free lists with size classes; freeing on the allocating thread takes no lock.
 - `List.withCapacity(n)` and `StringBuilder(capacity = n)` reserve storage in advance.
-- `Arena` in the standard library allocates many objects that are freed together, for parsers and request handlers that build large temporary graphs.
+- `Arena` in the standard library allocates many objects that are freed together, for parsers and request handlers that build large temporary graphs. Objects in an arena are not counted, so building and dropping the graph costs no count updates. Safety comes from scope: an arena is bound with `use`, and the compiler checks that a reference to an object in the arena is never stored outside the arena's objects and the locals of its block, returned from that block, captured by a closure that outlives it, or sent to another fiber, as it checks a `Task` (11.3). A result that must outlive the arena is copied out with `arena.export(x)`, which copies the graph reachable from `x` into ordinary counted objects.

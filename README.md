@@ -211,6 +211,7 @@ Start with [SPEC.md](SPEC.md). It links to:
 - The ecosystem chapters: interoperability, migration, standard library, tooling, testing, debugging and [built-in conveniences](spec/24-conveniences.md)
 - [Semantic rules and conformance](spec/25-semantics.md), [versions, evolution and governance](spec/26-evolution.md) and [performance goals and benchmark gates](spec/27-performance.md)
 - [Getting started](docs/01-getting-started.md): build the tool, then create, build, run, check and debug a program today
+- [Memory without a garbage collector](docs/02-memory-model.md): reference counting, moves, `inout`, cycles and arenas, compared with ownership and borrowing
 - [The roadmap](spec/roadmap.md) and [the decision log](spec/decisions.md)
 
 ## Roadmap
