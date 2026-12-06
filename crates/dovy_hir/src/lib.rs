@@ -327,10 +327,10 @@ impl Hir {
                 let tr = tys.dyn_of(ty).unwrap();
                 let name = self.traits[tr.trait_.0 as usize].name.clone();
                 if tr.args.is_empty() {
-                    return name;
+                    return format!("any {name}");
                 }
                 let args: Vec<String> = tr.args.iter().map(|a| self.show_with(tys, *a)).collect();
-                format!("{name}<{}>", args.join(", "))
+                format!("any {name}<{}>", args.join(", "))
             }
             _ => TyDisplay { ty, adt_names: &[] }.to_string(),
         }

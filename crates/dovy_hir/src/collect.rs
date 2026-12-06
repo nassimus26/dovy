@@ -101,6 +101,8 @@ pub(crate) struct Cx {
     /// Types declared `pub(read)`: only the type itself constructs them or
     /// changes their fields.
     pub read_only: std::collections::HashSet<AdtId>,
+    /// The type being resolved follows `any`, so a trait name is allowed.
+    after_any: bool,
     pub sources: Vec<Source>,
     pub ret_state: Vec<RetState>,
     pub checked: Vec<Progress>,
@@ -228,7 +230,17 @@ impl Cx {
                         }
                         self.hir.app(id, args)
                     }
-                    Some(Item::Trait(_)) => self.dyn_type(file, node, self_adt),
+                    Some(Item::Trait(_)) => {
+                        if !std::mem::take(&mut self.after_any) {
+                            self.error(
+                                file,
+                                node.text_range(),
+                                format!("`{name}` is a trait; a value of any type implementing it is `any {name}`"),
+                                Some(format!("write `any {}`, or use `{name}` as a bound: `<T: {name}>`", node.text())),
+                            );
+                        }
+                        self.dyn_type(file, node, self_adt)
+                    }
                     Some(_) => {
                         self.error(file, node.text_range(), format!("`{name}` is not a type"), None);
                         Ty::Error
@@ -247,7 +259,9 @@ impl Cx {
             }
             ANY_TYPE => {
                 let Some(inner) = child(node, PATH_TYPE) else { return Ty::Error };
+                self.after_any = true;
                 let t = self.resolve_type(file, &inner, self_adt);
+                self.after_any = false;
                 if t != Ty::Error && self.hir.dyn_of(t).is_none() {
                     let shown = self.show(t);
                     self.error(
@@ -320,7 +334,7 @@ impl Cx {
                     file,
                     range,
                     format!("`{name}` cannot be used as a type: {why}"),
-                    Some(format!("a `{name}` value does not know its type; use a type parameter: `<T: {name}>`")),
+                    Some(format!("an `any {name}` value does not know its type; use a type parameter: `<T: {name}>`")),
                 );
             }
         }
@@ -551,6 +565,7 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
         member_vis: Vec::new(),
         private_items: HashMap::new(),
         read_only: Default::default(),
+        after_any: false,
         sources: Vec::new(),
         ret_state: Vec::new(),
         checked: Vec::new(),

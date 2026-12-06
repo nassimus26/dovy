@@ -3,11 +3,11 @@
 
 // Declarations every package sees (chapter 17).
 
-// An error: anything a `Result` fails with (chapter 9.5). `Error` used as a
-// type holds any error, and `Result<T>` is `Result<T, Error>`.
+// An error: anything a `Result` fails with (chapter 9.5). `any Error`
+// holds any error, and `Result<T>` is `Result<T, any Error>`.
 pub trait Error {
     get message: String
-    get cause: Error? = null
+    get cause: any Error? = null
     get isTransient: Bool = false
 }
 

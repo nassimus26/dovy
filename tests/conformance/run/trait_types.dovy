@@ -31,15 +31,15 @@ enum Tri : Shape {
     }
 }
 
-fun show(s: Shape) {
+fun show(s: any Shape) {
     print(s.describe())
     print(s.name)
     print(s.scaled(2.0))
 }
 
-fun pick(big: Bool): Shape = if big { Square("big", 10.0) } else { Circle(1.0) }
+fun pick(big: Bool): any Shape = if big { Square("big", 10.0) } else { Circle(1.0) }
 
-fun maybe(n: Int): Shape? = if n > 0 { Circle(2.0) } else { null }
+fun maybe(n: Int): any Shape? = if n > 0 { Circle(2.0) } else { null }
 
 fun gen<T: Shape>(t: T): f64 = t.area()
 
@@ -47,13 +47,13 @@ fun main() {
     show(Circle(2.0))
     show(Square("sq", 3.0))
     show(Tri.Right(3.0, 4.0))
-    let s: Shape = pick(true)
+    let s: any Shape = pick(true)
     print(s.area())
     print(pick(false).describe())
     print(maybe(1)?.area() ?? -1.0)
     print(maybe(0)?.area() ?? -1.0)
     print(gen(s))
-    var v: Shape = Circle(1.0)
+    var v: any Shape = Circle(1.0)
     v = Tri.Flat
     print(v.describe())
 }

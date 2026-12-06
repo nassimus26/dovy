@@ -534,6 +534,7 @@ impl<'a> BodyCk<'a> {
                 (a, b) if a.is_numeric() && b.is_numeric() => Some(format!("convert it: `{w}(...)`")),
                 (a, Ty::Dyn(_)) if let Some((adt, _)) = self.cx.hir.adt_of(a) => {
                     let n = self.cx.hir.adts[adt.0 as usize].name.clone();
+                    let w = w.strip_prefix("any ").unwrap_or(&w);
                     Some(format!("`{g}` does not implement `{w}`; list it after `:` where `{n}` is declared"))
                 }
                 (_, Ty::Str) => Some("make text from it with interpolation: \"$x\"".to_string()),
@@ -2159,6 +2160,7 @@ impl<'a> BodyCk<'a> {
                     let trait_type = self.cx.hir.dyn_of(f).is_some();
                     let (e, f) = (self.show(e), self.show(f));
                     let help = if trait_type {
+                        let f = f.strip_prefix("any ").unwrap_or(&f);
                         format!("`{e}` does not implement `{f}`; list it after `:` where `{e}` is declared")
                     } else {
                         "handle the error with `match`, or make the error types the same".to_string()

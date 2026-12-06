@@ -20,13 +20,15 @@ value Cell(v: Int) : Box<Int> {
 
 value P(x: Int)
 
-fun a(s: Shape) = 1
-fun b(c: Conv) = 1
+fun a(s: any Shape) = 1
+fun c(n: Named) = 1          // a trait as a type needs `any`
+fun d(n: any P) = 1
+fun b(c: any Conv) = 1
 
 fun main() {
-    let n: Named = P(1)
-    let x: Box<String> = Cell(1)
-    let y: Box<Int> = Cell(1)
+    let n: any Named = P(1)
+    let x: any Box<String> = Cell(1)
+    let y: any Box<Int> = Cell(1)
     print(y.get())
     print(y.nope())
 }
