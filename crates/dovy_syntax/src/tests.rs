@@ -82,6 +82,19 @@ fn receivers() {
 }
 
 #[test]
+fn any_and_some_types() {
+    let p = ok(
+        "fun f(a: any Shape, b: some Show, c: List<any Repo<User>>, d: any Error?) {}\nlet any = 1\nlet some = any\n",
+    );
+    let count = |k| p.syntax().descendants().filter(|n| n.kind() == k).count();
+    assert_eq!(count(SyntaxKind::ANY_TYPE), 3);
+    assert_eq!(count(SyntaxKind::SOME_TYPE), 1);
+    // `any R?` is `(any R)?`.
+    let nullable = p.syntax().descendants().find(|n| n.kind() == SyntaxKind::NULLABLE_TYPE).unwrap();
+    assert_eq!(nullable.first_child().unwrap().kind(), SyntaxKind::ANY_TYPE);
+}
+
+#[test]
 fn declarations() {
     ok(r##"
 value Point(x: f64, y: f64)
