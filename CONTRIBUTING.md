@@ -49,3 +49,10 @@ Every source file (`.rs`, `.dovy`, `.toml`, `.yml`) starts with the copyright an
 ```
 
 The `headers` test (`cargo test --test headers`) fails on a file without it, so CI catches a new file that misses it.
+
+## Licence of contributions
+
+Every commit carries a Developer Certificate of Origin sign-off (`git commit -s`). There is no copyright assignment.
+
+- **Code** (everything outside `SPEC.md`, `spec/` and `docs/`) is contributed under the MIT License or the Apache License 2.0, at the user's choice, like the rest of the code.
+- **Specification and documentation text** (`SPEC.md`, `spec/`, `docs/`) is contributed under [CC BY-NC-SA 4.0](LICENSE-DOCS). By submitting it, you also grant the copyright holder, Nassim MOUALEK, a perpetual, worldwide, non-exclusive, royalty-free licence to use, modify and sublicense your contribution under other terms, including the [commercial licence](COMMERCIAL-LICENSE.md). You keep your copyright and may use your own text as you wish.
