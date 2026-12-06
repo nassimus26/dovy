@@ -68,6 +68,32 @@ impl Session {
     }
 }
 
+/// What the debugger saw, for a failure on a machine at hand only in CI.
+fn diagnose() -> String {
+    let run = std::env::temp_dir().join("dovy-run");
+    let exe = run.join("prog");
+    let obj = run.join(".dovy-build").join("prog.o");
+    let mut out = String::new();
+    let commands: &[(&str, Vec<String>)] = &[
+        ("nm", vec!["-pa".into(), exe.display().to_string()]),
+        ("dsymutil", vec!["--dump-debug-map".into(), exe.display().to_string()]),
+        ("dwarfdump", vec!["--debug-info".into(), obj.display().to_string()]),
+        ("dwarfdump", vec!["--debug-line".into(), obj.display().to_string()]),
+        ("otool", vec!["-l".into(), obj.display().to_string()]),
+    ];
+    for (cmd, args) in commands {
+        if let Ok(o) = Command::new(cmd).args(args).output() {
+            out += &format!(
+                "$ {cmd} {}\n{}{}\n",
+                args.join(" "),
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            );
+        }
+    }
+    out
+}
+
 #[test]
 fn stops_on_a_line_and_shows_dovy_values() {
     let dir = tempfile::tempdir().unwrap();
@@ -138,7 +164,7 @@ fn stops_on_a_line_and_shows_dovy_values() {
         "setBreakpoints",
         json!({ "source": { "path": source.display().to_string() }, "breakpoints": [{ "line": 5 }] }),
     );
-    assert_eq!(bps["breakpoints"][0]["verified"], true, "{bps}");
+    assert_eq!(bps["breakpoints"][0]["verified"], true, "{bps}\n{}", diagnose());
     s.request("configurationDone", json!({}));
     let stopped = s.wait("stopped", |m| m["event"] == "stopped");
     let thread = stopped["body"]["threadId"].clone();
