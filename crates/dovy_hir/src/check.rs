@@ -1907,12 +1907,24 @@ impl<'a> BodyCk<'a> {
         } else if let Some((t, e)) = self.cx.hir.result_of(vt) {
             match self.cx.hir.result_of(ret) {
                 Some((_, f)) if f == e || f == Ty::Error || e == Ty::Error => t,
+                Some((_, f))
+                    if let Some(tr) = self.cx.hir.dyn_of(f).cloned()
+                        && self.implements(e, &tr) =>
+                {
+                    t
+                }
                 Some((_, f)) => {
+                    let trait_type = self.cx.hir.dyn_of(f).is_some();
                     let (e, f) = (self.show(e), self.show(f));
+                    let help = if trait_type {
+                        format!("`{e}` does not implement `{f}`; list it after `:` where `{e}` is declared")
+                    } else {
+                        "handle the error with `match`, or make the error types the same".to_string()
+                    };
                     self.error_help(
                         range,
-                        format!("`?` returns the error, a `{e}`, and this function's errors are `{f}`"),
-                        "handle the error with `match`, or make the error types the same",
+                        format!("`?` returns the error, {}, and this function's errors are `{f}`", a(&e)),
+                        help,
                     );
                     return self.error_expr(range);
                 }

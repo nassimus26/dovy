@@ -238,7 +238,10 @@ impl<'p> Dwarf<'p> {
             .iter()
             .map(|f| {
                 let p = std::path::Path::new(&f.path);
-                let dir = p.parent().map(|d| d.display().to_string()).unwrap_or_default();
+                // A file without a directory, such as the prelude, is placed
+                // in the directory of the main file.
+                let dir = p.parent().map(|d| d.display().to_string()).filter(|d| !d.is_empty());
+                let dir = dir.unwrap_or_else(|| if comp_dir.is_empty() { ".".into() } else { comp_dir.clone() });
                 let file = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| f.path.clone());
                 let dir = line.add_directory(name(&dir));
                 line.add_file(name(&file), dir, None)

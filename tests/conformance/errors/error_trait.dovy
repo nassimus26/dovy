@@ -1,0 +1,18 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+value Oops(code: Int)
+
+fun bad(): Result<Int, Oops> = Err(Oops(1))
+
+fun lift(): Result<Int> {
+    let n = bad()?
+    Ok(n)
+}
+
+fun none(): Result = Ok(1)
+fun many(): Result<Int, Oops, Oops> = Ok(1)
+
+fun main() {
+    let e: Error = Oops(2)
+}

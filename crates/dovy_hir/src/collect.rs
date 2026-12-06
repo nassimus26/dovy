@@ -162,10 +162,14 @@ impl Cx {
                 match self.items.get(&name) {
                     Some(Item::Adt(id)) => {
                         let id = *id;
-                        let want = self.hir.adts[id.0 as usize].generics.len();
+                        let generics = self.hir.adts[id.0 as usize].generics.clone();
+                        let want = generics.len();
+                        let required =
+                            generics.iter().take_while(|p| self.hir.params[p.0 as usize].default.is_none()).count();
                         let given = targs.unwrap_or_default();
-                        if given.len() != want {
+                        if given.len() < required || given.len() > want {
                             let s = if want == 1 { "" } else { "s" };
+                            let want = if required < want { format!("{required} or {want}") } else { want.to_string() };
                             self.error(
                                 file,
                                 node.text_range(),
@@ -174,7 +178,7 @@ impl Cx {
                                     given.len(),
                                     if given.len() == 1 { "is" } else { "are" }
                                 ),
-                                (want > 0 && given.is_empty()).then(|| {
+                                (required > 0 && given.is_empty()).then(|| {
                                     let ps: Vec<String> = self.hir.adts[id.0 as usize]
                                         .generics
                                         .iter()
@@ -185,9 +189,12 @@ impl Cx {
                             );
                             return Ty::Error;
                         }
-                        let args: Vec<Ty> = given.iter().map(|t| self.resolve_type(file, t, self_adt)).collect();
+                        let mut args: Vec<Ty> = given.iter().map(|t| self.resolve_type(file, t, self_adt)).collect();
                         if args.contains(&Ty::Error) {
                             return Ty::Error;
+                        }
+                        for p in &generics[args.len()..] {
+                            args.push(self.hir.params[p.0 as usize].default.expect("checked: it has a default"));
                         }
                         self.hir.app(id, args)
                     }
@@ -473,7 +480,7 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
         pending_bounds: Vec::new(),
         pending_dyn: Vec::new(),
     };
-    for (file, parse) in files.iter().enumerate() {
+    for (file, parse) in prelude_first(files) {
         for e in parse.errors() {
             cx.error(file, e.range, e.message.clone(), None);
         }
@@ -484,7 +491,7 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
     // Traits and types first, so that signatures can name ones declared
     // later.
     let mut traits = Vec::new();
-    for (file, parse) in files.iter().enumerate() {
+    for (file, parse) in prelude_first(files) {
         for decl in parse.tree().decls().filter(|d| d.kind() == TRAIT_DECL) {
             let Some((name, range)) = name_of(&decl) else { continue };
             if !declare(&mut cx, file, &name, range) {
@@ -494,14 +501,24 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
             let generics = type_params(&mut cx, file, &decl);
             let self_param = ParamId(cx.hir.params.len() as u32);
             let args = generics.iter().map(|p| Ty::Param(*p)).collect();
-            cx.hir.params.push(GenericParam { name: "Self".into(), bounds: vec![TraitRef { trait_: id, args }] });
+            cx.hir.params.push(GenericParam {
+                name: "Self".into(),
+                bounds: vec![TraitRef { trait_: id, args }],
+                default: None,
+            });
             cx.hir.traits.push(TraitDef { name: name.clone(), generics, self_param, members: Vec::new() });
             cx.items.insert(name, Item::Trait(id));
             traits.push((id, file, decl));
         }
     }
+    // `Result<T>` is `Result<T, Error>`.
+    if let (Some(Item::Trait(error)), Some(result)) = (cx.items.get("Error").copied(), cx.hir.result) {
+        let e = cx.hir.adts[result.0 as usize].generics[1];
+        let ty = cx.hir.dyn_(TraitRef { trait_: error, args: Vec::new() });
+        cx.hir.params[e.0 as usize].default = Some(ty);
+    }
     let mut adts = Vec::new();
-    for (file, parse) in files.iter().enumerate() {
+    for (file, parse) in prelude_first(files) {
         for decl in parse.tree().decls() {
             let kind = match decl.kind() {
                 VALUE_DECL => AdtKind::Value,
@@ -530,7 +547,7 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
         }
     }
 
-    for (file, parse) in files.iter().enumerate() {
+    for (file, parse) in prelude_first(files) {
         for decl in parse.tree().decls() {
             match decl.kind() {
                 VALUE_DECL | CLASS_DECL | ENUM_DECL | TRAIT_DECL => {}
@@ -592,6 +609,13 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
     cx
 }
 
+/// The files with the prelude (the last one) first, so that its names are
+/// declared before the package's.
+fn prelude_first(files: &[Parse]) -> impl Iterator<Item = (usize, &Parse)> {
+    let last = files.len().saturating_sub(1);
+    files.iter().enumerate().skip(last).chain(files.iter().enumerate().take(last))
+}
+
 /// `enum Result<T, E> { Ok(value: T)  Err(error: E) }` (chapter 9.3), with
 /// `Ok` and `Err` usable by name everywhere.
 fn builtin_result(cx: &mut Cx) {
@@ -599,7 +623,7 @@ fn builtin_result(cx: &mut Cx) {
     let mut generics = Vec::new();
     for name in ["T", "E"] {
         generics.push(ParamId(cx.hir.params.len() as u32));
-        cx.hir.params.push(GenericParam { name: name.into(), bounds: Vec::new() });
+        cx.hir.params.push(GenericParam { name: name.into(), bounds: Vec::new(), default: None });
     }
     let variant = |name: &str, field: &str, p: ParamId| VariantDef {
         name: name.into(),
@@ -643,7 +667,7 @@ fn type_params(cx: &mut Cx, file: usize, decl: &SyntaxNode) -> Vec<ParamId> {
             cx.error(file, range, format!("`{name}` already names a type; give the type parameter another name"), None);
         }
         let id = ParamId(cx.hir.params.len() as u32);
-        cx.hir.params.push(GenericParam { name, bounds: Vec::new() });
+        cx.hir.params.push(GenericParam { name, bounds: Vec::new(), default: None });
         out.push(id);
         if let Some(b) = child(&tp, BOUND) {
             bounds.push((id, b));

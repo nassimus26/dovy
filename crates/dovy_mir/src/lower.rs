@@ -1068,6 +1068,13 @@ impl<'l, 'a> FnLower<'l, 'a> {
     fn box_dyn(&mut self, x: ExprId, ty: Ty) -> Val {
         let concrete = self.ty(x);
         let v = self.expr(x);
+        self.box_val(v, concrete, ty)
+    }
+
+    fn box_val(&mut self, v: Val, concrete: Ty, ty: Ty) -> Val {
+        if concrete == ty {
+            return v;
+        }
         let mty = self.l.mty(concrete);
         let data = match mty {
             Some(MTy::Ptr) => self.op(v, MTy::Ptr),
@@ -1160,9 +1167,12 @@ impl<'l, 'a> FnLower<'l, 'a> {
             let out = if self.l.tys.inner(vt).is_some() {
                 self.null_of(rt)
             } else {
-                // Checked: the error types are the same.
+                // Checked: the error types are the same, or the function
+                // returns a trait type the error implements.
                 let err = self.variant_payload(v, vt, 1);
-                let (adt, _) = self.l.tys.adt_of(rt).unwrap();
+                let (adt, args) = self.l.tys.adt_of(rt).unwrap();
+                let (want, got) = (args[1], self.l.tys.adt_of(vt).unwrap().1[1]);
+                let err = if self.l.tys.dyn_of(want).is_some() { self.box_val(err, got, want) } else { err };
                 self.make_variant(adt, rt, 1, vec![(0, err)])
             };
             let t = self.func.ret.unwrap();

@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The built-in Error trait, and Result<T> as Result<T, Error> (chapter 9).
+
+enum ConfigError : Error {
+    Missing(key: String)
+    OutOfRange(value: Int)
+
+    get message = match self {
+        Missing(key) -> "missing setting '$key'"
+        OutOfRange(value) -> "$value is out of range"
+    }
+}
+
+class IoError(path: String) : Error {
+    get message = "cannot read $path"
+    override get isTransient = true
+}
+
+fun port(n: Int): Result<Int, ConfigError> =
+    if n > 65535 { Err(ConfigError.OutOfRange(n)) } else { Ok(n) }
+
+fun read(path: String): Result<String> = Err(IoError(path))
+
+fun load(n: Int): Result<Int> {
+    let p = port(n)?
+    Ok(p + 1)
+}
+
+fun describe(e: Error): String = "${e.message} (retry: ${e.isTransient}, cause: ${e.cause == null})"
+
+fun main() {
+    match load(80) {
+        Ok(p) -> print(p)
+        Err(e) -> print(e.message)
+    }
+    match load(70000) {
+        Ok(p) -> print(p)
+        Err(e) -> print(describe(e))
+    }
+    match read("a.txt") {
+        Ok(s) -> print(s)
+        Err(e) -> print(describe(e))
+    }
+    let r: Result<Int> = Err(ConfigError.Missing("db"))
+    print(r ?? -1)
+}
