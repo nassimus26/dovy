@@ -244,14 +244,14 @@ If Dovy is useful to you, you can support its development at [buymeacoffee.com/m
 
 Copyright (c) 2026 Nassim MOUALEK.
 
-The Dovy compiler, runtime, standard library and tools are licensed under either of
+**A - The Dovy compiler, runtime, standard library and tools are licensed under:**
 
-- the MIT License ([LICENSE-MIT](LICENSE-MIT)), or
-- the Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)),
+- The MIT License ([LICENSE-MIT](LICENSE-MIT)), or
+- The Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
 
 at your option. The copyright and licence notices, and the [NOTICE](NOTICE) file for the Apache licence, must be kept as those licences require.
 
-The specification and documentation ([SPEC.md](SPEC.md), [`spec/`](spec/), and `docs/` when it exists) are licensed under [CC BY-NC-SA 4.0](LICENSE-DOCS): free to read, share, translate and adapt for non-commercial use. A paid book, course, training or certification that reproduces or adapts them needs a [commercial licence](COMMERCIAL-LICENSE.md) (10% royalty). Writing your own original material about Dovy needs no licence.
+**B - The specification and documentation** ([SPEC.md](SPEC.md), [`spec/`](spec/), and `docs/` when it exists) are licensed under [CC BY-NC-SA 4.0](LICENSE-DOCS): free to read, share, translate and adapt for non-commercial use. A paid book, course, training or certification that reproduces or adapts them needs a [commercial licence](COMMERCIAL-LICENSE.md) (10% royalty). Writing your own original material about Dovy needs no licence.
 
 Contributions are accepted on the terms in [CONTRIBUTING.md](CONTRIBUTING.md#licence-of-contributions).
 
