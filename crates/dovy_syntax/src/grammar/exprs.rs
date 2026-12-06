@@ -5,15 +5,52 @@ use super::items::{self, Ctx};
 use super::*;
 
 pub(crate) const EXPR_FIRST: TokenSet = TokenSet::new(&[
-    IDENT, INT_NUMBER, FLOAT_NUMBER, DURATION, CHAR, STR_OPEN, RAW_STRING, TRUE_KW, FALSE_KW,
-    NULL_KW, SELF_KW, SUPER_KW, SELF_TYPE_KW, L_PAREN, L_BRACK, L_BRACE, MINUS, TILDE, NOT_KW,
-    DOT2, DOT2_LT, IF_KW, MATCH_KW, ASYNC_KW, AWAIT_KW, RETURN_KW, BREAK_KW, CONTINUE_KW,
+    IDENT,
+    INT_NUMBER,
+    FLOAT_NUMBER,
+    DURATION,
+    CHAR,
+    STR_OPEN,
+    RAW_STRING,
+    TRUE_KW,
+    FALSE_KW,
+    NULL_KW,
+    SELF_KW,
+    SUPER_KW,
+    SELF_TYPE_KW,
+    L_PAREN,
+    L_BRACK,
+    L_BRACE,
+    MINUS,
+    TILDE,
+    NOT_KW,
+    DOT2,
+    DOT2_LT,
+    IF_KW,
+    MATCH_KW,
+    ASYNC_KW,
+    AWAIT_KW,
+    RETURN_KW,
+    BREAK_KW,
+    CONTINUE_KW,
     UNSAFE_KW,
 ]);
 
 const ASSIGN_OPS: TokenSet = TokenSet::new(&[
-    EQ, PLUS_EQ, MINUS_EQ, STAR_EQ, SLASH_EQ, PERCENT_EQ, STAR2_EQ, AT_EQ, QUESTION2_EQ, AMP_EQ,
-    PIPE_EQ, CARET_EQ, SHL_EQ, SHR_EQ,
+    EQ,
+    PLUS_EQ,
+    MINUS_EQ,
+    STAR_EQ,
+    SLASH_EQ,
+    PERCENT_EQ,
+    STAR2_EQ,
+    AT_EQ,
+    QUESTION2_EQ,
+    AMP_EQ,
+    PIPE_EQ,
+    CARET_EQ,
+    SHL_EQ,
+    SHR_EQ,
 ]);
 
 // ---------------------------------------------------------------- statements
@@ -437,9 +474,8 @@ fn arg(p: &mut Parser<'_>) {
 
 // ---------------------------------------------------------------- primaries
 
-const LITERALS: TokenSet = TokenSet::new(&[
-    INT_NUMBER, FLOAT_NUMBER, DURATION, CHAR, RAW_STRING, TRUE_KW, FALSE_KW, NULL_KW,
-]);
+const LITERALS: TokenSet =
+    TokenSet::new(&[INT_NUMBER, FLOAT_NUMBER, DURATION, CHAR, RAW_STRING, TRUE_KW, FALSE_KW, NULL_KW]);
 
 fn primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     let k = p.current();
@@ -669,8 +705,8 @@ fn lambda_has_params(p: &Parser<'_>) -> bool {
             ARROW if depth == 0 => return pos > start + 1,
             L_PAREN | L_BRACK | LT => depth += 1,
             R_PAREN | R_BRACK | GT => depth -= 1,
-            IDENT | COMMA | COLON | QUESTION | DOT | DOT3 | MINUS | IS_KW | INT_NUMBER
-            | FLOAT_NUMBER | CHAR | TRUE_KW | FALSE_KW | NULL_KW | SELF_TYPE_KW | ARROW => {}
+            IDENT | COMMA | COLON | QUESTION | DOT | DOT3 | MINUS | IS_KW | INT_NUMBER | FLOAT_NUMBER | CHAR
+            | TRUE_KW | FALSE_KW | NULL_KW | SELF_TYPE_KW | ARROW => {}
             _ => return false,
         }
         if depth < 0 {

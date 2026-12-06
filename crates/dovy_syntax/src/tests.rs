@@ -1,5 +1,5 @@
 use crate::ast::{AstNode, StringPart};
-use crate::{parse, parse_snippet, SyntaxKind};
+use crate::{SyntaxKind, parse, parse_snippet};
 
 fn ok(text: &str) -> crate::Parse {
     let parse = parse_snippet(text);
@@ -24,7 +24,9 @@ fn hello_world() {
 
 #[test]
 fn line_breaks_end_statements() {
-    let p = ok("let a = 1\n-a\nlet total = price +\n    tax\nlet names = users\n    .filter { it.active }\n    .map { it.name }\n");
+    let p = ok(
+        "let a = 1\n-a\nlet total = price +\n    tax\nlet names = users\n    .filter { it.active }\n    .map { it.name }\n",
+    );
     let stmts: Vec<_> = p.syntax().children().map(|n| n.kind()).collect();
     assert_eq!(stmts, [SyntaxKind::LOCAL_DECL, SyntaxKind::EXPR_STMT, SyntaxKind::LOCAL_DECL, SyntaxKind::LOCAL_DECL]);
 }
@@ -69,7 +71,9 @@ fn trailing_lambda_not_in_heads() {
 
 #[test]
 fn receivers() {
-    let p = ok("fun <T> List<T>.second(): T? = self[1]\nfun String?.orEmpty(): String = self ?? \"\"\nfun max<T: Ord>(a: T, b: T): T = if a > b then a else b\n");
+    let p = ok(
+        "fun <T> List<T>.second(): T? = self[1]\nfun String?.orEmpty(): String = self ?? \"\"\nfun max<T: Ord>(a: T, b: T): T = if a > b then a else b\n",
+    );
     let receivers = p.syntax().descendants().filter(|n| n.kind() == SyntaxKind::RECEIVER).count();
     assert_eq!(receivers, 2);
 }
@@ -217,13 +221,7 @@ fn spec_examples() {
                 if let Some(e) = p.errors().first() {
                     let line = block[..e.range.start().into()].matches('\n').count();
                     let shown = block.lines().nth(line).unwrap_or("").trim();
-                    failures.push(format!(
-                        "{}:{}: {}\n    {}",
-                        name,
-                        start_line + line,
-                        e.message,
-                        shown
-                    ));
+                    failures.push(format!("{}:{}: {}\n    {}", name, start_line + line, e.message, shown));
                 }
             } else if in_block {
                 block.push_str(line);

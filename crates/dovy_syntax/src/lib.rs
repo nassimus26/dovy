@@ -100,11 +100,8 @@ fn parse_with(text: &str, entry: fn(&mut Parser<'_>)) -> Parse {
 fn build_tree(text: &str, lexed: &lexer::Lexed, input: &Input, mut events: Vec<Event>) -> Parse {
     let offsets = lexed.offsets();
     let mut builder = GreenNodeBuilder::new();
-    let mut errors: Vec<SyntaxError> = lexed
-        .errors
-        .iter()
-        .map(|e| SyntaxError { range: e.range, message: e.message.clone() })
-        .collect();
+    let mut errors: Vec<SyntaxError> =
+        lexed.errors.iter().map(|e| SyntaxError { range: e.range, message: e.message.clone() }).collect();
     let mut raw = 0usize; // next raw token to emit
     let mut sig = 0usize; // next significant token
     let mut depth = 0usize;

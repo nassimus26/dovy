@@ -10,8 +10,8 @@ mod items;
 mod patterns;
 mod types;
 
-use crate::parser::{CompletedMarker, Parser, TokenSet};
 use crate::SyntaxKind::{self, *};
+use crate::parser::{CompletedMarker, Parser, TokenSet};
 
 pub(crate) use exprs::{block, expr};
 pub(crate) use patterns::pattern;
@@ -34,7 +34,10 @@ pub(crate) fn source_file(p: &mut Parser<'_>) {
                 if p.at(R_BRACE) {
                     p.err_and_bump("unmatched `}`");
                 } else {
-                    error_line(p, "expected a declaration: `fun`, `value`, `class`, `trait`, `enum`, `let`, `const`, ...");
+                    error_line(
+                        p,
+                        "expected a declaration: `fun`, `value`, `class`, `trait`, `enum`, `let`, `const`, ...",
+                    );
                 }
                 continue;
             }
@@ -150,7 +153,8 @@ pub(crate) fn delimited(
             continue;
         }
         item(p);
-        if !p.at(close) && !p.expect(COMMA) {
+        // A missing separator is reported once, as a missing `close`.
+        if !p.at(close) && !p.eat(COMMA) {
             break;
         }
     }

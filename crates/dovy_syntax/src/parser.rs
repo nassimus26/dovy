@@ -17,8 +17,8 @@
 
 use std::cell::Cell;
 
-use crate::lexer::Lexed;
 use crate::SyntaxKind::{self, *};
+use crate::lexer::Lexed;
 
 pub(crate) struct Input {
     kinds: Vec<SyntaxKind>,
@@ -86,11 +86,20 @@ impl Input {
 
 #[derive(Debug)]
 pub(crate) enum Event {
-    Start { kind: SyntaxKind, forward_parent: Option<u32> },
+    Start {
+        kind: SyntaxKind,
+        forward_parent: Option<u32>,
+    },
     Finish,
     /// `n_raw` significant tokens become one token of `kind`.
-    Token { kind: SyntaxKind, n_raw: u8 },
-    Error { message: String, pos: u32 },
+    Token {
+        kind: SyntaxKind,
+        n_raw: u8,
+    },
+    Error {
+        message: String,
+        pos: u32,
+    },
     Tombstone,
 }
 
@@ -121,7 +130,13 @@ impl TokenSet {
 
     pub(crate) fn contains(self, kind: SyntaxKind) -> bool {
         let k = kind as u16;
-        if k < 128 { self.0 & (1 << k) != 0 } else if k < 256 { self.1 & (1 << (k - 128)) != 0 } else { false }
+        if k < 128 {
+            self.0 & (1 << k) != 0
+        } else if k < 256 {
+            self.1 & (1 << (k - 128)) != 0
+        } else {
+            false
+        }
     }
 }
 

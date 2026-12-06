@@ -1,6 +1,28 @@
 [package]
 name = "dovy_runtime"
-version = "0.1.0"
+version = "0.0.1"
 edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "The runtime library linked into every Dovy program"
 
-[dependencies]
+[lib]
+crate-type = ["staticlib"]
+test = false
+doctest = false
+bench = false
+
+# A workspace of its own: the runtime is freestanding (no std) and aborts on
+# panic, which the compiler's workspace does not. The `dovy` tool builds it
+# for each target and embeds the result.
+[workspace]
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+codegen-units = 1
+lto = true
+debug = false

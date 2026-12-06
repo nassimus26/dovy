@@ -498,7 +498,14 @@ fn type_tail(p: &mut Parser<'_>) {
 
 fn header(p: &mut Parser<'_>) {
     let m = p.start();
-    delimited(p, L_PAREN, R_PAREN, "a field", TokenSet::new(&[IDENT, AT, VAR_KW, LET_KW, PUB_KW, PRIVATE_KW, PROTECTED_KW]), field);
+    delimited(
+        p,
+        L_PAREN,
+        R_PAREN,
+        "a field",
+        TokenSet::new(&[IDENT, AT, VAR_KW, LET_KW, PUB_KW, PRIVATE_KW, PROTECTED_KW]),
+        field,
+    );
     m.complete(p, HEADER);
 }
 

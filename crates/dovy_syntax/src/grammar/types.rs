@@ -81,8 +81,8 @@ pub(crate) fn matching_angle(p: &Parser<'_>) -> Option<usize> {
                     return Some(pos + 1);
                 }
             }
-            IDENT | COMMA | DOT | QUESTION | L_PAREN | R_PAREN | ARROW | INT_NUMBER | L_BRACK
-            | R_BRACK | SELF_TYPE_KW | MINUS | COLON | STR_OPEN | STR_TEXT | STR_CLOSE => {}
+            IDENT | COMMA | DOT | QUESTION | L_PAREN | R_PAREN | ARROW | INT_NUMBER | L_BRACK | R_BRACK
+            | SELF_TYPE_KW | MINUS | COLON | STR_OPEN | STR_TEXT | STR_CLOSE => {}
             _ => return None,
         }
         pos += 1;

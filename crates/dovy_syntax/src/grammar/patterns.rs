@@ -3,13 +3,25 @@
 use super::*;
 
 pub(crate) const PATTERN_FIRST: TokenSet = TokenSet::new(&[
-    IDENT, INT_NUMBER, FLOAT_NUMBER, DURATION, CHAR, STR_OPEN, RAW_STRING, TRUE_KW, FALSE_KW,
-    NULL_KW, MINUS, IS_KW, L_PAREN, L_BRACK, SELF_TYPE_KW,
+    IDENT,
+    INT_NUMBER,
+    FLOAT_NUMBER,
+    DURATION,
+    CHAR,
+    STR_OPEN,
+    RAW_STRING,
+    TRUE_KW,
+    FALSE_KW,
+    NULL_KW,
+    MINUS,
+    IS_KW,
+    L_PAREN,
+    L_BRACK,
+    SELF_TYPE_KW,
 ]);
 
-const LITERAL_FIRST: TokenSet = TokenSet::new(&[
-    INT_NUMBER, FLOAT_NUMBER, DURATION, CHAR, STR_OPEN, RAW_STRING, TRUE_KW, FALSE_KW, NULL_KW,
-]);
+const LITERAL_FIRST: TokenSet =
+    TokenSet::new(&[INT_NUMBER, FLOAT_NUMBER, DURATION, CHAR, STR_OPEN, RAW_STRING, TRUE_KW, FALSE_KW, NULL_KW]);
 
 pub(crate) fn pattern(p: &mut Parser<'_>) {
     let m = p.start();

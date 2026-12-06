@@ -148,10 +148,29 @@ impl SyntaxKind {
         matches!(
             self,
             DOT | QUESTION
-                | R_PAREN | R_BRACK | R_BRACE
-                | PLUS | STAR | STAR2 | SLASH | PERCENT | AMP | PIPE | CARET
-                | LT | GT | LTEQ | SHL | EQ2 | EQ3 | NEQ | NEQ2
-                | AND_KW | OR_KW | IN_KW | AS_KW
+                | R_PAREN
+                | R_BRACK
+                | R_BRACE
+                | PLUS
+                | STAR
+                | STAR2
+                | SLASH
+                | PERCENT
+                | AMP
+                | PIPE
+                | CARET
+                | LT
+                | GT
+                | LTEQ
+                | SHL
+                | EQ2
+                | EQ3
+                | NEQ
+                | NEQ2
+                | AND_KW
+                | OR_KW
+                | IN_KW
+                | AS_KW
         )
     }
 }

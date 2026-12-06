@@ -261,7 +261,8 @@ fn dedent(raw: &str) -> String {
     if lines.len() > 1 && blank(lines[lines.len() - 1]) {
         lines.pop();
     }
-    let indent = lines.iter().filter(|l| !blank(l)).map(|l| l.len() - l.trim_start_matches(' ').len()).min().unwrap_or(0);
+    let indent =
+        lines.iter().filter(|l| !blank(l)).map(|l| l.len() - l.trim_start_matches(' ').len()).min().unwrap_or(0);
     lines.iter().map(|l| if blank(l) { "" } else { &l[indent..] }).collect::<Vec<_>>().join("\n")
 }
 

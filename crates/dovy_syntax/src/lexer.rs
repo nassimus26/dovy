@@ -47,7 +47,7 @@ impl Lexed {
 /// Tokens recognised by the automaton. Strings, block comments and
 /// non-ASCII identifiers are only *started* here and finished by hand.
 #[derive(Logos, Debug, Clone, Copy, PartialEq, Eq)]
-enum Raw {
+enum Lexeme {
     #[regex(r"[ \f\r]+")]
     Whitespace,
     #[regex(r"\r?\n")]
@@ -180,69 +180,69 @@ enum Raw {
     ShlEq,
 }
 
-fn simple_kind(raw: Raw) -> SyntaxKind {
+fn simple_kind(raw: Lexeme) -> SyntaxKind {
     match raw {
-        Raw::Whitespace => WHITESPACE,
-        Raw::Newline => NEWLINE,
-        Raw::LineComment => COMMENT,
-        Raw::DocComment => DOC_COMMENT,
-        Raw::Int => INT_NUMBER,
-        Raw::Float => FLOAT_NUMBER,
-        Raw::Duration => DURATION,
-        Raw::Char => CHAR,
-        Raw::LParen => L_PAREN,
-        Raw::RParen => R_PAREN,
-        Raw::LBrack => L_BRACK,
-        Raw::RBrack => R_BRACK,
-        Raw::LBrace => L_BRACE,
-        Raw::RBrace => R_BRACE,
-        Raw::Comma => COMMA,
-        Raw::Dot => DOT,
-        Raw::Dot2 => DOT2,
-        Raw::Dot2Lt => DOT2_LT,
-        Raw::Dot3 => DOT3,
-        Raw::Colon => COLON,
-        Raw::Arrow => ARROW,
-        Raw::At => AT,
-        Raw::Question => QUESTION,
-        Raw::Dollar => DOLLAR,
-        Raw::Plus => PLUS,
-        Raw::Minus => MINUS,
-        Raw::Star => STAR,
-        Raw::Star2 => STAR2,
-        Raw::Slash => SLASH,
-        Raw::Percent => PERCENT,
-        Raw::Amp => AMP,
-        Raw::Pipe => PIPE,
-        Raw::Caret => CARET,
-        Raw::Tilde => TILDE,
-        Raw::Lt => LT,
-        Raw::Gt => GT,
-        Raw::LtEq => LTEQ,
-        Raw::Shl => SHL,
-        Raw::Eq => EQ,
-        Raw::Eq2 => EQ2,
-        Raw::Eq3 => EQ3,
-        Raw::Neq => NEQ,
-        Raw::Neq2 => NEQ2,
-        Raw::PlusEq => PLUS_EQ,
-        Raw::MinusEq => MINUS_EQ,
-        Raw::StarEq => STAR_EQ,
-        Raw::Star2Eq => STAR2_EQ,
-        Raw::SlashEq => SLASH_EQ,
-        Raw::PercentEq => PERCENT_EQ,
-        Raw::AtEq => AT_EQ,
-        Raw::AmpEq => AMP_EQ,
-        Raw::PipeEq => PIPE_EQ,
-        Raw::CaretEq => CARET_EQ,
-        Raw::ShlEq => SHL_EQ,
-        Raw::Tab
-        | Raw::BlockCommentStart
-        | Raw::Ident
-        | Raw::Quote
-        | Raw::TripleQuote
-        | Raw::RawQuote
-        | Raw::RawTripleQuote => unreachable!("handled by the lexer driver"),
+        Lexeme::Whitespace => WHITESPACE,
+        Lexeme::Newline => NEWLINE,
+        Lexeme::LineComment => COMMENT,
+        Lexeme::DocComment => DOC_COMMENT,
+        Lexeme::Int => INT_NUMBER,
+        Lexeme::Float => FLOAT_NUMBER,
+        Lexeme::Duration => DURATION,
+        Lexeme::Char => CHAR,
+        Lexeme::LParen => L_PAREN,
+        Lexeme::RParen => R_PAREN,
+        Lexeme::LBrack => L_BRACK,
+        Lexeme::RBrack => R_BRACK,
+        Lexeme::LBrace => L_BRACE,
+        Lexeme::RBrace => R_BRACE,
+        Lexeme::Comma => COMMA,
+        Lexeme::Dot => DOT,
+        Lexeme::Dot2 => DOT2,
+        Lexeme::Dot2Lt => DOT2_LT,
+        Lexeme::Dot3 => DOT3,
+        Lexeme::Colon => COLON,
+        Lexeme::Arrow => ARROW,
+        Lexeme::At => AT,
+        Lexeme::Question => QUESTION,
+        Lexeme::Dollar => DOLLAR,
+        Lexeme::Plus => PLUS,
+        Lexeme::Minus => MINUS,
+        Lexeme::Star => STAR,
+        Lexeme::Star2 => STAR2,
+        Lexeme::Slash => SLASH,
+        Lexeme::Percent => PERCENT,
+        Lexeme::Amp => AMP,
+        Lexeme::Pipe => PIPE,
+        Lexeme::Caret => CARET,
+        Lexeme::Tilde => TILDE,
+        Lexeme::Lt => LT,
+        Lexeme::Gt => GT,
+        Lexeme::LtEq => LTEQ,
+        Lexeme::Shl => SHL,
+        Lexeme::Eq => EQ,
+        Lexeme::Eq2 => EQ2,
+        Lexeme::Eq3 => EQ3,
+        Lexeme::Neq => NEQ,
+        Lexeme::Neq2 => NEQ2,
+        Lexeme::PlusEq => PLUS_EQ,
+        Lexeme::MinusEq => MINUS_EQ,
+        Lexeme::StarEq => STAR_EQ,
+        Lexeme::Star2Eq => STAR2_EQ,
+        Lexeme::SlashEq => SLASH_EQ,
+        Lexeme::PercentEq => PERCENT_EQ,
+        Lexeme::AtEq => AT_EQ,
+        Lexeme::AmpEq => AMP_EQ,
+        Lexeme::PipeEq => PIPE_EQ,
+        Lexeme::CaretEq => CARET_EQ,
+        Lexeme::ShlEq => SHL_EQ,
+        Lexeme::Tab
+        | Lexeme::BlockCommentStart
+        | Lexeme::Ident
+        | Lexeme::Quote
+        | Lexeme::TripleQuote
+        | Lexeme::RawQuote
+        | Lexeme::RawTripleQuote => unreachable!("handled by the lexer driver"),
     }
 }
 
@@ -314,7 +314,7 @@ impl<'a> Lexer<'a> {
 
     fn code_token(&mut self) {
         let start = self.pos;
-        let mut raw = Raw::lexer(self.rest());
+        let mut raw = Lexeme::lexer(self.rest());
         let Some(result) = raw.next() else { return };
         let len = raw.span().end;
         let Ok(token) = result else {
@@ -322,33 +322,33 @@ impl<'a> Lexer<'a> {
             return;
         };
         match token {
-            Raw::Tab => {
+            Lexeme::Tab => {
                 self.error(start, start + 1, "tab characters are not allowed; indent with four spaces");
                 self.push(ERROR, 1);
             }
-            Raw::BlockCommentStart => self.block_comment(),
-            Raw::Ident => self.ident(),
-            Raw::Quote | Raw::TripleQuote => {
-                let triple = token == Raw::TripleQuote;
+            Lexeme::BlockCommentStart => self.block_comment(),
+            Lexeme::Ident => self.ident(),
+            Lexeme::Quote | Lexeme::TripleQuote => {
+                let triple = token == Lexeme::TripleQuote;
                 self.push(STR_OPEN, len);
                 self.stack.push(Frame::Str { triple });
             }
-            Raw::RawQuote | Raw::RawTripleQuote => self.raw_string(token == Raw::RawTripleQuote, len),
-            Raw::Int | Raw::Float | Raw::Duration => {
+            Lexeme::RawQuote | Lexeme::RawTripleQuote => self.raw_string(token == Lexeme::RawTripleQuote, len),
+            Lexeme::Int | Lexeme::Float | Lexeme::Duration => {
                 self.push(simple_kind(token), len);
                 self.reject_glued_suffix(start);
             }
-            Raw::LParen | Raw::LBrack | Raw::LBrace => {
+            Lexeme::LParen | Lexeme::LBrack | Lexeme::LBrace => {
                 self.stack.push(Frame::Bracket);
                 self.push(simple_kind(token), len);
             }
-            Raw::RParen | Raw::RBrack => {
+            Lexeme::RParen | Lexeme::RBrack => {
                 if self.stack.last() == Some(&Frame::Bracket) {
                     self.stack.pop();
                 }
                 self.push(simple_kind(token), len);
             }
-            Raw::RBrace => match self.stack.last() {
+            Lexeme::RBrace => match self.stack.last() {
                 Some(Frame::Interp) => {
                     self.stack.pop();
                     self.push(INTERP_CLOSE, len);
@@ -359,7 +359,7 @@ impl<'a> Lexer<'a> {
                 }
                 _ => self.push(R_BRACE, len),
             },
-            Raw::Colon if self.stack.last() == Some(&Frame::Interp) => {
+            Lexeme::Colon if self.stack.last() == Some(&Frame::Interp) => {
                 // `${price:.2}`: a colon outside any bracket of the
                 // interpolation starts its format specification.
                 self.push(COLON, len);
@@ -372,12 +372,15 @@ impl<'a> Lexer<'a> {
 
     /// `5sec` or `0x1g`: a number glued to letters is one bad token.
     fn reject_glued_suffix(&mut self, start: usize) {
-        let extra: usize =
-            self.rest().chars().take_while(|c| is_ident_continue(*c)).map(char::len_utf8).sum();
+        let extra: usize = self.rest().chars().take_while(|c| is_ident_continue(*c)).map(char::len_utf8).sum();
         if extra > 0 {
             self.out.tokens.pop();
             self.pos = start;
-            let len = self.text[start..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').map(char::len_utf8).sum::<usize>();
+            let len = self.text[start..]
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .map(char::len_utf8)
+                .sum::<usize>();
             let len = len.max(extra);
             self.error(start, start + len, "invalid number literal");
             self.push(ERROR, len);
@@ -440,7 +443,8 @@ impl<'a> Lexer<'a> {
         let start = self.pos;
         let body = &self.text[start + open_len..];
         let close = if triple { "\"\"\"" } else { "\"" };
-        let end = if triple { body.find(close) } else { body.find(['"', '\n']).filter(|i| body.as_bytes()[*i] == b'"') };
+        let end =
+            if triple { body.find(close) } else { body.find(['"', '\n']).filter(|i| body.as_bytes()[*i] == b'"') };
         let len = match end {
             Some(i) => open_len + i + close.len(),
             None => {
@@ -490,7 +494,8 @@ impl<'a> Lexer<'a> {
                         Some(c) if is_ident_start(c) => {
                             self.push(STR_TEXT, i - start);
                             self.push(STR_DOLLAR, 1);
-                            let len: usize = self.rest().chars().take_while(|c| is_ident_continue(*c)).map(char::len_utf8).sum();
+                            let len: usize =
+                                self.rest().chars().take_while(|c| is_ident_continue(*c)).map(char::len_utf8).sum();
                             // `$self` and other keywords are still names here.
                             self.push(IDENT, len);
                             return;
@@ -502,7 +507,11 @@ impl<'a> Lexer<'a> {
                     }
                 }
                 b'\n' if !triple => {
-                    self.error(start.saturating_sub(1).max(start), i, "unterminated string; use `\"\"\"` for text over several lines");
+                    self.error(
+                        start.saturating_sub(1).max(start),
+                        i,
+                        "unterminated string; use `\"\"\"` for text over several lines",
+                    );
                     self.push(STR_TEXT, i - start);
                     self.stack.pop();
                     return;
@@ -572,9 +581,22 @@ mod tests {
         assert_eq!(
             got,
             [
-                INT_NUMBER, INT_NUMBER, INT_NUMBER, INT_NUMBER, INT_NUMBER, FLOAT_NUMBER,
-                FLOAT_NUMBER, FLOAT_NUMBER, DURATION, DURATION, INT_NUMBER, DOT2, INT_NUMBER,
-                IDENT, DOT, INT_NUMBER
+                INT_NUMBER,
+                INT_NUMBER,
+                INT_NUMBER,
+                INT_NUMBER,
+                INT_NUMBER,
+                FLOAT_NUMBER,
+                FLOAT_NUMBER,
+                FLOAT_NUMBER,
+                DURATION,
+                DURATION,
+                INT_NUMBER,
+                DOT2,
+                INT_NUMBER,
+                IDENT,
+                DOT,
+                INT_NUMBER
             ]
         );
     }
@@ -586,11 +608,28 @@ mod tests {
         assert_eq!(
             got,
             [
-                "STR_OPEN \"", "STR_TEXT Hi ", "STR_DOLLAR $", "IDENT name", "STR_TEXT , ",
-                "INTERP_OPEN ${", "IDENT items", "DOT .", "IDENT count", "COLON :",
-                "FORMAT_SPEC >4", "INTERP_CLOSE }", "STR_TEXT  and ", "INTERP_OPEN ${",
-                "IDENT f", "L_PAREN (", "STR_OPEN \"", "STR_TEXT x", "STR_CLOSE \"",
-                "R_PAREN )", "INTERP_CLOSE }", "STR_CLOSE \""
+                "STR_OPEN \"",
+                "STR_TEXT Hi ",
+                "STR_DOLLAR $",
+                "IDENT name",
+                "STR_TEXT , ",
+                "INTERP_OPEN ${",
+                "IDENT items",
+                "DOT .",
+                "IDENT count",
+                "COLON :",
+                "FORMAT_SPEC >4",
+                "INTERP_CLOSE }",
+                "STR_TEXT  and ",
+                "INTERP_OPEN ${",
+                "IDENT f",
+                "L_PAREN (",
+                "STR_OPEN \"",
+                "STR_TEXT x",
+                "STR_CLOSE \"",
+                "R_PAREN )",
+                "INTERP_CLOSE }",
+                "STR_CLOSE \""
             ]
         );
     }

@@ -1,5 +1,7 @@
 [package]
 name = "dovy_cli"
+description = "The `dovy` command: build, run and check Dovy programs"
+build = "build.rs"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,5 +12,16 @@ rust-version.workspace = true
 dovy_syntax.workspace = true
 dovy_mir.workspace = true
 dovy_codegen_cranelift.workspace = true
+clap = { version = "4.6.10", features = ["derive"] }
+toml = "1.2.3"
+
+# Finds the MSVC linker; other platforms link with the C compiler driver.
+[target.'cfg(windows)'.dependencies]
 cc = "1.13.0"
-target-lexicon = "0.13.6"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[[bin]]
+name = "dovy"
+path = "src/main.rs"

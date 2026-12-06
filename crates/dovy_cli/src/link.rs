@@ -1,0 +1,66 @@
+//! Linking the program's object file with the runtime into one executable.
+//!
+//! The platform's own linker is used for now: the C compiler driver on
+//! macOS and Linux, and the MSVC linker on Windows. Bundling a linker, so
+//! that any host can build for any target with nothing installed
+//! (chapter 23.4), comes with cross-compilation.
+
+use std::path::Path;
+use std::process::Command;
+
+pub fn link(object: &Path, runtime: &Path, output: &Path, triple: &str) -> Result<(), String> {
+    let mut cmd = linker_command(object, runtime, output, triple)?;
+    let shown = format!("{cmd:?}");
+    let result = cmd.output().map_err(|e| missing_linker(triple, &e.to_string()))?;
+    if !result.status.success() {
+        return Err(format!(
+            "linking failed\n  command: {shown}\n{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        ));
+    }
+    Ok(())
+}
+
+fn missing_linker(triple: &str, why: &str) -> String {
+    let install = if triple.contains("apple") {
+        "install the Xcode command line tools: `xcode-select --install`"
+    } else if triple.contains("windows") {
+        "install Visual Studio Build Tools with the \"Desktop development with C++\" workload"
+    } else {
+        "install a C toolchain, for example `build-essential` or `gcc`"
+    };
+    format!("no linker found ({why}); {install}, or set DOVY_LINKER")
+}
+
+#[cfg(not(windows))]
+fn linker_command(object: &Path, runtime: &Path, output: &Path, triple: &str) -> Result<Command, String> {
+    let linker = std::env::var("DOVY_LINKER").unwrap_or_else(|_| "cc".to_string());
+    let mut cmd = Command::new(linker);
+    cmd.arg(object).arg(runtime).arg("-o").arg(output);
+    if triple.contains("apple") {
+        cmd.arg("-Wl,-dead_strip");
+    } else {
+        cmd.arg("-Wl,--gc-sections");
+    }
+    Ok(cmd)
+}
+
+#[cfg(windows)]
+fn linker_command(object: &Path, runtime: &Path, output: &Path, triple: &str) -> Result<Command, String> {
+    let mut cmd = match std::env::var_os("DOVY_LINKER") {
+        Some(linker) => Command::new(linker),
+        None => cc::windows_registry::find_tool(triple, "link.exe")
+            .ok_or_else(|| missing_linker(triple, "link.exe was not found"))?
+            .to_command(),
+    };
+    let mut out = std::ffi::OsString::from("/OUT:");
+    out.push(output);
+    cmd.arg("/NOLOGO").arg("/SUBSYSTEM:CONSOLE").arg("/OPT:REF").arg(out).arg(object).arg(runtime).args([
+        "kernel32.lib",
+        "msvcrt.lib",
+        "ucrt.lib",
+        "vcruntime.lib",
+    ]);
+    Ok(cmd)
+}

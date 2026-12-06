@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  test:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The native tier-1 targets of chapter 23.2. WebAssembly joins when
+        # the LLVM backend exists (Phase 2).
+        include:
+          - { target: macos-arm64, os: macos-latest }
+          - { target: macos-x64, os: macos-15-intel }
+          - { target: linux-x64, os: ubuntu-latest }
+          - { target: linux-arm64, os: ubuntu-24.04-arm }
+          - { target: windows-x64, os: windows-latest }
+          - { target: windows-arm64, os: windows-11-arm }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        if: matrix.target == 'linux-x64'
+        run: cargo fmt --all --check
+      - name: Lint
+        run: cargo clippy --workspace --all-targets
+      - name: Test
+        run: cargo test --workspace
+      # The Phase 0 milestone: a native binary produced by `dovy build`
+      # prints a line.
+      - name: Hello world
+        shell: bash
+        run: |
+          cargo build -p dovy_cli
+          dovy="$PWD/target/debug/dovy"
+          cd "$RUNNER_TEMP"
+          "$dovy" new hello
+          cd hello
+          "$dovy" build
+          ./target/dev/hello | tee out.txt
+          test "$(tr -d '\r' < out.txt)" = "Hello, Dovy"

@@ -1,0 +1,79 @@
+//! End-to-end: `dovy` builds native executables that run.
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn dovy(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(args)
+        .current_dir(dir)
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("dovy runs")
+}
+
+fn stdout(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).replace("\r\n", "\n")
+}
+
+fn stderr(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).replace("\r\n", "\n")
+}
+
+#[test]
+fn new_project_builds_and_prints_hello() {
+    let tmp = tempfile::tempdir().unwrap();
+    let new = dovy(tmp.path(), &["new", "hello"]);
+    assert!(new.status.success(), "{}", stderr(&new));
+    let project = tmp.path().join("hello");
+
+    let build = dovy(&project, &["build"]);
+    assert!(build.status.success(), "{}", stderr(&build));
+    let exe = project.join("target/dev").join(if cfg!(windows) { "hello.exe" } else { "hello" });
+    let run = Command::new(&exe).output().unwrap();
+    assert!(run.status.success());
+    assert_eq!(stdout(&run), "Hello, Dovy\n");
+
+    // Hello world stays small (chapter 23.7 aims for under 500 KB).
+    let size = std::fs::metadata(&exe).unwrap().len();
+    assert!(size < 500 * 1024, "hello world is {size} bytes");
+}
+
+#[test]
+fn packages_span_files_and_run_passes_through() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::write(root.join("dovy.toml"), "[package]\nname = \"multi\"\n").unwrap();
+    std::fs::write(
+        root.join("src/main.dovy"),
+        "fun main() {\n    first()\n    print(\"tab\\there \\u{1F680}\")\n    second()\n}\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("src/parts.dovy"), "fun first() = print(\"one\")\n\nfun second() {\n    print(\"\"\"\n        two\n          lines\n        \"\"\")\n}\n").unwrap();
+    std::fs::write(root.join("src/parts_test.dovy"), "this is not compiled by build\n").unwrap();
+    let run = dovy(root, &["run"]);
+    assert!(run.status.success(), "{}", stderr(&run));
+    assert_eq!(stdout(&run), "one\ntab\there \u{1F680}\ntwo\n  lines\n");
+}
+
+#[test]
+fn single_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("script.dovy"), "fun main() = print(\"from a file\")\n").unwrap();
+    let run = dovy(tmp.path(), &["run", "script.dovy"]);
+    assert!(run.status.success(), "{}", stderr(&run));
+    assert_eq!(stdout(&run), "from a file\n");
+}
+
+#[test]
+fn errors_point_at_the_source() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("bad.dovy"), "fun main() {\n    pritn(\"x\")\n}\n").unwrap();
+    let out = dovy(tmp.path(), &["check", "bad.dovy"]);
+    assert!(!out.status.success());
+    assert_eq!(
+        stderr(&out),
+        "error: cannot find `pritn`\n --> bad.dovy:2:5\n  |\n2 |     pritn(\"x\")\n  |     ^^^^^\n  |\nhelp: did you mean `print`?\nerror: could not compile `bad`: 1 error\n"
+    );
+}
