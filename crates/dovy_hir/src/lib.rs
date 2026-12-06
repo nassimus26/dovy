@@ -35,6 +35,9 @@ pub struct ExprId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PatId(pub u32);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TraitId(pub u32);
+
 /// A problem in the program, pointing into one of the package's files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
@@ -55,6 +58,7 @@ pub struct Span {
 #[derive(Debug, Default)]
 pub struct Hir {
     pub adts: Vec<AdtDef>,
+    pub traits: Vec<TraitDef>,
     pub funcs: Vec<FuncDef>,
     /// `fun main`.
     pub entry: Option<FuncId>,
@@ -168,6 +172,44 @@ pub enum TyData {
 #[derive(Debug)]
 pub struct GenericParam {
     pub name: String,
+    /// The traits a type standing for it implements: `T: Shape`.
+    pub bounds: Vec<TraitRef>,
+}
+
+/// A trait with its type arguments: `Shape`, `Repository<User, Int>`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TraitRef {
+    pub trait_: TraitId,
+    pub args: Vec<Ty>,
+}
+
+#[derive(Debug)]
+pub struct TraitDef {
+    pub name: String,
+    pub generics: Vec<ParamId>,
+    /// `Self`: the implementing type, inside the trait.
+    pub self_param: ParamId,
+    pub members: Vec<TraitMember>,
+}
+
+#[derive(Debug)]
+pub struct TraitMember {
+    pub name: String,
+    /// The declaration: without a body when `required`.
+    pub func: FuncId,
+    pub required: bool,
+    /// A property (`get name: String`) rather than a method.
+    pub getter: bool,
+}
+
+/// A type's implementation of a trait.
+#[derive(Debug, Clone)]
+pub struct Impl {
+    pub trait_ref: TraitRef,
+    /// Per member of the trait, the function that implements it for this
+    /// type: its own method, a property made from a field, or the trait's
+    /// default.
+    pub funcs: Vec<FuncId>,
 }
 
 /// The types that stand for type parameters, in an instance.
@@ -254,6 +296,37 @@ impl Hir {
         }
     }
 
+    pub fn trait_def(&self, id: TraitId) -> &TraitDef {
+        &self.traits[id.0 as usize]
+    }
+
+    /// The implementation of `trait_` by the declared type of `ty`, with its
+    /// trait arguments for `ty`.
+    pub fn impl_of(&mut self, ty: Ty, trait_: TraitId) -> Option<(Impl, Vec<Ty>)> {
+        let (adt, _) = self.adt_of(ty)?;
+        let imp = self.adts[adt.0 as usize].impls.iter().find(|i| i.trait_ref.trait_ == trait_)?.clone();
+        let s = self.adt_subst(ty);
+        let args = imp.trait_ref.args.iter().map(|a| self.subst(*a, &s)).collect();
+        Some((imp, args))
+    }
+
+    /// The types that the trait member `member` has when `self_ty`
+    /// implements `tr` with the function `imp`: the trait's parameters, its
+    /// `Self`, and the member's own type parameters renamed to `imp`'s.
+    pub fn impl_subst(&self, self_ty: Ty, tr: &TraitRef, member: FuncId, imp: FuncId) -> Vec<(ParamId, Ty)> {
+        let t = &self.traits[tr.trait_.0 as usize];
+        let mut s: Vec<(ParamId, Ty)> = t.generics.iter().copied().zip(tr.args.iter().copied()).collect();
+        s.push((t.self_param, self_ty));
+        let own = &self.funcs[member.0 as usize].generics[t.generics.len() + 1..];
+        let outer = match self.funcs[imp.0 as usize].kind {
+            FuncKind::Method { adt, .. } | FuncKind::Static { adt } => self.adts[adt.0 as usize].generics.len(),
+            _ => 0,
+        };
+        let imp_own = self.funcs[imp.0 as usize].generics.get(outer..).unwrap_or(&[]);
+        s.extend(own.iter().copied().zip(imp_own.iter().map(|p| Ty::Param(*p))));
+        s
+    }
+
     pub fn adt_names(&self) -> Vec<String> {
         self.adts.iter().map(|a| a.name.clone()).collect()
     }
@@ -290,6 +363,8 @@ pub struct AdtDef {
     pub variants: Vec<VariantDef>,
     /// Its type parameters.
     pub generics: Vec<ParamId>,
+    /// The traits it implements.
+    pub impls: Vec<Impl>,
 }
 
 #[derive(Debug)]
@@ -323,6 +398,12 @@ pub enum FuncKind {
     },
     Ctor {
         adt: AdtId,
+    },
+    /// A member of a trait, called on a type that implements it: `self` is
+    /// of the trait's `Self` type.
+    Trait {
+        trait_: TraitId,
+        index: usize,
     },
 }
 

@@ -1,0 +1,39 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+trait Shape {
+    get name: String
+    fun area(): f64
+    fun describe() = "$name"
+}
+
+trait Named {
+    fun describe(): String = "named"
+}
+
+value A(x: f64) : Shape {
+    get name = "a"
+    fun area(): Int = 1
+}
+
+value B(name: String) : Shape {
+    fun describe() = "b"
+}
+
+value C(name: String) : Shape, Named {
+    override fun area(): f64 = 1.0
+    override fun other() = 1
+}
+
+value D(x: Int) : Shape, Shape, Int, Nope {
+    get name = "d"
+    fun area() = 2.0
+}
+
+fun big<T: Shape>(t: T) = t.area()
+fun free<T>(t: T) = t.area()
+
+fun main() {
+    big(1)
+    let s = Shape()
+}

@@ -102,6 +102,23 @@ impl Lower<'_> {
         id
     }
 
+    /// A call to a trait member, sent to the function that implements it
+    /// for the concrete `Self` (static dispatch).
+    fn resolve(&self, f: hir::FuncId, targs: Vec<Ty>) -> (hir::FuncId, Vec<Ty>) {
+        let FuncKind::Trait { trait_, index } = self.hir.func(f).kind else { return (f, targs) };
+        let g = self.hir.trait_def(trait_).generics.len();
+        let (adt, args) = self.tys.adt_of(targs[g]).expect("checked: `Self` is a declared type here");
+        let imp = self.hir.adt(adt).impls.iter().find(|i| i.trait_ref.trait_ == trait_).expect("checked: implemented");
+        let target = imp.funcs[index];
+        if target == f {
+            // The trait's default, made for this `Self`.
+            return (f, targs);
+        }
+        let mut t: Vec<Ty> = args.to_vec();
+        t.extend_from_slice(&targs[g + 1..]);
+        (target, t)
+    }
+
     fn show(&self, ty: Ty) -> String {
         self.hir.show_with(&self.tys, ty)
     }
@@ -911,6 +928,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         defaults: &[usize],
         ret_ty: Ty,
     ) -> Val {
+        let (func, targs) = self.l.resolve(func, targs);
         let def = self.l.hir.func(func);
         let callee_subst: Vec<(hir::ParamId, Ty)> = def.generics.iter().copied().zip(targs.iter().copied()).collect();
         let by_ref = matches!(def.kind, FuncKind::Method { adt, mutates: true } if self.l.hir.adt(adt).kind.is_value());
