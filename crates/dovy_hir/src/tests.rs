@@ -271,7 +271,7 @@ fun main() {
         [
             "`null` is not an `Int`",
             "the type of `null` alone is unknown",
-            "`??` needs a value that may be null or a `Result` on its left, and an `Int` is neither",
+            "`??` needs a value that may be null on its left, and an `Int` never is",
             "an `Int` is never null"
         ]
     );
