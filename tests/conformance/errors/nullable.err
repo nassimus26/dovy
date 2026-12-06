@@ -1,0 +1,57 @@
+error: `s` may be null (its type is `String?`)
+ --> nullable.dovy:4:27
+  |
+4 | fun count(s: String?) = s.count
+  |                           ^^^^^
+  |
+help: check it first (`if x != null`), or use `?.` or `??`
+error: `s` may be null (its type is `String?`)
+ --> nullable.dovy:9:17
+  |
+9 |         print(s.count)
+  |                 ^^^^^
+  |
+help: a `var` is not narrowed by a null check, since it can change; copy it to a `let` first, or use `?.` or `??`
+error: `null` is not an `Int`
+  --> nullable.dovy:14:18
+   |
+14 |     let n: Int = null
+   |                  ^^^^
+   |
+help: declare the type `Int?` to allow null
+error: the type of `null` alone is unknown
+  --> nullable.dovy:15:13
+   |
+15 |     let m = null
+   |             ^^^^
+   |
+help: write the type: `let x: Type? = null`
+error: `??` needs a value that may be null on its left, and an `Int` never is
+  --> nullable.dovy:17:11
+   |
+17 |     print(k ?? 1)
+   |           ^
+   |
+help: remove `??` and what follows it
+error: an `Int` is never null
+  --> nullable.dovy:18:11
+   |
+18 |     print(k == null)
+   |           ^^^^^^^^^
+   |
+help: declare the type `Int?` if it can be missing
+error: `?.` is for values that may be null, and an `Int` never is
+  --> nullable.dovy:19:11
+   |
+19 |     print(k?.count)
+   |           ^
+   |
+help: use `.`
+error: `match` does not handle every case: `null` is missing
+  --> nullable.dovy:22:24
+   |
+22 | fun f(n: Int?) = match n {
+   |                        ^
+   |
+help: add an arm for it, or end with `else -> ...`
+error: could not compile `nullable`: 8 errors

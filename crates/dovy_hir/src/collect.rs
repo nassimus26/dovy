@@ -14,7 +14,7 @@ use crate::{
 };
 
 /// Said when a feature parses but is not compiled yet.
-pub(crate) const NOT_YET: &str = "this build compiles primitives, strings, functions, values, classes, enums and `match`; the rest of the language arrives in the next steps of the roadmap";
+pub(crate) const NOT_YET: &str = "this build compiles primitives, strings, functions, values, classes, enums, `match` and nullable types; the rest of the language arrives in the next steps of the roadmap";
 
 /// A name at the top level of the package.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,10 +97,7 @@ impl Cx {
     }
 
     pub fn show(&self, ty: Ty) -> String {
-        match ty {
-            Ty::Adt(id) => self.hir.adts[id.0 as usize].name.clone(),
-            _ => crate::TyDisplay { ty, adt_names: &[] }.to_string(),
-        }
+        self.hir.show(ty)
     }
 
     fn add_func(&mut self, def: FuncDef, source: Source, ret: RetState) -> FuncId {
@@ -150,10 +147,13 @@ impl Cx {
                 }
             }
             SELF_TYPE => self.self_type(file, node, self_adt),
-            NULLABLE_TYPE => {
-                self.not_yet(file, node.text_range(), "a nullable type");
-                Ty::Error
-            }
+            NULLABLE_TYPE => match node.children().find(|n| is_type_node(n.kind())) {
+                Some(inner) => {
+                    let t = self.resolve_type(file, &inner, self_adt);
+                    self.hir.nullable(t)
+                }
+                None => Ty::Error,
+            },
             TUPLE_TYPE if node.children().next().is_none() => Ty::Unit,
             TUPLE_TYPE => {
                 self.not_yet(file, node.text_range(), "a tuple type");

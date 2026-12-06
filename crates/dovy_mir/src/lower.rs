@@ -6,7 +6,7 @@
 //! The HIR has no errors left when it gets here: the driver lowers only a
 //! package whose checking reported nothing.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use dovy_hir as hir;
 use dovy_hir::{AdtKind, ExprId, ExprKind, FuncKind, Hir, Ty};
@@ -29,7 +29,15 @@ pub fn lower(
 ) -> Program {
     let mut program = Program::new(ptr_bytes);
     program.files = files;
-    let mut l = Lower { hir, program, layouts: Vec::new(), offsets: Vec::new(), variant_offsets: Vec::new(), locate };
+    let mut l = Lower {
+        hir,
+        program,
+        layouts: Vec::new(),
+        offsets: Vec::new(),
+        variant_offsets: Vec::new(),
+        nullables: HashMap::new(),
+        locate,
+    };
     for id in 0..hir.adts.len() {
         l.layout(hir::AdtId(id as u32));
     }
@@ -50,6 +58,9 @@ struct Lower<'a> {
     offsets: Vec<Vec<Option<u32>>>,
     /// Per enum, variant and field: the byte offset, if the field takes space.
     variant_offsets: Vec<Vec<Vec<Option<u32>>>>,
+    /// Per nullable type stored with a tag: its layout and the offset of
+    /// the value inside.
+    nullables: HashMap<hir::TyId, (LayoutId, u32)>,
     locate: &'a dyn Fn(hir::Span) -> Loc,
 }
 
@@ -152,6 +163,38 @@ impl Lower<'_> {
         layout
     }
 
+    /// Whether a `T?` is a pointer that is null for null: when `T` is a class.
+    fn niche(&self, ty: Ty) -> bool {
+        matches!(self.hir.inner(ty), Some(Ty::Adt(id)) if self.hir.adt(id).kind == AdtKind::Class)
+    }
+
+    /// A `T?` that is not a class reference: a byte that is 1 when there
+    /// is a value, then the value.
+    fn nullable_layout(&mut self, ty: Ty) -> (LayoutId, u32) {
+        let Ty::Nullable(id) = ty else { unreachable!() };
+        if let Some(l) = self.nullables.get(&id) {
+            return *l;
+        }
+        let inner = self.hir.inner(ty).unwrap();
+        let mut fields = vec![LayoutField { name: "some".into(), offset: 0, ty: DbgTy::Bool }];
+        let (size, align, off) = match self.mty(inner) {
+            Some(t) => {
+                let (s, a) = (self.program.size_of(t), self.program.align_of(t));
+                let off = 1u32.next_multiple_of(a);
+                if let Some(d) = self.dbg_ty(inner) {
+                    fields.push(LayoutField { name: "value".into(), offset: off, ty: d });
+                }
+                ((off + s).next_multiple_of(a), a, off)
+            }
+            None => (1, 1, 1),
+        };
+        let layout = LayoutId(self.program.layouts.len() as u32);
+        let name = self.hir.show(ty);
+        self.program.layouts.push(Layout { size, align, name, class: false, fields });
+        self.nullables.insert(id, (layout, off));
+        (layout, off)
+    }
+
     /// The type of an enum's tag: the variant's index.
     fn tag_mty(&self, id: hir::AdtId) -> MTy {
         match self.hir.adt(id).variants.len() {
@@ -171,7 +214,9 @@ impl Lower<'_> {
     /// The machine type of a value of `ty`; `None` for types without values.
     fn mty(&mut self, ty: Ty) -> Option<MTy> {
         Some(match ty {
-            Ty::Unit | Ty::Never => return None,
+            Ty::Unit | Ty::Never | Ty::Null => return None,
+            Ty::Nullable(_) if self.niche(ty) => MTy::Ptr,
+            Ty::Nullable(_) => MTy::Agg(self.nullable_layout(ty).0),
             Ty::Bool => MTy::I8,
             Ty::Char => MTy::I32,
             Ty::Str => MTy::Agg(STRING),
@@ -194,7 +239,9 @@ impl Lower<'_> {
     /// The type the debugger shows for a value of `ty`.
     fn dbg_ty(&mut self, ty: Ty) -> Option<DbgTy> {
         Some(match ty {
-            Ty::Unit | Ty::Never | Ty::Error => return None,
+            Ty::Unit | Ty::Never | Ty::Error | Ty::Null => return None,
+            Ty::Nullable(_) if self.niche(ty) => return self.dbg_ty(self.hir.inner(ty).unwrap()),
+            Ty::Nullable(_) => DbgTy::Value(self.nullable_layout(ty).0),
             Ty::Bool => DbgTy::Bool,
             Ty::Char => DbgTy::Char,
             Ty::Str => DbgTy::String,
@@ -441,7 +488,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
         match &self.body.expr(e).kind {
             ExprKind::Lit(_) | ExprKind::Local(_) => false,
             ExprKind::Field { base, .. } => self.may_write(*base),
-            ExprKind::Unary(_, a) => self.may_write(*a),
+            ExprKind::Unary(_, a) | ExprKind::Lift(a) | ExprKind::NonNull(a) => self.may_write(*a),
+            ExprKind::IsNull { value, .. } => self.may_write(*value),
             ExprKind::Variant { fields, .. } => fields.iter().any(|(_, e)| self.may_write(*e)),
             ExprKind::Binary(_, a, b) | ExprKind::Logic(_, a, b) => self.may_write(*a) || self.may_write(*b),
             ExprKind::Interp(parts) => {
@@ -514,6 +562,35 @@ impl<'l, 'a> FnLower<'l, 'a> {
             ExprKind::New { adt, fields } => self.new_instance(*adt, fields),
             ExprKind::Variant { adt, variant, fields } => self.variant(*adt, *variant, fields),
             ExprKind::Match { scrutinee, arms } => self.match_expr(ty, *scrutinee, arms),
+            ExprKind::Lift(x) => {
+                let v = self.expr(*x);
+                self.wrap(v, ty)
+            }
+            ExprKind::NonNull(x) => {
+                let v = self.expr(*x);
+                self.payload(v, self.ty(*x))
+            }
+            ExprKind::IsNull { value, negated } => {
+                let vt = self.ty(*value);
+                let v = self.expr(*value);
+                if vt == Ty::Null {
+                    return Val::Op(self.int(i64::from(!*negated), MTy::I8));
+                }
+                let some = self.some_flag(v, vt);
+                if *negated {
+                    return Val::Op(some);
+                }
+                let site = self.l.program.add_data(Vec::new());
+                let one = self.int(1, MTy::I8);
+                Val::Op(
+                    self.compute(
+                        MTy::I8,
+                        Rvalue::Bin(BinOp::Xor, Num::Int { bits: 8, signed: false }, some, one, site),
+                    ),
+                )
+            }
+            ExprKind::Elvis { value, default } => self.elvis(ty, *value, *default),
+            ExprKind::SafeAccess { base, tmp, access } => self.safe_access(ty, *base, *tmp, *access),
             ExprKind::Builtin(b, args) => self.builtin(e, *b, args),
             ExprKind::Unary(op, a) => self.unary(e, *op, *a),
             ExprKind::Binary(op, a, b) => {
@@ -588,7 +665,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
     }
 
     fn lit(&mut self, lit: &hir::Lit, ty: Ty) -> Val {
-        let mty = self.l.mty(ty);
+        let mty = if *lit == hir::Lit::Null { None } else { self.l.mty(ty) };
         Val::Op(Operand::Const(match *lit {
             hir::Lit::Int(v) => Const::Int(v as i64, mty.unwrap()),
             hir::Lit::Float(v) if mty == Some(MTy::F32) => Const::F32(v as f32),
@@ -597,6 +674,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             hir::Lit::Char(c) => Const::Int(c as i64, MTy::I32),
             hir::Lit::Str(ref s) => return Val::Mem(self.str_lit(s)),
             hir::Lit::Unit => return Val::None,
+            hir::Lit::Null => return self.null_of(ty),
         }))
     }
 
@@ -628,6 +706,20 @@ impl<'l, 'a> FnLower<'l, 'a> {
     fn show(&mut self, v: Val, ty: Ty) -> Place {
         let (rt, value) = match ty {
             Ty::Str => return self.mem(v, MTy::Agg(STRING)),
+            Ty::Nullable(_) => {
+                let out = self.temp(MTy::Agg(STRING));
+                let some = self.some_flag(v, ty);
+                let (yes, no, join) = (self.new_block(), self.new_block(), self.new_block());
+                self.term_to(Terminator::Branch { cond: some, then: yes, els: no }, yes);
+                let inner = self.payload(v, ty);
+                let s = self.show(inner, self.l.hir.inner(ty).unwrap());
+                self.push(Stmt::Copy { dst: out, src: s });
+                self.term_to(Terminator::Goto(join), no);
+                let s = self.str_lit("null");
+                self.push(Stmt::Copy { dst: out, src: s });
+                self.term_to(Terminator::Goto(join), join);
+                return out;
+            }
             Ty::Int(t) => {
                 let from = self.l.num(ty);
                 let to = Num::Int { bits: 64, signed: t.signed() };
@@ -802,6 +894,126 @@ impl<'l, 'a> FnLower<'l, 'a> {
         }
     }
 
+    // ------------------------------------------------------------ nullable
+
+    /// 1 when a `T?` holds a value, 0 when it is null.
+    fn some_flag(&mut self, v: Val, ty: Ty) -> Operand {
+        if self.l.niche(ty) {
+            let p = self.op(v, MTy::Ptr);
+            let zero = self.int(0, MTy::Ptr);
+            let site = self.l.program.add_data(Vec::new());
+            let num = self.l.ptr_num();
+            return self.compute(MTy::I8, Rvalue::Bin(BinOp::Ne, num, p, zero, site));
+        }
+        let mty = self.l.mty(ty).unwrap();
+        let p = self.mem(v, mty);
+        Operand::Copy(p.field(0, MTy::I8))
+    }
+
+    /// The `T` inside a `T?` that holds one.
+    fn payload(&mut self, v: Val, ty: Ty) -> Val {
+        if self.l.niche(ty) {
+            return v;
+        }
+        let inner = self.l.hir.inner(ty).unwrap();
+        let Some(imty) = self.l.mty(inner) else { return Val::None };
+        let (layout, off) = self.l.nullable_layout(ty);
+        let p = self.mem(v, MTy::Agg(layout)).field(off, imty);
+        if imty.is_agg() { Val::Mem(p) } else { Val::Op(Operand::Copy(p)) }
+    }
+
+    /// The place of the `T` inside the `T?` at `place`.
+    fn payload_place(&mut self, place: Place, ty: Ty) -> Option<Place> {
+        if self.l.niche(ty) {
+            return Some(place);
+        }
+        let inner = self.l.hir.inner(ty).unwrap();
+        let imty = self.l.mty(inner)?;
+        let (_, off) = self.l.nullable_layout(ty);
+        Some(place.field(off, imty))
+    }
+
+    /// A `T` as the `T?` `ty`.
+    fn wrap(&mut self, v: Val, ty: Ty) -> Val {
+        if self.l.niche(ty) {
+            return v;
+        }
+        let (layout, off) = self.l.nullable_layout(ty);
+        let t = self.temp(MTy::Agg(layout));
+        let one = self.int(1, MTy::I8);
+        self.assign(t.field(0, MTy::I8), Rvalue::Use(one));
+        let inner = self.l.hir.inner(ty).unwrap();
+        if let Some(imty) = self.l.mty(inner) {
+            self.store(t.field(off, imty), v);
+        }
+        Val::Mem(t)
+    }
+
+    fn null_of(&mut self, ty: Ty) -> Val {
+        if self.l.niche(ty) {
+            return Val::Op(self.int(0, MTy::Ptr));
+        }
+        let (layout, _) = self.l.nullable_layout(ty);
+        let t = self.temp(MTy::Agg(layout));
+        let zero = self.int(0, MTy::I8);
+        self.assign(t.field(0, MTy::I8), Rvalue::Use(zero));
+        Val::Mem(t)
+    }
+
+    fn result_of(&self, r: Option<Place>) -> Val {
+        match r {
+            Some(r) if r.ty.is_agg() => Val::Mem(r),
+            Some(r) => Val::Op(Operand::Copy(r)),
+            None => Val::None,
+        }
+    }
+
+    fn elvis(&mut self, ty: Ty, value: ExprId, default: ExprId) -> Val {
+        let vt = self.ty(value);
+        let result = self.l.mty(ty).map(|t| self.temp(t));
+        let v = self.expr(value);
+        let some = self.some_flag(v, vt);
+        let (yes, no, join) = (self.new_block(), self.new_block(), self.new_block());
+        self.term_to(Terminator::Branch { cond: some, then: yes, els: no }, yes);
+        let inner = if ty == vt { v } else { self.payload(v, vt) };
+        if let Some(r) = result {
+            self.store(r, inner);
+        }
+        self.term_to(Terminator::Goto(join), no);
+        let d = self.expr(default);
+        if let Some(r) = result {
+            self.store(r, d);
+        }
+        self.term_to(Terminator::Goto(join), join);
+        self.result_of(result)
+    }
+
+    fn safe_access(&mut self, ty: Ty, base: ExprId, tmp: hir::LocalId, access: ExprId) -> Val {
+        let bt = self.ty(base);
+        let result = self.l.mty(ty).map(|t| self.temp(t));
+        let v = self.expr(base);
+        let some = self.some_flag(v, bt);
+        let (yes, no, join) = (self.new_block(), self.new_block(), self.new_block());
+        self.term_to(Terminator::Branch { cond: some, then: yes, els: no }, yes);
+        let inner = self.payload(v, bt);
+        if let Some(l) = self.locals[tmp.0 as usize] {
+            let lty = self.func.locals[l.0 as usize];
+            self.store(Place::local(l, lty), inner);
+        }
+        let a = self.expr(access);
+        if let Some(r) = result {
+            let a = if self.ty(access) == ty { a } else { self.wrap(a, ty) };
+            self.store(r, a);
+        }
+        self.term_to(Terminator::Goto(join), no);
+        if let Some(r) = result {
+            let n = self.null_of(ty);
+            self.store(r, n);
+        }
+        self.term_to(Terminator::Goto(join), join);
+        self.result_of(result)
+    }
+
     fn variant(&mut self, adt: hir::AdtId, variant: usize, fields: &[(usize, ExprId)]) -> Val {
         let mty = MTy::Agg(self.l.layout(adt));
         let t = self.temp(mty);
@@ -933,6 +1145,20 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     let fp = self.l.field(*adt, *i).map(|(off, mty)| place.field(off, mty));
                     self.match_pat(*sub, fp, fty, fail);
                 }
+            }
+            hir::PatKind::Null => {
+                let place = place.expect("nullable values take space");
+                let some = self.some_flag(value(Some(place)), ty);
+                let ok = self.new_block();
+                self.term_to(Terminator::Branch { cond: some, then: fail, els: ok }, ok);
+            }
+            hir::PatKind::Some(sub) => {
+                let place = place.expect("nullable values take space");
+                let some = self.some_flag(value(Some(place)), ty);
+                self.guard_or(some, fail);
+                let inner = self.l.hir.inner(ty).unwrap();
+                let p = self.payload_place(place, ty);
+                self.match_pat(*sub, p, inner, fail);
             }
             hir::PatKind::Or(alts) => {
                 let ok = self.new_block();

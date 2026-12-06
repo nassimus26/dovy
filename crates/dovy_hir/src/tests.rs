@@ -189,3 +189,56 @@ fn match_errors() {
     let src = format!("{SHAPES}\nfun main() {{\n    let s = Shape(1)\n    let t: Shape = Circle\n}}\n");
     assert_eq!(errors(&src), ["`Shape` is an enum", "`Circle` carries 1 field"]);
 }
+
+#[test]
+fn nullable_types() {
+    ok(r#"
+class User(name: String)
+fun find(id: Int): User? = if id == 1 then User("ada") else null
+fun greet(name: String?) {
+    if name == null then return
+    print("Hello $name, ${name.count} chars")
+}
+fun len(s: String?): Int = s?.count ?? 0
+fun first(a: Int?, b: Int?): Int? = a ?? b
+fun describe(n: Int?) = match n {
+    null -> "none"
+    0 -> "zero"
+    n -> "n = ${n + 1}"
+}
+fun main() {
+    let x: Int? = 5
+    var y: Int? = null
+    y = 3
+    if x != null and x > 2 {
+        print(x + 1)
+    }
+    let u = find(1)
+    print(u?.name ?? "nobody")
+    let z = if x == null then null else 4
+    let w: Int = z ?? return
+    print(w)
+}
+"#);
+    let errs = errors("fun f(s: String?) = s.count\nfun main() {}\n");
+    assert_eq!(errs, ["`s` may be null (its type is `String?`)"]);
+    let errs =
+        errors("fun main() {\n    var s: String? = \"a\"\n    if s != null {\n        print(s.count)\n    }\n}\n");
+    assert_eq!(errs, ["`s` may be null (its type is `String?`)"]);
+    let errs = errors(
+        "fun main() {\n    let n: Int = null\n    let m = null\n    let k = 3\n    print(k ?? 1)\n    print(k == null)\n}\n",
+    );
+    assert_eq!(
+        errs,
+        [
+            "`null` is not an `Int`",
+            "the type of `null` alone is unknown",
+            "`??` needs a value that may be null on its left, and an `Int` never is",
+            "an `Int` is never null"
+        ]
+    );
+    let errs = errors(
+        "fun f(n: Int?) = match n {\n    0 -> 1\n    else -> 2\n}\nfun g(n: Bool?) = match n {\n    true -> 1\n    false -> 2\n}\nfun main() {}\n",
+    );
+    assert_eq!(errs, ["`match` does not handle every case: `null` is missing"]);
+}

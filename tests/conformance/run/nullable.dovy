@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `T?` holds a `T` or null. A null check narrows it to `T`.
+class User(name: String, var nick: String?)
+
+value Point(x: Int, y: Int)
+
+enum Color { Red, Green }
+
+fun find(id: Int): User? = if id == 1 then User("ada", null) else null
+
+fun greet(name: String?) {
+    if name == null then return
+    print("Hello $name, ${name.count} chars")
+}
+
+fun len(s: String?): Int = s?.count ?? 0
+
+fun first(a: Int?, b: Int?): Int? = a ?? b
+
+fun describe(n: Int?) = match n {
+    null -> "none"
+    0    -> "zero"
+    n    -> "n + 1 = ${n + 1}"
+}
+
+fun color(c: Color?) = match c {
+    Red   -> "red"
+    Green -> "green"
+    null  -> "no color"
+}
+
+fun origin(p: Point?): Bool = match p {
+    Point(0, 0) -> true
+    else        -> false
+}
+
+fun sum(limit: Int?): Int {
+    var total = 0
+    for i in 1..3 {
+        let step = if i == 2 then null else i
+        total += step ?? continue
+        if total > (limit ?? 100) then break
+    }
+    return total
+}
+
+fun main() {
+    greet("dovy")
+    greet(null)
+    print(len("four"))
+    print(len(null))
+    print(first(null, 2) ?? -1)
+    print(first(null, null) ?? -1)
+    print(describe(null))
+    print(describe(0))
+    print(describe(41))
+    print(color(Color.Green))
+    print(color(null))
+    print(origin(Point(0, 0)))
+    print(origin(Point(1, 0)))
+    print(origin(null))
+
+    let u = find(1)
+    print(u?.name ?? "nobody")
+    print(find(2)?.name ?? "nobody")
+    if u != null {
+        u.nick = "countess"
+        print(u.nick ?? "no nick")
+    }
+    let maybe: Int? = 7
+    print("maybe = $maybe")
+    let none: f64? = null
+    print("none = $none")
+    if maybe != null and maybe > 5 {
+        print("big ${maybe * 2}")
+    }
+    print(sum(null))
+    print(sum(0))
+}

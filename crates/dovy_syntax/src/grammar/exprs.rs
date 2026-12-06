@@ -366,10 +366,22 @@ fn coalesce(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     if p.at(QUESTION2) && !p.at_line_break() {
         let m = lhs.precede(p);
         p.bump(QUESTION2);
-        coalesce(p);
+        coalesce_rhs(p);
         return Some(m.complete(p, BIN_EXPR));
     }
     Some(lhs)
+}
+
+/// The right of `??`, which may start with a sign: `a ?? -1`.
+fn coalesce_rhs(p: &mut Parser<'_>) {
+    if p.at(MINUS) || p.at(TILDE) {
+        let m = p.start();
+        p.bump_any();
+        coalesce_rhs(p);
+        m.complete(p, PREFIX_EXPR);
+    } else {
+        coalesce(p);
+    }
 }
 
 fn postfix(p: &mut Parser<'_>) -> Option<CompletedMarker> {

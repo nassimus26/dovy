@@ -1,0 +1,25 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+fun count(s: String?) = s.count
+
+fun changing() {
+    var s: String? = "a"
+    if s != null {
+        print(s.count)
+    }
+}
+
+fun main() {
+    let n: Int = null
+    let m = null
+    let k = 3
+    print(k ?? 1)
+    print(k == null)
+    print(k?.count)
+}
+
+fun f(n: Int?) = match n {
+    0 -> 1
+    1 -> 2
+}
