@@ -18,9 +18,9 @@ These estimates are made with the whole specification in view, including the nat
 | 0. Foundation | 1 month | Specification locked (Draft 0.3, done); repository, continuous integration on macOS, Linux and Windows; lexer and parser for the whole grammar; "hello world" through Cranelift | A native binary produced by `dovy build` prints a line on all three operating systems |
 | 1. Core language | 10 to 14 months | Type checker for the whole language, Cranelift backend, reference counting with its optimizations, fibers and the scheduler, debugger, packages, `dovy test`, formatter, C interop | The conformance suite for chapters 1 to 13 and 25 passes on every native tier-1 target, and a program can be stepped through in an editor |
 | 2. Services | 7 to 10 months | LLVM backend and release builds with PGO; portable `Simd`; the benchmark suite and its gates (chapter 27); `io_uring` I/O; standard library for services (chapter 17); built-in conveniences (chapter 24); Python interop; language server | The web service of the tour runs from one binary, starts in under 10 ms, and passes its tests in both build modes, and the scalar, numeric, SIMD and web targets of chapter 27 are met |
-| 3. Migration demo | 6 to 9 months | `dovy migrate` for one source language on a real web service of 20,000 to 50,000 lines, with its framework mapped | The migrated service passes its original tests, and a benchmark of memory, startup and throughput against the original is published |
-| 4. Usable 0.x | 20 to 27 months | WebAssembly targets (`wasm32-wasi`, `wasm32-web`); package registry; migration from the second source language; Rust and Java interop; native tensors with fusion and CPU linear algebra; the `gpu` package with `@Kernel` for CUDA and Metal and bindings to the vendor libraries; stable APIs; security review of the runtime and of `crypto` | Outside teams ship services on it, and the same package builds for every tier-1 target |
-| 5. 1.0 | 14 to 19 months | `@Kernel` for Vulkan, WebGPU and ROCm; automatic differentiation and the `ml` package; GPU, training and inference targets met; migration from the third and fourth source languages (PHP and Rust); C++ bindings; mobile library targets; complete conformance suite; documentation and a book; long-term-support release | The stability guarantee of chapter 26 begins |
+| 3. Migration demo | 6 to 9 months | `dovy migrate` from Java on a real web service of 20,000 to 50,000 lines, with its framework mapped | The migrated service passes its original tests, and a benchmark of memory, startup and throughput against the original is published |
+| 4. Usable 0.x | 20 to 27 months | WebAssembly targets (`wasm32-wasi`, `wasm32-web`); package registry; migration from Python; Rust and Java interop; native tensors with fusion and CPU linear algebra; the `gpu` package with `@Kernel` for CUDA and Metal and bindings to the vendor libraries; stable APIs; security review of the runtime and of `crypto` | Outside teams ship services on it, and the same package builds for every tier-1 target |
+| 5. 1.0 | 14 to 19 months | `@Kernel` for Vulkan, WebGPU and ROCm; automatic differentiation and the `ml` package; GPU, training and inference targets met; migration from PHP and Rust; C++ bindings; mobile library targets; complete conformance suite; documentation and a book; long-term-support release | The stability guarantee of chapter 26 begins |
 
 | Milestone | Estimate |
 |---|---|
@@ -83,8 +83,8 @@ Status of `main` on 2026-12-06, read from the compiler's code, its conformance t
 
 | | Item | Weight |
 |---|---|---|
-| ⬜ | `dovy migrate` for the first source language, with its framework mapped | 70% |
-| ⬜ | A real service of 20,000 to 50,000 lines migrated, its tests passing | 20% |
+| ⬜ | `dovy migrate` from Java, with Spring Boot, JPA, Jackson and JUnit mapped | 70% |
+| ⬜ | A real Java service of 20,000 to 50,000 lines migrated, its tests passing | 20% |
 | ⬜ | Benchmark of memory, startup and throughput against the original, published | 10% |
 
 ### Phase 4. Usable 0.x: 0%
@@ -94,7 +94,7 @@ Status of `main` on 2026-12-06, read from the compiler's code, its conformance t
 | ⬜ | WebAssembly targets (`wasm32-wasi`, `wasm32-web`) | 15% |
 | ⬜ | Native tensors with fusion and CPU linear algebra | 20% |
 | ⬜ | The `gpu` package: `@Kernel` for CUDA and Metal, vendor library bindings | 20% |
-| ⬜ | Migration from the second source language | 20% |
+| ⬜ | Migration from Python | 20% |
 | ⬜ | Rust and Java interop | 10% |
 | ⬜ | Package registry | 5% |
 | ⬜ | Stable APIs; security review of the runtime and of `crypto` | 10% |
