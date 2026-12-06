@@ -156,14 +156,10 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
         runtime: HashMap::new(),
     };
 
-    // Constant data: one read-only object per item.
+    // Constant data: one read-only object per item, declared now and
+    // defined after the functions (see below).
     for bytes in &program.data {
         let id = cx.module.declare_anonymous_data(false, false).map_err(|e| err("declaring data")(&e))?;
-        let mut desc = DataDescription::new();
-        // An empty object would have no address of its own.
-        let contents = if bytes.is_empty() { vec![0] } else { bytes.clone() };
-        desc.define(contents.into_boxed_slice());
-        cx.module.define_data(id, &desc).map_err(|e| err("defining data")(&e))?;
         cx.data.push(id);
         cx.data_len.push(bytes.len());
     }
@@ -193,6 +189,17 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
             .map_err(|e| Error(format!("compiling `{}`: {e:?}", func.name)))?;
         compiled.push(debug::Compiled::new(&ctx, cx.module.isa(), func, &locs));
         cx.module.clear_context(&mut ctx);
+    }
+    // Data is defined after the code, so that the code section comes first
+    // in the object file and starts at address 0: Mach-O debuggers read
+    // the debug information of object files without relocating it, and its
+    // function addresses are offsets into that section (debug.rs).
+    for (bytes, id) in program.data.iter().zip(&cx.data) {
+        let mut desc = DataDescription::new();
+        // An empty object would have no address of its own.
+        let contents = if bytes.is_empty() { vec![0] } else { bytes.clone() };
+        desc.define(contents.into_boxed_slice());
+        cx.module.define_data(*id, &desc).map_err(|e| err("defining data")(&e))?;
     }
     trace::define_table(&mut cx.module, program, &cx.funcs, &compiled)?;
 
@@ -823,6 +830,23 @@ mod tests {
             let isa = target_isa(Some(&Triple::from_str(triple).unwrap())).unwrap();
             let object = compile(&hello(), isa, "hello").unwrap_or_else(|e| panic!("{triple}: {e}"));
             assert!(!object.is_empty(), "{triple}");
+        }
+    }
+
+    /// Mach-O debuggers read DWARF from the object file without relocating
+    /// it, so function addresses there must be addresses in the object:
+    /// the code section has to start at 0.
+    #[test]
+    fn macho_code_starts_at_zero_and_carries_dwarf() {
+        use object::{Object, ObjectSection};
+        for triple in ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu"] {
+            let isa = target_isa(Some(&Triple::from_str(triple).unwrap())).unwrap();
+            let bytes = compile(&hello(), isa, "hello").unwrap();
+            let file = object::File::parse(&*bytes).unwrap();
+            let text = file.section_by_name(if triple.contains("apple") { "__text" } else { ".text" }).unwrap();
+            assert_eq!(text.address(), 0, "{triple}");
+            let info = if triple.contains("apple") { "__debug_info" } else { ".debug_info" };
+            assert!(file.section_by_name(info).is_some(), "{triple}");
         }
     }
 }
