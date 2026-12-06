@@ -159,7 +159,7 @@ select {
 }
 ```
 
-`select` takes the first arm that is ready. `after` gives a timeout arm.
+`select` takes the first arm that is ready; when several are, the first one written, so the order of the arms is a priority. `after` gives a timeout arm. Without `after`, a `select` whose channels are all closed and drained gives null, so `select { ... } ?? break` ends a loop. Its value is the value of the arm taken.
 
 ## 11.8 Classic shared-memory concurrency
 

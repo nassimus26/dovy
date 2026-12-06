@@ -40,7 +40,7 @@ Status of `main` on 2026-12-06, read from the compiler's code, its conformance t
 
 **How the percentages are weighted.** Each phase counts in proportion to its estimate above, taken at the middle of its range (Phase 0: 1 month, Phase 1: 12, Phase 2: 8.5, Phase 3: 7.5, Phase 4: 23.5, Phase 5: 16.5; 69 months in all). Inside a phase, each step carries the weight shown, which is its share of the phase's effort. A step counts only when it is done: work in progress counts as 0 until it is on `main` with its conformance tests passing, so the figures never run ahead of the code.
 
-**Overall: about 10%** (6.8 of 69 months of estimated work).
+**Overall: about 13%** (8.7 of 69 months of estimated work).
 
 ### Phase 0. Foundation: 100%
 
@@ -51,7 +51,7 @@ Status of `main` on 2026-12-06, read from the compiler's code, its conformance t
 | ✅ | Lexer and parser for the whole grammar; every example in the specification parses | 30% |
 | ✅ | "Hello world" through Cranelift on every native target | 20% |
 
-### Phase 1. Core language: 48%
+### Phase 1. Core language: 64%
 
 | | Step | Weight |
 |---|---|---|
@@ -59,7 +59,7 @@ Status of `main` on 2026-12-06, read from the compiler's code, its conformance t
 | ✅ | 2. Debug information (DWARF, and CodeView with PDB on Windows), stack traces, the debug adapter | 8% |
 | ✅ | 3. Enums, `match` with exhaustiveness, nullable types, `Result` and `?`, generics, traits with static and dynamic dispatch, the prelude and `Error` | 14% |
 | ✅ | 4. Reference counting with moves; strings, `List`, `Map` and `Set`; weak references; the cycle collector | 14% |
-| 🔄 | 5. Runtime: fibers, scheduler, I/O, `async`/`await`, channels, `shared class` | 16% |
+| ✅ | 5. Runtime: fibers, scheduler, I/O, `async`/`await`, channels, `shared class` | 16% |
 | ⬜ | 6. Packages, imports, the manifest, `dovy test`, `dovy fmt` | 10% |
 | ⬜ | 7. Annotations, compile-time evaluation and reflection; `@Derive`, `@Data`, `@Builder` | 10% |
 | ⬜ | 8. C interop | 6% |
