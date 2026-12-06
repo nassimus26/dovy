@@ -244,3 +244,7 @@ Dovy is licensed under either of
 at your option. The copyright and licence notices, and the [NOTICE](NOTICE) file for the Apache licence, must be kept as those licences require.
 
 Unless you state otherwise, any contribution you submit is licensed as above, without any additional terms.
+
+<p align="center">
+  <img alt="Dovy app icon" src="assets/logo/dovy-app-icon-gradient-512.png" width="128">
+</p>
