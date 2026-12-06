@@ -576,6 +576,10 @@ pub enum RuntimeFn {
 /// The bytes of a `shared class` instance's lock, before its fields.
 pub const MONITOR: u32 = 32;
 
+/// The bit of a block's count word saying that its counts change
+/// atomically: blocks that fibers on other threads may hold.
+pub const ATOMIC: i64 = 1 << 59;
+
 impl RuntimeFn {
     pub fn symbol(self) -> &'static str {
         match self {

@@ -89,6 +89,24 @@ mod imp {
         !unsafe { getenv(name.as_ptr().cast()) }.is_null()
     }
 
+    /// The value of the environment variable `name` (with a final NUL).
+    pub fn env_value(name: &[u8]) -> Option<&'static [u8]> {
+        // SAFETY: `name` ends with a NUL byte; the value is a C string
+        // that stays while the environment is not changed, which the
+        // runtime never does.
+        unsafe {
+            let p = getenv(name.as_ptr().cast());
+            if p.is_null() {
+                return None;
+            }
+            let mut n = 0;
+            while *p.add(n) != 0 {
+                n += 1;
+            }
+            Some(core::slice::from_raw_parts(p.cast(), n))
+        }
+    }
+
     // Fiber stacks and time (chapter 11.1).
 
     unsafe extern "C" {
@@ -96,7 +114,6 @@ mod imp {
         fn munmap(addr: *mut c_void, len: usize) -> c_int;
         fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
         fn clock_gettime(clock: c_int, ts: *mut Timespec) -> c_int;
-        fn nanosleep(req: *const Timespec, rem: *mut Timespec) -> c_int;
     }
 
     #[repr(C)]
@@ -145,11 +162,149 @@ mod imp {
         ts.sec as u64 * 1_000_000_000 + ts.nsec as u64
     }
 
-    pub fn sleep(nanos: u64) {
-        let ts = Timespec { sec: (nanos / 1_000_000_000) as i64, nsec: (nanos % 1_000_000_000) as i64 };
-        // SAFETY: both pointers are valid; an interrupted sleep ends early,
-        // which the scheduler tolerates.
-        unsafe { nanosleep(&ts, core::ptr::null_mut()) };
+
+    // Threads, locks and thread-local data, for the scheduler.
+
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    type Key = core::ffi::c_ulong;
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    type Key = core::ffi::c_uint;
+
+    unsafe extern "C" {
+        fn pthread_create(
+            t: *mut usize,
+            attr: *const c_void,
+            f: extern "C" fn(*mut c_void) -> *mut c_void,
+            arg: *mut c_void,
+        ) -> c_int;
+        fn pthread_detach(t: usize) -> c_int;
+        fn pthread_mutex_init(m: *mut c_void, attr: *const c_void) -> c_int;
+        fn pthread_mutex_lock(m: *mut c_void) -> c_int;
+        fn pthread_mutex_unlock(m: *mut c_void) -> c_int;
+        fn pthread_cond_init(c: *mut c_void, attr: *const c_void) -> c_int;
+        fn pthread_cond_wait(c: *mut c_void, m: *mut c_void) -> c_int;
+        fn pthread_cond_timedwait(c: *mut c_void, m: *mut c_void, abstime: *const Timespec) -> c_int;
+        fn pthread_cond_signal(c: *mut c_void) -> c_int;
+        fn pthread_key_create(key: *mut Key, dtor: *const c_void) -> c_int;
+        fn pthread_getspecific(key: Key) -> *mut c_void;
+        fn pthread_setspecific(key: Key, v: *const c_void) -> c_int;
+        fn sysconf(name: c_int) -> core::ffi::c_long;
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    const SC_NPROCESSORS_ONLN: c_int = 58;
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    const SC_NPROCESSORS_ONLN: c_int = 84;
+    const CLOCK_REALTIME: c_int = 0;
+    /// Enough for a `pthread_mutex_t` or `pthread_cond_t` on every target.
+    const SYNC_BYTES: usize = 64;
+
+    pub fn cpu_count() -> usize {
+        // SAFETY: always safe to call.
+        (unsafe { sysconf(SC_NPROCESSORS_ONLN) }).max(1) as usize
+    }
+
+    pub fn lock_new() -> *mut u8 {
+        let m = alloc(SYNC_BYTES);
+        // SAFETY: `m` is fresh memory large enough for a mutex.
+        unsafe { pthread_mutex_init(m.cast(), core::ptr::null()) };
+        m
+    }
+
+    /// # Safety
+    /// `m` must come from `lock_new`.
+    pub unsafe fn lock(m: *mut u8) {
+        // SAFETY: guaranteed by the caller.
+        unsafe { pthread_mutex_lock(m.cast()) };
+    }
+
+    /// # Safety
+    /// `m` must be held by this thread.
+    pub unsafe fn unlock(m: *mut u8) {
+        // SAFETY: guaranteed by the caller.
+        unsafe { pthread_mutex_unlock(m.cast()) };
+    }
+
+    pub fn cond_new() -> *mut u8 {
+        let c = alloc(SYNC_BYTES);
+        // SAFETY: `c` is fresh memory large enough for a condition.
+        unsafe { pthread_cond_init(c.cast(), core::ptr::null()) };
+        c
+    }
+
+    /// Wait until signalled, at most `nanos` when given, with `m` released
+    /// meanwhile.
+    ///
+    /// # Safety
+    /// `c` must come from `cond_new`, and `m` be held by this thread.
+    pub unsafe fn cond_wait(c: *mut u8, m: *mut u8, nanos: Option<u64>) {
+        // SAFETY: guaranteed by the caller.
+        unsafe {
+            match nanos {
+                None => {
+                    pthread_cond_wait(c.cast(), m.cast());
+                }
+                Some(n) => {
+                    let mut ts = Timespec { sec: 0, nsec: 0 };
+                    clock_gettime(CLOCK_REALTIME, &mut ts);
+                    let total = ts.nsec as u64 + n % 1_000_000_000;
+                    ts.sec += (n / 1_000_000_000 + total / 1_000_000_000) as i64;
+                    ts.nsec = (total % 1_000_000_000) as i64;
+                    pthread_cond_timedwait(c.cast(), m.cast(), &ts);
+                }
+            }
+        }
+    }
+
+    /// # Safety
+    /// `c` must come from `cond_new`.
+    pub unsafe fn cond_signal(c: *mut u8) {
+        // SAFETY: guaranteed by the caller.
+        unsafe { pthread_cond_signal(c.cast()) };
+    }
+
+    extern "C" fn thread_main(arg: *mut c_void) -> *mut c_void {
+        // SAFETY: `arg` is the pair `thread_spawn` made.
+        unsafe {
+            let pair = arg.cast::<(fn(*mut u8), *mut u8)>();
+            let (f, a) = pair.read();
+            dealloc(pair.cast());
+            f(a);
+        }
+        core::ptr::null_mut()
+    }
+
+    /// Start a thread running `f(arg)`.
+    pub fn thread_spawn(f: fn(*mut u8), arg: *mut u8) -> bool {
+        let pair = alloc(core::mem::size_of::<(fn(*mut u8), *mut u8)>()).cast::<(fn(*mut u8), *mut u8)>();
+        let mut t = 0usize;
+        // SAFETY: `pair` is fresh memory for the pair; the thread frees it.
+        unsafe {
+            pair.write((f, arg));
+            if pthread_create(&mut t, core::ptr::null(), thread_main, pair.cast()) != 0 {
+                dealloc(pair.cast());
+                return false;
+            }
+            pthread_detach(t);
+        }
+        true
+    }
+
+    pub fn tls_new() -> usize {
+        let mut k: Key = 0;
+        // SAFETY: `k` is writable.
+        unsafe { pthread_key_create(&mut k, core::ptr::null()) };
+        k as usize
+    }
+
+    pub fn tls_get(key: usize) -> *mut u8 {
+        // SAFETY: `key` came from `tls_new`.
+        unsafe { pthread_getspecific(key as Key).cast() }
+    }
+
+    pub fn tls_set(key: usize, v: *mut u8) {
+        // SAFETY: `key` came from `tls_new`.
+        unsafe { pthread_setspecific(key as Key, v.cast()) };
     }
 }
 
@@ -240,6 +395,24 @@ mod imp {
         !unsafe { getenv(name.as_ptr().cast()) }.is_null()
     }
 
+    /// The value of the environment variable `name` (with a final NUL).
+    pub fn env_value(name: &[u8]) -> Option<&'static [u8]> {
+        // SAFETY: `name` ends with a NUL byte; the value is a C string
+        // that stays while the environment is not changed, which the
+        // runtime never does.
+        unsafe {
+            let p = getenv(name.as_ptr().cast());
+            if p.is_null() {
+                return None;
+            }
+            let mut n = 0;
+            while *p.add(n) != 0 {
+                n += 1;
+            }
+            Some(core::slice::from_raw_parts(p.cast(), n))
+        }
+    }
+
     // Fiber stacks and time (chapter 11.1).
 
     unsafe extern "system" {
@@ -248,7 +421,6 @@ mod imp {
         fn VirtualProtect(addr: *mut c_void, size: usize, protect: u32, old: *mut u32) -> i32;
         fn QueryPerformanceCounter(count: *mut i64) -> i32;
         fn QueryPerformanceFrequency(freq: *mut i64) -> i32;
-        fn Sleep(ms: u32);
     }
 
     const MEM_COMMIT_RESERVE: u32 = 0x3000;
@@ -287,9 +459,120 @@ mod imp {
         (c as u128 * 1_000_000_000 / f.max(1) as u128) as u64
     }
 
-    pub fn sleep(nanos: u64) {
+
+    // Threads, locks and thread-local data, for the scheduler.
+
+    unsafe extern "system" {
+        fn AcquireSRWLockExclusive(lock: *mut c_void);
+        fn ReleaseSRWLockExclusive(lock: *mut c_void);
+        fn SleepConditionVariableSRW(cv: *mut c_void, lock: *mut c_void, ms: u32, flags: u32) -> i32;
+        fn WakeConditionVariable(cv: *mut c_void);
+        fn CreateThread(
+            attr: *const c_void,
+            stack: usize,
+            f: extern "system" fn(*mut c_void) -> u32,
+            arg: *mut c_void,
+            flags: u32,
+            id: *mut u32,
+        ) -> Handle;
+        fn CloseHandle(h: Handle) -> i32;
+        fn TlsAlloc() -> u32;
+        fn TlsGetValue(index: u32) -> *mut c_void;
+        fn TlsSetValue(index: u32, v: *mut c_void) -> i32;
+        fn GetSystemInfo(info: *mut u8);
+    }
+
+    const INFINITE: u32 = 0xFFFF_FFFF;
+
+    pub fn cpu_count() -> usize {
+        // SYSTEM_INFO: 48 bytes on 64-bit targets, the processor count at 32.
+        let mut info = [0u8; 64];
+        // SAFETY: `info` is larger than a SYSTEM_INFO.
+        unsafe { GetSystemInfo(info.as_mut_ptr()) };
+        (u32::from_le_bytes([info[32], info[33], info[34], info[35]]) as usize).max(1)
+    }
+
+    /// An SRW lock: one zeroed pointer.
+    pub fn lock_new() -> *mut u8 {
+        let m = alloc(8);
+        // SAFETY: fresh memory for one pointer.
+        unsafe { m.cast::<usize>().write(0) };
+        m
+    }
+
+    /// # Safety
+    /// `m` must come from `lock_new`.
+    pub unsafe fn lock(m: *mut u8) {
+        // SAFETY: guaranteed by the caller.
+        unsafe { AcquireSRWLockExclusive(m.cast()) };
+    }
+
+    /// # Safety
+    /// `m` must be held by this thread.
+    pub unsafe fn unlock(m: *mut u8) {
+        // SAFETY: guaranteed by the caller.
+        unsafe { ReleaseSRWLockExclusive(m.cast()) };
+    }
+
+    pub fn cond_new() -> *mut u8 {
+        lock_new()
+    }
+
+    /// # Safety
+    /// `c` must come from `cond_new`, and `m` be held by this thread.
+    pub unsafe fn cond_wait(c: *mut u8, m: *mut u8, nanos: Option<u64>) {
+        let ms = nanos.map_or(INFINITE, |n| n.div_ceil(1_000_000).min(INFINITE as u64 - 1) as u32);
+        // SAFETY: guaranteed by the caller.
+        unsafe { SleepConditionVariableSRW(c.cast(), m.cast(), ms, 0) };
+    }
+
+    /// # Safety
+    /// `c` must come from `cond_new`.
+    pub unsafe fn cond_signal(c: *mut u8) {
+        // SAFETY: guaranteed by the caller.
+        unsafe { WakeConditionVariable(c.cast()) };
+    }
+
+    extern "system" fn thread_main(arg: *mut c_void) -> u32 {
+        // SAFETY: `arg` is the pair `thread_spawn` made.
+        unsafe {
+            let pair = arg.cast::<(fn(*mut u8), *mut u8)>();
+            let (f, a) = pair.read();
+            dealloc(pair.cast());
+            f(a);
+        }
+        0
+    }
+
+    /// Start a thread running `f(arg)`.
+    pub fn thread_spawn(f: fn(*mut u8), arg: *mut u8) -> bool {
+        let pair = alloc(core::mem::size_of::<(fn(*mut u8), *mut u8)>()).cast::<(fn(*mut u8), *mut u8)>();
+        // SAFETY: `pair` is fresh memory for the pair; the thread frees it.
+        unsafe {
+            pair.write((f, arg));
+            let h = CreateThread(core::ptr::null(), 0, thread_main, pair.cast(), 0, core::ptr::null_mut());
+            if h.is_null() {
+                dealloc(pair.cast());
+                return false;
+            }
+            CloseHandle(h);
+        }
+        true
+    }
+
+    pub fn tls_new() -> usize {
         // SAFETY: always safe to call.
-        unsafe { Sleep(nanos.div_ceil(1_000_000).min(u32::MAX as u64) as u32) };
+        unsafe { TlsAlloc() as usize }
+    }
+
+    pub fn tls_get(key: usize) -> *mut u8 {
+        // SAFETY: `key` came from `tls_new`.
+        unsafe { TlsGetValue(key as u32).cast() }
+    }
+
+    pub fn tls_set(key: usize, v: *mut u8) {
+        // SAFETY: `key` came from `tls_new`.
+        unsafe { TlsSetValue(key as u32, v.cast()) };
     }
 }
 
