@@ -3,11 +3,11 @@
 
 // Fibers: `async` starts one, `await` waits for its result, `sleep` parks
 // the current fiber so the others run. A task belongs to its block, which
-// waits for it before it ends.
+// waits for it before it ends. Fibers run on several threads, so only the
+// main fiber prints, except at the end, after which nothing else does.
 
 fun slowSquare(x: Int, delay: Duration): Int {
     sleep(delay)
-    print("square of $x ready")
     return x * x
 }
 
@@ -16,6 +16,7 @@ fun main() {
     let b = async { slowSquare(4, 10ms) }
     print("started")
     print(await a + await b)
+    print("both squares ready")
 
     let name = "fiber"
     let greeting = async { "hello, " + name }
@@ -23,7 +24,7 @@ fun main() {
 
     // Not awaited: the block still waits for it.
     async {
-        sleep(5ms)
+        sleep(50ms)
         print("background done")
     }
     print("end of main")
