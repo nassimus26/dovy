@@ -51,7 +51,7 @@ None of the code in this specification has been compiled: there is no compiler y
 | 17 | [Standard library](spec/17-standard-library.md) | Modules, collections, strings, web, SQL, time, logging |
 | 18 | [Tooling](spec/18-tooling.md) | The `dovy` command, diagnostics, formatter, lints, editor support, documentation |
 | 19 | [Testing](spec/19-testing.md) | `test`, `assert`, mocks, property tests, benchmarks, coverage |
-| 20 | [Debugging and observability](spec/20-debugging.md) | Debugger, fibers, stack traces, runtime inspection |
+| 20 | [Debugging and observability](spec/20-debugging.md) | Debugger, fibers, stack traces, runtime inspection, profiling and the flight recorder |
 | 24 | [Built-in conveniences](spec/24-conveniences.md) | Validation, serialization, configuration, dependency injection, HTTP controllers and clients, checked SQL, caching, scheduling, resilience, events |
 | 28 | [Collections and streams](spec/28-collections-and-streams.md) | Collection types and their costs, copy-on-write, persistent and thread-safe collections, fused pipelines, lazy, concurrent, push-based, parallel and I/O streams |
 
