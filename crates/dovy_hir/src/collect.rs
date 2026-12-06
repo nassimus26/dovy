@@ -829,7 +829,12 @@ fn type_params(cx: &mut Cx, file: usize, decl: &SyntaxNode) -> Vec<ParamId> {
             cx.error(file, range, format!("there are two type parameters named `{name}`"), None);
             continue;
         }
-        if Ty::primitive(&name).is_some() || cx.items.contains_key(&name) {
+        // A type private to another file is not seen here, and the prelude
+        // sees none of the package's.
+        let visible = cx.items.contains_key(&name)
+            && cx.private_items.get(&name).is_none_or(|&f| f == file)
+            && file != cx.hir.prelude_file;
+        if Ty::primitive(&name).is_some() || visible {
             cx.error(file, range, format!("`{name}` already names a type; give the type parameter another name"), None);
         }
         let id = ParamId(cx.hir.params.len() as u32);
