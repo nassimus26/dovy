@@ -64,7 +64,7 @@ Every foundation is **Locked**. Those that were Proposed were settled on their r
 
 | # | Decision | Choice | Alternatives considered | Why | Status |
 |---|---|---|---|---|---|
-| F30 | Metaprogramming | Compile-time evaluation, compile-time reflection and annotations. No runtime reflection, no syntax macros | Runtime reflection; macros (Rust, Lisp) | Checked at build time, free at run time, and readable. Runtime reflection is what makes ahead-of-time compilation of reflection-based frameworks hard | Locked |
+| F30 | Metaprogramming | Compile-time evaluation, compile-time reflection and annotations. Runtime reflection only for types that opt in with `@Derive(Reflect)`, from tables generated at build time; no syntax macros | Runtime reflection; macros (Rust, Lisp) | Checked at build time, free at run time, and readable. Runtime reflection is what makes ahead-of-time compilation of reflection-based frameworks hard | Locked |
 | F31 | Modules | A directory is a package; everything is private (to its type, or its file) by default, `internal` opens it to the package and `pub` exports it; no cycles between packages | Package-level by default; public by default | Exposure is always a written decision, every unmarked declaration has its users in one place, and library APIs are explicit | Locked |
 | F32 | Language evolution | Editions: each package declares the language version it is written in, and editions interoperate | Never break anything; break freely | Mistakes can be corrected without stranding existing code | Locked |
 | F33 | Standard library | Batteries included for services: HTTP, JSON, SQL, logging, testing, concurrency | A minimal core with everything else third-party | A new language has no ecosystem; migrated services must run on day one | Locked |
@@ -93,7 +93,7 @@ Every foundation is **Locked**. Those that were Proposed were settled on their r
 Several properties are consequences, not separate choices:
 
 - **No "write once, run anywhere" binary** (from F1). Cross-compilation and WebAssembly replace it.
-- **No runtime class loading or reflection** (from F1, F30). Plugins are dynamic libraries or WebAssembly components.
+- **No runtime class loading, and no implicit reflection** (from F1, F30). Plugins are dynamic libraries or WebAssembly components; a type is inspectable at run time only if it derives `Reflect`.
 - **Frameworks built on reflection cannot be migrated line by line** (from F30). They are mapped to compile-time equivalents.
 - **Binary packages are not distributed** (from F5, F7). Packages are source.
 - **Peak throughput on long-running, highly dynamic code may trail a warmed-up JIT** (from F1). Profile-guided optimization narrows the gap; the benchmarks must report it.
