@@ -57,6 +57,9 @@ pub fn lower(
         managed_tys: HashMap::new(),
         drops: HashMap::new(),
         retains: HashMap::new(),
+        traces: HashMap::new(),
+        infos: HashMap::new(),
+        cyclic: HashMap::new(),
     };
     for (id, def) in hir.adts.iter().enumerate() {
         if def.generics.is_empty() {
@@ -74,6 +77,7 @@ pub fn lower(
             Work::Hir(f, targs) => FnLower::lower(&mut l, f, &targs, package),
             Work::Drop(ty) => l.drop_glue(ty, id, package),
             Work::RetainElems(ty) => l.retain_elems_glue(ty, id, package),
+            Work::Trace(ty) => l.trace_glue(ty, id, package),
         };
         l.program.functions.push(func);
     }
@@ -102,6 +106,8 @@ enum Work {
     Drop(Ty),
     /// What retains the elements of a copied block of this list type.
     RetainElems(Ty),
+    /// What visits the blocks a heap block holding this type references.
+    Trace(Ty),
 }
 
 struct Lower<'a> {
@@ -126,6 +132,11 @@ struct Lower<'a> {
     drops: HashMap<Ty, Option<FuncId>>,
     /// The function retaining the elements of each list type.
     retains: HashMap<Ty, Option<FuncId>>,
+    traces: HashMap<Ty, Option<FuncId>>,
+    /// The type information of each type stored in a heap block.
+    infos: HashMap<Ty, Option<crate::TypeInfoId>>,
+    /// Whether each class can be part of a cycle.
+    cyclic: HashMap<Ty, bool>,
     locate: &'a dyn Fn(hir::Span) -> Loc,
     /// The layout of a trait type: the data's address, then the method
     /// table's.
@@ -1293,11 +1304,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
     fn header(&mut self, obj: Place, ty: Ty) {
         let one = self.int(1, MTy::I64);
         self.assign(obj.field(0, MTy::I64), Rvalue::Use(one));
-        let drop = match self.l.drop_fn(ty) {
-            Some(f) => Operand::Const(Const::FuncAddr(f)),
+        let info = match self.l.type_info(ty) {
+            Some(i) => Operand::Const(Const::TypeInfo(i)),
             None => self.int(0, MTy::Ptr),
         };
-        self.assign(obj.field(8, MTy::Ptr), Rvalue::Use(drop));
+        self.assign(obj.field(8, MTy::Ptr), Rvalue::Use(info));
     }
 
     fn arg(&mut self, v: Val, mty: MTy) -> Operand {

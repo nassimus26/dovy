@@ -48,6 +48,21 @@ pub struct VTable {
     pub funcs: Vec<FuncId>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TypeInfoId(pub u32);
+
+/// What the runtime knows of the type of a heap block, which the block's
+/// header points to: how to release its contents, how to visit the blocks
+/// it references (for the cycle collector), and whether it can be part of
+/// a cycle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeInfo {
+    pub name: String,
+    pub drop: Option<FuncId>,
+    pub trace: Option<FuncId>,
+    pub cyclic: bool,
+}
+
 /// The words before the first method in a method table: the type's
 /// number and the data's offset in its block.
 pub const VTABLE_HEADER_WORDS: u32 = 2;
@@ -91,6 +106,7 @@ pub struct Program {
     pub data: Vec<Vec<u8>>,
     pub layouts: Vec<Layout>,
     pub vtables: Vec<VTable>,
+    pub type_infos: Vec<TypeInfo>,
     /// The enum tags the debug information names.
     pub tags: Vec<TagNames>,
     /// The function `fun main` lowers to; the backend emits `dovy_entry`,
@@ -123,6 +139,7 @@ impl Program {
             data: Vec::new(),
             layouts: vec![s],
             vtables: Vec::new(),
+            type_infos: Vec::new(),
             tags: Vec::new(),
             entry: None,
             ptr_bytes,
@@ -357,6 +374,8 @@ pub enum Const {
     VTable(VTableId),
     /// The address of a function.
     FuncAddr(FuncId),
+    /// The address of a type's information, for a block header.
+    TypeInfo(TypeInfoId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -644,6 +663,7 @@ impl fmt::Display for Operand {
             Operand::Const(Const::DataAt(d, o)) => write!(f, "&d{}+{o}", d.0),
             Operand::Const(Const::VTable(v)) => write!(f, "&vtable{}", v.0),
             Operand::Const(Const::FuncAddr(id)) => write!(f, "&f{}", id.0),
+            Operand::Const(Const::TypeInfo(id)) => write!(f, "&typeinfo{}", id.0),
         }
     }
 }

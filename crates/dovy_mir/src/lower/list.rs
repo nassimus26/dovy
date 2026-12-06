@@ -255,9 +255,11 @@ impl FnLower<'_, '_> {
         };
         let retain = self.l.retain_elems_fn(lt);
         let retain = addr_of(self, retain);
-        let drop = self.l.drop_fn(lt);
-        let drop = addr_of(self, drop);
-        let args = vec![slot, self.int(i64::from(size), MTy::Ptr), self.int(extra, MTy::Ptr), retain, drop];
+        let info = match self.l.type_info(lt) {
+            Some(i) => Operand::Const(Const::TypeInfo(i)),
+            None => self.int(0, MTy::Ptr),
+        };
+        let args = vec![slot, self.int(i64::from(size), MTy::Ptr), self.int(extra, MTy::Ptr), retain, info];
         self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::ListReserve), args });
     }
 
