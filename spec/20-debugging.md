@@ -24,7 +24,7 @@ Debugging support from the first release is a **Locked** requirement. The detail
 | Readable values | Strings, collections, enums, nullable types, `Result`, `Decimal`, dates and tensors shown as values, not as raw memory |
 | Call stack | Per fiber; see 20.3 |
 | Generated code | Step into what `@Derive` and wrapping annotations produced, shown as source |
-| Migrated code | Show and step through the original Java, Python or PHP lines |
+| Migrated code | Show and step through the original Java, Python, PHP or Rust lines |
 | Foreign code | Step from Dovy into C, and see Python frames in a mixed stack |
 
 ## 20.3 Fibers in the debugger

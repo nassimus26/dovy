@@ -182,6 +182,10 @@ A service is declared in a few lines ([a taste](#a-taste)), and the runtime unde
 - Routes, JSON and SQL compiled at build time, with no reflection.
 - Startup under 10 ms, and memory measured in megabytes, not gigabytes.
 
+### Your existing code
+
+The best language is worth little if moving to it means a rewrite. `dovy migrate` translates whole projects from **Java, Python, PHP and Rust**, runs their own test suites against the result, and keeps only what passes. Each source gains something different: memory, startup and the end of collector pauses from Java; 10x to 100x speed from Python; speed and types from PHP; and from Rust, the same performance in code that is shorter, builds faster and is easier for a whole team to change ([chapter 16](spec/16-migration.md)).
+
 ### Targets
 
 Nothing has been measured yet; these are the gates every release must pass.
@@ -208,7 +212,7 @@ Nothing has been measured yet; these are the gates every release must pass.
 - **Native AI and numerics.** Portable `Simd<T, N>` vectors from the first release; `Tensor` on CPU and GPU with fusion; `@Kernel` functions compiled for CUDA, ROCm, Metal, Vulkan and WebGPU; `@Differentiable` for gradients; direct bindings to cuBLAS, cuDNN, Metal Performance Shaders and the other vendor libraries.
 - **Compile-time code** instead of runtime reflection or macros: annotations, compile-time reflection and `@Derive`.
 - **Interoperability** with C, C++, Rust, Python and Java libraries, with the C ABI as the hub.
-- **Migration** from Java first, then Python, then PHP.
+- **Migration** from Java first, then Python, then PHP and Rust.
 - **Single or modular builds.** One static executable by default; any dependency can instead be a dynamic library, loaded at startup or lazily on first call, changed with one line in `dovy.toml`; plugins with stable, versioned interfaces ([23.9](spec/23-targets-and-execution.md#239-libraries-dynamic-linking-and-plugins)).
 - **Collections and streams.** Value collections with guaranteed costs, persistent and concurrent variants, pipelines fused into single loops, and one `Seq` type for lazy, asynchronous, parallel, push-based and I/O streams with backpressure ([chapter 28](spec/28-collections-and-streams.md)).
 - **Dependencies from GitHub**, by URL and version tag, locked by commit and checksum, with vendoring and offline builds; C, C++, Python, Java, Rust and npm libraries fetched from their own ecosystems through the same `dovy.toml` ([chapter 12](spec/12-modules-and-packages.md#124-dependencies-versions-and-resolution)).
@@ -236,8 +240,8 @@ Effort in months of full-time work, for one developer working with Claude (solo)
 | 2. Services | 7 to 10 months | 3.5 to 4.5 months | A real web service in one binary at its performance targets, with release builds, SIMD and the built-in conveniences |
 | 3. Migration demo | 6 to 9 months | 3 to 4 months | A real service migrated automatically, its tests passing, benchmarks published |
 | 4. Usable 0.x | 20 to 27 months | 10 to 13.5 months | WebAssembly, native tensors, GPU kernels on CUDA and Metal, package registry, second migration source, outside users |
-| 5. 1.0 | 12 to 17 months | 6 to 8.5 months | Automatic differentiation and training, every GPU backend, stability guarantee, complete conformance suite, long-term support |
-| **Total to 1.0** | **about 4.75 to 6.5 years** | **about 2.25 to 3.25 years** | |
+| 5. 1.0 | 14 to 19 months | 7 to 9.5 months | Automatic differentiation and training, every GPU backend, migration from PHP and Rust, stability guarantee, complete conformance suite, long-term support |
+| **Total to 1.0** | **about 4.75 to 6.75 years** | **about 2.5 to 3.25 years** | |
 
 ## Implementation
 

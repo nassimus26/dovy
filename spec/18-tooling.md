@@ -29,7 +29,7 @@ One tool for everything is **Locked**. The details are **Locked** as well.
 | `dovy fetch` / `vendor` | Download locked dependencies; copy them into `vendor/` for offline builds |
 | `dovy audit` | Check dependencies against known vulnerabilities |
 | `dovy release` | Check the public API and create the version tag; publishing to a registry is added when one exists |
-| `dovy migrate` | Translate a Java, Python or PHP project; [chapter 16](16-migration.md) |
+| `dovy migrate` | Translate a Java, Python, PHP or Rust project; [chapter 16](16-migration.md) |
 | `dovy bind` | Generate bindings for a C, C++ or Rust library; [chapter 15](15-interop.md) |
 | `dovy profile` | Run under the CPU or memory profiler |
 | `dovy lsp` / `dovy dap` | Language server and debug adapter, started by editors |
@@ -87,7 +87,7 @@ A lint is silenced with `@Suppress("name")` on a declaration, or configured for 
 | Editing | Rename, extract function or variable, inline, change signature, convert `class` to `value` |
 | Diagnostics | Errors and lints as you type, with quick fixes |
 | Generated code | Show what `@Derive` and other annotations produced |
-| Migration | Show the original Java, Python or PHP for a migrated declaration |
+| Migration | Show the original Java, Python, PHP or Rust for a migrated declaration |
 
 The language server uses the same incremental queries as the compiler, so it never disagrees with a build.
 

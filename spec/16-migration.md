@@ -1,4 +1,4 @@
-# 16. Migration from Java, Python and PHP
+# 16. Migration from Java, Python, PHP and Rust
 
 [Back to the index](../SPEC.md)
 
@@ -14,8 +14,8 @@ After migration the project's own tests pass, the program behaves the same, and 
 
 ## 16.2 Pipeline
 
-1. **Parse with the source language's own front end**, to get a fully resolved, typed tree: the JDK compiler API for Java, the `ast` module plus a type checker for Python, a PHP parser plus a static analyser for PHP.
-2. **Profile.** For Python and PHP, run the project's tests under a tracer and record the types actually seen at every function and field.
+1. **Parse with the source language's own front end**, to get a fully resolved, typed tree: the JDK compiler API for Java, the `ast` module plus a type checker for Python, a PHP parser plus a static analyser for PHP, and the Rust compiler's own front end for Rust, after macro expansion and type inference.
+2. **Profile.** For Python and PHP (Java and Rust are fully typed and need no profiling), run the project's tests under a tracer and record the types actually seen at every function and field.
 3. **Analyse.** See 16.3.
 4. **Translate by rule.** A deterministic translator emits Dovy for every construct it has a rule for, with a source map to the original lines.
 5. **Fill the gaps with an LLM**, only for constructs with no rule, and only inside the verification loop.
@@ -53,6 +53,8 @@ Migrated code must keep its exact behaviour. Where a native Dovy construct behav
 | Python multiple inheritance | `compat.py` objects | Traits where the bases have no state |
 | PHP arrays (ordered map and list at once) | `compat.php.Array` | `List<T>` or `Map<K, V>` |
 | PHP loose comparison (`==`) | `compat.php.looseEq` | `==` where the types are known |
+| Rust types with `Drop`, whose drop point is observable | A `use` binding that closes at the same point as in Rust | A plain binding where the drop has no observable effect |
+| Rust release-mode wrapping arithmetic | `wrappingAdd` and the like | Checked arithmetic where the range is proven, which is what Rust's debug builds already check |
 
 `dovy migrate --refine` can be run repeatedly. Each run replaces more compatibility forms with native ones, verifies again, and updates the percentage in the report.
 
@@ -92,10 +94,42 @@ Migrated code must keep its exact behaviour. Where a native Dovy construct behav
 
 PHP follows the Java mapping for classes, interfaces and visibility, and the Python mapping for dynamic typing.
 
+| Rust | Dovy |
+|---|---|
+| `struct` that is `Copy` or `Clone` with no interior mutability | `value` |
+| `struct` shared through `Rc<T>`, or with `RefCell` and `Cell` | `class` |
+| `Arc<Mutex<T>>`, `Arc<RwLock<T>>` | `shared class`, or `Mutex<T>` and `RwLock<T>` from `sync` |
+| `Box<T>` | The value inline, or a `class` for recursive types |
+| `&T` | A plain parameter; borrowing is inferred ([chapter 10](10-memory.md)) |
+| `&mut T` | `inout` parameter, or `mut fun` on a value |
+| Lifetimes | Removed; reference counting with borrow inference makes them unnecessary |
+| `Drop` | `Closeable` |
+| `trait`, `impl Trait for T` | `trait`, `extend T : Trait` |
+| Associated types (`Iterator<Item = T>`) | Trait type parameters (`Iterator<T>`) |
+| `dyn Trait`, `impl Trait` | A trait used as a type; a generic parameter |
+| `enum`, `match`, `if let` | `enum`, `match`, `if let` patterns |
+| `Option<T>` | `T?` |
+| `Result<T, E>` and `?` | `Result<T, E>` and `?`, unchanged |
+| `panic!`, `catch_unwind` | `fail`, `catchFailure` |
+| Iterators and adapters | Fused pipelines and `Seq` ([chapter 28](28-collections-and-streams.md)) |
+| `Vec`, `VecDeque`, `HashMap`, `HashSet`, `BTreeMap`, `BinaryHeap` | `List`, `Deque`, `Map`, `Set`, `SortedMap`, `PriorityQueue` |
+| `String`, `&str`, slices | `String`, string and list slices |
+| `#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]` | Generated members of `value`, or `@Data` |
+| `#[derive(Serialize, Deserialize)]` | `@Derive(Json)` and the other formats |
+| `macro_rules!` and procedural macros | Expanded by the Rust front end, then translated; common macros map directly: `println!` and `format!` to `print` and interpolation, `vec!` to a list literal, `assert!` to `assert` |
+| `async fn`, `.await`, `tokio::spawn`, `select!` | Plain functions on fibers, `async` in a task scope, `select` over channels |
+| `unsafe`, raw pointers | `unsafe`, `Ptr<T>` |
+| `extern "C"`, `#[repr(C)]`, `#[no_mangle]` | `import c`, `@Layout(C)`, `@Export` |
+| `#[cfg(...)]` | `@When(...)` |
+| Modules and crates | Packages |
+| `Cargo.toml`, workspaces, features | `dovy.toml`, workspaces, features |
+| crates.io dependencies | A mapped Dovy package where one exists; otherwise kept through the Rust bridge of [chapter 15](15-interop.md#154-rust) as a `[rust-dependencies]` entry |
+| `build.rs` | `[c-dependencies]` ([12.11](12-modules-and-packages.md#1211-foreign-dependencies)) or compile-time code |
+
 ## 16.6 Libraries and frameworks
 
 - **Interop first.** Migrated code keeps calling its original libraries through the Python or Java bridge. It works immediately. It keeps the cost of that runtime, so the gain is limited to the application's own code.
-- **Framework mapping.** The most used frameworks are mapped to native Dovy libraries one at a time, in this order: Spring Boot (web, dependency injection, configuration), JPA and JDBC, Jackson, JUnit; FastAPI, Flask, Django, SQLAlchemy, pytest; then Laravel and Symfony.
+- **Framework mapping.** The most used frameworks are mapped to native Dovy libraries one at a time, in this order: Spring Boot (web, dependency injection, configuration), JPA and JDBC, Jackson, JUnit; FastAPI, Flask, Django, SQLAlchemy, pytest; then Laravel and Symfony; for Rust, serde, tokio, axum and actix-web, sqlx and Diesel, clap, thiserror and anyhow, tracing.
 - A mapped framework is a Dovy library with the same concepts, plus translation rules for its annotations, configuration and idioms. The native targets of these mappings are the built-in conveniences of [chapter 24](24-conveniences.md), and the annotation mapping is in [chapter 13](13-annotations-and-comptime.md#138-migration-mapping).
 
 ## 16.7 The report
@@ -123,7 +157,7 @@ The figures above illustrate the format. They are not measurements.
 
 ## 16.8 Source maps
 
-Every migrated declaration records the file and line it came from. Stack traces, the debugger and `dovy blame` can show the original Java, Python or PHP next to the Dovy code.
+Every migrated declaration records the file and line it came from. Stack traces, the debugger and `dovy blame` can show the original Java, Python, PHP or Rust next to the Dovy code.
 
 ## 16.9 Expected gains, to be proven in Phase 3
 
@@ -132,10 +166,11 @@ Every migrated declaration records the file and line it came from. Stack traces,
 | Python | 10x to 100x on CPU-bound code | 3x to 10x lower | Largest gain, hardest migration |
 | PHP | 3x to 20x | Lower | PHP 8 has a JIT; measure carefully |
 | Java | Modest | 2x to 5x lower | The gains are memory, startup and the absence of pauses. Compare against GraalVM Native Image as well |
+| Rust | Parity, within the 1.1x target of [chapter 27](27-performance.md) | Similar | The gains are code that is shorter and easier to change, faster dev builds and a smaller learning curve for the team. The report lists every place where reference counting was introduced and any loop that got slower |
 
 ## 16.10 Order
 
-Java first, because static types make translation reliable. Then Python, where the gains are largest. Then PHP ([Q9](open-questions.md)).
+Java first, because static types make translation reliable. Then Python, where the gains are largest. Then PHP ([Q9](open-questions.md)) and Rust, in the same phase. Rust is fully typed and memory-safe, so its translation is the most mechanical of the four: ownership already tells the analyses of 16.3 what is a value, what is shared and what is mutated.
 
 ## 16.11 The migration service
 

@@ -2,7 +2,7 @@
 
 Draft 0.3, 2026-12-06
 
-Dovy is a statically typed, compiled, general-purpose language. It aims to be as readable as Kotlin or Swift, to be the fastest practical language for AI, mathematics and web services with predictable memory use, to build fast, and to take existing Java, Python and PHP projects with it through automatic, verified migration.
+Dovy is a statically typed, compiled, general-purpose language. It aims to be as readable as Kotlin or Swift, to be the fastest practical language for AI, mathematics and web services with predictable memory use, to build fast, and to take existing Java, Python, PHP and Rust projects with it through automatic, verified migration.
 
 This file is the entry point. The specification is split into chapters under [`spec/`](spec/).
 
@@ -76,7 +76,7 @@ In priority order:
 3. **Runs everywhere that matters.** Native binaries for macOS, Linux and Windows, and WebAssembly for browsers and edge platforms, cross-compiled from any machine.
 4. **Fast builds.** A dev build after a one-function change should take under a second on a 100k-line project.
 5. **Debuggable from day one.** Breakpoints, stepping, value inspection and fiber-aware stack traces are part of the first release.
-6. **Automatic, verified migration** from Java, then Python, then PHP.
+6. **Automatic, verified migration** from Java, then Python, then PHP and Rust.
 7. **Easy bindings** to C, Python, Rust, Java and C++ libraries.
 8. **General purpose**, object-oriented and functional, with web services, mathematics and AI as the lead domains.
 

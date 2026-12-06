@@ -22,7 +22,7 @@ These estimates are made with the whole specification in view, including the nat
 | 2. Services | 7 to 10 months | 3.5 to 4.5 months | LLVM backend and release builds with PGO; portable `Simd`; the benchmark suite and its gates (chapter 27); `io_uring` I/O; standard library for services (chapter 17); built-in conveniences (chapter 24); Python interop; language server | The web service of the tour runs from one binary, starts in under 10 ms, and passes its tests in both build modes, and the scalar, numeric, SIMD and web targets of chapter 27 are met |
 | 3. Migration demo | 6 to 9 months | 3 to 4 months | `dovy migrate` for one source language on a real web service of 20,000 to 50,000 lines, with its framework mapped | The migrated service passes its original tests, and a benchmark of memory, startup and throughput against the original is published |
 | 4. Usable 0.x | 20 to 27 months | 10 to 13.5 months | WebAssembly targets (`wasm32-wasi`, `wasm32-web`); package registry; migration from the second source language; Rust and Java interop; native tensors with fusion and CPU linear algebra; the `gpu` package with `@Kernel` for CUDA and Metal and bindings to the vendor libraries; stable APIs; security review of the runtime and of `crypto` | Outside teams ship services on it, and the same package builds for every tier-1 target |
-| 5. 1.0 | 12 to 17 months | 6 to 8.5 months | `@Kernel` for Vulkan, WebGPU and ROCm; automatic differentiation and the `ml` package; GPU, training and inference targets met; migration from the third source language; C++ bindings; mobile library targets; complete conformance suite; documentation and a book; long-term-support release | The stability guarantee of chapter 26 begins |
+| 5. 1.0 | 14 to 19 months | 7 to 9.5 months | `@Kernel` for Vulkan, WebGPU and ROCm; automatic differentiation and the `ml` package; GPU, training and inference targets met; migration from the third and fourth source languages (PHP and Rust); C++ bindings; mobile library targets; complete conformance suite; documentation and a book; long-term-support release | The stability guarantee of chapter 26 begins |
 
 | Milestone | Solo | Team |
 |---|---|---|
@@ -30,7 +30,7 @@ These estimates are made with the whole specification in view, including the nat
 | A real web service on Dovy, at its performance targets | about 1.5 to 2 years | about 9 to 12 months |
 | Public migration demo | about 2 to 3 years | about 1 to 1.5 years |
 | Native tensors and GPU kernels | about 3.75 to 5 years | about 1.75 to 2.5 years |
-| 1.0 | about 4.75 to 6.5 years | about 2.25 to 3.25 years |
+| 1.0 | about 4.75 to 6.75 years | about 2.5 to 3.25 years |
 
 For comparison, the languages that reached a stable release in this space each took several years with teams larger than four. The solo estimate is realistic only because the scope is fixed by this specification and the work is ordered so that each phase ends in something usable.
 
