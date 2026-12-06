@@ -8,7 +8,7 @@ Everything in this chapter is **Locked**.
 
 Blocks, `if` and `match` produce values. Assignment, loops and declarations are statements and produce nothing.
 
-```dovy
+```kotlin dovy
 let fee = if premium then 0 else 5
 
 let size = {
@@ -78,7 +78,7 @@ Details are in [chapter 9](09-errors.md).
 
 ## 7.8 Ranges
 
-```dovy
+```kotlin dovy
 1..10          // 1 to 10 inclusive
 0..<n          // 0 to n-1
 (0..<100).step(10)
@@ -97,7 +97,7 @@ A range is a value of type `Range<T>`. It is iterable when `T` is an integer or 
 
 ## 7.10 Indexing and slicing
 
-```dovy
+```kotlin dovy
 list[0]                // fails if out of range
 list?[0]               // T?, null if out of range
 map["key"]             // V?, null if absent
@@ -112,7 +112,7 @@ On `List`, negative indices do not count from the end; `first`, `last`, `dropFir
 
 ## 7.11 Calls and member access
 
-```dovy
+```kotlin dovy
 connect("db", timeout = 2s)       // positional, then named
 Point(1, 2)                       // construction is a call
 list.map { it * 2 }               // trailing lambda
@@ -130,7 +130,7 @@ Arguments are evaluated left to right, in the order written.
 
 Assignment is a statement. `a = b = c` and `if (x = y)` do not compile.
 
-```dovy
+```kotlin dovy
 x = 1
 x += 1                      // and -= *= /= %= &= |= ^= <<= >>=
 name ??= "anonymous"

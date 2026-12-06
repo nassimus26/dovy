@@ -6,7 +6,7 @@ Everything in this chapter is **Locked**.
 
 ## 8.1 `if`
 
-```dovy
+```kotlin dovy
 if user.isAdmin {
     audit(user)
 } else if user.isGuest {
@@ -25,7 +25,7 @@ if name == null then return
 
 A condition may test and destructure with `is`. The bindings are in scope in the body:
 
-```dovy
+```kotlin dovy
 if response is Ok(body) {
     print(body)
 }
@@ -37,7 +37,7 @@ if shape is Circle and shape.radius > 10 {       // shape is narrowed to Circle
 
 ## 8.2 `match`
 
-```dovy
+```kotlin dovy
 let description = match shape {
     Circle(r) if r > 100 -> "huge circle"
     Circle(r)            -> "circle of radius $r"
@@ -54,7 +54,7 @@ let description = match shape {
 
 ### `match` without a subject
 
-```dovy
+```kotlin dovy
 let fee = match {
     total > 1000      -> 0
     customer.isMember -> 5
@@ -66,7 +66,7 @@ Each arm is a `Bool` condition, tried top to bottom. An `else` arm is required. 
 
 ### Patterns
 
-```dovy
+```kotlin dovy
 match value {
     0                       -> "zero"                      // literal
     1..9                    -> "one digit"                 // range
@@ -93,7 +93,7 @@ match value {
 
 Patterns are also used in `let`, in `for` and after `is`:
 
-```dovy
+```kotlin dovy
 let (q, r) = divmod(a, b)
 for (key, value) in map { ... }
 if event is KeyPress(key = Enter) { submit() }
@@ -101,7 +101,7 @@ if event is KeyPress(key = Enter) { submit() }
 
 ## 8.3 Loops
 
-```dovy
+```kotlin dovy
 for user in users { ... }
 for i in 0..<count { ... }
 for (i, user) in users.indexed() { ... }
@@ -124,7 +124,7 @@ while true {
 
 ### `break`, `continue` and labels
 
-```dovy
+```kotlin dovy
 search: for row in grid {
     for cell in row {
         if cell.isTarget {
@@ -144,7 +144,7 @@ search: for row in grid {
 
 ## 8.5 Scoped cleanup with `use`
 
-```dovy
+```kotlin dovy
 use file = File.open(path)?
 use lock = mutex.lock()
 ```
@@ -153,7 +153,7 @@ use lock = mutex.lock()
 
 ## 8.6 Sequences and `yield`
 
-```dovy
+```kotlin dovy
 fun fibonacci(): Seq<Int> = seq {
     var (a, b) = (0, 1)
     while true {
@@ -169,7 +169,7 @@ fibonacci().take(10).toList()
 
 A `seq` block may call functions that park, such as reading a socket or querying a database. The consumer's fiber parks with it, so a paged API or a stream of rows is an ordinary `Seq` read with `for`, with no separate asynchronous stream type:
 
-```dovy
+```kotlin dovy
 fun allCustomers(api: CrmApi) = seq {
     var page = api.customers(page = 1)?
     while true {

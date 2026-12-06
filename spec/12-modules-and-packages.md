@@ -31,7 +31,7 @@ Declarations may appear in any order within a file and within a package. There a
 
 ## 12.2 Imports
 
-```dovy
+```kotlin dovy
 import orders.Order                       // one name
 import orders.{Order, Invoice, price}     // several
 import storage.postgres as pg             // the package, under another name
@@ -124,7 +124,7 @@ A workspace builds several projects together with one lock file and one build ca
 
 ## 12.7 Features and conditional compilation
 
-```dovy
+```kotlin dovy
 @When(feature = "tracing")
 import metrics.trace
 

@@ -6,7 +6,7 @@ Everything in this chapter is **Locked**.
 
 ## 19.1 Tests
 
-```dovy
+```kotlin dovy
 test "deposit increases the balance" {
     let account = Account(id = 1, balance = Money(100))
     account.deposit(Money(50))
@@ -21,7 +21,7 @@ test "deposit increases the balance" {
 
 ## 19.2 Assertions
 
-```dovy
+```kotlin dovy
 assert total == 150
 assert user.email?.endsWith("@example.com") ?? false
 assert result is Ok(_)
@@ -45,7 +45,7 @@ One keyword covers what other frameworks need dozens of matcher functions for. `
 
 A test body may use `?`. An `Err` that reaches the end fails the test and prints the error.
 
-```dovy
+```kotlin dovy
 test "config loads" {
     let config = Config.load("testdata/app.toml")?
     assert config.port == 8080
@@ -54,7 +54,7 @@ test "config loads" {
 
 ## 19.4 Table-driven tests
 
-```dovy
+```kotlin dovy
 test "parsing durations" for (input, expected) in [
     ("5s", 5s),
     ("2min", 2min),
@@ -70,7 +70,7 @@ Each row is reported as its own test.
 
 There are no setup or teardown hooks. Shared setup is a function, and cleanup is `use`:
 
-```dovy
+```kotlin dovy
 fun testDb(): TestDatabase = TestDatabase.create(schema = embed("schema.sql"))
 
 test "inserting a user" {
@@ -85,7 +85,7 @@ test "inserting a user" {
 
 Because dependencies are expressed as traits, a double is another implementation. `mock<T>()` generates one at compile time:
 
-```dovy
+```kotlin dovy
 test "sends a welcome mail" {
     let mailer = mock<Mailer>()
     let service = SignupService(mailer)
@@ -101,7 +101,7 @@ test "sends a welcome mail" {
 
 ## 19.7 Property tests
 
-```dovy
+```kotlin dovy
 test "sorting is idempotent" for list in arbitrary<List<Int>>() {
     assert list.sorted().sorted() == list.sorted()
 }
@@ -125,7 +125,7 @@ test "sorting is idempotent" for list in arbitrary<List<Int>>() {
 
 ## 19.10 Benchmarks
 
-```dovy
+```kotlin dovy
 bench "parsing a large document" {
     let text = embed("testdata/large.json")
     measure { Json.parse(text) }

@@ -38,7 +38,7 @@ The bet is that **automatic, verified migration** is what lets a new language re
 
 ## A taste
 
-```dovy
+```kotlin dovy
 @Derive(Json, Row)
 @Table("todos")
 value Todo(@Id id: Int, @Length(1..200) title: String, done: Bool = false)

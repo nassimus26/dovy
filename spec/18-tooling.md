@@ -92,7 +92,7 @@ The language server uses the same incremental queries as the compiler, so it nev
 
 ## 18.6 Documentation
 
-```dovy
+```kotlin dovy
 /// Returns the price of `order` including tax.
 ///
 /// Fails if the order has no lines.
@@ -116,7 +116,7 @@ pub fun price(order: Order, taxRate: f64): Money
 
 Interface descriptions are imported like packages, and the compiler generates typed code from them at build time. Nothing generated is checked in.
 
-```dovy
+```kotlin dovy
 import proto "proto/orders.proto"            // messages as values, services as traits, gRPC clients and servers
 import openapi "api/payments.yaml" as pay    // a typed HTTP client, or controller traits to implement
 import sql "migrations/"                     // the schema used to check queries

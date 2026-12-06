@@ -48,7 +48,7 @@ The standard library adds `BigInt` (unbounded integer) and `Decimal` (128-bit de
 
 ## 2.4 Value types *(Locked)*
 
-```dovy
+```kotlin dovy
 value Point(x: f64, y: f64) {
     get length = sqrt(x * x + y * y)
 
@@ -76,14 +76,14 @@ q.x = 10           // p is unchanged
 
 A value with one field costs nothing over the field itself, so it is the way to make a distinct type:
 
-```dovy
+```kotlin dovy
 value UserId(raw: Int)
 value Email(raw: String)
 ```
 
 ## 2.5 Classes *(Locked)*
 
-```dovy
+```kotlin dovy
 class Account(id: Int, var balance: Money) {
     fun deposit(amount: Money) {
         balance += amount
@@ -107,7 +107,7 @@ The compiler lints a class that never uses identity (no `===`, no shared mutatio
 
 ## 2.6 Enums
 
-```dovy
+```kotlin dovy
 enum Shape {
     Circle(radius: f64)
     Rect(width: f64, height: f64)
@@ -129,7 +129,7 @@ enum Shape {
 
 An enum whose variants carry no fields may have a backing value:
 
-```dovy
+```kotlin dovy
 enum Level: Int {
     Debug = 0
     Info = 1
@@ -147,7 +147,7 @@ Level.parse("Info")   // Level?
 
 ## 2.7 Tuples
 
-```dovy
+```kotlin dovy
 let pair: (Int, String) = (1, "one")
 let (n, name) = pair
 pair.0                // 1
@@ -168,7 +168,7 @@ A tuple is an anonymous value type. Tuples of more than three elements draw a li
 - Narrowing applies to local bindings and to immutable fields. A `var` field can change between the check and the use, so it must be copied to a local first.
 - `T?` is a real sum type, so `T??` is representable. `?.` flattens: a call through `?.` to a method returning `U?` gives `U?`.
 
-```dovy
+```kotlin dovy
 fun greet(name: String?) {
     if name == null then return
     print("Hello $name, ${name.count} chars")     // name is String here
@@ -177,7 +177,7 @@ fun greet(name: String?) {
 
 ## 2.10 Function types
 
-```dovy
+```kotlin dovy
 let add: (Int, Int) -> Int = { a, b -> a + b }
 fun retry<T>(times: Int, action: () -> T): T { ... }
 ```
@@ -191,7 +191,7 @@ A named function is a value of its function type: `names.map(normalize)`. A func
 
 ## 2.12 Type aliases
 
-```dovy
+```kotlin dovy
 type Handler = (Request) -> Response
 type Headers = Map<String, List<String>>
 ```
@@ -200,7 +200,7 @@ An alias is another name for the same type. For a distinct type, use a one-field
 
 ## 2.13 Generics
 
-```dovy
+```kotlin dovy
 value Pair<A, B>(first: A, second: B)
 
 fun max<T: Ord>(a: T, b: T): T = if a > b then a else b
@@ -223,7 +223,7 @@ Variance:
 
 ## 2.14 Traits
 
-```dovy
+```kotlin dovy
 trait Shape {
     get name: String                                  // required property
     fun area(): f64                                   // required method
@@ -243,7 +243,7 @@ trait Default {
 
 A trait name used as a type means dynamic dispatch ([Q12](open-questions.md)):
 
-```dovy
+```kotlin dovy
 fun render(shapes: List<Shape>) { ... }               // any mix of shapes, dynamic dispatch
 fun largest<T: Shape>(shapes: List<T>): T? { ... }    // one concrete type, static dispatch
 ```
@@ -296,7 +296,7 @@ Operator overloading is part of the language. A type gets an operator by impleme
 
 `dyn` holds any value and checks operations at run time.
 
-```dovy
+```kotlin dovy
 let x: dyn = loadConfig()
 let port = x["server"]["port"] as Int       // fails at run time if it is not an Int
 if x is String then print(x.upper())        // narrowed to String

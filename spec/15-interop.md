@@ -17,7 +17,7 @@ Bindings to C, C++, Python and Rust are a **Locked** requirement. The designs be
 
 ## 15.2 C
 
-```dovy
+```kotlin dovy
 import c "sqlite3.h" as sqlite
 
 fun version(): String = unsafe { String.fromC(sqlite.sqlite3_libversion()) }
@@ -43,7 +43,7 @@ fun version(): String = unsafe { String.fromC(sqlite.sqlite3_libversion()) }
 
 ## 15.3 Python
 
-```dovy
+```kotlin dovy
 import py "numpy" as np
 import py "requests"
 
@@ -76,7 +76,7 @@ let total = np.sum(np.array(data["values"])) as f64
 
 A project of kind `python` builds an extension module:
 
-```dovy
+```kotlin dovy
 @Export
 pub fun tokenize(text: String): List<String> { ... }
 

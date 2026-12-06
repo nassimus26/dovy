@@ -8,7 +8,7 @@ Dovy has no runtime reflection. What other languages do at run time with reflect
 
 ## 13.1 Using annotations
 
-```dovy
+```kotlin dovy
 @Derive(Json, Ord)
 @Table("customers")
 pub value Customer(
@@ -55,7 +55,7 @@ fun getCustomer(id: Int): Customer? = repo.find(id)
 
 ## 13.3 Declaring an annotation
 
-```dovy
+```kotlin dovy
 annotation Table(name: String) on Type
 annotation Column(name: String, nullable: Bool = false) on Field
 annotation Id on Field
@@ -69,7 +69,7 @@ annotation Route(method: String, path: String) on Function
 
 ## 13.4 Compile-time evaluation
 
-```dovy
+```kotlin dovy
 const TABLE_SIZE = nextPrime(1000)
 const CRC_TABLE = buildCrcTable()                 // a List<u32> computed by the compiler
 const SCHEMA = embed("schema.sql")                // file contents as a String
@@ -99,7 +99,7 @@ Inside a generic function, the properties of a type are available at compile tim
 
 `comptime for` and `comptime if` are expanded by the compiler for each concrete type:
 
-```dovy
+```kotlin dovy
 fun toJson<T>(x: T): String {
     comptime if T.kind == Primitive then return x.show()
 
@@ -118,7 +118,7 @@ For `Customer`, this compiles to straight-line code that reads three fields. The
 
 An annotation may define `apply`, which the compiler runs for each use.
 
-```dovy
+```kotlin dovy
 annotation Route(method: String, path: String) on Function {
     comptime fun apply(target: FunctionDecl) {
         if target.returnType.implements<IntoResponse>() == false {
@@ -146,7 +146,7 @@ fun main() {
 
 Wrapping replaces the function with one that calls the original:
 
-```dovy
+```kotlin dovy
 annotation Timed on Function {
     comptime fun apply(target: FunctionDecl) = target.wrap { call ->
         let start = Instant.now()

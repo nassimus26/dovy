@@ -87,7 +87,7 @@ In-place operations on a `var` collection: `add`, `addAll`, `insert`, `remove`, 
 
 ## 17.5 A web service
 
-```dovy
+```kotlin dovy
 import http.{Server, Request, Response, Router}
 import sql.{Pool, Row}
 import log
@@ -149,7 +149,7 @@ The same service written with declarative routes, dependency injection, configur
 
 ## 17.7 Logging and observability
 
-```dovy
+```kotlin dovy
 log.info("order placed", orderId = order.id, total = order.total)
 ```
 

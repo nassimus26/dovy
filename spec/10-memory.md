@@ -76,7 +76,7 @@ Not guaranteed: absence of deadlock, absence of leaks through cycles of shared o
 
 ## 10.8 `unsafe`
 
-```dovy
+```kotlin dovy
 unsafe {
     let p: Ptr<u8> = buffer.pointer()
     p.offset(4).write(0xFF)

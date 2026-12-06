@@ -30,7 +30,7 @@ The safeguards against abuse:
 | aᵢⱼ | `a[i, j]` | `Index` |
 | a < b element-wise | `a < b` | `Compare` |
 
-```dovy
+```kotlin dovy
 value Complex(re: f64, im: f64) : Add, Sub, Mul, Div, Neg {
     fun add(o: Complex) = Complex(re + o.re, im + o.im)
     fun mul(o: Complex) = Complex(re * o.re - im * o.im, re * o.im + im * o.re)
@@ -43,7 +43,7 @@ let z = (a + b) * c / -d
 
 ### Mixed operands and scalars on the left
 
-```dovy
+```kotlin dovy
 extend Matrix : Mul<f64, Matrix> { fun mul(k: f64) = scaled(k) }       // m * 2.0
 extend f64 : Mul<Matrix, Matrix> { fun mul(m: Matrix) = m.scaled(self) } // 2.0 * m
 ```
@@ -56,7 +56,7 @@ A numeric literal adapts to the type the operator needs, so `2 * m` works for a 
 
 ### Element-wise comparison
 
-```dovy
+```kotlin dovy
 let mask = scores > 0.5               // Tensor<Bool>
 let kept = scores[mask]
 if (a == b).all() { ... }             // whole-tensor equality is a method
@@ -64,7 +64,7 @@ if (a == b).all() { ... }             // whole-tensor equality is a method
 
 ## 14.3 Indexing and slicing
 
-```dovy
+```kotlin dovy
 m[i, j]                   // one element
 m[i]                      // row i
 m[.., j]                  // column j
@@ -98,7 +98,7 @@ An index list in brackets is passed to `Index.get` as a tuple. Each element may 
 
 ## 14.5 Fast loops
 
-```dovy
+```kotlin dovy
 fun dot(a: List<f64>, b: List<f64>): f64 {
     require(a.count == b.count)
     var sum = 0.0
@@ -115,7 +115,7 @@ In a release build this compiles to a vectorized loop over two contiguous buffer
 
 ## 14.6 Using NumPy and PyTorch
 
-```dovy
+```kotlin dovy
 import py "numpy" as np
 import py "torch" as torch
 
@@ -148,7 +148,7 @@ Details of the bridge are in [chapter 15](15-interop.md).
 
 ## 14.8 Shapes in types *(research)*
 
-```dovy
+```kotlin dovy
 fun forward(x: Tensor<f32, [B, 784]>, w: Tensor<f32, [784, 10]>): Tensor<f32, [B, 10]> = x @ w
 ```
 

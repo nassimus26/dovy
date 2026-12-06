@@ -15,7 +15,7 @@ One rule applies to every declaration: types, traits, functions, constants, fiel
 | `protected` | The declaring type and the types that implement or extend it |
 | `pub` | Everyone who imports the package |
 
-```dovy
+```kotlin dovy
 pub class Account(pub id: Int, pub(read) var balance: Money) {
     private var history: List<Entry> = []
 
@@ -53,7 +53,7 @@ pub value Point(x: f64, y: f64)          // x and y are as visible as Point
 
 `pub import` re-exports a name, so a package can present one flat API over several internal sub-packages:
 
-```dovy
+```kotlin dovy
 // http/api.dovy
 pub import http.server.{Server, Route}
 pub import http.client.Client

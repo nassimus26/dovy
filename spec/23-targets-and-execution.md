@@ -112,7 +112,7 @@ WebAssembly is a first-class target, not a port. *(Locked)* No language feature 
 
 ### In the browser
 
-```dovy
+```kotlin dovy
 import web.{document, fetch}
 
 @Export
@@ -197,7 +197,7 @@ A Dovy dynamic library has no stable ABI across compiler versions (F7): the load
 pdf = { version = "1.0", link = "dynamic", load = "lazy" }
 ```
 
-```dovy
+```kotlin dovy
 import pdf
 
 fun exportReport(r: Report): Result<Bytes> = pdf.render(r)     // the library is loaded here, on the first call
@@ -212,7 +212,7 @@ fun exportReport(r: Report): Result<Bytes> = pdf.render(r)     // the library is
 
 A plugin interface is a trait marked `@PluginInterface` with a version. The compiler generates a stable boundary for it, independent of the compiler version on either side.
 
-```dovy
+```kotlin dovy
 // In the host application's package `exporters`
 @PluginInterface(version = 1)
 pub trait Exporter {

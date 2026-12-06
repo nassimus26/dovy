@@ -204,7 +204,9 @@ fn spec_examples() {
         let mut block = String::new();
         let mut start_line = 0;
         for (n, line) in text.lines().enumerate() {
-            if !in_block && line.trim_start() == "```dovy" {
+            // Dovy blocks are tagged `kotlin dovy`: GitHub highlights them as
+            // Kotlin, the closest language it knows, and `dovy` marks them.
+            if !in_block && matches!(line.trim_start(), "```dovy" | "```kotlin dovy") {
                 in_block = true;
                 block.clear();
                 start_line = n + 2;

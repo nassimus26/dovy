@@ -16,7 +16,7 @@ The language server shows the code each annotation generates ([chapter 18](18-to
 
 ## 24.1 Validation
 
-```dovy
+```kotlin dovy
 @Derive(Json)
 value SignUp(
     @Length(3..30) @Pattern(r"[a-z0-9_]+") username: String,
@@ -51,7 +51,7 @@ value SignUp(
 
 `@Derive(Json)`, `Toml`, `Yaml`, `Csv`, `Xml`, `Binary`, `Row` ([24.6](#246-databases)), `Args` ([chapter 17](17-standard-library.md)) and `Config` ([24.3](#243-configuration)) all read the same field annotations, so a type is described once for every format.
 
-```dovy
+```kotlin dovy
 @Derive(Json)
 @Naming(Snake)
 value Order(
@@ -93,7 +93,7 @@ let pretty = json.encode(order, pretty = true)
 
 ## 24.3 Configuration
 
-```dovy
+```kotlin dovy
 @Derive(Config)
 value AppConfig(
     port: Int = 8080,
@@ -124,7 +124,7 @@ let config = Config.load<AppConfig>()?
 
 Components declare what they need in their header. The compiler builds the object graph; there is no container at run time.
 
-```dovy
+```kotlin dovy
 @Component
 class OrderService(repo: OrderRepo, mailer: Mailer, clock: Clock)
 
@@ -159,7 +159,7 @@ fun main(): Result<Unit> {
 
 ### Controllers
 
-```dovy
+```kotlin dovy
 @Controller("/todos")
 @Component
 class TodoApi(repo: TodoRepo) {
@@ -206,7 +206,7 @@ WebSocket and server-sent event endpoints use `@WebSocket("/path")` and `@Events
 
 ### Typed clients
 
-```dovy
+```kotlin dovy
 @HttpClient
 trait GitHub {
     @Get("/users/{name}")
@@ -240,7 +240,7 @@ Migration files live in `migrations/`, named `0001_create_todos.sql`, `0002_add_
 
 ### Repositories
 
-```dovy
+```kotlin dovy
 @Derive(Row)
 @Table("todos")
 value Todo(@Id id: Int, title: String, done: Bool = false)
@@ -266,7 +266,7 @@ trait TodoRepo : Crud<Todo, Int> {
 
 ## 24.7 Caching, scheduling and resilience
 
-```dovy
+```kotlin dovy
 @Cached(ttl = 10min, size = 10_000)
 fun exchangeRate(from: Currency, to: Currency): Result<Decimal> = ratesApi.get(from, to)
 
@@ -307,7 +307,7 @@ Each annotation is also a function in the `resilience`, `cache` and `schedule` m
 
 ## 24.9 Events
 
-```dovy
+```kotlin dovy
 value OrderPlaced(orderId: OrderId, total: Money)
 
 @On(OrderPlaced)

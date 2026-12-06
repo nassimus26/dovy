@@ -6,7 +6,7 @@ Everything in this chapter is **Locked**.
 
 ## 3.1 Local bindings
 
-```dovy
+```kotlin dovy
 let name = "Ada"                 // immutable
 var count = 0                    // mutable
 let ratio: f32 = 0.5             // explicit type
@@ -18,7 +18,7 @@ let _ = compute()                // discard the result on purpose
 - `let` cannot be reassigned. `var` can.
 - A `let` may be declared without a value and assigned later, if the compiler can prove it is assigned exactly once before every use:
 
-```dovy
+```kotlin dovy
 let label: String
 if score > 90 { label = "A" } else { label = "B" }
 ```
@@ -29,7 +29,7 @@ if score > 90 { label = "A" } else { label = "B" }
 
 ## 3.2 Constants and top-level bindings
 
-```dovy
+```kotlin dovy
 const MAX_RETRIES = 3
 const DEFAULT_TIMEOUT = 30s
 const PRIMES = [2, 3, 5, 7, 11]
@@ -43,7 +43,7 @@ let config = loadConfig()        // top-level: computed once, on first use
 
 ## 3.3 Functions
 
-```dovy
+```kotlin dovy
 fun area(width: f64, height: f64): f64 {
     return width * height
 }
@@ -65,7 +65,7 @@ fun log(message: String) {                               // returns Unit
 
 ### Default and named arguments
 
-```dovy
+```kotlin dovy
 fun connect(host: String, port: Int = 5432, timeout: Duration = 5s, tls: Bool = true): Connection
 
 connect("db")
@@ -82,7 +82,7 @@ This replaces builders and most overloads.
 
 ### Variable arguments
 
-```dovy
+```kotlin dovy
 fun sum(numbers: Int...): Int = numbers.sum()
 
 sum(1, 2, 3)
@@ -93,7 +93,7 @@ The last parameter may be variadic. Inside the function it is a `List<T>`.
 
 ### `inout` parameters
 
-```dovy
+```kotlin dovy
 fun normalize(p: inout Point) {
     let len = p.length
     p.x /= len
@@ -108,7 +108,7 @@ An `inout` parameter lets a function mutate the caller's value. The call site ma
 
 ### Lazy parameters
 
-```dovy
+```kotlin dovy
 fun debug(message: lazy String) {
     if level <= Debug then write(message)
 }
@@ -120,7 +120,7 @@ A `lazy` parameter receives its argument unevaluated. The argument is evaluated 
 
 ### Function-typed parameters and trailing lambdas
 
-```dovy
+```kotlin dovy
 fun retry<T>(times: Int, delay: Duration = 1s, action: () -> T): T
 
 let page = retry(3) { fetch(url) }
@@ -136,7 +136,7 @@ The same method name on different types, and the same extension function name on
 
 ## 3.6 Lambdas
 
-```dovy
+```kotlin dovy
 let double = { x: Int -> x * 2 }
 let add: (Int, Int) -> Int = { a, b -> a + b }
 
@@ -163,7 +163,7 @@ A lambda or local function may use bindings from the enclosing scope.
 
 ## 3.8 Extension functions
 
-```dovy
+```kotlin dovy
 fun String.shout() = upper() + "!"
 fun <T> List<T>.second(): T? = self?[1]
 
@@ -179,14 +179,14 @@ Extension properties use the same form: `get String.isBlank = trim().isEmpty`.
 
 Two extensions on every type are in the prelude:
 
-```dovy
+```kotlin dovy
 let user = repo.find(id)?.also { log.info("loaded ${it.name}") }   // runs the block, returns the receiver
 let label = user?.run { "${it.name} <${it.email}>" } ?? "guest"     // returns the block's result
 ```
 
 ## 3.9 Program entry
 
-```dovy
+```kotlin dovy
 fun main() {
     print("Hello")
 }

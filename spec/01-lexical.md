@@ -12,7 +12,7 @@ Everything in this chapter is **Locked**.
 
 ## 1.2 Comments
 
-```dovy
+```kotlin dovy
 // line comment
 /* block comment, /* which nests */ */
 /// documentation comment, attached to the declaration that follows
@@ -60,7 +60,7 @@ seq     blocking    field
 
 ### Integers
 
-```dovy
+```kotlin dovy
 42        1_000_000        0xFF_FF        0b1010        0o755
 ```
 
@@ -68,7 +68,7 @@ An integer literal takes its type from where it is used: `let b: u8 = 200`. With
 
 ### Floating point
 
-```dovy
+```kotlin dovy
 3.14      1e9      6.022e23      1_000.5
 ```
 
@@ -76,7 +76,7 @@ A float literal is `Float` unless the context asks for `f32`. A digit is require
 
 ### Durations
 
-```dovy
+```kotlin dovy
 250ms     5s     2min     1h     7d     1h + 30min
 ```
 
@@ -88,7 +88,7 @@ An integer followed by `ns`, `us`, `ms`, `s`, `min`, `h` or `d` is a `Duration`.
 
 ### Characters
 
-```dovy
+```kotlin dovy
 'a'     '\n'     '\u{1F600}'
 ```
 
@@ -96,7 +96,7 @@ A `Char` is one Unicode scalar value.
 
 ### Strings
 
-```dovy
+```kotlin dovy
 "Hello $name, you have ${items.count} items"
 "Price: ${price:.2}"                    // format specification after a colon
 "A literal \$ sign"
@@ -113,7 +113,7 @@ A `Char` is one Unicode scalar value.
 
 Multi-line strings use three quotes. The common leading indentation and the first and last line breaks are removed:
 
-```dovy
+```kotlin dovy
 let sql = """
     select id, name
     from users
@@ -125,7 +125,7 @@ Raw strings have no escapes and no interpolation: `r"C:\temp\$file"` and `r"""..
 
 ### Collections and tuples
 
-```dovy
+```kotlin dovy
 [1, 2, 3]                    // List<Int>
 ["a": 1, "b": 2]             // Map<String, Int>
 []                           // empty list, type from context
@@ -162,7 +162,7 @@ There are no semicolons. A line break ends a statement unless one of these holds
 - the next line starts with `.`, `?.`, a closing bracket, or a binary operator that cannot also begin an expression or a pattern (so not `-`, `..`, `..<` or `is`);
 - the break is inside `()` or `[]`.
 
-```dovy
+```kotlin dovy
 let names = users
     .filter { it.active }
     .map { it.name }

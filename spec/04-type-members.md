@@ -8,7 +8,7 @@ This chapter covers what goes inside `value`, `class`, `enum` and `trait` declar
 
 ### Header fields
 
-```dovy
+```kotlin dovy
 value Money(amount: Decimal, currency: String = "EUR")
 
 class User(id: Int, var name: String, var email: String? = null)
@@ -26,7 +26,7 @@ The parameters in the header are the fields, and the header is the constructor. 
 
 A class may declare more fields in its body, each with an initializer:
 
-```dovy
+```kotlin dovy
 class Cache(capacity: Int) {
     private var entries: Map<String, Entry> = [:]
     let createdAt = Instant.now()
@@ -41,7 +41,7 @@ class Cache(capacity: Int) {
 
 ## 4.2 Construction
 
-```dovy
+```kotlin dovy
 let m = Money(Decimal("9.99"))
 let u = User(id = 1, name = "Ada")
 ```
@@ -50,7 +50,7 @@ There is no `new`. Arguments follow the rules of function calls, including names
 
 ### Validation and setup
 
-```dovy
+```kotlin dovy
 value Percent(raw: Int) {
     init {
         require(raw in 0..100, "percent out of range: $raw")
@@ -64,7 +64,7 @@ value Percent(raw: Int) {
 
 There is one constructor per type. Other ways of building an instance are static functions with a name that says what they do:
 
-```dovy
+```kotlin dovy
 value Point(x: f64, y: f64) {
     static fun origin() = Point(0, 0)
     static fun polar(radius: f64, angle: f64) = Point(radius * cos(angle), radius * sin(angle))
@@ -75,7 +75,7 @@ let p = Point.polar(1, PI / 2)
 
 ### Restricting construction
 
-```dovy
+```kotlin dovy
 value Email private (raw: String) {
     static fun parse(text: String): Email? =
         if text.contains("@") then Email(text) else null
@@ -94,7 +94,7 @@ Until step 3 is finished, the object cannot be passed anywhere and no overridabl
 
 ## 4.3 Methods
 
-```dovy
+```kotlin dovy
 class Account(id: Int, var balance: Money) {
     fun deposit(amount: Money) {
         balance += amount                  // fields are in scope; self.balance also works
@@ -118,7 +118,7 @@ value Vec(x: f64, y: f64) {
 
 ## 4.4 Properties
 
-```dovy
+```kotlin dovy
 value Rect(width: f64, height: f64) {
     get area = width * height
     get isSquare = width == height
@@ -155,7 +155,7 @@ Dovy has no getter and setter methods and no annotations that generate them. A f
 
 A `set` block whose name is a stored field guards that field. Inside it, `field` is the storage:
 
-```dovy
+```kotlin dovy
 class Person(name: String, var age: Int) {
     set age(v) {
         require(v in 0..150, "age out of range: $v")
@@ -173,7 +173,7 @@ A method with no parameters keeps its parentheses. The convention: a property fo
 
 ## 4.5 Static members
 
-```dovy
+```kotlin dovy
 value Color(r: u8, g: u8, b: u8) {
     static const BLACK = Color(0, 0, 0)
     static let palette = loadPalette()         // initialized on first use
@@ -188,7 +188,7 @@ Color.hex("#ff8800")
 
 ## 4.6 Nested types
 
-```dovy
+```kotlin dovy
 class Parser(source: String) {
     enum Token { Number(Int), Plus, Minus, End }
     private value Position(line: Int, column: Int)
@@ -201,7 +201,7 @@ A type declared inside another is namespaced by it. It has no hidden reference t
 
 ## 4.7 Extending a type
 
-```dovy
+```kotlin dovy
 extend Point : Show {
     fun show() = "($x, $y)"
 }
@@ -234,7 +234,7 @@ Any generated member can be replaced by writing it.
 
 A class keeps its identity and can be shared and mutated in place, but often it should still compare, hash and print by content. `@Data` gives a class everything a value type gets for free:
 
-```dovy
+```kotlin dovy
 @Data
 class Customer(id: Int, var name: String, @Hidden var password: String)
 
@@ -254,7 +254,7 @@ let Customer(id, name, _) = a
 
 An entity, such as a customer or an order, has an identity that outlives changes to its other fields. Two objects are the same entity when their keys match. `@Key` says which fields those are:
 
-```dovy
+```kotlin dovy
 @Derive(Eq, Hash)
 class Order(@Key id: OrderId, var status: Status, var lines: List<Line>)
 
@@ -280,7 +280,7 @@ let seen: Set<Order> = [a, b]   // one element
 
 Named and default arguments cover most construction in one call. When an instance is assembled over several steps, `@Builder` generates a builder:
 
-```dovy
+```kotlin dovy
 @Builder
 pub value HttpRequest(
     url: String,
@@ -312,7 +312,7 @@ The header is the only constructor, so there is no annotation for constructors:
 
 ## 4.9 Operators on your own types
 
-```dovy
+```kotlin dovy
 value Vec(x: f64, y: f64) : Add, Sub, Neg, Mul<f64, Vec> {
     fun add(other: Vec) = Vec(x + other.x, y + other.y)
     fun sub(other: Vec) = Vec(x - other.x, y - other.y)

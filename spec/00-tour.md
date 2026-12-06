@@ -6,7 +6,7 @@ This tour shows the language by example. Each section links to the chapter that 
 
 ## Hello
 
-```dovy
+```kotlin dovy
 fun main() {
     print("Hello, Dovy")
 }
@@ -16,7 +16,7 @@ No semicolons, no class around `main`, no `new`.
 
 ## Bindings ([chapter 3](03-bindings-and-functions.md))
 
-```dovy
+```kotlin dovy
 let name = "Ada"          // immutable
 var count = 0             // mutable
 count += 1
@@ -25,7 +25,7 @@ print("$name has $count items, total ${count * 2}")
 
 ## Functions ([chapter 3](03-bindings-and-functions.md))
 
-```dovy
+```kotlin dovy
 fun area(width: f64, height: f64) = width * height
 
 fun connect(host: String, port: Int = 5432, timeout: Duration = 5s): Connection { ... }
@@ -35,7 +35,7 @@ connect("db", timeout = 2s)
 
 ## Values and classes ([chapter 2](02-types.md))
 
-```dovy
+```kotlin dovy
 value Point(x: f64, y: f64)                // no identity, stored inline, copied on assignment
 class Account(id: Int, var balance: Money) // identity, shared by reference
 
@@ -50,7 +50,7 @@ b.balance = Money(50)  // a sees it
 
 ## Null safety ([chapter 9](09-errors.md))
 
-```dovy
+```kotlin dovy
 fun city(user: User?): String = user?.address?.city ?? "unknown"
 
 let port = config["port"]?.toInt() ?? 8080
@@ -59,7 +59,7 @@ let user = repo.find(id) ?? return Response.notFound()
 
 ## Enums and pattern matching ([chapter 8](08-control-flow.md))
 
-```dovy
+```kotlin dovy
 enum Shape {
     Circle(radius: f64)
     Rect(width: f64, height: f64)
@@ -73,7 +73,7 @@ fun area(shape: Shape) = match shape {
 
 ## Errors ([chapter 9](09-errors.md))
 
-```dovy
+```kotlin dovy
 fun loadConfig(path: Path): Result<Config> {
     use file = File.open(path)?        // closed automatically; `?` passes the error up
     let text = file.readAll()?
@@ -85,7 +85,7 @@ let config = loadConfig(Path("app.toml")) ?? Config.default()
 
 ## Collections and lambdas ([chapter 17](17-standard-library.md))
 
-```dovy
+```kotlin dovy
 let names = users
     .filter { it.active }
     .sortedBy { it.name }
@@ -97,7 +97,7 @@ let total = orders.sumOf { it.price * it.quantity }
 
 ## Traits ([chapter 5](05-traits-and-inheritance.md))
 
-```dovy
+```kotlin dovy
 trait Shape {
     get name: String
     fun area(): f64
@@ -114,7 +114,7 @@ A trait is both an interface and an abstract class: it may also carry fields.
 
 ## Properties, statics and extensions ([chapter 4](04-type-members.md))
 
-```dovy
+```kotlin dovy
 value Rect(width: f64, height: f64) {
     get area = width * height
     static fun square(side: f64) = Rect(side, side)
@@ -125,7 +125,7 @@ fun String.shout() = upper() + "!"
 
 ## Concurrency ([chapter 11](11-concurrency.md))
 
-```dovy
+```kotlin dovy
 fun dashboard(id: Int): Dashboard {
     let user   = async { fetchUser(id) }
     let orders = async { fetchOrders(id) }
@@ -139,7 +139,7 @@ Every call may block; blocking parks a fiber, not a thread. There are no `async`
 
 ## Generics ([chapter 2](02-types.md))
 
-```dovy
+```kotlin dovy
 value Page<T>(items: List<T>, next: String?)
 
 fun largest<T: Ord>(items: List<T>): T? = items.max()
@@ -147,7 +147,7 @@ fun largest<T: Ord>(items: List<T>): T? = items.max()
 
 ## Annotations and compile-time code ([chapter 13](13-annotations-and-comptime.md))
 
-```dovy
+```kotlin dovy
 @Derive(Json, Row)
 value Todo(id: Int, title: String, done: Bool = false)
 
@@ -157,7 +157,7 @@ fun getTodo(id: Int): Todo? = repo.find(id)
 
 ## Mathematics ([chapter 14](14-numerics-and-ai.md))
 
-```dovy
+```kotlin dovy
 import py "numpy" as np
 
 let a = np.array([[1.0, 2.0], [3.0, 4.0]])
@@ -167,7 +167,7 @@ let firstColumn = b[.., 0]
 
 ## Tests ([chapter 19](19-testing.md))
 
-```dovy
+```kotlin dovy
 test "area of a square" {
     assert Square(3).area() == 9
 }
@@ -175,7 +175,7 @@ test "area of a square" {
 
 ## A web service ([chapter 17](17-standard-library.md))
 
-```dovy
+```kotlin dovy
 import http.{Server, Router, Response}
 
 fun main(): Result<Unit> {
@@ -195,7 +195,7 @@ fun main(): Result<Unit> {
 
 The same service with the built-in conveniences: validated input, configuration, injection, and a query checked against the schema at compile time ([chapter 24](24-conveniences.md)):
 
-```dovy
+```kotlin dovy
 @Derive(Json, Row)
 @Table("todos")
 value Todo(@Id id: Int, @Length(1..200) title: String, done: Bool = false)

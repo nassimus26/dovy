@@ -19,7 +19,7 @@ Everything else in this chapter is **Locked** as well.
 
 ## 5.2 Traits
 
-```dovy
+```kotlin dovy
 trait Shape {
     get name: String                                  // required property
     fun area(): f64                                   // required method: no body
@@ -56,7 +56,7 @@ Rules:
 
 A trait may declare fields in a header, exactly like a class. This is what other languages call an abstract class.
 
-```dovy
+```kotlin dovy
 trait Entity(id: Int, var version: Int = 0) {
     fun table(): String                               // required
 
@@ -85,7 +85,7 @@ value Sku(id: Int, code: String) : Entity(id) {
 
 **One line of state.** A type may implement many traits, but may inherit fields from only one parent: either one trait with state or, for a class, one superclass. That parent may itself have a single parent with state, forming a line. This keeps field offsets fixed and removes the diamond problem.
 
-```dovy
+```kotlin dovy
 class A : Entity(1), Auditable, Ord                // fine: one parent with state
 class B : Entity(1), Timestamped(now())            // error if both Entity and Timestamped have fields
 ```
@@ -94,7 +94,7 @@ class B : Entity(1), Timestamped(now())            // error if both Entity and T
 
 A trait with exactly one required method and no state can be implemented by a lambda wherever that trait is the expected type:
 
-```dovy
+```kotlin dovy
 trait Comparator<T> {
     fun compare(a: T, b: T): Int
 }
@@ -107,7 +107,7 @@ The lambda becomes a small hidden type that implements the trait, so callers tha
 
 ## 5.4 Implementing and overriding
 
-```dovy
+```kotlin dovy
 trait Greeter {
     fun name(): String
     fun greet() = "Hello, ${name()}"
@@ -126,7 +126,7 @@ class Pirate : Greeter {
 
 ## 5.5 Delegation
 
-```dovy
+```kotlin dovy
 trait Repo {
     fun find(id: Int): User?
     fun save(user: User)
@@ -142,7 +142,7 @@ class CachedRepo(inner: Repo, cache: Cache) : Repo by inner {
 
 ## 5.6 Class inheritance
 
-```dovy
+```kotlin dovy
 open class Account(id: Int, var balance: Money) {
     open fun fee(): Money = Money(0)
 
@@ -170,7 +170,7 @@ class BasicAccount(id: Int, balance: Money) : Account(id, balance) {
 
 A set of alternatives known in advance is an `enum`, not a class hierarchy. `match` then checks that every case is handled.
 
-```dovy
+```kotlin dovy
 enum Payment {
     Card(number: String, expiry: YearMonth)
     Transfer(iban: String)
@@ -182,7 +182,7 @@ An enum variant may wrap an existing type when the alternatives are large or def
 
 ## 5.8 Using a trait as a type
 
-```dovy
+```kotlin dovy
 fun render(shapes: List<Shape>) { ... }               // any mix of shapes; dynamic dispatch
 fun largest<T: Shape>(shapes: List<T>): T? { ... }    // one concrete type; static dispatch
 ```

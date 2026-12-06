@@ -31,7 +31,7 @@ There are no exceptions. A function's signature says whether it can fail and how
 
 ## 9.3 `Result`
 
-```dovy
+```kotlin dovy
 enum Result<T, E = Error> {
     Ok(value: T)
     Err(error: E)
@@ -40,7 +40,7 @@ enum Result<T, E = Error> {
 
 `Result<T>` is short for `Result<T, Error>`, where `Error` accepts any error type. Application code usually uses the short form; libraries name their error type.
 
-```dovy
+```kotlin dovy
 fun parsePort(text: String): Result<Int, ConfigError> {
     let n = text.toInt() ?? return Err(InvalidNumber(text))
     if n not in 1..65535 then return Err(OutOfRange(n))
@@ -50,7 +50,7 @@ fun parsePort(text: String): Result<Int, ConfigError> {
 
 ### Handling a result
 
-```dovy
+```kotlin dovy
 match parsePort(input) {
     Ok(port)            -> listen(port)
     Err(OutOfRange(n))  -> print("port $n is out of range")
@@ -81,7 +81,7 @@ Postfix `?` has one meaning: **leave the function early with the absence or the 
 | `T?` | `U?` | Returns null if the value is null |
 | `Result<T, E>` | `Result<U, F>` | Returns the `Err`, converted to `F` |
 
-```dovy
+```kotlin dovy
 fun loadUser(id: Int): Result<User> {
     let row = db.queryOne("select * from users where id = ?", id)?
     let user = User.fromRow(row)?
@@ -95,7 +95,7 @@ fun loadUser(id: Int): Result<User> {
 
 ## 9.5 Error types
 
-```dovy
+```kotlin dovy
 trait Error {
     get message: String
     get cause: Error? = null
@@ -142,7 +142,7 @@ In `main`, an unhandled failure prints the message and the stack trace and exits
 
 A boundary that must survive a bug in the code it runs, such as a server handling one request, isolates it:
 
-```dovy
+```kotlin dovy
 match catchFailure({ handle(request) }) {
     Ok(response) -> send(response)
     Err(failure) -> send(Response.error(500))        // failure.message, failure.trace
@@ -153,7 +153,7 @@ match catchFailure({ handle(request) }) {
 
 ## 9.7 Deterministic cleanup
 
-```dovy
+```kotlin dovy
 trait Closeable {
     fun close()
 }

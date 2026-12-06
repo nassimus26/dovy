@@ -12,7 +12,7 @@ Every task runs on a fiber: a lightweight thread scheduled by the runtime over a
 - Blocking operations (I/O, `sleep`, waiting for a lock, a channel or a task) park the fiber and free the OS thread for another.
 - **There is no function colouring.** Any function may block. Ordinary calls never need `await`, and there are no `async fun` declarations.
 
-```dovy
+```kotlin dovy
 fun handle(req: Request): Response {
     let user = db.findUser(req.userId)?       // parks this fiber; the thread serves other requests
     let page = render(user)
@@ -22,7 +22,7 @@ fun handle(req: Request): Response {
 
 ## 11.2 `async` and `await`
 
-```dovy
+```kotlin dovy
 fun dashboard(id: Int): Dashboard {
     let user   = async { fetchUser(id) }
     let orders = async { fetchOrders(id) }
@@ -37,7 +37,7 @@ fun dashboard(id: Int): Dashboard {
 
 Helpers for common shapes:
 
-```dovy
+```kotlin dovy
 let pages = urls.parMap { fetch(it) }                       // one task per element, results in order
 let pages = urls.parMap(limit = 8) { fetch(it) }            // at most 8 at a time
 let first = race({ fetchFrom(primary) }, { fetchFrom(mirror) })   // first to finish; the other is cancelled
@@ -50,7 +50,7 @@ let first = race({ fetchFrom(primary) }, { fetchFrom(mirror) })   // first to fi
 - A `Task` cannot be stored in a field, returned or sent elsewhere, so it cannot outlive its scope. The compiler checks this.
 - Long-lived background work uses `spawn`, which needs an explicit owner:
 
-```dovy
+```kotlin dovy
 shared class Mailer(scope: TaskScope) {
     fun start() {
         scope.spawn { while true { deliver(queue.receive()) } }
@@ -62,7 +62,7 @@ A `TaskScope` is closed like any `Closeable`; closing it cancels and awaits its 
 
 ## 11.4 Cancellation and timeouts
 
-```dovy
+```kotlin dovy
 let page = timeout(2s) { fetch(url) } ?? cachedPage        // T?: null if the time ran out
 ```
 
@@ -94,7 +94,7 @@ The result: no data races in safe code, and no ownership annotations in ordinary
 
 ## 11.6 `shared class`
 
-```dovy
+```kotlin dovy
 shared class Counter {
     private var count = 0
 
@@ -122,7 +122,7 @@ This is the model of a monitor: an object whose methods all hold its lock. It ne
 
 ## 11.7 Channels
 
-```dovy
+```kotlin dovy
 let jobs = Channel<Job>(capacity = 100)
 
 async {
@@ -146,7 +146,7 @@ for job in jobs {              // ends when the channel is closed and empty
 
 Waiting on several channels at once:
 
-```dovy
+```kotlin dovy
 select {
     msg from inbox     -> handle(msg)
     job from jobs      -> run(job)
@@ -162,7 +162,7 @@ Fibers are how work is started. For coordinating access to shared state, Dovy ha
 
 ### Locks
 
-```dovy
+```kotlin dovy
 let lock = Lock()                      // re-entrant
 
 lock.with {                            // holds the lock for the block
@@ -177,7 +177,7 @@ if done == null then log.warn("ledger busy")
 
 A lock that owns the data it protects is safer than a lock next to the data, because the data cannot be reached without it:
 
-```dovy
+```kotlin dovy
 shared class Inventory {
     let stock = RwLock<Map<Sku, Int>>([:])          // many readers or one writer
     let reserved = Atomic<Int>(0)
@@ -208,7 +208,7 @@ shared class Inventory {
 
 ### Waiting for a condition
 
-```dovy
+```kotlin dovy
 shared class BoundedQueue<T: Share>(capacity: Int) {
     private var items: Deque<T> = Deque()
 
@@ -237,7 +237,7 @@ Inside a `shared class`, `waitUntil { condition }` releases the object's lock, p
 
 ### Platform threads
 
-```dovy
+```kotlin dovy
 let audio = Thread.start(name = "audio", priority = High) {
     mixer.run()
 }
@@ -267,7 +267,7 @@ A `Thread` is a dedicated OS thread. It is for the cases fibers do not fit: a li
 
 ## 11.9 Context values
 
-```dovy
+```kotlin dovy
 const requestId = ContextKey<String>()
 
 requestId.with("req-42") {
