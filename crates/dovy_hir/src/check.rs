@@ -1998,10 +1998,7 @@ impl<'a> BodyCk<'a> {
                 let t = self.show(vt);
                 self.error_help(
                     self.range(value),
-                    format!(
-                        "`??` needs a value that may be null on its left, and {} never is",
-                        a(t.as_str())
-                    ),
+                    format!("`??` needs a value that may be null on its left, and {} never is", a(t.as_str())),
                     "remove `??` and what follows it",
                 );
                 self.expr(rhs, Expect::Infer);
