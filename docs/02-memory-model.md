@@ -35,7 +35,7 @@ So Dovy keeps the ownership ideas where the **compiler** can apply them on its o
 
 In Rust, assigning a non-`Copy` value moves it, and the old name can no longer be used. In Dovy, nothing becomes unusable: a value assigned twice is copied, and a class reference assigned twice is shared. The compiler finds every **last use** instead and turns it into a move. A store that is a variable's last use hands its reference over with no count update, and a value's last use is moved rather than copied. The programmer writes ordinary code and gets the move where Rust would require it.
 
-*Today:* the compiler removes the retain and release pair around a last use (`dovy_mir/src/opt.rs`).
+*Today:* the compiler removes the retain and release pair around a last use when both are in the same basic block (`dovy_mir/src/opt.rs`); moves across branches and loops come later.
 
 ### Value types and copy-on-write
 
@@ -43,7 +43,7 @@ Rust's `Copy` types and plain structs have value semantics. Dovy extends this to
 
 This removes the main reason Rust needs borrowing: aliasing bugs on plain data cannot happen, because plain data is never aliased.
 
-*Today:* values are stored inline and copied; `List` is copy-on-write and updated in place when unique.
+*Today:* values are stored inline and copied; `List` is copy-on-write and updated in place when unique, and `Map` and `Set`, written in Dovy over lists, inherit it. Strings are immutable blocks, so they are shared and never need copying.
 
 ### `inout`: the exclusive borrow
 
@@ -77,9 +77,9 @@ In Rust, shared ownership is opt-in with `Rc` or `Arc`. In Dovy, every class ins
 - **Atomic only when needed.** An object that only one fiber can reach uses plain increments, like `Rc`. Instances of a `shared class` and buffers of shareable types use atomic ones, like `Arc`. The choice is made when the object is allocated and recorded in its header.
 - **Borrowed parameters and moves** remove most updates.
 - **Reuse.** When a count is one, an update writes in place instead of allocating.
-- **Immortal constants.** String literals and constants live in read-only data and are never counted.
+- **Immortal constants.** String literals, and later other constants, live in read-only data and are never counted.
 
-*Today:* atomic and plain counts, moves, borrowed parameters, immortal literals and per-type drop functions are implemented (`dovy_runtime/src/lib.rs`, `dovy_mir/src/lower/rc.rs`).
+*Today:* atomic and plain counts, moves within a block, borrowed parameters, immortal string literals and per-type drop functions are implemented (`dovy_runtime/src/lib.rs`, `dovy_mir/src/lower/rc.rs`). Strings and failures are always counted atomically, because any of them can cross fibers; lists are atomic when their element type is shareable.
 
 ### `Weak` and cycles
 
@@ -89,7 +89,7 @@ Counting alone leaks cycles, as with `Rc` in Rust. Dovy gives three answers ([10
 - The compiler proves most classes **acyclic by type** and gives them no cycle handling at all.
 - For the rest, a **cycle collector** runs per fiber, over that fiber's own objects only, with no locks and no pause for other fibers. Rust has no equivalent: there, a cycle without `Weak` is a leak.
 
-*Today:* `weak var` and the cycle collector (trial deletion over candidate roots) are implemented.
+*Today:* `weak var` and the cycle collector (trial deletion over candidate roots) are implemented. Types are marked acyclic from their fields, and the collector never considers their objects. The collector's state is per worker thread rather than per fiber for now; it runs when a fiber ends and when 10,000 candidate roots build up, and it skips atomically counted objects, so cycles through `shared class` instances are not collected yet.
 
 ### `Send`, `Sync` and data races
 
