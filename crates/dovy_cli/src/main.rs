@@ -1,5 +1,6 @@
 //! The `dovy` command (chapter 18).
 
+mod dap;
 mod diag;
 mod link;
 mod project;
@@ -35,6 +36,8 @@ enum Command {
         /// A `.dovy` file, or a directory inside a project.
         path: Option<PathBuf>,
     },
+    /// Serve the Debug Adapter Protocol on standard input and output, for editors.
+    Dap,
     /// Print the syntax tree of a file.
     #[command(hide = true)]
     Parse { file: PathBuf },
@@ -71,6 +74,7 @@ fn main() -> ExitCode {
         }),
         Command::Run { build: args, args: program_args } => build(&args, true).and_then(|exe| run(&exe, &program_args)),
         Command::Check { path } => frontend(path.as_deref(), &std::env::temp_dir()).map(|_| ExitCode::SUCCESS),
+        Command::Dap => dap::run().map(|()| ExitCode::SUCCESS).map_err(Failure::from),
         Command::Parse { file } => parse_tree(&file),
         Command::Mir { path } => frontend(path.as_deref(), &std::env::temp_dir()).map(|(_, program)| {
             print!("{program}");
