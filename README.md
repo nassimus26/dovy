@@ -11,6 +11,8 @@ Dovy is a statically typed, compiled, general-purpose programming language. It a
 
 **Author:** Nassim MOUALEK
 
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/mknassim)
+
 > **Status:** specification, Draft 0.3. There is no compiler yet, and every performance figure below is a target, not a measurement.
 
 ## Why another new language?
@@ -232,7 +234,13 @@ The compiler will be written in Rust, with Cranelift for fast development builds
 
 Besides running `dovy migrate` locally, projects can be migrated through a hosted website, or through the same service installed inside a company's own network. Both run the same open-source tool. Details are in [chapter 16](spec/16-migration.md#1611-the-migration-service).
 
+## Support
+
+If Dovy is useful to you, you can support its development at [buymeacoffee.com/mknassim](https://buymeacoffee.com/mknassim).
+
 ## Licence
+
+<img align="left" alt="Dovy app icon" src="assets/logo/dovy-app-icon-gradient-512.png" width="120">
 
 Copyright (c) 2026 Nassim MOUALEK.
 
@@ -246,7 +254,3 @@ at your option. The copyright and licence notices, and the [NOTICE](NOTICE) file
 The specification and documentation ([SPEC.md](SPEC.md), [`spec/`](spec/), and `docs/` when it exists) are licensed under [CC BY-NC-SA 4.0](LICENSE-DOCS): free to read, share, translate and adapt for non-commercial use. A paid book, course, training or certification that reproduces or adapts them needs a [commercial licence](COMMERCIAL-LICENSE.md) (10% royalty). Writing your own original material about Dovy needs no licence.
 
 Contributions are accepted on the terms in [CONTRIBUTING.md](CONTRIBUTING.md#licence-of-contributions).
-
-<p align="center">
-  <img alt="Dovy app icon" src="assets/logo/dovy-app-icon-gradient-512.png" width="128">
-</p>
