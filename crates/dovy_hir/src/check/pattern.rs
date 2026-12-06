@@ -388,7 +388,13 @@ impl BodyCk<'_> {
             },
             None => {
                 let id = LocalId(self.body.locals.len() as u32);
-                self.body.locals.push(LocalDef { name: name.clone(), ty, mutable: false, is_self: false });
+                self.body.locals.push(LocalDef {
+                    name: name.clone(),
+                    ty,
+                    mutable: false,
+                    is_self: false,
+                    boxed: false,
+                });
                 id
             }
         };

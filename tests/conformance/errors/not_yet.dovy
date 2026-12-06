@@ -5,5 +5,4 @@ extend Int { fun twice() = self * 2 }
 
 fun main() {
     let xs = [1, 2, 3]
-    let f = { x: Int -> x * 2 }
 }

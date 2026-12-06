@@ -20,6 +20,7 @@
 use dovy_hir as hir;
 use dovy_hir::{AdtKind, Ty};
 
+use super::closure::Slot;
 use super::{FnLower, Lower, Val, Work};
 use crate::{
     Base, BinOp, Block, BlockId, Callee, Const, FuncId, Function, Loc, LocalId, MTy, Num, OBJECT_HEADER, Operand,
@@ -78,7 +79,7 @@ impl Lower<'_> {
     /// Whether values of `ty` hold counted references.
     pub(super) fn managed(&mut self, ty: Ty) -> bool {
         match ty {
-            Ty::Str | Ty::Dyn(_) => true,
+            Ty::Str | Ty::Dyn(_) | Ty::Fn(_) => true,
             Ty::Nullable(_) => {
                 let inner = self.tys.inner(ty).unwrap();
                 self.managed(inner)
@@ -207,6 +208,10 @@ impl Lower<'_> {
                 let p = mem(v);
                 let args = vec![Operand::Copy(p.field(0, MTy::Ptr)), Operand::Copy(p.field(word, MTy::Ptr))];
                 b.call(pick(RuntimeFn::RetainDyn, RuntimeFn::ReleaseDyn), args);
+            }
+            Ty::Fn(_) => {
+                let p = mem(v);
+                b.call(pick(RuntimeFn::Retain, RuntimeFn::Release), vec![Operand::Copy(p.field(word, MTy::Ptr))]);
             }
             Ty::Nullable(_) if self.niche(ty) => self.rc_ptr(b, v, release),
             Ty::Nullable(_) => {
@@ -368,7 +373,7 @@ impl Lower<'_> {
     fn holds_refs(&mut self, ty: Ty) -> bool {
         match ty {
             Ty::Str => false,
-            Ty::Dyn(_) => true,
+            Ty::Dyn(_) | Ty::Fn(_) => true,
             Ty::Nullable(_) => {
                 let inner = self.tys.inner(ty).unwrap();
                 self.holds_refs(inner)
@@ -406,7 +411,7 @@ impl Lower<'_> {
 
     fn reaches(&mut self, ty: Ty, target: Ty, seen: &mut Vec<Ty>) -> bool {
         match ty {
-            Ty::Dyn(_) => true,
+            Ty::Dyn(_) | Ty::Fn(_) => true,
             Ty::Nullable(_) => {
                 let inner = self.tys.inner(ty).unwrap();
                 self.reaches(inner, target, seen)
@@ -528,6 +533,10 @@ impl Lower<'_> {
                 b.push(Stmt::Assign(block, Rvalue::Bin(BinOp::Sub, num, data, Operand::Copy(off), site)));
                 call(b, Operand::Copy(block));
                 b.term_to(Terminator::Goto(join), join);
+            }
+            Ty::Fn(_) => {
+                let p = mem(v);
+                call(b, Operand::Copy(p.field(word, MTy::Ptr)));
             }
             Ty::Nullable(_) if self.niche(ty) => {
                 if let Val::Op(o) = v {
@@ -718,7 +727,12 @@ impl FnLower<'_, '_> {
 
     fn release_var(&mut self, l: LocalId, ty: Ty) {
         let p = Place::local(l, self.func.locals[l.0 as usize]);
-        self.release(at(p), ty);
+        if self.cell_locals.contains(&l) {
+            let args = vec![Operand::Copy(p)];
+            self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Release), args });
+        } else {
+            self.release(at(p), ty);
+        }
         self.zero(p);
     }
 
@@ -764,8 +778,12 @@ impl FnLower<'_, '_> {
     pub(super) fn start_ownership(&mut self) {
         for (i, def) in self.body.locals.iter().enumerate() {
             let Some(l) = self.locals[i] else { continue };
+            if self.cells[i] {
+                self.zero(Place::local(l, MTy::Ptr));
+                continue;
+            }
             let ty = self.local_tys[i];
-            let param = self.body.params.contains(&hir::LocalId(i as u32));
+            let param = self.params.contains(&hir::LocalId(i as u32));
             if !self.l.managed(ty) || (def.is_self && self.self_by_ref) {
                 continue;
             }
@@ -777,5 +795,74 @@ impl FnLower<'_, '_> {
                 self.add_var(l, ty);
             }
         }
+    }
+}
+
+impl Lower<'_> {
+    /// The type information of a closure's environment, or of a captured
+    /// `var`'s cell, holding these slots.
+    pub(super) fn env_info(&mut self, slots: &[Slot]) -> Option<TypeInfoId> {
+        if let Some(i) = self.envs.get(slots) {
+            return *i;
+        }
+        let mut drop = false;
+        let mut trace = false;
+        for s in slots {
+            match s {
+                Slot::Cell => (drop, trace) = (true, true),
+                Slot::Val(t) => {
+                    drop |= self.managed(*t);
+                    trace |= self.holds_refs(*t);
+                }
+            }
+        }
+        let drop = drop.then(|| self.new_func(Work::EnvGlue(slots.to_vec(), false)));
+        let trace = trace.then(|| self.new_func(Work::EnvGlue(slots.to_vec(), true)));
+        let info = (drop.is_some() || trace.is_some()).then(|| {
+            let name = if matches!(slots, [Slot::Val(_)]) { "cell" } else { "closure" };
+            // A closure can capture what holds it.
+            let cyclic = trace.is_some();
+            self.program.type_infos.push(TypeInfo { name: name.into(), drop, trace, cyclic });
+            TypeInfoId(self.program.type_infos.len() as u32 - 1)
+        });
+        self.envs.insert(slots.to_vec(), info);
+        info
+    }
+
+    /// The function made by `Work::EnvGlue`: releases what the block
+    /// holds, or with `trace`, visits it.
+    pub(super) fn env_glue(&mut self, slots: &[Slot], trace: bool, id: FuncId, package: &[&str]) -> Function {
+        let what = if trace { "trace" } else { "drop" };
+        let loc = Loc { file: 0, line: 1, col: 1 };
+        let mut func = Function {
+            name: format!("{what} closure"),
+            symbol: mangle(package, &format!("{what}$$env$${}", id.0)),
+            locals: if trace { vec![MTy::Ptr, MTy::Ptr] } else { vec![MTy::Ptr] },
+            params: if trace { vec![LocalId(0), LocalId(1)] } else { vec![LocalId(0)] },
+            ret: None,
+            ret_local: None,
+            blocks: vec![Block::default()],
+            loc,
+            vars: Vec::new(),
+        };
+        let mut b = Builder { func: &mut func, cur: BlockId(0), loc };
+        let visit = Place::local(LocalId(1), MTy::Ptr);
+        let block = Place { base: Base::Deref(LocalId(0)), offset: 0, ty: MTy::I64 };
+        let (offsets, _, _) = self.env_layout(slots);
+        for (slot, off) in slots.iter().zip(offsets) {
+            let Some((off, mty)) = off else { continue };
+            let place = block.field(off, mty);
+            match (slot, trace) {
+                (Slot::Cell, false) => b.call(RuntimeFn::Release, vec![Operand::Copy(place)]),
+                (Slot::Cell, true) => {
+                    b.push(Stmt::Call { dest: None, callee: Callee::Indirect(visit), args: vec![Operand::Copy(place)] })
+                }
+                (Slot::Val(t), false) => self.rc(&mut b, at(place), *t, true),
+                (Slot::Val(t), true) => self.visit(&mut b, at(place), *t, visit),
+            }
+        }
+        let end = b.new_block();
+        b.term_to(Terminator::Return, end);
+        func
     }
 }

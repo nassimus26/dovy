@@ -31,6 +31,10 @@ impl Infer {
             Ty::Nullable(_) => self.open(hir, hir.inner(ty).unwrap()),
             Ty::App(_) => hir.adt_of(ty).unwrap().1.iter().any(|a| self.open(hir, *a)),
             Ty::Dyn(_) => hir.dyn_of(ty).unwrap().args.iter().any(|a| self.open(hir, *a)),
+            Ty::Fn(_) => {
+                let (ps, r) = hir.fn_of(ty).unwrap();
+                ps.iter().any(|p| self.open(hir, *p)) || self.open(hir, r)
+            }
             _ => false,
         }
     }
@@ -79,6 +83,18 @@ impl Infer {
                     && pt.trait_ == at.trait_
                 {
                     let pairs: Vec<(Ty, Ty)> = pt.args.iter().copied().zip(at.args.iter().copied()).collect();
+                    for (p, a) in pairs {
+                        self.unify(hir, p, a);
+                    }
+                }
+            }
+            Ty::Fn(_) => {
+                let (pp, pr) = hir.fn_of(pattern).unwrap();
+                if let Some((ap, ar)) = hir.fn_of(actual)
+                    && pp.len() == ap.len()
+                {
+                    let mut pairs: Vec<(Ty, Ty)> = pp.iter().copied().zip(ap.iter().copied()).collect();
+                    pairs.push((pr, ar));
                     for (p, a) in pairs {
                         self.unify(hir, p, a);
                     }
