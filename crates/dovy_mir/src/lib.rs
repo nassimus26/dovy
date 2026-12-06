@@ -77,6 +77,8 @@ pub struct Program {
     pub data: Vec<Vec<u8>>,
     pub layouts: Vec<Layout>,
     pub vtables: Vec<VTable>,
+    /// The enum tags the debug information names.
+    pub tags: Vec<TagNames>,
     /// The function `fun main` lowers to; the backend emits `dovy_entry`,
     /// which the runtime calls, as a call to it.
     pub entry: Option<FuncId>,
@@ -91,6 +93,7 @@ impl Program {
             align: ptr_bytes,
             name: "String".into(),
             class: false,
+            variants: Vec::new(),
             fields: vec![
                 LayoutField { name: "ptr".into(), offset: 0, ty: DbgTy::Bytes },
                 LayoutField {
@@ -106,6 +109,7 @@ impl Program {
             data: Vec::new(),
             layouts: vec![s],
             vtables: Vec::new(),
+            tags: Vec::new(),
             entry: None,
             ptr_bytes,
         }
@@ -160,6 +164,9 @@ pub struct Layout {
     pub class: bool,
     /// The fields that take space, for debug information.
     pub fields: Vec<LayoutField>,
+    /// For an enum: per variant, its name and fields. The first field
+    /// above is then the tag, which says which variant is stored.
+    pub variants: Vec<(String, Vec<LayoutField>)>,
 }
 
 #[derive(Debug, Clone)]
@@ -189,6 +196,17 @@ pub enum DbgTy {
     Value(LayoutId),
     /// A class instance, a pointer to its object.
     Class(LayoutId),
+    /// The tag of an enum, shown as the name of its variant: an index
+    /// into [`Program::tags`].
+    Tag(u32),
+}
+
+/// The variant names an enum's tag stands for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagNames {
+    pub name: String,
+    pub bytes: u8,
+    pub variants: Vec<String>,
 }
 
 /// A variable of the source, for the debugger.
