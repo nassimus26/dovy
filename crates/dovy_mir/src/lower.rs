@@ -1501,7 +1501,21 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let some = self.some_flag(v, vt);
         let (yes, no, join) = (self.new_block(), self.new_block(), self.new_block());
         self.term_to(Terminator::Branch { cond: some, then: yes, els: no }, yes);
-        self.branch_into(result, ty, |f| if ty == vt { v } else { f.payload(v, vt) });
+        let inner = match self.l.hir.result_of_in(&self.l.tys, vt) {
+            Some((t, _)) => t,
+            None => self.l.tys.inner(vt).unwrap(),
+        };
+        self.branch_into(result, ty, |f| {
+            if ty == vt {
+                v
+            } else if ty != inner {
+                // `r.ok()`: the payload as a `T?`.
+                let p = f.payload(v, vt);
+                f.wrap(p, ty)
+            } else {
+                f.payload(v, vt)
+            }
+        });
         self.term_to(Terminator::Goto(join), no);
         self.branch_into(result, ty, |f| f.expr(default));
         self.term_to(Terminator::Goto(join), join);

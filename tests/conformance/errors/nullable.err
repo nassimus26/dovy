@@ -26,7 +26,7 @@ error: the type of `null` alone is unknown
    |             ^^^^
    |
 help: write the type: `let x: Type? = null`
-error: `??` needs a value that may be null or a `Result` on its left, and an `Int` is neither
+error: `??` needs a value that may be null on its left, and an `Int` never is
   --> nullable.dovy:17:11
    |
 17 |     print(k ?? 1)

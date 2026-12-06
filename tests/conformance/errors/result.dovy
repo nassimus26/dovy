@@ -33,4 +33,6 @@ fun e(n: Int): Int? {
 fun main() {
     parse("1")
     let r = Ok(1)
+    let p = parse("2") ?? 0              // `??` does not drop an error
+    let q = parse("3").orElse("zero")
 }

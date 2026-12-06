@@ -44,5 +44,5 @@ fun main() {
         Err(e) -> print(describe(e))
     }
     let r: Result<Int> = Err(ConfigError.Missing("db"))
-    print(r ?? -1)
+    print(r.orElse(-1))
 }
