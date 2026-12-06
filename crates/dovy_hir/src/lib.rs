@@ -15,7 +15,8 @@ mod check;
 mod collect;
 pub mod ty;
 
-use dovy_syntax::{Parse, TextRange};
+use dovy_syntax::Parse;
+pub use dovy_syntax::{TextRange, TextSize};
 pub use ty::{AdtId, FloatTy, IntTy, Ty, TyDisplay};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

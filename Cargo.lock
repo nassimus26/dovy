@@ -373,6 +373,7 @@ dependencies = [
  "cranelift-native",
  "cranelift-object",
  "dovy_mir",
+ "gimli",
  "target-lexicon",
 ]
 

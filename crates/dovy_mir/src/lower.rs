@@ -9,14 +9,24 @@ use dovy_hir as hir;
 use dovy_hir::{AdtKind, ExprId, ExprKind, FuncKind, Hir, Ty};
 
 use crate::{
-    Base, BinOp, Block, BlockId, Callee, Const, FuncId, Function, Layout, LayoutId, LocalId, MTy, Num, OBJECT_HEADER,
-    Operand, Place, Program, RuntimeFn, Rvalue, STRING, Site, Stmt, Terminator, TrapKind, UnOp, mangle,
+    Base, BinOp, Block, BlockId, Callee, Const, DbgTy, FuncId, Function, Layout, LayoutField, LayoutId, Loc, LocalId,
+    MTy, Num, OBJECT_HEADER, Operand, Place, Program, RuntimeFn, Rvalue, STRING, Site, SourceFile, Statement, Stmt,
+    Terminator, TrapKind, UnOp, Var, mangle,
 };
 
-/// Lower a checked package. `locate` turns a span into the text failures
-/// print, such as `src/main.dovy:3:9`.
-pub fn lower(hir: &Hir, package: &[&str], ptr_bytes: u32, locate: &dyn Fn(hir::Span) -> String) -> Program {
-    let mut l = Lower { hir, program: Program::new(ptr_bytes), layouts: Vec::new(), offsets: Vec::new(), locate };
+/// Lower a checked package. `files` are the package's source files, in
+/// the order of `Span::file`; `locate` turns a span into the line and
+/// column of its start.
+pub fn lower(
+    hir: &Hir,
+    package: &[&str],
+    ptr_bytes: u32,
+    files: Vec<SourceFile>,
+    locate: &dyn Fn(hir::Span) -> Loc,
+) -> Program {
+    let mut program = Program::new(ptr_bytes);
+    program.files = files;
+    let mut l = Lower { hir, program, layouts: Vec::new(), offsets: Vec::new(), locate };
     for id in 0..hir.adts.len() {
         l.layout(hir::AdtId(id as u32));
     }
@@ -35,7 +45,7 @@ struct Lower<'a> {
     layouts: Vec<Option<LayoutId>>,
     /// Per type and field: the byte offset, if the field takes space.
     offsets: Vec<Vec<Option<u32>>>,
-    locate: &'a dyn Fn(hir::Span) -> String,
+    locate: &'a dyn Fn(hir::Span) -> Loc,
 }
 
 impl Lower<'_> {
@@ -52,12 +62,16 @@ impl Lower<'_> {
         let mut size = 0u32;
         let mut align = 1u32;
         let mut offsets = Vec::new();
+        let mut fields = Vec::new();
         for f in &adt.fields {
             match self.mty(f.ty) {
                 Some(t) => {
                     let (s, a) = (self.program.size_of(t), self.program.align_of(t));
                     size = size.next_multiple_of(a);
                     offsets.push(Some(size));
+                    if let Some(ty) = self.dbg_ty(f.ty) {
+                        fields.push(LayoutField { name: f.name.clone(), offset: size, ty });
+                    }
                     size += s;
                     align = align.max(a);
                 }
@@ -66,7 +80,8 @@ impl Lower<'_> {
         }
         let size = size.next_multiple_of(align);
         let id = LayoutId(self.program.layouts.len() as u32);
-        self.program.layouts.push(Layout { size, align, name: adt.name.clone() });
+        let class = adt.kind == AdtKind::Class;
+        self.program.layouts.push(Layout { size, align, name: adt.name.clone(), class, fields });
         self.layouts[i] = Some(id);
         self.offsets[i] = offsets;
         id
@@ -93,6 +108,33 @@ impl Lower<'_> {
             },
             Ty::Error => unreachable!("lowering a program with type errors"),
         })
+    }
+
+    /// The type the debugger shows for a value of `ty`.
+    fn dbg_ty(&mut self, ty: Ty) -> Option<DbgTy> {
+        Some(match ty {
+            Ty::Unit | Ty::Never | Ty::Error => return None,
+            Ty::Bool => DbgTy::Bool,
+            Ty::Char => DbgTy::Char,
+            Ty::Str => DbgTy::String,
+            Ty::Int(t) => DbgTy::Int { bits: t.bits() as u8, signed: t.signed() },
+            Ty::Float(hir::FloatTy::F32) => DbgTy::Float { bits: 32 },
+            Ty::Float(hir::FloatTy::F64) => DbgTy::Float { bits: 64 },
+            Ty::Adt(id) => match self.hir.adt(id).kind {
+                AdtKind::Value => DbgTy::Value(self.layout(id)),
+                AdtKind::Class => DbgTy::Class(self.layout(id)),
+            },
+        })
+    }
+
+    fn loc(&self, span: hir::Span) -> Loc {
+        (self.locate)(span)
+    }
+
+    /// The position of the last character of `span`.
+    fn end_loc(&self, span: hir::Span) -> Loc {
+        let end = span.range.end().checked_sub(1.into()).unwrap_or(span.range.end()).max(span.range.start());
+        (self.locate)(hir::Span { file: span.file, range: hir::TextRange::empty(end) })
     }
 
     fn num(&self, ty: Ty) -> Num {
@@ -139,6 +181,8 @@ struct FnLower<'l, 'a> {
     loops: Vec<(BlockId, BlockId)>,
     /// Locals made for intermediate results, which nothing else changes.
     temps: HashSet<LocalId>,
+    /// The source position of the code being lowered.
+    loc: Loc,
 }
 
 impl<'l, 'a> FnLower<'l, 'a> {
@@ -155,6 +199,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             ret,
             ret_local: None,
             blocks: vec![Block::default()],
+            loc: l.loc(def.span),
+            vars: Vec::new(),
         };
         let mut f = FnLower {
             l,
@@ -165,11 +211,26 @@ impl<'l, 'a> FnLower<'l, 'a> {
             self_by_ref,
             loops: Vec::new(),
             temps: HashSet::new(),
+            loc: Loc::default(),
         };
-        for local in &body.locals {
+        f.loc = f.func.loc;
+        for (i, local) in body.locals.iter().enumerate() {
             let ty = if local.is_self && self_by_ref { Some(MTy::Ptr) } else { f.l.mty(local.ty) };
             let id = ty.map(|t| f.new_local(t));
             f.locals.push(id);
+            // Compiler temporaries have names such as `<temp>`.
+            if let Some(id) = id
+                && !local.name.starts_with('<')
+                && let Some(dty) = f.l.dbg_ty(local.ty)
+            {
+                f.func.vars.push(Var {
+                    name: local.name.clone(),
+                    local: id,
+                    ty: dty,
+                    param: body.params.contains(&hir::LocalId(i as u32)),
+                    by_ref: local.is_self && self_by_ref,
+                });
+            }
         }
         f.func.params = body.params.iter().filter_map(|p| f.locals[p.0 as usize]).collect();
         if let Some(t) = ret {
@@ -178,6 +239,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
         }
         if let Some(root) = body.root {
             let v = f.expr(root);
+            // The implicit return stops at the end of the body.
+            f.loc = f.l.end_loc(f.body.expr(root).span);
             if let Some(r) = f.func.ret_local {
                 f.store(Place::local(r, ret.unwrap()), v);
             }
@@ -209,26 +272,33 @@ impl<'l, 'a> FnLower<'l, 'a> {
     }
 
     fn push(&mut self, s: Stmt) {
-        self.func.blocks[self.cur.0 as usize].stmts.push(s);
+        let loc = self.loc;
+        self.func.blocks[self.cur.0 as usize].stmts.push(Statement { kind: s, loc });
     }
 
     /// End the current block. Code after this goes to a new block that
     /// nothing jumps to.
     fn term(&mut self, t: Terminator) {
-        self.func.blocks[self.cur.0 as usize].term = t;
+        self.set_term(t);
         let dead = self.new_block();
         self.switch(dead);
     }
 
     /// End the current block, continuing in `next`.
     fn term_to(&mut self, t: Terminator, next: BlockId) {
-        self.func.blocks[self.cur.0 as usize].term = t;
+        self.set_term(t);
         self.switch(next);
     }
 
+    fn set_term(&mut self, t: Terminator) {
+        let block = &mut self.func.blocks[self.cur.0 as usize];
+        block.term = t;
+        block.term_loc = self.loc;
+    }
+
     fn site(&mut self, e: ExprId) -> Site {
-        let span = self.body.expr(e).span;
-        let text = (self.l.locate)(span);
+        let loc = self.l.loc(self.body.expr(e).span);
+        let text = format!("{}:{}", self.l.program.files[loc.file as usize].display, loc.line);
         self.l.program.add_data(text.into_bytes())
     }
 
@@ -338,11 +408,15 @@ impl<'l, 'a> FnLower<'l, 'a> {
     // --------------------------------------------------------- expressions
 
     fn expr(&mut self, e: ExprId) -> Val {
+        let outer = self.loc;
+        self.loc = self.l.loc(self.body.expr(e).span);
         let v = self.expr_inner(e);
         if self.ty(e) == Ty::Never {
             self.term(Terminator::Unreachable);
+            self.loc = outer;
             return Val::None;
         }
+        self.loc = outer;
         v
     }
 
@@ -917,6 +991,22 @@ impl<'l, 'a> FnLower<'l, 'a> {
     // ---------------------------------------------------------- statements
 
     fn stmt(&mut self, s: &hir::Stmt) {
+        // The whole statement, its final store included, is at the position
+        // of its first expression.
+        let first = match s {
+            hir::Stmt::Let { init, .. } => *init,
+            hir::Stmt::Expr(e) => Some(*e),
+            hir::Stmt::Assign { target, .. } | hir::Stmt::CompoundAssign { target, .. } => Some(*target),
+        };
+        let outer = self.loc;
+        if let Some(e) = first {
+            self.loc = self.l.loc(self.body.expr(e).span);
+        }
+        self.stmt_inner(s);
+        self.loc = outer;
+    }
+
+    fn stmt_inner(&mut self, s: &hir::Stmt) {
         match s {
             hir::Stmt::Let { local, init } => {
                 let v = match init {
