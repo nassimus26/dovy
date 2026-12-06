@@ -308,3 +308,7 @@ A call to an overridable method goes through the type's method table. A Dovy pro
 | Python multiple inheritance with state | Delegation to one part per base class when the bases do not override each other; otherwise `compat.py` objects with Python's method resolution order |
 
 The compiler lints an `open class` that has no fields and is never instantiated, and suggests a trait.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

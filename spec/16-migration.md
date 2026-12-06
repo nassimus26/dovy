@@ -180,3 +180,7 @@ Java first, because static types make translation reliable. Then Python, where t
 - **A self-hosted installation** of the same service, for code that may not leave a company's network.
 
 Both run the open-source tool unchanged: nothing that makes a migration correct exists only in the service. Uploaded code is used only for that migration, deleted on request, and never used to train models or to improve mappings without written consent.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

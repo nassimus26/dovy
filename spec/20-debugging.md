@@ -140,3 +140,7 @@ A recording from production is a valid optimization profile. `dovy build --relea
 - The debug adapter (`dovy dap`) exposes the profilers to editors: start and stop a recording, show the flame graph, and annotate source lines with time and allocations. The language server shows the same annotations inline from the last recording.
 - `dovy test --profile` and `dovy bench --profile` record while tests or benchmarks run, and a benchmark gate failure ([27.9](27-performance.md#279-benchmark-gates)) attaches the differential flame graph against the last passing run.
 - WebAssembly: on `wasi`, the CPU profiler samples with the host's support where it exists and falls back to instrumented function entry; on `web`, recordings export to the browser's performance tools.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

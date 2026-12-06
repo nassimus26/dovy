@@ -262,3 +262,7 @@ These join the targets of [chapter 27](27-performance.md#272-targets) and its be
 | `ConcurrentMap` reads under contention | At least 0.8x linear speed-up up to the number of cores, with up to 10% of operations writing |
 | `ConcurrentQueue`, `ConcurrentSortedMap`, `Atomic` | Within 1.1x of the fastest widely used C++ and Rust implementations of the same algorithm, uncontended and with one fiber per core |
 | I/O pipelines | Limited by the device or the network, not by the CPU, for compression and JSON decoding up to 1 GB/s per core |
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

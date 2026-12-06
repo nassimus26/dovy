@@ -204,3 +204,7 @@ Targets come into force with the phase that builds what they measure ([roadmap](
 | Collections, pipeline fusion, streams | [28](28-collections-and-streams.md) |
 | Benchmarks in user projects | [19](19-testing.md) |
 | Floating-point rules and `@FastMath` | [25](25-semantics.md#259-floating-point) |
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

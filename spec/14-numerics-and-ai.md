@@ -179,3 +179,7 @@ Both are part of 1.0.
 - **Automatic differentiation.** `@Differentiable` on a function makes the compiler generate its derivative as a source transformation, optimized with the rest of the code. `grad`, `valueAndGrad`, `vjp` and `jvp` are in `math.diff`, and the `ml` package provides layers, optimizers and training on top. See [27.8](27-performance.md#278-automatic-differentiation).
 
 PyTorch and other frameworks remain usable through 14.6, for existing models and checkpoints; they are not required to train or serve a model.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

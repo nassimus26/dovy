@@ -125,3 +125,7 @@ Dovy's own layout is unspecified and may change between compiler versions (F7). 
 - Every rule in this specification has at least one test that names its section. A rule without a test is a defect of the specification.
 - Every test runs on every tier-1 target in both build modes, and the results must be identical except where a section says otherwise.
 - A behaviour found in an implementation and not covered by the text is settled by adding a test and, where needed, a sentence to the relevant chapter, recorded in the decision log.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

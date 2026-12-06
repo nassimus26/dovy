@@ -249,3 +249,7 @@ let md = Plugin.load<Exporter>("plugins/markdown.so")?
 ### What this costs
 
 Calls across a dynamic boundary cannot be inlined or specialized, and code in a dynamic library is not removed by whole-program optimization. Release builds therefore report, per dynamic dependency, the size it adds and the number of call sites that lost inlining, so the choice is made with numbers.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

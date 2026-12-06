@@ -252,3 +252,7 @@ bench "parsing a large document" {
 ## 19.13 Migrated tests
 
 `dovy migrate` translates JUnit, pytest and PHPUnit tests into `test` blocks: `@Test` methods become tests, `@BeforeEach` becomes a setup function, parameterized tests become table tests, and Mockito and `unittest.mock` usage becomes `mock<T>()`, `spy` and `stub`. Tests that reached private members through reflection become plain accesses, since test code sees every member. These translated tests are what verifies the migration itself.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

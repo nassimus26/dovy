@@ -248,3 +248,7 @@ fun main(args: List<String>): Result<Unit> {
 ```
 
 A program starts at `fun main` in `src/main.dovy`. It may take the command-line arguments and may return `Result<Unit>` or `Int`. An `Err` prints the error and exits with status 1.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

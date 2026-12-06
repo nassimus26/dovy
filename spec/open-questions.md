@@ -46,3 +46,7 @@ There are no open questions. Every question below was settled on 2026-12-06 on i
 | Q10 | Generics in dev builds | (a) one shared body with runtime type information; (b) specialize, with a cache | **(b).** (a) builds faster but doubles the work in code generation |
 | Q22 | Fibers on WebAssembly | (a) transform the functions that can park into state machines; (b) rely on the engine's stack switching; (c) both, choosing per engine | **(c).** (a) works everywhere today at some cost in code size; (b) is cheaper where it exists |
 | Q23 | Licence | (a) permissive; (b) copyleft; (c) source-available | **(a), MIT or Apache-2.0 at the user's choice** for the code; the specification and documentation later moved to CC BY-NC-SA 4.0 with a commercial licence ([decision log](decisions.md)), with their standard notice requirements. It is what companies adopting a language expect, and it keeps attribution to Dovy |
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

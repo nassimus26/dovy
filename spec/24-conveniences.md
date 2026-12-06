@@ -325,3 +325,7 @@ events.publish(OrderPlaced(order.id, order.total))
 - `TestClient(wire<TodoApi>(with = [...]))` sends requests to controllers in process, with no network, and returns typed responses ([chapter 19](19-testing.md)).
 - `test.database()` provides an empty database with the migrations applied, rolled back after the test.
 - `test.clock` drives `@Every`, `@Cron`, `@Cached` expiry, `@Timeout` and `@Retry` delays, so none of them makes a test wait.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

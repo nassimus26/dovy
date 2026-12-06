@@ -105,3 +105,7 @@ These apply to value types and are needed for C interop and for some numeric cod
 - The runtime uses per-thread free lists with size classes; freeing on the allocating thread takes no lock.
 - `List.withCapacity(n)` and `StringBuilder(capacity = n)` reserve storage in advance.
 - `Arena` in the standard library allocates many objects that are freed together, for parsers and request handlers that build large temporary graphs. Objects in an arena are not counted, so building and dropping the graph costs no count updates. Safety comes from scope: an arena is bound with `use`, and the compiler checks that a reference to an object in the arena is never stored outside the arena's objects and the locals of its block, returned from that block, captured by a closure that outlives it, or sent to another fiber, as it checks a `Task` (11.3). A result that must outlive the arena is copied out with `arena.export(x)`, which copies the graph reachable from `x` into ordinary counted objects.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

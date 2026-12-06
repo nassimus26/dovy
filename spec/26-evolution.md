@@ -59,3 +59,7 @@ The copyright holder is Nassim MOUALEK. The repository has two licences:
 The migration tool is not separated or licensed differently, including when it runs as a hosted or self-hosted service ([chapter 16](16-migration.md#1611-the-migration-service)).
 
 Contributions are accepted with a Developer Certificate of Origin sign-off and no copyright assignment: code under the code licence, and specification or documentation text under CC BY-NC-SA 4.0 together with a grant to the copyright holder to also license that text commercially ([CONTRIBUTING.md](../CONTRIBUTING.md#licence-of-contributions)).
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

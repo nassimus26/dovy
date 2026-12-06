@@ -241,3 +241,7 @@ An annotation cannot rewrite the body of a function, add fields to a type, or ch
 | Python metaclasses, `__getattr__` | `dyn` for migrated code; compile-time reflection for new code |
 | C preprocessor, Rust `cfg` | `@When` |
 | Rust `macro_rules!` and procedural macros | Not provided. Annotations and compile-time functions cover code generation without new syntax |
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

@@ -303,3 +303,7 @@ Three things can hold an OS thread: a long loop with no calls, a blocking system
 ## 11.12 Supervision
 
 `Supervisor` in the standard library restarts failed long-lived tasks according to a policy (always, with back-off, up to a limit), in the style of Erlang. It is a library built on `TaskScope`, not a language feature.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

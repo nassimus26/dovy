@@ -101,3 +101,7 @@ The full list of foundational decisions, with the alternatives considered, is in
 | Seda | SEDA is a well-known server concurrency architecture |
 | Rock, Rokk | Sound like the Roc language and AMD ROCm |
 | Weft, Brio, Tela | Existing languages |
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

@@ -154,3 +154,7 @@ Each step ends with conformance tests that run in both build modes once the seco
 ## What is not scheduled
 
 Shapes in tensor types, self-hosting and a browser-side UI framework are research or post-1.0 topics. They are described where relevant so the language does not close the door on them.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

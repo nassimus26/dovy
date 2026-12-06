@@ -98,3 +98,7 @@ Several properties are consequences, not separate choices:
 - **Binary packages are not distributed** (from F5, F7). Packages are source.
 - **Peak throughput on long-running, highly dynamic code may trail a warmed-up JIT** (from F1). Profile-guided optimization narrows the gap; the benchmarks must report it.
 - **Reference-counting cost is paid on shared objects** (from F8). Values and fiber-confined objects keep it low.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

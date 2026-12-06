@@ -340,3 +340,7 @@ c[0, 1] = 3.5
 ```
 
 A type gets operators by implementing the operator traits listed in [chapter 2](02-types.md#operator-traits). There are no user-defined operator symbols, and precedence cannot be changed. [Chapter 14](14-numerics-and-ai.md) covers numeric code in depth.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.
