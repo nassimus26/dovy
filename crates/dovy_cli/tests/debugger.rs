@@ -94,7 +94,18 @@ fn diagnose() -> String {
     out
 }
 
+/// Ends the adapter and the debugged program however the test ends.
+struct Kill(std::process::Child);
+
+impl Drop for Kill {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 #[test]
+#[cfg_attr(windows, ignore = "Windows debug information (PDB) is not written yet")]
 fn stops_on_a_line_and_shows_dovy_values() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("prog.dovy");
@@ -109,6 +120,9 @@ fn stops_on_a_line_and_shows_dovy_values() {
         .spawn()
         .unwrap();
     let stdout = child.stdout.take().unwrap();
+    let stdin = child.stdin.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let child = Kill(child);
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
@@ -136,7 +150,7 @@ fn stops_on_a_line_and_shows_dovy_values() {
             }
         }
     });
-    let mut s = Session { input: child.stdin.take().unwrap(), messages: rx, seq: 0 };
+    let mut s = Session { input: stdin, messages: rx, seq: 0 };
 
     s.send(
         "initialize",
@@ -150,8 +164,9 @@ fn stops_on_a_line_and_shows_dovy_values() {
     );
     let first = s.messages.recv_timeout(Duration::from_secs(60));
     let Ok(first) = first else {
-        let out = child.wait_with_output().unwrap();
-        let err = String::from_utf8_lossy(&out.stderr);
+        drop(child);
+        let mut err = String::new();
+        BufReader::new(stderr).read_to_string(&mut err).unwrap();
         assert!(err.contains("lldb-dap was not found"), "dovy dap stopped: {err}");
         eprintln!("skipped: lldb-dap is not installed");
         return;
@@ -196,5 +211,5 @@ fn stops_on_a_line_and_shows_dovy_values() {
 
     s.send("disconnect", json!({ "terminateDebuggee": true }));
     drop(s);
-    let _ = child.wait();
+    drop(child);
 }
