@@ -140,10 +140,10 @@ Each step ends with conformance tests that run in both build modes once the seco
 
 | # | Risk | Mitigation |
 |---|---|---|
-| 1 | Cycles in shared, migrated object graphs ([Q5](open-questions.md)) may force a concurrent collector into the compatibility runtime | Measure on real projects in Phase 3 before designing it |
+| 1 | Cycles in shared, migrated object graphs ([Q5](decisions.md#q5)) may force a concurrent collector into the compatibility runtime | Measure on real projects in Phase 3 before designing it |
 | 2 | Two backends that must agree; every difference is a bug users will hit | One MIR, all semantics decided before code generation, the conformance suite in both modes, differential testing and fuzzing |
 | 3 | Migration fidelity for frameworks built on runtime reflection | Interop first, then mapped frameworks, one at a time |
-| 4 | The per-object lock of `shared class` allows deadlock ([Q4](open-questions.md)) | Deadlock detection in the runtime and the test scheduler; lock-free types in `sync` |
+| 4 | The per-object lock of `shared class` allows deadlock ([Q4](decisions.md#q4)) | Deadlock detection in the runtime and the test scheduler; lock-free types in `sync` |
 | 5 | Scope: the full feature list is several years of work | Each phase ends in something that can be shown; later phases are cut before earlier ones are diluted |
 | 6 | Performance targets not met | They are release gates (chapter 27): the suite runs on every merge from Phase 2, a regression is fixed before more work lands, and results are published with the losses |
 | 7 | An existing, well-funded language in the same space | The differentiator is verified automatic migration; Phase 3 exists to prove it early |

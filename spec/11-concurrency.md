@@ -118,7 +118,7 @@ urls.parMap { url ->
 - A method or property that reads or writes a `var` field holds the object's lock for the duration of the call. The lock is re-entrant. A fiber waiting for it parks; it does not block an OS thread.
 - A `shared class` with no `var` fields needs no lock at all and is the cheapest way to share read-only data.
 
-This is the model of a monitor: an object whose methods all hold its lock. It needs no annotation in ordinary code and makes migration direct. It prevents data races but not deadlocks ([Q4](open-questions.md)).
+This is the model of a monitor: an object whose methods all hold its lock. It needs no annotation in ordinary code and makes migration direct. It prevents data races but not deadlocks ([Q4](decisions.md#q4)).
 
 The monitor model has two known traps, and the compiler reports both:
 

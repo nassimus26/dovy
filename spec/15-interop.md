@@ -12,7 +12,7 @@ Bindings to C, C++, Python and Rust are a **Locked** requirement. The designs be
 | Python | Embedded CPython, in both directions | 1 |
 | Rust | A generated bridge crate over the C ABI | 3 |
 | Java | An embedded JVM through JNI | 3 |
-| C++ | A binding generator for a practical subset | After 1.0 ([Q9](open-questions.md)) |
+| C++ | A binding generator for a practical subset | After 1.0 ([Q9](decisions.md#q9)) |
 | JavaScript | Through the WebAssembly targets | After 1.0 |
 
 ## 15.2 C

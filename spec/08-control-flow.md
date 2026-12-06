@@ -20,7 +20,7 @@ if name == null then return
 ```
 
 - The condition is a `Bool`. There are no parentheses around it.
-- The body is a block, or `then` followed by a single expression ([Q1](open-questions.md)).
+- The body is a block, or `then` followed by a single expression ([Q1](decisions.md#q1)).
 - Used as an expression, `if` needs an `else`.
 
 A condition may test and destructure with `is`. The bindings are in scope in the body:
