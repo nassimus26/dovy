@@ -19,7 +19,7 @@ Everything in this chapter is **Locked**. It defines how the standard collection
 | `Iterable<T>` | `iterator()`; every operation of [17.3](17-standard-library.md#173-collections) | Every collection, `Seq`, ranges, strings (by character) |
 | `Collection<T>` | `count`, `isEmpty`, `contains` in the stated cost | Every finite collection |
 | `Indexed<T>` | `[i]`, slices, `indices`, binary search on sorted data | `List`, `Array`, `Deque`, `PersistentList`, `Bytes` |
-| `Keyed<K, V>` | `[k]` returning `V?`, `keys`, `values`, `entries`, `getOrPut` | `Map`, `SortedMap`, `PersistentMap`, `ConcurrentMap` |
+| `Keyed<K, V>` | `[k]` returning `V?`, `keys`, `values`, `entries`, `getOrPut` | `Map`, `SortedMap`, `PersistentMap`, `ConcurrentMap`, `ConcurrentSortedMap` |
 | `Buildable<T>` | Building from elements, used by `collect(into = ...)` and literals | Every collection |
 
 Functions take the weakest trait they need: `fun total(xs: Iterable<Money>)` accepts a list, a set, a range or a sequence.
@@ -44,17 +44,90 @@ Costs are worst case unless marked amortized (am.) or average (avg.). *n* is the
 | `Bytes` | Reference-counted immutable byte slice; slicing shares the buffer | O(1) | Immutable; `ByteBuffer` builds one | Index |
 | `PersistentList<T>` | Relaxed radix-balanced tree, branching 32 | O(log₃₂ n) | Push, update, concatenate and split O(log₃₂ n) | Index |
 | `PersistentMap<K, V>`, `PersistentSet<T>` | Compressed hash array mapped trie | O(log₃₂ n) | O(log₃₂ n) | Unspecified |
-| `ConcurrentMap<K, V>` | Sharded hash map; lock-free reads | O(1) avg. | O(1) avg. | Unspecified |
-| `ConcurrentQueue<T>` | Lock-free multi-producer, multi-consumer ring, bounded or unbounded | | O(1) | FIFO |
 
 - **Why `Map` keeps insertion order.** Iteration over a dense entry array is as fast as over a list, and insertion order makes output, tests and serialized documents reproducible whatever the hash seed. One map type serves every use, so there is no separate ordered and unordered map.
 - **Hashing.** `Hash` is derived by `@Derive` or `@Data`. The default hasher is fast and keyed with a random seed per process, so maps resist hash-flooding attacks from untrusted keys. `Map(hasher = h)` accepts another `Hasher`.
 - **Capacity.** `List(capacity = n)`, `Map(capacity = n)`, `reserve(n)` and `shrinkToFit()` control allocation where the size is known.
 - **Persistent collections.** `let` already makes a collection immutable, and copy-on-write makes copies free until a change. The persistent types are for the remaining case: many versions of a large collection that each change a little, such as undo history, snapshots shared between fibers or the state of an event-sourced aggregate. Each change shares almost all of its structure with the previous version.
-- **Concurrent collections.** `ConcurrentMap` and `ConcurrentQueue`, in `sync`, are the only collections that may be changed by several fibers at once. Everything else is shared by value or inside a `shared class` ([chapter 11](11-concurrency.md)).
+- **Plain and thread-safe collections.** Every type in this table is a plain collection: a value, changed by one fiber at a time and shared between fibers as a snapshot, which copy-on-write makes free. A collection that several fibers or threads change at once, without a lock around it, is one of the thread-safe collections of [28.4](#284-thread-safe-collections).
 - **Literals.** `[1, 2, 3]` and `["a": 1]` build the type the context asks for ([chapter 1](01-lexical.md#15-literals)), including `Deque`, `SortedSet`, `PersistentList` and the other `Buildable` types.
 
-## 28.4 Pipelines on collections
+## 28.4 Thread-safe collections
+
+The standard library has two families of collections. The plain collections of 28.3 are values: one fiber changes a collection at a time, and other fibers receive snapshots. The thread-safe collections, in `sync`, are shared objects that any number of fibers and platform threads change at the same time with no lock around them. Both families implement the same traits ([28.2](#282-traits)), so code that only reads takes either.
+
+```kotlin dovy
+import sync.{ConcurrentMap, CopyOnWriteList}
+
+shared class Sessions {
+    let byToken = ConcurrentMap<Token, Session>()
+    let listeners = CopyOnWriteList<Listener>()
+
+    fun open(user: User): Session {
+        let session = byToken.getOrPut(Token.random()) { Session(user) }      // atomic per key
+        for l in listeners { l.opened(session) }                              // reads a snapshot, never locks
+        return session
+    }
+
+    fun close(token: Token) {
+        let session = byToken.remove(token) ?? return     // atomic: one caller gets it
+        for l in listeners { l.closed(session) }
+    }
+}
+```
+
+### Guarantees
+
+Each operation states its progress guarantee in these exact terms:
+
+| Term | Meaning |
+|---|---|
+| Wait-free | Every call finishes in a bounded number of its own steps, whatever other fibers do |
+| Lock-free | Some call always finishes; a call can retry only because another one succeeded. No lock is taken, so a fiber that is suspended or descheduled never holds others up |
+| Fine-grained locking | A short internal lock on a small part of the structure (one bin, one end). It is held for a constant number of steps, never across a call to user code, and never by readers |
+
+Rules that hold for the whole family:
+
+- **Linearizable.** Every single-element operation (`get`, `put`, `remove`, `push`, `pop`, `compareAndSet`) takes effect at one instant between its call and its return. Compound operations on one key (`getOrPut`, `putIfAbsent`, `replace(k, old, new)`, `compute`, `merge`) are atomic. Bulk operations (`putAll`, `clear`, `removeIf`) are not atomic as a whole; each element they touch is.
+- **Readers never wait.** Reading operations take no lock and are lock-free or wait-free, as the table says.
+- **Weakly consistent iteration.** Iterating never fails and never blocks writers. It sees every element present for the whole iteration exactly once and may or may not see changes made during it. For an exact picture, copy-on-write collections iterate a snapshot, and `snapshot()` on the others returns a plain collection.
+- **Safe memory reclamation.** Removed nodes are freed through epoch-based reclamation in the runtime, so a lock-free reader never touches freed memory and never pays for a reference count per step. Elements themselves are reference counted as everywhere else ([chapter 10](10-memory.md)).
+- **Sharing.** Elements must be shareable between fibers ([chapter 11](11-concurrency.md)): values, immutable data or `shared class` instances. The compiler rejects anything else.
+- **Lambdas run once.** The function given to `getOrPut`, `compute` or `merge` runs at most once per call, while that key's bin is held, so it must be short and must not use the same collection.
+- **`count`** is exact when no change is in progress and otherwise a value the collection had at some instant during the call. It costs O(number of cores) on the striped counter.
+- **Every target.** On single-threaded WebAssembly the same types compile to their plain counterparts plus the same API; with WebAssembly threads they use its atomic instructions.
+
+### The types
+
+| Type | Built as | Read | Write | Iteration order |
+|---|---|---|---|---|
+| `ConcurrentMap<K, V>` | Open hash table of bins; an empty bin is filled with one compare-and-swap; a non-empty bin is changed under that bin's own lock; resizing is incremental, and fibers that meet a moved bin help move the rest | `get`, `contains`: O(1) avg., lock-free, no writes to shared memory | `put`, `remove`, `getOrPut`, `compute`: O(1) avg.; lock-free into an empty bin, otherwise fine-grained locking on one bin | Unspecified |
+| `ConcurrentSet<T>` | `ConcurrentMap` without values | As `ConcurrentMap` | As `ConcurrentMap` | Unspecified |
+| `ConcurrentSortedMap<K, V>`, `ConcurrentSortedSet<T>` | Lock-free skip list with marked links for deletion | `get`, `floor`, `ceiling`, `first`, `last`: O(log n) expected, lock-free | `put`, `remove`, `pollFirst`, `pollLast`: O(log n) expected, lock-free | Key order; range iteration in O(log n + k) |
+| `CopyOnWriteList<T>` | An atomic reference to an immutable `List`; a write copies it and publishes the copy | `[i]`, iteration, `count`: O(1) per element, wait-free, over a snapshot | `add`, `set`, `remove`: O(n); writers take turns on one writer lock, readers never wait | Index |
+| `CopyOnWriteSet<T>` | An atomic reference to an immutable `Set` | `contains`: O(1) avg., wait-free | `add`, `remove`: O(n); as `CopyOnWriteList` | Insertion |
+| `ConcurrentQueue<T>` | Unbounded multi-producer, multi-consumer queue of linked array segments; each end claims a slot with fetch-and-add | | `push`, `pop`: O(1), lock-free | FIFO |
+| `ConcurrentQueue<T>(capacity = n)` | Bounded multi-producer, multi-consumer ring with a sequence number per slot; `push` returns `false` when full | | `push`, `pop`: O(1), lock-free | FIFO |
+| `SpscQueue<T>(capacity = n)` | Bounded ring for one producer and one consumer | | `push`, `pop`: O(1), wait-free | FIFO |
+| `ConcurrentDeque<T>` | Lock-free doubly linked deque; both ends changed with compare-and-swap on node links | `first`, `last`: O(1), lock-free | Push and pop at both ends: O(1), lock-free | Front to back |
+| `WorkStealingDeque<T>` | Growable ring; the owning fiber pushes and pops at the bottom, other fibers steal from the top (the scheduler's own run queue) | | Owner `push`: O(1) am., wait-free; owner `pop`: O(1), lock-free; `steal`: O(1), lock-free | Owner LIFO, thieves FIFO |
+| `ConcurrentPriorityQueue<T>` | `ConcurrentSortedMap` keyed by priority and arrival | `peek`: O(1), lock-free | `push`, `pop`: O(log n) expected, lock-free | Priority |
+
+`Channel<T>` ([11.7](11-concurrency.md#117-channels)) is the blocking queue: a consumer parks until an element arrives and a producer parks when it is full. The queues above never park; `pop` returns `null` when empty.
+
+### Atomics
+
+| Type | Operations | Progress |
+|---|---|---|
+| `Atomic<T>` for `Bool`, `Char` and every integer type | `load`, `store`, `swap`, `compareAndSet`, `add`, `sub`, `and`, `or`, `xor`, `max`, `min` | Wait-free; one instruction where the processor has it (x86-64, Armv8.1 and later), a load-linked/store-conditional loop otherwise, which is lock-free |
+| `Atomic<T>` for `f32` and `f64` | `load`, `store`, `swap`, `compareAndSet` on the bits; `add` | `load`, `store`, `swap`: wait-free. `compareAndSet` compares bits, so `-0.0` and `0.0` differ and a NaN equals itself; `add`: lock-free |
+| `Atomic<T>` for a class reference or any immutable value | `load`, `store`, `swap`, `compareAndSet` (by identity for classes, by `Eq` for values), `update { }` | `load`: wait-free; the rest lock-free. A value wider than one machine word is published as a reference to an immutable copy |
+| `AtomicArray<T>` | The operations of `Atomic<T>` on each element | As `Atomic<T>` |
+| `Counter` | `add`, `increment`, `sum`, `reset` | `add`: wait-free, on a stripe per core; `sum`: O(number of cores) |
+
+`update { old -> new }` retries its function until its compare-and-swap succeeds, so the function must have no effects other than its result. Every operation is sequentially consistent by default. `load(order = Acquire)`, `store(v, order = Release)`, `Relaxed` and `AcqRel` are available where profiling shows that the default costs too much; the compiler checks that the order is valid for the operation.
+
+## 28.5 Pipelines on collections
 
 Operations on a collection are eager: `orders.filter { it.paid }.map { it.total }` returns a `List`. They are also fused. In a release build, a chain of operations on a collection compiles to one loop with no intermediate collection, when its lambdas have no side effect that another stage could observe, which is the case for nearly every pipeline. A chain whose lambdas do perform such effects runs stage by stage, in the order written, and `--explain` ([27.4](27-performance.md#274-checks-that-cost-nothing-in-hot-loops)) lists it.
 
@@ -69,7 +142,7 @@ Lambdas passed to collection operations are inlined, so there are no closure obj
 
 Results are collected with `toList`, `toSet`, `toMap`, `groupBy`, `partition`, `associate`, `join`, or `collect(into = T())` for any `Buildable` type.
 
-## 28.5 Sequences: lazy, pull-based streams
+## 28.6 Sequences: lazy, pull-based streams
 
 `Seq<T>` is the single stream type for data produced on demand, whether it comes from memory, a computation, a file, a socket or a database. It is described in [chapter 8](08-control-flow.md#86-sequences-and-yield).
 
@@ -86,7 +159,7 @@ Results are collected with `toList`, `toSet`, `toMap`, `groupBy`, `partition`, `
 | Combining | `concat`, `interleave`, `zip`, `scan`, `distinctUntilChanged` |
 | Effects | `onEach`, `onEnd`, `onError` |
 
-## 28.6 Concurrent stages
+## 28.7 Concurrent stages
 
 Some pipelines need several fibers: calling a service for each element, reading while writing, or combining sources that produce at their own pace. These operators start their fibers inside the consumer's scope ([structured concurrency](11-concurrency.md)), connect them with bounded buffers so backpressure still holds, and cancel them when the consumer stops.
 
@@ -111,7 +184,7 @@ fun enrich(ids: Seq<Int>, api: CrmApi): Seq<Customer> =
 
 A failure in any stage cancels the other stages and reaches the consumer as an `Err`, like any other `Result`.
 
-## 28.7 Push-based streams: events, state and subscriptions
+## 28.8 Push-based streams: events, state and subscriptions
 
 When producers push values to subscribers who did not ask for them, such as events, price ticks or UI state, two types cover the need. Both are read as a `Seq`, so every operator above applies.
 
@@ -132,7 +205,7 @@ for u in user.changes() { render(u) }
 - **`Signal<T>`** holds a current value. `changes()` yields the current value and then every change, skipping intermediate values a slow reader missed. Signals derived with `map` and `combine` update when their inputs change.
 - **`@On` events** of [chapter 24](24-conveniences.md#249-events) are built on `Broadcast`.
 
-## 28.8 Parallel pipelines
+## 28.9 Parallel pipelines
 
 `collection.parallel()` returns a `ParSeq<T>` that splits the work across all cores with the work-stealing scheduler.
 
@@ -148,7 +221,7 @@ let brightness = pixels.parallel()
 - Lambdas must satisfy the sharing rules of [chapter 11](11-concurrency.md); a lambda that captures a mutable variable is a compile error.
 - Parallel pipelines over tensors and on GPUs belong to [chapter 27](27-performance.md#276-tensors).
 
-## 28.9 I/O streams
+## 28.10 I/O streams
 
 Every I/O source is a `Seq`, so files, sockets, HTTP bodies and query results use the same operators, with zero-copy `Bytes` chunks underneath.
 
@@ -175,7 +248,7 @@ input.chunks()                                    // Seq<Bytes>, no copies
 
 `pipe` applies any function from `Seq<A>` to `Seq<B>`, so codecs and user-defined stages compose like built-in operators.
 
-## 28.10 Performance requirements
+## 28.11 Performance requirements
 
 These join the targets of [chapter 27](27-performance.md#272-targets) and its benchmark gates.
 
@@ -185,4 +258,7 @@ These join the targets of [chapter 27](27-performance.md#272-targets) and its be
 | A fused collection pipeline or `Seq` pipeline | Within 1.05x of the hand-written loop; no allocation per element |
 | `parallel()` pipelines | At least 0.8x linear speed-up up to the number of cores, on work over 1 ms |
 | Concurrent stages | Under 100 ns of overhead per element through a stage |
+| `ConcurrentMap` `get` with no contention | Within 1.3x of a plain `Map` lookup |
+| `ConcurrentMap` reads under contention | At least 0.8x linear speed-up up to the number of cores, with up to 10% of operations writing |
+| `ConcurrentQueue`, `ConcurrentSortedMap`, `Atomic` | Within 1.1x of the fastest widely used C++ and Rust implementations of the same algorithm, uncontended and with one fiber per core |
 | I/O pipelines | Limited by the device or the network, not by the CPU, for compression and JSON decoding up to 1 GB/s per core |

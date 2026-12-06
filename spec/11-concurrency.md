@@ -200,7 +200,7 @@ shared class Inventory {
 | `RwLock<T>` | Read-mostly data |
 | `Condition` | Waiting for a state change under a lock |
 | `Semaphore(permits)` | Limiting concurrent access: `sem.with { ... }` |
-| `Atomic<T>` | Lock-free counters, flags and references: `load`, `store`, `add`, `compareAndSet`, `update { }` |
+| `Atomic<T>` | Counters, flags and references without a lock: `load`, `store`, `add`, `compareAndSet`, `update { }` ([28.4](28-collections-and-streams.md#atomics)) |
 | `Once<T>` | Computing a value once |
 | `Latch(count)` | Waiting until N events have happened |
 | `Barrier(parties)` | Releasing N workers together |
@@ -230,10 +230,14 @@ Inside a `shared class`, `waitUntil { condition }` releases the object's lock, p
 
 | Type | Use |
 |---|---|
-| `ConcurrentMap<K, V>` | A hash map updated from many fibers |
-| `ConcurrentQueue<T>` | A lock-free unbounded queue |
+| `ConcurrentMap<K, V>`, `ConcurrentSet<T>` | Hash map and set changed from many fibers; lock-free reads |
+| `ConcurrentSortedMap<K, V>`, `ConcurrentSortedSet<T>` | Ordered, lock-free skip list |
+| `CopyOnWriteList<T>`, `CopyOnWriteSet<T>` | Read-mostly data such as listeners and routing tables; readers never wait |
+| `ConcurrentQueue<T>`, `SpscQueue<T>`, `ConcurrentDeque<T>`, `WorkStealingDeque<T>`, `ConcurrentPriorityQueue<T>` | Lock-free and wait-free queues that never park |
 | `Channel<T>` | A blocking or rendezvous queue between producers and consumers |
-| `Atomic<List<T>>` | A list replaced as a whole on each update; value collections are already copy-on-write |
+| `Atomic<T>`, `AtomicArray<T>`, `Counter` | Single values updated without a lock |
+
+Algorithms, costs and the exact progress guarantee of each operation are in [chapter 28.4](28-collections-and-streams.md#284-thread-safe-collections).
 
 ### Platform threads
 
