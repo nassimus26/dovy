@@ -68,8 +68,16 @@ pub struct Hir {
     pub result: Option<AdtId>,
     /// `List<T>` from the prelude, whose storage the compiler provides.
     pub list: Option<AdtId>,
+    /// `Map<K, V>` from the prelude, which map literals build.
+    pub map: Option<AdtId>,
+    /// `Set<T>` from the prelude.
+    pub set: Option<AdtId>,
     /// The index of the prelude among the files.
     pub prelude_file: usize,
+    /// The prelude's `Eq` and `Hash`, which values, enums, strings and
+    /// the other built-in types get generated (chapter 4.8).
+    pub eq_trait: Option<TraitId>,
+    pub hash_trait: Option<TraitId>,
     /// The type parameters of every generic declaration, by [`ParamId`].
     pub params: Vec<GenericParam>,
 }
@@ -339,6 +347,53 @@ impl Hir {
         match self.adt_of(ty) {
             Some((adt, args)) => self.adts[adt.0 as usize].generics.iter().copied().zip(args.iter().copied()).collect(),
             None => Vec::new(),
+        }
+    }
+
+    /// Whether `ty` has the generated `Eq` and `Hash`: primitives,
+    /// strings, and values, enums, nullable types and lists made of such
+    /// types; a type parameter bound by `Eq` or `Hash`.
+    pub fn derives_eq(&mut self, ty: Ty) -> bool {
+        self.derives_eq_in(ty, &mut Vec::new())
+    }
+
+    fn derives_eq_in(&mut self, ty: Ty, seen: &mut Vec<Ty>) -> bool {
+        match ty {
+            Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str | Ty::Unit | Ty::Error | Ty::Never => true,
+            Ty::Nullable(_) => self.inner(ty).is_some_and(|t| self.derives_eq_in(t, seen)),
+            Ty::Param(p) => self.params[p.0 as usize]
+                .bounds
+                .iter()
+                .any(|b| Some(b.trait_) == self.eq_trait || Some(b.trait_) == self.hash_trait),
+            Ty::Adt(_) | Ty::App(_) => {
+                if seen.contains(&ty) {
+                    return true;
+                }
+                let Some((id, args)) = self.adt_of(ty) else { return false };
+                let args = args.to_vec();
+                if Some(id) == self.list {
+                    return self.derives_eq_in(args[0], seen);
+                }
+                // Their contents do not depend on insertion order, so the
+                // field-by-field comparison does not apply; they get `Eq`
+                // with user-written implementations.
+                if Some(id) == self.map || Some(id) == self.set {
+                    return false;
+                }
+                let def = self.adt(id);
+                if def.kind == AdtKind::Class {
+                    return false;
+                }
+                seen.push(ty);
+                let subst: Vec<(ParamId, Ty)> = def.generics.iter().copied().zip(args).collect();
+                let fields = def.fields.iter().chain(def.variants.iter().flat_map(|v| v.fields.iter()));
+                let tys: Vec<Ty> = fields.map(|f| f.ty).collect();
+                tys.into_iter().all(|t| {
+                    let t = self.tys.subst(t, &subst);
+                    self.derives_eq_in(t, seen)
+                })
+            }
+            _ => false,
         }
     }
 

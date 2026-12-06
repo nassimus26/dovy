@@ -66,3 +66,201 @@ value List<T>() {
         return removed
     }
 }
+
+// `==` and `!=` (chapter 2.14). Values, enums, strings, the other built-in
+// types and collections of them have it generated, comparing contents.
+trait Eq {
+}
+
+// A hash consistent with `==`: equal values have equal hashes. Generated
+// along with `Eq`.
+trait Hash {
+    fun hash(): Int = intrinsic()
+}
+
+// A hash map that keeps insertion order (chapter 28.3): the entries in
+// dense lists, and an open-addressing index of their positions, probed
+// linearly. A removed entry leaves a hole that the next rebuild reclaims.
+//
+// The fields are the entries' keys, values and liveness, then the index:
+// per slot, -1 when empty, -2 when its entry was removed, otherwise the
+// entry's position; its size is 0 or a power of two.
+value Map<K: Hash, V>(
+    entryKeys: List<K> = [],
+    entryValues: List<V> = [],
+    entryLive: List<Bool> = [],
+    slots: List<Int> = [],
+    live: Int = 0,
+) {
+    get count: Int = live
+
+    get isEmpty: Bool = live == 0
+
+    // `map[key]`: the value for `key`, or null.
+    fun get(key: K): V? {
+        let at = find(key)
+        return if at < 0 { null } else { entryValues[at] }
+    }
+
+    fun getOrDefault(key: K, default: V): V {
+        let at = find(key)
+        return if at < 0 { default } else { entryValues[at] }
+    }
+
+    fun containsKey(key: K): Bool = find(key) >= 0
+
+    // `map[key] = value`: adds the entry, or replaces its value.
+    mut fun set(key: K, value: V) {
+        let at = find(key)
+        if at >= 0 {
+            entryValues[at] = value
+            return
+        }
+        if (entryKeys.count + 1) * 4 > slots.count * 3 {
+            rebuild()
+        }
+        let mask = slots.count - 1
+        var i = key.hash() & mask
+        while slots[i] >= 0 {
+            i = (i + 1) & mask
+        }
+        slots[i] = entryKeys.count
+        entryKeys.add(key)
+        entryValues.add(value)
+        entryLive.add(true)
+        live += 1
+    }
+
+    // Removes the entry for `key` and returns its value, or null.
+    mut fun remove(key: K): V? {
+        let at = find(key)
+        if at < 0 {
+            return null
+        }
+        let mask = slots.count - 1
+        var i = key.hash() & mask
+        while slots[i] != at {
+            i = (i + 1) & mask
+        }
+        slots[i] = -2
+        entryLive[at] = false
+        live -= 1
+        let removed = entryValues[at]
+        if live * 2 < entryKeys.count and entryKeys.count > 8 {
+            rebuild()
+        }
+        return removed
+    }
+
+    mut fun clear() {
+        entryKeys = []
+        entryValues = []
+        entryLive = []
+        slots = []
+        live = 0
+    }
+
+    // The keys, in insertion order.
+    get keys: List<K> {
+        var out: List<K> = []
+        for i in 0..<entryKeys.count {
+            if entryLive[i] {
+                out.add(entryKeys[i])
+            }
+        }
+        return out
+    }
+
+    // The values, in the order of their keys.
+    get values: List<V> {
+        var out: List<V> = []
+        for i in 0..<entryKeys.count {
+            if entryLive[i] {
+                out.add(entryValues[i])
+            }
+        }
+        return out
+    }
+
+    // The position of the entry for `key`, or -1.
+    fun find(key: K): Int {
+        if slots.count == 0 {
+            return -1
+        }
+        let mask = slots.count - 1
+        var i = key.hash() & mask
+        while true {
+            let at = slots[i]
+            if at == -1 {
+                return -1
+            }
+            if at >= 0 and entryKeys[at] == key {
+                return at
+            }
+            i = (i + 1) & mask
+        }
+    }
+
+    // Drops the removed entries and makes an index with room to grow.
+    mut fun rebuild() {
+        var keys: List<K> = []
+        var values: List<V> = []
+        var flags: List<Bool> = []
+        for i in 0..<entryKeys.count {
+            if entryLive[i] {
+                keys.add(entryKeys[i])
+                values.add(entryValues[i])
+                flags.add(true)
+            }
+        }
+        entryKeys = keys
+        entryValues = values
+        entryLive = flags
+        var size = 8
+        while size < (live + 1) * 2 {
+            size *= 2
+        }
+        var table: List<Int> = []
+        for i in 0..<size {
+            table.add(-1)
+        }
+        let mask = size - 1
+        for e in 0..<entryKeys.count {
+            var i = entryKeys[e].hash() & mask
+            while table[i] >= 0 {
+                i = (i + 1) & mask
+            }
+            table[i] = e
+        }
+        slots = table
+    }
+}
+
+// A hash set that keeps insertion order (chapter 28.3).
+value Set<T: Hash>(map: Map<T, Bool> = Map()) {
+
+    get count: Int = map.count
+
+    get isEmpty: Bool = map.isEmpty
+
+    fun contains(element: T): Bool = map.containsKey(element)
+
+    // Adds `element`; false when it was already there.
+    mut fun add(element: T): Bool {
+        if map.containsKey(element) {
+            return false
+        }
+        map[element] = true
+        return true
+    }
+
+    // Removes `element`; false when it was not there.
+    mut fun remove(element: T): Bool = map.remove(element) != null
+
+    mut fun clear() {
+        map.clear()
+    }
+
+    // The elements, in insertion order.
+    get elements: List<T> = map.keys
+}

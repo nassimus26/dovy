@@ -387,7 +387,11 @@ impl<'a> BodyCk<'a> {
     }
 
     fn implements(&mut self, ty: Ty, tr: &TraitRef) -> bool {
-        ty == Ty::Error || tr.args.contains(&Ty::Error) || self.trait_args(ty, tr.trait_).as_ref() == Some(&tr.args)
+        let generated = [self.cx.hir.eq_trait, self.cx.hir.hash_trait].contains(&Some(tr.trait_));
+        ty == Ty::Error
+            || tr.args.contains(&Ty::Error)
+            || self.trait_args(ty, tr.trait_).as_ref() == Some(&tr.args)
+            || (generated && self.cx.hir.derives_eq(ty))
     }
 
     fn show_trait(&self, tr: &TraitRef) -> String {
@@ -1167,6 +1171,91 @@ impl<'a> BodyCk<'a> {
         self.alloc(ExprKind::ListLit(ids), ty, range)
     }
 
+    /// `["a": 1, "b": 2]`: a new `Map` with these entries, set in order.
+    fn map_lit(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
+        let range = node.text_range();
+        let Some(map) = self.cx.hir.map else {
+            self.not_yet(range, "a map");
+            return self.error_expr(range);
+        };
+        let entries: Vec<(SyntaxNode, Option<SyntaxNode>)> = node
+            .children()
+            .filter(|n| n.kind() == MAP_ENTRY)
+            .filter_map(|e| {
+                let mut parts = e.children();
+                Some((parts.next()?, parts.next()))
+            })
+            .collect();
+        let want = expect.hint().map(|h| self.cx.hir.inner(h).unwrap_or(h)).and_then(|h| match self.cx.hir.adt_of(h) {
+            Some((a, args)) if a == map => Some((args[0], args[1])),
+            _ => None,
+        });
+        let mut pairs = Vec::new();
+        let (kt, vt) = match want {
+            Some(kv) => kv,
+            None => {
+                let Some((k, v)) = entries.first() else {
+                    self.error_help(
+                        range,
+                        "cannot tell what this empty map holds",
+                        "write the type: `let m: Map<String, Int> = [:]`",
+                    );
+                    return self.error_expr(range);
+                };
+                let k = self.expr(k, Expect::Infer);
+                let v = match v {
+                    Some(v) => self.expr(v, Expect::Infer),
+                    None => self.error_expr(range),
+                };
+                pairs.push((k, v));
+                (self.ty(k), self.ty(v))
+            }
+        };
+        for (k, v) in &entries[pairs.len()..] {
+            let k = self.expr(k, Expect::Ty(kt));
+            let v = match v {
+                Some(v) => self.expr(v, Expect::Ty(vt)),
+                None => self.error_expr(range),
+            };
+            pairs.push((k, v));
+        }
+        let ty = self.cx.hir.app(map, vec![kt, vt]);
+        let generics = self.cx.hir.adts[map.0 as usize].generics.clone();
+        self.check_bounds("Map", &generics, &[kt, vt], range);
+        let ctor = self.cx.hir.adts[map.0 as usize].ctor;
+        let Some(Member::Method(set)) = self.cx.members[map.0 as usize].get("set").copied() else {
+            return self.error_expr(range);
+        };
+        let nparams = self.cx.hir.funcs[ctor.0 as usize].params.len();
+        let targs = vec![kt, vt];
+        let make = self.alloc(
+            ExprKind::Call {
+                func: ctor,
+                receiver: None,
+                args: Vec::new(),
+                defaults: (0..nparams).collect(),
+                targs: targs.clone(),
+            },
+            ty,
+            range,
+        );
+        let tmp = self.temp(ty);
+        let mut stmts = vec![Stmt::Let { local: tmp, init: Some(make) }];
+        for (k, v) in pairs {
+            let recv = self.alloc(ExprKind::Local(tmp), ty, range);
+            let call = ExprKind::Call {
+                func: set,
+                receiver: Some(recv),
+                args: vec![(0, k), (1, v)],
+                defaults: Vec::new(),
+                targs: targs.clone(),
+            };
+            stmts.push(Stmt::Expr(self.alloc(call, Ty::Unit, range)));
+        }
+        let tail = self.alloc(ExprKind::Local(tmp), ty, range);
+        self.alloc(ExprKind::Block { stmts, tail: Some(tail) }, ty, range)
+    }
+
     /// `a[i]`: `a.get(i)`.
     fn index(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
         let range = node.text_range();
@@ -1236,6 +1325,7 @@ impl<'a> BodyCk<'a> {
             BIN_EXPR => self.binary(node, expect),
             CALL_EXPR => self.call(node, expect),
             LIST_EXPR => self.list_lit(node, expect),
+            MAP_EXPR => self.map_lit(node, expect),
             INDEX_EXPR => self.index(node, expect),
             MATCH_EXPR => self.match_expr(node, expect),
             TRY_EXPR => self.try_expr(node),
@@ -1783,11 +1873,11 @@ impl<'a> BodyCk<'a> {
             }
             BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => matches!(ty, Ty::Int(_)),
             BinOp::Eq | BinOp::Ne => {
+                if self.cx.hir.derives_eq(ty) {
+                    return if ty == Ty::Error { Ty::Error } else { Ty::Bool };
+                }
                 if let Some((id, _)) = self.cx.hir.adt_of(ty) {
                     let def = &self.cx.hir.adts[id.0 as usize];
-                    if def.kind == AdtKind::Enum && def.variants.iter().all(|v| v.fields.is_empty()) {
-                        return Ty::Bool;
-                    }
                     if def.kind == AdtKind::Class {
                         self.error_help(
                             range,
@@ -1797,8 +1887,15 @@ impl<'a> BodyCk<'a> {
                             ),
                             "compare identity with `===`",
                         );
+                    } else if Some(id) == self.cx.hir.map || Some(id) == self.cx.hir.set {
+                        self.not_yet(range, "`==` on maps and sets");
                     } else {
-                        self.not_yet(range, "`==` on values and enums with fields");
+                        let name = self.show(ty);
+                        self.error_help(
+                            range,
+                            format!("`{text}` compares contents, and `{name}` holds a type without `Eq`"),
+                            "compare the fields that have it",
+                        );
                     }
                     return Ty::Error;
                 }

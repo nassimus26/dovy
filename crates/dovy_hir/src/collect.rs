@@ -607,6 +607,17 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
     cx.check_dyn();
     check_value_cycles(&mut cx, &adts);
     cx.hir.prelude_file = files.len().saturating_sub(1);
+    for (name, slot) in [("Eq", &mut cx.hir.eq_trait), ("Hash", &mut cx.hir.hash_trait)] {
+        if let Some(Item::Trait(id)) = cx.items.get(name) {
+            *slot = Some(*id);
+        }
+    }
+    if let Some(Item::Adt(id)) = cx.items.get("Map") {
+        cx.hir.map = Some(*id);
+    }
+    if let Some(Item::Adt(id)) = cx.items.get("Set") {
+        cx.hir.set = Some(*id);
+    }
     if let Some(Item::Adt(id)) = cx.items.get("List") {
         let def = &cx.hir.adts[id.0 as usize];
         if def.kind == AdtKind::Value && def.fields.is_empty() && def.generics.len() == 1 {

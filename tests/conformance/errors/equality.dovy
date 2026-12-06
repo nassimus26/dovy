@@ -1,0 +1,16 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `==` needs `Eq`, and keys need `Hash`.
+
+class C(n: Int)
+
+value Holder(c: C)
+
+fun main() {
+    let a = Holder(C(1))
+    print(a == a)
+    let m = ["k": 1]
+    print(m == m)
+    var s: Set<C> = Set()
+}

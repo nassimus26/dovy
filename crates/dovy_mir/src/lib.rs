@@ -530,6 +530,10 @@ pub enum RuntimeFn {
     ReleaseDyn,
     /// Make a list's block unique, with room for more elements.
     ListReserve,
+    /// Combine a hash with the hash of one more part.
+    HashMix,
+    HashStr,
+    HashF64,
 }
 
 impl RuntimeFn {
@@ -556,6 +560,9 @@ impl RuntimeFn {
             RuntimeFn::RetainDyn => "dovy_rt_retain_dyn",
             RuntimeFn::ReleaseDyn => "dovy_rt_release_dyn",
             RuntimeFn::ListReserve => "dovy_rt_list_reserve",
+            RuntimeFn::HashMix => "dovy_rt_hash_mix",
+            RuntimeFn::HashStr => "dovy_rt_hash_str",
+            RuntimeFn::HashF64 => "dovy_rt_hash_f64",
         }
     }
 
@@ -579,6 +586,9 @@ impl RuntimeFn {
             RuntimeFn::Retain | RuntimeFn::Release | RuntimeFn::RetainStr | RuntimeFn::ReleaseStr => (&[Ptr], None),
             RuntimeFn::RetainDyn | RuntimeFn::ReleaseDyn => (&[Ptr, Ptr], None),
             RuntimeFn::ListReserve => (&[Ptr, Ptr, Ptr, Ptr, Ptr], None),
+            RuntimeFn::HashMix => (&[I64, I64], Some(I64)),
+            RuntimeFn::HashStr => (&[Ptr], Some(I64)),
+            RuntimeFn::HashF64 => (&[F64], Some(I64)),
         }
     }
 }

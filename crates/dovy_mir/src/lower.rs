@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use dovy_hir as hir;
 use dovy_hir::{AdtKind, ExprId, ExprKind, FuncKind, Hir, Ty};
 
+mod eq;
 mod list;
 mod rc;
 
@@ -163,8 +164,12 @@ impl Lower<'_> {
     fn resolve(&self, f: hir::FuncId, targs: Vec<Ty>) -> (hir::FuncId, Vec<Ty>) {
         let FuncKind::Trait { trait_, index } = self.hir.func(f).kind else { return (f, targs) };
         let g = self.hir.trait_def(trait_).generics.len();
-        let (adt, args) = self.tys.adt_of(targs[g]).expect("checked: `Self` is a declared type here");
-        let imp = self.hir.adt(adt).impls.iter().find(|i| i.trait_ref.trait_ == trait_).expect("checked: implemented");
+        // A generated `Hash` (on a primitive, or a type that does not write
+        // its own) is the trait's default, made for this `Self`.
+        let Some((adt, args)) = self.tys.adt_of(targs[g]) else { return (f, targs) };
+        let Some(imp) = self.hir.adt(adt).impls.iter().find(|i| i.trait_ref.trait_ == trait_) else {
+            return (f, targs);
+        };
         let target = imp.funcs[index];
         if target == f {
             // The trait's default, made for this `Self`.
@@ -645,7 +650,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
         if let Some(root) = body.root
             && is_intrinsic(body, root)
         {
-            f.intrinsic(&def.name);
+            match def.kind {
+                FuncKind::Trait { trait_, .. } if Some(trait_) == f.l.hir.hash_trait => f.hash_intrinsic(),
+                _ => f.intrinsic(&def.name),
+            }
         } else if let Some(root) = body.root {
             f.start_ownership();
             let v = f.expr(root);
@@ -1765,6 +1773,21 @@ impl<'l, 'a> FnLower<'l, 'a> {
     }
 
     fn binary(&mut self, site: Site, op: hir::BinOp, ty: Ty, a: Val, b: Val) -> Val {
+        let structural = matches!(ty, Ty::Nullable(_))
+            || self.l.list_elem(ty).is_some()
+            || self.l.tys.adt_of(ty).is_some_and(|(adt, _)| {
+                let def = self.l.hir.adt(adt);
+                def.kind == AdtKind::Value || def.variants.iter().any(|v| !v.fields.is_empty())
+            });
+        if structural && matches!(op, hir::BinOp::Eq | hir::BinOp::Ne) {
+            let eq = self.equal(a, b, ty);
+            if op == hir::BinOp::Eq {
+                return Val::Op(eq);
+            }
+            let num = Num::Int { bits: 8, signed: false };
+            let one = self.int(1, MTy::I8);
+            return Val::Op(self.compute(MTy::I8, Rvalue::Bin(BinOp::Xor, num, eq, one, site)));
+        }
         if let Some((adt, _)) = self.l.tys.adt_of(ty)
             && self.l.hir.adt(adt).kind == AdtKind::Enum
         {
