@@ -608,7 +608,15 @@ impl<'a> BodyCk<'a> {
         match node.kind() {
             EXPR_STMT => {
                 let e = node.children().next()?;
-                Some(Stmt::Expr(self.expr(&e, Expect::Discard)))
+                let e = self.expr(&e, Expect::Discard);
+                if self.cx.hir.result_of(self.ty(e)).is_some() {
+                    self.error_help(
+                        self.range(e),
+                        "this `Result` is not used, so a failure would go unnoticed",
+                        "handle it with `match`, `?` or `??`, or ignore it on purpose with `_ = ...`",
+                    );
+                }
+                Some(Stmt::Expr(e))
             }
             LOCAL_DECL => self.local_decl(node),
             ASSIGN_STMT => self.assign(node),
@@ -689,6 +697,10 @@ impl<'a> BodyCk<'a> {
             .children_with_tokens()
             .filter_map(|e| e.into_token())
             .find(|t| !t.kind().is_trivia() && t.parent().as_ref() == Some(node))?;
+        if lhs.kind() == PATH_EXPR && lhs.text() == "_" {
+            let rhs = rhs?;
+            return Some(Stmt::Expr(self.expr(&rhs, Expect::Infer)));
+        }
         let target = self.expr(&lhs, Expect::Infer);
         let target_ty = self.ty(target);
         let ok = self.check_assignable(target);
@@ -911,6 +923,7 @@ impl<'a> BodyCk<'a> {
             BIN_EXPR => self.binary(node, expect),
             CALL_EXPR => self.call(node, expect),
             MATCH_EXPR => self.match_expr(node, expect),
+            TRY_EXPR => self.try_expr(node),
             FIELD_EXPR => self.field(node, expect),
             BLOCK => self.block(node, expect),
             IF_EXPR => self.if_expr(node, expect),
@@ -1083,6 +1096,7 @@ impl<'a> BodyCk<'a> {
             return self.variant_value(adt, v, range, expect);
         }
         match self.cx.items.get(&name).copied() {
+            Some(Item::Variant(adt, v)) => self.variant_value(adt, v, range, expect),
             Some(Item::Const(f)) => {
                 let ty = self.ret_of(f, range);
                 self.alloc(
@@ -1221,12 +1235,16 @@ impl<'a> BodyCk<'a> {
     fn enum_type(&mut self, adt: AdtId, v: usize, inf: &Infer, range: TextRange) -> Option<Ty> {
         if let Some(p) = inf.unsolved() {
             let def = &self.cx.hir.adts[adt.0 as usize];
-            let (ename, vname) = (def.name.clone(), def.variants[v].name.clone());
+            let (ename, mut vname) = (def.name.clone(), def.variants[v].name.clone());
+            if !def.variants[v].fields.is_empty() {
+                vname.push_str("(...)");
+            }
+            let holes = vec!["Type"; def.generics.len()].join(", ");
             let pname = self.cx.hir.params[p.0 as usize].name.clone();
             self.error_help(
                 range,
                 format!("cannot tell which type `{pname}` is in this `{ename}`"),
-                format!("write the type, as in `let x: {ename}<Type> = {vname}`"),
+                format!("write the type, as in `let x: {ename}<{holes}> = {vname}`"),
             );
             return None;
         }
@@ -1501,7 +1519,7 @@ impl<'a> BodyCk<'a> {
         };
         let value = self.expr(lhs, hint);
         let vt = self.ty(value);
-        let inner = match self.cx.hir.inner(vt) {
+        let inner = match self.cx.hir.inner(vt).or_else(|| self.cx.hir.result_of(vt).map(|(t, _)| t)) {
             Some(t) => t,
             None if matches!(vt, Ty::Error | Ty::Never) => {
                 self.expr(rhs, Expect::Infer);
@@ -1511,7 +1529,10 @@ impl<'a> BodyCk<'a> {
                 let t = self.show(vt);
                 self.error_help(
                     self.range(value),
-                    format!("`??` needs a value that may be null on its left, and {} never is", a(t.as_str())),
+                    format!(
+                        "`??` needs a value that may be null or a `Result` on its left, and {} is neither",
+                        a(t.as_str())
+                    ),
                     "remove `??` and what follows it",
                 );
                 self.expr(rhs, Expect::Infer);
@@ -1654,6 +1675,93 @@ impl<'a> BodyCk<'a> {
         self.alloc(ExprKind::If { cond, then, els }, ty, range)
     }
 
+    /// Postfix `?` (chapter 9.4).
+    fn try_expr(&mut self, node: &SyntaxNode) -> ExprId {
+        let range = node.text_range();
+        let Some(inner) = node.children().next() else { return self.error_expr(range) };
+        let value = self.expr(&inner, Expect::Infer);
+        let vt = self.ty(value);
+        if matches!(vt, Ty::Error | Ty::Never) {
+            return self.error_expr(range);
+        }
+        let in_fun = matches!(self.cx.sources[self.func.0 as usize], Source::Fun { .. });
+        let ret = match self.ret {
+            Some(r) if in_fun => r,
+            _ if !in_fun => {
+                self.error(range, "`?` is allowed only in functions, since it returns from one");
+                return self.error_expr(range);
+            }
+            _ => {
+                let name = self.cx.hir.funcs[self.func.0 as usize].name.clone();
+                self.error_help(
+                    range,
+                    "a function that uses `?` needs a written result type",
+                    format!("write it: `fun {name}(...): Type = ...`"),
+                );
+                return self.error_expr(range);
+            }
+        };
+        let ret_is_result = self.cx.hir.result_of(ret).is_some();
+        let ret_is_nullable = matches!(ret, Ty::Nullable(_));
+        let ty = if let Some(t) = self.cx.hir.inner(vt) {
+            if ret_is_result {
+                self.error_help(
+                    range,
+                    "`?` on a value that may be null cannot say which error to return",
+                    "write `x ?? return Err(...)`",
+                );
+                return self.error_expr(range);
+            }
+            if !ret_is_nullable && ret != Ty::Error {
+                self.error_help(
+                    range,
+                    format!("`?` returns null, and this function returns {}", a(self.show(ret).as_str())),
+                    "give a default with `??`, or return a nullable type",
+                );
+                return self.error_expr(range);
+            }
+            t
+        } else if let Some((t, e)) = self.cx.hir.result_of(vt) {
+            match self.cx.hir.result_of(ret) {
+                Some((_, f)) if f == e || f == Ty::Error || e == Ty::Error => t,
+                Some((_, f)) => {
+                    let (e, f) = (self.show(e), self.show(f));
+                    self.error_help(
+                        range,
+                        format!("`?` returns the error, a `{e}`, and this function's errors are `{f}`"),
+                        "handle the error with `match`, or make the error types the same",
+                    );
+                    return self.error_expr(range);
+                }
+                None if ret_is_nullable => {
+                    self.error_help(
+                        range,
+                        "`?` on a `Result` in a function returning a nullable type would drop the error",
+                        "handle the error with `match` or `??`",
+                    );
+                    return self.error_expr(range);
+                }
+                None if ret == Ty::Error => t,
+                None => {
+                    self.error_help(
+                        range,
+                        format!("`?` returns the error, and this function returns {}", a(self.show(ret).as_str())),
+                        "return a `Result`, or handle the error with `match` or `??`",
+                    );
+                    return self.error_expr(range);
+                }
+            }
+        } else {
+            let msg = format!(
+                "`?` needs a value that may be null or a `Result`, and {} is neither",
+                a(self.show(vt).as_str())
+            );
+            self.error(range, msg);
+            return self.error_expr(range);
+        };
+        self.alloc(ExprKind::Try(value), ty, range)
+    }
+
     fn return_expr(&mut self, node: &SyntaxNode) -> ExprId {
         let range = node.text_range();
         if matches!(
@@ -1771,6 +1879,7 @@ impl<'a> BodyCk<'a> {
                     return self.variant_call(adt, v, &args, range, expect);
                 }
                 match self.cx.items.get(&name).copied() {
+                    Some(Item::Variant(adt, v)) => self.variant_call(adt, v, &args, range, expect),
                     Some(Item::Func(f)) => self.finish_call(f, None, &args, range, expect),
                     Some(Item::Adt(id)) if self.cx.hir.adts[id.0 as usize].kind == AdtKind::Enum => {
                         self.enum_not_constructible(id, name_range);

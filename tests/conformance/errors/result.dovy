@@ -1,0 +1,36 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+fun parse(text: String): Result<Int, String> = if text == "" then Err("empty") else Ok(1)
+
+fun lookup(key: String): Int? = null
+
+fun a(): Int? {
+    let n = parse("x")?
+    return n
+}
+
+fun b(): Result<Int, String> {
+    let n = lookup("k")?
+    return Ok(n)
+}
+
+fun c(): Result<Int, Bool> {
+    let n = parse("x")?
+    return Ok(n)
+}
+
+fun d(): Int {
+    let n = lookup("k")?
+    return n
+}
+
+fun e(n: Int): Int? {
+    let m = n?
+    return m
+}
+
+fun main() {
+    parse("1")
+    let r = Ok(1)
+}
