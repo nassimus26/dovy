@@ -8,6 +8,10 @@ use std::fmt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AdtId(pub u32);
 
+/// A type built from other types, interned in [`crate::Hir::types`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TyId(pub u32);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IntTy {
     I8,
@@ -59,8 +63,12 @@ pub enum Ty {
     Str,
     Int(IntTy),
     Float(FloatTy),
-    /// A `value` or `class` declared in the program.
+    /// A `value`, `class` or `enum` declared in the program.
     Adt(AdtId),
+    /// `T?`: a `T`, or null. The id names `T`.
+    Nullable(TyId),
+    /// The type of `null` before it meets the nullable type it becomes.
+    Null,
     /// The type of an expression that already has an error; it matches
     /// anything, so one mistake gives one message.
     Error,
@@ -122,6 +130,8 @@ impl fmt::Display for TyDisplay<'_> {
             Ty::Float(FloatTy::F64) => "f64",
             Ty::Float(FloatTy::F32) => "f32",
             Ty::Adt(id) => return f.write_str(&self.adt_names[id.0 as usize]),
+            Ty::Nullable(_) => "{nullable}",
+            Ty::Null => "Null",
             Ty::Error => "{error}",
         };
         f.write_str(s)

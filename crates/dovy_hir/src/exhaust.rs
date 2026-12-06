@@ -51,6 +51,8 @@ fn reduce(hir: &Hir, body: &Body, id: PatId) -> P {
         }
         PatKind::Fields { adt, fields } => P::Ctor(0, spread(hir, body, hir.adt(*adt).fields.len(), fields)),
         PatKind::Or(alts) => P::Or(alts.iter().map(|a| reduce(hir, body, *a)).collect()),
+        PatKind::Null => P::Ctor(0, Vec::new()),
+        PatKind::Some(p) => P::Ctor(1, vec![reduce(hir, body, *p)]),
     }
 }
 
@@ -69,6 +71,7 @@ fn ctors(hir: &Hir, ty: Ty) -> Option<Vec<Vec<Ty>>> {
     match ty {
         Ty::Bool => Some(vec![vec![], vec![]]),
         Ty::Unit => Some(vec![vec![]]),
+        Ty::Nullable(_) => Some(vec![vec![], vec![hir.inner(ty).unwrap()]]),
         Ty::Adt(id) => {
             let def = hir.adt(id);
             match def.kind {
@@ -157,6 +160,8 @@ fn show(hir: &Hir, ty: Ty, w: &W) -> String {
     let (name, field_tys): (String, Vec<Ty>) = match ty {
         Ty::Bool => return if *c == 1 { "true".into() } else { "false".into() },
         Ty::Unit => return "()".into(),
+        Ty::Nullable(_) if *c == 0 => return "null".into(),
+        Ty::Nullable(_) => return show(hir, hir.inner(ty).unwrap(), &subs[0]),
         Ty::Adt(id) => {
             let def = hir.adt(id);
             match def.kind {

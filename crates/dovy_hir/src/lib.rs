@@ -21,7 +21,7 @@ pub mod ty;
 
 use dovy_syntax::Parse;
 pub use dovy_syntax::{TextRange, TextSize};
-pub use ty::{AdtId, FloatTy, IntTy, Ty, TyDisplay};
+pub use ty::{AdtId, FloatTy, IntTy, Ty, TyDisplay, TyId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FuncId(pub u32);
@@ -58,6 +58,8 @@ pub struct Hir {
     pub funcs: Vec<FuncDef>,
     /// `fun main`.
     pub entry: Option<FuncId>,
+    /// The inner type of each nullable type, by [`TyId`].
+    pub types: Vec<Ty>,
 }
 
 impl Hir {
@@ -67,6 +69,38 @@ impl Hir {
 
     pub fn func(&self, id: FuncId) -> &FuncDef {
         &self.funcs[id.0 as usize]
+    }
+
+    /// `T?`, made once per `T`.
+    pub fn nullable(&mut self, inner: Ty) -> Ty {
+        if matches!(inner, Ty::Error | Ty::Never) {
+            return inner;
+        }
+        let id = match self.types.iter().position(|t| *t == inner) {
+            Some(i) => i,
+            None => {
+                self.types.push(inner);
+                self.types.len() - 1
+            }
+        };
+        Ty::Nullable(TyId(id as u32))
+    }
+
+    /// `T` of `T?`.
+    pub fn inner(&self, ty: Ty) -> Option<Ty> {
+        match ty {
+            Ty::Nullable(id) => Some(self.types[id.0 as usize]),
+            _ => None,
+        }
+    }
+
+    /// A type as the programmer writes it.
+    pub fn show(&self, ty: Ty) -> String {
+        match ty {
+            Ty::Adt(id) => self.adts[id.0 as usize].name.clone(),
+            Ty::Nullable(id) => format!("{}?", self.show(self.types[id.0 as usize])),
+            _ => TyDisplay { ty, adt_names: &[] }.to_string(),
+        }
     }
 
     pub fn adt_names(&self) -> Vec<String> {
@@ -207,6 +241,10 @@ pub enum PatKind {
     Fields { adt: AdtId, fields: Vec<(usize, PatId)> },
     /// Alternatives, which bind the same names.
     Or(Vec<PatId>),
+    /// `null`, matching a nullable value that is null.
+    Null,
+    /// A pattern for the `T` inside a `T?` that is not null.
+    Some(PatId),
 }
 
 #[derive(Debug)]
@@ -242,6 +280,7 @@ pub enum Lit {
     Char(char),
     Str(String),
     Unit,
+    Null,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -360,6 +399,29 @@ pub enum ExprKind {
         arms: Vec<Arm>,
     },
     Builtin(Builtin, Vec<ExprId>),
+    /// A `T` used where a `T?` is expected.
+    Lift(ExprId),
+    /// A `T?` known to hold a `T` here, read as the `T` (after narrowing).
+    NonNull(ExprId),
+    /// `x == null`, or `x != null` when `negated`.
+    IsNull {
+        value: ExprId,
+        negated: bool,
+    },
+    /// `value ?? default`: the `T` in `value`, or `default` when it is null.
+    /// When the expression's type is `T?`, `value` is used whole.
+    Elvis {
+        value: ExprId,
+        default: ExprId,
+    },
+    /// `base?.member`: null when `base` is null; otherwise `tmp` holds the
+    /// `T` inside and `access` is evaluated (and lifted, unless it is
+    /// already nullable or `Unit`).
+    SafeAccess {
+        base: ExprId,
+        tmp: LocalId,
+        access: ExprId,
+    },
     Unary(UnOp, ExprId),
     /// Arithmetic, bitwise and comparison on numbers, `Bool` and `Char`;
     /// `+`, `==` and the comparisons also on strings.

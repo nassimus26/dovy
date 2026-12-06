@@ -39,7 +39,10 @@ impl BodyCk<'_> {
         let sty = scrutinee.map(|e| self.ty(e));
         let mut arms = Vec::new();
         let mut result: Option<Ty> = None;
+        let mut bodies = Vec::new();
         let mut has_else = false;
+        // An unguarded `null` arm came before: a binding then gets the `T`.
+        let mut null_seen = false;
         let arm_nodes: Vec<SyntaxNode> = child(node, MATCH_ARM_LIST)
             .map(|l| l.children().filter(|n| n.kind() == MATCH_ARM).collect())
             .unwrap_or_default();
@@ -56,12 +59,15 @@ impl BodyCk<'_> {
                 }
             } else if let Some(t) = sty {
                 if let Some(p) = kids.first().filter(|n| is_pattern(n.kind())) {
-                    pat = Some(self.top_pattern(p, t));
+                    pat = Some(self.top_pattern(p, t, null_seen));
                     next = 1;
                 }
                 if let Some(g) = kids.get(next).filter(|n| n.kind() == MATCH_GUARD) {
                     guard = g.children().next().map(|e| self.expr(&e, Expect::Ty(Ty::Bool)));
                     next += 1;
+                }
+                if guard.is_none() && pat.is_some_and(|p| self.matches_null(p)) {
+                    null_seen = true;
                 }
             } else if let Some(c) = kids.first().filter(|n| n.kind() == EXPR_PAT) {
                 guard = c.children().next().map(|e| self.expr(&e, Expect::Ty(Ty::Bool)));
@@ -80,6 +86,7 @@ impl BodyCk<'_> {
                             _ if t == Ty::Never => {}
                             None => result = Some(t),
                             Some(r) if r == t || r == Ty::Error || t == Ty::Error => {}
+                            Some(r) if let Some(u) = self.lub(r, t) => result = Some(u),
                             Some(r) => {
                                 let (a, b) = (self.show(r), self.show(t));
                                 self.error_help(
@@ -96,7 +103,13 @@ impl BodyCk<'_> {
                 None => self.error_expr(arm.text_range()),
             };
             self.scopes.pop();
+            bodies.push(body);
             arms.push(Arm { pat, guard, body });
+        }
+        if let (Some(r), Expect::Infer | Expect::Hint(_)) = (result, expect) {
+            for b in bodies {
+                self.coerce(b, r);
+            }
         }
         let all_never = !arms.is_empty() && arms.iter().all(|a| self.ty(a.body) == Ty::Never);
         let ty = match expect {
@@ -140,18 +153,60 @@ impl BodyCk<'_> {
         id
     }
 
-    /// A whole pattern; the names it binds come into scope.
-    fn top_pattern(&mut self, node: &SyntaxNode, ty: Ty) -> PatId {
+    fn matches_null(&self, p: PatId) -> bool {
+        match &self.body.pat(p).kind {
+            PatKind::Null => true,
+            PatKind::Or(alts) => alts.iter().any(|a| self.matches_null(*a)),
+            _ => false,
+        }
+    }
+
+    /// A whole pattern; the names it binds come into scope. After a `null`
+    /// arm, a plain name matching a `T?` binds the `T`.
+    fn top_pattern(&mut self, node: &SyntaxNode, ty: Ty, null_seen: bool) -> PatId {
         let mut binds = Binds::default();
-        let p = self.pattern(node, ty, &mut binds);
+        let p = match self.cx.hir.inner(ty) {
+            Some(inner) if null_seen && node.kind() == BIND_PAT && !self.names_variant(node, inner) => {
+                let sub = self.pattern(node, inner, &mut binds);
+                self.alloc_pat(PatKind::Some(sub), ty, node.text_range())
+            }
+            _ => self.pattern(node, ty, &mut binds),
+        };
         for (name, l, _) in binds.list {
             self.scopes.last_mut().unwrap().push((name, l));
         }
         p
     }
 
+    /// `node` is a name pattern that names a variant (or looks like one).
+    fn names_variant(&self, node: &SyntaxNode, ty: Ty) -> bool {
+        let Some((name, _)) = name_of(node) else { return false };
+        if name.starts_with(char::is_uppercase) {
+            return true;
+        }
+        let Some(adt) = self.enum_of(self.strip(ty)) else { return false };
+        matches!(self.cx.members[adt.0 as usize].get(&name), Some(Member::Variant(_)))
+    }
+
     fn pattern(&mut self, node: &SyntaxNode, ty: Ty, binds: &mut Binds) -> PatId {
         let range = node.text_range();
+        if let Some(inner) = self.cx.hir.inner(ty) {
+            let is_null = node.kind() == LITERAL_PAT
+                && node.children().next().and_then(|c| c.first_token()).is_some_and(|t| t.kind() == NULL_KW);
+            let plain = match node.kind() {
+                WILDCARD_PAT | OR_PAT => true,
+                BIND_PAT => !self.names_variant(node, inner),
+                TUPLE_PAT => true,
+                _ => false,
+            };
+            if is_null {
+                return self.alloc_pat(PatKind::Null, ty, range);
+            }
+            if !plain {
+                let sub = self.pattern(node, inner, binds);
+                return self.alloc_pat(PatKind::Some(sub), ty, range);
+            }
+        }
         let kind = match node.kind() {
             WILDCARD_PAT => PatKind::Wild,
             OR_PAT => {
@@ -315,7 +370,10 @@ impl BodyCk<'_> {
         };
         if !fits(got, ty) {
             let (g, w) = (self.show(got), self.show(ty));
-            self.error(node.text_range(), format!("this pattern is a `{g}`, but the value matched is a `{w}`"));
+            self.error(
+                node.text_range(),
+                format!("this pattern is {}, but the value matched is {}", a(g.as_str()), a(w.as_str())),
+            );
             return None;
         }
         Some(lit)
@@ -420,7 +478,10 @@ impl BodyCk<'_> {
         let mismatch = |ck: &mut Self, found: AdtId, range: TextRange| {
             if ty != Ty::Error {
                 let (g, w) = (ck.show(Ty::Adt(found)), ck.show(ty));
-                ck.error(range, format!("this pattern is a `{g}`, but the value matched is a `{w}`"));
+                ck.error(
+                    range,
+                    format!("this pattern is {}, but the value matched is {}", a(g.as_str()), a(w.as_str())),
+                );
             }
         };
         match segs {

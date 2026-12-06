@@ -122,7 +122,8 @@ Multiplicative= Cast { ( "*" | "/" | "%" | "@" | "<<" | ">>" | "&" ) Cast } ;
 Cast          = Unary { ( "as" | "as?" ) Type } ;
 Unary         = ( "-" | "~" ) Unary | Power ;
 Power         = Coalesce [ "**" Unary ] ;
-Coalesce      = Postfix [ "??" Coalesce ] ;
+Coalesce      = Postfix [ "??" CoalesceRhs ] ;
+CoalesceRhs   = ( "-" | "~" ) CoalesceRhs | Coalesce ;   (* `a ?? -1` *)
 
 Postfix       = Primary { "." Ident | "?." Ident | Call | "[" Args "]" | "?[" Args "]" | "?" } ;
 Call          = [ "<" Type { "," Type } ">" ] "(" [ Args ] ")" [ Lambda ] | Lambda ;

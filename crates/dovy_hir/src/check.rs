@@ -133,6 +133,8 @@ struct BodyCk<'a> {
     ret: Option<Ty>,
     body: Body,
     scopes: Vec<Vec<(String, LocalId)>>,
+    /// Locals known not to be null here, with the type they have.
+    narrow: Vec<(LocalId, Ty)>,
     loops: Vec<Loop>,
 }
 
@@ -164,6 +166,7 @@ impl<'a> BodyCk<'a> {
             ret,
             body: Body::default(),
             scopes: vec![Vec::new()],
+            narrow: Vec::new(),
             loops: Vec::new(),
         };
         if is_method {
@@ -305,6 +308,26 @@ impl<'a> BodyCk<'a> {
 
     fn coerce(&mut self, e: ExprId, want: Ty) {
         let got = self.ty(e);
+        if let Ty::Nullable(_) = want {
+            if got == Ty::Null {
+                self.body.exprs[e.0 as usize].ty = want;
+                return;
+            }
+            if self.liftable(got, want) {
+                self.lift(e, want);
+                return;
+            }
+        }
+        if got == Ty::Null && want != Ty::Error {
+            let w = self.show(want);
+            let range = self.range(e);
+            self.error_help(
+                range,
+                format!("`null` is not {}", a(w.as_str())),
+                format!("declare the type `{w}?` to allow null"),
+            );
+            return;
+        }
         if !fits(got, want) {
             let (g, w) = (self.show(got), self.show(want));
             let range = self.range(e);
@@ -318,6 +341,86 @@ impl<'a> BodyCk<'a> {
                 None => self.error(range, format!("expected `{w}`, found `{g}`")),
             }
         }
+    }
+
+    /// `T` of `T?`, `T??` and so on; other types as they are.
+    fn strip(&self, mut ty: Ty) -> Ty {
+        while let Some(t) = self.cx.hir.inner(ty) {
+            ty = t;
+        }
+        ty
+    }
+
+    /// A `got` can become a `want` by wrapping it in nullable layers.
+    fn liftable(&self, got: Ty, want: Ty) -> bool {
+        let mut t = want;
+        while let Some(i) = self.cx.hir.inner(t) {
+            if i == got {
+                return true;
+            }
+            t = i;
+        }
+        false
+    }
+
+    /// Turn `e`, a `T`, into the `T?` (or `T??`) `want`, keeping its id.
+    fn lift(&mut self, e: ExprId, want: Ty) {
+        let inner = self.cx.hir.inner(want).unwrap();
+        if self.ty(e) != inner {
+            self.lift(e, inner);
+        }
+        let span = self.body.exprs[e.0 as usize].span;
+        let moved = ExprId(self.body.exprs.len() as u32);
+        let old =
+            std::mem::replace(&mut self.body.exprs[e.0 as usize], Expr { kind: ExprKind::Lift(moved), ty: want, span });
+        self.body.exprs.push(old);
+    }
+
+    /// The type both `a` and `b` fit: the least upper bound (chapter 25.3).
+    fn lub(&mut self, a: Ty, b: Ty) -> Option<Ty> {
+        Some(match (a, b) {
+            _ if a == b => a,
+            (Ty::Never, t) | (t, Ty::Never) => t,
+            (Ty::Error, _) | (_, Ty::Error) => Ty::Error,
+            (Ty::Null, t @ Ty::Nullable(_)) | (t @ Ty::Nullable(_), Ty::Null) => t,
+            (Ty::Null, t) | (t, Ty::Null) if t != Ty::Unit => self.cx.hir.nullable(t),
+            (t, n) | (n, t) if self.liftable(t, n) => n,
+            _ => return None,
+        })
+    }
+
+    /// What `cond` tells about null when it is `positive` (true) or false:
+    /// the `let` locals and parameters that are then not null.
+    fn facts(&self, cond: ExprId, positive: bool) -> Vec<(LocalId, Ty)> {
+        match *self.kind(cond) {
+            ExprKind::IsNull { value, negated } if positive == negated => match *self.kind(value) {
+                ExprKind::Local(l) if !self.body.locals[l.0 as usize].mutable => {
+                    self.cx.hir.inner(self.ty(value)).map(|t| vec![(l, t)]).unwrap_or_default()
+                }
+                _ => Vec::new(),
+            },
+            ExprKind::Logic(Logic::And, a, b) if positive => {
+                let mut f = self.facts(a, true);
+                f.extend(self.facts(b, true));
+                f
+            }
+            ExprKind::Logic(Logic::Or, a, b) if !positive => {
+                let mut f = self.facts(a, false);
+                f.extend(self.facts(b, false));
+                f
+            }
+            ExprKind::Unary(UnOp::Not, a) => self.facts(a, !positive),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Check `node` with `facts` known.
+    fn branch(&mut self, node: &SyntaxNode, facts: &[(LocalId, Ty)], expect: Expect) -> ExprId {
+        let mark = self.narrow.len();
+        self.narrow.extend_from_slice(facts);
+        let e = self.expr(node, expect);
+        self.narrow.truncate(mark);
+        e
     }
 
     fn finish_inferred(&mut self, root: ExprId) {
@@ -422,6 +525,7 @@ impl<'a> BodyCk<'a> {
 
     fn block(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
         self.scopes.push(Vec::new());
+        let narrowed = self.narrow.len();
         let children: Vec<SyntaxNode> = node.children().filter(|n| n.kind() != ERROR).collect();
         let mut stmts = Vec::new();
         let mut tail = None;
@@ -459,6 +563,7 @@ impl<'a> BodyCk<'a> {
             }
         }
         self.scopes.pop();
+        self.narrow.truncate(narrowed);
         let ty = match tail {
             Some(t) => self.ty(t),
             None if diverges => Ty::Never,
@@ -538,7 +643,15 @@ impl<'a> BodyCk<'a> {
             Some(t) => self.expr(&init, Expect::Ty(t)),
             None => self.expr(&init, Expect::Infer),
         };
-        let ty = declared.unwrap_or(self.ty(init));
+        let mut ty = declared.unwrap_or(self.ty(init));
+        if ty == Ty::Null {
+            self.error_help(
+                self.range(init),
+                "the type of `null` alone is unknown",
+                "write the type: `let x: Type? = null`",
+            );
+            ty = Ty::Error;
+        }
         let Some((name, range)) = name else {
             return Some(Stmt::Expr(init));
         };
@@ -816,6 +929,11 @@ impl<'a> BodyCk<'a> {
         let range = node.text_range();
         let Some(tok) = node.first_token() else { return self.error_expr(range) };
         let text = tok.text().replace('_', "");
+        // A number where a `T?` is expected is a `T`, lifted afterwards.
+        let expect = match expect {
+            Expect::Hint(t) | Expect::Ty(t) if tok.kind() != NULL_KW => Expect::Hint(self.strip(t)),
+            e => e,
+        };
         match tok.kind() {
             INT_NUMBER => {
                 let parsed = match text.get(..2) {
@@ -863,8 +981,11 @@ impl<'a> BodyCk<'a> {
                 self.alloc(ExprKind::Lit(Lit::Str(inner)), Ty::Str, range)
             }
             NULL_KW => {
-                self.not_yet(range, "`null`");
-                self.error_expr(range)
+                let ty = match expect.hint() {
+                    Some(t @ Ty::Nullable(_)) => t,
+                    _ => Ty::Null,
+                };
+                self.alloc(ExprKind::Lit(Lit::Null), ty, range)
             }
             DURATION => {
                 self.not_yet(range, "a duration literal");
@@ -913,7 +1034,7 @@ impl<'a> BodyCk<'a> {
     }
 
     fn check_showable(&mut self, e: ExprId) {
-        match self.ty(e) {
+        match self.strip(self.ty(e)) {
             Ty::Str | Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Error | Ty::Never => {}
             Ty::Adt(_) => {
                 let range = self.range(e);
@@ -922,7 +1043,7 @@ impl<'a> BodyCk<'a> {
             t => {
                 let range = self.range(e);
                 let t = self.show(t);
-                self.error(range, format!("a `{t}` cannot be shown as text"));
+                self.error(range, format!("{} cannot be shown as text", a(t.as_str())));
             }
         }
     }
@@ -933,7 +1054,11 @@ impl<'a> BodyCk<'a> {
         let name = node.text().to_string();
         if let Some(l) = self.lookup_local(&name) {
             let ty = self.body.locals[l.0 as usize].ty;
-            return self.alloc(ExprKind::Local(l), ty, range);
+            let e = self.alloc(ExprKind::Local(l), ty, range);
+            if let Some(&(_, t)) = self.narrow.iter().rev().find(|(n, _)| *n == l) {
+                return self.alloc(ExprKind::NonNull(e), t, range);
+            }
+            return e;
         }
         if let Some(m) = self.member(&name) {
             return self.member_value(m, &name, range);
@@ -1026,7 +1151,7 @@ impl<'a> BodyCk<'a> {
 
     /// The variant `name` of the enum the context expects, written bare.
     fn expected_variant(&self, expect: Expect, name: &str) -> Option<(AdtId, usize)> {
-        let Some(Ty::Adt(adt)) = expect.hint() else { return None };
+        let Ty::Adt(adt) = self.strip(expect.hint()?) else { return None };
         match self.cx.members[adt.0 as usize].get(name) {
             Some(Member::Variant(v)) => Some((adt, *v)),
             _ => None,
@@ -1177,11 +1302,13 @@ impl<'a> BodyCk<'a> {
         let kind = match op.kind() {
             AND_KW | OR_KW => {
                 let l = self.expr(&lhs, Expect::Ty(Ty::Bool));
-                let r = self.expr(&rhs, Expect::Ty(Ty::Bool));
+                let facts = self.facts(l, op.kind() == AND_KW);
+                let r = self.branch(&rhs, &facts, Expect::Ty(Ty::Bool));
                 let logic = if op.kind() == AND_KW { Logic::And } else { Logic::Or };
                 return self.alloc(ExprKind::Logic(logic, l, r), Ty::Bool, range);
             }
             IN_KW => return self.in_range(&lhs, &rhs, negated, range),
+            QUESTION2 => return self.elvis(&lhs, &rhs, expect, range),
             PLUS => BinOp::Add,
             MINUS => BinOp::Sub,
             STAR => BinOp::Mul,
@@ -1208,6 +1335,28 @@ impl<'a> BodyCk<'a> {
         };
         let expect = if kind.is_comparison() { Expect::Infer } else { expect };
         let (l, r) = self.operands(&lhs, &rhs, expect);
+        if matches!(kind, BinOp::Eq | BinOp::Ne) {
+            let is_null = |ck: &Self, e: ExprId| matches!(ck.kind(e), ExprKind::Lit(Lit::Null));
+            let value = match (is_null(self, l), is_null(self, r)) {
+                (_, true) => Some(l),
+                (true, false) => Some(r),
+                _ => None,
+            };
+            if let Some(value) = value {
+                let vt = self.ty(value);
+                if !matches!(vt, Ty::Nullable(_) | Ty::Null | Ty::Error | Ty::Never) {
+                    let t = self.show(vt);
+                    self.error_help(
+                        range,
+                        format!("{} is never null", a(t.as_str())),
+                        format!("declare the type `{t}?` if it can be missing"),
+                    );
+                    return self.error_expr(range);
+                }
+                let negated = kind == BinOp::Ne;
+                return self.alloc(ExprKind::IsNull { value, negated }, Ty::Bool, range);
+            }
+        }
         let ty = self.binary_result(kind, &op_text, l, r, range);
         if ty == Ty::Error {
             return self.error_expr(range);
@@ -1274,6 +1423,51 @@ impl<'a> BodyCk<'a> {
         if op.is_comparison() { Ty::Bool } else { ty }
     }
 
+    /// `a ?? b`.
+    fn elvis(&mut self, lhs: &SyntaxNode, rhs: &SyntaxNode, expect: Expect, range: TextRange) -> ExprId {
+        let hint = match expect.hint() {
+            Some(t) if t != Ty::Error => Expect::Hint(self.cx.hir.nullable(t)),
+            _ => Expect::Infer,
+        };
+        let value = self.expr(lhs, hint);
+        let vt = self.ty(value);
+        let inner = match self.cx.hir.inner(vt) {
+            Some(t) => t,
+            None if matches!(vt, Ty::Error | Ty::Never) => {
+                self.expr(rhs, Expect::Infer);
+                return self.error_expr(range);
+            }
+            None => {
+                let t = self.show(vt);
+                self.error_help(
+                    self.range(value),
+                    format!("`??` needs a value that may be null on its left, and {} never is", a(t.as_str())),
+                    "remove `??` and what follows it",
+                );
+                self.expr(rhs, Expect::Infer);
+                return self.error_expr(range);
+            }
+        };
+        let default = self.expr(rhs, Expect::Hint(inner));
+        let dt = self.ty(default);
+        let ty = if fits(dt, inner) || self.liftable(dt, inner) {
+            if dt != inner && dt != Ty::Never && dt != Ty::Error {
+                self.coerce(default, inner);
+            }
+            inner
+        } else if dt == vt || dt == Ty::Null {
+            self.coerce(default, vt);
+            vt
+        } else {
+            self.coerce(default, inner);
+            Ty::Error
+        };
+        if ty == Ty::Error {
+            return self.error_expr(range);
+        }
+        self.alloc(ExprKind::Elvis { value, default }, ty, range)
+    }
+
     /// `x in a..b` and `x not in a..<b`, with each operand evaluated once.
     fn in_range(&mut self, lhs: &SyntaxNode, rhs: &SyntaxNode, negated: bool, range: TextRange) -> ExprId {
         let ends: Vec<SyntaxNode> = rhs.children().collect();
@@ -1319,14 +1513,15 @@ impl<'a> BodyCk<'a> {
         let parts: Vec<SyntaxNode> = node.children().collect();
         let Some(cond) = parts.first() else { return self.error_expr(range) };
         let cond = self.expr(cond, Expect::Ty(Ty::Bool));
+        let (tf, ff) = (self.facts(cond, true), self.facts(cond, false));
         let Some(then_node) = parts.get(1).filter(|n| n.kind() != ELSE_BRANCH) else {
             return self.error_expr(range);
         };
         let else_node = parts.iter().find(|n| n.kind() == ELSE_BRANCH).and_then(|e| e.children().next());
         let (then, els, ty) = match (expect, else_node) {
             (Expect::Discard, els) => {
-                let t = self.expr(then_node, Expect::Discard);
-                let e = els.map(|e| self.expr(&e, Expect::Discard));
+                let t = self.branch(then_node, &tf, Expect::Discard);
+                let e = els.map(|e| self.branch(&e, &ff, Expect::Discard));
                 let never = self.ty(t) == Ty::Never && e.is_some_and(|e| self.ty(e) == Ty::Never);
                 (t, e, if never { Ty::Never } else { Ty::Unit })
             }
@@ -1341,25 +1536,31 @@ impl<'a> BodyCk<'a> {
                         "add an `else` branch",
                     );
                 }
-                let t = self.expr(then_node, Expect::Discard);
+                let t = self.branch(then_node, &tf, Expect::Discard);
                 (t, None, Ty::Unit)
             }
             (Expect::Ty(want), Some(els)) => {
-                let t = self.expr(then_node, Expect::Ty(want));
-                let e = self.expr(&els, Expect::Ty(want));
+                let t = self.branch(then_node, &tf, Expect::Ty(want));
+                let e = self.branch(&els, &ff, Expect::Ty(want));
                 let never = self.ty(t) == Ty::Never && self.ty(e) == Ty::Never;
                 (t, Some(e), if never { Ty::Never } else { want })
             }
             (_, Some(els)) => {
-                let t = self.expr(then_node, expect);
+                let t = self.branch(then_node, &tf, expect);
                 let tt = self.ty(t);
-                let e = if tt == Ty::Never { self.expr(&els, expect) } else { self.expr(&els, Expect::Hint(tt)) };
+                let e = if tt == Ty::Never {
+                    self.branch(&els, &ff, expect)
+                } else {
+                    self.branch(&els, &ff, Expect::Hint(tt))
+                };
                 let et = self.ty(e);
-                let ty = match (tt, et) {
-                    _ if tt == et => tt,
-                    (Ty::Never, t) | (t, Ty::Never) => t,
-                    (Ty::Error, _) | (_, Ty::Error) => Ty::Error,
-                    _ => {
+                let ty = match self.lub(tt, et) {
+                    Some(ty) => {
+                        self.coerce(t, ty);
+                        self.coerce(e, ty);
+                        ty
+                    }
+                    None => {
                         let (a, b) = (self.show(tt), self.show(et));
                         self.error_help(
                             self.range(e),
@@ -1372,6 +1573,14 @@ impl<'a> BodyCk<'a> {
                 (t, Some(e), ty)
             }
         };
+        // After `if x == null then return`, `x` is not null.
+        let then_never = self.ty(then) == Ty::Never;
+        let else_never = els.is_some_and(|e| self.ty(e) == Ty::Never);
+        if then_never && !else_never {
+            self.narrow.extend(ff);
+        } else if else_never && !then_never {
+            self.narrow.extend(tf);
+        }
         self.alloc(ExprKind::If { cond, then, els }, ty, range)
     }
 
@@ -1500,10 +1709,7 @@ impl<'a> BodyCk<'a> {
 
     /// `x.m(...)` and `Type.f(...)`.
     fn method_call(&mut self, callee: &SyntaxNode, args: &[ast::Arg], range: TextRange) -> ExprId {
-        if token(callee, QUESTION_DOT).is_some() {
-            self.not_yet(callee.text_range(), "`?.`");
-            return self.error_expr(range);
-        }
+        let safe = token(callee, QUESTION_DOT).is_some();
         let Some(base) = callee.children().next() else { return self.error_expr(range) };
         let Some(name_node) = child(callee, NAME_REF) else {
             self.not_yet(callee.text_range(), "a tuple element");
@@ -1531,6 +1737,22 @@ impl<'a> BodyCk<'a> {
             };
         }
         let recv = self.expr(&base, Expect::Infer);
+        if safe {
+            return self.safe_access(recv, range, |ck, r| ck.method_of(r, &name, name_range, args, range));
+        }
+        self.method_of(recv, &name, name_range, args, range)
+    }
+
+    /// `recv.name(args)`, with `recv` checked.
+    fn method_of(
+        &mut self,
+        recv: ExprId,
+        name: &str,
+        name_range: TextRange,
+        args: &[ast::Arg],
+        range: TextRange,
+    ) -> ExprId {
+        let name = name.to_string();
         match self.ty(recv) {
             Ty::Adt(adt) => match self.cx.members[adt.0 as usize].get(&name).copied() {
                 Some(Member::Method(f)) => {
@@ -1582,6 +1804,10 @@ impl<'a> BodyCk<'a> {
                 }
             },
             Ty::Error => self.error_expr(range),
+            t @ Ty::Nullable(_) => {
+                self.maybe_null(recv, t, name_range);
+                self.error_expr(range)
+            }
             t => {
                 let t = self.show(t);
                 self.not_yet(name_range, &format!("the method `{name}` of `{t}`"));
@@ -1603,6 +1829,55 @@ impl<'a> BodyCk<'a> {
             Some(Item::Adt(id)) => Some(*id),
             _ => None,
         }
+    }
+
+    /// `base?.member`: `access` builds the member on the `T` inside.
+    fn safe_access(
+        &mut self,
+        base: ExprId,
+        range: TextRange,
+        access: impl FnOnce(&mut Self, ExprId) -> ExprId,
+    ) -> ExprId {
+        let bt = self.ty(base);
+        let inner = match self.cx.hir.inner(bt) {
+            Some(t) => t,
+            None if bt == Ty::Error => return self.error_expr(range),
+            None => {
+                let t = self.show(bt);
+                self.error_help(
+                    self.range(base),
+                    format!("`?.` is for values that may be null, and {} never is", a(t.as_str())),
+                    "use `.`",
+                );
+                return self.error_expr(range);
+            }
+        };
+        let tmp = self.temp(inner);
+        let brange = self.range(base);
+        let recv = self.alloc(ExprKind::Local(tmp), inner, brange);
+        let access = access(self, recv);
+        let ty = match self.ty(access) {
+            Ty::Error => return self.error_expr(range),
+            Ty::Unit | Ty::Never => Ty::Unit,
+            t @ Ty::Nullable(_) => t,
+            t => self.cx.hir.nullable(t),
+        };
+        self.alloc(ExprKind::SafeAccess { base, tmp, access }, ty, range)
+    }
+
+    /// Report a member used on a value that may be null.
+    fn maybe_null(&mut self, e: ExprId, ty: Ty, range: TextRange) {
+        let what = match self.kind(e) {
+            ExprKind::Local(l) => format!("`{}`", self.body.locals[l.0 as usize].name),
+            _ => "this".to_string(),
+        };
+        let mutable = matches!(self.kind(e), ExprKind::Local(l) if self.body.locals[l.0 as usize].mutable);
+        let help = if mutable {
+            "a `var` is not narrowed by a null check, since it can change; copy it to a `let` first, or use `?.` or `??`"
+        } else {
+            "check it first (`if x != null`), or use `?.` or `??`"
+        };
+        self.error_help(range, format!("{what} may be null (its type is `{}`)", self.show(ty)), help);
     }
 
     fn variant_on_instance(&mut self, adt: AdtId, name: &str, range: TextRange) {
@@ -1801,10 +2076,7 @@ impl<'a> BodyCk<'a> {
     /// `x.name` without a call.
     fn field(&mut self, node: &SyntaxNode) -> ExprId {
         let range = node.text_range();
-        if token(node, QUESTION_DOT).is_some() {
-            self.not_yet(range, "`?.`");
-            return self.error_expr(range);
-        }
+        let safe = token(node, QUESTION_DOT).is_some();
         let Some(base) = node.children().next() else { return self.error_expr(range) };
         let Some(name_node) = child(node, NAME_REF) else {
             self.not_yet(range, "a tuple element");
@@ -1827,6 +2099,15 @@ impl<'a> BodyCk<'a> {
             return self.error_expr(range);
         }
         let base = self.expr(&base, Expect::Infer);
+        if safe {
+            return self.safe_access(base, range, |ck, recv| ck.member_of(recv, &name, name_range, range));
+        }
+        self.member_of(base, &name, name_range, range)
+    }
+
+    /// `base.name`, with `base` checked.
+    fn member_of(&mut self, base: ExprId, name: &str, name_range: TextRange, range: TextRange) -> ExprId {
+        let name = name.to_string();
         match self.ty(base) {
             Ty::Adt(adt) => match self.cx.members[adt.0 as usize].get(&name).copied() {
                 Some(Member::Field(index)) => {
@@ -1859,6 +2140,10 @@ impl<'a> BodyCk<'a> {
             }
             Ty::Str if name == "count" => self.alloc(ExprKind::Builtin(Builtin::CharCount, vec![base]), Ty::INT, range),
             Ty::Error => self.error_expr(range),
+            t @ Ty::Nullable(_) => {
+                self.maybe_null(base, t, name_range);
+                self.error_expr(range)
+            }
             t => {
                 let t = self.show(t);
                 self.not_yet(name_range, &format!("the member `{name}` of `{t}`"));
@@ -1866,6 +2151,12 @@ impl<'a> BodyCk<'a> {
             }
         }
     }
+}
+
+/// A type name with its article: "an `Int`", "a `String`".
+pub(crate) fn a(name: &str) -> String {
+    let an = matches!(name.chars().next(), Some('A' | 'E' | 'I' | 'O' | 'U' | 'i' | 'f'));
+    format!("{} `{name}`", if an { "an" } else { "a" })
 }
 
 fn first_token(node: &SyntaxNode) -> Option<SyntaxToken> {
