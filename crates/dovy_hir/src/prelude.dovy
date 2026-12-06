@@ -116,6 +116,10 @@ pub value Map<K: Hash, V>(
             entryValues[at] = value
             return
         }
+        // Only NaN differs from itself: it could never be found again.
+        if key != key {
+            fail("NaN cannot be a key of a Map or Set")
+        }
         if (entryKeys.count + 1) * 4 > slots.count * 3 {
             rebuild()
         }
