@@ -6,7 +6,7 @@
 //! The HIR has no errors left when it gets here: the driver lowers only a
 //! package whose checking reported nothing.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use dovy_hir as hir;
 use dovy_hir::{AdtKind, ExprId, ExprKind, FuncKind, Hir, Ty};
@@ -20,6 +20,10 @@ use crate::{
 /// Lower a checked package. `files` are the package's source files, in
 /// the order of `Span::file`; `locate` turns a span into the line and
 /// column of its start.
+///
+/// Generic functions are lowered once for each list of type arguments a
+/// lowered function calls them with, starting from the functions that are
+/// not generic.
 pub fn lower(
     hir: &Hir,
     package: &[&str],
@@ -31,66 +35,102 @@ pub fn lower(
     program.files = files;
     let mut l = Lower {
         hir,
+        tys: hir.tys.clone(),
         program,
-        layouts: Vec::new(),
-        offsets: Vec::new(),
-        variant_offsets: Vec::new(),
+        adts: HashMap::new(),
         nullables: HashMap::new(),
+        funcs: HashMap::new(),
+        queue: VecDeque::new(),
         locate,
     };
-    for id in 0..hir.adts.len() {
-        l.layout(hir::AdtId(id as u32));
+    for (id, def) in hir.adts.iter().enumerate() {
+        if def.generics.is_empty() {
+            l.layout(Ty::Adt(hir::AdtId(id as u32)));
+        }
     }
-    for def in &hir.funcs {
-        let f = FnLower::lower(&mut l, def, package);
-        l.program.functions.push(f);
+    for (i, def) in hir.funcs.iter().enumerate() {
+        if def.generics.is_empty() {
+            l.func_id(hir::FuncId(i as u32), Vec::new());
+        }
     }
-    l.program.entry = hir.entry.map(|f| FuncId(f.0));
+    while let Some((f, targs)) = l.queue.pop_front() {
+        let func = FnLower::lower(&mut l, f, &targs, package);
+        l.program.functions.push(func);
+    }
+    l.program.entry = hir.entry.map(|f| l.funcs[&(f, Vec::new())]);
     l.program
+}
+
+/// Where the fields of a `value`, `class` or `enum` type are.
+#[derive(Debug, Clone)]
+struct AdtLayout {
+    layout: LayoutId,
+    /// Per field: the byte offset, if the field takes space.
+    offsets: Vec<Option<u32>>,
+    /// Per variant and field, for an enum.
+    variants: Vec<Vec<Option<u32>>>,
 }
 
 struct Lower<'a> {
     hir: &'a Hir,
+    /// The program's types, and the instances of generic types made here.
+    tys: hir::TyTable,
     program: Program,
-    /// Per type: the layout of a value, or of a class instance's fields.
-    layouts: Vec<Option<LayoutId>>,
-    /// Per type and field: the byte offset, if the field takes space.
-    offsets: Vec<Vec<Option<u32>>>,
-    /// Per enum, variant and field: the byte offset, if the field takes space.
-    variant_offsets: Vec<Vec<Vec<Option<u32>>>>,
-    /// Per nullable type stored with a tag: its layout and the offset of
+    /// Per type: the layout of a value or enum, or of a class instance's
+    /// fields.
+    adts: HashMap<Ty, AdtLayout>,
+    /// Per nullable type stored with a flag: its layout and the offset of
     /// the value inside.
-    nullables: HashMap<hir::TyId, (LayoutId, u32)>,
+    nullables: HashMap<Ty, (LayoutId, u32)>,
+    /// The function made for each function and list of type arguments.
+    funcs: HashMap<(hir::FuncId, Vec<Ty>), FuncId>,
+    /// Functions given an id and not lowered yet, in the order of their ids.
+    queue: VecDeque<(hir::FuncId, Vec<Ty>)>,
     locate: &'a dyn Fn(hir::Span) -> Loc,
 }
 
 impl Lower<'_> {
-    fn layout(&mut self, id: hir::AdtId) -> LayoutId {
-        let i = id.0 as usize;
-        if self.layouts.len() <= i {
-            self.layouts.resize(self.hir.adts.len(), None);
-            self.offsets.resize(self.hir.adts.len(), Vec::new());
-            self.variant_offsets.resize(self.hir.adts.len(), Vec::new());
+    /// The function for `f` with these type arguments, lowered later if new.
+    fn func_id(&mut self, f: hir::FuncId, targs: Vec<Ty>) -> FuncId {
+        if let Some(id) = self.funcs.get(&(f, targs.clone())) {
+            return *id;
         }
-        if let Some(l) = self.layouts[i] {
-            return l;
+        assert!(self.funcs.len() < 100_000, "too many instances of generic functions: a type grows without end");
+        let id = FuncId(self.funcs.len() as u32);
+        self.funcs.insert((f, targs.clone()), id);
+        self.queue.push_back((f, targs));
+        id
+    }
+
+    fn show(&self, ty: Ty) -> String {
+        self.hir.show_with(&self.tys, ty)
+    }
+
+    fn adt(&mut self, ty: Ty) -> AdtLayout {
+        if let Some(a) = self.adts.get(&ty) {
+            return a.clone();
         }
-        let adt = self.hir.adt(id);
-        if adt.kind == AdtKind::Enum {
-            return self.enum_layout(id);
+        let (id, _) = self.tys.adt_of(ty).expect("a declared type");
+        if self.hir.adt(id).kind == AdtKind::Enum {
+            return self.enum_layout(ty);
         }
         let mut size = 0u32;
         let mut align = 1u32;
         let mut offsets = Vec::new();
         let mut fields = Vec::new();
-        for f in &adt.fields {
-            match self.mty(f.ty) {
+        for fi in 0..self.hir.adt(id).fields.len() {
+            let fty = self.field_ty(ty, fi);
+            match self.mty(fty) {
                 Some(t) => {
                     let (s, a) = (self.program.size_of(t), self.program.align_of(t));
                     size = size.next_multiple_of(a);
                     offsets.push(Some(size));
-                    if let Some(ty) = self.dbg_ty(f.ty) {
-                        fields.push(LayoutField { name: f.name.clone(), offset: size, ty });
+                    if let Some(dty) = self.dbg_ty(fty) {
+                        fields.push(LayoutField {
+                            name: self.hir.adt(id).fields[fi].name.clone(),
+                            offset: size,
+                            ty: dty,
+                        });
                     }
                     size += s;
                     align = align.max(a);
@@ -99,27 +139,56 @@ impl Lower<'_> {
             }
         }
         let size = size.next_multiple_of(align);
-        let id = LayoutId(self.program.layouts.len() as u32);
-        let class = adt.kind == AdtKind::Class;
-        self.program.layouts.push(Layout { size, align, name: adt.name.clone(), class, fields });
-        self.layouts[i] = Some(id);
-        self.offsets[i] = offsets;
-        id
+        let layout = LayoutId(self.program.layouts.len() as u32);
+        let class = self.hir.adt(id).kind == AdtKind::Class;
+        let name = self.show(ty);
+        self.program.layouts.push(Layout { size, align, name, class, fields });
+        let a = AdtLayout { layout, offsets, variants: Vec::new() };
+        self.adts.insert(ty, a.clone());
+        a
+    }
+
+    fn layout(&mut self, ty: Ty) -> LayoutId {
+        self.adt(ty).layout
+    }
+
+    fn adt_subst(&self, ty: Ty) -> Vec<(hir::ParamId, Ty)> {
+        match self.tys.adt_of(ty) {
+            Some((adt, args)) => self.hir.adt(adt).generics.iter().copied().zip(args.iter().copied()).collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// The type of field `index` of a value or class of type `ty`.
+    fn field_ty(&mut self, ty: Ty, index: usize) -> Ty {
+        let (id, _) = self.tys.adt_of(ty).unwrap();
+        let raw = self.hir.adt(id).fields[index].ty;
+        let subst = self.adt_subst(ty);
+        self.tys.subst(raw, &subst)
+    }
+
+    /// The type of a field of a variant of the enum type `ty`.
+    fn variant_field_ty(&mut self, ty: Ty, variant: usize, index: usize) -> Ty {
+        let (id, _) = self.tys.adt_of(ty).unwrap();
+        let raw = self.hir.adt(id).variants[variant].fields[index].ty;
+        let subst = self.adt_subst(ty);
+        self.tys.subst(raw, &subst)
     }
 
     /// An enum: a tag, then the fields of the variant it holds, each
     /// variant laid out from the same offset.
-    fn enum_layout(&mut self, id: hir::AdtId) -> LayoutId {
-        let adt = self.hir.adt(id);
+    fn enum_layout(&mut self, ty: Ty) -> AdtLayout {
+        let (id, _) = self.tys.adt_of(ty).unwrap();
         let tag = self.tag_mty(id);
         let tag_size = self.program.size_of(tag);
         let mut per_variant = Vec::new();
         let mut payload_align = 1u32;
-        for v in &adt.variants {
+        for vi in 0..self.hir.adt(id).variants.len() {
             let mut size = 0u32;
             let mut offsets = Vec::new();
-            for f in &v.fields {
-                match self.mty(f.ty) {
+            for fi in 0..self.hir.adt(id).variants[vi].fields.len() {
+                let fty = self.variant_field_ty(ty, vi, fi);
+                match self.mty(fty) {
                     Some(t) => {
                         let (s, a) = (self.program.size_of(t), self.program.align_of(t));
                         size = size.next_multiple_of(a);
@@ -141,41 +210,48 @@ impl Lower<'_> {
             ty: DbgTy::Int { bits: 8 * tag_size as u8, signed: false },
         }];
         let mut all = Vec::new();
-        for (v, (offsets, vsize)) in adt.variants.iter().zip(per_variant) {
+        for (vi, (offsets, vsize)) in per_variant.into_iter().enumerate() {
             if vsize > 0 {
                 size = size.max(start + vsize);
             }
             let offsets: Vec<Option<u32>> = offsets.into_iter().map(|o| o.map(|o| start + o)).collect();
-            for (f, off) in v.fields.iter().zip(&offsets) {
-                if let (Some(off), Some(ty)) = (off, self.dbg_ty(f.ty)) {
-                    fields.push(LayoutField { name: format!("{}.{}", v.name, f.name), offset: *off, ty });
+            for (fi, off) in offsets.iter().enumerate() {
+                let fty = self.variant_field_ty(ty, vi, fi);
+                if let (Some(off), Some(dty)) = (off, self.dbg_ty(fty)) {
+                    let v = &self.hir.adt(id).variants[vi];
+                    fields.push(LayoutField {
+                        name: format!("{}.{}", v.name, v.fields[fi].name),
+                        offset: *off,
+                        ty: dty,
+                    });
                 }
             }
             all.push(offsets);
         }
         let size = size.next_multiple_of(align);
         let layout = LayoutId(self.program.layouts.len() as u32);
-        let name = self.hir.adt(id).name.clone();
+        let name = self.show(ty);
         self.program.layouts.push(Layout { size, align, name, class: false, fields });
-        let i = id.0 as usize;
-        self.layouts[i] = Some(layout);
-        self.variant_offsets[i] = all;
-        layout
+        let a = AdtLayout { layout, offsets: Vec::new(), variants: all };
+        self.adts.insert(ty, a.clone());
+        a
     }
 
     /// Whether a `T?` is a pointer that is null for null: when `T` is a class.
     fn niche(&self, ty: Ty) -> bool {
-        matches!(self.hir.inner(ty), Some(Ty::Adt(id)) if self.hir.adt(id).kind == AdtKind::Class)
+        match self.tys.inner(ty).and_then(|t| self.tys.adt_of(t)) {
+            Some((id, _)) => self.hir.adt(id).kind == AdtKind::Class,
+            None => false,
+        }
     }
 
     /// A `T?` that is not a class reference: a byte that is 1 when there
     /// is a value, then the value.
     fn nullable_layout(&mut self, ty: Ty) -> (LayoutId, u32) {
-        let Ty::Nullable(id) = ty else { unreachable!() };
-        if let Some(l) = self.nullables.get(&id) {
+        if let Some(l) = self.nullables.get(&ty) {
             return *l;
         }
-        let inner = self.hir.inner(ty).unwrap();
+        let inner = self.tys.inner(ty).unwrap();
         let mut fields = vec![LayoutField { name: "some".into(), offset: 0, ty: DbgTy::Bool }];
         let (size, align, off) = match self.mty(inner) {
             Some(t) => {
@@ -189,9 +265,9 @@ impl Lower<'_> {
             None => (1, 1, 1),
         };
         let layout = LayoutId(self.program.layouts.len() as u32);
-        let name = self.hir.show(ty);
+        let name = self.show(ty);
         self.program.layouts.push(Layout { size, align, name, class: false, fields });
-        self.nullables.insert(id, (layout, off));
+        self.nullables.insert(ty, (layout, off));
         (layout, off)
     }
 
@@ -204,11 +280,10 @@ impl Lower<'_> {
         }
     }
 
-    fn variant_field(&mut self, adt: hir::AdtId, variant: usize, index: usize) -> Option<(u32, MTy)> {
-        self.layout(adt);
-        let ty = self.hir.adt(adt).variants[variant].fields[index].ty;
-        let off = self.variant_offsets[adt.0 as usize][variant][index]?;
-        Some((off, self.mty(ty)?))
+    fn variant_field(&mut self, ty: Ty, variant: usize, index: usize) -> Option<(u32, MTy)> {
+        let off = self.adt(ty).variants[variant][index]?;
+        let fty = self.variant_field_ty(ty, variant, index);
+        Some((off, self.mty(fty)?))
     }
 
     /// The machine type of a value of `ty`; `None` for types without values.
@@ -228,10 +303,11 @@ impl Lower<'_> {
             },
             Ty::Float(hir::FloatTy::F32) => MTy::F32,
             Ty::Float(hir::FloatTy::F64) => MTy::F64,
-            Ty::Adt(id) => match self.hir.adt(id).kind {
-                AdtKind::Value | AdtKind::Enum => MTy::Agg(self.layout(id)),
+            Ty::Adt(_) | Ty::App(_) => match self.hir.adt(self.tys.adt_of(ty).unwrap().0).kind {
+                AdtKind::Value | AdtKind::Enum => MTy::Agg(self.layout(ty)),
                 AdtKind::Class => MTy::Ptr,
             },
+            Ty::Param(_) => unreachable!("a type parameter in an instance"),
             Ty::Error => unreachable!("lowering a program with type errors"),
         })
     }
@@ -240,7 +316,7 @@ impl Lower<'_> {
     fn dbg_ty(&mut self, ty: Ty) -> Option<DbgTy> {
         Some(match ty {
             Ty::Unit | Ty::Never | Ty::Error | Ty::Null => return None,
-            Ty::Nullable(_) if self.niche(ty) => return self.dbg_ty(self.hir.inner(ty).unwrap()),
+            Ty::Nullable(_) if self.niche(ty) => return self.dbg_ty(self.tys.inner(ty).unwrap()),
             Ty::Nullable(_) => DbgTy::Value(self.nullable_layout(ty).0),
             Ty::Bool => DbgTy::Bool,
             Ty::Char => DbgTy::Char,
@@ -248,10 +324,11 @@ impl Lower<'_> {
             Ty::Int(t) => DbgTy::Int { bits: t.bits() as u8, signed: t.signed() },
             Ty::Float(hir::FloatTy::F32) => DbgTy::Float { bits: 32 },
             Ty::Float(hir::FloatTy::F64) => DbgTy::Float { bits: 64 },
-            Ty::Adt(id) => match self.hir.adt(id).kind {
-                AdtKind::Value | AdtKind::Enum => DbgTy::Value(self.layout(id)),
-                AdtKind::Class => DbgTy::Class(self.layout(id)),
+            Ty::Adt(_) | Ty::App(_) => match self.hir.adt(self.tys.adt_of(ty).unwrap().0).kind {
+                AdtKind::Value | AdtKind::Enum => DbgTy::Value(self.layout(ty)),
+                AdtKind::Class => DbgTy::Class(self.layout(ty)),
             },
+            Ty::Param(_) => return None,
         })
     }
 
@@ -280,11 +357,10 @@ impl Lower<'_> {
         Num::Int { bits: (self.program.ptr_bytes * 8) as u8, signed: false }
     }
 
-    fn field(&mut self, adt: hir::AdtId, index: usize) -> Option<(u32, MTy)> {
-        self.layout(adt);
-        let ty = self.hir.adt(adt).fields[index].ty;
-        let off = self.offsets[adt.0 as usize][index]?;
-        Some((off, self.mty(ty)?))
+    fn field(&mut self, ty: Ty, index: usize) -> Option<(u32, MTy)> {
+        let off = self.adt(ty).offsets[index]?;
+        let fty = self.field_ty(ty, index);
+        Some((off, self.mty(fty)?))
     }
 }
 
@@ -311,16 +387,34 @@ struct FnLower<'l, 'a> {
     temps: HashSet<LocalId>,
     /// The source position of the code being lowered.
     loc: Loc,
+    /// The type arguments of this instance.
+    subst: Vec<(hir::ParamId, Ty)>,
+    /// The type of each expression and local, in this instance.
+    expr_tys: Vec<Ty>,
+    local_tys: Vec<Ty>,
 }
 
 impl<'l, 'a> FnLower<'l, 'a> {
-    fn lower(l: &'l mut Lower<'a>, def: &'a hir::FuncDef, package: &[&str]) -> Function {
+    fn lower(l: &'l mut Lower<'a>, id: hir::FuncId, targs: &[Ty], package: &[&str]) -> Function {
+        let def: &'a hir::FuncDef = l.hir.func(id);
         let body = def.body.as_ref().expect("checked functions have bodies");
         let self_by_ref = matches!(def.kind, FuncKind::Method { adt, mutates: true } if l.hir.adt(adt).kind.is_value());
-        let ret = l.mty(def.ret);
+        let subst: Vec<(hir::ParamId, Ty)> = def.generics.iter().copied().zip(targs.iter().copied()).collect();
+        let expr_tys: Vec<Ty> = body.exprs.iter().map(|e| l.tys.subst(e.ty, &subst)).collect();
+        let local_tys: Vec<Ty> = body.locals.iter().map(|x| l.tys.subst(x.ty, &subst)).collect();
+        let ret_ty = l.tys.subst(def.ret, &subst);
+        let ret = l.mty(ret_ty);
+        let (name, symbol) = if targs.is_empty() {
+            (def.name.clone(), mangle(package, &def.name))
+        } else {
+            let shown: Vec<String> = targs.iter().map(|t| l.show(*t)).collect();
+            let name = format!("{}<{}>", def.name, shown.join(", "));
+            let plain: String = shown.join("_").chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
+            (name, mangle(package, &format!("{}$${plain}", def.name)))
+        };
         let func = Function {
-            name: def.name.clone(),
-            symbol: mangle(package, &def.name),
+            name,
+            symbol,
             locals: Vec::new(),
             params: Vec::new(),
             ret,
@@ -339,16 +433,20 @@ impl<'l, 'a> FnLower<'l, 'a> {
             loops: Vec::new(),
             temps: HashSet::new(),
             loc: Loc::default(),
+            subst,
+            expr_tys,
+            local_tys,
         };
         f.loc = f.func.loc;
         for (i, local) in body.locals.iter().enumerate() {
-            let ty = if local.is_self && self_by_ref { Some(MTy::Ptr) } else { f.l.mty(local.ty) };
+            let lty = f.local_tys[i];
+            let ty = if local.is_self && self_by_ref { Some(MTy::Ptr) } else { f.l.mty(lty) };
             let id = ty.map(|t| f.new_local(t));
             f.locals.push(id);
             // Compiler temporaries have names such as `<temp>`.
             if let Some(id) = id
                 && !local.name.starts_with('<')
-                && let Some(dty) = f.l.dbg_ty(local.ty)
+                && let Some(dty) = f.l.dbg_ty(lty)
             {
                 f.func.vars.push(Var {
                     name: local.name.clone(),
@@ -430,7 +528,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
     }
 
     fn ty(&self, e: ExprId) -> Ty {
-        self.body.expr(e).ty
+        self.expr_tys[e.0 as usize]
     }
 
     fn assign(&mut self, dst: Place, rv: Rvalue) {
@@ -558,9 +656,12 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 Some(p) => Val::Op(Operand::Copy(p)),
                 None => Val::None,
             },
-            ExprKind::Call { func, receiver, args, defaults } => self.call(*func, *receiver, args, defaults, ty),
-            ExprKind::New { adt, fields } => self.new_instance(*adt, fields),
-            ExprKind::Variant { adt, variant, fields } => self.variant(*adt, *variant, fields),
+            ExprKind::Call { func, receiver, args, defaults, targs } => {
+                let targs: Vec<Ty> = targs.iter().map(|t| self.l.tys.subst(*t, &self.subst)).collect();
+                self.call(*func, targs, *receiver, args, defaults, ty)
+            }
+            ExprKind::New { adt, fields } => self.new_instance(*adt, ty, fields),
+            ExprKind::Variant { adt, variant, fields } => self.variant(*adt, ty, *variant, fields),
             ExprKind::Match { scrutinee, arms } => self.match_expr(ty, *scrutinee, arms),
             ExprKind::Lift(x) => {
                 let v = self.expr(*x);
@@ -712,7 +813,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let (yes, no, join) = (self.new_block(), self.new_block(), self.new_block());
                 self.term_to(Terminator::Branch { cond: some, then: yes, els: no }, yes);
                 let inner = self.payload(v, ty);
-                let s = self.show(inner, self.l.hir.inner(ty).unwrap());
+                let s = self.show(inner, self.l.tys.inner(ty).unwrap());
                 self.push(Stmt::Copy { dst: out, src: s });
                 self.term_to(Terminator::Goto(join), no);
                 let s = self.str_lit("null");
@@ -753,14 +854,15 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let local = self.locals[l.0 as usize]?;
                 let def = self.body.local(l);
                 if def.is_self && self.self_by_ref {
-                    let mty = self.l.mty(def.ty)?;
+                    let mty = self.l.mty(self.local_tys[l.0 as usize])?;
                     return Some(Place { base: Base::Deref(local), offset: 0, ty: mty });
                 }
                 Some(Place::local(local, self.func.locals[local.0 as usize]))
             }
             ExprKind::Field { base, index } => {
-                let Ty::Adt(adt) = self.ty(base) else { unreachable!() };
-                let (off, mty) = match self.l.field(adt, index) {
+                let bt = self.ty(base);
+                let (adt, _) = self.l.tys.adt_of(bt).unwrap();
+                let (off, mty) = match self.l.field(bt, index) {
                     Some(f) => f,
                     None => {
                         self.expr(base);
@@ -800,12 +902,14 @@ impl<'l, 'a> FnLower<'l, 'a> {
     fn call(
         &mut self,
         func: hir::FuncId,
+        targs: Vec<Ty>,
         receiver: Option<ExprId>,
         args: &[(usize, ExprId)],
         defaults: &[usize],
         ret_ty: Ty,
     ) -> Val {
         let def = self.l.hir.func(func);
+        let callee_subst: Vec<(hir::ParamId, Ty)> = def.generics.iter().copied().zip(targs.iter().copied()).collect();
         let by_ref = matches!(def.kind, FuncKind::Method { adt, mutates: true } if self.l.hir.adt(adt).kind.is_value());
         let mut operands = Vec::new();
         let mut exprs: Vec<ExprId> = Vec::new();
@@ -833,16 +937,21 @@ impl<'l, 'a> FnLower<'l, 'a> {
         }
         for &d in defaults {
             let thunk = def.params[d].default.expect("checked: the parameter has a default");
-            let v = self.call(thunk, None, &[], &[], def.params[d].ty);
+            let pty = self.l.tys.subst(def.params[d].ty, &callee_subst);
+            // A default has the type parameters of its function.
+            let ttargs = targs[..self.l.hir.func(thunk).generics.len()].to_vec();
+            let v = self.call(thunk, ttargs, None, &[], &[], pty);
             by_param[d] = Some(v);
         }
         for (p, v) in def.params.iter().zip(by_param) {
-            if let Some(mty) = self.l.mty(p.ty) {
+            let pty = self.l.tys.subst(p.ty, &callee_subst);
+            if let Some(mty) = self.l.mty(pty) {
                 operands.push(self.arg(v.unwrap_or(Val::None), mty));
             }
         }
         let dest = self.l.mty(ret_ty).map(|t| self.temp(t));
-        self.push(Stmt::Call { dest, callee: Callee::Func(FuncId(func.0)), args: operands });
+        let callee = self.l.func_id(func, targs);
+        self.push(Stmt::Call { dest, callee: Callee::Func(callee), args: operands });
         match dest {
             Some(d) if d.ty.is_agg() => Val::Mem(d),
             Some(d) => Val::Op(Operand::Copy(d)),
@@ -854,14 +963,14 @@ impl<'l, 'a> FnLower<'l, 'a> {
         if mty.is_agg() { Operand::Addr(self.mem(v, mty)) } else { self.op(v, mty) }
     }
 
-    fn new_instance(&mut self, adt: hir::AdtId, fields: &[ExprId]) -> Val {
-        let layout = self.l.layout(adt);
+    fn new_instance(&mut self, adt: hir::AdtId, ty: Ty, fields: &[ExprId]) -> Val {
+        let layout = self.l.layout(ty);
         match self.l.hir.adt(adt).kind {
             AdtKind::Value | AdtKind::Enum => {
                 let t = self.temp(MTy::Agg(layout));
                 for (i, f) in fields.iter().enumerate() {
                     let v = self.expr(*f);
-                    if let Some((off, mty)) = self.l.field(adt, i) {
+                    if let Some((off, mty)) = self.l.field(ty, i) {
                         self.store(t.field(off, mty), v);
                     }
                 }
@@ -885,7 +994,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 self.assign(obj.field(8, MTy::Ptr), Rvalue::Use(null));
                 for (i, f) in fields.iter().enumerate() {
                     let v = self.expr(*f);
-                    if let Some((off, mty)) = self.l.field(adt, i) {
+                    if let Some((off, mty)) = self.l.field(ty, i) {
                         self.store(obj.field(OBJECT_HEADER + off, mty), v);
                     }
                 }
@@ -915,7 +1024,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         if self.l.niche(ty) {
             return v;
         }
-        let inner = self.l.hir.inner(ty).unwrap();
+        let inner = self.l.tys.inner(ty).unwrap();
         let Some(imty) = self.l.mty(inner) else { return Val::None };
         let (layout, off) = self.l.nullable_layout(ty);
         let p = self.mem(v, MTy::Agg(layout)).field(off, imty);
@@ -927,7 +1036,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         if self.l.niche(ty) {
             return Some(place);
         }
-        let inner = self.l.hir.inner(ty).unwrap();
+        let inner = self.l.tys.inner(ty).unwrap();
         let imty = self.l.mty(inner)?;
         let (_, off) = self.l.nullable_layout(ty);
         Some(place.field(off, imty))
@@ -942,7 +1051,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let t = self.temp(MTy::Agg(layout));
         let one = self.int(1, MTy::I8);
         self.assign(t.field(0, MTy::I8), Rvalue::Use(one));
-        let inner = self.l.hir.inner(ty).unwrap();
+        let inner = self.l.tys.inner(ty).unwrap();
         if let Some(imty) = self.l.mty(inner) {
             self.store(t.field(off, imty), v);
         }
@@ -1014,15 +1123,15 @@ impl<'l, 'a> FnLower<'l, 'a> {
         self.result_of(result)
     }
 
-    fn variant(&mut self, adt: hir::AdtId, variant: usize, fields: &[(usize, ExprId)]) -> Val {
-        let mty = MTy::Agg(self.l.layout(adt));
+    fn variant(&mut self, adt: hir::AdtId, ty: Ty, variant: usize, fields: &[(usize, ExprId)]) -> Val {
+        let mty = MTy::Agg(self.l.layout(ty));
         let t = self.temp(mty);
         let tag = self.l.tag_mty(adt);
         let k = self.int(variant as i64, tag);
         self.assign(t.field(0, tag), Rvalue::Use(k));
         for (i, f) in fields {
             let v = self.expr(*f);
-            if let Some((off, fty)) = self.l.variant_field(adt, variant, *i) {
+            if let Some((off, fty)) = self.l.variant_field(ty, variant, *i) {
                 self.store(t.field(off, fty), v);
             }
         }
@@ -1133,16 +1242,16 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     self.compute(MTy::I8, Rvalue::Bin(BinOp::Eq, num, Operand::Copy(place.field(0, tag)), k, site));
                 self.guard_or(eq, fail);
                 for (i, sub) in fields {
-                    let fty = self.l.hir.adt(adt).variants[variant].fields[*i].ty;
-                    let fp = self.l.variant_field(adt, variant, *i).map(|(off, mty)| place.field(off, mty));
+                    let fty = self.l.variant_field_ty(ty, variant, *i);
+                    let fp = self.l.variant_field(ty, variant, *i).map(|(off, mty)| place.field(off, mty));
                     self.match_pat(*sub, fp, fty, fail);
                 }
             }
-            hir::PatKind::Fields { adt, fields } => {
+            hir::PatKind::Fields { fields, .. } => {
                 let place = place.expect("values that are matched take space");
                 for (i, sub) in fields {
-                    let fty = self.l.hir.adt(*adt).fields[*i].ty;
-                    let fp = self.l.field(*adt, *i).map(|(off, mty)| place.field(off, mty));
+                    let fty = self.l.field_ty(ty, *i);
+                    let fp = self.l.field(ty, *i).map(|(off, mty)| place.field(off, mty));
                     self.match_pat(*sub, fp, fty, fail);
                 }
             }
@@ -1156,7 +1265,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let place = place.expect("nullable values take space");
                 let some = self.some_flag(value(Some(place)), ty);
                 self.guard_or(some, fail);
-                let inner = self.l.hir.inner(ty).unwrap();
+                let inner = self.l.tys.inner(ty).unwrap();
                 let p = self.payload_place(place, ty);
                 self.match_pat(*sub, p, inner, fail);
             }
@@ -1268,7 +1377,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
     }
 
     fn binary(&mut self, site: Site, op: hir::BinOp, ty: Ty, a: Val, b: Val) -> Val {
-        if let Ty::Adt(adt) = ty
+        if let Some((adt, _)) = self.l.tys.adt_of(ty)
             && self.l.hir.adt(adt).kind == AdtKind::Enum
         {
             // Checked: `==` and `!=` on an enum without fields compare tags.

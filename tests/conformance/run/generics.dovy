@@ -1,0 +1,75 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Generic functions and types are compiled once per list of type arguments.
+value Pair<A, B>(first: A, second: B) {
+    fun swap(): Pair<B, A> = Pair(second, first)
+    fun withFirst<C>(c: C): Pair<C, B> = Pair(c, second)
+}
+
+enum Tree<T> {
+    Leaf(value: T)
+    Node(label: String, left: T, right: T)
+    Empty
+
+    fun size(): Int = match self {
+        Leaf(_)       -> 1
+        Node(_, _, _) -> 2
+        Empty         -> 0
+    }
+}
+
+class Cell<T>(var item: T) {
+    fun replace(next: T): T {
+        let old = item
+        item = next
+        return old
+    }
+}
+
+fun identity<T>(x: T): T = x
+
+fun twice<T>(x: T): Pair<T, T> = Pair(identity(x), x)
+
+fun pick<T>(cond: Bool, a: T, b: T): T = if cond then a else b
+
+fun orDefault<T>(x: T?, fallback: T): T = x ?? fallback
+
+fun wrap<T>(x: T, label: String = "wrapped"): Pair<String, T> = Pair(label, x)
+
+fun main() {
+    let p = Pair(1, "one")
+    let q = p.swap()
+    print("${q.first} ${q.second}")
+    let r = p.withFirst(2.5)
+    print("${r.first} ${r.second}")
+
+    let t = twice("x")
+    print(t.first + t.second)
+    print(pick(false, 1, 2))
+    print(pick(true, "yes", "no"))
+    print(identity<u8>(255))
+
+    let leaf: Tree<Int> = Leaf(4)
+    let node = Tree.Node("n", 1.5, 2.5)
+    let empty: Tree<Bool> = Empty
+    print(leaf.size() + node.size() + empty.size())
+    let described = match node {
+        Node(label, l, r) -> "$label: ${l + r}"
+        else              -> "other"
+    }
+    print(described)
+
+    let c = Cell("a")
+    print(c.replace("b"))
+    print(c.item)
+    let nums = Cell(10)
+    nums.item += 5
+    print(nums.item)
+
+    let missing: Int? = null
+    print(orDefault(missing, 7))
+    print(orDefault<String>("here", "fallback"))
+    print(wrap(3).first)
+    print(wrap(true, label = "flag").first)
+}

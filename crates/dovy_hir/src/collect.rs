@@ -10,11 +10,12 @@ use dovy_syntax::ast::{AstNode, FunDecl};
 use dovy_syntax::{NodeOrToken, Parse, SyntaxNode, SyntaxToken, TextRange};
 
 use crate::{
-    AdtDef, AdtId, AdtKind, Diagnostic, FieldDef, FuncDef, FuncId, FuncKind, Hir, Param, Span, Ty, VariantDef,
+    AdtDef, AdtId, AdtKind, Diagnostic, FieldDef, FuncDef, FuncId, FuncKind, GenericParam, Hir, Param, ParamId, Span,
+    Ty, VariantDef,
 };
 
 /// Said when a feature parses but is not compiled yet.
-pub(crate) const NOT_YET: &str = "this build compiles primitives, strings, functions, values, classes, enums, `match` and nullable types; the rest of the language arrives in the next steps of the roadmap";
+pub(crate) const NOT_YET: &str = "this build compiles primitives, strings, functions, values, classes, enums, `match`, nullable types and generics; the rest of the language arrives in the next steps of the roadmap";
 
 /// A name at the top level of the package.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +86,8 @@ pub(crate) struct Cx {
     pub sources: Vec<Source>,
     pub ret_state: Vec<RetState>,
     pub checked: Vec<Progress>,
+    /// The type parameters whose names are in scope.
+    pub scope: Vec<ParamId>,
 }
 
 impl Cx {
@@ -118,23 +121,71 @@ impl Cx {
                     .find(|n| n.kind() == PATH)
                     .map(|p| p.children().filter(|n| n.kind() == NAME_REF).collect())
                     .unwrap_or_default();
-                if node.children().any(|n| n.kind() == TYPE_ARGS) {
-                    self.not_yet(file, node.text_range(), "a generic type");
-                    return Ty::Error;
-                }
+                let targs: Option<Vec<SyntaxNode>> = node.children().find(|n| n.kind() == TYPE_ARGS).map(|a| {
+                    a.children()
+                        .flat_map(|t| {
+                            if is_type_node(t.kind()) {
+                                vec![t]
+                            } else {
+                                t.children().filter(|c| is_type_node(c.kind())).collect()
+                            }
+                        })
+                        .collect()
+                });
                 if names.len() != 1 {
                     self.not_yet(file, node.text_range(), "a qualified type name");
                     return Ty::Error;
                 }
                 let name = names[0].text().to_string();
+                let plain = |cx: &mut Cx, ty: Ty| {
+                    if targs.is_some() {
+                        let t = cx.show(ty);
+                        cx.error(file, node.text_range(), format!("`{t}` takes no type arguments"), None);
+                    }
+                    ty
+                };
                 if name == "Self" {
-                    return self.self_type(file, node, self_adt);
+                    let t = self.self_type(file, node, self_adt);
+                    return plain(self, t);
+                }
+                if let Some(p) = self.scope.iter().rev().find(|p| self.hir.params[p.0 as usize].name == name) {
+                    return plain(self, Ty::Param(*p));
                 }
                 if let Some(ty) = Ty::primitive(&name) {
-                    return ty;
+                    return plain(self, ty);
                 }
                 match self.items.get(&name) {
-                    Some(Item::Adt(id)) => Ty::Adt(*id),
+                    Some(Item::Adt(id)) => {
+                        let id = *id;
+                        let want = self.hir.adts[id.0 as usize].generics.len();
+                        let given = targs.unwrap_or_default();
+                        if given.len() != want {
+                            let s = if want == 1 { "" } else { "s" };
+                            self.error(
+                                file,
+                                node.text_range(),
+                                format!(
+                                    "`{name}` takes {want} type argument{s}, and {} {} given",
+                                    given.len(),
+                                    if given.len() == 1 { "is" } else { "are" }
+                                ),
+                                (want > 0 && given.is_empty()).then(|| {
+                                    let ps: Vec<String> = self.hir.adts[id.0 as usize]
+                                        .generics
+                                        .iter()
+                                        .map(|p| self.hir.params[p.0 as usize].name.clone())
+                                        .collect();
+                                    format!("write them: `{name}<{}>`", ps.join(", "))
+                                }),
+                            );
+                            return Ty::Error;
+                        }
+                        let args: Vec<Ty> = given.iter().map(|t| self.resolve_type(file, t, self_adt)).collect();
+                        if args.contains(&Ty::Error) {
+                            return Ty::Error;
+                        }
+                        self.hir.app(id, args)
+                    }
                     Some(_) => {
                         self.error(file, node.text_range(), format!("`{name}` is not a type"), None);
                         Ty::Error
@@ -172,7 +223,7 @@ impl Cx {
 
     fn self_type(&mut self, file: usize, node: &SyntaxNode, self_adt: Option<AdtId>) -> Ty {
         match self_adt {
-            Some(id) => Ty::Adt(id),
+            Some(id) => self.hir.self_ty(id),
             None => {
                 self.error(file, node.text_range(), "`Self` means the enclosing type, and there is none here", None);
                 Ty::Error
@@ -277,6 +328,7 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
         sources: Vec::new(),
         ret_state: Vec::new(),
         checked: Vec::new(),
+        scope: Vec::new(),
     };
     for (file, parse) in files.iter().enumerate() {
         for e in parse.errors() {
@@ -299,12 +351,14 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
                 continue;
             }
             let id = AdtId(cx.hir.adts.len() as u32);
+            let generics = type_params(&mut cx, file, &decl);
             cx.hir.adts.push(AdtDef {
                 name: name.clone(),
                 kind,
                 fields: Vec::new(),
                 variants: Vec::new(),
                 ctor: FuncId(u32::MAX),
+                generics,
             });
             cx.members.push(HashMap::new());
             cx.items.insert(name, Item::Adt(id));
@@ -352,6 +406,7 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
                         ret,
                         body: None,
                         span: Span { file, range },
+                        generics: Vec::new(),
                     };
                     let id = cx.add_func(def, Source::Const { file, node: decl.clone() }, state);
                     cx.items.insert(name, Item::Const(id));
@@ -366,6 +421,32 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
     }
     check_value_cycles(&mut cx, &adts);
     cx
+}
+
+/// The type parameters a declaration introduces: `<T, U>`.
+fn type_params(cx: &mut Cx, file: usize, decl: &SyntaxNode) -> Vec<ParamId> {
+    let Some(list) = child(decl, TYPE_PARAMS) else { return Vec::new() };
+    let mut out: Vec<ParamId> = Vec::new();
+    for tp in list.children().filter(|n| n.kind() == TYPE_PARAM) {
+        let Some((name, range)) = name_of(&tp) else { continue };
+        if let Some(b) = tp.children().find(|n| n.kind() != NAME) {
+            cx.not_yet(file, b.text_range(), "a bound or default on a type parameter");
+        }
+        if tp.first_token().is_some_and(|t| t.kind() == IN_KW || t.text() == "out") {
+            cx.not_yet(file, tp.text_range(), "variance on a type parameter");
+        }
+        if out.iter().any(|p| cx.hir.params[p.0 as usize].name == name) {
+            cx.error(file, range, format!("there are two type parameters named `{name}`"), None);
+            continue;
+        }
+        if Ty::primitive(&name).is_some() || cx.items.contains_key(&name) {
+            cx.error(file, range, format!("`{name}` already names a type; give the type parameter another name"), None);
+        }
+        let id = ParamId(cx.hir.params.len() as u32);
+        cx.hir.params.push(GenericParam { name });
+        out.push(id);
+    }
+    out
 }
 
 /// Record a top-level name, or report that it is taken.
@@ -394,6 +475,8 @@ fn check_main(cx: &mut Cx, id: FuncId) {
     let span = f.span;
     if !f.params.is_empty() {
         cx.not_yet(span.file, span.range, "`main` with parameters");
+    } else if !f.generics.is_empty() {
+        cx.error(span.file, span.range, "`main` cannot be generic", None);
     } else if cx.ret_state[id.0 as usize] == RetState::Known && f.ret != Ty::Unit {
         cx.not_yet(span.file, span.range, "`main` returning a value");
     }
@@ -414,10 +497,10 @@ fn fun_signature(
         cx.not_yet(file, decl.text_range(), "an extension function");
         return None;
     }
-    if fun.has_type_params() {
-        cx.not_yet(file, decl.text_range(), "a generic function");
-        return None;
-    }
+    let own = type_params(cx, file, decl);
+    let outer = cx.scope.len();
+    cx.scope.extend(&own);
+    let generics = cx.scope.clone();
     let mut params = Vec::new();
     let param_nodes: Vec<SyntaxNode> =
         fun.param_list().map(|l| l.params().map(|p| p.syntax().clone()).collect()).unwrap_or_default();
@@ -449,7 +532,8 @@ fn fun_signature(
     if body.is_none() {
         cx.error(file, range, format!("the function `{name}` has no body"), None);
     }
-    let def = FuncDef { name, kind, params, ret, body: None, span: Span { file, range } };
+    cx.scope.truncate(outer);
+    let def = FuncDef { name, kind, params, ret, body: None, span: Span { file, range }, generics };
     Some(cx.add_func(def, Source::Fun { file, node: decl.clone() }, state))
 }
 
@@ -463,6 +547,7 @@ fn add_default(cx: &mut Cx, file: usize, owner: &str, param: &str, ty: Ty, expr:
         ret: ty,
         body: None,
         span: Span { file, range: expr.text_range() },
+        generics: cx.scope.clone(),
     };
     cx.add_func(def, Source::Default { file, expr }, RetState::Known)
 }
@@ -477,7 +562,8 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
         cx.not_yet(file, m.text_range(), &format!("a `{}` class", m.text()));
     }
     let parents_label = if kind == AdtKind::Enum { "a backing type or a trait" } else { "a parent type or trait" };
-    for (k, label) in [(TYPE_PARAMS, "a generic type"), (PARENTS, parents_label), (WHERE_CLAUSE, "a `where` clause")] {
+    cx.scope = cx.hir.adts[id.0 as usize].generics.clone();
+    for (k, label) in [(PARENTS, parents_label), (WHERE_CLAUSE, "a `where` clause")] {
         if let Some(n) = child(node, k) {
             cx.not_yet(file, n.text_range(), label);
         }
@@ -633,6 +719,7 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                         ret,
                         body: None,
                         span: Span { file, range: prange },
+                        generics: cx.scope.clone(),
                     };
                     let fid = cx.add_func(def, Source::Fun { file, node: m.clone() }, state);
                     names.insert(pname, Member::Getter(fid));
@@ -687,22 +774,26 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
         }
         cx.hir.adts[id.0 as usize].variants = variants;
         cx.members[id.0 as usize] = names;
+        cx.scope.clear();
         return;
     }
     let (_, range) = name_of(node).unwrap();
+    let ret = cx.hir.self_ty(id);
     let ctor = FuncDef {
         name: adt_name.clone(),
         kind: FuncKind::Ctor { adt: id },
         params,
-        ret: Ty::Adt(id),
+        ret,
         body: None,
         span: Span { file, range },
+        generics: cx.scope.clone(),
     };
     let ctor = cx.add_func(ctor, Source::Ctor { file, node: node.clone() }, RetState::Known);
     let def = &mut cx.hir.adts[id.0 as usize];
     def.fields = fields;
     def.ctor = ctor;
     cx.members[id.0 as usize] = names;
+    cx.scope.clear();
 }
 
 fn is_taken(

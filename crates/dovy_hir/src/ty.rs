@@ -12,6 +12,10 @@ pub struct AdtId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TyId(pub u32);
 
+/// A type parameter, numbered across the whole package.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ParamId(pub u32);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IntTy {
     I8,
@@ -65,8 +69,12 @@ pub enum Ty {
     Float(FloatTy),
     /// A `value`, `class` or `enum` declared in the program.
     Adt(AdtId),
-    /// `T?`: a `T`, or null. The id names `T`.
+    /// `T?`: a `T`, or null.
     Nullable(TyId),
+    /// A generic type with its arguments: `Box<Int>`.
+    App(TyId),
+    /// A type parameter, inside the generic declaration that has it.
+    Param(ParamId),
     /// The type of `null` before it meets the nullable type it becomes.
     Null,
     /// The type of an expression that already has an error; it matches
@@ -130,7 +138,7 @@ impl fmt::Display for TyDisplay<'_> {
             Ty::Float(FloatTy::F64) => "f64",
             Ty::Float(FloatTy::F32) => "f32",
             Ty::Adt(id) => return f.write_str(&self.adt_names[id.0 as usize]),
-            Ty::Nullable(_) => "{nullable}",
+            Ty::Nullable(_) | Ty::App(_) | Ty::Param(_) => "{compound}",
             Ty::Null => "Null",
             Ty::Error => "{error}",
         };

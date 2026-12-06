@@ -29,7 +29,7 @@ enum W {
 
 /// `None` when the patterns cover every value of `ty`; otherwise the
 /// missing case, shown, or `Some(None)` when it is "any other value".
-pub(crate) fn missing(hir: &Hir, body: &Body, ty: Ty, rows: &[PatId]) -> Option<Option<String>> {
+pub(crate) fn missing(hir: &mut Hir, body: &Body, ty: Ty, rows: &[PatId]) -> Option<Option<String>> {
     let rows: Vec<Vec<P>> = rows.iter().map(|p| vec![reduce(hir, body, *p)]).collect();
     let w = search(hir, rows, &[ty])?;
     Some(match &w[0] {
@@ -67,18 +67,21 @@ fn spread(hir: &Hir, body: &Body, n: usize, fields: &[(usize, PatId)]) -> Vec<P>
 }
 
 /// The constructors of `ty` with their field types, when they can be listed.
-fn ctors(hir: &Hir, ty: Ty) -> Option<Vec<Vec<Ty>>> {
+fn ctors(hir: &mut Hir, ty: Ty) -> Option<Vec<Vec<Ty>>> {
     match ty {
         Ty::Bool => Some(vec![vec![], vec![]]),
         Ty::Unit => Some(vec![vec![]]),
         Ty::Nullable(_) => Some(vec![vec![], vec![hir.inner(ty).unwrap()]]),
-        Ty::Adt(id) => {
+        Ty::Adt(_) | Ty::App(_) => {
+            let (id, _) = hir.adt_of(ty).unwrap();
+            let subst = hir.adt_subst(ty);
             let def = hir.adt(id);
-            match def.kind {
-                AdtKind::Enum => Some(def.variants.iter().map(|v| v.fields.iter().map(|f| f.ty).collect()).collect()),
-                AdtKind::Value => Some(vec![def.fields.iter().map(|f| f.ty).collect()]),
-                AdtKind::Class => None,
-            }
+            let raw: Vec<Vec<Ty>> = match def.kind {
+                AdtKind::Enum => def.variants.iter().map(|v| v.fields.iter().map(|f| f.ty).collect()).collect(),
+                AdtKind::Value => vec![def.fields.iter().map(|f| f.ty).collect()],
+                AdtKind::Class => return None,
+            };
+            Some(raw.into_iter().map(|v| v.into_iter().map(|t| hir.subst(t, &subst)).collect()).collect())
         }
         _ => None,
     }
@@ -104,7 +107,7 @@ fn expand(rows: Vec<Vec<P>>) -> Vec<Vec<P>> {
 }
 
 /// A list of values, one per type in `tys`, that no row matches.
-fn search(hir: &Hir, rows: Vec<Vec<P>>, tys: &[Ty]) -> Option<Vec<W>> {
+fn search(hir: &mut Hir, rows: Vec<Vec<P>>, tys: &[Ty]) -> Option<Vec<W>> {
     let Some((&ty, rest_tys)) = tys.split_first() else {
         return rows.is_empty().then(Vec::new);
     };
@@ -155,22 +158,21 @@ fn prepend(head: W, mut rest: Vec<W>) -> Vec<W> {
     rest
 }
 
-fn show(hir: &Hir, ty: Ty, w: &W) -> String {
+fn show(hir: &mut Hir, ty: Ty, w: &W) -> String {
     let W::Ctor(c, subs) = w else { return "_".into() };
     let (name, field_tys): (String, Vec<Ty>) = match ty {
         Ty::Bool => return if *c == 1 { "true".into() } else { "false".into() },
         Ty::Unit => return "()".into(),
         Ty::Nullable(_) if *c == 0 => return "null".into(),
         Ty::Nullable(_) => return show(hir, hir.inner(ty).unwrap(), &subs[0]),
-        Ty::Adt(id) => {
+        Ty::Adt(_) | Ty::App(_) => {
+            let (id, _) = hir.adt_of(ty).unwrap();
             let def = hir.adt(id);
-            match def.kind {
-                AdtKind::Enum => {
-                    let v = &def.variants[*c];
-                    (v.name.clone(), v.fields.iter().map(|f| f.ty).collect())
-                }
-                _ => (def.name.clone(), def.fields.iter().map(|f| f.ty).collect()),
-            }
+            let name = match def.kind {
+                AdtKind::Enum => def.variants[*c].name.clone(),
+                _ => def.name.clone(),
+            };
+            (name, ctors(hir, ty).map(|mut cs| cs.swap_remove(*c)).unwrap_or_default())
         }
         _ => return "_".into(),
     };

@@ -242,3 +242,53 @@ fun main() {
     );
     assert_eq!(errs, ["`match` does not handle every case: `null` is missing"]);
 }
+
+#[test]
+fn generics() {
+    ok(r#"
+value Pair<A, B>(first: A, second: B) {
+    fun swap(): Pair<B, A> = Pair(second, first)
+    fun withFirst<C>(c: C): Pair<C, B> = Pair(c, second)
+}
+enum Option<T> {
+    Some(value: T)
+    None
+    fun orElse(other: T): T = match self {
+        Some(v) -> v
+        None -> other
+    }
+}
+class Box<T>(var item: T)
+fun identity<T>(x: T): T = x
+fun firstOf<A, B>(p: Pair<A, B>): A = p.first
+fun main() {
+    let p = Pair(1, "one")
+    let q: Pair<String, Int> = p.swap()
+    let n: Int = firstOf(p)
+    let s = identity("s")
+    let o: Option<Int> = Some(3)
+    let none: Option<String> = None
+    print(o.orElse(0) + n)
+    print(none.orElse(s))
+    let b = Box(2.5)
+    b.item = 3.5
+    print(b.item)
+    let e = identity<u8>(7)
+    let r = p.withFirst(true)
+    let m = match o {
+        Some(v) -> v
+        None -> 0
+    }
+    print(m)
+}
+"#);
+    let errs = errors(
+        "enum Option<T> { Some(value: T)\n None }\nfun main() {\n    let x = Option.None\n    let y: Option = Option.None\n}\n",
+    );
+    assert_eq!(
+        errs,
+        ["cannot tell which type `T` is in this `Option`", "`Option` takes 1 type argument, and 0 are given"]
+    );
+    let errs = errors("fun f<T>(x: T) = x == x\nfun g<T>(): T? = null\nfun main() {\n    let y = g()\n}\n");
+    assert_eq!(errs, ["`==` is not defined for `T`", "cannot tell which type `T` is in this call to `g`"]);
+}

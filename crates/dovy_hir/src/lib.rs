@@ -21,7 +21,7 @@ pub mod ty;
 
 use dovy_syntax::Parse;
 pub use dovy_syntax::{TextRange, TextSize};
-pub use ty::{AdtId, FloatTy, IntTy, Ty, TyDisplay, TyId};
+pub use ty::{AdtId, FloatTy, IntTy, ParamId, Ty, TyDisplay, TyId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FuncId(pub u32);
@@ -58,9 +58,118 @@ pub struct Hir {
     pub funcs: Vec<FuncDef>,
     /// `fun main`.
     pub entry: Option<FuncId>,
-    /// The inner type of each nullable type, by [`TyId`].
-    pub types: Vec<Ty>,
+    /// The types built from other types.
+    pub tys: TyTable,
+    /// The type parameters of every generic declaration, by [`ParamId`].
+    pub params: Vec<GenericParam>,
 }
+
+/// The types built from other types, each made once and named by a
+/// [`TyId`]. Ids never change, so a copy of the table taken after checking
+/// (by code generation, which makes instances of generic types) agrees with
+/// the types in the checked program.
+#[derive(Debug, Default, Clone)]
+pub struct TyTable {
+    pub types: Vec<TyData>,
+    ids: std::collections::HashMap<TyData, TyId>,
+}
+
+impl TyTable {
+    fn intern(&mut self, data: TyData) -> TyId {
+        if let Some(id) = self.ids.get(&data) {
+            return *id;
+        }
+        let id = TyId(self.types.len() as u32);
+        self.types.push(data.clone());
+        self.ids.insert(data, id);
+        id
+    }
+
+    /// `T?`, made once per `T`.
+    pub fn nullable(&mut self, inner: Ty) -> Ty {
+        if matches!(inner, Ty::Error | Ty::Never) {
+            return inner;
+        }
+        Ty::Nullable(self.intern(TyData::Nullable(inner)))
+    }
+
+    /// A generic type applied to arguments.
+    pub fn app(&mut self, adt: AdtId, args: Vec<Ty>) -> Ty {
+        if args.is_empty() {
+            return Ty::Adt(adt);
+        }
+        Ty::App(self.intern(TyData::App(adt, args)))
+    }
+
+    /// `T` of `T?`.
+    pub fn inner(&self, ty: Ty) -> Option<Ty> {
+        match ty {
+            Ty::Nullable(id) => match &self.types[id.0 as usize] {
+                TyData::Nullable(t) => Some(*t),
+                TyData::App(..) => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The declared type and its arguments, for a `value`, `class` or
+    /// `enum` type.
+    pub fn adt_of(&self, ty: Ty) -> Option<(AdtId, &[Ty])> {
+        match ty {
+            Ty::Adt(id) => Some((id, &[])),
+            Ty::App(id) => match &self.types[id.0 as usize] {
+                TyData::App(adt, args) => Some((*adt, args)),
+                TyData::Nullable(_) => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// `ty` with the parameters in `subst` replaced.
+    pub fn subst(&mut self, ty: Ty, subst: &Subst) -> Ty {
+        if subst.is_empty() {
+            return ty;
+        }
+        match ty {
+            Ty::Param(p) => subst.iter().find(|(q, _)| *q == p).map_or(ty, |(_, t)| *t),
+            Ty::Nullable(_) => {
+                let inner = self.inner(ty).unwrap();
+                let t = self.subst(inner, subst);
+                self.nullable(t)
+            }
+            Ty::App(id) => {
+                let TyData::App(adt, args) = self.types[id.0 as usize].clone() else { unreachable!() };
+                let args = args.into_iter().map(|a| self.subst(a, subst)).collect();
+                self.app(adt, args)
+            }
+            _ => ty,
+        }
+    }
+
+    /// Whether `ty` mentions a type parameter.
+    pub fn has_params(&self, ty: Ty) -> bool {
+        match ty {
+            Ty::Param(_) => true,
+            Ty::Nullable(_) => self.has_params(self.inner(ty).unwrap()),
+            Ty::App(_) => self.adt_of(ty).unwrap().1.iter().any(|a| self.has_params(*a)),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TyData {
+    Nullable(Ty),
+    App(AdtId, Vec<Ty>),
+}
+
+#[derive(Debug)]
+pub struct GenericParam {
+    pub name: String,
+}
+
+/// The types that stand for type parameters, in an instance.
+pub type Subst = [(ParamId, Ty)];
 
 impl Hir {
     pub fn adt(&self, id: AdtId) -> &AdtDef {
@@ -71,35 +180,62 @@ impl Hir {
         &self.funcs[id.0 as usize]
     }
 
-    /// `T?`, made once per `T`.
     pub fn nullable(&mut self, inner: Ty) -> Ty {
-        if matches!(inner, Ty::Error | Ty::Never) {
-            return inner;
-        }
-        let id = match self.types.iter().position(|t| *t == inner) {
-            Some(i) => i,
-            None => {
-                self.types.push(inner);
-                self.types.len() - 1
-            }
-        };
-        Ty::Nullable(TyId(id as u32))
+        self.tys.nullable(inner)
     }
 
-    /// `T` of `T?`.
+    pub fn app(&mut self, adt: AdtId, args: Vec<Ty>) -> Ty {
+        self.tys.app(adt, args)
+    }
+
     pub fn inner(&self, ty: Ty) -> Option<Ty> {
-        match ty {
-            Ty::Nullable(id) => Some(self.types[id.0 as usize]),
-            _ => None,
-        }
+        self.tys.inner(ty)
+    }
+
+    pub fn adt_of(&self, ty: Ty) -> Option<(AdtId, &[Ty])> {
+        self.tys.adt_of(ty)
+    }
+
+    pub fn subst(&mut self, ty: Ty, subst: &Subst) -> Ty {
+        self.tys.subst(ty, subst)
+    }
+
+    pub fn has_params(&self, ty: Ty) -> bool {
+        self.tys.has_params(ty)
     }
 
     /// A type as the programmer writes it.
     pub fn show(&self, ty: Ty) -> String {
+        self.show_with(&self.tys, ty)
+    }
+
+    /// A type built in `tys`, a copy of this program's table that may have
+    /// grown since.
+    pub fn show_with(&self, tys: &TyTable, ty: Ty) -> String {
         match ty {
             Ty::Adt(id) => self.adts[id.0 as usize].name.clone(),
-            Ty::Nullable(id) => format!("{}?", self.show(self.types[id.0 as usize])),
+            Ty::Nullable(_) => format!("{}?", self.show_with(tys, tys.inner(ty).unwrap())),
+            Ty::App(_) => {
+                let (adt, args) = tys.adt_of(ty).unwrap();
+                let args: Vec<String> = args.iter().map(|a| self.show_with(tys, *a)).collect();
+                format!("{}<{}>", self.adts[adt.0 as usize].name, args.join(", "))
+            }
+            Ty::Param(p) => self.params[p.0 as usize].name.clone(),
             _ => TyDisplay { ty, adt_names: &[] }.to_string(),
+        }
+    }
+
+    /// The type of `self` inside a declaration: `Box<T>` inside `Box`.
+    pub fn self_ty(&mut self, adt: AdtId) -> Ty {
+        let args = self.adts[adt.0 as usize].generics.iter().map(|p| Ty::Param(*p)).collect();
+        self.app(adt, args)
+    }
+
+    /// The substitution that instantiates `adt`'s parameters for `ty`.
+    pub fn adt_subst(&self, ty: Ty) -> Vec<(ParamId, Ty)> {
+        match self.adt_of(ty) {
+            Some((adt, args)) => self.adts[adt.0 as usize].generics.iter().copied().zip(args.iter().copied()).collect(),
+            None => Vec::new(),
         }
     }
 
@@ -137,6 +273,8 @@ pub struct AdtDef {
     pub ctor: FuncId,
     /// The variants of an enum, in declaration order; the index is the tag.
     pub variants: Vec<VariantDef>,
+    /// Its type parameters.
+    pub generics: Vec<ParamId>,
 }
 
 #[derive(Debug)]
@@ -182,6 +320,9 @@ pub struct FuncDef {
     pub ret: Ty,
     pub body: Option<Body>,
     pub span: Span,
+    /// The type parameters in scope: those of its type (for a method, a
+    /// constructor or a default), then its own.
+    pub generics: Vec<ParamId>,
 }
 
 #[derive(Debug)]
@@ -379,6 +520,8 @@ pub enum ExprKind {
         receiver: Option<ExprId>,
         args: Vec<(usize, ExprId)>,
         defaults: Vec<usize>,
+        /// The types for the function's `generics`, in order.
+        targs: Vec<Ty>,
     },
     /// Inside a constructor: a new instance from all its field values.
     New {
