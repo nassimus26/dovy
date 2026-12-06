@@ -40,8 +40,8 @@ Reserved words, which cannot be used as identifiers:
 ```
 and       as        assert    async     await     break     class     const
 continue  else      enum      extend    false     for       fun       if
-import    in        inout     is        let       match     mut       not
-null      or        override  private   protected pub       return    self
+import    in        inout     internal  is        let       match     mut
+not       null      or        override  protected pub       return    self
 Self      static    super     then      trait     true      unsafe    var
 weak      where     while
 ```

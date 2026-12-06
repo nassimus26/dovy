@@ -125,7 +125,7 @@ import sql "migrations/"                     // the schema used to check queries
 
 ## 18.9 Profiling
 
-`dovy profile cpu` samples stacks, attributed to fibers and to source lines, and writes a flame graph. `dovy profile memory` records allocations by site and reports live objects, reference-count traffic and cycle-collector work. `dovy profile tasks` shows how long fibers waited and on what.
+`dovy profile cpu`, `memory`, `locks` and `tasks` run a program under a profiler, or attach to a running one by process id. Every program carries an always-on flight recorder, recordings export to pprof and OTLP, and production recordings feed profile-guided optimization. The full requirements are in [20.9](20-debugging.md#209-profiling).
 
 ## 18.10 Build cache
 

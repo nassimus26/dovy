@@ -22,7 +22,7 @@ There are no open questions. Every question below was settled on 2026-12-06 on i
 | # | Question | Options weighed | Decision |
 |---|---|---|---|
 | Q6 | Integer overflow | (a) fail in every build; (b) fail in dev, wrap in release; (c) always wrap | **(a).** Same behaviour in both modes; wrapping is available as explicit methods |
-| Q7 | Default visibility | (a) visible in the package, `pub` to export; (b) private to the file; (c) public by default | **(a).** (b) forces a modifier on almost everything in application code; (c) makes library APIs accidental |
+| Q7 | Default visibility | (a) visible in the package, `pub` to export; (b) private to the type or file, `internal` for the package, `pub` to export; (c) public by default | **(b)**, revised on 2026-12-06 (first settled as (a)). Exposure is always a written decision and unmarked declarations have all their users in one place; (a) exposes helpers to the whole package by accident; (c) makes library APIs accidental |
 | Q11 | Inheritance between concrete classes | (a) `open class` with single inheritance, closed by default; (b) none: traits and delegation only | **(a).** Object-oriented code extends concrete classes everywhere, and migrated code must stay ordinary Dovy |
 | Q12 | A trait used as a type | (a) the bare name means dynamic dispatch; (b) a marker such as `any Shape` | **(a).** Shortest, and it reads like an ordinary interface type |
 | Q18 | Lambdas capturing `var` | (a) allowed, shared with the scope; rejected in `async`; (b) capture by copy only | **(a).** `var sum = 0` followed by a `forEach` that adds to it is too common to forbid |

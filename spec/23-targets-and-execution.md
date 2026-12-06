@@ -25,12 +25,12 @@ Dovy is compiled ahead of time to machine code, like Rust, Go, Swift and C++. *(
 
 | Virtual-machine capability | Dovy's answer |
 |---|---|
-| The JIT optimizes using what the program actually does | Profile-guided optimization: `dovy build --release --pgo profile.data` feeds a recorded run back into the compiler. Whole-program optimization replaces speculative inlining |
+| The JIT optimizes using what the program actually does | Profile-guided optimization: `dovy build --release --pgo profile.data` feeds a recorded run back into the compiler, including recordings taken in production by the always-on flight recorder ([20.9](20-debugging.md#209-profiling)). Whole-program optimization replaces speculative inlining |
 | One artefact runs on every platform | Cross-compilation to every target from any machine (23.4), and WebAssembly as the portable format (23.5) |
 | Loading classes at run time, plugins | Lazily loaded dynamic libraries, versioned plugin interfaces, or WebAssembly components run in a sandbox (23.9) |
 | Runtime reflection | Compile-time reflection ([chapter 13](13-annotations-and-comptime.md)) |
 | Hot code replacement | In dev builds, through `dovy run --watch` |
-| Heap dumps, thread dumps, live management | The diagnostics endpoint, fiber dumps and profilers of [chapter 20](20-debugging.md) |
+| Heap dumps, thread dumps, live management, always-on profiling | The diagnostics endpoint, fiber dumps, the flight recorder and the profilers of [chapter 20](20-debugging.md#209-profiling), attachable to a live process |
 
 What is given up: a long-running program cannot re-optimize itself when its workload changes, and code cannot be generated and run inside a deployed program. For services, command-line tools and numeric code, the trade is strongly in favour of ahead-of-time compilation, and it is the source of the startup and memory figures the migration demo depends on.
 
