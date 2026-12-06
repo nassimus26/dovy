@@ -45,78 +45,59 @@ A complete web service: configuration, storage, an HTTP API, events, a scheduled
 import log
 import time.{Duration, Instant}
 
-// Settings. @Derive(Config) generates the code that fills this value from
-// config/app.toml, environment variables (APP_PORT, APP_DATABASE_URL, ...) and
-// command-line flags, and checks every value at startup.
-@Derive(Config)
+@Derive(Config)                                     // filled from config file, env vars and flags
 value AppConfig(port: Int = 8080, @Name("database_url") db: String, keepDone: Duration = 30d)
 
-// @Provides tells the dependency injector how to build an AppConfig when something needs one.
-@Provides fun config(): Result<AppConfig> = Config.load<AppConfig>()
+@Provides fun config() = Config.load<AppConfig>()   // how the injector builds an AppConfig
 
-// A `value` is plain data, copied rather than shared. @Derive(Json, Row) generates
-// JSON conversion and database row mapping; @Table names the SQL table, @Id its key.
-// @Length rejects a title that is empty or longer than 200 characters.
-@Derive(Json, Row)
+@Derive(Json, Row)                                  // JSON and SQL row mapping, generated
 @Table("todos")
 value Todo(@Id id: Int, @Length(1..200) title: String, done: Bool = false, doneAt: Instant? = null)
 
-// An event published inside the program when a todo is completed.
-value TodoDone(id: Int, title: String)
+value TodoDone(id: Int, title: String)              // an in-process event
 
-// @Repository writes the implementation of this trait. Crud adds find, all, insert,
-// update and delete; @Query runs the SQL given, checked against the schema at build time.
-@Repository
-trait TodoRepo : Crud<Todo, Int> {
-    @Query("delete from todos where done and done_at < ?")
+@Repository                                         // implementation generated
+trait TodoRepo : Crud<Todo, Int> {                  // find, all, insert, update, delete
+    @Query("delete from todos where done and done_at < ?")   // SQL checked at build time
     fun purgeDoneBefore(time: Instant): Result<Int>
 }
 
-// @Controller maps HTTP routes under /todos to these methods. @Component lets the
-// injector create it, passing a TodoRepo to its constructor.
-@Controller("/todos")
-@Component
+@Controller("/todos")                               // HTTP routes under /todos
+@Component                                          // built by the injector
 class TodoApi(repo: TodoRepo) {
-    @Get                                                      // GET /todos?done=true
-    fun list(@Query done: Bool? = null): Result<List<Todo>> =
-        Ok(repo.all()?.filter { done == null or it.done == done })
+    @Get fun list(): Result<List<Todo>> = repo.all()                // GET /todos
+    @Get("/{id}") fun find(id: Int): Result<Todo?> = repo.find(id)  // null becomes 404
 
-    @Get("/{id}")                                             // GET /todos/42
-    fun find(id: Int): Result<Todo?> = repo.find(id)          // null becomes 404
-
-    @Post                                                     // POST /todos with a JSON body
-    @Timed                                                    // records how long each call takes
-    fun add(@Body todo: Todo): Result<Created<Todo>> {        // an invalid body gets a 400
-        let saved = repo.insert(todo)?                        // `?` returns early with the error, if any
-        log.info("todo created", id = saved.id, title = saved.title)   // structured log fields
-        Ok(Created(saved))                                    // 201 Created
+    @Post                                           // POST /todos
+    @Timed                                          // latency metric
+    fun add(@Body todo: Todo): Result<Created<Todo>> {   // invalid body: 400
+        let saved = repo.insert(todo)?              // `?` returns the error early
+        log.info("todo created", id = saved.id)     // structured log
+        Ok(Created(saved))                          // 201
     }
 
-    @Patch("/{id}/done")                                      // PATCH /todos/42/done
+    @Patch("/{id}/done")
     fun complete(id: Int): Result<Todo?> {
-        let todo = repo.find(id)? ?? return Ok(null)          // `??` gives a fallback when null
+        let todo = repo.find(id)? ?? return Ok(null)            // `??`: fallback for null
         let done = repo.update(todo.copy(done = true, doneAt = Instant.now()))?
-        events.publish(TodoDone(done.id, done.title))         // handlers run on their own fibers
+        events.publish(TodoDone(done.id, done.title))           // handlers run on fibers
         Ok(done)
     }
 }
 
-// @On(TodoDone) runs this function for every TodoDone event.
-@On(TodoDone)
-fun celebrate(event: TodoDone) = log.info("done: ${event.title}")
+@On(TodoDone) fun celebrate(e: TodoDone) = log.info("done: ${e.title}")   // event handler
 
-// @Every(1h) runs this function every hour. Its parameters are supplied by the injector.
-@Every(1h)
+@Every(1h)                                          // scheduled job; parameters injected
 fun purge(repo: TodoRepo, config: AppConfig) {
     match repo.purgeDoneBefore(Instant.now() - config.keepDone) {
-        Ok(n)  -> if n > 0 { log.info("purged old todos", count = n) }
+        Ok(n)  -> log.info("purged old todos", count = n)
         Err(e) -> log.warn("purge failed", error = e)
     }
 }
 
 fun main(): Result<Unit> {
-    let config = wire<AppConfig>()?                           // wire<T>() builds a T and everything it needs
-    print("Todo service on http://localhost:${config.port} (OpenAPI at /openapi.json)")
+    let config = wire<AppConfig>()?                 // wire<T>() builds T and its dependencies
+    print("Todo service on http://localhost:${config.port}")
     Server(port = config.port, openapi = true, metrics = true).serve(wire<TodoApi>()?)
 }
 ```
