@@ -52,7 +52,7 @@ let first = race({ fetchFrom(primary) }, { fetchFrom(mirror) })   // first to fi
 
 ```kotlin dovy
 shared class Mailer(scope: TaskScope) {
-    fun start() {
+    pub fun start() {
         scope.spawn { while true { deliver(queue.receive()) } }
     }
 }
@@ -96,13 +96,13 @@ The result: no data races in safe code, and no ownership annotations in ordinary
 
 ```kotlin dovy
 shared class Counter {
-    private var count = 0
+    var count = 0                        // private
 
-    fun increment() {
+    pub fun increment() {
         count += 1
     }
 
-    get value = count
+    pub get value = count
 }
 
 let hits = Counter()
@@ -182,9 +182,9 @@ shared class Inventory {
     let stock = RwLock<Map<Sku, Int>>([:])          // many readers or one writer
     let reserved = Atomic<Int>(0)
 
-    fun available(sku: Sku) = stock.read { it[sku] ?? 0 }
+    pub fun available(sku: Sku) = stock.read { it[sku] ?? 0 }
 
-    fun restock(sku: Sku, n: Int) {
+    pub fun restock(sku: Sku, n: Int) {
         stock.write { map -> map[sku] = (map[sku] ?? 0) + n }
     }
 }
@@ -210,14 +210,14 @@ shared class Inventory {
 
 ```kotlin dovy
 shared class BoundedQueue<T: Share>(capacity: Int) {
-    private var items: Deque<T> = Deque()
+    var items: Deque<T> = Deque()
 
-    fun put(item: T) {
+    pub fun put(item: T) {
         waitUntil { items.count < capacity }       // releases the object's lock while waiting
         items.addLast(item)
     }
 
-    fun take(): T {
+    pub fun take(): T {
         waitUntil { items.isNotEmpty }
         items.removeFirst()
     }

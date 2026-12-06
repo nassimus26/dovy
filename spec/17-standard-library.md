@@ -105,10 +105,10 @@ value Todo(id: Int, title: String, done: Bool = false)
 value NewTodo(title: String)
 
 shared class TodoRepo(db: Pool) {
-    fun all(): Result<List<Todo>> =
+    pub fun all(): Result<List<Todo>> =
         db.query<Todo>("select id, title, done from todos order by id")
 
-    fun add(todo: NewTodo): Result<Todo> =
+    pub fun add(todo: NewTodo): Result<Todo> =
         db.queryOne<Todo>("insert into todos (title) values (?) returning *", todo.title)
 }
 

@@ -20,7 +20,7 @@ TopDecl       = { Annotation } [ Visibility ]
                 ( FunDecl | ValueDecl | ClassDecl | TraitDecl | EnumDecl | ExtendDecl
                 | ConstDecl | LetDecl | TypeAlias | AnnotationDecl | TestDecl | BenchDecl ) ;
 Annotation    = "@" Path [ "(" [ Args ] ")" ] ;
-Visibility    = "pub" [ "(" "read" ")" ] | "private" | "protected" ;
+Visibility    = "pub" [ "(" "read" ")" ] | "internal" | "protected" ;
 ```
 
 ## 22.2 Types

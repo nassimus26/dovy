@@ -32,7 +32,7 @@ None of the code in this specification has been compiled: there is no compiler y
 | 3 | [Bindings and functions](spec/03-bindings-and-functions.md) | `let`, `var`, `const`, parameters, named and default arguments, lambdas, closures, extensions, `main` |
 | 4 | [Type members](spec/04-type-members.md) | Fields, construction, methods, properties, static members, nested types, `extend`, operators |
 | 5 | [Traits and inheritance](spec/05-traits-and-inheritance.md) | Traits as interfaces and abstract classes, state, delegation, class inheritance, closed hierarchies |
-| 6 | [Visibility](spec/06-visibility.md) | `private`, package, `protected`, `pub`, `pub(read)`, re-exports |
+| 6 | [Visibility](spec/06-visibility.md) | Private by default, `internal`, `protected`, `pub`, `pub(read)`, re-exports |
 | 7 | [Expressions and operators](spec/07-expressions.md) | Precedence, arithmetic, comparison, null operators, ranges, indexing, assignment |
 | 8 | [Control flow and pattern matching](spec/08-control-flow.md) | `if`, `match`, patterns, loops, labels, `use`, sequences |
 | 9 | [Null, errors and cleanup](spec/09-errors.md) | `T?`, `Result`, postfix `?`, error types, `fail`, `use` |
@@ -51,7 +51,7 @@ None of the code in this specification has been compiled: there is no compiler y
 | 17 | [Standard library](spec/17-standard-library.md) | Modules, collections, strings, web, SQL, time, logging |
 | 18 | [Tooling](spec/18-tooling.md) | The `dovy` command, diagnostics, formatter, lints, editor support, documentation |
 | 19 | [Testing](spec/19-testing.md) | `test`, `assert`, mocks, property tests, benchmarks, coverage |
-| 20 | [Debugging and observability](spec/20-debugging.md) | Debugger, fibers, stack traces, runtime inspection |
+| 20 | [Debugging and observability](spec/20-debugging.md) | Debugger, fibers, stack traces, runtime inspection, profiling and the flight recorder |
 | 24 | [Built-in conveniences](spec/24-conveniences.md) | Validation, serialization, configuration, dependency injection, HTTP controllers and clients, checked SQL, caching, scheduling, resilience, events |
 | 28 | [Collections and streams](spec/28-collections-and-streams.md) | Collection types and their costs, copy-on-write, persistent and thread-safe collections, fused pipelines, lazy, concurrent, push-based, parallel and I/O streams |
 
