@@ -26,7 +26,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `http` | Client, server, routing, middleware, HTTP/1.1, HTTP/2 and HTTP/3, WebSocket, server-sent events |
 | `json`, `toml`, `yaml`, `csv`, `xml` | Parsing and writing; `@Derive` support |
 | `sql` | Connection pool, queries, transactions, row mapping; drivers for PostgreSQL, MySQL, SQLite |
-| `sync` | `Channel`, `Lock`, `Mutex`, `RwLock`, `Condition`, `Semaphore`, `Atomic`, `Once`, `Latch`, `Barrier`, `Promise`, `ConcurrentMap`, `ConcurrentQueue`, `Thread`, `TaskScope`, `Supervisor` |
+| `sync` | `Channel`, `Lock`, `Mutex`, `RwLock`, `Condition`, `Semaphore`, `Atomic`, `Once`, `Latch`, `Barrier`, `Promise`, `Counter`, `AtomicArray`, the thread-safe collections (`ConcurrentMap`, `ConcurrentSet`, `ConcurrentSortedMap`, `ConcurrentSortedSet`, `CopyOnWriteList`, `CopyOnWriteSet`, `ConcurrentQueue`, `SpscQueue`, `ConcurrentDeque`, `WorkStealingDeque`, `ConcurrentPriorityQueue`), `Thread`, `TaskScope`, `Supervisor` |
 | `crypto` | Hashes, HMAC, key derivation, AEAD ciphers, signatures, key exchange, post-quantum ML-KEM and ML-DSA, secure random, password hashing, X.509 |
 | `encoding` | Base64, hex, URL, binary serialization |
 | `compress` | gzip, zstd, brotli |
@@ -62,7 +62,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `Deque<T>`, `PriorityQueue<T>`, `LinkedList<T>`, `BitSet` | |
 | `SortedMap<K, V>`, `SortedSet<T>` | B-trees ordered by key, with range queries |
 | `PersistentList<T>`, `PersistentMap<K, V>`, `PersistentSet<T>` | Many versions sharing structure |
-| `ConcurrentMap<K, V>`, `ConcurrentQueue<T>` | Changed by several fibers at once; in `sync` |
+| `ConcurrentMap<K, V>`, `ConcurrentSet<T>`, `ConcurrentSortedMap<K, V>`, `ConcurrentSortedSet<T>`, `CopyOnWriteList<T>`, `CopyOnWriteSet<T>`, `ConcurrentQueue<T>`, `SpscQueue<T>`, `ConcurrentDeque<T>`, `WorkStealingDeque<T>`, `ConcurrentPriorityQueue<T>` | Thread-safe: changed by many fibers and threads at once with no lock around them; in `sync` ([28.4](28-collections-and-streams.md#284-thread-safe-collections)) |
 | `Seq<T>`, `ParSeq<T>`, `Broadcast<T>`, `Signal<T>` | Lazy, parallel and push-based streams |
 
 How each type is built, the cost of every operation, fusion of pipelines and the streaming API are specified in [chapter 28](28-collections-and-streams.md).

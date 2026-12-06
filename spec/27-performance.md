@@ -173,7 +173,7 @@ Every release, including each eight-week release of [chapter 26](26-evolution.md
   - the AI suite: training steps and inference latency for a multilayer perceptron, a convolutional image classifier and a small transformer language model;
   - the web suite: the six standard web framework tests (plaintext, JSON, single query, multiple queries, fortunes, updates), p99 latency at fixed load, memory, connection scaling and startup;
   - the runtime suite: fiber spawn, context switch, channels, JSON, TLS handshakes;
-  - the collections and streams suite: the operations and pipelines of [chapter 28](28-collections-and-streams.md#2810-performance-requirements).
+  - the collections and streams suite: the operations and pipelines of [chapter 28](28-collections-and-streams.md#2811-performance-requirements).
 - **Fair comparisons.** Comparison programs are idiomatic, use each language's fastest maintained libraries, run on its latest stable release with tuned settings and warm-up, and are open to review by those languages' communities.
 - **Machines.** Dedicated, unshared hardware: Linux x64, Linux arm64, macOS arm64 and Windows x64, one NVIDIA GPU, one AMD GPU and an Apple GPU. Each figure is the median of repeated runs with its variance reported.
 - **Gates.**
