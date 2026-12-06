@@ -219,14 +219,14 @@ Effort in months of full-time work for one developer working with Claude. Detail
 | Phase | Estimate | Done | Ends with |
 |---|---|---|---|
 | 0. Foundation | 1 month | ✅ 100% | Native "hello world" on macOS, Linux and Windows |
-| 1. Core language | 10 to 14 months | 🔄 48% | The whole language compiles and runs natively, with a debugger |
+| 1. Core language | 10 to 14 months | 🔄 64% | The whole language compiles and runs natively, with a debugger |
 | 2. Services | 7 to 10 months | ⬜ 0% | A real web service in one binary at its performance targets, with release builds, SIMD and conveniences |
 | 3. Migration demo | 6 to 9 months | ⬜ 0% | A real Java service migrated automatically, tests passing, benchmarks published |
 | 4. Usable 0.x | 20 to 27 months | ⬜ 0% | WebAssembly, native tensors, CUDA and Metal kernels, package registry, migration from Python, outside users |
 | 5. 1.0 | 14 to 19 months | ⬜ 0% | Autodiff and training, every GPU backend, migration from PHP and Rust, stable API, full conformance suite, LTS |
-| **Total to 1.0** | **about 4.75 to 6.75 years** | **about 10%** | |
+| **Total to 1.0** | **about 4.75 to 6.75 years** | **about 13%** | |
 
-Phase 1 so far: the type checker, the Cranelift backend and `dovy run`; debug information and a debug adapter on every OS; enums, `match`, nullable types, `Result`, generics and traits; reference counting, strings, lists, maps, sets, weak references and a cycle collector. Fibers and the scheduler are in progress. Percentages are weighted by each phase's estimated effort, and work counts only once it is on `main` with its tests passing.
+Phase 1 so far: the type checker, the Cranelift backend and `dovy run`; debug information and a debug adapter on every OS; enums, `match`, nullable types, `Result`, generics and traits; reference counting, strings, lists, maps, sets, weak references and a cycle collector; the runtime, with fibers on a multi-threaded scheduler, `async`/`await` with cancellation and timeouts, channels and `select`, `shared class`, failures that unwind, and console input; lambdas and closures. Percentages are weighted by each phase's estimated effort, and work counts only once it is on `main` with its tests passing.
 
 ## Implementation
 
