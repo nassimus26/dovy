@@ -21,7 +21,7 @@ class Account(id: Int, pub(read) var balance: Int) {
 pub fun answer() = 42
 
 pub(read) value Email(raw: String) {
-    pub static fun parse(text: String): Email? = if text.count > 2 then Email(text) else null
+    pub static fun parse(text: String): Email? = if text.byteCount > 2 then Email(text) else null
 }
 
 fun main() {

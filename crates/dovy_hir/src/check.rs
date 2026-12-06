@@ -2536,6 +2536,12 @@ impl<'a> BodyCk<'a> {
                     self.error_expr(range)
                 }
             },
+            Ty::Str if name == "charCount" => {
+                if !args.is_empty() {
+                    self.error(range, "`charCount` takes no arguments");
+                }
+                self.alloc(ExprKind::Builtin(Builtin::CharCount, vec![recv]), Ty::INT, range)
+            }
             Ty::Error => self.error_expr(range),
             t @ Ty::Nullable(_) => {
                 self.maybe_null(recv, t, name_range);
@@ -3034,7 +3040,14 @@ impl<'a> BodyCk<'a> {
             Ty::Str if name == "byteCount" => {
                 self.alloc(ExprKind::Builtin(Builtin::ByteCount, vec![base]), Ty::INT, range)
             }
-            Ty::Str if name == "count" => self.alloc(ExprKind::Builtin(Builtin::CharCount, vec![base]), Ty::INT, range),
+            Ty::Str if name == "count" => {
+                self.error_help(
+                    name_range,
+                    "a `String` has no `count`: its length is counted in bytes or in characters",
+                    "use `byteCount` (immediate) or `charCount()` (reads the text)",
+                );
+                self.error_expr(range)
+            }
             Ty::Error => self.error_expr(range),
             t @ Ty::Nullable(_) => {
                 self.maybe_null(base, t, name_range);

@@ -61,7 +61,7 @@ fun main() {
     var round = 0
     while round < 300 {
         let r = ring(100)
-        total += r.name.count
+        total += r.name.byteCount
         round += 1
     }
     print(total)

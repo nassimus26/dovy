@@ -235,9 +235,9 @@ class User(pub name: String)
 fun find(id: Int): User? = if id == 1 then User("ada") else null
 fun greet(name: String?) {
     if name == null then return
-    print("Hello $name, ${name.count} chars")
+    print("Hello $name, ${name.charCount()} chars")
 }
-fun len(s: String?): Int = s?.count ?? 0
+fun len(s: String?): Int = s?.charCount() ?? 0
 fun first(a: Int?, b: Int?): Int? = a ?? b
 fun describe(n: Int?) = match n {
     null -> "none"
@@ -258,10 +258,10 @@ fun main() {
     print(w)
 }
 "#);
-    let errs = errors("fun f(s: String?) = s.count\nfun main() {}\n");
+    let errs = errors("fun f(s: String?) = s.byteCount\nfun main() {}\n");
     assert_eq!(errs, ["`s` may be null (its type is `String?`)"]);
     let errs =
-        errors("fun main() {\n    var s: String? = \"a\"\n    if s != null {\n        print(s.count)\n    }\n}\n");
+        errors("fun main() {\n    var s: String? = \"a\"\n    if s != null {\n        print(s.byteCount)\n    }\n}\n");
     assert_eq!(errs, ["`s` may be null (its type is `String?`)"]);
     let errs = errors(
         "fun main() {\n    let n: Int = null\n    let m = null\n    let k = 3\n    print(k ?? 1)\n    print(k == null)\n}\n",
