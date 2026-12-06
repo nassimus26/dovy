@@ -699,6 +699,18 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
                     let id = cx.add_func(def, Source::Const { file, node: decl.clone() }, state);
                     cx.items.insert(name, Item::Const(id));
                 }
+                LET_DECL if token(&decl, LET_KW).is_some() && !modifiers(&decl).iter().any(|t| t.kind() == LAZY_KW) => {
+                    let n = decl.descendants().find(|n| n.kind() == NAME);
+                    let name = n.as_ref().map_or("x".to_string(), |n| n.text().to_string());
+                    let range = n.map_or(decl.text_range(), |n| n.text_range());
+                    cx.error(
+                        file,
+                        range,
+                        format!("a top-level `let` is computed at run time, so it is written `lazy let {name}`"),
+                        Some(format!("use `const {name} = ...` for a value known at compile time, or `lazy let {name} = ...`")),
+                    );
+                }
+                LET_DECL if token(&decl, LET_KW).is_some() => cx.not_yet(file, decl.text_range(), "a `lazy let`"),
                 kind => cx.not_yet(file, decl.text_range(), describe(kind)),
             }
         }

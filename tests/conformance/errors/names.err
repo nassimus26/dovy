@@ -1,35 +1,42 @@
-error: cannot find `pritn`
+error: a top-level `let` is computed at run time, so it is written `lazy let port`
  --> names.dovy:7:5
   |
-7 |     pritn("x")
-  |     ^^^^^
+7 | let port = 8080
+  |     ^^^^
   |
+help: use `const port = ...` for a value known at compile time, or `lazy let port = ...`
+error: cannot find `pritn`
+  --> names.dovy:10:5
+   |
+10 |     pritn("x")
+   |     ^^^^^
+   |
 help: did you mean `print`?
 error: missing argument `name` for `greet`
- --> names.dovy:8:11
-  |
-8 |     print(greet())
-  |           ^^^^^^^
-error: too many arguments: `greet` takes 2 arguments
- --> names.dovy:9:27
-  |
-9 |     print(greet("a", "b", "c"))
-  |                           ^^^
-error: `greet` has no parameter named `nme`
-  --> names.dovy:10:17
+  --> names.dovy:11:11
    |
-10 |     print(greet(nme = "a"))
+11 |     print(greet())
+   |           ^^^^^^^
+error: too many arguments: `greet` takes 2 arguments
+  --> names.dovy:12:27
+   |
+12 |     print(greet("a", "b", "c"))
+   |                           ^^^
+error: `greet` has no parameter named `nme`
+  --> names.dovy:13:17
+   |
+13 |     print(greet(nme = "a"))
    |                 ^^^
    |
 help: did you mean `name`?
 error: cannot find `undefined`
-  --> names.dovy:11:11
+  --> names.dovy:14:11
    |
-11 |     print(undefined)
+14 |     print(undefined)
    |           ^^^^^^^^^
 error: cannot find `Pont`
-  --> names.dovy:12:13
+  --> names.dovy:15:13
    |
-12 |     let p = Pont(1, 2)
+15 |     let p = Pont(1, 2)
    |             ^^^^
-error: could not compile `names`: 6 errors
+error: could not compile `names`: 7 errors

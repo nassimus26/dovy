@@ -3,6 +3,9 @@
 
 fun greet(name: String, greeting: String = "Hello") = "$greeting, $name"
 
+// A run-time global is `lazy let`; a plain top-level `let` is an error.
+let port = 8080
+
 fun main() {
     pritn("x")
     print(greet())
