@@ -50,6 +50,36 @@ pub struct Fiber {
     worker: *mut Worker,
     /// Finished, and switched away from for good: its stack can go.
     exited: AtomicBool,
+    /// Why the fiber is cancelled (a timer's number, or `CANCELLED`), or
+    /// 0. It fails at its next parking point, and at each one after that
+    /// until a `timeout` handles its own cancellation.
+    cancel: u64,
+    /// What the fiber is parked on, for cancelling it there.
+    parked: Park,
+}
+
+/// Where a fiber is parked, as far as cancelling it is concerned.
+#[derive(Clone, Copy, PartialEq)]
+enum Park {
+    /// Running, ready, or waiting for something it cannot leave, such as
+    /// a lock.
+    None,
+    Sleep,
+    /// Waiting for this fiber to finish.
+    Wait(*mut Fiber),
+    /// In `waitUntil` on this lock.
+    Condition(*mut Monitor),
+}
+
+/// The reason of a fiber cancelled by its scope (chapter 11.3).
+pub const CANCELLED: u64 = u64::MAX;
+
+/// A `timeout` running on a fiber.
+struct Timer {
+    fiber: *mut Fiber,
+    at: u64,
+    id: u64,
+    next: *mut Timer,
 }
 
 /// A thread of the pool.
@@ -69,6 +99,8 @@ pub struct Worker {
     zombie: *mut Fiber,
     /// What runs when a fiber finishes and no other is ready.
     idler: *mut Fiber,
+    /// The timeouts of this worker's fibers.
+    timers: *mut Timer,
 }
 
 extern "C" fn no_entry(_: *mut u8) {}
@@ -86,6 +118,8 @@ const fn thread_fiber() -> Fiber {
         depth: 0,
         worker: null_mut(),
         exited: AtomicBool::new(false),
+        cancel: 0,
+        parked: Park::None,
     }
 }
 
@@ -104,6 +138,10 @@ static mut NEXT: usize = 0;
 static mut RUNNING: usize = 1;
 /// Fibers asleep on any worker.
 static mut SLEEPING: usize = 0;
+/// Timeouts armed on any worker.
+static mut TIMERS: usize = 0;
+/// The number of the next timeout.
+static mut NEXT_TIMER: u64 = 1;
 
 /// Set up the main thread as the first worker. Called before `main`.
 pub fn init() {
@@ -125,6 +163,7 @@ pub fn init() {
                 cycles: crate::cycles::State::new(),
                 zombie: null_mut(),
                 idler: null_mut(),
+                timers: null_mut(),
             });
             (*w).base.worker = w;
             (*w).current = &raw mut (*w).base;
@@ -219,14 +258,92 @@ fn wake_sleepers(w: *mut Worker) -> Option<u64> {
             if (*f).wake_at <= now {
                 *link = (*f).next;
                 SLEEPING -= 1;
+                (*f).parked = Park::None;
                 make_ready(f);
             } else {
                 first = Some(first.map_or((*f).wake_at, |t: u64| t.min((*f).wake_at)));
                 link = &raw mut (*f).next;
             }
         }
+        let mut link = &raw mut (*w).timers;
+        while !(*link).is_null() {
+            let t = *link;
+            if (*t).at <= now {
+                *link = (*t).next;
+                TIMERS -= 1;
+                cancel_locked((*t).fiber, (*t).id);
+                crate::raw_free(t.cast());
+            } else {
+                first = Some(first.map_or((*t).at, |a: u64| a.min((*t).at)));
+                link = &raw mut (*t).next;
+            }
+        }
     }
     first
+}
+
+/// Cancel `f` for `reason`: mark it, and wake it if it is parked where
+/// it can leave. `LOCK` held.
+fn cancel_locked(f: *mut Fiber, reason: u64) {
+    // SAFETY: `LOCK` is held; `f` is a live fiber.
+    unsafe {
+        if (*f).done {
+            return;
+        }
+        if (*f).cancel == 0 {
+            (*f).cancel = reason;
+        }
+        match (*f).parked {
+            Park::None => return,
+            Park::Sleep => {
+                let w = (*f).worker;
+                let mut link = &raw mut (*w).sleepers;
+                while !(*link).is_null() && *link != f {
+                    link = &raw mut (**link).next;
+                }
+                if *link == f {
+                    *link = (*f).next;
+                    SLEEPING -= 1;
+                }
+                make_ready(f);
+            }
+            Park::Wait(target) => {
+                (*target).waiter = null_mut();
+                make_ready(f);
+            }
+            Park::Condition(m) => {
+                // Back to waiting for the lock: the fiber fails once it
+                // holds it again, so the method's cleanups run under it.
+                let mut link = &raw mut (*m).waiting;
+                while !(*link).is_null() && *link != f {
+                    link = &raw mut (**link).next;
+                }
+                if *link == f {
+                    *link = (*f).next;
+                }
+                append(&raw mut (*m).queue, f);
+                if (*m).owner.is_null() {
+                    hand_over(m);
+                }
+            }
+        }
+        (*f).parked = Park::None;
+    }
+}
+
+/// The failure of the current fiber if it is cancelled, or null.
+fn cancelled() -> *mut u8 {
+    // SAFETY: the running fiber; its `cancel` changes only under `LOCK`,
+    // which the caller does not hold, and is read once.
+    let reason = unsafe {
+        lock();
+        // A fiber that does not park has its timeouts fire here.
+        wake_sleepers(worker());
+        let r = (*current()).cancel;
+        unlock();
+        r
+    };
+    if reason == 0 { null_mut() } else { crate::unwind::cancellation(reason) }
 }
 
 /// Stop the current fiber, which something else makes ready again, and
@@ -261,7 +378,7 @@ fn park_locked() {
                 continue;
             }
             RUNNING -= 1;
-            if RUNNING == 0 && SLEEPING == 0 {
+            if RUNNING == 0 && SLEEPING == 0 && TIMERS == 0 {
                 unlock();
                 crate::fail_plain(b"deadlock: every fiber is waiting, and nothing can wake one");
             }
@@ -397,8 +514,8 @@ pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u
 }
 
 /// Wait until the fiber has finished.
-#[unsafe(no_mangle)]
-pub extern "C" fn dovy_rt_fiber_wait(f: *mut Fiber) {
+fn wait(f: *mut Fiber, cancellable: bool) {
+    let me = current();
     lock();
     // SAFETY: `f` came from `dovy_rt_fiber_start` and is not freed yet;
     // `LOCK` is held.
@@ -407,9 +524,23 @@ pub extern "C" fn dovy_rt_fiber_wait(f: *mut Fiber) {
             unlock();
             return;
         }
-        (*f).waiter = current();
+        (*f).waiter = me;
+        if cancellable {
+            (*me).parked = Park::Wait(f);
+        }
     }
     park_locked();
+}
+
+/// `await`: wait until the fiber has finished; the failure of a
+/// cancellation, or null.
+pub extern "C" fn fiber_wait(f: usize) -> *mut u8 {
+    let c = cancelled();
+    if !c.is_null() {
+        return c;
+    }
+    wait(f as *mut Fiber, true);
+    cancelled()
 }
 
 /// Wait until the fiber has finished, then free it.
@@ -418,7 +549,7 @@ pub extern "C" fn dovy_rt_fiber_join(f: *mut Fiber) {
     if f.is_null() {
         return;
     }
-    dovy_rt_fiber_wait(f);
+    wait(f, false);
     // SAFETY: `f` is not freed yet.
     while !unsafe { (*f).exited.load(Ordering::Acquire) } {
         // Its worker is switching away from it.
@@ -439,11 +570,17 @@ pub extern "C" fn dovy_rt_yield() {
     park_locked();
 }
 
-/// Park the current fiber for `nanos` nanoseconds.
-#[unsafe(no_mangle)]
-pub extern "C" fn dovy_rt_sleep(nanos: i64) {
+/// `sleep`: park the current fiber for `nanos` nanoseconds; the failure
+/// of a cancellation, or null.
+pub extern "C" fn sleep(nanos: usize) -> *mut u8 {
+    let c = cancelled();
+    if !c.is_null() {
+        return c;
+    }
+    let nanos = nanos as i64;
     if nanos <= 0 {
-        return dovy_rt_yield();
+        dovy_rt_yield();
+        return cancelled();
     }
     let me = current();
     lock();
@@ -453,9 +590,84 @@ pub extern "C" fn dovy_rt_sleep(nanos: i64) {
         (*me).wake_at = sys::now().saturating_add(nanos as u64);
         (*me).next = (*w).sleepers;
         (*w).sleepers = me;
+        (*me).parked = Park::Sleep;
         SLEEPING += 1;
     }
     park_locked();
+    cancelled()
+}
+
+/// `checkCancelled()`: the failure of a cancellation, or null.
+pub extern "C" fn check_cancelled(_: usize) -> *mut u8 {
+    cancelled()
+}
+
+/// Arm a timeout of `nanos` for the current fiber; its number.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_timeout_arm(nanos: i64) -> i64 {
+    let me = current();
+    let t = crate::raw_alloc(core::mem::size_of::<Timer>()).cast::<Timer>();
+    lock();
+    // SAFETY: `LOCK` is held; `t` is fresh memory for a timer.
+    let id = unsafe {
+        let id = NEXT_TIMER;
+        NEXT_TIMER += 1;
+        let w = (*me).worker;
+        let at = sys::now().saturating_add(nanos.max(0) as u64);
+        t.write(Timer { fiber: me, at, id, next: (*w).timers });
+        (*w).timers = t;
+        TIMERS += 1;
+        id
+    };
+    unlock();
+    id as i64
+}
+
+/// Disarm the timeout `id` of the current fiber, and forget the
+/// cancellation it caused, if it fired.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_timeout_disarm(id: i64) {
+    let me = current();
+    lock();
+    // SAFETY: `LOCK` is held.
+    unsafe {
+        let w = (*me).worker;
+        let mut link = &raw mut (*w).timers;
+        while !(*link).is_null() {
+            let t = *link;
+            if (*t).id == id as u64 {
+                *link = (*t).next;
+                TIMERS -= 1;
+                crate::raw_free(t.cast());
+                break;
+            }
+            link = &raw mut (*t).next;
+        }
+        if (*me).cancel == id as u64 {
+            (*me).cancel = 0;
+        }
+    }
+    unlock();
+}
+
+/// Cancel a task's fiber, if the task was started: a scope failing ends
+/// the tasks it started (chapter 11.3).
+///
+/// # Safety
+/// `task` must be null or a task block, whose fiber is at `fiber_at`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_task_cancel(task: *mut u8, fiber_at: usize) {
+    if task.is_null() {
+        return;
+    }
+    // SAFETY: guaranteed by the caller.
+    let f = unsafe { *task.add(fiber_at).cast::<*mut Fiber>() };
+    if f.is_null() {
+        return;
+    }
+    lock();
+    cancel_locked(f, CANCELLED);
+    unlock();
 }
 
 // ----------------------------------------------------------------- locks
@@ -564,20 +776,29 @@ pub unsafe extern "C" fn dovy_rt_monitor_exit(obj: *mut u8) {
     unlock();
 }
 
+/// `waitUntil`: give back the lock of `obj` and park until a method of
+/// the object returns, then take the lock again; the failure of a
+/// cancellation, or null.
+///
 /// # Safety
 /// The current fiber must hold the lock of `obj`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn dovy_rt_monitor_wait(obj: *mut u8) {
+pub unsafe extern "C" fn monitor_wait(obj: usize) -> *mut u8 {
+    let c = cancelled();
+    if !c.is_null() {
+        return c;
+    }
     let me = current();
     lock();
     // SAFETY: guaranteed by the caller; `LOCK` is held.
     unsafe {
-        let m = monitor(obj);
+        let m = monitor(obj as *mut u8);
         (*me).depth = (*m).depth;
         append(&raw mut (*m).waiting, me);
+        (*me).parked = Park::Condition(m);
         hand_over(m);
     }
     park_locked();
+    cancelled()
 }
 
 /// Tell Valgrind, when the program runs under it, that this memory is a
