@@ -75,10 +75,12 @@ fn trailing_lambda_not_in_heads() {
 #[test]
 fn receivers() {
     let p = ok(
-        "fun <T> List<T>.second(): T? = self[1]\nfun String?.orEmpty(): String = self ?? \"\"\nfun max<T: Ord>(a: T, b: T): T = if a > b then a else b\n",
+        "fun List<T>.second<T>(): T? = self[1]\nfun String?.orEmpty(): String = self ?? \"\"\nfun max<T: Ord>(a: T, b: T): T = if a > b then a else b\n",
     );
     let receivers = p.syntax().descendants().filter(|n| n.kind() == SyntaxKind::RECEIVER).count();
     assert_eq!(receivers, 2);
+    let old = crate::parse("fun <T> List<T>.second(): T? = self[1]\n");
+    assert_eq!(old.errors().len(), 1);
 }
 
 #[test]

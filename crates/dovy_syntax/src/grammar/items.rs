@@ -322,6 +322,8 @@ fn receiver_then_name(p: &mut Parser<'_>) {
 fn fun_decl(p: &mut Parser<'_>) -> SyntaxKind {
     p.bump(FUN_KW);
     if p.at(LT) {
+        // Parsed for recovery: type parameters follow the name (22.3).
+        p.error("type parameters follow the function's name: `fun List<T>.second<T>()`");
         type_params(p);
     }
     receiver_then_name(p);
