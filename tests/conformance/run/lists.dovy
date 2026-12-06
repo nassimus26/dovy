@@ -1,0 +1,68 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Lists (chapter 28.3): literals, indexing, growth, copy on write, and
+// iteration over the list as it was when the loop started.
+
+class Bag(var items: List<String>)
+
+value Named(name: String, tags: List<String>)
+
+fun build(n: Int): List<String> {
+    var out: List<String> = []
+    for i in 0..<n {
+        out.add("s$i")
+    }
+    return out
+}
+
+fun total(xs: List<Int>): Int {
+    var t = 0
+    for x in xs {
+        t += x
+    }
+    return t
+}
+
+fun main() {
+    var a = build(5)
+    let b = a
+    a[0] = "changed"
+    a.add("more")
+    print(a[0] + " " + b[0])
+    print("${a.count} ${b.count}")
+    var c = a
+    for s in c {
+        c.add(s + "!")
+    }
+    print(c.count)
+    print(c[c.count - 1])
+    print(c.removeLast() ?? "none")
+    var empty: List<String> = []
+    print(empty.removeLast() ?? "none")
+    print(empty.isEmpty)
+    c.insert(1, "inserted")
+    print(c[1] + " " + c[2])
+    print(c.removeAt(0))
+    print(c[0])
+    c.clear()
+    print(c.count)
+    let bag = Bag(["x", "y"])
+    bag.items.add("z")
+    bag.items = build(2)
+    print(bag.items.count)
+    let nested = [[1, 2], [3], []]
+    print(total(nested[0]) + total(nested[1]) + nested[2].count)
+    let n = Named("n", ["t1", "t2"])
+    print(n.tags[1])
+    var big: List<Int> = []
+    for i in 0..<1000 {
+        big.add(i)
+    }
+    print(total(big))
+    print(a.first ?? "?")
+    print(a.last ?? "?")
+    var more = ["p"]
+    more.addAll(a)
+    print(more.count)
+}

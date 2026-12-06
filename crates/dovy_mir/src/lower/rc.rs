@@ -83,6 +83,7 @@ impl Lower<'_> {
                 let inner = self.tys.inner(ty).unwrap();
                 self.managed(inner)
             }
+            _ if self.list_elem(ty).is_some() => true,
             Ty::Adt(_) | Ty::App(_) => {
                 if let Some(&m) = self.managed_tys.get(&ty) {
                     return m;
@@ -126,7 +127,9 @@ impl Lower<'_> {
         if let Some(d) = self.drops.get(&ty) {
             return *d;
         }
-        let holds = if self.is_class(ty) {
+        let holds = if let Some(elem) = self.list_elem(ty) {
+            self.managed(elem)
+        } else if self.is_class(ty) {
             let (id, _) = self.tys.adt_of(ty).unwrap();
             (0..self.hir.adt(id).fields.len()).any(|i| {
                 let f = self.field_ty(ty, i);
@@ -163,7 +166,9 @@ impl Lower<'_> {
         };
         let mut b = Builder { func: &mut func, cur: BlockId(0), loc };
         let block = Place { base: Base::Deref(LocalId(0)), offset: OBJECT_HEADER, ty: MTy::I64 };
-        if self.is_class(ty) {
+        if let Some(elem) = self.list_elem(ty) {
+            self.rc_elems(&mut b, LocalId(0), elem, true);
+        } else if self.is_class(ty) {
             let (id, _) = self.tys.adt_of(ty).unwrap();
             for i in 0..self.hir.adt(id).fields.len() {
                 let fty = self.field_ty(ty, i);
@@ -212,7 +217,7 @@ impl Lower<'_> {
                 self.rc(b, at(p.field(off, imty)), inner, release);
                 b.term_to(Terminator::Goto(join), join);
             }
-            _ if self.is_class(ty) => self.rc_ptr(b, v, release),
+            _ if self.is_class(ty) || self.list_elem(ty).is_some() => self.rc_ptr(b, v, release),
             _ => {
                 let p = mem(v);
                 let (id, _) = self.tys.adt_of(ty).unwrap();
@@ -249,6 +254,65 @@ impl Lower<'_> {
                 }
             }
         }
+    }
+
+    /// The function that retains the elements of a block of a list of
+    /// type `ty`, after the block was copied; `None` when they hold no
+    /// references.
+    pub(super) fn retain_elems_fn(&mut self, ty: Ty) -> Option<FuncId> {
+        if let Some(d) = self.retains.get(&ty) {
+            return *d;
+        }
+        let elem = self.list_elem(ty).expect("a list");
+        let d = self.managed(elem).then(|| self.new_func(Work::RetainElems(ty)));
+        self.retains.insert(ty, d);
+        d
+    }
+
+    /// The function made by `Work::RetainElems(ty)`.
+    pub(super) fn retain_elems_glue(&mut self, ty: Ty, id: FuncId, package: &[&str]) -> Function {
+        let mut func = self.drop_glue(ty, id, package);
+        func.name = format!("retain elements of {}", self.show(ty));
+        func.symbol = func.symbol.replacen("drop", "retain", 1);
+        func.blocks = vec![Block::default()];
+        let elem = self.list_elem(ty).unwrap();
+        let loc = func.loc;
+        let mut b = Builder { func: &mut func, cur: BlockId(0), loc };
+        self.rc_elems(&mut b, LocalId(0), elem, false);
+        let end = b.new_block();
+        b.term_to(Terminator::Return, end);
+        func
+    }
+
+    /// Retain or release every element of the list block in `block`.
+    fn rc_elems(&mut self, b: &mut Builder, block: LocalId, elem: Ty, release: bool) {
+        let Some(emty) = self.mty(elem) else { return };
+        let size = self.program.size_of(emty);
+        let num = self.ptr_num();
+        let site = self.program.add_data(Vec::new());
+        let len = b.local(MTy::Ptr);
+        let base = Place { base: Base::Deref(block), offset: 0, ty: MTy::Ptr };
+        b.push(Stmt::Assign(len, Rvalue::Use(Operand::Copy(base.field(crate::LIST_LEN, MTy::Ptr)))));
+        let at_elem = b.local(MTy::Ptr);
+        let first = Operand::Const(Const::Int(i64::from(crate::LIST_ELEMS), MTy::Ptr));
+        b.push(Stmt::Assign(
+            at_elem,
+            Rvalue::Bin(BinOp::Add, num, Operand::Copy(Place::local(block, MTy::Ptr)), first, site),
+        ));
+        let end = b.local(MTy::Ptr);
+        let bytes = b.local(MTy::Ptr);
+        let k = Operand::Const(Const::Int(i64::from(size), MTy::Ptr));
+        b.push(Stmt::Assign(bytes, Rvalue::Bin(BinOp::Mul, num, Operand::Copy(len), k, site)));
+        b.push(Stmt::Assign(end, Rvalue::Bin(BinOp::Add, num, Operand::Copy(at_elem), Operand::Copy(bytes), site)));
+        let (head, body, exit) = (b.new_block(), b.new_block(), b.new_block());
+        b.term_to(Terminator::Goto(head), head);
+        let more = b.local(MTy::I8);
+        b.push(Stmt::Assign(more, Rvalue::Bin(BinOp::Lt, num, Operand::Copy(at_elem), Operand::Copy(end), site)));
+        b.term_to(Terminator::Branch { cond: Operand::Copy(more), then: body, els: exit }, body);
+        let Base::Local(p) = at_elem.base else { unreachable!() };
+        self.rc(b, at(Place { base: Base::Deref(p), offset: 0, ty: emty }), elem, release);
+        b.push(Stmt::Assign(at_elem, Rvalue::Bin(BinOp::Add, num, Operand::Copy(at_elem), k, site)));
+        b.term_to(Terminator::Goto(head), exit);
     }
 
     fn rc_ptr(&mut self, b: &mut Builder, v: Val, release: bool) {

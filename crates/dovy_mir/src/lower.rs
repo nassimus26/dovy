@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use dovy_hir as hir;
 use dovy_hir::{AdtKind, ExprId, ExprKind, FuncKind, Hir, Ty};
 
+mod list;
 mod rc;
 
 use rc::at;
@@ -54,6 +55,7 @@ pub fn lower(
         next_func: 0,
         managed_tys: HashMap::new(),
         drops: HashMap::new(),
+        retains: HashMap::new(),
     };
     for (id, def) in hir.adts.iter().enumerate() {
         if def.generics.is_empty() {
@@ -70,6 +72,7 @@ pub fn lower(
         let func = match work {
             Work::Hir(f, targs) => FnLower::lower(&mut l, f, &targs, package),
             Work::Drop(ty) => l.drop_glue(ty, id, package),
+            Work::RetainElems(ty) => l.retain_elems_glue(ty, id, package),
         };
         l.program.functions.push(func);
     }
@@ -96,6 +99,8 @@ enum Work {
     Hir(hir::FuncId, Vec<Ty>),
     /// What releases the contents of a heap block holding this type.
     Drop(Ty),
+    /// What retains the elements of a copied block of this list type.
+    RetainElems(Ty),
 }
 
 struct Lower<'a> {
@@ -118,6 +123,8 @@ struct Lower<'a> {
     managed_tys: HashMap<Ty, bool>,
     /// The drop function of each type stored in a heap block.
     drops: HashMap<Ty, Option<FuncId>>,
+    /// The function retaining the elements of each list type.
+    retains: HashMap<Ty, Option<FuncId>>,
     locate: &'a dyn Fn(hir::Span) -> Loc,
     /// The layout of a trait type: the data's address, then the method
     /// table's.
@@ -285,6 +292,14 @@ impl Lower<'_> {
         l
     }
 
+    /// The element type of a `List`.
+    fn list_elem(&self, ty: Ty) -> Option<Ty> {
+        match self.tys.adt_of(ty) {
+            Some((id, args)) if Some(id) == self.hir.list => Some(args[0]),
+            _ => None,
+        }
+    }
+
     fn layout(&mut self, ty: Ty) -> LayoutId {
         self.adt(ty).layout
     }
@@ -442,6 +457,7 @@ impl Lower<'_> {
             },
             Ty::Float(hir::FloatTy::F32) => MTy::F32,
             Ty::Float(hir::FloatTy::F64) => MTy::F64,
+            _ if self.list_elem(ty).is_some() => MTy::Ptr,
             Ty::Adt(_) | Ty::App(_) => match self.hir.adt(self.tys.adt_of(ty).unwrap().0).kind {
                 AdtKind::Value | AdtKind::Enum => MTy::Agg(self.layout(ty)),
                 AdtKind::Class => MTy::Ptr,
@@ -464,6 +480,7 @@ impl Lower<'_> {
             Ty::Int(t) => DbgTy::Int { bits: t.bits() as u8, signed: t.signed() },
             Ty::Float(hir::FloatTy::F32) => DbgTy::Float { bits: 32 },
             Ty::Float(hir::FloatTy::F64) => DbgTy::Float { bits: 64 },
+            _ if self.list_elem(ty).is_some() => DbgTy::Bytes,
             Ty::Adt(_) | Ty::App(_) => match self.hir.adt(self.tys.adt_of(ty).unwrap().0).kind {
                 AdtKind::Value | AdtKind::Enum => DbgTy::Value(self.layout(ty)),
                 AdtKind::Class => DbgTy::Class(self.class_layout_id(ty)),
@@ -625,7 +642,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
             let r = f.new_local(t);
             f.func.ret_local = Some(r);
         }
-        if let Some(root) = body.root {
+        if let Some(root) = body.root
+            && is_intrinsic(body, root)
+        {
+            f.intrinsic(&def.name);
+        } else if let Some(root) = body.root {
             f.start_ownership();
             let v = f.expr(root);
             // The implicit return stops at the end of the body.
@@ -913,6 +934,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 self.term_to(Terminator::Branch { cond: c, then: body_b, els: exit }, body_b);
                 self.loop_body(head, exit, *body);
                 self.term_to(Terminator::Goto(head), exit);
+                Val::None
+            }
+            ExprKind::ListLit(elems) => self.list_lit(elems, ty),
+            ExprKind::ForEach { var, list, body } => {
+                self.for_each(*var, *list, *body);
                 Val::None
             }
             ExprKind::ForRange { var, start, end, inclusive, body } => {
@@ -1255,6 +1281,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
     }
 
     fn new_instance(&mut self, adt: hir::AdtId, ty: Ty, fields: &[ExprId]) -> Val {
+        if Some(adt) == self.l.hir.list {
+            // `List<T>()`: empty.
+            return Val::Op(self.int(0, MTy::Ptr));
+        }
         let layout = self.l.layout(ty);
         match self.l.hir.adt(adt).kind {
             AdtKind::Value | AdtKind::Enum => {
@@ -1705,6 +1735,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let site = self.site(e);
                 Val::Op(self.compute(MTy::I64, Rvalue::Cast { from, to, value: len, site }))
             }
+            hir::Builtin::Intrinsic => unreachable!("an intrinsic is a whole body"),
             hir::Builtin::CharCount => {
                 let v = self.expr(args[0]);
                 let s = self.mem(v, MTy::Agg(STRING));
@@ -1977,6 +2008,16 @@ impl<'l, 'a> FnLower<'l, 'a> {
         self.store(old, at(p));
         self.store(p, v);
         self.release(at(old), ty);
+    }
+}
+
+/// Whether a body is `intrinsic()`, made by the compiler.
+fn is_intrinsic(body: &hir::Body, e: ExprId) -> bool {
+    match &body.expr(e).kind {
+        ExprKind::Builtin(hir::Builtin::Intrinsic, _) => true,
+        ExprKind::Block { stmts, tail: Some(t) } if stmts.is_empty() => is_intrinsic(body, *t),
+        ExprKind::Return(Some(v)) => is_intrinsic(body, *v),
+        _ => false,
     }
 }
 

@@ -66,6 +66,10 @@ pub struct Hir {
     pub tys: TyTable,
     /// The built-in `Result<T, E>`.
     pub result: Option<AdtId>,
+    /// `List<T>` from the prelude, whose storage the compiler provides.
+    pub list: Option<AdtId>,
+    /// The index of the prelude among the files.
+    pub prelude_file: usize,
     /// The type parameters of every generic declaration, by [`ParamId`].
     pub params: Vec<GenericParam>,
 }
@@ -632,6 +636,9 @@ pub enum Builtin {
     ByteCount,
     /// `s.count`: the number of characters.
     CharCount,
+    /// `intrinsic()`, the body of a prelude function the compiler
+    /// provides.
+    Intrinsic,
 }
 
 #[derive(Debug)]
@@ -728,6 +735,14 @@ pub enum ExprKind {
         cond: ExprId,
         body: ExprId,
     },
+    /// `for x in list`: the list as it was when the loop started.
+    ForEach {
+        var: LocalId,
+        list: ExprId,
+        body: ExprId,
+    },
+    /// `[a, b, c]`: a new `List`.
+    ListLit(Vec<ExprId>),
     /// `for i in start..end` (or `..<`) over integers.
     ForRange {
         var: LocalId,

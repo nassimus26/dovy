@@ -216,6 +216,9 @@ struct BodyCk<'a> {
     narrow: Vec<(LocalId, Ty)>,
     /// Type arguments written on the call being checked: `f<Int>(x)`.
     explicit_targs: Option<(Vec<Ty>, TextRange)>,
+    /// An argument after the written ones, for calls the checker makes:
+    /// the value of `a[i] = v`.
+    extra_arg: Option<SyntaxNode>,
     loops: Vec<Loop>,
 }
 
@@ -256,6 +259,7 @@ impl<'a> BodyCk<'a> {
             scopes: vec![Vec::new()],
             narrow: Vec::new(),
             explicit_targs: None,
+            extra_arg: None,
             loops: Vec::new(),
         };
         if is_method {
@@ -883,6 +887,26 @@ impl<'a> BodyCk<'a> {
             let rhs = rhs?;
             return Some(Stmt::Expr(self.expr(&rhs, Expect::Infer)));
         }
+        if lhs.kind() == INDEX_EXPR {
+            // `a[i] = v` is `a.set(i, v)`.
+            let rhs = rhs?;
+            if op.kind() != EQ {
+                self.not_yet(op.text_range(), &format!("`{}` on an element", op.text()));
+                return None;
+            }
+            if token(&lhs, QUESTION_BRACK).is_some() {
+                self.not_yet(lhs.text_range(), "`?[`");
+                return None;
+            }
+            let mut kids = lhs.children();
+            let base = kids.next()?;
+            let args: Vec<ast::Arg> = kids.filter_map(ast::Arg::cast).collect();
+            let recv = self.expr(&base, Expect::Infer);
+            self.extra_arg = Some(rhs);
+            let call = self.index_call(recv, "set", &args, lhs.text_range(), Expect::Discard);
+            self.extra_arg = None;
+            return Some(Stmt::Expr(call));
+        }
         let target = self.expr(&lhs, Expect::Infer);
         let target_ty = self.ty(target);
         let ok = self.check_assignable(target);
@@ -1042,7 +1066,10 @@ impl<'a> BodyCk<'a> {
             }
         };
         let ends: Vec<SyntaxNode> = head.children().collect();
-        if head.kind() != RANGE_EXPR || ends.len() != 2 || ends[0].text_range().start() != head.text_range().start() {
+        if head.kind() != RANGE_EXPR {
+            return self.for_each(node, name, head, &parts);
+        }
+        if ends.len() != 2 || ends[0].text_range().start() != head.text_range().start() {
             self.not_yet(head.text_range(), "`for` over anything but a range of integers `a..b` or `a..<b`");
             return self.error_expr(node.text_range());
         }
@@ -1067,7 +1094,111 @@ impl<'a> BodyCk<'a> {
         self.alloc(ExprKind::ForRange { var, start, end, inclusive, body }, Ty::Unit, node.text_range())
     }
 
+    /// `for x in list`.
+    fn for_each(&mut self, node: &SyntaxNode, name: Option<String>, head: &SyntaxNode, parts: &[SyntaxNode]) -> ExprId {
+        let list = self.expr(head, Expect::Infer);
+        let lt = self.ty(list);
+        let elem = match self.cx.hir.adt_of(lt) {
+            Some((a, args)) if Some(a) == self.cx.hir.list => args[0],
+            _ if lt == Ty::Error => Ty::Error,
+            _ => {
+                let t = self.show(lt);
+                self.not_yet(head.text_range(), &format!("`for` over `{t}`; this build iterates ranges and lists"));
+                return self.error_expr(node.text_range());
+            }
+        };
+        self.scopes.push(Vec::new());
+        let var = match name {
+            Some(n) => self.add_local(n, elem, false, false),
+            None => self.temp(elem),
+        };
+        self.loops.push(Loop { has_break: false });
+        let body = match parts.iter().find(|n| n.kind() == BLOCK) {
+            Some(b) => self.block(b, Expect::Discard),
+            None => self.error_expr(node.text_range()),
+        };
+        self.loops.pop();
+        self.scopes.pop();
+        self.alloc(ExprKind::ForEach { var, list, body }, Ty::Unit, node.text_range())
+    }
+
     // --------------------------------------------------------- expressions
+
+    /// `[a, b, c]`: a `List` of the type the context asks for, or of the
+    /// first element's type.
+    fn list_lit(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
+        let range = node.text_range();
+        let Some(list) = self.cx.hir.list else {
+            self.not_yet(range, "a list");
+            return self.error_expr(range);
+        };
+        let elems: Vec<SyntaxNode> = node.children().collect();
+        let want = expect.hint().map(|h| self.cx.hir.inner(h).unwrap_or(h)).and_then(|h| match self.cx.hir.adt_of(h) {
+            Some((a, args)) if a == list => Some(args[0]),
+            _ => None,
+        });
+        let mut ids = Vec::new();
+        let elem = match want {
+            Some(t) => {
+                for e in &elems {
+                    ids.push(self.expr(e, Expect::Ty(t)));
+                }
+                t
+            }
+            None => {
+                let Some(first) = elems.first() else {
+                    self.error_help(
+                        range,
+                        "cannot tell what this empty list holds",
+                        "write the type: `let xs: List<Int> = []`",
+                    );
+                    return self.error_expr(range);
+                };
+                let f = self.expr(first, Expect::Infer);
+                let t = self.ty(f);
+                ids.push(f);
+                for e in &elems[1..] {
+                    ids.push(self.expr(e, Expect::Ty(t)));
+                }
+                t
+            }
+        };
+        let ty = self.cx.hir.app(list, vec![elem]);
+        self.alloc(ExprKind::ListLit(ids), ty, range)
+    }
+
+    /// `a[i]`: `a.get(i)`.
+    fn index(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
+        let range = node.text_range();
+        if token(node, QUESTION_BRACK).is_some() {
+            self.not_yet(range, "`?[`");
+            return self.error_expr(range);
+        }
+        let mut kids = node.children();
+        let Some(base) = kids.next() else { return self.error_expr(range) };
+        let args: Vec<ast::Arg> = kids.filter_map(ast::Arg::cast).collect();
+        let recv = self.expr(&base, Expect::Infer);
+        self.index_call(recv, "get", &args, range, expect)
+    }
+
+    /// `get` or `set` for an index expression on `recv`.
+    fn index_call(&mut self, recv: ExprId, name: &str, args: &[ast::Arg], range: TextRange, expect: Expect) -> ExprId {
+        let t = self.ty(recv);
+        let has = self
+            .cx
+            .hir
+            .adt_of(t)
+            .is_some_and(|(a, _)| matches!(self.cx.members[a.0 as usize].get(name), Some(Member::Method(_))));
+        if has {
+            return self.method_of(recv, name, range, args, range, expect);
+        }
+        if t != Ty::Error {
+            let shown = self.show(t);
+            let what = if name == "get" { "read by index" } else { "changed by index" };
+            self.error(range, format!("{} cannot be {what}", a(&shown)));
+        }
+        self.error_expr(range)
+    }
 
     fn expr(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
         let id = self.expr_inner(node, expect);
@@ -1104,6 +1235,8 @@ impl<'a> BodyCk<'a> {
             PREFIX_EXPR => self.prefix(node, expect),
             BIN_EXPR => self.binary(node, expect),
             CALL_EXPR => self.call(node, expect),
+            LIST_EXPR => self.list_lit(node, expect),
+            INDEX_EXPR => self.index(node, expect),
             MATCH_EXPR => self.match_expr(node, expect),
             TRY_EXPR => self.try_expr(node),
             FIELD_EXPR => self.field(node, expect),
@@ -2452,6 +2585,8 @@ impl<'a> BodyCk<'a> {
         let mut seen_named = false;
         let mut positional = 0;
         let mut ok = true;
+        let extra = self.extra_arg.take();
+        let mut list: Vec<(Option<ast::Name>, SyntaxNode, SyntaxNode)> = Vec::new();
         for arg in args {
             let a = arg.syntax();
             let Some(expr) = arg.expr() else { continue };
@@ -2460,7 +2595,12 @@ impl<'a> BodyCk<'a> {
                 ok = false;
                 continue;
             }
-            let index = match arg.name() {
+            list.push((arg.name(), expr, a.clone()));
+        }
+        list.extend(extra.map(|e| (None, e.clone(), e)));
+        for (name, expr, a) in list {
+            let a = &a;
+            let index = match name {
                 Some(n) => {
                     seen_named = true;
                     let n_text = n.text();
@@ -2558,6 +2698,12 @@ impl<'a> BodyCk<'a> {
                 let e = self.expr(&exprs[0], Expect::Infer);
                 self.check_showable(e);
                 self.alloc(ExprKind::Builtin(Builtin::Print, vec![e]), Ty::Unit, range)
+            }
+            "intrinsic" if self.file == self.cx.hir.prelude_file => {
+                if !arity(self, 0, 0) {
+                    return self.error_expr(range);
+                }
+                self.alloc(ExprKind::Builtin(Builtin::Intrinsic, Vec::new()), Ty::Never, range)
             }
             "fail" => {
                 if !arity(self, 1, 1) {

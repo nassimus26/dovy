@@ -15,6 +15,8 @@ mod imp {
         fn c_exit(code: c_int) -> !;
         fn malloc(size: usize) -> *mut c_void;
         fn free(p: *mut c_void);
+        #[link_name = "realloc"]
+        fn c_realloc(p: *mut c_void, size: usize) -> *mut c_void;
         fn getenv(name: *const core::ffi::c_char) -> *const core::ffi::c_char;
         #[cfg_attr(any(target_os = "macos", target_os = "ios"), link_name = "__error")]
         #[cfg_attr(target_os = "linux", link_name = "__errno_location")]
@@ -70,6 +72,13 @@ mod imp {
         unsafe { free(p.cast()) }
     }
 
+    /// # Safety
+    /// `p` must come from `alloc` and not be freed yet.
+    pub unsafe fn realloc(p: *mut u8, size: usize) -> *mut u8 {
+        // SAFETY: guaranteed by the caller.
+        unsafe { c_realloc(p.cast(), size.max(1)).cast() }
+    }
+
     /// Whether the environment variable `name` (with a final NUL) is set.
     pub fn env_set(name: &[u8]) -> bool {
         // SAFETY: `name` ends with a NUL byte.
@@ -95,6 +104,8 @@ mod imp {
     unsafe extern "C" {
         fn malloc(size: usize) -> *mut c_void;
         fn free(p: *mut c_void);
+        #[link_name = "realloc"]
+        fn c_realloc(p: *mut c_void, size: usize) -> *mut c_void;
         fn getenv(name: *const core::ffi::c_char) -> *const core::ffi::c_char;
     }
 
@@ -143,6 +154,13 @@ mod imp {
     pub unsafe fn dealloc(p: *mut u8) {
         // SAFETY: guaranteed by the caller.
         unsafe { free(p.cast()) }
+    }
+
+    /// # Safety
+    /// `p` must come from `alloc` and not be freed yet.
+    pub unsafe fn realloc(p: *mut u8, size: usize) -> *mut u8 {
+        // SAFETY: guaranteed by the caller.
+        unsafe { c_realloc(p.cast(), size.max(1)).cast() }
     }
 
     /// Whether the environment variable `name` (with a final NUL) is set.
