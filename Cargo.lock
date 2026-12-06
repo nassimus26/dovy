@@ -375,6 +375,7 @@ dependencies = [
  "cranelift-object",
  "dovy_mir",
  "gimli",
+ "object",
  "target-lexicon",
 ]
 
