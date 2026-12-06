@@ -214,21 +214,23 @@ Start with [SPEC.md](SPEC.md). It links to:
 
 ## Roadmap
 
-Effort in months of full-time work, for one developer working with Claude (solo) and for four engineers working with Claude (team). Details and risks are in [the roadmap](spec/roadmap.md).
+Effort in months of full-time work for one developer working with Claude. Details, risks and the full implementation checklist are in [the roadmap](spec/roadmap.md#implementation-status).
 
-| Phase | Solo | Team | Ends with |
+| Phase | Estimate | Done | Ends with |
 |---|---|---|---|
-| 0. Foundation | 1 month | 2 weeks | A native "hello world" on macOS, Linux and Windows |
-| 1. Core language | 10 to 14 months | 5 to 7 months | The whole language type-checks and runs natively, with a debugger |
-| 2. Services | 7 to 10 months | 3.5 to 4.5 months | A real web service in one binary at its performance targets, with release builds, SIMD and the built-in conveniences |
-| 3. Migration demo | 6 to 9 months | 3 to 4 months | A real service migrated automatically, its tests passing, benchmarks published |
-| 4. Usable 0.x | 20 to 27 months | 10 to 13.5 months | WebAssembly, native tensors, GPU kernels on CUDA and Metal, package registry, second migration source, outside users |
-| 5. 1.0 | 14 to 19 months | 7 to 9.5 months | Automatic differentiation and training, every GPU backend, migration from PHP and Rust, stability guarantee, complete conformance suite, long-term support |
-| **Total to 1.0** | **about 4.75 to 6.75 years** | **about 2.5 to 3.25 years** | |
+| 0. Foundation | 1 month | ✅ 100% | A native "hello world" on macOS, Linux and Windows |
+| 1. Core language | 10 to 14 months | 🔄 48% | The whole language type-checks and runs natively, with a debugger |
+| 2. Services | 7 to 10 months | ⬜ 0% | A real web service in one binary at its performance targets, with release builds, SIMD and the built-in conveniences |
+| 3. Migration demo | 6 to 9 months | ⬜ 0% | A real service migrated automatically, its tests passing, benchmarks published |
+| 4. Usable 0.x | 20 to 27 months | ⬜ 0% | WebAssembly, native tensors, GPU kernels on CUDA and Metal, package registry, second migration source, outside users |
+| 5. 1.0 | 14 to 19 months | ⬜ 0% | Automatic differentiation and training, every GPU backend, migration from PHP and Rust, stability guarantee, complete conformance suite, long-term support |
+| **Total to 1.0** | **about 4.75 to 6.75 years** | **about 10%** | |
+
+Phase 1 so far: the type checker, the Cranelift backend and `dovy run`; debug information and a debug adapter on every OS; enums, `match`, nullable types, `Result`, generics and traits; reference counting, strings, lists, maps, sets, weak references and a cycle collector. Fibers and the scheduler are in progress. Percentages are weighted by each phase's estimated effort, and work counts only once it is on `main` with its tests passing.
 
 ## Implementation
 
-The compiler will be written in Rust, with Cranelift for fast development builds and LLVM for optimized release builds and WebAssembly. The first milestone is a "hello world" compiled to a native binary through Cranelift.
+The compiler is written in Rust, with Cranelift for fast development builds and, from Phase 2, LLVM for optimized release builds and WebAssembly. It is in this repository under `crates/`, and its conformance tests are under `tests/`.
 
 ## Migration service
 
