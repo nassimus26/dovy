@@ -117,3 +117,72 @@ fn control_flow_types() {
     let errs = errors("fun f(): Int {\n    print(1)\n}\nfun main() {}\n");
     assert_eq!(errs, ["this block ends without a value of type `Int`"]);
 }
+
+const SHAPES: &str = r#"
+enum Shape {
+    Circle(radius: f64)
+    Rect(width: f64, height: f64)
+    Empty
+
+    get area = match self {
+        Circle(r)  -> 3.14 * r * r
+        Rect(w, h) -> w * h
+        Empty      -> 0.0
+    }
+}
+"#;
+
+#[test]
+fn enums_and_match() {
+    ok(&format!(
+        "{SHAPES}\nfun describe(s: Shape): String = match s {{\n    Circle(r) if r > 100 -> \"huge\"\n    Circle(_) -> \"circle\"\n    Rect(height = h) -> \"rect $h\"\n    Empty -> \"nothing\"\n}}\nfun main() {{\n    let s: Shape = Circle(2.0)\n    let t = Shape.Rect(width = 1, height = 2)\n    print(describe(s) + describe(t) + describe(Shape.Empty))\n    print(s.area)\n}}\n"
+    ));
+}
+
+#[test]
+fn match_must_be_exhaustive() {
+    let src =
+        format!("{SHAPES}\nfun f(s: Shape) = match s {{\n    Circle(_) -> 1\n    Empty -> 2\n}}\nfun main() {{}}\n");
+    assert_eq!(errors(&src), ["`match` does not handle every case: `Rect(_, _)` is missing"]);
+    let src = "fun f(n: Int) = match n {\n    0 -> 1\n    1..9 -> 2\n}\nfun main() {}\n";
+    assert_eq!(errors(src), ["`match` on `Int` does not handle every value"]);
+    let src = "fun f(a: Bool, n: Int) = match a {\n    true -> 1\n}\nfun main() {}\n";
+    assert_eq!(errors(src), ["`match` does not handle every case: `false` is missing"]);
+    // A guarded arm does not count.
+    let src = format!(
+        "{SHAPES}\nfun f(s: Shape) = match s {{\n    Circle(r) if r > 1 -> 1\n    Rect(_, _) | Empty -> 2\n}}\nfun main() {{}}\n"
+    );
+    assert!(errors(&src).iter().any(|e| e.contains("`Circle(_)` is missing")), "{:?}", errors(&src));
+}
+
+#[test]
+fn nested_exhaustiveness() {
+    let src = r#"
+enum Light { Red, Green }
+enum Pair { Two(a: Light, b: Light) }
+fun f(p: Pair) = match p {
+    Two(Red, _) -> 1
+    Two(Green, Red) -> 2
+}
+fun main() {}
+"#;
+    assert_eq!(errors(src), ["`match` does not handle every case: `Two(Green, Green)` is missing"]);
+}
+
+#[test]
+fn match_errors() {
+    let src =
+        format!("{SHAPES}\nfun f(s: Shape) = match s {{\n    Circel(r) -> r\n    else -> 0.0\n}}\nfun main() {{}}\n");
+    assert_eq!(errors(&src), ["`Circel` is not a variant of `Shape`"]);
+    let src =
+        format!("{SHAPES}\nfun f(s: Shape) = match s {{\n    Rect(w) -> w\n    else -> 0.0\n}}\nfun main() {{}}\n");
+    assert_eq!(errors(&src), ["`Rect` has 2 fields, and this pattern gives 1"]);
+    let src = format!(
+        "{SHAPES}\nfun f(s: Shape) = match s {{\n    Circle(x) | Rect(x, _) -> x\n    Empty -> \"none\"\n}}\nfun main() {{}}\n"
+    );
+    assert_eq!(errors(&src), ["the arms of this `match` have different types: `f64` and `String`"]);
+    let src = "fun f(n: Int) = match {\n    n > 1 -> 1\n}\nfun main() {}\n";
+    assert_eq!(errors(src), ["a `match` without a subject needs an `else` arm"]);
+    let src = format!("{SHAPES}\nfun main() {{\n    let s = Shape(1)\n    let t: Shape = Circle\n}}\n");
+    assert_eq!(errors(&src), ["`Shape` is an enum", "`Circle` carries 1 field"]);
+}

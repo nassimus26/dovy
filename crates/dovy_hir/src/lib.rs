@@ -13,6 +13,7 @@
 
 mod check;
 mod collect;
+mod exhaust;
 pub mod ty;
 
 use dovy_syntax::Parse;
@@ -27,6 +28,9 @@ pub struct LocalId(pub u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ExprId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PatId(pub u32);
 
 /// A problem in the program, pointing into one of the package's files.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +77,15 @@ pub enum AdtKind {
     Value,
     /// Identity, on the heap, shared by reference.
     Class,
+    /// An algebraic data type: one of its variants, with a tag. A value.
+    Enum,
+}
+
+impl AdtKind {
+    /// Stored inline and copied, as opposed to shared through a reference.
+    pub fn is_value(self) -> bool {
+        matches!(self, AdtKind::Value | AdtKind::Enum)
+    }
 }
 
 #[derive(Debug)]
@@ -82,8 +95,19 @@ pub struct AdtDef {
     /// Header fields, then body fields.
     pub fields: Vec<FieldDef>,
     /// The constructor: takes the header fields, runs the body field
-    /// initializers and `init` blocks, and returns the instance.
+    /// initializers and `init` blocks, and returns the instance. An enum
+    /// has none.
     pub ctor: FuncId,
+    /// The variants of an enum, in declaration order; the index is the tag.
+    pub variants: Vec<VariantDef>,
+}
+
+#[derive(Debug)]
+pub struct VariantDef {
+    pub name: String,
+    pub fields: Vec<FieldDef>,
+    /// Whether its fields were declared with names (`Circle(radius: f64)`).
+    pub named: bool,
 }
 
 #[derive(Debug)]
@@ -139,6 +163,7 @@ pub struct Body {
     /// The parameters, in order; for methods `self` comes first.
     pub params: Vec<LocalId>,
     pub exprs: Vec<Expr>,
+    pub pats: Vec<Pat>,
     pub root: Option<ExprId>,
 }
 
@@ -150,6 +175,44 @@ impl Body {
     pub fn local(&self, id: LocalId) -> &LocalDef {
         &self.locals[id.0 as usize]
     }
+
+    pub fn pat(&self, id: PatId) -> &Pat {
+        &self.pats[id.0 as usize]
+    }
+}
+
+#[derive(Debug)]
+pub struct Pat {
+    pub kind: PatKind,
+    pub ty: Ty,
+    pub span: Span,
+}
+
+#[derive(Debug)]
+pub enum PatKind {
+    /// `_`, and `else`.
+    Wild,
+    /// A name, bound to the matched value when everything else matches.
+    Bind(LocalId),
+    /// A literal: an integer, float, `Char`, `Bool` or string.
+    Lit(Lit),
+    /// `lo..hi` or `lo..<hi` on integers and characters.
+    Range { lo: Lit, hi: Lit, inclusive: bool },
+    /// An enum variant, with patterns for some of its fields by index.
+    Variant { adt: AdtId, variant: usize, fields: Vec<(usize, PatId)> },
+    /// A value taken apart: `Point(0, y)`.
+    Fields { adt: AdtId, fields: Vec<(usize, PatId)> },
+    /// Alternatives, which bind the same names.
+    Or(Vec<PatId>),
+}
+
+#[derive(Debug)]
+pub struct Arm {
+    /// `None` in a `match` without a subject, where the guard is the
+    /// condition (and `else` has neither).
+    pub pat: Option<PatId>,
+    pub guard: Option<ExprId>,
+    pub body: ExprId,
 }
 
 #[derive(Debug)]
@@ -279,6 +342,19 @@ pub enum ExprKind {
     New {
         adt: AdtId,
         fields: Vec<ExprId>,
+    },
+    /// An enum variant with a value for each of its fields, in the order
+    /// written, with the field each fills.
+    Variant {
+        adt: AdtId,
+        variant: usize,
+        fields: Vec<(usize, ExprId)>,
+    },
+    /// `match`: the first arm whose pattern matches and whose guard holds.
+    /// Checked to be exhaustive.
+    Match {
+        scrutinee: Option<ExprId>,
+        arms: Vec<Arm>,
     },
     Builtin(Builtin, Vec<ExprId>),
     Unary(UnOp, ExprId),

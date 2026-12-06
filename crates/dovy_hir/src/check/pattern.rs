@@ -1,0 +1,484 @@
+//! `match` and patterns (chapter 8.2).
+
+use super::*;
+use crate::{Arm, Pat, PatId, PatKind};
+
+/// The names a pattern binds. Inside the second and later alternatives of
+/// `a | b`, `first` holds what the first alternative bound, and each name
+/// must reuse its local.
+#[derive(Default)]
+pub(super) struct Binds {
+    list: Vec<(String, LocalId, Ty)>,
+    first: Option<Vec<(String, LocalId, Ty)>>,
+}
+
+fn is_pattern(kind: SyntaxKind) -> bool {
+    matches!(
+        kind,
+        WILDCARD_PAT
+            | LITERAL_PAT
+            | RANGE_PAT
+            | BIND_PAT
+            | TYPE_PAT
+            | PATH_PAT
+            | CTOR_PAT
+            | TUPLE_PAT
+            | LIST_PAT
+            | OR_PAT
+    )
+}
+
+impl BodyCk<'_> {
+    pub(super) fn match_expr(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
+        let range = node.text_range();
+        let subject = node.children().find(|n| n.kind() != MATCH_ARM_LIST);
+        let scrutinee = subject.as_ref().map(|n| self.expr(n, Expect::Infer));
+        let sty = scrutinee.map(|e| self.ty(e));
+        let mut arms = Vec::new();
+        let mut result: Option<Ty> = None;
+        let mut has_else = false;
+        let arm_nodes: Vec<SyntaxNode> = child(node, MATCH_ARM_LIST)
+            .map(|l| l.children().filter(|n| n.kind() == MATCH_ARM).collect())
+            .unwrap_or_default();
+        for arm in &arm_nodes {
+            self.scopes.push(Vec::new());
+            let kids: Vec<SyntaxNode> = arm.children().collect();
+            let mut next = 0;
+            let mut pat = None;
+            let mut guard = None;
+            if token(arm, ELSE_KW).is_some() {
+                has_else = true;
+                if let Some(t) = sty {
+                    pat = Some(self.alloc_pat(PatKind::Wild, t, arm.text_range()));
+                }
+            } else if let Some(t) = sty {
+                if let Some(p) = kids.first().filter(|n| is_pattern(n.kind())) {
+                    pat = Some(self.top_pattern(p, t));
+                    next = 1;
+                }
+                if let Some(g) = kids.get(next).filter(|n| n.kind() == MATCH_GUARD) {
+                    guard = g.children().next().map(|e| self.expr(&e, Expect::Ty(Ty::Bool)));
+                    next += 1;
+                }
+            } else if let Some(c) = kids.first().filter(|n| n.kind() == EXPR_PAT) {
+                guard = c.children().next().map(|e| self.expr(&e, Expect::Ty(Ty::Bool)));
+                next = 1;
+            }
+            let body = match kids.get(next) {
+                Some(b) => match expect {
+                    Expect::Discard | Expect::Ty(_) => self.expr(b, expect),
+                    _ => {
+                        let e = match result {
+                            Some(t) if t != Ty::Error => self.expr(b, Expect::Hint(t)),
+                            _ => self.expr(b, expect),
+                        };
+                        let t = self.ty(e);
+                        match result {
+                            _ if t == Ty::Never => {}
+                            None => result = Some(t),
+                            Some(r) if r == t || r == Ty::Error || t == Ty::Error => {}
+                            Some(r) => {
+                                let (a, b) = (self.show(r), self.show(t));
+                                self.error_help(
+                                    self.range(e),
+                                    format!("the arms of this `match` have different types: `{a}` and `{b}`"),
+                                    "every arm must give a value of the same type",
+                                );
+                                result = Some(Ty::Error);
+                            }
+                        }
+                        e
+                    }
+                },
+                None => self.error_expr(arm.text_range()),
+            };
+            self.scopes.pop();
+            arms.push(Arm { pat, guard, body });
+        }
+        let all_never = !arms.is_empty() && arms.iter().all(|a| self.ty(a.body) == Ty::Never);
+        let ty = match expect {
+            _ if all_never => Ty::Never,
+            Expect::Discard => Ty::Unit,
+            Expect::Ty(t) => t,
+            _ => result.unwrap_or(Ty::Never),
+        };
+        match (scrutinee, sty) {
+            (None, _) if !has_else => self.error_help(
+                range,
+                "a `match` without a subject needs an `else` arm",
+                "add `else -> ...` as the last arm",
+            ),
+            (Some(s), Some(t)) if t != Ty::Error && t != Ty::Never => {
+                let rows: Vec<PatId> = arms.iter().filter(|a| a.guard.is_none()).filter_map(|a| a.pat).collect();
+                if let Some(missing) = crate::exhaust::missing(&self.cx.hir, &self.body, t, &rows) {
+                    let srange = self.range(s);
+                    match missing {
+                        Some(w) => self.error_help(
+                            srange,
+                            format!("`match` does not handle every case: `{w}` is missing"),
+                            "add an arm for it, or end with `else -> ...`",
+                        ),
+                        None => self.error_help(
+                            srange,
+                            format!("`match` on `{}` does not handle every value", self.show(t)),
+                            "end it with `else -> ...`",
+                        ),
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.alloc(ExprKind::Match { scrutinee, arms }, ty, range)
+    }
+
+    fn alloc_pat(&mut self, kind: PatKind, ty: Ty, range: TextRange) -> PatId {
+        let id = PatId(self.body.pats.len() as u32);
+        self.body.pats.push(Pat { kind, ty, span: self.span(range) });
+        id
+    }
+
+    /// A whole pattern; the names it binds come into scope.
+    fn top_pattern(&mut self, node: &SyntaxNode, ty: Ty) -> PatId {
+        let mut binds = Binds::default();
+        let p = self.pattern(node, ty, &mut binds);
+        for (name, l, _) in binds.list {
+            self.scopes.last_mut().unwrap().push((name, l));
+        }
+        p
+    }
+
+    fn pattern(&mut self, node: &SyntaxNode, ty: Ty, binds: &mut Binds) -> PatId {
+        let range = node.text_range();
+        let kind = match node.kind() {
+            WILDCARD_PAT => PatKind::Wild,
+            OR_PAT => {
+                let alts: Vec<SyntaxNode> = node.children().filter(|n| is_pattern(n.kind())).collect();
+                let start = binds.list.len();
+                let mut out = Vec::new();
+                for (i, alt) in alts.iter().enumerate() {
+                    if i == 0 {
+                        out.push(self.pattern(alt, ty, binds));
+                        continue;
+                    }
+                    let first = binds.list[start..].to_vec();
+                    let mut b = Binds { list: Vec::new(), first: Some(first.clone()) };
+                    out.push(self.pattern(alt, ty, &mut b));
+                    for (name, ..) in first.iter().filter(|(n, ..)| !b.list.iter().any(|(m, ..)| m == n)) {
+                        self.error_help(
+                            alt.text_range(),
+                            format!("`{name}` is bound in the first alternative but not in this one"),
+                            "every alternative of `|` binds the same names",
+                        );
+                    }
+                }
+                PatKind::Or(out)
+            }
+            BIND_PAT => {
+                if token(node, IS_KW).is_some() {
+                    self.not_yet(range, "a type test in a pattern");
+                    return self.alloc_pat(PatKind::Wild, Ty::Error, range);
+                }
+                let Some((name, nrange)) = name_of(node) else {
+                    return self.alloc_pat(PatKind::Wild, Ty::Error, range);
+                };
+                match self.enum_of(ty) {
+                    Some(adt) => match self.cx.members[adt.0 as usize].get(&name) {
+                        Some(Member::Variant(v)) => PatKind::Variant { adt, variant: *v, fields: Vec::new() },
+                        _ if name.starts_with(char::is_uppercase) => {
+                            self.unknown_variant(adt, &name, nrange);
+                            PatKind::Wild
+                        }
+                        _ => self.bind(name, ty, nrange, binds),
+                    },
+                    None => {
+                        if matches!(self.cx.items.get(&name), Some(Item::Const(_))) {
+                            self.not_yet(nrange, "a constant in a pattern");
+                            PatKind::Wild
+                        } else {
+                            self.bind(name, ty, nrange, binds)
+                        }
+                    }
+                }
+            }
+            LITERAL_PAT => match node.children().next().and_then(|c| self.pattern_lit(&c, ty)) {
+                Some(lit) => PatKind::Lit(lit),
+                None => PatKind::Wild,
+            },
+            RANGE_PAT => {
+                let ends: Vec<SyntaxNode> = node.children().collect();
+                let lo = ends.first().and_then(|c| self.pattern_lit(c, ty));
+                let hi = ends.get(1).and_then(|c| self.pattern_lit(c, ty));
+                let inclusive = token(node, DOT2).is_some();
+                match (lo, hi) {
+                    (Some(lo), Some(hi)) => {
+                        let empty = match (&lo, &hi) {
+                            (Lit::Int(a), Lit::Int(b)) => a > b || (!inclusive && a == b),
+                            (Lit::Char(a), Lit::Char(b)) => a > b || (!inclusive && a == b),
+                            _ => {
+                                if ty != Ty::Error {
+                                    self.error(range, "a range pattern needs integers or characters");
+                                }
+                                return self.alloc_pat(PatKind::Wild, Ty::Error, range);
+                            }
+                        };
+                        if empty {
+                            self.error(range, "this range is empty, so the arm never matches");
+                        }
+                        PatKind::Range { lo, hi, inclusive }
+                    }
+                    _ => PatKind::Wild,
+                }
+            }
+            PATH_PAT | CTOR_PAT => return self.ctor_pattern(node, ty, binds),
+            TUPLE_PAT => {
+                let inner: Vec<SyntaxNode> = node.children().filter(|n| is_pattern(n.kind())).collect();
+                if inner.len() == 1 && token(node, COMMA).is_none() {
+                    return self.pattern(&inner[0], ty, binds);
+                }
+                self.not_yet(range, "a tuple pattern");
+                PatKind::Wild
+            }
+            LIST_PAT => {
+                self.not_yet(range, "a list pattern");
+                PatKind::Wild
+            }
+            TYPE_PAT => {
+                self.not_yet(range, "a type test in a pattern");
+                PatKind::Wild
+            }
+            _ => PatKind::Wild,
+        };
+        self.alloc_pat(kind, ty, range)
+    }
+
+    fn enum_of(&self, ty: Ty) -> Option<AdtId> {
+        match ty {
+            Ty::Adt(id) if self.cx.hir.adts[id.0 as usize].kind == AdtKind::Enum => Some(id),
+            _ => None,
+        }
+    }
+
+    fn unknown_variant(&mut self, adt: AdtId, name: &str, range: TextRange) {
+        let def = &self.cx.hir.adts[adt.0 as usize];
+        let adt_name = def.name.clone();
+        let help = closest(name, def.variants.iter().map(|v| v.name.as_str())).map(|s| format!("did you mean `{s}`?"));
+        self.cx.error(self.file, range, format!("`{name}` is not a variant of `{adt_name}`"), help);
+    }
+
+    fn bind(&mut self, name: String, ty: Ty, range: TextRange, binds: &mut Binds) -> PatKind {
+        if binds.list.iter().any(|(n, ..)| *n == name) {
+            self.error(range, format!("`{name}` is bound twice in this pattern"));
+            return PatKind::Wild;
+        }
+        let local = match &binds.first {
+            Some(first) => match first.iter().find(|(n, ..)| *n == name) {
+                Some((_, l, t)) => {
+                    if !fits(ty, *t) && !fits(*t, ty) {
+                        let (a, b) = (self.show(ty), self.show(*t));
+                        self.error(range, format!("`{name}` is a `{a}` here and a `{b}` in the first alternative"));
+                    }
+                    *l
+                }
+                None => {
+                    self.error_help(
+                        range,
+                        format!("`{name}` is not bound in the first alternative"),
+                        "every alternative of `|` binds the same names",
+                    );
+                    return PatKind::Wild;
+                }
+            },
+            None => {
+                let id = LocalId(self.body.locals.len() as u32);
+                self.body.locals.push(LocalDef { name: name.clone(), ty, mutable: false, is_self: false });
+                id
+            }
+        };
+        binds.list.push((name, local, ty));
+        PatKind::Bind(local)
+    }
+
+    /// The value of a literal in a pattern, checked against the type matched.
+    fn pattern_lit(&mut self, node: &SyntaxNode, ty: Ty) -> Option<Lit> {
+        let e = self.expr(node, Expect::Hint(ty));
+        let got = self.ty(e);
+        let lit = match self.kind(e) {
+            ExprKind::Lit(l) => l.clone(),
+            ExprKind::Interp(_) => {
+                self.error(node.text_range(), "a pattern cannot interpolate");
+                return None;
+            }
+            _ => return None,
+        };
+        if !fits(got, ty) {
+            let (g, w) = (self.show(got), self.show(ty));
+            self.error(node.text_range(), format!("this pattern is a `{g}`, but the value matched is a `{w}`"));
+            return None;
+        }
+        Some(lit)
+    }
+
+    /// `Circle(r)`, `Shape.Empty`, `Point(0, y)`.
+    fn ctor_pattern(&mut self, node: &SyntaxNode, ty: Ty, binds: &mut Binds) -> PatId {
+        let range = node.text_range();
+        let segs: Vec<(String, TextRange)> = child(node, PATH)
+            .map(|p| {
+                p.children().filter(|n| n.kind() == NAME_REF).map(|n| (n.text().to_string(), n.text_range())).collect()
+            })
+            .unwrap_or_default();
+        let field_nodes: Vec<SyntaxNode> = node.children().filter(|n| n.kind() == FIELD_PAT).collect();
+        let target = self.resolve_ctor(&segs, ty);
+        let Some((adt, variant)) = target else {
+            // Check the fields anyway, so their names are bound.
+            for f in &field_nodes {
+                if let Some(p) = f.children().find(|n| is_pattern(n.kind())) {
+                    self.pattern(&p, Ty::Error, binds);
+                }
+            }
+            return self.alloc_pat(PatKind::Wild, Ty::Error, range);
+        };
+        let def = &self.cx.hir.adts[adt.0 as usize];
+        let (cname, fields, named) = match variant {
+            Some(v) => {
+                let vd = &def.variants[v];
+                (vd.name.clone(), vd.fields.iter().map(|f| (f.name.clone(), f.ty)).collect::<Vec<_>>(), vd.named)
+            }
+            None => (def.name.clone(), def.fields.iter().map(|f| (f.name.clone(), f.ty)).collect(), true),
+        };
+        let mut out: Vec<(usize, PatId)> = Vec::new();
+        let mut seen_named = false;
+        let mut positional = 0;
+        for f in &field_nodes {
+            let Some(p) = f.children().find(|n| is_pattern(n.kind())) else { continue };
+            let index = match name_of(f) {
+                Some((n, nrange)) => {
+                    seen_named = true;
+                    if !named {
+                        self.error(nrange, format!("the fields of `{cname}` have no names; match them in order"));
+                        self.pattern(&p, Ty::Error, binds);
+                        continue;
+                    }
+                    match fields.iter().position(|(fname, _)| *fname == n) {
+                        Some(i) => i,
+                        None => {
+                            let help = closest(&n, fields.iter().map(|(f, _)| f.as_str()))
+                                .map(|s| format!("did you mean `{s}`?"));
+                            self.cx.error(self.file, nrange, format!("`{cname}` has no field `{n}`"), help);
+                            self.pattern(&p, Ty::Error, binds);
+                            continue;
+                        }
+                    }
+                }
+                None => {
+                    if seen_named {
+                        self.error(f.text_range(), "fields by position come before fields by name");
+                        self.pattern(&p, Ty::Error, binds);
+                        continue;
+                    }
+                    positional += 1;
+                    if positional > fields.len() {
+                        self.pattern(&p, Ty::Error, binds);
+                        continue;
+                    }
+                    positional - 1
+                }
+            };
+            let sub = self.pattern(&p, fields[index].1, binds);
+            if out.iter().any(|(i, _)| *i == index) {
+                self.error(f.text_range(), format!("`{}` is matched twice", fields[index].0));
+                continue;
+            }
+            out.push((index, sub));
+        }
+        let given_all = seen_named || field_nodes.is_empty() || positional == fields.len();
+        if !given_all {
+            let n = fields.len();
+            let s = if n == 1 { "" } else { "s" };
+            let help = if named && n > 0 {
+                format!(
+                    "match the fields you need by name, as in `{cname}({} = x)`, or use `_` for the others",
+                    fields[0].0
+                )
+            } else {
+                "use `_` for the fields you do not need".to_string()
+            };
+            self.error_help(range, format!("`{cname}` has {n} field{s}, and this pattern gives {positional}"), help);
+        }
+        let kind = match variant {
+            Some(variant) => PatKind::Variant { adt, variant, fields: out },
+            None => PatKind::Fields { adt, fields: out },
+        };
+        self.alloc_pat(kind, ty, range)
+    }
+
+    /// What `segs` names in a pattern matching a `ty`: a variant, or (with
+    /// `None`) the value type itself.
+    fn resolve_ctor(&mut self, segs: &[(String, TextRange)], ty: Ty) -> Option<(AdtId, Option<usize>)> {
+        let mismatch = |ck: &mut Self, found: AdtId, range: TextRange| {
+            if ty != Ty::Error {
+                let (g, w) = (ck.show(Ty::Adt(found)), ck.show(ty));
+                ck.error(range, format!("this pattern is a `{g}`, but the value matched is a `{w}`"));
+            }
+        };
+        match segs {
+            [(name, range)] => {
+                if let Some(adt) = self.enum_of(ty)
+                    && let Some(Member::Variant(v)) = self.cx.members[adt.0 as usize].get(name).copied()
+                {
+                    return Some((adt, Some(v)));
+                }
+                match self.cx.items.get(name).copied() {
+                    Some(Item::Adt(id)) => {
+                        let kind = self.cx.hir.adts[id.0 as usize].kind;
+                        if Ty::Adt(id) != ty {
+                            mismatch(self, id, *range);
+                            None
+                        } else if kind == AdtKind::Value {
+                            Some((id, None))
+                        } else if kind == AdtKind::Class {
+                            self.not_yet(*range, "taking a class apart in a pattern");
+                            None
+                        } else {
+                            self.error_help(*range, format!("`{name}` is an enum"), "match one of its variants");
+                            None
+                        }
+                    }
+                    _ => {
+                        match self.enum_of(ty) {
+                            Some(adt) => self.unknown_variant(adt, name, *range),
+                            None if ty != Ty::Error => {
+                                self.error(*range, format!("cannot find `{name}`"));
+                            }
+                            None => {}
+                        }
+                        None
+                    }
+                }
+            }
+            [(tname, trange), (vname, vrange)] => {
+                let Some(Item::Adt(id)) = self.cx.items.get(tname).copied() else {
+                    self.error(*trange, format!("cannot find the type `{tname}`"));
+                    return None;
+                };
+                let Some(Member::Variant(v)) = self.cx.members[id.0 as usize].get(vname).copied() else {
+                    if self.cx.hir.adts[id.0 as usize].kind == AdtKind::Enum {
+                        self.unknown_variant(id, vname, *vrange);
+                    } else {
+                        self.error(*vrange, format!("`{tname}` is not an enum, so `{vname}` is not a variant"));
+                    }
+                    return None;
+                };
+                if Ty::Adt(id) != ty {
+                    mismatch(self, id, trange.cover(*vrange));
+                    return None;
+                }
+                Some((id, Some(v)))
+            }
+            [] => None,
+            [.., (_, last)] => {
+                self.not_yet(*last, "a path to a type in another module");
+                None
+            }
+        }
+    }
+}

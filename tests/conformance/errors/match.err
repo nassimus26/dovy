@@ -1,0 +1,50 @@
+error: `match` does not handle every case: `Rect(_, _)` is missing
+ --> match.dovy:7:28
+  |
+7 | fun area(s: Shape) = match s {
+  |                            ^
+  |
+help: add an arm for it, or end with `else -> ...`
+error: `Circel` is not a variant of `Shape`
+  --> match.dovy:13:5
+   |
+13 |     Circel(_) -> "circle"
+   |     ^^^^^^
+   |
+help: did you mean `Circle`?
+error: `Rect` has 2 fields, and this pattern gives 1
+  --> match.dovy:14:5
+   |
+14 |     Rect(w) -> "rect"
+   |     ^^^^^^^
+   |
+help: match the fields you need by name, as in `Rect(width = x)`, or use `_` for the others
+error: `match` on `Int` does not handle every value
+  --> match.dovy:18:28
+   |
+18 | fun digits(n: Int) = match n {
+   |                            ^
+   |
+help: end it with `else -> ...`
+error: the arms of this `match` have different types: `f64` and `String`
+  --> match.dovy:25:14
+   |
+25 |     Empty -> "none"
+   |              ^^^^^^
+   |
+help: every arm must give a value of the same type
+error: `Shape` is an enum
+  --> match.dovy:29:13
+   |
+29 |     let s = Shape(1)
+   |             ^^^^^
+   |
+help: make one of its variants, as in `Shape.Circle`
+error: `Circle` carries 1 field
+  --> match.dovy:30:20
+   |
+30 |     let t: Shape = Circle
+   |                    ^^^^^^
+   |
+help: give its fields: `Circle(...)`
+error: could not compile `match`: 7 errors
