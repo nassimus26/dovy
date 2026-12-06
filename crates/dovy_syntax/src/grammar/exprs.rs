@@ -434,10 +434,15 @@ fn postfix(p: &mut Parser<'_>) -> Option<CompletedMarker> {
 }
 
 /// `<` after an expression starts type arguments when the matching `>` is
-/// followed by `(`, `.` or `{` (chapter 22.8).
+/// followed by `(`, `.`, `{`, `)` or `,` (chapter 22.8). The last two pass
+/// a generic function as an argument: `pipe(json.decodeEach<Event>)`.
 fn generic_call_ahead(p: &Parser<'_>) -> bool {
     match types::matching_angle(p) {
-        Some(after) => matches!(p.raw_kind(after), L_PAREN | DOT | L_BRACE) && !p.line_break_at(after),
+        Some(after) => match p.raw_kind(after) {
+            L_PAREN | DOT | L_BRACE => !p.line_break_at(after),
+            R_PAREN | COMMA => true,
+            _ => false,
+        },
         None => false,
     }
 }
