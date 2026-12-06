@@ -240,7 +240,7 @@ If Dovy is useful to you, you can support its development at [buymeacoffee.com/m
 
 ## Licence
 
-<img align="left" alt="Dovy app icon" src="assets/logo/dovy-app-icon-gradient-512.png" width="120">
+<img align="left" hspace="24" alt="Dovy app icon" src="assets/logo/dovy-app-icon-gradient-512.png" width="120">
 
 Copyright (c) 2026 Nassim MOUALEK.
 
@@ -254,3 +254,5 @@ at your option. The copyright and licence notices, and the [NOTICE](NOTICE) file
 The specification and documentation ([SPEC.md](SPEC.md), [`spec/`](spec/), and `docs/` when it exists) are licensed under [CC BY-NC-SA 4.0](LICENSE-DOCS): free to read, share, translate and adapt for non-commercial use. A paid book, course, training or certification that reproduces or adapts them needs a [commercial licence](COMMERCIAL-LICENSE.md) (10% royalty). Writing your own original material about Dovy needs no licence.
 
 Contributions are accepted on the terms in [CONTRIBUTING.md](CONTRIBUTING.md#licence-of-contributions).
+
+Dovy™ and the Dovy logo are trademarks of Nassim MOUALEK. The licences above do not grant rights to them; see [TRADEMARKS.md](TRADEMARKS.md).
