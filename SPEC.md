@@ -6,6 +6,8 @@ Dovy is a statically typed, compiled, general-purpose language. It aims to be as
 
 This file is the entry point. The specification is split into chapters under [`spec/`](spec/).
 
+The specification is licensed under [CC BY-NC-SA 4.0](LICENSE-DOCS); commercial use needs a [commercial licence](COMMERCIAL-LICENSE.md). The compiler and tools are under MIT or Apache 2.0 ([26.7](spec/26-evolution.md#267-licence)).
+
 ## How to read it
 
 Every decision in this specification is **Locked**: decided by the project owner, and changed only by an explicit new decision recorded in the [decision log](spec/decisions.md). Draft 0.3 settled every point that was still Proposed or Open on its recommended option. The options that were weighed are kept in [design foundations](spec/design-foundations.md) and [settled questions](spec/open-questions.md).
