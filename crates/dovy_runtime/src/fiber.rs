@@ -35,6 +35,8 @@ pub struct Fiber {
     next: *mut Fiber,
     /// When a sleeping fiber wakes, on `sys::now`'s clock.
     wake_at: u64,
+    /// How many times it holds the lock it waits for, once it gets it.
+    depth: usize,
 }
 
 extern "C" fn no_entry(_: *mut u8) {}
@@ -49,6 +51,7 @@ static mut MAIN: Fiber = Fiber {
     waiter: null_mut(),
     next: null_mut(),
     wake_at: 0,
+    depth: 0,
 };
 static mut CURRENT: *mut Fiber = null_mut();
 static mut READY_HEAD: *mut Fiber = null_mut();
@@ -187,6 +190,7 @@ pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u
             waiter: null_mut(),
             next: null_mut(),
             wake_at: 0,
+            depth: 0,
         });
         (*f).sp = initial_frame(stack, stack.add(STACK_SIZE), f);
         valgrind_stack(stack, stack.add(STACK_SIZE));
@@ -271,6 +275,117 @@ fn valgrind_stack(start: *mut u8, end: *mut u8) {
 
 #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
 fn valgrind_stack(_: *mut u8, _: *mut u8) {}
+
+// ----------------------------------------------------------------- locks
+
+/// The lock of a `shared class` instance, the first bytes of its fields
+/// (chapter 11.6): re-entrant, and a fiber that waits for it parks.
+#[repr(C)]
+struct Monitor {
+    owner: *mut Fiber,
+    depth: usize,
+    /// Fibers waiting for the lock, in order.
+    queue: *mut Fiber,
+    /// Fibers in `waitUntil`, which check their condition again once a
+    /// method of the object returns.
+    waiting: *mut Fiber,
+}
+
+/// # Safety
+/// `obj` must be a live instance of a `shared class` with `var` fields.
+unsafe fn monitor(obj: *mut u8) -> *mut Monitor {
+    // SAFETY: the lock follows the 16-byte header.
+    unsafe { obj.add(16).cast() }
+}
+
+/// Append `f` to the list starting at `*head`.
+///
+/// # Safety
+/// `f` must be a live fiber in no list.
+unsafe fn append(head: *mut *mut Fiber, f: *mut Fiber) {
+    // SAFETY: guaranteed by the caller; the list holds live fibers.
+    unsafe {
+        (*f).next = null_mut();
+        let mut link = head;
+        while !(*link).is_null() {
+            link = &raw mut (**link).next;
+        }
+        *link = f;
+    }
+}
+
+/// Give the lock to the first fiber waiting for it, or free it.
+///
+/// # Safety
+/// `m` must be a lock the current fiber no longer holds.
+unsafe fn hand_over(m: *mut Monitor) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        let f = (*m).queue;
+        if f.is_null() {
+            (*m).owner = null_mut();
+            (*m).depth = 0;
+        } else {
+            (*m).queue = (*f).next;
+            (*m).owner = f;
+            (*m).depth = (*f).depth;
+            make_ready(f);
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_monitor_enter(obj: *mut u8) {
+    let me = current();
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        let m = monitor(obj);
+        if (*m).owner.is_null() {
+            (*m).owner = me;
+            (*m).depth = 1;
+        } else if (*m).owner == me {
+            (*m).depth += 1;
+        } else {
+            (*me).depth = 1;
+            append(&raw mut (*m).queue, me);
+            // `hand_over` makes this fiber the owner before it runs again.
+            park();
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_monitor_exit(obj: *mut u8) {
+    // SAFETY: guaranteed by the caller; the current fiber holds the lock.
+    unsafe {
+        let m = monitor(obj);
+        (*m).depth -= 1;
+        if (*m).depth > 0 {
+            return;
+        }
+        // The object may have changed: the waiting conditions are checked
+        // again, each under the lock in turn.
+        while !(*m).waiting.is_null() {
+            let f = (*m).waiting;
+            (*m).waiting = (*f).next;
+            append(&raw mut (*m).queue, f);
+        }
+        hand_over(m);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_monitor_wait(obj: *mut u8) {
+    let me = current();
+    // SAFETY: guaranteed by the caller; the current fiber holds the lock.
+    unsafe {
+        let m = monitor(obj);
+        (*me).depth = (*m).depth;
+        append(&raw mut (*m).waiting, me);
+        hand_over(m);
+    }
+    park();
+}
 
 // ------------------------------------------------------------- switching
 

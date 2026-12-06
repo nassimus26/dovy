@@ -153,7 +153,7 @@ fn edit_distance(a: &str, b: &str) -> usize {
     d[a.len()][b.len()]
 }
 
-const BUILTINS: [&str; 3] = ["print", "require", "fail"];
+const BUILTINS: [&str; 4] = ["print", "require", "fail", "waitUntil"];
 const CONVERSIONS: [&str; 13] =
     ["Int", "Float", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "Char"];
 
@@ -472,6 +472,34 @@ impl<'a> BodyCk<'a> {
         self.alloc(ExprKind::Lambda { params, body, captures: frame.captures, locals: (start, end) }, ty, range)
     }
 
+    /// `waitUntil { condition }`: inside a method of a `shared class`,
+    /// releases the object's lock and parks until the condition holds.
+    fn wait_until(&mut self, exprs: &[SyntaxNode], range: TextRange) -> ExprId {
+        let mut exprs = exprs.to_vec();
+        exprs.extend(self.extra_arg.take());
+        let shared = self.self_adt.is_some_and(|a| self.cx.hir.adt(a).shared);
+        let me = self.self_local.filter(|_| shared);
+        if exprs.len() != 1 {
+            self.error(range, "`waitUntil` takes one argument: the condition, as a lambda");
+        }
+        let cond_ty = self.cx.hir.fn_(Vec::new(), Ty::Bool);
+        let cond: Vec<ExprId> = exprs.iter().map(|e| self.expr(e, Expect::Ty(cond_ty))).collect();
+        let Some(me) = me else {
+            self.error_help(
+                range,
+                "`waitUntil` waits inside a method of a `shared class`, whose methods wake it",
+                "use a `Channel`, or move this into a method of a `shared class`",
+            );
+            return self.error_expr(range);
+        };
+        if exprs.len() != 1 {
+            return self.error_expr(range);
+        }
+        let self_ty = self.body.locals[me.0 as usize].ty;
+        let recv = self.alloc(ExprKind::Local(me), self_ty, range);
+        self.alloc(ExprKind::Builtin(Builtin::WaitUntil, vec![recv, cond[0]]), Ty::Unit, range)
+    }
+
     /// `async { ... }`: a fiber running the block, as a `Task<T>`.
     fn async_expr(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
         let range = node.text_range();
@@ -489,6 +517,23 @@ impl<'a> BodyCk<'a> {
         };
         let f = self.lambda(&block, lambda_expect);
         if let ExprKind::Lambda { captures, .. } = self.kind(f) {
+            let captures = captures.clone();
+            let unsafe_: Vec<(String, Ty)> = captures
+                .iter()
+                .map(|c| &self.body.locals[c.0 as usize])
+                .filter(|l| !l.boxed && !self.cx.hir.shareable(l.ty))
+                .map(|l| (l.name.clone(), l.ty))
+                .collect();
+            for (v, ty) in unsafe_ {
+                let shown = self.show(ty);
+                self.error_help(
+                    range,
+                    format!(
+                        "an `async` block can use only what is safe to share between fibers, and `{v}` is a `{shown}`"
+                    ),
+                    "make the class a `shared class`, or give the task a value with what it needs",
+                );
+            }
             let vars: Vec<String> = captures
                 .iter()
                 .filter(|c| self.body.locals[c.0 as usize].boxed)
@@ -3242,6 +3287,7 @@ impl<'a> BodyCk<'a> {
                 }
                 self.alloc(ExprKind::Builtin(Builtin::Intrinsic, Vec::new()), Ty::Never, range)
             }
+            "waitUntil" => self.wait_until(&exprs, range),
             "fail" => {
                 if !arity(self, 1, 1) {
                     return self.error_expr(range);

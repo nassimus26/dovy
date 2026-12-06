@@ -566,7 +566,15 @@ pub enum RuntimeFn {
     FiberJoin,
     /// `(nanos)`: park the current fiber.
     Sleep,
+    /// `(object)`: take, give back, or wait on the lock of a `shared class`
+    /// instance, which is the first `MONITOR` bytes of its fields.
+    MonitorEnter,
+    MonitorExit,
+    MonitorWait,
 }
+
+/// The bytes of a `shared class` instance's lock, before its fields.
+pub const MONITOR: u32 = 32;
 
 impl RuntimeFn {
     pub fn symbol(self) -> &'static str {
@@ -602,6 +610,9 @@ impl RuntimeFn {
             RuntimeFn::FiberWait => "dovy_rt_fiber_wait",
             RuntimeFn::FiberJoin => "dovy_rt_fiber_join",
             RuntimeFn::Sleep => "dovy_rt_sleep",
+            RuntimeFn::MonitorEnter => "dovy_rt_monitor_enter",
+            RuntimeFn::MonitorExit => "dovy_rt_monitor_exit",
+            RuntimeFn::MonitorWait => "dovy_rt_monitor_wait",
         }
     }
 
@@ -633,6 +644,7 @@ impl RuntimeFn {
             RuntimeFn::FiberStart => (&[Ptr, Ptr], Some(Ptr)),
             RuntimeFn::FiberWait | RuntimeFn::FiberJoin => (&[Ptr], None),
             RuntimeFn::Sleep => (&[I64], None),
+            RuntimeFn::MonitorEnter | RuntimeFn::MonitorExit | RuntimeFn::MonitorWait => (&[Ptr], None),
         }
     }
 }

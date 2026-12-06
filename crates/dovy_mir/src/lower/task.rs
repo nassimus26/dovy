@@ -123,3 +123,59 @@ impl FnLower<'_, '_> {
         self.term(Terminator::Return);
     }
 }
+
+impl Lower<'_> {
+    /// Whether instances of `ty` have a lock: a `shared class` with `var`
+    /// fields (chapter 11.6).
+    pub(super) fn locked(&self, ty: Ty) -> bool {
+        self.tys.adt_of(ty).is_some_and(|(id, _)| {
+            let def = self.hir.adt(id);
+            def.shared && def.fields.iter().any(|f| f.mutable)
+        })
+    }
+}
+
+impl FnLower<'_, '_> {
+    /// A method of a `shared class` with `var` fields holds the instance's
+    /// lock from its start to every return.
+    pub(super) fn hold_lock(&mut self, adt: dovy_hir::AdtId) {
+        let Some(i) = self.body.locals.iter().position(|l| l.is_self) else { return };
+        let self_ty = self.local_tys[i];
+        if !self.l.locked(self_ty) || self.l.tys.adt_of(self_ty).map(|a| a.0) != Some(adt) {
+            return;
+        }
+        let Some(me) = self.locals[i] else { return };
+        let me = Operand::Copy(Place::local(me, MTy::Ptr));
+        let call = |rt| Statement {
+            kind: Stmt::Call { dest: None, callee: Callee::Runtime(rt), args: vec![me] },
+            loc: self.func.loc,
+        };
+        self.func.blocks[0].stmts.insert(0, call(RuntimeFn::MonitorEnter));
+        for b in &mut self.func.blocks {
+            if b.term == Terminator::Return {
+                let loc = b.term_loc;
+                b.stmts.push(Statement { loc, ..call(RuntimeFn::MonitorExit) });
+            }
+        }
+    }
+
+    /// `waitUntil { condition }`: while the condition is false, give back
+    /// the lock and park until another method of the object returns.
+    pub(super) fn wait_until(&mut self, me: ExprId, cond: ExprId) -> Val {
+        let me = self.expr(me);
+        let me = self.op(me, MTy::Ptr);
+        let f = self.expr(cond);
+        let layout = self.l.fn_layout();
+        let f = self.mem(f, MTy::Agg(layout));
+        let p = self.l.program.ptr_bytes;
+        let (head, wait, done) = (self.new_block(), self.new_block(), self.new_block());
+        self.term_to(Terminator::Goto(head), head);
+        let ok = self.temp(MTy::I8);
+        let args = vec![Operand::Copy(f.field(p, MTy::Ptr))];
+        self.push(Stmt::Call { dest: Some(ok), callee: Callee::Indirect(f.field(0, MTy::Ptr)), args });
+        self.term_to(Terminator::Branch { cond: Operand::Copy(ok), then: done, els: wait }, wait);
+        self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::MonitorWait), args: vec![me] });
+        self.term_to(Terminator::Goto(head), done);
+        Val::None
+    }
+}

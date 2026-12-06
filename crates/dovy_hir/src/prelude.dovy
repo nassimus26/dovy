@@ -451,3 +451,62 @@ pub value Duration(pub nanos: Int)
 
 // Parks the current fiber for `duration`; other fibers run meanwhile.
 pub fun sleep(duration: Duration): Unit = intrinsic()
+
+// A queue between fibers (chapter 11.7). `send` parks while the channel is
+// full; `receive` parks while it is empty, and gives null once it is
+// closed and empty. With a capacity of 0, each `send` waits for a
+// `receive`.
+pub shared class Channel<T>(capacity: Int = 0) {
+    var items: List<T> = []
+    // Items before `head` have been received.
+    var head = 0
+    var sent = 0
+    var received = 0
+    var closed = false
+
+    pub fun send(item: T) {
+        waitUntil { closed or items.count - head < (if capacity > 0 then capacity else 1) }
+        require(not closed, "send on a closed channel")
+        items.add(item)
+        sent += 1
+        if capacity == 0 {
+            let ticket = sent
+            waitUntil { received >= ticket or closed }
+        }
+    }
+
+    // Sends unless the channel is full or closed; whether it sent.
+    pub fun trySend(item: T): Bool {
+        if closed or items.count - head >= (if capacity > 0 then capacity else 0) {
+            return false
+        }
+        items.add(item)
+        sent += 1
+        return true
+    }
+
+    pub fun receive(): T? {
+        waitUntil { items.count > head or closed }
+        return tryReceive()
+    }
+
+    // The next item if one is waiting, without parking.
+    pub fun tryReceive(): T? {
+        if items.count == head {
+            return null
+        }
+        let item = items[head]
+        head += 1
+        received += 1
+        if head >= 32 and head * 2 >= items.count {
+            items = items.drop(head)
+            head = 0
+        }
+        return item
+    }
+
+    // No more sends; the items already sent can still be received.
+    pub fun close() {
+        closed = true
+    }
+}

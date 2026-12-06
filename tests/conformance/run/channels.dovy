@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Channels between fibers, a `shared class` used from several fibers,
+// and a rendezvous channel (chapters 11.6 and 11.7).
+
+shared class Counter {
+    var count = 0
+
+    pub fun increment() {
+        count += 1
+    }
+
+    pub get value: Int = count
+}
+
+fun main() {
+    let hits = Counter()
+    let jobs = Channel<Int>(capacity = 2)
+    let results = Channel<String>(capacity = 10)
+    let producer = async {
+        for i in 1..5 {
+            jobs.send(i)
+            print("sent $i")
+        }
+        jobs.close()
+    }
+    let worker = async {
+        while true {
+            let job = jobs.receive() ?? break
+            hits.increment()
+            results.send("job $job done")
+        }
+        results.close()
+    }
+    while true {
+        let r = results.receive() ?? break
+        print(r)
+    }
+    print(hits.value)
+
+    let rendezvous = Channel<String>()
+    async {
+        rendezvous.send("ping")
+        print("ping was received")
+    }
+    sleep(5ms)
+    print(rendezvous.receive() ?? "none")
+}
