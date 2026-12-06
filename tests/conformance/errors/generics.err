@@ -1,0 +1,40 @@
+error: `==` is not defined for `T`
+  --> generics.dovy:11:21
+   |
+11 | fun same<T>(x: T) = x == x
+   |                     ^^^^^^
+error: expected `A`, found `B`
+  --> generics.dovy:15:37
+   |
+15 | fun first<A, B>(p: Pair<A, B>): A = p.second
+   |                                     ^^^^^^^^
+error: cannot tell which type `T` is in this `Maybe`
+  --> generics.dovy:18:13
+   |
+18 |     let m = Maybe.Nothing
+   |             ^^^^^^^^^^^^^
+   |
+help: write the type, as in `let x: Maybe<Type> = Nothing`
+error: `Pair` takes 2 type arguments, and 1 is given
+  --> generics.dovy:19:12
+   |
+19 |     let p: Pair<Int> = Pair(1, 2)
+   |            ^^^^^^^^^
+error: cannot tell which type `T` is in this call to `make`
+  --> generics.dovy:20:13
+   |
+20 |     let x = make()
+   |             ^^^^^^
+   |
+help: give it: `make<Type>(...)`, or write the type of the result
+error: expected `Int`, found `String`
+  --> generics.dovy:21:30
+   |
+21 |     let y: Maybe<Int> = Just("text")
+   |                              ^^^^^^
+error: `Pair` takes 2 type arguments, and 1 is given
+  --> generics.dovy:22:17
+   |
+22 |     let z = Pair<Int>(1, 2)
+   |                 ^^^^^
+error: could not compile `generics`: 7 errors

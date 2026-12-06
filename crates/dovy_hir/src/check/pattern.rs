@@ -126,7 +126,7 @@ impl BodyCk<'_> {
             ),
             (Some(s), Some(t)) if t != Ty::Error && t != Ty::Never => {
                 let rows: Vec<PatId> = arms.iter().filter(|a| a.guard.is_none()).filter_map(|a| a.pat).collect();
-                if let Some(missing) = crate::exhaust::missing(&self.cx.hir, &self.body, t, &rows) {
+                if let Some(missing) = crate::exhaust::missing(&mut self.cx.hir, &self.body, t, &rows) {
                     let srange = self.range(s);
                     match missing {
                         Some(w) => self.error_help(
@@ -311,7 +311,11 @@ impl BodyCk<'_> {
 
     fn enum_of(&self, ty: Ty) -> Option<AdtId> {
         match ty {
-            Ty::Adt(id) if self.cx.hir.adts[id.0 as usize].kind == AdtKind::Enum => Some(id),
+            t if let Some((id, _)) = self.cx.hir.adt_of(t)
+                && self.cx.hir.adts[id.0 as usize].kind == AdtKind::Enum =>
+            {
+                Some(id)
+            }
             _ => None,
         }
     }
@@ -406,6 +410,8 @@ impl BodyCk<'_> {
             }
             None => (def.name.clone(), def.fields.iter().map(|f| (f.name.clone(), f.ty)).collect(), true),
         };
+        let subst = self.cx.hir.adt_subst(ty);
+        let fields: Vec<(String, Ty)> = fields.into_iter().map(|(n, t)| (n, self.cx.hir.subst(t, &subst))).collect();
         let mut out: Vec<(usize, PatId)> = Vec::new();
         let mut seen_named = false;
         let mut positional = 0;
@@ -494,7 +500,7 @@ impl BodyCk<'_> {
                 match self.cx.items.get(name).copied() {
                     Some(Item::Adt(id)) => {
                         let kind = self.cx.hir.adts[id.0 as usize].kind;
-                        if Ty::Adt(id) != ty {
+                        if self.cx.hir.adt_of(ty).map(|(a, _)| a) != Some(id) {
                             mismatch(self, id, *range);
                             None
                         } else if kind == AdtKind::Value {
@@ -532,7 +538,7 @@ impl BodyCk<'_> {
                     }
                     return None;
                 };
-                if Ty::Adt(id) != ty {
+                if self.cx.hir.adt_of(ty).map(|(a, _)| a) != Some(id) {
                     mismatch(self, id, trange.cover(*vrange));
                     return None;
                 }
