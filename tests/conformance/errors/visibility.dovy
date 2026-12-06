@@ -1,0 +1,36 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Members are private to their type unless marked.
+class Account(id: Int, pub(read) var balance: Int) {
+    var history: Int = 0
+
+    pub fun deposit(amount: Int) {
+        balance += amount
+        log()
+    }
+
+    fun log() {
+        history += 1
+    }
+
+    static fun audit() = 0
+}
+
+pub(read) value Email(raw: String) {
+    pub static fun parse(text: String): Email? = if text.count > 2 then Email(text) else null
+}
+
+fun main() {
+    let a = Account(1, 0)
+    a.deposit(5)
+    print(a.balance)
+    print(a.id)
+    print(a.history)
+    a.log()
+    print(Account.audit())
+    a.balance = 3
+    var e = Email("x@y")
+    var f = Email.parse("a@b") ?? return
+    f.raw = "c"
+}

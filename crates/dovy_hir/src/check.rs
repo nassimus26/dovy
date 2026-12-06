@@ -13,7 +13,9 @@ use dovy_syntax::SyntaxKind::{self, *};
 use dovy_syntax::ast::{self, AstNode, StringPart};
 use dovy_syntax::{SyntaxNode, SyntaxToken, TextRange};
 
-use crate::collect::{Cx, Item, Member, Progress, RetState, Source, child, initializer, name_of, token, written_type};
+use crate::collect::{
+    Cx, Item, Member, Progress, RetState, Source, Vis, child, initializer, name_of, token, written_type,
+};
 use crate::{
     AdtId, AdtKind, BinOp, Body, Builtin, Expr, ExprId, ExprKind, FuncId, FuncKind, IntTy, InterpPart, Lit, LocalDef,
     LocalId, Logic, ParamId, Span, Stmt, TraitId, TraitRef, Ty, UnOp,
@@ -991,6 +993,16 @@ impl<'a> BodyCk<'a> {
                 let Some((adt, _)) = self.cx.hir.adt_of(self.ty(base)) else { return Ok(()) };
                 let def = &self.cx.hir.adts[adt.0 as usize];
                 let field = &def.fields[index];
+                let inside = self.self_adt == Some(adt);
+                if !inside && self.cx.member_vis[adt.0 as usize].get(&field.name) == Some(&Vis::PubRead) {
+                    return Err((
+                        format!("`{}` is `pub(read)`, so only `{}` can assign it", field.name, def.name),
+                        None,
+                    ));
+                }
+                if !inside && self.cx.read_only.contains(&adt) {
+                    return Err((format!("`{}` is `pub(read)`, so only `{}` can change it", def.name, def.name), None));
+                }
                 match def.kind {
                     AdtKind::Class if field.mutable => Ok(()),
                     AdtKind::Class => Err((
@@ -1500,7 +1512,7 @@ impl<'a> BodyCk<'a> {
         if let Some((adt, v)) = self.expected_variant(expect, &name) {
             return self.variant_value(adt, v, range, expect);
         }
-        match self.cx.items.get(&name).copied() {
+        match self.cx.item(self.file, &name, range) {
             Some(Item::Variant(adt, v)) => self.variant_value(adt, v, range, expect),
             Some(Item::Const(f)) => {
                 let ty = self.ret_of(f, range);
@@ -2303,7 +2315,7 @@ impl<'a> BodyCk<'a> {
                 if let Some((adt, v)) = self.expected_variant(expect, &name) {
                     return self.variant_call(adt, v, &args, range, expect);
                 }
-                match self.cx.items.get(&name).copied() {
+                match self.cx.item(self.file, &name, name_range) {
                     Some(Item::Variant(adt, v)) => self.variant_call(adt, v, &args, range, expect),
                     Some(Item::Func(f)) => self.finish_call(f, None, &args, range, expect),
                     Some(Item::Adt(id)) if self.cx.hir.adts[id.0 as usize].kind == AdtKind::Enum => {
@@ -2311,6 +2323,13 @@ impl<'a> BodyCk<'a> {
                         self.error_expr(range)
                     }
                     Some(Item::Adt(id)) => {
+                        if self.cx.read_only.contains(&id) && self.self_adt != Some(id) {
+                            self.error_help(
+                                name_range,
+                                format!("`{name}` is `pub(read)`, so only `{name}` itself can make one"),
+                                "use one of its static functions",
+                            );
+                        }
                         let ctor = self.cx.hir.adts[id.0 as usize].ctor;
                         self.finish_call(ctor, None, &args, range, expect)
                     }
@@ -2349,8 +2368,12 @@ impl<'a> BodyCk<'a> {
         let name_range = name_node.text_range();
         if let Some(adt) = self.static_base(&base) {
             let adt_name = self.cx.hir.adts[adt.0 as usize].name.clone();
+            self.cx.item(self.file, &adt_name, base.text_range());
             return match self.cx.members[adt.0 as usize].get(&name).copied() {
-                Some(Member::Static(f)) => self.finish_call(f, None, args, range, expect),
+                Some(Member::Static(f)) => {
+                    self.check_vis(adt, &name, name_range);
+                    self.finish_call(f, None, args, range, expect)
+                }
                 Some(Member::Variant(v)) => self.variant_call(adt, v, args, range, expect),
                 Some(_) => {
                     self.error_help(
@@ -2389,6 +2412,7 @@ impl<'a> BodyCk<'a> {
             t if let Some((adt, _)) = self.cx.hir.adt_of(t) => {
                 match self.cx.members[adt.0 as usize].get(&name).copied() {
                     Some(Member::Method(f)) => {
+                        self.check_vis(adt, &name, name_range);
                         if matches!(self.cx.hir.funcs[f.0 as usize].kind, FuncKind::Method { mutates: true, .. })
                             && let Err((msg, help)) = self.assignable(recv)
                         {
@@ -2551,6 +2575,24 @@ impl<'a> BodyCk<'a> {
             format!("`{name}` is a variant of `{adt_name}`, not a member of each one"),
             format!("write `{adt_name}.{name}`, or test for it with `match`"),
         );
+    }
+
+    /// Report a member used outside its type when its visibility keeps it
+    /// inside.
+    fn check_vis(&mut self, adt: AdtId, name: &str, range: TextRange) {
+        if self.self_adt == Some(adt) {
+            return;
+        }
+        let Some(v) = self.cx.member_vis[adt.0 as usize].get(name).copied() else { return };
+        if matches!(v, Vis::Private | Vis::Protected) {
+            let adt_name = self.cx.hir.adts[adt.0 as usize].name.clone();
+            let what = if v == Vis::Private { "private to" } else { "protected in" };
+            self.error_help(
+                range,
+                format!("`{name}` is {what} `{adt_name}`"),
+                format!("mark it `pub` or `internal` to use it outside `{adt_name}`"),
+            );
+        }
     }
 
     fn unknown_member(&mut self, adt: AdtId, name: &str, range: TextRange) {
@@ -2895,11 +2937,15 @@ impl<'a> BodyCk<'a> {
             t if let Some((adt, _)) = self.cx.hir.adt_of(t) => {
                 match self.cx.members[adt.0 as usize].get(&name).copied() {
                     Some(Member::Field(index)) => {
+                        self.check_vis(adt, &name, name_range);
                         let raw = self.field_ty(adt, index);
                         let ty = self.member_ty(bt, raw);
                         self.alloc(ExprKind::Field { base, index }, ty, range)
                     }
-                    Some(Member::Getter(f)) => self.finish_call(f, Some(base), &[], range, Expect::Infer),
+                    Some(Member::Getter(f)) => {
+                        self.check_vis(adt, &name, name_range);
+                        self.finish_call(f, Some(base), &[], range, Expect::Infer)
+                    }
                     Some(Member::Method(_) | Member::Static(_)) => {
                         self.error_help(
                             name_range,

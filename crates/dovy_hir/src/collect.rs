@@ -92,6 +92,15 @@ pub(crate) struct Cx {
     pub diags: Vec<Diagnostic>,
     pub items: HashMap<String, Item>,
     pub members: Vec<HashMap<String, Member>>,
+    /// Per type, its members that are restricted ([`Vis::Private`],
+    /// [`Vis::Protected`] or [`Vis::PubRead`]). Members absent are as
+    /// visible as their type.
+    pub member_vis: Vec<HashMap<String, Vis>>,
+    /// Top-level declarations without a modifier, with their file.
+    pub private_items: HashMap<String, usize>,
+    /// Types declared `pub(read)`: only the type itself constructs them or
+    /// changes their fields.
+    pub read_only: std::collections::HashSet<AdtId>,
     pub sources: Vec<Source>,
     pub ret_state: Vec<RetState>,
     pub checked: Vec<Progress>,
@@ -108,6 +117,27 @@ pub(crate) struct Cx {
 impl Cx {
     pub fn error(&mut self, file: usize, range: TextRange, message: impl Into<String>, help: Option<String>) {
         self.diags.push(Diagnostic { file, range, message: message.into(), help });
+    }
+
+    /// A top-level declaration named in `file`, reporting it when it is
+    /// private to another file.
+    pub fn item(&mut self, file: usize, name: &str, range: TextRange) -> Option<Item> {
+        let item = self.items.get(name).copied()?;
+        let owner = match item {
+            Item::Variant(adt, _) => self.hir.adts[adt.0 as usize].name.clone(),
+            _ => name.to_string(),
+        };
+        if let Some(&f) = self.private_items.get(&owner)
+            && f != file
+        {
+            self.error(
+                file,
+                range,
+                format!("`{owner}` is private to the file that declares it"),
+                Some("mark it `internal` to use it in the whole package, or `pub` to export it".to_string()),
+            );
+        }
+        Some(item)
     }
 
     pub fn not_yet(&mut self, file: usize, range: TextRange, what: &str) {
@@ -159,7 +189,7 @@ impl Cx {
                 if let Some(ty) = Ty::primitive(&name) {
                     return plain(self, ty);
                 }
-                match self.items.get(&name) {
+                match self.item(file, &name, node.text_range()).as_ref() {
                     Some(Item::Adt(id)) => {
                         let id = *id;
                         let generics = self.hir.adts[id.0 as usize].generics.clone();
@@ -315,7 +345,7 @@ impl Cx {
             return None;
         }
         let name = names[0].text().to_string();
-        let id = match self.items.get(&name).copied() {
+        let id = match self.item(file, &name, range) {
             Some(Item::Trait(id)) => id,
             Some(Item::Adt(_)) => {
                 let kind = self.hir.adts.iter().find(|a| a.name == name).map(|a| a.kind);
@@ -435,6 +465,32 @@ pub(crate) fn initializer(node: &SyntaxNode) -> Option<SyntaxNode> {
     None
 }
 
+/// A visibility as written ([chapter 6](spec/06-visibility.md)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Vis {
+    /// No modifier: the enclosing type, or the file.
+    Private,
+    Internal,
+    Protected,
+    Pub,
+    /// `pub(read)`: readable everywhere, changed only inside its type.
+    PubRead,
+}
+
+/// The visibility written on a declaration.
+pub(crate) fn vis_of(node: &SyntaxNode) -> Vis {
+    let Some(v) = child(node, VISIBILITY) else { return Vis::Private };
+    let toks: Vec<SyntaxKind> =
+        v.children_with_tokens().filter_map(|e| e.into_token()).map(|t| t.kind()).filter(|k| !k.is_trivia()).collect();
+    match toks.first() {
+        Some(PUB_KW) if toks.len() > 1 => Vis::PubRead,
+        Some(PUB_KW) => Vis::Pub,
+        Some(INTERNAL_KW) => Vis::Internal,
+        Some(PROTECTED_KW) => Vis::Protected,
+        _ => Vis::Private,
+    }
+}
+
 fn modifiers(node: &SyntaxNode) -> Vec<SyntaxToken> {
     child(node, MODIFIERS)
         .map(|m| m.children_with_tokens().filter_map(|e| e.into_token()).filter(|t| !t.kind().is_trivia()).collect())
@@ -473,6 +529,9 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
         diags: Vec::new(),
         items: HashMap::new(),
         members: Vec::new(),
+        member_vis: Vec::new(),
+        private_items: HashMap::new(),
+        read_only: Default::default(),
         sources: Vec::new(),
         ret_state: Vec::new(),
         checked: Vec::new(),
@@ -487,6 +546,16 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
     }
 
     builtin_result(&mut cx);
+    for (file, parse) in prelude_first(files) {
+        for decl in parse.tree().decls() {
+            if let Some((name, _)) = name_of(&decl)
+                && vis_of(&decl) == Vis::Private
+                && decl.kind() != IMPORT
+            {
+                cx.private_items.insert(name, file);
+            }
+        }
+    }
 
     // Traits and types first, so that signatures can name ones declared
     // later.
@@ -542,6 +611,10 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
                 impls: Vec::new(),
             });
             cx.members.push(HashMap::new());
+            cx.member_vis.push(HashMap::new());
+            if vis_of(&decl) == Vis::PubRead {
+                cx.read_only.insert(id);
+            }
             cx.items.insert(name, Item::Adt(id));
             adts.push(AdtSyntax { id, file, node: decl });
         }
@@ -659,6 +732,7 @@ fn builtin_result(cx: &mut Cx) {
     });
     cx.hir.result = Some(id);
     cx.members.push(HashMap::from([("Ok".to_string(), Member::Variant(0)), ("Err".to_string(), Member::Variant(1))]));
+    cx.member_vis.push(HashMap::new());
     cx.items.insert("Result".into(), Item::Adt(id));
     cx.items.insert("Ok".into(), Item::Variant(id, 0));
     cx.items.insert("Err".into(), Item::Variant(id, 1));
@@ -862,6 +936,14 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
     let mut fields = Vec::new();
     let mut params = Vec::new();
     let mut names: HashMap<String, Member> = HashMap::new();
+    // Restricted members: a value's header fields take its visibility.
+    let mut vis: HashMap<String, Vis> = HashMap::new();
+    let restrict = |vis: &mut HashMap<String, Vis>, name: &str, n: &SyntaxNode| {
+        let v = vis_of(n);
+        if matches!(v, Vis::Private | Vis::Protected | Vis::PubRead) {
+            vis.insert(name.to_string(), v);
+        }
+    };
     if let Some(header) = child(node, HEADER) {
         for f in header.children().filter(|n| n.kind() == FIELD) {
             reject_annotations(cx, file, &f);
@@ -887,8 +969,16 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                 continue;
             }
             let default = initializer(&f).map(|expr| add_default(cx, file, &adt_name, &fname, ty, expr));
+            if kind == AdtKind::Class {
+                restrict(&mut vis, &fname, &f);
+            }
             names.insert(fname.clone(), Member::Field(fields.len()));
-            fields.push(FieldDef { name: fname.clone(), ty, mutable: kind == AdtKind::Value || var.is_some(), weak: false });
+            fields.push(FieldDef {
+                name: fname.clone(),
+                ty,
+                mutable: kind == AdtKind::Value || var.is_some(),
+                weak: false,
+            });
             params.push(Param { name: fname, ty, default });
         }
     } else if kind == AdtKind::Value {
@@ -976,6 +1066,7 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                     }
                     let full = format!("{adt_name}.{mname}");
                     if let Some(fid) = fun_signature(cx, file, &m, full, fkind, Some(id), false) {
+                        restrict(&mut vis, &mname, &m);
                         names.insert(mname, if is_static { Member::Static(fid) } else { Member::Method(fid) });
                         methods.push(fid);
                     }
@@ -994,6 +1085,7 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                     }
                     let kind = FuncKind::Method { adt: id, mutates: false };
                     let fid = property_signature(cx, file, &m, &adt_name, kind, Some(id), false);
+                    restrict(&mut vis, &pname, &m);
                     names.insert(pname, Member::Getter(fid));
                 }
                 BODY_FIELD if kind == AdtKind::Enum => {
@@ -1040,6 +1132,7 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                             Some(format!("declare it `weak var {fname}: Type?`, with a class for `Type`")),
                         );
                     }
+                    restrict(&mut vis, &fname, &m);
                     names.insert(fname.clone(), Member::Field(fields.len()));
                     fields.push(FieldDef { name: fname, ty, mutable, weak });
                 }
@@ -1052,6 +1145,13 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
 
     cx.hir.adts[id.0 as usize].fields = fields;
     let impls = adt_impls(cx, id, file, node, &mut names, &overrides);
+    // Implementing a trait member keeps the trait's visibility.
+    for i in &impls {
+        for m in &cx.hir.traits[i.trait_ref.trait_.0 as usize].members {
+            vis.remove(&m.name);
+        }
+    }
+    cx.member_vis[id.0 as usize] = vis;
     cx.hir.adts[id.0 as usize].impls = impls;
 
     if kind == AdtKind::Enum {

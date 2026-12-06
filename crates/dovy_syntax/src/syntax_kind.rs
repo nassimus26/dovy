@@ -90,7 +90,7 @@ syntax_kinds! {
         FALSE_KW = "false", FOR_KW = "for", FUN_KW = "fun", IF_KW = "if",
         IMPORT_KW = "import", IN_KW = "in", INOUT_KW = "inout", IS_KW = "is",
         LET_KW = "let", MATCH_KW = "match", MUT_KW = "mut", NOT_KW = "not",
-        NULL_KW = "null", OR_KW = "or", OVERRIDE_KW = "override", PRIVATE_KW = "private",
+        NULL_KW = "null", OR_KW = "or", OVERRIDE_KW = "override", INTERNAL_KW = "internal",
         PROTECTED_KW = "protected", PUB_KW = "pub", RETURN_KW = "return", SELF_KW = "self",
         SELF_TYPE_KW = "Self", STATIC_KW = "static", SUPER_KW = "super", THEN_KW = "then",
         TRAIT_KW = "trait", TRUE_KW = "true", UNSAFE_KW = "unsafe", VAR_KW = "var",

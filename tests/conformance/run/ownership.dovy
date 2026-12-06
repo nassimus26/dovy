@@ -5,7 +5,7 @@
 // end (the suite runs with DOVY_CHECK_LEAKS), along every way out of a
 // block: its end, return, break, continue and `?`.
 
-class Box(var label: String)
+class Box(pub var label: String)
 
 value Pair(a: String, b: String)
 
@@ -82,7 +82,7 @@ fun paths() {
     print(s)
 }
 
-class Holder(var text: String, var other: Holder?)
+class Holder(pub var text: String, pub var other: Holder?)
 
 fun replace(h: Holder, s: String): String {
     h.text = "new " + s

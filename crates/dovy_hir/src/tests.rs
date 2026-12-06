@@ -35,23 +35,61 @@ fn inferred_result_types() {
 }
 
 #[test]
+fn members_are_private_unless_marked() {
+    let src = r#"
+class Account(id: Int, pub(read) var balance: Int) {
+    var log: Int = 0
+    pub fun deposit(n: Int) {
+        balance += n
+        note()
+    }
+    fun note() { log += 1 }
+}
+pub(read) value Email(raw: String) {
+    pub static fun of(s: String) = Email(s)
+}
+fun main() {
+    let a = Account(1, 0)
+    a.deposit(1)
+    print(a.balance)
+    a.balance = 2
+    a.note()
+    print(a.id)
+    var e = Email.of("x")
+    e.raw = "y"
+    let f = Email("z")
+}
+"#;
+    assert_eq!(
+        errors(src),
+        [
+            "`balance` is `pub(read)`, so only `Account` can assign it",
+            "`note` is private to `Account`",
+            "`id` is private to `Account`",
+            "`Email` is `pub(read)`, so only `Email` can change it",
+            "`Email` is `pub(read)`, so only `Email` itself can make one",
+        ]
+    );
+}
+
+#[test]
 fn values_and_classes() {
     ok(r#"
 value Point(x: f64, y: f64) {
-    get length2 = x * x + y * y
-    mut fun scale(k: f64) {
+    pub get length2 = x * x + y * y
+    pub mut fun scale(k: f64) {
         x *= k
         y *= k
     }
-    static fun origin() = Point(0, 0)
+    pub static fun origin() = Point(0, 0)
 }
 
-class Account(id: Int, var balance: Int) {
+class Account(id: Int, pub var balance: Int) {
     let opened = "today"
     init {
         require(balance >= 0, "negative balance")
     }
-    fun deposit(amount: Int) {
+    pub fun deposit(amount: Int) {
         balance += amount
     }
 }
@@ -73,10 +111,10 @@ fun main() {
 fn mutability_rules() {
     let src = r#"
 value Point(x: f64, y: f64) {
-    mut fun reset() { x = 0 }
+    pub mut fun reset() { x = 0 }
     fun bad() { y = 1 }
 }
-class C(id: Int)
+class C(pub id: Int)
 fun main() {
     let p = Point(1, 2)
     p.x = 3
@@ -127,7 +165,7 @@ enum Shape {
     Rect(width: f64, height: f64)
     Empty
 
-    get area = match self {
+    pub get area = match self {
         Circle(r)  -> 3.14 * r * r
         Rect(w, h) -> w * h
         Empty      -> 0.0
@@ -193,7 +231,7 @@ fn match_errors() {
 #[test]
 fn nullable_types() {
     ok(r#"
-class User(name: String)
+class User(pub name: String)
 fun find(id: Int): User? = if id == 1 then User("ada") else null
 fun greet(name: String?) {
     if name == null then return
@@ -247,18 +285,18 @@ fun main() {
 fn generics() {
     ok(r#"
 value Pair<A, B>(first: A, second: B) {
-    fun swap(): Pair<B, A> = Pair(second, first)
-    fun withFirst<C>(c: C): Pair<C, B> = Pair(c, second)
+    pub fun swap(): Pair<B, A> = Pair(second, first)
+    pub fun withFirst<C>(c: C): Pair<C, B> = Pair(c, second)
 }
 enum Option<T> {
     Some(value: T)
     None
-    fun orElse(other: T): T = match self {
+    pub fun orElse(other: T): T = match self {
         Some(v) -> v
         None -> other
     }
 }
-class Box<T>(var item: T)
+class Box<T>(pub var item: T)
 fun identity<T>(x: T): T = x
 fun firstOf<A, B>(p: Pair<A, B>): A = p.first
 fun main() {

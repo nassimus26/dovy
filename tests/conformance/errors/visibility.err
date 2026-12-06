@@ -1,0 +1,46 @@
+error: `id` is private to `Account`
+  --> visibility.dovy:28:13
+   |
+28 |     print(a.id)
+   |             ^^
+   |
+help: mark it `pub` or `internal` to use it outside `Account`
+error: `history` is private to `Account`
+  --> visibility.dovy:29:13
+   |
+29 |     print(a.history)
+   |             ^^^^^^^
+   |
+help: mark it `pub` or `internal` to use it outside `Account`
+error: `log` is private to `Account`
+  --> visibility.dovy:30:7
+   |
+30 |     a.log()
+   |       ^^^
+   |
+help: mark it `pub` or `internal` to use it outside `Account`
+error: `audit` is private to `Account`
+  --> visibility.dovy:31:19
+   |
+31 |     print(Account.audit())
+   |                   ^^^^^
+   |
+help: mark it `pub` or `internal` to use it outside `Account`
+error: `balance` is `pub(read)`, so only `Account` can assign it
+  --> visibility.dovy:32:5
+   |
+32 |     a.balance = 3
+   |     ^^^^^^^^^
+error: `Email` is `pub(read)`, so only `Email` itself can make one
+  --> visibility.dovy:33:13
+   |
+33 |     var e = Email("x@y")
+   |             ^^^^^
+   |
+help: use one of its static functions
+error: `Email` is `pub(read)`, so only `Email` can change it
+  --> visibility.dovy:35:5
+   |
+35 |     f.raw = "c"
+   |     ^^^^^
+error: could not compile `visibility`: 7 errors

@@ -3,14 +3,14 @@
 
 // A class may hold a reference to its own type, directly or through an enum.
 
-class Node(value: Int, next: Node?)
+class Node(pub value: Int, pub next: Node?)
 
 enum Tree {
     Leaf(value: Int)
     Branch(left: Holder, right: Holder)
 }
 
-class Holder(tree: Tree)
+class Holder(pub tree: Tree)
 
 fun sum(n: Node?): Int = if n == null { 0 } else { n.value + sum(n.next) }
 

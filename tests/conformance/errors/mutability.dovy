@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 value Point(x: f64, y: f64) {
-    mut fun reset() {
+    pub mut fun reset() {
         x = 0
     }
     fun move() {
@@ -10,7 +10,7 @@ value Point(x: f64, y: f64) {
     }
 }
 
-class Account(id: Int)
+class Account(pub id: Int)
 
 fun main() {
     let p = Point(1, 2)

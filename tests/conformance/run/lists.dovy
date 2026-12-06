@@ -4,7 +4,7 @@
 // Lists (chapter 28.3): literals, indexing, growth, copy on write, and
 // iteration over the list as it was when the loop started.
 
-class Bag(var items: List<String>)
+class Bag(pub var items: List<String>)
 
 value Named(name: String, tags: List<String>)
 

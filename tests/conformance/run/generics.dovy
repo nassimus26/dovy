@@ -3,8 +3,8 @@
 
 // Generic functions and types are compiled once per list of type arguments.
 value Pair<A, B>(first: A, second: B) {
-    fun swap(): Pair<B, A> = Pair(second, first)
-    fun withFirst<C>(c: C): Pair<C, B> = Pair(c, second)
+    pub fun swap(): Pair<B, A> = Pair(second, first)
+    pub fun withFirst<C>(c: C): Pair<C, B> = Pair(c, second)
 }
 
 enum Tree<T> {
@@ -12,15 +12,15 @@ enum Tree<T> {
     Node(label: String, left: T, right: T)
     Empty
 
-    fun size(): Int = match self {
+    pub fun size(): Int = match self {
         Leaf(_)       -> 1
         Node(_, _, _) -> 2
         Empty         -> 0
     }
 }
 
-class Cell<T>(var item: T) {
-    fun replace(next: T): T {
+class Cell<T>(pub var item: T) {
+    pub fun replace(next: T): T {
         let old = item
         item = next
         return old
