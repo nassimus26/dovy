@@ -1447,6 +1447,59 @@ impl<'a> BodyCk<'a> {
         self.alloc(ExprKind::ForRange { var, start, end, inclusive, body }, Ty::Unit, node.text_range())
     }
 
+    /// `for x in source` over anything with `iterator()`, whose result has
+    /// `next(): T?`: `var it = source.iterator()`, then
+    /// `while true { let x = it.next() ?? break ... }`.
+    fn for_iterator(
+        &mut self,
+        node: &SyntaxNode,
+        name: Option<String>,
+        source: ExprId,
+        parts: &[SyntaxNode],
+    ) -> ExprId {
+        let range = node.text_range();
+        let iter = self.method_of(source, "iterator", range, &[], range, Expect::Infer);
+        let it_ty = self.ty(iter);
+        self.scopes.push(Vec::new());
+        let it = self.add_local("<iterator>".into(), it_ty, true, false);
+        let it_ref = self.alloc(ExprKind::Local(it), it_ty, range);
+        let next = self.method_of(it_ref, "next", range, &[], range, Expect::Infer);
+        let next_ty = self.ty(next);
+        let elem = match self.cx.hir.inner(next_ty) {
+            Some(t) => t,
+            None if next_ty == Ty::Error => Ty::Error,
+            None => {
+                let shown = self.show(next_ty);
+                self.error(
+                    range,
+                    format!(
+                        "`next()` of the iterator gives `{shown}`, and `for` needs a nullable type: null ends the loop"
+                    ),
+                );
+                Ty::Error
+            }
+        };
+        let var = match name {
+            Some(n) => self.add_local(n, elem, false, false),
+            None => self.temp(elem),
+        };
+        let stop = self.alloc(ExprKind::Break, Ty::Never, range);
+        let value = self.alloc(ExprKind::Elvis { value: next, default: stop }, elem, range);
+        self.loops.push(Loop { has_break: false });
+        let body = match parts.iter().find(|n| n.kind() == BLOCK) {
+            Some(b) => self.block(b, Expect::Discard),
+            None => self.error_expr(range),
+        };
+        self.loops.pop();
+        self.scopes.pop();
+        let step = vec![Stmt::Let { local: var, init: Some(value) }, Stmt::Expr(body)];
+        let step = self.alloc(ExprKind::Block { stmts: step, tail: None }, Ty::Unit, range);
+        let yes = self.alloc(ExprKind::Lit(Lit::Bool(true)), Ty::Bool, range);
+        let looped = self.alloc(ExprKind::While { cond: yes, body: step }, Ty::Unit, range);
+        let stmts = vec![Stmt::Let { local: it, init: Some(iter) }];
+        self.alloc(ExprKind::Block { stmts, tail: Some(looped) }, Ty::Unit, range)
+    }
+
     /// `for x in list`.
     fn for_each(&mut self, node: &SyntaxNode, name: Option<String>, head: &SyntaxNode, parts: &[SyntaxNode]) -> ExprId {
         let list = self.expr(head, Expect::Infer);
@@ -1454,9 +1507,16 @@ impl<'a> BodyCk<'a> {
         let elem = match self.cx.hir.adt_of(lt) {
             Some((a, args)) if Some(a) == self.cx.hir.list => args[0],
             _ if lt == Ty::Error => Ty::Error,
+            Some((a, _)) if self.cx.members[a.0 as usize].contains_key("iterator") => {
+                return self.for_iterator(node, name, list, parts);
+            }
             _ => {
                 let t = self.show(lt);
-                self.not_yet(head.text_range(), &format!("`for` over `{t}`; this build iterates ranges and lists"));
+                self.error_help(
+                    head.text_range(),
+                    format!("`for` goes over a range, a list, or something with an `iterator()`, and this is a `{t}`"),
+                    "give the type `fun iterator()` returning something with `mut fun next(): T?`",
+                );
                 return self.error_expr(node.text_range());
             }
         };
