@@ -153,6 +153,68 @@ fn search(hir: &mut Hir, rows: Vec<Vec<P>>, tys: &[Ty]) -> Option<Vec<W>> {
     None
 }
 
+/// Whether the arm `pat` can match a value that none of `rows`, the
+/// unguarded arms before it, matches. An arm that cannot is an error
+/// (chapter 8.2).
+pub(crate) fn reachable(hir: &mut Hir, body: &Body, ty: Ty, rows: &[PatId], pat: PatId) -> bool {
+    let rows: Vec<Vec<P>> = rows.iter().map(|p| vec![reduce(hir, body, *p)]).collect();
+    useful(hir, rows, vec![reduce(hir, body, pat)], &[ty])
+}
+
+fn useful(hir: &mut Hir, rows: Vec<Vec<P>>, q: Vec<P>, tys: &[Ty]) -> bool {
+    let Some((&ty, rest_tys)) = tys.split_first() else {
+        return rows.is_empty();
+    };
+    if let P::Or(alts) = &q[0] {
+        return alts.clone().into_iter().any(|a| {
+            let mut q = q.clone();
+            q[0] = a;
+            useful(hir, rows.clone(), q, tys)
+        });
+    }
+    let rows = expand(rows);
+    let tail = |r: &Vec<P>| r[1..].to_vec();
+    let default: Vec<Vec<P>> = rows.iter().filter(|r| matches!(r[0], P::Wild)).map(tail).collect();
+    if matches!(ty, Ty::Error | Ty::Never) {
+        return useful(hir, rows.iter().map(tail).collect(), q[1..].to_vec(), rest_tys);
+    }
+    let cs = ctors(hir, ty);
+    let specialize = |rows: &[Vec<P>], c: usize, arity: usize| -> Vec<Vec<P>> {
+        rows.iter()
+            .filter_map(|r| {
+                let head: Vec<P> = match &r[0] {
+                    P::Ctor(i, subs) if *i == c => subs.clone(),
+                    P::Wild => vec![P::Wild; arity],
+                    _ => return None,
+                };
+                Some(head.into_iter().chain(r[1..].iter().cloned()).collect())
+            })
+            .collect()
+    };
+    match (&q[0], cs) {
+        (P::Ctor(c, subs), Some(cs)) => {
+            let (c, arity) = (*c, cs[*c].len());
+            let spec = specialize(&rows, c, arity);
+            let q: Vec<P> = subs.iter().cloned().chain(q[1..].iter().cloned()).collect();
+            let sub_tys: Vec<Ty> = cs[c].iter().copied().chain(rest_tys.iter().copied()).collect();
+            useful(hir, spec, q, &sub_tys)
+        }
+        (P::Wild, Some(cs))
+            if (0..cs.len()).all(|c| rows.iter().any(|r| matches!(&r[0], P::Ctor(i, _) if *i == c))) =>
+        {
+            (0..cs.len()).any(|c| {
+                let spec = specialize(&rows, c, cs[c].len());
+                let q: Vec<P> = vec![P::Wild; cs[c].len()].into_iter().chain(q[1..].iter().cloned()).collect();
+                let sub_tys: Vec<Ty> = cs[c].iter().copied().chain(rest_tys.iter().copied()).collect();
+                useful(hir, spec, q, &sub_tys)
+            })
+        }
+        // A literal, or a wildcard over constructors some row leaves out:
+        // only the wildcard rows can cover it.
+        _ => useful(hir, default, q[1..].to_vec(), rest_tys),
+    }
+}
+
 fn prepend(head: W, mut rest: Vec<W>) -> Vec<W> {
     rest.insert(0, head);
     rest
