@@ -142,6 +142,17 @@ static mut SLEEPING: usize = 0;
 static mut TIMERS: usize = 0;
 /// The number of the next timeout.
 static mut NEXT_TIMER: u64 = 1;
+/// Blocking calls queued for, or running on, the I/O threads.
+static mut IO_PENDING: usize = 0;
+/// The queue of blocking calls, oldest first.
+static mut IO_HEAD: *mut Job = null_mut();
+static mut IO_TAIL: *mut Job = null_mut();
+/// I/O threads started, and those waiting for a call.
+static mut IO_THREADS: usize = 0;
+static mut IO_IDLE: usize = 0;
+static mut IO_COND: *mut u8 = null_mut();
+/// The most I/O threads: past it, calls wait in the queue.
+const IO_MAX: usize = 64;
 
 /// Set up the main thread as the first worker. Called before `main`.
 pub fn init() {
@@ -171,6 +182,7 @@ pub fn init() {
         WORKERS = workers;
         COUNT = n;
         LOCK = sys::lock_new();
+        IO_COND = sys::cond_new();
         TLS = sys::tls_new();
         sys::tls_set(TLS, workers.cast());
     }
@@ -378,7 +390,7 @@ fn park_locked() {
                 continue;
             }
             RUNNING -= 1;
-            if RUNNING == 0 && SLEEPING == 0 && TIMERS == 0 {
+            if RUNNING == 0 && SLEEPING == 0 && TIMERS == 0 && IO_PENDING == 0 {
                 unlock();
                 crate::fail_plain(b"deadlock: every fiber is waiting, and nothing can wake one");
             }
@@ -1083,3 +1095,74 @@ mod arch {
 }
 
 use arch::{FIBER_SLOT, FRAME_WORDS, RETURN_SLOT, stack_limits, start, switch};
+
+/// A blocking call made from a fiber: it lives on the fiber's stack while
+/// the fiber is parked.
+struct Job {
+    run: fn(*mut u8),
+    arg: *mut u8,
+    fiber: *mut Fiber,
+    next: *mut Job,
+}
+
+/// Run a blocking call, such as a read from the console or a file, on an
+/// I/O thread, parking the fiber meanwhile so that its worker runs other
+/// fibers (chapter 11.1). The call is not cancellable: it runs to its end.
+pub fn offload(run: fn(*mut u8), arg: *mut u8) {
+    let me = current();
+    let mut job = Job { run, arg, fiber: me, next: null_mut() };
+    lock();
+    // SAFETY: `LOCK` is held; `job` outlives the park, as the fiber resumes
+    // only once an I/O thread is done with it.
+    unsafe {
+        let j = &raw mut job;
+        if IO_TAIL.is_null() {
+            IO_HEAD = j;
+        } else {
+            (*IO_TAIL).next = j;
+        }
+        IO_TAIL = j;
+        IO_PENDING += 1;
+        if IO_IDLE > 0 {
+            sys::cond_signal(IO_COND);
+        } else if IO_THREADS < IO_MAX && sys::thread_spawn(io_main, null_mut()) {
+            IO_THREADS += 1;
+        } else if IO_THREADS == 0 {
+            // No thread at all: run it here, blocking the worker.
+            IO_HEAD = null_mut();
+            IO_TAIL = null_mut();
+            IO_PENDING -= 1;
+            unlock();
+            run(arg);
+            return;
+        }
+    }
+    park_locked();
+}
+
+/// An I/O thread: it runs queued blocking calls and wakes their fibers.
+fn io_main(_: *mut u8) {
+    lock();
+    // SAFETY: the queue and counts change only with `LOCK` held.
+    unsafe {
+        loop {
+            let j = IO_HEAD;
+            if j.is_null() {
+                IO_IDLE += 1;
+                sys::cond_wait(IO_COND, LOCK, None);
+                IO_IDLE -= 1;
+                continue;
+            }
+            IO_HEAD = (*j).next;
+            if IO_HEAD.is_null() {
+                IO_TAIL = null_mut();
+            }
+            let (run, arg, fiber) = ((*j).run, (*j).arg, (*j).fiber);
+            unlock();
+            run(arg);
+            lock();
+            IO_PENDING -= 1;
+            make_ready(fiber);
+        }
+    }
+}

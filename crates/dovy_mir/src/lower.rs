@@ -723,6 +723,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 FuncKind::Free if def.name == "sleep" => f.sleep_intrinsic(),
                 FuncKind::Free if def.name == "runCaught" => f.run_caught_intrinsic(),
                 FuncKind::Free if def.name == "raise" => f.raise_intrinsic(),
+                FuncKind::Free if def.name == "readLine" => f.read_line_intrinsic(),
                 FuncKind::Free if let Some(rt) = unwind::runtime_intrinsic(&def.name) => f.call_intrinsic(rt),
                 FuncKind::Method { adt, .. } if Some(adt) == f.l.hir.failure => f.failure_intrinsic(&def.name),
                 _ => f.intrinsic(&def.name),

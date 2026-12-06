@@ -452,6 +452,10 @@ pub value Duration(pub nanos: Int)
 // Parks the current fiber for `duration`; other fibers run meanwhile.
 pub fun sleep(duration: Duration): Unit = intrinsic()
 
+// The next line of the standard input, without its line ending, or null
+// at its end. Only the calling fiber waits for the input.
+pub fun readLine(): String? = intrinsic()
+
 // A failure caught by `catchFailure` (chapter 9.6): its message, and the
 // stack trace where it happened. Only the runtime makes one.
 pub(read) class Failure() : Error {

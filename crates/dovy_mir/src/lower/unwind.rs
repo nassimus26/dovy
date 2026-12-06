@@ -119,6 +119,18 @@ impl FnLower<'_, '_> {
         self.term(Terminator::Return);
     }
 
+    /// The prelude's `readLine(): String?`: the runtime writes the line
+    /// into the payload and says whether there is one.
+    pub(super) fn read_line_intrinsic(&mut self) {
+        let ret = self.func.ret_local.expect("`readLine` returns a `String?`");
+        let place = Place::local(ret, self.func.locals[ret.0 as usize]);
+        let payload = self.payload_place(place, self.ret_ty).expect("a string has a layout");
+        let flag = place.field(0, MTy::I8);
+        let args = vec![Operand::Addr(payload)];
+        self.push(Stmt::Call { dest: Some(flag), callee: Callee::Runtime(RuntimeFn::ReadLine), args });
+        self.term(Terminator::Return);
+    }
+
     /// The prelude's `raise(failure)`: raise a caught failure again.
     pub(super) fn raise_intrinsic(&mut self) {
         let p = self.locals[self.body.params[0].0 as usize].expect("`raise` takes a failure");
