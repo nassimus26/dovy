@@ -5,6 +5,10 @@
 
 #[cfg(unix)]
 mod imp {
+    /// The bytes at the bottom of a stack that fault when touched (a page
+    /// on every supported target).
+    pub const GUARD: usize = 16 * 1024;
+
     use core::ffi::{c_int, c_void};
 
     unsafe extern "C" {
@@ -84,10 +88,77 @@ mod imp {
         // SAFETY: `name` ends with a NUL byte.
         !unsafe { getenv(name.as_ptr().cast()) }.is_null()
     }
+
+    // Fiber stacks and time (chapter 11.1).
+
+    unsafe extern "C" {
+        fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, off: i64) -> *mut c_void;
+        fn munmap(addr: *mut c_void, len: usize) -> c_int;
+        fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
+        fn clock_gettime(clock: c_int, ts: *mut Timespec) -> c_int;
+        fn nanosleep(req: *const Timespec, rem: *mut Timespec) -> c_int;
+    }
+
+    #[repr(C)]
+    struct Timespec {
+        sec: i64,
+        nsec: i64,
+    }
+
+    const PROT_NONE: c_int = 0;
+    const PROT_RW: c_int = 3;
+    const MAP_PRIVATE: c_int = 2;
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+    const MAP_ANON: c_int = 0x1000;
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "freebsd")))]
+    const MAP_ANON: c_int = 0x20;
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    const CLOCK_MONOTONIC: c_int = 6;
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    const CLOCK_MONOTONIC: c_int = 1;
+
+    /// Memory for a stack of `size` bytes (a multiple of the page size),
+    /// whose lowest page faults when touched; null when there is none.
+    pub fn stack_alloc(size: usize) -> *mut u8 {
+        // SAFETY: an anonymous private mapping of a fresh range.
+        let p = unsafe { mmap(core::ptr::null_mut(), size, PROT_RW, MAP_PRIVATE | MAP_ANON, -1, 0) };
+        if p as isize == -1 {
+            return core::ptr::null_mut();
+        }
+        // SAFETY: the first page belongs to the mapping just made.
+        unsafe { mprotect(p, GUARD, PROT_NONE) };
+        p.cast()
+    }
+
+    /// # Safety
+    /// `p` must come from `stack_alloc(size)`.
+    pub unsafe fn stack_free(p: *mut u8, size: usize) {
+        // SAFETY: guaranteed by the caller.
+        unsafe { munmap(p.cast(), size) };
+    }
+
+    /// Nanoseconds on a clock that never goes back.
+    pub fn now() -> u64 {
+        let mut ts = Timespec { sec: 0, nsec: 0 };
+        // SAFETY: `ts` is writable.
+        unsafe { clock_gettime(CLOCK_MONOTONIC, &mut ts) };
+        ts.sec as u64 * 1_000_000_000 + ts.nsec as u64
+    }
+
+    pub fn sleep(nanos: u64) {
+        let ts = Timespec { sec: (nanos / 1_000_000_000) as i64, nsec: (nanos % 1_000_000_000) as i64 };
+        // SAFETY: both pointers are valid; an interrupted sleep ends early,
+        // which the scheduler tolerates.
+        unsafe { nanosleep(&ts, core::ptr::null_mut()) };
+    }
 }
 
 #[cfg(windows)]
 mod imp {
+    /// The bytes at the bottom of a stack that fault when touched (a page
+    /// on every supported target).
+    pub const GUARD: usize = 16 * 1024;
+
     use core::ffi::c_void;
 
     type Handle = *mut c_void;
@@ -167,6 +238,58 @@ mod imp {
     pub fn env_set(name: &[u8]) -> bool {
         // SAFETY: `name` ends with a NUL byte.
         !unsafe { getenv(name.as_ptr().cast()) }.is_null()
+    }
+
+    // Fiber stacks and time (chapter 11.1).
+
+    unsafe extern "system" {
+        fn VirtualAlloc(addr: *mut c_void, size: usize, kind: u32, protect: u32) -> *mut c_void;
+        fn VirtualFree(addr: *mut c_void, size: usize, kind: u32) -> i32;
+        fn VirtualProtect(addr: *mut c_void, size: usize, protect: u32, old: *mut u32) -> i32;
+        fn QueryPerformanceCounter(count: *mut i64) -> i32;
+        fn QueryPerformanceFrequency(freq: *mut i64) -> i32;
+        fn Sleep(ms: u32);
+    }
+
+    const MEM_COMMIT_RESERVE: u32 = 0x3000;
+    const MEM_RELEASE: u32 = 0x8000;
+    const PAGE_NOACCESS: u32 = 0x01;
+    const PAGE_READWRITE: u32 = 0x04;
+
+    /// Memory for a stack of `size` bytes, whose lowest page faults when
+    /// touched; null when there is none.
+    pub fn stack_alloc(size: usize) -> *mut u8 {
+        // SAFETY: a fresh allocation.
+        let p = unsafe { VirtualAlloc(core::ptr::null_mut(), size, MEM_COMMIT_RESERVE, PAGE_READWRITE) };
+        if !p.is_null() {
+            let mut old = 0;
+            // SAFETY: the first page belongs to the allocation just made.
+            unsafe { VirtualProtect(p, GUARD, PAGE_NOACCESS, &mut old) };
+        }
+        p.cast()
+    }
+
+    /// # Safety
+    /// `p` must come from `stack_alloc`.
+    pub unsafe fn stack_free(p: *mut u8, _size: usize) {
+        // SAFETY: guaranteed by the caller.
+        unsafe { VirtualFree(p.cast(), 0, MEM_RELEASE) };
+    }
+
+    /// Nanoseconds on a clock that never goes back.
+    pub fn now() -> u64 {
+        let (mut c, mut f) = (0i64, 0i64);
+        // SAFETY: both are writable; these never fail on supported Windows.
+        unsafe {
+            QueryPerformanceCounter(&mut c);
+            QueryPerformanceFrequency(&mut f);
+        }
+        (c as u128 * 1_000_000_000 / f.max(1) as u128) as u64
+    }
+
+    pub fn sleep(nanos: u64) {
+        // SAFETY: always safe to call.
+        unsafe { Sleep(nanos.div_ceil(1_000_000).min(u32::MAX as u64) as u32) };
     }
 }
 

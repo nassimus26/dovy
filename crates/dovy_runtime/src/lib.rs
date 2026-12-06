@@ -16,6 +16,7 @@
 #![no_std]
 
 mod cycles;
+mod fiber;
 mod sys;
 
 use core::ffi::{c_char, c_int};
@@ -699,6 +700,30 @@ mod trace {
             super::sys::write_stderr(b"  ... more frames\n");
         }
     }
+}
+
+/// A failure of the runtime itself, with no source position.
+fn fail_plain(message: &[u8]) -> ! {
+    sys::write_stderr(b"failure: ");
+    sys::write_stderr(message);
+    sys::write_stderr(b"\n");
+    sys::exit(FAILURE_STATUS)
+}
+
+/// Memory for the runtime's own records, not counted as heap blocks.
+fn raw_alloc(size: usize) -> *mut u8 {
+    let p = sys::alloc(size);
+    if p.is_null() {
+        out_of_memory();
+    }
+    p
+}
+
+/// # Safety
+/// `p` must come from `raw_alloc` and not be freed yet.
+unsafe fn raw_free(p: *mut u8) {
+    // SAFETY: guaranteed by the caller.
+    unsafe { sys::dealloc(p) }
 }
 
 fn fail_with(message: &[u8], site: &[u8], fp: usize, function: u32) -> ! {

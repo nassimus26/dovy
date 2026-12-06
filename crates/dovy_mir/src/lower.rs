@@ -15,6 +15,7 @@ mod closure;
 mod eq;
 mod list;
 mod rc;
+mod task;
 
 use rc::at;
 
@@ -53,6 +54,7 @@ pub fn lower(
         fn_layout: None,
         lambdas: HashMap::new(),
         envs: HashMap::new(),
+        task_entries: HashMap::new(),
         class_ids: HashMap::new(),
         pending_classes: Vec::new(),
         vtables: HashMap::new(),
@@ -84,6 +86,7 @@ pub fn lower(
             Work::Trace(ty) => l.trace_glue(ty, id, package),
             Work::Lambda(f, targs, e) => FnLower::lower_lambda(&mut l, f, &targs, e, package),
             Work::EnvGlue(slots, trace) => l.env_glue(&slots, trace, id, package),
+            Work::TaskEntry(ty) => l.task_entry(ty, id, package),
         };
         crate::opt::moves(&mut func);
         l.program.functions.push(func);
@@ -120,6 +123,8 @@ enum Work {
     /// What releases (or, when true, visits) the contents of a closure's
     /// environment or of a captured `var`'s cell.
     EnvGlue(Vec<closure::Slot>, bool),
+    /// What a fiber running a `Task<T>` starts in.
+    TaskEntry(Ty),
 }
 
 struct Lower<'a> {
@@ -160,6 +165,8 @@ struct Lower<'a> {
     lambdas: HashMap<(hir::FuncId, Vec<Ty>, ExprId), FuncId>,
     /// The type information and glue of each environment shape.
     envs: HashMap<Vec<closure::Slot>, Option<crate::TypeInfoId>>,
+    /// The function each task type's fiber starts in.
+    task_entries: HashMap<Ty, FuncId>,
     /// Layout ids given to classes before their layouts are made, so that
     /// a class can describe a field of its own type.
     class_ids: HashMap<Ty, LayoutId>,
@@ -702,6 +709,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         {
             match def.kind {
                 FuncKind::Trait { trait_, .. } if Some(trait_) == f.l.hir.hash_trait => f.hash_intrinsic(),
+                FuncKind::Free if def.name == "sleep" => f.sleep_intrinsic(),
                 _ => f.intrinsic(&def.name),
             }
         } else if let Some(root) = body.root {
@@ -992,6 +1000,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
             ExprKind::ToDyn(x) => self.box_dyn(*x, ty),
             ExprKind::Lambda { captures, .. } => self.make_closure(e, captures, ty),
+            ExprKind::Async(f) => self.start_task(*f, ty),
+            ExprKind::Await(t) => self.await_task(*t, ty),
             ExprKind::CallValue { callee, args } => self.call_value(*callee, args, ty),
             ExprKind::NonNull(x) => {
                 let v = self.expr(*x);
@@ -2122,6 +2132,14 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     self.store(Place::local(l, ty), v);
                     self.add_var(l, lty);
                 }
+            }
+            // A task nobody names still belongs to the block.
+            hir::Stmt::Expr(e) if matches!(self.body.expr(*e).kind, ExprKind::Async(_)) => {
+                let v = self.expr(*e);
+                let l = self.new_local(MTy::Ptr);
+                let v = self.take(v, self.ty(*e));
+                self.store(Place::local(l, MTy::Ptr), v);
+                self.add_var(l, self.ty(*e));
             }
             hir::Stmt::Expr(e) => {
                 self.expr(*e);

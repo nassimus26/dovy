@@ -128,7 +128,9 @@ impl Lower<'_> {
         if let Some(d) = self.drops.get(&ty) {
             return *d;
         }
-        let holds = if let Some(elem) = self.list_elem(ty) {
+        let holds = if self.is_task(ty) {
+            true
+        } else if let Some(elem) = self.list_elem(ty) {
             self.managed(elem)
         } else if self.is_class(ty) {
             let (id, _) = self.tys.adt_of(ty).unwrap();
@@ -167,7 +169,9 @@ impl Lower<'_> {
         };
         let mut b = Builder { func: &mut func, cur: BlockId(0), loc };
         let block = Place { base: Base::Deref(LocalId(0)), offset: OBJECT_HEADER, ty: MTy::I64 };
-        if let Some(elem) = self.list_elem(ty) {
+        if self.is_task(ty) {
+            self.drop_task(&mut b, ty);
+        } else if let Some(elem) = self.list_elem(ty) {
             self.rc_elems(&mut b, LocalId(0), elem, true);
         } else if self.is_class(ty) {
             let (id, _) = self.tys.adt_of(ty).unwrap();
@@ -864,5 +868,22 @@ impl Lower<'_> {
         let end = b.new_block();
         b.term_to(Terminator::Return, end);
         func
+    }
+}
+
+impl Lower<'_> {
+    /// The drop of a task: wait for its fiber, then release its function
+    /// and its result.
+    fn drop_task(&mut self, b: &mut Builder, ty: Ty) {
+        use super::task::{TASK_FIBER, TASK_FN, TASK_RESULT};
+        let block = |offset, ty| Place { base: Base::Deref(LocalId(0)), offset, ty };
+        b.call(RuntimeFn::FiberJoin, vec![Operand::Copy(block(TASK_FIBER, MTy::Ptr))]);
+        let result = self.task_result(ty);
+        let fty = self.tys.fn_(Vec::new(), result);
+        let layout = self.fn_layout();
+        self.rc(b, at(block(TASK_FN, MTy::Agg(layout))), fty, true);
+        if let Some(m) = self.mty(result) {
+            self.rc(b, at(block(TASK_RESULT, m)), result, true);
+        }
     }
 }
