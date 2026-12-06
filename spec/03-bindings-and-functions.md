@@ -143,7 +143,15 @@ var v = Point(3, 4)
 normalize(&v)
 ```
 
-An `inout` parameter lets a function mutate the caller's value. The call site marks it with `&`, so mutation is always visible where it happens. The argument must be a `var`. The same variable cannot be passed to two `inout` parameters of one call.
+An `inout` parameter lets a function mutate the caller's value. The call site marks it with `&`, so mutation is always visible where it happens. The argument must be a `var`, a `var` field reached through one, an element of a collection held in one, or a `var` field of a class.
+
+**Exclusive access.** For the whole duration of the call, the `inout` argument is reachable only through the parameter. Nothing else may read or write the same storage until the call returns:
+
+- The same storage cannot be passed to two `inout` parameters of one call, and cannot be passed both `inout` and as another argument of that call that is evaluated later: `swap(&a, &a)` and `swap(&list[i], &list[j])` with possibly equal indices are rejected. `list.swap(i, j)` is the method for the second.
+- While the call runs, a closure the function can call cannot reach the variable, and no other fiber can: an `async` block cannot capture a `var` (3.7).
+- The compiler proves these rules for local variables and their fields and elements. When the storage is a `var` field of a class, which other references to the object could reach during the call, it cannot always prove them, so the access is checked at run time: a second access to the same field of the same object while the `inout` is active fails. Release builds remove the check wherever the compiler proves that no other path exists.
+
+This is what lets the compiler pass an `inout` argument as a plain pointer, keep it in a register and reorder its loads and stores, and it is why an `inout` parameter can never observe a change it did not make.
 
 ### Lazy parameters
 
