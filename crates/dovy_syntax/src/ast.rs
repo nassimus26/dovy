@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Typed views over the syntax tree.
 //!
 //! Each type wraps a node of one kind and offers accessors for its parts.

@@ -1,2 +1,5 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 max_width = 120
 use_small_heuristics = "Max"

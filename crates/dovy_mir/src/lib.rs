@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! MIR: the mid-level representation both backends consume.
 //!
 //! MIR makes control flow, memory layout and every check explicit (chapter

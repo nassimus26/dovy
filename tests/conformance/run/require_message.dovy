@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 value Percent(raw: Int) {
     init {
         require(raw in 0..100, "percent out of range: $raw")

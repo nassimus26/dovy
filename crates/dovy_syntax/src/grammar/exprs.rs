@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Statements and expressions: chapter 22.5 and 22.6, with the precedence
 //! of chapter 7.2.
 

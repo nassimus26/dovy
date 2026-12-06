@@ -1,2 +1,2 @@
 failure: integer overflow
-  at main  narrow_overflow.dovy:4
+  at main  narrow_overflow.dovy:7

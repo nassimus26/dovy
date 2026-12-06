@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Debug information (chapter 20.1): DWARF for macOS and Linux, so `lldb`,
 //! `gdb` and `dovy dap` see Dovy functions, lines, variables and types as
 //! written in the source. Windows gets PDB from its own writer later; its

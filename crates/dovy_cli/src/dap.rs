@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! `dovy dap`: the Debug Adapter Protocol for editors (chapter 20.2).
 //!
 //! Dovy binaries carry DWARF, so LLVM's `lldb-dap` already knows how to

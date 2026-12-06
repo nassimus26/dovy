@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 use crate::{Diagnostic, check_package};
 
 fn errors(src: &str) -> Vec<String> {

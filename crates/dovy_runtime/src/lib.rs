@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! The Dovy runtime library.
 //!
 //! It is linked statically into every Dovy program and provides what

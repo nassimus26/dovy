@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! The second pass: each function body, checked on its own against the
 //! signatures the first pass collected.
 

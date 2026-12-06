@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Finding what to build: a project described by `dovy.toml`, or a single
 //! `.dovy` file (chapter 12).
 

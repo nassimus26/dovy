@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Dovy's lexer, parser and lossless syntax tree.
 //!
 //! [`parse`] never fails: it always returns a complete tree that reproduces

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! The table the runtime reads to print the stack trace of a failure
 //! (chapter 20.4).
 //!

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Build the runtime library for the target the `dovy` tool runs on and
 //! embed it, so the tool is one file with nothing to install beside it
 //! (chapter 18.1).
