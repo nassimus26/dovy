@@ -53,6 +53,29 @@ source ─► lexer ─► parser ─► syntax tree ─► name resolution ─�
 - **Error-tolerant parsing.** The parser always produces a tree, so the editor works on incomplete code.
 - **Type checking** is bidirectional and local to a function body. Parameter types and the return types of `pub` functions are written; an inferred return type is its own cached query, so once it is known, functions are checked independently and in parallel.
 
+### The dependency graph
+
+Incremental compilation is correct only if every query lists everything it reads. The queries and their inputs are fixed here, so the graph can be checked:
+
+| Query | Reads | Recomputed when |
+|---|---|---|
+| `parse(file)` | The file's text | The text changes |
+| `items(file)` | `parse(file)` | An item is added, removed or renamed, or a header changes |
+| `signature(item)` | The item's header; `resolve` of the names in it | The header changes, or a name in it resolves differently |
+| `resolve(scope, name)` | `items` of the files in scope; imports | An item of that name appears or disappears in scope |
+| `inferredReturn(fn)` | `check(fn)` | Only for non-`pub` expression-bodied functions ([2.17](02-types.md#217-type-inference)) |
+| `check(fn)` | The body; `signature` and `inferredReturn` of what it calls; `layout` of what it builds | Any of those changes |
+| `effects(fn)` | `check(fn)`; `effects` of its callees | Whether it may park, for 11.6, changes |
+| `lockOrder(program)` | `effects` and the calls made under each object lock | An edge appears or disappears |
+| `layout(type)` | The type's fields; `layout` of their types | A field changes |
+| `mir(instance)` | `check(fn)`; `layout` of the type arguments | Either changes |
+| `object(instance)` | `mir(instance)`; target and build profile | Either changes |
+
+- **Early cut-off.** A query whose result is unchanged after recomputation does not invalidate what reads it. Editing a body that keeps its signature, its inferred return type and its effects re-checks and recompiles that function alone.
+- **Whole-program facts are queries too.** `lockOrder` and devirtualization read only the summaries they need (edges and implementation lists), so a body edit that keeps them does not re-run them.
+- **Checked dependencies.** In the compiler's debug builds, each query records what it read, and a test rebuilds every project of the conformance suite from scratch after random edits and compares the result with the incremental build, byte for byte.
+- **Determinism.** Every query is a pure function of its inputs: no clock, environment or iteration order of a hash map leaks into a result. This is what makes builds reproducible ([23.4](23-targets-and-execution.md#234-cross-compilation)) and cache entries shareable between machines.
+
 ## 21.4 Middle end
 
 MIR makes ownership explicit, which is what allows the reference-count optimizations of [chapter 10](10-memory.md):
@@ -66,9 +89,32 @@ MIR makes ownership explicit, which is what allows the reference-count optimizat
 
 Release builds then specialize generics, devirtualize using whole-program knowledge of implementations, and inline.
 
+### The MIR verifier
+
+Every pass that changes MIR is followed, in the compiler's own debug builds and in its test suite, by a verifier that is independent of the passes and of both backends. It checks, on every control-flow path, including unwinding edges:
+
+- every owned value is dropped or moved exactly once, and never used after;
+- a borrowed value is used only while the value it borrows from is alive and unchanged;
+- an `inout` place is reached only through its parameter for the duration of the call;
+- a `dup` and `drop` pair removed by an optimization had no observable effect between them: no `close()` could have run, and no count could have been observed;
+- a count is atomic exactly where the type is shareable;
+- every operation that can fail (overflow, bounds, conversion) has its check or a recorded proof that it cannot fail.
+
+A pass that breaks an invariant is a compiler bug reported with the pass, the function and the path, before any code is generated. Release builds of the compiler can run it with `--verify-mir`.
+
+### A formal model
+
+The ownership rules of 10.11 and 10.12, the transfer of a task's result, trial deletion and the destruction order are written as a formal model, kept in the repository and model-checked on every change to it. The model is the reference: the runtime's stress tests replay the interleavings the model explores, and a disagreement is a bug in one of them.
+
 ## 21.5 Generics
 
-Release builds specialize every generic function per type. Dev builds also specialize, with results cached per instantiation ([Q10](decisions.md#q10)); sharing one compiled body across types is a later optimization of build time.
+Generic code is specialized: each instance is compiled for its type arguments, so a `List<f64>` loop runs as fast as one written for `f64` ([Q10](decisions.md#q10)). Specialization is controlled so that it cannot grow without bound:
+
+- **Instances are shared by representation.** Two instances whose bodies would compile to the same code share one body: type arguments that are both class references, or values of the same layout used only through their layout, give one instance. Drops and trait calls that differ go through the type's descriptor, so sharing never changes behaviour. This is decided on MIR, after the body is checked, and costs nothing at run time where the code was identical anyway.
+- **A bound on depth.** An instance whose type arguments nest more than 64 levels deep, which only polymorphic recursion can produce, is a compile error that shows the chain of instances. Such code is written with `any Trait` instead.
+- **A report.** `--explain` lists, per generic function, the number of instances, the size of each, and those shared. The size of the largest instances is a tracked metric of the benchmark suite ([27.9](27-performance.md#279-benchmark-gates)).
+- **Dev builds** compile each instance once and cache it per instantiation, so a type used in many places costs one compilation. Release builds then inline and optimize each instance on its own.
+- **Across a dynamic library**, instances are compiled in the library for the types the library uses, and in the caller for the rest ([23.9](23-targets-and-execution.md#239-libraries-dynamic-linking-and-plugins)).
 
 ## 21.6 Representation
 
@@ -109,10 +155,10 @@ Both backends consume the same MIR after the same ownership passes. Everything o
 
 | Layer | Method |
 |---|---|
-| Parser | Round-trip tests; every syntax error has a recorded message |
+| Parser | Round-trip tests; every syntax error has a recorded message; fuzzing for termination, bounded recursion and bounded memory on malformed input |
 | Type checker | A corpus of accepted and rejected programs with expected diagnostics |
-| Code generation | Run-pass tests in both backends; differential fuzzing |
-| Memory model | Leak and count checks after every test; address and thread sanitizers on the runtime |
+| Code generation | Run-pass tests in both backends, compared byte for byte; differential fuzzing; a reference interpreter over MIR that every backend must agree with |
+| Memory model | Leak and count checks after every test; the MIR verifier after every pass; the formal model of 21.4; address and thread sanitizers on the runtime |
 | Concurrency | Schedule exploration; stress tests |
 | Whole system | The standard library's own tests; real migrated projects |
 

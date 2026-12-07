@@ -101,6 +101,8 @@ fun main() {
 - **A value argument is always a copy, as far as any program can observe.** A value parameter is immutable inside the function, like a `let`. The compiler may avoid the physical copy, by passing a pointer to the caller's storage or by sharing a copy-on-write buffer ([10.3](10-memory.md#103-copies)), but only when no program can tell the difference: it passes a pointer only when the caller's storage cannot change for the duration of the call. When it could change, for example when the argument is a `var` field of a class the function can reach, or memory another fiber can write, the compiler copies. There is no case where a value argument behaves like a reference.
 - **A class argument is never copied.** Sharing is the meaning of a class ([2.5](02-types.md#25-classes-locked)); the type, not the call, tells the reader that the object may change.
 - **`inout` is the only way to change the caller's variable**, and it is always visible at the call site through `&`.
+- **Assigning to a value parameter is a compile error**, as for any `let`: `fun modify(p: Point) { p.x = 100 }` is rejected; copy it into a `var`, or make the parameter `inout`.
+- These rules define the meaning of a call. Inlining, escape analysis, moves and copy elision may change how a call is carried out, never what it does, and the conformance suite tests every row of the table with and without optimizations.
 
 ### Default and named arguments
 

@@ -63,14 +63,14 @@ Status of `main` on 2026-12-06, read from the compiler's code, its conformance t
 | ⬜ | 6. Packages, imports, the manifest, `dovy test`, `dovy fmt` | 10% |
 | ⬜ | 7. Annotations, compile-time evaluation and reflection; `@Derive`, `@Data`, `@Builder` | 10% |
 | ⬜ | 8. C interop | 6% |
-| 🔄 | 9. The rest of the core language (lambdas, closures, extensions, inheritance and the others listed above); lambdas, closures, function types and the List operations taking lambdas are done | 10% |
+| 🔄 | 9. The rest of the core language (lambdas, closures, extensions, inheritance and the others listed below), with the MIR verifier, the lock proofs of 11.6, preemption and work stealing; lambdas, closures, function types and the List operations taking lambdas are done | 10% |
 
 ### Phase 2. Services: 0%
 
 | | Step | Weight |
 |---|---|---|
 | ⬜ | 1. LLVM backend and release builds; differential testing; PGO and `--explain` | 20% |
-| ⬜ | 2. `Simd<T, N>` and the benchmark suite with its gates | 10% |
+| ⬜ | 2. `Simd<T, N>` and the benchmark suite with its gates; the first published comparison, one application written in Python, Rust and Dovy | 10% |
 | ⬜ | 3. Native standard library core: Unicode, regex, numbers, date and time, I/O, networking | 15% |
 | ⬜ | 4. TLS; HTTP/1.1, HTTP/2, then HTTP/3 | 12% |
 | ⬜ | 5. Data formats, validation, configuration, dependency injection | 10% |
@@ -122,12 +122,12 @@ Each step ends with conformance tests that run in both build modes once the seco
 6. Packages, imports, the manifest, `dovy test`, `dovy fmt`.
 7. Annotations, compile-time evaluation and reflection; `@Derive`, `@Data`, `@Builder`.
 8. C interop.
-9. The rest of the core language that steps 1 to 4 left out: lambdas and closures, extension functions and `extend`, tuples and function types, class inheritance, `inout`, `lazy` and variadic parameters, `main` with arguments or a result, `lazy let`, `some` and `dyn` types, and the remaining patterns (tuples, lists, type tests).
+9. The rest of the core language that steps 1 to 4 left out: lambdas and closures, extension functions and `extend`, tuples and function types, class inheritance, `inout`, `lazy` and variadic parameters, `main` with arguments or a result, `lazy let`, `some` and `dyn` types, and the remaining patterns (tuples, lists, type tests); and the checks and runtime work added by the design audit of 2026-12-07: the MIR verifier, the parking and lock-order proofs of 11.6, guaranteed preemption points and work stealing (11.1), and the query graph of 21.3.
 
 ## Phase 2 in order
 
 1. LLVM backend and release builds; differential testing against Cranelift; PGO and the `--explain` report.
-2. `Simd<T, N>` and the benchmark suite with its gates, running on every merge from here on.
+2. `Simd<T, N>` and the benchmark suite with its gates, running on every merge from here on. Its first public result is one application written in Python, Rust and Dovy, compared on speed, memory, startup, build time and length of code, with every number reproducible from the repository.
 3. Native standard library core: Unicode, regex, numbers, date and time, I/O, networking.
 4. TLS over the audited cryptography library; HTTP/1.1 and HTTP/2, then HTTP/3.
 5. Data formats, validation, configuration, dependency injection.

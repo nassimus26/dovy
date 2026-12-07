@@ -190,9 +190,11 @@ More programs, each with its expected output, are in [`tests/conformance/run`](.
 - `if`, `while`, `for` over ranges and lists, `match` with exhaustiveness checks.
 - Enums with fields, nullable types and `??`, `?.`, generics, traits (static dispatch and `any Trait`), `Result` with `?`, `ok()`, `orElse` and `orFail`, the `Error` trait.
 - `List`, `Map` and `Set`, with literals; reference counting and the cycle collector.
-- Failures with stack traces; debug information and the debug adapter.
+- Failures with stack traces, `catchFailure`; debug information and the debug adapter.
+- Lambdas, closures and function types; the `List` operations that take lambdas (`map`, `filter`, `fold`, `reduce`, `find` and the others).
+- Fibers on all cores: `async` and `await`, cancellation and `timeout`, channels and `select`, `shared class`, deadlock detection, and `readLine()` on an I/O thread.
 
-**Not yet** (the compiler says "not compiled yet" at the exact place rather than miscompiling): lambdas and closures, extension functions and `extend`, class inheritance and delegation, tuples and function types, `inout`, `lazy` and variadic parameters, `main` with arguments or a result, `lazy let`, `set` blocks and field guards, fibers and `async`, `use`, annotations and `@Derive`, `dovy test` and `dovy fmt`, imports between packages and dependencies, interop, release builds, cross-compilation and WebAssembly. The [implementation status](../spec/roadmap.md#implementation-status) tracks them step by step.
+**Not yet** (the compiler says "not compiled yet" at the exact place rather than miscompiling): patterns as lambda parameters, extension functions and properties and `extend`, class inheritance and delegation, tuples, `inout`, `lazy` and variadic parameters, `main` with arguments or a result, `lazy let`, `set` blocks and field guards, `use`, operator overloading, annotations and `@Derive`, `dovy test` and `dovy fmt`, imports between packages and dependencies, interop, release builds, cross-compilation and WebAssembly. The [implementation status](../spec/roadmap.md#implementation-status) tracks them step by step.
 
 ## Next
 

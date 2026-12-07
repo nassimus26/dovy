@@ -1,0 +1,19 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A lambda whose body is only a call taking another lambda: each lambda
+// owns its own parameters, including in an `async` block.
+
+fun main() {
+    let xs = [1.5, 2.0]
+    let total: () -> f64 = { xs.fold(0.0) { acc, x -> acc + x } }
+    print("total: ${total()}")
+    let first: () -> f64 = { xs.fold(1.0) { acc, x -> acc } }
+    print("first: ${first()}")
+    let both: () -> f64 = { xs.reduce { a, b -> a + b } ?? 0.0 }
+    print("both: ${both()}")
+    let task = async { xs.fold(0.0) { acc, x -> acc + x * 2.0 } }
+    print("task: ${await task}")
+    let sums = [[1, 2], [3]].map { inner -> inner.fold(0) { n, x -> n + x } }
+    print("sums: ${sums[0]} ${sums[1]}")
+}
