@@ -153,7 +153,7 @@ checksum = "sha256:6f1e0c2a9d4b7e3f..."
 - **`commit`** is the full commit hash, and **`checksum`** is a SHA-256 hash of the package's source files, normalized for line endings and independent of Git. Both are verified on every fetch.
 - **A moved tag is an error.** If a version tag now points to a different commit than the lock file records, the build stops and names the tag, the old and the new commit. Updating past it takes an explicit `dovy update <name>`.
 - The lock file is committed for applications and for libraries. A library's lock file is used for its own builds and tests, and ignored when it is a dependency.
-- Builds with the same sources, lock file and compiler are reproducible ([chapter 23](23-targets-and-execution.md)).
+- Builds with the same sources, lock file, compiler, target and build options are reproducible ([chapter 23](23-targets-and-execution.md#234-cross-compilation)).
 
 ### Cache, offline builds and vendoring
 

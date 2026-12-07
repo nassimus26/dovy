@@ -60,7 +60,7 @@ A trait may declare fields in a header, exactly like a class. This is what other
 trait Entity(id: Int, var version: Int = 0) {
     fun table(): String                               // required
 
-    fun touch() {
+    mut fun touch() {
         version += 1
     }
 
@@ -82,6 +82,7 @@ value Sku(id: Int, code: String) : Entity(id) {
 - The trait's fields become part of the implementing type's own layout, placed first. Access is as fast as for the type's own fields.
 - Values may implement a trait with state. This is something an abstract class cannot offer to a record in most languages.
 - A trait with state may have `init` blocks and private fields.
+- A trait method that changes the trait's fields is a `mut fun`. On a value it needs a `var`, like any `mut fun`: `var s = Sku(1, "A"); s.touch()`. On a class it is an ordinary method.
 
 **One line of state.** A type may implement many traits, but may inherit fields from only one parent: either one trait with state or, for a class, one superclass. That parent may itself have a single parent with state, forming a line. This keeps field offsets fixed and removes the diamond problem.
 

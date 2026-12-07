@@ -51,7 +51,7 @@ source ─► lexer ─► parser ─► syntax tree ─► name resolution ─�
 - **Incremental from the first commit.** Each fact (the signature of a function, the layout of a type, the body's type-check result) is a cached query, recomputed only when its inputs change. A change inside a function body re-checks that function alone.
 - **One front end for the compiler and the editor.** The language server runs the same queries, so the two cannot disagree.
 - **Error-tolerant parsing.** The parser always produces a tree, so the editor works on incomplete code.
-- **Type checking** is bidirectional and local to a function body. Signatures are fully annotated, so functions are checked independently and in parallel.
+- **Type checking** is bidirectional and local to a function body. Parameter types and the return types of `pub` functions are written; an inferred return type is its own cached query, so once it is known, functions are checked independently and in parallel.
 
 ## 21.4 Middle end
 
@@ -118,7 +118,7 @@ Both backends consume the same MIR after the same ownership passes. Everything o
 
 ## 21.10 Platforms
 
-Tier 1 (tested on every change): `macos-arm64`, `linux-x64`, `linux-arm64`. Windows, musl, WebAssembly and mobile targets follow. WebAssembly output goes through LLVM in both build modes. The full list, the tiers and the WebAssembly design are in [chapter 23](23-targets-and-execution.md).
+Tier 1 (tested on every change) is every major native platform, macOS, Linux and Windows on x64 and arm64, plus `wasm32-wasi` and `wasm32-web`, as [chapter 23](23-targets-and-execution.md#232-native-targets) requires. Musl and mobile targets follow. WebAssembly output goes through LLVM in both build modes. The full list, the tiers and the WebAssembly design are in [chapter 23](23-targets-and-execution.md).
 
 ## 21.11 Self-hosting
 

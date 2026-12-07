@@ -30,7 +30,7 @@ Everything in this chapter is **Locked**.
 
 Arithmetic rules:
 
-- There are no implicit conversions between numeric types. Convert with the type's name: `f64(count)`, `u8(n)`. A conversion that would lose the value fails; `u8.wrapping(n)` and `u8.saturating(n)` are the explicit alternatives.
+- There are no implicit conversions between numeric types. Convert with the type's name: `f64(count)`, `u8(n)`. A conversion to an integer type fails if the value is not whole or out of range; `u8.wrapping(n)` and `u8.saturating(n)` are the explicit alternatives. A conversion to a float type rounds to the nearest representable value and fails only if the value is too large.
 - Integer overflow fails in every build ([Q6](open-questions.md)). `a.wrappingAdd(b)`, `a.checkedAdd(b)` (returns `Int?`) and `a.saturatingAdd(b)` are explicit.
 - Integer `/` truncates toward zero and `%` takes the sign of the left operand, as in C. `floorDiv` and `mod` give floored division and a modulus with the sign of the right operand.
 - Integer division by zero fails. Float division follows IEEE 754.
@@ -68,6 +68,7 @@ q.x = 10           // p is unchanged
 - A value has no identity. `===` on a value is a compile error.
 - A value is always stored inline: in locals, in fields of other types and in arrays. `List<Point>` is one contiguous block. This is guaranteed, not an optimization.
 - Values have mutable value semantics. Assignment copies; mutation never affects another binding.
+- A field of class type holds a reference. Copying the value copies the reference, not the object: in `value Wrapper(item: Account)`, `copy.item = other` changes only `copy`, while `copy.item.deposit(5)` changes the one `Account` both copies refer to.
 - `Eq`, `Hash` and `Show` are generated. `copy` is generated: `p.copy(x = 5)`. A class gets the same members with `@Data` ([chapter 4](04-type-members.md#data-classes-data)).
 - All fields are declared in the header. Fields are mutable exactly when the binding that holds the value is `var`. *(Locked)*
 - A value cannot be extended. It can implement traits and delegate.
@@ -283,7 +284,7 @@ Operator overloading is part of the language. A type gets an operator by impleme
 | `a[i] = v` | `IndexSet<I, V>` | `set` |
 | `x in a` | `Contains<T>` | `contains` |
 
-- **Binary operator traits take the right operand and the result as parameters**, both defaulting to `Self`: `Add<Rhs = Self, Out = Self>`. A type may implement one several times: `Mul<Matrix, Matrix>` and `Mul<f64, Matrix>`.
+- **Binary operator traits take the right operand and the result as parameters**, both defaulting to `Self`: `Add<Rhs = Self, Out = Self>`. A type may implement one several times with different right operands: `Mul<Matrix, Matrix>` and `Mul<f64, Matrix>`. An implementation is identified by the trait and its right operand; `Out` is determined by them and never tells two implementations apart, so `a * b` always selects exactly one. The members of the implementations share a name (`mul`). An operator selects by operand types, and a direct call such as `m.mul(x)` is resolved the same way, by the type of `x`.
 - **The scalar may be on the left.** `2.0 * matrix` works when `f64` implements `Mul<Matrix, Matrix>`, which the package declaring `Matrix` is allowed to provide.
 - **Compound assignment** uses `AddAssign` if the type implements it, and otherwise means `a = a + b`. For value types the compiler performs that in place when the storage is not shared.
 - **Element-wise comparison.** `Eq` and `Ord` return `Bool`. A type such as a tensor implements `Equal` and `Compare` instead, with its own result type, so `a < b` gives a tensor of booleans. A type implements one family or the other, never both.
@@ -322,5 +323,6 @@ These apply to class hierarchies, trait objects and `dyn`. Numeric conversion us
 
 - Local bindings infer their type from the initializer.
 - Lambda parameter types are inferred from the expected function type.
-- Function parameters are always annotated. A return type may be omitted only on an expression-bodied function.
-- Inference is local to one function body. A change inside a function never changes how another function type-checks, which keeps errors near their cause and incremental builds fast.
+- Function parameters are always annotated. A return type may be omitted on an expression-bodied function, where it is inferred, and on a block body that returns `Unit`.
+- A `pub` function writes its return type, unless it returns `Unit`, so a package's API never depends on a function body. A recursive function writes its return type.
+- Inference is local to one function body. A change inside a function changes how another function type-checks only when it changes the inferred return type of a non-`pub` expression-bodied function, and then only for its callers in the same package. Errors stay near their cause and incremental builds stay fast.

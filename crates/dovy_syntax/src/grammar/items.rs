@@ -64,7 +64,8 @@ fn head_at(p: &Parser<'_>, mut n: usize, ctx: Ctx) -> Option<Head> {
         IDENT if word(ANNOTATION_KW) && p.nth_at(n + 1, IDENT) => Head::AnnotationDecl,
         IDENT if ctx == Ctx::Top && word(TEST_KW) && p.nth_at(n + 1, STR_OPEN) => Head::Test,
         IDENT if ctx == Ctx::Top && word(BENCH_KW) && p.nth_at(n + 1, STR_OPEN) => Head::Bench,
-        IDENT if ctx == Ctx::Member && word(GET_KW) && p.nth_at(n + 1, IDENT) => Head::Getter,
+        // At the top level, a property is an extension property: `get String.isBlank = ...`.
+        IDENT if ctx != Ctx::Local && word(GET_KW) && p.nth_at(n + 1, IDENT) => Head::Getter,
         IDENT if ctx == Ctx::Member && word(SET_KW) && p.nth_at(n + 1, IDENT) => Head::Setter,
         IDENT if ctx == Ctx::Member && word(INIT_KW) && p.nth_at(n + 1, L_BRACE) => Head::Init,
         _ => return None,
@@ -128,7 +129,7 @@ pub(crate) fn decl(p: &mut Parser<'_>, ctx: Ctx) -> Option<SyntaxKind> {
         Head::Let => let_decl(p),
         Head::Test => test_decl(p, TEST_KW, TEST_DECL),
         Head::Bench => test_decl(p, BENCH_KW, BENCH_DECL),
-        Head::Getter => property(p),
+        Head::Getter => property(p, ctx),
         Head::Setter => setter(p),
         Head::Init => {
             p.bump_remap(INIT_KW);
@@ -736,8 +737,11 @@ fn body_field(p: &mut Parser<'_>) -> SyntaxKind {
 }
 
 /// `get name: Type = expr`, `get String.isBlank: Bool { ... }`
-fn property(p: &mut Parser<'_>) -> SyntaxKind {
+fn property(p: &mut Parser<'_>, ctx: Ctx) -> SyntaxKind {
     p.bump_remap(GET_KW);
+    if ctx == Ctx::Top && !receiver_and_name(p).1 {
+        p.error("a top-level property extends a type: `get String.isBlank = ...`");
+    }
     receiver_then_name(p);
     if p.eat(COLON) {
         type_(p);

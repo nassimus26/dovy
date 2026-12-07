@@ -57,7 +57,7 @@ fun log(message: String) {                               // returns Unit
 
 - The last expression of a block is its value, so `return` is needed only to leave early.
 - Parameters are immutable inside the function.
-- Parameter types are always written. The return type may be omitted only with an expression body.
+- Parameter types are always written. The return type may be omitted with an expression body, where it is inferred, and on a block body, which then returns `Unit`.
 - Functions may be declared at the top level, inside types, and inside other functions.
 - Recursion is allowed. Tail calls are optimized in release builds but not guaranteed.
 

@@ -13,12 +13,13 @@ File          = { Import } { TopDecl } ;
 Import        = { Annotation } [ "pub" ] "import"
                 ( Path [ "." ( "{" Ident { "," Ident } "}" | "*" ) ] | Foreign StringLit )
                 [ "as" Ident ] ;
-Foreign       = "c" | "py" | "java" ;
+Foreign       = "c" | "py" | "java" | "js" | "wit" | "proto" | "openapi" | "sql" ;
 Path          = Ident { "." Ident } ;
 
 TopDecl       = { Annotation } [ Visibility ]
                 ( FunDecl | ValueDecl | ClassDecl | TraitDecl | EnumDecl | ExtendDecl
-                | ConstDecl | LetDecl | TypeAlias | AnnotationDecl | TestDecl | BenchDecl ) ;
+                | ConstDecl | LetDecl | TypeAlias | AnnotationDecl | TestDecl | BenchDecl
+                | Property ) ;     (* at the top level, only an extension property: get String.isBlank = ... *)
 Annotation    = "@" Path [ "(" [ Args ] ")" ] ;
 Visibility    = "pub" [ "(" "read" ")" ] | "private" | "protected" ;
 ```
@@ -116,22 +117,25 @@ NotExpr       = [ "not" ] Equality ;
 Equality      = Comparison [ ( "==" | "!=" | "===" | "!==" ) Comparison ] ;
 Comparison    = RangeExpr [ ( "<" | "<=" | ">" | ">=" | "in" | "not" "in" ) RangeExpr
                           | ( "is" | "is" "not" ) Pattern ] ;
-RangeExpr     = [ Additive ] [ ( ".." | "..<" ) [ Additive ] ] ;
+RangeExpr     = Additive [ ( ".." | "..<" ) [ Additive ] ]
+              | ( ".." | "..<" ) [ Additive ] ;
 Additive      = Multiplicative { ( "+" | "-" | "|" | "^" ) Multiplicative } ;
 Multiplicative= Cast { ( "*" | "/" | "%" | "@" | "<<" | ">>" | "&" ) Cast } ;
 Cast          = Unary { ( "as" | "as?" ) Type } ;
 Unary         = ( "-" | "~" ) Unary | Power ;
 Power         = Coalesce [ "**" Unary ] ;
-Coalesce      = Postfix [ "??" CoalesceRhs ] ;
+Coalesce      = Postfix [ "??" CoalesceRhs ] ;   (* tightest binary level *)
 CoalesceRhs   = ( "-" | "~" ) CoalesceRhs | Coalesce ;   (* `a ?? -1` *)
 
-Postfix       = Primary { "." Ident | "?." Ident | Call | "[" Args "]" | "?[" Args "]" | "?" } ;
-Call          = [ "<" Type { "," Type } ">" ] "(" [ Args ] ")" [ Lambda ] | Lambda ;
+Postfix       = Primary { ( "." | "?." ) ( Ident | IntLit ) | TypeArgs | Call
+                        | "[" Args "]" | "?[" Args "]" | "?" } ;   (* `pair.0`; TypeArgs per 22.8 *)
+TypeArgs      = "<" Type { "," Type } ">" ;
+Call          = "(" [ Args ] ")" [ Lambda ] | Lambda ;
 Args          = Arg { "," Arg } [ "," ] ;
 Arg           = [ Ident "=" ] [ "..." | "&" ] Expr ;
 
 Primary       = Literal | Ident | "self" | "super" [ "<" Type ">" ]
-              | "(" Expr { "," Expr } ")"
+              | "(" ")" | "(" Expr { "," Expr } [ "," ] ")"      (* `()` is the Unit value *)
               | "[" [ Expr { "," Expr } ] "]"
               | "[" ( ":" | Expr ":" Expr { "," Expr ":" Expr } ) "]"
               | Block | Lambda | If | Match | Async | Await | Select
@@ -141,8 +145,10 @@ Primary       = Literal | Ident | "self" | "super" [ "<" Type ">" ]
 Lambda        = "{" [ LambdaParam { "," LambdaParam } "->" ] { Statement } "}" ;
 LambdaParam   = Pattern [ ":" Type ] ;
 If            = "if" Expr ( Block [ "else" ( If | Block ) ] | "then" Expr [ "else" Expr ] ) ;
-Match         = "match" Expr "{" { Arm } "}" ;
+Match         = "match" Expr "{" { Arm } "}"
+              | "match" "{" { CondArm } "}" ;              (* without a subject, each arm is a condition *)
 Arm           = ( Pattern { "|" Pattern } [ "if" Expr ] | "else" ) "->" ( Expr | Block ) ;
+CondArm       = ( Expr | "else" ) "->" ( Expr | Block ) ;
 Async         = "async" Block ;
 Await         = "await" Unary ;
 Select        = "select" "{" { ( Pattern "from" Expr | "after" Expr ) "->" ( Expr | Block ) } "}" ;
