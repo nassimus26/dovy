@@ -106,6 +106,73 @@ These apply to value types and are needed for C interop and for some numeric cod
 - `List.withCapacity(n)` and `StringBuilder(capacity = n)` reserve storage in advance.
 - `Arena` in the standard library allocates many objects that are freed together, for parsers and request handlers that build large temporary graphs. Objects in an arena are not counted, so building and dropping the graph costs no count updates. Safety comes from scope: an arena is bound with `use`, and the compiler checks that a reference to an object in the arena is never stored outside the arena's objects and the locals of its block, returned from that block, captured by a closure that outlives it, or sent to another fiber, as it checks a `Task` (11.3). A result that must outlive the arena is copied out with `arena.export(x)`, which copies the graph reachable from `x` into ordinary counted objects.
 
+## 10.11 Why safe code is memory safe without a borrow checker
+
+Ownership and borrowing are what other languages use to prove that no reference outlives its object. Dovy proves the same thing differently: every reference that can outlive a call is counted, and the compiler only skips a count where a fact it can check makes the skip safe. The cases, one by one:
+
+| Way to reach freed memory | Why it cannot happen in safe code |
+|---|---|
+| A reference outlives its object | Every stored reference holds a count. An object is freed only when its count reaches zero, so nothing that can still be read points to it |
+| A borrowed (uncounted) reference outlives its owner | The compiler borrows only from a binding that holds a count and does not change while the borrow is used: a parameter, or a local not reassigned in that span. A reference read from a `var` field, a collection or a shared object is retained instead, because a call in between could replace it ([10.4](#104-optimized-reference-counting)) |
+| A pointer into a collection or a value outlives a resize | There are no interior pointers in safe code. Indexing gives a copy of a value or a counted reference to an object, and an `inout` element is exclusive for the call, so nothing can resize the collection meanwhile ([3.4](03-bindings-and-functions.md#33-functions)) |
+| Two fibers race on a count or a field | Plain objects belong to one fiber; only shared objects and buffers of shareable types cross fibers, and they use atomic counts and the object's lock ([11.5](11-concurrency.md#115-what-may-cross-fibers), [11.6](11-concurrency.md#116-shared-class)) |
+| A task reads its parent's locals after the parent returned | A task cannot outlive the block that started it ([11.3](11-concurrency.md#113-structured-concurrency)), and it captures only shareable values, copied or retained. `spawn` work belongs to a `TaskScope` that outlives it by construction |
+| A weak reference reads a freed object | Reading a `weak var` checks the target's count and gives null when it is gone |
+| An object is used during or after its own destruction | `close()` runs when the count is already zero; inside it `self` is borrowed and cannot be stored, so destruction cannot bring the object back. Its fields are released after `close()` returns |
+| An arena object outlives its arena | Arena references are confined to the arena's block and checked like a `Task` ([10.10](#1010-allocation)) |
+
+What this costs, and how the cost is kept down:
+
+- **Counting.** Passing a reference down the call stack is free (borrow inference); count updates happen only where a reference is stored, returned after being borrowed, or crosses a fiber. The compiler's `--explain` report lists the updates left in hot loops, and release builds must have none there ([27.4](27-performance.md)).
+- **Atomic counts.** Only shared objects and shareable buffers pay for them. A shared object passed around millions of times a second by many fibers contends on one cache line, as an `Arc` does; borrowing keeps most of those passes free, and a value snapshot or a `sync` type is the remedy when the profiler shows otherwise.
+- **Cycles.** Plain objects are collected per fiber with no pause for other fibers; shared objects must be acyclic or use `weak`, checked by the compiler ([10.5](#105-cycles)).
+- **Destruction.** Freeing happens where the last reference goes, in time proportional to what is freed. Only `use` bindings close at a guaranteed point, the end of their block; anything else may be released at its last use ([25.5](25-semantics.md#255-order-of-evaluation-and-initialization)).
+
+The conformance suite holds a test for each row of the table, written to fail under an implementation that skips the rule, and the runtime's debug builds check every count for underflow.
+
+## 10.12 Owners, the cycle collector and destruction
+
+This section states the invariants the compiler and the runtime maintain together. Each one has conformance tests, and debug builds of the runtime check the ones that can be checked at run time.
+
+### Who owns an object
+
+Every object has an owner, recorded in its header when it is allocated:
+
+- **A fiber**, for an instance of a plain class and for the buffer of a collection of non-shareable elements. Its count is a plain integer.
+- **Nobody in particular**, for an instance of a `shared class` and for a buffer of shareable elements. Its count is atomic.
+
+**Invariant O1 (confinement).** An object owned by a fiber is reachable only from that fiber: from its stack and from other objects that fiber owns. The shareability rules ([11.5](11-concurrency.md#115-what-may-cross-fibers)) are what enforce it: what an `async` block, `spawn`, a channel, a shared object's field and a global can hold is shareable, so none of them can hold a reference to a fiber's object.
+
+**Invariant O2 (no edge from shared to owned).** A shared object never refers to an object owned by a fiber, because its fields are shareable. References go the other way freely: a fiber's object may hold a shared object.
+
+**Transfer.** An owned object changes owner in exactly one way: as part of a task's result. When a task's fiber ends, every object it still owns is reachable only through its result (O1), so at `await` the awaiting fiber becomes the owner of all of them, together with the ended fiber's cycle candidates. The end of a fiber and the return of `await` synchronize, so the plain counts written on one OS thread are seen correctly on the other. A `Unique<T>` handle that moves a structure between running fibers ([Q14](decisions.md#q14)) would be a second way, with the same rule: the sender can no longer reach anything it hands over.
+
+Work stealing moves a fiber between OS threads, not objects between fibers: its objects go with it and stay confined to it, so their counts stay plain.
+
+### The cycle collector
+
+**Invariant C1 (cycles stay in one fiber).** By O1 and O2, a cycle of references is either made only of objects owned by one fiber, or made only of shared objects. A cycle of shared objects is rejected at compile time unless one link is `weak` ([10.5](#105-cycles)). Every cycle the native runtime can meet is therefore inside one fiber, and that fiber's own collector can find it.
+
+**Invariant C2 (no hidden references).** The collector of a fiber runs only on that fiber, at a scheduling point: when it parks or yields, or at an allocation past its threshold. At that moment every reference the fiber holds is in a stack slot or in an object, and every reference in a stack slot either holds a count or is borrowed from one that does ([10.11](#1011-why-safe-code-is-memory-safe-without-a-borrow-checker)). Trial deletion treats the counts that come from stack slots and from shared objects as external, so an object still reachable from the stack, or from anything outside the candidate graph, is never collected.
+
+**Invariant C3 (one collector per object).** Only the owning fiber's collector looks at an object, and no other fiber can reach the object to change its references meanwhile (O1). The collector takes no lock and stops no other fiber.
+
+The compatibility runtime of migrated code, where O2 does not hold, uses a concurrent collector instead ([Q5](decisions.md#q5)).
+
+### Destruction
+
+When an object's count reaches zero, or the collector finds it in a garbage cycle:
+
+1. **It is marked as dying.** Retaining a dying object fails, so nothing can bring it back.
+2. **`close()` runs** if it is `Closeable` and has not been closed yet. `close()` runs at most once per object, whether `use`, an explicit call or the last release reaches it first. Inside it, `self` is borrowed: it can be read and passed along, but storing it fails (step 1).
+3. **Its fields are released** in reverse order of declaration, which may make other counts reach zero.
+
+- **Cascades are iterative.** Releasing a long chain or a deep tree uses a work list, not recursion, so it never overflows the stack. Objects are destroyed depth first, each `close()` running before that object's fields are released.
+- **Garbage cycles close first, then free.** For a cycle the collector found, every member's `close()` runs before any member's fields are released, so a `close()` may still read the other members. The order of the `close()` calls within one cycle is unspecified.
+- **Where it runs.** On the fiber that released the last reference: the owner for an owned object, any fiber for a shared one. A shared object's `close()` therefore must not depend on which fiber runs it.
+- **A `close()` that fails** (it cannot return an error, but a bug can fail) is reported with its stack trace and the destruction goes on: the remaining fields are still released and the remaining objects of the cascade still destroyed. If the release was itself part of unwinding another failure, the first failure keeps unwinding and the second is attached to it as suppressed ([9.7](09-errors.md#97-deterministic-cleanup)).
+- **A `close()` that parks** parks its fiber like any other code. Cancellation does not interrupt it ([11.4](11-concurrency.md#114-cancellation-and-timeouts)).
+
 ---
 
 This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

@@ -44,7 +44,11 @@ pub(super) fn lambda_of_locals(body: &hir::Body) -> Vec<Option<ExprId>> {
             _ => None,
         })
         .collect();
-    lambdas.sort_by_key(|(s, e, _)| std::cmp::Reverse(e - s));
+    // Outer lambdas first, so that inner ones claim their own locals. A
+    // lambda whose only locals are those of a lambda inside it has the
+    // same range: the outer one is allocated after its body, so it has the
+    // higher id.
+    lambdas.sort_by_key(|(s, e, id)| (std::cmp::Reverse(e - s), std::cmp::Reverse(id.0)));
     let mut out = vec![None; body.locals.len()];
     for (s, e, id) in lambdas {
         for o in &mut out[s as usize..e as usize] {

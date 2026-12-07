@@ -13,7 +13,51 @@ Dovy is a statically typed, compiled, general-purpose programming language. It a
 
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/mknassim)
 
-> **Status:** specification, Draft 0.3, with an early compiler. The compiler builds native executables through Cranelift for a growing subset of the language; [Getting started](docs/01-getting-started.md) lists what works today. Every performance figure below is a target, not a measurement.
+> **Status:** specification Draft 0.3, with an early compiler that builds native executables through Cranelift for a growing part of the language ([what works today](#implementation-status)). Throughout this page, ✅ means it works today, 🔄 that it is being built, and 🎯 that it is specified and planned. Every performance figure is a target, not a measurement.
+>
+> **Licence:** the compiler and tools are MIT or Apache 2.0; the specification and documentation are CC BY-NC-SA 4.0 ([details](#licence)).
+
+## Quick start
+
+There are no prebuilt releases yet. With Rust 1.97 or newer and your platform's C toolchain ([details](docs/01-getting-started.md#1-build-the-tool)):
+
+```bash
+git clone https://github.com/nassimus26/dovy.git
+cd dovy && cargo build && export PATH="$PWD/target/debug:$PATH"
+
+dovy new hello && cd hello
+dovy run                      # Hello, Dovy
+```
+
+`dovy run file.dovy` also works on a single file. This program compiles and runs today:
+
+```kotlin dovy
+enum Shape {
+    Circle(radius: f64)
+    Rect(width: f64, height: f64)
+}
+
+fun area(s: Shape): f64 = match s {           // exhaustive: a missing case is a compile error
+    Circle(r) -> 3.14159 * r * r
+    Rect(w, h) -> w * h
+}
+
+fun main() {
+    let shapes = [Shape.Circle(1.0), Shape.Rect(2.0, 3.0)]
+    let big = shapes.filter { area(it) > 5.0 }
+    print("${big.count} of ${shapes.count} shapes are big")
+
+    let total = async { shapes.fold(0.0) { acc, s -> acc + area(s) } }   // runs on another fiber
+    print("total area: ${await total}")
+}
+```
+
+```
+1 of 2 shapes are big
+total area: 9.14159
+```
+
+The result is a native executable with no virtual machine. [Getting started](docs/01-getting-started.md) covers building, checking, cross-platform targets and the debugger.
 
 ## Why another new language?
 
@@ -24,22 +68,26 @@ Because today a team has to choose which half of a good language it wants.
 - **Productivity lives in frameworks, not in the language.** Validation, configuration, dependency injection, serialization and HTTP endpoints usually come from large frameworks built on runtime reflection. They make startup slow, push errors from build time to run time, and stop programs from being compiled ahead of time.
 - **Nobody rewrites a working system.** A new language is only adopted for new projects, because moving an existing code base means a manual rewrite that no business will pay for.
 
+## What makes Dovy different
+
 Dovy is designed to remove those trade-offs together:
 
-| You usually choose between | Dovy gives you |
-|---|---|
-| Readable code or fast code | Concise syntax, compiled ahead of time to machine code, with no virtual machine and no JIT warm-up |
-| An easy language for AI or a fast one | Portable SIMD, tensors, GPU kernels for every vendor and automatic differentiation, all native and readable, with vendor GPU libraries called at full speed |
-| Automatic memory or predictable memory | Reference counting optimized at compile time: no tracing collector, no collector pauses, no borrow checker |
-| Safety or an escape hatch | No null dereferences, no data races, no use after free, checked arithmetic, with `unsafe` blocks for the lowest layers |
-| Simple concurrency or scalable concurrency | Millions of lightweight fibers, blocking-style code, structured concurrency, no `async` split in the ecosystem |
-| Native binaries or portability | Native builds for macOS, Linux and Windows on x64 and arm64, plus WebAssembly for browsers and the edge, all cross-compiled from any machine |
-| A small language or a productive one | Validation, serialization, configuration, dependency injection, HTTP controllers, checked SQL, caching and retries built in and resolved at compile time |
-| A new language or your existing code | `dovy migrate` translates existing projects automatically and checks the result against the project's own tests |
+| You usually choose between | Dovy gives you | Today |
+|---|---|---|
+| Readable code or fast code | Concise syntax, compiled ahead of time to machine code, with no virtual machine and no JIT warm-up | ✅ native code through Cranelift; 🎯 optimized release builds through LLVM |
+| An easy language for AI or a fast one | Portable SIMD, tensors, GPU kernels for every vendor and automatic differentiation, all native and readable, with vendor GPU libraries called at full speed | 🎯 |
+| Automatic memory or predictable memory | Reference counting optimized at compile time: no tracing collector, no collector pauses, no borrow checker | ✅ |
+| Safety or an escape hatch | No null dereferences, no data races, no use after free, checked arithmetic, with `unsafe` blocks for the lowest layers | ✅ safe code; 🎯 `unsafe` |
+| Simple concurrency or scalable concurrency | Millions of lightweight fibers, blocking-style code and structured concurrency. `async { }` starts a task where you want concurrency, but no function is ever marked `async`, so libraries never split into blocking and non-blocking versions | ✅ |
+| Native binaries or portability | Native builds for macOS, Linux and Windows on x64 and arm64, plus WebAssembly for browsers and the edge, all cross-compiled from any machine | ✅ six native targets; 🎯 cross-compilation and WebAssembly |
+| A small language or a productive one | Validation, serialization, configuration, dependency injection, HTTP controllers, checked SQL, caching and retries built in and resolved at compile time | 🎯 |
+| A new language or your existing code | `dovy migrate` translates existing projects automatically and checks the result against the project's own tests | 🎯 |
 
 The bet is that **automatic, verified migration** is what lets a new language reach real systems, and that **native performance with an easy language** is what makes the move worth it.
 
-## A taste
+## A taste of where it is going
+
+> 🎯 This service uses the built-in conveniences of [chapter 24](spec/24-conveniences.md), which arrive in Phase 2. The [quick start](#quick-start) shows what compiles today.
 
 A complete web service: configuration, storage, an HTTP API, events, a scheduled job, logging and metrics, in one file. Words starting with `@` are annotations: the compiler reads them and generates the code they describe at build time, so nothing is looked up by reflection at run time.
 
@@ -113,7 +161,16 @@ fun main(): Result<Unit> {
 
 The result is one executable that starts in milliseconds, or, with one line in `dovy.toml`, an executable plus libraries loaded only when first used.
 
+## Architecture
+
+- **Compiler** ✅, in Rust, under [`crates/`](crates/): a lossless parser (`dovy_syntax`), name resolution and a bidirectional type checker with exhaustiveness and shareability checks (`dovy_hir`), a mid-level IR where reference counting is inserted and then optimized away (`dovy_mir`), and native code through Cranelift (`dovy_codegen_cranelift`). 🎯 LLVM for release builds and WebAssembly from Phase 2 ([chapter 21](spec/21-implementation.md)).
+- **Runtime** ✅, a small library linked into each binary, not a virtual machine (`dovy_runtime`): the allocator, reference counts, a per-fiber cycle collector, fibers on a multi-threaded scheduler, channels, timers and blocking I/O on I/O threads. 🎯 Work stealing, time slices and `io_uring`, `kqueue` and IOCP networking ([11.1](spec/11-concurrency.md#111-fibers)).
+- **Memory model** ✅: values are copied (copy-on-write for collections), objects are reference counted, and the compiler removes most count updates through borrowing, moves and reuse. Cycles are collected per fiber with no global pause, and shared objects must be acyclic or use `weak`. Why this is memory safe without a borrow checker, case by case: [10.11](spec/10-memory.md#1011-why-safe-code-is-memory-safe-without-a-borrow-checker); compared with ownership and borrowing: [Memory without a garbage collector](docs/02-memory-model.md).
+- **Tests**: a [conformance suite](tests/conformance/) of programs with their exact expected output, and every example in the specification is parsed on every change.
+
 ## The ambition: the best language for AI, the web and mathematics
+
+> 🎯 Everything in this section is specified and planned, not built yet. [Implementation status](#implementation-status) says when each part lands.
 
 Dovy is not meant to be a decent alternative. It is meant to be the best choice for its three lead domains, in speed and in readability at the same time. If it is not faster than the established languages of AI, mathematics and the web, it has failed. That is written into the specification as a rule: the targets are normative, a benchmark suite runs on every change, and a release that misses a target or slows down by more than 2% does not ship ([chapter 27](spec/27-performance.md)).
 
@@ -169,9 +226,9 @@ A service is declared in a few lines ([a taste](#a-taste)), and the runtime unde
 
 The best language is worth little if moving to it means a rewrite. `dovy migrate` translates whole projects from **Java, Python, PHP and Rust**, runs their own test suites against the result, and keeps only what passes. Each source gains something different: memory, startup and the end of collector pauses from Java; 10x to 100x speed on CPU-bound Python code; speed and types from PHP; and from Rust, the same performance in code that is shorter, builds faster and is easier for a whole team to change ([chapter 16](spec/16-migration.md)).
 
-### Targets
+## Performance targets
 
-Nothing has been measured yet; these are the gates every release must pass.
+> 🎯 Nothing has been measured yet. These are the gates every release must pass from Phase 2, when the benchmark suite runs on every change and its results are published with the losses ([chapter 27](spec/27-performance.md)).
 
 | Metric | Target |
 |---|---|
@@ -186,35 +243,23 @@ Nothing has been measured yet; these are the gates every release must pass.
 
 ## What is in the language
 
-- **Values and classes.** `value` types are stored inline and copied; `class` types have identity. Value types give flat, cache-friendly memory with no object headers.
-- **Null safety and errors as values.** `T?`, `?.`, `??` and narrowing; `Result` with postfix `?`. No exceptions.
-- **Traits** that cover interfaces and abstract classes in one construct, with optional state and built-in delegation.
-- **Enums with data and exhaustive `match`.**
-- **Data classes without boilerplate.** No getters and setters; `@Data`, `@Builder`, `@Key`, `@Hidden` and generated equality, hashing, printing and copying.
-- **Operator overloading** through a fixed set of traits, `@` for matrix products and multi-dimensional slicing, for mathematics and AI.
-- **Native AI and numerics.** Portable `Simd<T, N>` vectors from the first release; `Tensor` on CPU and GPU with fusion; `@Kernel` functions compiled for CUDA, ROCm, Metal, Vulkan and WebGPU; `@Differentiable` for gradients; direct bindings to cuBLAS, cuDNN, Metal Performance Shaders and the other vendor libraries.
-- **Compile-time code** instead of runtime reflection or macros: annotations, compile-time reflection and `@Derive`.
-- **Interoperability** with C, C++, Rust, Python and Java libraries, with the C ABI as the hub.
-- **Migration** from Java first, then Python, then PHP and Rust.
-- **Single or modular builds.** One static executable by default; any dependency can instead be a dynamic library, loaded at startup or lazily on first call, changed with one line in `dovy.toml`; plugins with stable, versioned interfaces ([23.9](spec/23-targets-and-execution.md#239-libraries-dynamic-linking-and-plugins)).
-- **Collections and streams.** Value collections with guaranteed costs, persistent and concurrent variants, pipelines fused into single loops, and one `Seq` type for lazy, asynchronous, parallel, push-based and I/O streams with backpressure ([chapter 28](spec/28-collections-and-streams.md)).
-- **Dependencies from GitHub**, by URL and version tag, locked by commit and checksum, with vendoring and offline builds; C, C++, Python, Java, Rust and npm libraries fetched from their own ecosystems through the same `dovy.toml` ([chapter 12](spec/12-modules-and-packages.md#124-dependencies-versions-and-resolution)).
-- **One tool**, `dovy`: build, run, test, format, lint, document, debug, profile, manage packages and migrate.
+- ✅ **Values and classes.** `value` types are stored inline and copied; `class` types have identity. Value types give flat, cache-friendly memory with no object headers.
+- ✅ **Null safety and errors as values.** `T?`, `?.`, `??` and narrowing; `Result` with postfix `?`. No exceptions.
+- 🔄 **Traits** that cover interfaces and abstract classes in one construct, with optional state and built-in delegation. Static and dynamic dispatch work; delegation is coming.
+- ✅ **Enums with data and exhaustive `match`.**
+- ✅ **Lambdas, closures and fibers**, with `async`/`await`, channels, `select`, timeouts and `shared class`.
+- 🎯 **Data classes without boilerplate.** No getters and setters; `@Data`, `@Builder`, `@Key`, `@Hidden` and generated equality, hashing, printing and copying.
+- 🎯 **Operator overloading** through a fixed set of traits, `@` for matrix products and multi-dimensional slicing, for mathematics and AI.
+- 🎯 **Native AI and numerics.** Portable `Simd<T, N>` vectors from the first release; `Tensor` on CPU and GPU with fusion; `@Kernel` functions compiled for CUDA, ROCm, Metal, Vulkan and WebGPU; `@Differentiable` for gradients; direct bindings to cuBLAS, cuDNN, Metal Performance Shaders and the other vendor libraries.
+- 🎯 **Compile-time code** instead of runtime reflection or macros: annotations, compile-time reflection and `@Derive`.
+- 🎯 **Interoperability** with C, C++, Rust, Python and Java libraries, with the C ABI as the hub.
+- 🎯 **Migration** from Java first, then Python, then PHP and Rust.
+- 🔄 **Single or modular builds.** One static executable by default (✅); any dependency can instead be a dynamic library, loaded at startup or lazily on first call, changed with one line in `dovy.toml`; plugins with stable, versioned interfaces ([23.9](spec/23-targets-and-execution.md#239-libraries-dynamic-linking-and-plugins)).
+- 🔄 **Collections and streams.** `List`, `Map` and `Set` work today; persistent and concurrent variants, pipelines fused into single loops, and one `Seq` type for lazy, asynchronous, parallel, push-based and I/O streams with backpressure are coming ([chapter 28](spec/28-collections-and-streams.md)).
+- 🎯 **Dependencies from GitHub**, by URL and version tag, locked by commit and checksum, with vendoring and offline builds; C, C++, Python, Java, Rust and npm libraries fetched from their own ecosystems through the same `dovy.toml` ([chapter 12](spec/12-modules-and-packages.md#124-dependencies-versions-and-resolution)).
+- 🔄 **One tool**, `dovy`: build, run, check and debug work today; test, format, lint, document, profile, manage packages and migrate are coming.
 
-## The specification
-
-Start with [SPEC.md](SPEC.md). It links to:
-
-- [Design foundations](spec/design-foundations.md): the 42 decisions that shape everything else, with the alternatives considered
-- [A tour of Dovy](spec/00-tour.md): the language in fifteen minutes
-- The language chapters, 1 to 14
-- The ecosystem chapters: interoperability, migration, standard library, tooling, testing, debugging and [built-in conveniences](spec/24-conveniences.md)
-- [Semantic rules and conformance](spec/25-semantics.md), [versions, evolution and governance](spec/26-evolution.md) and [performance goals and benchmark gates](spec/27-performance.md)
-- [Getting started](docs/01-getting-started.md): build the tool, then create, build, run, check and debug a program today
-- [Memory without a garbage collector](docs/02-memory-model.md): reference counting, moves, `inout`, cycles and arenas, compared with ownership and borrowing
-- [The roadmap](spec/roadmap.md) and [the decision log](spec/decisions.md)
-
-## Roadmap
+## Implementation status
 
 Effort in months of full-time work for one developer working with Claude. Details, risks and the full implementation checklist are in [the roadmap](spec/roadmap.md#implementation-status).
 
@@ -230,13 +275,26 @@ Effort in months of full-time work for one developer working with Claude. Detail
 
 Phase 1 so far: the type checker, the Cranelift backend and `dovy run`; debug information and a debug adapter on every OS; enums, `match`, nullable types, `Result`, generics and traits; reference counting, strings, lists, maps, sets, weak references and a cycle collector; the runtime, with fibers on a multi-threaded scheduler, `async`/`await` with cancellation and timeouts, channels and `select`, `shared class`, failures that unwind, and console input; lambdas and closures. Percentages are weighted by each phase's estimated effort, and work counts only once it is on `main` with its tests passing.
 
-## Implementation
+## The specification
 
-The compiler is written in Rust, with Cranelift for fast development builds and, from Phase 2, LLVM for optimized release builds and WebAssembly. It is in this repository under `crates/`, and its conformance tests are under `tests/`. To try it, follow [Getting started](docs/01-getting-started.md).
+Start with [SPEC.md](SPEC.md). It links to:
+
+- [Design foundations](spec/design-foundations.md): the 42 decisions that shape everything else, with the alternatives considered
+- [A tour of Dovy](spec/00-tour.md): the language in fifteen minutes
+- The language chapters, 1 to 14
+- The ecosystem chapters: interoperability, migration, standard library, tooling, testing, debugging and [built-in conveniences](spec/24-conveniences.md)
+- [Semantic rules and conformance](spec/25-semantics.md), [versions, evolution and governance](spec/26-evolution.md) and [performance goals and benchmark gates](spec/27-performance.md)
+- [Getting started](docs/01-getting-started.md): build the tool, then create, build, run, check and debug a program today
+- [Memory without a garbage collector](docs/02-memory-model.md): reference counting, moves, `inout`, cycles and arenas, compared with ownership and borrowing
+- [The roadmap](spec/roadmap.md) and [the decision log](spec/decisions.md)
 
 ## Migration service
 
 Besides running `dovy migrate` locally, projects can be migrated through a hosted website, or through the same service installed inside a company's own network. Both run the same open-source tool. Details are in [chapter 16](spec/16-migration.md#1611-the-migration-service).
+
+## Contributing
+
+Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to build and test, and the terms of contributions. The [decision log](spec/decisions.md) records why the language is the way it is.
 
 ## Support
 
@@ -247,6 +305,12 @@ If Dovy is useful to you, you can support its development at [buymeacoffee.com/m
 <img align="left" hspace="24" alt="Dovy app icon" src="assets/logo/dovy-app-icon-gradient-512.png" width="120">
 
 Copyright (c) 2026 Nassim MOUALEK.
+
+| What | Licence | In short |
+|---|---|---|
+| Compiler, runtime, standard library, tools (`crates/`, `tests/`) | MIT or Apache 2.0, at your option | Use it for anything, commercial products included |
+| Specification and documentation (`SPEC.md`, `spec/`, `docs/`) | CC BY-NC-SA 4.0 | Read, share, translate and adapt freely for non-commercial use; a paid book, course or training built on them needs a commercial licence |
+| Programs you write in Dovy | Yours | Neither licence applies to your code |
 
 **A - The Dovy compiler, runtime, standard library and tools are licensed under:**
 

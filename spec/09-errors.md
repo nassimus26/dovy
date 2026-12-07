@@ -97,6 +97,14 @@ fun loadUser(id: Int): Result<User> {
 - `?` on a `Result` inside a function returning `T?` is rejected, because it would discard the error silently. Write `r.ok()?`.
 - `?` on a `T?` inside a function returning `Result` is rejected. Write `a ?? return Err(...)`, which says what the error is.
 
+**What `?` cleans up.** Leaving early through `?` is an ordinary `return`, with the same cleanup at every point of a chain such as `a()?.b()?.c()?`:
+
+1. The temporaries of the current statement that are already built (the results of `a()` and `b()` when `c()` fails) are released, in reverse order of creation.
+2. The `use` bindings of every block being left are closed, innermost block first and in reverse order within a block; a `Finish` among them is abandoned, not finished ([9.7](#97-deterministic-cleanup)).
+3. The function's other locals are released, in reverse order of declaration.
+
+Nothing that was built is leaked, and nothing that was not built is released. The same order applies to `return`, `break`, a failure and cancellation.
+
 ## 9.5 Error types
 
 ```kotlin dovy
@@ -176,6 +184,8 @@ fun copy(from: Path, to: Path): Result<Unit> {
 
 - `use` binds a `Closeable` and calls `close()` when the block ends: on normal exit, on `return`, on `?`, on `break`, on a failure and on cancellation.
 - Several `use` bindings close in reverse order.
+- `close()` runs at most once per object, whichever of `use`, an explicit call or the last release reaches it first; later calls do nothing.
+- If `close()` fails while a failure is already unwinding, the first failure goes on and the second is attached to it as suppressed, shown with it in the report. The remaining cleanups still run. The full destruction rules are in [10.12](10-memory.md#1012-owners-the-cycle-collector-and-destruction).
 - A `Closeable` that is not bound with `use` is closed when its last reference goes away, which reference counting makes prompt. `use` guarantees the moment, and using the object afterwards is a compile error where the compiler can see it and a failure otherwise.
 
 **Releasing cannot fail; completing can.** Closing a lock, a reader or a socket that is being read releases it and has nothing to report. Closing a file being written, a transaction or a compressed stream is different: it flushes, syncs or commits, and that can fail. A cleanup that hides that failure loses data silently, and a cleanup that raises it from a destructor loses the original error. Dovy separates the two:

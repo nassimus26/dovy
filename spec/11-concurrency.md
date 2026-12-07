@@ -20,7 +20,31 @@ fun handle(req: Request): Response {
 }
 ```
 
+### Running, parking and holding a thread
+
+A function's type never says whether it suspends: there is one kind of function. What a call does to its fiber depends only on what it does when it runs:
+
+| The call | What happens to the fiber | What happens to the OS thread |
+|---|---|---|
+| Computes | Runs, yielding at its time slice | Busy with this fiber; other fibers of the carrier wait at most one time slice |
+| Waits for I/O, a timer, a lock, a channel or a task | Parks: it is resumed when the wait ends | Freed at once for other fibers |
+| Makes a blocking system call the runtime knows (files, the console, DNS) | Parks while an I/O thread makes the call | Freed at once |
+| Calls into C or Python, or runs `blocking { }` | Runs on the thread for the whole call | Held; a replacement carrier keeps the other fibers running if the call is long ([11.11](#1111-blocking-the-thread)) |
+
+`async { }` is not a kind of function either: it is an expression that starts a task ([11.2](#112-async-and-await)). Code written for one fiber works unchanged on many, and a library never has a blocking and a non-blocking version.
+
+### How fibers are scheduled
+
+- **Carriers.** One OS thread per core runs fibers; each has its own run queue. A fiber that becomes ready goes back to the queue of the carrier it last ran on, and a new fiber to its creator's.
+- **Work stealing.** An idle carrier takes half of the queue of a busy one. A fiber moves with its objects, which stay confined to it, so their counts stay non-atomic: the hand-over between carriers is the synchronization.
+- **Preemption, guaranteed.** Every loop back-edge and every function entry is a preemption point: one load and one branch, folded into the stack-limit check at function entry. Straight-line code between two of them is bounded by the size of the function, so every fiber reaches a preemption point within a bounded time, whatever it computes. A fiber that has run for its time slice, 10 ms by default, yields at the next one, and a CPU-bound fiber can never keep the other fibers of its carrier waiting. Foreign code is the one exception, handled by a replacement carrier ([11.11](#1111-blocking-the-thread)).
+- **No starvation.** Every carrier takes work from the shared queue of timers and I/O completions at least once every 61 scheduling decisions, even when its own queue never empties, and an idle carrier sleeps until a timer or an I/O event is due rather than spinning.
+- **Blocking system calls.** Network I/O uses `io_uring`, `kqueue` or IOCP and parks only the fiber. A call that the system cannot do asynchronously, such as reading a file or the console, runs on a pool of I/O threads while the fiber parks. A foreign call that runs long gets a replacement carrier started for it ([11.11](#1111-blocking-the-thread)).
+- **CPU-bound work** runs on the same carriers: `parMap`, `async` and `parallel()` split it, and time slices keep latency-sensitive fibers responsive. Work that holds a thread on purpose goes in `blocking { }`.
+
 ## 11.2 `async` and `await`
+
+`async` here is an expression that starts a task, not a kind of function. A function never becomes `async` by calling one, so libraries are never split into blocking and non-blocking versions.
 
 ```kotlin dovy
 fun dashboard(id: Int): Dashboard {
@@ -66,7 +90,8 @@ A `TaskScope` is closed like any `Closeable`; closing it cancels and awaits its 
 let page = timeout(2s) { fetch(url) } ?? cachedPage        // T?: null if the time ran out
 ```
 
-- Cancellation is cooperative. It takes effect at the next point where the fiber would park, and at `checkCancelled()` in long computations.
+- Cancellation is cooperative. It takes effect at the next point where the fiber would park, at its next time-slice yield, and at `checkCancelled()`. A loop that runs long is therefore cancellable without changes.
+- Cancelling a scope cancels every task in it, and their own scopes in turn, down the tree; the scope then waits for them all, so cancellation never leaves work running behind it.
 - A cancelled fiber unwinds like a failure, running `use` cleanups. Cleanup code itself is not interrupted.
 - `timeout(d) { ... }` cancels the block after `d` and gives null.
 - `Deadline` values propagate to child tasks through the context ([11.9](#119-context-values)).
@@ -120,12 +145,50 @@ urls.parMap { url ->
 - A class annotated `@Component` or `@Controller` is a `shared class` without the keyword ([24.4](24-conveniences.md#244-dependency-injection)).
 - A `var` field read or written from outside the class holds the lock for that one access. A compound assignment such as `counter.n += 1` holds it for the whole read-modify-write. A `var` field of a shared class cannot be passed as `inout`. Since its fields are values, which are copied out, or shareable objects with their own protection, no unlocked mutable access can escape a call.
 
-This is the model of a monitor: an object whose methods all hold its lock. It needs no annotation in ordinary code and makes migration direct. It prevents data races but not deadlocks ([Q4](decisions.md#q4)).
+**The lock in detail.**
 
-The monitor model has two known traps, and the compiler reports both:
+- **It belongs to the fiber, not to the OS thread.** A fiber that holds a lock and is preempted or moved to another carrier still holds it.
+- **Re-entry is by fiber.** A method that calls another method of the same object, directly or through a callback, from the same fiber, re-enters the lock. A task started inside the method is another fiber, so it does not.
+- **Waiting releases it.** `waitUntil { }` releases the lock while it waits and takes it back before it returns ([11.8](#waiting-for-a-condition)). Nothing else releases it early.
+- **Failure and cancellation.** A failure or a cancellation inside a method unwinds through it and releases the lock, leaving the fields as they were when it happened: nothing is rolled back. A fiber waiting for the lock waits at a park point, so it can be cancelled there.
 
-- **Parking while holding the lock.** A method that does I/O, sleeps or awaits a task while holding the object's lock serializes every other caller behind that wait. A lint reports a call that may park inside a method that holds the lock, and suggests reading the state into locals, releasing, and doing the slow work outside.
-- **Check, then act.** Each call is atomic; a sequence of calls is not. `if counter.value < 10 { counter.increment() }` can exceed 10 when two fibers run it. A lint reports two calls on the same `shared class` instance where the result of the first decides the second, and suggests one method that does both under the lock.
+### What the compiler proves about object locks
+
+Dovy compiles the whole program, so the compiler knows every method that takes an object lock and everything each one calls. It uses that to turn the two classic failures of monitors from run-time surprises into compile errors.
+
+**1. No parking while holding a lock.** The compiler infers, for every function, whether it may park: whether it can reach I/O, `sleep`, `await`, a channel, a contended lock other than re-entry, or a foreign call marked as blocking. Nothing is annotated; the fact is computed from the call graph, through trait implementations and closures (a call through `any Trait` or a function value may park if any implementation or any lambda that reaches it may). A method or a property of a `shared class` that holds the object's lock and may park is a compile error, with the call path that parks:
+
+```kotlin dovy
+shared class Cache(client: HttpClient) {
+    var entries: Map<Url, Page> = [:]
+
+    pub fun get(url: Url): Result<Page> {
+        let hit = entries[url]
+        if hit != null then return Ok(hit)
+        let page = client.fetch(url)?        // error: `get` holds the lock of `Cache` and `fetch` may park
+        entries[url] = page                  //        (fetch → Connection.read → socket I/O)
+        Ok(page)
+    }
+}
+```
+
+The fix is to keep the slow work outside the lock, which a `shared class` makes natural: an unlocked method that reads, works and then calls a short locked method to store. A method that must wait while holding the lock, for a reason the author has weighed, says so with `@ParksLocked`, which also appears in its documentation. `waitUntil` is not parking in this sense, since it releases the lock.
+
+**2. No lock-order deadlocks.** While one object's lock is held, a call that takes another object's lock creates an edge between their classes. The compiler builds that graph over the whole program and rejects a cycle, showing both call paths:
+
+```text
+error: lock-order cycle: `Ledger` → `Account` → `Ledger`
+  Ledger.post holds Ledger and calls Account.apply (ledger.dovy:14)
+  Account.apply holds Account and calls Ledger.audit (account.dovy:31)
+```
+
+Two instances of the same class form a cycle with themselves (`a.transferTo(b)` taking `a`'s lock, then `b`'s). Code that needs both takes them together, `locked(a, b) { ... }`, which acquires them in a fixed order by identity, so no two fibers can take them in opposite orders.
+
+**What remains dynamic.** The proof covers object locks, the locks most code uses. A program can still wait forever on its own logic: a channel nobody sends on, a task that waits for its own awaiter, or explicit `Lock` objects taken in conflicting orders across `any` boundaries the compiler cannot see through. For those, the runtime keeps the graph of which fiber waits for which; a fiber whose wait would close a cycle fails with a `deadlock` failure that lists the fibers, what each waits for and their stacks, and a program whose every fiber waits fails the same way. The check runs only on the slow path of a wait.
+
+**Check, then act** remains a lint, because it is about intent, not safety: each call is atomic, a sequence of calls is not. `if counter.value < 10 { counter.increment() }` can exceed 10 when two fibers run it. The lint reports two calls on the same `shared class` instance where the result of the first decides the second, and suggests one method that does both under the lock.
+
+This is the model of a monitor: an object whose methods all hold its lock. It needs no annotation in ordinary code and makes migration direct, and with the two proofs above it is free of the two failures that made monitors hard to use. Deadlock in general remains possible through channels and explicit locks ([Q4](decisions.md#q4)).
 
 ## 11.7 Channels
 

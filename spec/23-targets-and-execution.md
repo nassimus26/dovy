@@ -243,6 +243,20 @@ let md = Plugin.load<Exporter>("plugins/markdown.so")?
 - **Unloading.** `plugin.unload()` releases a plugin once nothing refers to objects it created. Reference counting makes this checkable: unloading while references remain is refused.
 - **Untrusted plugins** should be WebAssembly components instead, which run sandboxed ([23.5](#hosting-webassembly-from-dovy)).
 
+### The boundary contract
+
+A plugin and its host may be built by different compiler versions, years apart. What crosses between them is fixed by two versions only: the interface's own version, and the **runtime boundary version**, which every compiler from 1.0 on supports for every earlier revision.
+
+- **One runtime.** A plugin links no runtime of its own. At load, the host hands it a table of the runtime's entry points (allocation, counts, failures, fibers, the scheduler), checked against the runtime boundary version. Objects, counts and fibers are therefore one system on both sides: an object made by the plugin is freed by the same allocator, wherever its last reference goes.
+- **Ownership at a call.** Arguments are borrowed for the call, as in any Dovy call ([3.4](03-bindings-and-functions.md#how-arguments-are-passed-locked)); a result belongs to the caller. A side that keeps an argument beyond the call takes its own count. Boundary types are values or plugin interfaces, so a plugin can never hold a host's plain class, and a host can never reach a plugin's internals except through an interface.
+- **Layout.** Each boundary type has a layout fixed by the runtime boundary version, independent of the compiler: field order, sizes, the representation of `String`, `List`, `Map`, `Set`, enums and `Result`, and the method table of an interface. Methods are laid out in declaration order with a count, so a host that knows more methods than an older plugin uses its own defaults for the missing slots, which is why adding a method with a default keeps the interface version.
+- **Errors and failures.** A `Result` crosses as a value. A failure inside a plugin call is caught at the boundary, its stack trace kept, and returned as `Err(PluginFailure)`; it never unwinds through the host's frames.
+- **Fibers and callbacks.** A plugin call runs on the caller's fiber and may park. A plugin that starts tasks does so in a `TaskScope` the host gives it, so the host decides how long they may live. A callback from the plugin into a host interface is an ordinary call on the same fiber.
+- **Unloading.** `unload()` succeeds only when no object, closure, method table or task that came from the plugin remains: the runtime counts them per plugin. Otherwise it returns an error naming what is still alive.
+- **Tests.** The conformance suite builds plugins with every supported earlier runtime boundary version and loads them into the current host, and the other way round.
+
+A Dovy dynamic library (`type = "dynamic"`) makes none of these promises: it shares the full API, generics and plain classes included, and is accepted only from the same compiler and lock file.
+
 ### On WebAssembly
 
 - `link = "dynamic"` with `load = "lazy"` produces a separate `.wasm` module for the dependency. In the browser it is fetched on first use, which is how a web application splits its code. With WASI, the host loads it from the module's directory.

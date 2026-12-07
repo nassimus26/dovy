@@ -84,7 +84,7 @@ Each operation states its progress guarantee in these exact terms:
 |---|---|
 | Wait-free | Every call finishes in a bounded number of its own steps, whatever other fibers do |
 | Lock-free | Some call always finishes; a call can retry only because another one succeeded. No lock is taken, so a fiber that is suspended or descheduled never holds others up |
-| Fine-grained locking | A short internal lock on a small part of the structure (one bin, one end). It is held for a constant number of steps, never by readers, and never across a call to user code except the function given to `getOrPut`, `compute` or `merge` (below) |
+| Fine-grained locking | A short internal lock on a small part of the structure (one bin, one end). It is held for a constant number of steps, never by readers, and never across a call to user code except the function given to `getOrPut`, `compute` or `merge`, and then only for that one bin (below) |
 
 Rules that hold for the whole family:
 
@@ -93,7 +93,7 @@ Rules that hold for the whole family:
 - **Weakly consistent iteration.** Iterating never fails and never blocks writers. It sees every element present for the whole iteration exactly once and may or may not see changes made during it. For an exact picture, copy-on-write collections iterate a snapshot, and `snapshot()` on the others returns a plain collection.
 - **Safe memory reclamation.** Removed nodes are freed through epoch-based reclamation in the runtime, so a lock-free reader never touches freed memory and never pays for a reference count per step. Elements themselves are reference counted as everywhere else ([chapter 10](10-memory.md)).
 - **Sharing.** Elements must be shareable between fibers ([chapter 11](11-concurrency.md)): values, immutable data or `shared class` instances. The compiler rejects anything else.
-- **Lambdas run once.** The function given to `getOrPut`, `compute` or `merge` runs at most once per call, while that key's bin is held, so it must be short and must not use the same collection.
+- **Lambdas run once.** The function given to `getOrPut`, `compute` or `merge` runs at most once per call, while that key's bin is held. The bin lock is a fiber lock, not a spin lock: if the function parks, for I/O or a channel, only writers to that one bin park behind it; readers and every other bin go on. Using the same collection from inside the function fails, like a deadlock, rather than hanging. If the function fails or its fiber is cancelled, nothing is stored and the bin is released. Keep the function short: a slow one only delays writers of its bin, but `getOrPut` on a hot key serializes them.
 - **`count`** is exact when no change is in progress and otherwise a value the collection had at some instant during the call. It costs O(number of cores) on the striped counter.
 - **Every target.** On single-threaded WebAssembly the same types compile to their plain counterparts plus the same API; with WebAssembly threads they use its atomic instructions.
 
