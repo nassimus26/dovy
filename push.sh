@@ -1,3 +1,3 @@
 git add .
 git commit -m "a"
-git push -f
+git pull --rebase && git push
