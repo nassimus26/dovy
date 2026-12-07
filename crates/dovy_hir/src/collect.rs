@@ -752,6 +752,10 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
             *slot = Some(*id);
         }
     }
+    if let Some(Item::Trait(id)) = cx.items.get("Closeable").copied() {
+        cx.hir.closeable = Some(id);
+        check_closeable(&mut cx, id);
+    }
     if let Some(Item::Adt(id)) = cx.items.get("Map") {
         cx.hir.map = Some(*id);
     }
@@ -973,6 +977,23 @@ fn check_main(cx: &mut Cx, id: FuncId) {
     }
 }
 
+/// Only a class can be `Closeable`: closing happens to an object, once,
+/// when its last reference goes or its `use` block ends (chapter 10.12).
+fn check_closeable(cx: &mut Cx, closeable: TraitId) {
+    for a in 0..cx.hir.adts.len() {
+        let def = &cx.hir.adts[a];
+        if def.kind != AdtKind::Class && def.impls.iter().any(|i| i.trait_ref.trait_ == closeable) {
+            let (name, span) = (def.name.clone(), cx.hir.funcs[def.ctor.0 as usize].span);
+            cx.error(
+                span.file,
+                span.range,
+                format!("`{name}` is not a class, so it cannot be `Closeable`"),
+                Some("a value is copied and has no last reference to close it at; make it a `class`".into()),
+            );
+        }
+    }
+}
+
 /// The signature of a `fun` declaration. Its body is checked later.
 fn fun_signature(
     cx: &mut Cx,
@@ -999,8 +1020,9 @@ fn fun_signature(
         fun.param_list().map(|l| l.params().map(|p| p.syntax().clone()).collect()).unwrap_or_default();
     for p in param_nodes {
         let Some((pname, prange)) = name_of(&p) else { continue };
-        if token(&p, INOUT_KW).is_some() || token(&p, LAZY_KW).is_some() || token(&p, DOT3).is_some() {
-            cx.not_yet(file, p.text_range(), "an `inout`, `lazy` or variable-arguments parameter");
+        let inout = token(&p, INOUT_KW).is_some();
+        if token(&p, LAZY_KW).is_some() || token(&p, DOT3).is_some() {
+            cx.not_yet(file, p.text_range(), "a `lazy` or variable-arguments parameter");
         }
         if params.iter().any(|q: &Param| q.name == pname) {
             cx.error(file, prange, format!("there are two parameters named `{pname}`"), None);
@@ -1012,8 +1034,17 @@ fn fun_signature(
                 Ty::Error
             }
         };
-        let default = initializer(&p).map(|expr| add_default(cx, file, &name, &pname, ty, expr));
-        params.push(Param { name: pname, ty, default });
+        if inout && initializer(&p).is_some() {
+            cx.error(
+                file,
+                prange,
+                format!("the `inout` parameter `{pname}` cannot have a default value"),
+                Some("the caller passes its own variable with `&`".into()),
+            );
+        }
+        let default =
+            (!inout).then(|| initializer(&p).map(|expr| add_default(cx, file, &name, &pname, ty, expr))).flatten();
+        params.push(Param { name: pname, ty, default, inout });
     }
     let body = fun.body();
     let expression_body = body.as_ref().is_some_and(|b| b.expr().is_some());
@@ -1124,7 +1155,7 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                 mutable: kind == AdtKind::Value || var.is_some(),
                 weak: false,
             });
-            params.push(Param { name: fname, ty, default });
+            params.push(Param { name: fname, ty, default, inout: false });
         }
     } else if kind == AdtKind::Value {
         // The parser reported it.

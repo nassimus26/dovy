@@ -1,0 +1,1 @@
+failure: an object being destroyed was stored: its `close()` kept a reference to `self`

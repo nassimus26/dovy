@@ -59,6 +59,9 @@ fn check_impl(cx: &mut Cx, self_ty: Ty, tr: &TraitRef, m: FuncId, f: FuncId) {
     let (md, fd) = (&cx.hir.funcs[m.0 as usize], &cx.hir.funcs[f.0 as usize]);
     let mparams: Vec<(String, Ty)> = md.params.iter().map(|p| (p.name.clone(), p.ty)).collect();
     let fparams: Vec<Ty> = fd.params.iter().map(|p| p.ty).collect();
+    let same_inout =
+        md.params.len() == fd.params.len() && md.params.iter().zip(&fd.params).all(|(a, b)| a.inout == b.inout);
+    let m_inout: Vec<bool> = md.params.iter().map(|p| p.inout).collect();
     let own_m = md.generics.len() - (cx.hir.trait_def(tr.trait_).generics.len() + 1);
     let outer = match fd.kind {
         FuncKind::Method { adt, .. } => cx.hir.adts[adt.0 as usize].generics.len(),
@@ -74,13 +77,18 @@ fn check_impl(cx: &mut Cx, self_ty: Ty, tr: &TraitRef, m: FuncId, f: FuncId) {
     let matches = own_m == own_f
         && want.len() == fparams.len()
         && want.iter().zip(&fparams).all(|((_, w), g)| same(*w, *g))
+        && same_inout
         && same(want_ret, fret);
     let tname = cx.hir.trait_def(tr.trait_).name.clone();
     if !matches {
         let shown = if getter {
             format!("get {name}: {}", cx.show(want_ret))
         } else {
-            let ps: Vec<String> = want.iter().map(|(n, t)| format!("{n}: {}", cx.show(*t))).collect();
+            let ps: Vec<String> = want
+                .iter()
+                .zip(&m_inout)
+                .map(|((n, t), io)| format!("{n}: {}{}", if *io { "inout " } else { "" }, cx.show(*t)))
+                .collect();
             let r = if want_ret == Ty::Unit { String::new() } else { format!(": {}", cx.show(want_ret)) };
             format!("fun {name}({}){r}", ps.join(", "))
         };
@@ -235,6 +243,8 @@ struct BodyCk<'a> {
     /// While a lambda argument of a generic call is checked: the type
     /// parameters still unknown, which its parameter or result types may name.
     open_inf: Option<Infer>,
+    /// The locals passed `inout`, checked at the end not to be captured.
+    inout_roots: Vec<(LocalId, TextRange)>,
 }
 
 impl<'a> BodyCk<'a> {
@@ -278,6 +288,7 @@ impl<'a> BodyCk<'a> {
             loops: Vec::new(),
             lambdas: Vec::new(),
             open_inf: None,
+            inout_roots: Vec::new(),
         };
         if is_method {
             let self_ty = match (self_adt, self_trait) {
@@ -312,6 +323,17 @@ impl<'a> BodyCk<'a> {
                 let root = ck.alloc(ExprKind::Field { base, index }, ty, range);
                 ck.finish_inferred(root);
                 ck.body.root = Some(root);
+            }
+        }
+        for (l, range) in std::mem::take(&mut ck.inout_roots) {
+            let local = &ck.body.locals[l.0 as usize];
+            if local.boxed {
+                let name = local.name.clone();
+                ck.error_help(
+                    range,
+                    format!("`{name}` is captured by a lambda, so it cannot be passed `inout`: the lambda could change it during the call"),
+                    format!("pass a copy: `var {name}Copy = {name}`, then `&{name}Copy`"),
+                );
             }
         }
         ck.body
@@ -366,7 +388,14 @@ impl<'a> BodyCk<'a> {
             return;
         }
         let def = &self.body.locals[l.0 as usize];
-        if def.is_self && self.mutates {
+        if def.inout {
+            let name = def.name.clone();
+            self.error_help(
+                range,
+                format!("a lambda cannot use the `inout` parameter `{name}`, which refers to the caller's variable"),
+                format!("copy it into a `let` first: `let {name}Now = {name}`"),
+            );
+        } else if def.is_self && self.mutates {
             self.error_help(
                 range,
                 "a lambda cannot use `self` in a `mut fun`, which changes the value in place",
@@ -684,7 +713,7 @@ impl<'a> BodyCk<'a> {
 
     fn add_local(&mut self, name: String, ty: Ty, mutable: bool, is_self: bool) -> LocalId {
         let id = LocalId(self.body.locals.len() as u32);
-        self.body.locals.push(LocalDef { name: name.clone(), ty, mutable, is_self, boxed: false });
+        self.body.locals.push(LocalDef { name: name.clone(), ty, mutable, is_self, boxed: false, inout: false });
         if !is_self {
             self.scopes.last_mut().unwrap().push((name, id));
         }
@@ -694,7 +723,14 @@ impl<'a> BodyCk<'a> {
     /// A local the compiler introduces; it has no name in scope.
     fn temp(&mut self, ty: Ty) -> LocalId {
         let id = LocalId(self.body.locals.len() as u32);
-        self.body.locals.push(LocalDef { name: "<temp>".into(), ty, mutable: false, is_self: false, boxed: false });
+        self.body.locals.push(LocalDef {
+            name: "<temp>".into(),
+            ty,
+            mutable: false,
+            is_self: false,
+            boxed: false,
+            inout: false,
+        });
         id
     }
 
@@ -977,10 +1013,11 @@ impl<'a> BodyCk<'a> {
     // ------------------------------------------------------------- bodies
 
     fn fun_body(&mut self, decl: &SyntaxNode) {
-        let params: Vec<(String, Ty)> =
-            self.cx.hir.funcs[self.func.0 as usize].params.iter().map(|p| (p.name.clone(), p.ty)).collect();
-        for (name, ty) in params {
-            let l = self.add_local(name, ty, false, false);
+        let params: Vec<(String, Ty, bool)> =
+            self.cx.hir.funcs[self.func.0 as usize].params.iter().map(|p| (p.name.clone(), p.ty, p.inout)).collect();
+        for (name, ty, inout) in params {
+            let l = self.add_local(name, ty, inout, false);
+            self.body.locals[l.0 as usize].inout = inout;
             self.body.params.push(l);
         }
         let Some(body) = child(decl, FUN_BODY) else { return };
@@ -1100,7 +1137,7 @@ impl<'a> BodyCk<'a> {
             if let Some(st) = self.stmt(s) {
                 let ty = match &st {
                     Stmt::Expr(e) => self.ty(*e),
-                    Stmt::Let { init: Some(e), .. } => self.ty(*e),
+                    Stmt::Let { init: Some(e), .. } | Stmt::Use { init: e, .. } => self.ty(*e),
                     Stmt::Assign { value, .. } | Stmt::CompoundAssign { value, .. } => self.ty(*value),
                     _ => Ty::Unit,
                 };
@@ -1166,15 +1203,50 @@ impl<'a> BodyCk<'a> {
                 self.not_yet(node.text_range(), "a local function");
                 None
             }
-            USE_STMT => {
-                self.not_yet(node.text_range(), "`use`");
-                None
-            }
+            USE_STMT => self.use_stmt(node),
             _ => {
                 self.not_yet(node.text_range(), "this statement");
                 None
             }
         }
+    }
+
+    /// `use name = init`: a `let` whose value is closed when the block
+    /// ends (chapter 9.7).
+    fn use_stmt(&mut self, node: &SyntaxNode) -> Option<Stmt> {
+        let (name, range) = name_of(node)?;
+        let declared = written_type(node).map(|t| self.cx.resolve_type(self.file, &t, self.self_adt));
+        let init = initializer(node)?;
+        let init = match declared {
+            Some(t) => self.expr(&init, Expect::Ty(t)),
+            None => self.expr(&init, Expect::Infer),
+        };
+        let ty = declared.unwrap_or(self.ty(init));
+        let closeable = self.cx.hir.closeable?;
+        if ty == Ty::Error || ty == Ty::Never {
+            return Some(Stmt::Expr(init));
+        }
+        if self.trait_args(ty, closeable).is_none() {
+            let shown = self.show(ty);
+            let help = if self.cx.hir.inner(ty).is_some() {
+                "`use` needs the object itself: handle null first, for example with `?`".to_string()
+            } else {
+                format!("`use` closes what it binds; implement `Closeable` for `{shown}`, or bind it with `let`")
+            };
+            self.error_help(self.range(init), format!("`{shown}` is not `Closeable`"), help);
+            return Some(Stmt::Expr(init));
+        }
+        if self.scopes.last().unwrap().iter().any(|(n, _)| *n == name) {
+            self.error_help(range, format!("`{name}` is already declared in this block"), "give it another name");
+        }
+        let local = self.add_local(name, ty, false, false);
+        let func = self.cx.hir.trait_def(closeable).members[0].func;
+        let span = self.span(range);
+        let recv = self.alloc(ExprKind::Local(local), ty, span.range);
+        let call =
+            ExprKind::Call { func, receiver: Some(recv), args: Vec::new(), defaults: Vec::new(), targs: vec![ty] };
+        let close = self.alloc(call, Ty::Unit, span.range);
+        Some(Stmt::Use { local, init, close })
     }
 
     fn local_decl(&mut self, node: &SyntaxNode) -> Option<Stmt> {
@@ -2088,7 +2160,7 @@ impl<'a> BodyCk<'a> {
             return self.error_expr(range);
         }
         let mut inf = self.enum_infer(adt, expect);
-        let Some(fields) = self.match_args(&name, &params, args, range, &mut inf) else {
+        let Some(fields) = self.match_args(&name, &params, args, range, &mut inf, &[]) else {
             return self.error_expr(range);
         };
         match self.enum_type(adt, v, &inf, range) {
@@ -3127,6 +3199,7 @@ impl<'a> BodyCk<'a> {
         let generics = def.generics.clone();
         let params: Vec<(String, Ty, bool)> =
             def.params.iter().map(|p| (p.name.clone(), p.ty, p.default.is_some())).collect();
+        let inout: Vec<bool> = def.params.iter().map(|p| p.inout).collect();
         let kind = def.kind;
         let mut inf = Infer::new(&generics);
         if let Some(r) = receiver {
@@ -3172,8 +3245,20 @@ impl<'a> BodyCk<'a> {
             }
             inf.unify(&self.cx.hir, ret, h);
         }
-        let written = self.match_args(&fname, &params, args, range, &mut inf);
+        let written = self.match_args(&fname, &params, args, range, &mut inf, &inout);
         let Some(written) = written else { return self.error_expr(range) };
+        if let (FuncKind::Method { mutates: true, .. }, Some(r)) = (kind, receiver)
+            && let Some(root) = self.root_local(r)
+            && let Some((_, e)) = written.iter().find(|(i, e)| inout[*i] && self.root_local(*e) == Some(root))
+        {
+            let name = self.body.locals[root.0 as usize].name.clone();
+            let er = self.range(*e);
+            self.error_help(
+                er,
+                format!("`{fname}` changes `{name}` in place, so `{name}` cannot also be passed `inout` to it"),
+                "copy the argument into a `var` first",
+            );
+        }
         if let Some(p) = inf.unsolved() {
             let pname = self.cx.hir.params[p.0 as usize].name.clone();
             self.error_help(
@@ -3190,6 +3275,101 @@ impl<'a> BodyCk<'a> {
         self.alloc(ExprKind::Call { func, receiver, args: written, defaults, targs }, ty, range)
     }
 
+    /// The storage an `inout` argument names: a `var` local and the value
+    /// fields reached through it. Reports why anything else cannot be
+    /// passed; `Ok(None)` for an expression already in error.
+    fn inout_place(&mut self, e: ExprId) -> Result<Option<(LocalId, Vec<usize>)>, ()> {
+        let mut path = Vec::new();
+        let mut cur = e;
+        loop {
+            match *self.kind(cur) {
+                ExprKind::Error => return Ok(None),
+                ExprKind::Local(l) => {
+                    if let Err((m, h)) = self.assignable(e) {
+                        let range = self.range(e);
+                        let m =
+                            m.replace(", so it cannot be assigned", "").replace(", so its fields cannot change", "");
+                        let m = m.replace(", and parameters cannot be assigned", "");
+                        match h {
+                            Some(h) => self.error_help(range, format!("{m}, so it cannot be passed `inout`"), h),
+                            None => self.error(range, format!("{m}, so it cannot be passed `inout`")),
+                        }
+                        return Err(());
+                    }
+                    path.reverse();
+                    self.inout_roots.push((l, self.range(e)));
+                    return Ok(Some((l, path)));
+                }
+                ExprKind::Field { base, index } => {
+                    let class = self
+                        .cx
+                        .hir
+                        .adt_of(self.ty(base))
+                        .is_some_and(|(a, _)| self.cx.hir.adts[a.0 as usize].kind == AdtKind::Class);
+                    if class {
+                        let range = self.range(e);
+                        self.not_yet(range, "a field of a class passed `inout`");
+                        return Err(());
+                    }
+                    path.push(index);
+                    cur = base;
+                }
+                _ => {
+                    let range = self.range(e);
+                    self.error_help(
+                        range,
+                        "only a `var`, or a field reached through one, can be passed `inout`",
+                        "store the value in a `var` first, then pass `&` that variable",
+                    );
+                    return Err(());
+                }
+            }
+        }
+    }
+
+    /// The local a place expression (a local and fields) starts from.
+    fn root_local(&self, mut e: ExprId) -> Option<LocalId> {
+        loop {
+            match *self.kind(e) {
+                ExprKind::Local(l) => return Some(l),
+                ExprKind::Field { base, .. } => e = base,
+                _ => return None,
+            }
+        }
+    }
+
+    /// Exclusive access (chapter 3.4): the storage of an `inout` argument
+    /// is passed to no other `inout` parameter of the call, and no
+    /// argument evaluated after it reads it.
+    fn check_exclusive(&mut self, places: &[(usize, u32, Option<(LocalId, Vec<usize>)>, TextRange)]) {
+        let overlap = |a: &[usize], b: &[usize]| a.iter().zip(b).all(|(x, y)| x == y);
+        for (i, (_, _, place, _)) in places.iter().enumerate() {
+            let Some((root, path)) = place else { continue };
+            let name = self.body.locals[root.0 as usize].name.clone();
+            for (j, (_, start, other, orange)) in places.iter().enumerate().skip(i + 1) {
+                let end = places.get(j + 1).map_or(self.body.exprs.len() as u32, |p| p.1);
+                let clash = match other {
+                    Some((r, p)) => r == root && overlap(path, p),
+                    None => (*start..end)
+                        .any(|x| matches!(self.body.exprs[x as usize].kind, ExprKind::Local(l) if l == *root)),
+                };
+                if clash {
+                    let help = if other.is_some() {
+                        "pass each storage `inout` at most once; to exchange two elements use `list.swap(i, j)`"
+                    } else {
+                        "copy it into a `let` before the call"
+                    };
+                    self.error_help(
+                        *orange,
+                        format!("`{name}` is passed `inout` to this call, so no other argument of it can use `{name}`"),
+                        help,
+                    );
+                    return;
+                }
+            }
+        }
+    }
+
     /// The arguments matched to `params` (name, type, has a default), in
     /// the order written; `None` after reporting a mismatch.
     fn match_args(
@@ -3199,6 +3379,7 @@ impl<'a> BodyCk<'a> {
         args: &[ast::Arg],
         range: TextRange,
         inf: &mut Infer,
+        inout: &[bool],
     ) -> Option<Vec<(usize, ExprId)>> {
         let mut given: Vec<Option<ExprId>> = vec![None; params.len()];
         let mut written = Vec::new();
@@ -3206,21 +3387,25 @@ impl<'a> BodyCk<'a> {
         let mut positional = 0;
         let mut ok = true;
         let extra = self.extra_arg.take();
-        let mut list: Vec<(Option<ast::Name>, SyntaxNode, SyntaxNode)> = Vec::new();
+        let mut list: Vec<(Option<ast::Name>, SyntaxNode, SyntaxNode, bool)> = Vec::new();
         for arg in args {
             let a = arg.syntax();
             let Some(expr) = arg.expr() else { continue };
-            if arg.is_spread() || token(a, AMP).is_some() {
-                self.not_yet(a.text_range(), "a spread or `inout` argument");
+            if arg.is_spread() {
+                self.not_yet(a.text_range(), "a spread argument");
                 ok = false;
                 continue;
             }
-            list.push((arg.name(), expr, a.clone()));
+            list.push((arg.name(), expr, a.clone(), token(a, AMP).is_some()));
         }
-        list.extend(extra.map(|e| (None, e.clone(), e)));
+        list.extend(extra.map(|e| (None, e.clone(), e, false)));
         let mut deferred = Vec::new();
-        for (name, expr, a) in list {
+        // For each written argument: its parameter, the first expression
+        // it allocated, and its place when it is passed `inout`.
+        let mut places: Vec<(usize, u32, Option<(LocalId, Vec<usize>)>, TextRange)> = Vec::new();
+        for (name, expr, a, amp) in list {
             let a = &a;
+            let start = self.body.exprs.len() as u32;
             let index = match name {
                 Some(n) => {
                     seen_named = true;
@@ -3262,6 +3447,59 @@ impl<'a> BodyCk<'a> {
                 }
             };
             let pt = inf.apply(&mut self.cx.hir, params[index].1);
+            let want_ref = inout.get(index).copied().unwrap_or(false);
+            if want_ref || amp {
+                let pname = params[index].0.clone();
+                if !want_ref {
+                    let text = expr.text().to_string();
+                    self.error_help(
+                        a.text_range(),
+                        format!("`{pname}` is not an `inout` parameter, so its argument takes no `&`"),
+                        format!("pass it as it is: `{text}`"),
+                    );
+                    self.expr(&expr, Expect::Infer);
+                    ok = false;
+                    continue;
+                }
+                let e = self.expr(&expr, Expect::Infer);
+                if !amp {
+                    let text = expr.text().to_string();
+                    self.error_help(
+                        a.text_range(),
+                        format!("`{pname}` is `inout`: the call shows that it changes the variable"),
+                        format!("write `&{text}`"),
+                    );
+                    ok = false;
+                    continue;
+                }
+                let got = self.ty(e);
+                inf.unify(&self.cx.hir, pt, got);
+                let pt = inf.apply(&mut self.cx.hir, pt);
+                if pt != got && pt != Ty::Error && got != Ty::Error {
+                    let (w, g) = (self.show(pt), self.show(got));
+                    self.error(
+                        a.text_range(),
+                        format!("the `inout` parameter `{pname}` has the type `{w}`, and this has the type `{g}`: they must be the same"),
+                    );
+                    ok = false;
+                    continue;
+                }
+                match self.inout_place(e) {
+                    Ok(place) => places.push((index, start, place, a.text_range())),
+                    Err(()) => {
+                        ok = false;
+                        continue;
+                    }
+                }
+                if given[index].is_some() {
+                    self.error(a.text_range(), format!("`{pname}` is given twice"));
+                    ok = false;
+                    continue;
+                }
+                given[index] = Some(e);
+                written.push((index, e));
+                continue;
+            }
             if matches!(expr.kind(), LAMBDA | BLOCK) && inf.open(&self.cx.hir, pt) && self.cx.hir.fn_of(pt).is_some() {
                 // Checked after the other arguments, which may fix its types.
                 deferred.push((index, expr, a.clone()));
@@ -3283,8 +3521,12 @@ impl<'a> BodyCk<'a> {
                 ok = false;
                 continue;
             }
+            places.push((index, start, None, a.text_range()));
             given[index] = Some(e);
             written.push((index, e));
+        }
+        if ok {
+            self.check_exclusive(&places);
         }
         for (index, expr, a) in deferred {
             let pt = inf.apply(&mut self.cx.hir, params[index].1);

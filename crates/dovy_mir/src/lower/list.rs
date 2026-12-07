@@ -164,6 +164,9 @@ impl FnLower<'_, '_> {
                     Some(place) => {
                         let t = self.temp(place.ty);
                         self.store(t, at(place));
+                        // The slot gives its reference up: emptied, it
+                        // says so in the MIR (the verifier checks moves).
+                        self.zero(place);
                         self.own(at(t), elem)
                     }
                     None => Val::None,

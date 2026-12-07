@@ -33,23 +33,24 @@ const PURPLE: u64 = 3;
 const THRESHOLD: usize = 10_000;
 
 /// A growable array of block addresses, outside the counted heap.
-struct Blocks {
+pub(crate) struct Blocks {
     ptr: *mut *mut u8,
-    len: usize,
+    pub(crate) len: usize,
     cap: usize,
 }
 
 impl Blocks {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Blocks { ptr: core::ptr::null_mut(), len: 0, cap: 0 }
     }
 
-    fn push(&mut self, b: *mut u8) {
+    pub(crate) fn push(&mut self, b: *mut u8) {
         if self.len == self.cap {
             let cap = (self.cap * 2).max(64);
             let bytes = cap * core::mem::size_of::<*mut u8>();
             // SAFETY: `ptr` is null or came from `sys::alloc`/`sys::realloc`.
-            let p = unsafe { if self.ptr.is_null() { sys::alloc(bytes) } else { sys::realloc(self.ptr.cast(), bytes) } };
+            let p =
+                unsafe { if self.ptr.is_null() { sys::alloc(bytes) } else { sys::realloc(self.ptr.cast(), bytes) } };
             if p.is_null() {
                 crate::out_of_memory();
             }
@@ -61,7 +62,7 @@ impl Blocks {
         self.len += 1;
     }
 
-    fn pop(&mut self) -> Option<*mut u8> {
+    pub(crate) fn pop(&mut self) -> Option<*mut u8> {
         if self.len == 0 {
             return None;
         }
@@ -74,6 +75,14 @@ impl Blocks {
         debug_assert!(i < self.len);
         // SAFETY: `i < len`.
         unsafe { self.ptr.add(i).read() }
+    }
+
+    /// Reverse the order of the entries from `from` on.
+    pub(crate) fn reverse_from(&mut self, from: usize) {
+        if from < self.len {
+            // SAFETY: `from..len` is in bounds.
+            unsafe { core::slice::from_raw_parts_mut(self.ptr.add(from), self.len - from).reverse() };
+        }
     }
 }
 
@@ -310,6 +319,20 @@ fn free_white(white: &Blocks, kids: &mut Blocks) {
     }
     for i in 0..white.len {
         adjust(white.get(i), 1);
+    }
+    // Every member is closed before any member's fields are released, so a
+    // `close()` can still read the others (chapter 10.12).
+    for i in 0..white.len {
+        let b = white.get(i);
+        // SAFETY: `b` is live and held by the collector.
+        unsafe {
+            let info = (*header(b)).info;
+            if !info.is_null()
+                && let Some(close) = (*info).close
+            {
+                close(header(b));
+            }
+        }
     }
     for i in 0..white.len {
         let b = white.get(i);

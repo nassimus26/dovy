@@ -8,26 +8,52 @@
 //! store is the variable's last use, the pair cancels: the reference moves
 //! to its new holder. [`moves`] finds such pairs inside a block.
 
-use crate::{Base, Callee, Function, LocalId, Operand, Place, RuntimeFn, Rvalue, Stmt};
+use std::collections::HashMap;
+
+use crate::lower::unwind::may_raise;
+use crate::{Base, BlockId, Callee, Function, LocalId, Operand, Place, RuntimeFn, Rvalue, Statement, Stmt};
 
 /// Remove each `retain(x)` followed in the same block by `release(x)` when,
 /// in between, `x`'s local is neither changed nor read except by at most
 /// one copy to another place: that copy is the new owner. The count is
 /// then exactly the number of owners at every point, so calls in between
 /// observe the same counts as before, less the one the dead variable held.
+///
+/// A statement in between may raise a failure, whose handler releases
+/// both `x` and its new owner. Before the copy, the pair cannot cancel:
+/// the retained reference has no owner yet. After it, the statement gets a
+/// handler of its own that releases `x` once less (the MIR verifier found
+/// the double release this prevents, on the failure path of a call that
+/// followed a move).
 pub fn moves(func: &mut Function) {
     let addressed = addressed_locals(func);
-    for block in &mut func.blocks {
+    let mut lighter: HashMap<(BlockId, String), BlockId> = HashMap::new();
+    for bi in 0..func.blocks.len() {
         let mut i = 0;
-        while i < block.stmts.len() {
-            if let Some((place, release)) = retained(&block.stmts[i].kind)
+        while i < func.blocks[bi].stmts.len() {
+            if let Some((place, release)) = retained(&func.blocks[bi].stmts[i].kind)
                 && let Base::Local(l) = place.base
                 && !addressed.contains(&l)
-                && let Some(j) = matching_release(&block.stmts[i + 1..], place, l, release)
+                && let Some((j, raising)) = matching_release(&func.blocks[bi].stmts[i + 1..], place, l, release)
             {
-                block.stmts.remove(i + 1 + j);
-                block.stmts.remove(i);
-                continue;
+                let mut retarget = Vec::new();
+                for k in raising {
+                    let h = func.blocks[bi].stmts[i + 1 + k].unwind.expect("a raising statement with a handler");
+                    match lighter_handler(func, h, place, release, &mut lighter) {
+                        Some(h2) => retarget.push((i + 1 + k, h2)),
+                        None => break,
+                    }
+                }
+                let n = func.blocks[bi].stmts[i + 1..i + 1 + j].iter().filter(|s| raises_to_handler(s)).count();
+                if retarget.len() == n {
+                    let block = &mut func.blocks[bi];
+                    for (k, h2) in retarget {
+                        block.stmts[k].unwind = Some(h2);
+                    }
+                    block.stmts.remove(i + 1 + j);
+                    block.stmts.remove(i);
+                    continue;
+                }
             }
             i += 1;
         }
@@ -49,16 +75,52 @@ fn retained(s: &Stmt) -> Option<(Place, RuntimeFn)> {
     }
 }
 
+fn raises_to_handler(s: &Statement) -> bool {
+    s.unwind.is_some() && may_raise(&s.kind)
+}
+
+/// A copy of the handler `h` without its release of `place`, made once.
+fn lighter_handler(
+    func: &mut Function,
+    h: BlockId,
+    place: Place,
+    release: RuntimeFn,
+    made: &mut HashMap<(BlockId, String), BlockId>,
+) -> Option<BlockId> {
+    let key = (h, format!("{place}{release:?}"));
+    if let Some(b) = made.get(&key) {
+        return Some(*b);
+    }
+    let mut block = func.blocks[h.0 as usize].clone();
+    let at = block.stmts.iter().position(|s| {
+        matches!(&s.kind, Stmt::Call { dest: None, callee: Callee::Runtime(f), args }
+            if *f == release && args.as_slice() == [Operand::Copy(place)])
+    })?;
+    block.stmts.remove(at);
+    func.blocks.push(block);
+    let b = BlockId(func.blocks.len() as u32 - 1);
+    made.insert(key, b);
+    Some(b)
+}
+
 /// The index of the release of `place` that ends the variable's ownership,
-/// if nothing between needs the variable to keep its own reference.
-fn matching_release(rest: &[crate::Statement], place: Place, l: LocalId, release: RuntimeFn) -> Option<usize> {
+/// if nothing between needs the variable to keep its own reference, with
+/// the statements after the copy that may raise to a handler.
+fn matching_release(rest: &[Statement], place: Place, l: LocalId, release: RuntimeFn) -> Option<(usize, Vec<usize>)> {
     let mut copies = 0;
+    let mut raising = Vec::new();
     for (j, s) in rest.iter().enumerate() {
+        if raises_to_handler(s) {
+            if copies == 0 {
+                return None;
+            }
+            raising.push(j);
+        }
         match &s.kind {
             Stmt::Call { dest: None, callee: Callee::Runtime(f), args }
                 if *f == release && args.as_slice() == [Operand::Copy(place)] =>
             {
-                return Some(j);
+                return Some((j, raising));
             }
             // The move: the value goes to another place.
             Stmt::Assign(dst, Rvalue::Use(Operand::Copy(src))) if *src == place && !uses(dst, l) => copies += 1,

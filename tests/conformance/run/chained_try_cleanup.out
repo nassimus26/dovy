@@ -1,0 +1,42 @@
+fail at 0:
+  close step one
+  close step two
+  close inner
+  close step three
+  close outer
+  ok 17
+fail at 1:
+  close step one
+  close inner
+  close outer
+  err step one
+fail at 2:
+  close step one
+  close step two
+  close inner
+  close outer
+  err step two
+fail at 3:
+  close step one
+  close step two
+  close inner
+  close step three
+  close outer
+  err step three
+nullable:
+  close item
+  close item
+  close nullable
+6
+  close item
+  close item
+  close nullable
+-1
+failure:
+  close held 0
+  close crash 0
+  close held 1
+  close crash 1
+  close held 2
+  close crash 2
+  caught: deep failure

@@ -1,0 +1,22 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A dying object cannot be brought back (chapter 10.12): inside `close()`,
+// `self` is borrowed, and storing it fails.
+
+class Registry(pub var items: List<Leaky>)
+
+class Leaky(pub reg: Registry) : Closeable {
+    fun close() {
+        print("closing")
+        reg.items.add(self)
+    }
+}
+
+fun main() {
+    let r = Registry([])
+    var l: Leaky? = Leaky(r)
+    print("made")
+    l = null
+    print("not reached")
+}

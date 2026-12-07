@@ -1,0 +1,26 @@
+working
+close b
+close a
+1
+close b
+close a
+-1
+close loop 0
+body 1
+close loop 1
+close loop 2
+pair made
+close pair of one and two
+close two
+close one
+pair gone
+still open
+close explicit
+generic
+close generic
+chain gone
+close q, peer p
+close p, peer q
+end of main
+close dyn
+close shared

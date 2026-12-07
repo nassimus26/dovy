@@ -16,6 +16,7 @@
 
 pub mod lower;
 pub mod opt;
+pub mod verify;
 
 use std::fmt;
 
@@ -25,13 +26,13 @@ pub struct FuncId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DataId(pub u32);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BlockId(pub u32);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct LocalId(pub u32);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct LayoutId(pub u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -62,6 +63,9 @@ pub struct TypeInfo {
     pub drop: Option<FuncId>,
     pub trace: Option<FuncId>,
     pub cyclic: bool,
+    /// For a `Closeable` class: calls its `close()`, which the runtime runs
+    /// before `drop` when the last reference goes (chapter 10.12).
+    pub close: Option<FuncId>,
 }
 
 /// The words before the first method in a method table: the type's
@@ -125,6 +129,7 @@ impl Program {
             name: "String".into(),
             class: false,
             variants: Vec::new(),
+            refs: vec![RefSlot { offset: 0, kind: RcKind::Str, guards: Vec::new() }],
             fields: vec![
                 LayoutField { name: "ptr".into(), offset: 0, ty: DbgTy::Bytes },
                 LayoutField {
@@ -199,6 +204,60 @@ pub struct Layout {
     /// For an enum: per variant, its name and fields. The first field
     /// above is then the tag, which says which variant is stored.
     pub variants: Vec<(String, Vec<LayoutField>)>,
+    /// The counted references the memory holds when it owns its contents:
+    /// what releasing it releases, and what moving it moves. This is the
+    /// ownership contract of the layout (chapter 21.4); the MIR verifier
+    /// reads it, and so can a backend that needs to find references.
+    pub refs: Vec<RefSlot>,
+}
+
+/// How a counted reference is counted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum RcKind {
+    /// A pointer to a counted block: a class instance, a list, a task, a
+    /// closure's environment, a captured variable's cell.
+    Strong,
+    /// A string: the pointer to its bytes' block is the first word.
+    Str,
+    /// A trait value: the pointer to its data is the first word, the
+    /// method table the second.
+    Dyn,
+    /// A `weak` field: a pointer whose block counts it as weak.
+    Weak,
+}
+
+/// A counted reference at an offset, present only when every guard holds.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RefSlot {
+    pub offset: u32,
+    pub kind: RcKind,
+    /// The conditions, on other bytes of the same memory, for the slot to
+    /// hold a reference: the tag of an enum variant, the flag of a `T?`.
+    pub guards: Vec<Guard>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Guard {
+    pub offset: u32,
+    pub ty: MTy,
+    pub test: GuardTest,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GuardTest {
+    /// The integer there equals this (an enum's tag).
+    Eq(i64),
+    /// The integer there is not zero (the flag of a `T?`).
+    NonZero,
+}
+
+impl RefSlot {
+    /// The slot moved `by` bytes further, under one more guard.
+    pub fn shifted(&self, by: u32, guard: Option<Guard>) -> RefSlot {
+        let mut guards: Vec<Guard> = guard.into_iter().collect();
+        guards.extend(self.guards.iter().map(|g| Guard { offset: g.offset + by, ..*g }));
+        RefSlot { offset: self.offset + by, kind: self.kind, guards }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -254,7 +313,7 @@ pub struct Var {
 }
 
 /// Machine-level types of locals and places.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum MTy {
     I8,
     I16,
@@ -294,7 +353,7 @@ impl Num {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Function {
     /// The Dovy name, for diagnostics and debug information.
     pub name: String,
@@ -316,6 +375,19 @@ pub struct Function {
     pub abi: Abi,
     /// Where a handler finds the failure it handles (see `Statement`).
     pub exn: Option<LocalId>,
+    /// The counted references the result gives the caller, which owns
+    /// them (chapter 10.4). For an aggregate result, those of its layout.
+    pub ret_refs: Vec<RefSlot>,
+    /// The scalar locals that hold counted references by type: parameters
+    /// and temporaries of a managed type. Aggregate locals have theirs in
+    /// their layout. The verifier needs them where nothing else says what
+    /// a pointer is, such as the result of a call through a function value.
+    pub local_refs: std::collections::BTreeMap<LocalId, RcKind>,
+    /// The parameters that hold the address of the caller's storage (an
+    /// `inout` parameter, `self` in a `mut fun` on a value), with the
+    /// references stored there. The callee may replace them: the caller
+    /// owns whatever is there when the call returns.
+    pub by_ref: std::collections::BTreeMap<LocalId, Vec<RefSlot>>,
 }
 
 /// How a function is called.
@@ -338,7 +410,7 @@ impl Function {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Block {
     pub stmts: Vec<Statement>,
     pub term: Terminator,
@@ -618,6 +690,13 @@ pub enum RuntimeFn {
     /// `(out: *String) -> Bool`: the next line of the standard input, or
     /// 0 at its end.
     ReadLine,
+    /// `(failure)`: report a failure of `close()` and go on with the
+    /// cleanup (chapter 10.12); takes the failure's reference.
+    CloseFailed,
+    /// `(first, second)`: attach `second`, a failure of `close()` while
+    /// `first` unwinds, to `first` as suppressed; takes `second`'s
+    /// reference.
+    Suppress,
 }
 
 /// The bytes of a `shared class` instance's lock, before its fields.
@@ -675,6 +754,8 @@ impl RuntimeFn {
             RuntimeFn::IsTimeout => "dovy_rt_is_timeout",
             RuntimeFn::Now => "dovy_rt_now",
             RuntimeFn::ReadLine => "dovy_rt_read_line",
+            RuntimeFn::CloseFailed => "dovy_rt_close_failed",
+            RuntimeFn::Suppress => "dovy_rt_suppress",
         }
     }
 
@@ -707,7 +788,8 @@ impl RuntimeFn {
             RuntimeFn::FiberWait | RuntimeFn::FiberJoin => (&[Ptr], None),
             RuntimeFn::Sleep => (&[I64], None),
             RuntimeFn::MonitorEnter | RuntimeFn::MonitorExit | RuntimeFn::MonitorWait => (&[Ptr], None),
-            RuntimeFn::Rethrow | RuntimeFn::TaskDropFailure => (&[Ptr], None),
+            RuntimeFn::Rethrow | RuntimeFn::TaskDropFailure | RuntimeFn::CloseFailed => (&[Ptr], None),
+            RuntimeFn::Suppress => (&[Ptr, Ptr], None),
             RuntimeFn::TaskFailure => (&[Ptr], Some(Ptr)),
             RuntimeFn::FailureText => (&[Ptr, I32, Ptr], None),
             RuntimeFn::CheckCancelled => (&[], None),
@@ -787,6 +869,20 @@ impl fmt::Display for Program {
         for (i, d) in self.data.iter().enumerate() {
             writeln!(f, "data d{i} = {:?}", String::from_utf8_lossy(d))?;
         }
+        for (i, l) in self.layouts.iter().enumerate() {
+            write!(f, "layout {i} {} size {} align {}", l.name, l.size, l.align)?;
+            for r in &l.refs {
+                write!(f, " [{:?}@{}", r.kind, r.offset)?;
+                for g in &r.guards {
+                    match g.test {
+                        GuardTest::Eq(k) => write!(f, " if {}:{:?}=={k}", g.offset, g.ty)?,
+                        GuardTest::NonZero => write!(f, " if {}:{:?}!=0", g.offset, g.ty)?,
+                    }
+                }
+                write!(f, "]")?;
+            }
+            writeln!(f)?;
+        }
         for (i, func) in self.functions.iter().enumerate() {
             let entry = if self.entry == Some(FuncId(i as u32)) { " (entry)" } else { "" };
             let params: Vec<String> = func.params.iter().map(|p| format!("_{}", p.0)).collect();
@@ -797,6 +893,9 @@ impl fmt::Display for Program {
             for (b, block) in func.blocks.iter().enumerate() {
                 writeln!(f, "  b{b}:")?;
                 for s in &block.stmts {
+                    if let Some(h) = s.unwind {
+                        write!(f, "    [unwind b{}]", h.0)?;
+                    }
                     match &s.kind {
                         Stmt::Assign(p, rv) => {
                             let rv = match rv {
@@ -821,6 +920,9 @@ impl fmt::Display for Program {
                             }
                         }
                     }
+                }
+                if let Some(h) = block.unwind {
+                    write!(f, "    [unwind b{}]", h.0)?;
                 }
                 match &block.term {
                     Terminator::Goto(t) => writeln!(f, "    goto b{}", t.0)?,

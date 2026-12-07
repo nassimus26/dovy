@@ -247,6 +247,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
             vars: Vec::new(),
             abi: crate::Abi::Dovy,
             exn: None,
+            ret_refs: Vec::new(),
+            local_refs: Default::default(),
+            by_ref: Default::default(),
         };
         let mut f = FnLower {
             l,
@@ -272,6 +275,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             cell_locals: HashSet::new(),
             handlers: std::collections::HashMap::new(),
             in_handler: false,
+            uses: std::collections::HashMap::new(),
+            forced_unwind: None,
         };
         let lambda_of = lambda_of_locals(body);
         f.make_locals(|i| lambda_of[i] == Some(e) || captures.contains(&hir::LocalId(i as u32)));
@@ -280,6 +285,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
         if let Some(t) = ret {
             let r = f.new_local(t);
             f.func.ret_local = Some(r);
+            f.func.ret_refs = f.l.refs_of(f.ret_ty);
+            f.note_refs(r, f.ret_ty);
         }
         f.start_ownership();
         // The captures are borrowed from the environment, which the caller

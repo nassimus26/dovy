@@ -88,6 +88,9 @@ impl Lower<'_> {
             vars: Vec::new(),
             abi: crate::Abi::C,
             exn: Some(LocalId(1)),
+            ret_refs: Vec::new(),
+            local_refs: Default::default(),
+            by_ref: Default::default(),
         }
     }
 }

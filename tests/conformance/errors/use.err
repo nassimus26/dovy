@@ -1,0 +1,29 @@
+error: `Token` is not a class, so it cannot be `Closeable`
+ --> use.dovy:7:7
+  |
+7 | value Token(n: Int) : Closeable {
+  |       ^^^^^
+  |
+help: a value is copied and has no last reference to close it at; make it a `class`
+error: `Plain` is not `Closeable`
+  --> use.dovy:20:13
+   |
+20 |     use p = Plain(1)
+   |             ^^^^^^^^
+   |
+help: `use` closes what it binds; implement `Closeable` for `Plain`, or bind it with `let`
+error: `File?` is not `Closeable`
+  --> use.dovy:21:13
+   |
+21 |     use m = maybe()
+   |             ^^^^^^^
+   |
+help: `use` needs the object itself: handle null first, for example with `?`
+error: `f` is already declared in this block
+  --> use.dovy:23:9
+   |
+23 |     use f = File()
+   |         ^
+   |
+help: give it another name
+error: could not compile `use`: 4 errors

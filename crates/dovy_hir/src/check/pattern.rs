@@ -394,6 +394,7 @@ impl BodyCk<'_> {
                     mutable: false,
                     is_self: false,
                     boxed: false,
+                    inout: false,
                 });
                 id
             }

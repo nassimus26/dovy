@@ -39,9 +39,8 @@ impl Line {
         if self.len + more.len() > self.cap {
             self.cap = (self.cap * 2).max(self.len + more.len()).max(64);
             // SAFETY: `bytes` is null or from `sys::alloc`.
-            self.bytes = unsafe {
-                if self.bytes.is_null() { sys::alloc(self.cap) } else { sys::realloc(self.bytes, self.cap) }
-            };
+            self.bytes =
+                unsafe { if self.bytes.is_null() { sys::alloc(self.cap) } else { sys::realloc(self.bytes, self.cap) } };
         }
         // SAFETY: the buffer has room for `more` past `len`.
         unsafe { core::ptr::copy_nonoverlapping(more.as_ptr(), self.bytes.add(self.len), more.len()) };
@@ -96,7 +95,8 @@ pub unsafe extern "C" fn dovy_rt_read_line(out: *mut Str) -> u8 {
         return 0;
     }
     // SAFETY: `bytes` holds `len` bytes when not null.
-    let mut bytes: &[u8] = if line.bytes.is_null() { &[] } else { unsafe { core::slice::from_raw_parts(line.bytes, line.len) } };
+    let mut bytes: &[u8] =
+        if line.bytes.is_null() { &[] } else { unsafe { core::slice::from_raw_parts(line.bytes, line.len) } };
     if let Some(b) = bytes.strip_suffix(b"\r") {
         bytes = b;
     }

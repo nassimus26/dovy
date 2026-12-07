@@ -1,0 +1,105 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Destruction (chapters 9.7 and 10.12): `use` closes at the end of its
+// block on every path, in reverse order; the last reference closes a
+// `Closeable` otherwise; `close()` runs at most once; fields are released
+// in reverse order of declaration, each object closed before its fields
+// go; long chains are destroyed without recursion; members of a garbage
+// cycle are all closed before any is freed.
+
+class Res(pub name: String) : Closeable {
+    fun close() {
+        print("close ${name}")
+    }
+}
+
+class Pair(pub first: Res, pub second: Res) : Closeable {
+    fun close() {
+        print("close pair of ${first.name} and ${second.name}")
+    }
+}
+
+class Node(pub value: Int, pub next: Node?)
+
+class Peer(pub name: String) : Closeable {
+    pub var other: Peer? = null
+    fun close() {
+        let o = other?.name ?? "nobody"
+        print("close ${name}, peer ${o}")
+    }
+}
+
+fun work(fail: Bool): Int? {
+    use a = Res("a")
+    use b = Res("b")
+    if fail {
+        return null
+    }
+    print("working")
+    return 1
+}
+
+fun loops() {
+    for i in 0..<3 {
+        use r = Res("loop ${i}")
+        if i == 0 {
+            continue
+        }
+        if i == 2 {
+            break
+        }
+        print("body ${i}")
+    }
+}
+
+fun closeAll<T: Closeable>(x: T) {
+    use y = x
+    print("generic")
+}
+
+fun makeCycle() {
+    let a = Peer("p")
+    let b = Peer("q")
+    a.other = b
+    b.other = a
+}
+
+fun main() {
+    print(work(false) ?? -1)
+    print(work(true) ?? -1)
+    loops()
+
+    // The last reference closes; fields go last to first.
+    var p: Pair? = Pair(Res("one"), Res("two"))
+    print("pair made")
+    p = null
+    print("pair gone")
+
+    // A second holder keeps it open.
+    var shared: Res? = Res("shared")
+    let keep = shared
+    shared = null
+    print("still open")
+
+    // At most once: an explicit close, then the last release.
+    let explicit = Res("explicit")
+    explicit.close()
+    explicit.close()
+
+    // Through a trait type, and through a type parameter.
+    let any: any Closeable = Res("dyn")
+    use d = any
+    closeAll(Res("generic"))
+
+    // A chain longer than any stack could recurse through.
+    var head: Node? = null
+    for i in 0..<300000 {
+        head = Node(i, head)
+    }
+    head = null
+    print("chain gone")
+
+    makeCycle()
+    print("end of main")
+}

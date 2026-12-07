@@ -16,7 +16,7 @@ use crate::{BlockId, Callee, LocalId, MTy, Num, Operand, Place, RuntimeFn, Rvalu
 
 /// Whether a statement may raise a failure: a call to Dovy code, a raising
 /// runtime function, or arithmetic that is checked.
-pub(super) fn may_raise(s: &Stmt) -> bool {
+pub(crate) fn may_raise(s: &Stmt) -> bool {
     match s {
         Stmt::Call { callee: Callee::Func(_) | Callee::Indirect(_), .. } => true,
         Stmt::Call { callee: Callee::Runtime(rt), .. } => rt.raises(),

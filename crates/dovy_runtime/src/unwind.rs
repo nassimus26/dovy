@@ -53,7 +53,7 @@ unsafe extern "C" fn drop_failure(h: *mut Header) {
     }
 }
 
-static FAILURE_INFO: TypeInfo = TypeInfo { drop: Some(drop_failure), trace: None, flags: 0 };
+static FAILURE_INFO: TypeInfo = TypeInfo { drop: Some(drop_failure), trace: None, flags: 0, close: None };
 
 /// A growable buffer outside the counted heap.
 struct Buf {
@@ -124,6 +124,60 @@ pub fn cancellation(reason: u64) -> *mut u8 {
 pub unsafe extern "C" fn dovy_rt_is_timeout(failure: *mut u8, id: i64) -> bool {
     // SAFETY: guaranteed by the caller.
     unsafe { (*failure.cast::<Failure>()).cancel == id as u64 }
+}
+
+/// A failure's text after `failure: `: its message and stack trace.
+///
+/// # Safety
+/// `f` must be a failure block.
+unsafe fn body<'a>(f: *mut Failure) -> &'a [u8] {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        if (*f).text.is_null() {
+            return &[];
+        }
+        let t = core::slice::from_raw_parts((*f).text, (*f).len);
+        t.strip_prefix(PREFIX).unwrap_or(t)
+    }
+}
+
+/// A `close()` failed while nothing else was failing: report it, and
+/// let the cleanup go on (chapter 10.12).
+///
+/// # Safety
+/// `failure` must be a failure block whose reference the caller gives up.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_close_failed(failure: *mut u8) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        sys::write_stderr(b"failure in close(), and the cleanup goes on: ");
+        sys::write_stderr(body(failure.cast()));
+        crate::dovy_rt_release(failure);
+    }
+}
+
+/// A `close()` failed while `first` unwinds: `first` goes on, with
+/// `second` attached to its text as suppressed (chapters 9.7 and 10.12).
+///
+/// # Safety
+/// Both must be failure blocks; the caller gives up its reference to
+/// `second`, and no other fiber uses `first`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_suppress(first: *mut u8, second: *mut u8) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        let a = first.cast::<Failure>();
+        let mut text = Buf { ptr: core::ptr::null_mut(), len: 0, cap: 0 };
+        if !(*a).text.is_null() {
+            text.push(core::slice::from_raw_parts((*a).text, (*a).len));
+            sys::dealloc((*a).text);
+        }
+        text.push(b"suppressed: failure in close(): ");
+        text.push(body(second.cast()));
+        (*a).text = text.ptr;
+        (*a).len = text.len;
+        crate::dovy_rt_release(second);
+    }
 }
 
 /// Raise `regs[0]`, a failure, from the frame `regs[2]` at the call

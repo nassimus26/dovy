@@ -56,6 +56,11 @@ pub struct Fiber {
     cancel: u64,
     /// What the fiber is parked on, for cancelling it there.
     parked: Park,
+    /// Objects this fiber destroys: their last reference went while it
+    /// was destroying another, so they wait here instead of recursing
+    /// (chapter 10.12). `destroying` says a destruction runs.
+    dying: crate::cycles::Blocks,
+    destroying: bool,
 }
 
 /// Where a fiber is parked, as far as cancelling it is concerned.
@@ -120,6 +125,8 @@ const fn thread_fiber() -> Fiber {
         exited: AtomicBool::new(false),
         cancel: 0,
         parked: Park::None,
+        dying: crate::cycles::Blocks::new(),
+        destroying: false,
     }
 }
 
@@ -212,6 +219,23 @@ fn lock() {
 fn unlock() {
     // SAFETY: the current thread holds `LOCK`.
     unsafe { sys::unlock(LOCK) }
+}
+
+/// The current fiber's destruction work list and whether it is
+/// destroying objects already; `None` on a thread with no fibers.
+pub fn dying() -> Option<(*mut crate::cycles::Blocks, *mut bool)> {
+    let w = worker();
+    if w.is_null() {
+        return None;
+    }
+    // SAFETY: the worker of this thread, and its current fiber.
+    unsafe {
+        let f = (*w).current;
+        if f.is_null() {
+            return None;
+        }
+        Some((&raw mut (*f).dying, &raw mut (*f).destroying))
+    }
 }
 
 fn current() -> *mut Fiber {

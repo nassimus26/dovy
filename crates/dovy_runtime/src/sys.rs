@@ -179,7 +179,6 @@ mod imp {
         ts.sec as u64 * 1_000_000_000 + ts.nsec as u64
     }
 
-
     // Threads, locks and thread-local data, for the scheduler.
 
     #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -489,7 +488,6 @@ mod imp {
         }
         (c as u128 * 1_000_000_000 / f.max(1) as u128) as u64
     }
-
 
     // Threads, locks and thread-local data, for the scheduler.
 

@@ -11,12 +11,13 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use dovy_hir as hir;
 use dovy_hir::{AdtKind, ExprId, ExprKind, FuncKind, Hir, Ty};
 
+mod close;
 mod closure;
 mod eq;
 mod list;
 mod rc;
 mod task;
-mod unwind;
+pub(crate) mod unwind;
 
 use rc::at;
 
@@ -63,6 +64,7 @@ pub fn lower(
         next_func: 0,
         managed_tys: HashMap::new(),
         drops: HashMap::new(),
+        closers: HashMap::new(),
         retains: HashMap::new(),
         traces: HashMap::new(),
         infos: HashMap::new(),
@@ -78,6 +80,8 @@ pub fn lower(
             l.func_id(hir::FuncId(i as u32), Vec::new());
         }
     }
+    let verify = crate::verify::enabled();
+    let mut unoptimized = Vec::new();
     while let Some(work) = l.queue.pop_front() {
         let id = FuncId(l.program.functions.len() as u32);
         let mut func = match work {
@@ -88,7 +92,11 @@ pub fn lower(
             Work::Lambda(f, targs, e) => FnLower::lower_lambda(&mut l, f, &targs, e, package),
             Work::EnvGlue(slots, trace) => l.env_glue(&slots, trace, id, package),
             Work::TaskEntry(ty) => l.task_entry(ty, id, package),
+            Work::Close(ty) => l.close_glue(ty, id, package),
         };
+        if verify {
+            unoptimized.push(func.clone());
+        }
         crate::opt::moves(&mut func);
         l.program.functions.push(func);
     }
@@ -97,6 +105,33 @@ pub fn lower(
         l.layout(ty);
     }
     l.program.entry = hir.entry.map(|f| l.funcs[&(f, Vec::new())]);
+    if verify {
+        // Each pass is checked on its own output: lowering, then the
+        // cancelling of retain/release pairs.
+        let mut report = crate::verify::Report::default();
+        for f in &unoptimized {
+            crate::verify::verify_function(&l.program, f, "lowering", &mut report);
+        }
+        if report.is_ok() {
+            report = crate::verify::verify(&l.program, "opt::moves");
+        }
+        for (name, states) in &report.incomplete {
+            eprintln!(
+                "warning: the MIR verifier stopped after {states} states in `{name}`: its ownership is not proven"
+            );
+        }
+        if !report.is_ok() {
+            if std::env::var_os("DOVY_DUMP_MIR").is_some() {
+                eprintln!("{}", l.program);
+            }
+            let shown: Vec<String> = report.errors.iter().take(8).map(|e| e.to_string()).collect();
+            panic!(
+                "internal compiler error: the MIR broke an invariant ({} error(s)):\n{}",
+                report.errors.len(),
+                shown.join("\n")
+            );
+        }
+    }
     l.program
 }
 
@@ -108,6 +143,9 @@ struct AdtLayout {
     offsets: Vec<Option<u32>>,
     /// Per variant and field, for an enum.
     variants: Vec<Vec<Option<u32>>>,
+    /// For a `Closeable` class: the byte, after the fields, saying that
+    /// `close()` has run (chapter 10.12).
+    closed: Option<u32>,
 }
 
 /// A function to make, in the order of the ids given out.
@@ -126,6 +164,8 @@ enum Work {
     EnvGlue(Vec<closure::Slot>, bool),
     /// What a fiber running a `Task<T>` starts in.
     TaskEntry(Ty),
+    /// What the runtime calls to close a dying `Closeable` instance.
+    Close(Ty),
 }
 
 struct Lower<'a> {
@@ -148,6 +188,8 @@ struct Lower<'a> {
     managed_tys: HashMap<Ty, bool>,
     /// The drop function of each type stored in a heap block.
     drops: HashMap<Ty, Option<FuncId>>,
+    /// Per `Closeable` class: what the runtime calls to close an instance.
+    closers: HashMap<Ty, FuncId>,
     /// The function retaining the elements of each list type.
     retains: HashMap<Ty, Option<FuncId>>,
     traces: HashMap<Ty, Option<FuncId>>,
@@ -218,6 +260,32 @@ impl Lower<'_> {
         (target, t)
     }
 
+    /// The counted references a value of type `ty` holds, from its start:
+    /// what `rc` retains or releases for it.
+    pub(super) fn refs_of(&mut self, ty: Ty) -> Vec<crate::RefSlot> {
+        use crate::{RcKind, RefSlot};
+        if !self.managed(ty) {
+            return Vec::new();
+        }
+        let one = |offset, kind| vec![RefSlot { offset, kind, guards: Vec::new() }];
+        match ty {
+            Ty::Str => one(0, RcKind::Str),
+            Ty::Dyn(_) => one(0, RcKind::Dyn),
+            Ty::Fn(_) => one(self.program.ptr_bytes, RcKind::Strong),
+            Ty::Nullable(_) if self.niche(ty) => one(0, RcKind::Strong),
+            Ty::Nullable(_) => {
+                let (l, _) = self.nullable_layout(ty);
+                self.program.layouts[l.0 as usize].refs.clone()
+            }
+            _ if self.is_class(ty) || self.list_elem(ty).is_some() => one(0, RcKind::Strong),
+            _ => match self.mty(ty) {
+                Some(MTy::Agg(l)) => self.program.layouts[l.0 as usize].refs.clone(),
+                Some(_) => one(0, RcKind::Strong),
+                None => Vec::new(),
+            },
+        }
+    }
+
     fn show(&self, ty: Ty) -> String {
         self.hir.show_with(&self.tys, ty)
     }
@@ -227,6 +295,8 @@ impl Lower<'_> {
             return l;
         }
         let l = self.pair_layout("dyn", "data", "vtable");
+        self.program.layouts[l.0 as usize].refs =
+            vec![crate::RefSlot { offset: 0, kind: crate::RcKind::Dyn, guards: Vec::new() }];
         self.dyn_layout = Some(l);
         l
     }
@@ -236,6 +306,9 @@ impl Lower<'_> {
             return l;
         }
         let l = self.pair_layout("fn", "code", "env");
+        let p = self.program.ptr_bytes;
+        self.program.layouts[l.0 as usize].refs =
+            vec![crate::RefSlot { offset: p, kind: crate::RcKind::Strong, guards: Vec::new() }];
         self.fn_layout = Some(l);
         l
     }
@@ -251,6 +324,7 @@ impl Lower<'_> {
             name: name.into(),
             class: false,
             variants: Vec::new(),
+            refs: Vec::new(),
             fields: vec![
                 LayoutField { name: a.into(), offset: 0, ty: word },
                 LayoutField { name: b.into(), offset: p, ty: word },
@@ -295,6 +369,7 @@ impl Lower<'_> {
         let mut align = 1u32;
         let mut offsets = Vec::new();
         let mut fields = Vec::new();
+        let mut refs = Vec::new();
         for fi in 0..self.hir.adt(id).fields.len() {
             let fty = self.field_ty(ty, fi);
             match self.mty(fty) {
@@ -302,6 +377,11 @@ impl Lower<'_> {
                     let (s, a) = (self.program.size_of(t), self.program.align_of(t));
                     size = size.next_multiple_of(a);
                     offsets.push(Some(size));
+                    if self.is_weak(ty, fi) {
+                        refs.push(crate::RefSlot { offset: size, kind: crate::RcKind::Weak, guards: Vec::new() });
+                    } else {
+                        refs.extend(self.refs_of(fty).iter().map(|r| r.shifted(size, None)));
+                    }
                     if let Some(dty) = self.dbg_ty(fty) {
                         fields.push(LayoutField {
                             name: self.hir.adt(id).fields[fi].name.clone(),
@@ -315,10 +395,15 @@ impl Lower<'_> {
                 None => offsets.push(None),
             }
         }
+        let closed = self.close_method(ty).is_some().then(|| {
+            let at = size;
+            size += 1;
+            at
+        });
         let size = size.next_multiple_of(align);
         let class = self.hir.adt(id).kind == AdtKind::Class;
         let name = self.show(ty);
-        let made = Layout { size, align, name, class, fields, variants: Vec::new() };
+        let made = Layout { size, align, name, class, fields, variants: Vec::new(), refs };
         let layout = match self.class_ids.get(&ty) {
             Some(&l) => {
                 self.program.layouts[l.0 as usize] = made;
@@ -329,9 +414,26 @@ impl Lower<'_> {
                 LayoutId(self.program.layouts.len() as u32 - 1)
             }
         };
-        let a = AdtLayout { layout, offsets, variants: Vec::new() };
+        let a = AdtLayout { layout, offsets, variants: Vec::new(), closed };
         self.adts.insert(ty, a.clone());
         a
+    }
+
+    /// The `close()` of a class that implements `Closeable`.
+    fn close_method(&self, ty: Ty) -> Option<hir::FuncId> {
+        let closeable = self.hir.closeable?;
+        let (id, _) = self.tys.adt_of(ty)?;
+        let def = self.hir.adt(id);
+        if def.kind != AdtKind::Class {
+            return None;
+        }
+        def.impls.iter().find(|i| i.trait_ref.trait_ == closeable).map(|i| i.funcs[0])
+    }
+
+    /// The offset in a `Closeable` class instance's fields of the byte
+    /// saying it is closed.
+    fn closed_flag(&mut self, ty: Ty) -> Option<u32> {
+        self.adt(ty).closed
     }
 
     /// The layout id of a class, made later if it is not made yet.
@@ -344,7 +446,8 @@ impl Lower<'_> {
         }
         let l = LayoutId(self.program.layouts.len() as u32);
         let name = self.show(ty);
-        let placeholder = Layout { size: 0, align: 1, name, class: true, fields: Vec::new(), variants: Vec::new() };
+        let placeholder =
+            Layout { size: 0, align: 1, name, class: true, fields: Vec::new(), variants: Vec::new(), refs: Vec::new() };
         self.program.layouts.push(placeholder);
         self.class_ids.insert(ty, l);
         self.pending_classes.push(ty);
@@ -430,6 +533,7 @@ impl Lower<'_> {
         let fields = vec![LayoutField { name: "variant".into(), offset: 0, ty: DbgTy::Tag(tag_id) }];
         let mut all = Vec::new();
         let mut dbg_variants = Vec::new();
+        let mut refs = Vec::new();
         for (vi, (offsets, vsize)) in per_variant.into_iter().enumerate() {
             let mut vfields = Vec::new();
             if vsize > 0 {
@@ -438,6 +542,10 @@ impl Lower<'_> {
             let offsets: Vec<Option<u32>> = offsets.into_iter().map(|o| o.map(|o| start + o)).collect();
             for (fi, off) in offsets.iter().enumerate() {
                 let fty = self.variant_field_ty(ty, vi, fi);
+                if let Some(off) = off {
+                    let guard = crate::Guard { offset: 0, ty: tag, test: crate::GuardTest::Eq(vi as i64) };
+                    refs.extend(self.refs_of(fty).iter().map(|r| r.shifted(*off, Some(guard))));
+                }
                 if let (Some(off), Some(dty)) = (off, self.dbg_ty(fty)) {
                     let v = &self.hir.adt(id).variants[vi];
                     vfields.push(LayoutField { name: v.fields[fi].name.clone(), offset: *off, ty: dty });
@@ -449,8 +557,8 @@ impl Lower<'_> {
         let size = size.next_multiple_of(align);
         let layout = LayoutId(self.program.layouts.len() as u32);
         let name = self.show(ty);
-        self.program.layouts.push(Layout { size, align, name, class: false, fields, variants: dbg_variants });
-        let a = AdtLayout { layout, offsets: Vec::new(), variants: all };
+        self.program.layouts.push(Layout { size, align, name, class: false, fields, variants: dbg_variants, refs });
+        let a = AdtLayout { layout, offsets: Vec::new(), variants: all, closed: None };
         self.adts.insert(ty, a.clone());
         a
     }
@@ -471,10 +579,13 @@ impl Lower<'_> {
         }
         let inner = self.tys.inner(ty).unwrap();
         let mut fields = vec![LayoutField { name: "some".into(), offset: 0, ty: DbgTy::Bool }];
+        let flag = crate::Guard { offset: 0, ty: MTy::I8, test: crate::GuardTest::NonZero };
+        let mut refs = Vec::new();
         let (size, align, off) = match self.mty(inner) {
             Some(t) => {
                 let (s, a) = (self.program.size_of(t), self.program.align_of(t));
                 let off = 1u32.next_multiple_of(a);
+                refs = self.refs_of(inner).iter().map(|r| r.shifted(off, Some(flag))).collect();
                 if let Some(d) = self.dbg_ty(inner) {
                     fields.push(LayoutField { name: "value".into(), offset: off, ty: d });
                 }
@@ -484,7 +595,7 @@ impl Lower<'_> {
         };
         let layout = LayoutId(self.program.layouts.len() as u32);
         let name = self.show(ty);
-        self.program.layouts.push(Layout { size, align, name, class: false, fields, variants: Vec::new() });
+        self.program.layouts.push(Layout { size, align, name, class: false, fields, variants: Vec::new(), refs });
         self.nullables.insert(ty, (layout, off));
         (layout, off)
     }
@@ -649,6 +760,10 @@ struct FnLower<'l, 'a> {
     handlers: HashMap<String, BlockId>,
     /// Lowering a handler, whose own code raises nothing.
     in_handler: bool,
+    /// The `use` variables, with the `close()` call each runs.
+    uses: HashMap<LocalId, ExprId>,
+    /// While lowering a `close()` of `use`: where its failure goes.
+    forced_unwind: Option<BlockId>,
 }
 
 impl<'l, 'a> FnLower<'l, 'a> {
@@ -681,6 +796,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
             vars: Vec::new(),
             abi: crate::Abi::Dovy,
             exn: None,
+            ret_refs: Vec::new(),
+            local_refs: Default::default(),
+            by_ref: Default::default(),
         };
         let mut f = FnLower {
             l,
@@ -706,6 +824,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             cell_locals: HashSet::new(),
             handlers: HashMap::new(),
             in_handler: false,
+            uses: HashMap::new(),
+            forced_unwind: None,
         };
         f.loc = f.func.loc;
         let lambda_of = closure::lambda_of_locals(body);
@@ -714,6 +834,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
         if let Some(t) = ret {
             let r = f.new_local(t);
             f.func.ret_local = Some(r);
+            f.func.ret_refs = f.l.refs_of(f.ret_ty);
+            f.note_refs(r, f.ret_ty);
         }
         if let Some(root) = body.root
             && is_intrinsic(body, root)
@@ -730,6 +852,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
         } else if let Some(root) = body.root {
             f.start_ownership();
+            f.close_once();
             let v = f.expr(root);
             // The implicit return stops at the end of the body.
             f.loc = f.l.end_loc(f.body.expr(root).span);
@@ -756,11 +879,21 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 continue;
             }
             let lty = self.local_tys[i];
-            let by_ref = local.is_self && self.self_by_ref;
+            let by_ref = self.by_ref(hir::LocalId(i as u32));
             let ty = if by_ref { Some(MTy::Ptr) } else { self.l.mty(lty) };
             let ty = if self.cells[i] { Some(MTy::Ptr) } else { ty };
             let id = ty.map(|t| self.new_local(t));
             self.locals.push(id);
+            if let Some(id) = id {
+                if self.cells[i] {
+                    self.func.local_refs.insert(id, crate::RcKind::Strong);
+                } else if by_ref {
+                    let refs = self.l.refs_of(lty);
+                    self.func.by_ref.insert(id, refs);
+                } else {
+                    self.note_refs(id, lty);
+                }
+            }
             // Compiler temporaries have names such as `<temp>`.
             if let Some(id) = id
                 && !local.name.starts_with('<')
@@ -778,12 +911,19 @@ impl<'l, 'a> FnLower<'l, 'a> {
         }
     }
 
+    /// Whether the variable `l` holds the address of the caller's storage:
+    /// `self` in a `mut fun` on a value, or an `inout` parameter.
+    pub(crate) fn by_ref(&self, l: hir::LocalId) -> bool {
+        let def = self.body.local(l);
+        def.inout || (def.is_self && self.self_by_ref)
+    }
+
     /// Where the variable `l` lives: its local, or the cell or caller's
     /// value its local points to.
     fn var_place(&mut self, l: hir::LocalId) -> Option<Place> {
         let local = self.locals[l.0 as usize]?;
         let i = l.0 as usize;
-        if self.cells[i] || (self.body.local(l).is_self && self.self_by_ref) {
+        if self.cells[i] || self.by_ref(l) {
             let mty = self.l.mty(self.local_tys[i])?;
             let offset = if self.cells[i] { OBJECT_HEADER } else { 0 };
             return Some(Place { base: Base::Deref(local), offset, ty: mty });
@@ -796,6 +936,20 @@ impl<'l, 'a> FnLower<'l, 'a> {
     fn new_local(&mut self, ty: MTy) -> LocalId {
         self.func.locals.push(ty);
         LocalId(self.func.locals.len() as u32 - 1)
+    }
+
+    /// Record that the scalar local `l` holds a counted reference when it
+    /// holds a `ty` (see [`Function::local_refs`]).
+    pub(super) fn note_refs(&mut self, l: LocalId, ty: Ty) {
+        if self.func.locals[l.0 as usize].is_agg() {
+            return;
+        }
+        if let [r] = self.l.refs_of(ty).as_slice()
+            && r.offset == 0
+            && r.guards.is_empty()
+        {
+            self.func.local_refs.insert(l, r.kind);
+        }
     }
 
     fn temp(&mut self, ty: MTy) -> Place {
@@ -815,7 +969,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
 
     fn push(&mut self, s: Stmt) {
         let loc = self.loc;
-        let unwind = if unwind::may_raise(&s) { self.handler() } else { None };
+        let unwind = match self.forced_unwind {
+            Some(b) if unwind::may_raise(&s) => Some(b),
+            _ if unwind::may_raise(&s) => self.handler(),
+            _ => None,
+        };
         self.func.blocks[self.cur.0 as usize].stmts.push(Statement { kind: s, loc, unwind });
     }
 
@@ -1309,8 +1467,15 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 exprs.push(r);
             }
         }
-        exprs.extend(args.iter().map(|(_, e)| *e));
-        let vals = self.eval_args(&exprs, Some(by_ref));
+        // `inout` arguments are places, taken after the others are
+        // evaluated (the checker allows no other argument to reach them).
+        let inout = |i: usize| def.params[i].inout;
+        let has_inout = args.iter().any(|(i, _)| inout(*i));
+        exprs.extend(args.iter().filter(|(i, _)| !inout(*i)).map(|(_, e)| *e));
+        let vals = self.eval_args(&exprs, Some(by_ref || has_inout));
+        // The callee may change the storage it is given: every other
+        // argument is its own copy.
+        let vals: Vec<Val> = if has_inout { vals.into_iter().map(|v| self.snapshot(v)).collect() } else { vals };
         let mut vals = vals.into_iter();
         if let Some(r) = receiver
             && !by_ref
@@ -1333,7 +1498,16 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
         }
         let mut by_param: Vec<Option<Val>> = vec![None; def.params.len()];
-        for ((index, _), v) in args.iter().zip(vals) {
+        let mut places: Vec<Option<Operand>> = vec![None; def.params.len()];
+        for (index, e) in args.iter().filter(|(i, _)| inout(*i)) {
+            let addr = match self.place(*e) {
+                Some(p) => Operand::Addr(p),
+                // Storage that takes no space: any address will do.
+                None => self.int(OBJECT_HEADER as i64, MTy::Ptr),
+            };
+            places[*index] = Some(addr);
+        }
+        for ((index, _), v) in args.iter().filter(|(i, _)| !inout(*i)).zip(vals) {
             by_param[*index] = Some(v);
         }
         for &d in defaults {
@@ -1344,7 +1518,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
             let v = self.call(thunk, ttargs, None, &[], &[], pty);
             by_param[d] = Some(v);
         }
-        for (p, v) in def.params.iter().zip(by_param) {
+        for ((p, v), addr) in def.params.iter().zip(by_param).zip(places) {
+            if let Some(addr) = addr {
+                operands.push(addr);
+                continue;
+            }
             let pty = self.l.tys.subst(p.ty, &callee_subst);
             if let Some(mty) = self.l.mty(pty) {
                 operands.push(self.arg(v.unwrap_or(Val::None), mty));
@@ -1471,6 +1649,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     if let Some((off, mty)) = self.l.field(ty, i) {
                         self.store(obj.field(OBJECT_HEADER + off, mty), v);
                     }
+                }
+                if let Some(off) = self.l.closed_flag(ty) {
+                    self.zero(obj.field(OBJECT_HEADER + off, MTy::I8));
                 }
                 self.own(Val::Op(Operand::Copy(ptr)), ty)
             }
@@ -2130,6 +2311,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         // of its first expression.
         let first = match s {
             hir::Stmt::Let { init, .. } => *init,
+            hir::Stmt::Use { init, .. } => Some(*init),
             hir::Stmt::Expr(e) => Some(*e),
             hir::Stmt::Assign { target, .. } | hir::Stmt::CompoundAssign { target, .. } => Some(*target),
         };
@@ -2162,6 +2344,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     self.add_var(l, lty);
                 }
             }
+            hir::Stmt::Use { local, init, close } => self.use_binding(*local, *init, *close),
             // A task nobody names still belongs to the block.
             hir::Stmt::Expr(e) if matches!(self.body.expr(*e).kind, ExprKind::Async(_)) => {
                 let v = self.expr(*e);

@@ -17,6 +17,10 @@ use std::process::ExitCode;
 #[derive(Parser)]
 #[command(name = "dovy", version, about, disable_help_subcommand = true)]
 struct Cli {
+    /// Run the MIR verifier (chapter 21.4) after every pass, as the
+    /// compiler's own debug builds always do.
+    #[arg(long, global = true)]
+    verify_mir: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -66,6 +70,10 @@ struct BuildArgs {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if cli.verify_mir {
+        // SAFETY: nothing else runs yet; lowering reads the variable.
+        unsafe { std::env::set_var("DOVY_VERIFY_MIR", "1") };
+    }
     let result = match cli.command {
         Command::New { name } => project::create(&name).map_err(Failure::from).map(|()| {
             eprintln!("Created {}. Run it with: cd {} && dovy run", name.display(), name.display());
