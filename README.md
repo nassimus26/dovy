@@ -232,6 +232,12 @@ The compiler is written in Rust, with Cranelift for fast development builds and,
 
 Besides running `dovy migrate` locally, projects can be migrated through a hosted website, or through the same service installed inside a company's own network. Both run the same open-source tool. Details are in [chapter 16](spec/16-migration.md#1611-the-migration-service).
 
+## Support
+
+If Dovy is useful to you, you can support its development:
+
+<a href="https://buymeacoffee.com/mknassim"><img alt="Buy me a coffee" src="https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black"></a>
+
 ## Licence
 
 Copyright (c) 2026 Nassim MOUALEK.
