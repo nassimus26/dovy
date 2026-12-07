@@ -38,7 +38,7 @@ Every foundation is **Locked**. Those that were Proposed were settled on their r
 | F16 | Generics | Reified and specialized per type. No erasure | Type erasure; boxed generics (Go before 1.18) | `List<Point>` must be flat and calls direct. Types are available to compile-time reflection | Locked |
 | F17 | Abstraction | One abstract construct, `trait`, covering interfaces and abstract classes, with optional state | Separate `interface` and `abstract class` (C#, PHP); type classes without state (Rust, Haskell) | One concept instead of two that differ only by fields | Locked |
 | F18 | Inheritance | Many traits, one line of inherited state, classes closed unless `open`. Delegation built in | Multiple inheritance of state (C++); no inheritance (Rust, Go) | Covers what object-oriented programs do, without the diamond problem, and keeps field access fast | Locked |
-| F19 | Dispatch | Static by default; dynamic only through a trait used as a type or an `open` member | Virtual by default | Direct calls inline. Whole-program knowledge removes most remaining dynamic calls | Locked |
+| F19 | Dispatch | Static by default; dynamic only through a trait used as a type, always written `any Trait`, or an `open` member | Virtual by default | Direct calls inline. Whole-program knowledge removes most remaining dynamic calls | Locked |
 | F20 | Paradigm | Object-oriented and functional together: classes, traits and methods; values, enums, pattern matching, lambdas and immutable bindings | One paradigm only | It is what Kotlin, Swift, Scala and Rust developers already combine | Locked |
 | F21 | Operator overloading | Allowed, through a fixed set of operator traits. No new symbols | None (Go); free-form operators (Scala, Haskell) | Mathematics, money and tensors need it; a fixed set prevents unreadable code | Locked |
 | F22 | Arithmetic | Checked: overflow, division by zero and lossy conversion fail. No implicit numeric conversion | Wrapping (Go, C#); undefined behaviour (C); checks only in dev builds (Rust) | Silent wrong numbers are worse than a failure. The same behaviour in dev and release | Locked |
@@ -64,8 +64,8 @@ Every foundation is **Locked**. Those that were Proposed were settled on their r
 
 | # | Decision | Choice | Alternatives considered | Why | Status |
 |---|---|---|---|---|---|
-| F30 | Metaprogramming | Compile-time evaluation, compile-time reflection and annotations. No runtime reflection, no syntax macros | Runtime reflection; macros (Rust, Lisp) | Checked at build time, free at run time, and readable. Runtime reflection is what makes ahead-of-time compilation of reflection-based frameworks hard | Locked |
-| F31 | Modules | A directory is a package; visibility is package-level by default with `pub` to export; no cycles between packages | File-level modules; public by default | Application code needs no modifiers; library APIs are explicit | Locked |
+| F30 | Metaprogramming | Compile-time evaluation, compile-time reflection and annotations. Runtime reflection only for types that opt in with `@Derive(Reflect)`, from tables generated at build time; no syntax macros | Runtime reflection; macros (Rust, Lisp) | Checked at build time, free at run time, and readable. Runtime reflection is what makes ahead-of-time compilation of reflection-based frameworks hard | Locked |
+| F31 | Modules | A directory is a package; everything is private (to its type, or its file) by default, `internal` opens it to the package and `pub` exports it; no cycles between packages | Package-level by default; public by default | Exposure is always a written decision, every unmarked declaration has its users in one place, and library APIs are explicit | Locked |
 | F32 | Language evolution | Editions: each package declares the language version it is written in, and editions interoperate | Never break anything; break freely | Mistakes can be corrected without stranding existing code | Locked |
 | F33 | Standard library | Batteries included for services: HTTP, JSON, SQL, logging, testing, concurrency | A minimal core with everything else third-party | A new language has no ecosystem; migrated services must run on day one | Locked |
 | F34 | Tooling | One official tool: build, test, format, lint, document, debug, migrate | Separate tools chosen by each project | No setup, no style debates, one way to do each thing | Locked |
@@ -93,8 +93,12 @@ Every foundation is **Locked**. Those that were Proposed were settled on their r
 Several properties are consequences, not separate choices:
 
 - **No "write once, run anywhere" binary** (from F1). Cross-compilation and WebAssembly replace it.
-- **No runtime class loading or reflection** (from F1, F30). Plugins are dynamic libraries or WebAssembly components.
+- **No runtime class loading, and no implicit reflection** (from F1, F30). Plugins are dynamic libraries or WebAssembly components; a type is inspectable at run time only if it derives `Reflect`.
 - **Frameworks built on reflection cannot be migrated line by line** (from F30). They are mapped to compile-time equivalents.
 - **Binary packages are not distributed** (from F5, F7). Packages are source.
 - **Peak throughput on long-running, highly dynamic code may trail a warmed-up JIT** (from F1). Profile-guided optimization narrows the gap; the benchmarks must report it.
 - **Reference-counting cost is paid on shared objects** (from F8). Values and fiber-confined objects keep it low.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

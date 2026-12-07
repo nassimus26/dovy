@@ -11,15 +11,20 @@
 //! machine values; an aggregate argument is passed as the address of the
 //! caller's copy, and the callee copies it on entry; an aggregate result
 //! is written through an address passed as a hidden first parameter.
+//! Dovy functions use Cranelift's `tail` convention, the one failures
+//! unwind through (the runtime's `unwind`): a call that may fail while the
+//! caller has cleanups to run is a `try_call` whose handler is listed in
+//! the trace table. Functions the runtime calls use the C convention.
 
 use std::collections::HashMap;
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
-    AbiParam, Block as ClBlock, GlobalValueData, InstBuilder, MemFlagsData, Signature, SourceLoc, StackSlotData,
-    StackSlotKey, StackSlotKind, TrapCode, Type, UserFuncName, Value, types,
+    AbiParam, Block as ClBlock, BlockArg, BlockCall, ExceptionTableData, ExceptionTableItem, GlobalValueData,
+    InstBuilder, MemFlagsData, SigRef, Signature, SourceLoc, StackSlotData, StackSlotKey, StackSlotKind, TrapCode,
+    Type, UserFuncName, Value, types,
 };
-use cranelift_codegen::isa::{self, OwnedTargetIsa};
+use cranelift_codegen::isa::{self, CallConv, OwnedTargetIsa};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{
@@ -27,13 +32,18 @@ use cranelift_module::{
 };
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use dovy_mir::{
-    Base, BinOp, Callee, Const, FAIL_SYMBOL, Function, Loc, MTy, Num, Operand, Place, Program, RuntimeFn, Rvalue, Site,
-    Stmt, TRAP_SYMBOL, Terminator, TrapKind, UnOp,
+    Abi, Base, BinOp, BlockId, Callee, Const, FAIL_SYMBOL, Function, Loc, MTy, Num, Operand, Place, Program, RuntimeFn,
+    Rvalue, Site, Stmt, TRAP_SYMBOL, Terminator, TrapKind, UnOp, VTABLE_HEADER_WORDS,
 };
 
+mod codeview;
 mod debug;
 mod trace;
 pub use target_lexicon::Triple;
+
+/// The runtime functions that may raise a failure (`RuntimeFn::raises`).
+const RAISING: [RuntimeFn; 5] =
+    [RuntimeFn::Rethrow, RuntimeFn::Sleep, RuntimeFn::FiberWait, RuntimeFn::MonitorWait, RuntimeFn::CheckCancelled];
 
 /// The function the runtime's `main` calls.
 pub const ENTRY_SYMBOL: &str = "dovy_entry";
@@ -86,6 +96,10 @@ struct Ctx {
     absolute_data: bool,
     data: Vec<ClDataId>,
     data_len: Vec<usize>,
+    /// One read-only object per method table.
+    vtables: Vec<ClDataId>,
+    /// One read-only object per type information: drop, trace, flags.
+    type_infos: Vec<ClDataId>,
     funcs: Vec<ClFuncId>,
     runtime: HashMap<&'static str, ClFuncId>,
 }
@@ -105,6 +119,9 @@ impl Ctx {
 
     fn signature(&self, program: &Program, func: &Function) -> Signature {
         let mut sig = self.module.make_signature();
+        if func.abi == Abi::Dovy {
+            sig.call_conv = CallConv::Tail;
+        }
         if func.ret.is_some_and(MTy::is_agg) {
             sig.params.push(AbiParam::new(self.ptr));
         }
@@ -123,6 +140,11 @@ impl Ctx {
             return Ok(*id);
         }
         let mut sig = self.module.make_signature();
+        // The runtime's raising functions are stubs taking the arguments
+        // of the `tail` convention (see the runtime's `unwind`).
+        if [FAIL_SYMBOL, TRAP_SYMBOL].contains(&symbol) || RAISING.iter().any(|rt| rt.symbol() == symbol) {
+            sig.call_conv = CallConv::Tail;
+        }
         // The C calling convention widens narrow integer arguments; the
         // runtime, compiled as C ABI code, relies on it.
         sig.params.extend(params.iter().map(|t| {
@@ -155,6 +177,8 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
         absolute_data,
         data: Vec::new(),
         data_len: Vec::new(),
+        vtables: Vec::new(),
+        type_infos: Vec::new(),
         funcs: Vec::new(),
         runtime: HashMap::new(),
     };
@@ -165,6 +189,14 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
         let id = cx.module.declare_anonymous_data(false, false).map_err(|e| err("declaring data")(&e))?;
         cx.data.push(id);
         cx.data_len.push(bytes.len());
+    }
+    for _ in &program.vtables {
+        let id = cx.module.declare_anonymous_data(false, false).map_err(|e| err("declaring a method table")(&e))?;
+        cx.vtables.push(id);
+    }
+    for _ in &program.type_infos {
+        let id = cx.module.declare_anonymous_data(false, false).map_err(|e| err("declaring type information")(&e))?;
+        cx.type_infos.push(id);
     }
 
     // Declare every function before defining any, so calls can go forward.
@@ -202,7 +234,50 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
         // An empty object would have no address of its own.
         let contents = if bytes.is_empty() { vec![0] } else { bytes.clone() };
         desc.define(contents.into_boxed_slice());
+        // String literals start with a block header, read as words.
+        desc.set_align(8);
         cx.module.define_data(*id, &desc).map_err(|e| err("defining data")(&e))?;
+    }
+    let word = program.ptr_bytes as usize;
+    for (vt, id) in program.vtables.iter().zip(&cx.vtables) {
+        let mut desc = DataDescription::new();
+        let first = VTABLE_HEADER_WORDS as usize;
+        let mut bytes = vec![0u8; word * (first + vt.funcs.len())];
+        let big_endian = triple.endianness().is_ok_and(|e| e == target_lexicon::Endianness::Big);
+        for (i, v) in [vt.type_id, u64::from(vt.obj_offset)].into_iter().enumerate() {
+            let at = &mut bytes[i * word..(i + 1) * word];
+            if big_endian {
+                at.copy_from_slice(&v.to_be_bytes()[8 - word..]);
+            } else {
+                at.copy_from_slice(&v.to_le_bytes()[..word]);
+            }
+        }
+        desc.define(bytes.into_boxed_slice());
+        for (i, f) in vt.funcs.iter().enumerate() {
+            let fref = cx.module.declare_func_in_data(cx.funcs[f.0 as usize], &mut desc);
+            desc.write_function_addr((word * (first + i)) as u32, fref);
+        }
+        cx.module.define_data(*id, &desc).map_err(|e| err("defining a method table")(&e))?;
+    }
+    for (info, id) in program.type_infos.iter().zip(&cx.type_infos) {
+        let mut desc = DataDescription::new();
+        let mut bytes = vec![0u8; word * 3];
+        let flags = u64::from(info.cyclic);
+        let big_endian = triple.endianness().is_ok_and(|e| e == target_lexicon::Endianness::Big);
+        let at = &mut bytes[2 * word..];
+        if big_endian {
+            at.copy_from_slice(&flags.to_be_bytes()[8 - word..]);
+        } else {
+            at.copy_from_slice(&flags.to_le_bytes()[..word]);
+        }
+        desc.define(bytes.into_boxed_slice());
+        for (i, f) in [info.drop, info.trace].into_iter().enumerate() {
+            if let Some(f) = f {
+                let fref = cx.module.declare_func_in_data(cx.funcs[f.0 as usize], &mut desc);
+                desc.write_function_addr((word * i) as u32, fref);
+            }
+        }
+        cx.module.define_data(*id, &desc).map_err(|e| err("defining type information")(&e))?;
     }
     trace::define_table(&mut cx.module, program, &cx.funcs, &compiled)?;
 
@@ -236,6 +311,13 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
     product.emit().map_err(|e| err("writing the object file")(&e))
 }
 
+/// What a call calls.
+#[derive(Clone, Copy)]
+enum Target {
+    Direct(cranelift_codegen::ir::FuncRef),
+    Indirect(SigRef, Value),
+}
+
 /// Where a MIR local lives.
 #[derive(Clone, Copy)]
 enum Slot {
@@ -256,6 +338,42 @@ struct FnGen<'c, 'b> {
     index: u32,
     /// Source positions; Cranelift's `SourceLoc(n)` is `locs[n - 1]`.
     locs: Vec<Loc>,
+    /// The handler of failures the statement being generated raises.
+    unwind: Option<BlockId>,
+    /// Per handler: the block receiving the failure from the unwinder,
+    /// which stores it in the function's `exn` local, then goes on to it.
+    catches: HashMap<BlockId, ClBlock>,
+}
+
+/// The locals whose address an operand takes.
+fn addressed_locals(func: &Function) -> std::collections::HashSet<u32> {
+    let mut out = std::collections::HashSet::new();
+    let mut see = |o: &Operand| {
+        if let Operand::Addr(Place { base: Base::Local(l), .. }) = o {
+            out.insert(l.0);
+        }
+    };
+    for block in &func.blocks {
+        for s in &block.stmts {
+            match &s.kind {
+                Stmt::Assign(_, rv) => match rv {
+                    Rvalue::Use(o) | Rvalue::Un(_, _, o, _) | Rvalue::Cast { value: o, .. } => see(o),
+                    Rvalue::Bin(_, _, a, b, _) => {
+                        see(a);
+                        see(b);
+                    }
+                },
+                Stmt::Call { args, .. } => args.iter().for_each(&mut see),
+                Stmt::Copy { .. } => {}
+            }
+        }
+        match &block.term {
+            Terminator::Branch { cond, .. } => see(cond),
+            Terminator::Fail { message, .. } => see(message),
+            _ => {}
+        }
+    }
+    out
 }
 
 impl<'c, 'b> FnGen<'c, 'b> {
@@ -268,10 +386,12 @@ impl<'c, 'b> FnGen<'c, 'b> {
         mut b: FunctionBuilder<'b>,
     ) -> Result<Vec<Loc>, Error> {
         let mut slots = Vec::with_capacity(func.locals.len());
+        let addressed = addressed_locals(func);
         for (i, ty) in func.locals.iter().enumerate() {
             // Variables of the source live in memory, where the debugger
             // finds them at any point (chapter 20.1). The key is the local.
-            let var = func.is_var(dovy_mir::LocalId(i as u32));
+            // So do scalars whose address is taken.
+            let var = func.is_var(dovy_mir::LocalId(i as u32)) || addressed.contains(&(i as u32));
             slots.push(if ty.is_agg() || var {
                 let size = program.size_of(*ty);
                 let align = program.align_of(*ty).max(1);
@@ -289,7 +409,19 @@ impl<'c, 'b> FnGen<'c, 'b> {
         let blocks: Vec<ClBlock> = func.blocks.iter().map(|_| b.create_block()).collect();
         let entry = b.create_block();
         b.append_block_params_for_function_params(entry);
-        let mut g = FnGen { cx, program, func, b, slots, blocks, sret: None, index, locs: Vec::new() };
+        let mut g = FnGen {
+            cx,
+            program,
+            func,
+            b,
+            slots,
+            blocks,
+            sret: None,
+            index,
+            locs: Vec::new(),
+            unwind: None,
+            catches: HashMap::new(),
+        };
         g.set_loc(func.loc);
         g.b.switch_to_block(entry);
         let params: Vec<Value> = g.b.block_params(entry).to_vec();
@@ -321,10 +453,22 @@ impl<'c, 'b> FnGen<'c, 'b> {
             g.b.switch_to_block(g.blocks[i]);
             for s in &block.stmts {
                 g.set_loc(s.loc);
+                g.unwind = s.unwind;
                 g.stmt(&s.kind)?;
             }
             g.set_loc(block.term_loc);
+            g.unwind = block.unwind;
             g.term(&block.term)?;
+        }
+        let mut catches: Vec<(BlockId, ClBlock)> = g.catches.iter().map(|(k, v)| (*k, *v)).collect();
+        catches.sort_by_key(|(k, _)| k.0);
+        for (handler, catch) in catches {
+            g.b.switch_to_block(catch);
+            let failure = g.b.block_params(catch)[0];
+            let exn = func.exn.expect("a function with handlers has an `exn` local");
+            g.store(Place::local(exn, MTy::Ptr), failure);
+            let target = g.blocks[handler.0 as usize];
+            g.b.ins().jump(target, &[]);
         }
         g.b.seal_all_blocks();
         g.b.finalize(g.cx.module.target_config());
@@ -424,12 +568,39 @@ impl<'c, 'b> FnGen<'c, 'b> {
             }
             Operand::Const(Const::F32(v)) => self.b.ins().f32const(v),
             Operand::Const(Const::F64(v)) => self.b.ins().f64const(v),
-            Operand::Const(Const::Data(d)) => self.data_addr(d),
+            Operand::Const(Const::Data(d)) => self.data_addr(self.cx.data[d.0 as usize]),
+            Operand::Const(Const::DataAt(d, off)) => {
+                let base = self.data_addr(self.cx.data[d.0 as usize]);
+                self.b.ins().iadd_imm_s(base, i64::from(off))
+            }
+            Operand::Const(Const::VTable(v)) => self.data_addr(self.cx.vtables[v.0 as usize]),
+            Operand::Const(Const::TypeInfo(id)) => self.data_addr(self.cx.type_infos[id.0 as usize]),
+            Operand::Const(Const::FuncAddr(id)) => {
+                let fref = self.cx.module.declare_func_in_func(self.cx.funcs[id.0 as usize], self.b.func);
+                if self.cx.absolute_data {
+                    self.b.func.dfg.ext_funcs[fref].colocated = false;
+                }
+                self.b.ins().func_addr(self.cx.ptr, fref)
+            }
         }
     }
 
-    fn data_addr(&mut self, d: dovy_mir::DataId) -> Value {
-        let gv = self.cx.module.declare_data_in_func(self.cx.data[d.0 as usize], self.b.func);
+    /// The Cranelift type of an operand.
+    fn operand_ty(&self, o: &Operand) -> Type {
+        match *o {
+            Operand::Copy(p) => self.cx.cl(p.ty),
+            Operand::Const(Const::Int(_, ty)) => self.cx.cl(ty),
+            Operand::Const(Const::F32(_)) => types::F32,
+            Operand::Const(Const::F64(_)) => types::F64,
+            Operand::Addr(_)
+            | Operand::Const(
+                Const::Data(_) | Const::DataAt(..) | Const::VTable(_) | Const::FuncAddr(_) | Const::TypeInfo(_),
+            ) => self.cx.ptr,
+        }
+    }
+
+    fn data_addr(&mut self, id: ClDataId) -> Value {
+        let gv = self.cx.module.declare_data_in_func(id, self.b.func);
         if self.cx.absolute_data
             && let GlobalValueData::Symbol { colocated, .. } = &mut self.b.func.global_values[gv]
         {
@@ -454,7 +625,7 @@ impl<'c, 'b> FnGen<'c, 'b> {
     /// The site, then what the runtime needs for the stack trace: this
     /// frame's frame pointer and this function's index.
     fn site_args(&mut self, site: Site) -> [Value; 4] {
-        let p = self.data_addr(site);
+        let p = self.data_addr(self.cx.data[site.0 as usize]);
         let len = self.b.ins().iconst(self.cx.ptr, self.cx.data_len[site.0 as usize] as i64);
         let fp = self.b.ins().get_frame_pointer(self.cx.ptr);
         let index = self.b.ins().iconst(types::I32, self.index as i64);
@@ -467,9 +638,52 @@ impl<'c, 'b> FnGen<'c, 'b> {
         let fref = self.cx.module.declare_func_in_func(f, self.b.func);
         let k = self.b.ins().iconst(types::I32, kind as i64);
         let [p, len, fp, index] = self.site_args(site);
-        self.b.ins().call(fref, &[k, p, len, fp, index]);
+        self.call(Target::Direct(fref), &[k, p, len, fp, index]);
         self.b.ins().trap(TrapCode::user(1).unwrap());
         Ok(())
+    }
+
+    /// A call, which is a `try_call` to the current handler if there is
+    /// one: the code after it then goes on in a new block. The results.
+    fn call(&mut self, target: Target, args: &[Value]) -> Vec<Value> {
+        let Some(handler) = self.unwind else {
+            let inst = match target {
+                Target::Direct(f) => self.b.ins().call(f, args),
+                Target::Indirect(sig, callee) => self.b.ins().call_indirect(sig, callee, args),
+            };
+            return self.b.inst_results(inst).to_vec();
+        };
+        let sig = match target {
+            Target::Direct(f) => self.b.func.dfg.ext_funcs[f].signature,
+            Target::Indirect(sig, _) => sig,
+        };
+        let returns: Vec<Type> = self.b.func.dfg.signatures[sig].returns.iter().map(|r| r.value_type).collect();
+        let next = self.b.create_block();
+        let results: Vec<Value> = returns.iter().map(|t| self.b.append_block_param(next, *t)).collect();
+        let catch = self.catch(handler);
+        let rets: Vec<BlockArg> = (0..returns.len() as u32).map(BlockArg::TryCallRet).collect();
+        let pool = &mut self.b.func.dfg.value_lists;
+        let normal = BlockCall::new(next, rets, pool);
+        let exceptional = BlockCall::new(catch, [BlockArg::TryCallExn(0)], pool);
+        let table = ExceptionTableData::new(sig, normal, [ExceptionTableItem::Default(exceptional)]);
+        let table = self.b.func.dfg.exception_tables.push(table);
+        match target {
+            Target::Direct(f) => self.b.ins().try_call(f, args, table),
+            Target::Indirect(_, callee) => self.b.ins().try_call_indirect(callee, args, table),
+        };
+        self.b.switch_to_block(next);
+        results
+    }
+
+    fn catch(&mut self, handler: BlockId) -> ClBlock {
+        if let Some(c) = self.catches.get(&handler) {
+            return *c;
+        }
+        let c = self.b.create_block();
+        self.b.set_cold_block(c);
+        self.b.append_block_param(c, self.cx.ptr);
+        self.catches.insert(handler, c);
+        c
     }
 
     // ---------------------------------------------------------- statements
@@ -493,6 +707,26 @@ impl<'c, 'b> FnGen<'c, 'b> {
                 for a in args {
                     values.push(self.operand(a));
                 }
+                if let Callee::Indirect(p) = callee {
+                    let mut sig = self.cx.module.make_signature();
+                    if sret {
+                        sig.params.push(AbiParam::new(self.cx.ptr));
+                    }
+                    sig.params.extend(args.iter().map(|a| AbiParam::new(self.operand_ty(a))));
+                    if let Some(d) = dest.filter(|d| !d.ty.is_agg()) {
+                        sig.returns.push(AbiParam::new(self.cx.cl(d.ty)));
+                    }
+                    sig.call_conv = CallConv::Tail;
+                    let sigref = self.b.import_signature(sig);
+                    let target = self.load(*p);
+                    let results = self.call(Target::Indirect(sigref, target), &values);
+                    if let Some(d) = dest
+                        && !sret
+                    {
+                        self.store(*d, results[0]);
+                    }
+                    return Ok(());
+                }
                 let target = match callee {
                     Callee::Func(id) => self.cx.funcs[id.0 as usize],
                     Callee::Runtime(rt) => {
@@ -501,16 +735,15 @@ impl<'c, 'b> FnGen<'c, 'b> {
                         let ret = ret.map(|t| self.cx.cl(t));
                         self.cx.import(rt.symbol(), &params, ret)?
                     }
+                    Callee::Indirect(_) => unreachable!("handled above"),
                 };
                 let fref = self.cx.module.declare_func_in_func(target, self.b.func);
-                let call = self.b.ins().call(fref, &values);
+                let results = self.call(Target::Direct(fref), &values);
                 if let Some(d) = dest
                     && !sret
                 {
-                    let r = self.b.inst_results(call)[0];
-                    self.store(*d, r);
+                    self.store(*d, results[0]);
                 }
-                let _ = RuntimeFn::Print;
             }
         }
         Ok(())
@@ -746,7 +979,7 @@ impl<'c, 'b> FnGen<'c, 'b> {
                 let fref = self.cx.module.declare_func_in_func(f, self.b.func);
                 let m = self.operand(message);
                 let [p, len, fp, index] = self.site_args(*site);
-                self.b.ins().call(fref, &[m, p, len, fp, index]);
+                self.call(Target::Direct(fref), &[m, p, len, fp, index]);
                 self.b.ins().trap(TrapCode::user(1).unwrap());
             }
             Terminator::Trap { kind, site } => self.trap(*kind, *site)?,
@@ -801,11 +1034,14 @@ mod tests {
                     },
                 ]
                 .into_iter()
-                .map(|kind| Statement { kind, loc: at_line(2) })
+                .map(|kind| Statement { kind, loc: at_line(2), unwind: None })
                 .collect(),
                 term: Terminator::Return,
                 term_loc: at_line(3),
+                unwind: None,
             }],
+            abi: Abi::Dovy,
+            exn: None,
             loc: at_line(1),
             vars: vec![dovy_mir::Var {
                 name: "greeting".into(),
@@ -833,6 +1069,25 @@ mod tests {
             let isa = target_isa(Some(&Triple::from_str(triple).unwrap())).unwrap();
             let object = compile(&hello(), isa, "hello").unwrap_or_else(|e| panic!("{triple}: {e}"));
             assert!(!object.is_empty(), "{triple}");
+        }
+    }
+
+    /// Windows objects carry CodeView symbols and types for the linker's PDB.
+    #[test]
+    fn coff_carries_codeview() {
+        use object::{Object, ObjectSection};
+        for triple in ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"] {
+            let isa = target_isa(Some(&Triple::from_str(triple).unwrap())).unwrap();
+            let bytes = compile(&hello(), isa, "hello").unwrap();
+            let file = object::File::parse(&*bytes).unwrap();
+            for name in [".debug$S", ".debug$T"] {
+                let section = file.section_by_name(name).unwrap_or_else(|| panic!("{triple}: no {name}"));
+                let data = section.data().unwrap();
+                // The CodeView C13 signature.
+                assert_eq!(&data[..4], &4u32.to_le_bytes(), "{triple} {name}");
+            }
+            let symbols = file.section_by_name(".debug$S").unwrap();
+            assert_eq!(symbols.relocations().count(), 4, "{triple}: the function's symbol and lines");
         }
     }
 

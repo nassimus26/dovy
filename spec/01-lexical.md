@@ -9,6 +9,7 @@ Everything in this chapter is **Locked**.
 - Source files are UTF-8 and end in `.dovy`. *(Locked)*
 - Line endings are LF or CRLF. The formatter writes LF.
 - Indentation is four spaces. Tab characters are rejected outside string literals.
+- **What you read is what compiles.** Bidirectional control characters (U+202A to U+202E, U+2066 to U+2069, U+200E, U+200F, U+061C) are rejected anywhere in a source file, comments and string literals included; a string that needs one writes it as an escape, `\u{202E}`. This closes the attack in which a reviewer sees different code from the code the compiler builds.
 
 ## 1.2 Comments
 
@@ -33,6 +34,10 @@ An identifier starts with a Unicode letter or `_` and continues with letters, di
 
 The conventions are enforced by a lint, not by the compiler, so migrated code with other names still compiles. A lone `_` is a discard: it can be assigned to and never read.
 
+One rule is enforced by the compiler, because patterns depend on it ([8.2](08-control-flow.md#patterns)): a name that starts with an uppercase letter is never a new binding in a pattern.
+
+Identifiers follow Unicode UAX #31 and are compared after NFC normalization, so `é` typed as one code point or as `e` plus an accent is the same name. A lint, following UAX #39, reports an identifier that mixes scripts in a confusable way, such as a Latin `a` next to a Cyrillic `а`, and two names in one scope that differ only by confusable characters.
+
 ## 1.4 Keywords
 
 Reserved words, which cannot be used as identifiers:
@@ -40,8 +45,8 @@ Reserved words, which cannot be used as identifiers:
 ```
 and       as        assert    async     await     break     class     const
 continue  else      enum      extend    false     for       fun       if
-import    in        inout     is        let       match     mut       not
-null      or        override  private   protected pub       return    self
+import    in        inout     internal  is        let       match     mut
+not       null      or        override  protected pub       return    self
 Self      static    super     then      trait     true      unsafe    var
 weak      where     while
 ```
@@ -51,7 +56,7 @@ Contextual words, which are keywords only in the position where they are meaning
 ```
 value   type   shared   open   by   use   get   set   init   it
 lazy    test   bench    comptime    annotation    on    select    after    from
-seq     blocking    field
+seq     blocking    field    any    some
 ```
 
 `value` is contextual on purpose: it is one of the most common variable names in real code. There is no `interface` and no `abstract` keyword: `trait` covers both ([chapter 5](05-traits-and-inheritance.md)).
@@ -174,3 +179,7 @@ let total = price +
 A line starting with `-` always begins a new statement, so that `-x` on its own line is never read as a subtraction from the previous line. The same holds for `..` and `..<` (an open range) and for `is` (a type-test pattern in a `match` arm). A line starting with `@` is always an annotation; the matrix product `@` must have its left operand on the same line.
 
 Identifiers may use any Unicode letter, so mathematical code can name things as the paper does: `let θ = α * Δt`.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

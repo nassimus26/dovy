@@ -1,0 +1,32 @@
+error: cannot tell what this empty list holds
+ --> lists.dovy:5:13
+  |
+5 |     let e = []
+  |             ^^
+  |
+help: write the type: `let xs: List<Int> = []`
+error: an `Int` cannot be read by index
+ --> lists.dovy:7:11
+  |
+7 |     print(n[0])
+  |           ^^^^
+error: `set` changes `xs`, which is not a `var`
+ --> lists.dovy:9:5
+  |
+9 |     xs[0] = 3
+  |     ^^^^^
+  |
+help: declare it with `var xs`
+error: `add` changes `xs`, which is not a `var`
+  --> lists.dovy:10:8
+   |
+10 |     xs.add(4)
+   |        ^^^
+   |
+help: declare it with `var xs`
+error: expected `Int`, found `String`
+  --> lists.dovy:11:18
+   |
+11 |     let ys = [1, "a"]
+   |                  ^^^
+error: could not compile `lists`: 5 errors

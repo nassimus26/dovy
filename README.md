@@ -11,7 +11,9 @@ Dovy is a statically typed, compiled, general-purpose programming language. It a
 
 **Author:** Nassim MOUALEK
 
-> **Status:** specification, Draft 0.3, with an early compiler. The compiler builds native executables through Cranelift for a first subset of the language (functions, values, classes, enums and `match`, nullable types, debugging); most of what follows is not implemented yet. Every performance figure below is a target, not a measurement.
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/mknassim)
+
+> **Status:** specification, Draft 0.3, with an early compiler. The compiler builds native executables through Cranelift for a growing subset of the language; [Getting started](docs/01-getting-started.md) lists what works today. Every performance figure below is a target, not a measurement.
 
 ## Why another new language?
 
@@ -45,50 +47,50 @@ A complete web service: configuration, storage, an HTTP API, events, a scheduled
 import log
 import time.{Duration, Instant}
 
-@Derive(Config)                                     // filled from config file, env vars and flags
+@Derive(Config)                                  // filled from config file, env vars and flags
 value AppConfig(port: Int = 8080, @Name("database_url") db: String, keepDone: Duration = 30d)
 
-@Provides fun config() = Config.load<AppConfig>()   // how the injector builds an AppConfig
+@Provides fun config() = Config.load<AppConfig>()  // how the injector builds an AppConfig
 
-@Derive(Json, Row)                                  // JSON and SQL row mapping, generated
+@Derive(Json, Row)                               // JSON and SQL row mapping, generated
 @Table("todos")
 value Todo(@Id id: Int, @Length(1..200) title: String, done: Bool = false, doneAt: Instant? = null)
 
-value TodoDone(id: Int, title: String)              // an in-process event
+value TodoDone(id: Int, title: String)           // an in-process event
 
-@Repository                                         // implementation generated
-trait TodoRepo : Crud<Todo, Int> {                  // find, all, insert, update, delete
-    @Query("delete from todos where done and done_at < ?")   // SQL checked at build time
+@Repository                                      // implementation generated
+trait TodoRepo : Crud<Todo, Int> {               // find, all, insert, update, delete
+    @Query("delete from todos where done and done_at < ?")  // SQL checked at build time
     fun purgeDoneBefore(time: Instant): Result<Int>
 }
 
-@Controller("/todos")                               // HTTP routes under /todos
-@Component                                          // built by the injector
-class TodoApi(repo: TodoRepo) {
-    @Get fun list(): Result<List<Todo>> = repo.all()                // GET /todos
+@Controller("/todos")                            // HTTP routes under /todos
+@Component                                       // built by the injector
+class TodoApi(repo: any TodoRepo) {
+    @Get fun list(): Result<List<Todo>> = repo.all()             // GET /todos
     @Get("/{id}") fun find(id: Int): Result<Todo?> = repo.find(id)  // null becomes 404
 
-    @Post                                           // POST /todos
-    @Timed                                          // latency metric
-    fun add(@Body todo: Todo): Result<Created<Todo>> {   // invalid body: 400
-        let saved = repo.insert(todo)?              // `?` returns the error early
-        log.info("todo created", id = saved.id)     // structured log
-        Ok(Created(saved))                          // 201
+    @Post                                        // POST /todos
+    @Timed                                       // latency metric
+    fun add(@Body todo: Todo): Result<Created<Todo>> {  // invalid body: 400
+        let saved = repo.insert(todo)?           // `?` returns the error early
+        log.info("todo created", id = saved.id)  // structured log
+        Ok(Created(saved))                       // 201
     }
 
     @Patch("/{id}/done")
     fun complete(id: Int): Result<Todo?> {
-        let todo = repo.find(id)? ?? return Ok(null)            // `??`: fallback for null
+        let todo = repo.find(id)? ?? return Ok(null)         // `??`: fallback for null
         let done = repo.update(todo.copy(done = true, doneAt = Instant.now()))?
-        events.publish(TodoDone(done.id, done.title))           // handlers run on fibers
+        events.publish(TodoDone(done.id, done.title))        // handlers run on fibers
         Ok(done)
     }
 }
 
-@On(TodoDone) fun celebrate(e: TodoDone) = log.info("done: ${e.title}")   // event handler
+@On(TodoDone) fun celebrate(e: TodoDone) = log.info("done: ${e.title}")  // event handler
 
-@Every(1h)                                          // scheduled job; parameters injected
-fun purge(repo: TodoRepo, config: AppConfig) {
+@Every(1h)                                       // scheduled job; parameters injected
+fun purge(repo: any TodoRepo, config: AppConfig) {
     match repo.purgeDoneBefore(Instant.now() - config.keepDone) {
         Ok(n)  -> log.info("purged old todos", count = n)
         Err(e) -> log.warn("purge failed", error = e)
@@ -96,7 +98,7 @@ fun purge(repo: TodoRepo, config: AppConfig) {
 }
 
 fun main(): Result<Unit> {
-    let config = wire<AppConfig>()?                 // wire<T>() builds T and its dependencies
+    let config = wire<AppConfig>()?              // wire<T>() builds T and its dependencies
     print("Todo service on http://localhost:${config.port}")
     Server(port = config.port, openapi = true, metrics = true).serve(wire<TodoApi>()?)
 }
@@ -208,25 +210,29 @@ Start with [SPEC.md](SPEC.md). It links to:
 - The language chapters, 1 to 14
 - The ecosystem chapters: interoperability, migration, standard library, tooling, testing, debugging and [built-in conveniences](spec/24-conveniences.md)
 - [Semantic rules and conformance](spec/25-semantics.md), [versions, evolution and governance](spec/26-evolution.md) and [performance goals and benchmark gates](spec/27-performance.md)
+- [Getting started](docs/01-getting-started.md): build the tool, then create, build, run, check and debug a program today
+- [Memory without a garbage collector](docs/02-memory-model.md): reference counting, moves, `inout`, cycles and arenas, compared with ownership and borrowing
 - [The roadmap](spec/roadmap.md) and [the decision log](spec/decisions.md)
 
 ## Roadmap
 
-Effort in months of full-time work, for one developer working with Claude (solo) and for four engineers working with Claude (team). Details and risks are in [the roadmap](spec/roadmap.md).
+Effort in months of full-time work for one developer working with Claude. Details, risks and the full implementation checklist are in [the roadmap](spec/roadmap.md#implementation-status).
 
-| Phase | Solo | Team | Ends with |
+| Phase | Estimate | Done | Ends with |
 |---|---|---|---|
-| 0. Foundation | 1 month | 2 weeks | A native "hello world" on macOS, Linux and Windows |
-| 1. Core language | 10 to 14 months | 5 to 7 months | The whole language type-checks and runs natively, with a debugger |
-| 2. Services | 7 to 10 months | 3.5 to 4.5 months | A real web service in one binary at its performance targets, with release builds, SIMD and the built-in conveniences |
-| 3. Migration demo | 6 to 9 months | 3 to 4 months | A real service migrated automatically, its tests passing, benchmarks published |
-| 4. Usable 0.x | 20 to 27 months | 10 to 13.5 months | WebAssembly, native tensors, GPU kernels on CUDA and Metal, package registry, second migration source, outside users |
-| 5. 1.0 | 14 to 19 months | 7 to 9.5 months | Automatic differentiation and training, every GPU backend, migration from PHP and Rust, stability guarantee, complete conformance suite, long-term support |
-| **Total to 1.0** | **about 4.75 to 6.75 years** | **about 2.5 to 3.25 years** | |
+| 0. Foundation | 1 month | ✅ 100% | Native "hello world" on macOS, Linux and Windows |
+| 1. Core language | 10 to 14 months | 🔄 64% | The whole language compiles and runs natively, with a debugger |
+| 2. Services | 7 to 10 months | ⬜ 0% | A real web service in one binary at its performance targets, with release builds, SIMD and conveniences |
+| 3. Migration demo | 6 to 9 months | ⬜ 0% | A real Java service migrated automatically, tests passing, benchmarks published |
+| 4. Usable 0.x | 20 to 27 months | ⬜ 0% | WebAssembly, native tensors, CUDA and Metal kernels, package registry, migration from Python, outside users |
+| 5. 1.0 | 14 to 19 months | ⬜ 0% | Autodiff and training, every GPU backend, migration from PHP and Rust, stable API, full conformance suite, LTS |
+| **Total to 1.0** | **about 4.75 to 6.75 years** | **about 13%** | |
+
+Phase 1 so far: the type checker, the Cranelift backend and `dovy run`; debug information and a debug adapter on every OS; enums, `match`, nullable types, `Result`, generics and traits; reference counting, strings, lists, maps, sets, weak references and a cycle collector; the runtime, with fibers on a multi-threaded scheduler, `async`/`await` with cancellation and timeouts, channels and `select`, `shared class`, failures that unwind, and console input; lambdas and closures. Percentages are weighted by each phase's estimated effort, and work counts only once it is on `main` with its tests passing.
 
 ## Implementation
 
-The compiler is written in Rust, with Cranelift for fast development builds and, later, LLVM for optimized release builds and WebAssembly. It currently parses, type-checks and compiles a first subset of the language to native executables through Cranelift, with DWARF debug information and a debug adapter.
+The compiler is written in Rust, with Cranelift for fast development builds and, from Phase 2, LLVM for optimized release builds and WebAssembly. It is in this repository under `crates/`, and its conformance tests are under `tests/`. To try it, follow [Getting started](docs/01-getting-started.md).
 
 ## Migration service
 
@@ -234,25 +240,23 @@ Besides running `dovy migrate` locally, projects can be migrated through a hoste
 
 ## Support
 
-If Dovy is useful to you, you can support its development:
-
-<a href="https://buymeacoffee.com/mknassim"><img alt="Buy me a coffee" src="https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black"></a>
+If Dovy is useful to you, you can support its development at [buymeacoffee.com/mknassim](https://buymeacoffee.com/mknassim).
 
 ## Licence
 
+<img align="left" hspace="24" alt="Dovy app icon" src="assets/logo/dovy-app-icon-gradient-512.png" width="120">
+
 Copyright (c) 2026 Nassim MOUALEK.
 
-The Dovy compiler, runtime, standard library and tools are licensed under either of
+**A - The Dovy compiler, runtime, standard library and tools are licensed under:**
 
-- the MIT License ([LICENSE-MIT](LICENSE-MIT)), or
-- the Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)),
+- The MIT License ([LICENSE-MIT](LICENSE-MIT)), or
+- The Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
 
 at your option. The copyright and licence notices, and the [NOTICE](NOTICE) file for the Apache licence, must be kept as those licences require.
 
-The specification and documentation ([SPEC.md](SPEC.md), [`spec/`](spec/), and `docs/` when it exists) are licensed under [CC BY-NC-SA 4.0](LICENSE-DOCS): free to read, share, translate and adapt for non-commercial use. A paid book, course, training or certification that reproduces or adapts them needs a [commercial licence](COMMERCIAL-LICENSE.md) (10% royalty). Writing your own original material about Dovy needs no licence.
+**B - The specification and documentation** ([SPEC.md](SPEC.md), [`spec/`](spec/), and `docs/` when it exists) are licensed under [CC BY-NC-SA 4.0](LICENSE-DOCS): free to read, share, translate and adapt for non-commercial use. A paid book, course, training or certification that reproduces or adapts them needs a [commercial licence](COMMERCIAL-LICENSE.md) (10% royalty). Writing your own original material about Dovy needs no licence.
 
 Contributions are accepted on the terms in [CONTRIBUTING.md](CONTRIBUTING.md#licence-of-contributions).
 
-<p align="center">
-  <img alt="Dovy app icon" src="assets/logo/dovy-app-icon-gradient-512.png" width="128">
-</p>
+Dovy™ and the Dovy logo are trademarks of Nassim MOUALEK. The licences above do not grant rights to them; see [TRADEMARKS.md](TRADEMARKS.md).

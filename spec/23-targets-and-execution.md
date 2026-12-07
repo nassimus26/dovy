@@ -25,12 +25,12 @@ Dovy is compiled ahead of time to machine code, like Rust, Go, Swift and C++. *(
 
 | Virtual-machine capability | Dovy's answer |
 |---|---|
-| The JIT optimizes using what the program actually does | Profile-guided optimization: `dovy build --release --pgo profile.data` feeds a recorded run back into the compiler. Whole-program optimization replaces speculative inlining |
+| The JIT optimizes using what the program actually does | Profile-guided optimization: `dovy build --release --pgo profile.data` feeds a recorded run back into the compiler, including recordings taken in production by the always-on flight recorder ([20.9](20-debugging.md#209-profiling)). Whole-program optimization replaces speculative inlining |
 | One artefact runs on every platform | Cross-compilation to every target from any machine (23.4), and WebAssembly as the portable format (23.5) |
 | Loading classes at run time, plugins | Lazily loaded dynamic libraries, versioned plugin interfaces, or WebAssembly components run in a sandbox (23.9) |
-| Runtime reflection | Compile-time reflection ([chapter 13](13-annotations-and-comptime.md)) |
+| Runtime reflection | Compile-time reflection, and opt-in `@Derive(Reflect)` tables generated at build time ([13.5](13-annotations-and-comptime.md#135-reflection)) |
 | Hot code replacement | In dev builds, through `dovy run --watch` |
-| Heap dumps, thread dumps, live management | The diagnostics endpoint, fiber dumps and profilers of [chapter 20](20-debugging.md) |
+| Heap dumps, thread dumps, live management, always-on profiling | The diagnostics endpoint, fiber dumps, the flight recorder and the profilers of [chapter 20](20-debugging.md#209-profiling), attachable to a live process |
 
 What is given up: a long-running program cannot re-optimize itself when its workload changes, and code cannot be generated and run inside a deployed program. For services, command-line tools and numeric code, the trade is strongly in favour of ahead-of-time compilation, and it is the source of the startup and memory figures the migration demo depends on.
 
@@ -105,7 +105,7 @@ WebAssembly is a first-class target, not a port. *(Locked)* No language feature 
 | Code generation | LLVM's WebAssembly backend. Cranelift does not emit WebAssembly, so dev builds for this target also use LLVM, without optimization |
 | Memory | Linear memory with Dovy's own allocator and reference counting. Value types stay flat. The WebAssembly garbage-collection extension is not used |
 | Integers | `Int` remains 64-bit. Pointers and `c.Size` are 32-bit |
-| Fibers | Where the engine provides stack switching, the runtime uses it. Elsewhere the compiler transforms the functions that can park into state machines; it finds them by whole-program analysis, so the other functions pay nothing ([Q22](open-questions.md)) |
+| Fibers | Where the engine provides stack switching, the runtime uses it. Elsewhere the compiler transforms the functions that can park into state machines; it finds them by whole-program analysis, so the other functions pay nothing ([Q22](decisions.md#q22)) |
 | Parallelism | One thread by default: fibers interleave but do not run in parallel. With the threads extension, carrier threads map to workers |
 | Blocking calls | `fetch`, timers and other asynchronous host APIs park the fiber, so Dovy code stays in direct style with no callbacks and no `await` on promises |
 | Failures | Unwind with the exception-handling extension where available, otherwise by explicit return paths |
@@ -118,9 +118,10 @@ WebAssembly is a first-class target, not a port. *(Locked)* No language feature 
 import web.{document, fetch}
 
 @Export
-pub fun showUser(id: Int) {
-    let user = fetch("/api/users/$id")?.json<User>() ?? return
+pub fun showUser(id: Int): Result<Unit> {
+    let user = fetch("/api/users/$id")?.json<User>()?
     document.query("#name")?.text = user.name
+    Ok(Unit)
 }
 ```
 
@@ -250,3 +251,7 @@ let md = Plugin.load<Exporter>("plugins/markdown.so")?
 ### What this costs
 
 Calls across a dynamic boundary cannot be inlined or specialized, and code in a dynamic library is not removed by whole-program optimization. Release builds therefore report, per dynamic dependency, the size it adds and the number of call sites that lost inlining, so the choice is made with numbers.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

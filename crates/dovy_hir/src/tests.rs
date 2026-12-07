@@ -35,23 +35,61 @@ fn inferred_result_types() {
 }
 
 #[test]
+fn members_are_private_unless_marked() {
+    let src = r#"
+class Account(id: Int, pub(read) var balance: Int) {
+    var log: Int = 0
+    pub fun deposit(n: Int) {
+        balance += n
+        note()
+    }
+    fun note() { log += 1 }
+}
+pub(read) value Email(raw: String) {
+    pub static fun of(s: String): Email = Email(s)
+}
+fun main() {
+    let a = Account(1, 0)
+    a.deposit(1)
+    print(a.balance)
+    a.balance = 2
+    a.note()
+    print(a.id)
+    var e = Email.of("x")
+    e.raw = "y"
+    let f = Email("z")
+}
+"#;
+    assert_eq!(
+        errors(src),
+        [
+            "`balance` is `pub(read)`, so only `Account` can assign it",
+            "`note` is private to `Account`",
+            "`id` is private to `Account`",
+            "`Email` is `pub(read)`, so only `Email` can change it",
+            "`Email` is `pub(read)`, so only `Email` itself can make one",
+        ]
+    );
+}
+
+#[test]
 fn values_and_classes() {
     ok(r#"
 value Point(x: f64, y: f64) {
-    get length2 = x * x + y * y
-    mut fun scale(k: f64) {
+    pub get length2: f64 = x * x + y * y
+    pub mut fun scale(k: f64) {
         x *= k
         y *= k
     }
-    static fun origin() = Point(0, 0)
+    pub static fun origin(): Point = Point(0, 0)
 }
 
-class Account(id: Int, var balance: Int) {
+class Account(id: Int, pub var balance: Int) {
     let opened = "today"
     init {
         require(balance >= 0, "negative balance")
     }
-    fun deposit(amount: Int) {
+    pub fun deposit(amount: Int) {
         balance += amount
     }
 }
@@ -73,10 +111,10 @@ fun main() {
 fn mutability_rules() {
     let src = r#"
 value Point(x: f64, y: f64) {
-    mut fun reset() { x = 0 }
+    pub mut fun reset() { x = 0 }
     fun bad() { y = 1 }
 }
-class C(id: Int)
+class C(pub id: Int)
 fun main() {
     let p = Point(1, 2)
     p.x = 3
@@ -127,7 +165,7 @@ enum Shape {
     Rect(width: f64, height: f64)
     Empty
 
-    get area = match self {
+    pub get area: f64 = match self {
         Circle(r)  -> 3.14 * r * r
         Rect(w, h) -> w * h
         Empty      -> 0.0
@@ -193,13 +231,13 @@ fn match_errors() {
 #[test]
 fn nullable_types() {
     ok(r#"
-class User(name: String)
+class User(pub name: String)
 fun find(id: Int): User? = if id == 1 then User("ada") else null
 fun greet(name: String?) {
     if name == null then return
-    print("Hello $name, ${name.count} chars")
+    print("Hello $name, ${name.charCount()} chars")
 }
-fun len(s: String?): Int = s?.count ?? 0
+fun len(s: String?): Int = s?.charCount() ?? 0
 fun first(a: Int?, b: Int?): Int? = a ?? b
 fun describe(n: Int?) = match n {
     null -> "none"
@@ -220,10 +258,10 @@ fun main() {
     print(w)
 }
 "#);
-    let errs = errors("fun f(s: String?) = s.count\nfun main() {}\n");
+    let errs = errors("fun f(s: String?) = s.byteCount\nfun main() {}\n");
     assert_eq!(errs, ["`s` may be null (its type is `String?`)"]);
     let errs =
-        errors("fun main() {\n    var s: String? = \"a\"\n    if s != null {\n        print(s.count)\n    }\n}\n");
+        errors("fun main() {\n    var s: String? = \"a\"\n    if s != null {\n        print(s.byteCount)\n    }\n}\n");
     assert_eq!(errs, ["`s` may be null (its type is `String?`)"]);
     let errs = errors(
         "fun main() {\n    let n: Int = null\n    let m = null\n    let k = 3\n    print(k ?? 1)\n    print(k == null)\n}\n",
@@ -241,4 +279,54 @@ fun main() {
         "fun f(n: Int?) = match n {\n    0 -> 1\n    else -> 2\n}\nfun g(n: Bool?) = match n {\n    true -> 1\n    false -> 2\n}\nfun main() {}\n",
     );
     assert_eq!(errs, ["`match` does not handle every case: `null` is missing"]);
+}
+
+#[test]
+fn generics() {
+    ok(r#"
+value Pair<A, B>(first: A, second: B) {
+    pub fun swap(): Pair<B, A> = Pair(second, first)
+    pub fun withFirst<C>(c: C): Pair<C, B> = Pair(c, second)
+}
+enum Option<T> {
+    Some(value: T)
+    None
+    pub fun orElse(other: T): T = match self {
+        Some(v) -> v
+        None -> other
+    }
+}
+class Box<T>(pub var item: T)
+fun identity<T>(x: T): T = x
+fun firstOf<A, B>(p: Pair<A, B>): A = p.first
+fun main() {
+    let p = Pair(1, "one")
+    let q: Pair<String, Int> = p.swap()
+    let n: Int = firstOf(p)
+    let s = identity("s")
+    let o: Option<Int> = Some(3)
+    let none: Option<String> = None
+    print(o.orElse(0) + n)
+    print(none.orElse(s))
+    let b = Box(2.5)
+    b.item = 3.5
+    print(b.item)
+    let e = identity<u8>(7)
+    let r = p.withFirst(true)
+    let m = match o {
+        Some(v) -> v
+        None -> 0
+    }
+    print(m)
+}
+"#);
+    let errs = errors(
+        "enum Option<T> { Some(value: T)\n None }\nfun main() {\n    let x = Option.None\n    let y: Option = Option.None\n}\n",
+    );
+    assert_eq!(
+        errs,
+        ["cannot tell which type `T` is in this `Option`", "`Option` takes 1 type argument, and 0 are given"]
+    );
+    let errs = errors("fun f<T>(x: T) = x == x\nfun g<T>(): T? = null\nfun main() {\n    let y = g()\n}\n");
+    assert_eq!(errs, ["`==` is not defined for `T`", "cannot tell which type `T` is in this call to `g`"]);
 }

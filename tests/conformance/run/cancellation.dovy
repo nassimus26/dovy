@@ -1,0 +1,55 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Cancellation and timeouts (chapter 11.4): `timeout` cancels its block
+// once the time is up and gives null. The block fails at the next point
+// where it would park (sleeping, awaiting, waiting on a lock's condition
+// or a channel) or at `checkCancelled()`, and a failing scope cancels
+// the tasks it started before waiting for them.
+
+fun slow(label: String, steps: Int): String {
+    for i in 1..steps {
+        sleep(10ms)
+    }
+    return "$label finished"
+}
+
+fun spin(): Int {
+    var n = 0
+    while true {
+        n += 1
+        if n % 1000 == 0 {
+            checkCancelled()
+        }
+    }
+    return n
+}
+
+shared class Box {
+    var value = 0
+    pub fun take(): Int {
+        waitUntil { value > 0 }
+        return value
+    }
+}
+
+fun main() {
+    print(timeout(200ms) { slow("quick", 2) } ?? "quick timed out")
+    print(timeout(30ms) { slow("long", 50) } ?? "long timed out")
+    print(timeout(20ms) { spin() } ?? -1)
+    let box = Box()
+    print(timeout(20ms) { box.take() } ?? -2)
+    let jobs = Channel<Int>()
+    print(timeout(20ms) { jobs.receive() } ?? -3)
+    // A task awaited past the limit is cancelled with its scope.
+    let r = timeout(20ms) {
+        let t = async { slow("child", 100) }
+        await t
+    }
+    print(r ?? "child cancelled")
+    let nested = timeout(500ms) {
+        timeout(20ms) { slow("inner", 100) } ?? "inner timed out"
+    }
+    print(nested ?? "outer timed out")
+    print("done")
+}

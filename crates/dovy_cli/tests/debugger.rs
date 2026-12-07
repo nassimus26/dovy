@@ -108,7 +108,7 @@ impl Drop for Kill {
 }
 
 #[test]
-#[cfg_attr(windows, ignore = "Windows debug information (PDB) is not written yet")]
+#[cfg_attr(windows, ignore = "the session is driven through lldb-dap, which reads DWARF; Windows builds write PDB")]
 fn stops_on_a_line_and_shows_dovy_values() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("prog.dovy");

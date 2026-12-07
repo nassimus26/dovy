@@ -4,21 +4,99 @@
 //! The second pass: each function body, checked on its own against the
 //! signatures the first pass collected.
 
+mod infer;
 mod pattern;
+mod select;
+
+use infer::Infer;
 
 use dovy_syntax::SyntaxKind::{self, *};
 use dovy_syntax::ast::{self, AstNode, StringPart};
 use dovy_syntax::{SyntaxNode, SyntaxToken, TextRange};
 
-use crate::collect::{Cx, Item, Member, Progress, RetState, Source, child, initializer, name_of, token, written_type};
+use crate::collect::{
+    Cx, Item, Member, Progress, RetState, Source, Vis, child, initializer, name_of, token, written_type,
+};
 use crate::{
     AdtId, AdtKind, BinOp, Body, Builtin, Expr, ExprId, ExprKind, FuncId, FuncKind, IntTy, InterpPart, Lit, LocalDef,
-    LocalId, Logic, Span, Stmt, Ty, UnOp,
+    LocalId, Logic, ParamId, Span, Stmt, TraitId, TraitRef, Ty, UnOp,
 };
 
 pub(crate) fn check_bodies(cx: &mut Cx) {
+    check_impls(cx);
     for i in 0..cx.hir.funcs.len() {
         ensure_body(cx, FuncId(i as u32));
+    }
+    cx.check_dyn();
+}
+
+/// Each function implementing a trait member has the member's signature,
+/// with the trait's type arguments and `Self` put in (chapter 5.4).
+fn check_impls(cx: &mut Cx) {
+    for a in 0..cx.hir.adts.len() {
+        let self_ty = cx.hir.self_ty(AdtId(a as u32));
+        for imp in cx.hir.adts[a].impls.clone() {
+            let members: Vec<FuncId> = cx.hir.trait_def(imp.trait_ref.trait_).members.iter().map(|m| m.func).collect();
+            for (m, f) in members.into_iter().zip(imp.funcs.iter().copied()) {
+                if m != f {
+                    check_impl(cx, self_ty, &imp.trait_ref, m, f);
+                }
+            }
+        }
+    }
+}
+
+fn check_impl(cx: &mut Cx, self_ty: Ty, tr: &TraitRef, m: FuncId, f: FuncId) {
+    let s = cx.hir.impl_subst(self_ty, tr, m, f);
+    let ret_of = |cx: &mut Cx, id: FuncId| {
+        if cx.ret_state[id.0 as usize] == RetState::Infer {
+            ensure_body(cx, id);
+        }
+        cx.hir.funcs[id.0 as usize].ret
+    };
+    let (mret, fret) = (ret_of(cx, m), ret_of(cx, f));
+    let want_ret = cx.hir.subst(mret, &s);
+    let (md, fd) = (&cx.hir.funcs[m.0 as usize], &cx.hir.funcs[f.0 as usize]);
+    let mparams: Vec<(String, Ty)> = md.params.iter().map(|p| (p.name.clone(), p.ty)).collect();
+    let fparams: Vec<Ty> = fd.params.iter().map(|p| p.ty).collect();
+    let own_m = md.generics.len() - (cx.hir.trait_def(tr.trait_).generics.len() + 1);
+    let outer = match fd.kind {
+        FuncKind::Method { adt, .. } => cx.hir.adts[adt.0 as usize].generics.len(),
+        _ => 0,
+    };
+    let own_f = fd.generics.len() - outer;
+    let mutates = matches!(fd.kind, FuncKind::Method { mutates: true, .. });
+    let member = cx.hir.trait_def(tr.trait_).members.iter().find(|x| x.func == m).unwrap();
+    let (span, name, getter) = (fd.span, member.name.clone(), member.getter);
+    let want: Vec<(String, Ty)> = mparams.iter().map(|(n, t)| (n.clone(), cx.hir.subst(*t, &s))).collect();
+    let errs = [Ty::Error];
+    let same = |a: Ty, b: Ty| a == b || errs.contains(&a) || errs.contains(&b);
+    let matches = own_m == own_f
+        && want.len() == fparams.len()
+        && want.iter().zip(&fparams).all(|((_, w), g)| same(*w, *g))
+        && same(want_ret, fret);
+    let tname = cx.hir.trait_def(tr.trait_).name.clone();
+    if !matches {
+        let shown = if getter {
+            format!("get {name}: {}", cx.show(want_ret))
+        } else {
+            let ps: Vec<String> = want.iter().map(|(n, t)| format!("{n}: {}", cx.show(*t))).collect();
+            let r = if want_ret == Ty::Unit { String::new() } else { format!(": {}", cx.show(want_ret)) };
+            format!("fun {name}({}){r}", ps.join(", "))
+        };
+        cx.error(
+            span.file,
+            span.range,
+            format!("`{name}` does not match its declaration in `{tname}`"),
+            Some(format!("for `{}` it is `{shown}`", cx.show(self_ty))),
+        );
+    } else if mutates {
+        cx.error(
+            span.file,
+            span.range,
+            format!("`{name}` changes `self`, and `{tname}` declares it without `mut`"),
+            Some("a trait member that changes `self` is not compiled yet; make this method not change `self`".into()),
+        );
     }
 }
 
@@ -33,7 +111,9 @@ fn ensure_body(cx: &mut Cx, id: FuncId) {
     if cx.ret_state[i] == RetState::Infer {
         cx.ret_state[i] = RetState::Inferring;
     }
+    let scope = std::mem::replace(&mut cx.scope, cx.hir.funcs[i].generics.clone());
     let body = BodyCk::run(cx, id);
+    cx.scope = scope;
     cx.hir.funcs[i].body = Some(body);
     cx.ret_state[i] = RetState::Known;
     cx.checked[i] = Progress::Done;
@@ -74,7 +154,7 @@ fn edit_distance(a: &str, b: &str) -> usize {
     d[a.len()][b.len()]
 }
 
-const BUILTINS: [&str; 3] = ["print", "require", "fail"];
+const BUILTINS: [&str; 4] = ["print", "require", "fail", "waitUntil"];
 const CONVERSIONS: [&str; 13] =
     ["Int", "Float", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "Char"];
 
@@ -117,12 +197,22 @@ struct Loop {
     has_break: bool,
 }
 
+/// A lambda being checked.
+struct LambdaFrame {
+    /// Locals numbered from here are its own.
+    start: u32,
+    /// Locals of enclosing scopes it uses.
+    captures: Vec<LocalId>,
+}
+
 struct BodyCk<'a> {
     cx: &'a mut Cx,
     file: usize,
     func: FuncId,
     /// The type whose members are in scope.
     self_adt: Option<AdtId>,
+    /// The trait whose members are in scope, in a trait's default member.
+    self_trait: Option<TraitId>,
     /// `self`, in a method.
     self_local: Option<LocalId>,
     /// In a `mut fun`.
@@ -135,7 +225,16 @@ struct BodyCk<'a> {
     scopes: Vec<Vec<(String, LocalId)>>,
     /// Locals known not to be null here, with the type they have.
     narrow: Vec<(LocalId, Ty)>,
+    /// Type arguments written on the call being checked: `f<Int>(x)`.
+    explicit_targs: Option<(Vec<Ty>, TextRange)>,
+    /// An argument after the written ones, for calls the checker makes:
+    /// the value of `a[i] = v`.
+    extra_arg: Option<SyntaxNode>,
     loops: Vec<Loop>,
+    lambdas: Vec<LambdaFrame>,
+    /// While a lambda argument of a generic call is checked: the type
+    /// parameters still unknown, which its parameter or result types may name.
+    open_inf: Option<Infer>,
 }
 
 impl<'a> BodyCk<'a> {
@@ -145,6 +244,11 @@ impl<'a> BodyCk<'a> {
             FuncKind::Free => (None, false, false),
             FuncKind::Method { adt, mutates } => (Some(adt), true, mutates),
             FuncKind::Static { adt } | FuncKind::Ctor { adt } => (Some(adt), false, false),
+            FuncKind::Trait { .. } => (None, true, false),
+        };
+        let self_trait = match def.kind {
+            FuncKind::Trait { trait_, .. } => Some(trait_),
+            _ => None,
         };
         let in_ctor = matches!(def.kind, FuncKind::Ctor { .. });
         let ret = (cx.ret_state[func.0 as usize] == RetState::Known).then_some(def.ret);
@@ -153,13 +257,15 @@ impl<'a> BodyCk<'a> {
             Source::Fun { file, .. }
             | Source::Const { file, .. }
             | Source::Ctor { file, .. }
-            | Source::Default { file, .. } => *file,
+            | Source::Default { file, .. }
+            | Source::FieldGetter { file, .. } => *file,
         };
         let mut ck = BodyCk {
             cx,
             file,
             func,
             self_adt,
+            self_trait,
             self_local: None,
             mutates,
             in_ctor,
@@ -167,11 +273,19 @@ impl<'a> BodyCk<'a> {
             body: Body::default(),
             scopes: vec![Vec::new()],
             narrow: Vec::new(),
+            explicit_targs: None,
+            extra_arg: None,
             loops: Vec::new(),
+            lambdas: Vec::new(),
+            open_inf: None,
         };
         if is_method {
-            let adt = self_adt.unwrap();
-            let l = ck.add_local("self".into(), Ty::Adt(adt), mutates, true);
+            let self_ty = match (self_adt, self_trait) {
+                (Some(adt), _) => ck.cx.hir.self_ty(adt),
+                (_, Some(t)) => Ty::Param(ck.cx.hir.trait_def(t).self_param),
+                _ => unreachable!("a method belongs to a type or a trait"),
+            };
+            let l = ck.add_local("self".into(), self_ty, mutates, true);
             ck.self_local = Some(l);
             ck.body.params.push(l);
         }
@@ -189,6 +303,16 @@ impl<'a> BodyCk<'a> {
                 }
             }
             Source::Ctor { node, .. } => ck.ctor_body(&node),
+            Source::FieldGetter { adt, index, .. } => {
+                let s = ck.self_local.unwrap();
+                let range = ck.cx.hir.funcs[func.0 as usize].span.range;
+                let self_ty = ck.body.locals[s.0 as usize].ty;
+                let base = ck.alloc(ExprKind::Local(s), self_ty, range);
+                let ty = ck.field_ty(adt, index);
+                let root = ck.alloc(ExprKind::Field { base, index }, ty, range);
+                ck.finish_inferred(root);
+                ck.body.root = Some(root);
+            }
         }
         ck.body
     }
@@ -216,9 +340,330 @@ impl<'a> BodyCk<'a> {
     }
 
     fn alloc(&mut self, kind: ExprKind, ty: Ty, range: TextRange) -> ExprId {
+        if let ExprKind::Local(l) = kind
+            && !self.lambdas.is_empty()
+        {
+            self.capture(l, range);
+        }
         let id = ExprId(self.body.exprs.len() as u32);
         self.body.exprs.push(Expr { kind, ty, span: self.span(range) });
         id
+    }
+
+    /// `l` is used here: each enclosing lambda it is outside of captures it.
+    fn capture(&mut self, l: LocalId, range: TextRange) {
+        let mut captured = false;
+        for frame in self.lambdas.iter_mut().rev() {
+            if l.0 >= frame.start {
+                break;
+            }
+            captured = true;
+            if !frame.captures.contains(&l) {
+                frame.captures.push(l);
+            }
+        }
+        if !captured {
+            return;
+        }
+        let def = &self.body.locals[l.0 as usize];
+        if def.is_self && self.mutates {
+            self.error_help(
+                range,
+                "a lambda cannot use `self` in a `mut fun`, which changes the value in place",
+                "copy what it needs into a `let` first",
+            );
+        } else if def.mutable && !self.body.params.contains(&l) {
+            self.body.locals[l.0 as usize].boxed = true;
+        }
+    }
+
+    /// `{ params -> body }`, typed from the function type expected here.
+    fn lambda(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
+        let range = node.text_range();
+        let want = expect.hint().map(|t| self.cx.hir.inner(t).unwrap_or(t));
+        let want = want.and_then(|t| self.cx.hir.fn_of(t).map(|(p, r)| (p.to_vec(), r)));
+        let open = self.open_inf.take();
+        let unknown = |hir: &crate::Hir, t: Ty| open.as_ref().is_some_and(|inf| inf.open(hir, t));
+        let want = want.map(|(p, r)| {
+            let p: Vec<Option<Ty>> = p.into_iter().map(|t| (!unknown(&self.cx.hir, t)).then_some(t)).collect();
+            (p, (!unknown(&self.cx.hir, r)).then_some(r))
+        });
+        let start = self.body.locals.len() as u32;
+        self.scopes.push(Vec::new());
+        let written: Vec<SyntaxNode> = child(node, LAMBDA_PARAMS)
+            .map(|ps| ps.children().filter(|n| n.kind() == LAMBDA_PARAM).collect())
+            .unwrap_or_default();
+        let mut params = Vec::new();
+        let mut ok = true;
+        if written.is_empty() && want.as_ref().is_some_and(|(p, _)| p.len() == 1) {
+            let Some(ty) = want.as_ref().unwrap().0[0] else {
+                self.error_help(
+                    range,
+                    "the type of `it` is not known here",
+                    "name the parameter with its type: `{ x: Type -> ... }`",
+                );
+                return self.error_expr(range);
+            };
+            params.push(self.add_local("it".into(), ty, false, false));
+        } else {
+            if let Some((wp, _)) = &want
+                && wp.len() != written.len()
+            {
+                let n = wp.len();
+                self.error(
+                    range,
+                    format!(
+                        "this lambda takes {} parameter{}, and {n} {} expected",
+                        written.len(),
+                        if written.len() == 1 { "" } else { "s" },
+                        if n == 1 { "is" } else { "are" }
+                    ),
+                );
+                ok = false;
+            }
+            for (i, p) in written.iter().enumerate() {
+                let Some(name) = p.children().find(|n| n.kind() == BIND_PAT).and_then(|b| name_of(&b)) else {
+                    self.not_yet(p.text_range(), "a pattern as a lambda parameter");
+                    ok = false;
+                    continue;
+                };
+                let ty = match p.children().find(|n| crate::collect::is_type_node(n.kind())) {
+                    Some(t) => self.cx.resolve_type(self.file, &t, self.self_adt),
+                    None => match want.as_ref().and_then(|(wp, _)| wp.get(i).copied().flatten()) {
+                        Some(t) => t,
+                        // Reported above: the lambda has too many parameters.
+                        None if !ok => Ty::Error,
+                        None => {
+                            self.error_help(
+                                name.1,
+                                format!("the type of `{}` is not known here", name.0),
+                                format!("write it: `{{ {}: Type -> ... }}`", name.0),
+                            );
+                            ok = false;
+                            Ty::Error
+                        }
+                    },
+                };
+                params.push(self.add_local(name.0, ty, false, false));
+            }
+        }
+        let want_ret = want.as_ref().and_then(|(_, r)| *r);
+        let outer_ret = self.ret.replace(want_ret.unwrap_or(Ty::Error));
+        let outer_loops = std::mem::take(&mut self.loops);
+        self.lambdas.push(LambdaFrame { start, captures: Vec::new() });
+        let body = match want_ret {
+            Some(Ty::Unit) => self.block(node, Expect::Discard),
+            Some(r) => self.block(node, Expect::Ty(r)),
+            None => self.block(node, Expect::Infer),
+        };
+        let frame = self.lambdas.pop().unwrap();
+        self.loops = outer_loops;
+        self.ret = outer_ret;
+        self.scopes.pop();
+        let ret = match want_ret {
+            Some(r) => r,
+            None => self.ty(body),
+        };
+        let ptys: Vec<Ty> = params.iter().map(|p| self.body.locals[p.0 as usize].ty).collect();
+        if !ok || ptys.contains(&Ty::Error) {
+            return self.error_expr(range);
+        }
+        let ty = self.cx.hir.fn_(ptys, ret);
+        let end = self.body.locals.len() as u32;
+        self.alloc(ExprKind::Lambda { params, body, captures: frame.captures, locals: (start, end) }, ty, range)
+    }
+
+    /// `waitUntil { condition }`: inside a method of a `shared class`,
+    /// releases the object's lock and parks until the condition holds.
+    fn wait_until(&mut self, exprs: &[SyntaxNode], range: TextRange) -> ExprId {
+        let mut exprs = exprs.to_vec();
+        exprs.extend(self.extra_arg.take());
+        let shared = self.self_adt.is_some_and(|a| self.cx.hir.adt(a).shared);
+        let me = self.self_local.filter(|_| shared);
+        if exprs.len() != 1 {
+            self.error(range, "`waitUntil` takes one argument: the condition, as a lambda");
+        }
+        let cond_ty = self.cx.hir.fn_(Vec::new(), Ty::Bool);
+        let cond: Vec<ExprId> = exprs.iter().map(|e| self.expr(e, Expect::Ty(cond_ty))).collect();
+        let Some(me) = me else {
+            self.error_help(
+                range,
+                "`waitUntil` waits inside a method of a `shared class`, whose methods wake it",
+                "use a `Channel`, or move this into a method of a `shared class`",
+            );
+            return self.error_expr(range);
+        };
+        if exprs.len() != 1 {
+            return self.error_expr(range);
+        }
+        let self_ty = self.body.locals[me.0 as usize].ty;
+        let recv = self.alloc(ExprKind::Local(me), self_ty, range);
+        self.alloc(ExprKind::Builtin(Builtin::WaitUntil, vec![recv, cond[0]]), Ty::Unit, range)
+    }
+
+    /// `async { ... }`: a fiber running the block, as a `Task<T>`.
+    fn async_expr(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
+        let range = node.text_range();
+        let (Some(block), Some(task)) = (child(node, BLOCK), self.cx.hir.task) else { return self.error_expr(range) };
+        let want = expect.hint().and_then(|t| match self.cx.hir.adt_of(t) {
+            Some((a, args)) if a == task => Some(args[0]),
+            _ => None,
+        });
+        let lambda_expect = match want {
+            Some(t) => {
+                let f = self.cx.hir.fn_(Vec::new(), t);
+                Expect::Ty(f)
+            }
+            None => Expect::Infer,
+        };
+        let f = self.lambda(&block, lambda_expect);
+        if let ExprKind::Lambda { captures, .. } = self.kind(f) {
+            let captures = captures.clone();
+            let unsafe_: Vec<(String, Ty)> = captures
+                .iter()
+                .map(|c| &self.body.locals[c.0 as usize])
+                .filter(|l| !l.boxed && !self.cx.hir.shareable(l.ty))
+                .map(|l| (l.name.clone(), l.ty))
+                .collect();
+            for (v, ty) in unsafe_ {
+                let shown = self.show(ty);
+                self.error_help(
+                    range,
+                    format!(
+                        "an `async` block can use only what is safe to share between fibers, and `{v}` is a `{shown}`"
+                    ),
+                    "make the class a `shared class`, or give the task a value with what it needs",
+                );
+            }
+            let vars: Vec<String> = captures
+                .iter()
+                .filter(|c| self.body.locals[c.0 as usize].boxed)
+                .map(|c| self.body.locals[c.0 as usize].name.clone())
+                .collect();
+            for v in vars {
+                self.error_help(
+                    range,
+                    format!("an `async` block cannot capture the `var` `{v}`: two fibers would change it at once"),
+                    format!("copy it into a `let` first: `let {v}Now = {v}`"),
+                );
+            }
+        }
+        let ret = match self.cx.hir.fn_of(self.ty(f)) {
+            Some((_, r)) => r,
+            None => return self.error_expr(range),
+        };
+        let ty = self.cx.hir.app(task, vec![ret]);
+        self.alloc(ExprKind::Async(f), ty, range)
+    }
+
+    /// `await task`: waits for the task and gives its result.
+    fn await_expr(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
+        let range = node.text_range();
+        let Some(inner) = node.children().next() else { return self.error_expr(range) };
+        let hint = match (expect.hint(), self.cx.hir.task) {
+            (Some(t), Some(task)) => Expect::Hint(self.cx.hir.app(task, vec![t])),
+            _ => Expect::Infer,
+        };
+        let e = self.expr(&inner, hint);
+        let ty = self.ty(e);
+        match self.cx.hir.adt_of(ty) {
+            Some((a, args)) if Some(a) == self.cx.hir.task => {
+                let t = args[0];
+                self.alloc(ExprKind::Await(e), t, range)
+            }
+            _ => {
+                if ty != Ty::Error {
+                    let shown = self.show(ty);
+                    self.error_help(
+                        inner.text_range(),
+                        format!("`await` waits for a `Task`, not a value of type `{shown}`"),
+                        "start one with `async { ... }`",
+                    );
+                }
+                self.error_expr(range)
+            }
+        }
+    }
+
+    /// `250ms`: a `Duration`.
+    fn duration(&mut self, node: &SyntaxNode, range: TextRange) -> ExprId {
+        let text = node.text().to_string();
+        let split = text.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(text.len());
+        let (digits, unit) = text.split_at(split);
+        let scale: i128 = match unit {
+            "ns" => 1,
+            "us" => 1_000,
+            "ms" => 1_000_000,
+            "s" => 1_000_000_000,
+            "min" => 60_000_000_000,
+            "h" => 3_600_000_000_000,
+            "d" => 86_400_000_000_000,
+            _ => 0,
+        };
+        let Some(adt) = self.cx.hir.duration else { return self.error_expr(range) };
+        let nanos = digits.replace('_', "").parse::<i128>().ok().map(|v| v * scale).filter(|v| *v <= i64::MAX as i128);
+        let Some(nanos) = nanos.filter(|_| scale > 0) else {
+            self.error(range, "this duration does not fit in 64-bit nanoseconds (about 292 years)");
+            return self.error_expr(range);
+        };
+        let lit = self.alloc(ExprKind::Lit(Lit::Int(nanos)), Ty::Int(IntTy::I64), range);
+        self.alloc(ExprKind::New { adt, fields: vec![lit] }, Ty::Adt(adt), range)
+    }
+
+    /// `{ ... }` without `->` is a lambda where a value of a function type
+    /// is expected, and a block anywhere else (chapter 3.6).
+    fn block_is_lambda(&self, node: &SyntaxNode, expect: Expect) -> bool {
+        let in_expr = node.parent().is_some_and(|p| {
+            matches!(
+                p.kind(),
+                ARG | CALL_EXPR
+                    | RETURN_EXPR
+                    | LOCAL_DECL
+                    | ASSIGN_STMT
+                    | PAREN_EXPR
+                    | LIST_EXPR
+                    | MAP_ENTRY
+                    | BIN_EXPR
+                    | FIELD
+            )
+        });
+        in_expr
+            && expect.hint().is_some_and(|t| {
+                let t = self.cx.hir.inner(t).unwrap_or(t);
+                self.cx.hir.fn_of(t).is_some()
+            })
+    }
+
+    /// `f(args)` where `f` is a value of a function type.
+    fn call_value(&mut self, callee: ExprId, args: &[ast::Arg], range: TextRange) -> ExprId {
+        let fty = self.ty(callee);
+        let (params, ret) = match self.cx.hir.fn_of(fty) {
+            Some((p, r)) => (p.to_vec(), r),
+            None => return self.error_expr(range),
+        };
+        let mut exprs: Vec<SyntaxNode> = args.iter().filter_map(|a| a.expr()).collect();
+        exprs.extend(self.extra_arg.take());
+        if args.iter().any(|a| a.name().is_some() || a.is_spread()) {
+            self.error(range, "a function value takes its arguments by position");
+        }
+        if exprs.len() != params.len() {
+            let n = params.len();
+            self.error(
+                range,
+                format!(
+                    "this function takes {n} argument{}, and {} {} given",
+                    if n == 1 { "" } else { "s" },
+                    exprs.len(),
+                    if exprs.len() == 1 { "is" } else { "are" }
+                ),
+            );
+            for e in &exprs {
+                self.expr(e, Expect::Infer);
+            }
+            return self.error_expr(range);
+        }
+        let args: Vec<ExprId> = exprs.iter().zip(params).map(|(e, p)| self.expr(e, Expect::Ty(p))).collect();
+        self.alloc(ExprKind::CallValue { callee, args }, ret, range)
     }
 
     fn error_expr(&mut self, range: TextRange) -> ExprId {
@@ -239,7 +684,7 @@ impl<'a> BodyCk<'a> {
 
     fn add_local(&mut self, name: String, ty: Ty, mutable: bool, is_self: bool) -> LocalId {
         let id = LocalId(self.body.locals.len() as u32);
-        self.body.locals.push(LocalDef { name: name.clone(), ty, mutable, is_self });
+        self.body.locals.push(LocalDef { name: name.clone(), ty, mutable, is_self, boxed: false });
         if !is_self {
             self.scopes.last_mut().unwrap().push((name, id));
         }
@@ -249,7 +694,7 @@ impl<'a> BodyCk<'a> {
     /// A local the compiler introduces; it has no name in scope.
     fn temp(&mut self, ty: Ty) -> LocalId {
         let id = LocalId(self.body.locals.len() as u32);
-        self.body.locals.push(LocalDef { name: "<temp>".into(), ty, mutable: false, is_self: false });
+        self.body.locals.push(LocalDef { name: "<temp>".into(), ty, mutable: false, is_self: false, boxed: false });
         id
     }
 
@@ -258,7 +703,79 @@ impl<'a> BodyCk<'a> {
     }
 
     fn member(&self, name: &str) -> Option<Member> {
+        if let Some(t) = self.self_trait {
+            let m = self.cx.hir.trait_def(t).members.iter().find(|m| m.name == name)?;
+            return Some(if m.getter { Member::Getter(m.func) } else { Member::Method(m.func) });
+        }
         self.cx.members[self.self_adt?.0 as usize].get(name).copied()
+    }
+
+    /// The trait arguments with which `ty` implements `trait_`: from the
+    /// bounds of a type parameter, or from the type's declaration.
+    fn trait_args(&mut self, ty: Ty, trait_: TraitId) -> Option<Vec<Ty>> {
+        if let Some(tr) = self.cx.hir.dyn_of(ty) {
+            return (tr.trait_ == trait_).then(|| tr.args.clone());
+        }
+        match ty {
+            Ty::Param(p) => {
+                self.cx.hir.params[p.0 as usize].bounds.iter().find(|b| b.trait_ == trait_).map(|b| b.args.clone())
+            }
+            _ => self.cx.hir.impl_of(ty, trait_).map(|(_, args)| args),
+        }
+    }
+
+    fn implements(&mut self, ty: Ty, tr: &TraitRef) -> bool {
+        let generated = [self.cx.hir.eq_trait, self.cx.hir.hash_trait].contains(&Some(tr.trait_));
+        ty == Ty::Error
+            || tr.args.contains(&Ty::Error)
+            || self.trait_args(ty, tr.trait_).as_ref() == Some(&tr.args)
+            || (generated && self.cx.hir.derives_eq(ty))
+    }
+
+    fn show_trait(&self, tr: &TraitRef) -> String {
+        let name = self.cx.hir.trait_def(tr.trait_).name.clone();
+        if tr.args.is_empty() {
+            return name;
+        }
+        let args: Vec<String> = tr.args.iter().map(|a| self.show(*a)).collect();
+        format!("{name}<{}>", args.join(", "))
+    }
+
+    /// A member of a type parameter, found through its bounds.
+    fn bound_member(&self, p: ParamId, name: &str) -> Option<(FuncId, bool)> {
+        self.cx.hir.params[p.0 as usize].bounds.iter().find_map(|b| {
+            let m = self.cx.hir.trait_def(b.trait_).members.iter().find(|m| m.name == name)?;
+            Some((m.func, m.getter))
+        })
+    }
+
+    /// A member of a trait type.
+    fn dyn_member(&self, ty: Ty, name: &str) -> Option<(FuncId, bool)> {
+        let tr = self.cx.hir.dyn_of(ty)?;
+        let m = self.cx.hir.trait_def(tr.trait_).members.iter().find(|m| m.name == name)?;
+        Some((m.func, m.getter))
+    }
+
+    fn unknown_dyn_member(&mut self, ty: Ty, name: &str, range: TextRange) {
+        let tr = self.cx.hir.dyn_of(ty).unwrap();
+        let def = self.cx.hir.trait_def(tr.trait_);
+        let help = closest(name, def.members.iter().map(|m| m.name.as_str())).map(|s| format!("did you mean `{s}`?"));
+        let msg = format!("`{}` has no member `{name}`", def.name);
+        self.cx.error(self.file, range, msg, help);
+    }
+
+    fn unknown_param_member(&mut self, p: ParamId, name: &str, range: TextRange) {
+        let pname = self.cx.hir.params[p.0 as usize].name.clone();
+        let msg = format!("`{pname}` has no member `{name}`");
+        if self.cx.hir.params[p.0 as usize].bounds.is_empty() {
+            self.error_help(
+                range,
+                msg,
+                format!("`{pname}` can be any type; a bound names a trait that has `{name}`: `<{pname}: Trait>`"),
+            );
+        } else {
+            self.error(range, msg);
+        }
     }
 
     fn ret_of(&mut self, func: FuncId, range: TextRange) -> Ty {
@@ -306,8 +823,26 @@ impl<'a> BodyCk<'a> {
         ty
     }
 
+    /// The type of a member of a `base_ty`, from its declared type.
+    fn member_ty(&mut self, base_ty: Ty, raw: Ty) -> Ty {
+        let s = self.cx.hir.adt_subst(base_ty);
+        self.cx.hir.subst(raw, &s)
+    }
+
     fn coerce(&mut self, e: ExprId, want: Ty) {
         let got = self.ty(e);
+        let target = self.strip(want);
+        if let Some(tr) = self.cx.hir.dyn_of(target).cloned()
+            && got != target
+            && !matches!(got, Ty::Null | Ty::Error | Ty::Never | Ty::Nullable(_))
+            && self.implements(got, &tr)
+        {
+            self.wrap(e, ExprKind::ToDyn, target);
+            if want != target {
+                self.lift(e, want);
+            }
+            return;
+        }
         if let Ty::Nullable(_) = want {
             if got == Ty::Null {
                 self.body.exprs[e.0 as usize].ty = want;
@@ -333,6 +868,11 @@ impl<'a> BodyCk<'a> {
             let range = self.range(e);
             let help = match (got, want) {
                 (a, b) if a.is_numeric() && b.is_numeric() => Some(format!("convert it: `{w}(...)`")),
+                (a, Ty::Dyn(_)) if let Some((adt, _)) = self.cx.hir.adt_of(a) => {
+                    let n = self.cx.hir.adts[adt.0 as usize].name.clone();
+                    let w = w.strip_prefix("any ").unwrap_or(&w);
+                    Some(format!("`{g}` does not implement `{w}`; list it after `:` where `{n}` is declared"))
+                }
                 (_, Ty::Str) => Some("make text from it with interpolation: \"$x\"".to_string()),
                 _ => None,
             };
@@ -369,10 +909,14 @@ impl<'a> BodyCk<'a> {
         if self.ty(e) != inner {
             self.lift(e, inner);
         }
+        self.wrap(e, ExprKind::Lift, want);
+    }
+
+    /// Put `kind` around `e`, of type `ty`, keeping the id `e`.
+    fn wrap(&mut self, e: ExprId, kind: fn(ExprId) -> ExprKind, ty: Ty) {
         let span = self.body.exprs[e.0 as usize].span;
         let moved = ExprId(self.body.exprs.len() as u32);
-        let old =
-            std::mem::replace(&mut self.body.exprs[e.0 as usize], Expr { kind: ExprKind::Lift(moved), ty: want, span });
+        let old = std::mem::replace(&mut self.body.exprs[e.0 as usize], Expr { kind: kind(moved), ty, span });
         self.body.exprs.push(old);
     }
 
@@ -516,8 +1060,9 @@ impl<'a> BodyCk<'a> {
             .iter()
             .map(|l| self.alloc(ExprKind::Local(*l), self.body.locals[l.0 as usize].ty, range))
             .collect();
-        let new = self.alloc(ExprKind::New { adt, fields }, Ty::Adt(adt), range);
-        let root = self.alloc(ExprKind::Block { stmts, tail: Some(new) }, Ty::Adt(adt), range);
+        let self_ty = self.cx.hir.self_ty(adt);
+        let new = self.alloc(ExprKind::New { adt, fields }, self_ty, range);
+        let root = self.alloc(ExprKind::Block { stmts, tail: Some(new) }, self_ty, range);
         self.body.root = Some(root);
     }
 
@@ -526,7 +1071,8 @@ impl<'a> BodyCk<'a> {
     fn block(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
         self.scopes.push(Vec::new());
         let narrowed = self.narrow.len();
-        let children: Vec<SyntaxNode> = node.children().filter(|n| n.kind() != ERROR).collect();
+        let children: Vec<SyntaxNode> =
+            node.children().filter(|n| !matches!(n.kind(), ERROR | LAMBDA_PARAMS)).collect();
         let mut stmts = Vec::new();
         let mut tail = None;
         let mut diverges = false;
@@ -592,7 +1138,15 @@ impl<'a> BodyCk<'a> {
         match node.kind() {
             EXPR_STMT => {
                 let e = node.children().next()?;
-                Some(Stmt::Expr(self.expr(&e, Expect::Discard)))
+                let e = self.expr(&e, Expect::Discard);
+                if self.cx.hir.result_of(self.ty(e)).is_some() {
+                    self.error_help(
+                        self.range(e),
+                        "this `Result` is not used, so a failure would go unnoticed",
+                        "handle it with `match`, `?` or `??`, or ignore it on purpose with `_ = ...`",
+                    );
+                }
+                Some(Stmt::Expr(e))
             }
             LOCAL_DECL => self.local_decl(node),
             ASSIGN_STMT => self.assign(node),
@@ -673,6 +1227,30 @@ impl<'a> BodyCk<'a> {
             .children_with_tokens()
             .filter_map(|e| e.into_token())
             .find(|t| !t.kind().is_trivia() && t.parent().as_ref() == Some(node))?;
+        if lhs.kind() == PATH_EXPR && lhs.text() == "_" {
+            let rhs = rhs?;
+            return Some(Stmt::Expr(self.expr(&rhs, Expect::Infer)));
+        }
+        if lhs.kind() == INDEX_EXPR {
+            // `a[i] = v` is `a.set(i, v)`.
+            let rhs = rhs?;
+            if op.kind() != EQ {
+                self.not_yet(op.text_range(), &format!("`{}` on an element", op.text()));
+                return None;
+            }
+            if token(&lhs, QUESTION_BRACK).is_some() {
+                self.not_yet(lhs.text_range(), "`?[`");
+                return None;
+            }
+            let mut kids = lhs.children();
+            let base = kids.next()?;
+            let args: Vec<ast::Arg> = kids.filter_map(ast::Arg::cast).collect();
+            let recv = self.expr(&base, Expect::Infer);
+            self.extra_arg = Some(rhs);
+            let call = self.index_call(recv, "set", &args, lhs.text_range(), Expect::Discard);
+            self.extra_arg = None;
+            return Some(Stmt::Expr(call));
+        }
         let target = self.expr(&lhs, Expect::Infer);
         let target_ty = self.ty(target);
         let ok = self.check_assignable(target);
@@ -750,9 +1328,19 @@ impl<'a> BodyCk<'a> {
                 }
             }
             ExprKind::Field { base, index } => {
-                let Ty::Adt(adt) = self.ty(base) else { return Ok(()) };
+                let Some((adt, _)) = self.cx.hir.adt_of(self.ty(base)) else { return Ok(()) };
                 let def = &self.cx.hir.adts[adt.0 as usize];
                 let field = &def.fields[index];
+                let inside = self.self_adt == Some(adt);
+                if !inside && self.cx.member_vis[adt.0 as usize].get(&field.name) == Some(&Vis::PubRead) {
+                    return Err((
+                        format!("`{}` is `pub(read)`, so only `{}` can assign it", field.name, def.name),
+                        None,
+                    ));
+                }
+                if !inside && self.cx.read_only.contains(&adt) {
+                    return Err((format!("`{}` is `pub(read)`, so only `{}` can change it", def.name, def.name), None));
+                }
                 match def.kind {
                     AdtKind::Class if field.mutable => Ok(()),
                     AdtKind::Class => Err((
@@ -832,7 +1420,10 @@ impl<'a> BodyCk<'a> {
             }
         };
         let ends: Vec<SyntaxNode> = head.children().collect();
-        if head.kind() != RANGE_EXPR || ends.len() != 2 || ends[0].text_range().start() != head.text_range().start() {
+        if head.kind() != RANGE_EXPR {
+            return self.for_each(node, name, head, &parts);
+        }
+        if ends.len() != 2 || ends[0].text_range().start() != head.text_range().start() {
             self.not_yet(head.text_range(), "`for` over anything but a range of integers `a..b` or `a..<b`");
             return self.error_expr(node.text_range());
         }
@@ -857,7 +1448,256 @@ impl<'a> BodyCk<'a> {
         self.alloc(ExprKind::ForRange { var, start, end, inclusive, body }, Ty::Unit, node.text_range())
     }
 
+    /// `for x in source` over anything with `iterator()`, whose result has
+    /// `next(): T?`: `var it = source.iterator()`, then
+    /// `while true { let x = it.next() ?? break ... }`.
+    fn for_iterator(
+        &mut self,
+        node: &SyntaxNode,
+        name: Option<String>,
+        source: ExprId,
+        parts: &[SyntaxNode],
+    ) -> ExprId {
+        let range = node.text_range();
+        let iter = self.method_of(source, "iterator", range, &[], range, Expect::Infer);
+        let it_ty = self.ty(iter);
+        self.scopes.push(Vec::new());
+        let it = self.add_local("<iterator>".into(), it_ty, true, false);
+        let it_ref = self.alloc(ExprKind::Local(it), it_ty, range);
+        let next = self.method_of(it_ref, "next", range, &[], range, Expect::Infer);
+        let next_ty = self.ty(next);
+        let elem = match self.cx.hir.inner(next_ty) {
+            Some(t) => t,
+            None if next_ty == Ty::Error => Ty::Error,
+            None => {
+                let shown = self.show(next_ty);
+                self.error(
+                    range,
+                    format!(
+                        "`next()` of the iterator gives `{shown}`, and `for` needs a nullable type: null ends the loop"
+                    ),
+                );
+                Ty::Error
+            }
+        };
+        let var = match name {
+            Some(n) => self.add_local(n, elem, false, false),
+            None => self.temp(elem),
+        };
+        let stop = self.alloc(ExprKind::Break, Ty::Never, range);
+        let value = self.alloc(ExprKind::Elvis { value: next, default: stop }, elem, range);
+        self.loops.push(Loop { has_break: false });
+        let body = match parts.iter().find(|n| n.kind() == BLOCK) {
+            Some(b) => self.block(b, Expect::Discard),
+            None => self.error_expr(range),
+        };
+        self.loops.pop();
+        self.scopes.pop();
+        let step = vec![Stmt::Let { local: var, init: Some(value) }, Stmt::Expr(body)];
+        let step = self.alloc(ExprKind::Block { stmts: step, tail: None }, Ty::Unit, range);
+        let yes = self.alloc(ExprKind::Lit(Lit::Bool(true)), Ty::Bool, range);
+        let looped = self.alloc(ExprKind::While { cond: yes, body: step }, Ty::Unit, range);
+        let stmts = vec![Stmt::Let { local: it, init: Some(iter) }];
+        self.alloc(ExprKind::Block { stmts, tail: Some(looped) }, Ty::Unit, range)
+    }
+
+    /// `for x in list`.
+    fn for_each(&mut self, node: &SyntaxNode, name: Option<String>, head: &SyntaxNode, parts: &[SyntaxNode]) -> ExprId {
+        let list = self.expr(head, Expect::Infer);
+        let lt = self.ty(list);
+        let elem = match self.cx.hir.adt_of(lt) {
+            Some((a, args)) if Some(a) == self.cx.hir.list => args[0],
+            _ if lt == Ty::Error => Ty::Error,
+            Some((a, _)) if self.cx.members[a.0 as usize].contains_key("iterator") => {
+                return self.for_iterator(node, name, list, parts);
+            }
+            _ => {
+                let t = self.show(lt);
+                self.error_help(
+                    head.text_range(),
+                    format!("`for` goes over a range, a list, or something with an `iterator()`, and this is a `{t}`"),
+                    "give the type `fun iterator()` returning something with `mut fun next(): T?`",
+                );
+                return self.error_expr(node.text_range());
+            }
+        };
+        self.scopes.push(Vec::new());
+        let var = match name {
+            Some(n) => self.add_local(n, elem, false, false),
+            None => self.temp(elem),
+        };
+        self.loops.push(Loop { has_break: false });
+        let body = match parts.iter().find(|n| n.kind() == BLOCK) {
+            Some(b) => self.block(b, Expect::Discard),
+            None => self.error_expr(node.text_range()),
+        };
+        self.loops.pop();
+        self.scopes.pop();
+        self.alloc(ExprKind::ForEach { var, list, body }, Ty::Unit, node.text_range())
+    }
+
     // --------------------------------------------------------- expressions
+
+    /// `[a, b, c]`: a `List` of the type the context asks for, or of the
+    /// first element's type.
+    fn list_lit(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
+        let range = node.text_range();
+        let Some(list) = self.cx.hir.list else {
+            self.not_yet(range, "a list");
+            return self.error_expr(range);
+        };
+        let elems: Vec<SyntaxNode> = node.children().collect();
+        let want = expect.hint().map(|h| self.cx.hir.inner(h).unwrap_or(h)).and_then(|h| match self.cx.hir.adt_of(h) {
+            Some((a, args)) if a == list => Some(args[0]),
+            _ => None,
+        });
+        let mut ids = Vec::new();
+        let elem = match want {
+            Some(t) => {
+                for e in &elems {
+                    ids.push(self.expr(e, Expect::Ty(t)));
+                }
+                t
+            }
+            None => {
+                let Some(first) = elems.first() else {
+                    self.error_help(
+                        range,
+                        "cannot tell what this empty list holds",
+                        "write the type: `let xs: List<Int> = []`",
+                    );
+                    return self.error_expr(range);
+                };
+                let f = self.expr(first, Expect::Infer);
+                let t = self.ty(f);
+                ids.push(f);
+                for e in &elems[1..] {
+                    ids.push(self.expr(e, Expect::Ty(t)));
+                }
+                t
+            }
+        };
+        let ty = self.cx.hir.app(list, vec![elem]);
+        self.alloc(ExprKind::ListLit(ids), ty, range)
+    }
+
+    /// `["a": 1, "b": 2]`: a new `Map` with these entries, set in order.
+    fn map_lit(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
+        let range = node.text_range();
+        let Some(map) = self.cx.hir.map else {
+            self.not_yet(range, "a map");
+            return self.error_expr(range);
+        };
+        let entries: Vec<(SyntaxNode, Option<SyntaxNode>)> = node
+            .children()
+            .filter(|n| n.kind() == MAP_ENTRY)
+            .filter_map(|e| {
+                let mut parts = e.children();
+                Some((parts.next()?, parts.next()))
+            })
+            .collect();
+        let want = expect.hint().map(|h| self.cx.hir.inner(h).unwrap_or(h)).and_then(|h| match self.cx.hir.adt_of(h) {
+            Some((a, args)) if a == map => Some((args[0], args[1])),
+            _ => None,
+        });
+        let mut pairs = Vec::new();
+        let (kt, vt) = match want {
+            Some(kv) => kv,
+            None => {
+                let Some((k, v)) = entries.first() else {
+                    self.error_help(
+                        range,
+                        "cannot tell what this empty map holds",
+                        "write the type: `let m: Map<String, Int> = [:]`",
+                    );
+                    return self.error_expr(range);
+                };
+                let k = self.expr(k, Expect::Infer);
+                let v = match v {
+                    Some(v) => self.expr(v, Expect::Infer),
+                    None => self.error_expr(range),
+                };
+                pairs.push((k, v));
+                (self.ty(k), self.ty(v))
+            }
+        };
+        for (k, v) in &entries[pairs.len()..] {
+            let k = self.expr(k, Expect::Ty(kt));
+            let v = match v {
+                Some(v) => self.expr(v, Expect::Ty(vt)),
+                None => self.error_expr(range),
+            };
+            pairs.push((k, v));
+        }
+        let ty = self.cx.hir.app(map, vec![kt, vt]);
+        let generics = self.cx.hir.adts[map.0 as usize].generics.clone();
+        self.check_bounds("Map", &generics, &[kt, vt], range);
+        let ctor = self.cx.hir.adts[map.0 as usize].ctor;
+        let Some(Member::Method(set)) = self.cx.members[map.0 as usize].get("set").copied() else {
+            return self.error_expr(range);
+        };
+        let nparams = self.cx.hir.funcs[ctor.0 as usize].params.len();
+        let targs = vec![kt, vt];
+        let make = self.alloc(
+            ExprKind::Call {
+                func: ctor,
+                receiver: None,
+                args: Vec::new(),
+                defaults: (0..nparams).collect(),
+                targs: targs.clone(),
+            },
+            ty,
+            range,
+        );
+        let tmp = self.temp(ty);
+        let mut stmts = vec![Stmt::Let { local: tmp, init: Some(make) }];
+        for (k, v) in pairs {
+            let recv = self.alloc(ExprKind::Local(tmp), ty, range);
+            let call = ExprKind::Call {
+                func: set,
+                receiver: Some(recv),
+                args: vec![(0, k), (1, v)],
+                defaults: Vec::new(),
+                targs: targs.clone(),
+            };
+            stmts.push(Stmt::Expr(self.alloc(call, Ty::Unit, range)));
+        }
+        let tail = self.alloc(ExprKind::Local(tmp), ty, range);
+        self.alloc(ExprKind::Block { stmts, tail: Some(tail) }, ty, range)
+    }
+
+    /// `a[i]`: `a.get(i)`.
+    fn index(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
+        let range = node.text_range();
+        if token(node, QUESTION_BRACK).is_some() {
+            self.not_yet(range, "`?[`");
+            return self.error_expr(range);
+        }
+        let mut kids = node.children();
+        let Some(base) = kids.next() else { return self.error_expr(range) };
+        let args: Vec<ast::Arg> = kids.filter_map(ast::Arg::cast).collect();
+        let recv = self.expr(&base, Expect::Infer);
+        self.index_call(recv, "get", &args, range, expect)
+    }
+
+    /// `get` or `set` for an index expression on `recv`.
+    fn index_call(&mut self, recv: ExprId, name: &str, args: &[ast::Arg], range: TextRange, expect: Expect) -> ExprId {
+        let t = self.ty(recv);
+        let has = self
+            .cx
+            .hir
+            .adt_of(t)
+            .is_some_and(|(a, _)| matches!(self.cx.members[a.0 as usize].get(name), Some(Member::Method(_))));
+        if has {
+            return self.method_of(recv, name, range, args, range, expect);
+        }
+        if t != Ty::Error {
+            let shown = self.show(t);
+            let what = if name == "get" { "read by index" } else { "changed by index" };
+            self.error(range, format!("{} cannot be {what}", a(&shown)));
+        }
+        self.error_expr(range)
+    }
 
     fn expr(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
         let id = self.expr_inner(node, expect);
@@ -894,9 +1734,18 @@ impl<'a> BodyCk<'a> {
             PREFIX_EXPR => self.prefix(node, expect),
             BIN_EXPR => self.binary(node, expect),
             CALL_EXPR => self.call(node, expect),
+            LIST_EXPR => self.list_lit(node, expect),
+            MAP_EXPR => self.map_lit(node, expect),
+            INDEX_EXPR => self.index(node, expect),
             MATCH_EXPR => self.match_expr(node, expect),
-            FIELD_EXPR => self.field(node),
+            TRY_EXPR => self.try_expr(node),
+            FIELD_EXPR => self.field(node, expect),
+            ASYNC_EXPR => self.async_expr(node, expect),
+            SELECT_EXPR => self.select_expr(node, expect),
+            AWAIT_EXPR => self.await_expr(node, expect),
+            BLOCK if self.block_is_lambda(node, expect) => self.lambda(node, expect),
             BLOCK => self.block(node, expect),
+            LAMBDA => self.lambda(node, expect),
             IF_EXPR => self.if_expr(node, expect),
             RETURN_EXPR => self.return_expr(node),
             BREAK_EXPR | CONTINUE_EXPR => {
@@ -987,10 +1836,7 @@ impl<'a> BodyCk<'a> {
                 };
                 self.alloc(ExprKind::Lit(Lit::Null), ty, range)
             }
-            DURATION => {
-                self.not_yet(range, "a duration literal");
-                self.error_expr(range)
-            }
+            DURATION => self.duration(node, range),
             _ => self.error_expr(range),
         }
     }
@@ -1036,7 +1882,7 @@ impl<'a> BodyCk<'a> {
     fn check_showable(&mut self, e: ExprId) {
         match self.strip(self.ty(e)) {
             Ty::Str | Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Error | Ty::Never => {}
-            Ty::Adt(_) => {
+            Ty::Adt(_) | Ty::App(_) => {
                 let range = self.range(e);
                 self.not_yet(range, "showing a value or class as text");
             }
@@ -1064,15 +1910,24 @@ impl<'a> BodyCk<'a> {
             return self.member_value(m, &name, range);
         }
         if let Some((adt, v)) = self.expected_variant(expect, &name) {
-            return self.variant_value(adt, v, range);
+            return self.variant_value(adt, v, range, expect);
         }
-        match self.cx.items.get(&name).copied() {
+        match self.cx.item(self.file, &name, range) {
+            Some(Item::Variant(adt, v)) => self.variant_value(adt, v, range, expect),
             Some(Item::Const(f)) => {
                 let ty = self.ret_of(f, range);
-                self.alloc(ExprKind::Call { func: f, receiver: None, args: vec![], defaults: vec![] }, ty, range)
+                self.alloc(
+                    ExprKind::Call { func: f, receiver: None, args: vec![], defaults: vec![], targs: vec![] },
+                    ty,
+                    range,
+                )
             }
             Some(Item::Func(_)) => {
                 self.not_yet(range, "a function used as a value");
+                self.error_expr(range)
+            }
+            Some(Item::Trait(_)) => {
+                self.error(range, format!("`{name}` is a trait"));
                 self.error_expr(range)
             }
             Some(Item::Adt(id)) => {
@@ -1099,6 +1954,9 @@ impl<'a> BodyCk<'a> {
         if let Some(adt) = self.self_adt {
             candidates.extend(self.cx.members[adt.0 as usize].keys().cloned());
         }
+        if let Some(t) = self.self_trait {
+            candidates.extend(self.cx.hir.trait_def(t).members.iter().map(|m| m.name.clone()));
+        }
         candidates.extend(self.cx.items.keys().cloned());
         candidates.extend(BUILTINS.iter().map(|s| s.to_string()));
         let help = closest(name, candidates.iter().map(String::as_str)).map(|s| format!("did you mean `{s}`?"));
@@ -1123,7 +1981,8 @@ impl<'a> BodyCk<'a> {
                 };
                 let adt = self.self_adt.unwrap();
                 let ty = self.field_ty(adt, index);
-                let base = self.alloc(ExprKind::Local(s), Ty::Adt(adt), range);
+                let self_ty = self.body.locals[s.0 as usize].ty;
+                let base = self.alloc(ExprKind::Local(s), self_ty, range);
                 self.alloc(ExprKind::Field { base, index }, ty, range)
             }
             Member::Getter(f) => {
@@ -1136,22 +1995,21 @@ impl<'a> BodyCk<'a> {
                     self.error(range, msg);
                     return self.error_expr(range);
                 };
-                let adt = self.self_adt.unwrap();
-                let ty = self.ret_of(f, range);
-                let base = self.alloc(ExprKind::Local(s), Ty::Adt(adt), range);
-                self.alloc(ExprKind::Call { func: f, receiver: Some(base), args: vec![], defaults: vec![] }, ty, range)
+                let self_ty = self.body.locals[s.0 as usize].ty;
+                let base = self.alloc(ExprKind::Local(s), self_ty, range);
+                self.finish_call(f, Some(base), &[], range, Expect::Infer)
             }
             Member::Method(_) | Member::Static(_) => {
                 self.error_help(range, format!("`{name}` is a function"), format!("call it: `{name}(...)`"));
                 self.error_expr(range)
             }
-            Member::Variant(v) => self.variant_value(self.self_adt.unwrap(), v, range),
+            Member::Variant(v) => self.variant_value(self.self_adt.unwrap(), v, range, Expect::Infer),
         }
     }
 
     /// The variant `name` of the enum the context expects, written bare.
     fn expected_variant(&self, expect: Expect, name: &str) -> Option<(AdtId, usize)> {
-        let Ty::Adt(adt) = self.strip(expect.hint()?) else { return None };
+        let (adt, _) = self.cx.hir.adt_of(self.strip(expect.hint()?))?;
         match self.cx.members[adt.0 as usize].get(name) {
             Some(Member::Variant(v)) => Some((adt, *v)),
             _ => None,
@@ -1159,7 +2017,7 @@ impl<'a> BodyCk<'a> {
     }
 
     /// A variant named without arguments: valid when it has no fields.
-    fn variant_value(&mut self, adt: AdtId, v: usize, range: TextRange) -> ExprId {
+    fn variant_value(&mut self, adt: AdtId, v: usize, range: TextRange, expect: Expect) -> ExprId {
         let variant = &self.cx.hir.adts[adt.0 as usize].variants[v];
         if !variant.fields.is_empty() {
             let name = variant.name.clone();
@@ -1168,11 +2026,55 @@ impl<'a> BodyCk<'a> {
             self.error_help(range, format!("`{name}` carries {n} field{s}"), format!("give its fields: `{name}(...)`"));
             return self.error_expr(range);
         }
-        self.alloc(ExprKind::Variant { adt, variant: v, fields: Vec::new() }, Ty::Adt(adt), range)
+        let inf = self.enum_infer(adt, expect);
+        let Some(ty) = self.enum_type(adt, v, &inf, range) else { return self.error_expr(range) };
+        self.alloc(ExprKind::Variant { adt, variant: v, fields: Vec::new() }, ty, range)
+    }
+
+    /// Start solving the parameters of a generic enum from the expected type.
+    fn enum_infer(&mut self, adt: AdtId, expect: Expect) -> Infer {
+        let generics = self.cx.hir.adts[adt.0 as usize].generics.clone();
+        let mut inf = Infer::new(&generics);
+        if let Some(h) = expect.hint() {
+            let h = self.strip(h);
+            if h == Ty::Error {
+                generics.iter().for_each(|p| inf.set(*p, Ty::Error));
+            }
+            if self.cx.hir.adt_of(h).is_some_and(|(a, _)| a == adt) {
+                for (p, t) in self.cx.hir.adt_subst(h) {
+                    inf.set(p, t);
+                }
+            }
+        }
+        inf
+    }
+
+    /// The type of a variant once its parameters are solved.
+    fn enum_type(&mut self, adt: AdtId, v: usize, inf: &Infer, range: TextRange) -> Option<Ty> {
+        if let Some(p) = inf.unsolved() {
+            let def = &self.cx.hir.adts[adt.0 as usize];
+            let (ename, mut vname) = (def.name.clone(), def.variants[v].name.clone());
+            if !def.variants[v].fields.is_empty() {
+                vname.push_str("(...)");
+            }
+            let holes = vec!["Type"; def.generics.len()].join(", ");
+            let pname = self.cx.hir.params[p.0 as usize].name.clone();
+            self.error_help(
+                range,
+                format!("cannot tell which type `{pname}` is in this `{ename}`"),
+                format!("write the type, as in `let x: {ename}<{holes}> = {vname}`"),
+            );
+            return None;
+        }
+        let args = inf.solution();
+        if args.contains(&Ty::Error) {
+            return Some(Ty::Error);
+        }
+        Some(self.cx.hir.app(adt, args))
     }
 
     /// A variant with arguments for its fields.
-    fn variant_call(&mut self, adt: AdtId, v: usize, args: &[ast::Arg], range: TextRange) -> ExprId {
+    fn variant_call(&mut self, adt: AdtId, v: usize, args: &[ast::Arg], range: TextRange, expect: Expect) -> ExprId {
         let variant = &self.cx.hir.adts[adt.0 as usize].variants[v];
         let name = variant.name.clone();
         let params: Vec<(String, Ty, bool)> = variant.fields.iter().map(|f| (f.name.clone(), f.ty, false)).collect();
@@ -1185,8 +2087,12 @@ impl<'a> BodyCk<'a> {
             self.error(a.syntax().text_range(), format!("the fields of `{name}` have no names; give them in order"));
             return self.error_expr(range);
         }
-        match self.match_args(&name, &params, args, range) {
-            Some(fields) => self.alloc(ExprKind::Variant { adt, variant: v, fields }, Ty::Adt(adt), range),
+        let mut inf = self.enum_infer(adt, expect);
+        let Some(fields) = self.match_args(&name, &params, args, range, &mut inf) else {
+            return self.error_expr(range);
+        };
+        match self.enum_type(adt, v, &inf, range) {
+            Some(ty) => self.alloc(ExprKind::Variant { adt, variant: v, fields }, ty, range),
             None => self.error_expr(range),
         }
     }
@@ -1379,11 +2285,11 @@ impl<'a> BodyCk<'a> {
             }
             BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => matches!(ty, Ty::Int(_)),
             BinOp::Eq | BinOp::Ne => {
-                if let Ty::Adt(id) = ty {
+                if self.cx.hir.derives_eq(ty) {
+                    return if ty == Ty::Error { Ty::Error } else { Ty::Bool };
+                }
+                if let Some((id, _)) = self.cx.hir.adt_of(ty) {
                     let def = &self.cx.hir.adts[id.0 as usize];
-                    if def.kind == AdtKind::Enum && def.variants.iter().all(|v| v.fields.is_empty()) {
-                        return Ty::Bool;
-                    }
                     if def.kind == AdtKind::Class {
                         self.error_help(
                             range,
@@ -1393,8 +2299,15 @@ impl<'a> BodyCk<'a> {
                             ),
                             "compare identity with `===`",
                         );
+                    } else if Some(id) == self.cx.hir.map || Some(id) == self.cx.hir.set {
+                        self.not_yet(range, "`==` on maps and sets");
                     } else {
-                        self.not_yet(range, "`==` on values and enums with fields");
+                        let name = self.show(ty);
+                        self.error_help(
+                            range,
+                            format!("`{text}` compares contents, and `{name}` holds a type without `Eq`"),
+                            "compare the fields that have it",
+                        );
                     }
                     return Ty::Error;
                 }
@@ -1403,9 +2316,9 @@ impl<'a> BodyCk<'a> {
             BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                 matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Char | Ty::Str)
             }
-            BinOp::Identical | BinOp::NotIdentical => match ty {
-                Ty::Adt(id) if self.cx.hir.adts[id.0 as usize].kind == AdtKind::Class => true,
-                Ty::Adt(_) => {
+            BinOp::Identical | BinOp::NotIdentical => match self.cx.hir.adt_of(ty) {
+                Some((id, _)) if self.cx.hir.adts[id.0 as usize].kind == AdtKind::Class => true,
+                Some(_) => {
                     self.error_help(range, "a value has no identity, so `===` does not apply", "compare it with `==`");
                     return Ty::Error;
                 }
@@ -1423,6 +2336,40 @@ impl<'a> BodyCk<'a> {
         if op.is_comparison() { Ty::Bool } else { ty }
     }
 
+    /// `r.ok()`, `r.orElse(default)` and `r.orFail(message)` on a `Result`:
+    /// the words that drop its error (chapter 9.3).
+    fn result_method(&mut self, recv: ExprId, rt: Ty, name: &str, args: &[ast::Arg], range: TextRange) -> ExprId {
+        let (ok, _) = self.cx.hir.result_of(rt).unwrap();
+        let exprs: Vec<SyntaxNode> = args.iter().filter_map(|a| a.expr()).collect();
+        let want = usize::from(name != "ok");
+        if exprs.len() != want || args.iter().any(|a| a.name().is_some() || a.is_spread()) {
+            let s = if want == 1 { "" } else { "s" };
+            self.error(range, format!("`{name}` takes {want} argument{s}"));
+            for e in &exprs {
+                self.expr(e, Expect::Infer);
+            }
+            return self.error_expr(range);
+        }
+        match name {
+            "ok" => {
+                let ty = self.cx.hir.nullable(ok);
+                let default = self.alloc(ExprKind::Lit(Lit::Null), Ty::Null, range);
+                self.coerce(default, ty);
+                self.alloc(ExprKind::Elvis { value: recv, default }, ty, range)
+            }
+            "orElse" => {
+                let default = self.expr(&exprs[0], Expect::Ty(ok));
+                self.alloc(ExprKind::Elvis { value: recv, default }, ok, range)
+            }
+            _ => {
+                let msg = self.expr(&exprs[0], Expect::Ty(Ty::Str));
+                let mrange = self.range(msg);
+                let default = self.alloc(ExprKind::Builtin(Builtin::Fail, vec![msg]), Ty::Never, mrange);
+                self.alloc(ExprKind::Elvis { value: recv, default }, ok, range)
+            }
+        }
+    }
+
     /// `a ?? b`.
     fn elvis(&mut self, lhs: &SyntaxNode, rhs: &SyntaxNode, expect: Expect, range: TextRange) -> ExprId {
         let hint = match expect.hint() {
@@ -1431,6 +2378,15 @@ impl<'a> BodyCk<'a> {
         };
         let value = self.expr(lhs, hint);
         let vt = self.ty(value);
+        if self.cx.hir.result_of(vt).is_some() {
+            self.error_help(
+                self.range(value),
+                "`??` is for values that may be null; a `Result` drops its error only through a word that says so",
+                format!("write `{}.ok() ?? {}`, `.orElse(...)` or `.orFail(\"message\")`", lhs.text(), rhs.text()),
+            );
+            self.expr(rhs, Expect::Infer);
+            return self.error_expr(range);
+        }
         let inner = match self.cx.hir.inner(vt) {
             Some(t) => t,
             None if matches!(vt, Ty::Error | Ty::Never) => {
@@ -1584,6 +2540,106 @@ impl<'a> BodyCk<'a> {
         self.alloc(ExprKind::If { cond, then, els }, ty, range)
     }
 
+    /// Postfix `?` (chapter 9.4).
+    fn try_expr(&mut self, node: &SyntaxNode) -> ExprId {
+        let range = node.text_range();
+        let Some(inner) = node.children().next() else { return self.error_expr(range) };
+        let value = self.expr(&inner, Expect::Infer);
+        let vt = self.ty(value);
+        if matches!(vt, Ty::Error | Ty::Never) {
+            return self.error_expr(range);
+        }
+        let in_fun = matches!(self.cx.sources[self.func.0 as usize], Source::Fun { .. });
+        let ret = match self.ret {
+            Some(r) if in_fun => r,
+            _ if !in_fun => {
+                self.error(range, "`?` is allowed only in functions, since it returns from one");
+                return self.error_expr(range);
+            }
+            _ => {
+                let name = self.cx.hir.funcs[self.func.0 as usize].name.clone();
+                self.error_help(
+                    range,
+                    "a function that uses `?` needs a written result type",
+                    format!("write it: `fun {name}(...): Type = ...`"),
+                );
+                return self.error_expr(range);
+            }
+        };
+        let ret_is_result = self.cx.hir.result_of(ret).is_some();
+        let ret_is_nullable = matches!(ret, Ty::Nullable(_));
+        let ty = if let Some(t) = self.cx.hir.inner(vt) {
+            if ret_is_result {
+                self.error_help(
+                    range,
+                    "`?` on a value that may be null cannot say which error to return",
+                    "write `x ?? return Err(...)`",
+                );
+                return self.error_expr(range);
+            }
+            if !ret_is_nullable && ret != Ty::Error {
+                self.error_help(
+                    range,
+                    format!("`?` returns null, and this function returns {}", a(self.show(ret).as_str())),
+                    "give a default with `??`, or return a nullable type",
+                );
+                return self.error_expr(range);
+            }
+            t
+        } else if let Some((t, e)) = self.cx.hir.result_of(vt) {
+            match self.cx.hir.result_of(ret) {
+                Some((_, f)) if f == e || f == Ty::Error || e == Ty::Error => t,
+                Some((_, f))
+                    if let Some(tr) = self.cx.hir.dyn_of(f).cloned()
+                        && self.implements(e, &tr) =>
+                {
+                    t
+                }
+                Some((_, f)) => {
+                    let trait_type = self.cx.hir.dyn_of(f).is_some();
+                    let (e, f) = (self.show(e), self.show(f));
+                    let help = if trait_type {
+                        let f = f.strip_prefix("any ").unwrap_or(&f);
+                        format!("`{e}` does not implement `{f}`; list it after `:` where `{e}` is declared")
+                    } else {
+                        "handle the error with `match`, or make the error types the same".to_string()
+                    };
+                    self.error_help(
+                        range,
+                        format!("`?` returns the error, {}, and this function's errors are `{f}`", a(&e)),
+                        help,
+                    );
+                    return self.error_expr(range);
+                }
+                None if ret_is_nullable => {
+                    self.error_help(
+                        range,
+                        "`?` on a `Result` in a function returning a nullable type would drop the error",
+                        "handle the error with `match` or `??`",
+                    );
+                    return self.error_expr(range);
+                }
+                None if ret == Ty::Error => t,
+                None => {
+                    self.error_help(
+                        range,
+                        format!("`?` returns the error, and this function returns {}", a(self.show(ret).as_str())),
+                        "return a `Result`, or handle the error with `match` or `??`",
+                    );
+                    return self.error_expr(range);
+                }
+            }
+        } else {
+            let msg = format!(
+                "`?` needs a value that may be null or a `Result`, and {} is neither",
+                a(self.show(vt).as_str())
+            );
+            self.error(range, msg);
+            return self.error_expr(range);
+        };
+        self.alloc(ExprKind::Try(value), ty, range)
+    }
+
     fn return_expr(&mut self, node: &SyntaxNode) -> ExprId {
         let range = node.text_range();
         if matches!(
@@ -1621,18 +2677,45 @@ impl<'a> BodyCk<'a> {
         let range = node.text_range();
         let call = ast::CallExpr::cast(node.clone()).unwrap();
         let Some(callee) = call.callee() else { return self.error_expr(range) };
-        if call.trailing_lambda().is_some() {
-            self.not_yet(range, "a trailing lambda");
-            return self.error_expr(range);
-        }
+        let trailing = call.trailing_lambda();
         let args: Vec<ast::Arg> = call.arg_list().map(|l| l.args().collect()).unwrap_or_default();
+        self.explicit_targs = child(node, TYPE_ARGS).map(|ta| {
+            let tys: Vec<Ty> = ta
+                .children()
+                .flat_map(|t| if crate::collect::is_type_node(t.kind()) { vec![t] } else { t.children().collect() })
+                .filter(|t| crate::collect::is_type_node(t.kind()))
+                .map(|t| self.cx.resolve_type(self.file, &t, self.self_adt))
+                .collect();
+            (tys, ta.text_range())
+        });
+        let outer_extra = std::mem::replace(&mut self.extra_arg, trailing);
+        let e = self.call_inner(&callee, &args, range, expect);
+        if let Some(l) = std::mem::replace(&mut self.extra_arg, outer_extra) {
+            self.error(l.text_range(), "this call does not take a trailing lambda");
+        }
+        if let Some((_, trange)) = self.explicit_targs.take() {
+            self.error(trange, "type arguments are given only to a generic function or type");
+        }
+        e
+    }
+
+    fn call_inner(&mut self, callee: &SyntaxNode, args: &[ast::Arg], range: TextRange, expect: Expect) -> ExprId {
+        let args = args.to_vec();
         match callee.kind() {
             PATH_EXPR => {
                 let name = callee.text().to_string();
                 let name_range = callee.text_range();
-                if self.lookup_local(&name).is_some() {
-                    self.error(name_range, format!("`{name}` is not a function"));
-                    return self.error_expr(range);
+                if let Some(l) = self.lookup_local(&name) {
+                    let ty = self.body.locals[l.0 as usize].ty;
+                    if self.cx.hir.fn_of(ty).is_none() {
+                        if ty != Ty::Error {
+                            self.error(name_range, format!("`{name}` is not a function"));
+                        }
+                        self.extra_arg = None;
+                        return self.error_expr(range);
+                    }
+                    let callee = self.alloc(ExprKind::Local(l), ty, name_range);
+                    return self.call_value(callee, &args, range);
                 }
                 if let Some(m) = self.member(&name) {
                     return match m {
@@ -1659,12 +2742,17 @@ impl<'a> BodyCk<'a> {
                                     "declare this method `mut fun`",
                                 );
                             }
-                            let adt = self.self_adt.unwrap();
-                            let recv = self.alloc(ExprKind::Local(s), Ty::Adt(adt), name_range);
-                            self.finish_call(f, Some(recv), &args, range)
+                            let self_ty = self.body.locals[s.0 as usize].ty;
+                            let recv = self.alloc(ExprKind::Local(s), self_ty, name_range);
+                            self.finish_call(f, Some(recv), &args, range, expect)
                         }
-                        Member::Static(f) => self.finish_call(f, None, &args, range),
-                        Member::Field(_) => {
+                        Member::Static(f) => self.finish_call(f, None, &args, range, expect),
+                        Member::Field(index) => {
+                            let ty = self.field_ty(self.self_adt.unwrap(), index);
+                            if self.cx.hir.fn_of(ty).is_some() {
+                                let callee = self.member_value(m, &name, name_range);
+                                return self.call_value(callee, &args, range);
+                            }
                             self.error(name_range, format!("`{name}` is a field, not a function"));
                             self.error_expr(range)
                         }
@@ -1676,39 +2764,66 @@ impl<'a> BodyCk<'a> {
                             );
                             self.error_expr(range)
                         }
-                        Member::Variant(v) => self.variant_call(self.self_adt.unwrap(), v, &args, range),
+                        Member::Variant(v) => self.variant_call(self.self_adt.unwrap(), v, &args, range, expect),
                     };
                 }
                 if let Some((adt, v)) = self.expected_variant(expect, &name) {
-                    return self.variant_call(adt, v, &args, range);
+                    return self.variant_call(adt, v, &args, range, expect);
                 }
-                match self.cx.items.get(&name).copied() {
-                    Some(Item::Func(f)) => self.finish_call(f, None, &args, range),
+                match self.cx.item(self.file, &name, name_range) {
+                    Some(Item::Variant(adt, v)) => self.variant_call(adt, v, &args, range, expect),
+                    Some(Item::Func(f)) => self.finish_call(f, None, &args, range, expect),
                     Some(Item::Adt(id)) if self.cx.hir.adts[id.0 as usize].kind == AdtKind::Enum => {
                         self.enum_not_constructible(id, name_range);
                         self.error_expr(range)
                     }
                     Some(Item::Adt(id)) => {
+                        if self.cx.read_only.contains(&id) && self.self_adt != Some(id) {
+                            self.error_help(
+                                name_range,
+                                format!("`{name}` is `pub(read)`, so only `{name}` itself can make one"),
+                                "use one of its static functions",
+                            );
+                        }
                         let ctor = self.cx.hir.adts[id.0 as usize].ctor;
-                        self.finish_call(ctor, None, &args, range)
+                        self.finish_call(ctor, None, &args, range, expect)
                     }
                     Some(Item::Const(_)) => {
                         self.error(name_range, format!("`{name}` is a constant, not a function"));
                         self.error_expr(range)
                     }
+                    Some(Item::Trait(_)) => {
+                        self.error_help(
+                            name_range,
+                            format!("`{name}` is a trait, so it cannot be made"),
+                            format!("make a type that implements it: `class Name : {name} {{ ... }}`"),
+                        );
+                        self.error_expr(range)
+                    }
                     None => self.builtin_call(&name, name_range, &args, range),
                 }
             }
-            FIELD_EXPR => self.method_call(&callee, &args, range),
+            FIELD_EXPR => self.method_call(callee, &args, range, expect),
             _ => {
-                self.not_yet(callee.text_range(), "calling the result of an expression");
-                self.error_expr(range)
+                let extra = self.extra_arg.take();
+                let f = self.expr(callee, Expect::Infer);
+                self.extra_arg = extra;
+                let ty = self.ty(f);
+                if self.cx.hir.fn_of(ty).is_none() {
+                    if ty != Ty::Error {
+                        let shown = self.cx.hir.show(ty);
+                        self.error(callee.text_range(), format!("a `{shown}` cannot be called"));
+                    }
+                    self.extra_arg = None;
+                    return self.error_expr(range);
+                }
+                self.call_value(f, &args, range)
             }
         }
     }
 
     /// `x.m(...)` and `Type.f(...)`.
-    fn method_call(&mut self, callee: &SyntaxNode, args: &[ast::Arg], range: TextRange) -> ExprId {
+    fn method_call(&mut self, callee: &SyntaxNode, args: &[ast::Arg], range: TextRange, expect: Expect) -> ExprId {
         let safe = token(callee, QUESTION_DOT).is_some();
         let Some(base) = callee.children().next() else { return self.error_expr(range) };
         let Some(name_node) = child(callee, NAME_REF) else {
@@ -1719,9 +2834,13 @@ impl<'a> BodyCk<'a> {
         let name_range = name_node.text_range();
         if let Some(adt) = self.static_base(&base) {
             let adt_name = self.cx.hir.adts[adt.0 as usize].name.clone();
+            self.cx.item(self.file, &adt_name, base.text_range());
             return match self.cx.members[adt.0 as usize].get(&name).copied() {
-                Some(Member::Static(f)) => self.finish_call(f, None, args, range),
-                Some(Member::Variant(v)) => self.variant_call(adt, v, args, range),
+                Some(Member::Static(f)) => {
+                    self.check_vis(adt, &name, name_range);
+                    self.finish_call(f, None, args, range, expect)
+                }
+                Some(Member::Variant(v)) => self.variant_call(adt, v, args, range, expect),
                 Some(_) => {
                     self.error_help(
                         name_range,
@@ -1736,11 +2855,14 @@ impl<'a> BodyCk<'a> {
                 }
             };
         }
+        let extra = self.extra_arg.take();
         let recv = self.expr(&base, Expect::Infer);
+        self.extra_arg = extra;
         if safe {
-            return self.safe_access(recv, range, |ck, r| ck.method_of(r, &name, name_range, args, range));
+            return self
+                .safe_access(recv, range, |ck, r| ck.method_of(r, &name, name_range, args, range, Expect::Infer));
         }
-        self.method_of(recv, &name, name_range, args, range)
+        self.method_of(recv, &name, name_range, args, range, expect)
     }
 
     /// `recv.name(args)`, with `recv` checked.
@@ -1751,46 +2873,72 @@ impl<'a> BodyCk<'a> {
         name_range: TextRange,
         args: &[ast::Arg],
         range: TextRange,
+        expect: Expect,
     ) -> ExprId {
         let name = name.to_string();
         match self.ty(recv) {
-            Ty::Adt(adt) => match self.cx.members[adt.0 as usize].get(&name).copied() {
-                Some(Member::Method(f)) => {
-                    if matches!(self.cx.hir.funcs[f.0 as usize].kind, FuncKind::Method { mutates: true, .. })
-                        && let Err((msg, help)) = self.assignable(recv)
-                    {
-                        let msg = match self.kind(recv) {
-                            ExprKind::Local(l) if !self.body.locals[l.0 as usize].is_self => {
-                                let n = &self.body.locals[l.0 as usize].name;
-                                format!("`{name}` changes `{n}`, which is not a `var`")
+            t if self.cx.hir.result_of(t).is_some() && matches!(name.as_str(), "ok" | "orElse" | "orFail") => {
+                self.result_method(recv, t, &name, args, range)
+            }
+            t if let Some((adt, _)) = self.cx.hir.adt_of(t) => {
+                match self.cx.members[adt.0 as usize].get(&name).copied() {
+                    Some(Member::Method(f)) => {
+                        self.check_vis(adt, &name, name_range);
+                        if matches!(self.cx.hir.funcs[f.0 as usize].kind, FuncKind::Method { mutates: true, .. })
+                            && let Err((msg, help)) = self.assignable(recv)
+                        {
+                            let msg = match self.kind(recv) {
+                                ExprKind::Local(l) if !self.body.locals[l.0 as usize].is_self => {
+                                    let n = &self.body.locals[l.0 as usize].name;
+                                    format!("`{name}` changes `{n}`, which is not a `var`")
+                                }
+                                _ => format!("`{name}` is a `mut fun`: {msg}"),
+                            };
+                            match help {
+                                Some(h) => self.error_help(name_range, msg, h),
+                                None => self.error(name_range, msg),
                             }
-                            _ => format!("`{name}` is a `mut fun`: {msg}"),
-                        };
-                        match help {
-                            Some(h) => self.error_help(name_range, msg, h),
-                            None => self.error(name_range, msg),
                         }
+                        self.finish_call(f, Some(recv), args, range, expect)
                     }
-                    self.finish_call(f, Some(recv), args, range)
+                    Some(Member::Static(_)) => {
+                        let adt_name = self.cx.hir.adts[adt.0 as usize].name.clone();
+                        self.error_help(
+                            name_range,
+                            format!("`{name}` is a static function of `{adt_name}`"),
+                            format!("call it on the type: `{adt_name}.{name}(...)`"),
+                        );
+                        self.error_expr(range)
+                    }
+                    Some(Member::Field(_)) => {
+                        let callee = self.member_of(recv, &name, name_range, name_range);
+                        if self.cx.hir.fn_of(self.ty(callee)).is_some() {
+                            return self.call_value(callee, args, range);
+                        }
+                        self.error(name_range, format!("`{name}` is a field, not a function"));
+                        self.error_expr(range)
+                    }
+                    Some(Member::Variant(_)) => {
+                        self.variant_on_instance(adt, &name, name_range);
+                        self.error_expr(range)
+                    }
+                    Some(Member::Getter(_)) => {
+                        self.error_help(
+                            name_range,
+                            format!("`{name}` is a property"),
+                            format!("read it without `()`: `x.{name}`"),
+                        );
+                        self.error_expr(range)
+                    }
+                    None => {
+                        self.unknown_member(adt, &name, name_range);
+                        self.error_expr(range)
+                    }
                 }
-                Some(Member::Static(_)) => {
-                    let adt_name = self.cx.hir.adts[adt.0 as usize].name.clone();
-                    self.error_help(
-                        name_range,
-                        format!("`{name}` is a static function of `{adt_name}`"),
-                        format!("call it on the type: `{adt_name}.{name}(...)`"),
-                    );
-                    self.error_expr(range)
-                }
-                Some(Member::Field(_)) => {
-                    self.error(name_range, format!("`{name}` is a field, not a function"));
-                    self.error_expr(range)
-                }
-                Some(Member::Variant(_)) => {
-                    self.variant_on_instance(adt, &name, name_range);
-                    self.error_expr(range)
-                }
-                Some(Member::Getter(_)) => {
+            }
+            t @ Ty::Dyn(_) => match self.dyn_member(t, &name) {
+                Some((f, false)) => self.finish_call(f, Some(recv), args, range, expect),
+                Some((_, true)) => {
                     self.error_help(
                         name_range,
                         format!("`{name}` is a property"),
@@ -1799,10 +2947,31 @@ impl<'a> BodyCk<'a> {
                     self.error_expr(range)
                 }
                 None => {
-                    self.unknown_member(adt, &name, name_range);
+                    self.unknown_dyn_member(t, &name, name_range);
                     self.error_expr(range)
                 }
             },
+            Ty::Param(p) => match self.bound_member(p, &name) {
+                Some((f, false)) => self.finish_call(f, Some(recv), args, range, expect),
+                Some((_, true)) => {
+                    self.error_help(
+                        name_range,
+                        format!("`{name}` is a property"),
+                        format!("read it without `()`: `x.{name}`"),
+                    );
+                    self.error_expr(range)
+                }
+                None => {
+                    self.unknown_param_member(p, &name, name_range);
+                    self.error_expr(range)
+                }
+            },
+            Ty::Str if name == "charCount" => {
+                if !args.is_empty() {
+                    self.error(range, "`charCount` takes no arguments");
+                }
+                self.alloc(ExprKind::Builtin(Builtin::CharCount, vec![recv]), Ty::INT, range)
+            }
             Ty::Error => self.error_expr(range),
             t @ Ty::Nullable(_) => {
                 self.maybe_null(recv, t, name_range);
@@ -1889,6 +3058,24 @@ impl<'a> BodyCk<'a> {
         );
     }
 
+    /// Report a member used outside its type when its visibility keeps it
+    /// inside.
+    fn check_vis(&mut self, adt: AdtId, name: &str, range: TextRange) {
+        if self.self_adt == Some(adt) {
+            return;
+        }
+        let Some(v) = self.cx.member_vis[adt.0 as usize].get(name).copied() else { return };
+        if matches!(v, Vis::Private | Vis::Protected) {
+            let adt_name = self.cx.hir.adts[adt.0 as usize].name.clone();
+            let what = if v == Vis::Private { "private to" } else { "protected in" };
+            self.error_help(
+                range,
+                format!("`{name}` is {what} `{adt_name}`"),
+                format!("mark it `pub` or `internal` to use it outside `{adt_name}`"),
+            );
+        }
+    }
+
     fn unknown_member(&mut self, adt: AdtId, name: &str, range: TextRange) {
         let def = &self.cx.hir.adts[adt.0 as usize];
         let adt_name = def.name.clone();
@@ -1897,17 +3084,110 @@ impl<'a> BodyCk<'a> {
         self.cx.error(self.file, range, format!("`{adt_name}` has no member `{name}`"), help);
     }
 
-    /// Match the arguments to the parameters and check each.
-    fn finish_call(&mut self, func: FuncId, receiver: Option<ExprId>, args: &[ast::Arg], range: TextRange) -> ExprId {
+    /// Each type argument implements the traits its parameter requires.
+    fn check_bounds(&mut self, fname: &str, generics: &[ParamId], targs: &[Ty], range: TextRange) {
+        let s: Vec<(ParamId, Ty)> = generics.iter().copied().zip(targs.iter().copied()).collect();
+        for (p, t) in &s {
+            let param = &self.cx.hir.params[p.0 as usize];
+            if param.name == "Self" {
+                continue;
+            }
+            let pname = param.name.clone();
+            for b in param.bounds.clone() {
+                let args = b.args.iter().map(|a| self.cx.hir.subst(*a, &s)).collect();
+                let tr = TraitRef { trait_: b.trait_, args };
+                if !self.implements(*t, &tr) {
+                    let (ts, trs) = (self.show(*t), self.show_trait(&tr));
+                    let msg = format!("`{ts}` does not implement `{trs}`, which `{pname}` requires in `{fname}`");
+                    match self.cx.hir.adt_of(*t) {
+                        Some((adt, _)) => {
+                            let n = self.cx.hir.adts[adt.0 as usize].name.clone();
+                            self.error_help(range, msg, format!("list it after `:` where `{n}` is declared"));
+                        }
+                        None => self.error(range, msg),
+                    }
+                }
+            }
+        }
+    }
+
+    /// Match the arguments to the parameters and check each, finding the
+    /// type arguments of a generic function.
+    fn finish_call(
+        &mut self,
+        func: FuncId,
+        receiver: Option<ExprId>,
+        args: &[ast::Arg],
+        range: TextRange,
+        expect: Expect,
+    ) -> ExprId {
+        let explicit = self.explicit_targs.take();
         let def = &self.cx.hir.funcs[func.0 as usize];
         let fname = def.name.clone();
+        let generics = def.generics.clone();
         let params: Vec<(String, Ty, bool)> =
             def.params.iter().map(|p| (p.name.clone(), p.ty, p.default.is_some())).collect();
-        let written = self.match_args(&fname, &params, args, range);
-        let ty = self.ret_of(func, range);
+        let kind = def.kind;
+        let mut inf = Infer::new(&generics);
+        if let Some(r) = receiver {
+            let rt = self.ty(r);
+            for (p, t) in self.cx.hir.adt_subst(rt) {
+                inf.set(p, t);
+            }
+            if let FuncKind::Trait { trait_, .. } = kind {
+                let t = self.cx.hir.trait_def(trait_);
+                let (tgen, self_param) = (t.generics.clone(), t.self_param);
+                inf.set(self_param, rt);
+                let args = self.trait_args(rt, trait_).unwrap_or_else(|| vec![Ty::Error; tgen.len()]);
+                for (p, a) in tgen.into_iter().zip(args) {
+                    inf.set(p, a);
+                }
+            }
+        }
+        if let Some((targs, trange)) = explicit {
+            let own: Vec<ParamId> = match kind {
+                FuncKind::Method { adt, .. } | FuncKind::Static { adt } => {
+                    let outer = &self.cx.hir.adts[adt.0 as usize].generics;
+                    generics.iter().copied().filter(|p| !outer.contains(p)).collect()
+                }
+                FuncKind::Trait { trait_, .. } => generics[self.cx.hir.trait_def(trait_).generics.len() + 1..].to_vec(),
+                _ => generics.clone(),
+            };
+            if own.len() != targs.len() {
+                let n = own.len();
+                let s = if n == 1 { "" } else { "s" };
+                let verb = if targs.len() == 1 { "is" } else { "are" };
+                self.error(trange, format!("`{fname}` takes {n} type argument{s}, and {} {verb} given", targs.len()));
+            }
+            for (p, t) in own.into_iter().zip(targs) {
+                inf.set(p, t);
+            }
+        }
+        let ret = self.ret_of(func, range);
+        if let Some(h) = expect.hint()
+            && inf.open(&self.cx.hir, ret)
+        {
+            if h == Ty::Error {
+                generics.iter().for_each(|p| inf.set(*p, Ty::Error));
+            }
+            inf.unify(&self.cx.hir, ret, h);
+        }
+        let written = self.match_args(&fname, &params, args, range, &mut inf);
         let Some(written) = written else { return self.error_expr(range) };
+        if let Some(p) = inf.unsolved() {
+            let pname = self.cx.hir.params[p.0 as usize].name.clone();
+            self.error_help(
+                range,
+                format!("cannot tell which type `{pname}` is in this call to `{fname}`"),
+                format!("give it: `{fname}<Type>(...)`, or write the type of the result"),
+            );
+            return self.error_expr(range);
+        }
+        let ty = inf.apply(&mut self.cx.hir, ret);
+        let targs = inf.solution();
+        self.check_bounds(&fname, &generics, &targs, range);
         let defaults = (0..params.len()).filter(|i| !written.iter().any(|(w, _)| w == i)).collect();
-        self.alloc(ExprKind::Call { func, receiver, args: written, defaults }, ty, range)
+        self.alloc(ExprKind::Call { func, receiver, args: written, defaults, targs }, ty, range)
     }
 
     /// The arguments matched to `params` (name, type, has a default), in
@@ -1918,12 +3198,15 @@ impl<'a> BodyCk<'a> {
         params: &[(String, Ty, bool)],
         args: &[ast::Arg],
         range: TextRange,
+        inf: &mut Infer,
     ) -> Option<Vec<(usize, ExprId)>> {
         let mut given: Vec<Option<ExprId>> = vec![None; params.len()];
         let mut written = Vec::new();
         let mut seen_named = false;
         let mut positional = 0;
         let mut ok = true;
+        let extra = self.extra_arg.take();
+        let mut list: Vec<(Option<ast::Name>, SyntaxNode, SyntaxNode)> = Vec::new();
         for arg in args {
             let a = arg.syntax();
             let Some(expr) = arg.expr() else { continue };
@@ -1932,7 +3215,13 @@ impl<'a> BodyCk<'a> {
                 ok = false;
                 continue;
             }
-            let index = match arg.name() {
+            list.push((arg.name(), expr, a.clone()));
+        }
+        list.extend(extra.map(|e| (None, e.clone(), e)));
+        let mut deferred = Vec::new();
+        for (name, expr, a) in list {
+            let a = &a;
+            let index = match name {
                 Some(n) => {
                     seen_named = true;
                     let n_text = n.text();
@@ -1972,7 +3261,41 @@ impl<'a> BodyCk<'a> {
                     positional - 1
                 }
             };
-            let e = self.expr(&expr, Expect::Ty(params[index].1));
+            let pt = inf.apply(&mut self.cx.hir, params[index].1);
+            if matches!(expr.kind(), LAMBDA | BLOCK) && inf.open(&self.cx.hir, pt) && self.cx.hir.fn_of(pt).is_some() {
+                // Checked after the other arguments, which may fix its types.
+                deferred.push((index, expr, a.clone()));
+                continue;
+            }
+            let e = if inf.open(&self.cx.hir, pt) {
+                let e = self.expr(&expr, Expect::Infer);
+                inf.unify(&self.cx.hir, pt, self.ty(e));
+                let pt = inf.apply(&mut self.cx.hir, pt);
+                if !inf.open(&self.cx.hir, pt) {
+                    self.coerce(e, pt);
+                }
+                e
+            } else {
+                self.expr(&expr, Expect::Ty(pt))
+            };
+            if given[index].is_some() {
+                self.error(a.text_range(), format!("`{}` is given twice", params[index].0));
+                ok = false;
+                continue;
+            }
+            given[index] = Some(e);
+            written.push((index, e));
+        }
+        for (index, expr, a) in deferred {
+            let pt = inf.apply(&mut self.cx.hir, params[index].1);
+            self.open_inf = Some(inf.clone());
+            let e = self.lambda(&expr, Expect::Ty(pt));
+            self.open_inf = None;
+            inf.unify(&self.cx.hir, pt, self.ty(e));
+            let pt = inf.apply(&mut self.cx.hir, pt);
+            if !inf.open(&self.cx.hir, pt) {
+                self.coerce(e, pt);
+            }
             if given[index].is_some() {
                 self.error(a.text_range(), format!("`{}` is given twice", params[index].0));
                 ok = false;
@@ -2020,6 +3343,13 @@ impl<'a> BodyCk<'a> {
                 self.check_showable(e);
                 self.alloc(ExprKind::Builtin(Builtin::Print, vec![e]), Ty::Unit, range)
             }
+            "intrinsic" if self.file == self.cx.hir.prelude_file => {
+                if !arity(self, 0, 0) {
+                    return self.error_expr(range);
+                }
+                self.alloc(ExprKind::Builtin(Builtin::Intrinsic, Vec::new()), Ty::Never, range)
+            }
+            "waitUntil" => self.wait_until(&exprs, range),
             "fail" => {
                 if !arity(self, 1, 1) {
                     return self.error_expr(range);
@@ -2074,7 +3404,7 @@ impl<'a> BodyCk<'a> {
     }
 
     /// `x.name` without a call.
-    fn field(&mut self, node: &SyntaxNode) -> ExprId {
+    fn field(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
         let range = node.text_range();
         let safe = token(node, QUESTION_DOT).is_some();
         let Some(base) = node.children().next() else { return self.error_expr(range) };
@@ -2086,7 +3416,7 @@ impl<'a> BodyCk<'a> {
         let name_range = name_node.text_range();
         if let Some(adt) = self.static_base(&base) {
             match self.cx.members[adt.0 as usize].get(&name).copied() {
-                Some(Member::Variant(v)) => return self.variant_value(adt, v, range),
+                Some(Member::Variant(v)) => return self.variant_value(adt, v, range, expect),
                 Some(Member::Static(_)) => {
                     self.error_help(name_range, format!("`{name}` is a function"), format!("call it: `{name}(...)`"));
                 }
@@ -2108,37 +3438,71 @@ impl<'a> BodyCk<'a> {
     /// `base.name`, with `base` checked.
     fn member_of(&mut self, base: ExprId, name: &str, name_range: TextRange, range: TextRange) -> ExprId {
         let name = name.to_string();
-        match self.ty(base) {
-            Ty::Adt(adt) => match self.cx.members[adt.0 as usize].get(&name).copied() {
-                Some(Member::Field(index)) => {
-                    let ty = self.field_ty(adt, index);
-                    self.alloc(ExprKind::Field { base, index }, ty, range)
+        let bt = self.ty(base);
+        match bt {
+            t if let Some((adt, _)) = self.cx.hir.adt_of(t) => {
+                match self.cx.members[adt.0 as usize].get(&name).copied() {
+                    Some(Member::Field(index)) => {
+                        self.check_vis(adt, &name, name_range);
+                        let raw = self.field_ty(adt, index);
+                        let ty = self.member_ty(bt, raw);
+                        self.alloc(ExprKind::Field { base, index }, ty, range)
+                    }
+                    Some(Member::Getter(f)) => {
+                        self.check_vis(adt, &name, name_range);
+                        self.finish_call(f, Some(base), &[], range, Expect::Infer)
+                    }
+                    Some(Member::Method(_) | Member::Static(_)) => {
+                        self.error_help(
+                            name_range,
+                            format!("`{name}` is a function"),
+                            format!("call it: `{name}(...)`"),
+                        );
+                        self.error_expr(range)
+                    }
+                    Some(Member::Variant(_)) => {
+                        self.variant_on_instance(adt, &name, name_range);
+                        self.error_expr(range)
+                    }
+                    None => {
+                        self.unknown_member(adt, &name, name_range);
+                        self.error_expr(range)
+                    }
                 }
-                Some(Member::Getter(f)) => {
-                    let ty = self.ret_of(f, range);
-                    self.alloc(
-                        ExprKind::Call { func: f, receiver: Some(base), args: vec![], defaults: vec![] },
-                        ty,
-                        range,
-                    )
-                }
-                Some(Member::Method(_) | Member::Static(_)) => {
+            }
+            t @ Ty::Dyn(_) => match self.dyn_member(t, &name) {
+                Some((f, true)) => self.finish_call(f, Some(base), &[], range, Expect::Infer),
+                Some((_, false)) => {
                     self.error_help(name_range, format!("`{name}` is a function"), format!("call it: `{name}(...)`"));
                     self.error_expr(range)
                 }
-                Some(Member::Variant(_)) => {
-                    self.variant_on_instance(adt, &name, name_range);
+                None => {
+                    self.unknown_dyn_member(t, &name, name_range);
+                    self.error_expr(range)
+                }
+            },
+            Ty::Param(p) => match self.bound_member(p, &name) {
+                Some((f, true)) => self.finish_call(f, Some(base), &[], range, Expect::Infer),
+                Some((_, false)) => {
+                    self.error_help(name_range, format!("`{name}` is a function"), format!("call it: `{name}(...)`"));
                     self.error_expr(range)
                 }
                 None => {
-                    self.unknown_member(adt, &name, name_range);
+                    self.unknown_param_member(p, &name, name_range);
                     self.error_expr(range)
                 }
             },
             Ty::Str if name == "byteCount" => {
                 self.alloc(ExprKind::Builtin(Builtin::ByteCount, vec![base]), Ty::INT, range)
             }
-            Ty::Str if name == "count" => self.alloc(ExprKind::Builtin(Builtin::CharCount, vec![base]), Ty::INT, range),
+            Ty::Str if name == "count" => {
+                self.error_help(
+                    name_range,
+                    "a `String` has no `count`: its length is counted in bytes or in characters",
+                    "use `byteCount` (immediate) or `charCount()` (reads the text)",
+                );
+                self.error_expr(range)
+            }
             Ty::Error => self.error_expr(range),
             t @ Ty::Nullable(_) => {
                 self.maybe_null(base, t, name_range);

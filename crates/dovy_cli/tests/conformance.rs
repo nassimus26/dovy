@@ -3,20 +3,35 @@
 
 //! The conformance suite in `tests/conformance`: see its README.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 fn suite() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/conformance")
 }
 
 fn dovy(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_dovy"))
+    dovy_with_input(dir, args, None)
+}
+
+/// Run `dovy`, with `input` as its standard input when given.
+fn dovy_with_input(dir: &Path, args: &[&str], input: Option<Vec<u8>>) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dovy"))
         .args(args)
         .current_dir(dir)
         .env("NO_COLOR", "1")
-        .output()
-        .expect("dovy runs")
+        .env("DOVY_CHECK_LEAKS", "1")
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("dovy runs");
+    if let Some(bytes) = input {
+        let mut stdin = child.stdin.take().unwrap();
+        std::thread::spawn(move || stdin.write_all(&bytes));
+    }
+    child.wait_with_output().expect("dovy runs")
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -54,7 +69,8 @@ fn programs_run_as_specified() {
     let mut failures = Vec::new();
     for program in programs(&dir) {
         let name = program.file_name().unwrap().to_str().unwrap();
-        let out = dovy(&dir, &["run", name]);
+        let input = std::fs::read(program.with_extension("in")).ok();
+        let out = dovy_with_input(&dir, &["run", name], input);
         let fail_file = program.with_extension("fail");
         let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
         if fail_file.exists() || (bless() && out.status.code() == Some(70)) {

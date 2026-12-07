@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Objects that reference each other are freed by the cycle collector once
+// the program can no longer reach them. The suite runs with the leak check
+// on, so a cycle left behind fails this test.
+
+class Node(pub name: String, pub var next: Node? = null)
+
+class Person(pub name: String) {
+    pub var friends: List<Person> = []
+}
+
+trait Shape {
+    fun area(): Int
+}
+
+class Group(pub var shapes: List<any Shape> = []) : Shape {
+    fun area(): Int {
+        var total = 0
+        for s in shapes {
+            total += s.area()
+        }
+        return total
+    }
+}
+
+class Square(side: Int) : Shape {
+    fun area(): Int = side * side
+}
+
+fun ring(n: Int): Node {
+    let first = Node("n0")
+    var last = first
+    var i = 1
+    while i < n {
+        let node = Node("n$i")
+        last.next = node
+        last = node
+        i += 1
+    }
+    last.next = first
+    return first
+}
+
+fun main() {
+    // A node that references itself.
+    let a = Node("self")
+    a.next = a
+    print(a.next?.name ?? "none")
+
+    // Two people who are friends with each other.
+    let ada = Person("Ada")
+    let grace = Person("Grace")
+    ada.friends.add(grace)
+    grace.friends.add(ada)
+    print(ada.friends[0].friends[0].name)
+
+    // A long ring, built and dropped many times: collected as it goes.
+    var total = 0
+    var round = 0
+    while round < 300 {
+        let r = ring(100)
+        total += r.name.byteCount
+        round += 1
+    }
+    print(total)
+
+    // A group that contains itself through a trait value.
+    let g = Group()
+    g.shapes.add(Square(3))
+    g.shapes.add(g)
+    print(g.shapes.count)
+
+    // A ring still reachable from a live variable must survive collection.
+    let kept = ring(5)
+    var walk = kept
+    var steps = 0
+    while steps < 7 {
+        walk = walk.next ?? walk
+        steps += 1
+    }
+    print(walk.name)
+}

@@ -6,20 +6,33 @@
 //! The HIR has no errors left when it gets here: the driver lowers only a
 //! package whose checking reported nothing.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use dovy_hir as hir;
 use dovy_hir::{AdtKind, ExprId, ExprKind, FuncKind, Hir, Ty};
 
+mod closure;
+mod eq;
+mod list;
+mod rc;
+mod task;
+mod unwind;
+
+use rc::at;
+
 use crate::{
     Base, BinOp, Block, BlockId, Callee, Const, DbgTy, FuncId, Function, Layout, LayoutField, LayoutId, Loc, LocalId,
     MTy, Num, OBJECT_HEADER, Operand, Place, Program, RuntimeFn, Rvalue, STRING, Site, SourceFile, Statement, Stmt,
-    Terminator, TrapKind, UnOp, Var, mangle,
+    Terminator, TrapKind, UnOp, VTABLE_HEADER_WORDS, VTable, VTableId, Var, mangle,
 };
 
 /// Lower a checked package. `files` are the package's source files, in
 /// the order of `Span::file`; `locate` turns a span into the line and
 /// column of its start.
+///
+/// Generic functions are lowered once for each list of type arguments a
+/// lowered function calls them with, starting from the functions that are
+/// not generic.
 pub fn lower(
     hir: &Hir,
     package: &[&str],
@@ -31,66 +44,270 @@ pub fn lower(
     program.files = files;
     let mut l = Lower {
         hir,
+        tys: hir.tys.clone(),
         program,
-        layouts: Vec::new(),
-        offsets: Vec::new(),
-        variant_offsets: Vec::new(),
+        adts: HashMap::new(),
         nullables: HashMap::new(),
+        funcs: HashMap::new(),
+        queue: VecDeque::new(),
         locate,
+        dyn_layout: None,
+        fn_layout: None,
+        lambdas: HashMap::new(),
+        envs: HashMap::new(),
+        task_entries: HashMap::new(),
+        class_ids: HashMap::new(),
+        pending_classes: Vec::new(),
+        vtables: HashMap::new(),
+        type_ids: HashMap::new(),
+        next_func: 0,
+        managed_tys: HashMap::new(),
+        drops: HashMap::new(),
+        retains: HashMap::new(),
+        traces: HashMap::new(),
+        infos: HashMap::new(),
+        cyclic: HashMap::new(),
     };
-    for id in 0..hir.adts.len() {
-        l.layout(hir::AdtId(id as u32));
+    for (id, def) in hir.adts.iter().enumerate() {
+        if def.generics.is_empty() {
+            l.layout(Ty::Adt(hir::AdtId(id as u32)));
+        }
     }
-    for def in &hir.funcs {
-        let f = FnLower::lower(&mut l, def, package);
-        l.program.functions.push(f);
+    for (i, def) in hir.funcs.iter().enumerate() {
+        if def.generics.is_empty() {
+            l.func_id(hir::FuncId(i as u32), Vec::new());
+        }
     }
-    l.program.entry = hir.entry.map(|f| FuncId(f.0));
+    while let Some(work) = l.queue.pop_front() {
+        let id = FuncId(l.program.functions.len() as u32);
+        let mut func = match work {
+            Work::Hir(f, targs) => FnLower::lower(&mut l, f, &targs, package),
+            Work::Drop(ty) => l.drop_glue(ty, id, package),
+            Work::RetainElems(ty) => l.retain_elems_glue(ty, id, package),
+            Work::Trace(ty) => l.trace_glue(ty, id, package),
+            Work::Lambda(f, targs, e) => FnLower::lower_lambda(&mut l, f, &targs, e, package),
+            Work::EnvGlue(slots, trace) => l.env_glue(&slots, trace, id, package),
+            Work::TaskEntry(ty) => l.task_entry(ty, id, package),
+        };
+        crate::opt::moves(&mut func);
+        l.program.functions.push(func);
+    }
+    // Classes named only in debug information get their layouts now.
+    while let Some(ty) = l.pending_classes.pop() {
+        l.layout(ty);
+    }
+    l.program.entry = hir.entry.map(|f| l.funcs[&(f, Vec::new())]);
     l.program
+}
+
+/// Where the fields of a `value`, `class` or `enum` type are.
+#[derive(Debug, Clone)]
+struct AdtLayout {
+    layout: LayoutId,
+    /// Per field: the byte offset, if the field takes space.
+    offsets: Vec<Option<u32>>,
+    /// Per variant and field, for an enum.
+    variants: Vec<Vec<Option<u32>>>,
+}
+
+/// A function to make, in the order of the ids given out.
+enum Work {
+    Hir(hir::FuncId, Vec<Ty>),
+    /// What releases the contents of a heap block holding this type.
+    Drop(Ty),
+    /// What retains the elements of a copied block of this list type.
+    RetainElems(Ty),
+    /// What visits the blocks a heap block holding this type references.
+    Trace(Ty),
+    /// The function a lambda of a function instance lowers to.
+    Lambda(hir::FuncId, Vec<Ty>, ExprId),
+    /// What releases (or, when true, visits) the contents of a closure's
+    /// environment or of a captured `var`'s cell.
+    EnvGlue(Vec<closure::Slot>, bool),
+    /// What a fiber running a `Task<T>` starts in.
+    TaskEntry(Ty),
 }
 
 struct Lower<'a> {
     hir: &'a Hir,
+    /// The program's types, and the instances of generic types made here.
+    tys: hir::TyTable,
     program: Program,
-    /// Per type: the layout of a value, or of a class instance's fields.
-    layouts: Vec<Option<LayoutId>>,
-    /// Per type and field: the byte offset, if the field takes space.
-    offsets: Vec<Vec<Option<u32>>>,
-    /// Per enum, variant and field: the byte offset, if the field takes space.
-    variant_offsets: Vec<Vec<Vec<Option<u32>>>>,
-    /// Per nullable type stored with a tag: its layout and the offset of
+    /// Per type: the layout of a value or enum, or of a class instance's
+    /// fields.
+    adts: HashMap<Ty, AdtLayout>,
+    /// Per nullable type stored with a flag: its layout and the offset of
     /// the value inside.
-    nullables: HashMap<hir::TyId, (LayoutId, u32)>,
+    nullables: HashMap<Ty, (LayoutId, u32)>,
+    /// The function made for each function and list of type arguments.
+    funcs: HashMap<(hir::FuncId, Vec<Ty>), FuncId>,
+    /// Functions given an id and not made yet, in the order of their ids.
+    queue: VecDeque<Work>,
+    next_func: u32,
+    /// Whether each type holds counted references.
+    managed_tys: HashMap<Ty, bool>,
+    /// The drop function of each type stored in a heap block.
+    drops: HashMap<Ty, Option<FuncId>>,
+    /// The function retaining the elements of each list type.
+    retains: HashMap<Ty, Option<FuncId>>,
+    traces: HashMap<Ty, Option<FuncId>>,
+    /// The type information of each type stored in a heap block.
+    infos: HashMap<Ty, Option<crate::TypeInfoId>>,
+    /// Whether each class can be part of a cycle.
+    cyclic: HashMap<Ty, bool>,
     locate: &'a dyn Fn(hir::Span) -> Loc,
+    /// The layout of a trait type: the data's address, then the method
+    /// table's.
+    dyn_layout: Option<LayoutId>,
+    /// The layout of a function value: the code's address, then the
+    /// environment's.
+    fn_layout: Option<LayoutId>,
+    /// The function made for each lambda of each function instance.
+    lambdas: HashMap<(hir::FuncId, Vec<Ty>, ExprId), FuncId>,
+    /// The type information and glue of each environment shape.
+    envs: HashMap<Vec<closure::Slot>, Option<crate::TypeInfoId>>,
+    /// The function each task type's fiber starts in.
+    task_entries: HashMap<Ty, FuncId>,
+    /// Layout ids given to classes before their layouts are made, so that
+    /// a class can describe a field of its own type.
+    class_ids: HashMap<Ty, LayoutId>,
+    pending_classes: Vec<Ty>,
+    /// The method table of each type for each trait type.
+    vtables: HashMap<(Ty, Ty), VTableId>,
+    /// A number for each type stored in a trait type.
+    type_ids: HashMap<Ty, u64>,
 }
 
 impl Lower<'_> {
-    fn layout(&mut self, id: hir::AdtId) -> LayoutId {
-        let i = id.0 as usize;
-        if self.layouts.len() <= i {
-            self.layouts.resize(self.hir.adts.len(), None);
-            self.offsets.resize(self.hir.adts.len(), Vec::new());
-            self.variant_offsets.resize(self.hir.adts.len(), Vec::new());
+    /// The function for `f` with these type arguments, lowered later if new.
+    fn func_id(&mut self, f: hir::FuncId, targs: Vec<Ty>) -> FuncId {
+        if let Some(id) = self.funcs.get(&(f, targs.clone())) {
+            return *id;
         }
-        if let Some(l) = self.layouts[i] {
+        assert!(self.funcs.len() < 100_000, "too many instances of generic functions: a type grows without end");
+        let id = self.new_func(Work::Hir(f, targs.clone()));
+        self.funcs.insert((f, targs), id);
+        id
+    }
+
+    fn new_func(&mut self, work: Work) -> FuncId {
+        let id = FuncId(self.next_func);
+        self.next_func += 1;
+        self.queue.push_back(work);
+        id
+    }
+
+    /// A call to a trait member, sent to the function that implements it
+    /// for the concrete `Self` (static dispatch).
+    fn resolve(&self, f: hir::FuncId, targs: Vec<Ty>) -> (hir::FuncId, Vec<Ty>) {
+        let FuncKind::Trait { trait_, index } = self.hir.func(f).kind else { return (f, targs) };
+        let g = self.hir.trait_def(trait_).generics.len();
+        // A generated `Hash` (on a primitive, or a type that does not write
+        // its own) is the trait's default, made for this `Self`.
+        let Some((adt, args)) = self.tys.adt_of(targs[g]) else { return (f, targs) };
+        let Some(imp) = self.hir.adt(adt).impls.iter().find(|i| i.trait_ref.trait_ == trait_) else {
+            return (f, targs);
+        };
+        let target = imp.funcs[index];
+        if target == f {
+            // The trait's default, made for this `Self`.
+            return (f, targs);
+        }
+        let mut t: Vec<Ty> = args.to_vec();
+        t.extend_from_slice(&targs[g + 1..]);
+        (target, t)
+    }
+
+    fn show(&self, ty: Ty) -> String {
+        self.hir.show_with(&self.tys, ty)
+    }
+
+    fn dyn_layout(&mut self) -> LayoutId {
+        if let Some(l) = self.dyn_layout {
             return l;
         }
-        let adt = self.hir.adt(id);
-        if adt.kind == AdtKind::Enum {
-            return self.enum_layout(id);
+        let l = self.pair_layout("dyn", "data", "vtable");
+        self.dyn_layout = Some(l);
+        l
+    }
+
+    fn fn_layout(&mut self) -> LayoutId {
+        if let Some(l) = self.fn_layout {
+            return l;
         }
-        let mut size = 0u32;
+        let l = self.pair_layout("fn", "code", "env");
+        self.fn_layout = Some(l);
+        l
+    }
+
+    /// Two pointer-sized words.
+    fn pair_layout(&mut self, name: &str, a: &str, b: &str) -> LayoutId {
+        let p = self.program.ptr_bytes;
+        let word = DbgTy::Int { bits: 8 * p as u8, signed: false };
+        let l = LayoutId(self.program.layouts.len() as u32);
+        self.program.layouts.push(Layout {
+            size: 2 * p,
+            align: p,
+            name: name.into(),
+            class: false,
+            variants: Vec::new(),
+            fields: vec![
+                LayoutField { name: a.into(), offset: 0, ty: word },
+                LayoutField { name: b.into(), offset: p, ty: word },
+            ],
+        });
+        l
+    }
+
+    /// The method table of `concrete` for the trait type `dyn_ty`.
+    fn vtable(&mut self, concrete: Ty, dyn_ty: Ty) -> VTableId {
+        if let Some(v) = self.vtables.get(&(concrete, dyn_ty)) {
+            return *v;
+        }
+        let tr = self.tys.dyn_of(dyn_ty).expect("a trait type").clone();
+        let next = self.type_ids.len() as u64 + 1;
+        let type_id = *self.type_ids.entry(concrete).or_insert(next);
+        let members: Vec<hir::FuncId> = self.hir.trait_def(tr.trait_).members.iter().map(|m| m.func).collect();
+        let mut funcs = Vec::new();
+        for m in members {
+            let mut targs = tr.args.clone();
+            targs.push(concrete);
+            let (f, t) = self.resolve(m, targs);
+            funcs.push(self.func_id(f, t));
+        }
+        let id = VTableId(self.program.vtables.len() as u32);
+        let obj_offset = if self.is_class(concrete) { 0 } else { OBJECT_HEADER };
+        self.program.vtables.push(VTable { type_id, obj_offset, funcs });
+        self.vtables.insert((concrete, dyn_ty), id);
+        id
+    }
+
+    fn adt(&mut self, ty: Ty) -> AdtLayout {
+        if let Some(a) = self.adts.get(&ty) {
+            return a.clone();
+        }
+        let (id, _) = self.tys.adt_of(ty).expect("a declared type");
+        if self.hir.adt(id).kind == AdtKind::Enum {
+            return self.enum_layout(ty);
+        }
+        // The lock of a `shared class` comes first.
+        let mut size = if self.locked(ty) { crate::MONITOR } else { 0 };
         let mut align = 1u32;
         let mut offsets = Vec::new();
         let mut fields = Vec::new();
-        for f in &adt.fields {
-            match self.mty(f.ty) {
+        for fi in 0..self.hir.adt(id).fields.len() {
+            let fty = self.field_ty(ty, fi);
+            match self.mty(fty) {
                 Some(t) => {
                     let (s, a) = (self.program.size_of(t), self.program.align_of(t));
                     size = size.next_multiple_of(a);
                     offsets.push(Some(size));
-                    if let Some(ty) = self.dbg_ty(f.ty) {
-                        fields.push(LayoutField { name: f.name.clone(), offset: size, ty });
+                    if let Some(dty) = self.dbg_ty(fty) {
+                        fields.push(LayoutField {
+                            name: self.hir.adt(id).fields[fi].name.clone(),
+                            offset: size,
+                            ty: dty,
+                        });
                     }
                     size += s;
                     align = align.max(a);
@@ -99,27 +316,95 @@ impl Lower<'_> {
             }
         }
         let size = size.next_multiple_of(align);
-        let id = LayoutId(self.program.layouts.len() as u32);
-        let class = adt.kind == AdtKind::Class;
-        self.program.layouts.push(Layout { size, align, name: adt.name.clone(), class, fields });
-        self.layouts[i] = Some(id);
-        self.offsets[i] = offsets;
-        id
+        let class = self.hir.adt(id).kind == AdtKind::Class;
+        let name = self.show(ty);
+        let made = Layout { size, align, name, class, fields, variants: Vec::new() };
+        let layout = match self.class_ids.get(&ty) {
+            Some(&l) => {
+                self.program.layouts[l.0 as usize] = made;
+                l
+            }
+            None => {
+                self.program.layouts.push(made);
+                LayoutId(self.program.layouts.len() as u32 - 1)
+            }
+        };
+        let a = AdtLayout { layout, offsets, variants: Vec::new() };
+        self.adts.insert(ty, a.clone());
+        a
+    }
+
+    /// The layout id of a class, made later if it is not made yet.
+    fn class_layout_id(&mut self, ty: Ty) -> LayoutId {
+        if let Some(a) = self.adts.get(&ty) {
+            return a.layout;
+        }
+        if let Some(&l) = self.class_ids.get(&ty) {
+            return l;
+        }
+        let l = LayoutId(self.program.layouts.len() as u32);
+        let name = self.show(ty);
+        let placeholder = Layout { size: 0, align: 1, name, class: true, fields: Vec::new(), variants: Vec::new() };
+        self.program.layouts.push(placeholder);
+        self.class_ids.insert(ty, l);
+        self.pending_classes.push(ty);
+        l
+    }
+
+    /// Whether field `index` of the class `ty` is `weak`.
+    fn is_weak(&self, ty: Ty, index: usize) -> bool {
+        self.tys.adt_of(ty).is_some_and(|(id, _)| self.hir.adt(id).fields.get(index).is_some_and(|f| f.weak))
+    }
+
+    /// The element type of a `List`.
+    fn list_elem(&self, ty: Ty) -> Option<Ty> {
+        match self.tys.adt_of(ty) {
+            Some((id, args)) if Some(id) == self.hir.list => Some(args[0]),
+            _ => None,
+        }
+    }
+
+    fn layout(&mut self, ty: Ty) -> LayoutId {
+        self.adt(ty).layout
+    }
+
+    fn adt_subst(&self, ty: Ty) -> Vec<(hir::ParamId, Ty)> {
+        match self.tys.adt_of(ty) {
+            Some((adt, args)) => self.hir.adt(adt).generics.iter().copied().zip(args.iter().copied()).collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// The type of field `index` of a value or class of type `ty`.
+    fn field_ty(&mut self, ty: Ty, index: usize) -> Ty {
+        let (id, _) = self.tys.adt_of(ty).unwrap();
+        let raw = self.hir.adt(id).fields[index].ty;
+        let subst = self.adt_subst(ty);
+        self.tys.subst(raw, &subst)
+    }
+
+    /// The type of a field of a variant of the enum type `ty`.
+    fn variant_field_ty(&mut self, ty: Ty, variant: usize, index: usize) -> Ty {
+        let (id, _) = self.tys.adt_of(ty).unwrap();
+        let raw = self.hir.adt(id).variants[variant].fields[index].ty;
+        let subst = self.adt_subst(ty);
+        self.tys.subst(raw, &subst)
     }
 
     /// An enum: a tag, then the fields of the variant it holds, each
     /// variant laid out from the same offset.
-    fn enum_layout(&mut self, id: hir::AdtId) -> LayoutId {
-        let adt = self.hir.adt(id);
+    fn enum_layout(&mut self, ty: Ty) -> AdtLayout {
+        let (id, _) = self.tys.adt_of(ty).unwrap();
         let tag = self.tag_mty(id);
         let tag_size = self.program.size_of(tag);
         let mut per_variant = Vec::new();
         let mut payload_align = 1u32;
-        for v in &adt.variants {
+        for vi in 0..self.hir.adt(id).variants.len() {
             let mut size = 0u32;
             let mut offsets = Vec::new();
-            for f in &v.fields {
-                match self.mty(f.ty) {
+            for fi in 0..self.hir.adt(id).variants[vi].fields.len() {
+                let fty = self.variant_field_ty(ty, vi, fi);
+                match self.mty(fty) {
                     Some(t) => {
                         let (s, a) = (self.program.size_of(t), self.program.align_of(t));
                         size = size.next_multiple_of(a);
@@ -135,47 +420,56 @@ impl Lower<'_> {
         let start = tag_size.next_multiple_of(payload_align);
         let align = payload_align.max(tag_size);
         let mut size = tag_size;
-        let mut fields = vec![LayoutField {
-            name: "tag".into(),
-            offset: 0,
-            ty: DbgTy::Int { bits: 8 * tag_size as u8, signed: false },
-        }];
+        let tag_names = crate::TagNames {
+            name: format!("{}.tag", self.show(ty)),
+            bytes: tag_size as u8,
+            variants: self.hir.adt(id).variants.iter().map(|v| v.name.clone()).collect(),
+        };
+        let tag_id = self.program.tags.len() as u32;
+        self.program.tags.push(tag_names);
+        let fields = vec![LayoutField { name: "variant".into(), offset: 0, ty: DbgTy::Tag(tag_id) }];
         let mut all = Vec::new();
-        for (v, (offsets, vsize)) in adt.variants.iter().zip(per_variant) {
+        let mut dbg_variants = Vec::new();
+        for (vi, (offsets, vsize)) in per_variant.into_iter().enumerate() {
+            let mut vfields = Vec::new();
             if vsize > 0 {
                 size = size.max(start + vsize);
             }
             let offsets: Vec<Option<u32>> = offsets.into_iter().map(|o| o.map(|o| start + o)).collect();
-            for (f, off) in v.fields.iter().zip(&offsets) {
-                if let (Some(off), Some(ty)) = (off, self.dbg_ty(f.ty)) {
-                    fields.push(LayoutField { name: format!("{}.{}", v.name, f.name), offset: *off, ty });
+            for (fi, off) in offsets.iter().enumerate() {
+                let fty = self.variant_field_ty(ty, vi, fi);
+                if let (Some(off), Some(dty)) = (off, self.dbg_ty(fty)) {
+                    let v = &self.hir.adt(id).variants[vi];
+                    vfields.push(LayoutField { name: v.fields[fi].name.clone(), offset: *off, ty: dty });
                 }
             }
+            dbg_variants.push((self.hir.adt(id).variants[vi].name.clone(), vfields));
             all.push(offsets);
         }
         let size = size.next_multiple_of(align);
         let layout = LayoutId(self.program.layouts.len() as u32);
-        let name = self.hir.adt(id).name.clone();
-        self.program.layouts.push(Layout { size, align, name, class: false, fields });
-        let i = id.0 as usize;
-        self.layouts[i] = Some(layout);
-        self.variant_offsets[i] = all;
-        layout
+        let name = self.show(ty);
+        self.program.layouts.push(Layout { size, align, name, class: false, fields, variants: dbg_variants });
+        let a = AdtLayout { layout, offsets: Vec::new(), variants: all };
+        self.adts.insert(ty, a.clone());
+        a
     }
 
     /// Whether a `T?` is a pointer that is null for null: when `T` is a class.
     fn niche(&self, ty: Ty) -> bool {
-        matches!(self.hir.inner(ty), Some(Ty::Adt(id)) if self.hir.adt(id).kind == AdtKind::Class)
+        match self.tys.inner(ty).and_then(|t| self.tys.adt_of(t)) {
+            Some((id, _)) => self.hir.adt(id).kind == AdtKind::Class,
+            None => false,
+        }
     }
 
     /// A `T?` that is not a class reference: a byte that is 1 when there
     /// is a value, then the value.
     fn nullable_layout(&mut self, ty: Ty) -> (LayoutId, u32) {
-        let Ty::Nullable(id) = ty else { unreachable!() };
-        if let Some(l) = self.nullables.get(&id) {
+        if let Some(l) = self.nullables.get(&ty) {
             return *l;
         }
-        let inner = self.hir.inner(ty).unwrap();
+        let inner = self.tys.inner(ty).unwrap();
         let mut fields = vec![LayoutField { name: "some".into(), offset: 0, ty: DbgTy::Bool }];
         let (size, align, off) = match self.mty(inner) {
             Some(t) => {
@@ -189,9 +483,9 @@ impl Lower<'_> {
             None => (1, 1, 1),
         };
         let layout = LayoutId(self.program.layouts.len() as u32);
-        let name = self.hir.show(ty);
-        self.program.layouts.push(Layout { size, align, name, class: false, fields });
-        self.nullables.insert(id, (layout, off));
+        let name = self.show(ty);
+        self.program.layouts.push(Layout { size, align, name, class: false, fields, variants: Vec::new() });
+        self.nullables.insert(ty, (layout, off));
         (layout, off)
     }
 
@@ -204,11 +498,10 @@ impl Lower<'_> {
         }
     }
 
-    fn variant_field(&mut self, adt: hir::AdtId, variant: usize, index: usize) -> Option<(u32, MTy)> {
-        self.layout(adt);
-        let ty = self.hir.adt(adt).variants[variant].fields[index].ty;
-        let off = self.variant_offsets[adt.0 as usize][variant][index]?;
-        Some((off, self.mty(ty)?))
+    fn variant_field(&mut self, ty: Ty, variant: usize, index: usize) -> Option<(u32, MTy)> {
+        let off = self.adt(ty).variants[variant][index]?;
+        let fty = self.variant_field_ty(ty, variant, index);
+        Some((off, self.mty(fty)?))
     }
 
     /// The machine type of a value of `ty`; `None` for types without values.
@@ -228,10 +521,14 @@ impl Lower<'_> {
             },
             Ty::Float(hir::FloatTy::F32) => MTy::F32,
             Ty::Float(hir::FloatTy::F64) => MTy::F64,
-            Ty::Adt(id) => match self.hir.adt(id).kind {
-                AdtKind::Value | AdtKind::Enum => MTy::Agg(self.layout(id)),
+            _ if self.list_elem(ty).is_some() => MTy::Ptr,
+            Ty::Adt(_) | Ty::App(_) => match self.hir.adt(self.tys.adt_of(ty).unwrap().0).kind {
+                AdtKind::Value | AdtKind::Enum => MTy::Agg(self.layout(ty)),
                 AdtKind::Class => MTy::Ptr,
             },
+            Ty::Dyn(_) => MTy::Agg(self.dyn_layout()),
+            Ty::Fn(_) => MTy::Agg(self.fn_layout()),
+            Ty::Param(_) => unreachable!("a type parameter in an instance"),
             Ty::Error => unreachable!("lowering a program with type errors"),
         })
     }
@@ -240,7 +537,7 @@ impl Lower<'_> {
     fn dbg_ty(&mut self, ty: Ty) -> Option<DbgTy> {
         Some(match ty {
             Ty::Unit | Ty::Never | Ty::Error | Ty::Null => return None,
-            Ty::Nullable(_) if self.niche(ty) => return self.dbg_ty(self.hir.inner(ty).unwrap()),
+            Ty::Nullable(_) if self.niche(ty) => return self.dbg_ty(self.tys.inner(ty).unwrap()),
             Ty::Nullable(_) => DbgTy::Value(self.nullable_layout(ty).0),
             Ty::Bool => DbgTy::Bool,
             Ty::Char => DbgTy::Char,
@@ -248,10 +545,14 @@ impl Lower<'_> {
             Ty::Int(t) => DbgTy::Int { bits: t.bits() as u8, signed: t.signed() },
             Ty::Float(hir::FloatTy::F32) => DbgTy::Float { bits: 32 },
             Ty::Float(hir::FloatTy::F64) => DbgTy::Float { bits: 64 },
-            Ty::Adt(id) => match self.hir.adt(id).kind {
-                AdtKind::Value | AdtKind::Enum => DbgTy::Value(self.layout(id)),
-                AdtKind::Class => DbgTy::Class(self.layout(id)),
+            _ if self.list_elem(ty).is_some() => DbgTy::Bytes,
+            Ty::Adt(_) | Ty::App(_) => match self.hir.adt(self.tys.adt_of(ty).unwrap().0).kind {
+                AdtKind::Value | AdtKind::Enum => DbgTy::Value(self.layout(ty)),
+                AdtKind::Class => DbgTy::Class(self.class_layout_id(ty)),
             },
+            Ty::Dyn(_) => DbgTy::Value(self.dyn_layout()),
+            Ty::Fn(_) => DbgTy::Value(self.fn_layout()),
+            Ty::Param(_) => return None,
         })
     }
 
@@ -280,12 +581,21 @@ impl Lower<'_> {
         Num::Int { bits: (self.program.ptr_bytes * 8) as u8, signed: false }
     }
 
-    fn field(&mut self, adt: hir::AdtId, index: usize) -> Option<(u32, MTy)> {
-        self.layout(adt);
-        let ty = self.hir.adt(adt).fields[index].ty;
-        let off = self.offsets[adt.0 as usize][index]?;
-        Some((off, self.mty(ty)?))
+    fn field(&mut self, ty: Ty, index: usize) -> Option<(u32, MTy)> {
+        let off = self.adt(ty).offsets[index]?;
+        let fty = self.field_ty(ty, index);
+        Some((off, self.mty(fty)?))
     }
+}
+
+/// A loop being lowered: where `continue` and `break` go, and the depths
+/// of the ownership scopes they leave.
+#[derive(Debug, Clone, Copy)]
+struct Loop {
+    cont: BlockId,
+    brk: BlockId,
+    temps: usize,
+    scopes: usize,
 }
 
 /// An expression's result.
@@ -306,21 +616,62 @@ struct FnLower<'l, 'a> {
     locals: Vec<Option<LocalId>>,
     /// `self` of a `mut fun` is a pointer to the caller's value.
     self_by_ref: bool,
-    loops: Vec<(BlockId, BlockId)>,
+    loops: Vec<Loop>,
+    /// Temporaries holding references not stored anywhere yet, which the
+    /// statement making them releases (see `rc`).
+    owned: Vec<(Place, Ty)>,
+    /// Where each open temporary scope starts in `owned`.
+    temp_scopes: Vec<usize>,
+    /// The variables owning references, per block.
+    scopes: Vec<Vec<(LocalId, Ty)>>,
     /// Locals made for intermediate results, which nothing else changes.
     temps: HashSet<LocalId>,
     /// The source position of the code being lowered.
     loc: Loc,
+    /// The type arguments of this instance.
+    subst: Vec<(hir::ParamId, Ty)>,
+    /// The type of each expression and local, in this instance.
+    expr_tys: Vec<Ty>,
+    ret_ty: Ty,
+    local_tys: Vec<Ty>,
+    /// The function instance being lowered, or the one whose lambda is.
+    owner: hir::FuncId,
+    targs: Vec<Ty>,
+    /// The parameters of the function or lambda being lowered.
+    params: Vec<hir::LocalId>,
+    /// Per local: it is a `var` a lambda captures, so its local holds the
+    /// address of a heap cell holding the value.
+    cells: Vec<bool>,
+    /// The locals holding cells this function owns.
+    cell_locals: HashSet<LocalId>,
+    /// The failure handlers made so far, by the ownership state they
+    /// release (see `unwind`).
+    handlers: HashMap<String, BlockId>,
+    /// Lowering a handler, whose own code raises nothing.
+    in_handler: bool,
 }
 
 impl<'l, 'a> FnLower<'l, 'a> {
-    fn lower(l: &'l mut Lower<'a>, def: &'a hir::FuncDef, package: &[&str]) -> Function {
+    fn lower(l: &'l mut Lower<'a>, id: hir::FuncId, targs: &[Ty], package: &[&str]) -> Function {
+        let def: &'a hir::FuncDef = l.hir.func(id);
         let body = def.body.as_ref().expect("checked functions have bodies");
         let self_by_ref = matches!(def.kind, FuncKind::Method { adt, mutates: true } if l.hir.adt(adt).kind.is_value());
-        let ret = l.mty(def.ret);
+        let subst: Vec<(hir::ParamId, Ty)> = def.generics.iter().copied().zip(targs.iter().copied()).collect();
+        let expr_tys: Vec<Ty> = body.exprs.iter().map(|e| l.tys.subst(e.ty, &subst)).collect();
+        let local_tys: Vec<Ty> = body.locals.iter().map(|x| l.tys.subst(x.ty, &subst)).collect();
+        let ret_ty = l.tys.subst(def.ret, &subst);
+        let ret = l.mty(ret_ty);
+        let (name, symbol) = if targs.is_empty() {
+            (def.name.clone(), mangle(package, &def.name))
+        } else {
+            let shown: Vec<String> = targs.iter().map(|t| l.show(*t)).collect();
+            let name = format!("{}<{}>", def.name, shown.join(", "));
+            let plain: String = shown.join("_").chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
+            (name, mangle(package, &format!("{}$${plain}", def.name)))
+        };
         let func = Function {
-            name: def.name.clone(),
-            symbol: mangle(package, &def.name),
+            name,
+            symbol,
             locals: Vec::new(),
             params: Vec::new(),
             ret,
@@ -328,6 +679,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             blocks: vec![Block::default()],
             loc: l.loc(def.span),
             vars: Vec::new(),
+            abi: crate::Abi::Dovy,
+            exn: None,
         };
         let mut f = FnLower {
             l,
@@ -337,43 +690,105 @@ impl<'l, 'a> FnLower<'l, 'a> {
             locals: Vec::new(),
             self_by_ref,
             loops: Vec::new(),
+            owned: Vec::new(),
+            temp_scopes: Vec::new(),
+            scopes: vec![Vec::new()],
             temps: HashSet::new(),
             loc: Loc::default(),
+            subst,
+            expr_tys,
+            local_tys,
+            ret_ty,
+            owner: id,
+            targs: targs.to_vec(),
+            params: body.params.clone(),
+            cells: body.locals.iter().map(|x| x.boxed).collect(),
+            cell_locals: HashSet::new(),
+            handlers: HashMap::new(),
+            in_handler: false,
         };
         f.loc = f.func.loc;
-        for (i, local) in body.locals.iter().enumerate() {
-            let ty = if local.is_self && self_by_ref { Some(MTy::Ptr) } else { f.l.mty(local.ty) };
-            let id = ty.map(|t| f.new_local(t));
-            f.locals.push(id);
-            // Compiler temporaries have names such as `<temp>`.
-            if let Some(id) = id
-                && !local.name.starts_with('<')
-                && let Some(dty) = f.l.dbg_ty(local.ty)
-            {
-                f.func.vars.push(Var {
-                    name: local.name.clone(),
-                    local: id,
-                    ty: dty,
-                    param: body.params.contains(&hir::LocalId(i as u32)),
-                    by_ref: local.is_self && self_by_ref,
-                });
-            }
-        }
+        let lambda_of = closure::lambda_of_locals(body);
+        f.make_locals(|i| lambda_of[i].is_none());
         f.func.params = body.params.iter().filter_map(|p| f.locals[p.0 as usize]).collect();
         if let Some(t) = ret {
             let r = f.new_local(t);
             f.func.ret_local = Some(r);
         }
-        if let Some(root) = body.root {
+        if let Some(root) = body.root
+            && is_intrinsic(body, root)
+        {
+            match def.kind {
+                FuncKind::Trait { trait_, .. } if Some(trait_) == f.l.hir.hash_trait => f.hash_intrinsic(),
+                FuncKind::Free if def.name == "sleep" => f.sleep_intrinsic(),
+                FuncKind::Free if def.name == "runCaught" => f.run_caught_intrinsic(),
+                FuncKind::Free if def.name == "raise" => f.raise_intrinsic(),
+                FuncKind::Free if def.name == "readLine" => f.read_line_intrinsic(),
+                FuncKind::Free if let Some(rt) = unwind::runtime_intrinsic(&def.name) => f.call_intrinsic(rt),
+                FuncKind::Method { adt, .. } if Some(adt) == f.l.hir.failure => f.failure_intrinsic(&def.name),
+                _ => f.intrinsic(&def.name),
+            }
+        } else if let Some(root) = body.root {
+            f.start_ownership();
             let v = f.expr(root);
             // The implicit return stops at the end of the body.
             f.loc = f.l.end_loc(f.body.expr(root).span);
             if let Some(r) = f.func.ret_local {
+                let v = f.take(v, f.ret_ty);
                 f.store(Place::local(r, ret.unwrap()), v);
             }
+            f.unwind(0, 0);
             f.term(Terminator::Return);
+            if let FuncKind::Method { adt, .. } = def.kind {
+                f.hold_lock(adt);
+            }
         }
         f.func
+    }
+
+    /// Give a local to each variable of the body `keep` selects. A `var`
+    /// a lambda captures gets a local holding the address of its cell.
+    fn make_locals(&mut self, keep: impl Fn(usize) -> bool) {
+        let body = self.body;
+        for (i, local) in body.locals.iter().enumerate() {
+            if !keep(i) {
+                self.locals.push(None);
+                continue;
+            }
+            let lty = self.local_tys[i];
+            let by_ref = local.is_self && self.self_by_ref;
+            let ty = if by_ref { Some(MTy::Ptr) } else { self.l.mty(lty) };
+            let ty = if self.cells[i] { Some(MTy::Ptr) } else { ty };
+            let id = ty.map(|t| self.new_local(t));
+            self.locals.push(id);
+            // Compiler temporaries have names such as `<temp>`.
+            if let Some(id) = id
+                && !local.name.starts_with('<')
+                && !self.cells[i]
+                && let Some(dty) = self.l.dbg_ty(lty)
+            {
+                self.func.vars.push(Var {
+                    name: local.name.clone(),
+                    local: id,
+                    ty: dty,
+                    param: self.params.contains(&hir::LocalId(i as u32)),
+                    by_ref,
+                });
+            }
+        }
+    }
+
+    /// Where the variable `l` lives: its local, or the cell or caller's
+    /// value its local points to.
+    fn var_place(&mut self, l: hir::LocalId) -> Option<Place> {
+        let local = self.locals[l.0 as usize]?;
+        let i = l.0 as usize;
+        if self.cells[i] || (self.body.local(l).is_self && self.self_by_ref) {
+            let mty = self.l.mty(self.local_tys[i])?;
+            let offset = if self.cells[i] { OBJECT_HEADER } else { 0 };
+            return Some(Place { base: Base::Deref(local), offset, ty: mty });
+        }
+        Some(Place::local(local, self.func.locals[local.0 as usize]))
     }
 
     // ------------------------------------------------------------ building
@@ -400,7 +815,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
 
     fn push(&mut self, s: Stmt) {
         let loc = self.loc;
-        self.func.blocks[self.cur.0 as usize].stmts.push(Statement { kind: s, loc });
+        let unwind = if unwind::may_raise(&s) { self.handler() } else { None };
+        self.func.blocks[self.cur.0 as usize].stmts.push(Statement { kind: s, loc, unwind });
     }
 
     /// End the current block. Code after this goes to a new block that
@@ -418,9 +834,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
     }
 
     fn set_term(&mut self, t: Terminator) {
+        let unwind = if matches!(t, Terminator::Fail { .. } | Terminator::Trap { .. }) { self.handler() } else { None };
         let block = &mut self.func.blocks[self.cur.0 as usize];
         block.term = t;
         block.term_loc = self.loc;
+        block.unwind = unwind;
     }
 
     fn site(&mut self, e: ExprId) -> Site {
@@ -430,7 +848,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
     }
 
     fn ty(&self, e: ExprId) -> Ty {
-        self.body.expr(e).ty
+        self.expr_tys[e.0 as usize]
     }
 
     fn assign(&mut self, dst: Place, rv: Rvalue) {
@@ -486,7 +904,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
     /// Whether evaluating `e` can change a variable or a field.
     fn may_write(&self, e: ExprId) -> bool {
         match &self.body.expr(e).kind {
-            ExprKind::Lit(_) | ExprKind::Local(_) => false,
+            ExprKind::Lit(_) | ExprKind::Local(_) | ExprKind::Lambda { .. } => false,
             ExprKind::Field { base, .. } => self.may_write(*base),
             ExprKind::Unary(_, a) | ExprKind::Lift(a) | ExprKind::NonNull(a) => self.may_write(*a),
             ExprKind::IsNull { value, .. } => self.may_write(*value),
@@ -505,11 +923,33 @@ impl<'l, 'a> FnLower<'l, 'a> {
     /// Evaluate in order. A value read from a variable is copied when a
     /// later expression could change the variable before it is used.
     fn eval_list(&mut self, exprs: &[ExprId]) -> Vec<Val> {
+        self.eval_args(exprs, None)
+    }
+
+    /// Evaluate in order; a reference that a later expression could
+    /// release gets a reference of its own. With `call`, the expressions
+    /// are a call's arguments, borrowed for the call, which could release
+    /// what is in the heap; `Some(true)` pins every reference, for a call
+    /// that can change the caller's variable through `self`.
+    fn eval_args(&mut self, exprs: &[ExprId], call: Option<bool>) -> Vec<Val> {
         let mut out = Vec::with_capacity(exprs.len());
         for (i, &e) in exprs.iter().enumerate() {
             let v = self.expr(e);
             let later_writes = exprs[i + 1..].iter().any(|&x| self.may_write(x));
-            out.push(if later_writes { self.snapshot(v) } else { v });
+            let ty = self.ty(e);
+            let v = if self.l.managed(ty) {
+                let in_heap = matches!(v, Val::Mem(p) | Val::Op(Operand::Copy(p)) if matches!(p.base, Base::Deref(_)));
+                let pin = match call {
+                    Some(all) => all || in_heap,
+                    None => false,
+                };
+                if pin || later_writes { self.pin(v, ty) } else { v }
+            } else if later_writes {
+                self.snapshot(v)
+            } else {
+                v
+            };
+            out.push(v);
         }
         out
     }
@@ -553,19 +993,38 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let ty = self.ty(e);
         match &self.body.expr(e).kind {
             ExprKind::Lit(lit) => self.lit(lit, ty),
+            ExprKind::Field { base, index } if self.l.is_weak(self.ty(*base), *index) => {
+                // A weak reference reads as a strong one, or null.
+                let Some(p) = self.place(e) else { return Val::None };
+                let out = self.temp(MTy::Ptr);
+                self.push(Stmt::Call {
+                    dest: Some(out),
+                    callee: Callee::Runtime(RuntimeFn::WeakLoad),
+                    args: vec![Operand::Copy(p)],
+                });
+                self.own(Val::Op(Operand::Copy(out)), ty)
+            }
             ExprKind::Local(_) | ExprKind::Field { .. } => match self.place(e) {
                 Some(p) if p.ty.is_agg() => Val::Mem(p),
                 Some(p) => Val::Op(Operand::Copy(p)),
                 None => Val::None,
             },
-            ExprKind::Call { func, receiver, args, defaults } => self.call(*func, *receiver, args, defaults, ty),
-            ExprKind::New { adt, fields } => self.new_instance(*adt, fields),
-            ExprKind::Variant { adt, variant, fields } => self.variant(*adt, *variant, fields),
+            ExprKind::Call { func, receiver, args, defaults, targs } => {
+                let targs: Vec<Ty> = targs.iter().map(|t| self.l.tys.subst(*t, &self.subst)).collect();
+                self.call(*func, targs, *receiver, args, defaults, ty)
+            }
+            ExprKind::New { adt, fields } => self.new_instance(*adt, ty, fields),
+            ExprKind::Variant { adt, variant, fields } => self.variant(*adt, ty, *variant, fields),
             ExprKind::Match { scrutinee, arms } => self.match_expr(ty, *scrutinee, arms),
             ExprKind::Lift(x) => {
                 let v = self.expr(*x);
                 self.wrap(v, ty)
             }
+            ExprKind::ToDyn(x) => self.box_dyn(*x, ty),
+            ExprKind::Lambda { captures, .. } => self.make_closure(e, captures, ty),
+            ExprKind::Async(f) => self.start_task(*f, ty),
+            ExprKind::Await(t) => self.await_task(*t, ty),
+            ExprKind::CallValue { callee, args } => self.call_value(*callee, args, ty),
             ExprKind::NonNull(x) => {
                 let v = self.expr(*x);
                 self.payload(v, self.ty(*x))
@@ -590,6 +1049,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 )
             }
             ExprKind::Elvis { value, default } => self.elvis(ty, *value, *default),
+            ExprKind::Try(x) => self.try_expr(*x),
             ExprKind::SafeAccess { base, tmp, access } => self.safe_access(ty, *base, *tmp, *access),
             ExprKind::Builtin(b, args) => self.builtin(e, *b, args),
             ExprKind::Unary(op, a) => self.unary(e, *op, *a),
@@ -601,25 +1061,32 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
             ExprKind::Logic(op, a, b) => self.logic(*op, *a, *b),
             ExprKind::Block { stmts, tail } => {
+                self.open_scope();
                 for s in stmts {
                     self.stmt(s);
                 }
-                match tail {
+                let v = match tail {
                     Some(t) => self.expr(*t),
                     None => Val::None,
-                }
+                };
+                self.close_scope(v, ty)
             }
             ExprKind::If { cond, then, els } => self.if_expr(ty, *cond, *then, *els),
             ExprKind::While { cond, body } => {
                 let (head, body_b, exit) = (self.new_block(), self.new_block(), self.new_block());
                 self.term_to(Terminator::Goto(head), head);
+                self.open_temps();
                 let c = self.expr(*cond);
                 let c = self.op(c, MTy::I8);
+                self.close_temps();
                 self.term_to(Terminator::Branch { cond: c, then: body_b, els: exit }, body_b);
-                self.loops.push((head, exit));
-                self.expr(*body);
-                self.loops.pop();
+                self.loop_body(head, exit, *body);
                 self.term_to(Terminator::Goto(head), exit);
+                Val::None
+            }
+            ExprKind::ListLit(elems) => self.list_lit(elems, ty),
+            ExprKind::ForEach { var, list, body } => {
+                self.for_each(*var, *list, *body);
                 Val::None
             }
             ExprKind::ForRange { var, start, end, inclusive, body } => {
@@ -631,15 +1098,18 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     let v = self.expr(*v);
                     if let Some(r) = self.func.ret_local {
                         let t = self.func.ret.unwrap();
+                        let v = self.take(v, self.ret_ty);
                         self.store(Place::local(r, t), v);
                     }
                 }
+                self.unwind(0, 0);
                 self.term(Terminator::Return);
                 Val::None
             }
             ExprKind::Break | ExprKind::Continue => {
-                let (cont, brk) = *self.loops.last().expect("checked: inside a loop");
-                let target = if matches!(self.body.expr(e).kind, ExprKind::Break) { brk } else { cont };
+                let lp = *self.loops.last().expect("checked: inside a loop");
+                let target = if matches!(self.body.expr(e).kind, ExprKind::Break) { lp.brk } else { lp.cont };
+                self.unwind(lp.temps, lp.scopes);
                 self.term(Terminator::Goto(target));
                 Val::None
             }
@@ -664,6 +1134,15 @@ impl<'l, 'a> FnLower<'l, 'a> {
         }
     }
 
+    /// A loop's body, which `continue` leaves for `cont`.
+    fn loop_body(&mut self, cont: BlockId, brk: BlockId, body: ExprId) {
+        self.loops.push(Loop { cont, brk, temps: self.owned.len(), scopes: self.scopes.len() });
+        self.open_temps();
+        self.expr(body);
+        self.close_temps();
+        self.loops.pop();
+    }
+
     fn lit(&mut self, lit: &hir::Lit, ty: Ty) -> Val {
         let mty = if *lit == hir::Lit::Null { None } else { self.l.mty(ty) };
         Val::Op(Operand::Const(match *lit {
@@ -684,7 +1163,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let ptr = if s.is_empty() {
             self.int(0, MTy::Ptr)
         } else {
-            Operand::Const(Const::Data(self.l.program.add_data(s.as_bytes().to_vec())))
+            // A block header that is never counted, then the bytes.
+            let mut data = crate::IMMORTAL.to_le_bytes().to_vec();
+            data.extend_from_slice(&[0; 8]);
+            data.extend_from_slice(s.as_bytes());
+            Operand::Const(Const::DataAt(self.l.program.add_data(data), OBJECT_HEADER))
         };
         self.assign(t.field(0, MTy::Ptr), Rvalue::Use(ptr));
         let len = self.int(s.len() as i64, MTy::Ptr);
@@ -699,6 +1182,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             callee: Callee::Runtime(RuntimeFn::Concat),
             args: vec![Operand::Addr(out), Operand::Addr(a), Operand::Addr(b)],
         });
+        self.own(Val::Mem(out), Ty::Str);
         out
     }
 
@@ -711,13 +1195,15 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let some = self.some_flag(v, ty);
                 let (yes, no, join) = (self.new_block(), self.new_block(), self.new_block());
                 self.term_to(Terminator::Branch { cond: some, then: yes, els: no }, yes);
-                let inner = self.payload(v, ty);
-                let s = self.show(inner, self.l.hir.inner(ty).unwrap());
-                self.push(Stmt::Copy { dst: out, src: s });
+                self.branch_into(Some(out), Ty::Str, |f| {
+                    let inner = f.payload(v, ty);
+                    let s = f.show(inner, f.l.tys.inner(ty).unwrap());
+                    Val::Mem(s)
+                });
                 self.term_to(Terminator::Goto(join), no);
-                let s = self.str_lit("null");
-                self.push(Stmt::Copy { dst: out, src: s });
+                self.branch_into(Some(out), Ty::Str, |f| Val::Mem(f.str_lit("null")));
                 self.term_to(Terminator::Goto(join), join);
+                self.own(Val::Mem(out), Ty::Str);
                 return out;
             }
             Ty::Int(t) => {
@@ -742,6 +1228,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         };
         let out = self.temp(MTy::Agg(STRING));
         self.push(Stmt::Call { dest: None, callee: Callee::Runtime(rt), args: vec![Operand::Addr(out), value] });
+        self.own(Val::Mem(out), Ty::Str);
         out
     }
 
@@ -749,18 +1236,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
     fn place(&mut self, e: ExprId) -> Option<Place> {
         let ty = self.ty(e);
         match self.body.expr(e).kind {
-            ExprKind::Local(l) => {
-                let local = self.locals[l.0 as usize]?;
-                let def = self.body.local(l);
-                if def.is_self && self.self_by_ref {
-                    let mty = self.l.mty(def.ty)?;
-                    return Some(Place { base: Base::Deref(local), offset: 0, ty: mty });
-                }
-                Some(Place::local(local, self.func.locals[local.0 as usize]))
-            }
+            ExprKind::Local(l) => self.var_place(l),
             ExprKind::Field { base, index } => {
-                let Ty::Adt(adt) = self.ty(base) else { unreachable!() };
-                let (off, mty) = match self.l.field(adt, index) {
+                let bt = self.ty(base);
+                let (adt, _) = self.l.tys.adt_of(bt).unwrap();
+                let (off, mty) = match self.l.field(bt, index) {
                     Some(f) => f,
                     None => {
                         self.expr(base);
@@ -800,12 +1280,24 @@ impl<'l, 'a> FnLower<'l, 'a> {
     fn call(
         &mut self,
         func: hir::FuncId,
+        targs: Vec<Ty>,
         receiver: Option<ExprId>,
         args: &[(usize, ExprId)],
         defaults: &[usize],
         ret_ty: Ty,
     ) -> Val {
+        // A trait member called on a trait type goes through the table.
+        let dyn_slot = match self.l.hir.func(func).kind {
+            FuncKind::Trait { trait_, index } => {
+                let g = self.l.hir.trait_def(trait_).generics.len();
+                self.l.tys.dyn_of(targs[g]).map(|_| index)
+            }
+            _ => None,
+        };
+        let (func, targs) = if dyn_slot.is_some() { (func, targs) } else { self.l.resolve(func, targs) };
+        let mut indirect = None;
         let def = self.l.hir.func(func);
+        let callee_subst: Vec<(hir::ParamId, Ty)> = def.generics.iter().copied().zip(targs.iter().copied()).collect();
         let by_ref = matches!(def.kind, FuncKind::Method { adt, mutates: true } if self.l.hir.adt(adt).kind.is_value());
         let mut operands = Vec::new();
         let mut exprs: Vec<ExprId> = Vec::new();
@@ -818,14 +1310,27 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
         }
         exprs.extend(args.iter().map(|(_, e)| *e));
-        let vals = self.eval_list(&exprs);
+        let vals = self.eval_args(&exprs, Some(by_ref));
         let mut vals = vals.into_iter();
         if let Some(r) = receiver
             && !by_ref
         {
             let v = vals.next().unwrap();
             let mty = self.l.mty(self.ty(r)).unwrap();
-            operands.push(self.arg(v, mty));
+            match dyn_slot {
+                Some(index) => {
+                    let p = self.l.program.ptr_bytes;
+                    let fat = self.mem(v, mty);
+                    let table = self.temp(MTy::Ptr);
+                    self.assign(table, Rvalue::Use(Operand::Copy(fat.field(p, MTy::Ptr))));
+                    let Base::Local(t) = table.base else { unreachable!() };
+                    let slot =
+                        Place { base: Base::Deref(t), offset: p * (VTABLE_HEADER_WORDS + index as u32), ty: MTy::Ptr };
+                    indirect = Some(slot);
+                    operands.push(Operand::Copy(fat.field(0, MTy::Ptr)));
+                }
+                None => operands.push(self.arg(v, mty)),
+            }
         }
         let mut by_param: Vec<Option<Val>> = vec![None; def.params.len()];
         for ((index, _), v) in args.iter().zip(vals) {
@@ -833,39 +1338,106 @@ impl<'l, 'a> FnLower<'l, 'a> {
         }
         for &d in defaults {
             let thunk = def.params[d].default.expect("checked: the parameter has a default");
-            let v = self.call(thunk, None, &[], &[], def.params[d].ty);
+            let pty = self.l.tys.subst(def.params[d].ty, &callee_subst);
+            // A default has the type parameters of its function.
+            let ttargs = targs[..self.l.hir.func(thunk).generics.len()].to_vec();
+            let v = self.call(thunk, ttargs, None, &[], &[], pty);
             by_param[d] = Some(v);
         }
         for (p, v) in def.params.iter().zip(by_param) {
-            if let Some(mty) = self.l.mty(p.ty) {
+            let pty = self.l.tys.subst(p.ty, &callee_subst);
+            if let Some(mty) = self.l.mty(pty) {
                 operands.push(self.arg(v.unwrap_or(Val::None), mty));
             }
         }
         let dest = self.l.mty(ret_ty).map(|t| self.temp(t));
-        self.push(Stmt::Call { dest, callee: Callee::Func(FuncId(func.0)), args: operands });
-        match dest {
-            Some(d) if d.ty.is_agg() => Val::Mem(d),
-            Some(d) => Val::Op(Operand::Copy(d)),
-            None => Val::None,
+        let callee = match indirect {
+            Some(slot) => Callee::Indirect(slot),
+            None => Callee::Func(self.l.func_id(func, targs)),
+        };
+        self.push(Stmt::Call { dest, callee, args: operands });
+        let v = self.result_of(dest);
+        self.own(v, ret_ty)
+    }
+
+    /// Box a value as the trait type `ty`: a class instance is already a
+    /// reference; any other value is copied to the heap.
+    fn box_dyn(&mut self, x: ExprId, ty: Ty) -> Val {
+        let concrete = self.ty(x);
+        let v = self.expr(x);
+        self.box_val(v, concrete, ty)
+    }
+
+    fn box_val(&mut self, v: Val, concrete: Ty, ty: Ty) -> Val {
+        if concrete == ty {
+            return v;
         }
+        let mty = self.l.mty(concrete);
+        let v = self.take(v, concrete);
+        let data = match mty {
+            Some(MTy::Ptr) => self.op(v, MTy::Ptr),
+            Some(m) => {
+                let size = self.int((OBJECT_HEADER + self.l.program.size_of(m)) as i64, MTy::Ptr);
+                let align = self.int(self.l.program.align_of(m).max(8) as i64, MTy::Ptr);
+                let ptr = self.temp(MTy::Ptr);
+                self.push(Stmt::Call {
+                    dest: Some(ptr),
+                    callee: Callee::Runtime(RuntimeFn::Alloc),
+                    args: vec![size, align],
+                });
+                let Base::Local(pl) = ptr.base else { unreachable!() };
+                let obj = Place { base: Base::Deref(pl), offset: 0, ty: MTy::I64 };
+                self.header(obj, concrete);
+                let payload = obj.field(OBJECT_HEADER, m);
+                self.store(payload, v);
+                Operand::Addr(payload)
+            }
+            // A value that takes no space: any address will do.
+            None => self.int(OBJECT_HEADER as i64, MTy::Ptr),
+        };
+        let table = self.l.vtable(concrete, ty);
+        let layout = self.l.dyn_layout();
+        let fat = self.temp(MTy::Agg(layout));
+        self.assign(fat.field(0, MTy::Ptr), Rvalue::Use(data));
+        let p = self.l.program.ptr_bytes;
+        self.assign(fat.field(p, MTy::Ptr), Rvalue::Use(Operand::Const(Const::VTable(table))));
+        self.own(Val::Mem(fat), ty)
+    }
+
+    /// Write the header of a new heap block holding a `ty`: one reference,
+    /// and the function that releases what it holds.
+    fn header(&mut self, obj: Place, ty: Ty) {
+        let shared = self.l.tys.adt_of(ty).is_some_and(|(id, _)| self.l.hir.adt(id).shared);
+        let one = self.int(if shared { 1 | crate::ATOMIC } else { 1 }, MTy::I64);
+        self.assign(obj.field(0, MTy::I64), Rvalue::Use(one));
+        let info = match self.l.type_info(ty) {
+            Some(i) => Operand::Const(Const::TypeInfo(i)),
+            None => self.int(0, MTy::Ptr),
+        };
+        self.assign(obj.field(8, MTy::Ptr), Rvalue::Use(info));
     }
 
     fn arg(&mut self, v: Val, mty: MTy) -> Operand {
         if mty.is_agg() { Operand::Addr(self.mem(v, mty)) } else { self.op(v, mty) }
     }
 
-    fn new_instance(&mut self, adt: hir::AdtId, fields: &[ExprId]) -> Val {
-        let layout = self.l.layout(adt);
+    fn new_instance(&mut self, adt: hir::AdtId, ty: Ty, fields: &[ExprId]) -> Val {
+        if Some(adt) == self.l.hir.list {
+            // `List<T>()`: empty.
+            return Val::Op(self.int(0, MTy::Ptr));
+        }
+        let layout = self.l.layout(ty);
         match self.l.hir.adt(adt).kind {
             AdtKind::Value | AdtKind::Enum => {
                 let t = self.temp(MTy::Agg(layout));
                 for (i, f) in fields.iter().enumerate() {
                     let v = self.expr(*f);
-                    if let Some((off, mty)) = self.l.field(adt, i) {
+                    let v = self.take(v, self.ty(*f));
+                    if let Some((off, mty)) = self.l.field(ty, i) {
                         self.store(t.field(off, mty), v);
                     }
                 }
-                Val::Mem(t)
+                self.own(Val::Mem(t), ty)
             }
             AdtKind::Class => {
                 let l = self.l.program.layout(layout).clone();
@@ -879,25 +1451,86 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 });
                 let Base::Local(pl) = ptr.base else { unreachable!() };
                 let obj = Place { base: Base::Deref(pl), offset: 0, ty: MTy::I64 };
-                let one = self.int(1, MTy::I64);
-                self.assign(obj, Rvalue::Use(one));
-                let null = self.int(0, MTy::Ptr);
-                self.assign(obj.field(8, MTy::Ptr), Rvalue::Use(null));
+                self.header(obj, ty);
+                if self.l.locked(ty) {
+                    for w in 0..crate::MONITOR / 8 {
+                        self.assign(obj.field(OBJECT_HEADER + 8 * w, MTy::I64), Rvalue::Use(self.int(0, MTy::I64)));
+                    }
+                }
                 for (i, f) in fields.iter().enumerate() {
                     let v = self.expr(*f);
-                    if let Some((off, mty)) = self.l.field(adt, i) {
+                    if self.l.is_weak(ty, i) {
+                        let o = self.op(v, MTy::Ptr);
+                        let args = vec![o];
+                        self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::WeakRetain), args });
+                        let off = self.l.field(ty, i).unwrap().0;
+                        self.assign(obj.field(OBJECT_HEADER + off, MTy::Ptr), Rvalue::Use(o));
+                        continue;
+                    }
+                    let v = self.take(v, self.ty(*f));
+                    if let Some((off, mty)) = self.l.field(ty, i) {
                         self.store(obj.field(OBJECT_HEADER + off, mty), v);
                     }
                 }
-                Val::Op(Operand::Copy(ptr))
+                self.own(Val::Op(Operand::Copy(ptr)), ty)
             }
         }
     }
 
     // ------------------------------------------------------------ nullable
 
-    /// 1 when a `T?` holds a value, 0 when it is null.
+    /// `value?`: the value inside, or return the null or the `Err`.
+    fn try_expr(&mut self, x: ExprId) -> Val {
+        let vt = self.ty(x);
+        let v = self.expr(x);
+        let ok = self.some_flag(v, vt);
+        let (fail, cont) = (self.new_block(), self.new_block());
+        self.term_to(Terminator::Branch { cond: ok, then: cont, els: fail }, fail);
+        if let Some(r) = self.func.ret_local {
+            let rt = self.ret_ty;
+            let out = if self.l.tys.inner(vt).is_some() {
+                self.null_of(rt)
+            } else {
+                // Checked: the error types are the same, or the function
+                // returns a trait type the error implements.
+                let err = self.variant_payload(v, vt, 1);
+                let (adt, args) = self.l.tys.adt_of(rt).unwrap();
+                let (want, got) = (args[1], self.l.tys.adt_of(vt).unwrap().1[1]);
+                let err = if self.l.tys.dyn_of(want).is_some() { self.box_val(err, got, want) } else { err };
+                self.make_variant(adt, rt, 1, vec![(0, err)])
+            };
+            let t = self.func.ret.unwrap();
+            let out = self.take(out, rt);
+            self.store(Place::local(r, t), out);
+        }
+        self.unwind(0, 0);
+        self.term_to(Terminator::Return, cont);
+        self.payload(v, vt)
+    }
+
+    /// The only field of variant `variant` of the `Result` `v`.
+    fn variant_payload(&mut self, v: Val, ty: Ty, variant: usize) -> Val {
+        let mty = self.l.mty(ty).unwrap();
+        let p = self.mem(v, mty);
+        match self.l.variant_field(ty, variant, 0) {
+            Some((off, fty)) if fty.is_agg() => Val::Mem(p.field(off, fty)),
+            Some((off, fty)) => Val::Op(Operand::Copy(p.field(off, fty))),
+            None => Val::None,
+        }
+    }
+
+    /// 1 when a `T?` holds a value (or a `Result` is `Ok`), 0 otherwise.
     fn some_flag(&mut self, v: Val, ty: Ty) -> Operand {
+        if self.l.hir.result_of_in(&self.l.tys, ty).is_some() {
+            let (adt, _) = self.l.tys.adt_of(ty).unwrap();
+            let tag = self.l.tag_mty(adt);
+            let mty = self.l.mty(ty).unwrap();
+            let p = self.mem(v, mty);
+            let num = Num::Int { bits: (self.l.program.size_of(tag) * 8) as u8, signed: false };
+            let zero = self.int(0, tag);
+            let site = self.l.program.add_data(Vec::new());
+            return self.compute(MTy::I8, Rvalue::Bin(BinOp::Eq, num, Operand::Copy(p.field(0, tag)), zero, site));
+        }
         if self.l.niche(ty) {
             let p = self.op(v, MTy::Ptr);
             let zero = self.int(0, MTy::Ptr);
@@ -910,12 +1543,15 @@ impl<'l, 'a> FnLower<'l, 'a> {
         Operand::Copy(p.field(0, MTy::I8))
     }
 
-    /// The `T` inside a `T?` that holds one.
+    /// The `T` inside a `T?` that holds one, or a `Result` that is `Ok`.
     fn payload(&mut self, v: Val, ty: Ty) -> Val {
+        if self.l.hir.result_of_in(&self.l.tys, ty).is_some() {
+            return self.variant_payload(v, ty, 0);
+        }
         if self.l.niche(ty) {
             return v;
         }
-        let inner = self.l.hir.inner(ty).unwrap();
+        let inner = self.l.tys.inner(ty).unwrap();
         let Some(imty) = self.l.mty(inner) else { return Val::None };
         let (layout, off) = self.l.nullable_layout(ty);
         let p = self.mem(v, MTy::Agg(layout)).field(off, imty);
@@ -927,7 +1563,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         if self.l.niche(ty) {
             return Some(place);
         }
-        let inner = self.l.hir.inner(ty).unwrap();
+        let inner = self.l.tys.inner(ty).unwrap();
         let imty = self.l.mty(inner)?;
         let (_, off) = self.l.nullable_layout(ty);
         Some(place.field(off, imty))
@@ -942,11 +1578,12 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let t = self.temp(MTy::Agg(layout));
         let one = self.int(1, MTy::I8);
         self.assign(t.field(0, MTy::I8), Rvalue::Use(one));
-        let inner = self.l.hir.inner(ty).unwrap();
+        let inner = self.l.tys.inner(ty).unwrap();
         if let Some(imty) = self.l.mty(inner) {
+            let v = self.take(v, inner);
             self.store(t.field(off, imty), v);
         }
-        Val::Mem(t)
+        self.own(Val::Mem(t), ty)
     }
 
     fn null_of(&mut self, ty: Ty) -> Val {
@@ -975,17 +1612,26 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let some = self.some_flag(v, vt);
         let (yes, no, join) = (self.new_block(), self.new_block(), self.new_block());
         self.term_to(Terminator::Branch { cond: some, then: yes, els: no }, yes);
-        let inner = if ty == vt { v } else { self.payload(v, vt) };
-        if let Some(r) = result {
-            self.store(r, inner);
-        }
+        let inner = match self.l.hir.result_of_in(&self.l.tys, vt) {
+            Some((t, _)) => t,
+            None => self.l.tys.inner(vt).unwrap(),
+        };
+        self.branch_into(result, ty, |f| {
+            if ty == vt {
+                v
+            } else if ty != inner {
+                // `r.ok()`: the payload as a `T?`.
+                let p = f.payload(v, vt);
+                f.wrap(p, ty)
+            } else {
+                f.payload(v, vt)
+            }
+        });
         self.term_to(Terminator::Goto(join), no);
-        let d = self.expr(default);
-        if let Some(r) = result {
-            self.store(r, d);
-        }
+        self.branch_into(result, ty, |f| f.expr(default));
         self.term_to(Terminator::Goto(join), join);
-        self.result_of(result)
+        let v = self.result_of(result);
+        self.own(v, ty)
     }
 
     fn safe_access(&mut self, ty: Ty, base: ExprId, tmp: hir::LocalId, access: ExprId) -> Val {
@@ -995,38 +1641,46 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let some = self.some_flag(v, bt);
         let (yes, no, join) = (self.new_block(), self.new_block(), self.new_block());
         self.term_to(Terminator::Branch { cond: some, then: yes, els: no }, yes);
-        let inner = self.payload(v, bt);
-        if let Some(l) = self.locals[tmp.0 as usize] {
-            let lty = self.func.locals[l.0 as usize];
-            self.store(Place::local(l, lty), inner);
-        }
-        let a = self.expr(access);
-        if let Some(r) = result {
-            let a = if self.ty(access) == ty { a } else { self.wrap(a, ty) };
-            self.store(r, a);
-        }
+        self.branch_into(result, ty, |f| {
+            let inner = f.payload(v, bt);
+            if let Some(l) = f.locals[tmp.0 as usize] {
+                let lty = f.func.locals[l.0 as usize];
+                f.store(Place::local(l, lty), inner);
+            }
+            let a = f.expr(access);
+            if result.is_some() && f.ty(access) != ty { f.wrap(a, ty) } else { a }
+        });
         self.term_to(Terminator::Goto(join), no);
         if let Some(r) = result {
             let n = self.null_of(ty);
             self.store(r, n);
         }
         self.term_to(Terminator::Goto(join), join);
-        self.result_of(result)
+        let v = self.result_of(result);
+        self.own(v, ty)
     }
 
-    fn variant(&mut self, adt: hir::AdtId, variant: usize, fields: &[(usize, ExprId)]) -> Val {
-        let mty = MTy::Agg(self.l.layout(adt));
+    fn variant(&mut self, adt: hir::AdtId, ty: Ty, variant: usize, fields: &[(usize, ExprId)]) -> Val {
+        let exprs: Vec<ExprId> = fields.iter().map(|(_, e)| *e).collect();
+        let vals = self.eval_list(&exprs);
+        let vals = fields.iter().map(|(i, _)| *i).zip(vals).collect();
+        self.make_variant(adt, ty, variant, vals)
+    }
+
+    fn make_variant(&mut self, adt: hir::AdtId, ty: Ty, variant: usize, fields: Vec<(usize, Val)>) -> Val {
+        let mty = MTy::Agg(self.l.layout(ty));
         let t = self.temp(mty);
         let tag = self.l.tag_mty(adt);
         let k = self.int(variant as i64, tag);
         self.assign(t.field(0, tag), Rvalue::Use(k));
-        for (i, f) in fields {
-            let v = self.expr(*f);
-            if let Some((off, fty)) = self.l.variant_field(adt, variant, *i) {
+        for (i, v) in fields {
+            if let Some((off, fty)) = self.l.variant_field(ty, variant, i) {
+                let vty = self.l.variant_field_ty(ty, variant, i);
+                let v = self.take(v, vty);
                 self.store(t.field(off, fty), v);
             }
         }
-        Val::Mem(t)
+        self.own(Val::Mem(t), ty)
     }
 
     // --------------------------------------------------------------- match
@@ -1039,7 +1693,17 @@ impl<'l, 'a> FnLower<'l, 'a> {
             // A guard may change the variable matched; later arms test the
             // value as it was.
             let guard_writes = arms.iter().any(|a| a.guard.is_some_and(|g| self.may_write(g)));
-            let v = if guard_writes { self.snapshot(v) } else { v };
+            // Bindings borrow from the value; an arm that could release it
+            // gets it pinned.
+            let sty = self.ty(s);
+            let v = if self.l.managed(sty) {
+                let writes = guard_writes || arms.iter().any(|a| self.may_write(a.body));
+                if writes { self.pin(v, sty) } else { v }
+            } else if guard_writes {
+                self.snapshot(v)
+            } else {
+                v
+            };
             let p = match v {
                 Val::Mem(p) | Val::Op(Operand::Copy(p)) => Some(p),
                 Val::Op(o) => {
@@ -1060,24 +1724,20 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 self.match_pat(p, place, sty, next);
             }
             if let Some(g) = arm.guard {
+                self.open_temps();
                 let c = self.expr(g);
                 let c = self.op(c, MTy::I8);
+                self.close_temps();
                 let body = self.new_block();
                 self.term_to(Terminator::Branch { cond: c, then: body, els: next }, body);
             }
-            let v = self.expr(arm.body);
-            if let Some(r) = result {
-                self.store(r, v);
-            }
+            self.branch_into(result, ty, |f| f.expr(arm.body));
             self.term_to(Terminator::Goto(join), next);
         }
         // Checked: some arm always matches.
         self.term_to(Terminator::Unreachable, join);
-        match result {
-            Some(r) if r.ty.is_agg() => Val::Mem(r),
-            Some(r) => Val::Op(Operand::Copy(r)),
-            None => Val::None,
-        }
+        let v = self.result_of(result);
+        self.own(v, ty)
     }
 
     /// Continue in a new block if `cond` holds; otherwise go to `fail`.
@@ -1098,9 +1758,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
         match &pat.kind {
             hir::PatKind::Wild => {}
             hir::PatKind::Bind(l) => {
-                if let Some(local) = self.locals[l.0 as usize] {
-                    let lty = self.func.locals[local.0 as usize];
-                    self.store(Place::local(local, lty), value(place));
+                if let Some(p) = self.var_place(*l) {
+                    self.store(p, value(place));
                 }
             }
             hir::PatKind::Lit(lit) => {
@@ -1133,16 +1792,16 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     self.compute(MTy::I8, Rvalue::Bin(BinOp::Eq, num, Operand::Copy(place.field(0, tag)), k, site));
                 self.guard_or(eq, fail);
                 for (i, sub) in fields {
-                    let fty = self.l.hir.adt(adt).variants[variant].fields[*i].ty;
-                    let fp = self.l.variant_field(adt, variant, *i).map(|(off, mty)| place.field(off, mty));
+                    let fty = self.l.variant_field_ty(ty, variant, *i);
+                    let fp = self.l.variant_field(ty, variant, *i).map(|(off, mty)| place.field(off, mty));
                     self.match_pat(*sub, fp, fty, fail);
                 }
             }
-            hir::PatKind::Fields { adt, fields } => {
+            hir::PatKind::Fields { fields, .. } => {
                 let place = place.expect("values that are matched take space");
                 for (i, sub) in fields {
-                    let fty = self.l.hir.adt(*adt).fields[*i].ty;
-                    let fp = self.l.field(*adt, *i).map(|(off, mty)| place.field(off, mty));
+                    let fty = self.l.field_ty(ty, *i);
+                    let fp = self.l.field(ty, *i).map(|(off, mty)| place.field(off, mty));
                     self.match_pat(*sub, fp, fty, fail);
                 }
             }
@@ -1156,7 +1815,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let place = place.expect("nullable values take space");
                 let some = self.some_flag(value(Some(place)), ty);
                 self.guard_or(some, fail);
-                let inner = self.l.hir.inner(ty).unwrap();
+                let inner = self.l.tys.inner(ty).unwrap();
                 let p = self.payload_place(place, ty);
                 self.match_pat(*sub, p, inner, fail);
             }
@@ -1190,6 +1849,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 });
                 Val::None
             }
+            hir::Builtin::WaitUntil => self.wait_until(args[0], args[1]),
             hir::Builtin::Fail => {
                 let v = self.expr(args[0]);
                 let s = self.mem(v, MTy::Agg(STRING));
@@ -1205,9 +1865,13 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let site = self.site(e);
                 match args.get(1) {
                     Some(m) => {
+                        // The failure's handler releases the message; the
+                        // code after the failure never does.
+                        self.open_temps();
                         let v = self.expr(*m);
                         let s = self.mem(v, MTy::Agg(STRING));
                         self.term_to(Terminator::Fail { message: Operand::Addr(s), site }, ok);
+                        self.forget_temps();
                     }
                     None => {
                         let kind = if b == hir::Builtin::Assert { TrapKind::Assertion } else { TrapKind::Requirement };
@@ -1239,6 +1903,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let site = self.site(e);
                 Val::Op(self.compute(MTy::I64, Rvalue::Cast { from, to, value: len, site }))
             }
+            hir::Builtin::Intrinsic => unreachable!("an intrinsic is a whole body"),
             hir::Builtin::CharCount => {
                 let v = self.expr(args[0]);
                 let s = self.mem(v, MTy::Agg(STRING));
@@ -1268,7 +1933,22 @@ impl<'l, 'a> FnLower<'l, 'a> {
     }
 
     fn binary(&mut self, site: Site, op: hir::BinOp, ty: Ty, a: Val, b: Val) -> Val {
-        if let Ty::Adt(adt) = ty
+        let structural = matches!(ty, Ty::Nullable(_))
+            || self.l.list_elem(ty).is_some()
+            || self.l.tys.adt_of(ty).is_some_and(|(adt, _)| {
+                let def = self.l.hir.adt(adt);
+                def.kind == AdtKind::Value || def.variants.iter().any(|v| !v.fields.is_empty())
+            });
+        if structural && matches!(op, hir::BinOp::Eq | hir::BinOp::Ne) {
+            let eq = self.equal(a, b, ty);
+            if op == hir::BinOp::Eq {
+                return Val::Op(eq);
+            }
+            let num = Num::Int { bits: 8, signed: false };
+            let one = self.int(1, MTy::I8);
+            return Val::Op(self.compute(MTy::I8, Rvalue::Bin(BinOp::Xor, num, eq, one, site)));
+        }
+        if let Some((adt, _)) = self.l.tys.adt_of(ty)
             && self.l.hir.adt(adt).kind == AdtKind::Enum
         {
             // Checked: `==` and `!=` on an enum without fields compare tags.
@@ -1383,8 +2063,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             hir::Logic::Or => (short, rhs),
         };
         self.term_to(Terminator::Branch { cond: ca, then, els }, rhs);
-        let vb = self.expr(b);
-        self.store(result, vb);
+        self.branch_into(Some(result), Ty::Bool, |f| f.expr(b));
         self.term_to(Terminator::Goto(join), short);
         let k = self.int(matches!(op, hir::Logic::Or) as i64, MTy::I8);
         self.assign(result, Rvalue::Use(k));
@@ -1398,23 +2077,14 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let result = self.l.mty(ty).map(|t| self.temp(t));
         let (tb, eb, join) = (self.new_block(), self.new_block(), self.new_block());
         self.term_to(Terminator::Branch { cond: c, then: tb, els: eb }, tb);
-        let v = self.expr(then);
-        if let Some(r) = result {
-            self.store(r, v);
-        }
+        self.branch_into(result, ty, |f| f.expr(then));
         self.term_to(Terminator::Goto(join), eb);
         if let Some(e) = els {
-            let v = self.expr(e);
-            if let Some(r) = result {
-                self.store(r, v);
-            }
+            self.branch_into(result, ty, |f| f.expr(e));
         }
         self.term_to(Terminator::Goto(join), join);
-        match result {
-            Some(r) if r.ty.is_agg() => Val::Mem(r),
-            Some(r) => Val::Op(Operand::Copy(r)),
-            None => Val::None,
-        }
+        let v = self.result_of(result);
+        self.own(v, ty)
     }
 
     fn for_range(&mut self, var: hir::LocalId, start: ExprId, end: ExprId, inclusive: bool, body: ExprId) {
@@ -1438,9 +2108,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let cmp = if inclusive { BinOp::Le } else { BinOp::Lt };
         let go = self.compute(MTy::I8, Rvalue::Bin(cmp, num, Operand::Copy(i), Operand::Copy(last), site));
         self.term_to(Terminator::Branch { cond: go, then: body_b, els: exit }, body_b);
-        self.loops.push((latch, exit));
-        self.expr(body);
-        self.loops.pop();
+        self.loop_body(latch, exit, body);
         self.term_to(Terminator::Goto(latch), latch);
         if inclusive {
             // Stop at the last value before stepping, so `..MAX` does not overflow.
@@ -1469,7 +2137,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
         if let Some(e) = first {
             self.loc = self.l.loc(self.body.expr(e).span);
         }
+        self.open_temps();
         self.stmt_inner(s);
+        self.close_temps();
         self.loc = outer;
     }
 
@@ -1480,10 +2150,25 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     Some(e) => self.expr(*e),
                     None => Val::None,
                 };
-                if let Some(l) = self.locals[local.0 as usize] {
+                if self.cells[local.0 as usize] {
+                    let lty = self.local_tys[local.0 as usize];
+                    let v = self.take(v, lty);
+                    self.new_cell(*local, v);
+                } else if let Some(l) = self.locals[local.0 as usize] {
                     let ty = self.func.locals[l.0 as usize];
+                    let lty = self.local_tys[local.0 as usize];
+                    let v = self.take(v, lty);
                     self.store(Place::local(l, ty), v);
+                    self.add_var(l, lty);
                 }
+            }
+            // A task nobody names still belongs to the block.
+            hir::Stmt::Expr(e) if matches!(self.body.expr(*e).kind, ExprKind::Async(_)) => {
+                let v = self.expr(*e);
+                let l = self.new_local(MTy::Ptr);
+                let v = self.take(v, self.ty(*e));
+                self.store(Place::local(l, MTy::Ptr), v);
+                self.add_var(l, self.ty(*e));
             }
             hir::Stmt::Expr(e) => {
                 self.expr(*e);
@@ -1491,8 +2176,14 @@ impl<'l, 'a> FnLower<'l, 'a> {
             hir::Stmt::Assign { target, value } => {
                 let p = self.place(*target);
                 let v = self.expr(*value);
-                if let Some(p) = p {
-                    self.store(p, v);
+                let weak = match self.body.expr(*target).kind {
+                    ExprKind::Field { base, index } => self.l.is_weak(self.ty(base), index),
+                    _ => false,
+                };
+                match p {
+                    Some(p) if weak => self.replace_weak(p, v),
+                    Some(p) => self.replace(p, v, self.ty(*target)),
+                    None => {}
                 }
             }
             hir::Stmt::CompoundAssign { target, op, value } => {
@@ -1502,9 +2193,43 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let v = self.expr(*value);
                 let site = self.site(*value);
                 let r = self.binary(site, *op, self.ty(*target), current, v);
-                self.store(p, r);
+                self.replace(p, r, self.ty(*target));
             }
         }
+    }
+
+    /// Store `v` in a weak field, which takes a weak reference to it.
+    fn replace_weak(&mut self, p: Place, v: Val) {
+        let new = self.op(v, MTy::Ptr);
+        self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::WeakRetain), args: vec![new] });
+        let old = self.temp(MTy::Ptr);
+        self.assign(old, Rvalue::Use(Operand::Copy(p)));
+        self.assign(p, Rvalue::Use(new));
+        let old = Operand::Copy(old);
+        self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::WeakRelease), args: vec![old] });
+    }
+
+    /// Store `v` where a value of `ty` is, releasing that value.
+    fn replace(&mut self, p: Place, v: Val, ty: Ty) {
+        if !self.l.managed(ty) {
+            self.store(p, v);
+            return;
+        }
+        let v = self.take(v, ty);
+        let old = self.temp(p.ty);
+        self.store(old, at(p));
+        self.store(p, v);
+        self.release(at(old), ty);
+    }
+}
+
+/// Whether a body is `intrinsic()`, made by the compiler.
+fn is_intrinsic(body: &hir::Body, e: ExprId) -> bool {
+    match &body.expr(e).kind {
+        ExprKind::Builtin(hir::Builtin::Intrinsic, _) => true,
+        ExprKind::Block { stmts, tail: Some(t) } if stmts.is_empty() => is_intrinsic(body, *t),
+        ExprKind::Return(Some(v)) => is_intrinsic(body, *v),
+        _ => false,
     }
 }
 

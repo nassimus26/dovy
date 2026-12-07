@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // `T?` holds a `T` or null. A null check narrows it to `T`.
-class User(name: String, var nick: String?)
+class User(pub name: String, pub var nick: String?)
 
 value Point(x: Int, y: Int)
 
@@ -12,10 +12,10 @@ fun find(id: Int): User? = if id == 1 then User("ada", null) else null
 
 fun greet(name: String?) {
     if name == null then return
-    print("Hello $name, ${name.count} chars")
+    print("Hello $name, ${name.charCount()} chars")
 }
 
-fun len(s: String?): Int = s?.count ?? 0
+fun len(s: String?): Int = s?.charCount() ?? 0
 
 fun first(a: Int?, b: Int?): Int? = a ?? b
 

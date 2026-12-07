@@ -1,0 +1,31 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Fibers: `async` starts one, `await` waits for its result, `sleep` parks
+// the current fiber so the others run. A task belongs to its block, which
+// waits for it before it ends. Fibers run on several threads, so only the
+// main fiber prints, except at the end, after which nothing else does.
+
+fun slowSquare(x: Int, delay: Duration): Int {
+    sleep(delay)
+    return x * x
+}
+
+fun main() {
+    let a = async { slowSquare(3, 30ms) }
+    let b = async { slowSquare(4, 10ms) }
+    print("started")
+    print(await a + await b)
+    print("both squares ready")
+
+    let name = "fiber"
+    let greeting = async { "hello, " + name }
+    print(await greeting)
+
+    // Not awaited: the block still waits for it.
+    async {
+        sleep(50ms)
+        print("background done")
+    }
+    print("end of main")
+}

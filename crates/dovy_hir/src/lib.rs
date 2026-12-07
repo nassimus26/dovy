@@ -21,7 +21,7 @@ pub mod ty;
 
 use dovy_syntax::Parse;
 pub use dovy_syntax::{TextRange, TextSize};
-pub use ty::{AdtId, FloatTy, IntTy, Ty, TyDisplay, TyId};
+pub use ty::{AdtId, FloatTy, IntTy, ParamId, Ty, TyDisplay, TyId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FuncId(pub u32);
@@ -34,6 +34,9 @@ pub struct ExprId(pub u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PatId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TraitId(pub u32);
 
 /// A problem in the program, pointing into one of the package's files.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,14 +58,288 @@ pub struct Span {
 #[derive(Debug, Default)]
 pub struct Hir {
     pub adts: Vec<AdtDef>,
+    pub traits: Vec<TraitDef>,
     pub funcs: Vec<FuncDef>,
     /// `fun main`.
     pub entry: Option<FuncId>,
-    /// The inner type of each nullable type, by [`TyId`].
-    pub types: Vec<Ty>,
+    /// The types built from other types.
+    pub tys: TyTable,
+    /// The built-in `Result<T, E>`.
+    pub result: Option<AdtId>,
+    /// `List<T>` from the prelude, whose storage the compiler provides.
+    pub list: Option<AdtId>,
+    /// `Map<K, V>` from the prelude, which map literals build.
+    pub map: Option<AdtId>,
+    /// `Set<T>` from the prelude.
+    pub set: Option<AdtId>,
+    /// `Task<T>`, which `async` makes, and `Duration`, which duration
+    /// literals make.
+    pub task: Option<AdtId>,
+    pub duration: Option<AdtId>,
+    /// The prelude's `Failure`, whose instances the runtime makes.
+    pub failure: Option<AdtId>,
+    /// The index of the prelude among the files.
+    pub prelude_file: usize,
+    /// The prelude's `Eq` and `Hash`, which values, enums, strings and
+    /// the other built-in types get generated (chapter 4.8).
+    pub eq_trait: Option<TraitId>,
+    pub hash_trait: Option<TraitId>,
+    /// The type parameters of every generic declaration, by [`ParamId`].
+    pub params: Vec<GenericParam>,
 }
 
+/// The types built from other types, each made once and named by a
+/// [`TyId`]. Ids never change, so a copy of the table taken after checking
+/// (by code generation, which makes instances of generic types) agrees with
+/// the types in the checked program.
+#[derive(Debug, Default, Clone)]
+pub struct TyTable {
+    pub types: Vec<TyData>,
+    ids: std::collections::HashMap<TyData, TyId>,
+}
+
+impl TyTable {
+    fn intern(&mut self, data: TyData) -> TyId {
+        if let Some(id) = self.ids.get(&data) {
+            return *id;
+        }
+        let id = TyId(self.types.len() as u32);
+        self.types.push(data.clone());
+        self.ids.insert(data, id);
+        id
+    }
+
+    /// `T?`, made once per `T`.
+    pub fn nullable(&mut self, inner: Ty) -> Ty {
+        if matches!(inner, Ty::Error | Ty::Never) {
+            return inner;
+        }
+        Ty::Nullable(self.intern(TyData::Nullable(inner)))
+    }
+
+    /// A generic type applied to arguments.
+    pub fn app(&mut self, adt: AdtId, args: Vec<Ty>) -> Ty {
+        if args.is_empty() {
+            return Ty::Adt(adt);
+        }
+        Ty::App(self.intern(TyData::App(adt, args)))
+    }
+
+    /// `T` of `T?`.
+    pub fn inner(&self, ty: Ty) -> Option<Ty> {
+        match ty {
+            Ty::Nullable(id) => match &self.types[id.0 as usize] {
+                TyData::Nullable(t) => Some(*t),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The declared type and its arguments, for a `value`, `class` or
+    /// `enum` type.
+    pub fn adt_of(&self, ty: Ty) -> Option<(AdtId, &[Ty])> {
+        match ty {
+            Ty::Adt(id) => Some((id, &[])),
+            Ty::App(id) => match &self.types[id.0 as usize] {
+                TyData::App(adt, args) => Some((*adt, args)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// A trait used as a type.
+    pub fn dyn_(&mut self, tr: TraitRef) -> Ty {
+        Ty::Dyn(self.intern(TyData::Dyn(tr)))
+    }
+
+    /// The trait of a trait type.
+    pub fn dyn_of(&self, ty: Ty) -> Option<&TraitRef> {
+        match ty {
+            Ty::Dyn(id) => match &self.types[id.0 as usize] {
+                TyData::Dyn(tr) => Some(tr),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// A function type.
+    pub fn fn_(&mut self, params: Vec<Ty>, ret: Ty) -> Ty {
+        Ty::Fn(self.intern(TyData::Fn(params, ret)))
+    }
+
+    /// The parameters and result of a function type.
+    pub fn fn_of(&self, ty: Ty) -> Option<(&[Ty], Ty)> {
+        match ty {
+            Ty::Fn(id) => match &self.types[id.0 as usize] {
+                TyData::Fn(params, ret) => Some((params, *ret)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// `ty` with the parameters in `subst` replaced.
+    pub fn subst(&mut self, ty: Ty, subst: &Subst) -> Ty {
+        if subst.is_empty() {
+            return ty;
+        }
+        match ty {
+            Ty::Param(p) => subst.iter().find(|(q, _)| *q == p).map_or(ty, |(_, t)| *t),
+            Ty::Nullable(_) => {
+                let inner = self.inner(ty).unwrap();
+                let t = self.subst(inner, subst);
+                self.nullable(t)
+            }
+            Ty::App(id) => {
+                let TyData::App(adt, args) = self.types[id.0 as usize].clone() else { unreachable!() };
+                let args = args.into_iter().map(|a| self.subst(a, subst)).collect();
+                self.app(adt, args)
+            }
+            Ty::Dyn(_) => {
+                let tr = self.dyn_of(ty).unwrap().clone();
+                let args = tr.args.iter().map(|a| self.subst(*a, subst)).collect();
+                self.dyn_(TraitRef { trait_: tr.trait_, args })
+            }
+            Ty::Fn(_) => {
+                let (params, ret) = self.fn_of(ty).unwrap();
+                let (params, ret) = (params.to_vec(), ret);
+                let params = params.into_iter().map(|p| self.subst(p, subst)).collect();
+                let ret = self.subst(ret, subst);
+                self.fn_(params, ret)
+            }
+            _ => ty,
+        }
+    }
+
+    /// Whether `ty` mentions a type parameter.
+    pub fn has_params(&self, ty: Ty) -> bool {
+        match ty {
+            Ty::Param(_) => true,
+            Ty::Nullable(_) => self.has_params(self.inner(ty).unwrap()),
+            Ty::App(_) => self.adt_of(ty).unwrap().1.iter().any(|a| self.has_params(*a)),
+            Ty::Dyn(_) => self.dyn_of(ty).unwrap().args.iter().any(|a| self.has_params(*a)),
+            Ty::Fn(_) => {
+                let (params, ret) = self.fn_of(ty).unwrap();
+                params.iter().any(|p| self.has_params(*p)) || self.has_params(ret)
+            }
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TyData {
+    Nullable(Ty),
+    App(AdtId, Vec<Ty>),
+    Dyn(TraitRef),
+    Fn(Vec<Ty>, Ty),
+}
+
+#[derive(Debug)]
+pub struct GenericParam {
+    pub name: String,
+    /// The traits a type standing for it implements: `T: Shape`.
+    pub bounds: Vec<TraitRef>,
+    /// The type it stands for when left out: `E = Error`.
+    pub default: Option<Ty>,
+}
+
+/// A trait with its type arguments: `Shape`, `Repository<User, Int>`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TraitRef {
+    pub trait_: TraitId,
+    pub args: Vec<Ty>,
+}
+
+#[derive(Debug)]
+pub struct TraitDef {
+    pub name: String,
+    pub generics: Vec<ParamId>,
+    /// `Self`: the implementing type, inside the trait.
+    pub self_param: ParamId,
+    pub members: Vec<TraitMember>,
+}
+
+#[derive(Debug)]
+pub struct TraitMember {
+    pub name: String,
+    /// The declaration: without a body when `required`.
+    pub func: FuncId,
+    pub required: bool,
+    /// A property (`get name: String`) rather than a method.
+    pub getter: bool,
+}
+
+/// A type's implementation of a trait.
+#[derive(Debug, Clone)]
+pub struct Impl {
+    pub trait_ref: TraitRef,
+    /// Per member of the trait, the function that implements it for this
+    /// type: its own method, a property made from a field, or the trait's
+    /// default.
+    pub funcs: Vec<FuncId>,
+}
+
+/// The types that stand for type parameters, in an instance.
+pub type Subst = [(ParamId, Ty)];
+
 impl Hir {
+    /// Whether values of `ty` can be used from two fibers at once without
+    /// a data race (chapter 11.5).
+    pub fn shareable(&self, ty: Ty) -> bool {
+        self.shareable_with(&mut self.tys.clone(), ty)
+    }
+
+    /// As `shareable`, for a type in `tys`, a table extended from `self.tys`.
+    pub fn shareable_with(&self, tys: &mut TyTable, ty: Ty) -> bool {
+        self.shareable_in(tys, ty, &mut Vec::new())
+    }
+
+    fn shareable_in(&self, tys: &mut TyTable, ty: Ty, seen: &mut Vec<Ty>) -> bool {
+        match ty {
+            Ty::Nullable(_) => {
+                let inner = tys.inner(ty).unwrap();
+                self.shareable_in(tys, inner, seen)
+            }
+            Ty::Dyn(_) | Ty::Fn(_) => false,
+            Ty::Adt(_) | Ty::App(_) => {
+                if seen.contains(&ty) {
+                    return true;
+                }
+                seen.push(ty);
+                let (id, args) = tys.adt_of(ty).unwrap();
+                let args = args.to_vec();
+                let def = self.adt(id);
+                if Some(id) == self.task {
+                    return false;
+                }
+                match def.kind {
+                    AdtKind::Class => def.shared,
+                    // A value is copied, so it is safe when what it holds is.
+                    _ => {
+                        let subst: Vec<(ParamId, Ty)> =
+                            def.generics.iter().copied().zip(args.iter().copied()).collect();
+                        let fields: Vec<Ty> = def
+                            .fields
+                            .iter()
+                            .chain(def.variants.iter().flat_map(|v| v.fields.iter()))
+                            .map(|f| f.ty)
+                            .collect();
+                        args.iter().all(|a| self.shareable_in(tys, *a, seen))
+                            && fields.into_iter().all(|f| {
+                                let f = tys.subst(f, &subst);
+                                self.shareable_in(tys, f, seen)
+                            })
+                    }
+                }
+            }
+            _ => true,
+        }
+    }
+
     pub fn adt(&self, id: AdtId) -> &AdtDef {
         &self.adts[id.0 as usize]
     }
@@ -71,36 +348,190 @@ impl Hir {
         &self.funcs[id.0 as usize]
     }
 
-    /// `T?`, made once per `T`.
     pub fn nullable(&mut self, inner: Ty) -> Ty {
-        if matches!(inner, Ty::Error | Ty::Never) {
-            return inner;
-        }
-        let id = match self.types.iter().position(|t| *t == inner) {
-            Some(i) => i,
-            None => {
-                self.types.push(inner);
-                self.types.len() - 1
-            }
-        };
-        Ty::Nullable(TyId(id as u32))
+        self.tys.nullable(inner)
     }
 
-    /// `T` of `T?`.
+    pub fn app(&mut self, adt: AdtId, args: Vec<Ty>) -> Ty {
+        self.tys.app(adt, args)
+    }
+
     pub fn inner(&self, ty: Ty) -> Option<Ty> {
-        match ty {
-            Ty::Nullable(id) => Some(self.types[id.0 as usize]),
+        self.tys.inner(ty)
+    }
+
+    pub fn dyn_(&mut self, tr: TraitRef) -> Ty {
+        self.tys.dyn_(tr)
+    }
+
+    pub fn dyn_of(&self, ty: Ty) -> Option<&TraitRef> {
+        self.tys.dyn_of(ty)
+    }
+
+    pub fn fn_(&mut self, params: Vec<Ty>, ret: Ty) -> Ty {
+        self.tys.fn_(params, ret)
+    }
+
+    pub fn fn_of(&self, ty: Ty) -> Option<(&[Ty], Ty)> {
+        self.tys.fn_of(ty)
+    }
+
+    /// `T` and `E` of `Result<T, E>`.
+    pub fn result_of(&self, ty: Ty) -> Option<(Ty, Ty)> {
+        self.result_of_in(&self.tys, ty)
+    }
+
+    /// As [`Hir::result_of`], for a type made in a copy of the table.
+    pub fn result_of_in(&self, tys: &TyTable, ty: Ty) -> Option<(Ty, Ty)> {
+        match tys.adt_of(ty) {
+            Some((adt, args)) if Some(adt) == self.result => Some((args[0], args[1])),
             _ => None,
         }
     }
 
+    pub fn adt_of(&self, ty: Ty) -> Option<(AdtId, &[Ty])> {
+        self.tys.adt_of(ty)
+    }
+
+    pub fn subst(&mut self, ty: Ty, subst: &Subst) -> Ty {
+        self.tys.subst(ty, subst)
+    }
+
+    pub fn has_params(&self, ty: Ty) -> bool {
+        self.tys.has_params(ty)
+    }
+
     /// A type as the programmer writes it.
     pub fn show(&self, ty: Ty) -> String {
+        self.show_with(&self.tys, ty)
+    }
+
+    /// A type built in `tys`, a copy of this program's table that may have
+    /// grown since.
+    pub fn show_with(&self, tys: &TyTable, ty: Ty) -> String {
         match ty {
             Ty::Adt(id) => self.adts[id.0 as usize].name.clone(),
-            Ty::Nullable(id) => format!("{}?", self.show(self.types[id.0 as usize])),
+            Ty::Nullable(_) => {
+                let inner = tys.inner(ty).unwrap();
+                match inner {
+                    Ty::Fn(_) => format!("({})?", self.show_with(tys, inner)),
+                    _ => format!("{}?", self.show_with(tys, inner)),
+                }
+            }
+            Ty::Fn(_) => {
+                let (params, ret) = tys.fn_of(ty).unwrap();
+                let params: Vec<String> = params.iter().map(|p| self.show_with(tys, *p)).collect();
+                format!("({}) -> {}", params.join(", "), self.show_with(tys, ret))
+            }
+            Ty::App(_) => {
+                let (adt, args) = tys.adt_of(ty).unwrap();
+                let args: Vec<String> = args.iter().map(|a| self.show_with(tys, *a)).collect();
+                format!("{}<{}>", self.adts[adt.0 as usize].name, args.join(", "))
+            }
+            Ty::Param(p) => self.params[p.0 as usize].name.clone(),
+            Ty::Dyn(_) => {
+                let tr = tys.dyn_of(ty).unwrap();
+                let name = self.traits[tr.trait_.0 as usize].name.clone();
+                if tr.args.is_empty() {
+                    return format!("any {name}");
+                }
+                let args: Vec<String> = tr.args.iter().map(|a| self.show_with(tys, *a)).collect();
+                format!("any {name}<{}>", args.join(", "))
+            }
             _ => TyDisplay { ty, adt_names: &[] }.to_string(),
         }
+    }
+
+    /// The type of `self` inside a declaration: `Box<T>` inside `Box`.
+    pub fn self_ty(&mut self, adt: AdtId) -> Ty {
+        let args = self.adts[adt.0 as usize].generics.iter().map(|p| Ty::Param(*p)).collect();
+        self.app(adt, args)
+    }
+
+    /// The substitution that instantiates `adt`'s parameters for `ty`.
+    pub fn adt_subst(&self, ty: Ty) -> Vec<(ParamId, Ty)> {
+        match self.adt_of(ty) {
+            Some((adt, args)) => self.adts[adt.0 as usize].generics.iter().copied().zip(args.iter().copied()).collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// Whether `ty` has the generated `Eq` and `Hash`: primitives,
+    /// strings, and values, enums, nullable types and lists made of such
+    /// types; a type parameter bound by `Eq` or `Hash`.
+    pub fn derives_eq(&mut self, ty: Ty) -> bool {
+        self.derives_eq_in(ty, &mut Vec::new())
+    }
+
+    fn derives_eq_in(&mut self, ty: Ty, seen: &mut Vec<Ty>) -> bool {
+        match ty {
+            Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str | Ty::Unit | Ty::Error | Ty::Never => true,
+            Ty::Nullable(_) => self.inner(ty).is_some_and(|t| self.derives_eq_in(t, seen)),
+            Ty::Param(p) => self.params[p.0 as usize]
+                .bounds
+                .iter()
+                .any(|b| Some(b.trait_) == self.eq_trait || Some(b.trait_) == self.hash_trait),
+            Ty::Adt(_) | Ty::App(_) => {
+                if seen.contains(&ty) {
+                    return true;
+                }
+                let Some((id, args)) = self.adt_of(ty) else { return false };
+                let args = args.to_vec();
+                if Some(id) == self.list {
+                    return self.derives_eq_in(args[0], seen);
+                }
+                // Their contents do not depend on insertion order, so the
+                // field-by-field comparison does not apply; they get `Eq`
+                // with user-written implementations.
+                if Some(id) == self.map || Some(id) == self.set {
+                    return false;
+                }
+                let def = self.adt(id);
+                if def.kind == AdtKind::Class {
+                    return false;
+                }
+                seen.push(ty);
+                let subst: Vec<(ParamId, Ty)> = def.generics.iter().copied().zip(args).collect();
+                let fields = def.fields.iter().chain(def.variants.iter().flat_map(|v| v.fields.iter()));
+                let tys: Vec<Ty> = fields.map(|f| f.ty).collect();
+                tys.into_iter().all(|t| {
+                    let t = self.tys.subst(t, &subst);
+                    self.derives_eq_in(t, seen)
+                })
+            }
+            _ => false,
+        }
+    }
+
+    pub fn trait_def(&self, id: TraitId) -> &TraitDef {
+        &self.traits[id.0 as usize]
+    }
+
+    /// The implementation of `trait_` by the declared type of `ty`, with its
+    /// trait arguments for `ty`.
+    pub fn impl_of(&mut self, ty: Ty, trait_: TraitId) -> Option<(Impl, Vec<Ty>)> {
+        let (adt, _) = self.adt_of(ty)?;
+        let imp = self.adts[adt.0 as usize].impls.iter().find(|i| i.trait_ref.trait_ == trait_)?.clone();
+        let s = self.adt_subst(ty);
+        let args = imp.trait_ref.args.iter().map(|a| self.subst(*a, &s)).collect();
+        Some((imp, args))
+    }
+
+    /// The types that the trait member `member` has when `self_ty`
+    /// implements `tr` with the function `imp`: the trait's parameters, its
+    /// `Self`, and the member's own type parameters renamed to `imp`'s.
+    pub fn impl_subst(&self, self_ty: Ty, tr: &TraitRef, member: FuncId, imp: FuncId) -> Vec<(ParamId, Ty)> {
+        let t = &self.traits[tr.trait_.0 as usize];
+        let mut s: Vec<(ParamId, Ty)> = t.generics.iter().copied().zip(tr.args.iter().copied()).collect();
+        s.push((t.self_param, self_ty));
+        let own = &self.funcs[member.0 as usize].generics[t.generics.len() + 1..];
+        let outer = match self.funcs[imp.0 as usize].kind {
+            FuncKind::Method { adt, .. } | FuncKind::Static { adt } => self.adts[adt.0 as usize].generics.len(),
+            _ => 0,
+        };
+        let imp_own = self.funcs[imp.0 as usize].generics.get(outer..).unwrap_or(&[]);
+        s.extend(own.iter().copied().zip(imp_own.iter().map(|p| Ty::Param(*p))));
+        s
     }
 
     pub fn adt_names(&self) -> Vec<String> {
@@ -137,6 +568,12 @@ pub struct AdtDef {
     pub ctor: FuncId,
     /// The variants of an enum, in declaration order; the index is the tag.
     pub variants: Vec<VariantDef>,
+    /// Its type parameters.
+    pub generics: Vec<ParamId>,
+    /// The traits it implements.
+    pub impls: Vec<Impl>,
+    /// A `shared class` (chapter 11.6).
+    pub shared: bool,
 }
 
 #[derive(Debug)]
@@ -154,6 +591,9 @@ pub struct FieldDef {
     /// Assignable: every field of a value (when its binding is `var`), and
     /// `var` fields of a class.
     pub mutable: bool,
+    /// `weak var`: a class reference that does not keep the instance
+    /// alive, and reads as null once it is gone (chapter 10.5).
+    pub weak: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,6 +611,12 @@ pub enum FuncKind {
     Ctor {
         adt: AdtId,
     },
+    /// A member of a trait, called on a type that implements it: `self` is
+    /// of the trait's `Self` type.
+    Trait {
+        trait_: TraitId,
+        index: usize,
+    },
 }
 
 #[derive(Debug)]
@@ -182,6 +628,9 @@ pub struct FuncDef {
     pub ret: Ty,
     pub body: Option<Body>,
     pub span: Span,
+    /// The type parameters in scope: those of its type (for a method, a
+    /// constructor or a default), then its own.
+    pub generics: Vec<ParamId>,
 }
 
 #[derive(Debug)]
@@ -263,6 +712,9 @@ pub struct LocalDef {
     pub mutable: bool,
     /// `self` of a method: refers to the receiver.
     pub is_self: bool,
+    /// A `var` that a lambda captures: it lives in a heap cell shared by
+    /// the scope and the lambdas (chapter 3.7).
+    pub boxed: bool,
 }
 
 #[derive(Debug)]
@@ -353,6 +805,12 @@ pub enum Builtin {
     ByteCount,
     /// `s.count`: the number of characters.
     CharCount,
+    /// `intrinsic()`, the body of a prelude function the compiler
+    /// provides.
+    Intrinsic,
+    /// `waitUntil { condition }` in a method of a `shared class`: the
+    /// arguments are `self` and the condition.
+    WaitUntil,
 }
 
 #[derive(Debug)]
@@ -365,6 +823,23 @@ pub enum InterpPart {
 pub enum ExprKind {
     Lit(Lit),
     Local(LocalId),
+    /// `{ params -> body }`: its own locals are `locals.0..locals.1`; the
+    /// enclosing function's locals it uses are `captures`.
+    Lambda {
+        params: Vec<LocalId>,
+        body: ExprId,
+        captures: Vec<LocalId>,
+        locals: (u32, u32),
+    },
+    /// `async { ... }`: the lambda the new fiber runs; a `Task<T>`.
+    Async(ExprId),
+    /// `await task`.
+    Await(ExprId),
+    /// Calling a value of a function type.
+    CallValue {
+        callee: ExprId,
+        args: Vec<ExprId>,
+    },
     /// A field of a value or class instance.
     Field {
         base: ExprId,
@@ -379,6 +854,8 @@ pub enum ExprKind {
         receiver: Option<ExprId>,
         args: Vec<(usize, ExprId)>,
         defaults: Vec<usize>,
+        /// The types for the function's `generics`, in order.
+        targs: Vec<Ty>,
     },
     /// Inside a constructor: a new instance from all its field values.
     New {
@@ -401,6 +878,9 @@ pub enum ExprKind {
     Builtin(Builtin, Vec<ExprId>),
     /// A `T` used where a `T?` is expected.
     Lift(ExprId),
+    /// A value used where a trait type it implements is expected: boxed,
+    /// with its method table.
+    ToDyn(ExprId),
     /// A `T?` known to hold a `T` here, read as the `T` (after narrowing).
     NonNull(ExprId),
     /// `x == null`, or `x != null` when `negated`.
@@ -408,8 +888,12 @@ pub enum ExprKind {
         value: ExprId,
         negated: bool,
     },
-    /// `value ?? default`: the `T` in `value`, or `default` when it is null.
-    /// When the expression's type is `T?`, `value` is used whole.
+    /// `value?`: the `T` in a `T?` or a `Result<T, E>`; when it is null or
+    /// an `Err`, the function returns null or that `Err`.
+    Try(ExprId),
+    /// `value ?? default`: the `T` in `value` (a `T?`, or the `Ok` of a
+    /// `Result<T, E>`), or `default` when it is null or an `Err`. When the
+    /// expression's type is `T?`, `value` is used whole.
     Elvis {
         value: ExprId,
         default: ExprId,
@@ -440,6 +924,14 @@ pub enum ExprKind {
         cond: ExprId,
         body: ExprId,
     },
+    /// `for x in list`: the list as it was when the loop started.
+    ForEach {
+        var: LocalId,
+        list: ExprId,
+        body: ExprId,
+    },
+    /// `[a, b, c]`: a new `List`.
+    ListLit(Vec<ExprId>),
     /// `for i in start..end` (or `..<`) over integers.
     ForRange {
         var: LocalId,
@@ -476,8 +968,16 @@ pub enum Stmt {
 }
 
 /// Check a package: every file of one directory.
+/// Declarations every package sees, such as the `Error` trait. The
+/// package checker adds it after the package's own files.
+pub const PRELUDE: &str = include_str!("prelude.dovy");
+
+/// Check a package. Its files are followed by the prelude, which has the
+/// index `files.len()` in spans.
 pub fn check_package(files: &[Parse]) -> (Hir, Vec<Diagnostic>) {
-    let mut cx = collect::collect(files);
+    let mut all = files.to_vec();
+    all.push(dovy_syntax::parse(PRELUDE));
+    let mut cx = collect::collect(&all);
     check::check_bodies(&mut cx);
     let mut diags = std::mem::take(&mut cx.diags);
     if cx.hir.entry.is_none() && diags.is_empty() {

@@ -1,0 +1,11 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `orFail` turns the error of a `Result` into a failure with a message.
+
+fun port(text: String): Result<Int, String> = if text == "8080" then Ok(8080) else Err("not a port: $text")
+
+fun main() {
+    print(port("8080").orFail("the default port is valid"))
+    print(port("http").orFail("PORT must be a number"))
+}

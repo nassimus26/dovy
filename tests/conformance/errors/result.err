@@ -1,0 +1,60 @@
+error: `?` on a `Result` in a function returning a nullable type would drop the error
+ --> result.dovy:9:13
+  |
+9 |     let n = parse("x")?
+  |             ^^^^^^^^^^^
+  |
+help: handle the error with `match` or `??`
+error: `?` on a value that may be null cannot say which error to return
+  --> result.dovy:14:13
+   |
+14 |     let n = lookup("k")?
+   |             ^^^^^^^^^^^^
+   |
+help: write `x ?? return Err(...)`
+error: `?` returns the error, a `String`, and this function's errors are `Bool`
+  --> result.dovy:19:13
+   |
+19 |     let n = parse("x")?
+   |             ^^^^^^^^^^^
+   |
+help: handle the error with `match`, or make the error types the same
+error: `?` returns null, and this function returns an `Int`
+  --> result.dovy:24:13
+   |
+24 |     let n = lookup("k")?
+   |             ^^^^^^^^^^^^
+   |
+help: give a default with `??`, or return a nullable type
+error: `?` needs a value that may be null or a `Result`, and an `Int` is neither
+  --> result.dovy:29:13
+   |
+29 |     let m = n?
+   |             ^^
+error: this `Result` is not used, so a failure would go unnoticed
+  --> result.dovy:34:5
+   |
+34 |     parse("1")
+   |     ^^^^^^^^^^
+   |
+help: handle it with `match`, `?` or `??`, or ignore it on purpose with `_ = ...`
+error: cannot tell which type `E` is in this `Result`
+  --> result.dovy:35:13
+   |
+35 |     let r = Ok(1)
+   |             ^^^^^
+   |
+help: write the type, as in `let x: Result<Type, Type> = Ok(...)`
+error: `??` is for values that may be null; a `Result` drops its error only through a word that says so
+  --> result.dovy:36:13
+   |
+36 |     let p = parse("2") ?? 0              // `??` does not drop an error
+   |             ^^^^^^^^^^
+   |
+help: write `parse("2").ok() ?? 0`, `.orElse(...)` or `.orFail("message")`
+error: expected `Int`, found `String`
+  --> result.dovy:37:31
+   |
+37 |     let q = parse("3").orElse("zero")
+   |                               ^^^^^^
+error: could not compile `result`: 9 errors

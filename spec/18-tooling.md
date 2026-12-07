@@ -125,7 +125,7 @@ import sql "migrations/"                     // the schema used to check queries
 
 ## 18.9 Profiling
 
-`dovy profile cpu` samples stacks, attributed to fibers and to source lines, and writes a flame graph. `dovy profile memory` records allocations by site and reports live objects, reference-count traffic and cycle-collector work. `dovy profile tasks` shows how long fibers waited and on what.
+`dovy profile cpu`, `memory`, `locks` and `tasks` run a program under a profiler, or attach to a running one by process id. Every program carries an always-on flight recorder, recordings export to pprof and OTLP, and production recordings feed profile-guided optimization. The full requirements are in [20.9](20-debugging.md#209-profiling).
 
 ## 18.10 Build cache
 
@@ -136,3 +136,7 @@ Compilation results are cached by content hash, per function where possible. The
 - `dovy.lock` records the commit and a content checksum for every dependency; a mismatch, or a version tag moved to another commit, fails the build.
 - Compile-time code cannot reach the network or the file system outside the project ([chapter 13](13-annotations-and-comptime.md)), so building a dependency cannot run arbitrary actions.
 - `dovy audit` reports dependencies with known vulnerabilities, and uses of `unsafe` and foreign code in the dependency tree.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Result carries a value or an error; `?` passes a failure to the caller.
+enum ConfigError {
+    InvalidNumber(text: String)
+    OutOfRange(value: Int)
+}
+
+fun digit(c: Char): Int? = match c {
+    '0'..'9' -> if c == '4' then 4 else 2
+    else -> null
+}
+
+fun parse(text: String): Result<Int, ConfigError> {
+    if text == "" then return Err(InvalidNumber(text))
+    let n = if text == "42" then 42 else 70000
+    if n not in 1..65535 then return Err(OutOfRange(n))
+    Ok(n)
+}
+
+fun doubled(text: String): Result<Int, ConfigError> {
+    let n = parse(text)?
+    Ok(n * 2)
+}
+
+fun firstDigit(a: Char, b: Char): Int? {
+    let x = digit(a)?
+    let y = digit(b)?
+    return x * 10 + y
+}
+
+fun describe(r: Result<Int, ConfigError>): String = match r {
+    Ok(n)                    -> "ok $n"
+    Err(OutOfRange(v))       -> "$v is out of range"
+    Err(InvalidNumber(text)) -> "'$text' is not a number"
+}
+
+fun main() {
+    print(describe(parse("42")))
+    print(describe(parse("")))
+    print(describe(doubled("42")))
+    print(describe(doubled("9")))
+    print(parse("42").orElse(8080))
+    print(parse("x").ok() ?? 8080)
+    print(firstDigit('4', '2') ?? -1)
+    print(firstDigit('4', 'x') ?? -1)
+    print(parse("").ok() == null)
+    _ = parse("1")
+    let ok: Result<String, Int> = Ok("fine")
+    print(ok.orElse("bad"))
+    print(ok.orFail("never printed"))
+}

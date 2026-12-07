@@ -15,6 +15,7 @@
 //! plus a byte offset.
 
 pub mod lower;
+pub mod opt;
 
 use std::fmt;
 
@@ -33,10 +34,51 @@ pub struct LocalId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LayoutId(pub u32);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct VTableId(pub u32);
+
+/// The method table of one type for one trait: a pointer-sized number
+/// that identifies the type, then the address of the function for each
+/// member of the trait, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VTable {
+    pub type_id: u64,
+    /// How far the data's address is from the start of its heap block:
+    /// 0 for a class instance, `OBJECT_HEADER` for a boxed value.
+    pub obj_offset: u32,
+    pub funcs: Vec<FuncId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TypeInfoId(pub u32);
+
+/// What the runtime knows of the type of a heap block, which the block's
+/// header points to: how to release its contents, how to visit the blocks
+/// it references (for the cycle collector), and whether it can be part of
+/// a cycle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeInfo {
+    pub name: String,
+    pub drop: Option<FuncId>,
+    pub trace: Option<FuncId>,
+    pub cyclic: bool,
+}
+
+/// The words before the first method in a method table: the type's
+/// number and the data's offset in its block.
+pub const VTABLE_HEADER_WORDS: u32 = 2;
+
+/// Bit set in the count of a block that is never freed.
+pub const IMMORTAL: u64 = 1 << 63;
+
 /// Bytes before the fields of every class instance: the reference count
 /// (8 bytes) and the type descriptor (8 bytes, a pointer on 64-bit
 /// targets).
 pub const OBJECT_HEADER: u32 = 16;
+
+/// The offsets in a list's block of its length and of its first element.
+pub const LIST_LEN: u32 = 16;
+pub const LIST_ELEMS: u32 = 32;
 
 /// A source file of the program.
 #[derive(Debug, Clone)]
@@ -64,6 +106,10 @@ pub struct Program {
     /// Constant bytes, such as the text of string literals.
     pub data: Vec<Vec<u8>>,
     pub layouts: Vec<Layout>,
+    pub vtables: Vec<VTable>,
+    pub type_infos: Vec<TypeInfo>,
+    /// The enum tags the debug information names.
+    pub tags: Vec<TagNames>,
     /// The function `fun main` lowers to; the backend emits `dovy_entry`,
     /// which the runtime calls, as a call to it.
     pub entry: Option<FuncId>,
@@ -78,6 +124,7 @@ impl Program {
             align: ptr_bytes,
             name: "String".into(),
             class: false,
+            variants: Vec::new(),
             fields: vec![
                 LayoutField { name: "ptr".into(), offset: 0, ty: DbgTy::Bytes },
                 LayoutField {
@@ -87,7 +134,17 @@ impl Program {
                 },
             ],
         };
-        Program { files: Vec::new(), functions: Vec::new(), data: Vec::new(), layouts: vec![s], entry: None, ptr_bytes }
+        Program {
+            files: Vec::new(),
+            functions: Vec::new(),
+            data: Vec::new(),
+            layouts: vec![s],
+            vtables: Vec::new(),
+            type_infos: Vec::new(),
+            tags: Vec::new(),
+            entry: None,
+            ptr_bytes,
+        }
     }
 
     pub fn function(&self, id: FuncId) -> &Function {
@@ -139,6 +196,9 @@ pub struct Layout {
     pub class: bool,
     /// The fields that take space, for debug information.
     pub fields: Vec<LayoutField>,
+    /// For an enum: per variant, its name and fields. The first field
+    /// above is then the tag, which says which variant is stored.
+    pub variants: Vec<(String, Vec<LayoutField>)>,
 }
 
 #[derive(Debug, Clone)]
@@ -168,6 +228,17 @@ pub enum DbgTy {
     Value(LayoutId),
     /// A class instance, a pointer to its object.
     Class(LayoutId),
+    /// The tag of an enum, shown as the name of its variant: an index
+    /// into [`Program::tags`].
+    Tag(u32),
+}
+
+/// The variant names an enum's tag stands for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagNames {
+    pub name: String,
+    pub bytes: u8,
+    pub variants: Vec<String>,
 }
 
 /// A variable of the source, for the debugger.
@@ -242,6 +313,21 @@ pub struct Function {
     pub loc: Loc,
     /// The variables of the source, in order of declaration.
     pub vars: Vec<Var>,
+    pub abi: Abi,
+    /// Where a handler finds the failure it handles (see `Statement`).
+    pub exn: Option<LocalId>,
+}
+
+/// How a function is called.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Abi {
+    /// From Dovy code only: Cranelift's `tail` convention, which failures
+    /// unwind through (the runtime's `unwind`).
+    #[default]
+    Dovy,
+    /// The platform's C convention, for functions the runtime calls: drop,
+    /// trace and retain glue, and the start of a task.
+    C,
 }
 
 impl Function {
@@ -257,6 +343,8 @@ pub struct Block {
     pub stmts: Vec<Statement>,
     pub term: Terminator,
     pub term_loc: Loc,
+    /// The handler of a failure the terminator raises.
+    pub unwind: Option<BlockId>,
 }
 
 /// A statement and the source position it comes from.
@@ -264,6 +352,11 @@ pub struct Block {
 pub struct Statement {
     pub kind: Stmt,
     pub loc: Loc,
+    /// Where a failure raised by this statement (a failing call, a failed
+    /// check) goes first: a block that finds the failure in the function's
+    /// `exn` local, runs cleanups and raises it again. None: the failure
+    /// leaves the function directly.
+    pub unwind: Option<BlockId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -298,6 +391,14 @@ pub enum Const {
     F64(f64),
     /// The address of constant data.
     Data(DataId),
+    /// The address `offset` bytes into constant data.
+    DataAt(DataId, u32),
+    /// The address of a method table.
+    VTable(VTableId),
+    /// The address of a function.
+    FuncAddr(FuncId),
+    /// The address of a type's information, for a block header.
+    TypeInfo(TypeInfoId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -354,6 +455,7 @@ pub enum TrapKind {
     NegativeExponent = 5,
     Requirement = 6,
     Assertion = 7,
+    IndexOutOfRange = 8,
 }
 
 /// Where a check sits in the source, as text such as `src/main.dovy:3`.
@@ -397,6 +499,9 @@ pub enum Stmt {
 pub enum Callee {
     Func(FuncId),
     Runtime(RuntimeFn),
+    /// The function whose address is in the place: its parameters are the
+    /// types of the arguments, its result the type of the destination.
+    Indirect(Place),
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -455,7 +560,72 @@ pub enum RuntimeFn {
     RemF64,
     /// `(a: f32, b: f32) -> f32`
     RemF32,
+    /// Count a reference to a heap block (null does nothing).
+    Retain,
+    /// Give up a reference to a heap block, freeing it with the last one.
+    Release,
+    /// `Retain` on the block of a string's bytes.
+    RetainStr,
+    ReleaseStr,
+    /// `Retain` on the block of a trait value: its data and method table.
+    RetainDyn,
+    ReleaseDyn,
+    /// Make a list's block unique, with room for more elements.
+    ListReserve,
+    /// Combine a hash with the hash of one more part.
+    HashMix,
+    HashStr,
+    HashF64,
+    /// Weak references to class instances (chapter 10.5).
+    WeakRetain,
+    WeakRelease,
+    WeakLoad,
+    /// `(entry, arg) -> fiber`: start a fiber running `entry(arg)`.
+    FiberStart,
+    /// `(fiber)`: park until the fiber has finished.
+    FiberWait,
+    /// `(fiber)`: wait for the fiber, then free it.
+    FiberJoin,
+    /// `(nanos)`: park the current fiber.
+    Sleep,
+    /// `(object)`: take, give back, or wait on the lock of a `shared class`
+    /// instance, which is the first `MONITOR` bytes of its fields.
+    MonitorEnter,
+    MonitorExit,
+    MonitorWait,
+    /// `(failure)`: raise a failure again; does not return.
+    Rethrow,
+    /// `(slot) -> failure`: the failure of a finished task, or null.
+    TaskFailure,
+    /// `(slot)`: release a dropped task's failure; one never awaited ends
+    /// the program.
+    TaskDropFailure,
+    /// `(failure, part, out: *String)`: a failure's message (part 0) or
+    /// stack trace (1).
+    FailureText,
+    /// `checkCancelled()`: fail if the current fiber is cancelled.
+    CheckCancelled,
+    /// `(task, fiber offset)`: cancel a task's fiber (chapter 11.3).
+    TaskCancel,
+    /// `(nanos) -> timer`: cancel the current fiber after `nanos`.
+    TimeoutArm,
+    /// `(timer)`: disarm a timer, forgetting the cancellation it caused.
+    TimeoutDisarm,
+    /// `(failure, timer) -> Bool`: whether the failure is that timer's.
+    IsTimeout,
+    /// `() -> nanos` on a clock that only goes forward.
+    Now,
+    /// `(out: *String) -> Bool`: the next line of the standard input, or
+    /// 0 at its end.
+    ReadLine,
 }
+
+/// The bytes of a `shared class` instance's lock, before its fields.
+pub const MONITOR: u32 = 32;
+
+/// The bit of a block's count word saying that its counts change
+/// atomically: blocks that fibers on other threads may hold.
+pub const ATOMIC: i64 = 1 << 59;
 
 impl RuntimeFn {
     pub fn symbol(self) -> &'static str {
@@ -474,6 +644,37 @@ impl RuntimeFn {
             RuntimeFn::Alloc => "dovy_rt_alloc",
             RuntimeFn::RemF64 => "dovy_rt_rem_f64",
             RuntimeFn::RemF32 => "dovy_rt_rem_f32",
+            RuntimeFn::Retain => "dovy_rt_retain",
+            RuntimeFn::Release => "dovy_rt_release",
+            RuntimeFn::RetainStr => "dovy_rt_retain_str",
+            RuntimeFn::ReleaseStr => "dovy_rt_release_str",
+            RuntimeFn::RetainDyn => "dovy_rt_retain_dyn",
+            RuntimeFn::ReleaseDyn => "dovy_rt_release_dyn",
+            RuntimeFn::ListReserve => "dovy_rt_list_reserve",
+            RuntimeFn::HashMix => "dovy_rt_hash_mix",
+            RuntimeFn::HashStr => "dovy_rt_hash_str",
+            RuntimeFn::HashF64 => "dovy_rt_hash_f64",
+            RuntimeFn::WeakRetain => "dovy_rt_weak_retain",
+            RuntimeFn::WeakRelease => "dovy_rt_weak_release",
+            RuntimeFn::WeakLoad => "dovy_rt_weak_load",
+            RuntimeFn::FiberStart => "dovy_rt_fiber_start",
+            RuntimeFn::FiberWait => "dovy_rt_fiber_wait",
+            RuntimeFn::FiberJoin => "dovy_rt_fiber_join",
+            RuntimeFn::Sleep => "dovy_rt_sleep",
+            RuntimeFn::MonitorEnter => "dovy_rt_monitor_enter",
+            RuntimeFn::MonitorExit => "dovy_rt_monitor_exit",
+            RuntimeFn::MonitorWait => "dovy_rt_monitor_wait",
+            RuntimeFn::Rethrow => "dovy_rt_rethrow",
+            RuntimeFn::TaskFailure => "dovy_rt_task_failure",
+            RuntimeFn::TaskDropFailure => "dovy_rt_task_drop_failure",
+            RuntimeFn::FailureText => "dovy_rt_failure_text",
+            RuntimeFn::CheckCancelled => "dovy_rt_check_cancelled",
+            RuntimeFn::TaskCancel => "dovy_rt_task_cancel",
+            RuntimeFn::TimeoutArm => "dovy_rt_timeout_arm",
+            RuntimeFn::TimeoutDisarm => "dovy_rt_timeout_disarm",
+            RuntimeFn::IsTimeout => "dovy_rt_is_timeout",
+            RuntimeFn::Now => "dovy_rt_now",
+            RuntimeFn::ReadLine => "dovy_rt_read_line",
         }
     }
 
@@ -494,7 +695,43 @@ impl RuntimeFn {
             RuntimeFn::Alloc => (&[Ptr, Ptr], Some(Ptr)),
             RuntimeFn::RemF64 => (&[F64, F64], Some(F64)),
             RuntimeFn::RemF32 => (&[F32, F32], Some(F32)),
+            RuntimeFn::Retain | RuntimeFn::Release | RuntimeFn::RetainStr | RuntimeFn::ReleaseStr => (&[Ptr], None),
+            RuntimeFn::RetainDyn | RuntimeFn::ReleaseDyn => (&[Ptr, Ptr], None),
+            RuntimeFn::ListReserve => (&[Ptr, Ptr, Ptr, Ptr, Ptr], None),
+            RuntimeFn::HashMix => (&[I64, I64], Some(I64)),
+            RuntimeFn::HashStr => (&[Ptr], Some(I64)),
+            RuntimeFn::HashF64 => (&[F64], Some(I64)),
+            RuntimeFn::WeakRetain | RuntimeFn::WeakRelease => (&[Ptr], None),
+            RuntimeFn::WeakLoad => (&[Ptr], Some(Ptr)),
+            RuntimeFn::FiberStart => (&[Ptr, Ptr], Some(Ptr)),
+            RuntimeFn::FiberWait | RuntimeFn::FiberJoin => (&[Ptr], None),
+            RuntimeFn::Sleep => (&[I64], None),
+            RuntimeFn::MonitorEnter | RuntimeFn::MonitorExit | RuntimeFn::MonitorWait => (&[Ptr], None),
+            RuntimeFn::Rethrow | RuntimeFn::TaskDropFailure => (&[Ptr], None),
+            RuntimeFn::TaskFailure => (&[Ptr], Some(Ptr)),
+            RuntimeFn::FailureText => (&[Ptr, I32, Ptr], None),
+            RuntimeFn::CheckCancelled => (&[], None),
+            RuntimeFn::TaskCancel => (&[Ptr, Ptr], None),
+            RuntimeFn::TimeoutArm => (&[I64], Some(I64)),
+            RuntimeFn::TimeoutDisarm => (&[I64], None),
+            RuntimeFn::IsTimeout => (&[Ptr, I64], Some(I8)),
+            RuntimeFn::Now => (&[], Some(I64)),
+            RuntimeFn::ReadLine => (&[Ptr], Some(I8)),
         }
+    }
+
+    /// Whether it may raise a failure: `Rethrow`, and the functions that
+    /// park, which fail when the fiber is cancelled (chapter 11.4). Such
+    /// functions take the `tail` convention, like Dovy code.
+    pub fn raises(self) -> bool {
+        matches!(
+            self,
+            RuntimeFn::Rethrow
+                | RuntimeFn::Sleep
+                | RuntimeFn::FiberWait
+                | RuntimeFn::MonitorWait
+                | RuntimeFn::CheckCancelled
+        )
     }
 }
 
@@ -537,6 +774,10 @@ impl fmt::Display for Operand {
             Operand::Const(Const::F32(v)) => write!(f, "{v}f32"),
             Operand::Const(Const::F64(v)) => write!(f, "{v}f64"),
             Operand::Const(Const::Data(d)) => write!(f, "&d{}", d.0),
+            Operand::Const(Const::DataAt(d, o)) => write!(f, "&d{}+{o}", d.0),
+            Operand::Const(Const::VTable(v)) => write!(f, "&vtable{}", v.0),
+            Operand::Const(Const::FuncAddr(id)) => write!(f, "&f{}", id.0),
+            Operand::Const(Const::TypeInfo(id)) => write!(f, "&typeinfo{}", id.0),
         }
     }
 }
@@ -571,6 +812,7 @@ impl fmt::Display for Program {
                             let callee = match callee {
                                 Callee::Func(id) => format!("f{}", id.0),
                                 Callee::Runtime(rt) => rt.symbol().to_string(),
+                                Callee::Indirect(p) => format!("*{p}"),
                             };
                             let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
                             match dest {

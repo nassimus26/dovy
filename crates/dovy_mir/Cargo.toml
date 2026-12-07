@@ -11,3 +11,6 @@ rust-version.workspace = true
 
 [dependencies]
 dovy_hir.workspace = true
+
+[dev-dependencies]
+dovy_syntax.workspace = true

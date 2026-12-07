@@ -36,7 +36,7 @@ value Complex(re: f64, im: f64) : Add, Sub, Mul, Div, Neg {
     fun add(o: Complex) = Complex(re + o.re, im + o.im)
     fun mul(o: Complex) = Complex(re * o.re - im * o.im, re * o.im + im * o.re)
     // ...
-    get abs = sqrt(re ** 2 + im ** 2)
+    pub get abs = sqrt(re ** 2 + im ** 2)
 }
 
 let z = (a + b) * c / -d
@@ -94,7 +94,7 @@ An index list in brackets is passed to `Index.get` as a tuple. Each element may 
 | `Tensor<T>` | `tensor` | N-dimensional arrays; 14.7 |
 
 - `math` provides the usual functions (`sqrt`, `exp`, `log`, trigonometry, `gamma`, `erf`), constants (`PI`, `E`, `TAU`) and their Unicode aliases (`π`, `τ`).
-- `Float` follows IEEE 754. `==` on floats is the IEEE comparison, so `NaN` is not equal to itself; `x.isNaN` tests for it. `Eq` and `Hash` for floats, used by maps, sets and generic code, compare bit patterns after normalizing `-0.0` to `0.0` and every `NaN` to one value; `Ord` is the IEEE 754 total order. The details are in [25.9](25-semantics.md).
+- `Float` follows IEEE 754. `NaN` is not equal to itself; `x.isNaN` tests for it. The comparison operators follow IEEE 754 in direct and in generic code alike, and sorting uses the IEEE total order, so a list with NaNs still sorts; the full rules are in [25.9](25-semantics.md#259-floating-point).
 - Generic numeric code is written against the `Number`, `Integer` and `Real` traits: `fun mean<T: Real>(xs: List<T>): T`.
 
 ## 14.5 Fast loops
@@ -179,3 +179,7 @@ Both are part of 1.0.
 - **Automatic differentiation.** `@Differentiable` on a function makes the compiler generate its derivative as a source transformation, optimized with the rest of the code. `grad`, `valueAndGrad`, `vjp` and `jvp` are in `math.diff`, and the `ml` package provides layers, optimizers and training on top. See [27.8](27-performance.md#278-automatic-differentiation).
 
 PyTorch and other frameworks remain usable through 14.6, for existing models and checkpoints; they are not required to train or serve a model.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

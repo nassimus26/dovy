@@ -1,0 +1,3 @@
+failure: cannot parse abcdef
+  at parse             task_failure.dovy:9
+  at main.<lambda:16>  task_failure.dovy:16

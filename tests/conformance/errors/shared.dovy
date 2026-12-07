@@ -1,0 +1,20 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+class Plain(pub var n: Int = 0)
+
+shared value Point(x: Int, y: Int)
+
+shared class Holder(plain: Plain) {
+    pub var count = 0
+    let names: List<String> = []
+}
+
+fun wait() {
+    waitUntil { true }
+}
+
+fun main() {
+    let p = Plain()
+    let t = async { p.n }
+}

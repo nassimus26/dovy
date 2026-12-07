@@ -722,7 +722,8 @@ fn lambda_has_params(p: &Parser<'_>) -> bool {
             return false;
         }
         match k {
-            ARROW if depth == 0 => return pos > start + 1,
+            // `{ -> body }` is a lambda without parameters.
+            ARROW if depth == 0 => return true,
             L_PAREN | L_BRACK | LT => depth += 1,
             R_PAREN | R_BRACK | GT => depth -= 1,
             IDENT | COMMA | COLON | QUESTION | DOT | DOT3 | MINUS | IS_KW | INT_NUMBER | FLOAT_NUMBER | CHAR

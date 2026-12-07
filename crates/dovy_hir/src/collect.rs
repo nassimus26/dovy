@@ -3,18 +3,19 @@
 
 //! The first pass: every declaration of the package and its signature.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use dovy_syntax::SyntaxKind::{self, *};
 use dovy_syntax::ast::{AstNode, FunDecl};
 use dovy_syntax::{NodeOrToken, Parse, SyntaxNode, SyntaxToken, TextRange};
 
 use crate::{
-    AdtDef, AdtId, AdtKind, Diagnostic, FieldDef, FuncDef, FuncId, FuncKind, Hir, Param, Span, Ty, VariantDef,
+    AdtDef, AdtId, AdtKind, Diagnostic, FieldDef, FuncDef, FuncId, FuncKind, GenericParam, Hir, Impl, Param, ParamId,
+    Span, TraitDef, TraitId, TraitMember, TraitRef, Ty, VariantDef,
 };
 
 /// Said when a feature parses but is not compiled yet.
-pub(crate) const NOT_YET: &str = "this build compiles primitives, strings, functions, values, classes, enums, `match` and nullable types; the rest of the language arrives in the next steps of the roadmap";
+pub(crate) const NOT_YET: &str = "this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits and lambdas; the rest of the language arrives in the next steps of the roadmap";
 
 /// A name at the top level of the package.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +24,9 @@ pub(crate) enum Item {
     Adt(AdtId),
     /// A `const`: a function without parameters, called where it is used.
     Const(FuncId),
+    /// A variant usable by its name alone everywhere: `Ok` and `Err`.
+    Variant(AdtId, usize),
+    Trait(TraitId),
 }
 
 /// A name inside a type.
@@ -58,6 +62,12 @@ pub(crate) enum Source {
         file: usize,
         expr: SyntaxNode,
     },
+    /// A property made from a field, implementing a trait's property.
+    FieldGetter {
+        file: usize,
+        adt: AdtId,
+        index: usize,
+    },
 }
 
 /// Whether a function's result type is known yet.
@@ -82,14 +92,54 @@ pub(crate) struct Cx {
     pub diags: Vec<Diagnostic>,
     pub items: HashMap<String, Item>,
     pub members: Vec<HashMap<String, Member>>,
+    /// Per type, its members that are restricted ([`Vis::Private`],
+    /// [`Vis::Protected`] or [`Vis::PubRead`]). Members absent are as
+    /// visible as their type.
+    pub member_vis: Vec<HashMap<String, Vis>>,
+    /// Top-level declarations without a modifier, with their file.
+    pub private_items: HashMap<String, usize>,
+    /// Types declared `pub(read)`: only the type itself constructs them or
+    /// changes their fields.
+    pub read_only: std::collections::HashSet<AdtId>,
+    /// The type being resolved follows `any`, so a trait name is allowed.
+    after_any: bool,
     pub sources: Vec<Source>,
     pub ret_state: Vec<RetState>,
     pub checked: Vec<Progress>,
+    /// The type parameters whose names are in scope.
+    pub scope: Vec<ParamId>,
+    /// Bounds written on type parameters, resolved once every trait and
+    /// type is known: the parameter, its file, the `BOUND` node and the
+    /// type parameters in scope there.
+    pending_bounds: Vec<(ParamId, usize, SyntaxNode, Vec<ParamId>)>,
+    /// Traits used as types, with where: checked once members are known.
+    pending_dyn: Vec<(TraitId, usize, TextRange)>,
 }
 
 impl Cx {
     pub fn error(&mut self, file: usize, range: TextRange, message: impl Into<String>, help: Option<String>) {
         self.diags.push(Diagnostic { file, range, message: message.into(), help });
+    }
+
+    /// A top-level declaration named in `file`, reporting it when it is
+    /// private to another file.
+    pub fn item(&mut self, file: usize, name: &str, range: TextRange) -> Option<Item> {
+        let item = self.items.get(name).copied()?;
+        let owner = match item {
+            Item::Variant(adt, _) => self.hir.adts[adt.0 as usize].name.clone(),
+            _ => name.to_string(),
+        };
+        if let Some(&f) = self.private_items.get(&owner)
+            && f != file
+        {
+            self.error(
+                file,
+                range,
+                format!("`{owner}` is private to the file that declares it"),
+                Some("mark it `internal` to use it in the whole package, or `pub` to export it".to_string()),
+            );
+        }
+        Some(item)
     }
 
     pub fn not_yet(&mut self, file: usize, range: TextRange, what: &str) {
@@ -118,23 +168,79 @@ impl Cx {
                     .find(|n| n.kind() == PATH)
                     .map(|p| p.children().filter(|n| n.kind() == NAME_REF).collect())
                     .unwrap_or_default();
-                if node.children().any(|n| n.kind() == TYPE_ARGS) {
-                    self.not_yet(file, node.text_range(), "a generic type");
-                    return Ty::Error;
-                }
+                let targs = type_args(node);
                 if names.len() != 1 {
                     self.not_yet(file, node.text_range(), "a qualified type name");
                     return Ty::Error;
                 }
                 let name = names[0].text().to_string();
+                let plain = |cx: &mut Cx, ty: Ty| {
+                    if targs.is_some() {
+                        let t = cx.show(ty);
+                        cx.error(file, node.text_range(), format!("`{t}` takes no type arguments"), None);
+                    }
+                    ty
+                };
+                if let Some(p) = self.scope.iter().rev().find(|p| self.hir.params[p.0 as usize].name == name) {
+                    return plain(self, Ty::Param(*p));
+                }
                 if name == "Self" {
-                    return self.self_type(file, node, self_adt);
+                    let t = self.self_type(file, node, self_adt);
+                    return plain(self, t);
                 }
                 if let Some(ty) = Ty::primitive(&name) {
-                    return ty;
+                    return plain(self, ty);
                 }
-                match self.items.get(&name) {
-                    Some(Item::Adt(id)) => Ty::Adt(*id),
+                match self.item(file, &name, node.text_range()).as_ref() {
+                    Some(Item::Adt(id)) => {
+                        let id = *id;
+                        let generics = self.hir.adts[id.0 as usize].generics.clone();
+                        let want = generics.len();
+                        let required =
+                            generics.iter().take_while(|p| self.hir.params[p.0 as usize].default.is_none()).count();
+                        let given = targs.unwrap_or_default();
+                        if given.len() < required || given.len() > want {
+                            let s = if want == 1 { "" } else { "s" };
+                            let want = if required < want { format!("{required} or {want}") } else { want.to_string() };
+                            self.error(
+                                file,
+                                node.text_range(),
+                                format!(
+                                    "`{name}` takes {want} type argument{s}, and {} {} given",
+                                    given.len(),
+                                    if given.len() == 1 { "is" } else { "are" }
+                                ),
+                                (required > 0 && given.is_empty()).then(|| {
+                                    let ps: Vec<String> = self.hir.adts[id.0 as usize]
+                                        .generics
+                                        .iter()
+                                        .map(|p| self.hir.params[p.0 as usize].name.clone())
+                                        .collect();
+                                    format!("write them: `{name}<{}>`", ps.join(", "))
+                                }),
+                            );
+                            return Ty::Error;
+                        }
+                        let mut args: Vec<Ty> = given.iter().map(|t| self.resolve_type(file, t, self_adt)).collect();
+                        if args.contains(&Ty::Error) {
+                            return Ty::Error;
+                        }
+                        for p in &generics[args.len()..] {
+                            args.push(self.hir.params[p.0 as usize].default.expect("checked: it has a default"));
+                        }
+                        self.hir.app(id, args)
+                    }
+                    Some(Item::Trait(_)) => {
+                        if !std::mem::take(&mut self.after_any) {
+                            self.error(
+                                file,
+                                node.text_range(),
+                                format!("`{name}` is a trait; a value of any type implementing it is `any {name}`"),
+                                Some(format!("write `any {}`, or use `{name}` as a bound: `<T: {name}>`", node.text())),
+                            );
+                        }
+                        self.dyn_type(file, node, self_adt)
+                    }
                     Some(_) => {
                         self.error(file, node.text_range(), format!("`{name}` is not a type"), None);
                         Ty::Error
@@ -147,6 +253,31 @@ impl Cx {
                 }
             }
             SELF_TYPE => self.self_type(file, node, self_adt),
+            DYN_TYPE => {
+                self.not_yet(file, node.text_range(), "the `dyn` type");
+                Ty::Error
+            }
+            ANY_TYPE => {
+                let Some(inner) = child(node, PATH_TYPE) else { return Ty::Error };
+                self.after_any = true;
+                let t = self.resolve_type(file, &inner, self_adt);
+                self.after_any = false;
+                if t != Ty::Error && self.hir.dyn_of(t).is_none() {
+                    let shown = self.show(t);
+                    self.error(
+                        file,
+                        node.text_range(),
+                        format!("`any` is written before a trait, and `{shown}` is not one"),
+                        None,
+                    );
+                    return Ty::Error;
+                }
+                t
+            }
+            SOME_TYPE => {
+                self.not_yet(file, node.text_range(), "a `some` type");
+                Ty::Error
+            }
             NULLABLE_TYPE => match node.children().find(|n| is_type_node(n.kind())) {
                 Some(inner) => {
                     let t = self.resolve_type(file, &inner, self_adt);
@@ -160,8 +291,14 @@ impl Cx {
                 Ty::Error
             }
             FUN_TYPE => {
-                self.not_yet(file, node.text_range(), "a function type");
-                Ty::Error
+                let tys: Vec<SyntaxNode> = node.children().filter(|n| is_type_node(n.kind())).collect();
+                let Some((ret, params)) = tys.split_last() else { return Ty::Error };
+                let params: Vec<Ty> = params.iter().map(|t| self.resolve_type(file, t, self_adt)).collect();
+                let ret = self.resolve_type(file, ret, self_adt);
+                if params.contains(&Ty::Error) || ret == Ty::Error {
+                    return Ty::Error;
+                }
+                self.hir.fn_(params, ret)
             }
             _ => {
                 self.not_yet(file, node.text_range(), "this kind of type");
@@ -170,14 +307,134 @@ impl Cx {
         }
     }
 
+    /// A trait used as a type. Whether the trait can be one is checked once
+    /// its members are known.
+    fn dyn_type(&mut self, file: usize, node: &SyntaxNode, self_adt: Option<AdtId>) -> Ty {
+        match self.resolve_trait_ref(file, node, self_adt) {
+            Some(tr) => {
+                self.pending_dyn.push((tr.trait_, file, node.text_range()));
+                self.hir.dyn_(tr)
+            }
+            None => Ty::Error,
+        }
+    }
+
+    /// A trait whose members all work through a method table can be used
+    /// as a type (chapter 5.8): none takes or gives `Self` other than as
+    /// the receiver, and none has type parameters of its own.
+    pub fn check_dyn(&mut self) {
+        for (t, file, range) in std::mem::take(&mut self.pending_dyn) {
+            let def = &self.hir.traits[t.0 as usize];
+            let (name, self_param, outer) = (def.name.clone(), def.self_param, def.generics.len() + 1);
+            let problem = def.members.iter().find_map(|m| {
+                let f = &self.hir.funcs[m.func.0 as usize];
+                if f.generics.len() > outer {
+                    return Some(format!("its member `{}` has type parameters of its own", m.name));
+                }
+                let mentions = |ty: Ty| self.mentions(ty, self_param);
+                (f.params.iter().any(|p| mentions(p.ty)) || mentions(f.ret))
+                    .then(|| format!("its member `{}` takes or gives `Self`", m.name))
+            });
+            if let Some(why) = problem {
+                self.error(
+                    file,
+                    range,
+                    format!("`{name}` cannot be used as a type: {why}"),
+                    Some(format!("an `any {name}` value does not know its type; use a type parameter: `<T: {name}>`")),
+                );
+            }
+        }
+    }
+
+    fn mentions(&self, ty: Ty, p: ParamId) -> bool {
+        match ty {
+            Ty::Param(q) => q == p,
+            Ty::Nullable(_) => self.mentions(self.hir.inner(ty).unwrap(), p),
+            Ty::App(_) => self.hir.adt_of(ty).unwrap().1.iter().any(|a| self.mentions(*a, p)),
+            Ty::Dyn(_) => self.hir.dyn_of(ty).unwrap().args.iter().any(|a| self.mentions(*a, p)),
+            _ => false,
+        }
+    }
+
     fn self_type(&mut self, file: usize, node: &SyntaxNode, self_adt: Option<AdtId>) -> Ty {
+        // Inside a trait, `Self` is a type parameter of that name.
+        if let Some(p) = self.scope.iter().rev().find(|p| self.hir.params[p.0 as usize].name == "Self") {
+            return Ty::Param(*p);
+        }
         match self_adt {
-            Some(id) => Ty::Adt(id),
+            Some(id) => self.hir.self_ty(id),
             None => {
                 self.error(file, node.text_range(), "`Self` means the enclosing type, and there is none here", None);
                 Ty::Error
             }
         }
+    }
+
+    /// Resolve a trait named with its type arguments: `Shape`,
+    /// `Repository<User, Int>`. `None` after reporting a problem.
+    pub fn resolve_trait_ref(&mut self, file: usize, node: &SyntaxNode, self_adt: Option<AdtId>) -> Option<TraitRef> {
+        let range = node.text_range();
+        let names: Vec<SyntaxNode> = match node.kind() {
+            PATH_TYPE => child(node, PATH).map(|p| p.children().filter(|n| n.kind() == NAME_REF).collect()),
+            _ => None,
+        }
+        .unwrap_or_default();
+        if names.len() != 1 {
+            self.error(file, range, "expected the name of a trait", None);
+            return None;
+        }
+        let name = names[0].text().to_string();
+        let id = match self.item(file, &name, range) {
+            Some(Item::Trait(id)) => id,
+            Some(Item::Adt(_)) => {
+                let kind = self.hir.adts.iter().find(|a| a.name == name).map(|a| a.kind);
+                if kind == Some(AdtKind::Class) {
+                    self.not_yet(file, range, "inheriting from a class");
+                } else {
+                    self.error(
+                        file,
+                        range,
+                        format!("`{name}` is a type, not a trait"),
+                        Some("only a trait can be implemented; reuse a type's code by holding one".into()),
+                    );
+                }
+                return None;
+            }
+            Some(_) => {
+                self.error(file, range, format!("`{name}` is not a trait"), None);
+                return None;
+            }
+            None if self.scope.iter().any(|p| self.hir.params[p.0 as usize].name == name)
+                || Ty::primitive(&name).is_some() =>
+            {
+                self.error(file, range, format!("`{name}` is not a trait"), None);
+                return None;
+            }
+            None => {
+                let traits = self.items.iter().filter(|(_, i)| matches!(i, Item::Trait(_))).map(|(n, _)| n.as_str());
+                let help = crate::check::closest(&name, traits).map(|s| format!("did you mean `{s}`?"));
+                self.error(file, range, format!("unknown trait `{name}`"), help);
+                return None;
+            }
+        };
+        let want = self.hir.traits[id.0 as usize].generics.len();
+        let given = type_args(node).unwrap_or_default();
+        if given.len() != want {
+            let s = if want == 1 { "" } else { "s" };
+            let verb = if given.len() == 1 { "is" } else { "are" };
+            self.error(
+                file,
+                range,
+                format!("`{name}` takes {want} type argument{s}, and {} {verb} given", given.len()),
+                None,
+            );
+            return None;
+        }
+        let args: Vec<Ty> = given.iter().map(|t| self.resolve_type(file, t, self_adt)).collect();
+        if args.contains(&Ty::Error) {
+            return None;
+        }
+        Some(TraitRef { trait_: id, args })
     }
 
     fn suggest_type(&self, name: &str) -> Option<String> {
@@ -205,8 +462,19 @@ pub(crate) fn name_of(node: &SyntaxNode) -> Option<(String, TextRange)> {
     Some((n.text().to_string(), n.text_range()))
 }
 
+/// The type arguments written on a path type: `<A, B>`.
+fn type_args(node: &SyntaxNode) -> Option<Vec<SyntaxNode>> {
+    child(node, TYPE_ARGS).map(|a| {
+        a.children()
+            .flat_map(|t| {
+                if is_type_node(t.kind()) { vec![t] } else { t.children().filter(|c| is_type_node(c.kind())).collect() }
+            })
+            .collect()
+    })
+}
+
 pub(crate) fn is_type_node(kind: SyntaxKind) -> bool {
-    matches!(kind, PATH_TYPE | NULLABLE_TYPE | TUPLE_TYPE | FUN_TYPE | DYN_TYPE | SELF_TYPE)
+    matches!(kind, PATH_TYPE | NULLABLE_TYPE | TUPLE_TYPE | FUN_TYPE | DYN_TYPE | ANY_TYPE | SOME_TYPE | SELF_TYPE)
 }
 
 /// The type node written after `:` among `node`'s children.
@@ -234,6 +502,32 @@ pub(crate) fn initializer(node: &SyntaxNode) -> Option<SyntaxNode> {
         }
     }
     None
+}
+
+/// A visibility as written ([chapter 6](spec/06-visibility.md)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Vis {
+    /// No modifier: the enclosing type, or the file.
+    Private,
+    Internal,
+    Protected,
+    Pub,
+    /// `pub(read)`: readable everywhere, changed only inside its type.
+    PubRead,
+}
+
+/// The visibility written on a declaration.
+pub(crate) fn vis_of(node: &SyntaxNode) -> Vis {
+    let Some(v) = child(node, VISIBILITY) else { return Vis::Private };
+    let toks: Vec<SyntaxKind> =
+        v.children_with_tokens().filter_map(|e| e.into_token()).map(|t| t.kind()).filter(|k| !k.is_trivia()).collect();
+    match toks.first() {
+        Some(PUB_KW) if toks.len() > 1 => Vis::PubRead,
+        Some(PUB_KW) => Vis::Pub,
+        Some(INTERNAL_KW) => Vis::Internal,
+        Some(PROTECTED_KW) => Vis::Protected,
+        _ => Vis::Private,
+    }
 }
 
 fn modifiers(node: &SyntaxNode) -> Vec<SyntaxToken> {
@@ -274,19 +568,66 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
         diags: Vec::new(),
         items: HashMap::new(),
         members: Vec::new(),
+        member_vis: Vec::new(),
+        private_items: HashMap::new(),
+        read_only: Default::default(),
+        after_any: false,
         sources: Vec::new(),
         ret_state: Vec::new(),
         checked: Vec::new(),
+        scope: Vec::new(),
+        pending_bounds: Vec::new(),
+        pending_dyn: Vec::new(),
     };
-    for (file, parse) in files.iter().enumerate() {
+    for (file, parse) in prelude_first(files) {
         for e in parse.errors() {
             cx.error(file, e.range, e.message.clone(), None);
         }
     }
 
-    // Types first, so that signatures can name types declared later.
+    builtin_result(&mut cx);
+    for (file, parse) in prelude_first(files) {
+        for decl in parse.tree().decls() {
+            if let Some((name, _)) = name_of(&decl)
+                && vis_of(&decl) == Vis::Private
+                && decl.kind() != IMPORT
+            {
+                cx.private_items.insert(name, file);
+            }
+        }
+    }
+
+    // Traits and types first, so that signatures can name ones declared
+    // later.
+    let mut traits = Vec::new();
+    for (file, parse) in prelude_first(files) {
+        for decl in parse.tree().decls().filter(|d| d.kind() == TRAIT_DECL) {
+            let Some((name, range)) = name_of(&decl) else { continue };
+            if !declare(&mut cx, file, &name, range) {
+                continue;
+            }
+            let id = TraitId(cx.hir.traits.len() as u32);
+            let generics = type_params(&mut cx, file, &decl);
+            let self_param = ParamId(cx.hir.params.len() as u32);
+            let args = generics.iter().map(|p| Ty::Param(*p)).collect();
+            cx.hir.params.push(GenericParam {
+                name: "Self".into(),
+                bounds: vec![TraitRef { trait_: id, args }],
+                default: None,
+            });
+            cx.hir.traits.push(TraitDef { name: name.clone(), generics, self_param, members: Vec::new() });
+            cx.items.insert(name, Item::Trait(id));
+            traits.push((id, file, decl));
+        }
+    }
+    // `Result<T>` is `Result<T, Error>`.
+    if let (Some(Item::Trait(error)), Some(result)) = (cx.items.get("Error").copied(), cx.hir.result) {
+        let e = cx.hir.adts[result.0 as usize].generics[1];
+        let ty = cx.hir.dyn_(TraitRef { trait_: error, args: Vec::new() });
+        cx.hir.params[e.0 as usize].default = Some(ty);
+    }
     let mut adts = Vec::new();
-    for (file, parse) in files.iter().enumerate() {
+    for (file, parse) in prelude_first(files) {
         for decl in parse.tree().decls() {
             let kind = match decl.kind() {
                 VALUE_DECL => AdtKind::Value,
@@ -299,23 +640,32 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
                 continue;
             }
             let id = AdtId(cx.hir.adts.len() as u32);
+            let generics = type_params(&mut cx, file, &decl);
+            let shared = modifiers(&decl).iter().any(|t| t.kind() == SHARED_KW);
             cx.hir.adts.push(AdtDef {
                 name: name.clone(),
                 kind,
                 fields: Vec::new(),
                 variants: Vec::new(),
                 ctor: FuncId(u32::MAX),
+                generics,
+                impls: Vec::new(),
+                shared: shared && kind == AdtKind::Class,
             });
             cx.members.push(HashMap::new());
+            cx.member_vis.push(HashMap::new());
+            if vis_of(&decl) == Vis::PubRead {
+                cx.read_only.insert(id);
+            }
             cx.items.insert(name, Item::Adt(id));
             adts.push(AdtSyntax { id, file, node: decl });
         }
     }
 
-    for (file, parse) in files.iter().enumerate() {
+    for (file, parse) in prelude_first(files) {
         for decl in parse.tree().decls() {
             match decl.kind() {
-                VALUE_DECL | CLASS_DECL | ENUM_DECL => {}
+                VALUE_DECL | CLASS_DECL | ENUM_DECL | TRAIT_DECL => {}
                 FUN_DECL => {
                     if reject_annotations(&mut cx, file, &decl) {
                         continue;
@@ -328,7 +678,7 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
                     if !declare(&mut cx, file, &name, range) {
                         continue;
                     }
-                    if let Some(id) = fun_signature(&mut cx, file, &decl, name.clone(), FuncKind::Free, None) {
+                    if let Some(id) = fun_signature(&mut cx, file, &decl, name.clone(), FuncKind::Free, None, false) {
                         cx.items.insert(name.clone(), Item::Func(id));
                         if name == "main" {
                             check_main(&mut cx, id);
@@ -343,7 +693,17 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
                     }
                     let (ret, state) = match written_type(&decl) {
                         Some(t) => (cx.resolve_type(file, &t, None), RetState::Known),
-                        None => (Ty::Error, RetState::Infer),
+                        None => {
+                            if matches!(vis_of(&decl), Vis::Pub | Vis::PubRead) {
+                                cx.error(
+                                    file,
+                                    range,
+                                    format!("`{name}` is `pub`, so it spells out its type"),
+                                    Some(format!("write it: `pub const {name}: Type = ...`")),
+                                );
+                            }
+                            (Ty::Error, RetState::Infer)
+                        }
                     };
                     let def = FuncDef {
                         name: name.clone(),
@@ -352,20 +712,232 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
                         ret,
                         body: None,
                         span: Span { file, range },
+                        generics: Vec::new(),
                     };
                     let id = cx.add_func(def, Source::Const { file, node: decl.clone() }, state);
                     cx.items.insert(name, Item::Const(id));
                 }
+                LET_DECL if token(&decl, LET_KW).is_some() && !modifiers(&decl).iter().any(|t| t.kind() == LAZY_KW) => {
+                    let n = decl.descendants().find(|n| n.kind() == NAME);
+                    let name = n.as_ref().map_or("x".to_string(), |n| n.text().to_string());
+                    let range = n.map_or(decl.text_range(), |n| n.text_range());
+                    cx.error(
+                        file,
+                        range,
+                        format!("a top-level `let` is computed at run time, so it is written `lazy let {name}`"),
+                        Some(format!(
+                            "use `const {name} = ...` for a value known at compile time, or `lazy let {name} = ...`"
+                        )),
+                    );
+                }
+                LET_DECL if token(&decl, LET_KW).is_some() => cx.not_yet(file, decl.text_range(), "a `lazy let`"),
                 kind => cx.not_yet(file, decl.text_range(), describe(kind)),
             }
         }
     }
 
+    for (id, file, decl) in &traits {
+        trait_members(&mut cx, *id, *file, decl);
+    }
     for adt in &adts {
         adt_members(&mut cx, adt);
     }
+    resolve_bounds(&mut cx);
+    check_shared(&mut cx, &adts);
+    cx.check_dyn();
     check_value_cycles(&mut cx, &adts);
+    cx.hir.prelude_file = files.len().saturating_sub(1);
+    for (name, slot) in [("Eq", &mut cx.hir.eq_trait), ("Hash", &mut cx.hir.hash_trait)] {
+        if let Some(Item::Trait(id)) = cx.items.get(name) {
+            *slot = Some(*id);
+        }
+    }
+    if let Some(Item::Adt(id)) = cx.items.get("Map") {
+        cx.hir.map = Some(*id);
+    }
+    if let Some(Item::Adt(id)) = cx.items.get("Set") {
+        cx.hir.set = Some(*id);
+    }
+    if let Some(Item::Adt(id)) = cx.items.get("Task") {
+        cx.hir.task = Some(*id);
+    }
+    if let Some(Item::Adt(id)) = cx.items.get("Duration") {
+        cx.hir.duration = Some(*id);
+    }
+    if let Some(Item::Adt(id)) = cx.items.get("Failure") {
+        cx.hir.failure = Some(*id);
+    }
+    if let Some(Item::Adt(id)) = cx.items.get("List") {
+        let def = &cx.hir.adts[id.0 as usize];
+        if def.kind == AdtKind::Value && def.fields.is_empty() && def.generics.len() == 1 {
+            cx.hir.list = Some(*id);
+        }
+    }
     cx
+}
+
+/// The fields of a `shared class` must be safe to share, and its `var`
+/// fields are reached only through its methods, which hold its lock
+/// (chapter 11.6).
+fn check_shared(cx: &mut Cx, adts: &[AdtSyntax]) {
+    for a in adts {
+        let def = &cx.hir.adts[a.id.0 as usize];
+        if !def.shared {
+            continue;
+        }
+        let name = def.name.clone();
+        let fields: Vec<(String, Ty, bool)> = def.fields.iter().map(|f| (f.name.clone(), f.ty, f.mutable)).collect();
+        for (field, ty, mutable) in fields {
+            let Some(node) = field_node(&a.node, &field) else { continue };
+            let range = name_of(&node).map(|n| n.1).unwrap_or(node.text_range());
+            if !cx.hir.shareable(ty) {
+                let shown = cx.hir.show(ty);
+                cx.error(
+                    a.file,
+                    range,
+                    format!("a field of the `shared class` `{name}` must be safe to share, and `{shown}` is not"),
+                    Some("use a `shared class`, a value, or a collection of them".into()),
+                );
+            }
+            if mutable && matches!(vis_of(&node), Vis::Pub | Vis::Internal | Vis::Protected) {
+                cx.error(
+                    a.file,
+                    range,
+                    format!("the `var` field `{field}` of a `shared class` is changed only by its methods, which hold its lock"),
+                    Some("make it private and add a method or a property".into()),
+                );
+            }
+        }
+    }
+}
+
+/// The syntax of the field `name` of a type declaration.
+fn field_node(decl: &SyntaxNode, name: &str) -> Option<SyntaxNode> {
+    decl.descendants()
+        .filter(|n| matches!(n.kind(), FIELD | BODY_FIELD))
+        .find(|n| name_of(n).is_some_and(|(x, _)| x == name))
+}
+
+/// The files with the prelude (the last one) first, so that its names are
+/// declared before the package's.
+fn prelude_first(files: &[Parse]) -> impl Iterator<Item = (usize, &Parse)> {
+    let last = files.len().saturating_sub(1);
+    files.iter().enumerate().skip(last).chain(files.iter().enumerate().take(last))
+}
+
+/// `enum Result<T, E> { Ok(value: T)  Err(error: E) }` (chapter 9.3), with
+/// `Ok` and `Err` usable by name everywhere.
+fn builtin_result(cx: &mut Cx) {
+    let id = AdtId(cx.hir.adts.len() as u32);
+    let mut generics = Vec::new();
+    for name in ["T", "E"] {
+        generics.push(ParamId(cx.hir.params.len() as u32));
+        cx.hir.params.push(GenericParam { name: name.into(), bounds: Vec::new(), default: None });
+    }
+    let variant = |name: &str, field: &str, p: ParamId| VariantDef {
+        name: name.into(),
+        fields: vec![FieldDef { name: field.into(), ty: Ty::Param(p), mutable: true, weak: false }],
+        named: true,
+    };
+    cx.hir.adts.push(AdtDef {
+        name: "Result".into(),
+        kind: AdtKind::Enum,
+        fields: Vec::new(),
+        variants: vec![variant("Ok", "value", generics[0]), variant("Err", "error", generics[1])],
+        ctor: FuncId(u32::MAX),
+        generics,
+        impls: Vec::new(),
+        shared: false,
+    });
+    cx.hir.result = Some(id);
+    cx.members.push(HashMap::from([("Ok".to_string(), Member::Variant(0)), ("Err".to_string(), Member::Variant(1))]));
+    cx.member_vis.push(HashMap::new());
+    cx.items.insert("Result".into(), Item::Adt(id));
+    cx.items.insert("Ok".into(), Item::Variant(id, 0));
+    cx.items.insert("Err".into(), Item::Variant(id, 1));
+}
+
+/// A `weak` field is a `var` of type `C?`, with `C` a class.
+fn weak_field_ok(cx: &Cx, ty: Ty, mutable: bool) -> bool {
+    let class = cx
+        .hir
+        .inner(ty)
+        .and_then(|t| cx.hir.adt_of(t))
+        .is_some_and(|(id, _)| cx.hir.adts[id.0 as usize].kind == AdtKind::Class);
+    mutable && (class || ty == Ty::Error)
+}
+
+/// The type parameters a declaration introduces: `<T, U>`.
+fn type_params(cx: &mut Cx, file: usize, decl: &SyntaxNode) -> Vec<ParamId> {
+    let Some(list) = child(decl, TYPE_PARAMS) else { return Vec::new() };
+    let mut out: Vec<ParamId> = Vec::new();
+    let mut bounds = Vec::new();
+    for tp in list.children().filter(|n| n.kind() == TYPE_PARAM) {
+        let Some((name, range)) = name_of(&tp) else { continue };
+        if let Some(b) = tp.children().find(|n| is_type_node(n.kind())) {
+            cx.not_yet(file, b.text_range(), "a default on a type parameter");
+        }
+        if tp.first_token().is_some_and(|t| t.kind() == IN_KW || t.text() == "out") {
+            cx.not_yet(file, tp.text_range(), "variance on a type parameter");
+        }
+        if out.iter().any(|p| cx.hir.params[p.0 as usize].name == name) {
+            cx.error(file, range, format!("there are two type parameters named `{name}`"), None);
+            continue;
+        }
+        // A type private to another file is not seen here, and the prelude
+        // sees none of the package's.
+        let visible = cx.items.contains_key(&name)
+            && cx.private_items.get(&name).is_none_or(|&f| f == file)
+            && file != cx.hir.prelude_file;
+        if Ty::primitive(&name).is_some() || visible {
+            cx.error(file, range, format!("`{name}` already names a type; give the type parameter another name"), None);
+        }
+        let id = ParamId(cx.hir.params.len() as u32);
+        cx.hir.params.push(GenericParam { name, bounds: Vec::new(), default: None });
+        out.push(id);
+        if let Some(b) = child(&tp, BOUND) {
+            bounds.push((id, b));
+        }
+    }
+    let mut scope = cx.scope.clone();
+    scope.extend(&out);
+    for (id, b) in bounds {
+        cx.pending_bounds.push((id, file, b, scope.clone()));
+    }
+    out
+}
+
+/// `where T: Shape + Show, U: Eq`, on a declaration whose type parameters
+/// are in scope.
+fn where_bounds(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
+    let Some(clause) = child(decl, WHERE_CLAUSE) else { return };
+    for pred in clause.children().filter(|n| n.kind() == WHERE_PRED) {
+        let (Some((name, range)), Some(bound)) = (name_of(&pred), child(&pred, BOUND)) else { continue };
+        match cx.scope.iter().rev().find(|p| cx.hir.params[p.0 as usize].name == name) {
+            Some(p) => cx.pending_bounds.push((*p, file, bound, cx.scope.clone())),
+            None => cx.error(file, range, format!("`{name}` is not a type parameter here"), None),
+        }
+    }
+}
+
+/// `T: Shape + Show`: each bound names a trait.
+fn resolve_bounds(cx: &mut Cx) {
+    let saved = std::mem::take(&mut cx.scope);
+    for (id, file, bound, scope) in std::mem::take(&mut cx.pending_bounds) {
+        cx.scope = scope;
+        for t in bound.children().filter(|n| is_type_node(n.kind())) {
+            if let Some(tr) = cx.resolve_trait_ref(file, &t, None) {
+                let p = &mut cx.hir.params[id.0 as usize];
+                if p.bounds.iter().any(|b| b.trait_ == tr.trait_) {
+                    let name = cx.hir.traits[tr.trait_.0 as usize].name.clone();
+                    cx.error(file, t.text_range(), format!("`{name}` is listed twice"), None);
+                } else {
+                    p.bounds.push(tr);
+                }
+            }
+        }
+    }
+    cx.scope = saved;
 }
 
 /// Record a top-level name, or report that it is taken.
@@ -394,6 +966,8 @@ fn check_main(cx: &mut Cx, id: FuncId) {
     let span = f.span;
     if !f.params.is_empty() {
         cx.not_yet(span.file, span.range, "`main` with parameters");
+    } else if !f.generics.is_empty() {
+        cx.error(span.file, span.range, "`main` cannot be generic", None);
     } else if cx.ret_state[id.0 as usize] == RetState::Known && f.ret != Ty::Unit {
         cx.not_yet(span.file, span.range, "`main` returning a value");
     }
@@ -407,6 +981,7 @@ fn fun_signature(
     name: String,
     kind: FuncKind,
     self_adt: Option<AdtId>,
+    body_optional: bool,
 ) -> Option<FuncId> {
     let fun = FunDecl::cast(decl.clone())?;
     let (_, range) = name_of(decl)?;
@@ -414,10 +989,11 @@ fn fun_signature(
         cx.not_yet(file, decl.text_range(), "an extension function");
         return None;
     }
-    if fun.has_type_params() {
-        cx.not_yet(file, decl.text_range(), "a generic function");
-        return None;
-    }
+    let own = type_params(cx, file, decl);
+    let outer = cx.scope.len();
+    cx.scope.extend(&own);
+    where_bounds(cx, file, decl);
+    let generics = cx.scope.clone();
     let mut params = Vec::new();
     let param_nodes: Vec<SyntaxNode> =
         fun.param_list().map(|l| l.params().map(|p| p.syntax().clone()).collect()).unwrap_or_default();
@@ -443,13 +1019,25 @@ fn fun_signature(
     let expression_body = body.as_ref().is_some_and(|b| b.expr().is_some());
     let (ret, state) = match fun.ret_type().and_then(|r| r.syntax().children().find(|n| is_type_node(n.kind()))) {
         Some(t) => (cx.resolve_type(file, &t, self_adt), RetState::Known),
-        None if expression_body => (Ty::Error, RetState::Infer),
+        None if expression_body => {
+            if matches!(vis_of(fun.syntax()), Vis::Pub | Vis::PubRead) {
+                let short = name.rsplit('.').next().unwrap_or(&name).to_string();
+                cx.error(
+                    file,
+                    range,
+                    format!("`{short}` is `pub`, so it spells out its result type"),
+                    Some(format!("write it: `pub fun {short}(...): Type = ...`")),
+                );
+            }
+            (Ty::Error, RetState::Infer)
+        }
         None => (Ty::Unit, RetState::Known),
     };
-    if body.is_none() {
+    if body.is_none() && !body_optional {
         cx.error(file, range, format!("the function `{name}` has no body"), None);
     }
-    let def = FuncDef { name, kind, params, ret, body: None, span: Span { file, range } };
+    cx.scope.truncate(outer);
+    let def = FuncDef { name, kind, params, ret, body: None, span: Span { file, range }, generics };
     Some(cx.add_func(def, Source::Fun { file, node: decl.clone() }, state))
 }
 
@@ -463,6 +1051,7 @@ fn add_default(cx: &mut Cx, file: usize, owner: &str, param: &str, ty: Ty, expr:
         ret: ty,
         body: None,
         span: Span { file, range: expr.text_range() },
+        generics: cx.scope.clone(),
     };
     cx.add_func(def, Source::Default { file, expr }, RetState::Known)
 }
@@ -474,18 +1063,32 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
 
     reject_annotations(cx, file, node);
     for m in modifiers(node) {
-        cx.not_yet(file, m.text_range(), &format!("a `{}` class", m.text()));
-    }
-    let parents_label = if kind == AdtKind::Enum { "a backing type or a trait" } else { "a parent type or trait" };
-    for (k, label) in [(TYPE_PARAMS, "a generic type"), (PARENTS, parents_label), (WHERE_CLAUSE, "a `where` clause")] {
-        if let Some(n) = child(node, k) {
-            cx.not_yet(file, n.text_range(), label);
+        if m.kind() == SHARED_KW && kind != AdtKind::Class {
+            cx.error(
+                file,
+                m.text_range(),
+                "only a class can be `shared`: a value or an enum is copied, so it is shared safely already"
+                    .to_string(),
+                None,
+            );
+        } else if m.kind() != SHARED_KW {
+            cx.not_yet(file, m.text_range(), &format!("a `{}` class", m.text()));
         }
     }
+    cx.scope = cx.hir.adts[id.0 as usize].generics.clone();
+    where_bounds(cx, file, node);
 
     let mut fields = Vec::new();
     let mut params = Vec::new();
     let mut names: HashMap<String, Member> = HashMap::new();
+    // Restricted members: a value's header fields take its visibility.
+    let mut vis: HashMap<String, Vis> = HashMap::new();
+    let restrict = |vis: &mut HashMap<String, Vis>, name: &str, n: &SyntaxNode| {
+        let v = vis_of(n);
+        if matches!(v, Vis::Private | Vis::Protected | Vis::PubRead) {
+            vis.insert(name.to_string(), v);
+        }
+    };
     if let Some(header) = child(node, HEADER) {
         for f in header.children().filter(|n| n.kind() == FIELD) {
             reject_annotations(cx, file, &f);
@@ -511,8 +1114,16 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                 continue;
             }
             let default = initializer(&f).map(|expr| add_default(cx, file, &adt_name, &fname, ty, expr));
+            if kind == AdtKind::Class {
+                restrict(&mut vis, &fname, &f);
+            }
             names.insert(fname.clone(), Member::Field(fields.len()));
-            fields.push(FieldDef { name: fname.clone(), ty, mutable: kind == AdtKind::Value || var.is_some() });
+            fields.push(FieldDef {
+                name: fname.clone(),
+                ty,
+                mutable: kind == AdtKind::Value || var.is_some(),
+                weak: false,
+            });
             params.push(Param { name: fname, ty, default });
         }
     } else if kind == AdtKind::Value {
@@ -521,6 +1132,8 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
 
     let mut variants = Vec::new();
     let mut methods = Vec::new();
+    // Members marked `override`, with where the keyword is.
+    let mut overrides: HashMap<String, TextRange> = HashMap::new();
     if let Some(body) = child(node, BODY) {
         for m in body.children() {
             match m.kind() {
@@ -553,7 +1166,7 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                                 Some(t) => cx.resolve_type(file, &t, Some(id)),
                                 None => Ty::Error,
                             };
-                            vfields.push(FieldDef { name: fname, ty, mutable: true });
+                            vfields.push(FieldDef { name: fname, ty, mutable: true, weak: false });
                         }
                         names.insert(vname.clone(), Member::Variant(variants.len()));
                         variants.push(VariantDef { name: vname, fields: vfields, named });
@@ -579,6 +1192,9 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                                     Some("methods of a class may change its `var` fields freely".into()),
                                 );
                             }
+                            OVERRIDE_KW => {
+                                overrides.insert(mname.clone(), t.text_range());
+                            }
                             _ => {
                                 cx.not_yet(file, t.text_range(), &format!("`{}` on a method", t.text()));
                                 ok = false;
@@ -594,7 +1210,8 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                         cx.error(file, mrange, "a static function has no `self` to change; remove `mut`", None);
                     }
                     let full = format!("{adt_name}.{mname}");
-                    if let Some(fid) = fun_signature(cx, file, &m, full, fkind, Some(id)) {
+                    if let Some(fid) = fun_signature(cx, file, &m, full, fkind, Some(id), false) {
+                        restrict(&mut vis, &mname, &m);
                         names.insert(mname, if is_static { Member::Static(fid) } else { Member::Method(fid) });
                         methods.push(fid);
                     }
@@ -605,36 +1222,15 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                         cx.not_yet(file, m.text_range(), "an extension property");
                         continue;
                     }
+                    if !getter_modifiers(cx, file, &m, &pname, &mut overrides) {
+                        continue;
+                    }
                     if is_taken(cx, file, &names, &pname, prange, &adt_name) {
                         continue;
                     }
-                    let body = child(&m, FUN_BODY);
-                    let expression_body = body.as_ref().is_some_and(|b| token(b, EQ).is_some());
-                    let (ret, state) = match written_type(&m) {
-                        Some(t) => (cx.resolve_type(file, &t, Some(id)), RetState::Known),
-                        None if expression_body => (Ty::Error, RetState::Infer),
-                        None => {
-                            cx.error(
-                                file,
-                                prange,
-                                format!("the property `{pname}` needs a type: `get {pname}: Type {{ ... }}`"),
-                                None,
-                            );
-                            (Ty::Error, RetState::Known)
-                        }
-                    };
-                    if body.is_none() {
-                        cx.error(file, prange, format!("the property `{pname}` has no body"), None);
-                    }
-                    let def = FuncDef {
-                        name: format!("{adt_name}.{pname}"),
-                        kind: FuncKind::Method { adt: id, mutates: false },
-                        params: Vec::new(),
-                        ret,
-                        body: None,
-                        span: Span { file, range: prange },
-                    };
-                    let fid = cx.add_func(def, Source::Fun { file, node: m.clone() }, state);
+                    let kind = FuncKind::Method { adt: id, mutates: false };
+                    let fid = property_signature(cx, file, &m, &adt_name, kind, Some(id), false);
+                    restrict(&mut vis, &pname, &m);
                     names.insert(pname, Member::Getter(fid));
                 }
                 BODY_FIELD if kind == AdtKind::Enum => {
@@ -655,7 +1251,9 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                 }
                 BODY_FIELD => {
                     let Some((fname, frange)) = name_of(&m) else { continue };
-                    if let Some(t) = modifiers(&m).first() {
+                    let mods = modifiers(&m);
+                    let weak = mods.iter().any(|t| t.kind() == WEAK_KW);
+                    if let Some(t) = mods.iter().find(|t| t.kind() != WEAK_KW) {
                         cx.not_yet(file, t.text_range(), &format!("a `{}` field", t.text()));
                         continue;
                     }
@@ -670,8 +1268,18 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                         // Found when the constructor is checked.
                         None => Ty::Error,
                     };
+                    let mutable = token(&m, VAR_KW).is_some();
+                    if weak && !weak_field_ok(cx, ty, mutable) {
+                        cx.error(
+                            file,
+                            frange,
+                            "a `weak` field is a `var` holding a class reference that may be null".to_string(),
+                            Some(format!("declare it `weak var {fname}: Type?`, with a class for `Type`")),
+                        );
+                    }
+                    restrict(&mut vis, &fname, &m);
                     names.insert(fname.clone(), Member::Field(fields.len()));
-                    fields.push(FieldDef { name: fname, ty, mutable: token(&m, VAR_KW).is_some() });
+                    fields.push(FieldDef { name: fname, ty, mutable, weak });
                 }
                 INIT_BLOCK => {}
                 ERROR => {}
@@ -680,6 +1288,17 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
         }
     }
 
+    cx.hir.adts[id.0 as usize].fields = fields;
+    let impls = adt_impls(cx, id, file, node, &mut names, &overrides);
+    // Implementing a trait member keeps the trait's visibility.
+    for i in &impls {
+        for m in &cx.hir.traits[i.trait_ref.trait_.0 as usize].members {
+            vis.remove(&m.name);
+        }
+    }
+    cx.member_vis[id.0 as usize] = vis;
+    cx.hir.adts[id.0 as usize].impls = impls;
+
     if kind == AdtKind::Enum {
         if variants.is_empty() {
             let (_, range) = name_of(node).unwrap();
@@ -687,22 +1306,355 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
         }
         cx.hir.adts[id.0 as usize].variants = variants;
         cx.members[id.0 as usize] = names;
+        cx.scope.clear();
         return;
     }
     let (_, range) = name_of(node).unwrap();
+    let ret = cx.hir.self_ty(id);
     let ctor = FuncDef {
         name: adt_name.clone(),
         kind: FuncKind::Ctor { adt: id },
         params,
-        ret: Ty::Adt(id),
+        ret,
         body: None,
         span: Span { file, range },
+        generics: cx.scope.clone(),
     };
     let ctor = cx.add_func(ctor, Source::Ctor { file, node: node.clone() }, RetState::Known);
-    let def = &mut cx.hir.adts[id.0 as usize];
-    def.fields = fields;
-    def.ctor = ctor;
+    cx.hir.adts[id.0 as usize].ctor = ctor;
     cx.members[id.0 as usize] = names;
+    cx.scope.clear();
+}
+
+/// The modifiers of a `get`: only `override` is compiled.
+fn getter_modifiers(
+    cx: &mut Cx,
+    file: usize,
+    m: &SyntaxNode,
+    name: &str,
+    overrides: &mut HashMap<String, TextRange>,
+) -> bool {
+    let mut ok = true;
+    for t in modifiers(m) {
+        if t.kind() == OVERRIDE_KW {
+            overrides.insert(name.to_string(), t.text_range());
+        } else {
+            cx.not_yet(file, t.text_range(), &format!("`{}` on a property", t.text()));
+            ok = false;
+        }
+    }
+    ok
+}
+
+/// The signature of `get name: Type { ... }` or `get name = ...`.
+fn property_signature(
+    cx: &mut Cx,
+    file: usize,
+    m: &SyntaxNode,
+    owner: &str,
+    kind: FuncKind,
+    self_adt: Option<AdtId>,
+    body_optional: bool,
+) -> FuncId {
+    let (pname, prange) = name_of(m).unwrap();
+    let body = child(m, FUN_BODY);
+    let expression_body = body.as_ref().is_some_and(|b| token(b, EQ).is_some());
+    let (ret, state) = match written_type(m) {
+        Some(t) => (cx.resolve_type(file, &t, self_adt), RetState::Known),
+        None if expression_body => {
+            if matches!(vis_of(m), Vis::Pub | Vis::PubRead) {
+                cx.error(
+                    file,
+                    prange,
+                    format!("`{pname}` is `pub`, so it spells out its type"),
+                    Some(format!("write it: `pub get {pname}: Type = ...`")),
+                );
+            }
+            (Ty::Error, RetState::Infer)
+        }
+        None => {
+            cx.error(file, prange, format!("the property `{pname}` needs a type: `get {pname}: Type {{ ... }}`"), None);
+            (Ty::Error, RetState::Known)
+        }
+    };
+    if body.is_none() && !body_optional {
+        cx.error(file, prange, format!("the property `{pname}` has no body"), None);
+    }
+    let def = FuncDef {
+        name: format!("{owner}.{pname}"),
+        kind,
+        params: Vec::new(),
+        ret,
+        body: None,
+        span: Span { file, range: prange },
+        generics: cx.scope.clone(),
+    };
+    cx.add_func(def, Source::Fun { file, node: m.clone() }, state)
+}
+
+/// The members of a trait: methods and properties, required when they
+/// have no body (chapter 5.2).
+fn trait_members(cx: &mut Cx, id: TraitId, file: usize, node: &SyntaxNode) {
+    let tname = cx.hir.traits[id.0 as usize].name.clone();
+    reject_annotations(cx, file, node);
+    for m in modifiers(node) {
+        cx.not_yet(file, m.text_range(), &format!("a `{}` trait", m.text()));
+    }
+    if let Some(h) = child(node, HEADER) {
+        cx.not_yet(file, h.text_range(), "a trait with fields");
+    }
+    if let Some(p) = child(node, PARENTS) {
+        cx.not_yet(file, p.text_range(), "a trait that extends other traits");
+    }
+    let t = &cx.hir.traits[id.0 as usize];
+    cx.scope = t.generics.clone();
+    cx.scope.push(t.self_param);
+    where_bounds(cx, file, node);
+    let mut members: Vec<TraitMember> = Vec::new();
+    if let Some(body) = child(node, BODY) {
+        for m in body.children() {
+            let index = members.len();
+            let kind = FuncKind::Trait { trait_: id, index };
+            match m.kind() {
+                FUN_DECL | PROPERTY => {
+                    if reject_annotations(cx, file, &m) {
+                        continue;
+                    }
+                    let Some((mname, mrange)) = name_of(&m) else { continue };
+                    let mut ok = true;
+                    for t in modifiers(&m) {
+                        match t.kind() {
+                            OVERRIDE_KW => {
+                                cx.error(
+                                    file,
+                                    t.text_range(),
+                                    "a trait has nothing to override; remove `override`",
+                                    None,
+                                );
+                            }
+                            STATIC_KW => {
+                                cx.not_yet(file, t.text_range(), "a static function in a trait");
+                                ok = false;
+                            }
+                            MUT_KW => {
+                                cx.not_yet(file, t.text_range(), "a `mut fun` in a trait");
+                                ok = false;
+                            }
+                            _ => {
+                                cx.not_yet(file, t.text_range(), &format!("`{}` in a trait", t.text()));
+                                ok = false;
+                            }
+                        }
+                    }
+                    if !ok {
+                        continue;
+                    }
+                    if members.iter().any(|x| x.name == mname) {
+                        cx.error(file, mrange, format!("`{mname}` is declared twice in `{tname}`"), None);
+                        continue;
+                    }
+                    let getter = m.kind() == PROPERTY;
+                    let func = if getter {
+                        if child(&m, RECEIVER).is_some() {
+                            cx.not_yet(file, m.text_range(), "an extension property");
+                            continue;
+                        }
+                        property_signature(cx, file, &m, &tname, kind, None, true)
+                    } else {
+                        let full = format!("{tname}.{mname}");
+                        let Some(f) = fun_signature(cx, file, &m, full, kind, None, true) else { continue };
+                        f
+                    };
+                    let required = child(&m, FUN_BODY).is_none();
+                    members.push(TraitMember { name: mname, func, required, getter });
+                }
+                BODY_FIELD | INIT_BLOCK => cx.not_yet(file, m.text_range(), "a trait with fields"),
+                ERROR => {}
+                k => cx.not_yet(file, m.text_range(), describe(k)),
+            }
+        }
+    }
+    cx.hir.traits[id.0 as usize].members = members;
+    cx.scope.clear();
+}
+
+/// The traits a type lists after `:`, and per member of each, the function
+/// that implements it (chapter 5.4). Defaults the type does not replace
+/// become its members.
+fn adt_impls(
+    cx: &mut Cx,
+    id: AdtId,
+    file: usize,
+    node: &SyntaxNode,
+    names: &mut HashMap<String, Member>,
+    overrides: &HashMap<String, TextRange>,
+) -> Vec<Impl> {
+    let Some(parents) = child(node, PARENTS) else {
+        for (name, range) in overrides {
+            nothing_to_override(cx, file, id, name, *range);
+        }
+        return Vec::new();
+    };
+    let adt_name = cx.hir.adts[id.0 as usize].name.clone();
+    let own = names.clone();
+    let self_ty = cx.hir.self_ty(id);
+    let mut impls: Vec<Impl> = Vec::new();
+    // Defaults taken from a trait, by name.
+    let mut defaults: HashMap<String, TraitId> = HashMap::new();
+    // Names that replace a trait's default.
+    let mut replaced: HashSet<String> = HashSet::new();
+    for parent in parents.children().filter(|n| n.kind() == PARENT) {
+        if let Some(d) = child(&parent, DELEGATE) {
+            cx.not_yet(file, d.text_range(), "delegation with `by`");
+            continue;
+        }
+        if let Some(a) = child(&parent, ARG_LIST) {
+            cx.not_yet(file, a.text_range(), "a trait with fields");
+            continue;
+        }
+        let Some(tnode) = parent.children().find(|n| is_type_node(n.kind())) else { continue };
+        let Some(tr) = cx.resolve_trait_ref(file, &tnode, Some(id)) else { continue };
+        let tname = cx.hir.traits[tr.trait_.0 as usize].name.clone();
+        if impls.iter().any(|i| i.trait_ref.trait_ == tr.trait_) {
+            cx.error(file, tnode.text_range(), format!("`{tname}` is listed twice"), None);
+            continue;
+        }
+        let members: Vec<(String, FuncId, bool, bool)> = cx.hir.traits[tr.trait_.0 as usize]
+            .members
+            .iter()
+            .map(|m| (m.name.clone(), m.func, m.required, m.getter))
+            .collect();
+        let mut funcs = Vec::new();
+        let mut missing = Vec::new();
+        for (mname, mfunc, required, getter) in members {
+            let what = if getter { "property" } else { "method" };
+            let imp = match own.get(&mname).copied() {
+                Some(Member::Method(f)) if !getter => Some(f),
+                Some(Member::Getter(f)) if getter => Some(f),
+                Some(Member::Field(index)) if getter => Some(field_getter(cx, id, file, index, tnode.text_range())),
+                Some(_) => {
+                    cx.error(
+                        file,
+                        tnode.text_range(),
+                        format!("`{tname}` needs `{mname}` to be a {what}, and in `{adt_name}` it is not"),
+                        None,
+                    );
+                    funcs.push(mfunc);
+                    continue;
+                }
+                None => None,
+            };
+            match imp {
+                Some(f) => {
+                    let marked = overrides.get(&mname);
+                    if required {
+                        if let Some(r) = marked {
+                            cx.error(
+                                file,
+                                *r,
+                                format!("`{mname}` is required by `{tname}`, so it is implemented, not replaced"),
+                                Some("remove `override`".into()),
+                            );
+                        }
+                    } else {
+                        replaced.insert(mname.clone());
+                        let is_field = matches!(own.get(&mname), Some(Member::Field(_)));
+                        if marked.is_none() && !is_field {
+                            let span = cx.hir.funcs[f.0 as usize].span;
+                            cx.error(
+                                span.file,
+                                span.range,
+                                format!("`{mname}` replaces the default {what} from `{tname}`"),
+                                Some(format!("mark it `override`: `override {}`", if getter { "get" } else { "fun" })),
+                            );
+                        }
+                    }
+                    // A method without a written result type takes the trait's.
+                    if cx.ret_state[f.0 as usize] == RetState::Infer
+                        && cx.ret_state[mfunc.0 as usize] == RetState::Known
+                    {
+                        let s = cx.hir.impl_subst(self_ty, &tr, mfunc, f);
+                        let ret = cx.hir.funcs[mfunc.0 as usize].ret;
+                        cx.hir.funcs[f.0 as usize].ret = cx.hir.subst(ret, &s);
+                        cx.ret_state[f.0 as usize] = RetState::Known;
+                    }
+                    funcs.push(f);
+                }
+                None if required => {
+                    missing.push(mname);
+                    funcs.push(mfunc);
+                }
+                None => {
+                    if let Some(other) = defaults.get(&mname) {
+                        let oname = cx.hir.traits[other.0 as usize].name.clone();
+                        let (_, range) = name_of(node).unwrap();
+                        cx.error(
+                            file,
+                            range,
+                            format!("both `{oname}` and `{tname}` give `{adt_name}` a default `{mname}`"),
+                            Some(format!(
+                                "replace it here: `override {} {mname} ...`",
+                                if getter { "get" } else { "fun" }
+                            )),
+                        );
+                    } else {
+                        defaults.insert(mname.clone(), tr.trait_);
+                        names.insert(mname, if getter { Member::Getter(mfunc) } else { Member::Method(mfunc) });
+                    }
+                    funcs.push(mfunc);
+                }
+            }
+        }
+        if !missing.is_empty() {
+            let list = missing.iter().map(|m| format!("`{m}`")).collect::<Vec<_>>().join(", ");
+            let s = if missing.len() == 1 { "" } else { "s" };
+            cx.error(
+                file,
+                tnode.text_range(),
+                format!("`{adt_name}` does not implement the member{s} {list} that `{tname}` requires"),
+                None,
+            );
+        }
+        impls.push(Impl { trait_ref: tr, funcs });
+    }
+    for (name, range) in overrides {
+        if !replaced.contains(name) && !impls.iter().any(|i| implements_member(cx, i, name)) {
+            nothing_to_override(cx, file, id, name, *range);
+        }
+    }
+    impls
+}
+
+fn implements_member(cx: &Cx, imp: &Impl, name: &str) -> bool {
+    cx.hir.traits[imp.trait_ref.trait_.0 as usize].members.iter().any(|m| m.name == name)
+}
+
+fn nothing_to_override(cx: &mut Cx, file: usize, id: AdtId, name: &str, range: TextRange) {
+    let adt_name = cx.hir.adts[id.0 as usize].name.clone();
+    cx.error(
+        file,
+        range,
+        format!("`{name}` is marked `override`, and no trait of `{adt_name}` gives it a default"),
+        Some("remove `override`".into()),
+    );
+}
+
+/// A property that reads the field `index`, implementing a trait's
+/// property.
+fn field_getter(cx: &mut Cx, adt: AdtId, file: usize, index: usize, range: TextRange) -> FuncId {
+    let f = &cx.hir.adts[adt.0 as usize].fields[index];
+    let (name, ty) = (f.name.clone(), f.ty);
+    let def = FuncDef {
+        name: format!("{}.{name}", cx.hir.adts[adt.0 as usize].name),
+        kind: FuncKind::Method { adt, mutates: false },
+        params: Vec::new(),
+        ret: ty,
+        body: None,
+        span: Span { file, range },
+        generics: cx.scope.clone(),
+    };
+    let state = if ty == Ty::Error { RetState::Infer } else { RetState::Known };
+    cx.add_func(def, Source::FieldGetter { file, adt, index }, state)
 }
 
 fn is_taken(

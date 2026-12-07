@@ -1,0 +1,34 @@
+error: only a class can be `shared`: a value or an enum is copied, so it is shared safely already
+ --> shared.dovy:6:1
+  |
+6 | shared value Point(x: Int, y: Int)
+  | ^^^^^^
+error: a field of the `shared class` `Holder` must be safe to share, and `Plain` is not
+ --> shared.dovy:8:21
+  |
+8 | shared class Holder(plain: Plain) {
+  |                     ^^^^^
+  |
+help: use a `shared class`, a value, or a collection of them
+error: the `var` field `count` of a `shared class` is changed only by its methods, which hold its lock
+ --> shared.dovy:9:13
+  |
+9 |     pub var count = 0
+  |             ^^^^^
+  |
+help: make it private and add a method or a property
+error: `waitUntil` waits inside a method of a `shared class`, whose methods wake it
+  --> shared.dovy:14:5
+   |
+14 |     waitUntil { true }
+   |     ^^^^^^^^^^^^^^^^^^
+   |
+help: use a `Channel`, or move this into a method of a `shared class`
+error: an `async` block can use only what is safe to share between fibers, and `p` is a `Plain`
+  --> shared.dovy:19:13
+   |
+19 |     let t = async { p.n }
+   |             ^^^^^^^^^^^^^
+   |
+help: make the class a `shared class`, or give the task a value with what it needs
+error: could not compile `shared`: 5 errors

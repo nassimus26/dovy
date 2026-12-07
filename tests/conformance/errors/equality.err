@@ -1,0 +1,22 @@
+error: `==` compares contents, and `Holder` holds a type without `Eq`
+  --> equality.dovy:12:11
+   |
+12 |     print(a == a)
+   |           ^^^^^^
+   |
+help: compare the fields that have it
+error: `==` on maps and sets is not compiled yet
+  --> equality.dovy:14:11
+   |
+14 |     print(m == m)
+   |           ^^^^^^
+   |
+help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits and lambdas; the rest of the language arrives in the next steps of the roadmap
+error: `C` does not implement `Hash`, which `T` requires in `Set`
+  --> equality.dovy:15:21
+   |
+15 |     var s: Set<C> = Set()
+   |                     ^^^^^
+   |
+help: list it after `:` where `C` is declared
+error: could not compile `equality`: 3 errors

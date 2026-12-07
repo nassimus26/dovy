@@ -1,0 +1,10 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Reading past the end of a list fails, with the caller in the trace.
+
+fun main() {
+    let xs = [1, 2, 3]
+    print(xs[1])
+    print(xs[3])
+}

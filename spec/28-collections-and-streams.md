@@ -22,7 +22,7 @@ Everything in this chapter is **Locked**. It defines how the standard collection
 | `Keyed<K, V>` | `[k]` returning `V?`, `keys`, `values`, `entries`, `getOrPut` | `Map`, `SortedMap`, `PersistentMap`, `ConcurrentMap`, `ConcurrentSortedMap` |
 | `Buildable<T>` | Building from elements, used by `collect(into = ...)` and literals | Every collection |
 
-Functions take the weakest trait they need: `fun total(xs: Iterable<Money>)` accepts a list, a set, a range or a sequence.
+Functions take the weakest trait they need: `fun total(xs: some Iterable<Money>)` accepts a list, a set, a range or a sequence, with static dispatch and no box ([2.14](02-types.md#214-traits)).
 
 ## 28.3 The collections
 
@@ -61,15 +61,15 @@ import sync.{ConcurrentMap, CopyOnWriteList}
 
 shared class Sessions {
     let byToken = ConcurrentMap<Token, Session>()
-    let listeners = CopyOnWriteList<Listener>()
+    let listeners = CopyOnWriteList<any Listener>()
 
-    fun open(user: User): Session {
+    pub fun open(user: User): Session {
         let session = byToken.getOrPut(Token.random()) { Session(user) }      // atomic per key
         for l in listeners { l.opened(session) }                              // reads a snapshot, never locks
         return session
     }
 
-    fun close(token: Token) {
+    pub fun close(token: Token) {
         let session = byToken.remove(token) ?? return     // atomic: one caller gets it
         for l in listeners { l.closed(session) }
     }
@@ -148,7 +148,7 @@ Results are collected with `toList`, `toSet`, `toMap`, `groupBy`, `partition`, `
 
 - **Errors in the type.** `Seq<T, E = Never>`. A sequence that cannot fail is a `Seq<T>`, unchanged. A `seq` block or a stage lambda that uses `?` on a `Result<_, E>` makes the sequence a `Seq<T, E>`; errors of several stages convert into one type with `From`, as `?` does. Its iterator's `next()` returns `Result<T?, E>`. A failure ends the sequence after closing its sources.
 - **Consuming a fallible sequence.** Terminal operations return `Result<_, E>` when `E` is not `Never`: `s.toList()?`, `s.fold(0) { ... }?`, `s.writeTo(out)?`. Postfix `?` on a `Seq<T, E>` gives a `Seq<T>` that, on a failure, leaves the enclosing function with the `Err`, so a loop reads `for row in rows? { ... }`. Cancellation is not an error of the sequence: it unwinds the consumer's fiber ([chapter 11](11-concurrency.md)).
-- **Lazy.** `list.lazy()`, `seq { ... }`, ranges and I/O sources produce a `Seq`. Nothing runs until a terminal operation (`for`, `toList`, `fold`, `first`, `count`, `forEach`) pulls elements.
+- **Lazy.** `list.lazy()`, `seq { ... }`, ranges and I/O sources produce a `Seq`. Nothing runs until a terminal operation (`for`, `toList`, `fold`, `first`, `countAll`, `forEach`) pulls elements.
 - **Asynchronous with no second type.** A `Seq` may park on I/O. Because fibers have no function colouring ([chapter 11](11-concurrency.md)), the same `Seq`, `map` and `filter` serve in-memory data and network streams.
 - **Backpressure by construction.** A producer runs only when its consumer asks for the next element, so a slow consumer can never be flooded and no buffer grows without bound.
 - **Single pass and cleanup.** A `Seq` is consumed once. A source that holds a resource closes it when the consumer finishes, stops early with `break` or `take`, or fails.
@@ -264,3 +264,7 @@ These join the targets of [chapter 27](27-performance.md#272-targets) and its be
 | `ConcurrentMap` reads under contention | At least 0.8x linear speed-up up to the number of cores, with up to 10% of operations writing |
 | `ConcurrentQueue`, `ConcurrentSortedMap`, `Atomic` | Within 1.1x of the fastest widely used C++ and Rust implementations of the same algorithm, uncontended and with one fiber per core |
 | I/O pipelines | Limited by the device or the network, not by the CPU, for compression and JSON decoding up to 1 GB/s per core |
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

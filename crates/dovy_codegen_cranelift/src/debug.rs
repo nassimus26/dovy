@@ -3,8 +3,8 @@
 
 //! Debug information (chapter 20.1): DWARF for macOS and Linux, so `lldb`,
 //! `gdb` and `dovy dap` see Dovy functions, lines, variables and types as
-//! written in the source. Windows gets PDB from its own writer later; its
-//! objects carry no debug sections until then.
+//! written in the source. Windows objects carry CodeView instead
+//! (codeview.rs), from which the linker makes a PDB.
 //!
 //! Variables of the source live in stack slots in dev builds, so each one
 //! has a single location for the whole function: an offset from the frame
@@ -39,6 +39,10 @@ pub struct Compiled {
     pub rows: Vec<(u32, Loc)>,
     /// Per variable of `Function::vars`: its offset from the frame pointer.
     pub var_offsets: Vec<Option<i32>>,
+    /// Per call with a failure handler: the code offset it returns to, the
+    /// handler's code offset, and how far below the frame pointer the
+    /// stack pointer is there.
+    pub handlers: Vec<(u32, u32, u32)>,
     unwind: Option<UnwindInfo>,
 }
 
@@ -70,7 +74,18 @@ impl Compiled {
             })
             .collect();
         let unwind = code.create_unwind_info(isa).ok().flatten();
-        Compiled { size, rows, var_offsets, unwind }
+        let handlers = code
+            .buffer
+            .call_sites()
+            .filter_map(|site| {
+                let handler = site.exception_handlers.iter().find_map(|h| match h {
+                    cranelift_codegen::MachExceptionHandler::Default(at) => Some(at.as_offset()),
+                    _ => None,
+                })?;
+                Some((site.ret_addr, handler, site.frame_offset.expect("calls with handlers know their frame")))
+            })
+            .collect();
+        Compiled { size, rows, var_offsets, handlers, unwind }
     }
 }
 
@@ -114,6 +129,9 @@ pub fn emit(
     cie: Option<CommonInformationEntry>,
 ) -> Result<(), Error> {
     let format = product.object.format();
+    if format == BinaryFormat::Coff && !program.files.is_empty() {
+        return crate::codeview::emit(product, program, funcs, compiled, triple);
+    }
     if !matches!(format, BinaryFormat::Elf | BinaryFormat::MachO) || program.files.is_empty() {
         return Ok(());
     }
@@ -238,7 +256,10 @@ impl<'p> Dwarf<'p> {
             .iter()
             .map(|f| {
                 let p = std::path::Path::new(&f.path);
-                let dir = p.parent().map(|d| d.display().to_string()).unwrap_or_default();
+                // A file without a directory, such as the prelude, is placed
+                // in the directory of the main file.
+                let dir = p.parent().map(|d| d.display().to_string()).filter(|d| !d.is_empty());
+                let dir = dir.unwrap_or_else(|| if comp_dir.is_empty() { ".".into() } else { comp_dir.clone() });
                 let file = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| f.path.clone());
                 let dir = line.add_directory(name(&dir));
                 line.add_file(name(&file), dir, None)
@@ -379,6 +400,23 @@ impl<'p> Dwarf<'p> {
                 let s = self.structure(l, OBJECT_HEADER);
                 self.pointer(s)
             }
+            DbgTy::Tag(t) => {
+                let tag = self.program.tags[t as usize].clone();
+                let root = self.unit.unit.root();
+                let id = self.unit.unit.add(root, DW_TAG_enumeration_type);
+                let e = self.unit.unit.get_mut(id);
+                e.set(DW_AT_name, AttributeValue::String(tag.name.into_bytes()));
+                e.set(DW_AT_byte_size, AttributeValue::Udata(tag.bytes as u64));
+                let under = self.ty(DbgTy::Int { bits: 8 * tag.bytes, signed: false });
+                self.unit.unit.get_mut(id).set(DW_AT_type, AttributeValue::UnitRef(under));
+                for (i, v) in tag.variants.iter().enumerate() {
+                    let c = self.unit.unit.add(id, DW_TAG_enumerator);
+                    let e = self.unit.unit.get_mut(c);
+                    e.set(DW_AT_name, AttributeValue::String(v.clone().into_bytes()));
+                    e.set(DW_AT_const_value, AttributeValue::Udata(i as u64));
+                }
+                id
+            }
         };
         self.types.insert(ty, id);
         id
@@ -404,6 +442,43 @@ impl<'p> Dwarf<'p> {
             e.set(DW_AT_type, AttributeValue::UnitRef(ty));
             e.set(DW_AT_data_member_location, AttributeValue::Udata((header + f.offset) as u64));
         }
+        if !layout.variants.is_empty() {
+            self.variant_part(id, &layout);
+        }
         id
+    }
+
+    /// The variants of an enum, as DWARF 4 describes a tagged union: the
+    /// tag member is the discriminant, and each variant holds one member,
+    /// a structure with the variant's fields at their offsets in the enum
+    /// (the form debuggers recognize for such unions).
+    fn variant_part(&mut self, id: UnitEntryId, layout: &dovy_mir::Layout) {
+        // The tag stays a plain member: LLDB shows it as the variant's name
+        // and skips the variant part, which GDB uses to show the fields.
+        let tag = self.unit.unit.get(id).children().next().copied().expect("the tag member comes first");
+        let part = self.unit.unit.add(id, DW_TAG_variant_part);
+        self.unit.unit.get_mut(part).set(DW_AT_discr, AttributeValue::UnitRef(tag));
+        let root = self.unit.unit.root();
+        for (i, (name, fields)) in layout.variants.iter().enumerate() {
+            let st = self.unit.unit.add(root, DW_TAG_structure_type);
+            let e = self.unit.unit.get_mut(st);
+            e.set(DW_AT_name, AttributeValue::String(name.clone().into_bytes()));
+            e.set(DW_AT_byte_size, AttributeValue::Udata(layout.size as u64));
+            for f in fields {
+                let ty = self.ty(f.ty);
+                let m = self.unit.unit.add(st, DW_TAG_member);
+                let e = self.unit.unit.get_mut(m);
+                e.set(DW_AT_name, AttributeValue::String(f.name.clone().into_bytes()));
+                e.set(DW_AT_type, AttributeValue::UnitRef(ty));
+                e.set(DW_AT_data_member_location, AttributeValue::Udata(f.offset as u64));
+            }
+            let v = self.unit.unit.add(part, DW_TAG_variant);
+            self.unit.unit.get_mut(v).set(DW_AT_discr_value, AttributeValue::Udata(i as u64));
+            let m = self.unit.unit.add(v, DW_TAG_member);
+            let e = self.unit.unit.get_mut(m);
+            e.set(DW_AT_name, AttributeValue::String(name.clone().into_bytes()));
+            e.set(DW_AT_type, AttributeValue::UnitRef(st));
+            e.set(DW_AT_data_member_location, AttributeValue::Udata(0));
+        }
     }
 }

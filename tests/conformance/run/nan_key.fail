@@ -1,0 +1,2 @@
+failure: NaN cannot be a key of a Map or Set
+  at main  nan_key.dovy:14

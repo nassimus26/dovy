@@ -34,11 +34,12 @@ const MAX_RETRIES = 3
 const DEFAULT_TIMEOUT = 30s
 const PRIMES = [2, 3, 5, 7, 11]
 
-let config = loadConfig()        // top-level: computed once, on first use
+lazy let config = loadConfig()   // top-level: computed once, on first use
 ```
 
 - `const` is evaluated by the compiler. Its initializer may call any function that can run at compile time ([chapter 13](13-annotations-and-comptime.md)).
-- A top-level `let` is initialized on first use, exactly once, safely from any fiber. Its type must be shareable between fibers: a value type or a `shared class`.
+- A top-level binding computed at run time is written `lazy let`. It is initialized on first use, exactly once, safely from any fiber. Its type must be shareable between fibers: a value type or a `shared class`. A plain top-level `let` is an error whose fix-it offers `const` or `lazy let`.
+- The word is required because run-time global initialization is where hidden costs and hidden order live: the first request that touches `config` pays for loading it, and a failure in `loadConfig` surfaces wherever that first use happens to be. `lazy` puts that fact at the declaration, with the same meaning it has on a field ([4.1](04-type-members.md#body-fields)). A failure in the initializer fails the first use, and every later use fails with the same message; it is never retried.
 - There is no top-level `var`. Global mutable state is a `shared class` instance or an `Atomic<T>` held in a top-level `let`, so every access is synchronized by construction.
 
 ## 3.3 Functions
@@ -57,7 +58,7 @@ fun log(message: String) {                               // returns Unit
 
 - The last expression of a block is its value, so `return` is needed only to leave early.
 - Parameters are immutable inside the function.
-- Parameter types are always written. The return type may be omitted with an expression body, where it is inferred, and on a block body, which then returns `Unit`.
+- Parameter types are always written. The return type may be omitted only with an expression body, and never on a `pub` or recursive function ([2.17](02-types.md#217-type-inference)); a block body without one returns `Unit`.
 - Functions may be declared at the top level, inside types, and inside other functions.
 - Recursion is allowed. Tail calls are optimized in release builds but not guaranteed.
 
@@ -75,7 +76,7 @@ What a function receives depends only on the parameter's type and on `inout`, ne
 
 ```kotlin dovy
 value Point(x: Int, y: Int)
-class Counter(var n: Int)
+class Counter(pub var n: Int)
 
 fun moveAway(p: Point): Point {
     var q = p                  // q is a copy; p itself is not a `var`
@@ -142,7 +143,15 @@ var v = Point(3, 4)
 normalize(&v)
 ```
 
-An `inout` parameter lets a function mutate the caller's value. The call site marks it with `&`, so mutation is always visible where it happens. The argument must be a `var`. The same variable cannot be passed to two `inout` parameters of one call.
+An `inout` parameter lets a function mutate the caller's value. The call site marks it with `&`, so mutation is always visible where it happens. The argument must be a `var`, a `var` field reached through one, an element of a collection held in one, or a `var` field of a class.
+
+**Exclusive access.** For the whole duration of the call, the `inout` argument is reachable only through the parameter. Nothing else may read or write the same storage until the call returns:
+
+- The same storage cannot be passed to two `inout` parameters of one call, and cannot be passed both `inout` and as another argument of that call that is evaluated later: `swap(&a, &a)` and `swap(&list[i], &list[j])` with possibly equal indices are rejected. `list.swap(i, j)` is the method for the second.
+- While the call runs, a closure the function can call cannot reach the variable, and no other fiber can: an `async` block cannot capture a `var` (3.7).
+- The compiler proves these rules for local variables and their fields and elements. When the storage is a `var` field of a class, which other references to the object could reach during the call, it cannot always prove them, so the access is checked at run time: a second access to the same field of the same object while the `inout` is active fails. Release builds remove the check wherever the compiler proves that no other path exists.
+
+This is what lets the compiler pass an `inout` argument as a plain pointer, keep it in a register and reorder its loads and stores, and it is why an `inout` parameter can never observe a change it did not make.
 
 ### Lazy parameters
 
@@ -168,7 +177,7 @@ When the last parameter is a function, the lambda may be written after the paren
 
 ## 3.5 Overloading
 
-Two functions in the same scope cannot share a name ([Q13](open-questions.md)). Default and named arguments, generics and traits cover the uses of overloading, and one name always means one function, which keeps type inference fast and error messages short.
+Two functions in the same scope cannot share a name ([Q13](decisions.md#q13)). Default and named arguments, generics and traits cover the uses of overloading, and one name always means one function, which keeps type inference fast and error messages short.
 
 The same method name on different types, and the same extension function name on different receiver types, are not overloads and are allowed.
 
@@ -185,6 +194,7 @@ orders.fold(0) { total, o -> total + o.price }
 
 - A lambda is `{ parameters -> body }`. Parameter types are inferred when the expected type is known.
 - A lambda with one parameter may omit it and use `it`.
+- `{ ... }` without `->` is a lambda where a function type is expected: an argument, a trailing lambda, a typed binding, a `return`. Anywhere else it is a block, evaluated on the spot ([7.1](07-expressions.md#71-everything-useful-is-an-expression)). `{ -> body }` is a lambda without parameters anywhere: `let tick = { -> count += 1 }`.
 - A parameter may be a pattern: `map.forEach { (key, value) -> ... }`, `points.map { Point(x, y) -> x + y }`.
 - The value of a lambda is its last expression.
 - `return` inside a lambda returns from the lambda, not from the enclosing function.
@@ -195,7 +205,7 @@ orders.fold(0) { total, o -> total + o.price }
 A lambda or local function may use bindings from the enclosing scope.
 
 - A captured `let` is captured by value: a copy for value types, the reference for classes.
-- A captured `var` is shared with the enclosing scope, so a `forEach { sum += it.price }` can add to a `var sum` declared before it ([Q18](open-questions.md)). The compiler places the variable on the heap only if the closure outlives the scope.
+- A captured `var` is shared with the enclosing scope, so a `forEach { sum += it.price }` can add to a `var sum` declared before it ([Q18](decisions.md#q18)). The compiler places the variable on the heap only if the closure outlives the scope.
 - An `async` block cannot capture a `var`. This would be a data race, and the compiler rejects it. Copy it into a `let` first.
 - A closure that captures a non-shared class instance cannot be sent to another fiber.
 
@@ -203,11 +213,12 @@ A lambda or local function may use bindings from the enclosing scope.
 
 ```kotlin dovy
 fun String.shout() = upper() + "!"
-fun <T> List<T>.second(): T? = self?[1]
+fun List<T>.second<T>(): T? = self?[1]
 
 "hello".shout()
 ```
 
+- Type parameters follow the function's name, as on every generic function, and may be used in the receiver type before it: `fun List<T>.second<T>()`.
 - An extension function adds a method to an existing type without modifying it. Inside, `self` is the receiver and its visible members are in scope.
 - It is resolved statically from the declared type of the receiver. It cannot be overridden and it cannot access private members.
 - A member of the type always wins over an extension of the same name.
@@ -237,3 +248,7 @@ fun main(args: List<String>): Result<Unit> {
 ```
 
 A program starts at `fun main` in `src/main.dovy`. It may take the command-line arguments and may return `Result<Unit>` or `Int`. An `Err` prints the error and exits with status 1.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

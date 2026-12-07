@@ -1,0 +1,624 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Declarations every package sees (chapter 17).
+
+// An error: anything a `Result` fails with (chapter 9.5). `any Error`
+// holds any error, and `Result<T>` is `Result<T, any Error>`.
+pub trait Error {
+    get message: String
+    get cause: any Error? = null
+    get isTransient: Bool = false
+}
+
+// A growable array (chapter 28.3). A list is a value: copies share their
+// elements until one of them changes, so passing or storing a list costs
+// nothing. The members whose body is `intrinsic()` are built into the
+// compiler; the others are written here.
+pub value List<T>() {
+    pub get count: Int = intrinsic()
+
+    pub get isEmpty: Bool = count == 0
+
+    pub get first: T? = if count == 0 { null } else { get(0) }
+
+    pub get last: T? = if count == 0 { null } else { get(count - 1) }
+
+    // `list[index]`. Fails when the index is out of range.
+    pub fun get(index: Int): T = intrinsic()
+
+    // `list[index] = element`.
+    pub mut fun set(index: Int, element: T): Unit = intrinsic()
+
+    // Adds at the end, in amortized constant time.
+    pub mut fun add(element: T): Unit = intrinsic()
+
+    pub mut fun addAll(elements: List<T>) {
+        for e in elements {
+            add(e)
+        }
+    }
+
+    // Removes the last element and returns it, or null when empty.
+    pub mut fun removeLast(): T? = intrinsic()
+
+    pub mut fun clear(): Unit = intrinsic()
+
+    pub mut fun insert(index: Int, element: T) {
+        require(index >= 0 and index <= count, "index $index is out of range for a list of $count")
+        add(element)
+        var i = count - 1
+        while i > index {
+            set(i, get(i - 1))
+            i -= 1
+        }
+        set(index, element)
+    }
+
+    pub mut fun removeAt(index: Int): T {
+        let removed = get(index)
+        var i = index
+        while i < count - 1 {
+            set(i, get(i + 1))
+            i += 1
+        }
+        removeLast()
+        return removed
+    }
+
+    // Removes the elements `predicate` holds for, keeping the order of the
+    // others.
+    pub mut fun removeWhere(predicate: (T) -> Bool) {
+        var kept = 0
+        var i = 0
+        while i < count {
+            let e = get(i)
+            if not predicate(e) {
+                set(kept, e)
+                kept += 1
+            }
+            i += 1
+        }
+        while count > kept {
+            removeLast()
+        }
+    }
+
+    pub fun forEach(action: (T) -> Unit) {
+        for e in self {
+            action(e)
+        }
+    }
+
+    pub fun map<R>(transform: (T) -> R): List<R> {
+        var out: List<R> = []
+        for e in self {
+            out.add(transform(e))
+        }
+        return out
+    }
+
+    pub fun flatMap<R>(transform: (T) -> List<R>): List<R> {
+        var out: List<R> = []
+        for e in self {
+            out.addAll(transform(e))
+        }
+        return out
+    }
+
+    pub fun mapNotNull<R>(transform: (T) -> R?): List<R> {
+        var out: List<R> = []
+        for e in self {
+            let r = transform(e) ?? continue
+            out.add(r)
+        }
+        return out
+    }
+
+    pub fun filter(predicate: (T) -> Bool): List<T> {
+        var out: List<T> = []
+        for e in self {
+            if predicate(e) {
+                out.add(e)
+            }
+        }
+        return out
+    }
+
+    pub fun filterNot(predicate: (T) -> Bool): List<T> = filter { not predicate(it) }
+
+    pub fun fold<A>(initial: A, operation: (A, T) -> A): A {
+        var acc = initial
+        for e in self {
+            acc = operation(acc, e)
+        }
+        return acc
+    }
+
+    // Combines the elements from the first; null when the list is empty.
+    pub fun reduce(operation: (T, T) -> T): T? {
+        if count == 0 {
+            return null
+        }
+        var acc = get(0)
+        var i = 1
+        while i < count {
+            acc = operation(acc, get(i))
+            i += 1
+        }
+        return acc
+    }
+
+    pub fun countWhere(predicate: (T) -> Bool): Int {
+        var n = 0
+        for e in self {
+            if predicate(e) {
+                n += 1
+            }
+        }
+        return n
+    }
+
+    // The first element `predicate` holds for, or null.
+    pub fun find(predicate: (T) -> Bool): T? {
+        for e in self {
+            if predicate(e) {
+                return e
+            }
+        }
+        return null
+    }
+
+    pub fun any(predicate: (T) -> Bool): Bool {
+        for e in self {
+            if predicate(e) {
+                return true
+            }
+        }
+        return false
+    }
+
+    pub fun all(predicate: (T) -> Bool): Bool = not any { not predicate(it) }
+
+    pub fun none(predicate: (T) -> Bool): Bool = not any(predicate)
+
+    // The first `n` elements, or all of them when there are fewer.
+    pub fun take(n: Int): List<T> {
+        var out: List<T> = []
+        var i = 0
+        while i < n and i < count {
+            out.add(get(i))
+            i += 1
+        }
+        return out
+    }
+
+    // All but the first `n` elements.
+    pub fun drop(n: Int): List<T> {
+        var out: List<T> = []
+        var i = if n < 0 then 0 else n
+        while i < count {
+            out.add(get(i))
+            i += 1
+        }
+        return out
+    }
+
+    pub fun takeWhile(predicate: (T) -> Bool): List<T> {
+        var out: List<T> = []
+        for e in self {
+            if not predicate(e) {
+                break
+            }
+            out.add(e)
+        }
+        return out
+    }
+
+    pub fun dropWhile(predicate: (T) -> Bool): List<T> {
+        var out: List<T> = []
+        var dropping = true
+        for e in self {
+            if dropping and predicate(e) {
+                continue
+            }
+            dropping = false
+            out.add(e)
+        }
+        return out
+    }
+
+    pub fun reversed(): List<T> {
+        var out: List<T> = []
+        var i = count - 1
+        while i >= 0 {
+            out.add(get(i))
+            i -= 1
+        }
+        return out
+    }
+}
+
+// `==` and `!=` (chapter 2.14). Values, enums, strings, the other built-in
+// types and collections of them have it generated, comparing contents.
+pub trait Eq {
+}
+
+// A hash consistent with `==`: equal values have equal hashes. Generated
+// along with `Eq`.
+pub trait Hash {
+    fun hash(): Int = intrinsic()
+}
+
+// A hash map that keeps insertion order (chapter 28.3): the entries in
+// dense lists, and an open-addressing index of their positions, probed
+// linearly. A removed entry leaves a hole that the next rebuild reclaims.
+//
+// The fields are the entries' keys, values and liveness, then the index:
+// per slot, -1 when empty, -2 when its entry was removed, otherwise the
+// entry's position; its size is 0 or a power of two.
+pub value Map<K: Hash, V>(
+    entryKeys: List<K> = [],
+    entryValues: List<V> = [],
+    entryLive: List<Bool> = [],
+    slots: List<Int> = [],
+    live: Int = 0,
+) {
+    pub get count: Int = live
+
+    pub get isEmpty: Bool = live == 0
+
+    // `map[key]`: the value for `key`, or null.
+    pub fun get(key: K): V? {
+        let at = find(key)
+        return if at < 0 { null } else { entryValues[at] }
+    }
+
+    pub fun getOrDefault(key: K, default: V): V {
+        let at = find(key)
+        return if at < 0 { default } else { entryValues[at] }
+    }
+
+    pub fun containsKey(key: K): Bool = find(key) >= 0
+
+    // `map[key] = value`: adds the entry, or replaces its value.
+    pub mut fun set(key: K, value: V) {
+        let at = find(key)
+        if at >= 0 {
+            entryValues[at] = value
+            return
+        }
+        // Only NaN differs from itself: it could never be found again.
+        if key != key {
+            fail("NaN cannot be a key of a Map or Set")
+        }
+        if (entryKeys.count + 1) * 4 > slots.count * 3 {
+            rebuild()
+        }
+        let mask = slots.count - 1
+        var i = key.hash() & mask
+        while slots[i] >= 0 {
+            i = (i + 1) & mask
+        }
+        slots[i] = entryKeys.count
+        entryKeys.add(key)
+        entryValues.add(value)
+        entryLive.add(true)
+        live += 1
+    }
+
+    // Removes the entry for `key` and returns its value, or null.
+    pub mut fun remove(key: K): V? {
+        let at = find(key)
+        if at < 0 {
+            return null
+        }
+        let mask = slots.count - 1
+        var i = key.hash() & mask
+        while slots[i] != at {
+            i = (i + 1) & mask
+        }
+        slots[i] = -2
+        entryLive[at] = false
+        live -= 1
+        let removed = entryValues[at]
+        if live * 2 < entryKeys.count and entryKeys.count > 8 {
+            rebuild()
+        }
+        return removed
+    }
+
+    pub mut fun clear() {
+        entryKeys = []
+        entryValues = []
+        entryLive = []
+        slots = []
+        live = 0
+    }
+
+    // The keys, in insertion order.
+    pub get keys: List<K> {
+        var out: List<K> = []
+        for i in 0..<entryKeys.count {
+            if entryLive[i] {
+                out.add(entryKeys[i])
+            }
+        }
+        return out
+    }
+
+    // The values, in the order of their keys.
+    pub get values: List<V> {
+        var out: List<V> = []
+        for i in 0..<entryKeys.count {
+            if entryLive[i] {
+                out.add(entryValues[i])
+            }
+        }
+        return out
+    }
+
+    // The position of the entry for `key`, or -1.
+    fun find(key: K): Int {
+        if slots.count == 0 {
+            return -1
+        }
+        let mask = slots.count - 1
+        var i = key.hash() & mask
+        while true {
+            let at = slots[i]
+            if at == -1 {
+                return -1
+            }
+            if at >= 0 and entryKeys[at] == key {
+                return at
+            }
+            i = (i + 1) & mask
+        }
+    }
+
+    // Drops the removed entries and makes an index with room to grow.
+    mut fun rebuild() {
+        var keys: List<K> = []
+        var values: List<V> = []
+        var flags: List<Bool> = []
+        for i in 0..<entryKeys.count {
+            if entryLive[i] {
+                keys.add(entryKeys[i])
+                values.add(entryValues[i])
+                flags.add(true)
+            }
+        }
+        entryKeys = keys
+        entryValues = values
+        entryLive = flags
+        var size = 8
+        while size < (live + 1) * 2 {
+            size *= 2
+        }
+        var table: List<Int> = []
+        for i in 0..<size {
+            table.add(-1)
+        }
+        let mask = size - 1
+        for e in 0..<entryKeys.count {
+            var i = entryKeys[e].hash() & mask
+            while table[i] >= 0 {
+                i = (i + 1) & mask
+            }
+            table[i] = e
+        }
+        slots = table
+    }
+}
+
+// A hash set that keeps insertion order (chapter 28.3).
+pub value Set<T: Hash>(map: Map<T, Bool> = Map()) {
+
+    pub get count: Int = map.count
+
+    pub get isEmpty: Bool = map.isEmpty
+
+    pub fun contains(element: T): Bool = map.containsKey(element)
+
+    // Adds `element`; false when it was already there.
+    pub mut fun add(element: T): Bool {
+        if map.containsKey(element) {
+            return false
+        }
+        map[element] = true
+        return true
+    }
+
+    // Removes `element`; false when it was not there.
+    pub mut fun remove(element: T): Bool = map.remove(element) != null
+
+    pub mut fun clear() {
+        map.clear()
+    }
+
+    // The elements, in insertion order.
+    pub get elements: List<T> = map.keys
+}
+
+// A fiber started by `async { ... }` (chapter 11.2). `await` gives its
+// result. A task belongs to the block that started it, which waits for it
+// at its end.
+pub class Task<T>()
+
+// An exact length of time (chapter 17.6), written `250ms`, `5s`, `2min`.
+pub value Duration(pub nanos: Int)
+
+// Parks the current fiber for `duration`; other fibers run meanwhile.
+pub fun sleep(duration: Duration): Unit = intrinsic()
+
+// The next line of the standard input, without its line ending, or null
+// at its end. Only the calling fiber waits for the input.
+pub fun readLine(): String? = intrinsic()
+
+// A failure caught by `catchFailure` (chapter 9.6): its message, and the
+// stack trace where it happened. Only the runtime makes one.
+pub(read) class Failure() : Error {
+    pub get message: String = intrinsic()
+    pub get trace: String = intrinsic()
+}
+
+// Runs `body`; the failure that ended it, if it failed.
+fun runCaught(body: () -> Unit): Failure? = intrinsic()
+
+// Runs `body`, turning a failure into an `Err`. It is for boundaries that
+// must survive a bug in the code they run, such as a server handling one
+// request, not for control flow.
+pub fun catchFailure<T>(body: () -> T): Result<T, Failure> {
+    var out = List<T>()
+    let failure = runCaught { out.add(body()) } ?? return Ok(out[0])
+    return Err(failure)
+}
+
+// Fails with `cancelled` if the current fiber is cancelled. Parking
+// (sleeping, awaiting, waiting on a channel) checks this already; long
+// computations call it between steps (chapter 11.4).
+pub fun checkCancelled(): Unit = intrinsic()
+
+// Runs `body`, cancelling it once `limit` has passed; null if it was.
+pub fun timeout<T>(limit: Duration, body: () -> T): T? {
+    var out = List<T>()
+    let timer = armTimeout(limit.nanos)
+    let failure = runCaught { out.add(body()) }
+    disarmTimeout(timer)
+    let f = failure ?? return out[0]
+    if not isTimeout(f, timer) {
+        raise(f)
+    }
+    return null
+}
+
+fun armTimeout(nanos: Int): Int = intrinsic()
+
+fun disarmTimeout(timer: Int): Unit = intrinsic()
+
+fun isTimeout(failure: Failure, timer: Int): Bool = intrinsic()
+
+// Raises a caught failure again.
+fun raise(failure: Failure): Unit = intrinsic()
+
+// A queue between fibers (chapter 11.7). `send` parks while the channel is
+// full; `receive` parks while it is empty, and gives null once it is
+// closed and empty. With a capacity of 0, each `send` waits for a
+// `receive`.
+// What a `select` parks on (chapter 11.7): the channels it receives from
+// ping it when they change.
+pub shared class Selector() {
+    var pinged = false
+
+    pub fun ping() {
+        pinged = true
+    }
+
+    pub fun reset() {
+        pinged = false
+    }
+
+    pub fun wait() {
+        waitUntil { pinged }
+    }
+
+    // Waits for a ping until `deadline` (on `nowNanos()`'s clock); false
+    // if the deadline came first.
+    pub fun waitTill(deadline: Int): Bool {
+        let left = deadline - nowNanos()
+        if left <= 0 {
+            return false
+        }
+        let woke = timeout(Duration(left)) {
+            wait()
+            true
+        }
+        return woke ?? false
+    }
+}
+
+// The time on a clock that only goes forward, in nanoseconds.
+fun nowNanos(): Int = intrinsic()
+
+pub shared class Channel<T>(capacity: Int = 0) {
+    var items: List<T> = []
+    // Items before `head` have been received.
+    var head = 0
+    var sent = 0
+    var received = 0
+    var closed = false
+    // The `select`s waiting for this channel to change.
+    var selectors = List<Selector>()
+
+    pub fun send(item: T) {
+        waitUntil { closed or items.count - head < (if capacity > 0 then capacity else 1) }
+        require(not closed, "send on a closed channel")
+        items.add(item)
+        sent += 1
+        ping()
+        if capacity == 0 {
+            let ticket = sent
+            waitUntil { received >= ticket or closed }
+        }
+    }
+
+    // Sends unless the channel is full or closed; whether it sent.
+    pub fun trySend(item: T): Bool {
+        if closed or items.count - head >= (if capacity > 0 then capacity else 0) {
+            return false
+        }
+        items.add(item)
+        sent += 1
+        ping()
+        return true
+    }
+
+    pub fun receive(): T? {
+        waitUntil { items.count > head or closed }
+        return tryReceive()
+    }
+
+    // The next item if one is waiting, without parking.
+    pub fun tryReceive(): T? {
+        if items.count == head {
+            return null
+        }
+        let item = items[head]
+        head += 1
+        received += 1
+        if head >= 32 and head * 2 >= items.count {
+            items = items.drop(head)
+            head = 0
+        }
+        return item
+    }
+
+    // No more sends; the items already sent can still be received.
+    pub fun close() {
+        closed = true
+        ping()
+    }
+
+    // Closed, and every item received: a `select` arm for it is done.
+    pub get isDrained: Bool = closed and items.count == head
+
+    pub fun watch(selector: Selector) {
+        selectors.add(selector)
+    }
+
+    pub fun unwatch(selector: Selector) {
+        selectors.removeWhere { it === selector }
+    }
+
+    fun ping() {
+        for s in selectors {
+            s.ping()
+        }
+    }
+
+    // `for item in channel` receives until the channel is closed and empty.
+    pub fun iterator(): Channel<T> = self
+
+    pub fun next(): T? = receive()
+}

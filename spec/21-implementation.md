@@ -68,7 +68,7 @@ Release builds then specialize generics, devirtualize using whole-program knowle
 
 ## 21.5 Generics
 
-Release builds specialize every generic function per type. Dev builds also specialize, with results cached per instantiation ([Q10](open-questions.md)); sharing one compiled body across types is a later optimization of build time.
+Release builds specialize every generic function per type. Dev builds also specialize, with results cached per instantiation ([Q10](decisions.md#q10)); sharing one compiled body across types is a later optimization of build time.
 
 ## 21.6 Representation
 
@@ -90,14 +90,14 @@ The internal calling convention and layouts are not stable. The stable boundarie
 ## 21.7 Runtime
 
 - **Scheduler.** Work-stealing, with one carrier thread per core and one run queue per thread.
-- **Fiber stacks.** Each fiber gets a reserved virtual stack with a guard page; physical memory is committed as it is used ([Q8](open-questions.md)).
+- **Fiber stacks.** Each fiber gets a reserved virtual stack with a guard page; physical memory is committed as it is used ([Q8](decisions.md#q8)).
 - **I/O.** `io_uring` on Linux with `epoll` as the fallback for older kernels, `kqueue` on macOS, IOCP on Windows. Buffers are reference-counted `Bytes` slices, so data is not copied between the kernel, the parser and the handler ([27.10](27-performance.md#2710-web-and-io)).
 - **Preemption.** Fibers yield at I/O, at `await`, at lock and channel operations, and at a check on loop back-edges.
 - **Timers.** A hierarchical timer wheel per thread.
 - **Foreign calls.** On the carrier thread's own stack, with a replacement carrier started when a call runs long.
 - **Allocator.** Per-thread free lists with size classes; large objects from the OS.
 - **Cycle collector.** Per fiber, trial deletion over candidate objects.
-- **Failures.** Unwinding uses the platform's unwind tables, the same data the debugger uses.
+- **Failures.** Dovy functions use a calling convention that keeps no register across a call that fails, so unwinding needs no register restore: the runtime walks the frame pointers and resumes the first frame whose call has a handler in the compiler's table, which runs that frame's cleanups and raises again. Frames with nothing to clean up cost nothing. Debuggers and profilers read the platform's unwind tables, which are emitted as well.
 
 The runtime is linked statically. An empty program is a few hundred kilobytes.
 
@@ -123,3 +123,7 @@ Tier 1 (tested on every change) is every major native platform, macOS, Linux and
 ## 21.11 Self-hosting
 
 Rewriting the compiler in Dovy is not a goal before 1.0. The standard library, the test framework and the migrators' output are the proving ground for the language.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

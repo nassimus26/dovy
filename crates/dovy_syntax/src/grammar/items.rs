@@ -79,7 +79,7 @@ fn head_at(p: &Parser<'_>, mut n: usize, ctx: Ctx) -> Option<Head> {
 }
 
 fn at_visibility(p: &Parser<'_>, n: usize) -> bool {
-    matches!(p.nth(n), PUB_KW | PRIVATE_KW | PROTECTED_KW)
+    matches!(p.nth(n), PUB_KW | INTERNAL_KW | PROTECTED_KW)
 }
 
 /// Parse one declaration, if one starts here. Returns its node kind.
@@ -182,7 +182,7 @@ pub(crate) fn annotation(p: &mut Parser<'_>) {
     m.complete(p, ANNOTATION);
 }
 
-/// `pub`, `pub(read)`, `private`, `protected`.
+/// `pub`, `pub(read)`, `internal`, `protected`.
 pub(crate) fn visibility(p: &mut Parser<'_>) {
     let m = p.start();
     if p.eat(PUB_KW) {
@@ -323,6 +323,8 @@ fn receiver_then_name(p: &mut Parser<'_>) {
 fn fun_decl(p: &mut Parser<'_>) -> SyntaxKind {
     p.bump(FUN_KW);
     if p.at(LT) {
+        // Parsed for recovery: type parameters follow the name (22.3).
+        p.error("type parameters follow the function's name: `fun List<T>.second<T>()`");
         type_params(p);
     }
     receiver_then_name(p);
@@ -445,9 +447,6 @@ fn value_decl(p: &mut Parser<'_>) -> SyntaxKind {
     if p.at(LT) {
         type_params(p);
     }
-    if at_visibility(p, 0) {
-        visibility(p);
-    }
     if p.at(L_PAREN) {
         header(p);
     } else {
@@ -457,15 +456,12 @@ fn value_decl(p: &mut Parser<'_>) -> SyntaxKind {
     VALUE_DECL
 }
 
-/// `[shared] [open] class Name<T> private(fields) : Parent { ... }`
+/// `[shared] [open] class Name<T>(fields) : Parent { ... }`
 fn class_decl(p: &mut Parser<'_>) -> SyntaxKind {
     p.bump(CLASS_KW);
     name(p);
     if p.at(LT) {
         type_params(p);
-    }
-    if at_visibility(p, 0) && p.nth_at(1, L_PAREN) {
-        visibility(p);
     }
     if p.at(L_PAREN) {
         header(p);
@@ -507,7 +503,7 @@ fn header(p: &mut Parser<'_>) {
         L_PAREN,
         R_PAREN,
         "a field",
-        TokenSet::new(&[IDENT, AT, VAR_KW, LET_KW, PUB_KW, PRIVATE_KW, PROTECTED_KW]),
+        TokenSet::new(&[IDENT, AT, VAR_KW, LET_KW, PUB_KW, INTERNAL_KW, PROTECTED_KW]),
         field,
     );
     m.complete(p, HEADER);

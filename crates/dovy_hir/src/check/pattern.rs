@@ -41,6 +41,8 @@ impl BodyCk<'_> {
         let mut result: Option<Ty> = None;
         let mut bodies = Vec::new();
         let mut has_else = false;
+        // Arms whose pattern had an error: left out of the reachability check.
+        let mut bad: Vec<usize> = Vec::new();
         // An unguarded `null` arm came before: a binding then gets the `T`.
         let mut null_seen = false;
         let arm_nodes: Vec<SyntaxNode> = child(node, MATCH_ARM_LIST)
@@ -59,7 +61,11 @@ impl BodyCk<'_> {
                 }
             } else if let Some(t) = sty {
                 if let Some(p) = kids.first().filter(|n| is_pattern(n.kind())) {
+                    let errors = self.cx.diags.len();
                     pat = Some(self.top_pattern(p, t, null_seen));
+                    if self.cx.diags.len() > errors {
+                        bad.push(arms.len());
+                    }
                     next = 1;
                 }
                 if let Some(g) = kids.get(next).filter(|n| n.kind() == MATCH_GUARD) {
@@ -125,8 +131,26 @@ impl BodyCk<'_> {
                 "add `else -> ...` as the last arm",
             ),
             (Some(s), Some(t)) if t != Ty::Error && t != Ty::Never => {
+                let mut before: Vec<PatId> = Vec::new();
+                for (i, a) in arms.iter().enumerate() {
+                    let Some(p) = a.pat else { continue };
+                    if bad.contains(&i) {
+                        continue;
+                    }
+                    if !crate::exhaust::reachable(&mut self.cx.hir, &self.body, t, &before, p) {
+                        let prange = self.body.pat(p).span.range;
+                        self.error_help(
+                            prange,
+                            "this arm never matches: the arms above it cover every value it would",
+                            "remove it, or move it above the arm that covers it",
+                        );
+                    }
+                    if a.guard.is_none() {
+                        before.push(p);
+                    }
+                }
                 let rows: Vec<PatId> = arms.iter().filter(|a| a.guard.is_none()).filter_map(|a| a.pat).collect();
-                if let Some(missing) = crate::exhaust::missing(&self.cx.hir, &self.body, t, &rows) {
+                if let Some(missing) = crate::exhaust::missing(&mut self.cx.hir, &self.body, t, &rows) {
                     let srange = self.range(s);
                     match missing {
                         Some(w) => self.error_help(
@@ -239,22 +263,34 @@ impl BodyCk<'_> {
                 let Some((name, nrange)) = name_of(node) else {
                     return self.alloc_pat(PatKind::Wild, Ty::Error, range);
                 };
+                // Case decides, never scope: a lowercase name binds; an
+                // uppercase one names a variant, constant or type (8.2).
+                if !name.starts_with(char::is_uppercase) {
+                    return {
+                        let kind = self.bind(name, ty, nrange, binds);
+                        self.alloc_pat(kind, ty, range)
+                    };
+                }
                 match self.enum_of(ty) {
                     Some(adt) => match self.cx.members[adt.0 as usize].get(&name) {
                         Some(Member::Variant(v)) => PatKind::Variant { adt, variant: *v, fields: Vec::new() },
-                        _ if name.starts_with(char::is_uppercase) => {
+                        _ => {
                             self.unknown_variant(adt, &name, nrange);
                             PatKind::Wild
                         }
-                        _ => self.bind(name, ty, nrange, binds),
                     },
                     None => {
-                        if matches!(self.cx.items.get(&name), Some(Item::Const(_))) {
-                            self.not_yet(nrange, "a constant in a pattern");
-                            PatKind::Wild
-                        } else {
-                            self.bind(name, ty, nrange, binds)
+                        match self.cx.items.get(&name).copied() {
+                            Some(Item::Const(_)) => self.not_yet(nrange, "a constant in a pattern"),
+                            Some(Item::Adt(_) | Item::Trait(_)) => self.not_yet(nrange, "a type test in a pattern"),
+                            _ if ty == Ty::Error => {}
+                            _ => self.error_help(
+                                nrange,
+                                format!("`{name}` is not a variant, constant or type of `{}`", self.show(ty)),
+                                "a name that binds the value starts with a lowercase letter",
+                            ),
                         }
+                        PatKind::Wild
                     }
                 }
             }
@@ -311,7 +347,11 @@ impl BodyCk<'_> {
 
     fn enum_of(&self, ty: Ty) -> Option<AdtId> {
         match ty {
-            Ty::Adt(id) if self.cx.hir.adts[id.0 as usize].kind == AdtKind::Enum => Some(id),
+            t if let Some((id, _)) = self.cx.hir.adt_of(t)
+                && self.cx.hir.adts[id.0 as usize].kind == AdtKind::Enum =>
+            {
+                Some(id)
+            }
             _ => None,
         }
     }
@@ -348,7 +388,13 @@ impl BodyCk<'_> {
             },
             None => {
                 let id = LocalId(self.body.locals.len() as u32);
-                self.body.locals.push(LocalDef { name: name.clone(), ty, mutable: false, is_self: false });
+                self.body.locals.push(LocalDef {
+                    name: name.clone(),
+                    ty,
+                    mutable: false,
+                    is_self: false,
+                    boxed: false,
+                });
                 id
             }
         };
@@ -406,6 +452,8 @@ impl BodyCk<'_> {
             }
             None => (def.name.clone(), def.fields.iter().map(|f| (f.name.clone(), f.ty)).collect(), true),
         };
+        let subst = self.cx.hir.adt_subst(ty);
+        let fields: Vec<(String, Ty)> = fields.into_iter().map(|(n, t)| (n, self.cx.hir.subst(t, &subst))).collect();
         let mut out: Vec<(usize, PatId)> = Vec::new();
         let mut seen_named = false;
         let mut positional = 0;
@@ -494,7 +542,7 @@ impl BodyCk<'_> {
                 match self.cx.items.get(name).copied() {
                     Some(Item::Adt(id)) => {
                         let kind = self.cx.hir.adts[id.0 as usize].kind;
-                        if Ty::Adt(id) != ty {
+                        if self.cx.hir.adt_of(ty).map(|(a, _)| a) != Some(id) {
                             mismatch(self, id, *range);
                             None
                         } else if kind == AdtKind::Value {
@@ -532,7 +580,7 @@ impl BodyCk<'_> {
                     }
                     return None;
                 };
-                if Ty::Adt(id) != ty {
+                if self.cx.hir.adt_of(ty).map(|(a, _)| a) != Some(id) {
                     mismatch(self, id, trange.cover(*vrange));
                     return None;
                 }

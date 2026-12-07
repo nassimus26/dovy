@@ -1,0 +1,103 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Lambdas, function types and closures: captured `let`s are copies,
+// captured `var`s are shared with the scope that declares them.
+
+class Counter(pub var count: Int = 0)
+
+fun apply(x: Int, f: (Int) -> Int): Int = f(x)
+
+fun twice<T>(x: T, f: (T) -> T): T = f(f(x))
+
+fun map<T, R>(xs: List<T>, f: (T) -> R): List<R> {
+    var out: List<R> = []
+    for x in xs {
+        out.add(f(x))
+    }
+    return out
+}
+
+fun makeAdder(n: Int): (Int) -> Int = { x -> x + n }
+
+fun makeCounter(): () -> Int {
+    var n = 0
+    return {
+        n += 1
+        n
+    }
+}
+
+fun greeter(greeting: String): (String) -> String = { name -> "${greeting}, ${name}!" }
+
+fun main() {
+    let double = { x: Int -> x * 2 }
+    print(double(21))
+    let add: (Int, Int) -> Int = { a, b -> a + b }
+    print(add(2, 3))
+    print(apply(5) { it * it })
+    print(apply(5, { x -> x - 1 }))
+    print(twice(3) { it + 10 })
+    print(twice("ab") { s -> s + s })
+    let names = map([1, 2, 3]) { i -> "n${i}" }
+    print(names[2])
+    let lengths = map(names) { it.byteCount }
+    print(lengths[0] + lengths[1])
+
+    let add10 = makeAdder(10)
+    print(add10(5))
+    let next = makeCounter()
+    next()
+    next()
+    print(next())
+    let other = makeCounter()
+    print(other())
+
+    var sum = 0
+    let addToSum = { x: Int -> sum += x }
+    addToSum(4)
+    addToSum(6)
+    print(sum)
+    sum = 100
+    addToSum(1)
+    print(sum)
+
+    let hello = greeter("Hello")
+    print(hello("Dovy"))
+
+    let c = Counter()
+    let bump: () -> Unit = { c.count += 1 }
+    let bumpTwice = { ->
+        bump()
+        bump()
+    }
+    bump()
+    bumpTwice()
+    print(c.count)
+
+    // `return` leaves the lambda only.
+    let sign = { x: Int ->
+        if x < 0 {
+            return "negative"
+        }
+        "non-negative"
+    }
+    print(sign(-3))
+    print(sign(3))
+
+    // Each loop iteration gets its own `var`.
+    var fs: List<() -> Int> = []
+    for i in 0..3 {
+        var j = i * 10
+        fs.add({ j })
+        j += 1
+    }
+    for f in fs {
+        print(f())
+    }
+
+    // A closure that captures itself through a `var` is a cycle.
+    var countdown: (Int) -> Int = { it }
+    countdown = { n -> if n == 0 then 0 else countdown(n - 1) }
+    print(countdown(5))
+}

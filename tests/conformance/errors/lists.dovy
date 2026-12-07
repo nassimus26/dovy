@@ -1,0 +1,12 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+fun main() {
+    let e = []
+    let n = 5
+    print(n[0])
+    let xs = [1, 2]
+    xs[0] = 3
+    xs.add(4)
+    let ys = [1, "a"]
+}

@@ -76,7 +76,7 @@ if varx ?? 5 > 3 {
 
 | Form | Meaning |
 |---|---|
-| `a ?? b` | `a` if it is not null and not an `Err`, otherwise `b` |
+| `a ?? b` | `a` if it is not null, otherwise `b`. `a` must be a `T?`: on a `Result`, the error is dropped only on purpose, with `r.ok() ?? b` ([9.3](09-errors.md#handling-a-result)) |
 | `a?.m()` | Call `m` if `a` is not null, otherwise null |
 | `a?[i]` | Element `i`, or null if `a` is null, the index is out of range or the key is absent |
 | `a?` | The value of `a`, or leave the function with the null or the `Err` |
@@ -164,3 +164,7 @@ The left side must be a `var`, a mutable field, an index expression or a propert
 ## 7.15 Evaluation order
 
 Operands, arguments and initializers are evaluated left to right. `and`, `or`, `??` and `?.` evaluate their right side only when needed. There is no undefined order of evaluation.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

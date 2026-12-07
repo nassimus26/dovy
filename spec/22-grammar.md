@@ -21,15 +21,15 @@ TopDecl       = { Annotation } [ Visibility ]
                 | ConstDecl | LetDecl | TypeAlias | AnnotationDecl | TestDecl | BenchDecl
                 | Property ) ;     (* at the top level, only an extension property: get String.isBlank = ... *)
 Annotation    = "@" Path [ "(" [ Args ] ")" ] ;
-Visibility    = "pub" [ "(" "read" ")" ] | "private" | "protected" ;
+Visibility    = "pub" [ "(" "read" ")" ] | "internal" | "protected" ;
 ```
 
 ## 22.2 Types
 
 ```ebnf
-ValueDecl     = "value" Ident [ TypeParams ] [ Visibility ] Header
+ValueDecl     = "value" Ident [ TypeParams ] Header
                 [ Parents ] [ Where ] [ Body ] ;
-ClassDecl     = [ "shared" ] [ "open" ] "class" Ident [ TypeParams ] [ [ Visibility ] Header ]
+ClassDecl     = [ "shared" ] [ "open" ] "class" Ident [ TypeParams ] [ Header ]
                 [ Parents ] [ Where ] [ Body ] ;
 TraitDecl     = "trait" Ident [ TypeParams ] [ Header ] [ Parents ] [ Where ] [ Body ] ;
 EnumDecl      = "enum" Ident [ TypeParams ] [ Parents ] "{" { Variant Sep } { Member } "}" ;
@@ -58,7 +58,7 @@ InitBlock     = "init" Block ;
 ## 22.3 Functions
 
 ```ebnf
-FunDecl       = { FunModifier } "fun" [ TypeParams ] [ Type "." ] Ident [ TypeParams ]
+FunDecl       = { FunModifier } "fun" [ Type "." ] Ident [ TypeParams ]
                 "(" [ Param { "," Param } [ "," ] ] ")" [ ":" Type ] [ Where ]
                 [ "=" Expr | Block ] ;
 FunModifier   = "static" | "open" | "override" | "mut" | "unsafe" | "comptime" ;
@@ -70,12 +70,12 @@ Bound         = Type { "+" Type } ;
 Where         = "where" Ident ":" Bound { "," Ident ":" Bound } ;
 
 ConstDecl     = [ "static" ] "const" Ident [ ":" Type ] "=" Expr ;
-LetDecl       = [ "comptime" ] "let" Pattern [ ":" Type ] "=" Expr ;
+LetDecl       = ( "comptime" | "lazy" ) "let" Pattern [ ":" Type ] "=" Expr ;   (* top level: no plain `let` *)
 TestDecl      = "test" StringLit [ "for" Pattern "in" Expr ] Block ;
 BenchDecl     = "bench" StringLit Block ;
 ```
 
-Type parameters come before the receiver in an extension function (`fun <T> List<T>.second()`) and after the name otherwise (`fun max<T: Ord>(...)`).
+Type parameters always follow the function's name, in an extension function too: `fun max<T: Ord>(...)`, `fun List<T>.second<T>()`.
 
 ## 22.4 Type expressions
 
@@ -83,11 +83,12 @@ Type parameters come before the receiver in an extension function (`fun <T> List
 Type          = TypeAtom { "?" } ;
 TypeAtom      = Path [ "<" TypeArg { "," TypeArg } ">" ]
               | "(" [ Type { "," Type } ] ")" [ "->" Type ]
+              | ( "any" | "some" ) Path [ "<" TypeArg { "," TypeArg } ">" ]
               | "dyn" | "Self" ;
 TypeArg       = Type | Expr ;
 ```
 
-`(A, B)` is a tuple type; followed by `->` it is a function type. An expression is allowed as a type argument only where a compile-time integer or shape is expected.
+`(A, B)` is a tuple type; followed by `->` it is a function type. `any R` is a boxed value of some type implementing the trait `R`; `some R` is allowed only in a parameter type and stands for an anonymous type parameter bounded by `R` ([2.14](02-types.md#214-traits)). `any R?` is `(any R)?`. An expression is allowed as a type argument only where a compile-time integer or shape is expected.
 
 ## 22.5 Statements
 
@@ -177,5 +178,9 @@ ListPattern   = Pattern | "..." [ Ident ] ;
 | `@` | An annotation at the start of a declaration; a binary operator after an operand on the same line |
 | `?` after an expression | `?.` and `?[` are single tokens; `??` is a single token; a lone `?` is propagation |
 | A line break | Ends the statement unless the rules of [chapter 1](01-lexical.md#17-statement-termination) continue it |
-| A lowercase name in a pattern | A new binding, unless it resolves to a constant or a variant |
+| A name in a pattern | A new binding if it starts with a lowercase letter or `_`; otherwise a variant, constant or type, which must resolve |
 | `value`, `type`, `get`, `set` and other contextual words | Keywords only where a declaration of that kind can start |
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.
