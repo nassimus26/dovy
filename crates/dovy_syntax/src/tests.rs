@@ -82,6 +82,15 @@ fn receivers() {
 }
 
 #[test]
+fn top_level_extension_property() {
+    let p = ok("get String.isBlank = trim().isEmpty\nget List<Int>.total: Int { sum() }\n");
+    let props = p.syntax().children().filter(|n| n.kind() == SyntaxKind::PROPERTY).count();
+    assert_eq!(props, 2, "{}", p.debug_tree());
+    let bare = parse_snippet("get answer = 42\n");
+    assert!(bare.errors().iter().any(|e| e.message.contains("extends a type")), "{}", bare.debug_tree());
+}
+
+#[test]
 fn declarations() {
     ok(r##"
 value Point(x: f64, y: f64)

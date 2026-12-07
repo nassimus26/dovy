@@ -149,7 +149,7 @@ use file = File.open(path)?
 use lock = mutex.lock()
 ```
 
-`use` binds a `Closeable` and closes it when the enclosing block ends, on every path. Several `use` bindings close in reverse order. See [chapter 9](09-errors.md#95-deterministic-cleanup).
+`use` binds a `Closeable` and closes it when the enclosing block ends, on every path. Several `use` bindings close in reverse order. See [chapter 9](09-errors.md#97-deterministic-cleanup).
 
 ## 8.6 Sequences and `yield`
 
@@ -165,7 +165,7 @@ fun fibonacci(): Seq<Int> = seq {
 fibonacci().take(10).toList()
 ```
 
-`seq { ... }` builds a lazy `Seq<T>`. Each `yield(x)` produces one element and suspends until the next is requested. The compiler turns the block into a state machine, so a sequence costs no fiber and no allocation per element.
+`seq { ... }` builds a lazy `Seq<T>`, or a `Seq<T, E>` when it uses `?` on a `Result` ([28.6](28-collections-and-streams.md#286-sequences-lazy-pull-based-streams)). Each `yield(x)` produces one element and suspends until the next is requested. The compiler turns the block into a state machine, so a sequence costs no fiber and no allocation per element.
 
 A `seq` block may call functions that park, such as reading a socket or querying a database. The consumer's fiber parks with it, so a paged API or a stream of rows is an ordinary `Seq` read with `for`, with no separate asynchronous stream type:
 

@@ -97,7 +97,7 @@ fun clampAll(xs: inout List<f32>, lo: f32, hi: f32) {
 `Tensor<T>` is part of 1.0, in the `tensor` package described in [chapter 14](14-numerics-and-ai.md#147-native-tensors).
 
 - **One type for CPU and GPU.** A tensor lives on a device: `Tensor.zeros([1024, 1024], on = gpu)`. Operations run where their operands are; moving data is explicit with `x.to(device)`.
-- **Fusion.** Chains of element-wise operations and reductions are fused into one loop on the CPU and one kernel on the GPU, with no temporaries. The fusion is done at compile time where the expression is visible, and at run time by a small graph compiler for code built dynamically.
+- **Fusion.** Chains of element-wise operations and reductions are fused into one loop on the CPU and one kernel on the GPU, with no temporaries. The fusion is done at compile time where the expression is visible. For a graph built dynamically, a small planner at run time composes precompiled kernels on the CPU, so the shipped program generates no machine code; on a GPU, the fused kernel is compiled by the vendor's driver, as GPU code always is ([23.1](23-targets-and-execution.md#where-compilation-at-run-time-does-appear)).
 - **Vendor libraries for the heavy operations.** Matrix products, convolutions and attention call the best library for the device: an optimized BLAS on the CPU, cuBLAS and cuDNN on NVIDIA, rocBLAS and MIOpen on AMD, Metal Performance Shaders on Apple, and oneDNN where it is faster. They run at the library's own speed: buffers are passed directly, with no copies and no wrapper runtime.
 - **Zero-copy exchange.** Tensors share memory with other frameworks through DLPack and the buffer protocol, on the CPU and on the GPU.
 

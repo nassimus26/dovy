@@ -107,7 +107,7 @@ PHP follows the Java mapping for classes, interfaces and visibility, and the Pyt
 | `trait`, `impl Trait for T` | `trait`, `extend T : Trait` |
 | Associated types (`Iterator<Item = T>`) | Trait type parameters (`Iterator<T>`) |
 | `dyn Trait`, `impl Trait` | A trait used as a type; a generic parameter |
-| `enum`, `match`, `if let` | `enum`, `match`, `if let` patterns |
+| `enum`, `match`, `if let` | `enum`, `match`, `if x is Pattern` |
 | `Option<T>` | `T?` |
 | `Result<T, E>` and `?` | `Result<T, E>` and `?`, unchanged |
 | `panic!`, `catch_unwind` | `fail`, `catchFailure` |

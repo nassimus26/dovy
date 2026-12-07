@@ -27,7 +27,7 @@ Copying a value is a semantic copy. The compiler avoids the physical copy wherev
 
 - A value argument is passed as a pointer to the caller's storage when that storage cannot change during the call; otherwise it is copied. Either way the function sees its own unchanging copy ([3.4](03-bindings-and-functions.md#how-arguments-are-passed-locked)).
 - A value returned from a function is constructed directly in the caller's storage.
-- The last use of a value is a move, not a copy.
+- The last use of a value is a move, not a copy, and a local may be released there rather than at the end of its scope; only `use` bindings are guaranteed to close at scope end ([25.5](25-semantics.md#255-order-of-evaluation-and-initialization)).
 - Collections and strings share their buffer until one copy is mutated. Mutating a collection whose buffer is not shared updates it in place.
 
 A lint reports value types larger than 64 bytes that are copied in a loop.
@@ -41,7 +41,7 @@ The compiler inserts count updates in its mid-level IR and then removes most of 
 - **Drop specialization.** Freeing code is generated per type, with no generic walk.
 - **Non-atomic counts.** An object confined to one fiber uses plain increments. Only instances of a `shared class` and shared buffers pay for atomic counts.
 
-Objects are freed at a known point: when the last reference goes. There are no pauses.
+Objects are freed at a known point: when the last reference goes. There is no collector that stops the program; the cost of freeing is paid where the last reference goes, so releasing a large structure takes time in proportion to its size.
 
 ## 10.5 Cycles
 
@@ -50,7 +50,7 @@ Reference counting alone leaks cycles.
 - **`weak var`** breaks a known back-pointer, such as a child's link to its parent. It does not count, and reads as null once the object is gone.
 - **Acyclic by type.** From the field types, the compiler computes which classes can never be part of a cycle. Most can't, and they need nothing more.
 - **Backup collector.** For the rest, each fiber runs a cycle collector over its own objects (trial deletion). The objects are confined to the fiber, so the collector needs no locks and never stops other fibers. It runs when the fiber is idle or after a threshold of candidate objects.
-- **Shared objects.** Cycles among instances of `shared class` are the hard case; see [Q5](open-questions.md).
+- **Shared objects.** References among instances of `shared class` must not form a cycle unless one link is `weak`, and the compiler checks it ([Q5](open-questions.md)). Only the compatibility runtime used by migrated code runs a concurrent cycle collector for them.
 
 A lint points to class fields that make a type potentially cyclic and suggests `weak` where the field looks like a back-pointer.
 
@@ -72,7 +72,7 @@ In code without `unsafe`:
 | No torn values | A consequence of no data races |
 | No integer overflow going unnoticed | Checked arithmetic |
 
-Not guaranteed: absence of deadlock, absence of leaks through cycles of shared objects that are never broken, and termination.
+Not guaranteed: absence of deadlock and termination.
 
 ## 10.8 `unsafe`
 

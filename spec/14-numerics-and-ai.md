@@ -94,7 +94,7 @@ An index list in brackets is passed to `Index.get` as a tuple. Each element may 
 | `Tensor<T>` | `tensor` | N-dimensional arrays; 14.7 |
 
 - `math` provides the usual functions (`sqrt`, `exp`, `log`, trigonometry, `gamma`, `erf`), constants (`PI`, `E`, `TAU`) and their Unicode aliases (`π`, `τ`).
-- `Float` follows IEEE 754. `NaN` is not equal to itself; `x.isNaN` tests for it. `f64` implements `Eq` and `Ord` with IEEE semantics, and `totalOrder` gives a total order for sorting.
+- `Float` follows IEEE 754. `==` on floats is the IEEE comparison, so `NaN` is not equal to itself; `x.isNaN` tests for it. `Eq` and `Hash` for floats, used by maps, sets and generic code, compare bit patterns after normalizing `-0.0` to `0.0` and every `NaN` to one value; `Ord` is the IEEE 754 total order. The details are in [25.9](25-semantics.md).
 - Generic numeric code is written against the `Number`, `Integer` and `Real` traits: `fun mean<T: Real>(xs: List<T>): T`.
 
 ## 14.5 Fast loops

@@ -24,7 +24,7 @@ From tightest to loosest. Operators on one level associate left to right unless 
 | Level | Operators | Notes |
 |---|---|---|
 | 1 | `.` `?.` `()` `[]` `?[]` postfix `?` | Access, call, index, propagation |
-| 2 | `??` | Right-associative. **Locked: binds tighter than arithmetic** |
+| 2 | `??` | Right-associative. **Locked: binds tighter than every other binary operator** |
 | 3 | `**` | Right-associative. Its right operand may start with a unary `-` |
 | 4 | unary `-` `~` | |
 | 5 | `as` `as?` | |
@@ -37,7 +37,15 @@ From tightest to loosest. Operators on one level associate left to right unless 
 | 12 | `and` | |
 | 13 | `or` | |
 
-- The level of `??` is the deliberate difference from C#, Swift and Kotlin. There, `a ?? "x" + m` silently drops `m` when `a` is not null. In Dovy it means `(a ?? "x") + m`. It also binds tighter than unary minus, so `-a ?? 0` means `-(a ?? 0)`.
+- `??` is evaluated before every other binary operator, arithmetic and comparison included. Only access, call, index and postfix `?` bind tighter, so `a.b? ?? c` means `(a.b?) ?? c`.
+- The level of `??` is the deliberate difference from C#, Swift and Kotlin. There, `a ?? "x" + m` silently drops `m` when `a` is not null. In Dovy it means `(a ?? "x") + m`, and `a ?? 1 + 2` means `(a ?? 1) + 2`. It also binds tighter than unary minus, so `-a ?? 0` means `-(a ?? 0)`.
+- A default can be compared directly. `varx ?? 5 > 3` means `(varx ?? 5) > 3`:
+
+```kotlin dovy
+if varx ?? 5 > 3 {
+    print("big enough")
+}
+```
 - `-x ** 2` means `-(x ** 2)`, as in mathematics.
 - Bitwise operators bind tighter than comparison, so `flags & MASK == 0` means `(flags & MASK) == 0`. C gets this wrong.
 - `a < b < c` and `a == b == c` are compile errors; write `a < b and b < c`.

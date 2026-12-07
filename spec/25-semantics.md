@@ -46,11 +46,11 @@ The subtype relation `A <: B` is the smallest relation closed under these rules:
 - There are **no implicit conversions** outside this relation: no numeric widening, no string conversion, no truthiness.
 - **Least upper bound.** The type of `if`, `match` and list literals is the least upper bound of the branches or elements: their common supertype, made nullable if any branch is `null`. If the only common supertype is `dyn`, a type annotation is required, so `dyn` is never inferred.
 - **Narrowing.** After `x is T`, `x != null` or a pattern match, `x` has the narrower type in the branch where the test holds, and in the code after an `if` whose other branch leaves the scope. Narrowing applies to local `let` bindings, parameters, and local `var` bindings not captured by a lambda that may run in between. A field is narrowed only when read through a local `let`.
-- **Trait coherence.** For any type and trait there is at most one implementation in a program. Where an implementation may be written is defined in [chapter 4](04-type-members.md#47-extending-a-type), and the rule guarantees that two packages can never both supply one.
+- **Trait coherence.** For any type and trait, with the trait's type arguments (for an operator trait, all but `Out`), there is at most one implementation in a program. Where an implementation may be written is defined in [chapter 4](04-type-members.md#47-extending-a-type), and the rule guarantees that two packages can never both supply one.
 
 ## 25.4 Inference
 
-- Inference is local to a function body ([chapter 2](02-types.md#217-type-inference)). Signatures of functions, fields and top-level bindings with non-literal initializers are written.
+- Inference is local to a function body ([chapter 2](02-types.md#217-type-inference)). Parameter and field types are written, and so are the return types of `pub` functions and the types of `pub` top-level bindings with non-literal initializers. A non-`pub` expression-bodied function and a non-`pub` top-level `let` take their type from the body or the initializer; the compiler records that dependency, so a change re-checks only the callers of that function.
 - Within a body, types flow in two directions: from initializers to bindings, and from an expected type into expressions such as lambdas, empty collection literals, `null`, numeric literals and generic calls.
 - A numeric literal with no expected type is `Int` or `f64`. An expected type fixes it, and a literal that does not fit that type is a compile error.
 - Type arguments of a generic call are solved from the arguments and the expected result type together. When a solution is not unique, or a parameter is not constrained at all, the call needs explicit type arguments.
@@ -62,13 +62,13 @@ The subtype relation `A <: B` is the smallest relation closed under these rules:
 - **Assignment** evaluates the target's sub-expressions (the receiver, the index) before the right-hand side, and stores last. In `a[i] += f()`, `a` and `i` are evaluated once.
 - **Default arguments** are evaluated at the call, after the explicit arguments, in parameter order.
 - **Construction** follows [chapter 4](04-type-members.md#order-of-construction).
-- **Destruction.** When the last reference to an object goes, its `close()` runs if it is `Closeable`, then its fields are released in reverse order of declaration. Locals are released in reverse order of declaration at the end of their scope, and `use` bindings close before the plain locals of the same scope.
+- **Destruction.** When the last reference to an object goes, its `close()` runs if it is `Closeable`, then its fields are released in reverse order of declaration. A `use` binding is closed at the end of its scope on every path, in reverse order of declaration. Any other local may be released at its last use instead of at the end of its scope, so a program cannot rely on when a plain local's object is closed or freed; binding it with `use` fixes that point.
 - **Top-level `let` and `static let`** are initialized on first use, once, safely from any fiber. If initializing one requires itself, directly or through others, the program fails with the cycle in the message. The compiler reports a cycle it can see as an error.
 - **`main`** runs after the runtime has started and before any top-level `let` has been initialized, except constants, which have no run-time initialization.
 
 ## 25.6 Memory model for concurrent code
 
-Safe code has no data races ([chapter 11](11-concurrency.md)), so its behaviour is sequentially consistent: every execution is equivalent to some interleaving of the fibers' steps. The rules below define what that means precisely and what `Atomic<T>` and `unsafe` code may observe.
+Safe code has no data races ([chapter 11](11-concurrency.md)), so its behaviour is sequentially consistent as long as its atomics use the default ordering: every execution is equivalent to some interleaving of the fibers' steps. The rules below define what that means precisely and what `Atomic<T>` and `unsafe` code may observe.
 
 - **Happens-before** is the transitive closure of: program order within a fiber; starting a task, which happens before its first step; the end of a task, which happens before `await` on it returns, and before its scope ends; a send on a channel, which happens before the matching receive returns; releasing a lock, which happens before the next acquisition of it; the end of a method of a `shared class` that holds the object's lock, which happens before the next such method starts; and a synchronizing operation on an atomic, as below.
 - **Atomics** default to sequentially consistent ordering. `load(order = Acquire)`, `store(order = Release)`, `update(order = AcqRel)` and `Relaxed` are available. Their meaning is that of the C++ and Rust memory models for the same orderings, which are the model Dovy adopts. `Relaxed` is lint-reported outside the `sync` module.
@@ -114,7 +114,7 @@ Dovy's own layout is unspecified and may change between compiler versions (F7). 
 
 - `f32` and `f64` are IEEE 754 binary32 and binary64. Operations round to nearest, ties to even. There is no fast-math by default; `@FastMath` on a function allows reassociation inside it.
 - Fused multiply-add is used only when written as `fma(a, b, c)`, so results are identical across targets and build modes.
-- `==` on floats follows IEEE 754: `NaN != NaN`. `Eq` and `Hash` for floats, used by maps and sets, compare bit patterns after normalizing `-0.0` to `0.0` and every `NaN` to one value. `Ord` for floats is the IEEE 754 total order.
+- `==` on floats follows IEEE 754: `NaN != NaN`. `Eq` and `Hash` for floats, used by maps and sets, compare bit patterns after normalizing `-0.0` to `0.0` and every `NaN` to one value. `Ord` for floats is the IEEE 754 total order. Float `==` is the one operator that does not go through `Eq`: generic code bounded by `Eq` sees the normalized equality.
 - Converting a float to an integer fails when the value is `NaN` or out of range. `i64.truncating(x)` and `i64.saturating(x)` are the explicit alternatives.
 
 ## 25.10 Conformance suite

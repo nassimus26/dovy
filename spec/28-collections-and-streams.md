@@ -6,7 +6,7 @@ Everything in this chapter is **Locked**. It defines how the standard collection
 
 ## 28.1 Principles
 
-- **Value semantics everywhere.** Every standard collection is a value with copy-on-write storage. `let` makes it immutable and `var` makes it mutable, so there is no separate read-only or mutable family of types. Passing a collection to a function or storing it is O(1); a copy happens only when a shared buffer is about to change, and the compiler skips the check when it can prove the buffer is unique.
+- **Value semantics everywhere.** Every plain collection is a value with copy-on-write storage; the thread-safe collections of [28.4](#284-thread-safe-collections) are shared objects instead. `let` makes it immutable and `var` makes it mutable, so there is no separate read-only or mutable family of types. Passing a collection to a function or storing it is O(1); a copy happens only when a shared buffer is about to change, and the compiler skips the check when it can prove the buffer is unique.
 - **Flat storage.** Elements of value types are stored inline. A `List<Point>` is one contiguous buffer of points, with no per-element object and no boxing. Nullable value elements use spare bit patterns where the type has them.
 - **Safe iteration.** A `for` loop iterates the collection as it was when the loop started. Changing the collection inside the loop is allowed and never invalidates the iteration.
 - **Complexity is part of the contract.** The costs in 28.3 are guarantees. An implementation that is slower is a defect, and every method's documentation states its cost.
@@ -84,7 +84,7 @@ Each operation states its progress guarantee in these exact terms:
 |---|---|
 | Wait-free | Every call finishes in a bounded number of its own steps, whatever other fibers do |
 | Lock-free | Some call always finishes; a call can retry only because another one succeeded. No lock is taken, so a fiber that is suspended or descheduled never holds others up |
-| Fine-grained locking | A short internal lock on a small part of the structure (one bin, one end). It is held for a constant number of steps, never across a call to user code, and never by readers |
+| Fine-grained locking | A short internal lock on a small part of the structure (one bin, one end). It is held for a constant number of steps, never by readers, and never across a call to user code except the function given to `getOrPut`, `compute` or `merge` (below) |
 
 Rules that hold for the whole family:
 
@@ -119,7 +119,7 @@ Rules that hold for the whole family:
 
 | Type | Operations | Progress |
 |---|---|---|
-| `Atomic<T>` for `Bool`, `Char` and every integer type | `load`, `store`, `swap`, `compareAndSet`, `add`, `sub`, `and`, `or`, `xor`, `max`, `min` | Wait-free; one instruction where the processor has it (x86-64, Armv8.1 and later), a load-linked/store-conditional loop otherwise, which is lock-free |
+| `Atomic<T>` for `Bool`, `Char` and every integer type | `load`, `store`, `swap`, `compareAndSet`, `add`, `sub`, `and`, `or`, `xor`, `max`, `min` | Wait-free where the processor has one instruction for it (x86-64, Armv8.1 and later); lock-free otherwise, as a load-linked/store-conditional loop |
 | `Atomic<T>` for `f32` and `f64` | `load`, `store`, `swap`, `compareAndSet` on the bits; `add` | `load`, `store`, `swap`: wait-free. `compareAndSet` compares bits, so `-0.0` and `0.0` differ and a NaN equals itself; `add`: lock-free |
 | `Atomic<T>` for a class reference or any immutable value | `load`, `store`, `swap`, `compareAndSet` (by identity for classes, by `Eq` for values), `update { }` | `load`: wait-free; the rest lock-free. A value wider than one machine word is published as a reference to an immutable copy |
 | `AtomicArray<T>` | The operations of `Atomic<T>` on each element | As `Atomic<T>` |
@@ -146,6 +146,8 @@ Results are collected with `toList`, `toSet`, `toMap`, `groupBy`, `partition`, `
 
 `Seq<T>` is the single stream type for data produced on demand, whether it comes from memory, a computation, a file, a socket or a database. It is described in [chapter 8](08-control-flow.md#86-sequences-and-yield).
 
+- **Errors in the type.** `Seq<T, E = Never>`. A sequence that cannot fail is a `Seq<T>`, unchanged. A `seq` block or a stage lambda that uses `?` on a `Result<_, E>` makes the sequence a `Seq<T, E>`; errors of several stages convert into one type with `From`, as `?` does. Its iterator's `next()` returns `Result<T?, E>`. A failure ends the sequence after closing its sources.
+- **Consuming a fallible sequence.** Terminal operations return `Result<_, E>` when `E` is not `Never`: `s.toList()?`, `s.fold(0) { ... }?`, `s.writeTo(out)?`. Postfix `?` on a `Seq<T, E>` gives a `Seq<T>` that, on a failure, leaves the enclosing function with the `Err`, so a loop reads `for row in rows? { ... }`. Cancellation is not an error of the sequence: it unwinds the consumer's fiber ([chapter 11](11-concurrency.md)).
 - **Lazy.** `list.lazy()`, `seq { ... }`, ranges and I/O sources produce a `Seq`. Nothing runs until a terminal operation (`for`, `toList`, `fold`, `first`, `count`, `forEach`) pulls elements.
 - **Asynchronous with no second type.** A `Seq` may park on I/O. Because fibers have no function colouring ([chapter 11](11-concurrency.md)), the same `Seq`, `map` and `filter` serve in-memory data and network streams.
 - **Backpressure by construction.** A producer runs only when its consumer asks for the next element, so a slow consumer can never be flooded and no buffer grows without bound.
@@ -182,7 +184,7 @@ fun enrich(ids: Seq<Int>, api: CrmApi): Seq<Customer> =
 | `timeout(d)` | Fail with `Timeout` if no element arrives in time |
 | `retry(policy)` | Restart a failed source, with the policies of [chapter 24](24-conveniences.md#247-caching-scheduling-and-resilience) |
 
-A failure in any stage cancels the other stages and reaches the consumer as an `Err`, like any other `Result`.
+A failure in any stage cancels the other stages and reaches the consumer as an `Err` of the sequence's error type (28.6). `mapConcurrent(n) { f }` with `f` failing with `E` gives a `Seq<U, E>`; `retry(policy)` keeps the error type and gives up with the last error; `timeout(d)` adds `Timeout` to it.
 
 ## 28.8 Push-based streams: events, state and subscriptions
 

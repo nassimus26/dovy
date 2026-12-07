@@ -12,7 +12,7 @@ The specification is licensed under [CC BY-NC-SA 4.0](LICENSE-DOCS); commercial 
 
 Every decision in this specification is **Locked**: decided by the project owner, and changed only by an explicit new decision recorded in the [decision log](spec/decisions.md). Draft 0.3 settled every point that was still Proposed or Open on its recommended option. The options that were weighed are kept in [design foundations](spec/design-foundations.md) and [settled questions](spec/open-questions.md).
 
-None of the code in this specification has been compiled: there is no compiler yet. Examples show intended syntax and behaviour.
+An early compiler implements a first subset of the language; most examples in this specification have not been compiled yet. Examples show intended syntax and behaviour.
 
 ## Chapters
 
@@ -131,7 +131,7 @@ Reference counting, bounds checks and overflow checks would cost speed if they r
 ## Out of scope for 1.0
 
 - Tensor shapes in types ([14.8](spec/14-numerics-and-ai.md#148-shapes-in-types-research)). Shapes are checked at run time, and at compile time where they are constants.
-- Full C++ interop. A practical subset comes after 1.0.
+- Full C++ interop. A practical subset comes in 1.0 (Phase 5).
 - Runtime reflection. Compile-time reflection replaces it.
 - User-defined operator symbols and syntax macros.
 - A compiler written in Dovy.

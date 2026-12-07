@@ -117,6 +117,8 @@ urls.parMap { url ->
 - Immutable fields are read without locking.
 - A method or property that reads or writes a `var` field holds the object's lock for the duration of the call. The lock is re-entrant. A fiber waiting for it parks; it does not block an OS thread.
 - A `shared class` with no `var` fields needs no lock at all and is the cheapest way to share read-only data.
+- A class annotated `@Component` or `@Controller` is a `shared class` without the keyword ([24.4](24-conveniences.md#244-dependency-injection)).
+- A `var` field read or written from outside the class holds the lock for that one access. A compound assignment such as `counter.n += 1` holds it for the whole read-modify-write. A `var` field of a shared class cannot be passed as `inout`. Since its fields are values, which are copied out, or shareable objects with their own protection, no unlocked mutable access can escape a call.
 
 This is the model of a monitor: an object whose methods all hold its lock. It needs no annotation in ordinary code and makes migration direct. It prevents data races but not deadlocks ([Q4](open-questions.md)).
 

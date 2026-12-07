@@ -27,7 +27,7 @@ There are no exceptions. A function's signature says whether it can fail and how
 | Fail if null | `let x = a ?? fail("msg")` |
 | Run a block if not null | `if a != null { use(a) }` |
 
-`??` binds tighter than arithmetic: `print(a ?? "none" + suffix)` means `(a ?? "none") + suffix`.
+`??` binds tighter than every other binary operator, arithmetic and comparison included: `print(a ?? "none" + suffix)` means `(a ?? "none") + suffix`, and `if count ?? 0 > 3` means `if (count ?? 0) > 3` ([chapter 7](07-expressions.md#72-precedence)).
 
 ## 9.3 `Result`
 
@@ -126,7 +126,7 @@ enum ConfigError : Error {
 |---|---|---|
 | `fail("message")` | An impossible state was reached | All builds |
 | `require(cond, "message")` | A caller broke the contract of this function | All builds |
-| `check(cond, field = "x", "message")` | A validation rule in an `init` block: collected into `ValidationErrors` when the value is built through `checked` or a decoder, a failure like `require` otherwise ([chapter 24](24-conveniences.md#241-validation)) | All builds |
+| `check(cond, "message", field = "x")` | A validation rule in an `init` block: collected into `ValidationErrors` when the value is built through `checked` or a decoder, a failure like `require` otherwise ([chapter 24](24-conveniences.md#241-validation)) | All builds |
 | `assert cond` | An internal invariant; the failure message shows the values involved | All builds |
 | `debugAssert(cond)` | An expensive check | Dev builds |
 | `todo()` | Not written yet; type `Never` | All builds |

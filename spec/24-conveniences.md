@@ -26,7 +26,7 @@ value SignUp(
     @Length(max = 5) tags: List<String> = [],
 ) {
     init {
-        check(not password.contains(username), field = "password", "must not contain the username")
+        check(not password.contains(username), "must not contain the username", field = "password")
     }
 }
 ```
@@ -41,10 +41,11 @@ value SignUp(
 | `@Past`, `@Future` | Dates and times | Relative to the clock in context |
 
 - A constraint on a field of type `T?` applies only when the value is not null. A nullable field is how a value is made optional.
-- `check(cond, field = "name", "message")` in an `init` block states a rule that involves several fields.
+- `check(cond, "message", field = "name")` in an `init` block states a rule that involves several fields.
 - **Two ways to build, one set of rules.** A direct constructor call treats a broken constraint as a bug: it fails like `require`. `SignUp.checked(...)`, generated for every type with constraints, takes the same arguments and returns `Result<SignUp, ValidationErrors>` with every violation, not only the first.
 - **Decoders validate.** `json.decode<SignUp>(text)`, an HTTP body, a configuration file and command-line arguments all go through `checked`. The caller gets one `Err` that lists each violation with its path, such as `tags[3]: length must be at most 5`.
 - A constructor call whose arguments are all constants is checked at compile time.
+- **Constraints hold for the value's whole life.** Assigning a constrained field runs its constraint, like a field guard ([4.4](04-type-members.md#44-properties)), and fails like `require` when it is broken; an `inout` argument is checked when the call returns. A field used by an `init` rule cannot be assigned on its own: it changes through `copy(...)`, which runs every constraint and rule once on the new value. So `signUp.age = 200` fails, `signUp.password = "x"` does not compile, and `signUp.copy(username = u, password = p)` checks both together.
 - A rule that a whole program relies on deserves a type: `value Email(@Email raw: String)` is validated once, and every function that takes an `Email` can trust it.
 
 ## 24.2 Serialization
@@ -150,7 +151,7 @@ fun main(): Result<Unit> {
 - `@Provides` registers a function's return type. A function returning `Result<T>` makes the wiring fallible.
 - `wire<T>()` builds `T` and everything it needs. The compiler turns it into plain constructor calls in dependency order. It returns `T`, or `Result<T>` when any provider can fail.
 - A missing binding, two bindings for the same type, or a cycle is a compile error that shows the chain of dependencies. There are no qualifiers: when two things of one type are needed, each gets its own one-field `value` type, such as `value ReadPool(pool: Pool)`.
-- By default `wire` creates one instance of each component and shares it. `@Component(scope = Each)` creates a new instance for every dependent. A component shared by fibers must be shareable ([chapter 11](11-concurrency.md)), and the compiler checks it. Per-request data travels in context values, not in components.
+- By default `wire` creates one instance of each component and shares it. `@Component(scope = Each)` creates a new instance for every dependent. A component with the default scope is shared by every fiber that uses it, so `@Component` and `@Controller` make a class a `shared class` ([11.6](11-concurrency.md#116-shared-class)): its fields must be shareable, which the compiler checks, and a component with no `var` fields takes no lock, so this costs nothing. A `@Component(scope = Each)` class stays a plain class. Per-request data travels in context values, not in components.
 - Components that implement `Closeable` are closed in reverse order of creation when the value returned by `wire` is released.
 - Tests replace bindings: `wire<OrderService>(with = [mock<Mailer>(), fake<Clock>()])`. Each instance passed replaces the binding of its type.
 - Injection is optional. `OrderService(repo, mailer, clock)` still works.

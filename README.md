@@ -11,7 +11,7 @@ Dovy is a statically typed, compiled, general-purpose programming language. It a
 
 **Author:** Nassim MOUALEK
 
-> **Status:** specification, Draft 0.3. There is no compiler yet, and every performance figure below is a target, not a measurement.
+> **Status:** specification, Draft 0.3, with an early compiler. The compiler builds native executables through Cranelift for a first subset of the language (functions, values, classes, enums and `match`, nullable types, debugging); most of what follows is not implemented yet. Every performance figure below is a target, not a measurement.
 
 ## Why another new language?
 
@@ -28,12 +28,12 @@ Dovy is designed to remove those trade-offs together:
 |---|---|
 | Readable code or fast code | Concise syntax, compiled ahead of time to machine code, with no virtual machine and no JIT warm-up |
 | An easy language for AI or a fast one | Portable SIMD, tensors, GPU kernels for every vendor and automatic differentiation, all native and readable, with vendor GPU libraries called at full speed |
-| Automatic memory or predictable memory | Reference counting optimized at compile time: no tracing collector, no pauses, no borrow checker |
+| Automatic memory or predictable memory | Reference counting optimized at compile time: no tracing collector, no collector pauses, no borrow checker |
 | Safety or an escape hatch | No null dereferences, no data races, no use after free, checked arithmetic, with `unsafe` blocks for the lowest layers |
 | Simple concurrency or scalable concurrency | Millions of lightweight fibers, blocking-style code, structured concurrency, no `async` split in the ecosystem |
 | Native binaries or portability | Native builds for macOS, Linux and Windows on x64 and arm64, plus WebAssembly for browsers and the edge, all cross-compiled from any machine |
 | A small language or a productive one | Validation, serialization, configuration, dependency injection, HTTP controllers, checked SQL, caching and retries built in and resolved at compile time |
-| A new language or your existing code | `dovy migrate` translates existing projects automatically and proves the result with the project's own tests |
+| A new language or your existing code | `dovy migrate` translates existing projects automatically and checks the result against the project's own tests |
 
 The bet is that **automatic, verified migration** is what lets a new language reach real systems, and that **native performance with an easy language** is what makes the move worth it.
 
@@ -165,7 +165,7 @@ A service is declared in a few lines ([a taste](#a-taste)), and the runtime unde
 
 ### Your existing code
 
-The best language is worth little if moving to it means a rewrite. `dovy migrate` translates whole projects from **Java, Python, PHP and Rust**, runs their own test suites against the result, and keeps only what passes. Each source gains something different: memory, startup and the end of collector pauses from Java; 10x to 100x speed from Python; speed and types from PHP; and from Rust, the same performance in code that is shorter, builds faster and is easier for a whole team to change ([chapter 16](spec/16-migration.md)).
+The best language is worth little if moving to it means a rewrite. `dovy migrate` translates whole projects from **Java, Python, PHP and Rust**, runs their own test suites against the result, and keeps only what passes. Each source gains something different: memory, startup and the end of collector pauses from Java; 10x to 100x speed on CPU-bound Python code; speed and types from PHP; and from Rust, the same performance in code that is shorter, builds faster and is easier for a whole team to change ([chapter 16](spec/16-migration.md)).
 
 ### Targets
 
@@ -226,7 +226,7 @@ Effort in months of full-time work, for one developer working with Claude (solo)
 
 ## Implementation
 
-The compiler will be written in Rust, with Cranelift for fast development builds and LLVM for optimized release builds and WebAssembly. The first milestone is a "hello world" compiled to a native binary through Cranelift.
+The compiler is written in Rust, with Cranelift for fast development builds and, later, LLVM for optimized release builds and WebAssembly. It currently parses, type-checks and compiles a first subset of the language to native executables through Cranelift, with DWARF debug information and a debug adapter.
 
 ## Migration service
 

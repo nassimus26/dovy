@@ -14,10 +14,10 @@ Dovy is compiled ahead of time to machine code, like Rust, Go, Swift and C++. *(
 | Start | Load, verify, interpret, then JIT | Run at once |
 | Peak speed reached | After warm-up | From the first instruction |
 | Memory overhead | Virtual machine, metadata, JIT code cache, heap headroom | A runtime library of a few hundred kilobytes |
-| Garbage collection | Tracing collector with pauses | Reference counting, no pauses |
+| Garbage collection | Tracing collector with pauses | Reference counting, no collector pauses |
 | Needs installed on the machine | A virtual machine of the right version | Nothing |
 
-- **There is no bytecode and no interpreter in a shipped program.** The compiler's internal representations (HIR, MIR) never leave the build.
+- **There is no bytecode and no interpreter in a shipped program**, except the optional foreign runtimes listed below. The compiler's internal representations (HIR, MIR) never leave the build.
 - **There is a runtime library, not a virtual machine.** It is linked into the executable and provides the allocator, reference counting, the cycle collector, the fiber scheduler and I/O. It does not load, verify or compile code. Go and Swift work the same way.
 - **There is no just-in-time compiler in a shipped program.** Optimization happens at build time.
 
@@ -36,11 +36,13 @@ What is given up: a long-running program cannot re-optimize itself when its work
 
 ### Where compilation at run time does appear
 
-Three places, none of them in a normal shipped program:
+Five places, none of them in a normal shipped program:
 
 1. **Developer tools.** `dovy repl` and hot reload use Cranelift as a JIT. They are part of the `dovy` tool, not of your binary.
 2. **The compiler itself** interprets compile-time code ([chapter 13](13-annotations-and-comptime.md)).
-3. **The optional Java bridge.** A project that imports a Java library starts a JVM inside its process ([chapter 15](15-interop.md#155-java)). This exists only to ease migration, the migration report lists every use, and a project without `import java` contains none of it.
+3. **The optional Java and Python bridges.** A project that imports a Java library starts a JVM inside its process ([chapter 15](15-interop.md#155-java)), and one that imports a Python package embeds CPython ([chapter 15](15-interop.md)). The migration report lists every use, and a project without `import java` or `import py` contains neither.
+4. **Hosted WebAssembly.** A program that uses the `wasm` module to run components ([23.5](#hosting-webassembly-from-dovy)) loads and runs code supplied at run time, sandboxed.
+5. **GPU kernels.** Kernels are compiled for the device by its vendor's driver, which is how every GPU program runs, including fused kernels for tensor graphs built at run time ([27.6](27-performance.md#276-tensors)). CPU code never is.
 
 ## 23.2 Native targets
 
@@ -83,7 +85,7 @@ dovy build --release --target all            # every target listed in dovy.toml
 - Target-specific code uses `@When(os = ..., arch = ...)` ([chapter 12](12-modules-and-packages.md#127-features-and-conditional-compilation)).
 - `--cpu` selects the instruction-set baseline. `--cpu native` uses everything the build machine has. Functions marked `@MultiVersion` are compiled for several instruction sets and chosen at startup, so one binary uses AVX-512 or SVE where present.
 
-Builds are reproducible: the same sources, lock file and compiler version produce the same bytes.
+Builds are reproducible: the same sources (including embedded files and declared environment inputs), lock file, compiler version, target, CPU baseline and build options produce the same bytes.
 
 ## 23.5 WebAssembly
 
