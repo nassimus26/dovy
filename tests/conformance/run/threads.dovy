@@ -1,0 +1,54 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Fibers spread over every core (chapter 11.1): many tasks share a
+// counter, a list of strings and a channel at once. Shared blocks count
+// their references atomically, so nothing leaks or is freed early.
+
+shared class Tally {
+    var count = 0
+    var longest = ""
+
+    pub fun add(word: String) {
+        count += 1
+        if word.byteCount > longest.byteCount {
+            longest = word
+        }
+    }
+
+    pub get total: Int = count
+    pub get best: String = longest
+}
+
+fun main() {
+    let words = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"]
+    let tally = Tally()
+    let out = Channel<String>(capacity = 16)
+    var tasks = List<Task<Int>>()
+    for t in 0..7 {
+        tasks.add(async {
+            var mine = 0
+            for i in 0..1999 {
+                let w = words[(i + t) % words.count]
+                let copy = w + "!"
+                tally.add(copy)
+                mine += copy.byteCount
+            }
+            out.send("task done")
+            mine
+        })
+    }
+    var sum = 0
+    for t in tasks {
+        sum += await t
+    }
+    out.close()
+    var done = 0
+    for _ in out {
+        done += 1
+    }
+    print(done)
+    print(sum)
+    print(tally.total)
+    print(tally.best)
+}

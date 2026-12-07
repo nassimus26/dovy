@@ -1,22 +1,8 @@
-error: a trait is not compiled yet
+error: an `extend` block is not compiled yet
  --> not_yet.dovy:4:1
   |
-4 | trait Named { fun name(): String }
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+4 | extend Int { fun twice() = self * 2 }
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
-help: this build compiles primitives, strings, functions, values, classes, enums, `match` and nullable types; the rest of the language arrives in the next steps of the roadmap
-error: a list is not compiled yet
- --> not_yet.dovy:7:14
-  |
-7 |     let xs = [1, 2, 3]
-  |              ^^^^^^^^^
-  |
-help: this build compiles primitives, strings, functions, values, classes, enums, `match` and nullable types; the rest of the language arrives in the next steps of the roadmap
-error: a lambda is not compiled yet
- --> not_yet.dovy:8:13
-  |
-8 |     let f = { x: Int -> x * 2 }
-  |             ^^^^^^^^^^^^^^^^^^^
-  |
-help: this build compiles primitives, strings, functions, values, classes, enums, `match` and nullable types; the rest of the language arrives in the next steps of the roadmap
-error: could not compile `not_yet`: 3 errors
+help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits and lambdas; the rest of the language arrives in the next steps of the roadmap
+error: could not compile `not_yet`: 1 error

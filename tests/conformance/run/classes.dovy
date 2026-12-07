@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-class Account(id: Int, var balance: Int = 0) {
+class Account(id: Int, pub var balance: Int = 0) {
     let label = "account #$id"
     var deposits = 0
 
@@ -9,21 +9,21 @@ class Account(id: Int, var balance: Int = 0) {
         require(balance >= 0, "negative opening balance")
     }
 
-    fun deposit(amount: Int) {
+    pub fun deposit(amount: Int) {
         balance += amount
         deposits += 1
     }
 
-    get summary = "$label: $balance after $deposits deposits"
+    pub get summary: String = "$label: $balance after $deposits deposits"
 }
 
-class Thermostat(var celsius: f64) {
-    get fahrenheit = celsius * 9 / 5 + 32
+class Thermostat(pub var celsius: f64) {
+    pub get fahrenheit: f64 = celsius * 9 / 5 + 32
 }
 
-class Node(value: Int, var next: Node2)
+class Node(value: Int, pub var next: Node2)
 
-class Node2(value: Int)
+class Node2(pub value: Int)
 
 value Wallet(owner: String, account: Account)
 

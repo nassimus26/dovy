@@ -75,10 +75,25 @@ fn trailing_lambda_not_in_heads() {
 #[test]
 fn receivers() {
     let p = ok(
-        "fun <T> List<T>.second(): T? = self[1]\nfun String?.orEmpty(): String = self ?? \"\"\nfun max<T: Ord>(a: T, b: T): T = if a > b then a else b\n",
+        "fun List<T>.second<T>(): T? = self[1]\nfun String?.orEmpty(): String = self ?? \"\"\nfun max<T: Ord>(a: T, b: T): T = if a > b then a else b\n",
     );
     let receivers = p.syntax().descendants().filter(|n| n.kind() == SyntaxKind::RECEIVER).count();
     assert_eq!(receivers, 2);
+    let old = crate::parse("fun <T> List<T>.second(): T? = self[1]\n");
+    assert_eq!(old.errors().len(), 1);
+}
+
+#[test]
+fn any_and_some_types() {
+    let p = ok(
+        "fun f(a: any Shape, b: some Show, c: List<any Repo<User>>, d: any Error?) {}\nlet any = 1\nlet some = any\n",
+    );
+    let count = |k| p.syntax().descendants().filter(|n| n.kind() == k).count();
+    assert_eq!(count(SyntaxKind::ANY_TYPE), 3);
+    assert_eq!(count(SyntaxKind::SOME_TYPE), 1);
+    // `any R?` is `(any R)?`.
+    let nullable = p.syntax().descendants().find(|n| n.kind() == SyntaxKind::NULLABLE_TYPE).unwrap();
+    assert_eq!(nullable.first_child().unwrap().kind(), SyntaxKind::ANY_TYPE);
 }
 
 #[test]

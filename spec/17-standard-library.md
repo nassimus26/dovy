@@ -72,7 +72,7 @@ Common operations, available on every `Iterable`:
 | Group | Methods |
 |---|---|
 | Transform | `map`, `flatMap`, `filter`, `filterNot`, `mapNotNull`, `zip`, `indexed`, `chunked`, `windowed` |
-| Reduce | `fold`, `reduce`, `sum`, `sumOf`, `count`, `min`, `max`, `minBy`, `maxBy`, `average`, `join` |
+| Reduce | `fold`, `reduce`, `sum`, `sumOf`, `countWhere`, `min`, `max`, `minBy`, `maxBy`, `average`, `join` |
 | Search | `first`, `last`, `find`, `any`, `all`, `none`, `contains`, `indexOf` |
 | Order | `sorted`, `sortedBy`, `sortedDescending`, `reversed`, `shuffled` |
 | Slice | `take`, `drop`, `takeWhile`, `dropWhile`, `distinct`, `distinctBy` |
@@ -83,11 +83,15 @@ Common operations, available on every `Iterable`:
 
 Methods that return an element return `T?` when the collection may be empty: `list.first`, `list.max()`, `list.find { ... }`.
 
+Properties are O(1) and have no effects; anything else is a method ([4.4](04-type-members.md#44-properties)). So `count` is a property of every `Collection` (28.2), and a `Seq` has none, because counting it runs it to the end and consumes it: `seq.countAll()` says so. `countWhere { ... }` counts matching elements on any `Iterable`.
+
 In-place operations on a `var` collection: `add`, `addAll`, `insert`, `remove`, `removeAt`, `removeWhere`, `clear`, `sort`, `sortBy`, `reverse`.
 
 ## 17.4 Strings
 
-`count`, `byteCount`, `isEmpty`, `isBlank`, `upper`, `lower`, `trim`, `split`, `lines`, `chars`, `bytes`, `contains`, `startsWith`, `endsWith`, `indexOf`, `replace`, `slice`, `padStart`, `padEnd`, `repeat`, `reversed`, `toInt`, `toFloat`, `toDecimal`, `matches(regex)`.
+`byteCount`, `charCount()`, `graphemeCount()`, `isEmpty`, `isBlank`, `upper`, `lower`, `trim`, `split`, `lines`, `chars`, `graphemes`, `bytes`, `contains`, `startsWith`, `endsWith`, `indexOf`, `find`, `replace`, `take`, `drop`, `padStart`, `padEnd`, `repeat`, `reversed`, `normalized`, `equalsIgnoringCase`, `toInt`, `toFloat`, `toDecimal`, `matches(regex)`. Lengths always name their unit, and slicing takes the `StrIndex` positions that searching returns ([2.3](02-types.md#23-strings)).
+
+`toInt`, `toFloat` and `toDecimal` accept exactly one syntax, the one Dovy literals use, and never depend on the locale; parsing text written for people is `i18n.parseNumber(text, locale)`.
 
 `Regex` literals are checked at compile time: `Regex(r"\d{4}-\d{2}")` with an invalid pattern is a build error.
 
@@ -105,17 +109,17 @@ value Todo(id: Int, title: String, done: Bool = false)
 value NewTodo(title: String)
 
 shared class TodoRepo(db: Pool) {
-    fun all(): Result<List<Todo>> =
+    pub fun all(): Result<List<Todo>> =
         db.query<Todo>("select id, title, done from todos order by id")
 
-    fun add(todo: NewTodo): Result<Todo> =
+    pub fun add(todo: NewTodo): Result<Todo> =
         db.queryOne<Todo>("insert into todos (title) values (?) returning *", todo.title)
 }
 
 fun routes(repo: TodoRepo) = Router()
     .get("/todos") { _ -> Response.json(repo.all()?) }
     .post("/todos") { req ->
-        let body = req.json<NewTodo>() ?? return Response.badRequest("invalid body")
+        let body = req.json<NewTodo>().ok() ?? return Response.badRequest("invalid body")
         Response.json(repo.add(body)?, status = 201)
     }
     .use(log.requests())
@@ -147,6 +151,7 @@ The same service written with declarative routes, dependency injection, configur
 | `TimeZone` | A zone from the IANA time-zone database | `TimeZone("America/New_York")` |
 
 - `Duration` is exact and `Period` follows the calendar: adding `Period(months = 1)` to 31 January gives 28 or 29 February, and adding `24h` across a daylight-saving change is not the same as adding `Period(days = 1)`. The types keep the two apart.
+- A time-zone name written as a literal, `"Europe/Paris"`, is checked against the embedded database at compile time.
 - A local time that a daylight-saving change skips or repeats is resolved explicitly: `atZone` takes `ambiguous = Earlier | Later | Fail`, with `Earlier` as the default.
 - Parsing and formatting use ISO 8601 by default and patterns checked at compile time otherwise: `date.format("dd MMM yyyy", locale = fr)`.
 - The current time comes from the `Clock` in context ([chapter 11](11-concurrency.md#119-context-values)), so tests replace it with `test.clock`.
@@ -218,3 +223,7 @@ The rule: **Dovy writes its own code wherever behaviour must be identical everyw
 ## 17.9 Stability
 
 Every public API carries a stability level: stable, `@Experimental`, or `@Deprecated`. Stable APIs change only with a new edition. The standard library follows the same visibility and documentation rules as user code and is written almost entirely in Dovy.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

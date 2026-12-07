@@ -12,7 +12,7 @@ Bindings to C, C++, Python and Rust are a **Locked** requirement. The designs be
 | Python | Embedded CPython, in both directions | 2 |
 | Rust | A generated bridge crate over the C ABI | 4 |
 | Java | An embedded JVM through JNI | 3 |
-| C++ | A binding generator for a practical subset | 5, in 1.0 ([Q9](open-questions.md)) |
+| C++ | A binding generator for a practical subset | 5, in 1.0 ([Q9](decisions.md#q9)) |
 | JavaScript | Through the WebAssembly targets | 4, with `wasm32-web` |
 
 ## 15.2 C
@@ -126,3 +126,7 @@ The `wasm32-wasi` target runs Dovy on server-side WebAssembly runtimes. The `was
 | Python, Java | Memory safety; types are checked at run time unless stubs or signatures are known |
 
 Objects handed to foreign code must be shareable or pinned for the duration of the call, so the data-race guarantee holds as long as the foreign code keeps its side of the contract.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

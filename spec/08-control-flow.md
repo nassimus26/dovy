@@ -20,7 +20,7 @@ if name == null then return
 ```
 
 - The condition is a `Bool`. There are no parentheses around it.
-- The body is a block, or `then` followed by a single expression ([Q1](open-questions.md)).
+- The body is a block, or `then` followed by a single expression ([Q1](decisions.md#q1)).
 - Used as an expression, `if` needs an `else`.
 
 A condition may test and destructure with `is`. The bindings are in scope in the body:
@@ -49,7 +49,7 @@ let description = match shape {
 - Arms are tried top to bottom. The first that matches is taken.
 - An arm is `pattern -> expression` or `pattern -> { block }`.
 - `match` must be exhaustive. The compiler checks enums, `Bool`, nullable types and tuples of them completely. For other types an `else ->` arm is required.
-- An arm that can never match is a warning.
+- An arm that can never match is an error. It is almost always a typo or an arm placed after a broader one.
 - Adding a variant to an enum makes every non-exhaustive `match` on it a compile error, which is how the compiler finds the code to update.
 
 ### `match` without a subject
@@ -86,7 +86,7 @@ match value {
 }
 ```
 
-- A lowercase name in a pattern binds a new variable, unless it resolves to a `const` or an enum variant.
+- **Case decides, never scope.** A name that starts with a lowercase letter or `_` always binds a new variable. A name that starts with an uppercase letter is never a binding: it must resolve to an enum variant, a `const` or a type, and is a compile error otherwise. So a misspelt variant, `Circel`, is an error rather than a catch-all that silently swallows every case, and adding or removing an import can never turn a comparison into a binding. To compare against a value held in a lowercase binding, use a guard: `n if n == limit`.
 - Patterns nest: `Ok(Point(x, 0))`, `[Circle(r), ...rest]`.
 - All alternatives in `a | b` must bind the same names with the same types.
 - A guard `if cond` may use the names the pattern binds.
@@ -180,3 +180,7 @@ fun allCustomers(api: CrmApi) = seq {
 ```
 
 Collection pipelines are eager by default, and release builds fuse them into one loop. `list.lazy()` gives a `Seq` whose `map` and `filter` run element by element. Concurrent stages, push-based streams, parallel pipelines and I/O streams are in [chapter 28](28-collections-and-streams.md).
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

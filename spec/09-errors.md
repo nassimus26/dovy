@@ -32,13 +32,13 @@ There are no exceptions. A function's signature says whether it can fail and how
 ## 9.3 `Result`
 
 ```kotlin dovy
-enum Result<T, E = Error> {
+enum Result<T, E = any Error> {
     Ok(value: T)
     Err(error: E)
 }
 ```
 
-`Result<T>` is short for `Result<T, Error>`, where `Error` accepts any error type. Application code usually uses the short form; libraries name their error type.
+`Result<T>` is short for `Result<T, any Error>`, where `any Error` holds any error type. Application code usually uses the short form; libraries name their error type.
 
 ```kotlin dovy
 fun parsePort(text: String): Result<Int, ConfigError> {
@@ -57,10 +57,13 @@ match parsePort(input) {
     Err(e)              -> print("bad port: ${e.message}")
 }
 
-let port = parsePort(input) ?? 8080                 // default on failure
 let port = parsePort(input)?                        // pass the failure to my caller
-let port = parsePort(input) ?? fail("bad config")   // treat failure as a bug
+let port = parsePort(input).ok() ?? 8080            // drop the error on purpose, then default
+let port = parsePort(input).orElse { e -> fallbackPort(e) }   // compute a value from the error
+let port = parsePort(input).orFail("bad config")    // treat failure as a bug; the message includes the error
 ```
+
+`??` works on `T?` only. A `Result` never loses its error without a word in the source that says so: `.ok()`, `orElse`, `orFail` or a `match`. This is the same rule that makes `?` on a `Result` inside a function returning `T?` an error (9.4), applied to `??` as well, so the two operators agree.
 
 | Method | Gives |
 |---|---|
@@ -68,6 +71,7 @@ let port = parsePort(input) ?? fail("bad config")   // treat failure as a bug
 | `r.err()` | `E?` |
 | `r.map { ... }` / `r.mapErr { ... }` | A result with the value or the error transformed |
 | `r.orElse { e -> ... }` | The value, or the result of the lambda |
+| `r.orFail("message")` | The value, or a failure whose message is the given text followed by the error's message and cause chain |
 | `r.context("reading config")` | The same result, with a message added to the error |
 
 An unused `Result` is a compile error. Assign it to `_` to ignore it on purpose.
@@ -89,7 +93,7 @@ fun loadUser(id: Int): Result<User> {
 }
 ```
 
-- The error is converted with `From`: if `F` implements `From<E>`, or `F` is `Error`, the conversion is automatic.
+- The error is converted with `From`: if `F` implements `From<E>`, or `F` is `any Error`, the conversion is automatic.
 - `?` on a `Result` inside a function returning `T?` is rejected, because it would discard the error silently. Write `r.ok()?`.
 - `?` on a `T?` inside a function returning `Result` is rejected. Write `a ?? return Err(...)`, which says what the error is.
 
@@ -98,7 +102,7 @@ fun loadUser(id: Int): Result<User> {
 ```kotlin dovy
 trait Error {
     get message: String
-    get cause: Error? = null
+    get cause: any Error? = null
     get isTransient: Bool = false      // worth retrying: a timeout, a dropped connection
 }
 
@@ -116,9 +120,9 @@ enum ConfigError : Error {
 ```
 
 - An error is any type that implements `Error`. Enums are the usual choice, since `match` can then handle each case.
-- `Error`, used as a type, holds any error. In dev builds it records a stack trace at the point where the concrete error was converted.
+- `any Error` holds any error; `any Error?` means `(any Error)?`, as for every `any` type. In dev builds it records a stack trace at the point where the concrete error was converted.
 - `e.cause` chains errors. `r.context("...")` wraps an error with a message and keeps the original as the cause.
-- `e is ConfigError` and `e as? ConfigError` recover the concrete type from an `Error`.
+- `e is ConfigError` and `e as? ConfigError` recover the concrete type from an `any Error`.
 
 ## 9.6 Bugs: `fail`, `require`, `assert`
 
@@ -149,13 +153,17 @@ match catchFailure({ handle(request) }) {
 }
 ```
 
-`catchFailure` runs the block as a child task and turns a failure into an `Err`. It is for boundaries, not for control flow.
+`catchFailure` runs the block in the current fiber and turns a failure into an `Err`: the failure unwinds only the frames inside the block, running their cleanups. It is for boundaries, not for control flow.
 
 ## 9.7 Deterministic cleanup
 
 ```kotlin dovy
 trait Closeable {
-    fun close()
+    fun close()                        // release: cannot fail
+}
+
+trait Finish : Closeable {
+    fun finish(): Result<Unit>         // complete the work: may fail
 }
 
 fun copy(from: Path, to: Path): Result<Unit> {
@@ -163,12 +171,20 @@ fun copy(from: Path, to: Path): Result<Unit> {
     use output = File.create(to)?
     output.write(input.readAll()?)?
     Ok(Unit)
-}                              // output is closed, then input, on every path
+}           // success: output is finished, then input closed. Any error: output is abandoned
 ```
 
 - `use` binds a `Closeable` and calls `close()` when the block ends: on normal exit, on `return`, on `?`, on `break`, on a failure and on cancellation.
 - Several `use` bindings close in reverse order.
 - A `Closeable` that is not bound with `use` is closed when its last reference goes away, which reference counting makes prompt. `use` guarantees the moment, and using the object afterwards is a compile error where the compiler can see it and a failure otherwise.
+
+**Releasing cannot fail; completing can.** Closing a lock, a reader or a socket that is being read releases it and has nothing to report. Closing a file being written, a transaction or a compressed stream is different: it flushes, syncs or commits, and that can fail. A cleanup that hides that failure loses data silently, and a cleanup that raises it from a destructor loses the original error. Dovy separates the two:
+
+- `Closeable.close()` releases and cannot fail.
+- `Finish.finish()` completes the work and returns a `Result`. Writers, transactions and encoders implement `Finish`.
+- `use` on a `Finish` calls `finish()` when the block ends normally: at its end, on `break` and `continue`, and on a `return` whose value is not an `Err`. If `finish()` fails, its error leaves the function as `?` would, and the bindings still pending are closed, not finished. So `use` of a `Finish` requires a function that returns `Result`; elsewhere, call `finish()` yourself and handle its result.
+- When the block is left by an `Err` (through `?` or `return`), a failure or cancellation, `use` calls only `close()`, which abandons the work: a transaction rolls back, and a file from `File.create` is never put in place, because it is written beside its target and renamed over it only by `finish()`. A failed copy never leaves a half-written file.
+- A `Finish` value released without `finish()` having been called is abandoned, never completed silently. A lint reports one that is not bound with `use` and not finished on every path.
 
 This replaces `finally`, try-with-resources, context managers and Go's `defer`.
 
@@ -178,7 +194,7 @@ This replaces `finally`, try-with-resources, context managers and Go's `defer`.
 |---|---|
 | `throw new NotFound(id)` | `return Err(NotFound(id))` |
 | `throws IOException` | `: Result<T, IoError>` |
-| `try { ... } catch (E e) { ... }` | `match`, `??`, `orElse` |
+| `try { ... } catch (E e) { ... }` | `match`, `orElse`, `.ok() ??` |
 | Rethrow | `?` |
 | `finally`, try-with-resources, `with` | `use` |
 | `NullPointerException` | Cannot happen: `T` is never null |
@@ -187,3 +203,7 @@ This replaces `finally`, try-with-resources, context managers and Go's `defer`.
 | A catch-all at the top of a request handler | `catchFailure { ... }` |
 
 Migrated code that depends on exception semantics uses the compatibility library first; see [chapter 16](16-migration.md).
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

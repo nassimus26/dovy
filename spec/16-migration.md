@@ -170,7 +170,7 @@ Every migrated declaration records the file and line it came from. Stack traces,
 
 ## 16.10 Order
 
-Java first, because static types make translation reliable. Then Python, where the gains are largest. Then PHP ([Q9](open-questions.md)) and Rust, in the same phase. Rust is fully typed and memory-safe, so its translation is the most mechanical of the four: ownership already tells the analyses of 16.3 what is a value, what is shared and what is mutated.
+Java first, because static types make translation reliable. Then Python, where the gains are largest. Then PHP ([Q9](decisions.md#q9)) and Rust, in the same phase. Rust is fully typed and memory-safe, so its translation is the most mechanical of the four: ownership already tells the analyses of 16.3 what is a value, what is shared and what is mutated.
 
 ## 16.11 The migration service
 
@@ -180,3 +180,7 @@ Java first, because static types make translation reliable. Then Python, where t
 - **A self-hosted installation** of the same service, for code that may not leave a company's network.
 
 Both run the open-source tool unchanged: nothing that makes a migration correct exists only in the service. Uploaded code is used only for that migration, deleted on request, and never used to train models or to improve mappings without written consent.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

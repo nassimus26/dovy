@@ -33,18 +33,46 @@ error: the arms of this `match` have different types: `f64` and `String`
    |              ^^^^^^
    |
 help: every arm must give a value of the same type
-error: `Shape` is an enum
-  --> match.dovy:32:13
+error: this arm never matches: the arms above it cover every value it would
+  --> match.dovy:35:5
    |
-32 |     let s = Shape(1)
+35 |     Circle(_) -> 3
+   |     ^^^^^^^^^
+   |
+help: remove it, or move it above the arm that covers it
+error: this arm never matches: the arms above it cover every value it would
+  --> match.dovy:37:5
+   |
+37 |     else -> 5
+   |     ^^^^^^^^^
+   |
+help: remove it, or move it above the arm that covers it
+error: this arm never matches: the arms above it cover every value it would
+  --> match.dovy:42:5
+   |
+42 |     1 -> 1
+   |     ^
+   |
+help: remove it, or move it above the arm that covers it
+error: `Value` is not a variant, constant or type of `Int`
+  --> match.dovy:48:5
+   |
+48 |     Value -> "some"
+   |     ^^^^^
+   |
+help: a name that binds the value starts with a lowercase letter
+error: `Shape` is an enum
+  --> match.dovy:52:13
+   |
+52 |     let s = Shape(1)
    |             ^^^^^
    |
 help: make one of its variants, as in `Shape.Circle`
 error: `Circle` carries 1 field
-  --> match.dovy:33:20
+  --> match.dovy:53:20
    |
-33 |     let t: Shape = Circle
+53 |     let t: Shape = Circle
    |                    ^^^^^^
    |
 help: give its fields: `Circle(...)`
-error: could not compile `match`: 7 errors
+error: could not compile `match`: 11 errors

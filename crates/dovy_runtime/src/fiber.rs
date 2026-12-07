@@ -1,0 +1,1168 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Fibers and their scheduler (chapter 11.1).
+//!
+//! A fiber is a stack of its own and the registers saved when it last
+//! stopped. Switching fibers saves the callee-saved registers on the
+//! current stack, stores the stack pointer, and loads the other fiber's.
+//!
+//! Fibers run on a pool of worker threads, one per core (`DOVY_THREADS`
+//! sets another number); the thread running `main` is the first. The pool
+//! starts with the first `async`, so a program without one never starts a
+//! thread. Each fiber stays on the worker it was placed on, round robin:
+//! the objects of a plain class belong to one fiber (chapter 11.5), so
+//! they are only ever touched by one thread, and their reference counts
+//! and their cycle collection need no synchronization.
+//!
+//! A worker runs a fiber until it parks (awaiting a task, sleeping,
+//! waiting for a lock), then its next ready fiber. With none, it sleeps
+//! until a fiber is made ready or its first timer is due. One lock guards
+//! the scheduler's state; it is held only while queues change.
+
+use core::ptr::null_mut;
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use crate::sys;
+
+/// The bytes of a fiber's stack, guard page included.
+const STACK_SIZE: usize = 256 * 1024;
+
+pub struct Fiber {
+    /// The stack pointer saved when the fiber last stopped.
+    sp: *mut u8,
+    /// The stack, null for a thread's own.
+    stack: *mut u8,
+    /// What the fiber runs, and its argument.
+    entry: extern "C" fn(*mut u8),
+    arg: *mut u8,
+    done: bool,
+    /// The fiber waiting for this one to finish.
+    waiter: *mut Fiber,
+    /// The next fiber in a ready queue, among the sleepers, or waiting for
+    /// a lock.
+    next: *mut Fiber,
+    /// When a sleeping fiber wakes, on `sys::now`'s clock.
+    wake_at: u64,
+    /// How many times it holds the lock it waits for, once it gets it.
+    depth: usize,
+    /// The worker it runs on.
+    worker: *mut Worker,
+    /// Finished, and switched away from for good: its stack can go.
+    exited: AtomicBool,
+    /// Why the fiber is cancelled (a timer's number, or `CANCELLED`), or
+    /// 0. It fails at its next parking point, and at each one after that
+    /// until a `timeout` handles its own cancellation.
+    cancel: u64,
+    /// What the fiber is parked on, for cancelling it there.
+    parked: Park,
+}
+
+/// Where a fiber is parked, as far as cancelling it is concerned.
+#[derive(Clone, Copy, PartialEq)]
+enum Park {
+    /// Running, ready, or waiting for something it cannot leave, such as
+    /// a lock.
+    None,
+    Sleep,
+    /// Waiting for this fiber to finish.
+    Wait(*mut Fiber),
+    /// In `waitUntil` on this lock.
+    Condition(*mut Monitor),
+}
+
+/// The reason of a fiber cancelled by its scope (chapter 11.3).
+pub const CANCELLED: u64 = u64::MAX;
+
+/// A `timeout` running on a fiber.
+struct Timer {
+    fiber: *mut Fiber,
+    at: u64,
+    id: u64,
+    next: *mut Timer,
+}
+
+/// A thread of the pool.
+pub struct Worker {
+    /// The thread's own fiber: what it ran before it ran fibers.
+    base: Fiber,
+    current: *mut Fiber,
+    ready_head: *mut Fiber,
+    ready_tail: *mut Fiber,
+    sleepers: *mut Fiber,
+    /// Waiting for work, on `cond`.
+    idle: bool,
+    cond: *mut u8,
+    /// The cycle collector's state for the blocks of this thread's fibers.
+    pub cycles: crate::cycles::State,
+    /// A fiber that finished and is being switched away from.
+    zombie: *mut Fiber,
+    /// What runs when a fiber finishes and no other is ready.
+    idler: *mut Fiber,
+    /// The timeouts of this worker's fibers.
+    timers: *mut Timer,
+}
+
+extern "C" fn no_entry(_: *mut u8) {}
+
+const fn thread_fiber() -> Fiber {
+    Fiber {
+        sp: null_mut(),
+        stack: null_mut(),
+        entry: no_entry,
+        arg: null_mut(),
+        done: false,
+        waiter: null_mut(),
+        next: null_mut(),
+        wake_at: 0,
+        depth: 0,
+        worker: null_mut(),
+        exited: AtomicBool::new(false),
+        cancel: 0,
+        parked: Park::None,
+    }
+}
+
+// SAFETY (for every `static mut` below): set once by `init` on the main
+// thread before any other thread exists, or changed only with `LOCK` held.
+static mut WORKERS: *mut Worker = null_mut();
+static mut COUNT: usize = 0;
+/// How many threads of the pool run.
+static mut STARTED: usize = 1;
+/// The lock over the scheduler's state.
+static mut LOCK: *mut u8 = null_mut();
+static mut TLS: usize = 0;
+/// Where the next fiber goes.
+static mut NEXT: usize = 0;
+/// Workers not waiting for work.
+static mut RUNNING: usize = 1;
+/// Fibers asleep on any worker.
+static mut SLEEPING: usize = 0;
+/// Timeouts armed on any worker.
+static mut TIMERS: usize = 0;
+/// The number of the next timeout.
+static mut NEXT_TIMER: u64 = 1;
+/// Blocking calls queued for, or running on, the I/O threads.
+static mut IO_PENDING: usize = 0;
+/// The queue of blocking calls, oldest first.
+static mut IO_HEAD: *mut Job = null_mut();
+static mut IO_TAIL: *mut Job = null_mut();
+/// I/O threads started, and those waiting for a call.
+static mut IO_THREADS: usize = 0;
+static mut IO_IDLE: usize = 0;
+static mut IO_COND: *mut u8 = null_mut();
+/// The most I/O threads: past it, calls wait in the queue.
+const IO_MAX: usize = 64;
+
+/// Set up the main thread as the first worker. Called before `main`.
+pub fn init() {
+    let n = threads_wanted();
+    let size = core::mem::size_of::<Worker>() * n;
+    let workers = crate::raw_alloc(size).cast::<Worker>();
+    // SAFETY: one thread so far; `workers` has room for `n` workers.
+    unsafe {
+        for i in 0..n {
+            let w = workers.add(i);
+            w.write(Worker {
+                base: thread_fiber(),
+                current: null_mut(),
+                ready_head: null_mut(),
+                ready_tail: null_mut(),
+                sleepers: null_mut(),
+                idle: false,
+                cond: sys::cond_new(),
+                cycles: crate::cycles::State::new(),
+                zombie: null_mut(),
+                idler: null_mut(),
+                timers: null_mut(),
+            });
+            (*w).base.worker = w;
+            (*w).current = &raw mut (*w).base;
+        }
+        WORKERS = workers;
+        COUNT = n;
+        LOCK = sys::lock_new();
+        IO_COND = sys::cond_new();
+        TLS = sys::tls_new();
+        sys::tls_set(TLS, workers.cast());
+    }
+}
+
+/// `DOVY_THREADS`, or the number of cores.
+fn threads_wanted() -> usize {
+    match sys::env_value(b"DOVY_THREADS\0") {
+        Some(v) if !v.is_empty() && v.iter().all(u8::is_ascii_digit) => {
+            v.iter().fold(0usize, |n, d| n.saturating_mul(10).saturating_add((d - b'0') as usize)).clamp(1, 1024)
+        }
+        _ => sys::cpu_count().clamp(1, 1024),
+    }
+}
+
+/// The worker this thread is.
+pub fn worker() -> *mut Worker {
+    // SAFETY: `TLS` is set by `init`, before anything calls this.
+    unsafe { sys::tls_get(TLS).cast() }
+}
+
+fn lock() {
+    // SAFETY: `LOCK` is set by `init`.
+    unsafe { sys::lock(LOCK) }
+}
+
+fn unlock() {
+    // SAFETY: the current thread holds `LOCK`.
+    unsafe { sys::unlock(LOCK) }
+}
+
+fn current() -> *mut Fiber {
+    // SAFETY: the worker of this thread.
+    unsafe { (*worker()).current }
+}
+
+/// Queue `f` on its worker, waking the worker if it waits. `LOCK` held.
+fn make_ready(f: *mut Fiber) {
+    // SAFETY: `LOCK` is held; `f` is a live fiber in no queue.
+    unsafe {
+        let w = (*f).worker;
+        (*f).next = null_mut();
+        if (*w).ready_tail.is_null() {
+            (*w).ready_head = f;
+        } else {
+            (*(*w).ready_tail).next = f;
+        }
+        (*w).ready_tail = f;
+        if (*w).idle {
+            // It counts as running from now, not from when its thread
+            // wakes, so the deadlock check never sees it idle with work.
+            (*w).idle = false;
+            RUNNING += 1;
+            sys::cond_signal((*w).cond);
+        }
+    }
+}
+
+/// `LOCK` held.
+fn pop_ready(w: *mut Worker) -> *mut Fiber {
+    // SAFETY: `LOCK` is held.
+    unsafe {
+        let f = (*w).ready_head;
+        if !f.is_null() {
+            (*w).ready_head = (*f).next;
+            if (*w).ready_head.is_null() {
+                (*w).ready_tail = null_mut();
+            }
+            (*f).next = null_mut();
+        }
+        f
+    }
+}
+
+/// Make the sleepers of `w` whose time has come ready; the time the next
+/// one wakes, if any. `LOCK` held.
+fn wake_sleepers(w: *mut Worker) -> Option<u64> {
+    let now = sys::now();
+    let mut first = None;
+    // SAFETY: `LOCK` is held; the list holds live fibers.
+    unsafe {
+        let mut link = &raw mut (*w).sleepers;
+        while !(*link).is_null() {
+            let f = *link;
+            if (*f).wake_at <= now {
+                *link = (*f).next;
+                SLEEPING -= 1;
+                (*f).parked = Park::None;
+                make_ready(f);
+            } else {
+                first = Some(first.map_or((*f).wake_at, |t: u64| t.min((*f).wake_at)));
+                link = &raw mut (*f).next;
+            }
+        }
+        let mut link = &raw mut (*w).timers;
+        while !(*link).is_null() {
+            let t = *link;
+            if (*t).at <= now {
+                *link = (*t).next;
+                TIMERS -= 1;
+                cancel_locked((*t).fiber, (*t).id);
+                crate::raw_free(t.cast());
+            } else {
+                first = Some(first.map_or((*t).at, |a: u64| a.min((*t).at)));
+                link = &raw mut (*t).next;
+            }
+        }
+    }
+    first
+}
+
+/// Cancel `f` for `reason`: mark it, and wake it if it is parked where
+/// it can leave. `LOCK` held.
+fn cancel_locked(f: *mut Fiber, reason: u64) {
+    // SAFETY: `LOCK` is held; `f` is a live fiber.
+    unsafe {
+        if (*f).done {
+            return;
+        }
+        if (*f).cancel == 0 {
+            (*f).cancel = reason;
+        }
+        match (*f).parked {
+            Park::None => return,
+            Park::Sleep => {
+                let w = (*f).worker;
+                let mut link = &raw mut (*w).sleepers;
+                while !(*link).is_null() && *link != f {
+                    link = &raw mut (**link).next;
+                }
+                if *link == f {
+                    *link = (*f).next;
+                    SLEEPING -= 1;
+                }
+                make_ready(f);
+            }
+            Park::Wait(target) => {
+                (*target).waiter = null_mut();
+                make_ready(f);
+            }
+            Park::Condition(m) => {
+                // Back to waiting for the lock: the fiber fails once it
+                // holds it again, so the method's cleanups run under it.
+                let mut link = &raw mut (*m).waiting;
+                while !(*link).is_null() && *link != f {
+                    link = &raw mut (**link).next;
+                }
+                if *link == f {
+                    *link = (*f).next;
+                }
+                append(&raw mut (*m).queue, f);
+                if (*m).owner.is_null() {
+                    hand_over(m);
+                }
+            }
+        }
+        (*f).parked = Park::None;
+    }
+}
+
+/// The failure of the current fiber if it is cancelled, or null.
+fn cancelled() -> *mut u8 {
+    // SAFETY: the running fiber; its `cancel` changes only under `LOCK`,
+    // which the caller does not hold, and is read once.
+    let reason = unsafe {
+        lock();
+        // A fiber that does not park has its timeouts fire here.
+        wake_sleepers(worker());
+        let r = (*current()).cancel;
+        unlock();
+        r
+    };
+    if reason == 0 { null_mut() } else { crate::unwind::cancellation(reason) }
+}
+
+/// Stop the current fiber, which something else makes ready again, and
+/// run the next one of this worker. Called with `LOCK` held, which it
+/// releases.
+fn park_locked() {
+    let w = worker();
+    let me = current();
+    // SAFETY: `LOCK` is held until the switch; fibers stay on their
+    // worker, so only this thread resumes `me`.
+    unsafe {
+        if (*me).done {
+            (*w).zombie = me;
+        }
+        loop {
+            let mut next = pop_ready(w);
+            if next.is_null() && (*me).done {
+                // Not wait on the stack of a finished fiber.
+                next = idler(w);
+            }
+            if !next.is_null() {
+                (*w).current = next;
+                unlock();
+                if next != me {
+                    switch(&raw mut (*me).sp, (*next).sp);
+                    after_switch(w);
+                }
+                return;
+            }
+            let due = wake_sleepers(w);
+            if !(*w).ready_head.is_null() {
+                continue;
+            }
+            RUNNING -= 1;
+            if RUNNING == 0 && SLEEPING == 0 && TIMERS == 0 && IO_PENDING == 0 {
+                unlock();
+                crate::fail_plain(b"deadlock: every fiber is waiting, and nothing can wake one");
+            }
+            (*w).idle = true;
+            sys::cond_wait((*w).cond, LOCK, due.map(|t| t.saturating_sub(sys::now())));
+            if (*w).idle {
+                // A timer, or a spurious wake.
+                (*w).idle = false;
+                RUNNING += 1;
+            }
+        }
+    }
+}
+
+fn park() {
+    lock();
+    park_locked();
+}
+
+/// What runs on a worker right after a switch: the fiber switched away
+/// from, if it finished, is now off its stack.
+fn after_switch(w: *mut Worker) {
+    // SAFETY: only this worker's thread touches `zombie`.
+    unsafe {
+        let z = (*w).zombie;
+        if !z.is_null() {
+            (*w).zombie = null_mut();
+            (*z).exited.store(true, Ordering::Release);
+        }
+    }
+}
+
+/// The worker's idle fiber, made the first time one is needed.
+fn idler(w: *mut Worker) -> *mut Fiber {
+    // SAFETY: `LOCK` is held; the new fiber is laid out as in
+    // `dovy_rt_fiber_start`.
+    unsafe {
+        if (*w).idler.is_null() {
+            let stack = sys::stack_alloc(IDLE_STACK);
+            if stack.is_null() {
+                crate::fail_plain(b"out of memory for a fiber's stack");
+            }
+            let f = crate::raw_alloc(core::mem::size_of::<Fiber>()).cast::<Fiber>();
+            f.write(Fiber { stack, entry: idle_main, worker: w, ..thread_fiber() });
+            (*f).sp = initial_frame(stack, stack.add(IDLE_STACK), f);
+            valgrind_stack(stack, stack.add(IDLE_STACK));
+            (*w).idler = f;
+        }
+        (*w).idler
+    }
+}
+
+const IDLE_STACK: usize = 64 * 1024;
+
+/// The idle fiber: waits for work, and is never made ready itself.
+extern "C" fn idle_main(_: *mut u8) {
+    loop {
+        park();
+    }
+}
+
+/// A thread of the pool: it waits for fibers placed on it.
+fn worker_main(w: *mut u8) {
+    sys::tls_set(
+        // SAFETY: `TLS` is set by `init`.
+        unsafe { TLS },
+        w,
+    );
+    // Its own fiber is never made ready, so this never returns.
+    park();
+}
+
+/// Start the rest of the pool. `LOCK` held.
+fn start_pool() {
+    // SAFETY: `LOCK` is held.
+    unsafe {
+        while STARTED < COUNT {
+            let w = WORKERS.add(STARTED);
+            if !sys::thread_spawn(worker_main, w.cast()) {
+                COUNT = STARTED;
+                break;
+            }
+            STARTED += 1;
+            RUNNING += 1;
+        }
+    }
+}
+
+/// Where every new fiber starts: run its entry, wake its waiter, and run
+/// something else for good.
+extern "C" fn fiber_main(f: *mut Fiber) -> ! {
+    // SAFETY: `f` is the fiber running this.
+    unsafe {
+        after_switch((*f).worker);
+        ((*f).entry)((*f).arg);
+        // What the fiber leaves (its task's result) may go on to another
+        // thread, so no candidate of this worker's collector may point
+        // into it: collecting empties the candidates.
+        crate::cycles::collect();
+        lock();
+        (*f).done = true;
+        if !(*f).waiter.is_null() {
+            make_ready((*f).waiter);
+            (*f).waiter = null_mut();
+        }
+    }
+    park_locked();
+    unreachable!("a finished fiber was resumed")
+}
+
+/// Start a fiber running `entry(arg)` on the next worker.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u8) -> *mut Fiber {
+    let stack = sys::stack_alloc(STACK_SIZE);
+    if stack.is_null() {
+        crate::fail_plain(b"out of memory for a fiber's stack");
+    }
+    let f = crate::raw_alloc(core::mem::size_of::<Fiber>()).cast::<Fiber>();
+    lock();
+    // SAFETY: `f` is fresh memory for a `Fiber`, the top of the new stack
+    // is ours to lay out, and `LOCK` is held.
+    unsafe {
+        start_pool();
+        let w = WORKERS.add(NEXT % COUNT);
+        NEXT = NEXT.wrapping_add(1);
+        f.write(Fiber { stack, entry, arg, worker: w, ..thread_fiber() });
+        (*f).sp = initial_frame(stack, stack.add(STACK_SIZE), f);
+        valgrind_stack(stack, stack.add(STACK_SIZE));
+    }
+    make_ready(f);
+    unlock();
+    f
+}
+
+/// Wait until the fiber has finished.
+fn wait(f: *mut Fiber, cancellable: bool) {
+    let me = current();
+    lock();
+    // SAFETY: `f` came from `dovy_rt_fiber_start` and is not freed yet;
+    // `LOCK` is held.
+    unsafe {
+        if (*f).done {
+            unlock();
+            return;
+        }
+        (*f).waiter = me;
+        if cancellable {
+            (*me).parked = Park::Wait(f);
+        }
+    }
+    park_locked();
+}
+
+/// `await`: wait until the fiber has finished; the failure of a
+/// cancellation, or null.
+pub extern "C" fn fiber_wait(f: usize) -> *mut u8 {
+    let c = cancelled();
+    if !c.is_null() {
+        return c;
+    }
+    wait(f as *mut Fiber, true);
+    cancelled()
+}
+
+/// Wait until the fiber has finished, then free it.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_fiber_join(f: *mut Fiber) {
+    if f.is_null() {
+        return;
+    }
+    wait(f, false);
+    // SAFETY: `f` is not freed yet.
+    while !unsafe { (*f).exited.load(Ordering::Acquire) } {
+        // Its worker is switching away from it.
+        dovy_rt_yield();
+    }
+    // SAFETY: the fiber has finished, and its worker left its stack.
+    unsafe {
+        sys::stack_free((*f).stack, STACK_SIZE);
+        crate::raw_free(f.cast());
+    }
+}
+
+/// Let the other ready fibers of this worker run.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_yield() {
+    lock();
+    make_ready(current());
+    park_locked();
+}
+
+/// `sleep`: park the current fiber for `nanos` nanoseconds; the failure
+/// of a cancellation, or null.
+pub extern "C" fn sleep(nanos: usize) -> *mut u8 {
+    let c = cancelled();
+    if !c.is_null() {
+        return c;
+    }
+    let nanos = nanos as i64;
+    if nanos <= 0 {
+        dovy_rt_yield();
+        return cancelled();
+    }
+    let me = current();
+    lock();
+    // SAFETY: `LOCK` is held; `me` is running, so it is in no queue.
+    unsafe {
+        let w = (*me).worker;
+        (*me).wake_at = sys::now().saturating_add(nanos as u64);
+        (*me).next = (*w).sleepers;
+        (*w).sleepers = me;
+        (*me).parked = Park::Sleep;
+        SLEEPING += 1;
+    }
+    park_locked();
+    cancelled()
+}
+
+/// `checkCancelled()`: the failure of a cancellation, or null.
+pub extern "C" fn check_cancelled(_: usize) -> *mut u8 {
+    cancelled()
+}
+
+/// The time on a clock that only goes forward, in nanoseconds.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_now() -> i64 {
+    sys::now() as i64
+}
+
+/// Arm a timeout of `nanos` for the current fiber; its number.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_timeout_arm(nanos: i64) -> i64 {
+    let me = current();
+    let t = crate::raw_alloc(core::mem::size_of::<Timer>()).cast::<Timer>();
+    lock();
+    // SAFETY: `LOCK` is held; `t` is fresh memory for a timer.
+    let id = unsafe {
+        let id = NEXT_TIMER;
+        NEXT_TIMER += 1;
+        let w = (*me).worker;
+        let at = sys::now().saturating_add(nanos.max(0) as u64);
+        t.write(Timer { fiber: me, at, id, next: (*w).timers });
+        (*w).timers = t;
+        TIMERS += 1;
+        id
+    };
+    unlock();
+    id as i64
+}
+
+/// Disarm the timeout `id` of the current fiber, and forget the
+/// cancellation it caused, if it fired.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_timeout_disarm(id: i64) {
+    let me = current();
+    lock();
+    // SAFETY: `LOCK` is held.
+    unsafe {
+        let w = (*me).worker;
+        let mut link = &raw mut (*w).timers;
+        while !(*link).is_null() {
+            let t = *link;
+            if (*t).id == id as u64 {
+                *link = (*t).next;
+                TIMERS -= 1;
+                crate::raw_free(t.cast());
+                break;
+            }
+            link = &raw mut (*t).next;
+        }
+        if (*me).cancel == id as u64 {
+            (*me).cancel = 0;
+        }
+    }
+    unlock();
+}
+
+/// Cancel a task's fiber, if the task was started: a scope failing ends
+/// the tasks it started (chapter 11.3).
+///
+/// # Safety
+/// `task` must be null or a task block, whose fiber is at `fiber_at`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_task_cancel(task: *mut u8, fiber_at: usize) {
+    if task.is_null() {
+        return;
+    }
+    // SAFETY: guaranteed by the caller.
+    let f = unsafe { *task.add(fiber_at).cast::<*mut Fiber>() };
+    if f.is_null() {
+        return;
+    }
+    lock();
+    cancel_locked(f, CANCELLED);
+    unlock();
+}
+
+// ----------------------------------------------------------------- locks
+
+/// The lock of a `shared class` instance, the first bytes of its fields
+/// (chapter 11.6): re-entrant, and a fiber that waits for it parks.
+#[repr(C)]
+struct Monitor {
+    owner: *mut Fiber,
+    depth: usize,
+    /// Fibers waiting for the lock, in order.
+    queue: *mut Fiber,
+    /// Fibers in `waitUntil`, which check their condition again once a
+    /// method of the object returns.
+    waiting: *mut Fiber,
+}
+
+/// # Safety
+/// `obj` must be a live instance of a `shared class` with `var` fields.
+unsafe fn monitor(obj: *mut u8) -> *mut Monitor {
+    // SAFETY: the lock follows the 16-byte header.
+    unsafe { obj.add(16).cast() }
+}
+
+/// Append `f` to the list starting at `*head`.
+///
+/// # Safety
+/// `f` must be a live fiber in no list; `LOCK` held.
+unsafe fn append(head: *mut *mut Fiber, f: *mut Fiber) {
+    // SAFETY: guaranteed by the caller; the list holds live fibers.
+    unsafe {
+        (*f).next = null_mut();
+        let mut link = head;
+        while !(*link).is_null() {
+            link = &raw mut (**link).next;
+        }
+        *link = f;
+    }
+}
+
+/// Give the lock to the first fiber waiting for it, or free it.
+///
+/// # Safety
+/// `m` must be a lock the current fiber no longer holds; `LOCK` held.
+unsafe fn hand_over(m: *mut Monitor) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        let f = (*m).queue;
+        if f.is_null() {
+            (*m).owner = null_mut();
+            (*m).depth = 0;
+        } else {
+            (*m).queue = (*f).next;
+            (*m).owner = f;
+            (*m).depth = (*f).depth;
+            make_ready(f);
+        }
+    }
+}
+
+/// # Safety
+/// `obj` must be a live instance of a `shared class` with `var` fields.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_monitor_enter(obj: *mut u8) {
+    let me = current();
+    lock();
+    // SAFETY: guaranteed by the caller; `LOCK` is held.
+    unsafe {
+        let m = monitor(obj);
+        if (*m).owner.is_null() {
+            (*m).owner = me;
+            (*m).depth = 1;
+        } else if (*m).owner == me {
+            (*m).depth += 1;
+        } else {
+            (*me).depth = 1;
+            append(&raw mut (*m).queue, me);
+            // `hand_over` makes this fiber the owner before it runs again.
+            park_locked();
+            return;
+        }
+    }
+    unlock();
+}
+
+/// # Safety
+/// The current fiber must hold the lock of `obj`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_monitor_exit(obj: *mut u8) {
+    lock();
+    // SAFETY: guaranteed by the caller; `LOCK` is held.
+    unsafe {
+        let m = monitor(obj);
+        (*m).depth -= 1;
+        if (*m).depth == 0 {
+            // The object may have changed: the waiting conditions are
+            // checked again, each under the lock in turn.
+            while !(*m).waiting.is_null() {
+                let f = (*m).waiting;
+                (*m).waiting = (*f).next;
+                append(&raw mut (*m).queue, f);
+            }
+            hand_over(m);
+        }
+    }
+    unlock();
+}
+
+/// `waitUntil`: give back the lock of `obj` and park until a method of
+/// the object returns, then take the lock again; the failure of a
+/// cancellation, or null.
+///
+/// # Safety
+/// The current fiber must hold the lock of `obj`.
+pub unsafe extern "C" fn monitor_wait(obj: usize) -> *mut u8 {
+    let c = cancelled();
+    if !c.is_null() {
+        return c;
+    }
+    let me = current();
+    lock();
+    // SAFETY: guaranteed by the caller; `LOCK` is held.
+    unsafe {
+        let m = monitor(obj as *mut u8);
+        (*me).depth = (*m).depth;
+        append(&raw mut (*m).waiting, me);
+        (*me).parked = Park::Condition(m);
+        hand_over(m);
+    }
+    park_locked();
+    cancelled()
+}
+
+/// Tell Valgrind, when the program runs under it, that this memory is a
+/// stack, so that switching to it is not taken for memory errors. Outside
+/// Valgrind the sequence does nothing.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn valgrind_stack(start: *mut u8, end: *mut u8) {
+    const STACK_REGISTER: usize = 0x1501;
+    let args: [usize; 6] = [STACK_REGISTER, start as usize, end as usize, 0, 0, 0];
+    // SAFETY: Valgrind's client-request sequence: rotations that leave
+    // rdi unchanged and an exchange of rbx with itself.
+    unsafe {
+        core::arch::asm!(
+            "rol rdi, 3",
+            "rol rdi, 13",
+            "rol rdi, 61",
+            "rol rdi, 51",
+            "xchg rbx, rbx",
+            inout("rdx") 0usize => _,
+            in("rax") args.as_ptr(),
+            out("rdi") _,
+            options(nostack),
+        );
+    }
+}
+
+#[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+fn valgrind_stack(_: *mut u8, _: *mut u8) {}
+
+// ------------------------------------------------------------- switching
+
+/// The stack pointer a new fiber starts from: `switch` restores zeroed
+/// registers from it, except one that holds the fiber, and returns into
+/// `start`, which calls `fiber_main(fiber)`.
+///
+/// # Safety
+/// `top` must be the 16-byte aligned end of a writable stack.
+unsafe fn initial_frame(bottom: *mut u8, top: *mut u8, f: *mut Fiber) -> *mut u8 {
+    let words = FRAME_WORDS + 2;
+    // SAFETY: the frame fits far inside the stack.
+    unsafe {
+        let sp = top.sub(words * 8).cast::<usize>();
+        for i in 0..words {
+            sp.add(i).write(0);
+        }
+        sp.add(FIBER_SLOT).write(f as usize);
+        sp.add(RETURN_SLOT).write(start as *const () as usize);
+        stack_limits(sp, bottom, top);
+        sp.cast()
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+mod arch {
+    /// Saved: rbp, rbx, r12 to r15, then the return address.
+    pub const FRAME_WORDS: usize = 6;
+    /// rbx, which `start` reads.
+    pub const FIBER_SLOT: usize = 4;
+    pub const RETURN_SLOT: usize = 6;
+
+    pub unsafe fn stack_limits(_: *mut usize, _: *mut u8, _: *mut u8) {}
+
+    /// Save the running fiber's registers and stack pointer in `*save`,
+    /// then continue the fiber whose stack pointer is `to`.
+    #[unsafe(naked)]
+    pub unsafe extern "C" fn switch(save: *mut *mut u8, to: *mut u8) {
+        core::arch::naked_asm!(
+            "push rbp",
+            "push rbx",
+            "push r12",
+            "push r13",
+            "push r14",
+            "push r15",
+            "mov [rdi], rsp",
+            "mov rsp, rsi",
+            "pop r15",
+            "pop r14",
+            "pop r13",
+            "pop r12",
+            "pop rbx",
+            "pop rbp",
+            "ret",
+        )
+    }
+
+    #[unsafe(naked)]
+    pub unsafe extern "C" fn start() {
+        core::arch::naked_asm!(
+            "xor ebp, ebp",
+            "mov rdi, rbx",
+            "and rsp, -16",
+            "call {main}",
+            "ud2",
+            main = sym super::fiber_main,
+        )
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", windows))]
+mod arch {
+    /// Saved: xmm6 to xmm15 (20 words), the stack limit and base from the
+    /// thread information block, rsi, rdi, rbx, rbp, r12 to r15, then the
+    /// return address.
+    pub const FRAME_WORDS: usize = 30;
+    /// rbx, which `start` reads.
+    pub const FIBER_SLOT: usize = 24;
+    pub const RETURN_SLOT: usize = 30;
+
+    /// The thread information block's view of the stack, which stack
+    /// probes and the system's unwinder check.
+    pub unsafe fn stack_limits(sp: *mut usize, bottom: *mut u8, top: *mut u8) {
+        // SAFETY: inside the frame `initial_frame` laid out.
+        unsafe {
+            sp.add(20).write(bottom.add(crate::sys::GUARD) as usize);
+            sp.add(21).write(top as usize);
+        }
+    }
+
+    #[unsafe(naked)]
+    pub unsafe extern "C" fn switch(save: *mut *mut u8, to: *mut u8) {
+        core::arch::naked_asm!(
+            "push r15",
+            "push r14",
+            "push r13",
+            "push r12",
+            "push rbp",
+            "push rbx",
+            "push rdi",
+            "push rsi",
+            "push qword ptr gs:[0x08]",
+            "push qword ptr gs:[0x10]",
+            "sub rsp, 160",
+            "movups [rsp + 0x00], xmm6",
+            "movups [rsp + 0x10], xmm7",
+            "movups [rsp + 0x20], xmm8",
+            "movups [rsp + 0x30], xmm9",
+            "movups [rsp + 0x40], xmm10",
+            "movups [rsp + 0x50], xmm11",
+            "movups [rsp + 0x60], xmm12",
+            "movups [rsp + 0x70], xmm13",
+            "movups [rsp + 0x80], xmm14",
+            "movups [rsp + 0x90], xmm15",
+            "mov [rcx], rsp",
+            "mov rsp, rdx",
+            "movups xmm6, [rsp + 0x00]",
+            "movups xmm7, [rsp + 0x10]",
+            "movups xmm8, [rsp + 0x20]",
+            "movups xmm9, [rsp + 0x30]",
+            "movups xmm10, [rsp + 0x40]",
+            "movups xmm11, [rsp + 0x50]",
+            "movups xmm12, [rsp + 0x60]",
+            "movups xmm13, [rsp + 0x70]",
+            "movups xmm14, [rsp + 0x80]",
+            "movups xmm15, [rsp + 0x90]",
+            "add rsp, 160",
+            "pop qword ptr gs:[0x10]",
+            "pop qword ptr gs:[0x08]",
+            "pop rsi",
+            "pop rdi",
+            "pop rbx",
+            "pop rbp",
+            "pop r12",
+            "pop r13",
+            "pop r14",
+            "pop r15",
+            "ret",
+        )
+    }
+
+    #[unsafe(naked)]
+    pub unsafe extern "C" fn start() {
+        core::arch::naked_asm!(
+            "xor ebp, ebp",
+            "mov rcx, rbx",
+            "and rsp, -16",
+            "sub rsp, 32",
+            "call {main}",
+            "ud2",
+            main = sym super::fiber_main,
+        )
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+mod arch {
+    /// Saved: x19 to x28, x29, x30 (the return address), d8 to d15, and on
+    /// Windows the thread environment block's stack limit and base.
+    pub const FRAME_WORDS: usize = 22;
+    /// x19, which `start` reads.
+    pub const FIBER_SLOT: usize = 0;
+    /// x30: `switch` returns there.
+    pub const RETURN_SLOT: usize = 11;
+
+    #[cfg(not(windows))]
+    pub unsafe fn stack_limits(_: *mut usize, _: *mut u8, _: *mut u8) {}
+
+    #[cfg(windows)]
+    pub unsafe fn stack_limits(sp: *mut usize, bottom: *mut u8, top: *mut u8) {
+        // SAFETY: inside the frame `initial_frame` laid out.
+        unsafe {
+            sp.add(20).write(bottom.add(crate::sys::GUARD) as usize);
+            sp.add(21).write(top as usize);
+        }
+    }
+
+    #[cfg(not(windows))]
+    macro_rules! teb_save {
+        () => {
+            ""
+        };
+    }
+    #[cfg(windows)]
+    macro_rules! teb_save {
+        () => {
+            "ldr x9, [x18, #0x10]\nldr x10, [x18, #0x08]\nstp x9, x10, [sp, #160]"
+        };
+    }
+    #[cfg(not(windows))]
+    macro_rules! teb_load {
+        () => {
+            ""
+        };
+    }
+    #[cfg(windows)]
+    macro_rules! teb_load {
+        () => {
+            "ldp x9, x10, [sp, #160]\nstr x9, [x18, #0x10]\nstr x10, [x18, #0x08]"
+        };
+    }
+
+    #[unsafe(naked)]
+    pub unsafe extern "C" fn switch(save: *mut *mut u8, to: *mut u8) {
+        core::arch::naked_asm!(
+            "sub sp, sp, #176",
+            "stp x19, x20, [sp, #0]",
+            "stp x21, x22, [sp, #16]",
+            "stp x23, x24, [sp, #32]",
+            "stp x25, x26, [sp, #48]",
+            "stp x27, x28, [sp, #64]",
+            "stp x29, x30, [sp, #80]",
+            "stp d8, d9, [sp, #96]",
+            "stp d10, d11, [sp, #112]",
+            "stp d12, d13, [sp, #128]",
+            "stp d14, d15, [sp, #144]",
+            teb_save!(),
+            "mov x9, sp",
+            "str x9, [x0]",
+            "mov sp, x1",
+            teb_load!(),
+            "ldp x19, x20, [sp, #0]",
+            "ldp x21, x22, [sp, #16]",
+            "ldp x23, x24, [sp, #32]",
+            "ldp x25, x26, [sp, #48]",
+            "ldp x27, x28, [sp, #64]",
+            "ldp x29, x30, [sp, #80]",
+            "ldp d8, d9, [sp, #96]",
+            "ldp d10, d11, [sp, #112]",
+            "ldp d12, d13, [sp, #128]",
+            "ldp d14, d15, [sp, #144]",
+            "add sp, sp, #176",
+            "ret",
+        )
+    }
+
+    #[unsafe(naked)]
+    pub unsafe extern "C" fn start() {
+        core::arch::naked_asm!(
+            "mov x29, #0",
+            "mov x30, #0",
+            "mov x0, x19",
+            "bl {main}",
+            "brk #0",
+            main = sym super::fiber_main,
+        )
+    }
+}
+
+use arch::{FIBER_SLOT, FRAME_WORDS, RETURN_SLOT, stack_limits, start, switch};
+
+/// A blocking call made from a fiber: it lives on the fiber's stack while
+/// the fiber is parked.
+struct Job {
+    run: fn(*mut u8),
+    arg: *mut u8,
+    fiber: *mut Fiber,
+    next: *mut Job,
+}
+
+/// Run a blocking call, such as a read from the console or a file, on an
+/// I/O thread, parking the fiber meanwhile so that its worker runs other
+/// fibers (chapter 11.1). The call is not cancellable: it runs to its end.
+pub fn offload(run: fn(*mut u8), arg: *mut u8) {
+    let me = current();
+    let mut job = Job { run, arg, fiber: me, next: null_mut() };
+    lock();
+    // SAFETY: `LOCK` is held; `job` outlives the park, as the fiber resumes
+    // only once an I/O thread is done with it.
+    unsafe {
+        let j = &raw mut job;
+        if IO_TAIL.is_null() {
+            IO_HEAD = j;
+        } else {
+            (*IO_TAIL).next = j;
+        }
+        IO_TAIL = j;
+        IO_PENDING += 1;
+        if IO_IDLE > 0 {
+            sys::cond_signal(IO_COND);
+        } else if IO_THREADS < IO_MAX && sys::thread_spawn(io_main, null_mut()) {
+            IO_THREADS += 1;
+        } else if IO_THREADS == 0 {
+            // No thread at all: run it here, blocking the worker.
+            IO_HEAD = null_mut();
+            IO_TAIL = null_mut();
+            IO_PENDING -= 1;
+            unlock();
+            run(arg);
+            return;
+        }
+    }
+    park_locked();
+}
+
+/// An I/O thread: it runs queued blocking calls and wakes their fibers.
+fn io_main(_: *mut u8) {
+    lock();
+    // SAFETY: the queue and counts change only with `LOCK` held.
+    unsafe {
+        loop {
+            let j = IO_HEAD;
+            if j.is_null() {
+                IO_IDLE += 1;
+                sys::cond_wait(IO_COND, LOCK, None);
+                IO_IDLE -= 1;
+                continue;
+            }
+            IO_HEAD = (*j).next;
+            if IO_HEAD.is_null() {
+                IO_TAIL = null_mut();
+            }
+            let (run, arg, fiber) = ((*j).run, (*j).arg, (*j).fiber);
+            unlock();
+            run(arg);
+            lock();
+            IO_PENDING -= 1;
+            make_ready(fiber);
+        }
+    }
+}

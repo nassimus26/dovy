@@ -37,6 +37,24 @@ fn type_atom(p: &mut Parser<'_>) -> Option<CompletedMarker> {
             p.bump(SELF_TYPE_KW);
             SELF_TYPE
         }
+        // `any Shape`, `some Shape`: a word before a type name (22.4).
+        IDENT if (p.at_contextual(ANY_KW) || p.at_contextual(SOME_KW)) && p.nth_at(1, IDENT) => {
+            let kind = if p.at_contextual(ANY_KW) { ANY_KW } else { SOME_KW };
+            p.bump_remap(kind);
+            let inner = p.start();
+            let path = p.start();
+            name_ref(p);
+            while p.at(DOT) && p.nth_at(1, IDENT) && Some(p.nth_pos(1)) != p.type_stop {
+                p.bump(DOT);
+                name_ref(p);
+            }
+            path.complete(p, PATH);
+            if p.at(LT) && at_type_args(p) {
+                type_args(p);
+            }
+            inner.complete(p, PATH_TYPE);
+            if kind == ANY_KW { ANY_TYPE } else { SOME_TYPE }
+        }
         IDENT if p.at_contextual(DYN_KW) && !p.nth_at(1, DOT) && !p.nth_at(1, LT) => {
             p.bump_remap(DYN_KW);
             DYN_TYPE

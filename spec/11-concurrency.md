@@ -52,7 +52,7 @@ let first = race({ fetchFrom(primary) }, { fetchFrom(mirror) })   // first to fi
 
 ```kotlin dovy
 shared class Mailer(scope: TaskScope) {
-    fun start() {
+    pub fun start() {
         scope.spawn { while true { deliver(queue.receive()) } }
     }
 }
@@ -96,13 +96,13 @@ The result: no data races in safe code, and no ownership annotations in ordinary
 
 ```kotlin dovy
 shared class Counter {
-    private var count = 0
+    var count = 0                        // private
 
-    fun increment() {
+    pub fun increment() {
         count += 1
     }
 
-    get value = count
+    pub get value = count
 }
 
 let hits = Counter()
@@ -120,7 +120,12 @@ urls.parMap { url ->
 - A class annotated `@Component` or `@Controller` is a `shared class` without the keyword ([24.4](24-conveniences.md#244-dependency-injection)).
 - A `var` field read or written from outside the class holds the lock for that one access. A compound assignment such as `counter.n += 1` holds it for the whole read-modify-write. A `var` field of a shared class cannot be passed as `inout`. Since its fields are values, which are copied out, or shareable objects with their own protection, no unlocked mutable access can escape a call.
 
-This is the model of a monitor: an object whose methods all hold its lock. It needs no annotation in ordinary code and makes migration direct. It prevents data races but not deadlocks ([Q4](open-questions.md)).
+This is the model of a monitor: an object whose methods all hold its lock. It needs no annotation in ordinary code and makes migration direct. It prevents data races but not deadlocks ([Q4](decisions.md#q4)).
+
+The monitor model has two known traps, and the compiler reports both:
+
+- **Parking while holding the lock.** A method that does I/O, sleeps or awaits a task while holding the object's lock serializes every other caller behind that wait. A lint reports a call that may park inside a method that holds the lock, and suggests reading the state into locals, releasing, and doing the slow work outside.
+- **Check, then act.** Each call is atomic; a sequence of calls is not. `if counter.value < 10 { counter.increment() }` can exceed 10 when two fibers run it. A lint reports two calls on the same `shared class` instance where the result of the first decides the second, and suggests one method that does both under the lock.
 
 ## 11.7 Channels
 
@@ -156,7 +161,7 @@ select {
 }
 ```
 
-`select` takes the first arm that is ready. `after` gives a timeout arm.
+`select` takes the first arm that is ready; when several are, the first one written, so the order of the arms is a priority. `after` gives a timeout arm. Without `after`, a `select` whose channels are all closed and drained gives null, so `select { ... } ?? break` ends a loop. Its value is the value of the arm taken.
 
 ## 11.8 Classic shared-memory concurrency
 
@@ -184,9 +189,9 @@ shared class Inventory {
     let stock = RwLock<Map<Sku, Int>>([:])          // many readers or one writer
     let reserved = Atomic<Int>(0)
 
-    fun available(sku: Sku) = stock.read { it[sku] ?? 0 }
+    pub fun available(sku: Sku) = stock.read { it[sku] ?? 0 }
 
-    fun restock(sku: Sku, n: Int) {
+    pub fun restock(sku: Sku, n: Int) {
         stock.write { map -> map[sku] = (map[sku] ?? 0) + n }
     }
 }
@@ -212,14 +217,14 @@ shared class Inventory {
 
 ```kotlin dovy
 shared class BoundedQueue<T: Share>(capacity: Int) {
-    private var items: Deque<T> = Deque()
+    var items: Deque<T> = Deque()
 
-    fun put(item: T) {
+    pub fun put(item: T) {
         waitUntil { items.count < capacity }       // releases the object's lock while waiting
         items.addLast(item)
     }
 
-    fun take(): T {
+    pub fun take(): T {
         waitUntil { items.isNotEmpty }
         items.removeFirst()
     }
@@ -300,3 +305,7 @@ Three things can hold an OS thread: a long loop with no calls, a blocking system
 ## 11.12 Supervision
 
 `Supervisor` in the standard library restarts failed long-lived tasks according to a policy (always, with back-off, up to a limit), in the style of Erlang. It is a library built on `TaskScope`, not a language feature.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

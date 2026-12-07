@@ -37,6 +37,12 @@ fn new_project_builds_and_prints_hello() {
     assert!(run.status.success());
     assert_eq!(stdout(&run), "Hello, Dovy\n");
 
+    // Windows debuggers read the PDB the linker writes beside the program.
+    if cfg!(windows) {
+        let pdb = project.join("target/dev/hello.pdb");
+        assert!(std::fs::metadata(&pdb).is_ok_and(|m| m.len() > 0), "no {}", pdb.display());
+    }
+
     // Hello world stays small (chapter 23.7 aims for under 500 KB).
     let size = std::fs::metadata(&exe).unwrap().len();
     assert!(size < 500 * 1024, "hello world is {size} bytes");
@@ -53,11 +59,26 @@ fn packages_span_files_and_run_passes_through() {
         "fun main() {\n    first()\n    print(\"tab\\there \\u{1F680}\")\n    second()\n}\n",
     )
     .unwrap();
-    std::fs::write(root.join("src/parts.dovy"), "fun first() = print(\"one\")\n\nfun second() {\n    print(\"\"\"\n        two\n          lines\n        \"\"\")\n}\n").unwrap();
+    std::fs::write(root.join("src/parts.dovy"), "internal fun first() = print(\"one\")\n\ninternal fun second() {\n    print(\"\"\"\n        two\n          lines\n        \"\"\")\n}\n").unwrap();
     std::fs::write(root.join("src/parts_test.dovy"), "this is not compiled by build\n").unwrap();
     let run = dovy(root, &["run"]);
     assert!(run.status.success(), "{}", stderr(&run));
     assert_eq!(stdout(&run), "one\ntab\there \u{1F680}\ntwo\n  lines\n");
+}
+
+#[test]
+fn private_declarations_stay_in_their_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::write(root.join("dovy.toml"), "[package]\nname = \"vis\"\n").unwrap();
+    std::fs::write(root.join("src/main.dovy"), "fun main() = helper()\n").unwrap();
+    std::fs::write(root.join("src/parts.dovy"), "fun helper() = print(\"hidden\")\n").unwrap();
+    let run = dovy(root, &["run"]);
+    assert!(!run.status.success());
+    let err = stderr(&run);
+    assert!(err.contains("`helper` is private to the file that declares it"), "{err}");
+    assert!(err.contains("mark it `internal`"), "{err}");
 }
 
 #[test]

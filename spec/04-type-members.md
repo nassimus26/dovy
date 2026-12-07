@@ -11,7 +11,7 @@ This chapter covers what goes inside `value`, `class`, `enum` and `trait` declar
 ```kotlin dovy
 value Money(amount: Decimal, currency: String = "EUR")
 
-class User(id: Int, var name: String, var email: String? = null)
+class User(pub id: Int, pub var name: String, pub var email: String? = null)
 ```
 
 The parameters in the header are the fields, and the header is the constructor. A header field may have a default value.
@@ -22,13 +22,15 @@ The parameters in the header are the fields, and the header is the constructor. 
 | `class` | `x: T` | Immutable |
 | `class` | `var x: T` | Mutable |
 
+Class fields, like every member, are private unless marked ([chapter 6](06-visibility.md)): `pub var name: String`. The fields of a value take the visibility of the value.
+
 ### Body fields
 
 A class may declare more fields in its body, each with an initializer:
 
 ```kotlin dovy
 class Cache(capacity: Int) {
-    private var entries: Map<String, Entry> = [:]
+    var entries: Map<String, Entry> = [:]   // private: no modifier
     let createdAt = Instant.now()
     lazy let index = buildIndex()           // computed on first access
     weak var owner: Session? = null         // does not keep the session alive
@@ -66,8 +68,8 @@ There is one constructor per type. Other ways of building an instance are static
 
 ```kotlin dovy
 value Point(x: f64, y: f64) {
-    static fun origin() = Point(0, 0)
-    static fun polar(radius: f64, angle: f64) = Point(radius * cos(angle), radius * sin(angle))
+    pub static fun origin() = Point(0, 0)
+    pub static fun polar(radius: f64, angle: f64) = Point(radius * cos(angle), radius * sin(angle))
 }
 
 let p = Point.polar(1, PI / 2)
@@ -76,13 +78,13 @@ let p = Point.polar(1, PI / 2)
 ### Restricting construction
 
 ```kotlin dovy
-value Email private (raw: String) {
-    static fun parse(text: String): Email? =
+pub(read) value Email(raw: String) {
+    pub static fun parse(text: String): Email? =
         if text.contains("@") then Email(text) else null
 }
 ```
 
-A visibility modifier before the header applies to the constructor. Here an `Email` can be created only through `parse`.
+`pub(read)` lets everyone use and read an `Email` while only the type itself can construct it ([chapter 6](06-visibility.md#62-rules)). Here an `Email` can be created only through `parse`.
 
 ### Order of construction
 
@@ -96,15 +98,15 @@ Until step 3 is finished, the object cannot be passed anywhere and no overridabl
 
 ```kotlin dovy
 class Account(id: Int, var balance: Money) {
-    fun deposit(amount: Money) {
+    pub fun deposit(amount: Money) {
         balance += amount                  // fields are in scope; self.balance also works
     }
 }
 
 value Vec(x: f64, y: f64) {
-    fun dot(other: Vec) = x * other.x + y * other.y
+    pub fun dot(other: Vec) = x * other.x + y * other.y
 
-    mut fun normalize() {
+    pub mut fun normalize() {
         let len = sqrt(dot(self))
         x /= len
         y /= len
@@ -120,12 +122,12 @@ value Vec(x: f64, y: f64) {
 
 ```kotlin dovy
 value Rect(width: f64, height: f64) {
-    get area = width * height
-    get isSquare = width == height
+    pub get area = width * height
+    pub get isSquare = width == height
 }
 
-class Thermostat(var celsius: f64) {
-    get fahrenheit = celsius * 9 / 5 + 32
+class Thermostat(pub var celsius: f64) {
+    pub get fahrenheit = celsius * 9 / 5 + 32
     set fahrenheit(f) {
         celsius = (f - 32) * 5 / 9
     }
@@ -148,7 +150,7 @@ Dovy has no getter and setter methods and no annotations that generate them. A f
 | Need | Written |
 |---|---|
 | Readable everywhere, writable only inside the type | `pub(read) var balance: Money` ([chapter 6](06-visibility.md)) |
-| Readable everywhere, never reassigned | `pub let id: Int`, or a header field without `var` |
+| Readable everywhere, never reassigned | `pub let id: Int`, or `pub id: Int` in the header |
 | A value derived from other fields | `get area = width * height` |
 | Checking or reacting to every write | A guard on the stored field, below |
 | Computing once, on first use | `lazy let` |
@@ -156,7 +158,7 @@ Dovy has no getter and setter methods and no annotations that generate them. A f
 A `set` block whose name is a stored field guards that field. Inside it, `field` is the storage:
 
 ```kotlin dovy
-class Person(name: String, var age: Int) {
+class Person(pub name: String, pub var age: Int) {
     set age(v) {
         require(v in 0..150, "age out of range: $v")
         field = v
@@ -175,23 +177,23 @@ A method with no parameters keeps its parentheses. The convention: a property fo
 
 ```kotlin dovy
 value Color(r: u8, g: u8, b: u8) {
-    static const BLACK = Color(0, 0, 0)
-    static let palette = loadPalette()         // initialized on first use
-    static fun hex(code: String): Color? { ... }
+    pub static const BLACK = Color(0, 0, 0)
+    pub static lazy let palette = loadPalette()    // initialized on first use
+    pub static fun hex(code: String): Color? { ... }
 }
 
 Color.BLACK
 Color.hex("#ff8800")
 ```
 
-`static` members belong to the type, not to an instance. `static let` follows the rules of top-level `let`. There are no companion objects and no static initializer blocks.
+`static` members belong to the type, not to an instance. `static const` is computed by the compiler and `static lazy let` follows the rules of a top-level `lazy let` ([3.2](03-bindings-and-functions.md#32-constants-and-top-level-bindings)). There are no companion objects and no static initializer blocks.
 
 ## 4.6 Nested types
 
 ```kotlin dovy
 class Parser(source: String) {
-    enum Token { Number(Int), Plus, Minus, End }
-    private value Position(line: Int, column: Int)
+    pub enum Token { Number(Int), Plus, Minus, End }
+    value Position(line: Int, column: Int)        // private to Parser
 }
 
 let t: Parser.Token = Plus
@@ -229,6 +231,8 @@ To keep behaviour predictable, a trait can be implemented for a type only in the
 | Ordering (`Ord`) | With `@Derive(Ord)` | With `@Derive(Ord)` | Only if implemented |
 
 Any generated member can be replaced by writing it.
+
+**Generated members never bypass the constructor.** `copy`, `T.default()`, a builder's `build()` and every derived decoder (`Json`, `Row`, `Config`, `Args` and the rest) create the instance by calling the constructor, so `init` blocks, `require`, `check` and field guards run every time. Each of them also has the constructor's visibility: for `pub(read) value Email(raw: String)` (4.2), the constructor is private and so is `copy`, so `email.copy(raw = "not an address")` does not compile outside `Email`. Rules that every instance must satisfy belong in `init`, which every one of these paths runs, rather than only in a `static fun parse`. A generated `copy` that skipped validation, or that stayed public while the constructor was private, would let any caller forge an instance that `parse` would have refused.
 
 ### Data classes: `@Data`
 
@@ -336,3 +340,7 @@ c[0, 1] = 3.5
 ```
 
 A type gets operators by implementing the operator traits listed in [chapter 2](02-types.md#operator-traits). There are no user-defined operator symbols, and precedence cannot be changed. [Chapter 14](14-numerics-and-ai.md) covers numeric code in depth.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

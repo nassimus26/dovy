@@ -46,7 +46,7 @@ The targets apply on every tier-1 native target. On WebAssembly the scalar, nume
 - **LLVM at full optimization** for release builds, as in [chapter 23](23-targets-and-execution.md). Cranelift is used only where build speed matters more than peak speed: dev builds, the REPL and hot reload.
 - **Whole-program optimization by default.** A release build sees every package from source and optimizes across them, with link-time optimization over the bound C libraries where their bitcode is available.
 - **Monomorphization.** Generic code is specialized per type in release builds. `dyn` and trait objects are devirtualized when the compiler can see every implementation, which closed hierarchies and whole-program builds make common.
-- **Profile-guided optimization.** `--pgo profile.data` uses a recorded profile. `--pgo auto` runs the project's own benchmarks ([chapter 19](19-testing.md)) to record one, so every project gets PGO with no extra step. Profiles recorded in production with `dovy profile` are accepted as well.
+- **Profile-guided optimization.** `--pgo profile.data` uses a recorded profile. `--pgo auto` runs the project's own benchmarks ([chapter 19](19-testing.md)) to record one, so every project gets PGO with no extra step. Recordings from production, taken by `dovy profile` or the always-on flight recorder ([20.9](20-debugging.md#209-profiling)), are accepted as well.
 - **Post-link layout.** `--layout-opt` reorders functions and blocks of the final binary using the profile.
 - **CPU selection.** `--cpu native`, named baselines such as `x86-64-v3` and `armv9`, and `@MultiVersion` for functions that choose their instruction set at startup.
 
@@ -204,3 +204,7 @@ Targets come into force with the phase that builds what they measure ([roadmap](
 | Collections, pipeline fusion, streams | [28](28-collections-and-streams.md) |
 | Benchmarks in user projects | [19](19-testing.md) |
 | Floating-point rules and `@FastMath` | [25](25-semantics.md#259-floating-point) |
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

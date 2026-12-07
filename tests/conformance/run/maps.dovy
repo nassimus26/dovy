@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Maps and sets (chapter 28.3) keep insertion order. Values, enums and
+// lists compare and hash their contents (chapter 4.8), so they work as keys.
+
+value P(x: Int, y: Int)
+
+enum Shape {
+    Circle(r: Int)
+    Rect(w: Int, h: Int)
+}
+
+fun basics() {
+    var m: Map<String, Int> = Map()
+    m["a"] = 1
+    m["b"] = 2
+    m["a"] = 3
+    print(m["a"] ?? 0)
+    print(m["zz"] ?? -1)
+    print(m.count)
+    for k in m.keys {
+        print("$k=${m[k] ?? 0}")
+    }
+    var big: Map<Int, String> = Map()
+    for i in 0..<200 {
+        big[i] = "v$i"
+    }
+    for i in 0..<150 {
+        big.remove(i)
+    }
+    print(big.count)
+    print(big[199] ?? "none")
+    print(big[3] ?? "none")
+    var pts: Map<P, String> = Map()
+    pts[P(1, 2)] = "a"
+    print(pts[P(1, 2)] ?? "missing")
+    print(P(1, 2) == P(1, 2))
+    print(Shape.Rect(1, 2) == Shape.Rect(1, 2))
+    print(Shape.Rect(1, 2) != Shape.Circle(1))
+    print([1, 2] == [1, 2])
+    var s: Set<String> = Set()
+    print(s.add("x"))
+    print(s.add("x"))
+    print(s.contains("x"))
+    print(s.count)
+}
+
+fun literals() {
+    var m = ["one": 1, "two": 2]
+    m["three"] = 3
+    print(m.count)
+    let e: Map<String, List<Int>> = [:]
+    print(e.isEmpty)
+    let nested = ["a": [1, 2], "b": []]
+    print((nested["a"] ?? []).count)
+    print(m.containsKey("two"))
+}
+
+fun main() {
+    basics()
+    literals()
+}

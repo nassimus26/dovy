@@ -1,0 +1,293 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! `List<T>` (chapter 28.3).
+//!
+//! A list is the address of a heap block, or null when it has never held
+//! an element: the block header, the length, the capacity, then the
+//! elements, stored inline. Copies of a list share the block, counted like
+//! any other; a change first makes the block unique (copy on write). The
+//! prelude declares `List`; the members whose body is `intrinsic()` are
+//! made here, and the runtime grows and copies blocks.
+
+use dovy_hir as hir;
+use dovy_hir::{ExprId, Ty};
+
+use super::rc::at;
+use super::{FnLower, Val};
+use crate::{
+    Base, BinOp, Callee, Const, LIST_ELEMS, LIST_LEN, LocalId, MTy, Num, Operand, Place, RuntimeFn, Rvalue, Stmt,
+    Terminator, TrapKind,
+};
+
+impl FnLower<'_, '_> {
+    /// `[a, b, c]`.
+    pub(super) fn list_lit(&mut self, elems: &[ExprId], ty: Ty) -> Val {
+        let slot = self.temp(MTy::Ptr);
+        let null = self.int(0, MTy::Ptr);
+        self.assign(slot, Rvalue::Use(null));
+        if !elems.is_empty() {
+            let elem = self.l.list_elem(ty).unwrap();
+            let vals = self.eval_list(elems);
+            self.reserve(Operand::Addr(slot), ty, elems.len() as i64);
+            let block = self.local_of(slot);
+            if let Some(emty) = self.l.mty(elem) {
+                let size = self.l.program.size_of(emty);
+                for (i, v) in vals.into_iter().enumerate() {
+                    let v = self.take(v, elem);
+                    let place = Place { base: Base::Deref(block), offset: LIST_ELEMS + i as u32 * size, ty: emty };
+                    self.store(place, v);
+                }
+            }
+            let n = self.int(elems.len() as i64, MTy::I64);
+            self.assign(Place { base: Base::Deref(block), offset: LIST_LEN, ty: MTy::I64 }, Rvalue::Use(n));
+        }
+        self.own(Val::Op(Operand::Copy(slot)), ty)
+    }
+
+    /// `for x in list`: the elements of the list as it was when the loop
+    /// started. The loop holds a reference to the block, so a change to
+    /// the list inside the loop copies it.
+    pub(super) fn for_each(&mut self, var: hir::LocalId, list: ExprId, body: ExprId) {
+        let lt = self.ty(list);
+        let elem = self.l.list_elem(lt).unwrap();
+        let v = self.expr(list);
+        let v = self.take(v, lt);
+        let snap = self.temp(MTy::Ptr);
+        self.store(snap, v);
+        self.own(at(snap), lt);
+        let n = self.list_len(Operand::Copy(snap));
+        let i = self.temp(MTy::I64);
+        let zero = self.int(0, MTy::I64);
+        self.assign(i, Rvalue::Use(zero));
+        let (cond, body_b, latch, exit) = (self.new_block(), self.new_block(), self.new_block(), self.new_block());
+        self.term_to(Terminator::Goto(cond), cond);
+        let site = self.l.program.add_data(Vec::new());
+        let num = Num::Int { bits: 64, signed: false };
+        let go = self.compute(MTy::I8, Rvalue::Bin(BinOp::Lt, num, Operand::Copy(i), n, site));
+        self.term_to(Terminator::Branch { cond: go, then: body_b, els: exit }, body_b);
+        if let Some(place) = self.elem_place(Operand::Copy(snap), Operand::Copy(i), elem)
+            && let Some(l) = self.locals[var.0 as usize]
+        {
+            let lty = self.func.locals[l.0 as usize];
+            self.store(Place::local(l, lty), at(place));
+        }
+        self.loop_body(latch, exit, body);
+        self.term_to(Terminator::Goto(latch), latch);
+        let one = self.int(1, MTy::I64);
+        self.assign(i, Rvalue::Bin(BinOp::Add, num, Operand::Copy(i), one, site));
+        self.term_to(Terminator::Goto(cond), exit);
+    }
+
+    /// The body of a `List` member declared `= intrinsic()`.
+    pub(super) fn intrinsic(&mut self, name: &str) {
+        let (self_index, _) =
+            self.body.locals.iter().enumerate().find(|(_, l)| l.is_self).expect("list intrinsics are methods");
+        let lt = self.local_tys[self_index];
+        let elem = self.l.list_elem(lt).expect("list intrinsics are members of `List`");
+        let me = self.locals[self_index].unwrap();
+        let params: Vec<LocalId> = self
+            .body
+            .params
+            .iter()
+            .filter(|p| !self.body.local(**p).is_self)
+            .filter_map(|p| self.locals[p.0 as usize])
+            .collect();
+        let param = |f: &Self, i: usize| Place::local(params[i], f.func.locals[params[i].0 as usize]);
+        // A `mut fun` gets the address of the caller's list.
+        let slot = Operand::Copy(Place::local(me, MTy::Ptr));
+        let current = |f: &Self| {
+            if f.self_by_ref {
+                Operand::Copy(Place { base: Base::Deref(me), offset: 0, ty: MTy::Ptr })
+            } else {
+                Operand::Copy(Place::local(me, MTy::Ptr))
+            }
+        };
+        let result = match name.rsplit('.').next().unwrap_or(name) {
+            "count" => Val::Op(self.list_len(current(self))),
+            "get" => {
+                let index = Operand::Copy(param(self, 0));
+                let p = current(self);
+                self.check_index(p, index);
+                match self.elem_place(p, index, elem) {
+                    Some(place) => self.take(at(place), elem),
+                    None => Val::None,
+                }
+            }
+            "set" => {
+                let index = Operand::Copy(param(self, 0));
+                let p = current(self);
+                self.check_index(p, index);
+                self.reserve(slot, lt, 0);
+                let p = current(self);
+                if let Some(place) = self.elem_place(p, index, elem) {
+                    let value = at(param(self, 1));
+                    self.replace(place, value, elem);
+                }
+                Val::None
+            }
+            "add" => {
+                self.reserve(slot, lt, 1);
+                let p = current(self);
+                let block = self.ptr_local(p);
+                let len = Place { base: Base::Deref(block), offset: LIST_LEN, ty: MTy::I64 };
+                let n = self.compute(MTy::I64, Rvalue::Use(Operand::Copy(len)));
+                if let Some(place) = self.elem_place(Operand::Copy(Place::local(block, MTy::Ptr)), n, elem) {
+                    let value = self.take(at(param(self, 0)), elem);
+                    self.store(place, value);
+                }
+                self.bump_len(len, n, 1);
+                Val::None
+            }
+            "removeLast" => {
+                let rt = self.ret_ty;
+                let out = self.temp(self.func.ret.unwrap());
+                let p = current(self);
+                let n = self.list_len(p);
+                let site = self.l.program.add_data(Vec::new());
+                let num = Num::Int { bits: 64, signed: false };
+                let zero = self.int(0, MTy::I64);
+                let empty = self.compute(MTy::I8, Rvalue::Bin(BinOp::Eq, num, n, zero, site));
+                let (none, some, join) = (self.new_block(), self.new_block(), self.new_block());
+                self.term_to(Terminator::Branch { cond: empty, then: none, els: some }, none);
+                let null = self.null_of(rt);
+                self.store(out, null);
+                self.term_to(Terminator::Goto(join), some);
+                self.reserve(slot, lt, 0);
+                let p = current(self);
+                let block = self.ptr_local(p);
+                let len = Place { base: Base::Deref(block), offset: LIST_LEN, ty: MTy::I64 };
+                let one = self.int(1, MTy::I64);
+                let last = self.compute(MTy::I64, Rvalue::Bin(BinOp::Sub, num, n, one, site));
+                // The element moves out of the list, with its reference.
+                let moved = match self.elem_place(Operand::Copy(Place::local(block, MTy::Ptr)), last, elem) {
+                    Some(place) => {
+                        let t = self.temp(place.ty);
+                        self.store(t, at(place));
+                        self.own(at(t), elem)
+                    }
+                    None => Val::None,
+                };
+                let wrapped = self.wrap(moved, rt);
+                let wrapped = self.take(wrapped, rt);
+                self.store(out, wrapped);
+                self.assign(len, Rvalue::Use(last));
+                self.term_to(Terminator::Goto(join), join);
+                at(out)
+            }
+            "clear" => {
+                let p = current(self);
+                self.release(Val::Op(p), lt);
+                let null = self.int(0, MTy::Ptr);
+                self.assign(Place { base: Base::Deref(me), offset: 0, ty: MTy::Ptr }, Rvalue::Use(null));
+                Val::None
+            }
+            other => panic!("no intrinsic `{other}` on `List`"),
+        };
+        if let Some(r) = self.func.ret_local {
+            let t = self.func.ret.unwrap();
+            self.store(Place::local(r, t), result);
+        }
+        self.term(Terminator::Return);
+    }
+
+    // ------------------------------------------------------------ helpers
+
+    /// The length of the list `p`: 0 when null.
+    pub(super) fn list_len(&mut self, p: Operand) -> Operand {
+        let out = self.temp(MTy::I64);
+        let zero = self.int(0, MTy::I64);
+        self.assign(out, Rvalue::Use(zero));
+        let block = self.ptr_local(p);
+        let site = self.l.program.add_data(Vec::new());
+        let null = self.int(0, MTy::Ptr);
+        let num = self.l.ptr_num();
+        let set = self
+            .compute(MTy::I8, Rvalue::Bin(BinOp::Ne, num, Operand::Copy(Place::local(block, MTy::Ptr)), null, site));
+        let (yes, join) = (self.new_block(), self.new_block());
+        self.term_to(Terminator::Branch { cond: set, then: yes, els: join }, yes);
+        let len = Place { base: Base::Deref(block), offset: LIST_LEN, ty: MTy::I64 };
+        self.assign(out, Rvalue::Use(Operand::Copy(len)));
+        self.term_to(Terminator::Goto(join), join);
+        Operand::Copy(out)
+    }
+
+    /// Fail unless `0 <= index < count`.
+    fn check_index(&mut self, p: Operand, index: Operand) {
+        let n = self.list_len(p);
+        let site = self.l.program.add_data(Vec::new());
+        let num = Num::Int { bits: 64, signed: false };
+        let ok = self.compute(MTy::I8, Rvalue::Bin(BinOp::Lt, num, index, n, site));
+        let (good, bad) = (self.new_block(), self.new_block());
+        self.term_to(Terminator::Branch { cond: ok, then: good, els: bad }, bad);
+        let site = self.site_here();
+        self.term_to(Terminator::Trap { kind: TrapKind::IndexOutOfRange, site }, good);
+    }
+
+    /// The site of the code being lowered, for a failure.
+    fn site_here(&mut self) -> crate::Site {
+        let loc = self.loc;
+        let text = format!("{}:{}", self.l.program.files[loc.file as usize].display, loc.line);
+        self.l.program.add_data(text.into_bytes())
+    }
+
+    /// Where element `index` of the list block `p` is; `None` when the
+    /// elements take no space.
+    pub(super) fn elem_place(&mut self, p: Operand, index: Operand, elem: Ty) -> Option<Place> {
+        let emty = self.l.mty(elem)?;
+        let size = self.int(i64::from(self.l.program.size_of(emty)), MTy::Ptr);
+        let num = self.l.ptr_num();
+        let site = self.l.program.add_data(Vec::new());
+        let off = self.compute(MTy::Ptr, Rvalue::Bin(BinOp::Mul, num, index, size, site));
+        let addr = self.compute(MTy::Ptr, Rvalue::Bin(BinOp::Add, num, p, off, site));
+        let l = self.ptr_local(addr);
+        Some(Place { base: Base::Deref(l), offset: LIST_ELEMS, ty: emty })
+    }
+
+    /// Make the list at the address `slot` unique, with room for `extra`
+    /// more elements.
+    fn reserve(&mut self, slot: Operand, lt: Ty, extra: i64) {
+        let elem = self.l.list_elem(lt).unwrap();
+        let size = self.l.mty(elem).map_or(0, |m| self.l.program.size_of(m));
+        let addr_of = |f: &mut Self, id: Option<crate::FuncId>| match id {
+            Some(id) => Operand::Const(Const::FuncAddr(id)),
+            None => f.int(0, MTy::Ptr),
+        };
+        let retain = self.l.retain_elems_fn(lt);
+        let retain = addr_of(self, retain);
+        let info = match self.l.type_info(lt) {
+            Some(i) => Operand::Const(Const::TypeInfo(i)),
+            None => self.int(0, MTy::Ptr),
+        };
+        // The top bit of the size: the list may go to other threads.
+        let top = 1i64.wrapping_shl(self.l.program.ptr_bytes * 8 - 1);
+        let size = if self.l.hir.shareable_with(&mut self.l.tys, lt) { i64::from(size) | top } else { i64::from(size) };
+        let args = vec![slot, self.int(size, MTy::Ptr), self.int(extra, MTy::Ptr), retain, info];
+        self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::ListReserve), args });
+    }
+
+    fn bump_len(&mut self, len: Place, n: Operand, by: i64) {
+        let site = self.l.program.add_data(Vec::new());
+        let k = self.int(by, MTy::I64);
+        self.assign(len, Rvalue::Bin(BinOp::Add, Num::Int { bits: 64, signed: false }, n, k, site));
+    }
+
+    /// A pointer in a local of its own, to address through.
+    fn ptr_local(&mut self, p: Operand) -> LocalId {
+        if let Operand::Copy(Place { base: Base::Local(l), offset: 0, ty: MTy::Ptr }) = p
+            && self.is_temp(Place::local(l, MTy::Ptr))
+        {
+            return l;
+        }
+        let t = self.temp(MTy::Ptr);
+        self.assign(t, Rvalue::Use(p));
+        self.local_of(t)
+    }
+
+    pub(super) fn local_of(&self, p: Place) -> LocalId {
+        match p.base {
+            Base::Local(l) => l,
+            Base::Deref(_) => panic!("{p} is not a local"),
+        }
+    }
+}

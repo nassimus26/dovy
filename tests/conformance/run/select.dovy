@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `select` over several channels (chapter 11.7): the first ready arm
+// runs, `after` gives a timeout arm, and a `select` without `after`
+// gives null once every channel is closed and drained.
+
+fun main() {
+    let words = Channel<String>(capacity = 10)
+    let numbers = Channel<Int>(capacity = 10)
+    let producer = async {
+        words.send("one")
+        numbers.send(2)
+        words.send("three")
+        words.close()
+        numbers.close()
+    }
+    await producer
+
+    var seen = 0
+    while true {
+        let got = select {
+            w from words -> "word $w"
+            n from numbers -> "number $n"
+        } ?? break
+        seen += 1
+        if got == "number 2" {
+            print(got)
+        }
+    }
+    print("seen $seen")
+
+    let quiet = Channel<Int>(capacity = 1)
+    select {
+        v from quiet -> print("got $v")
+        after 20ms -> print("idle")
+    }
+
+    let late = Channel<Int>(capacity = 1)
+    let sender = async {
+        sleep(10ms)
+        late.send(7)
+    }
+    let r = select {
+        v from late -> v * 6
+        after 5s -> 0
+    }
+    print("late $r")
+    await sender
+}

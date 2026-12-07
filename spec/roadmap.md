@@ -7,34 +7,108 @@ These estimates are made with the whole specification in view, including the nat
 ## Assumptions
 
 - **Effort is in months of full-time work.** Part-time work stretches the calendar accordingly.
-- **Two team shapes are estimated:**
-  - **Solo**: one experienced developer working full-time with Claude.
-  - **Team**: four engineers working with Claude, one each on the compiler, the runtime, the standard library and tools, and migration.
+- **One developer working full-time with Claude**, which is how Dovy is built.
 - **Working with Claude** speeds up writing code, tests and documentation substantially. It speeds up design, debugging of the backends and runtime, and performance work much less, and those dominate a compiler's schedule. The estimates assume a gain of about 1.5x over working without it, not more.
 - The ranges cover normal surprises. They do not cover a change of scope.
 
 ## Phases
 
-| Phase | Solo | Team | Deliverable | Done when |
-|---|---|---|---|---|
-| 0. Foundation | 1 month | 2 weeks | Specification locked (Draft 0.3, done); repository, continuous integration on macOS, Linux and Windows; lexer and parser for the whole grammar; "hello world" through Cranelift | A native binary produced by `dovy build` prints a line on all three operating systems |
-| 1. Core language | 10 to 14 months | 5 to 7 months | Type checker for the whole language, Cranelift backend, reference counting with its optimizations, fibers and the scheduler, debugger, packages, `dovy test`, formatter, C interop | The conformance suite for chapters 1 to 13 and 25 passes on every native tier-1 target, and a program can be stepped through in an editor |
-| 2. Services | 7 to 10 months | 3.5 to 4.5 months | LLVM backend and release builds with PGO; portable `Simd`; the benchmark suite and its gates (chapter 27); `io_uring` I/O; standard library for services (chapter 17); built-in conveniences (chapter 24); Python interop; language server | The web service of the tour runs from one binary, starts in under 10 ms, and passes its tests in both build modes, and the scalar, numeric, SIMD and web targets of chapter 27 are met |
-| 3. Migration demo | 6 to 9 months | 3 to 4 months | `dovy migrate` for one source language on a real web service of 20,000 to 50,000 lines, with its framework mapped; the Java bridge (chapter 15), which keeps unmapped Java libraries working in the migrated service | The migrated service passes its original tests, and a benchmark of memory, startup and throughput against the original is published |
-| 4. Usable 0.x | 20 to 27 months | 10 to 13.5 months | WebAssembly targets (`wasm32-wasi`, `wasm32-web`); package registry; migration from the second source language; Rust interop; JavaScript interop for `wasm32-web`; native tensors with fusion and CPU linear algebra; the `gpu` package with `@Kernel` for CUDA and Metal and bindings to the vendor libraries; stable APIs; security review of the runtime and of `crypto` | Outside teams ship services on it, and the same package builds for every tier-1 target |
-| 5. 1.0 | 14 to 19 months | 7 to 9.5 months | `@Kernel` for Vulkan, WebGPU and ROCm; automatic differentiation and the `ml` package; GPU, training and inference targets met; migration from the third and fourth source languages (PHP and Rust); C++ bindings; mobile library targets; complete conformance suite; documentation and a book; long-term-support release | The stability guarantee of chapter 26 begins |
+| Phase | Estimate | Deliverable | Done when |
+|---|---|---|---|
+| 0. Foundation | 1 month | Specification locked (Draft 0.3, done); repository, continuous integration on macOS, Linux and Windows; lexer and parser for the whole grammar; "hello world" through Cranelift | A native binary produced by `dovy build` prints a line on all three operating systems |
+| 1. Core language | 10 to 14 months | Type checker for the whole language, Cranelift backend, reference counting with its optimizations, fibers and the scheduler, debugger, packages, `dovy test`, formatter, C interop | The conformance suite for chapters 1 to 13 and 25 passes on every native tier-1 target, and a program can be stepped through in an editor |
+| 2. Services | 7 to 10 months | LLVM backend and release builds with PGO; portable `Simd`; the benchmark suite and its gates (chapter 27); `io_uring` I/O; standard library for services (chapter 17); built-in conveniences (chapter 24); Python interop; language server | The web service of the tour runs from one binary, starts in under 10 ms, and passes its tests in both build modes, and the scalar, numeric, SIMD and web targets of chapter 27 are met |
+| 3. Migration demo | 6 to 9 months | `dovy migrate` from Java on a real web service of 20,000 to 50,000 lines, with its framework mapped; the Java bridge (chapter 15), which keeps unmapped Java libraries working in the migrated service | The migrated service passes its original tests, and a benchmark of memory, startup and throughput against the original is published |
+| 4. Usable 0.x | 20 to 27 months | WebAssembly targets (`wasm32-wasi`, `wasm32-web`); package registry; migration from Python; Rust interop; JavaScript interop for `wasm32-web`; native tensors with fusion and CPU linear algebra; the `gpu` package with `@Kernel` for CUDA and Metal and bindings to the vendor libraries; stable APIs; security review of the runtime and of `crypto` | Outside teams ship services on it, and the same package builds for every tier-1 target |
+| 5. 1.0 | 14 to 19 months | `@Kernel` for Vulkan, WebGPU and ROCm; automatic differentiation and the `ml` package; GPU, training and inference targets met; migration from PHP and Rust; C++ bindings; mobile library targets; complete conformance suite; documentation and a book; long-term-support release | The stability guarantee of chapter 26 begins |
 
-| Milestone | Solo | Team |
-|---|---|---|
-| First native binary | 1 month | 2 weeks |
-| A real web service on Dovy, at its performance targets | about 1.5 to 2 years | about 9 to 12 months |
-| Public migration demo | about 2 to 3 years | about 1 to 1.5 years |
-| Native tensors and GPU kernels | about 3.75 to 5 years | about 1.75 to 2.5 years |
-| 1.0 | about 4.75 to 6.75 years | about 2.5 to 3.25 years |
+| Milestone | Estimate |
+|---|---|
+| First native binary | 1 month (done) |
+| A real web service on Dovy, at its performance targets | about 1.5 to 2 years |
+| Public migration demo | about 2 to 3 years |
+| Native tensors and GPU kernels | about 3.75 to 5 years |
+| 1.0 | about 4.75 to 6.75 years |
 
-For comparison, the languages that reached a stable release in this space each took several years with teams larger than four. The solo estimate is realistic only because the scope is fixed by this specification and the work is ordered so that each phase ends in something usable.
+For comparison, the languages that reached a stable release in this space each took several years with teams larger than four. The estimate is realistic only because the scope is fixed by this specification and the work is ordered so that each phase ends in something usable.
 
 WebAssembly constrains the design from Phase 1: every feature is checked against what WebAssembly can express, even though the target is built in Phase 4.
+
+## Implementation status
+
+Status of `main` on 2026-12-06, read from the compiler's code, its conformance tests and its commits, not from this specification. ✅ done, 🔄 in progress, ⬜ not started.
+
+**How the percentages are weighted.** Each phase counts in proportion to its estimate above, taken at the middle of its range (Phase 0: 1 month, Phase 1: 12, Phase 2: 8.5, Phase 3: 7.5, Phase 4: 23.5, Phase 5: 16.5; 69 months in all). Inside a phase, each step carries the weight shown, which is its share of the phase's effort. A step counts only when it is done: work in progress counts as 0 until it is on `main` with its conformance tests passing, so the figures never run ahead of the code.
+
+**Overall: about 13%** (8.7 of 69 months of estimated work).
+
+### Phase 0. Foundation: 100%
+
+| | Item | Weight |
+|---|---|---|
+| ✅ | Specification locked (Draft 0.3), then audited | 30% |
+| ✅ | Repository and continuous integration on six native targets (macOS, Linux and Windows, on x64 and arm64) | 20% |
+| ✅ | Lexer and parser for the whole grammar; every example in the specification parses | 30% |
+| ✅ | "Hello world" through Cranelift on every native target | 20% |
+
+### Phase 1. Core language: 64%
+
+| | Step | Weight |
+|---|---|---|
+| ✅ | 1. Type checker for primitives, functions, values and classes; Cranelift backend; `dovy run` | 12% |
+| ✅ | 2. Debug information (DWARF, and CodeView with PDB on Windows), stack traces, the debug adapter | 8% |
+| ✅ | 3. Enums, `match` with exhaustiveness, nullable types, `Result` and `?`, generics, traits with static and dynamic dispatch, the prelude and `Error` | 14% |
+| ✅ | 4. Reference counting with moves; strings, `List`, `Map` and `Set`; weak references; the cycle collector | 14% |
+| ✅ | 5. Runtime: fibers, scheduler, I/O, `async`/`await`, channels, `shared class` | 16% |
+| ⬜ | 6. Packages, imports, the manifest, `dovy test`, `dovy fmt` | 10% |
+| ⬜ | 7. Annotations, compile-time evaluation and reflection; `@Derive`, `@Data`, `@Builder` | 10% |
+| ⬜ | 8. C interop | 6% |
+| 🔄 | 9. The rest of the core language (lambdas, closures, extensions, inheritance and the others listed above); lambdas, closures, function types and the List operations taking lambdas are done | 10% |
+
+### Phase 2. Services: 0%
+
+| | Step | Weight |
+|---|---|---|
+| ⬜ | 1. LLVM backend and release builds; differential testing; PGO and `--explain` | 20% |
+| ⬜ | 2. `Simd<T, N>` and the benchmark suite with its gates | 10% |
+| ⬜ | 3. Native standard library core: Unicode, regex, numbers, date and time, I/O, networking | 15% |
+| ⬜ | 4. TLS; HTTP/1.1, HTTP/2, then HTTP/3 | 12% |
+| ⬜ | 5. Data formats, validation, configuration, dependency injection | 10% |
+| ⬜ | 6. Controllers, typed clients, checked SQL, migrations, repositories | 12% |
+| ⬜ | 7. Caching, scheduling, resilience, observability, events | 6% |
+| ⬜ | 8. Python interop | 8% |
+| ⬜ | 9. Language server | 7% |
+
+### Phase 3. Migration demo: 0%
+
+| | Item | Weight |
+|---|---|---|
+| ⬜ | `dovy migrate` from Java, with Spring Boot, JPA, Jackson and JUnit mapped | 70% |
+| ⬜ | A real Java service of 20,000 to 50,000 lines migrated, its tests passing | 20% |
+| ⬜ | Benchmark of memory, startup and throughput against the original, published | 10% |
+
+### Phase 4. Usable 0.x: 0%
+
+| | Item | Weight |
+|---|---|---|
+| ⬜ | WebAssembly targets (`wasm32-wasi`, `wasm32-web`) | 15% |
+| ⬜ | Native tensors with fusion and CPU linear algebra | 20% |
+| ⬜ | The `gpu` package: `@Kernel` for CUDA and Metal, vendor library bindings | 20% |
+| ⬜ | Migration from Python | 20% |
+| ⬜ | Rust and Java interop | 10% |
+| ⬜ | Package registry | 5% |
+| ⬜ | Stable APIs; security review of the runtime and of `crypto` | 10% |
+
+### Phase 5. 1.0: 0%
+
+| | Item | Weight |
+|---|---|---|
+| ⬜ | `@Kernel` for Vulkan, WebGPU and ROCm | 15% |
+| ⬜ | Automatic differentiation and the `ml` package; GPU, training and inference targets met | 25% |
+| ⬜ | Migration from PHP and from Rust | 25% |
+| ⬜ | C++ bindings and mobile library targets | 10% |
+| ⬜ | Complete conformance suite | 10% |
+| ⬜ | Documentation, a book, and the long-term-support release | 15% |
 
 ## Phase 1 in order
 
@@ -48,6 +122,7 @@ Each step ends with conformance tests that run in both build modes once the seco
 6. Packages, imports, the manifest, `dovy test`, `dovy fmt`.
 7. Annotations, compile-time evaluation and reflection; `@Derive`, `@Data`, `@Builder`.
 8. C interop.
+9. The rest of the core language that steps 1 to 4 left out: lambdas and closures, extension functions and `extend`, tuples and function types, class inheritance, `inout`, `lazy` and variadic parameters, `main` with arguments or a result, `lazy let`, `some` and `dyn` types, and the remaining patterns (tuples, lists, type tests).
 
 ## Phase 2 in order
 
@@ -65,10 +140,10 @@ Each step ends with conformance tests that run in both build modes once the seco
 
 | # | Risk | Mitigation |
 |---|---|---|
-| 1 | Cycles in shared, migrated object graphs ([Q5](open-questions.md)) may force a concurrent collector into the compatibility runtime | Measure on real projects in Phase 3 before designing it |
+| 1 | Cycles in shared, migrated object graphs ([Q5](decisions.md#q5)) may force a concurrent collector into the compatibility runtime | Measure on real projects in Phase 3 before designing it |
 | 2 | Two backends that must agree; every difference is a bug users will hit | One MIR, all semantics decided before code generation, the conformance suite in both modes, differential testing and fuzzing |
 | 3 | Migration fidelity for frameworks built on runtime reflection | Interop first, then mapped frameworks, one at a time |
-| 4 | The per-object lock of `shared class` allows deadlock ([Q4](open-questions.md)) | Deadlock detection in the runtime and the test scheduler; lock-free types in `sync` |
+| 4 | The per-object lock of `shared class` allows deadlock ([Q4](decisions.md#q4)) | Deadlock detection in the runtime and the test scheduler; lock-free types in `sync` |
 | 5 | Scope: the full feature list is several years of work | Each phase ends in something that can be shown; later phases are cut before earlier ones are diluted |
 | 6 | Performance targets not met | They are release gates (chapter 27): the suite runs on every merge from Phase 2, a regression is fixed before more work lands, and results are published with the losses |
 | 7 | An existing, well-funded language in the same space | The differentiator is verified automatic migration; Phase 3 exists to prove it early |
@@ -79,3 +154,7 @@ Each step ends with conformance tests that run in both build modes once the seco
 ## What is not scheduled
 
 Shapes in tensor types, self-hosting and a browser-side UI framework are research or post-1.0 topics. They are described where relevant so the language does not close the door on them.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

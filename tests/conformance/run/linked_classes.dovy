@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A class may hold a reference to its own type, directly or through an enum.
+
+class Node(pub value: Int, pub next: Node?)
+
+enum Tree {
+    Leaf(value: Int)
+    Branch(left: Holder, right: Holder)
+}
+
+class Holder(pub tree: Tree)
+
+fun sum(n: Node?): Int = if n == null { 0 } else { n.value + sum(n.next) }
+
+fun total(t: Tree): Int = match t {
+    Leaf(v) -> v
+    Branch(l, r) -> total(l.tree) + total(r.tree)
+}
+
+fun main() {
+    let list = Node(1, Node(2, Node(3, null)))
+    print(sum(list))
+    let t = Tree.Branch(Holder(Tree.Leaf(4)), Holder(Tree.Branch(Holder(Tree.Leaf(5)), Holder(Tree.Leaf(6)))))
+    print(total(t))
+}

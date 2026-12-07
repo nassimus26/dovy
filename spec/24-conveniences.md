@@ -127,7 +127,7 @@ Components declare what they need in their header. The compiler builds the objec
 
 ```kotlin dovy
 @Component
-class OrderService(repo: OrderRepo, mailer: Mailer, clock: Clock)
+class OrderService(repo: any OrderRepo, mailer: any Mailer, clock: any Clock)
 
 @Component
 shared class PgOrderRepo(pool: Pool) : OrderRepo
@@ -163,7 +163,7 @@ fun main(): Result<Unit> {
 ```kotlin dovy
 @Controller("/todos")
 @Component
-class TodoApi(repo: TodoRepo) {
+class TodoApi(repo: any TodoRepo) {
     /// Lists todos, newest first.
     @Get
     fun list(@Query done: Bool? = null, @Query @Range(1..200) limit: Int = 50): Result<List<Todo>> =
@@ -263,7 +263,7 @@ trait TodoRepo : Crud<Todo, Int> {
 
 ### Transactions
 
-`db.transaction { tx -> ... }` commits when the block returns `Ok` and rolls back on `Err`, on a failure and on cancellation. `@Transactional` on a function does the same, and nested calls join the outer transaction. The transaction travels as a context value, so repositories called inside it use it automatically.
+`db.transaction { tx -> ... }` commits when the block returns `Ok` and rolls back on `Err`, on a failure and on cancellation. A transaction is a `Finish` ([9.7](09-errors.md#97-deterministic-cleanup)), so `use tx = db.begin()?` does the same for the rest of a block: `finish()` commits and reports a failed commit as an error, `close()` rolls back. `@Transactional` on a function does the same, and nested calls join the outer transaction. The transaction travels as a context value, so repositories called inside it use it automatically.
 
 ## 24.7 Caching, scheduling and resilience
 
@@ -280,14 +280,14 @@ fun nightlyReport() { ... }
 @Retry(times = 3, delay = 200ms, backoff = 2.0)
 @Timeout(2s)
 @CircuitBreaker(failures = 5, reset = 30s)
-fun charge(payment: Payment): Result<Receipt> = gateway.charge(payment)
+fun charge(payment: Payment): Result<Receipt> = gateway.charge(payment, idempotencyKey = payment.id)
 ```
 
 | Annotation | Effect |
 |---|---|
 | `@Cached(ttl, size)` | Keeps results per argument tuple. The arguments must implement `Hash`. Only `Ok` results of a `Result` are kept. Safe from every fiber. `cache.invalidate(exchangeRate)` clears it. The store is a trait, so an external cache can be plugged in |
 | `@Every(d)`, `@Cron(expr, zone)` | Runs a function of a component on a schedule, under the application's supervisor. A run that would overlap the previous one is skipped and logged |
-| `@Retry(times, delay, backoff)` | Retries a function returning `Result` when the error reports `isTransient`; other errors return at once |
+| `@Retry(times, delay, backoff)` | Retries a function returning `Result` when the error reports `isTransient`; other errors return at once. A retry repeats the call, so the function must be idempotent: a timeout does not mean the first attempt failed. Calls that change state elsewhere pass an idempotency key, as `charge` does above. |
 | `@Timeout(d)` | Cancels the call after `d` and returns `Err(TimedOut)` |
 | `@CircuitBreaker(failures, reset)` | After `failures` consecutive errors, returns `Err(CircuitOpen)` without calling, until `reset` has passed |
 | `@RateLimit(n, per)` | Waits, or returns `Err(RateLimited)`, past `n` calls per period |
@@ -312,7 +312,7 @@ Each annotation is also a function in the `resilience`, `cache` and `schedule` m
 value OrderPlaced(orderId: OrderId, total: Money)
 
 @On(OrderPlaced)
-fun sendConfirmation(event: OrderPlaced, mailer: Mailer) { ... }
+fun sendConfirmation(event: OrderPlaced, mailer: any Mailer) { ... }
 
 events.publish(OrderPlaced(order.id, order.total))
 ```
@@ -326,3 +326,7 @@ events.publish(OrderPlaced(order.id, order.total))
 - `TestClient(wire<TodoApi>(with = [...]))` sends requests to controllers in process, with no network, and returns typed responses ([chapter 19](19-testing.md)).
 - `test.database()` provides an empty database with the migrations applied, rolled back after the test.
 - `test.clock` drives `@Every`, `@Cron`, `@Cached` expiry, `@Timeout` and `@Retry` delays, so none of them makes a test wait.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

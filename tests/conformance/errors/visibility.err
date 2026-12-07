@@ -1,0 +1,53 @@
+error: `answer` is `pub`, so it spells out its result type
+  --> visibility.dovy:21:9
+   |
+21 | pub fun answer() = 42
+   |         ^^^^^^
+   |
+help: write it: `pub fun answer(...): Type = ...`
+error: `id` is private to `Account`
+  --> visibility.dovy:31:13
+   |
+31 |     print(a.id)
+   |             ^^
+   |
+help: mark it `pub` or `internal` to use it outside `Account`
+error: `history` is private to `Account`
+  --> visibility.dovy:32:13
+   |
+32 |     print(a.history)
+   |             ^^^^^^^
+   |
+help: mark it `pub` or `internal` to use it outside `Account`
+error: `log` is private to `Account`
+  --> visibility.dovy:33:7
+   |
+33 |     a.log()
+   |       ^^^
+   |
+help: mark it `pub` or `internal` to use it outside `Account`
+error: `audit` is private to `Account`
+  --> visibility.dovy:34:19
+   |
+34 |     print(Account.audit())
+   |                   ^^^^^
+   |
+help: mark it `pub` or `internal` to use it outside `Account`
+error: `balance` is `pub(read)`, so only `Account` can assign it
+  --> visibility.dovy:35:5
+   |
+35 |     a.balance = 3
+   |     ^^^^^^^^^
+error: `Email` is `pub(read)`, so only `Email` itself can make one
+  --> visibility.dovy:36:13
+   |
+36 |     var e = Email("x@y")
+   |             ^^^^^
+   |
+help: use one of its static functions
+error: `Email` is `pub(read)`, so only `Email` can change it
+  --> visibility.dovy:38:5
+   |
+38 |     f.raw = "c"
+   |     ^^^^^
+error: could not compile `visibility`: 8 errors

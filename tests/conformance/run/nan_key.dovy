@@ -1,0 +1,15 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Floats compare by IEEE 754: -0.0 equals 0.0 and hashes the same, and
+// NaN equals nothing, so it cannot be a map key.
+
+fun main() {
+    var m: Map<f64, String> = [:]
+    m[0.0] = "zero"
+    print(m[-0.0] ?? "missing")
+    let nan = 0.0 / 0.0
+    print(nan == nan)
+    print(m[nan] ?? "missing")
+    m[nan] = "never"
+}

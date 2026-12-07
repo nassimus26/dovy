@@ -10,7 +10,7 @@ The specification is licensed under [CC BY-NC-SA 4.0](LICENSE-DOCS); commercial 
 
 ## How to read it
 
-Every decision in this specification is **Locked**: decided by the project owner, and changed only by an explicit new decision recorded in the [decision log](spec/decisions.md). Draft 0.3 settled every point that was still Proposed or Open on its recommended option. The options that were weighed are kept in [design foundations](spec/design-foundations.md) and [settled questions](spec/open-questions.md).
+Every decision in this specification is **Locked**: decided by the project owner, and changed only by an explicit new decision recorded in the [decision log](spec/decisions.md). Draft 0.3 settled every point that was still Proposed or Open on its recommended option. The options that were weighed are kept in [design foundations](spec/design-foundations.md) and [settled questions](spec/decisions.md#settled-questions).
 
 An early compiler implements a first subset of the language; most examples in this specification have not been compiled yet. Examples show intended syntax and behaviour.
 
@@ -28,11 +28,11 @@ An early compiler implements a first subset of the language; most examples in th
 | # | Chapter | Covers |
 |---|---|---|
 | 1 | [Lexical structure](spec/01-lexical.md) | Source text, comments, identifiers, keywords, literals, statement termination |
-| 2 | [Types](spec/02-types.md) | Primitives, strings, values, classes, enums, tuples, nullable types, generics, traits, `dyn`, inference |
+| 2 | [Types](spec/02-types.md) | Primitives, strings, values, classes, enums, tuples, nullable types, generics, traits, `any` and `some`, `dyn`, inference |
 | 3 | [Bindings and functions](spec/03-bindings-and-functions.md) | `let`, `var`, `const`, parameters, named and default arguments, lambdas, closures, extensions, `main` |
 | 4 | [Type members](spec/04-type-members.md) | Fields, construction, methods, properties, static members, nested types, `extend`, operators |
 | 5 | [Traits and inheritance](spec/05-traits-and-inheritance.md) | Traits as interfaces and abstract classes, state, delegation, class inheritance, closed hierarchies |
-| 6 | [Visibility](spec/06-visibility.md) | `private`, package, `protected`, `pub`, `pub(read)`, re-exports |
+| 6 | [Visibility](spec/06-visibility.md) | Private by default, `internal`, `protected`, `pub`, `pub(read)`, re-exports |
 | 7 | [Expressions and operators](spec/07-expressions.md) | Precedence, arithmetic, comparison, null operators, ranges, indexing, assignment |
 | 8 | [Control flow and pattern matching](spec/08-control-flow.md) | `if`, `match`, patterns, loops, labels, `use`, sequences |
 | 9 | [Null, errors and cleanup](spec/09-errors.md) | `T?`, `Result`, postfix `?`, error types, `fail`, `use` |
@@ -51,7 +51,7 @@ An early compiler implements a first subset of the language; most examples in th
 | 17 | [Standard library](spec/17-standard-library.md) | Modules, collections, strings, web, SQL, time, logging |
 | 18 | [Tooling](spec/18-tooling.md) | The `dovy` command, diagnostics, formatter, lints, editor support, documentation |
 | 19 | [Testing](spec/19-testing.md) | `test`, `assert`, mocks, property tests, benchmarks, coverage |
-| 20 | [Debugging and observability](spec/20-debugging.md) | Debugger, fibers, stack traces, runtime inspection |
+| 20 | [Debugging and observability](spec/20-debugging.md) | Debugger, fibers, stack traces, runtime inspection, profiling and the flight recorder |
 | 24 | [Built-in conveniences](spec/24-conveniences.md) | Validation, serialization, configuration, dependency injection, HTTP controllers and clients, checked SQL, caching, scheduling, resilience, events |
 | 28 | [Collections and streams](spec/28-collections-and-streams.md) | Collection types and their costs, copy-on-write, persistent and thread-safe collections, fused pipelines, lazy, concurrent, push-based, parallel and I/O streams |
 
@@ -62,12 +62,11 @@ An early compiler implements a first subset of the language; most examples in th
 | 21 | [Implementation architecture](spec/21-implementation.md) | Compiler pipeline, crates, representation, runtime |
 | 22 | [Grammar](spec/22-grammar.md) | EBNF summary and disambiguation rules |
 | 23 | [Targets and execution model](spec/23-targets-and-execution.md) | Ahead-of-time native code with no virtual machine, native platforms, cross-compilation, WebAssembly |
-| | [Settled questions](spec/open-questions.md) | The questions settled in Draft 0.3, with the options that were weighed |
 | 25 | [Semantic rules and conformance](spec/25-semantics.md) | Name resolution, subtyping, inference, evaluation and initialization order, concurrent memory model, undefined behaviour in `unsafe`, C layout, floating point, the conformance suite |
 | 26 | [Versions, evolution and governance](spec/26-evolution.md) | Release cadence, stability guarantee, deprecation, design proposals, security process, licence |
 | 27 | [Performance goals and benchmark gates](spec/27-performance.md) | Normative targets for AI, mathematics and web, the release backend, SIMD, tensors, GPU, automatic differentiation, zero-copy I/O, benchmark gates on every release |
 | | [Roadmap](spec/roadmap.md) | Phases, effort estimates, deliverables, risks |
-| | [Decision log](spec/decisions.md) | What was decided, and when |
+| | [Decision log](spec/decisions.md) | What was decided, and when, and the settled questions with the options that were weighed |
 
 ## Goals
 
@@ -139,3 +138,7 @@ Reference counting, bounds checks and overflow checks would cost speed if they r
 <p align="center">
   <img alt="Dovy app icon" src="assets/logo/dovy-app-icon-gradient-512.png" width="128">
 </p>
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](LICENSE-DOCS), like the documentation.

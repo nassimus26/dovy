@@ -4,7 +4,7 @@
 
 Everything in this chapter is **Locked**, including the names of the reflection API in 13.5.
 
-Dovy has no runtime reflection. What other languages do at run time with reflection, annotation processors, decorators and metaclasses, Dovy does in the compiler, in ordinary Dovy code. The result is checked at compile time, costs nothing at run time and is visible to the debugger.
+What other languages do at run time with reflection, annotation processors, decorators and metaclasses, Dovy does in the compiler, in ordinary Dovy code. The result is checked at compile time, costs nothing at run time and is visible to the debugger. Runtime reflection exists only for types that opt in with `@Derive(Reflect)` ([13.5](#135-reflection)).
 
 ## 13.1 Using annotations
 
@@ -84,20 +84,37 @@ const BUILD = BuildInfo(version = env("VERSION") ?? "dev")
 - Evaluation has a step limit, so a build cannot hang.
 - `compileError("message")` reports an error at the place that triggered the evaluation.
 
-## 13.5 Compile-time reflection
+## 13.5 Reflection
+
+Dovy has two kinds of reflection. **Compile-time reflection** is available to every generic function and is how serializers, mappers, validators, dependency injection and the derived traits are written: the compiler inspects the type and emits straight-line code for it. **Runtime reflection** exists only for types that opt in with `@Derive(Reflect)`, for the few programs that meet a type they did not know when they were compiled: plugin hosts, REPLs and notebooks, debuggers and inspectors, generic admin screens. There is no implicit runtime reflection, no lookup of a class by name in an ordinary program, and no proxy generated at run time.
+
+Why compile time is the default:
+
+- **It is checked.** A field that cannot be serialized, a missing annotation or a wrong type is a compile error at the call, not an exception in production.
+- **It costs nothing.** `toJson` below compiles to the same code as a hand-written serializer for each type, with no name lookup, no boxing and no metadata in the binary.
+- **It keeps binaries small and portable.** A program carries no type tables it does not use, so dead code is removed, WebAssembly modules stay small, and nothing needs a JIT or code generation at run time.
+- **It respects encapsulation.** Reflection sees what ordinary code at the same place would see (below), so a private field cannot be read from outside its type just because a library walks every field.
+
+### Compile-time reflection
 
 Inside a generic function, the properties of a type are available at compile time.
 
 | Expression | Gives |
 |---|---|
-| `T.name` | The type's name |
-| `T.kind` | `Value`, `Class`, `Enum`, `Trait`, `Primitive`, ... |
-| `T.fields` | Name, type, visibility and annotations of each field |
+| `T.name`, `T.qualifiedName` | The type's name, and its name with the package path |
+| `T.kind` | `Value`, `Class`, `Enum`, `Trait`, `Primitive`, `Tuple`, `Function`, `Nullable` |
+| `T.typeArgs` | The type arguments of a generic type: for `Page<User>`, `[User]` |
+| `T.inner` | For `U?`, the type `U`; for `List<U>`, the element type |
+| `T.fields` | Each field: `name`, `type`, `visibility`, `isVar`, `default` (its default expression, if any) and `annotations` |
+| `T.constructor` | The header's parameters, in order |
 | `T.variants` | The variants of an enum, each with its fields |
-| `T.methods` | Name, parameters, return type and annotations |
+| `T.methods` | Each method: `name`, `params`, `returnType`, `isMut`, `isStatic` and `annotations` |
+| `T.traits`, `T.supertype` | The traits it implements, and its superclass if any |
 | `T.implements<Show>()` | Whether a trait is implemented |
 | `T.annotation<Table>()` | The annotation value, or null |
 | `x.get(field)` / `x.set(field, v)` | Typed access to a field of an instance |
+| `x.call(method, args...)` | A typed call of a method found by reflection |
+| `T.construct(args...)` | A typed call of the constructor, so `init` blocks and guards run |
 
 `comptime for` and `comptime if` are expanded by the compiler for each concrete type:
 
@@ -115,6 +132,39 @@ fun toJson<T>(x: T): String {
 ```
 
 For `Customer`, this compiles to straight-line code that reads three fields. There is no lookup by name at run time, and a field that cannot be serialized is a compile error at the call.
+
+**Reflection respects visibility.** `T.fields`, `T.methods` and `x.get(field)` list and reach only the members visible where the generic function is instantiated, as ordinary code there would. The one exception is code the type's author attached: an annotation on the type, `@Derive`, `@Data` and `@Builder` see every member, private ones included ([6.2](06-visibility.md#62-rules)), because the author asked for them. So a type opts in to having its private fields serialized, and no generic function elsewhere can read or write a private field by reflection. Test code follows [19.2](19-testing.md#192-test-access-every-member-whatever-its-visibility): it sees every member of the project.
+
+### Runtime reflection: `@Derive(Reflect)`
+
+```kotlin dovy
+@Derive(Reflect)
+pub class Customer(pub id: Int, pub var name: String) {
+    pub fun rename(to: String) { name = to }
+}
+
+let c = Customer(1, "Ada")
+let r = reflect(c)                                    // a `Reflected` handle
+for f in r.type.fields {
+    print("${f.name}: ${f.type.name} = ${r.get(f.name)?}")
+}
+r.set("name", "Grace")?                               // checked at run time
+r.invoke("rename", ["Ada"])?
+let other = r.type.construct(["id": 2, "name": "Alan"])?   // runs init blocks and guards
+
+let t = TypeInfo.find("shop.Customer")                // every reflectable type in the program, by name
+```
+
+- **Opt-in, per type.** Only a type marked `@Derive(Reflect)` has a `TypeInfo`. For every other type nothing is generated and nothing is kept, so runtime reflection costs nothing to programs and types that do not use it. Annotations are kept at run time only when their declaration says so, `@Runtime annotation Column(name: String) on Field`, so the tables stay small.
+- **What a `TypeInfo` holds.** The type's name, kind, type arguments, fields, constructor parameters, enum variants, methods, implemented traits and runtime annotations, each described by name, `TypeInfo` and visibility. It is immutable and shareable between fibers.
+- **Dynamic access.** `reflect(x)` gives a `Reflected` handle. `get(name)` returns `Result<dyn, ReflectError>`, `set(name, v)` checks `v` against the field's type, `invoke(name, args)` checks the arguments and calls the method, and `type.construct(args)` builds an instance through the constructor. Every mismatch, unknown name, missing argument or assignment to a `let` field is an `Err(ReflectError)`, never undefined behaviour. Values cross as `dyn` ([2.15](02-types.md#215-the-dyn-type-locked-as-a-feature)).
+- **Values and classes.** For a class, the handle refers to the object, so `set` changes it. For a value, the handle holds its own copy, and `r.value()` returns the changed copy.
+- **Visibility is the author's choice.** By default a `TypeInfo` lists the `pub` members. `@Derive(Reflect(include = Internal))` adds `internal` members and `Reflect(include = All)` adds every member, for a type whose author wants a debugger, an inspector or a persistence layer to reach its private state. Code can never widen what the author chose. In test builds, `test.reflect(x)` sees every member, following 19.2.
+- **Generics.** A generic type marked `@Derive(Reflect)` gets one `TypeInfo` per instantiation the program uses, with its type arguments filled in: `Page<User>` and `Page<Order>` are distinct.
+- **How it is built.** The compiler generates, for each reflectable type, a static table and one small function per field accessor, method and constructor. `invoke` calls those functions; there is no code generation, interpreter or JIT at run time, so runtime reflection works the same on every native target and on WebAssembly. Members listed in a table are kept by dead-code elimination; the others are removed as usual.
+- **Plugins.** Types of a plugin loaded at run time ([23](23-targets-and-execution.md)) that derive `Reflect` join `TypeInfo.find` and `TypeInfo.all()` while the plugin is loaded, so a host can inspect and drive types it was not compiled with.
+
+Compile-time reflection is still the first choice: a serializer, a mapper or an injector written with it is checked and costs nothing. Runtime reflection is for the moment a program truly meets a type it does not know.
 
 ## 13.6 Annotations that act
 
@@ -163,7 +213,7 @@ An annotation cannot rewrite the body of a function, add fields to a type, or ch
 
 ## 13.7 `@Derive`
 
-`@Derive(Json)` asks the package that declares `Json` to implement it for the type. That package provides the implementation once, generically, using compile-time reflection as in 13.5. Derivable traits in the standard library: `Eq`, `Hash`, `Ord`, `Show`, `Default`, `Json`, `Binary`, `Row` (database row mapping) and `Args` (command-line parsing).
+`@Derive(Json)` asks the package that declares `Json` to implement it for the type. That package provides the implementation once, generically, using compile-time reflection as in 13.5. Derivable traits in the standard library: `Eq`, `Hash`, `Ord`, `Show`, `Default`, `Json`, `Binary`, `Row` (database row mapping), `Args` (command-line parsing) and `Reflect` (runtime reflection, 13.5).
 
 `@Data` and `@Builder` are written the same way, with compile-time reflection, in the standard library. They are built in only in the sense that they need no import.
 
@@ -171,7 +221,7 @@ An annotation cannot rewrite the body of a function, add fields to a type, or ch
 
 | Source | In Dovy |
 |---|---|
-| Java reflection, `Class.forName`, proxies | Compile-time reflection |
+| Java reflection, `Class.forName`, proxies | Compile-time reflection; `@Derive(Reflect)` and `TypeInfo.find` where a type is truly met at run time |
 | Lombok `@Getter`, `@Setter` | Nothing: fields are read and written directly; `pub(read) var` and field guards |
 | Lombok `@Data`, `@Value` | `@Data` on a class, or a `value` |
 | Lombok `@EqualsAndHashCode`, `.Include`, `.Exclude` | `@Derive(Eq, Hash)`, with `@Key` on the fields that count |
@@ -191,3 +241,7 @@ An annotation cannot rewrite the body of a function, add fields to a type, or ch
 | Python metaclasses, `__getattr__` | `dyn` for migrated code; compile-time reflection for new code |
 | C preprocessor, Rust `cfg` | `@When` |
 | Rust `macro_rules!` and procedural macros | Not provided. Annotations and compile-time functions cover code generation without new syntax |
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

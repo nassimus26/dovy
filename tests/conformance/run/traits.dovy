@@ -1,0 +1,65 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Traits with required and default members, implemented by values,
+// classes and generic types; bounds on type parameters dispatch statically.
+
+trait Shape {
+    get name: String                                // required property
+    fun area(): f64                                 // required method
+    fun describe() = "$name with area ${area()}"    // default method
+    fun bigger(other: Self) = area() > other.area()
+}
+
+value Circle(radius: f64) : Shape {
+    get name = "circle"
+    fun area() = 3.0 * radius * radius
+}
+
+// A field implements a required property.
+class Square(name: String, side: f64) : Shape {
+    fun area() = side * side
+    override fun describe() = "the square $name"
+}
+
+enum Tri : Shape {
+    Right(a: f64, b: f64)
+    Flat
+
+    get name = "triangle"
+    fun area() = match self {
+        Right(a, b) -> a * b / 2.0
+        Flat -> 0.0
+    }
+}
+
+trait Container<T> {
+    fun get(): T
+    fun getOr(fallback: T): T = get()
+}
+
+value Cell<T>(item: T) : Container<T> {
+    fun get() = item
+}
+
+fun total<T: Shape>(a: T, b: T): f64 = a.area() + b.area()
+
+fun label<T>(s: T): String where T: Shape = s.describe()
+
+fun unwrap<C: Container<Int>>(c: C): Int = c.get() + 1
+
+fun main() {
+    let c = Circle(2.0)
+    print(c.describe())
+    print(c.name)
+    let s = Square("sq", 3.0)
+    print(s.describe())
+    print(s.name)
+    print(total(c, Circle(1.0)))
+    print(label(s))
+    print(label(Tri.Right(3.0, 4.0)))
+    print(c.bigger(Circle(1.0)))
+    print(Tri.Flat.bigger(Tri.Right(1.0, 1.0)))
+    print(unwrap(Cell(41)))
+    print(Cell("text").getOr("other"))
+}

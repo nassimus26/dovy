@@ -90,7 +90,7 @@ syntax_kinds! {
         FALSE_KW = "false", FOR_KW = "for", FUN_KW = "fun", IF_KW = "if",
         IMPORT_KW = "import", IN_KW = "in", INOUT_KW = "inout", IS_KW = "is",
         LET_KW = "let", MATCH_KW = "match", MUT_KW = "mut", NOT_KW = "not",
-        NULL_KW = "null", OR_KW = "or", OVERRIDE_KW = "override", PRIVATE_KW = "private",
+        NULL_KW = "null", OR_KW = "or", OVERRIDE_KW = "override", INTERNAL_KW = "internal",
         PROTECTED_KW = "protected", PUB_KW = "pub", RETURN_KW = "return", SELF_KW = "self",
         SELF_TYPE_KW = "Self", STATIC_KW = "static", SUPER_KW = "super", THEN_KW = "then",
         TRAIT_KW = "trait", TRUE_KW = "true", UNSAFE_KW = "unsafe", VAR_KW = "var",
@@ -102,7 +102,7 @@ syntax_kinds! {
         LAZY_KW = "lazy", TEST_KW = "test", BENCH_KW = "bench", COMPTIME_KW = "comptime",
         ANNOTATION_KW = "annotation", ON_KW = "on", SELECT_KW = "select", AFTER_KW = "after",
         FROM_KW = "from", SEQ_KW = "seq", BLOCKING_KW = "blocking", DYN_KW = "dyn",
-        READ_KW = "read",
+        READ_KW = "read", ANY_KW = "any", SOME_KW = "some",
     }
     nodes {
         SOURCE_FILE,
@@ -115,7 +115,7 @@ syntax_kinds! {
         BODY, BODY_FIELD, PROPERTY, SETTER, INIT_BLOCK,
         TYPE_PARAMS, TYPE_PARAM, BOUND, WHERE_CLAUSE, WHERE_PRED,
         // Types
-        PATH_TYPE, TYPE_ARGS, CONST_ARG, NULLABLE_TYPE, TUPLE_TYPE, FUN_TYPE, DYN_TYPE,
+        PATH_TYPE, TYPE_ARGS, CONST_ARG, NULLABLE_TYPE, TUPLE_TYPE, FUN_TYPE, DYN_TYPE, ANY_TYPE, SOME_TYPE,
         SELF_TYPE,
         // Statements
         BLOCK, LOCAL_DECL, USE_STMT, ASSIGN_STMT, FOR_STMT, WHILE_STMT, ASSERT_STMT,

@@ -24,7 +24,7 @@ An implementation conforms when it accepts every program the specification accep
 - **Imports never shadow package declarations.** An import of a name that the package also declares is an error, so a file's meaning does not change when another file of the package changes.
 - **Members.** In `x.name`, a member of `x`'s type wins over an extension. Among extensions, one declared in the current package wins over an imported one; two imported extensions of one name that both apply are an error at the use, resolved by importing only one.
 - **Inside a type**, an unqualified name is looked up as a local, then a member of `self`, then outer scopes. `self.name` and `Type.name` force member lookup.
-- **Patterns.** A lowercase name in a pattern is a constant or a fieldless variant if one with that name is visible, and a new binding otherwise. A lint reports a binding that shadows a visible constant.
+- **Patterns.** In a pattern, a name that starts with a lowercase letter or `_` is always a new binding. A name that starts with an uppercase letter must resolve to a fieldless variant, a `const` or a type, and is an error otherwise ([8.2](08-control-flow.md#patterns)). Resolution never decides whether a name binds.
 
 ## 25.3 Types and subtyping
 
@@ -35,11 +35,11 @@ The subtype relation `A <: B` is the smallest relation closed under these rules:
 | Reflexive and transitive | `A <: A`; `A <: B` and `B <: C` give `A <: C` |
 | `Never` | `Never <: T` for every `T` |
 | Null | `T <: T?`, and `Null <: T?` for the type of `null` |
-| Traits | A type that implements trait `R` is a subtype of `R` used as a type |
+| Traits | A type that implements trait `R` is a subtype of `any R`. The bare name `R` is a bound, never a type |
 | Classes | A class is a subtype of its superclass |
 | `dyn` | `T <: dyn` for every `T`. The reverse needs `as` or `is` |
 | Variance | `G<A> <: G<B>` when `A <: B` and the parameter is `out`; when `B <: A` and it is `in`; only when `A = B` otherwise |
-| Value collections | `List<A> <: List<B>`, `Set<A> <: Set<B>`, `Map<K, A> <: Map<K, B>` when `A <: B`, as a copying conversion |
+| Value collections | `List<A> <: List<B>`, `Set<A> <: Set<B>`, `Map<K, A> <: Map<K, B>` when `A <: B` and `A` and `B` have the same representation (a class and its superclass, a reference type and its nullable form). Any other element conversion, such as to `any R`, is an explicit `map` |
 | Functions | `(P1) -> R1 <: (P2) -> R2` when `P2 <: P1` and `R1 <: R2` |
 | Tuples | Element-wise |
 
@@ -50,7 +50,7 @@ The subtype relation `A <: B` is the smallest relation closed under these rules:
 
 ## 25.4 Inference
 
-- Inference is local to a function body ([chapter 2](02-types.md#217-type-inference)). Parameter and field types are written, and so are the return types of `pub` functions and the types of `pub` top-level bindings with non-literal initializers. A non-`pub` expression-bodied function and a non-`pub` top-level `let` take their type from the body or the initializer; the compiler records that dependency, so a change re-checks only the callers of that function.
+- Inference is local to a function body ([chapter 2](02-types.md#217-type-inference)). Parameter types are always written. Return types and the types of properties and constants are written on every `pub` declaration and every recursive function; elsewhere an expression body may leave them out, and its inferred type becomes the signature.
 - Within a body, types flow in two directions: from initializers to bindings, and from an expected type into expressions such as lambdas, empty collection literals, `null`, numeric literals and generic calls.
 - A numeric literal with no expected type is `Int` or `f64`. An expected type fixes it, and a literal that does not fit that type is a compile error.
 - Type arguments of a generic call are solved from the arguments and the expected result type together. When a solution is not unique, or a parameter is not constrained at all, the call needs explicit type arguments.
@@ -62,9 +62,9 @@ The subtype relation `A <: B` is the smallest relation closed under these rules:
 - **Assignment** evaluates the target's sub-expressions (the receiver, the index) before the right-hand side, and stores last. In `a[i] += f()`, `a` and `i` are evaluated once.
 - **Default arguments** are evaluated at the call, after the explicit arguments, in parameter order.
 - **Construction** follows [chapter 4](04-type-members.md#order-of-construction).
-- **Destruction.** When the last reference to an object goes, its `close()` runs if it is `Closeable`, then its fields are released in reverse order of declaration. A `use` binding is closed at the end of its scope on every path, in reverse order of declaration. Any other local may be released at its last use instead of at the end of its scope, so a program cannot rely on when a plain local's object is closed or freed; binding it with `use` fixes that point.
-- **Top-level `let` and `static let`** are initialized on first use, once, safely from any fiber. If initializing one requires itself, directly or through others, the program fails with the cycle in the message. The compiler reports a cycle it can see as an error.
-- **`main`** runs after the runtime has started and before any top-level `let` has been initialized, except constants, which have no run-time initialization.
+- **Destruction.** When the last reference to an object goes, its `close()` runs if it is `Closeable` (a `Finish` is abandoned, never finished, [9.7](09-errors.md#97-deterministic-cleanup)), then its fields are released in reverse order of declaration. A `use` binding is closed at the end of its scope on every path, in reverse order of declaration. Any other local may be released at its last use instead of at the end of its scope, so a program cannot rely on when a plain local's object is closed or freed; binding it with `use` fixes that point.
+- **Top-level and static `lazy let`** are initialized on first use, once, safely from any fiber; a plain top-level `let` does not exist ([3.2](03-bindings-and-functions.md#32-constants-and-top-level-bindings)). A failed initialization fails that use and every later one, with the same message. If initializing one requires itself, directly or through others, the program fails with the cycle in the message. The compiler reports a cycle it can see as an error.
+- **`main`** runs after the runtime has started and before any `lazy let` has been initialized, except constants, which have no run-time initialization.
 
 ## 25.6 Memory model for concurrent code
 
@@ -114,7 +114,9 @@ Dovy's own layout is unspecified and may change between compiler versions (F7). 
 
 - `f32` and `f64` are IEEE 754 binary32 and binary64. Operations round to nearest, ties to even. There is no fast-math by default; `@FastMath` on a function allows reassociation inside it.
 - Fused multiply-add is used only when written as `fma(a, b, c)`, so results are identical across targets and build modes.
-- `==` on floats follows IEEE 754: `NaN != NaN`. `Eq` and `Hash` for floats, used by maps and sets, compare bit patterns after normalizing `-0.0` to `0.0` and every `NaN` to one value. `Ord` for floats is the IEEE 754 total order. Float `==` is the one operator that does not go through `Eq`: generic code bounded by `Eq` sees the normalized equality.
+- **One meaning per operator.** `==`, `!=`, `<`, `<=`, `>` and `>=` on floats follow IEEE 754 everywhere: written directly, called through `Eq` or `Ord` in generic code, and in the generated equality of a value with float fields. `NaN != NaN`, and `-0.0 == 0.0`. A generic function never sees a different answer from the same comparison written inline.
+- **`Hash`** for floats normalizes `-0.0` to `0.0`, so equal floats hash equally. A `NaN` can never be found again by equality, so inserting one as a key of a `Map` or an element of a `Set` fails, like an index out of range: it is a bug, reported where it happens rather than as a map that grows on every lookup.
+- **Sorting** uses `Ord.compare`, which for floats is the IEEE 754 `totalOrder`: `-NaN < -∞ < ... < -0.0 < 0.0 < ... < ∞ < NaN`. `sorted()`, `min()`, `max()`, `SortedMap` and binary search therefore always terminate with a consistent order, and NaNs sort to the ends. The operators and `compare` disagree only on `NaN` and on the sign of zero, which is exactly where IEEE comparison is not an order.
 - Converting a float to an integer fails when the value is `NaN` or out of range. `i64.truncating(x)` and `i64.saturating(x)` are the explicit alternatives.
 
 ## 25.10 Conformance suite
@@ -123,3 +125,7 @@ Dovy's own layout is unspecified and may change between compiler versions (F7). 
 - Every rule in this specification has at least one test that names its section. A rule without a test is a defect of the specification.
 - Every test runs on every tier-1 target in both build modes, and the results must be identical except where a section says otherwise.
 - A behaviour found in an implementation and not covered by the text is settled by adding a test and, where needed, a sentence to the relevant chapter, recorded in the decision log.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

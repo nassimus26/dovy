@@ -15,13 +15,19 @@
 //!
 //! ```text
 //! header   u32 function count, u32 file count,
-//!          u32 files offset, u32 rows offset, u32 names offset, u32 0
+//!          u32 files offset, u32 rows offset, u32 names offset,
+//!          u32 handlers offset
 //! function u64 address, u32 code size, u32 name offset, u32 name length,
-//!          u32 first row, u32 row count, u32 0                (32 bytes)
+//!          u32 first row, u32 row count, u32 first handler,
+//!          u32 handler count, u32 0                            (40 bytes)
 //! file     u32 name offset, u32 name length
 //! row      u32 code offset, u32 file, u32 line                 (12 bytes)
+//! handler  u32 return offset, u32 handler offset, u32 stack pointer
+//!          below the frame pointer                             (12 bytes)
 //! names    UTF-8 bytes
 //! ```
+//!
+//! The handlers are what failures unwind to (the runtime's `unwind`).
 
 use cranelift_module::{DataDescription, FuncId as ClFuncId, Linkage, Module};
 use dovy_mir::Program;
@@ -33,9 +39,10 @@ use crate::debug::Compiled;
 pub const TABLE_SYMBOL: &str = "dovy_trace_table";
 
 const HEADER: usize = 24;
-const FUNCTION: usize = 32;
+const FUNCTION: usize = 40;
 const FILE: usize = 8;
 const ROW: usize = 12;
+const HANDLER: usize = 12;
 
 pub fn define_table(
     module: &mut cranelift_object::ObjectModule,
@@ -49,27 +56,34 @@ pub fn define_table(
         names.extend_from_slice(s.as_bytes());
         (off, s.len() as u32)
     };
-    let func_names: Vec<(u32, u32)> = program.functions.iter().map(|f| name(&f.name)).collect();
+    // Glue the runtime calls has no name, so traces leave it out.
+    let func_names: Vec<(u32, u32)> =
+        program.functions.iter().map(|f| if f.abi == dovy_mir::Abi::C { (0, 0) } else { name(&f.name) }).collect();
     let file_names: Vec<(u32, u32)> = program.files.iter().map(|f| name(&f.display)).collect();
 
     let n = program.functions.len();
     let files_off = HEADER + n * FUNCTION;
     let rows_off = files_off + file_names.len() * FILE;
     let total_rows: usize = compiled.iter().map(|c| c.rows.len()).sum();
-    let names_off = rows_off + total_rows * ROW;
+    let handlers_off = rows_off + total_rows * ROW;
+    let total_handlers: usize = compiled.iter().map(|c| c.handlers.len()).sum();
+    let names_off = handlers_off + total_handlers * HANDLER;
 
     let mut bytes = Vec::with_capacity(names_off + names.len());
     let u32 = |bytes: &mut Vec<u8>, v: usize| bytes.extend_from_slice(&(v as u32).to_le_bytes());
-    for v in [n, file_names.len(), files_off, rows_off, names_off, 0] {
+    for v in [n, file_names.len(), files_off, rows_off, names_off, handlers_off] {
         u32(&mut bytes, v);
     }
-    let mut first_row = 0;
+    let (mut first_row, mut first_handler) = (0, 0);
     for (c, (name_off, name_len)) in compiled.iter().zip(&func_names) {
         bytes.extend_from_slice(&0u64.to_le_bytes());
-        for v in [c.size as usize, *name_off as usize, *name_len as usize, first_row, c.rows.len(), 0] {
+        let (rows, handlers) = (c.rows.len(), c.handlers.len());
+        for v in [c.size as usize, *name_off as usize, *name_len as usize, first_row, rows, first_handler, handlers, 0]
+        {
             u32(&mut bytes, v);
         }
-        first_row += c.rows.len();
+        first_row += rows;
+        first_handler += handlers;
     }
     for (off, len) in &file_names {
         u32(&mut bytes, *off as usize);
@@ -79,6 +93,13 @@ pub fn define_table(
         for (offset, loc) in &c.rows {
             for v in [*offset as usize, loc.file as usize, loc.line as usize] {
                 u32(&mut bytes, v);
+            }
+        }
+    }
+    for c in compiled {
+        for (ret, handler, below) in &c.handlers {
+            for v in [*ret, *handler, *below] {
+                u32(&mut bytes, v as usize);
             }
         }
     }

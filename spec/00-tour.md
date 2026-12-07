@@ -37,7 +37,7 @@ connect("db", timeout = 2s)
 
 ```kotlin dovy
 value Point(x: f64, y: f64)                // no identity, stored inline, copied on assignment
-class Account(id: Int, var balance: Money) // identity, shared by reference
+class Account(id: Int, pub var balance: Money) // identity, shared by reference; members are private unless marked
 
 var p = Point(1, 2)
 var q = p
@@ -80,7 +80,7 @@ fun loadConfig(path: Path): Result<Config> {
     Config.parse(text)
 }
 
-let config = loadConfig(Path("app.toml")) ?? Config.default()
+let config = loadConfig(Path("app.toml")).ok() ?? Config.default()   // drop the error on purpose
 ```
 
 ## Collections and lambdas ([chapter 17](17-standard-library.md))
@@ -116,8 +116,8 @@ A trait is both an interface and an abstract class: it may also carry fields.
 
 ```kotlin dovy
 value Rect(width: f64, height: f64) {
-    get area = width * height
-    static fun square(side: f64) = Rect(side, side)
+    pub get area = width * height                  // members are private unless marked
+    pub static fun square(side: f64) = Rect(side, side)
 }
 
 fun String.shout() = upper() + "!"
@@ -205,7 +205,7 @@ trait TodoRepo : Crud<Todo, Int>
 
 @Controller("/todos")
 @Component
-class TodoApi(repo: TodoRepo) {
+class TodoApi(repo: any TodoRepo) {
     @Get fun list(): Result<List<Todo>> = repo.all()
     @Get("/{id}") fun find(id: Int): Result<Todo?> = repo.find(id)
     @Post fun add(@Body todo: Todo): Result<Created<Todo>> = Ok(Created(repo.insert(todo)?))
@@ -225,3 +225,7 @@ fun main(): Result<Unit> = Server(port = 8080, openapi = true).serve(wire<TodoAp
 ```
 dovy migrate ./my-spring-app --from java --out ./my-app-dovy
 ```
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.
