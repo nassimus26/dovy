@@ -1,0 +1,45 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `inout` (chapter 3.4): the call marks the argument with `&`, the
+// argument is a `var` or a field reached through one, and no other
+// argument of the call, and no lambda, can reach the same storage.
+
+value Point(x: Int, y: Int) {
+    pub mut fun moveBy(d: inout Int) { x += d }
+}
+
+fun reset(p: inout Point) { p = Point(0, 0) }
+fun both(a: inout Point, b: inout Point) { }
+fun ints(a: inout Int, b: inout Int) { }
+fun mixed(a: inout Point, b: Point) { }
+fun plain(p: Point) { }
+fun wide(n: inout i32) { }
+fun withDefault(p: inout Point = Point(1, 1)) { }
+
+fun captures(p: inout Point): () -> Int {
+    return { p.x }
+}
+
+fun assigns(p: Point) {
+    p = Point(1, 1)
+}
+
+fun main() {
+    let fixed = Point(1, 2)
+    var v = Point(1, 2)
+    reset(v)
+    reset(&fixed)
+    plain(&v)
+    both(&v, &v)
+    ints(&v.x, &v.y)
+    ints(&v.x, &v.x)
+    mixed(&v, v)
+    reset(&Point(1, 1))
+    var small = 1
+    wide(&small)
+    var w = Point(3, 3)
+    let read: () -> Int = { w.x }
+    reset(&w)
+    v.moveBy(&v.x)
+}

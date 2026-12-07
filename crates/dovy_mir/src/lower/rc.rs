@@ -168,6 +168,9 @@ impl Lower<'_> {
             vars: Vec::new(),
             abi: crate::Abi::C,
             exn: None,
+            ret_refs: Vec::new(),
+            local_refs: Default::default(),
+            by_ref: Default::default(),
         };
         let mut b = Builder { func: &mut func, cur: BlockId(0), loc };
         let block = Place { base: Base::Deref(LocalId(0)), offset: OBJECT_HEADER, ty: MTy::I64 };
@@ -177,7 +180,8 @@ impl Lower<'_> {
             self.rc_elems(&mut b, LocalId(0), elem, true);
         } else if self.is_class(ty) {
             let (id, _) = self.tys.adt_of(ty).unwrap();
-            for i in 0..self.hir.adt(id).fields.len() {
+            // In reverse order of declaration (chapter 10.12).
+            for i in (0..self.hir.adt(id).fields.len()).rev() {
                 let fty = self.field_ty(ty, i);
                 let Some((off, mty)) = self.field(ty, i) else { continue };
                 if self.is_weak(ty, i) {
@@ -349,10 +353,11 @@ impl Lower<'_> {
         }
         let drop = self.drop_fn(ty);
         let trace = self.trace_fn(ty);
+        let close = self.close_fn(ty);
         let cyclic = self.is_class(ty) && self.may_cycle(ty);
-        let info = (drop.is_some() || trace.is_some() || cyclic).then(|| {
+        let info = (drop.is_some() || trace.is_some() || cyclic || close.is_some()).then(|| {
             let name = self.show(ty);
-            self.program.type_infos.push(TypeInfo { name, drop, trace, cyclic });
+            self.program.type_infos.push(TypeInfo { name, drop, trace, cyclic, close });
             TypeInfoId(self.program.type_infos.len() as u32 - 1)
         });
         self.infos.insert(ty, info);
@@ -632,6 +637,9 @@ impl FnLower<'_, '_> {
         if self.l.managed(ty)
             && let Some(p) = place_of(v)
         {
+            if let Place { base: Base::Local(l), offset: 0, .. } = p {
+                self.note_refs(l, ty);
+            }
             self.owned.push((p, ty));
         }
         v
@@ -733,6 +741,9 @@ impl FnLower<'_, '_> {
     }
 
     fn release_var(&mut self, l: LocalId, ty: Ty) {
+        if let Some(close) = self.uses.get(&l).copied() {
+            self.close_use(close);
+        }
         let p = Place::local(l, self.func.locals[l.0 as usize]);
         if self.in_handler && self.l.is_task(ty) {
             // A failing scope cancels its tasks before waiting for them
@@ -798,7 +809,7 @@ impl FnLower<'_, '_> {
             }
             let ty = self.local_tys[i];
             let param = self.params.contains(&hir::LocalId(i as u32));
-            if !self.l.managed(ty) || (def.is_self && self.self_by_ref) {
+            if !self.l.managed(ty) || self.by_ref(hir::LocalId(i as u32)) {
                 continue;
             }
             let p = Place::local(l, self.func.locals[l.0 as usize]);
@@ -836,7 +847,7 @@ impl Lower<'_> {
             let name = if matches!(slots, [Slot::Val(_)]) { "cell" } else { "closure" };
             // A closure can capture what holds it.
             let cyclic = trace.is_some();
-            self.program.type_infos.push(TypeInfo { name: name.into(), drop, trace, cyclic });
+            self.program.type_infos.push(TypeInfo { name: name.into(), drop, trace, cyclic, close: None });
             TypeInfoId(self.program.type_infos.len() as u32 - 1)
         });
         self.envs.insert(slots.to_vec(), info);
@@ -860,6 +871,9 @@ impl Lower<'_> {
             vars: Vec::new(),
             abi: crate::Abi::C,
             exn: None,
+            ret_refs: Vec::new(),
+            local_refs: Default::default(),
+            by_ref: Default::default(),
         };
         let mut b = Builder { func: &mut func, cur: BlockId(0), loc };
         let visit = Place::local(LocalId(1), MTy::Ptr);

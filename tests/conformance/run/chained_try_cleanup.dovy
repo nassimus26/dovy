@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Cleanup on every way out (chapters 9.6 and 9.7): a chain of `?` leaves
+// through each frame of the chain, closing its `use` bindings in reverse
+// order and releasing its temporaries and variables; a failure does the
+// same, and `catchFailure` sees every frame cleaned up. The leak check
+// shows that nothing was left behind.
+
+class Log(pub name: String) : Closeable {
+    fun close() {
+        print("  close ${name}")
+    }
+}
+
+enum Step {
+    Bad(at: String)
+}
+
+fun step(name: String, ok: Bool): Result<String, Step> {
+    use l = Log("step ${name}")
+    let label = "step " + name
+    if not ok {
+        return Err(Bad(label))
+    }
+    Ok(label + " done")
+}
+
+fun inner(failAt: Int): Result<List<String>, Step> {
+    use a = Log("inner")
+    var out: List<String> = []
+    out.add(step("one", failAt != 1)?)
+    out.add(step("two", failAt != 2)?)
+    Ok(out)
+}
+
+fun outer(failAt: Int): Result<Int, Step> {
+    use b = Log("outer")
+    let names = inner(failAt)?
+    let more = step("three", failAt != 3)?
+    Ok(names.count + more.byteCount)
+}
+
+fun nullable(xs: List<String?>): Int? {
+    use n = Log("nullable")
+    var total = 0
+    for x in xs {
+        use per = Log("item")
+        total += x?.byteCount ?? 0
+        let s = x?
+        total += s.byteCount
+    }
+    return total
+}
+
+fun crash(depth: Int): Int {
+    use c = Log("crash ${depth}")
+    let held = [Log("held ${depth}")]
+    if depth == 0 {
+        fail("deep failure")
+    }
+    return crash(depth - 1) + held.count
+}
+
+fun main() {
+    for failAt in 0..3 {
+        print("fail at ${failAt}:")
+        match outer(failAt) {
+            Ok(n) -> print("  ok ${n}")
+            Err(Bad(at)) -> print("  err ${at}")
+        }
+    }
+    print("nullable:")
+    print(nullable(["ab", "c"]) ?? -1)
+    print(nullable(["ab", null, "c"]) ?? -1)
+    print("failure:")
+    let caught = catchFailure { crash(2) }
+    match caught {
+        Ok(n) -> print("  ok ${n}")
+        Err(f) -> print("  caught: ${f.message}")
+    }
+}

@@ -1,0 +1,88 @@
+error: the `inout` parameter `p` cannot have a default value
+  --> inout.dovy:18:17
+   |
+18 | fun withDefault(p: inout Point = Point(1, 1)) { }
+   |                 ^
+   |
+help: the caller passes its own variable with `&`
+error: a lambda cannot use the `inout` parameter `p`, which refers to the caller's variable
+  --> inout.dovy:21:14
+   |
+21 |     return { p.x }
+   |              ^
+   |
+help: copy it into a `let` first: `let pNow = p`
+error: `p` is a parameter, and parameters cannot be assigned
+  --> inout.dovy:25:5
+   |
+25 |     p = Point(1, 1)
+   |     ^
+error: `p` is `inout`: the call shows that it changes the variable
+  --> inout.dovy:31:11
+   |
+31 |     reset(v)
+   |           ^
+   |
+help: write `&v`
+error: `fixed` is declared with `let`, so it cannot be passed `inout`
+  --> inout.dovy:32:12
+   |
+32 |     reset(&fixed)
+   |            ^^^^^
+   |
+help: declare it with `var fixed`
+error: `p` is not an `inout` parameter, so its argument takes no `&`
+  --> inout.dovy:33:11
+   |
+33 |     plain(&v)
+   |           ^^
+   |
+help: pass it as it is: `v`
+error: `v` is passed `inout` to this call, so no other argument of it can use `v`
+  --> inout.dovy:34:14
+   |
+34 |     both(&v, &v)
+   |              ^^
+   |
+help: pass each storage `inout` at most once; to exchange two elements use `list.swap(i, j)`
+error: `v` is passed `inout` to this call, so no other argument of it can use `v`
+  --> inout.dovy:36:16
+   |
+36 |     ints(&v.x, &v.x)
+   |                ^^^^
+   |
+help: pass each storage `inout` at most once; to exchange two elements use `list.swap(i, j)`
+error: `v` is passed `inout` to this call, so no other argument of it can use `v`
+  --> inout.dovy:37:15
+   |
+37 |     mixed(&v, v)
+   |               ^
+   |
+help: copy it into a `let` before the call
+error: only a `var`, or a field reached through one, can be passed `inout`
+  --> inout.dovy:38:12
+   |
+38 |     reset(&Point(1, 1))
+   |            ^^^^^^^^^^^
+   |
+help: store the value in a `var` first, then pass `&` that variable
+error: the `inout` parameter `n` has the type `i32`, and this has the type `Int`: they must be the same
+  --> inout.dovy:40:10
+   |
+40 |     wide(&small)
+   |          ^^^^^^
+error: `w` is captured by a lambda, so it cannot be passed `inout`: the lambda could change it during the call
+  --> inout.dovy:43:12
+   |
+43 |     reset(&w)
+   |            ^
+   |
+help: pass a copy: `var wCopy = w`, then `&wCopy`
+error: `Point.moveBy` changes `v` in place, so `v` cannot also be passed `inout` to it
+  --> inout.dovy:44:15
+   |
+44 |     v.moveBy(&v.x)
+   |               ^^^
+   |
+help: copy the argument into a `var` first
+error: could not compile `inout`: 13 errors

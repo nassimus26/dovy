@@ -84,6 +84,9 @@ pub struct Hir {
     /// the other built-in types get generated (chapter 4.8).
     pub eq_trait: Option<TraitId>,
     pub hash_trait: Option<TraitId>,
+    /// The prelude's `Closeable`, which `use` and the last release close
+    /// (chapters 9.7 and 10.12).
+    pub closeable: Option<TraitId>,
     /// The type parameters of every generic declaration, by [`ParamId`].
     pub params: Vec<GenericParam>,
 }
@@ -640,6 +643,9 @@ pub struct Param {
     /// The default value: a function without parameters, called for each
     /// call that leaves this parameter out.
     pub default: Option<FuncId>,
+    /// `p: inout T`: the function receives the caller's storage itself,
+    /// passed as `&place` (chapter 3.4).
+    pub inout: bool,
 }
 
 /// A checked function body (or default value).
@@ -715,6 +721,8 @@ pub struct LocalDef {
     /// A `var` that a lambda captures: it lives in a heap cell shared by
     /// the scope and the lambdas (chapter 3.7).
     pub boxed: bool,
+    /// An `inout` parameter: it refers to the caller's storage.
+    pub inout: bool,
 }
 
 #[derive(Debug)]
@@ -954,6 +962,13 @@ pub enum Stmt {
         init: Option<ExprId>,
     },
     Expr(ExprId),
+    /// `use local = init`: `close` (the call `local.close()`) runs when the
+    /// block ends, on every path, before its variables are released.
+    Use {
+        local: LocalId,
+        init: ExprId,
+        close: ExprId,
+    },
     /// `target = value`; the target is a `Local` or `Field` expression.
     Assign {
         target: ExprId,

@@ -11,6 +11,13 @@ pub trait Error {
     get isTransient: Bool = false
 }
 
+// A resource with something to release (chapters 9.7 and 10.12): `use`
+// closes it when its block ends, and its last reference going away closes
+// it otherwise. `close()` runs at most once per object and cannot fail.
+pub trait Closeable {
+    fun close()
+}
+
 // A growable array (chapter 28.3). A list is a value: copies share their
 // elements until one of them changes, so passing or storing a list costs
 // nothing. The members whose body is `intrinsic()` are built into the

@@ -261,17 +261,18 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
     }
     for (info, id) in program.type_infos.iter().zip(&cx.type_infos) {
         let mut desc = DataDescription::new();
-        let mut bytes = vec![0u8; word * 3];
+        // Drop, trace, flags, close: the runtime's `TypeInfo`.
+        let mut bytes = vec![0u8; word * 4];
         let flags = u64::from(info.cyclic);
         let big_endian = triple.endianness().is_ok_and(|e| e == target_lexicon::Endianness::Big);
-        let at = &mut bytes[2 * word..];
+        let at = &mut bytes[2 * word..3 * word];
         if big_endian {
             at.copy_from_slice(&flags.to_be_bytes()[8 - word..]);
         } else {
             at.copy_from_slice(&flags.to_le_bytes()[..word]);
         }
         desc.define(bytes.into_boxed_slice());
-        for (i, f) in [info.drop, info.trace].into_iter().enumerate() {
+        for (i, f) in [(0, info.drop), (1, info.trace), (3, info.close)] {
             if let Some(f) = f {
                 let fref = cx.module.declare_func_in_data(cx.funcs[f.0 as usize], &mut desc);
                 desc.write_function_addr((word * i) as u32, fref);
@@ -1023,6 +1024,9 @@ mod tests {
             params: vec![],
             ret: None,
             ret_local: None,
+            ret_refs: Vec::new(),
+            local_refs: Default::default(),
+            by_ref: Default::default(),
             blocks: vec![Block {
                 stmts: vec![
                     Stmt::Assign(at(0, MTy::Ptr), Rvalue::Use(Operand::Const(Const::Data(text)))),

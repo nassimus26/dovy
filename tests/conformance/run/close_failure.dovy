@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `close()` cannot report an error, but a bug can fail in it (chapter
+// 10.12): the failure is reported on the standard error and the cleanup
+// goes on, so the other bindings still close and the fields are still
+// released. While another failure unwinds, it is attached to that one as
+// suppressed instead.
+
+class Bad(pub name: String) : Closeable {
+    fun close() {
+        print("closing ${name}")
+        let xs = [1]
+        print(xs[5])
+    }
+}
+
+class Good(pub name: String) : Closeable {
+    fun close() {
+        print("closing ${name}")
+    }
+}
+
+class Holder(pub first: Good, pub bad: Bad, pub last: Good)
+
+fun block() {
+    use g = Good("good one")
+    use b = Bad("bad one")
+    print("in block")
+}
+
+fun failing(): Int {
+    use g = Good("good two")
+    use b = Bad("bad two")
+    let xs = [1]
+    return xs[3]
+}
+
+fun main() {
+    block()
+    var h: Holder? = Holder(Good("first"), Bad("field"), Good("last"))
+    h = null
+    let caught = catchFailure { failing() }
+    match caught {
+        Ok(n) -> print("ok ${n}")
+        Err(f) -> print("caught: ${f.message}")
+    }
+    print("done")
+}

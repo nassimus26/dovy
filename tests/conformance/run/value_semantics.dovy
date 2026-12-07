@@ -1,0 +1,103 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// How arguments are passed (chapter 3.4): a value parameter is a copy as
+// far as any program can observe, a class parameter shares the object,
+// `inout` changes the caller's variable and says so with `&`, and a
+// `mut fun` changes the value it is called on in place.
+
+value Point(x: Int, y: Int) {
+    pub mut fun shift(by: Int) {
+        x += by
+        y += by
+    }
+}
+
+class Counter(pub var n: Int)
+
+value Labelled(name: String, at: Point, tags: List<String>)
+
+fun moveAway(p: Point): Point {
+    var q = p
+    q.x += 10
+    return q
+}
+
+fun bump(c: Counter) { c.n += 1 }
+
+fun reset(p: inout Point) { p = Point(0, 0) }
+
+// Changing a copy inside the function leaves the caller's value alone,
+// even for the parts that live in the heap.
+fun tamper(l: Labelled): Int {
+    var mine = l
+    mine.tags.add("changed")
+    mine.at.shift(100)
+    return mine.tags.count
+}
+
+fun relabel(l: inout Labelled, name: String) {
+    l.name = name
+    l.tags.add(name)
+    l.at.shift(1)
+    reset(&l.at)
+}
+
+fun swap(a: inout String, b: inout String) {
+    let t = a
+    a = b
+    b = t
+}
+
+fun replace(c: inout Counter) { c = Counter(c.n + 100) }
+
+fun grow(xs: inout List<Int>, n: Int) {
+    for i in 0..<n {
+        xs.add(i)
+    }
+}
+
+fun main() {
+    // The example of chapter 3.4.
+    var origin = Point(1, 2)
+    let moved = moveAway(origin)
+    let counter = Counter(0)
+    bump(counter)
+    reset(&origin)
+    print("${moved.x} ${counter.n} ${origin.x}")
+
+    // A copy is independent of the original, heap parts included.
+    var l = Labelled("first", Point(5, 6), ["a"])
+    let copy = l
+    print(tamper(l))
+    print("${l.tags.count} ${l.at.x}")
+
+    // `inout` through fields, and a nested `inout`.
+    relabel(&l, "second")
+    print("${l.name} ${l.at.x} ${l.at.y} ${l.tags.count}")
+    print("${copy.name} ${copy.at.x} ${copy.tags.count}")
+
+    // `mut fun` changes the variable it is called on.
+    var p = Point(1, 1)
+    let before = p
+    p.shift(2)
+    print("${p.x} ${before.x}")
+
+    // Strings, classes and lists passed `inout`.
+    var s = "left" + "!"
+    var t = "right" + "?"
+    swap(&s, &t)
+    print("${s} ${t}")
+    var c = counter
+    replace(&c)
+    print("${c.n} ${counter.n}")
+    var xs = [9]
+    let ys = xs
+    grow(&xs, 3)
+    print("${xs.count} ${ys.count}")
+
+    // A class is shared: every holder sees the change.
+    let alias = counter
+    alias.n = 42
+    print(counter.n)
+}

@@ -85,6 +85,8 @@ struct TypeInfo {
     trace: Option<unsafe extern "C" fn(*mut u8, unsafe extern "C" fn(*mut u8))>,
     /// Bit 0: blocks of this type can be part of a cycle.
     flags: usize,
+    /// For a `Closeable` class: runs its `close()`, before `drop`.
+    close: Option<unsafe extern "C" fn(*mut Header)>,
 }
 
 const CYCLIC: usize = 1;
@@ -132,12 +134,81 @@ pub unsafe extern "C" fn dovy_rt_retain(block: *mut u8) {
         return;
     }
     if c & ATOMIC != 0 {
-        count_of(h).fetch_add(1, Ordering::Relaxed);
+        if count_of(h).fetch_add(1, Ordering::Relaxed) & STRONG == 0 {
+            retained_dying();
+        }
         return;
+    }
+    if c & STRONG == 0 {
+        retained_dying();
     }
     // SAFETY: guaranteed by the caller; only this thread uses the block.
     // In use again: no longer a candidate for a garbage cycle.
     unsafe { (*h).count = (c & !COLOR) + 1 };
+}
+
+/// A dying object was retained: its `close()` or the release of its
+/// fields stored a reference to it, which would outlive it (chapter
+/// 10.12). Nothing can bring a dying object back.
+#[cold]
+fn retained_dying() -> ! {
+    sys::write_stderr(b"failure: an object being destroyed was stored: its `close()` kept a reference to `self`\n");
+    sys::exit(FAILURE_STATUS)
+}
+
+/// Destroy a block whose last strong reference went: close it if it is
+/// `Closeable`, release its contents, then give up the weak reference
+/// that kept its memory meanwhile. A cascade of blocks reaching zero is
+/// a work list of the current fiber, not a recursion, so it never
+/// overflows the stack; each object's fields are destroyed in reverse
+/// order of declaration, depth first (chapter 10.12).
+///
+/// # Safety
+/// `block` must be a block whose strong count just reached zero.
+unsafe fn destroy(block: *mut u8) {
+    let Some((list, busy)) = fiber::dying() else {
+        // SAFETY: guaranteed by the caller.
+        unsafe { destroy_one(block, None) };
+        return;
+    };
+    // SAFETY: the current fiber's own list and flag, used by it alone.
+    unsafe {
+        (*list).push(block);
+        if *busy {
+            return;
+        }
+        *busy = true;
+        while let Some(b) = (*list).pop() {
+            destroy_one(b, Some(list));
+        }
+        *busy = false;
+    }
+}
+
+/// # Safety
+/// `block` must be a dying block.
+unsafe fn destroy_one(block: *mut u8, list: Option<*mut cycles::Blocks>) {
+    let h = block.cast::<Header>();
+    // SAFETY: the block is dying and kept by a weak reference.
+    unsafe {
+        let info = (*h).info;
+        if !info.is_null() {
+            if let Some(close) = (*info).close {
+                close(h);
+            }
+            if let Some(drop) = (*info).drop {
+                let from = list.map_or(0, |l| (*l).len);
+                drop(h);
+                // The fields were released last to first, and the list
+                // pops its last entry first: restore declaration order
+                // reversed.
+                if let Some(l) = list {
+                    (*l).reverse_from(from);
+                }
+            }
+        }
+        dovy_rt_weak_release(block);
+    }
 }
 
 /// Count one reference less; free the block with the last one.
@@ -189,13 +260,7 @@ pub unsafe extern "C" fn dovy_rt_release(block: *mut u8) {
     // reference just added.
     unsafe {
         if last {
-            let info = (*h).info;
-            if !info.is_null()
-                && let Some(drop) = (*info).drop
-            {
-                drop(h);
-            }
-            dovy_rt_weak_release(block);
+            destroy(block);
         } else if c & ATOMIC == 0 && !(*h).info.is_null() && (*(*h).info).flags & CYCLIC != 0 {
             // The rest may be references from within a cycle.
             cycles::candidate(block);
