@@ -3221,7 +3221,13 @@ impl<'l, 'a> FnLower<'l, 'a> {
         if !f.body.as_ref().is_some_and(|b| b.root.is_some_and(|root| is_intrinsic(b, root))) {
             return false;
         }
-        let ExprKind::Local(root) = self.body.expr(r).kind else { return false };
+        self.stable_list(r)
+    }
+
+    /// Whether `e` reads a list parameter (or a borrowed local) that the
+    /// function never reassigns, so that its block outlives the function.
+    pub(super) fn stable_list(&self, e: ExprId) -> bool {
+        let ExprKind::Local(root) = self.body.expr(e).kind else { return false };
         let rd = self.body.local(root);
         let stable = !rd.mutable && !rd.boxed && !rd.inout && !self.cells[root.0 as usize];
         stable && (self.params.contains(&root) || self.borrowed.contains(&root))

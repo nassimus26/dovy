@@ -1584,6 +1584,30 @@ impl<'m, 'p> FnGen<'m, 'p> {
                 }
             }
             Num::Int { bits, signed } => match op {
+                BinOp::Add | BinOp::Sub
+                    if const_step(op, a, b).is_some_and(|(_, c)| signed || (op == BinOp::Add) == (c >= 0)) =>
+                {
+                    // A constant step, as in `i += 1`: the check is a
+                    // comparison of the variable with a bound, and the
+                    // operation is marked as not wrapping, which loop
+                    // analyses read and `with.overflow` hides from them.
+                    let (x, c) = const_step(op, a, b).unwrap();
+                    let (lo, hi) = int_range(bits, signed);
+                    let (wrap, flag) = if signed { ("nsw", 's') } else { ("nuw", 'u') };
+                    if c != 0 {
+                        let (cc, bound) = if c > 0 { ("gt", hi - c) } else { ("lt", lo - c) };
+                        let of = self.ins(format!("icmp {flag}{cc} {t} {x}, {bound}"));
+                        self.check(&of, TrapKind::Overflow, site);
+                    }
+                    let r = if c >= 0 {
+                        format!("add {wrap} {t} {x}, {c}")
+                    } else if signed {
+                        format!("add {wrap} {t} {x}, {c}")
+                    } else {
+                        format!("sub {wrap} {t} {x}, {}", -c)
+                    };
+                    V::new(self.ins(r), t)
+                }
                 BinOp::Add | BinOp::Sub | BinOp::Mul => {
                     let name = match (op, signed) {
                         (BinOp::Add, true) => "sadd",
@@ -1818,6 +1842,19 @@ impl<'m, 'p> FnGen<'m, 'p> {
             }
             (Abi::C, None) => self.term_line("ret void".into()),
         }
+    }
+}
+
+/// For `x + c`, `c + x` or `x - c` with a constant `c`: the variable
+/// operand and the constant step added to it. `x - MIN` has no step.
+fn const_step<'a>(op: BinOp, a: &'a str, b: &'a str) -> Option<(&'a str, i128)> {
+    let lit = |s: &str| s.parse::<i128>().ok();
+    match (op, lit(a), lit(b)) {
+        (_, Some(_), Some(_)) => None,
+        (BinOp::Add, None, Some(c)) => Some((a, c)),
+        (BinOp::Add, Some(c), None) => Some((b, c)),
+        (BinOp::Sub, None, Some(c)) if c != i64::MIN as i128 => Some((a, -c)),
+        _ => None,
     }
 }
 

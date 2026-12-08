@@ -31,7 +31,7 @@ fn report_lists_parts_and_why_they_are_there() {
     let dir = scratch("report");
     std::fs::write(
         dir.join("app.dovy"),
-        "fun total(xs: List<Int>): Int {\n    var t = 0\n    for x in xs {\n        t += x\n    }\n    return t\n}\n\nfun main() {\n    print(total([1, 2, 3]))\n}\n",
+        "fun total(xs: List<Int>) {\n    var t = 0\n    for x in xs {\n        t += x\n    }\n    print(t)\n}\n\nfun main() {\n    total([1, 2, 3])\n}\n",
     )
     .unwrap();
     let out = dovy(&dir, &["build", "--size-report", "app.dovy"]);

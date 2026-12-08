@@ -51,11 +51,19 @@ impl FnLower<'_, '_> {
     pub(super) fn for_each(&mut self, var: hir::LocalId, list: ExprId, body: ExprId) {
         let lt = self.ty(list);
         let elem = self.l.list_elem(lt).unwrap();
+        // A list parameter the function never reassigns needs no
+        // reference of the loop's own: the caller's keeps the block, and
+        // a change inside the loop copies it rather than changing it.
+        let stable = self.stable_list(list);
         let v = self.expr(list);
-        let v = self.take(v, lt);
         let snap = self.temp(MTy::Ptr);
-        self.store(snap, v);
-        self.own(at(snap), lt);
+        if stable {
+            self.store(snap, v);
+        } else {
+            let v = self.take(v, lt);
+            self.store(snap, v);
+            self.own(at(snap), lt);
+        }
         let n = self.list_len(Operand::Copy(snap));
         let i = self.temp(MTy::I64);
         let zero = self.int(0, MTy::I64);
@@ -223,10 +231,15 @@ impl FnLower<'_, '_> {
 
     /// Fail unless `0 <= index < n`.
     pub(super) fn check_index_against(&mut self, n: Operand, index: Operand) {
+        // Two signed comparisons rather than one unsigned: a loop's own
+        // `i < n` then decides the second, and the first follows from
+        // how `i` started and moves, which loop analyses prove.
         let site = self.l.program.add_data(Vec::new());
-        let num = Num::Int { bits: 64, signed: false };
+        let num = Num::Int { bits: 64, signed: true };
+        let (low, good, bad) = (self.new_block(), self.new_block(), self.new_block());
+        let positive = self.compute(MTy::I8, Rvalue::Bin(BinOp::Ge, num, index.clone(), self.int(0, MTy::I64), site));
+        self.term_to(Terminator::Branch { cond: positive, then: low, els: bad }, low);
         let ok = self.compute(MTy::I8, Rvalue::Bin(BinOp::Lt, num, index, n, site));
-        let (good, bad) = (self.new_block(), self.new_block());
         self.term_to(Terminator::Branch { cond: ok, then: good, els: bad }, bad);
         let site = self.site_here();
         self.term_to(Terminator::Trap { kind: TrapKind::IndexOutOfRange, site }, good);

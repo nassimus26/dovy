@@ -19,6 +19,7 @@ mod imp {
         #[link_name = "exit"]
         fn c_exit(code: c_int) -> !;
         fn malloc(size: usize) -> *mut c_void;
+        fn posix_memalign(p: *mut *mut c_void, align: usize, size: usize) -> c_int;
         fn free(p: *mut c_void);
         #[link_name = "realloc"]
         fn c_realloc(p: *mut c_void, size: usize) -> *mut c_void;
@@ -87,6 +88,18 @@ mod imp {
         // SAFETY: `malloc` accepts any size. Its result is aligned for any
         // fundamental type, which covers every Dovy layout.
         unsafe { malloc(size.max(1)).cast() }
+    }
+
+    /// `size` bytes aligned to `align`, a power of two, never freed; null
+    /// when there is no memory.
+    pub fn alloc_aligned(size: usize, align: usize) -> *mut u8 {
+        let mut p = core::ptr::null_mut();
+        // SAFETY: `p` is writable; `align` is a power of two and a
+        // multiple of the pointer size.
+        if unsafe { posix_memalign(&mut p, align, size) } != 0 {
+            return core::ptr::null_mut();
+        }
+        p.cast()
     }
 
     /// # Safety
@@ -361,6 +374,7 @@ mod imp {
         fn malloc(size: usize) -> *mut c_void;
         fn free(p: *mut c_void);
         fn _msize(p: *mut c_void) -> usize;
+        fn _aligned_malloc(size: usize, align: usize) -> *mut c_void;
         #[link_name = "realloc"]
         fn c_realloc(p: *mut c_void, size: usize) -> *mut c_void;
         fn getenv(name: *const core::ffi::c_char) -> *const core::ffi::c_char;
@@ -416,6 +430,13 @@ mod imp {
         // SAFETY: `malloc` accepts any size; its result is 16-byte aligned on
         // 64-bit Windows, which covers every Dovy layout.
         unsafe { malloc(size.max(1)).cast() }
+    }
+
+    /// `size` bytes aligned to `align`, a power of two, never freed; null
+    /// when there is no memory.
+    pub fn alloc_aligned(size: usize, align: usize) -> *mut u8 {
+        // SAFETY: `align` is a power of two.
+        unsafe { _aligned_malloc(size, align).cast() }
     }
 
     /// # Safety
