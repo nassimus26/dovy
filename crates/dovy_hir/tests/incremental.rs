@@ -114,6 +114,14 @@ fn edit(text: &str, rng: &mut Rng) -> String {
         "true",
         "[1, 2]",
         "-",
+        // Edits of the types in a header.
+        "Int",
+        "String",
+        "Float",
+        ": Int",
+        // Declarations that come and go.
+        "\nfun extra(x: Int): Int = x\n",
+        "\nfun print(x: Int) {}\n",
     ];
     let mut cut: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
     cut.push(text.len());
@@ -129,6 +137,21 @@ fn edit(text: &str, rng: &mut Rng) -> String {
             line.contains(") =") || (line.trim_start().starts_with("get ") && line.contains(" ="))
         })
         .collect();
+    // Fields that come and go at the start of a type's header
+    // (`layout(item)`).
+    let headers: Vec<usize> = ["class ", "value "]
+        .iter()
+        .flat_map(|k| text.match_indices(k).map(|(i, _)| i))
+        .filter_map(|i| {
+            let line = &text[i..text[i..].find('\n').map_or(text.len(), |e| i + e)];
+            line.find('(').map(|p| i + p + 1)
+        })
+        .collect();
+    if !headers.is_empty() && rng.below(6) == 0 {
+        let at = headers[rng.below(headers.len())];
+        let field = ["pad: Int, ", "var pad: Int = 0, ", "pad: String, "][rng.below(3)];
+        return format!("{}{}{}", &text[..at], field, &text[at..]);
+    }
     let pool = match rng.below(4) {
         0 | 1 if !inside.is_empty() => &inside,
         2 if !exprs.is_empty() => &exprs,
@@ -149,8 +172,15 @@ fn incremental_check_equals_a_check_from_scratch() {
     let edits: usize = std::env::var("DOVY_INCR_EDITS").ok().and_then(|v| v.parse().ok()).unwrap_or(6);
     let seed: u64 = std::env::var("DOVY_INCR_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(7);
     let mut reused = 0;
+    let mut signatures = 0;
+    // `DOVY_INCR_PROGRAM=name` runs that program alone, printing each
+    // check's work.
+    let only = std::env::var("DOVY_INCR_PROGRAM").ok();
     for (n, (path, original)) in programs().into_iter().enumerate() {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (n as u64 + 1));
+        if only.as_ref().is_some_and(|o| !path.contains(o.as_str())) {
+            continue;
+        }
         let mut session = Session::new();
         let mut text = original;
         let mut previous = String::new();
@@ -160,7 +190,11 @@ fn incremental_check_equals_a_check_from_scratch() {
                 text = edit(&previous, &mut rng);
             }
             let (hir, diags) = session.check(&[&text]);
+            if only.is_some() {
+                eprintln!("edit {step}: {:?}", session.stats());
+            }
             reused += session.stats().reused;
+            signatures += usize::from(session.stats().signatures_changed > 0);
             let incremental = summary(&hir, &diags);
             let (hir, diags) = session.check_from_scratch(&[&text]);
             let scratch = summary(&hir, &diags);
@@ -176,6 +210,7 @@ fn incremental_check_equals_a_check_from_scratch() {
         }
     }
     assert!(reused > 0, "no body was ever reused");
+    eprintln!("checks after a signature-only change: {signatures}");
 }
 
 #[test]
@@ -198,11 +233,139 @@ fn editing_a_body_checks_that_body_alone() {
     let first = &main.body.as_ref().unwrap().exprs[0];
     assert_eq!(&after[first.span.range], "8", "positions moved with the body");
 
-    // A header change: nothing can be reused.
+    // A header change that declares more (a default value is a function
+    // of its own): the ids move, and the bodies naming `half` are
+    // checked again (`resolve(item)`).
     let header = after.replace("fun half(x: Int)", "fun half(x: Int, y: Int = 0)");
-    s.check(&[&header]);
+    let (hir, _) = s.check(&[&header]);
+    assert!(!s.stats().items_changed && s.stats().declarations_changed > 0, "{:?}", s.stats());
+    let (scratch, _) = s.check_from_scratch(&[&header]);
+    assert_eq!(format!("{:?}", hir.funcs), format!("{:?}", scratch.funcs));
+    // A header change of a type's member changes the items.
+    let member = "class C {\n    pub fun f(): Int = 1\n}\n\nfun main() {\n    print(C().f())\n}\n";
+    s.check(&[member]);
+    s.check(&[&member.replace("fun f(): Int", "fun f(x: Int = 0): Int")]);
     assert!(s.stats().items_changed);
     assert_eq!(s.stats().reused, 0);
+}
+
+#[test]
+fn a_changed_signature_checks_only_the_bodies_that_name_it() {
+    let before = "fun scale(x: Int): Int = x * 3\n\nfun other(x: Int): Int = x + 1\n\nfun user(): Int = scale(2)\n\nfun main() {\n    print(user() + other(1))\n}\n";
+    let mut s = Session::new();
+    let (_, diags) = s.check(&[before]);
+    assert!(diags.is_empty(), "{diags:?}");
+    // `scale` takes and gives a `Float` now: `scale` and `user`, which
+    // names it, are checked again; `other` and `main` are reused.
+    let changed = before.replace("fun scale(x: Int): Int = x * 3", "fun scale(x: Float): Float = x * 3.0");
+    let (_, diags) = s.check(&[&changed]);
+    let st = s.stats();
+    assert!(!st.items_changed && st.signatures_changed == 1, "{st:?}");
+    assert_eq!(st.checked, 2, "{st:?}");
+    assert!(st.reused >= 2, "{st:?}");
+    assert!(!diags.is_empty(), "`scale(2)` gives a Float to an Int");
+    let (_, scratch) = s.check_from_scratch(&[&changed]);
+    assert_eq!(diags.len(), scratch.len());
+    // A nullable type changes the shape of the free function's header:
+    // it counts as a function changed, like one removed and one added.
+    let nullable = changed.replace("x: Float)", "x: Float?)");
+    s.check(&[&nullable]);
+    assert!(!s.stats().items_changed && s.stats().declarations_changed > 0, "{:?}", s.stats());
+}
+
+#[test]
+fn a_changed_member_signature_checks_only_the_bodies_that_name_it() {
+    let before = "class Box(pub v: Int) {\n    pub fun scaled(k: Int): Int = v * k\n    pub fun plusOne(): Int = v + 1\n}\n\nfun user(b: Box): Int = b.scaled(2)\n\nfun other(b: Box): Int = b.plusOne()\n\nfun main() {\n    let b = Box(1)\n    print(user(b) + other(b))\n}\n";
+    let mut s = Session::new();
+    let (_, diags) = s.check(&[before]);
+    assert!(diags.is_empty(), "{diags:?}");
+    // `scaled` takes a `String` now: it, `user`, which names it, and the
+    // constructor, whose text is the whole class, are checked again;
+    // `plusOne`, `other` and `main` are reused.
+    let changed = before.replace("fun scaled(k: Int): Int = v * k", "fun scaled(k: String): Int = v");
+    let (_, diags) = s.check(&[&changed]);
+    let st = s.stats();
+    assert!(!st.items_changed && st.signatures_changed == 1, "{st:?}");
+    assert_eq!(st.checked, 3, "{st:?}");
+    assert!(st.reused >= 3, "{st:?}");
+    assert!(!diags.is_empty(), "`b.scaled(2)` gives an Int for a String");
+    let (_, scratch) = s.check_from_scratch(&[&changed]);
+    assert_eq!(diags.len(), scratch.len());
+    // A member the language calls implicitly changes the shape.
+    let compare = "class N(pub v: Int) {\n    pub fun compare(o: N): Int = v - o.v\n}\n\nfun main() {\n    print(N(1) < N(2))\n}\n";
+    s.check(&[compare]);
+    s.check(&[&compare.replace("compare(o: N): Int", "compare(o: N): Float")]);
+    assert!(s.stats().items_changed, "{:?}", s.stats());
+}
+
+#[test]
+fn a_changed_field_type_checks_only_the_bodies_that_name_it_or_its_type() {
+    let before = "class Pt(pub x: Int, pub y: Int)\n\nfun getX(p: Pt): Int = p.x\n\nfun pass(p: Pt): Pt = p\n\nfun make(): Pt = Pt(1, 2)\n\nfun main() {\n    print(getX(pass(make())))\n}\n";
+    let mut s = Session::new();
+    let (_, diags) = s.check(&[before]);
+    assert!(diags.is_empty(), "{diags:?}");
+    // `x` is a `String` now: `getX` (names it) and `make` (names `Pt`)
+    // are checked again, with the constructor and the members generated
+    // for `Pt` (`show`, equality); `pass`, `main` and the prelude are not.
+    let changed = before.replace("pub x: Int,", "pub x: String,");
+    let (_, diags) = s.check(&[&changed]);
+    let st = s.stats();
+    assert!(!st.items_changed && st.signatures_changed == 1, "{st:?}");
+    assert!(st.checked <= 12 && st.reused > 100, "{st:?}");
+    let (_, scratch) = s.check_from_scratch(&[&changed]);
+    assert_eq!(diags.len(), scratch.len());
+    assert!(!diags.is_empty(), "`p.x` gives a String for an Int");
+}
+
+#[test]
+fn adding_a_function_checks_only_the_bodies_that_name_it() {
+    let before = "fun double(x: Int): Int = x * 2\n\nfun triple(x: Int): Int = x * 3\n\nfun main() {\n    print(double(1) + triple(2))\n}\n";
+    let mut s = Session::new();
+    let (_, diags) = s.check(&[before]);
+    assert!(diags.is_empty(), "{diags:?}");
+    // A new function before the others moves every id after it: the
+    // kept bodies move with them, and nothing names `half` yet, so only
+    // `half` itself is checked.
+    let added = format!("fun half(x: Int): Int = x / 2\n\n{before}");
+    let (hir, diags) = s.check(&[&added]);
+    let st = s.stats();
+    assert!(diags.is_empty(), "{diags:?}");
+    assert!(!st.items_changed && st.declarations_changed == 1, "{st:?}");
+    assert_eq!(st.checked, 1, "{st:?}");
+    let (scratch, _) = s.check_from_scratch(&[&added]);
+    assert_eq!(format!("{:?}", hir.funcs), format!("{:?}", scratch.funcs));
+    // Using it re-checks `main` alone; removing it again re-checks
+    // nothing but what named it.
+    let used = added.replace("print(double(1) + triple(2))", "print(double(1) + triple(2) + half(4))");
+    s.check(&[&used]);
+    assert!(!s.stats().items_changed && s.stats().checked == 1, "{:?}", s.stats());
+    let (hir, diags) = s.check(&[before]);
+    assert!(diags.is_empty() && !s.stats().items_changed, "{:?}", s.stats());
+    let (scratch, _) = s.check_from_scratch(&[before]);
+    assert_eq!(format!("{:?}", hir.funcs), format!("{:?}", scratch.funcs));
+}
+
+#[test]
+fn adding_a_field_checks_only_the_bodies_that_name_its_type_or_fields() {
+    let before = "class Point(pub x: Int, pub y: Int)\n\nclass Name(pub text: String)\n\nfun sum(p: Point): Int = p.x + p.y\n\nfun greet(n: Name): String = n.text\n\nfun main() {\n    print(sum(Point(1, 2)))\n    print(greet(Name(\"a\")))\n}\n";
+    let mut s = Session::new();
+    let (_, diags) = s.check(&[before]);
+    assert!(diags.is_empty(), "{diags:?}");
+    // A field first in `Point` moves `x` and `y`: what reads them or
+    // builds a `Point` is checked again, and `greet` is kept.
+    let added = before.replace("class Point(pub x: Int", "class Point(z: Int = 0, pub x: Int");
+    let (hir, diags) = s.check(&[&added]);
+    let st = s.stats();
+    assert!(!st.items_changed && st.declarations_changed > 0, "{st:?}");
+    assert!(st.reused > 0, "{st:?}");
+    let (scratch, sd) = s.check_from_scratch(&[&added]);
+    assert_eq!(format!("{diags:?}"), format!("{sd:?}"));
+    assert_eq!(format!("{:?}", hir.funcs), format!("{:?}", scratch.funcs));
+    // Removing it again.
+    let (hir, diags) = s.check(&[before]);
+    assert!(diags.is_empty() && !s.stats().items_changed, "{:?}", s.stats());
+    let (scratch, _) = s.check_from_scratch(&[before]);
+    assert_eq!(format!("{:?}", hir.funcs), format!("{:?}", scratch.funcs));
 }
 
 #[test]

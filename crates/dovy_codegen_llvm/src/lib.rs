@@ -538,7 +538,10 @@ impl<'p> Module<'p> {
         // the frames, and a call that replaced its caller's frame would
         // leave the caller out (chapter 21.8).
         out += "attributes #0 = { nounwind uwtable \"frame-pointer\"=\"all\" \"disable-tail-calls\"=\"true\" }\n";
-        out += "attributes #1 = { cold nounwind }\n\n";
+        out += "attributes #1 = { cold nounwind }\n";
+        // On the calls that make a failure: two of them are never merged
+        // into one, which would leave the trace one line for both.
+        out += "attributes #2 = { nomerge }\n\n";
         let _ = writeln!(out, "!llvm.dbg.cu = !{{!{}}}", self.unit);
         let dwarf = if self.darwin { 4 } else { 5 };
         let flags = self.meta.len();
@@ -968,7 +971,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
     fn trap(&mut self, kind: TrapKind, site: Site) {
         self.m.runtime("dovy_rt_trap_value", &["i32", "ptr", "i64", "ptr", "i32"], Some("ptr"), true);
         let args = self.site_args(site);
-        let f = self.ins(format!("call ptr @dovy_rt_trap_value(i32 {}, {args})", kind as u32));
+        let f = self.ins(format!("call ptr @dovy_rt_trap_value(i32 {}, {args}) #2", kind as u32));
         self.raise(&f);
     }
 
@@ -1247,6 +1250,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
                 let a = self.operand(a);
                 let a = self.coerce(a, t);
                 match (op, num) {
+                    (_, Num::Half { .. }) => unreachable!("halves are written out in lowering"),
                     (UnOp::Neg, Num::Float { .. }) => V::new(self.ins(format!("fneg {t} {}", a.text)), t),
                     (UnOp::Neg, Num::Int { bits, signed }) => {
                         if *signed {
@@ -1273,6 +1277,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
     fn binary(&mut self, op: BinOp, num: Num, a: &str, b: &str, site: Site) -> V {
         let t = ty(num.mty());
         match num {
+            Num::Half { .. } => unreachable!("halves are written out in lowering"),
             Num::Float { .. } => {
                 let arith = |name: &str| format!("{name} {t} {a}, {b}");
                 match op {
@@ -1368,6 +1373,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
         let from_ty = ty(from.mty());
         let lossy = TrapKind::LossyConversion;
         match (from, to) {
+            (Num::Half { .. }, _) | (_, Num::Half { .. }) => unreachable!("halves are written out in lowering"),
             (Num::Int { bits: fb, signed: fs }, Num::Int { bits: tb, signed: ts }) => {
                 let wide = match (fb < 64, fs) {
                     (false, _) => v.to_string(),
@@ -1456,7 +1462,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
                 self.m.runtime("dovy_rt_fail_value", &["ptr", "ptr", "i64", "ptr", "i32"], Some("ptr"), true);
                 let m = self.operand(message);
                 let args = self.site_args(*site);
-                let f = self.ins(format!("call ptr @dovy_rt_fail_value(ptr {}, {args})", m.text));
+                let f = self.ins(format!("call ptr @dovy_rt_fail_value(ptr {}, {args}) #2", m.text));
                 self.raise(&f);
             }
             Terminator::Trap { kind, site } => self.trap(*kind, *site),

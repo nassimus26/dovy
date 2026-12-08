@@ -203,8 +203,12 @@ fn run(dir: &Path, file: &str, release: bool) -> Output {
     if release {
         args.push("--release");
     }
+    dovy(dir, &args)
+}
+
+fn dovy(dir: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_dovy"))
-        .args(&args)
+        .args(args)
         .current_dir(dir)
         .env("NO_COLOR", "1")
         .env("DOVY_CHECK_LEAKS", "1")
@@ -260,4 +264,46 @@ fn dev_and_release_builds_agree() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(compiled * 2 >= count, "most generated programs should compile; only {compiled} of {count} did");
+}
+
+/// The same programs, run by the reference MIR interpreter (chapter 21.8)
+/// and as dev builds: what the MIR means and what Cranelift made of it
+/// must agree, failures and stack traces included. The interpreter also
+/// faults on any read outside a block, which compiled code would not
+/// notice.
+#[test]
+fn interpreter_and_dev_builds_agree() {
+    let first: u64 = std::env::var("DOVY_DIFF_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let count: u64 = std::env::var("DOVY_DIFF_PROGRAMS").ok().and_then(|s| s.parse().ok()).unwrap_or(12);
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let mut failures = Vec::new();
+    let mut compared = 0;
+    for seed in first..first + count {
+        let text = Gen::program(seed);
+        let file = format!("interp_{seed}.dovy");
+        std::fs::write(dir.path().join(&file), &text).expect("writes the program");
+        let dev = run(dir.path(), &file, false);
+        if dev.status.code() == Some(1) {
+            continue;
+        }
+        let interp = dovy(dir.path(), &["interpret", &file]);
+        compared += 1;
+        if dev.status.code() != interp.status.code() || dev.stdout != interp.stdout || dev.stderr != interp.stderr {
+            let keep = kept();
+            let _ = std::fs::create_dir_all(&keep);
+            let _ = std::fs::write(keep.join(&file), &text);
+            failures.push(format!(
+                "seed {seed} (kept in {}): dev exited {:?}, interpreter {:?}\n--- dev\n{}{}\n--- interpreter\n{}{}",
+                keep.join(&file).display(),
+                dev.status.code(),
+                interp.status.code(),
+                String::from_utf8_lossy(&dev.stdout),
+                String::from_utf8_lossy(&dev.stderr),
+                String::from_utf8_lossy(&interp.stdout),
+                String::from_utf8_lossy(&interp.stderr),
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(compared * 2 >= count, "most generated programs should compile; only {compared} of {count} did");
 }

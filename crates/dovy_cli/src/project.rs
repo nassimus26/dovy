@@ -49,6 +49,8 @@ pub struct Unit {
     /// `[profile.dev] deps = "release"`: dev builds compile dependencies
     /// and the standard library with LLVM (chapter 21.8).
     pub release_deps: bool,
+    /// `[profile.release] size-budget`, in bytes.
+    pub size_budget: Option<u64>,
 }
 
 impl File {
@@ -195,6 +197,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             c_libs: Default::default(),
             library: false,
             release_deps: false,
+            size_budget: None,
         };
         crate::cimport::add_bindings(&mut unit)?;
         return Ok(unit);
@@ -254,6 +257,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         c_libs,
         library,
         release_deps: graph.packages[0].manifest.release_deps,
+        size_budget: graph.packages[0].manifest.size_budget,
     };
     crate::cimport::add_bindings(&mut unit)?;
     Ok(unit)

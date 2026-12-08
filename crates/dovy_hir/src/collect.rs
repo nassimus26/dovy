@@ -170,7 +170,7 @@ pub(crate) struct Cx {
     /// Packages already warned about `dyn` (chapter 2.15).
     pub(crate) dyn_warned: std::collections::HashSet<usize>,
     /// Traits used as types, with where: checked once members are known.
-    pending_dyn: Vec<(TraitId, usize, TextRange)>,
+    pub(crate) pending_dyn: Vec<(TraitId, usize, TextRange)>,
     /// Extension functions and properties by their short name (chapter 3.8).
     pub extensions: HashMap<String, Vec<Extension>>,
     /// Bodies that may be reused from the previous check, and the reads
@@ -807,7 +807,7 @@ impl Cx {
         ];
         let names = self.pkgs.visible_names(file);
         let adts = names.iter().filter(|n| matches!(self.lookup(file, n), Some(Item::Adt(_)))).map(String::as_str);
-        crate::check::closest(name, PRIMS.iter().copied().chain(adts).chain(["f32", "f64"]))
+        crate::check::closest(name, PRIMS.iter().copied().chain(adts).chain(["f32", "f64", "f16", "bf16"]))
     }
 }
 
@@ -1489,7 +1489,7 @@ pub(crate) fn declare(cx: &mut Cx, file: usize, name: &str, range: TextRange) ->
         cx.error(file, range, format!("`{name}` is declared twice in this package"), None);
         return false;
     }
-    if Ty::primitive(name).is_some() || matches!(name, "f32" | "f64" | "print" | "require" | "fail") {
+    if Ty::primitive(name).is_some() || matches!(name, "f32" | "f64" | "f16" | "bf16" | "print" | "require" | "fail") {
         cx.error(file, range, format!("`{name}` is a built-in name and cannot be declared again"), None);
         return false;
     }
@@ -2570,6 +2570,11 @@ fn backing_values(
             },
             (Ty::Str, None) => crate::RawValue::Str(format!("\"{}\"", v.name)),
             (Ty::Str, Some(e)) if e.kind() == STRING_LIT && !e.children().any(|c| c.kind() == INTERP) => {
+                // An unterminated literal is already a syntax error, and
+                // would not parse again inside generated members.
+                if !terminated(&e.text().to_string()) {
+                    return;
+                }
                 crate::RawValue::Str(e.text().to_string())
             }
             (Ty::Str, Some(e)) => {
@@ -2591,6 +2596,12 @@ fn backing_values(
         values.push(value);
     }
     cx.hir.backings.insert(id, crate::Backing { ty, values });
+}
+
+/// Whether a string literal's text parses again on its own: an
+/// unterminated one does not.
+fn terminated(t: &str) -> bool {
+    dovy_syntax::parse(&format!("const X = {t}\n")).errors().is_empty()
 }
 
 /// An integer literal, maybe negative: `1`, `-1`, `0xFF`.

@@ -15,6 +15,7 @@ mod close;
 mod closure;
 mod eq;
 mod foreign;
+mod half;
 mod lazy;
 mod list;
 mod rc;
@@ -140,6 +141,7 @@ pub fn lower(
         l.layout(ty);
     }
     l.program.entry = hir.entry.map(|f| l.funcs[&(f, Vec::new())]);
+    crate::opt::components(&mut l.program);
     if verify {
         // Each pass is checked on its own output: lowering, then the
         // cancelling of retain/release pairs.
@@ -826,6 +828,7 @@ impl Lower<'_> {
             },
             Ty::Float(hir::FloatTy::F32) => MTy::F32,
             Ty::Float(hir::FloatTy::F64) => MTy::F64,
+            Ty::Float(hir::FloatTy::F16 | hir::FloatTy::BF16) => MTy::I16,
             _ if self.list_elem(ty).is_some() || self.is_raw_ptr(ty) => MTy::Ptr,
             Ty::Adt(_) | Ty::App(_) => match self.hir.adt(self.tys.adt_of(ty).unwrap().0).kind {
                 AdtKind::Value | AdtKind::Enum => MTy::Agg(self.layout(ty)),
@@ -850,6 +853,8 @@ impl Lower<'_> {
             Ty::Int(t) => DbgTy::Int { bits: t.bits() as u8, signed: t.signed() },
             Ty::Float(hir::FloatTy::F32) => DbgTy::Float { bits: 32 },
             Ty::Float(hir::FloatTy::F64) => DbgTy::Float { bits: 64 },
+            Ty::Float(hir::FloatTy::F16) => DbgTy::Float { bits: 16 },
+            Ty::Float(hir::FloatTy::BF16) => DbgTy::Int { bits: 16, signed: false },
             _ if self.is_raw_ptr(ty) => DbgTy::Int { bits: 64, signed: false },
             _ if self.list_elem(ty).is_some() => DbgTy::Bytes,
             Ty::Adt(_) | Ty::App(_) => match self.hir.adt(self.tys.adt_of(ty).unwrap().0).kind {
@@ -877,6 +882,8 @@ impl Lower<'_> {
             Ty::Int(t) => Num::Int { bits: t.bits() as u8, signed: t.signed() },
             Ty::Float(hir::FloatTy::F32) => Num::Float { bits: 32 },
             Ty::Float(hir::FloatTy::F64) => Num::Float { bits: 64 },
+            Ty::Float(hir::FloatTy::F16) => Num::Half { brain: false },
+            Ty::Float(hir::FloatTy::BF16) => Num::Half { brain: true },
             Ty::Bool => Num::Int { bits: 8, signed: false },
             Ty::Char => Num::Int { bits: 32, signed: false },
             _ => self.ptr_num(),
@@ -1248,6 +1255,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
     }
 
     fn assign(&mut self, dst: Place, rv: Rvalue) {
+        if half::on_half(&rv) {
+            return self.assign_half(dst, rv);
+        }
         self.push(Stmt::Assign(dst, rv));
     }
 
@@ -1577,6 +1587,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
         Val::Op(Operand::Const(match *lit {
             hir::Lit::Int(v) => Const::Int(v as i64, mty.unwrap()),
             hir::Lit::Float(v) if mty == Some(MTy::F32) => Const::F32(v as f32),
+            hir::Lit::Float(v) if mty == Some(MTy::I16) => {
+                let brain = matches!(self.l.tys.inner(ty).unwrap_or(ty), Ty::Float(hir::FloatTy::BF16));
+                Const::Int(i64::from(hir::half::round(v, brain)), MTy::I16)
+            }
             hir::Lit::Float(v) => Const::F64(v),
             hir::Lit::Bool(b) => Const::Int(b as i64, MTy::I8),
             hir::Lit::Char(c) => Const::Int(c as i64, MTy::I32),
@@ -1652,6 +1666,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
             Ty::Float(hir::FloatTy::F64) => (RuntimeFn::FmtF64, self.op(v, MTy::F64)),
             Ty::Float(hir::FloatTy::F32) => (RuntimeFn::FmtF32, self.op(v, MTy::F32)),
+            Ty::Float(hir::FloatTy::F16) => (RuntimeFn::FmtF16, self.op(v, MTy::I16)),
+            Ty::Float(hir::FloatTy::BF16) => (RuntimeFn::FmtBf16, self.op(v, MTy::I16)),
             Ty::Bool => (RuntimeFn::FmtBool, self.op(v, MTy::I8)),
             Ty::Char => (RuntimeFn::FmtChar, self.op(v, MTy::I32)),
             Ty::Never => return self.temp(MTy::Agg(STRING)),

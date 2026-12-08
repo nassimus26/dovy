@@ -1,0 +1,310 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! `dovy build --size-report` (chapter 23.7): what the binary contains, by
+//! package, by runtime component and by function, with what made each
+//! one reachable.
+//!
+//! Sizes come from the linked binary's symbols, so they are what ships:
+//! a function the linker dropped is not counted. Where the format gives
+//! no symbol sizes (Mach-O), a symbol runs to the next one in its section.
+//! Reachability comes from the program's MIR: the calls, function
+//! addresses, method tables and type information reachable from the entry
+//! points, and the runtime functions the code calls.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
+use std::path::Path;
+
+use dovy_mir::reach::{Reach, reach};
+use dovy_mir::{FuncId, Program};
+use object::{Object, ObjectSection, ObjectSymbol, SectionKind, SymbolKind};
+
+/// The runtime component of each exported runtime function.
+const COMPONENTS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/runtime_components.rs"));
+
+/// What a component of the runtime is for, as the report names it.
+fn component_name(c: &str) -> &'static str {
+    match c {
+        "fiber" => "runtime: scheduler and fibers",
+        "cycles" => "runtime: cycle collector",
+        "io" => "runtime: I/O",
+        "ffi" => "runtime: C calls",
+        "unwind" => "runtime: failures and stack traces",
+        "sys" => "runtime: system interface",
+        _ => "runtime: core (memory, strings, lists)",
+    }
+}
+
+/// One symbol of the binary.
+struct Sym {
+    name: String,
+    size: u64,
+    code: bool,
+}
+
+/// Where a symbol belongs, and why it is there.
+struct Part {
+    name: String,
+    why: Option<String>,
+}
+
+/// The binary's symbols with their sizes.
+fn symbols(file: &object::File<'_>) -> Vec<Sym> {
+    let mut by_section: HashMap<object::SectionIndex, Vec<(u64, u64, String, bool)>> = HashMap::new();
+    for s in file.symbols() {
+        if !matches!(s.kind(), SymbolKind::Text | SymbolKind::Data) || s.is_undefined() {
+            continue;
+        }
+        let Some(index) = s.section_index() else { continue };
+        // Zeroed memory takes no room in the file.
+        if file
+            .section_by_index(index)
+            .is_ok_and(|sec| matches!(sec.kind(), SectionKind::UninitializedData | SectionKind::UninitializedTls))
+        {
+            continue;
+        }
+        let Ok(name) = s.name() else { continue };
+        if name.is_empty() {
+            continue;
+        }
+        let code = file.section_by_index(index).is_ok_and(|sec| sec.kind() == SectionKind::Text);
+        by_section.entry(index).or_default().push((s.address(), s.size(), name.to_string(), code));
+    }
+    let mut out = Vec::new();
+    for (index, mut syms) in by_section {
+        let end = file.section_by_index(index).map_or(0, |s| s.address() + s.size());
+        syms.sort_by_key(|s| s.0);
+        syms.dedup_by_key(|s| s.0);
+        for i in 0..syms.len() {
+            let (addr, size, ref name, code) = syms[i];
+            let size = if size > 0 { size } else { syms.get(i + 1).map_or(end, |n| n.0).saturating_sub(addr) };
+            out.push(Sym { name: name.clone(), size, code });
+        }
+    }
+    out
+}
+
+/// The Rust module of a mangled runtime symbol: `fiber` in
+/// `_RNvNtCs.._12dovy_runtime5fiber9hand_over`.
+fn rust_module(name: &str) -> Option<String> {
+    let at = name.find("12dovy_runtime")? + "12dovy_runtime".len();
+    let rest = &name[at..];
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let n: usize = digits.parse().ok()?;
+    rest.get(digits.len()..digits.len() + n).map(str::to_string)
+}
+
+/// `main` → `load` → `parse`: how `f` was reached, at most a few steps.
+fn chain(program: &Program, reach: &Reach, f: FuncId) -> String {
+    let mut path = vec![f];
+    let mut at = f;
+    while let Some(Some(p)) = reach.parent.get(&at) {
+        if path.contains(p) || path.len() > 64 {
+            break;
+        }
+        path.push(*p);
+        at = *p;
+    }
+    path.reverse();
+    let names: Vec<String> = path.iter().map(|g| format!("`{}`", program.functions[g.0 as usize].name)).collect();
+    if names.len() > 4 {
+        format!("{} → … → {}", names[..2].join(" → "), names[names.len() - 2..].join(" → "))
+    } else {
+        names.join(" → ")
+    }
+}
+
+fn kb(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    }
+}
+
+/// The report for the binary at `exe`, built from `program`; `packages`
+/// gives the package of each of the program's files (the standard
+/// library's file comes after them). Also the binary's size on disk.
+pub fn report(exe: &Path, program: &Program, program_name: &str, packages: &[String]) -> Result<(String, u64), String> {
+    let bytes = std::fs::read(exe).map_err(|e| format!("cannot read {}: {e}", exe.display()))?;
+    let file = object::File::parse(&*bytes).map_err(|e| format!("cannot read {}: {e}", exe.display()))?;
+    let syms = symbols(&file);
+    let reach = reach(program);
+
+    let mut funcs: HashMap<&str, FuncId> = HashMap::new();
+    for (i, f) in program.functions.iter().enumerate() {
+        funcs.insert(f.symbol.as_str(), FuncId(i as u32));
+    }
+    let components: HashMap<&str, &str> = COMPONENTS.iter().copied().collect();
+    // The first runtime function reached in each component, and from where.
+    let mut component_why: HashMap<&str, String> = HashMap::new();
+    let mut reached: Vec<(&&str, &FuncId)> = reach.runtime.iter().collect();
+    reached.sort_by_key(|(s, f)| (f.0, **s));
+    for (sym, f) in reached {
+        let c = components.get(*sym).copied().unwrap_or("lib");
+        component_why.entry(c).or_insert_with(|| format!("{} calls `{sym}`", chain(program, &reach, *f)));
+    }
+
+    let part_of = |raw: &str| -> Part {
+        let name = raw.strip_prefix('_').filter(|n| funcs.contains_key(n) || components.contains_key(n)).unwrap_or(raw);
+        if let Some(&f) = funcs.get(name) {
+            let func = &program.functions[f.0 as usize];
+            let file = func.loc.file as usize;
+            let part = match packages.get(file) {
+                Some(p) if p.is_empty() => format!("program `{program_name}`"),
+                Some(p) => format!("package `{p}`"),
+                None => "standard library".to_string(),
+            };
+            let why = reach.parent.get(&f).map(|_| chain(program, &reach, f));
+            return Part { name: part, why };
+        }
+        if let Some(c) = components.get(name) {
+            return Part { name: component_name(c).to_string(), why: None };
+        }
+        if let Some(m) = rust_module(name) {
+            let c = match m.as_str() {
+                "fiber" | "cycles" | "io" | "ffi" | "unwind" | "sys" => m.as_str(),
+                _ => "lib",
+            };
+            return Part { name: component_name(c).to_string(), why: None };
+        }
+        if name.contains("4core") || name.contains("5alloc") || name.starts_with("_ZN4core") {
+            return Part { name: "runtime: Rust core library".to_string(), why: None };
+        }
+        if name.starts_with("dovy_trace_table") || name.starts_with("dovy$") || name.starts_with("_dovy$") {
+            return Part { name: "program data (method tables, stack trace tables)".to_string(), why: None };
+        }
+        if name.starts_with("dovy_") || name.starts_with("_dovy_") {
+            return Part { name: "program entry".to_string(), why: None };
+        }
+        Part { name: "C library and startup".to_string(), why: None }
+    };
+
+    // By part: bytes, functions.
+    let mut parts: BTreeMap<String, (u64, usize)> = BTreeMap::new();
+    let mut largest: Vec<(u64, String, Part)> = Vec::new();
+    let (mut code, mut data) = (0u64, 0u64);
+    for s in &syms {
+        let p = part_of(&s.name);
+        let e = parts.entry(p.name.clone()).or_default();
+        e.0 += s.size;
+        if s.code {
+            e.1 += 1;
+            code += s.size;
+        } else {
+            data += s.size;
+        }
+        largest.push((s.size, display_name(program, &funcs, &s.name), p));
+    }
+    largest.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+
+    let on_disk = bytes.len() as u64;
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "Size of `{program_name}`: {} on disk, {} of code and {} of data (chapter 23.7)",
+        kb(on_disk),
+        kb(code),
+        kb(data)
+    );
+    let _ = writeln!(out, "\nBy part:");
+    let mut sorted: Vec<_> = parts.into_iter().collect();
+    sorted.sort_by(|a, b| b.1.0.cmp(&a.1.0));
+    let width = sorted.iter().map(|p| p.0.chars().count()).max().unwrap_or(0);
+    for (part, (size, n)) in &sorted {
+        let _ = write!(out, "  {part:width$}  {:>9}  {n:>4} functions", kb(*size));
+        // Several source modules can make one part (`lib`, `half`): the
+        // first of them reached says why.
+        let mut modules =
+            COMPONENTS.iter().map(|c| c.1).chain(["lib"]).filter(|c| component_name(c) == part).peekable();
+        if modules.peek().is_some() {
+            match modules.find_map(|c| component_why.get(c)) {
+                Some(why) => {
+                    let _ = write!(out, "  (reached: {why})");
+                }
+                None => {
+                    let _ = write!(out, "  (reached through other parts of the runtime)");
+                }
+            }
+        }
+        out.push('\n');
+    }
+    let _ = writeln!(out, "\nLargest symbols:");
+    for (size, shown, part) in largest.iter().take(20) {
+        let _ = write!(out, "  {:>9}  {shown}  [{}]", kb(*size), part.name);
+        if let Some(why) = &part.why {
+            let _ = write!(out, "  reached: {why}");
+        }
+        out.push('\n');
+    }
+    Ok((out, on_disk))
+}
+
+/// A symbol as a reader knows it: a Dovy function's name, a runtime
+/// function's own name, or a Rust path made readable.
+fn display_name(program: &Program, funcs: &HashMap<&str, FuncId>, raw: &str) -> String {
+    let name = raw.strip_prefix('_').filter(|n| funcs.contains_key(n)).unwrap_or(raw);
+    if let Some(f) = funcs.get(name) {
+        return format!("`{}`", program.functions[f.0 as usize].name);
+    }
+    if raw.starts_with("_R") || raw.starts_with("__R") || raw.starts_with("_ZN") || raw.starts_with("__ZN") {
+        return demangle(raw);
+    }
+    raw.trim_start_matches('_').to_string()
+}
+
+/// The identifiers of a Rust v0 or legacy symbol, joined with `::`:
+/// enough to read `dovy_runtime::fiber::hand_over`. Crate hashes
+/// (`Cs<hash>_`) and disambiguators (`s<n>_`) are skipped.
+fn demangle(raw: &str) -> String {
+    let b = raw.as_bytes();
+    let mut parts = Vec::new();
+    let mut i = raw.find(|c: char| c.is_ascii_digit()).unwrap_or(b.len());
+    // Before the first crate name, only hashes.
+    if let Some(cs) = raw.find("Cs") {
+        i = raw[cs..].find('_').map_or(i, |u| cs + u + 1);
+    }
+    while i < b.len() {
+        let c = b[i];
+        if raw[i..].starts_with("Cs") {
+            i = raw[i..].find('_').map_or(b.len(), |u| i + u + 1);
+            continue;
+        }
+        if c == b's' && i > 0 && b[i - 1].is_ascii_uppercase() {
+            i = raw[i..].find('_').map_or(b.len(), |u| i + u + 1);
+            continue;
+        }
+        if c.is_ascii_digit() {
+            let start = i;
+            while i < b.len() && b[i].is_ascii_digit() {
+                i += 1;
+            }
+            let n: usize = raw[start..i].parse().unwrap_or(0);
+            // `_` separates a length from an identifier that starts with a digit.
+            if i < b.len() && b[i] == b'_' && n > 0 {
+                i += 1;
+            }
+            if n > 0 && i + n <= b.len() {
+                parts.push(raw[i..i + n].to_string());
+                i += n;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    if parts.is_empty() { raw.to_string() } else { parts.join("::") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_runtime_modules_and_sizes() {
+        assert_eq!(rust_module("_RNvNtCshMjbrDevs4X_12dovy_runtime5fiber9hand_over").as_deref(), Some("fiber"));
+        assert_eq!(demangle("_RNvNtCshMjbrDevs4X_12dovy_runtime5fiber9hand_over"), "dovy_runtime::fiber::hand_over");
+        assert!(COMPONENTS.iter().any(|c| c.0 == "dovy_rt_print"));
+        assert_eq!(kb(1536), "1.5 KB");
+    }
+}

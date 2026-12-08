@@ -16,6 +16,7 @@
 
 pub mod lower;
 pub mod opt;
+pub mod reach;
 pub mod verify;
 
 use std::fmt;
@@ -431,8 +432,18 @@ impl MTy {
 /// How the bits of an operation are read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Num {
-    Int { bits: u8, signed: bool },
-    Float { bits: u8 },
+    Int {
+        bits: u8,
+        signed: bool,
+    },
+    Float {
+        bits: u8,
+    },
+    /// `f16`, or `bf16` when `brain`: held as 16 bits, and computed in
+    /// `f32` by [`opt::halves`] before any backend sees it (25.9).
+    Half {
+        brain: bool,
+    },
 }
 
 impl Num {
@@ -444,6 +455,7 @@ impl Num {
             Num::Int { .. } => MTy::I64,
             Num::Float { bits: 32 } => MTy::F32,
             Num::Float { .. } => MTy::F64,
+            Num::Half { .. } => MTy::I16,
         }
     }
 }
@@ -768,6 +780,17 @@ pub enum RuntimeFn {
     FmtF64,
     /// `(out: *String, v: f32)`
     FmtF32,
+    /// Show an `f16` (`bf16` for the second) by its shortest text.
+    FmtF16,
+    FmtBf16,
+    /// Widen a half to `f32`, exactly.
+    F16ToF32,
+    Bf16ToF32,
+    /// Round an `f32` to a half, to nearest even.
+    F32ToF16,
+    F32ToBf16,
+    F64ToF16,
+    F64ToBf16,
     /// `(out: *String, v: Bool)`
     FmtBool,
     /// `(out: *String, v: Char)`
@@ -884,6 +907,10 @@ pub enum RuntimeFn {
     /// (chapter 11.1). Backends read the runtime's flag inline and call
     /// the slow path only when it is set; it may run other fibers.
     Poll,
+    /// `()`: link the cycle collector, at the start of a program that has
+    /// a type that can be part of a cycle (chapter 23.7). Without this
+    /// call, which [`opt::components`] adds, the collector is left out.
+    UseCycles,
 }
 
 /// The bytes of a `shared class` instance's lock, before its fields.
@@ -912,6 +939,14 @@ impl RuntimeFn {
             RuntimeFn::CallbackFailed => "dovy_rt_callback_failed",
             RuntimeFn::FmtF64 => "dovy_rt_fmt_f64",
             RuntimeFn::FmtF32 => "dovy_rt_fmt_f32",
+            RuntimeFn::FmtF16 => "dovy_rt_fmt_f16",
+            RuntimeFn::FmtBf16 => "dovy_rt_fmt_bf16",
+            RuntimeFn::F16ToF32 => "dovy_rt_f16_to_f32",
+            RuntimeFn::Bf16ToF32 => "dovy_rt_bf16_to_f32",
+            RuntimeFn::F32ToF16 => "dovy_rt_f32_to_f16",
+            RuntimeFn::F32ToBf16 => "dovy_rt_f32_to_bf16",
+            RuntimeFn::F64ToF16 => "dovy_rt_f64_to_f16",
+            RuntimeFn::F64ToBf16 => "dovy_rt_f64_to_bf16",
             RuntimeFn::FmtBool => "dovy_rt_fmt_bool",
             RuntimeFn::FmtChar => "dovy_rt_fmt_char",
             RuntimeFn::StrEq => "dovy_rt_str_eq",
@@ -967,6 +1002,7 @@ impl RuntimeFn {
             RuntimeFn::CloseFailed => "dovy_rt_close_failed",
             RuntimeFn::Suppress => "dovy_rt_suppress",
             RuntimeFn::Poll => "dovy_rt_preempt_poll",
+            RuntimeFn::UseCycles => "dovy_rt_use_cycles",
         }
     }
 
@@ -987,6 +1023,10 @@ impl RuntimeFn {
             RuntimeFn::CallbackFailed => (&[Ptr], None),
             RuntimeFn::FmtF64 => (&[Ptr, F64], None),
             RuntimeFn::FmtF32 => (&[Ptr, F32], None),
+            RuntimeFn::FmtF16 | RuntimeFn::FmtBf16 => (&[Ptr, I16], None),
+            RuntimeFn::F16ToF32 | RuntimeFn::Bf16ToF32 => (&[I16], Some(F32)),
+            RuntimeFn::F32ToF16 | RuntimeFn::F32ToBf16 => (&[F32], Some(I16)),
+            RuntimeFn::F64ToF16 | RuntimeFn::F64ToBf16 => (&[F64], Some(I16)),
             RuntimeFn::FmtBool => (&[Ptr, I8], None),
             RuntimeFn::FmtChar => (&[Ptr, I32], None),
             RuntimeFn::StrEq => (&[Ptr, Ptr], Some(I8)),
@@ -1012,7 +1052,7 @@ impl RuntimeFn {
             RuntimeFn::Suppress => (&[Ptr, Ptr], None),
             RuntimeFn::TaskFailure => (&[Ptr], Some(Ptr)),
             RuntimeFn::FailureText => (&[Ptr, I32, Ptr], None),
-            RuntimeFn::CheckCancelled | RuntimeFn::Poll => (&[], None),
+            RuntimeFn::CheckCancelled | RuntimeFn::Poll | RuntimeFn::UseCycles => (&[], None),
             RuntimeFn::TaskCancel => (&[Ptr, Ptr], None),
             RuntimeFn::TimeoutArm => (&[I64], Some(I64)),
             RuntimeFn::TimeoutDisarm => (&[I64], None),

@@ -1672,7 +1672,16 @@ impl<'a> Prover<'a> {
             R::Suppress => self.release(st, vals[1], false, pos)?,
             R::WeakRetain => self.retain(st, vals[0], true, pos)?,
             R::WeakRelease => self.release(st, vals[0], true, pos)?,
-            R::Concat | R::FmtI64 | R::FmtU64 | R::FmtHex | R::FmtF64 | R::FmtF32 | R::FmtBool | R::FmtChar => {
+            R::Concat
+            | R::FmtI64
+            | R::FmtU64
+            | R::FmtHex
+            | R::FmtF64
+            | R::FmtF32
+            | R::FmtF16
+            | R::FmtBf16
+            | R::FmtBool
+            | R::FmtChar => {
                 string_out(self, st, vals[0]);
             }
             R::FailureText => string_out(self, st, vals[2]),

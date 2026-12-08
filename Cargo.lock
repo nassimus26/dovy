@@ -638,9 +638,11 @@ dependencies = [
  "dovy_codegen_cranelift",
  "dovy_codegen_llvm",
  "dovy_hir",
+ "dovy_interp",
  "dovy_mir",
  "dovy_pkg",
  "dovy_syntax",
+ "object",
  "serde_json",
  "tempfile",
  "toml",
@@ -686,6 +688,15 @@ dependencies = [
 name = "dovy_hir"
 version = "0.0.1"
 dependencies = [
+ "dovy_syntax",
+]
+
+[[package]]
+name = "dovy_interp"
+version = "0.0.1"
+dependencies = [
+ "dovy_hir",
+ "dovy_mir",
  "dovy_syntax",
 ]
 
