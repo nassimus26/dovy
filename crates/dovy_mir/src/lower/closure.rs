@@ -253,6 +253,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             // A lambda is compiled as its function is.
             optimize: l.hir.has_builtin(hir::Annotated::Func(owner), "Optimize"),
             inline: crate::Inline::Default,
+            hot: false,
         };
         let mut f = FnLower {
             l,

@@ -34,6 +34,7 @@ mod asm;
 mod dwarf;
 mod explain;
 mod profile;
+mod residue;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;

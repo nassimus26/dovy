@@ -872,7 +872,10 @@ fn c_libraries_on_windows() {
                 "cmake_minimum_required(VERSION 3.10)\nproject(adder C)\nadd_library(adder adder.c)\ninstall(TARGETS adder ARCHIVE DESTINATION lib)\ninstall(FILES adder.h DESTINATION include)\n",
             ),
             ("adder/adder.h", "int adder_add(int a, int b);\n"),
-            ("adder/adder.c", "#include \"adder.h\"\nint adder_add(int a, int b) { return a + b + (int)sizeof(long); }\n"),
+            (
+                "adder/adder.c",
+                "#include \"adder.h\"\nint adder_add(int a, int b) { return a + b + (int)sizeof(long); }\n",
+            ),
             (
                 "app/src/main.dovy",
                 "import c \"adder.h\"\n\nfun main() {\n    unsafe {\n        print(adder.adder_add(1, 2))\n    }\n}\n",

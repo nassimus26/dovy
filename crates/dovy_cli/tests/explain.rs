@@ -137,3 +137,80 @@ fun main() {
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const LOOPS: &str = "class Point(pub let x: Int, pub let y: Int)
+
+@Hot
+fun pick(xs: List<Int>, at: List<Int>): Int {
+    var t = 0
+    for i in at {
+        t += xs[i]
+    }
+    return t
+}
+
+@NoInline
+fun points(xs: List<Int>): List<Point> {
+    var out: List<Point> = []
+    for x in xs {
+        out.add(Point(x, x))
+    }
+    return out
+}
+
+fun names(xs: List<Int>): Int {
+    var n = 0
+    for x in xs {
+        let s = \"n${x}\"
+        if s == \"n2\" { n += 1 }
+    }
+    return n
+}
+
+fun main() {
+    print(pick([1, 2, 3], [0, 2]))
+    print(points([1, 2, 3]).count)
+    print(names([1, 2, 3, 4]))
+}
+";
+
+/// Chapter 27.4: the report lists the checks, counts and allocations the
+/// optimizer left in loops, and `@Hot` makes those of its function
+/// `perf-hot-loop` warnings.
+#[test]
+fn report_lists_what_loops_keep_and_hot_functions_warn() {
+    if dovy_codegen_llvm::find_clang().is_err() {
+        eprintln!("skipped: release builds need clang 15 or later");
+        return;
+    }
+    let dir = scratch("loops");
+    std::fs::write(dir.join("loops.dovy"), LOOPS).unwrap();
+    let out = dovy(&dir, &["build", "--release", "--explain", "loops.dovy"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let report = std::fs::read_to_string(dir.join("release/loops.explain.txt")).unwrap();
+    assert!(report.contains("Left in loops: "), "{report}");
+    for line in [
+        "loops.dovy:7  in pick\n",
+        "    left in a loop: index check (in `List.get<Int>`)\n",
+        "    left in a loop: overflow check\n",
+        "    left in a loop: allocation\n",
+        "    left in a loop: list growth, which may allocate (in `List.add<Point>`)\n",
+        "    left in a loop: release\n",
+        "    left in a loop: a new string\n",
+    ] {
+        assert!(report.contains(line), "{line}\n{report}");
+    }
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("warning: index check (in `List.get<Int>`) left in a loop, and `pick` is `@Hot` [perf-hot-loop]\n  --> loops.dovy:7\n"),
+        "{err}"
+    );
+    // Only the `@Hot` function warns.
+    assert_eq!(err.matches("[perf-hot-loop]").count(), 2, "{err}");
+    let run = Command::new(dir.join("release/loops")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "4\n3\n1\n");
+    // A dev build has no optimizer to report on, and does not warn.
+    let out = dovy(&dir, &["build", "loops.dovy"]);
+    assert!(out.status.success() && !String::from_utf8_lossy(&out.stderr).contains("perf-hot-loop"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

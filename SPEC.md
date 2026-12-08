@@ -132,7 +132,7 @@ Reference counting, bounds checks and overflow checks would cost speed if they r
 ## Out of scope for 1.0
 
 - Tensor shapes in types ([14.8](spec/14-numerics-and-ai.md#148-shapes-in-types-research)). Shapes are checked at run time, and at compile time where they are constants.
-- Full C++ interop. A practical subset comes in 1.0 (Phase 5).
+- Full C++ interop. A practical subset comes in 1.0 (Phase 6).
 - Implicit runtime reflection. Compile-time reflection replaces it, and a type is inspectable at run time only when it opts in with `@Derive(Reflect)` ([13.5](spec/13-annotations-and-comptime.md#135-reflection)).
 - User-defined operator symbols and syntax macros.
 - A compiler written in Dovy.

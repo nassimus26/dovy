@@ -120,7 +120,7 @@ Dovy ships a plugin for the IntelliJ platform, so Android Studio and IntelliJ ID
 
 The Gradle plugin, `dev.dovy.android`, makes a Dovy package one module of an Android app. It runs `dovy build --target android-arm64` (and the other Android ABIs the app lists), puts the native libraries into the APK or AAB, and adds the generated Kotlin interface of [23.1](23-targets-and-execution.md) to the module's sources, so Kotlin code calls Dovy functions directly. `./gradlew assembleDebug` and the Run button of Android Studio build the Dovy code with the rest of the app, and the debugger steps from Kotlin into Dovy.
 
-- Status: not yet implemented. The plugin is Phase 2 step 10 of the [roadmap](roadmap.md), after the language server; the Gradle plugin and Android builds come with the mobile library targets of Phase 5.
+- Status: not yet implemented. The plugin is Phase 2 step 10 of the [roadmap](roadmap.md), after the language server; the Gradle plugin and Android builds come with the mobile library targets of Phase 6.
 
 ## 18.6 Documentation
 

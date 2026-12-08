@@ -56,11 +56,20 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
     let name = options.module_name.as_str();
     let clang = find_clang()?;
     let dir = scratch_dir(name)?;
+    let clean: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
     let result = (|| {
         let ll = dir.join("module.ll");
         let s = dir.join("module.s");
         let with_table = dir.join("final.s");
         let obj = dir.join("module.o");
+        // The profile names a module's internal functions after its source
+        // file: the module's own name, not the scratch directory's, keeps
+        // them matching between the recording build and the one using it.
+        let source = match &options.part {
+            Some(p) => format!("{clean}.{}", p.index),
+            None => clean.clone(),
+        };
+        let ir = format!("source_filename = \"{source}\"\n{ir}");
         std::fs::write(&ll, ir).map_err(|e| Error(format!("cannot write {}: {e}", ll.display())))?;
         let target = super::llvm_triple(triple);
         let record = dir.join("remarks.yaml");
@@ -80,13 +89,42 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
                 .arg("-fsave-optimization-record=yaml")
                 .arg(format!("-foptimization-record-file={}", record.display()));
         }
-        let warnings = run(optimize.arg(&ll).arg("-o").arg(&s))?;
+        // What the optimizer leaves in loops (chapter 27.4) is read from
+        // the optimized IR: the module is optimized to IR, then compiled
+        // with the optimizer off, which gives the same code as one step.
+        let hot = release && program.functions.iter().any(|f| f.hot);
+        let profiled = release && matches!(options.profile, dovy_codegen::Profile::Use(_));
+        let analyze = options.explain.is_some() || hot || profiled;
+        let optimized = dir.join("optimized.ll");
+        let warnings = if analyze {
+            let w = run(optimize.arg("-emit-llvm").arg(&ll).arg("-o").arg(&optimized))?;
+            run(Command::new(&clang)
+                .args(["-target", &target, "-x", "ir", "-S", if release { "-O3" } else { "-O1" }])
+                .args(["-Xclang", "-disable-llvm-passes"])
+                .arg(&optimized)
+                .arg("-o")
+                .arg(&s))?;
+            w
+        } else {
+            run(optimize.arg(&ll).arg("-o").arg(&s))?
+        };
         if matches!(options.profile, dovy_codegen::Profile::Use(_)) {
             stale_profile_warning(&warnings);
         }
+        let residues = if analyze {
+            let text = std::fs::read_to_string(&optimized)
+                .map_err(|e| Error(format!("cannot read {}: {e}", optimized.display())))?;
+            let own = |f: &str| program.files.iter().any(|p| p.path == f && p.display != "<prelude>");
+            super::residue::find(&text, &own)
+        } else {
+            Vec::new()
+        };
+        if release {
+            super::explain::hot_loop_warnings(program, &residues);
+        }
         if let Some(path) = &options.explain {
             let yaml = std::fs::read_to_string(&record).unwrap_or_default();
-            let report = super::explain::report(program, &yaml, name);
+            let report = super::explain::report(program, &yaml, &residues, name);
             std::fs::write(path, report).map_err(|e| Error(format!("cannot write {}: {e}", path.display())))?;
         }
         let text = std::fs::read_to_string(&s).map_err(|e| Error(format!("cannot read {}: {e}", s.display())))?;
