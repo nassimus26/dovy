@@ -50,6 +50,8 @@ The targets apply on every tier-1 native target. On WebAssembly the scalar, nume
 - **Post-link layout.** `--layout-opt` reorders functions and blocks of the final binary using the profile.
 - **CPU selection.** `--cpu native`, named baselines such as `x86-64-v3` and `armv9`, and `@MultiVersion` for functions that choose their instruction set at startup.
 
+**Status:** release builds compile with LLVM at full optimization within each program, with stack traces identical to dev builds ([21.8](21-implementation.md#the-backend-interface)). Whole-program optimization across bound C libraries, PGO, post-link layout and CPU selection come later in Phase 2, step 1.
+
 ## 27.4 Checks that cost nothing in hot loops
 
 Safety is not traded for speed. The compiler removes the cost instead, and reports what it could not remove.

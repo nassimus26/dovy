@@ -46,6 +46,9 @@ pub struct Unit {
     /// A C library, `[lib] type = "c"` (chapter 15.2): built from
     /// `src/lib.dovy`, with no `fun main`.
     pub library: bool,
+    /// `[profile.dev] deps = "release"`: dev builds compile dependencies
+    /// and the standard library with LLVM (chapter 21.8).
+    pub release_deps: bool,
 }
 
 impl File {
@@ -191,6 +194,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             root: None,
             c_libs: Default::default(),
             library: false,
+            release_deps: false,
         };
         crate::cimport::add_bindings(&mut unit)?;
         return Ok(unit);
@@ -249,6 +253,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         root: Some(root),
         c_libs,
         library,
+        release_deps: graph.packages[0].manifest.release_deps,
     };
     crate::cimport::add_bindings(&mut unit)?;
     Ok(unit)

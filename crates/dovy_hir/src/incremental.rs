@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Incremental checking (chapter 21.3): the queries `parse(file)`,
-//! `items` and `check(fn)`, with the dependencies each one read recorded
-//! and early cut-off.
+//! `items`, `check(fn)`, `effects(fn)` and `lockOrder(program)`, with the
+//! dependencies each one read recorded and early cut-off. The last two
+//! are in [`crate::effects`].
 //!
 //! - `parse(file)` is cached by the file's text.
 //! - `items` (the first pass) always runs: it reads only headers and is
@@ -21,14 +22,14 @@
 //! In debug builds, a test edits the conformance programs at random and
 //! compares every incremental result with a check from scratch.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::{NodeOrToken, Parse, SyntaxNode, TextRange, TextSize, WalkEvent};
 
 use crate::collect::Source;
-use crate::{Body, Diagnostic, FuncId, Hir, PRELUDE, Ty, TyTable};
+use crate::{Body, Diagnostic, FuncId, Hir, PRELUDE, Ty, TyTable, effects};
 
 /// What checking one function produced, and what it read to produce it.
 #[derive(Debug, Clone)]
@@ -59,6 +60,15 @@ pub(crate) struct Incr {
     pub inferred: Vec<bool>,
     /// The types with a field whose type the constructor infers.
     pub inferred_fields: Vec<usize>,
+    /// The bodies taken from the previous check.
+    pub reused: HashSet<FuncId>,
+    /// `effects(fn)` and the walk of each body, from the previous check
+    /// and for the next.
+    pub prior_effects: HashMap<FuncId, effects::Collected>,
+    pub effects: HashMap<FuncId, effects::Collected>,
+    /// `lockOrder(program)`, from the previous check and for the next.
+    pub prior_solved: Option<effects::Solved>,
+    pub solved: Option<effects::Solved>,
     pub stats: Stats,
 }
 
@@ -73,6 +83,12 @@ pub struct Stats {
     pub reused: usize,
     /// Whether the items changed, so that no body could be reused.
     pub items_changed: bool,
+    /// Bodies whose effects were collected again (`effects(fn)`).
+    pub effects: usize,
+    /// Whether the lock facts were solved again (`lockOrder(program)`).
+    pub lock_order_solved: bool,
+    /// Bodies walked again for lock-order edges and parking under a lock.
+    pub walked: usize,
 }
 
 /// A package checked again and again as its files change, doing only the
@@ -84,6 +100,8 @@ pub struct Session {
     tys: TyTable,
     items: Option<u64>,
     cache: HashMap<FuncId, Cached>,
+    effects: HashMap<FuncId, effects::Collected>,
+    solved: Option<effects::Solved>,
     stats: Stats,
     /// The package of each file (chapter 12.1); the root's when missing.
     packages: Vec<String>,
@@ -143,9 +161,17 @@ impl Session {
         stats.items_changed = self.items != Some(items);
         if stats.items_changed {
             self.cache.clear();
+            self.effects.clear();
+            self.solved = None;
         }
         self.items = Some(items);
-        let incr = Incr { enabled: true, prior: std::mem::take(&mut self.cache), ..Incr::default() };
+        let incr = Incr {
+            enabled: true,
+            prior: std::mem::take(&mut self.cache),
+            prior_effects: std::mem::take(&mut self.effects),
+            prior_solved: self.solved.take(),
+            ..Incr::default()
+        };
         let tys = std::mem::take(&mut self.tys);
         let pkgs = self.package_list(files.len());
         let layout = crate::Layout {
@@ -158,8 +184,13 @@ impl Session {
         let (hir, diags, incr) = crate::check_parses(&all, &layout, tys, incr);
         self.tys = hir.tys.clone();
         self.cache = incr.produced;
+        self.effects = incr.effects;
+        self.solved = incr.solved;
         stats.checked = incr.stats.checked;
         stats.reused = incr.stats.reused;
+        stats.effects = incr.stats.effects;
+        stats.lock_order_solved = incr.stats.lock_order_solved;
+        stats.walked = incr.stats.walked;
         self.stats = stats;
         (hir, diags)
     }
@@ -284,10 +315,7 @@ pub(crate) fn shift(body: &mut Body, diags: &mut [Diagnostic], delta: i64) {
     if delta == 0 {
         return;
     }
-    let mv = |r: TextRange| {
-        let at = |x: TextSize| TextSize::from((u32::from(x) as i64 + delta) as u32);
-        TextRange::new(at(r.start()), at(r.end()))
-    };
+    let mv = |r: TextRange| move_range(r, delta);
     for e in &mut body.exprs {
         e.span.range = mv(e.span.range);
     }
@@ -297,6 +325,12 @@ pub(crate) fn shift(body: &mut Body, diags: &mut [Diagnostic], delta: i64) {
     for d in diags {
         d.range = mv(d.range);
     }
+}
+
+/// `r` moved by `delta` bytes.
+pub(crate) fn move_range(r: TextRange, delta: i64) -> TextRange {
+    let at = |x: TextSize| TextSize::from((u32::from(x) as i64 + delta) as u32);
+    TextRange::new(at(r.start()), at(r.end()))
 }
 
 /// Whether every position the body and its diagnostics name lies in its

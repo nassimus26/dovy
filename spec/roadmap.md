@@ -43,7 +43,7 @@ Status of `main` on 2026-12-08, read from the compiler's code, its conformance t
 
 **How the percentages are weighted.** Each phase counts in proportion to its estimate above, taken at the middle of its range (Phase 0: 1 month, Phase 1: 12, Phase 2: 8.5, Phase 3: 7.5, Phase 4: 29, Phase 5: 19; 77 months in all). Inside a phase, each step carries the weight shown, which is its share of the phase's effort. A step counts only when it is done: work in progress counts as 0 until it is on `main` with its conformance tests passing, so the figures never run ahead of the code.
 
-**Overall: about 14%** (11.1 of 77 months of estimated work).
+**Overall: about 16%** (12.3 of 77 months of estimated work).
 
 ### Phase 0. Foundation: 100%
 
@@ -54,7 +54,7 @@ Status of `main` on 2026-12-08, read from the compiler's code, its conformance t
 | ✅ | Lexer and parser for the whole grammar; every example in the specification parses | 30% |
 | ✅ | "Hello world" through Cranelift on every native target | 20% |
 
-### Phase 1. Core language: 84%
+### Phase 1. Core language: 94%
 
 | | Step | Weight |
 |---|---|---|
@@ -66,15 +66,15 @@ Status of `main` on 2026-12-08, read from the compiler's code, its conformance t
 | ✅ | 6. Packages, imports, the manifest, `dovy test`, `dovy fmt` | 10% |
 | ✅ | 7. Annotations, compile-time evaluation and reflection; `@Derive`, `@Data`, `@Builder` | 10% |
 | 🔄 | 8. C interop; `@Foreign` functions, `Ptr<T>`, `c.Str`, C calls on the carrier's stack, `import c`, system libraries, C callbacks, C function pointers, `@Export`, C libraries with their header, calls from C threads, structs by value (`@Layout(C)`), C enums with enum backing values, variadic C functions, inline C functions through shims, and C libraries from Git, archives, vcpkg and Conan are done; C libraries for other targets and on Windows wait for the bundled toolchain | 6% |
-| 🔄 | 9. The rest of the core language, with the checks of the 2026-12-07 design audit. Done: the MIR verifier, the lock proofs of 11.6, guaranteed preemption and work stealing; lambdas, closures, function types and the List operations taking lambdas; extensions; tuples with destructuring; class inheritance; `inout`; lazy and variadic parameters; `main` with arguments and a result; `lazy let`; `some` types; type tests and casts; range patterns with open ends and constants; scripts, files without `main` run with `dovy run` (18.7); `dyn`, apart from operators and method calls on it; list patterns with `...rest`. Left: method calls and operators on `dyn`, the query graph of 21.3 | 10% |
+| ✅ | 9. The rest of the core language, with the checks of the 2026-12-07 design audit. Done: the MIR verifier, the lock proofs of 11.6, guaranteed preemption and work stealing; lambdas, closures, function types and the List operations taking lambdas; extensions; tuples with destructuring; class inheritance; `inout`; lazy and variadic parameters; `main` with arguments and a result; `lazy let`; `some` types; type tests and casts; range patterns with open ends and constants; scripts, files without `main` run with `dovy run` (18.7); `dyn`, with method calls and operators on it; list patterns with `...rest`; the query graph of 21.3 for the front end: `parse`, `items`, `check`, `effects` and `lockOrder`, each with early cut-off and checked against checks from scratch after random edits | 10% |
 
 ### Phase 2. Services: 0%
 
 | | Step | Weight |
 |---|---|---|
-| ⬜ | 1. LLVM backend behind the shared backend interface; release builds, with the runtime split into components linked only when used and `--size-report` (23.7); mixed dev builds; differential testing; PGO and `--explain` | 20% |
+| 🔄 | 1. LLVM backend behind the shared backend interface; release builds, with the runtime split into components linked only when used and `--size-report` (23.7); mixed dev builds; differential testing; PGO and `--explain`; the queries `mir(instance)` and `object(instance)` of 21.3, and `items` split into `signature`, `resolve` and `layout` per item so a header edit re-checks only its readers. Done: the backend interface with Cranelift behind it; LLVM release builds running the whole conformance suite with the same output and stack traces as dev builds, inlined functions included; one calling convention for both backends, with failures returned instead of unwound; mixed dev builds with `@Optimize` and `[profile.dev] deps = "release"`, the suite passing with the standard library compiled by LLVM | 20% |
 | ⬜ | 2. `Simd<T, N>`, with `f16` and `bf16` lanes and the half-precision types, and the benchmark suite with its gates; the first published comparison, one application written in Python, Rust and Dovy | 10% |
-| ⬜ | 3. Native standard library core: Unicode, regex, numbers, date and time, I/O, networking; durable files, views of bytes, `SeqLock` and memory budgets (17.10) | 15% |
+| ⬜ | 3. Native standard library core: Unicode, regex, numbers, date and time, I/O, networking; durable files, views of bytes, `SeqLock` and memory budgets (17.10); the full collection set of 28.3 (recency, enum, identity and weak maps, `BiMap`, `MultiSet`, `Table`, ranges, tries, sketches, sorted navigation) | 15% |
 | ⬜ | 4. TLS; HTTP/1.1, HTTP/2, then HTTP/3 | 12% |
 | ⬜ | 5. Data formats, validation, configuration, dependency injection with profiles, conditions, scopes and lifecycle (24.4) | 8% |
 | ⬜ | 6. Controllers, typed clients, checked SQL, migrations, repositories, with queries derived from method names and object mapping with relations checked at compile time (24.6) | 12% |
@@ -135,7 +135,7 @@ Each step ends with conformance tests that run in both build modes once the seco
 
 1. The backend interface of [21.8](21-implementation.md#the-backend-interface), with Cranelift moved behind it; the LLVM backend and release builds; mixed dev builds, with dependencies and hot functions compiled by LLVM; differential testing against Cranelift and the reference MIR interpreter; PGO and the `--explain` report.
 2. `Simd<T, N>`, with the half-precision types `f16` and `bf16` (25.9), and the benchmark suite with its gates, running on every merge from here on. Its first public result is one application written in Python, Rust and Dovy, compared on speed, memory, startup, build time and length of code, with every number reproducible from the repository.
-3. Native standard library core: Unicode, regex, numbers, date and time, I/O, networking; durable files, views of bytes, `SeqLock` and memory budgets (17.10, 28.4).
+3. Native standard library core: Unicode, regex, numbers, date and time, I/O, networking; durable files, views of bytes, `SeqLock` and memory budgets (17.10, 28.4); the full collection set of 28.3.
 4. TLS over the audited cryptography library; HTTP/1.1 and HTTP/2, then HTTP/3.
 5. Data formats, validation, configuration, dependency injection.
 6. Controllers, typed clients, checked SQL, migrations, repositories, with queries derived from method names and object mapping with relations checked at compile time (24.6).

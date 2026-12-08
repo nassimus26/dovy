@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! How the platform's C convention passes a `@Layout(C)` value, which C
-//! takes and gives by value (chapters 15.2 and 25.8). Cranelift passes
+//! takes and gives by value (chapters 15.2 and 25.8). Every backend passes
 //! scalars; this module says which scalars a struct becomes, from the
-//! offsets and types of its fields:
+//! offsets and types of its fields, so that the backends agree:
 //!
 //! - x86-64 System V (Linux, macOS on Intel): up to 16 bytes in one or two
 //!   registers, each eight bytes in a general or a vector register as its
@@ -19,11 +19,13 @@
 //! - x86-64 Windows: a struct of 1, 2, 4 or 8 bytes as an integer; any
 //!   other by a pointer to a copy.
 
-use cranelift_codegen::ir::{Type, types};
 use dovy_mir::{MTy, Program};
 
+/// A scalar of a plan: `I8` to `I64`, `F32` or `F64`.
+pub type Type = MTy;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Arch {
+pub enum Arch {
     SysV64,
     Win64,
     Aapcs64 { apple: bool },
@@ -31,7 +33,7 @@ pub(crate) enum Arch {
 
 /// How one parameter is passed.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Pass {
+pub enum Pass {
     /// A scalar, as itself.
     Scalar,
     /// A struct as scalars: each read from its offset as its type. The
@@ -49,7 +51,7 @@ pub(crate) enum Pass {
 
 /// How the result comes back.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Ret {
+pub enum Ret {
     None,
     Scalar,
     Parts(Vec<(u32, Type)>),
@@ -60,7 +62,7 @@ pub(crate) enum Ret {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Plan {
+pub struct Plan {
     pub params: Vec<Pass>,
     pub ret: Ret,
 }
@@ -74,12 +76,8 @@ impl Plan {
 
 fn cl(t: MTy) -> Type {
     match t {
-        MTy::I8 => types::I8,
-        MTy::I16 => types::I16,
-        MTy::I32 => types::I32,
-        MTy::F32 => types::F32,
-        MTy::F64 => types::F64,
-        MTy::I64 | MTy::Ptr | MTy::Agg(_) => types::I64,
+        MTy::Ptr | MTy::Agg(_) => MTy::I64,
+        t => t,
     }
 }
 
@@ -102,7 +100,7 @@ fn shape(program: &Program, t: MTy) -> Option<Shape<'_>> {
 
 /// The plan of a C signature on `arch`. Fails only for a case this
 /// backend does not pass yet.
-pub(crate) fn plan(arch: Arch, program: &Program, params: &[MTy], ret: Option<MTy>) -> Result<Plan, String> {
+pub fn plan(arch: Arch, program: &Program, params: &[MTy], ret: Option<MTy>) -> Result<Plan, String> {
     // A C enum is passed as its integer: classify that, then say so.
     let as_int = |t: MTy| match t {
         MTy::Agg(l) => program.c_enums.get(&l).map_or(t, |(m, _)| *m),
@@ -146,9 +144,9 @@ fn sysv_parts(s: &Shape<'_>) -> Option<Vec<(u32, Type)>> {
         }
         let ty = if inside.iter().all(|(_, t)| is_float(*t)) {
             let end = inside.iter().map(|(off, t)| off + size(*t)).max().unwrap_or(lo);
-            if end - lo <= 4 { types::F32 } else { types::F64 }
+            if end - lo <= 4 { MTy::F32 } else { MTy::F64 }
         } else {
-            types::I64
+            MTy::I64
         };
         parts.push((lo, ty));
     }
@@ -192,7 +190,7 @@ fn sysv(program: &Program, params: &[MTy], ret: Option<MTy>) -> Plan {
             out.push(stack);
             continue;
         };
-        let need_sse = parts.iter().filter(|(_, t)| t.is_float()).count() as u32;
+        let need_sse = parts.iter().filter(|(_, t)| is_float(*t)).count() as u32;
         let need_int = parts.len() as u32 - need_sse;
         if need_int <= ints && need_sse <= sses {
             ints -= need_int;
@@ -209,10 +207,10 @@ fn sysv(program: &Program, params: &[MTy], ret: Option<MTy>) -> Plan {
 
 fn win64_int(s: &Shape<'_>) -> Option<Type> {
     match s.size {
-        1 => Some(types::I8),
-        2 => Some(types::I16),
-        4 => Some(types::I32),
-        8 => Some(types::I64),
+        1 => Some(MTy::I8),
+        2 => Some(MTy::I16),
+        4 => Some(MTy::I32),
+        8 => Some(MTy::I64),
         _ => None,
     }
 }
@@ -261,8 +259,8 @@ fn aapcs(program: &Program, params: &[MTy], ret: Option<MTy>, apple: bool) -> Re
         Some(t) => match shape(program, t) {
             None => Ret::Scalar,
             Some(s) => match hfa(&s) {
-                Some((ty, n)) => Ret::Parts((0..n).map(|i| (i * ty.bytes(), ty)).collect()),
-                None if s.size <= 16 => Ret::Parts((0..s.size.div_ceil(8)).map(|i| (i * 8, types::I64)).collect()),
+                Some((ty, n)) => Ret::Parts((0..n).map(|i| (i * size(ty), ty)).collect()),
+                None if s.size <= 16 => Ret::Parts((0..s.size.div_ceil(8)).map(|i| (i * 8, MTy::I64)).collect()),
                 None => Ret::Sret,
             },
         },
@@ -281,13 +279,13 @@ fn aapcs(program: &Program, params: &[MTy], ret: Option<MTy>, apple: bool) -> Re
             continue;
         };
         if let Some((ty, n)) = hfa(&s) {
-            let parts: Vec<(u32, Type)> = (0..n).map(|i| (i * ty.bytes(), ty)).collect();
+            let parts: Vec<(u32, Type)> = (0..n).map(|i| (i * size(ty), ty)).collect();
             if v + n <= 8 {
                 v += n;
                 out.push(Pass::Parts { skip: Vec::new(), parts });
-            } else if ty == types::F64 || apple {
+            } else if ty == MTy::F64 || apple {
                 // On the stack, and no vector register is used after it.
-                let skip = vec![types::F64; 8u32.saturating_sub(v) as usize];
+                let skip = vec![MTy::F64; 8u32.saturating_sub(v) as usize];
                 v = 8;
                 out.push(Pass::Parts { skip, parts });
             } else {
@@ -301,7 +299,7 @@ fn aapcs(program: &Program, params: &[MTy], ret: Option<MTy>, apple: bool) -> Re
             continue;
         }
         let n = s.size.div_ceil(8);
-        let parts: Vec<(u32, Type)> = (0..n).map(|i| (i * 8, types::I64)).collect();
+        let parts: Vec<(u32, Type)> = (0..n).map(|i| (i * 8, MTy::I64)).collect();
         // A struct starts at an even register only when a field is
         // naturally aligned to 16, which no field of a C struct here is:
         // `@Align`, like C's `aligned` attribute, does not count.
@@ -309,7 +307,7 @@ fn aapcs(program: &Program, params: &[MTy], ret: Option<MTy>, apple: bool) -> Re
         if x + n <= 8 {
             x += n;
         } else {
-            skip.extend(std::iter::repeat_n(types::I64, 8u32.saturating_sub(x) as usize));
+            skip.extend(std::iter::repeat_n(MTy::I64, 8u32.saturating_sub(x) as usize));
             x = 8;
         }
         out.push(Pass::Parts { skip, parts });
@@ -353,10 +351,10 @@ mod tests {
             (12, 4, vec![(0, MTy::F32), (4, MTy::F32), (8, MTy::F32)]),
         ]);
         let made = super::plan(Arch::SysV64, &p, &[agg(&p, 0), agg(&p, 1), agg(&p, 2)], Some(agg(&p, 3))).unwrap();
-        assert_eq!(made.params[0], Pass::Parts { skip: vec![], parts: vec![(0, types::F64), (8, types::I64)] });
-        assert_eq!(made.params[1], Pass::Parts { skip: vec![], parts: vec![(0, types::F64)] });
+        assert_eq!(made.params[0], Pass::Parts { skip: vec![], parts: vec![(0, MTy::F64), (8, MTy::I64)] });
+        assert_eq!(made.params[1], Pass::Parts { skip: vec![], parts: vec![(0, MTy::F64)] });
         assert_eq!(made.params[2], Pass::Stack(24));
-        assert_eq!(made.ret, Ret::Parts(vec![(0, types::F64), (8, types::F32)]));
+        assert_eq!(made.ret, Ret::Parts(vec![(0, MTy::F64), (8, MTy::F32)]));
     }
 
     #[test]
@@ -377,23 +375,20 @@ mod tests {
         let made =
             super::plan(Arch::Aapcs64 { apple: true }, &p, &[agg(&p, 0), agg(&p, 1), agg(&p, 2)], Some(agg(&p, 2)))
                 .unwrap();
-        assert_eq!(made.params[0], Pass::Parts { skip: vec![], parts: (0..4).map(|i| (i * 4, types::F32)).collect() });
-        assert_eq!(made.params[1], Pass::Parts { skip: vec![], parts: vec![(0, types::I64), (8, types::I64)] });
+        assert_eq!(made.params[0], Pass::Parts { skip: vec![], parts: (0..4).map(|i| (i * 4, MTy::F32)).collect() });
+        assert_eq!(made.params[1], Pass::Parts { skip: vec![], parts: vec![(0, MTy::I64), (8, MTy::I64)] });
         assert_eq!(made.params[2], Pass::Ref);
         assert_eq!(made.ret, Ret::Sret);
         let seven = vec![MTy::I64; 7];
         let made = super::plan(Arch::Aapcs64 { apple: false }, &p, &[seven, vec![agg(&p, 1)]].concat(), None).unwrap();
-        assert_eq!(
-            made.params[7],
-            Pass::Parts { skip: vec![types::I64], parts: vec![(0, types::I64), (8, types::I64)] }
-        );
+        assert_eq!(made.params[7], Pass::Parts { skip: vec![MTy::I64], parts: vec![(0, MTy::I64), (8, MTy::I64)] });
     }
 
     #[test]
     fn win64_passes_small_structs_as_integers() {
         let p = program(&[(8, 4, vec![(0, MTy::I32), (4, MTy::I32)]), (12, 4, vec![])]);
         let made = super::plan(Arch::Win64, &p, &[agg(&p, 0), agg(&p, 1)], Some(agg(&p, 1))).unwrap();
-        assert_eq!(made.params[0], Pass::Parts { skip: vec![], parts: vec![(0, types::I64)] });
+        assert_eq!(made.params[0], Pass::Parts { skip: vec![], parts: vec![(0, MTy::I64)] });
         assert_eq!(made.params[1], Pass::Ref);
         assert_eq!(made.ret, Ret::Sret);
     }

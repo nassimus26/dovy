@@ -237,3 +237,43 @@ fn a_changed_inferred_field_type_checks_its_readers_again() {
     assert_eq!(s.stats().checked, 4, "{:?}", s.stats());
     assert!(diags.iter().any(|d| d.message.contains("String")), "{diags:?}");
 }
+
+/// The lock proofs of chapter 11.6 are queries too: `effects(fn)` per
+/// body, `lockOrder(program)` over them, and the walk of each body.
+const LOCKS: &str = "shared class Account {\n    var balance = 0\n\n    pub fun deposit(n: Int) {\n        balance += n\n    }\n}\n\nshared class Ledger {\n    var count = 0\n\n    pub fun post(a: Account, n: Int) {\n        count += 1\n        a.deposit(n)\n    }\n}\n\nfun report(n: Int): Int {\n    return n * 2\n}\n\nfun main() {\n    let a = Account()\n    Ledger().post(a, report(3))\n}\n";
+
+#[test]
+fn editing_a_body_that_keeps_its_effects_solves_nothing_again() {
+    let mut s = Session::new();
+    let (_, diags) = s.check(&[LOCKS]);
+    assert!(diags.is_empty(), "{diags:?}");
+    let first = s.stats();
+    assert!(first.lock_order_solved && first.effects > 3 && first.walked > 3, "{first:?}");
+
+    // A new body for `report`, moved down a line: the same facts, so the
+    // solution is reused, and only `report` is collected and walked.
+    let same = LOCKS.replace("n * 2", "n * 2 + 1").replace("fun report", "\nfun report");
+    let (_, diags) = s.check(&[&same]);
+    assert!(diags.is_empty(), "{diags:?}");
+    let st = s.stats();
+    assert!(!st.items_changed);
+    assert_eq!((st.effects, st.lock_order_solved, st.walked), (1, false, 1), "{st:?}");
+
+    // `report` now sleeps, and `post` calls it holding the lock of
+    // `Ledger`: the facts change, so the program is solved again, and the
+    // error is found where `post` calls it.
+    let parks = same.replace("return n * 2 + 1", "sleep(1ms)\n    return n");
+    let parks = parks.replace("a.deposit(n)", "a.deposit(report(n))");
+    let (_, diags) = s.check(&[&parks]);
+    assert!(s.stats().lock_order_solved, "{:?}", s.stats());
+    assert!(diags.iter().any(|d| d.message.contains("may park")), "{diags:?}");
+    let (_, scratch) = s.check_from_scratch(&[&parks]);
+    assert_eq!(format!("{diags:?}"), format!("{scratch:?}"));
+
+    // A reused walk keeps its error, moved with its body.
+    let moved = parks.replace("shared class Ledger", "\n\nshared class Ledger");
+    let (_, diags) = s.check(&[&moved]);
+    let (_, scratch) = s.check_from_scratch(&[&moved]);
+    assert_eq!(format!("{diags:?}"), format!("{scratch:?}"));
+    assert!(!s.stats().lock_order_solved);
+}

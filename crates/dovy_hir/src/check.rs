@@ -286,6 +286,7 @@ fn reuse_body(cx: &mut Cx, id: FuncId) -> bool {
     cx.hir.funcs[i].body = Some(c.body.clone());
     cx.diags.extend(c.diags.iter().cloned());
     cx.incr.stats.reused += 1;
+    cx.incr.reused.insert(id);
     cx.incr.produced.insert(id, c);
     true
 }
@@ -3105,10 +3106,6 @@ impl<'a> BodyCk<'a> {
     /// The common type of two operands, or an error.
     fn same_type(&mut self, l: ExprId, r: ExprId, op: &str, range: TextRange) -> Ty {
         let (a, b) = (self.ty(l), self.ty(r));
-        if self.cx.hir.is_dyn(a) || self.cx.hir.is_dyn(b) {
-            self.not_yet(range, "operators on a `dyn` value");
-            return Ty::Error;
-        }
         match (a, b) {
             _ if a == b => a,
             (Ty::Error, _) | (_, Ty::Error) => Ty::Error,
@@ -3192,6 +3189,12 @@ impl<'a> BodyCk<'a> {
                 let negated = kind == BinOp::Ne;
                 return self.alloc(ExprKind::IsNull { value, negated }, Ty::Bool, range);
             }
+        }
+        if (self.cx.hir.is_dyn(self.ty(l)) || self.cx.hir.is_dyn(self.ty(r)))
+            && !matches!(kind, BinOp::Identical | BinOp::NotIdentical)
+            && self.cx.pkgs.pkg_of(self.file) != self.cx.pkgs.prelude
+        {
+            return self.dyn_binary(kind, &op_text, l, r, range);
         }
         if matches!(kind, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
             && let Some(e) = self.ordered_by_compare(kind, l, r, range)
@@ -3889,8 +3892,7 @@ impl<'a> BodyCk<'a> {
             && !matches!(name.as_str(), "show" | "get")
             && self.extensions_for(rt, &name).is_empty()
         {
-            self.not_yet(name_range, "calling a method of a `dyn` value");
-            return self.error_expr(range);
+            return self.dyn_call(recv, &name, args, range);
         }
         if let Err(()) = self.no_extension_applies(recv, &name, name_range) {
             return self.error_expr(range);

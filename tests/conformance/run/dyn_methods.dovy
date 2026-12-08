@@ -1,0 +1,31 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Calling a method of a `dyn` value (chapter 2.15): the public method of
+// that name, found when the program runs, with the arguments converted.
+
+value Rect(pub w: Int, pub h: Int) {
+    pub fun area(): Int = w * h
+    pub fun scaled(k: Int): Rect = Rect(w * k, h * k)
+    pub fun describe(unit: String): String = "${w}x$h $unit"
+    fun secret(): Int = 42
+}
+
+class Counter(var n: Int) {
+    pub fun add(k: Int) {
+        n = n + k
+    }
+    pub fun value(): Int = n
+}
+
+fun main() {
+    let r: dyn = Rect(3, 4)
+    print(r.area())
+    print(r.scaled(2))
+    print(r.scaled(2).area())
+    print(r.describe("cm"))
+    let c: dyn = Counter(1)
+    c.add(5)
+    c.add(4)
+    print(c.value())
+}

@@ -1,0 +1,4 @@
+failure: too big: 500
+  at check   optimize.dovy:19
+  at middle  optimize.dovy:23
+  at main    optimize.dovy:32

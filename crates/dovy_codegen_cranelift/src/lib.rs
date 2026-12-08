@@ -11,20 +11,20 @@
 //! machine values; an aggregate argument is passed as the address of the
 //! caller's copy, and the callee copies it on entry; an aggregate result
 //! is written through an address passed as a hidden first parameter.
-//! Dovy functions use Cranelift's `tail` convention, the one failures
-//! unwind through (the runtime's `unwind`): a call that may fail while the
-//! caller has cleanups to run is a `try_call` whose handler is listed in
-//! the trace table. Functions the runtime calls use the C convention.
+//! Dovy functions use the platform's C convention, as the LLVM backend's
+//! do, so that code of both backends links into one program (mixed builds,
+//! chapter 21.8). A Dovy function returns its failure, or null, first, and
+//! its scalar result after it; the caller tests the failure and goes to its
+//! handler or returns it in turn. Nothing unwinds through Dovy code.
 
 use std::collections::HashMap;
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
-    AbiParam, ArgumentPurpose, Block as ClBlock, BlockArg, BlockCall, ExceptionTableData, ExceptionTableItem,
-    GlobalValueData, InstBuilder, MemFlagsData, SigRef, Signature, SourceLoc, StackSlotData, StackSlotKey,
-    StackSlotKind, TrapCode, Type, UserFuncName, Value, types,
+    AbiParam, ArgumentPurpose, Block as ClBlock, GlobalValueData, InstBuilder, MemFlagsData, SigRef, Signature,
+    SourceLoc, StackSlotData, StackSlotKey, StackSlotKind, TrapCode, Type, UserFuncName, Value, types,
 };
-use cranelift_codegen::isa::{self, CallConv, OwnedTargetIsa};
+use cranelift_codegen::isa::{self, OwnedTargetIsa};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{
@@ -32,25 +32,21 @@ use cranelift_module::{
 };
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use dovy_mir::{
-    Abi, Base, BinOp, BlockId, Callee, Const, FAIL_SYMBOL, Function, Loc, MTy, Num, Operand, Place, Program, RuntimeFn,
-    Rvalue, Site, Stmt, TRAP_SYMBOL, Terminator, TrapKind, UnOp, VTABLE_HEADER_WORDS,
+    Abi, Base, BinOp, BlockId, Callee, Const, Function, Loc, MTy, Num, Operand, Place, Program, RuntimeFn, Rvalue,
+    Site, Stmt, Terminator, TrapKind, UnOp, VTABLE_HEADER_WORDS,
 };
 
-mod cabi;
 mod codeview;
+use dovy_codegen::cabi;
 mod debug;
 mod trace;
 pub use target_lexicon::Triple;
 
-/// The runtime functions that may raise a failure (`RuntimeFn::raises`).
-const RAISING: [RuntimeFn; 5] =
-    [RuntimeFn::Rethrow, RuntimeFn::Sleep, RuntimeFn::FiberWait, RuntimeFn::MonitorWait, RuntimeFn::CheckCancelled];
+/// The runtime's entries that make a failure and give it back.
+const TRAP_VALUE_SYMBOL: &str = "dovy_rt_trap_value";
+const FAIL_VALUE_SYMBOL: &str = "dovy_rt_fail_value";
 
-/// The runtime's preemption flag (chapter 11.1).
-const PREEMPT_SYMBOL: &str = "dovy_rt_preempt";
-
-/// The function the runtime's `main` calls.
-pub const ENTRY_SYMBOL: &str = "dovy_entry";
+use dovy_codegen::{ENTRY_SYMBOL, PREEMPT_SYMBOL};
 
 #[derive(Debug)]
 pub struct Error(pub String);
@@ -152,7 +148,8 @@ impl Ctx {
         }
         let mut sig = self.module.make_signature();
         if func.abi == Abi::Dovy {
-            sig.call_conv = CallConv::Tail;
+            // The failure, or null.
+            sig.returns.push(AbiParam::new(self.ptr));
         }
         if func.ret.is_some_and(MTy::is_agg) {
             sig.params.push(AbiParam::new(self.ptr));
@@ -218,20 +215,20 @@ impl Ctx {
             match pass {
                 cabi::Pass::Scalar => sig.params.push(abi(self, *p)),
                 cabi::Pass::Parts { skip, parts } => {
-                    sig.params.extend(skip.iter().map(|t| AbiParam::new(*t)));
-                    sig.params.extend(parts.iter().map(|(_, t)| AbiParam::new(*t)));
+                    sig.params.extend(skip.iter().map(|t| AbiParam::new(self.cl(*t))));
+                    sig.params.extend(parts.iter().map(|(_, t)| AbiParam::new(self.cl(*t))));
                 }
                 cabi::Pass::Stack(size) => {
                     sig.params.push(AbiParam::special(self.ptr, ArgumentPurpose::StructArgument(*size)))
                 }
                 cabi::Pass::Ref => sig.params.push(AbiParam::new(self.ptr)),
-                cabi::Pass::Enum(t, signed) => sig.params.push(extended(*t, *signed)),
+                cabi::Pass::Enum(t, signed) => sig.params.push(extended(self.cl(*t), *signed)),
             }
         }
         match &plan.ret {
-            cabi::Ret::Enum(t, signed) => sig.returns.push(extended(*t, *signed)),
+            cabi::Ret::Enum(t, signed) => sig.returns.push(extended(self.cl(*t), *signed)),
             cabi::Ret::Scalar => sig.returns.extend(ret.map(|r| abi(self, r))),
-            cabi::Ret::Parts(parts) => sig.returns.extend(parts.iter().map(|(_, t)| AbiParam::new(*t))),
+            cabi::Ret::Parts(parts) => sig.returns.extend(parts.iter().map(|(_, t)| AbiParam::new(self.cl(*t)))),
             cabi::Ret::None | cabi::Ret::Sret => {}
         }
         sig
@@ -302,11 +299,6 @@ impl Ctx {
             return Ok(*id);
         }
         let mut sig = self.module.make_signature();
-        // The runtime's raising functions are stubs taking the arguments
-        // of the `tail` convention (see the runtime's `unwind`).
-        if [FAIL_SYMBOL, TRAP_SYMBOL].contains(&symbol) || RAISING.iter().any(|rt| rt.symbol() == symbol) {
-            sig.call_conv = CallConv::Tail;
-        }
         // The C calling convention widens narrow integer arguments; the
         // runtime, compiled as C ABI code, relies on it.
         sig.params.extend(params.iter().map(|t| {
@@ -323,8 +315,36 @@ impl Ctx {
     }
 }
 
+/// The development backend, behind the interface every backend implements
+/// (chapter 21.8).
+pub struct Cranelift;
+
+impl dovy_codegen::Backend for Cranelift {
+    fn name(&self) -> &'static str {
+        "Cranelift"
+    }
+
+    fn capabilities(&self) -> dovy_codegen::Capabilities {
+        dovy_codegen::Capabilities { architectures: vec!["x86_64", "aarch64"], optimizes: false }
+    }
+
+    fn compile(&self, program: &Program, options: &dovy_codegen::Options) -> Result<Vec<u8>, dovy_codegen::Error> {
+        let isa = target_isa(options.target.as_ref()).map_err(|e| dovy_codegen::Error(e.0))?;
+        compile_with(program, isa, options).map_err(|e| dovy_codegen::Error(e.0))
+    }
+}
+
 /// Compile a program to the bytes of a relocatable object file.
 pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Result<Vec<u8>, Error> {
+    compile_with(program, isa, &dovy_codegen::Options::new(module_name))
+}
+
+/// Compile a program, or the part of it `options` asks for in a mixed
+/// build, to the bytes of a relocatable object file.
+pub fn compile_with(program: &Program, isa: OwnedTargetIsa, options: &dovy_codegen::Options) -> Result<Vec<u8>, Error> {
+    let module_name = options.module_name.as_str();
+    let split = options.part.is_some();
+    let primary = options.primary();
     let builder =
         ObjectBuilder::new(isa, module_name, default_libcall_names()).map_err(|e| err("creating the object")(&e))?;
     let module = ObjectModule::new(builder);
@@ -333,13 +353,7 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
     let absolute_data = triple.architecture
         == target_lexicon::Architecture::Aarch64(target_lexicon::Aarch64Architecture::Aarch64)
         && triple.binary_format == target_lexicon::BinaryFormat::Coff;
-    let arch = match triple.architecture {
-        target_lexicon::Architecture::Aarch64(_) => {
-            cabi::Arch::Aapcs64 { apple: triple.operating_system.is_like_darwin() }
-        }
-        _ if triple.operating_system == target_lexicon::OperatingSystem::Windows => cabi::Arch::Win64,
-        _ => cabi::Arch::SysV64,
-    };
+    let arch = dovy_codegen::c_arch(&triple);
     let mut cx = Ctx {
         arch,
         windows: triple.operating_system == target_lexicon::OperatingSystem::Windows,
@@ -359,9 +373,20 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
     };
 
     // Constant data: one read-only object per item, declared now and
-    // defined after the functions (see below).
-    for _ in 0..program.globals {
-        let id = cx.module.declare_anonymous_data(true, false).map_err(|e| err("declaring a global")(&e))?;
+    // defined after the functions (see below). In a mixed build, what must
+    // exist once has a name the parts share, and the first part defines it.
+    let shared = |cx: &mut Ctx, kind: dovy_codegen::Shared, i: usize, writable: bool| {
+        if split {
+            let name = dovy_codegen::shared_symbol(kind, i);
+            let linkage = if primary { Linkage::Hidden } else { Linkage::Import };
+            cx.module.declare_data(&name, linkage, writable, false)
+        } else {
+            cx.module.declare_anonymous_data(writable, false)
+        }
+        .map_err(|e| err("declaring data")(&e))
+    };
+    for i in 0..program.globals {
+        let id = shared(&mut cx, dovy_codegen::Shared::Global, i as usize, true)?;
         cx.globals.push(id);
     }
     for bytes in &program.data {
@@ -369,12 +394,12 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
         cx.data.push(id);
         cx.data_len.push(bytes.len());
     }
-    for _ in &program.vtables {
-        let id = cx.module.declare_anonymous_data(false, false).map_err(|e| err("declaring a method table")(&e))?;
+    for i in 0..program.vtables.len() {
+        let id = shared(&mut cx, dovy_codegen::Shared::VTable, i, false)?;
         cx.vtables.push(id);
     }
-    for _ in &program.type_infos {
-        let id = cx.module.declare_anonymous_data(false, false).map_err(|e| err("declaring type information")(&e))?;
+    for i in 0..program.type_infos.len() {
+        let id = shared(&mut cx, dovy_codegen::Shared::TypeInfo, i, false)?;
         cx.type_infos.push(id);
     }
 
@@ -382,7 +407,13 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
     for (i, func) in program.functions.iter().enumerate() {
         let sig = cx.signature(program, func)?;
         let exported = program.exports.iter().any(|e| e.func.0 as usize == i);
-        let linkage = if exported { Linkage::Export } else { Linkage::Local };
+        // In a mixed build the parts call each other's functions by name.
+        let linkage = match (exported, split, options.holds(i)) {
+            (true, _, true) => Linkage::Export,
+            (_, true, false) => Linkage::Import,
+            (_, true, true) => Linkage::Hidden,
+            _ => Linkage::Local,
+        };
         let id =
             cx.module.declare_function(&func.symbol, linkage, &sig).map_err(|e| err("declaring a function")(&e))?;
         cx.funcs.push(id);
@@ -392,6 +423,10 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
     let mut fctx = FunctionBuilderContext::new();
     let mut compiled = Vec::with_capacity(program.functions.len());
     for (index, func) in program.functions.iter().enumerate() {
+        if !options.holds(index) {
+            compiled.push(None);
+            continue;
+        }
         ctx.func.signature = cx.signature(program, func)?;
         ctx.func.name = UserFuncName::user(0, index as u32);
         let locs = {
@@ -401,7 +436,7 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
         cx.module
             .define_function(cx.funcs[index], &mut ctx)
             .map_err(|e| Error(format!("compiling `{}`: {e:?}", func.name)))?;
-        compiled.push(debug::Compiled::new(&ctx, cx.module.isa(), func, &locs));
+        compiled.push(Some(debug::Compiled::new(&ctx, cx.module.isa(), func, &locs)));
         cx.module.clear_context(&mut ctx);
     }
     // Data is defined after the code, so that the code section comes first
@@ -409,7 +444,8 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
     // the debug information of object files without relocating it, and its
     // function addresses are offsets into that section (debug.rs).
     // `lazy let` cells: writable, zeroed.
-    for id in &cx.globals {
+    let defined = if primary { cx.globals.len() } else { 0 };
+    for id in &cx.globals[..defined] {
         let mut desc = DataDescription::new();
         desc.define_zeroinit(dovy_mir::GLOBAL_BYTES as usize);
         desc.set_align(8);
@@ -425,7 +461,7 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
         cx.module.define_data(*id, &desc).map_err(|e| err("defining data")(&e))?;
     }
     let word = program.ptr_bytes as usize;
-    for (vt, id) in program.vtables.iter().zip(&cx.vtables) {
+    for (vt, id) in program.vtables.iter().zip(&cx.vtables).take(if primary { usize::MAX } else { 0 }) {
         let mut desc = DataDescription::new();
         let first = VTABLE_HEADER_WORDS as usize;
         let mut bytes = vec![0u8; word * (first + vt.funcs.len())];
@@ -445,7 +481,7 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
         }
         cx.module.define_data(*id, &desc).map_err(|e| err("defining a method table")(&e))?;
     }
-    for (info, id) in program.type_infos.iter().zip(&cx.type_infos) {
+    for (info, id) in program.type_infos.iter().zip(&cx.type_infos).take(if primary { usize::MAX } else { 0 }) {
         let mut desc = DataDescription::new();
         // Drop, trace, flags, close, parent: the runtime's `TypeInfo`; then
         // the method table of a class in a hierarchy.
@@ -485,10 +521,13 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
         }
         cx.module.define_data(*id, &desc).map_err(|e| err("defining type information")(&e))?;
     }
-    trace::define_table(&mut cx.module, program, &cx.funcs, &compiled)?;
+    let tables: Vec<String> =
+        (0..options.part.as_ref().map_or(1, |p| p.count)).map(dovy_codegen::table_symbol).collect();
+    let symbol = options.table_symbol();
+    trace::define_table(&mut cx.module, program, &cx.funcs, &compiled, &symbol, primary.then_some(&tables[..]))?;
 
     // `dovy_entry`, called by the runtime, runs `fun main`.
-    if let Some(entry) = program.entry {
+    if let Some(entry) = program.entry.filter(|_| primary) {
         let sig = cx.module.make_signature();
         let entry_id = cx
             .module
@@ -502,7 +541,22 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
             let block = b.create_block();
             b.switch_to_block(block);
             let main = cx.module.declare_func_in_func(cx.funcs[entry.0 as usize], b.func);
-            b.ins().call(main, &[]);
+            let call = b.ins().call(main, &[]);
+            let failure = b.inst_results(call)[0];
+            let (bad, ok) = (b.create_block(), b.create_block());
+            b.ins().brif(failure, bad, &[], ok, &[]);
+            b.switch_to_block(bad);
+            b.set_cold_block(bad);
+            let mut sig = cx.module.make_signature();
+            sig.params.push(AbiParam::new(cx.ptr));
+            let uncaught = cx
+                .module
+                .declare_function("dovy_rt_uncaught", Linkage::Import, &sig)
+                .map_err(|e| err("declaring the runtime")(&e))?;
+            let uncaught = cx.module.declare_func_in_func(uncaught, b.func);
+            b.ins().call(uncaught, &[failure]);
+            b.ins().trap(TrapCode::user(1).unwrap());
+            b.switch_to_block(ok);
             b.ins().return_(&[]);
             b.seal_all_blocks();
             b.finalize(cx.module.target_config());
@@ -590,9 +644,6 @@ struct FnGen<'c, 'b> {
     locs: Vec<Loc>,
     /// The handler of failures the statement being generated raises.
     unwind: Option<BlockId>,
-    /// Per handler: the block receiving the failure from the unwinder,
-    /// which stores it in the function's `exn` local, then goes on to it.
-    catches: HashMap<BlockId, ClBlock>,
 }
 
 /// The locals whose address an operand takes.
@@ -671,7 +722,6 @@ impl<'c, 'b> FnGen<'c, 'b> {
             index,
             locs: Vec::new(),
             unwind: None,
-            catches: HashMap::new(),
         };
         g.set_loc(func.loc);
         g.b.switch_to_block(entry);
@@ -747,16 +797,6 @@ impl<'c, 'b> FnGen<'c, 'b> {
             g.set_loc(block.term_loc);
             g.unwind = block.unwind;
             g.term(&block.term)?;
-        }
-        let mut catches: Vec<(BlockId, ClBlock)> = g.catches.iter().map(|(k, v)| (*k, *v)).collect();
-        catches.sort_by_key(|(k, _)| k.0);
-        for (handler, catch) in catches {
-            g.b.switch_to_block(catch);
-            let failure = g.b.block_params(catch)[0];
-            let exn = func.exn.expect("a function with handlers has an `exn` local");
-            g.store(Place::local(exn, MTy::Ptr), failure);
-            let target = g.blocks[handler.0 as usize];
-            g.b.ins().jump(target, &[]);
         }
         g.b.seal_all_blocks();
         g.b.finalize(g.cx.module.target_config());
@@ -965,45 +1005,68 @@ impl<'c, 'b> FnGen<'c, 'b> {
 
     fn trap(&mut self, kind: TrapKind, site: Site) -> Result<(), Error> {
         let ptr = self.cx.ptr;
-        let f = self.cx.import(TRAP_SYMBOL, &[types::I32, ptr, ptr, ptr, types::I32], None)?;
+        let f = self.cx.import(TRAP_VALUE_SYMBOL, &[types::I32, ptr, ptr, ptr, types::I32], Some(ptr))?;
         let fref = self.cx.module.declare_func_in_func(f, self.b.func);
         let k = self.b.ins().iconst(types::I32, kind as i64);
         let [p, len, fp, index] = self.site_args(site);
-        self.call(Target::Direct(fref), &[k, p, len, fp, index]);
-        self.b.ins().trap(TrapCode::user(1).unwrap());
+        let failure = self.call(Target::Direct(fref), &[k, p, len, fp, index])[0];
+        self.raise(failure)
+    }
+
+    /// Go on with `failure`: to the handler of the current statement, which
+    /// finds it in the function's `exn` local, or out of the function. The
+    /// current block ends.
+    fn raise(&mut self, failure: Value) -> Result<(), Error> {
+        if let Some(h) = self.unwind {
+            let exn = self.func.exn.expect("a function with handlers has an `exn` local");
+            self.store(Place::local(exn, MTy::Ptr), failure);
+            let target = self.blocks[h.0 as usize];
+            self.b.ins().jump(target, &[]);
+        } else if self.func.abi == Abi::Dovy {
+            match self.func.ret.filter(|t| !t.is_agg()) {
+                Some(t) => {
+                    let zero = self.zero(t);
+                    self.b.ins().return_(&[failure, zero]);
+                }
+                None => {
+                    self.b.ins().return_(&[failure]);
+                }
+            }
+        } else {
+            // Glue the runtime or C calls: a failure cannot go further.
+            let f = self.cx.import("dovy_rt_uncaught", &[self.cx.ptr], None)?;
+            let fref = self.cx.module.declare_func_in_func(f, self.b.func);
+            self.b.ins().call(fref, &[failure]);
+            self.b.ins().trap(TrapCode::user(1).unwrap());
+        }
         Ok(())
     }
 
-    /// A call, which is a `try_call` to the current handler if there is
-    /// one: the code after it then goes on in a new block. The results.
+    /// What a Dovy function returns first when it did not fail: null. Glue
+    /// for C returns nothing more.
+    fn no_failure(&mut self) -> Vec<Value> {
+        if self.func.abi == Abi::Dovy { vec![self.b.ins().iconst(self.cx.ptr, 0)] } else { Vec::new() }
+    }
+
+    /// Raise `failure` when it is not null; the code after goes on in a new
+    /// block.
+    fn check_failure(&mut self, failure: Value) -> Result<(), Error> {
+        let (bad, ok) = (self.b.create_block(), self.b.create_block());
+        self.b.ins().brif(failure, bad, &[], ok, &[]);
+        self.b.switch_to_block(bad);
+        self.b.set_cold_block(bad);
+        self.raise(failure)?;
+        self.b.switch_to_block(ok);
+        Ok(())
+    }
+
+    /// A plain call: the results.
     fn call(&mut self, target: Target, args: &[Value]) -> Vec<Value> {
-        let Some(handler) = self.unwind else {
-            let inst = match target {
-                Target::Direct(f) => self.b.ins().call(f, args),
-                Target::Indirect(sig, callee) => self.b.ins().call_indirect(sig, callee, args),
-            };
-            return self.b.inst_results(inst).to_vec();
+        let inst = match target {
+            Target::Direct(f) => self.b.ins().call(f, args),
+            Target::Indirect(sig, callee) => self.b.ins().call_indirect(sig, callee, args),
         };
-        let sig = match target {
-            Target::Direct(f) => self.b.func.dfg.ext_funcs[f].signature,
-            Target::Indirect(sig, _) => sig,
-        };
-        let returns: Vec<Type> = self.b.func.dfg.signatures[sig].returns.iter().map(|r| r.value_type).collect();
-        let next = self.b.create_block();
-        let results: Vec<Value> = returns.iter().map(|t| self.b.append_block_param(next, *t)).collect();
-        let catch = self.catch(handler);
-        let rets: Vec<BlockArg> = (0..returns.len() as u32).map(BlockArg::TryCallRet).collect();
-        let pool = &mut self.b.func.dfg.value_lists;
-        let normal = BlockCall::new(next, rets, pool);
-        let exceptional = BlockCall::new(catch, [BlockArg::TryCallExn(0)], pool);
-        let table = ExceptionTableData::new(sig, normal, [ExceptionTableItem::Default(exceptional)]);
-        let table = self.b.func.dfg.exception_tables.push(table);
-        match target {
-            Target::Direct(f) => self.b.ins().try_call(f, args, table),
-            Target::Indirect(_, callee) => self.b.ins().try_call_indirect(callee, args, table),
-        };
-        self.b.switch_to_block(next);
-        results
+        self.b.inst_results(inst).to_vec()
     }
 
     /// A call of a C function, directly or through a pointer, with its
@@ -1030,19 +1093,21 @@ impl<'c, 'b> FnGen<'c, 'b> {
                 cabi::Pass::Scalar => values.push(v),
                 cabi::Pass::Parts { skip, parts } => {
                     for t in skip {
-                        let zero = if t.is_float() { self.b.ins().f64const(0.0) } else { self.b.ins().iconst(*t, 0) };
+                        let t = self.cx.cl(*t);
+                        let zero = if t.is_float() { self.b.ins().f64const(0.0) } else { self.b.ins().iconst(t, 0) };
                         values.push(zero);
                     }
                     let tmp = self.struct_copy(v, *ty);
                     for (off, t) in parts {
-                        values.push(self.b.ins().stack_load(self.cx.ptr, *t, tmp, *off as i32));
+                        let t = self.cx.cl(*t);
+                        values.push(self.b.ins().stack_load(self.cx.ptr, t, tmp, *off as i32));
                     }
                 }
                 cabi::Pass::Stack(_) | cabi::Pass::Ref => {
                     let tmp = self.struct_copy(v, *ty);
                     values.push(self.b.ins().stack_addr(self.cx.ptr, tmp, 0));
                 }
-                cabi::Pass::Enum(t, _) => values.push(self.b.ins().load(*t, MemFlagsData::trusted(), v, 0)),
+                cabi::Pass::Enum(t, _) => values.push(self.b.ins().load(self.cx.cl(*t), MemFlagsData::trusted(), v, 0)),
             }
         }
         let results = match callee {
@@ -1103,7 +1168,7 @@ impl<'c, 'b> FnGen<'c, 'b> {
         for (a, pass) in args[..n].iter().zip(&plan.params) {
             let v = self.operand(a);
             values.push(match pass {
-                cabi::Pass::Enum(t, _) => self.b.ins().load(*t, MemFlagsData::trusted(), v, 0),
+                cabi::Pass::Enum(t, _) => self.b.ins().load(self.cx.cl(*t), MemFlagsData::trusted(), v, 0),
                 _ => v,
             });
         }
@@ -1175,17 +1240,6 @@ impl<'c, 'b> FnGen<'c, 'b> {
         tmp
     }
 
-    fn catch(&mut self, handler: BlockId) -> ClBlock {
-        if let Some(c) = self.catches.get(&handler) {
-            return *c;
-        }
-        let c = self.b.create_block();
-        self.b.set_cold_block(c);
-        self.b.append_block_param(c, self.cx.ptr);
-        self.catches.insert(handler, c);
-        c
-    }
-
     // ---------------------------------------------------------- statements
 
     fn stmt(&mut self, s: &Stmt) -> Result<(), Error> {
@@ -1211,8 +1265,12 @@ impl<'c, 'b> FnGen<'c, 'b> {
                 if let Callee::Foreign(id) | Callee::ForeignPtr(id, _) = callee {
                     return self.c_call(*id, callee, *dest, args);
                 }
-                if let Callee::Indirect(p) = callee {
+                if let Callee::Indirect(p) | Callee::IndirectC(p) = callee {
+                    let dovy = matches!(callee, Callee::Indirect(_));
                     let mut sig = self.cx.module.make_signature();
+                    if dovy {
+                        sig.returns.push(AbiParam::new(self.cx.ptr));
+                    }
                     if sret {
                         sig.params.push(AbiParam::new(self.cx.ptr));
                     }
@@ -1220,10 +1278,13 @@ impl<'c, 'b> FnGen<'c, 'b> {
                     if let Some(d) = dest.filter(|d| !d.ty.is_agg()) {
                         sig.returns.push(AbiParam::new(self.cx.cl(d.ty)));
                     }
-                    sig.call_conv = CallConv::Tail;
                     let sigref = self.b.import_signature(sig);
                     let target = self.load(*p);
-                    let results = self.call(Target::Indirect(sigref, target), &values);
+                    let mut results = self.call(Target::Indirect(sigref, target), &values);
+                    if dovy {
+                        let failure = results.remove(0);
+                        self.check_failure(failure)?;
+                    }
                     if let Some(d) = dest
                         && !sret
                     {
@@ -1231,18 +1292,44 @@ impl<'c, 'b> FnGen<'c, 'b> {
                     }
                     return Ok(());
                 }
+                if let Callee::Runtime(RuntimeFn::Rethrow) = callee {
+                    let failure = values[0];
+                    self.raise(failure)?;
+                    let dead = self.b.create_block();
+                    self.b.switch_to_block(dead);
+                    return Ok(());
+                }
+                // Whether the call gives a failure first.
+                let mut fails = false;
                 let target = match callee {
-                    Callee::Func(id) => self.cx.funcs[id.0 as usize],
+                    Callee::Func(id) => {
+                        fails = true;
+                        self.cx.funcs[id.0 as usize]
+                    }
+                    Callee::Runtime(rt) if rt.raises() => {
+                        // The functions that park give a failure, or null.
+                        fails = true;
+                        let (params, _) = rt.signature();
+                        let params: Vec<Type> = params.iter().map(|t| self.cx.cl(*t)).collect();
+                        let symbol: &'static str = Box::leak(format!("{}_value", rt.symbol()).into_boxed_str());
+                        self.cx.import(symbol, &params, Some(self.cx.ptr))?
+                    }
                     Callee::Runtime(rt) => {
                         let (params, ret) = rt.signature();
                         let params: Vec<Type> = params.iter().map(|t| self.cx.cl(*t)).collect();
                         let ret = ret.map(|t| self.cx.cl(t));
                         self.cx.import(rt.symbol(), &params, ret)?
                     }
-                    Callee::Indirect(_) | Callee::Foreign(_) | Callee::ForeignPtr(..) => unreachable!("handled above"),
+                    Callee::Indirect(_) | Callee::IndirectC(_) | Callee::Foreign(_) | Callee::ForeignPtr(..) => {
+                        unreachable!("handled above")
+                    }
                 };
                 let fref = self.cx.module.declare_func_in_func(target, self.b.func);
-                let results = self.call(Target::Direct(fref), &values);
+                let mut results = self.call(Target::Direct(fref), &values);
+                if fails {
+                    let failure = results.remove(0);
+                    self.check_failure(failure)?;
+                }
                 if let Some(d) = dest
                     && !sret
                 {
@@ -1474,7 +1561,7 @@ impl<'c, 'b> FnGen<'c, 'b> {
                     let tmp = self.struct_copy(src, ty);
                     let values: Vec<Value> = parts
                         .iter()
-                        .map(|(off, t)| self.b.ins().stack_load(self.cx.ptr, *t, tmp, *off as i32))
+                        .map(|(off, t)| self.b.ins().stack_load(self.cx.ptr, self.cx.cl(*t), tmp, *off as i32))
                         .collect();
                     self.b.ins().return_(&values);
                 }
@@ -1482,24 +1569,28 @@ impl<'c, 'b> FnGen<'c, 'b> {
                     let src = self.addr(Place::local(r, ty));
                     let dst = self.sret.expect("aggregate results have a hidden parameter");
                     self.copy(dst, src, ty);
-                    self.b.ins().return_(&[]);
+                    let ok = self.no_failure();
+                    self.b.ins().return_(&ok);
                 }
                 (Some(ty), Some(r)) => {
                     let v = self.load(Place::local(r, ty));
-                    self.b.ins().return_(&[v]);
+                    let mut values = self.no_failure();
+                    values.push(v);
+                    self.b.ins().return_(&values);
                 }
                 _ => {
-                    self.b.ins().return_(&[]);
+                    let ok = self.no_failure();
+                    self.b.ins().return_(&ok);
                 }
             },
             Terminator::Fail { message, site } => {
                 let ptr = self.cx.ptr;
-                let f = self.cx.import(FAIL_SYMBOL, &[ptr, ptr, ptr, ptr, types::I32], None)?;
+                let f = self.cx.import(FAIL_VALUE_SYMBOL, &[ptr, ptr, ptr, ptr, types::I32], Some(ptr))?;
                 let fref = self.cx.module.declare_func_in_func(f, self.b.func);
                 let m = self.operand(message);
                 let [p, len, fp, index] = self.site_args(*site);
-                self.call(Target::Direct(fref), &[m, p, len, fp, index]);
-                self.b.ins().trap(TrapCode::user(1).unwrap());
+                let failure = self.call(Target::Direct(fref), &[m, p, len, fp, index])[0];
+                self.raise(failure)?;
             }
             Terminator::Trap { kind, site } => self.trap(*kind, *site)?,
             Terminator::Unreachable => {
@@ -1545,6 +1636,7 @@ mod tests {
             ret_refs: Vec::new(),
             local_refs: Default::default(),
             by_ref: Default::default(),
+            optimize: false,
             blocks: vec![Block {
                 stmts: vec![
                     Stmt::Assign(at(0, MTy::Ptr), Rvalue::Use(Operand::Const(Const::Data(text)))),

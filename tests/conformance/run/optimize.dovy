@@ -1,0 +1,33 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Optimize` functions are compiled by LLVM inside a dev build, and
+// call and fail across the two backends like any other (chapter 21.8).
+class Box(pub v: Int)
+
+@Optimize
+fun sum(xs: List<Int>): Int {
+    var total = 0
+    for x in xs {
+        total += x
+    }
+    return total
+}
+
+@Optimize
+fun check(n: Int): Int {
+    require(n < 100, "too big: $n")
+    return n * 2
+}
+
+fun middle(n: Int): Int = check(n) + 1
+
+fun main() {
+    let xs = [1, 2, 3, 4]
+    print(sum(xs))
+    let b = Box(7)
+    print(b.v)
+    print(xs.map { it * 2 })
+    print(middle(5))
+    print(middle(500))
+}

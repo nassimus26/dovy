@@ -7,7 +7,9 @@ members = [
     "crates/dovy_syntax",
     "crates/dovy_hir",
     "crates/dovy_mir",
+    "crates/dovy_codegen",
     "crates/dovy_codegen_cranelift",
+    "crates/dovy_codegen_llvm",
     "crates/dovy_pkg",
     "crates/dovy_cli",
 ]
@@ -27,7 +29,9 @@ rust-version = "1.97"
 dovy_syntax = { path = "crates/dovy_syntax" }
 dovy_hir = { path = "crates/dovy_hir" }
 dovy_mir = { path = "crates/dovy_mir" }
+dovy_codegen = { path = "crates/dovy_codegen" }
 dovy_codegen_cranelift = { path = "crates/dovy_codegen_cranelift" }
+dovy_codegen_llvm = { path = "crates/dovy_codegen_llvm" }
 dovy_pkg = { path = "crates/dovy_pkg" }
 
 [profile.dev]

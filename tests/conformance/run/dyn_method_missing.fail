@@ -1,0 +1,9 @@
+warning: `dyn` checks its operations only when the program runs
+  --> dyn_method_missing.dovy:11:18
+   |
+11 |     let r: dyn = Rect(3, 4)
+   |                  ^^^^^^^^^^
+   |
+help: give the value a static type, or mark the package as migrated: `migrated = true` under `[package]` in dovy.toml
+failure: this `dyn` value has no method `secret` that can be called on a `dyn`
+  at main  dyn_method_missing.dovy:12

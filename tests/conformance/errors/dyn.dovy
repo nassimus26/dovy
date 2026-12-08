@@ -1,13 +1,11 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// `dyn` where it is refused (chapter 2.15): operators and method calls
-// wait for a conversion to a static type.
+// `dyn` where it is refused (chapter 2.15): going back to a static type
+// needs `as` or `is`, and a method takes its arguments by position.
 
 fun main() {
     let x: dyn = 3
-    print(x + 1)
-    print(x.upper())
-    print(x == x)
     let y: Int = x
+    print(x.pad(width = 4))
 }

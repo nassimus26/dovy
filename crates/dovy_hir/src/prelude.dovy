@@ -906,6 +906,9 @@ pub annotation Inline on Function
 pub annotation NoInline on Function
 pub annotation Cold on Function
 
+// Compile with the release backend even in dev builds (chapter 21.8).
+pub annotation Optimize on Function
+
 // Silence a lint inside the declaration, such as "deprecation".
 pub annotation Suppress(lint: String)
 
@@ -922,6 +925,7 @@ class Dynamic(
     pub text: () -> String,
     pub member: (String) -> Dynamic?,
     pub item: (Dynamic) -> Dynamic?,
+    pub call: (String, List<Dynamic>) -> Dynamic?,
 ) : Show {
     override fun show(): String {
         let t = text
@@ -938,6 +942,161 @@ class Dynamic(
         let f = member
         return f(name) ?? fail("this `dyn` value has no member `$name`")
     }
+
+    // `x.name(args)`: a public method of the value held, found by name.
+    fun __invoke(name: String, args: List<Dynamic>): Dynamic {
+        let f = call
+        return f(name, args) ?? fail("this `dyn` value has no method `$name` that can be called on a `dyn`")
+    }
+}
+
+// The types whose public methods a `dyn` reaches: every type a program
+// declares, given `__dynCall` by the compiler.
+trait DynCalls {
+    fun __dynCall(name: String, args: List<Dynamic>): Dynamic?
+}
+
+fun __dynArity(name: String, args: List<Dynamic>, n: Int) {
+    if args.count != n {
+        let takes = if n == 1 { "1 argument" } else { "$n arguments" }
+        fail("`$name` takes $takes, and was given ${args.count}")
+    }
+}
+
+// Operators on `dyn` (chapter 2.15): numbers of the same type combine as
+// they do statically; an `Int` with a float gives a float; strings join
+// with `+` and compare. Anything else fails with the values shown.
+fun __dynOp(op: String, a: Dynamic, b: Dynamic): Dynamic {
+    let x = a.value
+    let y = b.value
+    let i = x as? Int
+    let j = y as? Int
+    if i != null and j != null {
+        let r = __dynIntOp(op, i, j)
+        return __dynNumber(r, "$r")
+    }
+    let s = x as? String
+    let t = y as? String
+    if s != null and t != null and op == "+" {
+        let r = s + t
+        return __dynNumber(r, r)
+    }
+    let p = __dynFloat(x)
+    let q = __dynFloat(y)
+    if p != null {
+        if q != null {
+            let r = __dynFloatOp(op, p, q)
+            return __dynNumber(r, "$r")
+        }
+    }
+    fail("`$op` cannot combine ${a.show()} and ${b.show()}")
+}
+
+// A number or a string as `dyn`, made directly: they have no fields,
+// elements or methods to reach.
+fun __dynNumber(v: any Anything, text: String): Dynamic {
+    return Dynamic(v, { text }, { name -> null }, { key -> null }, { name, args -> null })
+}
+
+fun __dynIntOp(op: String, x: Int, y: Int): Int = match op {
+    "+" -> x + y
+    "-" -> x - y
+    "*" -> x * y
+    "/" -> x / y
+    "%" -> x % y
+    "**" -> x ** y
+    "&" -> x & y
+    "|" -> x | y
+    "^" -> x ^ y
+    "<<" -> x << y
+    ">>" -> x >> y
+    else -> fail("`$op` does not apply to numbers")
+}
+
+fun __dynFloatOp(op: String, x: f64, y: f64): f64 = match op {
+    "+" -> x + y
+    "-" -> x - y
+    "*" -> x * y
+    "/" -> x / y
+    "%" -> x % y
+    else -> fail("`$op` does not apply to floating-point numbers")
+}
+
+fun __dynFloat(v: (any Anything)?): f64? {
+    let f = v as? f64
+    if f != null {
+        return f
+    }
+    let i = v as? Int
+    if i != null {
+        return f64(i)
+    }
+    return null
+}
+
+// `==`, `!=`, `<`, `<=`, `>`, `>=` on `dyn`.
+fun __dynTest(op: String, a: Dynamic, b: Dynamic): Bool {
+    if op == "==" {
+        return __dynEq(a, b)
+    }
+    if op == "!=" {
+        return not __dynEq(a, b)
+    }
+    let c = __dynCompare(op, a, b)
+    return match op {
+        "<" -> c < 0
+        "<=" -> c <= 0
+        ">" -> c > 0
+        else -> c >= 0
+    }
+}
+
+fun __dynEq(a: Dynamic, b: Dynamic): Bool {
+    let x = a.value
+    let y = b.value
+    if x == null or y == null {
+        return x == null and y == null
+    }
+    let i = x as? Int
+    let j = y as? Int
+    if i != null and j != null {
+        return i == j
+    }
+    let p = __dynFloat(x)
+    let q = __dynFloat(y)
+    if p != null and q != null {
+        return p == q
+    }
+    return a.show() == b.show()
+}
+
+fun __dynCompare(op: String, a: Dynamic, b: Dynamic): Int {
+    let x = a.value
+    let y = b.value
+    let i = x as? Int
+    let j = y as? Int
+    if i != null and j != null {
+        return if i < j { -1 } else if i > j { 1 } else { 0 }
+    }
+    let s = x as? String
+    let t = y as? String
+    if s != null and t != null {
+        return if s < t { -1 } else if s > t { 1 } else { 0 }
+    }
+    let p = __dynFloat(x)
+    let q = __dynFloat(y)
+    if p != null and q != null {
+        return if p < q { -1 } else if p > q { 1 } else { 0 }
+    }
+    fail("`$op` cannot compare ${a.show()} and ${b.show()}")
+}
+
+fun __dynArg<P>(args: List<Dynamic>, i: Int, name: String): P {
+    let v = __cast<P>(args[i])
+    if v == null {
+        fail("argument ${i + 1} of `$name` is ${args[i].show()}, which is not of the type it takes")
+    }
+    return v
 }
 
 // What a static value is as `dyn`: expanded for each type converted.
@@ -960,6 +1119,10 @@ fun __toDyn<T>(x: T): Dynamic {
 fun __toDynValue<T>(x: T): Dynamic {
     var member: (String) -> Dynamic? = { name -> null }
     var item: (Dynamic) -> Dynamic? = { key -> null }
+    var call: (String, List<Dynamic>) -> Dynamic? = { name, args -> null }
+    comptime if T.implements<DynCalls>() {
+        call = { name, args -> x.__dynCall(name, args) }
+    }
     comptime if T.kind == Value or T.kind == Class {
         member = { name ->
             var found: Dynamic? = null
@@ -981,10 +1144,10 @@ fun __toDynValue<T>(x: T): Dynamic {
     comptime if T.name == "Map" {
         item = { key -> __mapItem(x, key) }
     }
-    return Dynamic(x, { "$x" }, member, item)
+    return Dynamic(x, { "$x" }, member, item, call)
 }
 
-fun __nullDyn(): Dynamic = Dynamic(null, { "null" }, { name -> null }, { key -> null })
+fun __nullDyn(): Dynamic = Dynamic(null, { "null" }, { name -> null }, { key -> null }, { name, args -> null })
 
 fun __cast<K>(d: Dynamic): K? {
     comptime if K.kind == K.kind {}

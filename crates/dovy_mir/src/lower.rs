@@ -1018,6 +1018,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             ret_refs: Vec::new(),
             local_refs: Default::default(),
             by_ref: Default::default(),
+            optimize: l.hir.has_builtin(hir::Annotated::Func(id), "Optimize"),
         };
         let mut f = FnLower {
             l,

@@ -171,6 +171,7 @@ impl Lower<'_> {
             ret_refs: Vec::new(),
             local_refs: Default::default(),
             by_ref: Default::default(),
+            optimize: false,
         };
         let mut b = Builder { func: &mut func, cur: BlockId(0), loc };
         let block = Place { base: Base::Deref(LocalId(0)), offset: OBJECT_HEADER, ty: MTy::I64 };
@@ -531,7 +532,7 @@ impl Lower<'_> {
         }
         let word = self.program.ptr_bytes;
         let call = |b: &mut Builder, block: Operand| {
-            b.push(Stmt::Call { dest: None, callee: Callee::Indirect(visit), args: vec![block] });
+            b.push(Stmt::Call { dest: None, callee: Callee::IndirectC(visit), args: vec![block] });
         };
         let mem = |v: Val| match v {
             Val::Mem(p) => p,
@@ -897,6 +898,7 @@ impl Lower<'_> {
             ret_refs: Vec::new(),
             local_refs: Default::default(),
             by_ref: Default::default(),
+            optimize: false,
         };
         let mut b = Builder { func: &mut func, cur: BlockId(0), loc };
         let visit = Place::local(LocalId(1), MTy::Ptr);
@@ -908,7 +910,7 @@ impl Lower<'_> {
             match (slot, trace) {
                 (Slot::Cell, false) => b.call(RuntimeFn::Release, vec![Operand::Copy(place)]),
                 (Slot::Cell, true) => {
-                    b.push(Stmt::Call { dest: None, callee: Callee::Indirect(visit), args: vec![Operand::Copy(place)] })
+                    b.push(Stmt::Call { dest: None, callee: Callee::IndirectC(visit), args: vec![Operand::Copy(place)] })
                 }
                 (Slot::Val(t), false) => self.rc(&mut b, at(place), *t, true),
                 (Slot::Val(t), true) => self.visit(&mut b, at(place), *t, visit),

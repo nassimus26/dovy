@@ -25,16 +25,34 @@
 //! there; one passed to a method holding a lock runs under that lock too.
 //! A function value called from anywhere but a parameter may be any lambda
 //! with that many parameters.
+//!
+//! In an incremental check (chapter 21.3) the pass is three queries, each
+//! with early cut-off:
+//!
+//! - `effects(fn)`: the facts of one body and its lambdas. Taken from the
+//!   previous check when the body was, and the trait implementations a
+//!   call may reach are unchanged.
+//! - `lockOrder(program)`: the facts of every node solved to a fixed
+//!   point. Taken from the previous check when every node's facts are
+//!   unchanged, which an edit that adds no call, lock or parking keeps.
+//! - the walk of one body under the solution, giving its lock-order edges
+//!   and its errors: taken from the previous check, moved with the body,
+//!   when the body and the solution are unchanged.
+//!
+//! The cycles of the lock-order graph are found again each time, from the
+//! edges: that is cheap, and an error names edges of many bodies.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::Hash;
 
+use crate::incremental::{self, Incr};
 use crate::{
     AdtId, AdtKind, Body, Builtin, Diagnostic, ExprId, ExprKind, FuncId, FuncKind, Hir, LocalId, Span, Stmt, Ty,
 };
 
 /// Why a node may park or take a lock: the first step of the path.
-#[derive(Debug, Clone)]
-enum Why {
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Why {
     /// A primitive, named.
     Here(String),
     /// A call to a node that may.
@@ -43,13 +61,13 @@ enum Why {
 
 /// A function body, or a lambda inside one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-enum Node {
+pub(crate) enum Node {
     Func(FuncId),
     Lambda(FuncId, ExprId),
 }
 
 /// The receiver of a call, as far as locks are concerned.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Recv {
     None,
     SelfObj,
@@ -57,8 +75,8 @@ enum Recv {
     Other,
 }
 
-#[derive(Debug, Default)]
-struct Facts {
+#[derive(Debug, Default, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Facts {
     /// Parking primitives other than `waitUntil` on its own object.
     parks: Option<Why>,
     /// `waitUntil` on the object whose method this is.
@@ -91,8 +109,42 @@ struct Pass<'a> {
     params: BTreeSet<LocalId>,
 }
 
+/// The query `effects(fn)`: the facts of one body and of its lambdas.
+#[derive(Debug, Clone)]
+pub(crate) struct Collected {
+    /// What else the facts were made from: the trait implementations a
+    /// call may reach.
+    key: u64,
+    nodes: Vec<(Node, Facts)>,
+    lambdas: Vec<(Node, usize)>,
+    /// The walk of the body, once made.
+    walk: Option<Walked>,
+}
+
+/// The walk of one body: its lock-order edges and errors.
+#[derive(Debug, Clone)]
+pub(crate) struct Walked {
+    /// The solution it was made under.
+    solution: u64,
+    /// Where the body's text started.
+    start: dovy_syntax::TextSize,
+    edges: Vec<Edge>,
+    parked: Option<Diagnostic>,
+    bad_locked: Option<Diagnostic>,
+}
+
+/// The query `lockOrder(program)`: every node's facts, solved.
+#[derive(Debug, Clone)]
+pub(crate) struct Solved {
+    /// The facts it was solved from.
+    facts: u64,
+    strict: HashMap<Node, Why>,
+    any: HashMap<Node, Why>,
+    takes: HashMap<Node, BTreeMap<AdtId, Why>>,
+}
+
 /// Run both proofs, adding their errors to `diags`.
-pub(crate) fn check(hir: &Hir, diags: &mut Vec<Diagnostic>) {
+pub(crate) fn check(hir: &Hir, incr: &mut Incr, diags: &mut Vec<Diagnostic>) {
     let locked_fn = hir.funcs.iter().position(|f| f.name == "locked" && f.span.file == hir.prelude_file);
     let mut pass = Pass {
         hir,
@@ -104,21 +156,94 @@ pub(crate) fn check(hir: &Hir, diags: &mut Vec<Diagnostic>) {
         locked_fn: locked_fn.map(|i| FuncId(i as u32)),
         params: BTreeSet::new(),
     };
+    // What a call may reach besides its callee: the implementations of
+    // every trait member.
+    let impls = incremental::hash(
+        &hir.adts.iter().flat_map(|a| a.impls.iter().map(|i| (i.trait_ref.trait_, &i.funcs))).collect::<Vec<_>>(),
+    );
+    let key = incremental::hash(&(impls, pass.locked_fn));
+    let mut collected: HashMap<FuncId, Collected> = HashMap::new();
     for (i, f) in hir.funcs.iter().enumerate() {
         let Some(body) = &f.body else { continue };
         let Some(root) = body.root else { continue };
         let id = FuncId(i as u32);
-        let mut facts = Facts::default();
-        pass.params = param_like(body);
-        pass.collect(id, body, root, &mut facts);
-        pass.facts.insert(Node::Func(id), facts);
+        let prior = incr.prior_effects.remove(&id).filter(|c| c.key == key && incr.reused.contains(&id));
+        let c = match prior {
+            Some(c) => c,
+            None => {
+                incr.stats.effects += 1;
+                let outer = std::mem::take(&mut pass.facts);
+                let lambdas = pass.lambdas.len();
+                let mut facts = Facts::default();
+                pass.params = param_like(body);
+                pass.collect(id, body, root, &mut facts);
+                let mut nodes: Vec<(Node, Facts)> = std::mem::replace(&mut pass.facts, outer).into_iter().collect();
+                nodes.push((Node::Func(id), facts));
+                let lambdas = pass.lambdas.split_off(lambdas);
+                Collected { key, nodes, lambdas, walk: None }
+            }
+        };
+        pass.facts.extend(c.nodes.iter().cloned());
+        pass.lambdas.extend(c.lambdas.iter().copied());
+        if incr.enabled {
+            collected.insert(id, c);
+        }
     }
-    pass.solve();
+    let facts = incremental::hash(&(&pass.facts, &pass.lambdas));
+    match incr.prior_solved.take().filter(|s| s.facts == facts) {
+        Some(s) => {
+            pass.strict = s.strict.clone();
+            pass.any = s.any.clone();
+            pass.takes = s.takes.clone();
+            incr.solved = Some(s);
+        }
+        None => {
+            pass.solve();
+            incr.stats.lock_order_solved = true;
+            if incr.enabled {
+                incr.solved = Some(Solved {
+                    facts,
+                    strict: pass.strict.clone(),
+                    any: pass.any.clone(),
+                    takes: pass.takes.clone(),
+                });
+            }
+        }
+    }
     let mut edges = Vec::new();
     for (i, f) in hir.funcs.iter().enumerate() {
         let Some(body) = &f.body else { continue };
         let Some(root) = body.root else { continue };
         let id = FuncId(i as u32);
+        // Where the body starts now, when its check is cached.
+        let start = incr.produced.get(&id).map(|c| c.start);
+        let prior = collected
+            .get_mut(&id)
+            .and_then(|c| c.walk.take())
+            .filter(|w| w.solution == facts && incr.reused.contains(&id) && start.is_some());
+        if let (Some(mut w), Some(start)) = (prior, start) {
+            let delta = u32::from(start) as i64 - u32::from(w.start) as i64;
+            w.start = start;
+            for e in &mut w.edges {
+                e.span.range = incremental::move_range(e.span.range, delta);
+            }
+            for d in w.parked.iter_mut().chain(w.bad_locked.iter_mut()) {
+                d.range = incremental::move_range(d.range, delta);
+            }
+            edges.extend(w.edges.iter().cloned());
+            diags.extend(w.bad_locked.clone());
+            if let Some(d) = w.parked.clone()
+                && !hir.parks_locked.contains(&id)
+            {
+                diags.push(d);
+            }
+            if let Some(c) = collected.get_mut(&id) {
+                c.walk = Some(w);
+            }
+            continue;
+        }
+        incr.stats.walked += 1;
+        let first_edge = edges.len();
         let held: Vec<(AdtId, Recv)> = match lock_of(hir, id) {
             Some(adt) => vec![(adt, Recv::SelfObj)],
             None => Vec::new(),
@@ -135,13 +260,20 @@ pub(crate) fn check(hir: &Hir, diags: &mut Vec<Diagnostic>) {
             bad_locked: None,
         };
         walk.expr(root, &held);
-        diags.extend(walk.bad_locked.take());
-        if let Some(d) = walk.parked
+        let bad_locked = walk.bad_locked.take();
+        let parked = walk.parked.take();
+        diags.extend(bad_locked.clone());
+        if let Some(d) = parked.clone()
             && !hir.parks_locked.contains(&id)
         {
             diags.push(d);
         }
+        if let (Some(c), Some(start)) = (collected.get_mut(&id), start) {
+            let edges = edges[first_edge..].to_vec();
+            c.walk = Some(Walked { solution: facts, start, edges, parked, bad_locked });
+        }
     }
+    incr.effects = collected;
     cycles(hir, &edges, diags);
     for f in &hir.parks_locked {
         if lock_of(hir, *f).is_none() {
@@ -443,7 +575,8 @@ fn param_like(body: &Body) -> BTreeSet<LocalId> {
 
 /// An edge of the lock-order graph: `from`'s lock is held when `to`'s is
 /// taken.
-struct Edge {
+#[derive(Debug, Clone)]
+pub(crate) struct Edge {
     from: AdtId,
     to: AdtId,
     span: Span,

@@ -1256,6 +1256,10 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     crate::derive::builders(&mut cx);
     crate::derive::shows(&mut cx, &shown);
     crate::derive::enum_members(&mut cx, &shown);
+    // Only a program that writes `dyn` somewhere reaches methods by name.
+    if files.iter().any(|p| p.syntax().descendants().any(|n| n.kind() == DYN_TYPE)) {
+        crate::derive::dyn_calls(&mut cx, &shown);
+    }
     if let Some(Item::Adt(id)) = &cx.prelude_item("TypeKind") {
         cx.hir.type_kind = Some(*id);
     }

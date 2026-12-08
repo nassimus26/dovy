@@ -1,0 +1,13 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A private method is not reached through `dyn`.
+
+value Rect(pub w: Int, pub h: Int) {
+    fun secret(): Int = 42
+}
+
+fun main() {
+    let r: dyn = Rect(3, 4)
+    print(r.secret())
+}

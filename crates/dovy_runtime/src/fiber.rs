@@ -1685,7 +1685,9 @@ pub unsafe extern "C" fn dovy_rt_once_begin(o: *mut Once, name: *const u8) -> u8
                     }
                     sys::write_stderr(b"failure: `");
                     sys::write_stderr(core::slice::from_raw_parts(name, len));
-                    sys::write_stderr(b"` is read while its `lazy let` is computed: its initializer depends on itself\n");
+                    sys::write_stderr(
+                        b"` is read while its `lazy let` is computed: its initializer depends on itself\n",
+                    );
                     sys::exit(70);
                 }
                 1 => {

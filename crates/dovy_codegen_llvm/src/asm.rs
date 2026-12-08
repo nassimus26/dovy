@@ -1,0 +1,242 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Running the LLVM toolchain, and the trace table of release builds.
+//!
+//! `clang` optimizes the IR and writes assembly. Before the assembly is
+//! assembled, this module adds the table the runtime reads to print the
+//! stack trace of a failure (the layout is the Cranelift backend's, see
+//! its `trace` module): each function's address and size, its rows, which
+//! say from which address on the code comes from which line and which
+//! inlined call, and the inlined calls themselves. The rows and inlined
+//! calls come from the DWARF LLVM writes (the `dwarf` module). Release
+//! code has no handlers in the table, since its failures do not unwind:
+//! they are returned.
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::path::PathBuf;
+use std::process::Command;
+
+use dovy_codegen::{Error, Options, TRACE_TABLES_SYMBOL, Triple};
+use dovy_mir::{Abi, Program};
+
+/// The `clang` the backend runs: `DOVY_CLANG`, or `clang` on the `PATH`,
+/// version 15 or later (opaque pointers).
+pub fn find_clang() -> Result<PathBuf, Error> {
+    let clang = std::env::var_os("DOVY_CLANG").map_or_else(|| PathBuf::from("clang"), PathBuf::from);
+    let out = Command::new(&clang).arg("--version").output().map_err(|e| {
+        Error(format!(
+            "release builds need the LLVM toolchain: {} could not run ({e}); install clang 15 or later, or set DOVY_CLANG",
+            clang.display()
+        ))
+    })?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let version = text
+        .split_whitespace()
+        .skip_while(|w| *w != "version")
+        .nth(1)
+        .and_then(|v| v.split('.').next())
+        .and_then(|v| v.parse::<u32>().ok());
+    match version {
+        Some(v) if v >= 15 => Ok(clang),
+        Some(v) => Err(Error(format!("release builds need clang 15 or later, and {} is {v}", clang.display()))),
+        None => Ok(clang),
+    }
+}
+
+/// Optimize `ir`, add the trace table, and assemble: the object's bytes.
+pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) -> Result<Vec<u8>, Error> {
+    let release = options.opt == dovy_codegen::OptLevel::Release;
+    let name = options.module_name.as_str();
+    let clang = find_clang()?;
+    let dir = scratch_dir(name)?;
+    let result = (|| {
+        let ll = dir.join("module.ll");
+        let s = dir.join("module.s");
+        let with_table = dir.join("final.s");
+        let obj = dir.join("module.o");
+        std::fs::write(&ll, ir).map_err(|e| Error(format!("cannot write {}: {e}", ll.display())))?;
+        let target = super::llvm_triple(triple);
+        run(Command::new(&clang)
+            .args(["-target", &target, "-x", "ir", "-S", if release { "-O3" } else { "-O1" }])
+            .arg(&ll)
+            .arg("-o")
+            .arg(&s))?;
+        let text = std::fs::read_to_string(&s).map_err(|e| Error(format!("cannot read {}: {e}", s.display())))?;
+        let darwin = triple.operating_system.is_like_darwin();
+        // Assemble once to read back what LLVM's debug information says
+        // about the code, then again with the table that says it to the
+        // runtime. The table is a section of its own at the end, so the
+        // code is the same in both objects.
+        let first = dir.join("first.o");
+        run(Command::new(&clang).args(["-target", &target, "-c"]).arg(&s).arg("-o").arg(&first))?;
+        let bytes = std::fs::read(&first).map_err(|e| Error(format!("cannot read {}: {e}", first.display())))?;
+        let info = super::dwarf::read(program, &bytes)?;
+        let tables: Vec<String> =
+            (0..options.part.as_ref().map_or(1, |p| p.count)).map(dovy_codegen::table_symbol).collect();
+        let list = options.primary().then_some(&tables[..]);
+        let text = text + &table(program, &info, darwin, &options.table_symbol(), list);
+        std::fs::write(&with_table, text).map_err(|e| Error(format!("cannot write {}: {e}", with_table.display())))?;
+        run(Command::new(&clang).args(["-target", &target, "-c"]).arg(&with_table).arg("-o").arg(&obj))?;
+        std::fs::read(&obj).map_err(|e| Error(format!("cannot read {}: {e}", obj.display())))
+    })();
+    if std::env::var_os("DOVY_KEEP_LLVM").is_none() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    result
+}
+
+fn scratch_dir(name: &str) -> Result<PathBuf, Error> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let clean: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    let dir = std::env::temp_dir().join(format!(
+        "dovy-llvm-{clean}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).map_err(|e| Error(format!("cannot create {}: {e}", dir.display())))?;
+    Ok(dir)
+}
+
+fn run(cmd: &mut Command) -> Result<(), Error> {
+    let shown = format!("{cmd:?}");
+    let out = cmd.output().map_err(|e| Error(format!("cannot run {shown}: {e}")))?;
+    if !out.status.success() {
+        return Err(Error(format!(
+            "the LLVM toolchain failed\n  command: {shown}\n{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )));
+    }
+    Ok(())
+}
+
+/// A symbol as the assembly spells it, quoted.
+fn quoted(symbol: &str, darwin: bool) -> String {
+    let mut out = String::from("\"");
+    if darwin {
+        out.push('_');
+    }
+    for c in symbol.chars() {
+        if c == '"' || c == '\\' {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('"');
+    out
+}
+
+/// The trace table, as assembly.
+fn table(program: &Program, info: &super::dwarf::Info, darwin: bool, symbol: &str, list: Option<&[String]>) -> String {
+    const HEADER: usize = 32;
+    const FUNCTION: usize = 40;
+    const FILE: usize = 8;
+    const ROW: usize = 16;
+    const INLINE: usize = 16;
+    let mut names: Vec<u8> = Vec::new();
+    let mut name = |s: &str| {
+        let off = names.len();
+        names.extend_from_slice(s.as_bytes());
+        (off, s.len())
+    };
+    // Glue the runtime calls has no name, so traces leave it out.
+    let func_names: Vec<(usize, usize)> =
+        program.functions.iter().map(|f| if f.abi == Abi::C { (0, 0) } else { name(&f.name) }).collect();
+    let file_names: Vec<(usize, usize)> = program.files.iter().map(|f| name(&f.display)).collect();
+    let by_symbol: HashMap<&str, usize> =
+        program.functions.iter().enumerate().map(|(i, f)| (f.symbol.as_str(), i)).collect();
+
+    // One entry per MIR function, in order; then one without a name, for
+    // inlined functions the debug information does not name; then one per
+    // other piece of code: a clone LLVM made (`f.constprop.0`, named as
+    // `f`), or code with no MIR function (`dovy_entry`, whose name traces
+    // leave out but whose inlined calls they show).
+    let n_mir = program.functions.len();
+    let nameless = n_mir;
+    let mut entries: Vec<((usize, usize), Option<&super::dwarf::Code>)> =
+        func_names.iter().map(|n| (*n, None)).collect();
+    entries.push(((0, 0), None));
+    for c in &info.codes {
+        match by_symbol.get(c.symbol.as_str()) {
+            Some(&f) if entries[f].1.is_none() => entries[f].1 = Some(c),
+            _ => {
+                let base = c.symbol.split('.').next().unwrap_or(&c.symbol);
+                let n = by_symbol.get(base).map_or((0, 0), |&f| func_names[f]);
+                entries.push((n, Some(c)));
+            }
+        }
+    }
+    let n = entries.len();
+    let files_off = HEADER + n * FUNCTION;
+    let rows_off = files_off + file_names.len() * FILE;
+    let total_rows: usize = entries.iter().filter_map(|e| e.1).map(|c| c.rows.len()).sum();
+    let inlines_off = rows_off + total_rows * ROW;
+    let handlers_off = inlines_off + info.inlined.len() * INLINE;
+    let names_off = handlers_off;
+
+    let mut out = String::new();
+    if darwin {
+        out += "\t.section\t__DATA,__const\n";
+    } else {
+        out += "\t.section\t.data.rel.ro.dovy_trace_table,\"aw\",@progbits\n";
+    }
+    let sym = quoted(symbol, darwin);
+    let _ = writeln!(out, "\t.p2align\t3\n\t.globl\t{sym}\n{sym}:");
+    for v in [n, file_names.len(), files_off, rows_off, names_off, handlers_off, inlines_off, 0] {
+        let _ = writeln!(out, "\t.long\t{v}");
+    }
+    let mut first_row = 0;
+    for ((name_off, name_len), code) in &entries {
+        match code {
+            Some(c) => {
+                let _ = writeln!(out, "\t.quad\t{}", quoted(&c.symbol, darwin));
+                for v in [c.size as usize, *name_off, *name_len, first_row, c.rows.len(), 0, 0, 0] {
+                    let _ = writeln!(out, "\t.long\t{v}");
+                }
+                first_row += c.rows.len();
+            }
+            None => {
+                let _ = writeln!(out, "\t.quad\t0");
+                for v in [0, *name_off, *name_len, first_row, 0, 0, 0, 0] {
+                    let _ = writeln!(out, "\t.long\t{v}");
+                }
+            }
+        }
+    }
+    for (off, len) in &file_names {
+        let _ = writeln!(out, "\t.long\t{off}\n\t.long\t{len}");
+    }
+    for c in entries.iter().filter_map(|e| e.1) {
+        for (offset, file, line, inline) in &c.rows {
+            let _ = writeln!(out, "\t.long\t{offset}\n\t.long\t{file}\n\t.long\t{line}\n\t.long\t{inline}");
+        }
+    }
+    for i in &info.inlined {
+        let function = i.function.unwrap_or(nameless);
+        let _ = writeln!(out, "\t.long\t{function}\n\t.long\t{}\n\t.long\t{}\n\t.long\t{}", i.file, i.line, i.parent);
+    }
+    if !names.is_empty() {
+        out += "\t.ascii\t\"";
+        for b in &names {
+            if b.is_ascii_alphanumeric() || b" .,_-<>()[]$:/".contains(b) {
+                out.push(*b as char);
+            } else {
+                let _ = write!(out, "\\{b:03o}");
+            }
+        }
+        out += "\"\n";
+    }
+    if let Some(list) = list {
+        // The list the runtime reads: each part's table, then null.
+        let sym = quoted(TRACE_TABLES_SYMBOL, darwin);
+        let _ = writeln!(out, "\t.p2align\t3\n\t.globl\t{sym}\n{sym}:");
+        for t in list {
+            let _ = writeln!(out, "\t.quad\t{}", quoted(t, darwin));
+        }
+        out += "\t.quad\t0\n";
+    }
+    out
+}

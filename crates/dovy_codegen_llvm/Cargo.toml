@@ -1,0 +1,18 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+[package]
+name = "dovy_codegen_llvm"
+description = "The release backend: MIR to optimized object files through LLVM"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+dovy_mir.workspace = true
+dovy_codegen.workspace = true
+target-lexicon = "0.13.6"
+gimli = { version = "0.33", default-features = false, features = ["read", "std"] }
+object = { version = "0.40", default-features = false, features = ["read", "std", "compression"] }

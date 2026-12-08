@@ -341,9 +341,6 @@ fn watch(path: Option<&Path>) -> Result<ExitCode, Failure> {
 /// Build the program, or the C library, and say what was written: the
 /// executable, or the library's files.
 fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
-    if args.release {
-        return Err("release builds go through the LLVM backend, which arrives in Phase 2 of the roadmap; dev builds (Cranelift) work now".to_string().into());
-    }
     if let Some(name) = &args.target {
         let (triple, _) = targets::resolve(name)?;
         if triple != targets::host_triple() {
@@ -359,7 +356,10 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     } else {
         std::env::current_dir().map_err(|e| e.to_string())?
     };
-    let (unit, program) = frontend(args.path.as_deref(), &single_out)?;
+    let (mut unit, program) = frontend(args.path.as_deref(), &single_out)?;
+    if args.release {
+        release_paths(&mut unit);
+    }
     if unit.library {
         if for_run {
             return Err(format!(
@@ -368,19 +368,33 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
             )
             .into());
         }
-        let (object, runtime) = emit_object(&unit, &program)?;
+        let (object, runtime) = emit_object(&unit, &program, args.release)?;
         let out = args.output.clone().unwrap_or(unit.out_dir.clone());
         return Ok(clib::build(&object, &runtime, &unit.name, &program, &unit.files, &out, &unit.c_libs.link)
             .map_err(|e| format!("{}{}", e.trim_end(), unit.c_libs.hints(None)))?);
     }
     let exe = args.output.clone().unwrap_or(unit.executable.clone());
-    emit(&unit, &program, &exe)?;
+    emit(&unit, &program, &exe, args.release)?;
     Ok(vec![exe])
 }
 
+/// Release builds go beside dev builds: `target/release` in a project,
+/// a `release` folder for a single file.
+fn release_paths(unit: &mut project::Unit) {
+    let exe = unit.executable.file_name().map(PathBuf::from).unwrap_or_default();
+    if unit.out_dir.ends_with("target/dev") {
+        unit.out_dir = unit.out_dir.with_file_name("release");
+        unit.executable = unit.out_dir.join(exe);
+    } else {
+        unit.out_dir = unit.out_dir.join("release");
+        let dir = unit.executable.parent().map(Path::to_path_buf).unwrap_or_default();
+        unit.executable = dir.join("release").join(exe);
+    }
+}
+
 /// Generate code for `program` and link it into `exe`.
-fn emit(unit: &project::Unit, program: &dovy_mir::Program, exe: &Path) -> Result<(), Failure> {
-    let (obj_path, runtime) = emit_object(unit, program)?;
+fn emit(unit: &project::Unit, program: &dovy_mir::Program, exe: &Path, release: bool) -> Result<(), Failure> {
+    let (obj_path, runtime) = emit_object(unit, program, release)?;
     if let Some(dir) = exe.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
@@ -391,18 +405,80 @@ fn emit(unit: &project::Unit, program: &dovy_mir::Program, exe: &Path) -> Result
 
 /// Generate code for `program` into the build directory, beside the
 /// runtime library: the paths of the object and of the runtime.
-fn emit_object(unit: &project::Unit, program: &dovy_mir::Program) -> Result<(PathBuf, PathBuf), Failure> {
-    let isa = dovy_codegen_cranelift::target_isa(None).map_err(|e| e.to_string())?;
-    let object = dovy_codegen_cranelift::compile(program, isa, &unit.name)
-        .map_err(|e| format!("code generation failed: {e}"))?;
-
+/// Dev builds go through Cranelift, release builds through LLVM
+/// (chapter 21.8). A dev build is mixed when some functions ask for the
+/// release backend: `@Optimize` ones, and with `[profile.dev] deps =
+/// "release"` those of dependencies and the standard library. LLVM then
+/// compiles those, Cranelift the rest, and the two objects are combined
+/// into one.
+fn emit_object(
+    unit: &project::Unit,
+    program: &dovy_mir::Program,
+    release: bool,
+) -> Result<(PathBuf, PathBuf), Failure> {
+    use dovy_codegen::Backend;
     std::fs::create_dir_all(&unit.out_dir).map_err(|e| format!("cannot create {}: {e}", unit.out_dir.display()))?;
     let windows = targets::host_triple().contains("windows");
     let obj_path = unit.out_dir.join(format!("{}.{}", unit.name, if windows { "obj" } else { "o" }));
-    write(&obj_path, &object)?;
+    let mut options = dovy_codegen::Options::new(&unit.name);
+    let optimized = if release { Vec::new() } else { optimized_functions(unit, program) };
+    if !optimized.is_empty() && !windows && dovy_codegen_llvm::find_clang().is_ok() {
+        let mut fast = vec![false; program.functions.len()];
+        for f in &optimized {
+            fast[*f] = true;
+        }
+        let rest: Vec<bool> = fast.iter().map(|f| !f).collect();
+        options.part = Some(dovy_codegen::Part { index: 0, count: 2, functions: rest });
+        let first = dovy_codegen_cranelift::Cranelift
+            .compile(program, &options)
+            .map_err(|e| format!("code generation failed: {e}"))?;
+        let mut llvm = dovy_codegen::Options::new(&unit.name);
+        llvm.opt = dovy_codegen::OptLevel::Release;
+        llvm.part = Some(dovy_codegen::Part { index: 1, count: 2, functions: fast });
+        let second =
+            dovy_codegen_llvm::Llvm.compile(program, &llvm).map_err(|e| format!("code generation failed: {e}"))?;
+        let (a, b) =
+            (unit.out_dir.join(format!("{}.dev.o", unit.name)), unit.out_dir.join(format!("{}.opt.o", unit.name)));
+        write(&a, &first)?;
+        write(&b, &second)?;
+        link::combine(&[&a, &b], &obj_path)?;
+    } else {
+        let backend: &dyn Backend = if release {
+            options.opt = dovy_codegen::OptLevel::Release;
+            &dovy_codegen_llvm::Llvm
+        } else {
+            &dovy_codegen_cranelift::Cranelift
+        };
+        let object = backend.compile(program, &options).map_err(|e| format!("code generation failed: {e}"))?;
+        write(&obj_path, &object)?;
+    }
     let runtime = unit.out_dir.join(if windows { "dovy_runtime.lib" } else { "libdovy_runtime.a" });
     write_if_changed(&runtime, RUNTIME)?;
     Ok((obj_path, runtime))
+}
+
+/// The functions a dev build compiles with LLVM: `@Optimize` ones (and
+/// their lambdas), and with `[profile.dev] deps = "release"` those whose
+/// code is in a dependency or the standard library. Glue for the runtime
+/// stays with Cranelift. `DOVY_MIXED=0` turns mixed builds off, and
+/// `DOVY_MIXED=deps` acts as `deps = "release"` (for the test suite).
+fn optimized_functions(unit: &project::Unit, program: &dovy_mir::Program) -> Vec<usize> {
+    let mixed = std::env::var("DOVY_MIXED").unwrap_or_default();
+    if mixed == "0" {
+        return Vec::new();
+    }
+    let release_deps = unit.release_deps || mixed == "deps";
+    let library = |file: u32| {
+        let file = file as usize;
+        file >= unit.files.len() || unit.file_scope.get(file).is_some_and(|s| *s != 0)
+    };
+    program
+        .functions
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.abi == dovy_mir::Abi::Dovy && (f.optimize || (release_deps && library(f.loc.file))))
+        .map(|(i, _)| i)
+        .collect()
 }
 
 /// The runtime library for this machine, built with the tool.

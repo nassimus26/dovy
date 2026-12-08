@@ -61,7 +61,7 @@ pub fn emit(
     product: &mut ObjectProduct,
     program: &Program,
     funcs: &[ClFuncId],
-    compiled: &[Compiled],
+    compiled: &[Option<Compiled>],
     triple: &Triple,
 ) -> Result<(), Error> {
     let (machine, frame_reg, secrel, section) = match triple.architecture {
@@ -98,7 +98,9 @@ pub fn emit(
     s.end_subsection(start);
 
     // Each function: its symbol with its variables, then its lines.
-    for (i, (func, c)) in program.functions.iter().zip(compiled).enumerate() {
+    for (i, (func, c)) in
+        program.functions.iter().zip(compiled).enumerate().filter_map(|(i, (f, c))| Some((i, (f, c.as_ref()?))))
+    {
         let start = s.begin_subsection(DEBUG_S_SYMBOLS);
         let mut at = 0;
         let base = s.record(S_LPROC32, |w| {

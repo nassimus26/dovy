@@ -1,0 +1,180 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The backend interface (chapter 21.8): every backend turns the same MIR,
+//! after the ownership passes and the MIR verifier, into an object file
+//! that links with the runtime and with the objects of the other backends.
+//!
+//! A backend keeps every decision MIR made (evaluation order, checks and
+//! their messages, reference counts, layouts), emits the preemption polls
+//! MIR asks for, keeps frame pointers for stack traces, and says what it
+//! supports, so that a build it cannot do fails with a clear error instead
+//! of wrong code.
+//!
+//! What the backends share lives here too: how the platform's C convention
+//! passes `@Layout(C)` values ([`cabi`]).
+
+pub mod cabi;
+
+pub use target_lexicon::Triple;
+
+use dovy_mir::Program;
+
+/// Why a backend could not compile a program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Error(pub String);
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// How hard a backend optimizes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OptLevel {
+    /// Dev builds: compile fast, keep every variable where the debugger
+    /// finds it.
+    #[default]
+    Dev,
+    /// Release builds: optimize fully.
+    Release,
+}
+
+/// What one compilation is asked for.
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// The target; the machine the compiler runs on when `None`.
+    pub target: Option<Triple>,
+    /// The name of the module, as the object file records it.
+    pub module_name: String,
+    pub opt: OptLevel,
+    /// For a mixed build, the part of the program this object holds; the
+    /// whole program when `None`.
+    pub part: Option<Part>,
+}
+
+impl Options {
+    pub fn new(module_name: &str) -> Options {
+        Options { target: None, module_name: module_name.to_string(), opt: OptLevel::Dev, part: None }
+    }
+
+    /// Whether this object holds the code of function `f`.
+    pub fn holds(&self, f: usize) -> bool {
+        self.part.as_ref().is_none_or(|p| p.functions[f])
+    }
+
+    /// Whether this object holds the program's shared data and entry
+    /// points: in a whole build, and in the first part of a mixed one.
+    pub fn primary(&self) -> bool {
+        self.part.as_ref().is_none_or(|p| p.index == 0)
+    }
+
+    /// The symbol of this object's trace table.
+    pub fn table_symbol(&self) -> String {
+        match &self.part {
+            Some(p) => table_symbol(p.index),
+            None => table_symbol(0),
+        }
+    }
+}
+
+/// One object of a mixed build (chapter 21.8): the program is split
+/// between backends by function, and their objects are linked together.
+/// They call each other directly, since both backends use one calling
+/// convention. The first part holds what must exist once: the globals,
+/// type information and method tables, which the others refer to by name
+/// ([`shared_symbol`]), the entry points, and the list of every part's
+/// trace table ([`TRACE_TABLES_SYMBOL`]).
+#[derive(Debug, Clone)]
+pub struct Part {
+    /// Its index; 0 for the first.
+    pub index: usize,
+    /// How many parts the build has.
+    pub count: usize,
+    /// Per function of the program: whether this part compiles it. The
+    /// others it only declares.
+    pub functions: Vec<bool>,
+}
+
+/// What shared data is, for [`shared_symbol`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shared {
+    Global,
+    VTable,
+    TypeInfo,
+}
+
+/// The symbol of shared data in a mixed build, defined by the first part
+/// with hidden visibility.
+pub fn shared_symbol(kind: Shared, index: usize) -> String {
+    let k = match kind {
+        Shared::Global => "g",
+        Shared::VTable => "vt",
+        Shared::TypeInfo => "ti",
+    };
+    format!("dovy${k}${index}")
+}
+
+/// The symbol of part `index`'s trace table.
+pub fn table_symbol(index: usize) -> String {
+    if index == 0 { TRACE_TABLE_SYMBOL.to_string() } else { format!("{TRACE_TABLE_SYMBOL}${index}") }
+}
+
+/// The list the runtime reads the trace tables from: each part's table,
+/// then null. The first part (or the only object) defines it.
+pub const TRACE_TABLES_SYMBOL: &str = "dovy_trace_tables";
+
+/// What a backend can compile, so that a build asks only for what it has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Capabilities {
+    /// The architectures it generates code for, as `target_lexicon` names
+    /// them (`x86_64`, `aarch64`).
+    pub architectures: Vec<&'static str>,
+    /// Whether it optimizes for release builds.
+    pub optimizes: bool,
+}
+
+/// A code generator.
+pub trait Backend {
+    /// Its name, as `dovy build --backend` and error messages give it.
+    fn name(&self) -> &'static str;
+
+    fn capabilities(&self) -> Capabilities;
+
+    /// Compile `program` to the bytes of a relocatable object file.
+    fn compile(&self, program: &Program, options: &Options) -> Result<Vec<u8>, Error>;
+
+    /// Fail clearly when this backend cannot build for `target`.
+    fn check_target(&self, target: &Triple) -> Result<(), Error> {
+        let arch = target.architecture.to_string();
+        if self.capabilities().architectures.iter().any(|a| arch == *a) {
+            Ok(())
+        } else {
+            Err(Error(format!("the {} backend does not generate code for {target}", self.name())))
+        }
+    }
+}
+
+/// The C convention of `triple`, for [`cabi::plan`].
+pub fn c_arch(triple: &Triple) -> cabi::Arch {
+    match triple.architecture {
+        target_lexicon::Architecture::Aarch64(_) => {
+            cabi::Arch::Aapcs64 { apple: triple.operating_system.is_like_darwin() }
+        }
+        _ if triple.operating_system == target_lexicon::OperatingSystem::Windows => cabi::Arch::Win64,
+        _ => cabi::Arch::SysV64,
+    }
+}
+
+/// The function the runtime's `main` calls, which runs `fun main`.
+pub const ENTRY_SYMBOL: &str = "dovy_entry";
+
+/// The runtime's preemption flag (chapter 11.1).
+pub const PREEMPT_SYMBOL: &str = "dovy_rt_preempt";
+
+/// The symbol the runtime looks the trace table up by: see the Cranelift
+/// backend's `trace` module for its layout.
+pub const TRACE_TABLE_SYMBOL: &str = "dovy_trace_table";

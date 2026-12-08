@@ -12,16 +12,14 @@ fn suite() -> PathBuf {
 }
 
 fn dovy(dir: &Path, args: &[&str]) -> Output {
-    dovy_with_input(dir, args, None, None)
+    dovy_with_input(dir, args, None, &[])
 }
 
 /// Run `dovy`, with `input` as its standard input when given, and the
 /// program on `threads` carriers when given.
-fn dovy_with_input(dir: &Path, args: &[&str], input: Option<Vec<u8>>, threads: Option<&str>) -> Output {
+fn dovy_with_input(dir: &Path, args: &[&str], input: Option<Vec<u8>>, env: &[(&str, &str)]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_dovy"));
-    if let Some(n) = threads {
-        command.env("DOVY_THREADS", n);
-    }
+    command.envs(env.iter().copied());
     let mut child = command
         .args(args)
         .current_dir(dir)
@@ -70,6 +68,45 @@ fn expect(path: &Path, actual: &str) -> Option<String> {
 
 #[test]
 fn programs_run_as_specified() {
+    run_suite(Mode::Dev);
+}
+
+/// How the suite builds the programs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Dev,
+    Release,
+    /// Dev builds with the standard library compiled by LLVM and the
+    /// program by Cranelift, linked together (chapter 21.8).
+    Mixed,
+}
+
+/// Release builds go through LLVM (chapter 21.8) and must behave exactly
+/// as dev builds: the same output, status, failures and stack traces.
+#[test]
+fn release_builds_run_as_specified() {
+    if dovy_codegen_llvm::find_clang().is_err() {
+        eprintln!("skipped: release builds need clang 15 or later");
+        return;
+    }
+    run_suite(Mode::Release);
+}
+
+/// Mixed builds call between code of both backends in both directions:
+/// the program's code calls the standard library's, which calls back
+/// through lambdas, method tables and the runtime's glue.
+#[test]
+fn mixed_builds_run_as_specified() {
+    if dovy_codegen_llvm::find_clang().is_err() {
+        eprintln!("skipped: mixed builds need clang 15 or later");
+        return;
+    }
+    run_suite(Mode::Mixed);
+}
+
+fn run_suite(mode: Mode) {
+    let release = mode == Mode::Release;
+    let env: &[(&str, &str)] = if mode == Mode::Mixed { &[("DOVY_MIXED", "deps")] } else { &[] };
     let dir = suite().join("run");
     let mut failures = Vec::new();
     for program in programs(&dir) {
@@ -78,17 +115,20 @@ fn programs_run_as_specified() {
         // `name.args`: the program's command line, one argument a line.
         let extra = std::fs::read_to_string(program.with_extension("args")).unwrap_or_default();
         let mut args = vec!["run", name];
+        if release {
+            args.push("--release");
+        }
         if !extra.is_empty() {
             args.push("--");
             args.extend(extra.lines());
         }
-        let out = dovy_with_input(&dir, &args, input.clone(), None);
+        let out = dovy_with_input(&dir, &args, input.clone(), env);
         let fail_file = program.with_extension("fail");
         // On a single carrier too: fibers that never park must still let
         // the others run, through preemption (chapter 11.1). In this loop,
         // since `dovy run` builds every program at the same place.
         if !bless() {
-            let one = dovy_with_input(&dir, &args, input, Some("1"));
+            let one = dovy_with_input(&dir, &args, input, &[env, &[("DOVY_THREADS", "1")]].concat());
             if one.status.code() != out.status.code() || one.stdout != out.stdout {
                 failures.push(format!(
                     "{name}: on one carrier, exited with {:?} and printed\n{}{}",

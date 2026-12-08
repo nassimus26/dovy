@@ -51,7 +51,7 @@ source ─► lexer ─► parser ─► syntax tree ─► name resolution ─�
 | `dovy_ffi_c`, `dovy_ffi_py`, `dovy_ffi_rust`, `dovy_ffi_java` | Binding generators and bridges | `libclang` |
 | `dovy_migrate_java`, `dovy_migrate_py`, `dovy_migrate_php`, `dovy_verify` | Migrators and the verification harness | |
 
-The table is the layout at 1.0. A crate is split out when its part is built, not before. Status: `dovy_syntax`, `dovy_hir`, `dovy_mir`, `dovy_codegen_cranelift`, `dovy_runtime`, `dovy_pkg`, `dovy_cli` and `dovy_fuzz` exist. Until their crates exist, the compile-time interpreter lives in `dovy_hir`, the formatter, the debug adapter and C imports in `dovy_cli`, and the standard library's first part is the prelude in `dovy_hir`.
+The table is the layout at 1.0. A crate is split out when its part is built, not before. Status: `dovy_syntax`, `dovy_hir`, `dovy_mir`, `dovy_codegen`, `dovy_codegen_cranelift`, `dovy_codegen_llvm`, `dovy_runtime`, `dovy_pkg`, `dovy_cli` and `dovy_fuzz` exist. Until their crates exist, the compile-time interpreter lives in `dovy_hir`, the formatter, the debug adapter and C imports in `dovy_cli`, and the standard library's first part is the prelude in `dovy_hir`.
 
 ## 21.3 Front end
 
@@ -81,6 +81,7 @@ Incremental compilation is correct only if every query lists everything it reads
 - **Early cut-off.** A query whose result is unchanged after recomputation does not invalidate what reads it. Editing a body that keeps its signature, its inferred return type and its effects re-checks and recompiles that function alone.
 - **Whole-program facts are queries too.** `lockOrder` and devirtualization read only the summaries they need (edges and implementation lists), so a body edit that keeps them does not re-run them.
 - **Checked dependencies.** In the compiler's debug builds, each query records what it read, and a test rebuilds every project of the conformance suite from scratch after random edits and compares the result with the incremental build, byte for byte.
+- **Status:** implemented for the front end in `dovy_hir::incremental` and `dovy_hir::effects`. `parse(file)` is cached by the file's text; `items` is one fingerprint of every token outside bodies, so a header change re-checks every body; `check(fn)` records the inferred result and field types it read and is reused when they hold; `effects(fn)` is reused with its body; `lockOrder(program)` is reused when every body's facts are unchanged, and so is the walk of each unchanged body, moved with it. Lock-order cycles are found again each time, from the edges. A debug test edits the conformance programs at random and compares every incremental result, diagnostics included, with a check from scratch. `signature`, `resolve` and `layout` per item, `mir(instance)` and `object(instance)` come with the backend interface (Phase 2, step 1).
 - **Determinism.** Every query is a pure function of its inputs: no clock, environment or iteration order of a hash map leaks into a result. This is what makes builds reproducible ([23.4](23-targets-and-execution.md#234-cross-compilation)) and cache entries shareable between machines.
 
 ## 21.4 Middle end
@@ -150,7 +151,7 @@ The internal calling convention and layouts are not stable. The stable boundarie
 - **Foreign calls.** On the carrier thread's own stack, with a replacement carrier started when a call runs long.
 - **Allocator.** Per-thread free lists with size classes; large objects from the OS, page-aligned, on huge pages when asked for ([17.10](17-standard-library.md#1710-files-bytes-and-memory-for-systems-software)). Allocations charged to a `memory.Budget` are counted against it.
 - **Cycle collector.** Per fiber, trial deletion over candidate objects.
-- **Failures.** Dovy functions use a calling convention that keeps no register across a call that fails, so unwinding needs no register restore: the runtime walks the frame pointers and resumes the first frame whose call has a handler in the compiler's table, which runs that frame's cleanups and raises again. Frames with nothing to clean up cost nothing. Debuggers and profilers read the platform's unwind tables, which are emitted as well.
+- **Failures.** A failure is returned, not unwound. Every Dovy function uses the platform's C convention and returns its failure, or null, first, with its scalar result after it; after each call the caller tests the failure (one compare and a branch the code layout marks as unlikely) and goes to the handler that runs its cleanups, or returns the failure in turn. The same convention serves both backends, so code from Cranelift and LLVM calls each other directly (mixed builds, 21.8), and LLVM sees every path a failure takes and optimizes around it. No runtime unwinder exists, so no frame is resumed behind the optimizer's back and nothing is written per architecture. The runtime makes the failure and its stack trace where it happens, walking the frame pointers that compiled code keeps. Debuggers and profilers read the platform's unwind tables, which are emitted as well.
 
 The runtime is linked statically. An empty program is a few hundred kilobytes.
 
@@ -178,9 +179,11 @@ No single code generator serves every goal of Dovy. Cranelift compiles an order 
 Every backend implements one Rust trait in `dovy_codegen`. It receives MIR after the ownership passes and the MIR verifier, and must:
 
 - keep every decision MIR already made: evaluation order, overflow and bounds checks, failure messages, reference-count operations, layout and calling convention. A backend may optimize only what is unobservable;
-- emit the preemption points of [11.1](11-concurrency.md#111-fibers), the frame pointers and handler tables of unwinding (21.7), and debug information (DWARF or CodeView) for every function it compiles;
+- use the one calling convention of 21.7, with failures returned first, emit the preemption points of [11.1](11-concurrency.md#111-fibers), keep frame pointers for stack traces, and emit debug information (DWARF or CodeView) for every function it compiles;
 - produce object code that links with the code of the other backends, since one binary mixes them: Cranelift or LLVM for the program, MLIR for its kernels and fused loops;
 - declare what it supports (targets, features such as `Simd` widths or tail calls), so that a build fails with a clear error, never with wrong code, when a backend is asked for something it lacks.
+
+**Status:** the interface is the `Backend` trait of `dovy_codegen`, with the C calling-convention planner shared by every backend; Cranelift and LLVM implement it. `dovy build --release` and `dovy run --release` compile with LLVM: MIR is written as LLVM IR, optimized at `-O3` by `clang` 15 or later (found as `DOVY_CLANG` or on the `PATH` until the toolchain is bundled), and linked with the runtime as in dev builds. A failure in release code is returned, not unwound: a Dovy function returns its failure first and its result after it, and each caller tests it, so LLVM sees every path a failure takes and optimizes around it. Stack traces stay those of dev builds: functions keep frame pointers and make no tail calls, and the trace table is built from the line table and the inlined-call records of LLVM's own DWARF, so a function LLVM inlined still shows as its own frame, called from the line that called it. The whole conformance suite runs in both build modes and must print the same bytes, stack traces included. Both backends now share that calling convention, so their code can call each other directly. Still to come: the runtime split into components, `--size-report`, mixed builds, differential fuzzing against the reference interpreter, PGO, `--explain`, and the WebAssembly and embedded targets.
 
 ### Mixed builds
 
@@ -189,6 +192,8 @@ The cache is per function and per backend, so a dev build can mix them:
 - **Optimized dependencies.** `[profile.dev] deps = "release"` in `dovy.toml` compiles dependencies once with LLVM and caches them, and the project's own code with Cranelift: fast edits, fast libraries.
 - **Hot functions.** `@Optimize` on a function, or the functions a recorded profile marks hot, are compiled with LLVM even in dev builds, in the background, and swapped in by hot reload when ready.
 - Tensor and kernel code always goes through MLIR, in both build modes, with fewer passes in dev builds.
+
+**Status:** mixed builds work for native targets. `@Optimize` functions (with their lambdas) and, under `deps = "release"`, the functions of dependencies and of the standard library are compiled by LLVM; the rest by Cranelift; the two objects are combined into one and call each other directly, through the shared calling convention of 21.7. Data that must exist once (method tables, type information, `lazy let` cells) is defined by the Cranelift part and named for the other; each part has its own trace table, and the runtime reads the list of them, so a stack trace crosses the backends. The conformance suite runs a third time with the standard library compiled by LLVM, and must print the same bytes. Still to come: caching the dependencies' code between builds, the profile-driven choice of hot functions with swapping by hot reload, and Windows (which waits for the bundled toolchain); a build where `clang` is missing compiles everything with Cranelift.
 
 ### One behaviour
 

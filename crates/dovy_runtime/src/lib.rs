@@ -808,100 +808,106 @@ pub extern "C" fn dovy_rt_rem_f32(a: f32, b: f32) -> f32 {
 /// compiler emits; see `dovy_codegen_cranelift::trace` for its layout.
 mod trace {
     unsafe extern "C" {
-        static dovy_trace_table: u8;
+        /// The trace tables of the program's objects, one per backend that
+        /// compiled part of it (mixed builds, chapter 21.8), then null.
+        static dovy_trace_tables: [*const u8; 1];
     }
 
-    const HEADER: usize = 24;
+    const HEADER: usize = 32;
     const FUNCTION: usize = 40;
     const FILE: usize = 8;
-    const ROW: usize = 12;
-    const HANDLER: usize = 12;
+    const ROW: usize = 16;
+    const INLINE: usize = 16;
     /// Frames printed; deeper stacks end with a count of the rest.
     const MAX_FRAMES: usize = 64;
 
-    fn table() -> *const u8 {
-        // SAFETY: only the address is taken.
-        unsafe { &raw const dovy_trace_table }
+    /// One object's table. Every table has an entry for each function of
+    /// the program, in the same order, with an address only in the table
+    /// of the object holding its code; inlined frames and the entries
+    /// after the program's functions are the table's own.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    struct Table(*const u8);
+
+    /// The tables, in order.
+    fn tables() -> impl Iterator<Item = Table> {
+        let first = &raw const dovy_trace_tables;
+        let first = first.cast::<*const u8>();
+        (0..)
+            // SAFETY: the list ends with null, and the walk stops there.
+            .map(move |i| unsafe { *first.add(i) })
+            .take_while(|t| !t.is_null())
+            .map(Table)
     }
 
-    fn u32_at(off: usize) -> usize {
-        // SAFETY: the compiler emits a table that holds every offset read here.
-        u32::from_le_bytes(unsafe { table().add(off).cast::<[u8; 4]>().read_unaligned() }) as usize
+    /// The first table, which names the program's functions and files.
+    fn first() -> Table {
+        tables().next().expect("the program has a trace table")
     }
 
-    fn u64_at(off: usize) -> usize {
-        // SAFETY: as above.
-        u64::from_ne_bytes(unsafe { table().add(off).cast::<[u8; 8]>().read_unaligned() }) as usize
-    }
-
-    fn bytes(off: usize, len: usize) -> &'static [u8] {
-        // SAFETY: as above; the table lives as long as the program.
-        unsafe { core::slice::from_raw_parts(table().add(u32_at(16) + off), len) }
-    }
-
-    fn function_name(f: usize) -> &'static [u8] {
-        let at = HEADER + f * FUNCTION;
-        bytes(u32_at(at + 12), u32_at(at + 16))
-    }
-
-    fn file_name(file: usize) -> &'static [u8] {
-        let at = u32_at(8) + file * FILE;
-        bytes(u32_at(at), u32_at(at + 4))
-    }
-
-    /// The function whose code holds `pc`, and where its code starts.
-    fn function_at(pc: usize) -> Option<(usize, usize)> {
-        for f in 0..u32_at(0) {
-            let at = HEADER + f * FUNCTION;
-            let start = u64_at(at);
-            if pc >= start && pc < start + u32_at(at + 8) {
-                return Some((f, start));
-            }
+    impl Table {
+        fn u32_at(self, off: usize) -> usize {
+            // SAFETY: the compiler emits tables that hold every offset read here.
+            u32::from_le_bytes(unsafe { self.0.add(off).cast::<[u8; 4]>().read_unaligned() }) as usize
         }
-        None
-    }
 
-    /// Whether `ret`, a return address, is in Dovy code.
-    pub fn in_dovy(ret: usize) -> bool {
-        ret.checked_sub(1).and_then(function_at).is_some()
-    }
+        fn u64_at(self, off: usize) -> usize {
+            // SAFETY: as above.
+            u64::from_ne_bytes(unsafe { self.0.add(off).cast::<[u8; 8]>().read_unaligned() }) as usize
+        }
 
-    /// The handler of the call returning to `ret`, if it has one: its
-    /// address, and how far below the frame pointer the stack pointer is
-    /// there.
-    pub fn handler(ret: usize) -> Option<(usize, usize)> {
-        let (f, start) = function_at(ret.checked_sub(1)?)?;
-        let at = HEADER + f * FUNCTION;
-        let (first, count) = (u32_at(at + 28), u32_at(at + 32));
-        let offset = ret - start;
-        (first..first + count).find_map(|h| {
-            let h = u32_at(20) + h * HANDLER;
-            (u32_at(h) == offset).then(|| (start + u32_at(h + 4), u32_at(h + 8)))
-        })
-    }
+        fn bytes(self, off: usize, len: usize) -> &'static [u8] {
+            // SAFETY: as above; the table lives as long as the program.
+            unsafe { core::slice::from_raw_parts(self.0.add(self.u32_at(16) + off), len) }
+        }
 
-    /// The function and source line a return address is in.
-    fn lookup(ret: usize) -> Option<(usize, usize, usize)> {
-        let pc = ret.checked_sub(1)?;
-        for f in 0..u32_at(0) {
+        fn function_name(self, f: usize) -> &'static [u8] {
             let at = HEADER + f * FUNCTION;
-            let start = u64_at(at);
-            if pc < start || pc >= start + u32_at(at + 8) {
-                continue;
-            }
-            let (first, count) = (u32_at(at + 20), u32_at(at + 24));
-            let mut found = None;
-            for r in first..first + count {
-                let row = u32_at(12) + r * ROW;
-                if start + u32_at(row) > pc {
-                    break;
+            self.bytes(self.u32_at(at + 12), self.u32_at(at + 16))
+        }
+
+        fn file_name(self, file: usize) -> &'static [u8] {
+            let at = self.u32_at(8) + file * FILE;
+            self.bytes(self.u32_at(at), self.u32_at(at + 4))
+        }
+
+        /// The function of this table whose code holds `pc`, and where its
+        /// code starts.
+        fn function_at(self, pc: usize) -> Option<(usize, usize)> {
+            for f in 0..self.u32_at(0) {
+                let at = HEADER + f * FUNCTION;
+                let start = self.u64_at(at);
+                if start != 0 && pc >= start && pc < start + self.u32_at(at + 8) {
+                    return Some((f, start));
                 }
-                found = Some((u32_at(row + 4), u32_at(row + 8)));
             }
-            let (file, line) = found?;
-            return Some((f, file, line));
+            None
         }
-        None
+
+        /// An inlined frame: its function, where its caller called it (file
+        /// and line), and its caller's inlined frame (0: the function itself).
+        fn inlined(self, k: usize) -> (usize, usize, usize, usize) {
+            let at = self.u32_at(24) + (k - 1) * INLINE;
+            (self.u32_at(at), self.u32_at(at + 4), self.u32_at(at + 8), self.u32_at(at + 12))
+        }
+    }
+
+    /// Where a return address is: its table, its function, and the row its
+    /// code comes from: file, line, and inlined frame (0 for none).
+    fn lookup(ret: usize) -> Option<(Table, usize, usize, usize, usize)> {
+        let pc = ret.checked_sub(1)?;
+        let (t, (f, start)) = tables().find_map(|t| Some((t, t.function_at(pc)?)))?;
+        let at = HEADER + f * FUNCTION;
+        let (first, count) = (t.u32_at(at + 20), t.u32_at(at + 24));
+        let mut found = None;
+        for r in first..first + count {
+            let row = t.u32_at(12) + r * ROW;
+            if start + t.u32_at(row) > pc {
+                break;
+            }
+            found = Some((t.u32_at(row + 4), t.u32_at(row + 8), t.u32_at(row + 12)));
+        }
+        let (file, line, inline) = found?;
+        Some((t, f, file, line, inline))
     }
 
     /// The file name of the prelude (`dovy_hir::PRELUDE`).
@@ -909,17 +915,58 @@ mod trace {
 
     #[derive(Clone, Copy)]
     struct Frame {
+        /// The table naming the function, and its entry there.
+        table: Table,
         function: usize,
         /// `None` for the failing frame, whose position is the failure's site.
         at: Option<(usize, usize)>,
     }
 
+    impl Frame {
+        fn name(&self) -> &'static [u8] {
+            self.table.function_name(self.function)
+        }
+    }
+
+    struct Frames {
+        list: [Frame; MAX_FRAMES],
+        count: usize,
+        more: usize,
+    }
+
+    impl Frames {
+        fn push(&mut self, f: Frame) {
+            if self.count < MAX_FRAMES {
+                self.list[self.count] = f;
+                self.count += 1;
+            } else {
+                self.more += 1;
+            }
+        }
+
+        /// The callers of inlined frame `k` of table `t`, up to the
+        /// function `f` its code is part of.
+        fn callers(&mut self, t: Table, f: usize, mut k: usize) {
+            while k != 0 {
+                let (_, file, line, parent) = t.inlined(k);
+                let function = if parent == 0 { f } else { t.inlined(parent).0 };
+                self.push(Frame { table: t, function, at: Some((file, line)) });
+                k = parent;
+            }
+        }
+    }
+
     /// Write `at function file:line` for each frame of the failing fiber,
     /// starting with the frame of `function` whose frame pointer is `fp`.
-    pub fn print(site: &[u8], fp: usize, function: usize, out: &mut dyn FnMut(&[u8])) {
-        let mut frames = [Frame { function, at: None }; MAX_FRAMES];
-        let mut count = 1;
-        let mut more = 0;
+    /// `pc`, when not 0, is where the failing code returns to, which names
+    /// the functions inlined there.
+    pub fn print(site: &[u8], pc: usize, fp: usize, function: usize, out: &mut dyn FnMut(&[u8])) {
+        let first = first();
+        let blank = Frame { table: first, function, at: None };
+        let mut frames = Frames { list: [blank; MAX_FRAMES], count: 1, more: 0 };
+        if let Some((t, f, _, _, inline)) = lookup(pc) {
+            frames.callers(t, f, inline);
+        }
         let mut fp = fp;
         // Compiled Dovy code keeps frame pointers: the caller's frame
         // pointer is saved at `fp`, the return address just above it.
@@ -927,18 +974,17 @@ mod trace {
             // SAFETY: `fp` is the frame pointer of a Dovy function, which
             // the compiler laid out as described.
             let (next, ret) = unsafe { (*(fp as *const usize), *(fp as *const usize).add(1)) };
-            let Some((f, file, line)) = lookup(ret) else { break };
-            if count < MAX_FRAMES {
-                frames[count] = Frame { function: f, at: Some((file, line)) };
-                count += 1;
-            } else {
-                more += 1;
-            }
+            let Some((t, f, file, line, inline)) = lookup(ret) else { break };
+            let innermost = if inline == 0 { f } else { t.inlined(inline).0 };
+            frames.push(Frame { table: t, function: innermost, at: Some((file, line)) });
+            frames.callers(t, f, inline);
             if next <= fp {
                 break;
             }
             fp = next;
         }
+        let (count, more) = (frames.count, frames.more);
+        let frames = &frames.list[..count];
         // The prelude's frames are left out: a failure inside it (a list
         // index out of range) is shown where the program called it, and
         // calls through it (`catchFailure`, `List.map`) show only the
@@ -946,12 +992,12 @@ mod trace {
         // task, which have no name.
         let in_prelude = |f: &Frame| match f.at {
             None => site.starts_with(PRELUDE),
-            Some((file, _)) => file_name(file) == PRELUDE,
+            Some((file, _)) => f.table.file_name(file) == PRELUDE,
         };
-        let mut shown = [Frame { function: 0, at: None }; MAX_FRAMES];
+        let mut shown = [blank; MAX_FRAMES];
         let mut n = 0;
-        for f in &frames[..count] {
-            if !in_prelude(f) && !function_name(f.function).is_empty() {
+        for f in frames {
+            if !in_prelude(f) && !f.name().is_empty() {
                 shown[n] = *f;
                 n += 1;
             }
@@ -961,9 +1007,9 @@ mod trace {
             n = 1;
         }
         let frames = &shown[..n];
-        let width = frames.iter().map(|f| function_name(f.function).len()).max().unwrap_or(0);
+        let width = frames.iter().map(|f| f.name().len()).max().unwrap_or(0);
         for frame in frames {
-            let name = function_name(frame.function);
+            let name = frame.name();
             out(b"  at ");
             out(name);
             for _ in name.len()..width + 2 {
@@ -972,7 +1018,7 @@ mod trace {
             match frame.at {
                 None => out(site),
                 Some((file, line)) => {
-                    out(file_name(file));
+                    out(frame.table.file_name(file));
                     out(b":");
                     let mut digits = [0u8; 20];
                     let mut i = digits.len();
