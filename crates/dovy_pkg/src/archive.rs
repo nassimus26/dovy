@@ -58,6 +58,14 @@ pub fn unpack(url: &str, bytes: &[u8], dest: &Path) -> Result<(), String> {
         if path.components().any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_))) {
             return Err(format!("{name} holds a path outside its directory: {}", path.display()));
         }
+        // macOS's tar adds AppleDouble files (`._name`, holding extended
+        // attributes) and zip-made archives a `__MACOSX` folder: neither
+        // is part of the source.
+        if path.file_name().is_some_and(|f| f.to_string_lossy().starts_with("._"))
+            || path.components().next().is_some_and(|c| c.as_os_str() == "__MACOSX")
+        {
+            continue;
+        }
         let kind = entry.header().entry_type();
         let mode = entry.header().mode().unwrap_or(0o644);
         let link = entry.link_name().ok().flatten().map(|l| l.into_owned());
@@ -112,7 +120,8 @@ mod tests {
     #[test]
     fn archives_unpack_without_their_top_directory() {
         let mut b = tar::Builder::new(Vec::new());
-        for (p, text) in [("lib-1.0/CMakeLists.txt", "x"), ("lib-1.0/src/a.c", "int a;")] {
+        // `._lib-1.0` is what macOS's tar adds for the folder's attributes.
+        for (p, text) in [("._lib-1.0", "attrs"), ("lib-1.0/CMakeLists.txt", "x"), ("lib-1.0/src/a.c", "int a;")] {
             let mut h = tar::Header::new_gnu();
             h.set_size(text.len() as u64);
             h.set_mode(0o644);

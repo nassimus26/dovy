@@ -1,0 +1,15 @@
+error: `match` does not handle every case: `[_, _, _, ...]` is missing
+ --> list_patterns.dovy:4:34
+  |
+4 | fun f(l: List<Int>): Int = match l {
+  |                                  ^
+  |
+help: add an arm for it, or end with `else -> ...`
+error: a `...rest` binding used in a guard is not compiled yet
+  --> list_patterns.dovy:11:25
+   |
+11 |     [first, ...rest] if rest.count > 2 -> first
+   |                         ^^^^
+   |
+help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
+error: could not compile `list_patterns`: 2 errors

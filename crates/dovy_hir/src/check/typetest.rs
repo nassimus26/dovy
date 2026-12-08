@@ -38,6 +38,10 @@ impl BodyCk<'_> {
             return false;
         }
         let inner = self.cx.hir.inner(from).unwrap_or(from);
+        // A `dyn` may hold a value of any type (chapter 2.15).
+        if self.cx.hir.is_dyn(inner) && inner != to {
+            return true;
+        }
         if inner == to {
             if inner == from {
                 self.cx.hir.warnings.push(crate::Diagnostic {
@@ -145,7 +149,10 @@ impl BodyCk<'_> {
         if from == Ty::Error || to == Ty::Error {
             return self.error_expr(range);
         }
-        if matches!(to, Ty::Int(_) | Ty::Float(_)) || matches!(from, Ty::Int(_) | Ty::Float(_)) {
+        // A held value (`any`, `dyn`) is tested for a number like any type.
+        let inner = self.cx.hir.inner(from).unwrap_or(from);
+        let held = self.cx.hir.dyn_of(inner).is_some() || self.cx.hir.is_dyn(inner);
+        if (matches!(to, Ty::Int(_) | Ty::Float(_)) && !held) || matches!(from, Ty::Int(_) | Ty::Float(_)) {
             let ts = self.show(to);
             self.error_help(
                 range,

@@ -354,6 +354,8 @@ if x is String then print(x.upper())        // narrowed to String
 - Member access, calls, indexing and operators on a `dyn` are resolved at run time and fail if the operation does not exist.
 - `dyn` exists for code migrated from dynamically typed languages, for interop with them and for untyped data such as JSON.
 - The compiler warns on `dyn` in packages not marked as migrated.
+- A package is marked as migrated by `migrated = true` under `[package]` in its manifest; `dovy migrate` writes it. The warning is given once per package.
+- Status: implemented: conversion from any value (in generic functions too, which are then expanded per type like reflective ones), fields and elements reached by name or index on values, classes, lists and maps with `x.name` and `x[key]`, `is`, `as` and `as?` with narrowing, and showing a `dyn`. A missing field or element fails with a message. Operators and method calls on a `dyn` are not yet implemented: convert the value first, as in `x as Int`.
 
 ## 2.16 Type tests and casts
 
@@ -368,7 +370,7 @@ These apply to class hierarchies, trait objects and `dyn`. Numeric conversion us
 
 - A test names a type the program can tell at run time: a subclass of a class, a type that implements the trait of an `any` value, or the `T` of a `T?`. A test that can never hold, or that names a type parameter, is a compile error; one that always holds is a warning. `x as? T` gives `null` where `x as T` fails with the message `the value is not a T`.
 - After `x is T` in a condition, a `let` local or a parameter `x` is a `T` where the test holds, as after a null check; in a `match`, an `is T` arm narrows the subject the same way.
-- Status: implemented for class hierarchies, `any` values and nullable values. `dyn` is not yet implemented, and so neither are its tests.
+- Status: implemented for class hierarchies, `any` values, nullable values and `dyn` values.
 
 ## 2.17 Type inference
 

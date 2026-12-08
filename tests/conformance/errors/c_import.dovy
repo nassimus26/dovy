@@ -11,7 +11,7 @@ fun main() {
     // A C function is called in `unsafe`.
     stdlib.abs(-1)
     // Only what the header declares is bound.
-    unsafe { stdlib.qsort(null, 0, 0, null) }
+    unsafe { stdlib.free(null) }
     // A macro that computes its value is not bound.
     print(stdlib.MB_CUR_MAX)
 }

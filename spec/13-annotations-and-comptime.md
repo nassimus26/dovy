@@ -200,7 +200,7 @@ fun main() {
 }
 ```
 
-`apply` may do four things:
+`apply` may do six things:
 
 | Action | Example |
 |---|---|
@@ -208,6 +208,23 @@ fun main() {
 | Add an entry to a compile-time registry | Routes, dependency-injection bindings, test lists, migrations |
 | Wrap a function | `@Cached`, `@Transactional`, `@Timed`, `@Retry` |
 | Add trait implementations to a type | `@Derive(Json)` |
+| Implement the methods of a trait that have no body | `@Repository`, typed HTTP clients, RPC stubs |
+| Declare facts that a type's values carry and members that need them | Loaded relations of the object mapping (24.6), a validated input, an open connection |
+
+**Implementing a trait.** On a trait, `target.implement { method -> ... }` gives a body to each method that has none, from what reflection says about it: its name, parameters, result and annotations. It returns the body as code (13.4), or reports a compile error for that method. The generated class is the trait's only implementation, registered as a component when the annotation says so (24.4). This is how `@Repository` turns `findByCode(code)` into a query, and any package can do the same for its own kind of interface.
+
+```kotlin dovy
+annotation Rpc(service: String) on Trait {
+    comptime fun apply(target: TraitDecl) = target.implement { method ->
+        if method.returnType.isResult() == false {
+            compileError("an RPC method must return a Result")
+        }
+        quote { rpcCall(service, method.name, args) }
+    }
+}
+```
+
+**Facts.** A fact is a compile-time tag on a value's type, declared by a library: `fact Loaded(path: String) on Row`. A function's result can state the facts it gives (`target.gives(Loaded("orders"))`), a parameter can require them (`@Requires(Loaded("orders"))`, or a library's own shorthand such as `@Loaded("orders")`), and a member can be declared to need one. The compiler carries facts with the value through `let`, `if`, `match`, collections and `copy`, the way it carries a narrowed nullable type, and reading a member whose fact is missing is a compile error whose text the library writes. Facts cost nothing at run time: they exist only in the compiler, and they are shown in messages and the editor as `Customer[orders]`.
 
 Wrapping replaces the function with one that calls the original:
 
@@ -222,7 +239,7 @@ annotation Timed on Function {
 }
 ```
 
-An annotation cannot rewrite the body of a function, add fields to a type, or change code it is not attached to. What a declaration does can always be found by reading it and its annotations.
+An annotation cannot rewrite the body of a function that has one, add fields to a type, or change code it is not attached to. What a declaration does can always be found by reading it and its annotations.
 
 ## 13.7 `@Derive`
 

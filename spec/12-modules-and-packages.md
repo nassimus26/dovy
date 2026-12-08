@@ -44,7 +44,7 @@ pub import orders.Order                   // import and re-export
 - A project's own packages are named by their path under `src/`. A dependency is named as in `dovy.toml`. A dependency may not have the same name as a top-level directory of the project.
 - An imported package name can qualify its members: `pg.connect(...)`.
 - An unused import is a warning. The formatter sorts imports.
-- The standard prelude is imported everywhere: primitives, `String`, `List`, `Map`, `Set`, `Result`, `Error`, `print`, `require`, `fail` and the core traits.
+- The standard prelude is imported everywhere: primitives, `String`, `List`, `Map`, `Set`, `Result`, `Error`, `print`, `require`, `fail` and the core traits. A name imported explicitly hides the prelude's name in that file, annotations included: after `import myorm.Repository`, `@Repository` is `myorm`'s.
 
 **Packages of one project may import each other in a cycle.** Files inside one package refer to each other freely, and so do the packages of one project: `orders` may import `billing` while `billing` imports `orders`. Splitting a project into packages is a matter of organization, never a fight with the compiler.
 

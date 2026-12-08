@@ -1,0 +1,39 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+fun describe(l: List<Int>): String = match l {
+    [] -> "empty"
+    [only] -> "one: $only"
+    [0, ...rest] -> "zero then ${rest.count} more"
+    [first, ...middle, last] -> "from $first to $last, ${middle.count} between"
+}
+
+fun sum(l: List<Int>): Int = match l {
+    [] -> 0
+    [head, ...tail] -> head + sum(tail)
+}
+
+fun last(l: List<String>): String? = match l {
+    [] -> null
+    [..., x] -> x
+}
+
+fun pairs(l: List<Int>): String = match l {
+    [a, b] if a == b -> "same"
+    [a, b] -> "pair $a $b"
+    _ -> "other"
+}
+
+fun main() {
+    print(describe([]))
+    print(describe([7]))
+    print(describe([0, 1, 2]))
+    print(describe([1, 2, 3, 4]))
+    print(describe([5, 6]))
+    print(sum([1, 2, 3, 4, 5]))
+    print(last(["a", "b", "c"]) ?? "none")
+    print(last([]) ?? "none")
+    print(pairs([3, 3]))
+    print(pairs([3, 4]))
+    print(pairs([3]))
+}

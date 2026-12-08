@@ -478,7 +478,7 @@ impl Lower<'_> {
             funcs.push(self.func_id(f, t));
         }
         let id = VTableId(self.program.vtables.len() as u32);
-        let obj_offset = if self.is_class(concrete) { 0 } else { OBJECT_HEADER };
+        let obj_offset = if self.by_ref(concrete) { 0 } else { OBJECT_HEADER };
         self.program.vtables.push(VTable { type_id, obj_offset, funcs });
         self.vtables.insert((concrete, dyn_ty), id);
         id
@@ -634,6 +634,13 @@ impl Lower<'_> {
     }
 
     /// The element type of a `List`.
+    /// Whether a value of `ty` is a reference to a counted heap block of
+    /// its own (a class instance or a list), which a trait value holds as
+    /// it is rather than in a box.
+    fn by_ref(&self, ty: Ty) -> bool {
+        self.is_class(ty) || self.list_elem(ty).is_some()
+    }
+
     fn list_elem(&self, ty: Ty) -> Option<Ty> {
         match self.tys.adt_of(ty) {
             Some((id, args)) if Some(id) == self.hir.list => Some(args[0]),
@@ -1925,7 +1932,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let mty = self.l.mty(concrete);
         let v = self.take(v, concrete);
         let data = match mty {
-            Some(MTy::Ptr) => self.op(v, MTy::Ptr),
+            // A class instance or a list is its own box.
+            Some(MTy::Ptr) if self.l.by_ref(concrete) => self.op(v, MTy::Ptr),
             Some(m) => {
                 let size = self.int((OBJECT_HEADER + self.l.program.size_of(m)) as i64, MTy::Ptr);
                 let align = self.int(self.l.program.align_of(m).max(8) as i64, MTy::Ptr);
@@ -2409,6 +2417,33 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 {
                     let d = self.downcast(value(place), ty, *target);
                     self.store(p, d);
+                }
+            }
+            hir::PatKind::List { before, after, rest, whole } => {
+                let Val::Op(list) = value(place) else { unreachable!("lists are pointers") };
+                let elem = self.l.list_elem(ty).expect("list patterns match lists");
+                let site = self.pat_site(id);
+                let len = self.list_len(list.clone());
+                let want = self.int((before.len() + after.len()) as i64, MTy::I64);
+                let op = if *rest { BinOp::Ge } else { BinOp::Eq };
+                let num = Num::Int { bits: 64, signed: false };
+                let ok = self.compute(MTy::I8, Rvalue::Bin(op, num, len.clone(), want, site));
+                self.guard_or(ok, fail);
+                for (i, sub) in before.iter().enumerate() {
+                    let index = self.int(i as i64, MTy::Ptr);
+                    let ep = self.elem_place(list.clone(), index, elem);
+                    self.match_pat(*sub, ep, elem, fail);
+                }
+                for (j, sub) in after.iter().enumerate() {
+                    let back = self.int((after.len() - j) as i64, MTy::I64);
+                    let index = self.compute(MTy::I64, Rvalue::Bin(BinOp::Sub, num, len.clone(), back, site));
+                    let ep = self.elem_place(list.clone(), index, elem);
+                    self.match_pat(*sub, ep, elem, fail);
+                }
+                if let Some(l) = whole
+                    && let Some(p) = self.var_place(*l)
+                {
+                    self.store(p, Val::Op(list));
                 }
             }
             hir::PatKind::Or(alts) => {

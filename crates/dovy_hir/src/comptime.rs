@@ -459,11 +459,11 @@ impl<'h> Interp<'h> {
                 self.fail(span, "no arm of this `match` matched")
             }
             ExprKind::Builtin(b, args) => self.builtin(frame, b, &args, expr.ty, span),
-            ExprKind::Lift(x)
-            | ExprKind::ToDyn(x)
-            | ExprKind::NonNull(x)
-            | ExprKind::Upcast(x)
-            | ExprKind::Downcast(x) => self.eval(frame, x),
+            ExprKind::Lift(x) | ExprKind::ToDyn(x) | ExprKind::NonNull(x) | ExprKind::Upcast(x) => self.eval(frame, x),
+            ExprKind::Downcast(x) => {
+                let v = self.eval(frame, x)?;
+                Ok(self.unheld(v, expr.ty))
+            }
             ExprKind::TypeTest { value, target, negated } => {
                 let v = self.eval(frame, value)?;
                 let target = self.subst(target, frame);
@@ -473,7 +473,7 @@ impl<'h> Interp<'h> {
                 let v = self.eval(frame, value)?;
                 let target = self.subst(target, frame);
                 match (self.is_a(&v, target), optional) {
-                    (true, _) => Ok(v),
+                    (true, _) => Ok(self.unheld(v, target)),
                     (false, true) => Ok(V::Null),
                     (false, false) => {
                         let shown = self.hir.show(target);
@@ -988,6 +988,23 @@ impl<'h> Interp<'h> {
                 frame.locals[l.0 as usize] = Some(cell(v.clone()));
                 true
             }
+            PatKind::List { before, after, rest, whole } => {
+                let V::List(items) = v else { return false };
+                let (n, b, a) = (items.len(), before.len(), after.len());
+                if if rest { n < b + a } else { n != b + a } {
+                    return false;
+                }
+                let items = items.clone();
+                let front = before.iter().zip(items.iter());
+                let back = after.iter().zip(items[n - a..].iter());
+                if !front.chain(back).all(|(p, x)| self.matches(frame, *p, x)) {
+                    return false;
+                }
+                if let Some(l) = whole {
+                    frame.locals[l.0 as usize] = Some(cell(v.clone()));
+                }
+                true
+            }
             PatKind::Lit(l) => equal(self.hir, &self.lit(&l, pat.ty), v),
             PatKind::Range { lo, hi, inclusive } => {
                 let (lo, hi) = (self.lit(&lo, pat.ty), self.lit(&hi, pat.ty));
@@ -1034,8 +1051,24 @@ impl<'h> Interp<'h> {
 
     /// Whether `v` is a `target` (chapter 2.16): its own type, or for an
     /// instance, a superclass of it.
+    /// The value a `dyn` holds, when the program reads it as a `target`.
+    fn unheld(&self, v: V, target: Ty) -> V {
+        if let V::Obj(o) = &v
+            && self.hir.is_dyn(o.borrow().ty)
+            && !self.hir.is_dyn(target)
+        {
+            return o.borrow().fields[0].clone();
+        }
+        v
+    }
+
     fn is_a(&mut self, v: &V, target: Ty) -> bool {
         match v {
+            // A `dyn`: the value it holds.
+            V::Obj(o) if self.hir.is_dyn(o.borrow().ty) && !self.hir.is_dyn(target) => {
+                let held = o.borrow().fields[0].clone();
+                self.is_a(&held, target)
+            }
             V::Obj(o) => {
                 let ty = o.borrow().ty;
                 match self.hir.adt_of(target) {

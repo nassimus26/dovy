@@ -117,6 +117,12 @@ impl Packages {
         p
     }
 
+    /// Whether package `pkg` is in a project marked `migrated`.
+    pub fn migrated(&self, pkg: usize) -> bool {
+        let Some(&file) = self.files_of.get(pkg).and_then(|f| f.first()) else { return false };
+        self.file_scope.get(file).and_then(|s| self.scopes.get(*s)).is_some_and(|s| s.migrated)
+    }
+
     pub fn pkg_of(&self, file: usize) -> usize {
         self.file_pkg[file]
     }

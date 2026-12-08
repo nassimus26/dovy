@@ -19,6 +19,9 @@ pub struct Manifest {
     pub c_dependencies: Vec<CDep>,
     /// `[lib] type` (chapter 12.5): `"c"` builds a C library.
     pub lib_type: Option<String>,
+    /// `[package] migrated = true`: code `dovy migrate` produced, where
+    /// `dyn` is expected and not warned about (chapter 2.15).
+    pub migrated: bool,
 }
 
 /// A C library: `png = { system = "libpng", header = "png.h" }`.
@@ -259,6 +262,11 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
             Some(Version::parse(s).ok_or_else(|| format!("[package] version `{s}` is not a version like `1.4.2`"))?)
         }
     };
+    let migrated = match package.get("migrated") {
+        None => false,
+        Some(toml::Value::Boolean(b)) => *b,
+        Some(_) => return Err("[package] migrated must be `true` or `false`".into()),
+    };
     let deps = |section: &str| -> Result<Vec<Dep>, String> {
         let Some(t) = table.get(section) else { return Ok(Vec::new()) };
         let t = t.as_table().ok_or_else(|| format!("[{section}] must be a table"))?;
@@ -308,7 +316,7 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
             }
         }
     };
-    Ok(Manifest { name, version, dependencies, dev_dependencies, patches, c_dependencies, lib_type })
+    Ok(Manifest { name, version, dependencies, dev_dependencies, patches, c_dependencies, lib_type, migrated })
 }
 
 /// One entry of `[c-dependencies]`.
@@ -494,6 +502,7 @@ mod tests {
         let m = |s: &str| parse(&format!("[package]\nname = \"a\"\n{s}\n"), Path::new("/p"));
         assert_eq!(m("[lib]\ntype = \"c\"").unwrap().lib_type.as_deref(), Some("c"));
         assert_eq!(m("").unwrap().lib_type, None);
+        assert!(m("").is_ok_and(|m| !m.migrated));
         assert!(m("[lib]\ntype = \"elf\"").unwrap_err().contains("not a kind of library"));
         assert!(m("[lib]\nkind = \"c\"").unwrap_err().contains("unknown key"));
     }

@@ -4,6 +4,7 @@
 //! The second pass: each function body, checked on its own against the
 //! signatures the first pass collected.
 
+mod dynamic;
 mod infer;
 mod pattern;
 mod reflect;
@@ -422,6 +423,8 @@ struct BodyCk<'a> {
     scopes: Scopes,
     /// Locals known not to be null here, with the type they have.
     narrow: Vec<(LocalId, Ty)>,
+    /// The `...rest` bindings of the `match` arm being checked.
+    arm_rests: Vec<(LocalId, LocalId, usize, usize)>,
     /// Type arguments written on the call being checked: `f<Int>(x)`.
     explicit_targs: Option<(Vec<Ty>, TextRange)>,
     /// An argument after the written ones, for calls the checker makes:
@@ -509,6 +512,7 @@ impl<'a> BodyCk<'a> {
             body: Body::default(),
             scopes: Scopes::new(),
             narrow: Vec::new(),
+            arm_rests: Vec::new(),
             explicit_targs: None,
             extra_arg: None,
             pending: Vec::new(),
@@ -1139,6 +1143,7 @@ impl<'a> BodyCk<'a> {
     fn implements(&mut self, ty: Ty, tr: &TraitRef) -> bool {
         let generated = [self.cx.hir.eq_trait, self.cx.hir.hash_trait].contains(&Some(tr.trait_));
         ty == Ty::Error
+            || Some(tr.trait_) == self.cx.hir.anything
             || tr.args.contains(&Ty::Error)
             || self.trait_args(ty, tr.trait_).as_ref() == Some(&tr.args)
             || (generated && self.cx.hir.derives_eq(ty))
@@ -1375,6 +1380,19 @@ impl<'a> BodyCk<'a> {
     fn coerce(&mut self, e: ExprId, want: Ty) {
         let got = self.ty(e);
         let target = self.strip(want);
+        // Any static value is a `dyn` (chapter 2.15).
+        if self.cx.hir.is_dyn(target)
+            && got != target
+            && got != want
+            && !(got == Ty::Null && want != target)
+            && !matches!(got, Ty::Error | Ty::Never)
+        {
+            self.to_dyn(e, got, target);
+            if want != target {
+                self.lift(e, want);
+            }
+            return;
+        }
         // A subclass where its superclass is expected (chapter 5.6).
         if got != target
             && let Some((owner, _)) = self.cx.hir.adt_of(target)
@@ -3087,6 +3105,10 @@ impl<'a> BodyCk<'a> {
     /// The common type of two operands, or an error.
     fn same_type(&mut self, l: ExprId, r: ExprId, op: &str, range: TextRange) -> Ty {
         let (a, b) = (self.ty(l), self.ty(r));
+        if self.cx.hir.is_dyn(a) || self.cx.hir.is_dyn(b) {
+            self.not_yet(range, "operators on a `dyn` value");
+            return Ty::Error;
+        }
         match (a, b) {
             _ if a == b => a,
             (Ty::Error, _) | (_, Ty::Error) => Ty::Error,
@@ -3862,6 +3884,14 @@ impl<'a> BodyCk<'a> {
         expect: Expect,
     ) -> ExprId {
         let name = name.to_string();
+        let rt = self.ty(recv);
+        if self.cx.hir.is_dyn(rt)
+            && !matches!(name.as_str(), "show" | "get")
+            && self.extensions_for(rt, &name).is_empty()
+        {
+            self.not_yet(name_range, "calling a method of a `dyn` value");
+            return self.error_expr(range);
+        }
         if let Err(()) = self.no_extension_applies(recv, &name, name_range) {
             return self.error_expr(range);
         }
@@ -5117,6 +5147,11 @@ impl<'a> BodyCk<'a> {
             return self.finish_call(f, Some(base), &[], range, Expect::Infer);
         }
         let bt = self.ty(base);
+        if self.cx.hir.is_dyn(bt)
+            && let Some(e) = self.dyn_field(base, &name, range)
+        {
+            return e;
+        }
         match bt {
             t if let Some((adt, _)) = self.cx.hir.adt_of(t) => {
                 match self.cx.members[adt.0 as usize].get(&name).copied() {

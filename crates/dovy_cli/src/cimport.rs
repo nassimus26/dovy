@@ -18,7 +18,7 @@ use dovy_syntax::ast::ForeignImport;
 use crate::project::{File, Unit};
 
 /// Changing how bindings are written makes every cached one stale.
-const GENERATOR: &str = concat!("dovy-cimport 7 ", env!("CARGO_PKG_VERSION"));
+const GENERATOR: &str = concat!("dovy-cimport 8 ", env!("CARGO_PKG_VERSION"));
 
 /// What the C libraries of a project add to the compiler and the linker.
 #[derive(Debug, Clone, Default)]
@@ -200,13 +200,16 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
             if let Some(parent) = unit.files[first].path.parent() {
                 flags.push(format!("-I{}", parent.display()));
             }
-            let text = bindings(&dir, &package, &header, &flags).map_err(|e| {
+            let (text, shims) = bindings(&dir, &package, &header, &flags).map_err(|e| {
                 format!(
                     "{}: `import c \"{header}\"`: {e}{}",
                     unit.files[first].display,
                     unit.c_libs.hints(Some(&header))
                 )
             })?;
+            if let Some(o) = shims {
+                unit.c_libs.link.push(o.display().to_string());
+            }
             made.insert(header.clone(), (dir.join(format!("{package}.dovy")), text));
         }
         let (path, text) = made[&header].clone();
@@ -238,15 +241,21 @@ fn no_clang(e: &std::io::Error) -> String {
 
 /// The bindings of `header`, from the cache in `dir` when nothing they
 /// were made from has changed.
-fn bindings(dir: &Path, package: &str, header: &str, flags: &[String]) -> Result<String, String> {
+/// The bindings of a header, with the object of their shims when they
+/// have any.
+fn bindings(dir: &Path, package: &str, header: &str, flags: &[String]) -> Result<(String, Option<PathBuf>), String> {
     let out = dir.join(format!("{package}.dovy"));
+    let shim_obj = dir.join(format!("{package}.shims.o"));
+    let shim_of = |text: &str| text.contains("through a shim.").then(|| shim_obj.clone());
     let stamp = dir.join(format!("{package}.stamp"));
     let key = format!("{GENERATOR}\n{}\n{}\n{header}\n", clang(), flags.join(" "));
     if let (Ok(text), Ok(s)) = (std::fs::read_to_string(&out), std::fs::read_to_string(&stamp))
         && let Some(deps) = s.strip_prefix(&key)
         && deps.lines().all(|l| l.split_once('\t').is_some_and(|(t, p)| mtime(Path::new(p)) == t))
+        && shim_of(&text).is_none_or(|o| o.exists())
     {
-        return Ok(text);
+        let obj = shim_of(&text);
+        return Ok((text, obj));
     }
     let source = dir.join(format!("{package}.c"));
     let depfile = dir.join(format!("{package}.d"));
@@ -268,14 +277,28 @@ fn bindings(dir: &Path, package: &str, header: &str, flags: &[String]) -> Result
     let macros = macros.output().map_err(|e| no_clang(&e))?;
     let tree: serde_json::Value = serde_json::from_slice(&ast.stdout)
         .map_err(|e| format!("clang's description of the header could not be read: {e}"))?;
-    let text = generate(header, &tree, &String::from_utf8_lossy(&macros.stdout));
+    let (text, shims) = generate(header, package, &tree, &String::from_utf8_lossy(&macros.stdout));
+    if !shims.is_empty() {
+        let c = dir.join(format!("{package}.shims.c"));
+        std::fs::write(&c, shims).map_err(|e| format!("cannot write {}: {e}", c.display()))?;
+        let mut cc = Command::new(clang());
+        cc.args(["-c", "-O2", "-fPIC", "-w", "-x", "c"]).args(flags).arg(&c).arg("-o").arg(&shim_obj);
+        let done = cc.output().map_err(|e| no_clang(&e))?;
+        if !done.status.success() {
+            return Err(format!(
+                "clang could not compile the shims of the header's inline functions:\n{}",
+                String::from_utf8_lossy(&done.stderr).trim_end()
+            ));
+        }
+    }
     std::fs::write(&out, &text).map_err(|e| format!("cannot write {}: {e}", out.display()))?;
     let mut s = key;
     for p in read_depfile(&depfile) {
         let _ = writeln!(s, "{}\t{}", mtime(&p), p.display());
     }
     let _ = std::fs::write(&stamp, s);
-    Ok(text)
+    let obj = shim_of(&text);
+    Ok((text, obj))
 }
 
 fn mtime(p: &Path) -> String {
@@ -372,6 +395,11 @@ struct Gen<'a> {
     enums: HashMap<String, Base>,
     names: HashSet<String>,
     skipped: Vec<String>,
+    /// The package's name, which prefixes the symbols of its shims.
+    package: String,
+    /// C functions that call the header's inline functions, which have
+    /// no symbol of their own: compiled and linked with the program.
+    shims: Vec<String>,
 }
 
 fn builtin(words: &str) -> Option<Base> {
@@ -639,10 +667,14 @@ fn record_fields(d: &serde_json::Value) -> Option<Vec<(String, String)>> {
     Some(fields)
 }
 
-fn is_name(s: &str) -> bool {
+/// Whether `s` is a C identifier.
+fn is_ident(s: &str) -> bool {
     let mut c = s.chars();
-    c.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && c.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    c.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && c.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn is_name(s: &str) -> bool {
+    is_ident(s)
         && dovy_syntax::SyntaxKind::from_keyword(s).is_none()
         && !s.starts_with("__")
         && !matches!(s, "print" | "require" | "fail" | "f32" | "f64")
@@ -654,8 +686,8 @@ fn qual_type(node: &serde_json::Value) -> Option<&str> {
 }
 
 /// Write the bindings of a header from clang's AST and its `-E -dD`
-/// output.
-fn generate(header: &str, tree: &serde_json::Value, macros: &str) -> String {
+/// output, with the C source of the shims they call.
+fn generate(header: &str, package: &str, tree: &serde_json::Value, macros: &str) -> (String, String) {
     let empty = Vec::new();
     let decls = tree.get("inner").and_then(|i| i.as_array()).unwrap_or(&empty);
     let mut g = Gen {
@@ -668,6 +700,8 @@ fn generate(header: &str, tree: &serde_json::Value, macros: &str) -> String {
         enums: HashMap::new(),
         names: HashSet::new(),
         skipped: Vec::new(),
+        package: package.to_string(),
+        shims: Vec::new(),
     };
     for d in decls {
         if d.get("kind").and_then(|k| k.as_str()) != Some("TypedefDecl") {
@@ -676,7 +710,7 @@ fn generate(header: &str, tree: &serde_json::Value, macros: &str) -> String {
         let (Some(name), Some(ty)) = (d.get("name").and_then(|n| n.as_str()), qual_type(d)) else { continue };
         g.typedefs.entry(name).or_insert(ty);
         if let Some(tag) = ty.strip_prefix("struct ").or_else(|| ty.strip_prefix("union "))
-            && is_name(tag)
+            && is_ident(tag)
             && is_name(name)
         {
             let better = g.records.get(tag).is_none_or(|old| old.starts_with('_') && !name.starts_with('_'));
@@ -780,7 +814,15 @@ fn generate(header: &str, tree: &serde_json::Value, macros: &str) -> String {
             let _ = writeln!(out, "// - {s}");
         }
     }
-    out
+    let shims = if g.shims.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "// Shims for the inline functions of \"{header}\", written by `dovy`.\n#include \"{header}\"\n\n{}",
+            g.shims.join("\n")
+        )
+    };
+    (out, shims)
 }
 
 fn claim(g: &mut Gen<'_>, name: &str) -> bool {
@@ -886,24 +928,21 @@ fn fits(ty: &str, value: i128) -> bool {
 
 fn function(g: &mut Gen<'_>, d: &serde_json::Value, out: &mut String) {
     let Some(name) = d.get("name").and_then(|n| n.as_str()) else { return };
-    if d.get("isImplicit").and_then(|b| b.as_bool()) == Some(true)
-        || d.get("storageClass").and_then(|s| s.as_str()) == Some("static")
-        || !is_name(name)
-        || g.names.contains(name)
-    {
+    if d.get("isImplicit").and_then(|b| b.as_bool()) == Some(true) || !is_name(name) || g.names.contains(name) {
         return;
     }
     let empty = Vec::new();
     let inner = d.get("inner").and_then(|i| i.as_array()).unwrap_or(&empty);
     let kind = |n: &serde_json::Value| n.get("kind").and_then(|k| k.as_str()).map(str::to_string);
-    if inner.iter().any(|n| kind(n).as_deref() == Some("CompoundStmt")) {
-        // Defined in the header: an inline function, with no symbol.
-        return;
-    }
+    // Defined in the header, or `static`: an inline function, which may
+    // have no symbol. A shim compiled with the program calls it.
+    let inline = d.get("storageClass").and_then(|s| s.as_str()) == Some("static")
+        || inner.iter().any(|n| kind(n).as_deref() == Some("CompoundStmt"));
     let Some(fn_ty) = qual_type(d) else { return };
     let ret_ty = fn_ty.split_once('(').map_or("", |(r, _)| r).trim();
     let nonnull = inner.iter().any(|n| kind(n).as_deref() == Some("ReturnsNonNullAttr"));
     let mut params = Vec::new();
+    let mut c_params = Vec::new();
     let mut used = HashSet::new();
     for (i, p) in inner.iter().filter(|n| kind(n).as_deref() == Some("ParmVarDecl")).enumerate() {
         let ty = match qual_type(p).map(|t| g.dovy(t, Pos::Param)) {
@@ -924,6 +963,7 @@ fn function(g: &mut Gen<'_>, d: &serde_json::Value, out: &mut String) {
             .filter(|n| is_name(n) && !used.contains(*n))
             .map_or_else(|| format!("arg{}", i + 1), str::to_string);
         used.insert(pname.clone());
+        c_params.push((qual_type(p).unwrap_or("").to_string(), pname.clone()));
         params.push(format!("{pname}: {ty}"));
     }
     // C's `...` (chapter 15.2).
@@ -939,6 +979,35 @@ fn function(g: &mut Gen<'_>, d: &serde_json::Value, out: &mut String) {
             return;
         }
     };
+    if inline {
+        let variadic = d.get("variadic").and_then(|b| b.as_bool()) == Some(true);
+        // A type that needs a declarator around its name (a function
+        // pointer, an array) is not written by the shim yet.
+        let plain = |t: &str| !t.contains(['(', '[']) && !t.is_empty();
+        if variadic || !plain(ret_ty) || !c_params.iter().all(|(t, _)| plain(t)) {
+            g.skipped.push(format!("`{name}`: an inline function whose shim needs a C declarator"));
+            g.names.insert(name.to_string());
+            return;
+        }
+        if !claim(g, name) {
+            return;
+        }
+        let symbol = format!("dovy_{}_{name}", g.package.trim_start_matches('_'));
+        let args: Vec<&str> = c_params.iter().map(|(_, n)| n.as_str()).collect();
+        let decl: Vec<String> = c_params.iter().map(|(t, n)| format!("{t} {n}")).collect();
+        let decl = if decl.is_empty() { "void".to_string() } else { decl.join(", ") };
+        let call = format!("{name}({})", args.join(", "));
+        let body = if ret_ty == "void" { format!("{call};") } else { format!("return {call};") };
+        g.shims.push(format!("{ret_ty} {symbol}({decl}) {{ {body} }}\n"));
+        let _ = writeln!(
+            out,
+            "@Foreign\nunsafe fun {symbol}({}): {ret}\n/// `{name}`, an inline function of the header, called through a shim.\npub unsafe fun {name}({}): {ret} = unsafe {{ {symbol}({}) }}",
+            params.join(", "),
+            params.join(", "),
+            args.join(", ")
+        );
+        return;
+    }
     if !claim(g, name) {
         return;
     }
@@ -1091,6 +1160,8 @@ mod tests {
             enums: HashMap::new(),
             names: HashSet::new(),
             skipped: Vec::new(),
+            package: "__c_test".into(),
+            shims: Vec::new(),
         };
         assert_eq!(g.dovy("cmp_t", Pos::Param).unwrap(), "(@Convention(C) (Ptr<Unit>?, Ptr<Unit>?) -> c.Int)?");
         assert_eq!(g.dovy("void (* _Nonnull)(void)", Pos::Param).unwrap(), "@Convention(C) () -> Unit");
@@ -1148,7 +1219,7 @@ mod struct_tests {
             { "kind": "FunctionDecl", "name": "pk", "type": { "qualType": "struct packed_s (struct arr *)" }, "inner": [
                 { "kind": "ParmVarDecl", "name": "p", "type": { "qualType": "struct arr *" } } ] },
         ]});
-        let out = generate("s.h", &tree, "");
+        let (out, _) = generate("s.h", "__c_test", &tree, "");
         assert!(out.contains("@Layout(C)\npub value P8(pub a: c.Int, pub next: Ptr<P8>?)"), "{out}");
         assert!(out.contains("pub unsafe fun mk(a: c.Int): P8"), "{out}");
         assert!(out.contains("`pk`: the struct `packed_s` by value as its result"), "{out}");
@@ -1182,7 +1253,7 @@ mod enum_tests {
                 { "kind": "ParmVarDecl", "name": "w", "type": { "qualType": "enum wide" } },
                 { "kind": "ParmVarDecl", "name": "out", "type": { "qualType": "color *" } } ] },
         ]});
-        let out = generate("e.h", &tree, "");
+        let (out, _) = generate("e.h", "__c_test", &tree, "");
         assert!(
             out.contains("@Layout(C)\npub enum color: c.Int {\n    RED = 0\n    GREEN = 5\n    BLUE = 6\n}"),
             "{out}"
@@ -1207,7 +1278,7 @@ mod variadic_tests {
             { "kind": "FunctionDecl", "name": "pick", "variadic": true, "type": { "qualType": "int (int, ...)" }, "inner": [
                 { "kind": "ParmVarDecl", "name": "args", "type": { "qualType": "int" } } ] },
         ]});
-        let out = generate("v.h", &tree, "");
+        let (out, _) = generate("v.h", "__c_test", &tree, "");
         assert!(out.contains("pub unsafe fun printf(format: c.Str?, args: c.Arg...): c.Int"), "{out}");
         assert!(out.contains("pub unsafe fun pick(args: c.Int, rest: c.Arg...): c.Int"), "{out}");
     }

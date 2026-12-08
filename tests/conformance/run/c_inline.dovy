@@ -1,0 +1,17 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Inline functions of a header are called through shims, and a typedef
+// names its tagged struct (chapter 15.2).
+
+import c "c_inline.h" as h
+
+fun main() {
+    unsafe {
+        print(h.twice(21))
+        print(h.clampTo(15, 0, 10))
+        print(h.clampTo(-4, 0, 10))
+        let p: h.Point = h.Point(x = 1, y = 2)
+        print(p.x + p.y)
+    }
+}

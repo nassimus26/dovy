@@ -242,8 +242,15 @@ pub struct Hir {
     pub lazy_lets: std::collections::HashMap<FuncId, FuncId>,
     /// The prelude's `Lazy<T>`, the type of a `lazy` parameter.
     pub lazy: Option<AdtId>,
+    /// The prelude's `Dynamic`, the class behind `dyn` (chapter 2.15), and
+    /// the trait `Anything`, which every type implements, for the value
+    /// it holds.
+    pub dynamic: Option<AdtId>,
+    pub anything: Option<TraitId>,
     /// The prelude's `concatLists`, for spread arguments mixed with others.
     pub concat_lists: Option<FuncId>,
+    /// The prelude's `__sublist`, for `[first, ...rest]` (chapter 8.2).
+    pub sublist: Option<FuncId>,
     /// Methods and getters of classes that a subclass may replace: declared
     /// `open`, or replacing one in an `open class` (chapter 5.6).
     pub virtuals: std::collections::HashSet<FuncId>,
@@ -692,6 +699,11 @@ impl Hir {
         self.tys.has_params(ty)
     }
 
+    /// Whether `ty` is `dyn`.
+    pub fn is_dyn(&self, ty: Ty) -> bool {
+        self.dynamic.is_some_and(|d| ty == Ty::Adt(d))
+    }
+
     /// A type as the programmer writes it.
     pub fn show(&self, ty: Ty) -> String {
         self.show_with(&self.tys, ty)
@@ -1033,6 +1045,10 @@ pub enum PatKind {
     Lit(Lit),
     /// `lo..hi` or `lo..<hi` on integers and characters.
     Range { lo: Lit, hi: Lit, inclusive: bool },
+    /// `[a, b]`, or `[first, ...rest]` with `rest`: the elements matched
+    /// from the front and from the back. `whole`, when the rest is bound,
+    /// receives the list itself, from which the arm computes the rest.
+    List { before: Vec<PatId>, after: Vec<PatId>, rest: bool, whole: Option<LocalId> },
     /// An enum variant, with patterns for some of its fields by index.
     Variant { adt: AdtId, variant: usize, fields: Vec<(usize, PatId)> },
     /// A value taken apart: `Point(0, y)`.
@@ -1398,6 +1414,8 @@ pub fn check_project(files: &[Parse], packages: &[&str]) -> (Hir, Vec<Diagnostic
 pub struct ProjectScope {
     pub prefix: String,
     pub deps: Vec<(String, String)>,
+    /// Marked `migrated` in its manifest (chapter 2.15).
+    pub migrated: bool,
 }
 
 /// Check a project with its dependencies: `packages` gives each file's

@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dyn` (chapter 2.15): any static value converts to `dyn`; fields and
+// elements are reached by name at run time; `is` and `as` get the value
+// back, and a test narrows it.
+
+open class User(pub name: String)
+
+class Admin(name: String, pub level: Int) : User(name)
+
+value Port(pub n: Int)
+
+value Server(pub host: String, pub port: Port, pub tags: List<String>)
+
+fun describe(x: dyn): String {
+    if x is String {
+        return "text of ${x.byteCount} bytes"
+    }
+    if x is Int {
+        return "number ${x + 1}"
+    }
+    if x is User {
+        return "user ${x.name}"
+    }
+    return "other $x"
+}
+
+fun kind(x: dyn): String = match x {
+    is Int -> "Int"
+    is String -> "String"
+    is Admin -> "Admin"
+    else -> "something else"
+}
+
+// A generic function converting to `dyn` is expanded for each type.
+fun wrap<T>(x: T): dyn = x
+
+fun main() {
+    print(describe("abc"))
+    print(describe(41))
+    print(describe(Admin("ann", 3)))
+    print(describe(2.5))
+    print(kind(Admin("bo", 1)))
+    print(kind(true))
+
+    let server: dyn = Server("example.org", Port(8080), ["a", "b"])
+    print(server)
+    print(server.host)
+    print(server.port.n)
+    print(server["port"]["n"])
+    print(server.tags[1])
+
+    let raw: Map<String, dyn> = ["server": ["port": 9000], "debug": [1, 2, 3]]
+    let config: dyn = raw
+    let port = config["server"]["port"] as Int
+    print(port + 1)
+    print(config["debug"][2])
+    print((config["debug"] as? String) ?? "not a string")
+
+    let nothing: dyn = null
+    print(nothing)
+    print(nothing is Int)
+    let maybe: Int? = 4
+    let held: dyn = maybe
+    print(held as Int)
+
+    print(wrap(7))
+    print(wrap(Port(2)).n)
+    let again: dyn = server
+    print(again.host)
+}

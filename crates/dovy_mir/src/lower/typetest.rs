@@ -27,8 +27,24 @@ impl FnLower<'_, '_> {
         l
     }
 
+    /// The value a `dyn` holds, with its type, `(any Anything)?`; `None`
+    /// when `from` is not `dyn`.
+    fn held(&mut self, v: Val, from: Ty) -> Option<(Val, Ty)> {
+        if !self.l.hir.dynamic.is_some_and(|d| from == Ty::Adt(d)) {
+            return None;
+        }
+        let ty = self.l.field_ty(from, 0);
+        let obj = self.op(v, MTy::Ptr);
+        let o = self.deref_local(obj);
+        let (off, mty) = self.l.field(from, 0)?;
+        Some((at(Place { base: Base::Deref(o), offset: OBJECT_HEADER + off, ty: mty }), ty))
+    }
+
     /// 1 when `v`, a `from`, holds a `to`.
     pub(super) fn type_test(&mut self, v: Val, from: Ty, to: Ty) -> Operand {
+        if let Some((held, ty)) = self.held(v, from) {
+            return self.type_test(held, ty, to);
+        }
         if let Some(inner) = self.l.tys.inner(from) {
             let r = self.temp(MTy::I8);
             let zero = self.int(0, MTy::I8);
@@ -96,6 +112,11 @@ impl FnLower<'_, '_> {
     /// The `to` inside `v`, a `from` that holds one: a view, which the
     /// value keeps alive.
     pub(super) fn downcast(&mut self, v: Val, from: Ty, to: Ty) -> Val {
+        if let Some((held, ty)) = self.held(v, from)
+            && from != to
+        {
+            return self.downcast(held, ty, to);
+        }
         if from == to {
             return v;
         }
@@ -109,7 +130,7 @@ impl FnLower<'_, '_> {
             let data = Operand::Copy(fat.field(0, MTy::Ptr));
             return match self.l.mty(to) {
                 None => Val::None,
-                Some(MTy::Ptr) if self.l.is_class(to) => Val::Op(data),
+                Some(MTy::Ptr) if self.l.by_ref(to) => Val::Op(data),
                 Some(m) => {
                     let d = self.deref_local(data);
                     at(Place { base: Base::Deref(d), offset: 0, ty: m })
