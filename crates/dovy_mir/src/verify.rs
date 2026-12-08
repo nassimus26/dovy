@@ -340,6 +340,12 @@ impl Contract<'_> {
                     }
                     MTy::Ptr
                 }
+                Const::Global(g) => {
+                    if *g >= self.program.globals {
+                        self.err(bi, si, format!("names global {g}, which does not exist"));
+                    }
+                    MTy::Ptr
+                }
                 Const::TypeInfo(t) => {
                     if t.0 as usize >= self.program.type_infos.len() {
                         self.err(bi, si, format!("names type information {}, which does not exist", t.0));
@@ -1657,6 +1663,8 @@ impl<'a> Prover<'a> {
             R::Release | R::ReleaseStr | R::ReleaseDyn => self.release(st, vals[0], false, pos)?,
             // Both take the reference of the failure of `close()`.
             R::CloseFailed | R::CallbackFailed => self.release(st, vals[0], false, pos)?,
+            // The runtime keeps the value's cell, or the failure.
+            R::OnceDone | R::OnceFail => self.release(st, vals[1], false, pos)?,
             R::Suppress => self.release(st, vals[1], false, pos)?,
             R::WeakRetain => self.retain(st, vals[0], true, pos)?,
             R::WeakRelease => self.release(st, vals[0], true, pos)?,
@@ -1664,7 +1672,7 @@ impl<'a> Prover<'a> {
                 string_out(self, st, vals[0]);
             }
             R::FailureText => string_out(self, st, vals[2]),
-            R::FromC => string_out(self, st, vals[0]),
+            R::FromC | R::ArgAt => string_out(self, st, vals[0]),
             R::ReadLine => {
                 let d = dest.expect("`ReadLine` gives whether there was a line");
                 let (r, off) = self.resolve(st, d, pos, born)?;
@@ -1692,7 +1700,7 @@ impl<'a> Prover<'a> {
                 }
                 _ => return self.fail(pos, "makes a list unique without the address of its slot".into()),
             },
-            R::Alloc | R::WeakLoad | R::TaskFailure => {
+            R::Alloc | R::WeakLoad | R::TaskFailure | R::OnceFailure => {
                 let d = dest.expect("the runtime function has a result");
                 let (r, off) = self.resolve(st, d, pos, born)?;
                 let heap = matches!(r, Region::Obj(_));
@@ -2188,7 +2196,8 @@ mod tests {
     use crate::{Loc, SourceFile, Statement};
 
     fn lower(src: &str) -> Program {
-        let parse = dovy_syntax::parse(src);
+        // As a file given to `dovy run` is read: it may be a script.
+        let parse = dovy_syntax::parse_snippet(src);
         let (hir, diags) = dovy_hir::check_package(&[parse]);
         assert!(diags.is_empty(), "{diags:?}");
         let files = ["t.dovy", "<prelude>"].map(|n| SourceFile { display: n.into(), path: n.into() }).to_vec();

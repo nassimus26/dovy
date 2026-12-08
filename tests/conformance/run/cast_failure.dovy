@@ -1,0 +1,15 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `x as T` fails when the value is not a `T` (chapter 2.16).
+
+open class User(pub name: String)
+
+class Admin(name: String) : User(name)
+
+fun main() {
+    let u: User = User("ann")
+    print("before")
+    let a = u as Admin
+    print(a.name)
+}

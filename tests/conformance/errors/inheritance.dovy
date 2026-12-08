@@ -74,6 +74,9 @@ class Square : Shape(), Walker
 
 fun takesOther(o: Other) {}
 
+// A class is not a trait: it is used as a type by its own name.
+fun bounded<T: Base>(t: T) {}
+
 fun main() {
     let b = Base(1)
     print(b.guarded())

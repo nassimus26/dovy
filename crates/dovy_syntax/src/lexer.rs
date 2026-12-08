@@ -302,6 +302,12 @@ impl<'a> Lexer<'a> {
     }
 
     fn run(&mut self) {
+        // `#!/usr/bin/env dovy run`, the first line of a script (chapter
+        // 18.7), is a comment.
+        if self.text.starts_with("#!") {
+            let len = self.text.find('\n').unwrap_or(self.text.len());
+            self.push(COMMENT, len);
+        }
         while self.pos < self.text.len() {
             match self.stack.last() {
                 Some(Frame::Str { triple }) => self.string_part(*triple),
@@ -367,7 +373,10 @@ impl<'a> Lexer<'a> {
                 // interpolation starts its format specification.
                 self.push(COLON, len);
                 let spec = self.rest().find(['}', '"', '\n']).unwrap_or(self.rest().len());
-                self.push(FORMAT_SPEC, spec);
+                // `${x:}` and an unfinished `${x:` have no specification.
+                if spec > 0 {
+                    self.push(FORMAT_SPEC, spec);
+                }
             }
             other => self.push(simple_kind(other), len),
         }

@@ -100,6 +100,8 @@ struct Ctx {
     absolute_data: bool,
     data: Vec<ClDataId>,
     data_len: Vec<usize>,
+    /// The cells of `lazy let`s, [`Const::Global`].
+    globals: Vec<ClDataId>,
     /// One read-only object per method table.
     vtables: Vec<ClDataId>,
     /// One read-only object per type information: drop, trace, flags.
@@ -347,6 +349,7 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
         absolute_data,
         data: Vec::new(),
         data_len: Vec::new(),
+        globals: Vec::new(),
         vtables: Vec::new(),
         type_infos: Vec::new(),
         funcs: Vec::new(),
@@ -357,6 +360,10 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
 
     // Constant data: one read-only object per item, declared now and
     // defined after the functions (see below).
+    for _ in 0..program.globals {
+        let id = cx.module.declare_anonymous_data(true, false).map_err(|e| err("declaring a global")(&e))?;
+        cx.globals.push(id);
+    }
     for bytes in &program.data {
         let id = cx.module.declare_anonymous_data(false, false).map_err(|e| err("declaring data")(&e))?;
         cx.data.push(id);
@@ -401,6 +408,13 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
     // in the object file and starts at address 0: Mach-O debuggers read
     // the debug information of object files without relocating it, and its
     // function addresses are offsets into that section (debug.rs).
+    // `lazy let` cells: writable, zeroed.
+    for id in &cx.globals {
+        let mut desc = DataDescription::new();
+        desc.define_zeroinit(dovy_mir::GLOBAL_BYTES as usize);
+        desc.set_align(8);
+        cx.module.define_data(*id, &desc).map_err(|e| err("defining a global")(&e))?;
+    }
     for (bytes, id) in program.data.iter().zip(&cx.data) {
         let mut desc = DataDescription::new();
         // An empty object would have no address of its own.
@@ -433,9 +447,10 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
     }
     for (info, id) in program.type_infos.iter().zip(&cx.type_infos) {
         let mut desc = DataDescription::new();
-        // Drop, trace, flags, close: the runtime's `TypeInfo`; then the
-        // method table of a class in a hierarchy.
-        let mut bytes = vec![0u8; word * (4 + info.methods.len())];
+        // Drop, trace, flags, close, parent: the runtime's `TypeInfo`; then
+        // the method table of a class in a hierarchy.
+        let first = dovy_mir::TYPE_INFO_WORDS as usize;
+        let mut bytes = vec![0u8; word * (first + info.methods.len())];
         let flags = u64::from(info.cyclic);
         let big_endian = triple.endianness().is_ok_and(|e| e == target_lexicon::Endianness::Big);
         let at = &mut bytes[2 * word..3 * word];
@@ -451,8 +466,12 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
                 desc.write_function_addr((word * i) as u32, fref);
             }
         }
+        if let Some(p) = info.parent {
+            let gv = cx.module.declare_data_in_data(cx.type_infos[p.0 as usize], &mut desc);
+            desc.write_data_addr((word * 4) as u32, gv, 0);
+        }
         for (i, e) in info.methods.iter().enumerate() {
-            let at = (word * (4 + i)) as u32;
+            let at = (word * (first + i)) as u32;
             match e {
                 dovy_mir::TableEntry::Func(f) => {
                     let fref = cx.module.declare_func_in_data(cx.funcs[f.0 as usize], &mut desc);
@@ -844,6 +863,7 @@ impl<'c, 'b> FnGen<'c, 'b> {
             }
             Operand::Const(Const::VTable(v)) => self.data_addr(self.cx.vtables[v.0 as usize]),
             Operand::Const(Const::TypeInfo(id)) => self.data_addr(self.cx.type_infos[id.0 as usize]),
+            Operand::Const(Const::Global(g)) => self.data_addr(self.cx.globals[g as usize]),
             Operand::Const(Const::FuncAddr(id)) => {
                 let fref = self.cx.module.declare_func_in_func(self.cx.funcs[id.0 as usize], self.b.func);
                 if self.cx.absolute_data {
@@ -875,7 +895,8 @@ impl<'c, 'b> FnGen<'c, 'b> {
                 | Const::VTable(_)
                 | Const::FuncAddr(_)
                 | Const::ForeignAddr(_)
-                | Const::TypeInfo(_),
+                | Const::TypeInfo(_)
+                | Const::Global(_),
             ) => self.cx.ptr,
         }
     }

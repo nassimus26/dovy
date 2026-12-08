@@ -10,6 +10,8 @@ Notation: `[ x ]` optional, `{ x }` zero or more, `( a | b )` choice, `"x"` a to
 
 ```ebnf
 File          = { Import } { TopDecl } ;
+Script        = [ Shebang ] { Import } { TopDecl | Statement } ;     (* only the file given to `dovy run`; 18.7 *)
+Shebang       = "#!" { any character except a line break } ;
 Import        = { Annotation } [ "pub" ] "import"
                 ( Path [ "." ( "{" Ident { "," Ident } "}" | "*" ) ] | Foreign StringLit )
                 [ "as" Ident ] ;
@@ -83,12 +85,13 @@ Type parameters always follow the function's name, in an extension function too:
 Type          = TypeAtom { "?" } ;
 TypeAtom      = Path [ "<" TypeArg { "," TypeArg } ">" ]
               | "(" [ Type { "," Type } ] ")" [ "->" Type ]
+              | Annotation "(" [ Type { "," Type } ] ")" "->" Type     (* @Convention(C) (A) -> R *)
               | ( "any" | "some" ) Path [ "<" TypeArg { "," TypeArg } ">" ]
               | "dyn" | "Self" ;
 TypeArg       = Type | Expr ;
 ```
 
-`(A, B)` is a tuple type; followed by `->` it is a function type. `any R` is a boxed value of some type implementing the trait `R`; `some R` is allowed only in a parameter type and stands for an anonymous type parameter bounded by `R` ([2.14](02-types.md#214-traits)). `any R?` is `(any R)?`. An expression is allowed as a type argument only where a compile-time integer or shape is expected.
+`(A, B)` is a tuple type; followed by `->` it is a function type. Parentheses around one type only group it, as in `((Int) -> Int)?`. An annotation may precede a function type, and only a function type. `any R` is a boxed value of some type implementing the trait `R`; `some R` is allowed only in a parameter type and stands for an anonymous type parameter bounded by `R` ([2.14](02-types.md#214-traits)). `any R?` is `(any R)?`. An expression is allowed as a type argument only where a compile-time integer or shape is expected.
 
 ## 22.5 Statements
 
@@ -143,7 +146,7 @@ Primary       = Literal | Ident | "self" | "super" [ "<" Type ">" ]
               | "return" [ Expr ] | "break" [ Ident ] | "continue" [ Ident ]
               | "unsafe" Block | "comptime" ( Block | If ) | "seq" Block | "blocking" Block ;
 
-Lambda        = "{" [ LambdaParam { "," LambdaParam } "->" ] { Statement } "}" ;
+Lambda        = "{" [ [ LambdaParam { "," LambdaParam } ] "->" ] { Statement } "}" ;   (* `{ -> body }` has no parameters *)
 LambdaParam   = Pattern [ ":" Type ] ;
 If            = "if" Expr ( Block [ "else" ( If | Block ) ] | "then" Expr [ "else" Expr ] ) ;
 Match         = "match" Expr "{" { Arm } "}"
@@ -159,12 +162,16 @@ Select        = "select" "{" { ( Pattern "from" Expr | "after" Expr ) "->" ( Exp
 
 ```ebnf
 Pattern       = "_"
-              | Literal [ ( ".." | "..<" ) Literal ]
+              | PatLiteral
+              | PatBound ( ".." | "..<" ) [ PatBound ]                     (* 1..9, 0..<LIMIT, 2.. *)
+              | ( ".." | "..<" ) PatBound                                  (* ..<0 *)
               | Ident [ "is" Type ]
               | "is" Type
-              | Path "(" [ FieldPattern { "," FieldPattern } ] ")"
+              | Path [ "(" [ FieldPattern { "," FieldPattern } ] ")" ]     (* Shape.Circle, pkg.Type.Variant, Rect(w, h) *)
               | "(" Pattern { "," Pattern } ")"
               | "[" [ ListPattern { "," ListPattern } ] "]" ;
+PatLiteral    = [ "-" ] Literal ;               (* the sign only before a number *)
+PatBound      = PatLiteral | Path ;             (* a Path here names a const *)
 FieldPattern  = [ Ident "=" ] Pattern ;
 ListPattern   = Pattern | "..." [ Ident ] ;
 ```
@@ -173,7 +180,9 @@ ListPattern   = Pattern | "..." [ Ident ] ;
 
 | Situation | Rule |
 |---|---|
-| `{` after an expression | A trailing lambda, except in the head of `if`, `while`, `for` and `match`, where it starts the body |
+| `{` after an expression | A trailing lambda when it is on the same line, except in the head of `if`, `while`, `for` and `match`, where it starts the body |
+| `{ ... }` without `->` | A lambda where a function type is expected (an argument, a trailing lambda, a typed binding, a `return`); a block evaluated on the spot elsewhere. `{ -> body }` is always a lambda ([3.6](03-bindings-and-functions.md#36-lambdas)) |
+| `(`, `[` or `?` at the start of a line | Begins a new statement: a call, an index and postfix `?` stay on the line of their operand |
 | `<` after an identifier | Type arguments if the matching `>` is followed by `(`, `.`, `{`, `)` or `,`; otherwise a comparison. So `pipe(json.decodeEach<Event>)` passes a generic function with its type argument |
 | `@` | An annotation at the start of a declaration; a binary operator after an operand on the same line |
 | `?` after an expression | `?.` and `?[` are single tokens; `??` is a single token; a lone `?` is propagation |

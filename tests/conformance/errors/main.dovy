@@ -1,0 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A `main` that cannot be a program's entry (chapter 3.9).
+
+fun main(n: Int): String = "x"

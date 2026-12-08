@@ -58,6 +58,27 @@ pub(crate) enum Source {
         file: usize,
         node: SyntaxNode,
     },
+    /// The initializer of a `lazy let` (chapter 3.1), run once by its
+    /// getter.
+    Lazy {
+        file: usize,
+        node: SyntaxNode,
+    },
+    /// The getter of a `lazy let`, which every use calls: the value of
+    /// `init`, computed on the first call (chapter 3.1).
+    LazyGetter {
+        file: usize,
+        node: SyntaxNode,
+        init: FuncId,
+    },
+    /// The `main` of a script (chapter 18.7): `node` is its generated
+    /// declaration, and `stmts` the statements at the top of the file,
+    /// which are its body.
+    Script {
+        file: usize,
+        node: SyntaxNode,
+        stmts: Vec<SyntaxNode>,
+    },
     /// The constructor of the type declared by `node`.
     Ctor {
         file: usize,
@@ -143,6 +164,9 @@ pub(crate) struct Cx {
     /// type is known: the parameter, its file, the `BOUND` node and the
     /// type parameters in scope there.
     pending_bounds: Vec<(ParamId, usize, SyntaxNode, Vec<ParamId>)>,
+    /// While a function's parameter types are resolved: the type
+    /// parameters each `some Trait` stands for (chapter 2.14).
+    some_params: Option<Vec<ParamId>>,
     /// Traits used as types, with where: checked once members are known.
     pending_dyn: Vec<(TraitId, usize, TextRange)>,
     /// Extension functions and properties by their short name (chapter 3.8).
@@ -155,6 +179,9 @@ pub(crate) struct Cx {
     /// A test block's body is being checked: it sees every declaration of
     /// its project.
     pub in_test_body: bool,
+    /// While a body the compiler wrote is checked: it sees the prelude's
+    /// private helpers, such as `__programArgs`.
+    pub in_generated_body: bool,
     /// Each `__test_K`, which only the runner names.
     pub test_items: HashMap<String, Item>,
     /// Declarations with annotations, read by `annotations::resolve`.
@@ -210,6 +237,11 @@ impl Cx {
         }
         if let Some(item) = self.pkgs.imported(file, name).or_else(|| self.pkgs.exported(self.pkgs.prelude, name)) {
             return Some(item);
+        }
+        if self.in_generated_body
+            && let Some(item) = self.pkgs.items[self.pkgs.prelude].get(name)
+        {
+            return Some(*item);
         }
         if self.is_runner(file) {
             return self.test_items.get(name).or_else(|| self.pkgs.items[self.pkgs.prelude].get(name)).copied();
@@ -518,8 +550,31 @@ impl Cx {
                 t
             }
             SOME_TYPE => {
-                self.not_yet(file, node.text_range(), "a `some` type");
-                Ty::Error
+                // `s: some Shape` is `<T: Shape>` and `s: T`, the
+                // parameter unnamed.
+                let Some(params) = self.some_params.as_mut() else {
+                    let trait_name = child(node, PATH_TYPE).map_or("Trait".to_string(), |t| t.text().to_string());
+                    self.error(
+                        file,
+                        node.text_range(),
+                        "`some` is written in the type of a function's parameter",
+                        Some(format!(
+                            "name a type parameter, `<T: {trait_name}>`, or hold any implementation: `any {trait_name}`"
+                        )),
+                    );
+                    return Ty::Error;
+                };
+                let id = ParamId(self.hir.params.len() as u32);
+                params.push(id);
+                self.hir.params.push(GenericParam {
+                    name: node.text().to_string().split_whitespace().collect::<Vec<_>>().join(" "),
+                    bounds: Vec::new(),
+                    default: None,
+                });
+                let mut scope = self.scope.clone();
+                scope.push(id);
+                self.pending_bounds.push((id, file, node.clone(), scope));
+                Ty::Param(id)
             }
             NULLABLE_TYPE => match node.children().find(|n| is_type_node(n.kind())) {
                 Some(inner) => {
@@ -686,7 +741,14 @@ impl Cx {
             Some(Item::Adt(_)) => {
                 let kind = self.hir.adts.iter().find(|a| a.name == name).map(|a| a.kind);
                 if kind == Some(AdtKind::Class) {
-                    self.not_yet(file, range, "inheriting from a class");
+                    self.error(
+                        file,
+                        range,
+                        format!("`{name}` is a class, not a trait"),
+                        Some(format!(
+                            "write `{name}` itself as the type: its subclasses convert to it; only a class extends a class"
+                        )),
+                    );
                 } else {
                     self.error(
                         file,
@@ -885,10 +947,12 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         checked: Vec::new(),
         scope: Vec::new(),
         pending_bounds: Vec::new(),
+        some_params: None,
         pending_dyn: Vec::new(),
         extensions: HashMap::new(),
         tests: layout.tests.cloned(),
         in_test_body: false,
+        in_generated_body: false,
         test_items: HashMap::new(),
         pending_annotations: Vec::new(),
         adt_spans: HashMap::new(),
@@ -908,6 +972,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         for decl in parse.tree().decls() {
             if let Some((name, _)) = name_of(&decl)
                 && decl.kind() != IMPORT
+                && !is_statement(decl.kind())
                 && child(&decl, RECEIVER).is_none()
             {
                 cx.pkgs.vis[pkg].entry(name).or_insert((vis_of(&decl), file));
@@ -1000,8 +1065,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                             None => name == "main" && cx.pkgs.names[cx.pkgs.pkg_of(file)].is_empty(),
                         };
                         if entry {
-                            check_main(&mut cx, id);
-                            cx.hir.entry = Some(id);
+                            cx.hir.entry = Some(entry_of(&mut cx, file, &decl, id));
                         }
                     }
                 }
@@ -1065,7 +1129,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                         )),
                     );
                 }
-                LET_DECL if token(&decl, LET_KW).is_some() => cx.not_yet(file, decl.text_range(), "a `lazy let`"),
+                LET_DECL if token(&decl, LET_KW).is_some() => lazy_let(&mut cx, file, &decl),
                 // Read by `packages::read_imports`.
                 IMPORT => {}
                 // Test code is compiled only by `dovy test` (chapter 19.1).
@@ -1074,8 +1138,14 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                     test_decl(&mut cx, file, &decl, next_test);
                     next_test += 1;
                 }
+                // The body of a script's `main`, below.
+                kind if is_statement(kind) => {}
                 kind => cx.not_yet(file, decl.text_range(), describe(kind)),
             }
+        }
+        let stmts: Vec<SyntaxNode> = parse.tree().decls().filter(|d| is_statement(d.kind())).collect();
+        if !stmts.is_empty() {
+            script_main(&mut cx, file, stmts);
         }
     }
 
@@ -1144,6 +1214,12 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
             _ => None,
         })
         .collect();
+    if let Some(Item::Adt(id)) = &cx.prelude_item("Lazy") {
+        cx.hir.lazy = Some(*id);
+    }
+    if let Some(Item::Func(id)) = &cx.prelude_item("concatLists") {
+        cx.hir.concat_lists = Some(*id);
+    }
     if let Some(Item::Adt(id)) = &cx.prelude_item("Failure") {
         cx.hir.failure = Some(*id);
     }
@@ -1525,16 +1601,183 @@ fn test_decl(cx: &mut Cx, file: usize, decl: &SyntaxNode, k: usize) {
     cx.test_items.insert(name, Item::Func(id));
 }
 
-fn check_main(cx: &mut Cx, id: FuncId) {
+/// `lazy let name = init` (chapter 3.1): `name` is a getter that every
+/// use calls, and `name.init` the initializer it runs once.
+fn lazy_let(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
+    let pat = decl.children().find(|n| n.kind() == BIND_PAT);
+    let Some((name, range)) = pat.as_ref().and_then(name_of) else {
+        let range = decl
+            .children()
+            .find(|n| n.kind() != NAME && !is_type_node(n.kind()))
+            .map_or(decl.text_range(), |n| n.text_range());
+        cx.error(file, range, "a `lazy let` binds one name", Some("write one `lazy let` for each value".into()));
+        return;
+    };
+    if !declare(cx, file, &name, range) {
+        return;
+    }
+    let (ret, state) = match written_type(decl) {
+        Some(t) => (cx.resolve_type(file, &t, None), RetState::Known),
+        None => {
+            if matches!(vis_of(decl), Vis::Pub | Vis::PubRead) {
+                cx.error(
+                    file,
+                    range,
+                    format!("`{name}` is `pub`, so it spells out its type"),
+                    Some(format!("write it: `pub lazy let {name}: Type = ...`")),
+                );
+            }
+            (Ty::Error, RetState::Infer)
+        }
+    };
+    if initializer(decl).is_none() {
+        cx.error(file, range, format!("`lazy let {name}` needs its value: `lazy let {name} = ...`"), None);
+        return;
+    }
+    let span = Span { file, range };
+    let def = |name: String| FuncDef {
+        name,
+        kind: FuncKind::Free,
+        params: Vec::new(),
+        ret,
+        body: None,
+        span,
+        generics: Vec::new(),
+    };
+    let init = cx.add_func(def(format!("{name}.init")), Source::Lazy { file, node: decl.clone() }, state);
+    let getter = cx.add_func(def(name.clone()), Source::LazyGetter { file, node: decl.clone(), init }, state);
+    cx.hir.lazy_lets.insert(getter, init);
+    cx.insert_item(file, name, Item::Const(getter));
+}
+
+/// A statement at the top of a file, which only a script has (chapter 18.7).
+pub(crate) fn is_statement(kind: SyntaxKind) -> bool {
+    matches!(kind, EXPR_STMT | LOCAL_DECL | ASSIGN_STMT | WHILE_STMT | FOR_STMT | ASSERT_STMT | USE_STMT)
+}
+
+/// The `main` of a script: its statements, in order, with the command
+/// line as `args`; a failure passed on by `?` ends the program as an `Err`
+/// returned from `main` does (chapter 18.7).
+fn script_main(cx: &mut Cx, file: usize, stmts: Vec<SyntaxNode>) {
+    let at = stmts[0].text_range();
+    let at = TextRange::at(at.start(), 0.into());
+    if matches!(cx.lookup(file, "main"), Some(Item::Func(_))) {
+        // In a file with `main`, a `let` at the top is most often meant as
+        // a global.
+        for s in &stmts {
+            let n = s.descendants().find(|n| n.kind() == NAME);
+            if s.kind() == LOCAL_DECL
+                && token(s, LET_KW).is_some()
+                && let Some(n) = n
+            {
+                let name = n.text().to_string();
+                cx.error(
+                    file,
+                    n.text_range(),
+                    format!("a top-level `let` is computed at run time, so it is written `lazy let {name}`"),
+                    Some(format!(
+                        "use `const {name} = ...` for a value known at compile time, or `lazy let {name} = ...`"
+                    )),
+                );
+            } else {
+                cx.error(
+                    file,
+                    s.text_range(),
+                    "a file with `fun main` cannot also have statements outside functions",
+                    Some("move them into `main`, or remove `main` to make the file a script".into()),
+                );
+                break;
+            }
+        }
+        return;
+    }
+    let text = "fun main(args: List<String>): Result<Unit> {\n    Ok(Unit)\n}\n";
+    let parse = dovy_syntax::parse(text);
+    assert!(parse.errors().is_empty(), "the generated `main` parses: {:?}", parse.errors());
+    let Some(node) = parse.tree().decls().find(|d| d.kind() == FUN_DECL) else { return };
+    let Some(id) = fun_signature(cx, file, &node, "main".into(), FuncKind::Free, None, false) else { return };
+    cx.sources[id.0 as usize] = Source::Script { file, node: node.clone(), stmts };
+    cx.hir.funcs[id.0 as usize].span.range = at;
+    cx.insert_item(file, "main".into(), Item::Func(id));
+    let entry = entry_of(cx, file, &node, id);
+    if entry != id {
+        cx.sources[entry.0 as usize] = match cx.sources[entry.0 as usize].clone() {
+            Source::Generated { file, node, .. } => Source::Generated { file, node, at },
+            other => other,
+        };
+        cx.hir.funcs[entry.0 as usize].span.range = at;
+    }
+    cx.hir.entry = Some(entry);
+}
+
+/// The function the program starts at (chapter 3.9): `main` itself, or,
+/// when it takes the command line or returns `Int` or `Result<Unit>`, a
+/// generated `__entry` that passes the arguments and turns the result
+/// into the exit status.
+fn entry_of(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: FuncId) -> FuncId {
     let f = &cx.hir.funcs[id.0 as usize];
     let span = f.span;
-    if !f.params.is_empty() {
-        cx.not_yet(span.file, span.range, "`main` with parameters");
-    } else if !f.generics.is_empty() {
-        cx.error(span.file, span.range, "`main` cannot be generic", None);
-    } else if cx.ret_state[id.0 as usize] == RetState::Known && f.ret != Ty::Unit {
-        cx.not_yet(span.file, span.range, "`main` returning a value");
+    let at = name_of(decl).map_or(span.range, |(_, r)| r);
+    if !f.generics.is_empty() {
+        cx.error(span.file, at, "`main` cannot be generic", None);
+        return id;
     }
+    let strings = cx.hir.list.or_else(|| match cx.prelude_item("List") {
+        Some(Item::Adt(a)) => Some(a),
+        _ => None,
+    });
+    let strings = strings.map(|l| cx.hir.app(l, vec![Ty::Str]));
+    let f = &cx.hir.funcs[id.0 as usize];
+    let args = match f.params.as_slice() {
+        [] => "",
+        [p] if Some(p.ty) == strings && !p.inout && !p.lazy && !p.variadic => "__programArgs()",
+        [p] if p.ty == Ty::Error => return id,
+        _ => {
+            cx.error(
+                span.file,
+                at,
+                "`main` takes no parameters, or one: the command-line arguments",
+                Some("write `fun main(args: List<String>)`".into()),
+            );
+            return id;
+        }
+    };
+    let ret = f.ret;
+    let body = if cx.ret_state[id.0 as usize] != RetState::Known {
+        // An expression body: its result is checked with the body.
+        if args.is_empty() {
+            return id;
+        }
+        format!("main({args})")
+    } else if ret == Ty::Unit || ret == Ty::Never || ret == Ty::Error {
+        if args.is_empty() {
+            return id;
+        }
+        format!("main({args})")
+    } else if ret == Ty::Int(crate::IntTy::I64) {
+        format!("__setExitStatus(main({args}))")
+    } else if cx.hir.result_of(ret).is_some_and(|(ok, _)| ok == Ty::Unit) {
+        format!(
+            "match main({args}) {{\n        Ok(_) -> {{}}\n        Err(e) -> {{\n            __printError(\"error: ${{e.message}}\")\n            __setExitStatus(1)\n        }}\n    }}"
+        )
+    } else {
+        let shown = cx.hir.show(ret);
+        cx.error(
+            span.file,
+            at,
+            format!("`main` returns `Unit`, `Int` or `Result<Unit>`, and this one returns `{shown}`"),
+            Some("an `Int` is the exit status; an `Err` prints the error and exits with status 1".into()),
+        );
+        return id;
+    };
+    let text = format!("fun __entry() {{\n    {body}\n}}\n");
+    let parse = dovy_syntax::parse(&text);
+    assert!(parse.errors().is_empty(), "the generated entry parses:\n{text}\n{:?}", parse.errors());
+    let Some(node) = parse.tree().decls().find(|d| d.kind() == FUN_DECL) else { return id };
+    let Some(entry) = fun_signature(cx, file, &node, "__entry".into(), FuncKind::Free, None, false) else { return id };
+    cx.sources[entry.0 as usize] = Source::Generated { file, node: node.clone(), at };
+    cx.hir.funcs[entry.0 as usize].span.range = at;
+    entry
 }
 
 /// Only a class can be `Closeable`: closing happens to an object, once,
@@ -1584,8 +1827,9 @@ fn fun_signature(
         }
         None => (kind, name),
     };
-    let generics = cx.scope.clone();
+    let mut generics = cx.scope.clone();
     let mut params = Vec::new();
+    let outer_some = cx.some_params.replace(Vec::new());
     let param_nodes: Vec<SyntaxNode> =
         fun.param_list().map(|l| l.params().map(|p| p.syntax().clone()).collect()).unwrap_or_default();
     let count = param_nodes.len();
@@ -1615,8 +1859,42 @@ fn fun_signature(
             cx.error_help_c_arg(file, p.text_range());
             continue;
         }
-        if token(&p, LAZY_KW).is_some() || token(&p, DOT3).is_some() {
-            cx.not_yet(file, p.text_range(), "a `lazy` or variable-arguments parameter");
+        let lazy = token(&p, LAZY_KW).is_some();
+        let mut variadic = token(&p, DOT3).is_some();
+        if lazy && variadic {
+            cx.error(file, p.text_range(), format!("`{pname}` cannot be both `lazy` and variadic"), None);
+            variadic = false;
+        }
+        if variadic && inout {
+            cx.error(
+                file,
+                p.text_range(),
+                format!("the variadic parameter `{pname}` cannot be `inout`"),
+                Some("its arguments are gathered into a new list; take `inout List<T>` instead".into()),
+            );
+            variadic = false;
+        }
+        if variadic && k + 1 != count {
+            cx.error(
+                file,
+                p.text_range(),
+                format!("the variadic parameter `{pname}` must be the last one"),
+                Some("it takes every remaining argument written by position, so nothing can follow it".into()),
+            );
+        }
+        if (lazy || variadic) && initializer(&p).is_some() {
+            let what = if lazy { "a `lazy`" } else { "a variadic" };
+            let help = if lazy {
+                "pass the argument at each call, or drop `lazy` to keep the default"
+            } else {
+                "when no argument is given it is an empty list"
+            };
+            cx.error(
+                file,
+                p.text_range(),
+                format!("`{pname}` is {what} parameter, so it has no default value"),
+                Some(help.into()),
+            );
         }
         if params.iter().any(|q: &Param| q.name == pname) {
             cx.error(file, prange, format!("there are two parameters named `{pname}`"), None);
@@ -1628,6 +1906,12 @@ fn fun_signature(
                 Ty::Error
             }
         };
+        let ty = match (lazy, variadic, cx.prelude_item("Lazy"), cx.prelude_item("List")) {
+            _ if ty == Ty::Error => ty,
+            (true, _, Some(Item::Adt(a)), _) => cx.hir.app(a, vec![ty]),
+            (_, true, _, Some(Item::Adt(a))) => cx.hir.app(a, vec![ty]),
+            _ => ty,
+        };
         if inout && initializer(&p).is_some() {
             cx.error(
                 file,
@@ -1636,10 +1920,13 @@ fn fun_signature(
                 Some("the caller passes its own variable with `&`".into()),
             );
         }
-        let default =
-            (!inout).then(|| initializer(&p).map(|expr| add_default(cx, file, &name, &pname, ty, expr))).flatten();
-        params.push(Param { name: pname, ty, default, inout });
+        let default = (!inout && !lazy && !variadic)
+            .then(|| initializer(&p).map(|expr| add_default(cx, file, &name, &pname, ty, expr)))
+            .flatten();
+        params.push(Param { name: pname, ty, default, inout, lazy, variadic });
     }
+    let some = std::mem::replace(&mut cx.some_params, outer_some).unwrap_or_default();
+    generics.extend(&some);
     let body = fun.body();
     let expression_body = body.as_ref().is_some_and(|b| b.expr().is_some());
     let (ret, state) = match fun.ret_type().and_then(|r| r.syntax().children().find(|n| is_type_node(n.kind()))) {
@@ -1787,7 +2074,7 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                     );
                 }
                 let default = initializer(&f).map(|expr| add_default(cx, file, &adt_name, &fname, ty, expr));
-                params.push(Param { name: fname, ty, default, inout: false });
+                params.push(Param { name: fname, ty, default, inout: false, lazy: false, variadic: false });
                 continue;
             }
             field_ranges.insert(fname.clone(), frange);
@@ -1803,7 +2090,7 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                 mutable: kind == AdtKind::Value || var.is_some(),
                 weak: false,
             });
-            params.push(Param { name: fname, ty, default, inout: false });
+            params.push(Param { name: fname, ty, default, inout: false, lazy: false, variadic: false });
         }
     } else if kind == AdtKind::Value {
         // The parser reported it.

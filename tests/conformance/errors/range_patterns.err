@@ -1,0 +1,41 @@
+error: `match` does not handle every case: `0` is missing
+ --> range_patterns.dovy:3:37
+  |
+3 | fun missing(n: Int): String = match n {
+  |                                     ^
+  |
+help: add an arm for it, or end with `else -> ...`
+error: this arm never matches: the arms above it cover every value it would
+  --> range_patterns.dovy:10:5
+   |
+10 |     3..5 -> "never"
+   |     ^^^^
+   |
+help: remove it, or move it above the arm that covers it
+error: `..<` needs an upper bound
+  --> range_patterns.dovy:15:5
+   |
+15 |     0..< -> "open"
+   |     ^^^^
+   |
+help: write `..` for a range with no upper bound
+error: a range pattern needs integers or characters
+  --> range_patterns.dovy:20:5
+   |
+20 |     .."m" -> "first half"
+   |     ^^^^^
+error: a constant in a pattern is not compiled yet
+  --> range_patterns.dovy:25:9
+   |
+25 |     0..<LIMIT -> "small"
+   |         ^^^^^
+   |
+help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
+error: `match` does not handle every case: `100` is missing
+  --> range_patterns.dovy:29:33
+   |
+29 | fun byte(b: u8): String = match b {
+   |                                 ^
+   |
+help: add an arm for it, or end with `else -> ...`
+error: could not compile `range_patterns`: 6 errors

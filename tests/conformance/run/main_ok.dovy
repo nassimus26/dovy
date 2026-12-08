@@ -1,0 +1,11 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `main(args)` with the arguments it expects: status 0.
+
+fun main(args: List<String>): Result<Unit> {
+    for (i, a) in args.indexed() {
+        print("$i: $a")
+    }
+    return Ok(Unit)
+}

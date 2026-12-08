@@ -1,0 +1,16 @@
+error: expected `Int`, found `String`
+ --> script_body.dovy:3:18
+  |
+3 | let count: Int = "three"
+  |                  ^^^^^^^
+error: cannot find `missing`
+ --> script_body.dovy:4:7
+  |
+4 | print(missing(count))
+  |       ^^^^^^^
+error: cannot find `total`
+ --> script_body.dovy:9:7
+  |
+9 | print(total)
+  |       ^^^^^
+error: could not compile `script_body`: 3 errors

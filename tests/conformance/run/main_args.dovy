@@ -1,0 +1,14 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `main` taking the command line and returning `Result<Unit>` (chapter 3.9).
+
+class UsageError(pub message: String) : Error
+
+fun main(args: List<String>): Result<Unit> {
+    print("args: $args")
+    if args.count < 3 {
+        return Err(UsageError("expected three arguments, got ${args.count}"))
+    }
+    return Ok(Unit)
+}

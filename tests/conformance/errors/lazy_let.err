@@ -1,0 +1,22 @@
+error: `p` is read from any fiber, so its type must be safe to share, and `Plain` is not
+ --> lazy_let.dovy:8:10
+  |
+8 | lazy let p = Plain(1)
+  |          ^
+  |
+help: use a value type or a `shared class`
+error: a `lazy let` binds one name
+ --> lazy_let.dovy:9:1
+  |
+9 | lazy let (x, y) = (1, 2)
+  | ^^^^
+  |
+help: write one `lazy let` for each value
+error: `q` is `pub`, so it spells out its type
+  --> lazy_let.dovy:10:14
+   |
+10 | pub lazy let q = 3
+   |              ^
+   |
+help: write it: `pub lazy let q: Type = ...`
+error: could not compile `lazy_let`: 3 errors

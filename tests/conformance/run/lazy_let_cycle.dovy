@@ -1,0 +1,11 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A `lazy let` whose initializer reads itself fails at run time.
+
+lazy let a: Int = b + 1
+lazy let b: Int = a + 1
+
+fun main() {
+    print(a)
+}

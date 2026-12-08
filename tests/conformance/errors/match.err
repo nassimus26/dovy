@@ -19,13 +19,13 @@ error: `Rect` has 2 fields, and this pattern gives 1
    |     ^^^^^^^
    |
 help: match the fields you need by name, as in `Rect(width = x)`, or use `_` for the others
-error: `match` on `Int` does not handle every value
+error: `match` does not handle every case: `-1` is missing
   --> match.dovy:21:28
    |
 21 | fun digits(n: Int) = match n {
    |                            ^
    |
-help: end it with `else -> ...`
+help: add an arm for it, or end with `else -> ...`
 error: the arms of this `match` have different types: `f64` and `String`
   --> match.dovy:28:14
    |

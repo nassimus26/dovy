@@ -1,0 +1,29 @@
+fun sign(n: Int): String = match n {
+    ..<0 -> "negative"
+    0 -> "zero"
+    1.. -> "positive"
+}
+
+fun band(b: u8): String = match b {
+    ..9 -> "low"
+    10..<200 -> "mid"
+    200.. -> "high"
+}
+
+fun kind(c: Char): String = match c {
+    ..<'a' -> "before"
+    'a'..'z' -> "letter"
+    '{'.. -> "after"
+}
+
+fun main() {
+    print(sign(-5))
+    print(sign(0))
+    print(sign(7))
+    print(band(u8(9)))
+    print(band(u8(10)))
+    print(band(u8(255)))
+    print(kind('A'))
+    print(kind('q'))
+    print(kind('~'))
+}

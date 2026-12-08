@@ -70,6 +70,9 @@ pub struct TypeInfo {
     /// runtime reads; a call to a member a subclass replaces loads its
     /// entry (chapter 5.6).
     pub methods: Vec<TableEntry>,
+    /// For a class with a superclass: the superclass's information, which
+    /// a type test walks (chapter 2.16).
+    pub parent: Option<TypeInfoId>,
 }
 
 /// An entry of a class's method table: a function, or the class's method
@@ -82,7 +85,7 @@ pub enum TableEntry {
 
 /// The words of a type's information before its method table: drop,
 /// trace, flags and close.
-pub const TYPE_INFO_WORDS: u32 = 4;
+pub const TYPE_INFO_WORDS: u32 = 5;
 
 /// The words before the first method in a method table: the type's
 /// number and the data's offset in its block.
@@ -153,6 +156,8 @@ pub struct Program {
     pub prototypes: Vec<CPrototype>,
     /// The structs they use, each after the structs its fields use.
     pub c_struct_decls: Vec<CStructDecl>,
+    /// The number of cells of writable static memory ([`Const::Global`]).
+    pub globals: u32,
 }
 
 /// A function C calls by its symbol, and how a narrow integer result is
@@ -234,6 +239,7 @@ impl Program {
             entry: None,
             ptr_bytes,
             foreigns: Vec::new(),
+            globals: 0,
         }
     }
 
@@ -562,7 +568,13 @@ pub enum Const {
     ForeignAddr(ForeignId),
     /// The address of a type's information, for a block header.
     TypeInfo(TypeInfoId),
+    /// The address of a cell of writable static memory, zeroed at start:
+    /// the state of a `lazy let` (chapter 3.1), [`GLOBAL_BYTES`] long.
+    Global(u32),
 }
+
+/// The size of each of [`Program::globals`]: the runtime's `Once`.
+pub const GLOBAL_BYTES: u32 = 40;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Operand {
@@ -828,6 +840,33 @@ pub enum RuntimeFn {
     /// `(out: *String) -> Bool`: the next line of the standard input, or
     /// 0 at its end.
     ReadLine,
+    /// `() -> count`: the number of command-line arguments, the program's
+    /// name included (chapter 3.9).
+    ArgCount,
+    /// `(out: *String, index)`: a command-line argument.
+    ArgAt,
+    /// `(code)`: the status the process exits with when `main` returns.
+    SetExitStatus,
+    /// `(text: *String)`: a line on the standard error.
+    PrintError,
+    /// `(object, info) -> I8`: whether the class instance is of the class
+    /// whose type information is `info`, or of a subclass (chapter 2.16).
+    IsA,
+    /// `(cell, name: *u8) -> I8`: 1 when the caller is the first reader of
+    /// a `lazy let` and computes it; 0 once it is computed or failed,
+    /// after parking while another fiber computes it.
+    OnceBegin,
+    /// `(cell, value)`: the value, in a heap cell whose reference the
+    /// runtime takes.
+    OnceDone,
+    /// `(cell, failure)`: the initializer failed; takes the reference.
+    OnceFail,
+    /// `(cell) -> I8`: whether the initializer failed.
+    OnceFailed,
+    /// `(cell) -> failure`: the failure, with a new reference.
+    OnceFailure,
+    /// `(cell) -> value`: the heap cell holding the value, borrowed.
+    OnceValue,
     /// `(failure)`: report a failure of `close()` and go on with the
     /// cleanup (chapter 10.12); takes the failure's reference.
     CloseFailed,
@@ -908,6 +947,17 @@ impl RuntimeFn {
             RuntimeFn::IsTimeout => "dovy_rt_is_timeout",
             RuntimeFn::Now => "dovy_rt_now",
             RuntimeFn::ReadLine => "dovy_rt_read_line",
+            RuntimeFn::ArgCount => "dovy_rt_arg_count",
+            RuntimeFn::ArgAt => "dovy_rt_arg_at",
+            RuntimeFn::SetExitStatus => "dovy_rt_set_exit_status",
+            RuntimeFn::PrintError => "dovy_rt_print_error",
+            RuntimeFn::IsA => "dovy_rt_is_a",
+            RuntimeFn::OnceBegin => "dovy_rt_once_begin",
+            RuntimeFn::OnceDone => "dovy_rt_once_done",
+            RuntimeFn::OnceFail => "dovy_rt_once_fail",
+            RuntimeFn::OnceFailed => "dovy_rt_once_failed",
+            RuntimeFn::OnceFailure => "dovy_rt_once_failure",
+            RuntimeFn::OnceValue => "dovy_rt_once_value",
             RuntimeFn::CloseFailed => "dovy_rt_close_failed",
             RuntimeFn::Suppress => "dovy_rt_suppress",
             RuntimeFn::Poll => "dovy_rt_preempt_poll",
@@ -963,6 +1013,15 @@ impl RuntimeFn {
             RuntimeFn::IsTimeout => (&[Ptr, I64], Some(I8)),
             RuntimeFn::Now => (&[], Some(I64)),
             RuntimeFn::ReadLine => (&[Ptr], Some(I8)),
+            RuntimeFn::ArgCount => (&[], Some(I64)),
+            RuntimeFn::ArgAt => (&[Ptr, I64], None),
+            RuntimeFn::SetExitStatus => (&[I64], None),
+            RuntimeFn::PrintError => (&[Ptr], None),
+            RuntimeFn::IsA => (&[Ptr, Ptr], Some(I8)),
+            RuntimeFn::OnceBegin => (&[Ptr, Ptr], Some(I8)),
+            RuntimeFn::OnceDone | RuntimeFn::OnceFail => (&[Ptr, Ptr], None),
+            RuntimeFn::OnceFailed => (&[Ptr], Some(I8)),
+            RuntimeFn::OnceFailure | RuntimeFn::OnceValue => (&[Ptr], Some(Ptr)),
         }
     }
 
@@ -1025,6 +1084,7 @@ impl fmt::Display for Operand {
             Operand::Const(Const::FuncAddr(id)) => write!(f, "&f{}", id.0),
             Operand::Const(Const::ForeignAddr(id)) => write!(f, "&c{}", id.0),
             Operand::Const(Const::TypeInfo(id)) => write!(f, "&typeinfo{}", id.0),
+            Operand::Const(Const::Global(g)) => write!(f, "&global{g}"),
         }
     }
 }

@@ -459,7 +459,32 @@ impl<'h> Interp<'h> {
                 self.fail(span, "no arm of this `match` matched")
             }
             ExprKind::Builtin(b, args) => self.builtin(frame, b, &args, expr.ty, span),
-            ExprKind::Lift(x) | ExprKind::ToDyn(x) | ExprKind::NonNull(x) | ExprKind::Upcast(x) => self.eval(frame, x),
+            ExprKind::Lift(x)
+            | ExprKind::ToDyn(x)
+            | ExprKind::NonNull(x)
+            | ExprKind::Upcast(x)
+            | ExprKind::Downcast(x) => self.eval(frame, x),
+            ExprKind::TypeTest { value, target, negated } => {
+                let v = self.eval(frame, value)?;
+                let target = self.subst(target, frame);
+                Ok(V::Bool(self.is_a(&v, target) != negated))
+            }
+            ExprKind::Cast { value, target, optional } => {
+                let v = self.eval(frame, value)?;
+                let target = self.subst(target, frame);
+                match (self.is_a(&v, target), optional) {
+                    (true, _) => Ok(v),
+                    (false, true) => Ok(V::Null),
+                    (false, false) => {
+                        let shown = self.hir.show(target);
+                        self.fail(span, format!("the value is not a `{shown}`"))
+                    }
+                }
+            }
+            ExprKind::Matches { value, pat } => {
+                let v = self.eval(frame, value)?;
+                Ok(V::Bool(self.matches(frame, pat, &v)))
+            }
             ExprKind::IsNull { value, negated } => {
                 let v = self.eval(frame, value)?;
                 Ok(V::Bool(matches!(v, V::Null) != negated))
@@ -994,6 +1019,38 @@ impl<'h> Interp<'h> {
             PatKind::Or(ps) => ps.iter().any(|p| self.matches(frame, *p, v)),
             PatKind::Null => matches!(v, V::Null),
             PatKind::Some(p) => !matches!(v, V::Null) && self.matches(frame, p, v),
+            PatKind::Type { target, bind } => {
+                let target = self.subst(target, frame);
+                if !self.is_a(v, target) {
+                    return false;
+                }
+                if let Some(l) = bind {
+                    frame.locals[l.0 as usize] = Some(cell(v.clone()));
+                }
+                true
+            }
+        }
+    }
+
+    /// Whether `v` is a `target` (chapter 2.16): its own type, or for an
+    /// instance, a superclass of it.
+    fn is_a(&mut self, v: &V, target: Ty) -> bool {
+        match v {
+            V::Obj(o) => {
+                let ty = o.borrow().ty;
+                match self.hir.adt_of(target) {
+                    Some((adt, _)) => self.hir.ancestor(ty, adt) == Some(target),
+                    None => false,
+                }
+            }
+            V::Val(a) => a.ty == target,
+            V::Null => false,
+            V::Str(_) => target == Ty::Str,
+            V::Bool(_) => target == Ty::Bool,
+            V::Char(_) => target == Ty::Char,
+            V::Int(_, t) => target == Ty::Int(*t),
+            V::Float(_, t) => target == Ty::Float(*t),
+            _ => false,
         }
     }
 }

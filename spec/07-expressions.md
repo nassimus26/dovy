@@ -70,7 +70,7 @@ if varx ?? 5 > 3 {
 
 ## 7.6 Bitwise
 
-`&`, `|`, `^`, `~`, `<<`, `>>` work on integers. `>>` is arithmetic on signed types and logical on unsigned types. A shift by more than the width fails.
+`&`, `|`, `^`, `~`, `<<`, `>>` work on integers. `>>` is arithmetic on signed types and logical on unsigned types. A shift by a negative amount, or by the width of the type or more, fails; bits shifted out are not checked.
 
 ## 7.7 Null and error operators *(Locked)*
 
@@ -97,7 +97,7 @@ x in 1..10
 ..             // everything; used as an index
 ```
 
-A range is a value of type `Range<T>`. It is iterable when `T` is an integer or a `Char` and it has a lower bound. Open-ended ranges are used for slicing and in patterns.
+A range is a value of type `Range<T>`. It is iterable when `T` is an integer or a `Char` and it has a lower bound. Open-ended ranges are used for slicing and in patterns, where the arms `..<0`, `0` and `1..` cover every `Int`. In a pattern, each bound is a literal or the name of a `const` ([8.2](08-control-flow.md#82-match)).
 
 ## 7.9 Membership
 
@@ -140,7 +140,7 @@ Assignment is a statement. `a = b = c` and `if (x = y)` do not compile.
 
 ```kotlin dovy
 x = 1
-x += 1                      // and -= *= /= %= &= |= ^= <<= >>=
+x += 1                      // and -= *= /= %= **= @= &= |= ^= <<= >>=
 name ??= "anonymous"
 (a, b) = (b, a)             // destructuring assignment
 list[i] = v

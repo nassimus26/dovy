@@ -82,7 +82,7 @@ pub fn run(args: &TestArgs, offline: bool) -> Result<ExitCode, Failure> {
     crate::check_and_lower(&program, None)?;
 
     // The test view, with the runner.
-    let parses: Vec<_> = unit.files.iter().map(|f| dovy_syntax::parse(&f.text)).collect();
+    let parses: Vec<_> = unit.files.iter().map(|f| f.parse()).collect();
     let tests = tests_in(&parses);
     let jobs = args.jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get())).max(1);
     let selected = select(&tests, &unit, args);
@@ -97,6 +97,7 @@ pub fn run(args: &TestArgs, offline: bool) -> Result<ExitCode, Failure> {
         text: runner(&tests, &to_run, jobs, args.fail_fast),
         package: unit.files.first().map(|f| f.package.clone()).unwrap_or_default(),
         generated: true,
+        script: false,
     });
     if !view_unit.file_scope.is_empty() {
         view_unit.file_scope.push(0);

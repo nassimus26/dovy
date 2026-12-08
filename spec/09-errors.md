@@ -96,6 +96,8 @@ fun loadUser(id: Int): Result<User> {
 - The error is converted with `From`: if `F` implements `From<E>`, or `F` is `any Error`, the conversion is automatic.
 - `?` on a `Result` inside a function returning `T?` is rejected, because it would discard the error silently. Write `r.ok()?`.
 - `?` on a `T?` inside a function returning `Result` is rejected. Write `a ?? return Err(...)`, which says what the error is.
+- "The function" is the innermost enclosing function or lambda, as for `return` ([8.4](08-control-flow.md#84-return)): inside a lambda, `?` leaves the lambda, whose result type must then be nullable or a `Result`. A `test` body and a `main` that returns `Result<Unit>` count as functions returning `Result`.
+- In a `seq` block, `?` on a `Result` ends the sequence with that error instead, and postfix `?` on a fallible `Seq<T, E>` gives a `Seq<T>` that leaves the function on its first error ([28.6](28-collections-and-streams.md#286-sequences-lazy-pull-based-streams)).
 
 **What `?` cleans up.** Leaving early through `?` is an ordinary `return`, with the same cleanup at every point of a chain such as `a()?.b()?.c()?`:
 
@@ -150,7 +152,7 @@ A failure is not a return value. It:
 2. marks the fiber's task as failed, with the message and stack trace;
 3. cancels the sibling tasks in the same scope, and fails the parent when it awaits the task.
 
-In `main`, an unhandled failure prints the message and the stack trace and exits with a non-zero status. Failures that are always bugs include an index out of range, an integer overflow, a failed `as`, and division by zero.
+In `main`, an unhandled failure prints `failure: ` with the message, then the stack trace ([20.4](20-debugging.md#204-stack-traces)), and exits with status 70. An `Err` returned from `main` is not a failure: it prints `error: ` with the error's message and exits with status 1 ([3.9](03-bindings-and-functions.md#39-program-entry)). Failures that are always bugs include an index out of range, an integer overflow, a failed `as`, and division by zero.
 
 A boundary that must survive a bug in the code it runs, such as a server handling one request, isolates it:
 
@@ -184,6 +186,7 @@ fun copy(from: Path, to: Path): Result<Unit> {
 
 - `use` binds a `Closeable` and calls `close()` when the block ends: on normal exit, on `return`, on `?`, on `break`, on a failure and on cancellation.
 - Several `use` bindings close in reverse order.
+- Only a class can implement `Closeable`: a value is copied and has no last reference, so there is no one moment to close it.
 - `close()` runs at most once per object, whichever of `use`, an explicit call or the last release reaches it first; later calls do nothing.
 - If `close()` fails while a failure is already unwinding, the first failure goes on and the second is attached to it as suppressed, shown with it in the report. The remaining cleanups still run. The full destruction rules are in [10.12](10-memory.md#1012-owners-the-cycle-collector-and-destruction).
 - A `Closeable` that is not bound with `use` is closed when its last reference goes away, which reference counting makes prompt. `use` guarantees the moment, and using the object afterwards is a compile error where the compiler can see it and a failure otherwise.

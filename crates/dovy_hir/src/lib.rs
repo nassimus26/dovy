@@ -237,6 +237,13 @@ pub struct Hir {
     pub cstr: Option<AdtId>,
     /// The prelude's `Tuple2` to `Tuple8`: `(A, B)` and longer (chapter 2.7).
     pub tuples: Vec<AdtId>,
+    /// Each `lazy let`'s getter, and the initializer it runs once
+    /// (chapter 3.1).
+    pub lazy_lets: std::collections::HashMap<FuncId, FuncId>,
+    /// The prelude's `Lazy<T>`, the type of a `lazy` parameter.
+    pub lazy: Option<AdtId>,
+    /// The prelude's `concatLists`, for spread arguments mixed with others.
+    pub concat_lists: Option<FuncId>,
     /// Methods and getters of classes that a subclass may replace: declared
     /// `open`, or replacing one in an `open class` (chapter 5.6).
     pub virtuals: std::collections::HashSet<FuncId>,
@@ -969,6 +976,12 @@ pub struct Param {
     /// `p: inout T`: the function receives the caller's storage itself,
     /// passed as `&place` (chapter 3.4).
     pub inout: bool,
+    /// `p: lazy T`: the type is the prelude's `Lazy<T>`, made by the call
+    /// from the argument's code (chapter 3.4).
+    pub lazy: bool,
+    /// `p: T...`: the type is `List<T>`, made by the call from the
+    /// remaining arguments (chapter 3.4).
+    pub variadic: bool,
 }
 
 /// A checked function body (or default value).
@@ -1030,6 +1043,9 @@ pub enum PatKind {
     Null,
     /// A pattern for the `T` inside a `T?` that is not null.
     Some(PatId),
+    /// `is T` or `name is T`: the value is a `T` (chapter 2.16), bound
+    /// as one.
+    Type { target: Ty, bind: Option<LocalId> },
 }
 
 #[derive(Debug, Clone)]
@@ -1243,6 +1259,28 @@ pub enum ExprKind {
     ToDyn(ExprId),
     /// A `T?` known to hold a `T` here, read as the `T` (after narrowing).
     NonNull(ExprId),
+    /// `x is T` (chapter 2.16), or `x is not T` when `negated`: whether
+    /// the value of a class, trait or nullable type is a `T` at run time.
+    TypeTest {
+        value: ExprId,
+        target: Ty,
+        negated: bool,
+    },
+    /// A value known to be a `T` here, read as one: a local after `is T`
+    /// (chapter 2.16). Its type is the `T`.
+    Downcast(ExprId),
+    /// `x as T`, which fails when the value is not a `T`, or `x as? T`,
+    /// null then (chapter 2.16). Its type is `T` or `T?`.
+    Cast {
+        value: ExprId,
+        target: Ty,
+        optional: bool,
+    },
+    /// `x is pattern` for a pattern other than a type (chapter 8.2).
+    Matches {
+        value: ExprId,
+        pat: PatId,
+    },
     /// `x == null`, or `x != null` when `negated`.
     IsNull {
         value: ExprId,

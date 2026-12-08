@@ -1,0 +1,95 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Lazy and variadic parameters (chapter 3.4).
+
+class Counter(pub var n: Int) {
+    pub fun next(): Int {
+        n += 1
+        return n
+    }
+}
+
+fun expensive(c: Counter, tag: String): String {
+    c.n += 1
+    return "dump($tag)"
+}
+
+// The argument runs only if the message is read, and once however often.
+fun debug(on: Bool, message: lazy String) {
+    if on {
+        print("debug: $message / again: $message")
+    }
+}
+
+fun firstOr<T>(xs: List<T>, fallback: lazy T): T = if xs.isEmpty { fallback } else { xs[0] }
+
+fun twice(f: lazy Int): Int = f + f
+
+// A lazy parameter passed on to another stays unevaluated.
+fun outer(x: lazy Int): Int = twice(x * 10)
+
+// A lambda can keep a lazy parameter and read it later.
+fun later(x: lazy Int): () -> Int {
+    let g: () -> Int = { x + 1 }
+    return g
+}
+
+fun sum(numbers: Int...): Int {
+    var total = 0
+    for n in numbers {
+        total += n
+    }
+    return total
+}
+
+fun join<T>(sep: String, items: T...): String {
+    var out = ""
+    for (i, x) in items.indexed() {
+        out = if i == 0 { "$x" } else { "$out$sep$x" }
+    }
+    return out
+}
+
+class Log(pub var lines: List<String>) {
+    pub fun add(parts: String...) {
+        var line = ""
+        for p in parts {
+            line = line + p
+        }
+        lines.add(line)
+    }
+}
+
+fun main() {
+    let c = Counter(0)
+    debug(false, expensive(c, "a"))
+    print("calls after off: ${c.n}")
+    debug(true, expensive(c, "b"))
+    print("calls after on: ${c.n}")
+    let none: List<String> = []
+    print(firstOr(none, expensive(c, "c")))
+    print(firstOr([7], 1 / 0))
+
+    let k = Counter(0)
+    print(outer(k.next()))
+    print(k.n)
+    let f = later(k.next())
+    print(k.n)
+    print(f())
+    print(f())
+    print(k.n)
+
+    let rest = [4, 5]
+    print(sum())
+    print(sum(1, 2, 3))
+    print(sum(...rest))
+    print(sum(1, ...rest, 9, ...rest))
+    print(join(", ", "x", "y", "z"))
+    print(join("-", 1, 2))
+    print(join(sep = "+", items = [true, false]))
+    let log = Log([])
+    log.add("a", "b")
+    log.add()
+    print(log.lines)
+}

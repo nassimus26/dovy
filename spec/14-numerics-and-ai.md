@@ -138,7 +138,7 @@ loss.backward()
 
 - **Operators forward to Python.** `+`, `@`, `**`, comparisons, indexing and slicing on a Python object call `__add__`, `__matmul__`, `__pow__`, `__lt__` and `__getitem__`. A Dovy range becomes a Python `slice`, `..` becomes `:`, and several indices become a tuple.
 - **Typed where stubs exist.** When a Python package ships type stubs, Dovy generates typed bindings from them, so `x.mean(axis = 0)` is checked and completed in the editor. Without stubs, values are `dyn`.
-- **No copies.** A `List<f64>`, an `Array` or a Dovy `Tensor` is passed to NumPy as a view of the same memory through the buffer protocol, and to PyTorch through DLPack. Arrays returned from Python are viewed the same way.
+- **No copies.** A `List<f64>`, an `Array` or a Dovy `Tensor` is passed to NumPy as a view of the same memory through the buffer protocol, and to PyTorch through DLPack. The view is read-only unless the argument is `inout`, and an array returned from Python stays a Python handle until it is converted. Who owns the memory, and when a copy is made after all, is in [15.9](15-interop.md#views-of-the-same-memory).
 - **Keyword arguments** map to named arguments.
 - **Python exceptions** become `Err(PyError)` at the boundary.
 - **The interpreter lock.** Calls into Python take the interpreter lock on a dedicated thread; the other fibers keep running. With free-threaded Python builds, calls run in parallel.

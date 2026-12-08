@@ -53,7 +53,7 @@ Rules:
 - A type lists the traits it implements after `:`, and may implement any number.
 - A trait may extend other traits: `trait Sortable<T> : Eq, Ord`.
 - A trait may have type parameters: `trait Repository<T, Id>`.
-- A member that must not be replaced is written as an extension function on the trait, `fun Shape.id() = name.lower()`, which is dispatched statically.
+- A member that must not be replaced is written as an extension function on the types that implement the trait, `fun T.id<T: Shape>() = name.lower()`, which is dispatched statically ([3.8](03-bindings-and-functions.md#38-extension-functions)).
 
 ## 5.3 Traits with state
 

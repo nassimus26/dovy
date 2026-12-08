@@ -1,0 +1,25 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `some` where it is refused (chapter 2.14).
+
+trait Shape {
+    fun area(): Int
+}
+
+value Square(pub side: Int) : Shape {
+    pub fun area(): Int = side * side
+}
+
+value Circle(pub r: Int)
+
+fun make(): some Shape = Square(1)
+
+fun bad(x: some Circle) {}
+
+fun describe(s: some Shape): Int = s.area()
+
+fun main() {
+    let s: some Shape = Square(2)
+    describe(Circle(1))
+}

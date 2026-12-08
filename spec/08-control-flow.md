@@ -87,7 +87,9 @@ match value {
 ```
 
 - **Case decides, never scope.** A name that starts with a lowercase letter or `_` always binds a new variable. A name that starts with an uppercase letter is never a binding: it must resolve to an enum variant, a `const` or a type, and is a compile error otherwise. So a misspelt variant, `Circel`, is an error rather than a catch-all that silently swallows every case, and adding or removing an import can never turn a comparison into a binding. To compare against a value held in a lowercase binding, use a guard: `n if n == limit`.
+- A range pattern may be open at either end, and a bound is a literal or the name of a `const`: `..<0`, `1..`, `0..<LIMIT`. Ranges count toward exhaustiveness: `..<0`, `0` and `1..` cover every `Int`. Status: implemented with literal bounds, open ends included, and ranges count toward exhaustiveness and unreachable arms; a `const` as a bound, like a `const` as a pattern, is not yet.
 - Patterns nest: `Ok(Point(x, 0))`, `[Circle(r), ...rest]`.
+- Status: literal, range, binding, variant, value, tuple, `null` and type-test (`is T`, `u is T`) patterns are implemented; list patterns are not yet.
 - All alternatives in `a | b` must bind the same names with the same types.
 - A guard `if cond` may use the names the pattern binds.
 

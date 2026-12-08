@@ -1,0 +1,9 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `main` returning an `Int`: the exit status (chapter 3.9).
+
+fun main(): Int {
+    print("exiting with 3")
+    return 3
+}

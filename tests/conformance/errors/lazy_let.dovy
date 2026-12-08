@@ -1,0 +1,12 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `lazy let` declarations that are refused (chapter 3.1).
+
+class Plain(pub x: Int)
+
+lazy let p = Plain(1)
+lazy let (x, y) = (1, 2)
+pub lazy let q = 3
+
+fun main() {}

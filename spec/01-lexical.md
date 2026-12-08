@@ -56,7 +56,7 @@ Contextual words, which are keywords only in the position where they are meaning
 ```
 value   type   shared   open   by   use   get   set   init   it
 lazy    test   bench    comptime    annotation    on    select    after    from
-seq     blocking    field    any    some
+seq     blocking    field    any    some    dyn    out     read
 ```
 
 `value` is contextual on purpose: it is one of the most common variable names in real code. There is no `interface` and no `abstract` keyword: `trait` covers both ([chapter 5](05-traits-and-inheritance.md)).
@@ -69,7 +69,7 @@ seq     blocking    field    any    some
 42        1_000_000        0xFF_FF        0b1010        0o755
 ```
 
-An integer literal takes its type from where it is used: `let b: u8 = 200`. With no other information it is `Int`. A literal that does not fit its type is a compile error.
+An integer literal takes its type from where it is used: `let b: u8 = 200`. Where a float type is expected it is a float, so `let x: f64 = 1` and `Point(1, 2)` need no `.0`; this is a property of the literal, not a conversion, and a variable of type `Int` is never accepted there ([25.4](25-semantics.md#254-inference)). With no other information it is `Int`. A literal that does not fit its type is a compile error.
 
 ### Floating point
 
@@ -77,7 +77,7 @@ An integer literal takes its type from where it is used: `let b: u8 = 200`. With
 3.14      1e9      6.022e23      1_000.5
 ```
 
-A float literal is `Float` unless the context asks for `f32`. A digit is required on both sides of the point.
+A float literal is `Float` unless the context asks for another float type, such as `f32`. A digit is required on both sides of the point.
 
 ### Durations
 
@@ -176,7 +176,7 @@ let total = price +
     tax
 ```
 
-A line starting with `-` always begins a new statement, so that `-x` on its own line is never read as a subtraction from the previous line. The same holds for `..` and `..<` (an open range) and for `is` (a type-test pattern in a `match` arm). A line starting with `@` is always an annotation; the matrix product `@` must have its left operand on the same line.
+A line starting with `-` always begins a new statement, so that `-x` on its own line is never read as a subtraction from the previous line. The same holds for `..` and `..<` (an open range) and for `is` (a type-test pattern in a `match` arm). A line starting with `@` is always an annotation; the matrix product `@` must have its left operand on the same line. A line starting with `(`, `[`, `{` or `?` also begins a new statement: a call's parentheses, an index, a trailing lambda and postfix `?` stay on the line of what they apply to.
 
 Identifiers may use any Unicode letter, so mathematical code can name things as the paper does: `let θ = α * Δt`.
 

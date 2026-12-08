@@ -1,0 +1,70 @@
+error: the variadic parameter `xs` must be the last one
+ --> params.dovy:6:7
+  |
+6 | fun a(xs: Int..., y: Int) {}
+  |       ^^^^^^^^^^
+  |
+help: it takes every remaining argument written by position, so nothing can follow it
+error: `x` is a `lazy` parameter, so it has no default value
+ --> params.dovy:7:7
+  |
+7 | fun b(x: lazy Int = 3) {}
+  |       ^^^^^^^^^^^^^^^
+  |
+help: pass the argument at each call, or drop `lazy` to keep the default
+error: `xs` is a variadic parameter, so it has no default value
+ --> params.dovy:8:7
+  |
+8 | fun c(xs: Int... = [1]) {}
+  |       ^^^^^^^^^^^^^^^^
+  |
+help: when no argument is given it is an empty list
+error: the variadic parameter `xs` cannot be `inout`
+  --> params.dovy:12:7
+   |
+12 | fun g(xs: inout Int...) {}
+   |       ^^^^^^^^^^^^^^^^
+   |
+help: its arguments are gathered into a new list; take `inout List<T>` instead
+error: expected `Int`, found `String`
+  --> params.dovy:15:10
+   |
+15 |     d(1, "two")
+   |          ^^^^^
+error: expected `Int`, found `String`
+  --> params.dovy:16:19
+   |
+16 |     d(...[1], ...["x"])
+   |                   ^^^
+error: a list can be spread only into a variadic parameter
+  --> params.dovy:17:7
+   |
+17 |     e(...[1])
+   |       ^^^^^^
+   |
+help: only a variadic parameter, `p: T...`, takes `...list`
+error: a list can be spread only into a variadic parameter
+  --> params.dovy:18:7
+   |
+18 |     d(xs = ...[1])
+   |       ^^^^^^^^^^^
+   |
+help: pass the list itself to the named parameter: `name = list`
+error: `xs` is given both by name and by position
+  --> params.dovy:19:5
+   |
+19 |     d(1, xs = [2])
+   |     ^^^^^^^^^^^^^^
+error: expected `Int`, found `String`
+  --> params.dovy:20:7
+   |
+20 |     f("s")
+   |       ^^^
+error: `xs` is not an `inout` parameter, so its argument takes no `&`
+  --> params.dovy:21:7
+   |
+21 |     d(&1)
+   |       ^^
+   |
+help: pass it as it is: `1`
+error: could not compile `params`: 11 errors

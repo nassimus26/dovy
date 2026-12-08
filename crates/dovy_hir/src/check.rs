@@ -10,6 +10,7 @@ mod reflect;
 mod select;
 mod supers;
 mod tuple;
+mod typetest;
 mod unsafe_code;
 
 use infer::Infer;
@@ -434,6 +435,11 @@ struct BodyCk<'a> {
     /// While a call's arguments are matched: whether the function takes
     /// C variable arguments after its parameters.
     c_varargs: bool,
+    /// While a call's arguments are matched: for each parameter, whether
+    /// it is `lazy` and whether it is variadic.
+    arg_modes: Vec<(bool, bool)>,
+    /// The `lazy` parameters of the function: a read runs `Lazy.get`.
+    lazy_locals: Vec<LocalId>,
     loops: Vec<Loop>,
     lambdas: Vec<LambdaFrame>,
     /// While a lambda argument of a generic call is checked: the type
@@ -472,9 +478,12 @@ impl<'a> BodyCk<'a> {
         let source = cx.sources[func.0 as usize].clone();
         let file = match &source {
             Source::Fun { file, .. }
+            | Source::Script { file, .. }
             | Source::Const { file, .. }
             | Source::Ctor { file, .. }
             | Source::ParentInit { file, .. }
+            | Source::Lazy { file, .. }
+            | Source::LazyGetter { file, .. }
             | Source::Default { file, .. }
             | Source::Test { file, .. }
             | Source::Generated { file, .. }
@@ -485,6 +494,7 @@ impl<'a> BodyCk<'a> {
             _ => cx.synthetic.get(&func).copied(),
         };
         let outer_test = std::mem::replace(&mut cx.in_test_body, matches!(source, Source::Test { .. }));
+        let outer_generated = std::mem::replace(&mut cx.in_generated_body, matches!(source, Source::Generated { .. }));
         let mut ck = BodyCk {
             cx,
             file,
@@ -504,6 +514,8 @@ impl<'a> BodyCk<'a> {
             pending: Vec::new(),
             for_pat: None,
             c_varargs: false,
+            arg_modes: Vec::new(),
+            lazy_locals: Vec::new(),
             loops: Vec::new(),
             lambdas: Vec::new(),
             open_inf: None,
@@ -527,9 +539,32 @@ impl<'a> BodyCk<'a> {
 
         match source {
             Source::Fun { node, .. } => ck.fun_body(&node),
+            Source::Script { node, stmts, .. } => ck.script_body(&node, &stmts),
             Source::Generated { ref node, .. } => ck.fun_body(node),
-            Source::Const { node, .. } | Source::Default { expr: node, .. } => {
-                let expr = if node.kind() == CONST_DECL { initializer(&node) } else { Some(node) };
+            Source::LazyGetter { init, .. } => {
+                let ty = ck.cx.hir.funcs[init.0 as usize].ret;
+                let ty = if ck.cx.ret_state[init.0 as usize] == RetState::Infer {
+                    ensure_body(ck.cx, init);
+                    ck.cx.hir.funcs[init.0 as usize].ret
+                } else {
+                    ty
+                };
+                ck.cx.hir.funcs[func.0 as usize].ret = ty;
+                if ty != Ty::Error && !ck.cx.hir.shareable(ty) {
+                    let name = ck.cx.hir.funcs[func.0 as usize].name.clone();
+                    let shown = ck.show(ty);
+                    let range = ck.cx.hir.funcs[func.0 as usize].span.range;
+                    ck.error_help(
+                        range,
+                        format!(
+                            "`{name}` is read from any fiber, so its type must be safe to share, and `{shown}` is not"
+                        ),
+                        "use a value type or a `shared class`",
+                    );
+                }
+            }
+            Source::Const { node, .. } | Source::Lazy { node, .. } | Source::Default { expr: node, .. } => {
+                let expr = if matches!(node.kind(), CONST_DECL | LET_DECL) { initializer(&node) } else { Some(node) };
                 if let Some(expr) = expr {
                     let root = match ck.ret {
                         Some(t) => ck.expr(&expr, Expect::Ty(t)),
@@ -565,6 +600,7 @@ impl<'a> BodyCk<'a> {
             }
         }
         ck.cx.in_test_body = outer_test;
+        ck.cx.in_generated_body = outer_generated;
         // Generated code has the position of what asked for it.
         if let Some(at) = generated_at {
             for e in &mut ck.body.exprs {
@@ -1474,6 +1510,10 @@ impl<'a> BodyCk<'a> {
                 f
             }
             ExprKind::Unary(UnOp::Not, a) => self.facts(a, !positive),
+            ExprKind::TypeTest { value, target, negated } if positive != negated => match *self.kind(value) {
+                ExprKind::Local(l) if !self.body.locals[l.0 as usize].mutable => vec![(l, target)],
+                _ => Vec::new(),
+            },
             _ => Vec::new(),
         }
     }
@@ -1497,12 +1537,18 @@ impl<'a> BodyCk<'a> {
     // ------------------------------------------------------------- bodies
 
     fn fun_body(&mut self, decl: &SyntaxNode) {
-        let params: Vec<(String, Ty, bool)> =
-            self.cx.hir.funcs[self.func.0 as usize].params.iter().map(|p| (p.name.clone(), p.ty, p.inout)).collect();
-        for (name, ty, inout) in params {
+        let params: Vec<(String, Ty, bool, bool)> = self.cx.hir.funcs[self.func.0 as usize]
+            .params
+            .iter()
+            .map(|p| (p.name.clone(), p.ty, p.inout, p.lazy))
+            .collect();
+        for (name, ty, inout, lazy) in params {
             let l = self.add_local(name, ty, inout, false);
             self.body.locals[l.0 as usize].inout = inout;
             self.body.params.push(l);
+            if lazy {
+                self.lazy_locals.push(l);
+            }
         }
         let Some(body) = child(decl, FUN_BODY) else { return };
         // A reflective function is checked in each of its expansions only.
@@ -1523,16 +1569,51 @@ impl<'a> BodyCk<'a> {
             };
             self.finish_inferred(root);
             let ret = self.cx.hir.funcs[self.func.0 as usize].ret;
-            if self.ret.is_none()
-                && self.cx.hir.entry == Some(self.func)
-                && !matches!(ret, Ty::Unit | Ty::Never | Ty::Error)
-            {
-                self.not_yet(self.range(root), "`main` returning a value");
+            let is_main = self.cx.hir.entry.is_some_and(|e| {
+                e == self.func
+                    || (self.cx.hir.funcs[e.0 as usize].name == "__entry"
+                        && self.cx.hir.funcs[self.func.0 as usize].name == "main"
+                        && self.cx.hir.funcs[self.func.0 as usize].kind == FuncKind::Free
+                        && self.cx.hir.funcs[self.func.0 as usize].span.file
+                            == self.cx.hir.funcs[e.0 as usize].span.file)
+            });
+            if self.ret.is_none() && is_main && !matches!(ret, Ty::Unit | Ty::Never | Ty::Error) {
+                self.error_help(
+                    self.range(root),
+                    "the result of `main` becomes the exit status, so `main` writes its result type",
+                    "write `fun main(): Int = ...` or `fun main(): Result<Unit> = ...`",
+                );
             }
             root
         } else {
             return;
         };
+        self.body.root = Some(root);
+    }
+
+    /// The `main` of a script (chapter 18.7): the statements at the top of
+    /// the file, then the `Ok(Unit)` of its generated declaration.
+    fn script_body(&mut self, decl: &SyntaxNode, stmts: &[SyntaxNode]) {
+        let params: Vec<(String, Ty)> =
+            self.cx.hir.funcs[self.func.0 as usize].params.iter().map(|p| (p.name.clone(), p.ty)).collect();
+        for (name, ty) in params {
+            let l = self.add_local(name, ty, false, false);
+            self.body.params.push(l);
+        }
+        let mut first = Vec::new();
+        for s in stmts {
+            if let Some(st) = self.stmt(s) {
+                first.push(st);
+                first.append(&mut self.pending);
+            }
+        }
+        let Some(block) = child(decl, FUN_BODY).and_then(|b| child(&b, BLOCK)) else { return };
+        let ret = self.ret.unwrap_or(Ty::Error);
+        let root = self.block(&block, Expect::Ty(ret));
+        if let ExprKind::Block { stmts, .. } = &mut self.body.exprs[root.0 as usize].kind {
+            first.append(stmts);
+            *stmts = first;
+        }
         self.body.root = Some(root);
     }
 
@@ -2403,6 +2484,8 @@ impl<'a> BodyCk<'a> {
             LITERAL => self.literal(node, expect, false),
             STRING_LIT => self.string(node),
             PATH_EXPR => self.path(node, expect),
+            IS_EXPR => self.is_expr(node),
+            CAST_EXPR => self.cast_expr(node),
             SELF_EXPR => match self.self_local {
                 Some(l) => {
                     let ty = self.body.locals[l.0 as usize].ty;
@@ -2674,8 +2757,14 @@ impl<'a> BodyCk<'a> {
         if let Some(l) = self.lookup_local(&name) {
             let ty = self.body.locals[l.0 as usize].ty;
             let e = self.alloc(ExprKind::Local(l), ty, range);
+            if self.lazy_locals.contains(&l) {
+                return self.lazy_read(e, range);
+            }
             if let Some(&(_, t)) = self.narrow.iter().rev().find(|(n, _)| *n == l) {
-                return self.alloc(ExprKind::NonNull(e), t, range);
+                if self.cx.hir.inner(ty) == Some(t) {
+                    return self.alloc(ExprKind::NonNull(e), t, range);
+                }
+                return self.alloc(ExprKind::Downcast(e), t, range);
             }
             return e;
         }
@@ -2687,6 +2776,10 @@ impl<'a> BodyCk<'a> {
         }
         if let Some((adt, v)) = self.expected_variant(expect, &name) {
             return self.variant_value(adt, v, range, expect);
+        }
+        // `Unit` names the type and its one value, as `()` does.
+        if name == "Unit" && self.cx.lookup(self.file, &name).is_none() {
+            return self.alloc(ExprKind::Lit(Lit::Unit), Ty::Unit, range);
         }
         let found = self.cx.item(self.file, &name, range);
         self.item_value(found, &name, range, expect, false)
@@ -3374,7 +3467,10 @@ impl<'a> BodyCk<'a> {
         if matches!(vt, Ty::Error | Ty::Never) {
             return self.error_expr(range);
         }
-        let in_fun = matches!(self.cx.sources[self.func.0 as usize], Source::Fun { .. } | Source::Test { .. });
+        let in_fun = matches!(
+            self.cx.sources[self.func.0 as usize],
+            Source::Fun { .. } | Source::Test { .. } | Source::Script { .. }
+        );
         let ret = match self.ret {
             Some(r) if in_fun => r,
             _ if !in_fun => {
@@ -4173,7 +4269,9 @@ impl<'a> BodyCk<'a> {
             inf.unify(&self.cx.hir, ret, h);
         }
         self.c_varargs = self.cx.hir.c_variadic.contains(&func);
+        self.arg_modes = self.cx.hir.funcs[func.0 as usize].params.iter().map(|p| (p.lazy, p.variadic)).collect();
         let written = self.match_args(&fname, &params, args, range, &mut inf, &inout);
+        self.arg_modes.clear();
         self.c_varargs = false;
         let Some(written) = written else { return self.error_expr(range) };
         if let (FuncKind::Method { mutates: true, .. }, Some(r)) = (kind, receiver)
@@ -4327,12 +4425,23 @@ impl<'a> BodyCk<'a> {
         let mut positional = 0;
         let mut ok = true;
         let extra = self.extra_arg.take();
+        let modes = std::mem::take(&mut self.arg_modes);
+        let variadic = modes.iter().position(|m| m.1);
+        // The variadic parameter's arguments: single values and spread
+        // lists, and where in `written` the list goes.
+        let mut spread: Vec<(ExprId, bool)> = Vec::new();
+        let mut spread_at = None;
         let mut list: Vec<(Option<ast::Name>, SyntaxNode, SyntaxNode, bool)> = Vec::new();
         for arg in args {
             let a = arg.syntax();
             let Some(expr) = arg.expr() else { continue };
-            if arg.is_spread() {
-                self.not_yet(a.text_range(), "a spread argument");
+            if arg.is_spread() && (variadic.is_none() || arg.name().is_some()) {
+                let help = match variadic {
+                    Some(_) => "pass the list itself to the named parameter: `name = list`",
+                    None => "only a variadic parameter, `p: T...`, takes `...list`",
+                };
+                self.error_help(a.text_range(), "a list can be spread only into a variadic parameter", help);
+                self.expr(&expr, Expect::Infer);
                 ok = false;
                 continue;
             }
@@ -4375,6 +4484,32 @@ impl<'a> BodyCk<'a> {
                         continue;
                     }
                     positional += 1;
+                    if let Some(v) = variadic
+                        && positional > v
+                        && !amp
+                    {
+                        let is_spread = token(a, DOT3).is_some();
+                        let pt = inf.apply(&mut self.cx.hir, params[v].1);
+                        let want = if is_spread {
+                            pt
+                        } else {
+                            self.cx.hir.adt_of(pt).and_then(|(_, x)| x.first().copied()).unwrap_or(Ty::Error)
+                        };
+                        let e = if inf.open(&self.cx.hir, want) {
+                            let e = self.expr(&expr, Expect::Infer);
+                            inf.unify(&self.cx.hir, want, self.ty(e));
+                            let want = inf.apply(&mut self.cx.hir, want);
+                            if !inf.open(&self.cx.hir, want) {
+                                self.coerce(e, want);
+                            }
+                            e
+                        } else {
+                            self.expr(&expr, Expect::Ty(want))
+                        };
+                        spread_at.get_or_insert(written.len());
+                        spread.push((e, is_spread));
+                        continue;
+                    }
                     if positional > params.len() && self.c_varargs && !amp {
                         let e = self.expr(&expr, Expect::Infer);
                         ok &= self.c_vararg(e, a.text_range());
@@ -4446,6 +4581,18 @@ impl<'a> BodyCk<'a> {
                 written.push((index, e));
                 continue;
             }
+            if modes.get(index).is_some_and(|m| m.0) {
+                let e = self.lazy_arg(&expr, pt, inf);
+                if given[index].is_some() {
+                    self.error(a.text_range(), format!("`{}` is given twice", params[index].0));
+                    ok = false;
+                    continue;
+                }
+                places.push((index, start, None, a.text_range()));
+                given[index] = Some(e);
+                written.push((index, e));
+                continue;
+            }
             if matches!(expr.kind(), LAMBDA | BLOCK) && inf.open(&self.cx.hir, pt) && self.cx.hir.fn_of(pt).is_some() {
                 // Checked after the other arguments, which may fix its types.
                 deferred.push((index, expr, a.clone()));
@@ -4492,6 +4639,16 @@ impl<'a> BodyCk<'a> {
             given[index] = Some(e);
             written.push((index, e));
         }
+        if let Some(v) = variadic {
+            if given[v].is_some() && !spread.is_empty() {
+                self.error(range, format!("`{}` is given both by name and by position", params[v].0));
+                ok = false;
+            } else if given[v].is_none() {
+                let e = self.variadic_list(params[v].1, spread, inf, range);
+                given[v] = Some(e);
+                written.insert(spread_at.unwrap_or(written.len()), (v, e));
+            }
+        }
         let missing: Vec<&str> =
             params.iter().zip(&given).filter(|(p, g)| g.is_none() && !p.2).map(|(p, _)| p.0.as_str()).collect();
         if !missing.is_empty() && ok {
@@ -4501,6 +4658,118 @@ impl<'a> BodyCk<'a> {
             ok = false;
         }
         ok.then_some(written)
+    }
+
+    /// The argument of a `lazy` parameter of type `pt`, `Lazy<T>`: the
+    /// argument's code as a lambda, given to `Lazy`'s constructor.
+    fn lazy_arg(&mut self, node: &SyntaxNode, pt: Ty, inf: &mut Infer) -> ExprId {
+        let range = node.text_range();
+        let Some((lazy, inner)) = self.cx.hir.adt_of(pt).and_then(|(a, x)| Some((a, *x.first()?))) else {
+            self.expr(node, Expect::Infer);
+            return self.error_expr(range);
+        };
+        let open = inf.open(&self.cx.hir, inner);
+        let start = self.body.locals.len() as u32;
+        self.scopes.push();
+        let outer_ret = self.ret.replace(Ty::Error);
+        let outer_loops = std::mem::take(&mut self.loops);
+        self.lambdas.push(LambdaFrame { start, captures: Vec::new() });
+        let body = if open {
+            let e = self.expr(node, Expect::Infer);
+            inf.unify(&self.cx.hir, inner, self.ty(e));
+            e
+        } else {
+            self.expr(node, Expect::Ty(inner))
+        };
+        let frame = self.lambdas.pop().unwrap();
+        self.loops = outer_loops;
+        self.ret = outer_ret;
+        self.scopes.pop();
+        let inner = inf.apply(&mut self.cx.hir, inner);
+        let inner = if inf.open(&self.cx.hir, inner) { self.ty(body) } else { inner };
+        if open && !inf.open(&self.cx.hir, inner) {
+            self.coerce(body, inner);
+        }
+        let fty = self.cx.hir.fn_(Vec::new(), inner);
+        let end = self.body.locals.len() as u32;
+        let thunk = self.alloc(
+            ExprKind::Lambda { params: Vec::new(), body, captures: frame.captures, locals: (start, end) },
+            fty,
+            range,
+        );
+        let ctor = self.cx.hir.adts[lazy.0 as usize].ctor;
+        let ty = self.cx.hir.app(lazy, vec![inner]);
+        self.alloc(
+            ExprKind::Call {
+                func: ctor,
+                receiver: None,
+                args: vec![(0, thunk)],
+                defaults: Vec::new(),
+                targs: vec![inner],
+            },
+            ty,
+            range,
+        )
+    }
+
+    /// A read of a `lazy` parameter: `Lazy.get`, which computes the
+    /// argument the first time.
+    fn lazy_read(&mut self, e: ExprId, range: TextRange) -> ExprId {
+        let ty = self.ty(e);
+        let Some((lazy, inner)) = self.cx.hir.adt_of(ty).and_then(|(a, x)| Some((a, *x.first()?))) else { return e };
+        let Some(&crate::collect::Member::Method(get)) = self.cx.members[lazy.0 as usize].get("get") else { return e };
+        self.alloc(
+            ExprKind::Call { func: get, receiver: Some(e), args: Vec::new(), defaults: Vec::new(), targs: vec![inner] },
+            inner,
+            range,
+        )
+    }
+
+    /// The list a variadic parameter of type `pt`, `List<T>`, receives:
+    /// the single values written in a list literal, a spread list as it
+    /// is, and a mix of the two joined by `concatLists`.
+    fn variadic_list(&mut self, pt: Ty, parts: Vec<(ExprId, bool)>, inf: &mut Infer, range: TextRange) -> ExprId {
+        let pt = inf.apply(&mut self.cx.hir, pt);
+        if let [(e, true)] = parts.as_slice() {
+            return *e;
+        }
+        let elem = self.cx.hir.adt_of(pt).and_then(|(_, x)| x.first().copied()).unwrap_or(Ty::Error);
+        if !parts.iter().any(|p| p.1) {
+            let ids = parts.into_iter().map(|p| p.0).collect();
+            return self.alloc(ExprKind::ListLit(ids), pt, range);
+        }
+        let mut lists = Vec::new();
+        let mut run = Vec::new();
+        for (e, is_spread) in parts {
+            if is_spread {
+                if !run.is_empty() {
+                    let r = std::mem::take(&mut run);
+                    lists.push(self.alloc(ExprKind::ListLit(r), pt, range));
+                }
+                lists.push(e);
+            } else {
+                run.push(e);
+            }
+        }
+        if !run.is_empty() {
+            lists.push(self.alloc(ExprKind::ListLit(run), pt, range));
+        }
+        let (Some(concat), Some(list)) = (self.cx.hir.concat_lists, self.cx.hir.list) else {
+            return self.error_expr(range);
+        };
+        let outer = self.cx.hir.app(list, vec![pt]);
+        let all = self.alloc(ExprKind::ListLit(lists), outer, range);
+        self.alloc(
+            ExprKind::Call {
+                func: concat,
+                receiver: None,
+                args: vec![(0, all)],
+                defaults: Vec::new(),
+                targs: vec![elem],
+            },
+            pt,
+            range,
+        )
     }
 
     /// Whether `e` can be one of C's variable arguments: a number, `Bool`,

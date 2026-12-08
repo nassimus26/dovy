@@ -1,0 +1,8 @@
+error: a file with `fun main` cannot also have statements outside functions
+  --> script.dovy:10:1
+   |
+10 | print("outside")
+   | ^^^^^^^^^^^^^^^^
+   |
+help: move them into `main`, or remove `main` to make the file a script
+error: could not compile `script`: 1 error

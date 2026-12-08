@@ -1,0 +1,36 @@
+const LIMIT = 10
+
+fun missing(n: Int): String = match n {
+    ..<0 -> "negative"
+    1.. -> "positive"
+}
+
+fun hidden(n: Int): String = match n {
+    0..9 -> "digit"
+    3..5 -> "never"
+    else -> "other"
+}
+
+fun noUpper(n: Int): String = match n {
+    0..< -> "open"
+    else -> "other"
+}
+
+fun text(s: String): String = match s {
+    .."m" -> "first half"
+    else -> "other"
+}
+
+fun bound(n: Int): String = match n {
+    0..<LIMIT -> "small"
+    else -> "other"
+}
+
+fun byte(b: u8): String = match b {
+    0..99 -> "low"
+    101.. -> "high"
+}
+
+fun main() {
+    print(missing(1))
+}

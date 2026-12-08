@@ -1,0 +1,104 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Type tests and casts (chapters 2.16 and 8.2): `is`, `is not`, `as` and
+// `as?` on class hierarchies, trait values and nullable values; narrowing
+// after a test; `is` patterns in `match`, with and without a binding.
+
+open class User(pub name: String)
+
+open class Admin(name: String, pub level: Int) : User(name)
+
+class Root(name: String) : Admin(name, 9)
+
+class Guest(name: String) : User(name)
+
+trait Shape {
+    fun area(): Int
+}
+
+value Rect(w: Int, h: Int) : Shape {
+    fun area() = w * h
+}
+
+class Dot : Shape {
+    fun area() = 0
+}
+
+open class Blob(pub size: Int) : Shape {
+    fun area() = size
+}
+
+class BigBlob(size: Int) : Blob(size * 10)
+
+enum Event {
+    Key(code: Int)
+    Click
+}
+
+fun describe(u: User): String = match u {
+    is Root -> "root ${u.name} at ${u.level}"
+    a is Admin -> "admin ${a.name} at ${a.level}"
+    is Guest -> "guest"
+    else -> "user ${u.name}"
+}
+
+fun level(u: User): Int {
+    if u is Admin {
+        return u.level
+    }
+    return 0
+}
+
+fun shape(s: any Shape): String {
+    if s is Rect {
+        return "rect ${s.w}x${s.h}"
+    }
+    if s is not Blob {
+        return "other ${s.area()}"
+    }
+    let b = s as Blob
+    return "blob ${b.size}"
+}
+
+fun present(n: Int?): Bool = n is Int
+
+fun main() {
+    let users: List<User> = [User("ann"), Admin("bob", 3), Root("cy"), Guest("di")]
+    for u in users {
+        print(describe(u))
+        print(level(u))
+        print(u is Admin)
+        print(u is not Admin)
+    }
+
+    let shapes: List<any Shape> = [Rect(2, 3), Dot(), Blob(4), BigBlob(5)]
+    for s in shapes {
+        print(shape(s))
+        print(s is Blob)
+        print(s is BigBlob)
+        print(s is Dot)
+        let r = s as? Rect
+        print(r?.w ?? -1)
+    }
+
+    let maybe: User? = Admin("eve", 7)
+    print(maybe is Admin)
+    print(maybe is Guest)
+    let none: User? = null
+    print(none is Admin)
+    let a = maybe as? Admin
+    print(a?.level ?? -1)
+    print(present(4))
+    print(present(null))
+    let g = (users[3] as? Admin)?.level ?? -2
+    print(g)
+    let root = users[2] as Admin
+    print(root.level)
+
+    let e = Event.Key(13)
+    print(e is Key)
+    print(e is Click)
+    print(e is Key(code = 13))
+    print(Event.Click is not Key)
+}

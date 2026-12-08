@@ -26,7 +26,7 @@ Functions take the weakest trait they need: `fun total(xs: some Iterable<Money>)
 
 ## 28.3 The collections
 
-Costs are worst case unless marked amortized (am.) or average (avg.). *n* is the number of elements.
+Costs are worst case unless marked amortized (am.) or average (avg.). *n* is the number of elements. They are the costs on a buffer with one holder. The first mutation after a copy or a snapshot was taken, while that copy is still alive, copies the buffer first and costs O(n) once; the following mutations are at the listed cost again.
 
 | Type | Built as | Index or lookup | Insert and remove | Iteration order |
 |---|---|---|---|---|
@@ -167,7 +167,7 @@ Results are collected with `toList`, `toSet`, `toMap`, `groupBy`, `partition`, `
 Some pipelines need several fibers: calling a service for each element, reading while writing, or combining sources that produce at their own pace. These operators start their fibers inside the consumer's scope ([structured concurrency](11-concurrency.md)), connect them with bounded buffers so backpressure still holds, and cancel them when the consumer stops.
 
 ```kotlin dovy
-fun enrich(ids: Seq<Int>, api: CrmApi): Seq<Customer> =
+fun enrich(ids: Seq<Int>, api: CrmApi): Seq<Customer, CrmError> =
     ids.buffer(256)
        .mapConcurrent(16) { api.customer(it)? }     // 16 requests in flight, results in input order
        .filter { it.active }
@@ -193,7 +193,7 @@ When producers push values to subscribers who did not ask for them, such as even
 
 ```kotlin dovy
 let prices = Broadcast<Tick>(buffer = 1024, overflow = DropOldest)
-spawn { for t in feed.ticks() { prices.send(t) } }
+scope.spawn { for t in feed.ticks() { prices.send(t) } }    // `scope` owns the task (11.3)
 
 let acme = prices.subscribe().filter { it.symbol == "ACME" }.throttle(100ms)
 for t in acme {
@@ -218,9 +218,9 @@ let brightness = pixels.parallel()
     .average()
 ```
 
-- Each chunk runs as one fused, vectorized loop. Chunks are sized from the element count and the cost observed, with `parallel(minChunk = n)` to override.
+- Each chunk runs as one fused, vectorized loop. The work is split by a tree that depends only on the element count and `minChunk` (default 1024 elements, `parallel(minChunk = n)` to override): a range is halved until a half is at most `minChunk`. The cost observed and the number of cores decide which worker runs each leaf and whether neighbouring leaves run as one loop, never where the leaves are cut or how their results combine.
 - Order is kept by default for `map`, `filter` and `toList`; `.unordered()` drops it where it is not needed.
-- `reduce` and `fold` require an associative combining function, and the result is deterministic for a given chunking. Floating-point sums are therefore reproducible from run to run on the same machine.
+- `reduce` and `fold` require an associative combining function, and results are combined in the order of that tree. A floating-point `sum`, `average` or `reduce` therefore gives the same bits on every run, on any number of cores and on every machine, for the same input and `minChunk`. It may differ from the sequential sum, which adds left to right; within a leaf the vectorized loop uses a fixed lane count of 8 accumulators so the target's vector width does not change the result either. `.unordered()` gives up this guarantee.
 - Lambdas must satisfy the sharing rules of [chapter 11](11-concurrency.md); a lambda that captures a mutable variable is a compile error.
 - Parallel pipelines over tensors and on GPUs belong to [chapter 27](27-performance.md#276-tensors).
 

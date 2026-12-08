@@ -1,0 +1,9 @@
+// A script: its statements are checked like the body of a function.
+
+let count: Int = "three"
+print(missing(count))
+
+fun double(n: Int): Int = n * 2
+
+let shown = double(count)
+print(total)

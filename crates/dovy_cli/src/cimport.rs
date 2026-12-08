@@ -173,7 +173,7 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         if !f.text.contains("import") {
             continue;
         }
-        let parse = dovy_syntax::parse(&f.text);
+        let parse = f.parse();
         for decl in parse.tree().decls() {
             let Some(imp) = ForeignImport::of(&decl) else { continue };
             let scope = unit.file_scope.get(i).copied();
@@ -214,7 +214,7 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
             Some(s) if !s.prefix.is_empty() => format!("{}.{package}", s.prefix),
             _ => package,
         };
-        unit.files.push(File { display: format!("<c \"{header}\">"), path, text, package: full, generated: true });
+        unit.files.push(File { display: format!("<c \"{header}\">"), path, text, package: full, generated: true, script: false });
         if let Some(s) = scope {
             unit.file_scope.push(s);
         }

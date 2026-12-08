@@ -90,7 +90,9 @@ A `TaskScope` is closed like any `Closeable`; closing it cancels and awaits its 
 let page = timeout(2s) { fetch(url) } ?? cachedPage        // T?: null if the time ran out
 ```
 
-- Cancellation is cooperative. It takes effect at the next point where the fiber would park, at its next time-slice yield, and at `checkCancelled()`. A loop that runs long is therefore cancellable without changes.
+- Cancellation is cooperative. It takes effect at the next cancellation point: a park the fiber can leave (`sleep`, `await`, `waitUntil`, and the channel operations and `select`), its next time-slice yield, and `checkCancelled()`. A loop that runs long is therefore cancellable without changes.
+- Waiting for a lock is not a cancellation point: the wait is short, and leaving it would add an exit to every locked method. A blocking system call is not one either: it runs to its end ([11.11](#1111-blocking-the-thread)).
+- Cancellation is sticky: once a fiber is cancelled, every later cancellation point unwinds too, until the `timeout` or the scope that cancelled it has handled it.
 - Cancelling a scope cancels every task in it, and their own scopes in turn, down the tree; the scope then waits for them all, so cancellation never leaves work running behind it.
 - A cancelled fiber unwinds like a failure, running `use` cleanups. Cleanup code itself is not interrupted.
 - `timeout(d) { ... }` cancels the block after `d` and gives null.
@@ -112,7 +114,7 @@ What the compiler checks:
 
 - An `async` block, `spawn` and `parMap` may capture only shareable values.
 - `Channel<T>` requires `T` to be shareable.
-- A top-level `let` and a `static let` must be shareable.
+- A top-level `lazy let` and a `static lazy let` must be shareable ([3.2](03-bindings-and-functions.md#32-constants-and-top-level-bindings)).
 - Generic code states the requirement as a bound: `fun broadcast<T: Share>(item: T)`.
 - What crosses machines must also be **transferable**, a stricter property derived the same way: data that means the same on another machine, never an object with identity or a lock ([29.3](29-distributed-execution.md#293-what-may-cross-machines)).
 
@@ -151,13 +153,13 @@ urls.parMap { url ->
 - **It belongs to the fiber, not to the OS thread.** A fiber that holds a lock and is preempted or moved to another carrier still holds it.
 - **Re-entry is by fiber.** A method that calls another method of the same object, directly or through a callback, from the same fiber, re-enters the lock. A task started inside the method is another fiber, so it does not.
 - **Waiting releases it.** `waitUntil { }` releases the lock while it waits and takes it back before it returns ([11.8](#waiting-for-a-condition)). Nothing else releases it early.
-- **Failure and cancellation.** A failure or a cancellation inside a method unwinds through it and releases the lock, leaving the fields as they were when it happened: nothing is rolled back. A fiber waiting for the lock waits at a park point, so it can be cancelled there.
+- **Failure and cancellation.** A failure or a cancellation inside a method unwinds through it and releases the lock, leaving the fields as they were when it happened: nothing is rolled back. A fiber waiting for the lock is not cancelled there: waiting for a lock is not a cancellation point ([11.4](#114-cancellation-and-timeouts)), so a cancelled fiber takes the lock and unwinds at its next cancellation point.
 
 ### What the compiler proves about object locks
 
 Dovy compiles the whole program, so the compiler knows every method that takes an object lock and everything each one calls. It uses that to turn the two classic failures of monitors from run-time surprises into compile errors.
 
-**1. No parking while holding a lock.** The compiler infers, for every function, whether it may park: whether it can reach I/O, `sleep`, `await`, a channel, a contended lock other than re-entry, or a foreign call marked as blocking. Nothing is annotated; the fact is computed from the call graph, through trait implementations and closures (a call through `any Trait` or a function value may park if any implementation or any lambda that reaches it may). A method or a property of a `shared class` that holds the object's lock and may park is a compile error, with the call path that parks:
+**1. No parking while holding a lock.** The compiler infers, for every function, whether it may park: whether it can reach I/O, `sleep`, `await`, the end of a block that started a task, a channel, a `waitUntil` made while another object's lock is held, or a foreign call marked as blocking. Taking another object's lock is not parking in this sense: the wait is short, and the second proof below is what covers it. Nothing is annotated; the fact is computed from the call graph, through trait implementations and closures (a call through `any Trait` or a function value may park if any implementation or any lambda that reaches it may). A method or a property of a `shared class` that holds the object's lock and may park is a compile error, with the call path that parks:
 
 ```kotlin dovy
 shared class Cache(client: HttpClient) {
@@ -343,7 +345,7 @@ A `Thread` is a dedicated OS thread. It is for the cases fibers do not fit: a li
 ## 11.9 Context values
 
 ```kotlin dovy
-const requestId = ContextKey<String>()
+lazy let requestId = ContextKey<String>()      // a key has identity, so it is a `lazy let`, not a `const`
 
 requestId.with("req-42") {
     handle(request)            // anywhere below, including child tasks:

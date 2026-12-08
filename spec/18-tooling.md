@@ -12,11 +12,10 @@ One tool for everything is **Locked**. The details are **Locked** as well.
 | `dovy init` | Turn the current directory into a project |
 | `dovy task <name>` | Run a task declared under `[tasks]` in `dovy.toml`, such as `dev = "run --watch"` or `seed = "run --bin seed"` |
 | `dovy db new` / `migrate` / `status` | Manage database migrations; [chapter 24](24-conveniences.md#246-databases) |
-| `dovy outdated` | List dependencies with newer versions |
 | `dovy upgrade` | Update the `dovy` tool itself |
 | `dovy run` | Build and run. `dovy run script.dovy` runs a single file |
 | `dovy build` | Build. `--release` for an optimized binary, `--target` to cross-compile |
-| `dovy check` | Type-check without generating code; the fastest feedback |
+| `dovy check` | Type-check without generating code; the fastest feedback. `--watch` checks again on every change, incrementally |
 | `dovy test` | Run tests; [chapter 19](19-testing.md) |
 | `dovy bench` | Run benchmarks |
 | `dovy fmt` | Format the project |
@@ -27,12 +26,16 @@ One tool for everything is **Locked**. The details are **Locked** as well.
 | `dovy add` / `remove` / `update` / `outdated` | Manage dependencies from GitHub and other Git hosts; [chapter 12](12-modules-and-packages.md#124-dependencies-versions-and-resolution) |
 | `dovy tree` / `why` | Show the dependency graph |
 | `dovy fetch` / `vendor` | Download locked dependencies; copy them into `vendor/` for offline builds |
+| `dovy cache clean` | Empty the machine's package cache |
 | `dovy audit` | Check dependencies against known vulnerabilities |
 | `dovy licences` | Print the licence notices a distributed build must include (Dovy's and every linked dependency's); `--check` against the project's allowed licences ([26.7](26-evolution.md#267-licence)) |
 | `dovy release` | Check the public API and create the version tag; publishing to a registry is added when one exists |
 | `dovy migrate` | Translate a Java, Python, PHP or Rust project; [chapter 16](16-migration.md) |
 | `dovy bind` | Generate bindings for a C, C++ or Rust library; [chapter 15](15-interop.md) |
-| `dovy profile` | Run under the CPU or memory profiler |
+| `dovy blame` | Show the original source line of a migrated declaration; [16.8](16-migration.md#168-source-maps) |
+| `dovy profile` | Run under the CPU, memory, lock or task profiler, or attach to a running program; [20.9](20-debugging.md#209-profiling) |
+| `dovy debug core <file>` | Open a core file with fibers and readable values; [20.7](20-debugging.md#207-post-mortem) |
+| `dovy cluster check` / `status` | Prove two builds can run side by side in a rolling upgrade; inspect a running cluster ([23.10](23-targets-and-execution.md#2310-clusters)) |
 | `dovy lsp` / `dovy dap` | Language server and debug adapter, started by editors |
 | `dovy clean` | Remove build output |
 | `dovy explain E0412` | Explain an error code with an example |
@@ -78,7 +81,7 @@ help: handle the missing case
 
 | Level | Meaning | Examples |
 |---|---|---|
-| Error | Rejected by the compiler | Unused `Result`, unreachable `match` arm on an enum |
+| Error | Rejected by the compiler | Unused `Result`, a `match` arm that can never match ([8.2](08-control-flow.md#82-match)) |
 | Warning | Reported by every build | Unused binding or import, `dyn` in a non-migrated package, deprecated API |
 | Suggestion | Reported by `dovy lint` | `class` that could be a `value`, `open class` that could be a trait, large value copied in a loop, possible reference cycle, tuple with more than three elements |
 
@@ -100,6 +103,24 @@ A lint is silenced with `@Suppress("name")` on a declaration, or configured for 
 
 The language server uses the same incremental queries as the compiler, so it never disagrees with a build.
 
+### The IntelliJ platform plugin
+
+Dovy ships a plugin for the IntelliJ platform, so Android Studio and IntelliJ IDEA support Dovy as a first-class language. The plugin holds no compiler: every answer comes from the `dovy` binary, so the IDE and a build never disagree.
+
+| Feature | How |
+|---|---|
+| Highlighting, folding, brace matching, commenting | A lexer generated from the grammar of chapter 22, so the editor colours code before the language server starts |
+| Everything in the table above | `dovy lsp`, through the platform's Language Server Protocol client |
+| Build, run and test | Run configurations for `dovy build`, `dovy run` and `dovy test`, with gutter icons on `main` and on each `test`; failures link to their source lines |
+| Debugging | `dovy dap`, through the platform's Debug Adapter Protocol support: breakpoints, stepping, fibers as threads |
+| Projects | A new-project wizard; `dovy.toml` recognised as a project; dependencies shown as libraries |
+| Toolchain | Finds `dovy` on the path, or downloads and pins the version the project's manifest asks for |
+| Android | In an Android Studio project, a Dovy module builds through the Gradle plugin below |
+
+The Gradle plugin, `dev.dovy.android`, makes a Dovy package one module of an Android app. It runs `dovy build --target android-arm64` (and the other Android ABIs the app lists), puts the native libraries into the APK or AAB, and adds the generated Kotlin interface of [23.1](23-targets-and-execution.md) to the module's sources, so Kotlin code calls Dovy functions directly. `./gradlew assembleDebug` and the Run button of Android Studio build the Dovy code with the rest of the app, and the debugger steps from Kotlin into Dovy.
+
+- Status: not yet implemented. The plugin is Phase 2 step 10 of the [roadmap](roadmap.md), after the language server; the Gradle plugin and Android builds come with the mobile library targets of Phase 5.
+
 ## 18.6 Documentation
 
 ```kotlin dovy
@@ -119,7 +140,15 @@ pub fun price(order: Order, taxRate: f64): Money
 ## 18.7 REPL and scripts
 
 - `dovy repl` evaluates expressions and declarations interactively, with completion and type display, using the Cranelift JIT. It can load the current project.
-- A single file with a `main` function, or with top-level statements when run as a script, runs with `dovy run file.dovy`. A first line `#!/usr/bin/env dovy run` makes it executable. A script may declare dependencies in a leading comment block.
+- A single file runs with `dovy run file.dovy`. A first line `#!/usr/bin/env dovy run` makes it executable.
+- **Scripts.** A file run this way that is outside any project and has no `main` is a script, and only a script may hold statements at the top level ([grammar](22-grammar.md)). The rules:
+  - The statements, in order, are the body of a generated `fun main(args: List<String>): Result<Unit>`. `args` is in scope, `?` works at the top level, and an `Err` that reaches the end is reported like one returned from `main` ([9.6](09-errors.md)).
+  - A top-level `let` or `var` is a local of that body. Functions and types declared in the script cannot see it; they take what they need as parameters, or the script uses `const` and `lazy let` as any file does.
+  - Declarations may come before or after the statements that use them.
+  - A file with both a `main` and top-level statements is an error. A file of a project is never a script, so a package cannot depend on the order of its files.
+  - Dependencies are declared in a leading comment block, one per line in the form of the manifest: `//! dep: http = "2.1"`. They are locked next to the script in `file.dovy.lock` on first run.
+  - A script is compiled and cached like a dev build, so the second run starts at once.
+  - Status: implemented for `dovy run`, `build` and `check` on a single file, with the `#!` line read as a comment. Not yet: the dependency block, `dovy fmt` on a script, and reuse of the previous build.
 - `dovy run --watch` rebuilds and restarts on change. Where possible it replaces changed functions in the running process without restarting.
 
 ## 18.8 Code from schemas

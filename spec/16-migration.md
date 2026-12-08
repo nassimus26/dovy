@@ -10,7 +10,19 @@ Automatic migration is a **Locked** requirement: it is how the language gets ado
 dovy migrate ./my-spring-app --from java --out ./my-app-dovy
 ```
 
-After migration the project's own tests pass, the program behaves the same, and a report states the measured change in memory, startup time and throughput. Nothing in the result is trusted without having been tested.
+After migration the project's own tests pass, the program behaves the same on everything that was observed, and a report states the measured change in memory, startup time and throughput. Nothing in the result is trusted without having been tested, and the report says exactly what was tested and what was not.
+
+### What "behaves the same" means
+
+A migration is **accepted** when all of the following hold. `dovy migrate` exits with a failure status otherwise, and the report says which condition failed.
+
+1. **Tests.** Every test of the original project that passed before passes after. The tests are translated by rule only; a test the rules cannot translate is run in its original language against the migrated program through the bridge, never rewritten by the LLM, so an application and its tests cannot be bent the same wrong way.
+2. **Differential runs.** For every unit that was not translated purely by rule, and for every public entry point, the original and the migrated program are run on the same inputs and their observations compared: return values, failures and their kinds, and the ordered effects at the boundary (bytes written, queries sent, requests made). The inputs are those recorded while the original tests ran, plus generated edge cases for each parameter type: empty, zero, negative, extreme, non-ASCII, null where the source type allows it.
+3. **Controlled environment.** During comparison the clock, the random source, the environment variables and the network are replaced by recorded ones, identical on both sides. Where order is not defined in the original, such as iteration of a hash map or the interleaving of threads, observations are compared as sets, and the report lists each place where this was done.
+4. **Coverage floor.** A unit refined beyond its compatibility form (16.4) must have its changed lines executed by a test or a differential run. A refinement with no execution that could have refuted it is not kept: the absence of a failing test is not evidence.
+5. **Nothing silent.** Every construct with no rule and no verified translation is left on the bridge and listed.
+
+The report keeps five things apart, and never adds them into one figure: observed equivalence (conditions 1 and 2), the coverage those observations reach, constructs left on a bridge, units kept in compatibility form, and assumptions that were not verified, such as a type seen only in profiles. Performance figures are a separate section and are never a condition of acceptance.
 
 ## 16.2 Pipeline
 
@@ -19,7 +31,7 @@ After migration the project's own tests pass, the program behaves the same, and 
 3. **Analyse.** See 16.3.
 4. **Translate by rule.** A deterministic translator emits Dovy for every construct it has a rule for, with a source map to the original lines.
 5. **Fill the gaps with an LLM**, only for constructs with no rule, and only inside the verification loop.
-6. **Verify.** Run the original test suite against both versions and compare. A change that fails is rejected and that unit falls back to its compatibility form.
+6. **Verify.** Run the original test suite and the differential runs of 16.1 against both versions and compare. A change that fails, or that no run exercised, is rejected and that unit falls back to its compatibility form.
 7. **Report.**
 
 ## 16.3 Analyses
@@ -143,6 +155,11 @@ Translated by rule        93.4 %
 Translated with LLM        5.9 %     (all verified by tests)
 Left on the Java bridge    0.7 %     (pdfbox, 3 call sites)
 
+Differential runs         48,210 inputs, 0 differences
+Lines executed            87.3 % of migrated lines
+Compared as sets          14 places   (HashMap iteration)
+Unverified assumptions     3          (listed below)
+
 Types   value 412   class 506   shared class 61   trait 148   enum 37
 Native collections 88 %   compatibility collections 12 %
 
@@ -170,7 +187,7 @@ Every migrated declaration records the file and line it came from. Stack traces,
 
 ## 16.10 Order
 
-Java first, because static types make translation reliable. Then Python, where the gains are largest. Then PHP ([Q9](decisions.md#q9)) and Rust, in the same phase. Rust is fully typed and memory-safe, so its translation is the most mechanical of the four: ownership already tells the analyses of 16.3 what is a value, what is shared and what is mutated.
+Java first, because static types make translation reliable. Then Python, where the gains are largest. Then PHP ([Q9](decisions.md#q9)) and Rust, in the same phase. Rust is fully typed and memory-safe, so its analyses are the simplest of the four: ownership already tells 16.3 what is a value, what is shared and what is mutated. The translation still makes real choices, listed in 16.5, and is verified like the others.
 
 ## 16.11 The migration service
 
