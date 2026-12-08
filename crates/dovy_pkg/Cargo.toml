@@ -1,0 +1,19 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+[package]
+name = "dovy_pkg"
+description = "Dovy dependencies: the manifest, versions, resolution, the lock file and the Git client (chapter 12.4)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+toml = "1.2.3"
+sha2 = "0.10"
+gix = { version = "0.91", default-features = false, features = ["sha1", "revision", "blocking-network-client", "blocking-http-transport-reqwest-rust-tls", "credentials"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
