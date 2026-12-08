@@ -59,6 +59,15 @@ const ASSIGN_OPS: TokenSet = TokenSet::new(&[
 // ---------------------------------------------------------------- statements
 
 pub(crate) fn block(p: &mut Parser<'_>) -> CompletedMarker {
+    if let Err(e) = p.nest() {
+        return e;
+    }
+    let b = block_inner(p);
+    p.unnest();
+    b
+}
+
+fn block_inner(p: &mut Parser<'_>) -> CompletedMarker {
     let m = p.start();
     p.bump(L_BRACE);
     let outer = std::mem::replace(&mut p.no_trailing_lambda, false);
@@ -70,8 +79,10 @@ pub(crate) fn block(p: &mut Parser<'_>) -> CompletedMarker {
 
 fn stmts(p: &mut Parser<'_>) {
     while !p.at(R_BRACE) && !p.at_end() {
+        let before = p.pos();
         stmt(p);
         end_of_line(p);
+        p.progress(before, "expected a statement");
     }
 }
 
@@ -196,7 +207,12 @@ fn body_block(p: &mut Parser<'_>) {
 // --------------------------------------------------------------- expressions
 
 pub(crate) fn expr(p: &mut Parser<'_>) -> Option<CompletedMarker> {
-    or_expr(p)
+    if let Err(e) = p.nest() {
+        return Some(e);
+    }
+    let e = or_expr(p);
+    p.unnest();
+    e
 }
 
 fn binary_loop(
@@ -205,7 +221,18 @@ fn binary_loop(
     next: fn(&mut Parser<'_>) -> Option<CompletedMarker>,
 ) -> Option<CompletedMarker> {
     let mut lhs = next(p)?;
+    let mut links = 0;
     while p.at_ts(ops) && !p.at_line_break() {
+        if p.chain_full(links) {
+            let m = p.start();
+            while p.at_ts(ops) && !p.at_line_break() {
+                p.bump_any();
+                next(p);
+            }
+            m.complete(p, ERROR);
+            break;
+        }
+        links += 1;
         let m = lhs.precede(p);
         p.bump_any();
         next(p);
@@ -328,7 +355,15 @@ fn multiplicative(p: &mut Parser<'_>) -> Option<CompletedMarker> {
 
 fn cast(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     let mut lhs = unary(p)?;
+    let mut links = 0;
     while p.at(AS_KW) && !p.at_line_break() {
+        if p.chain_full(links) {
+            let m = p.start();
+            p.skip_construct();
+            m.complete(p, ERROR);
+            break;
+        }
+        links += 1;
         let m = lhs.precede(p);
         p.bump(AS_KW);
         if p.at(QUESTION) {
@@ -342,9 +377,13 @@ fn cast(p: &mut Parser<'_>) -> Option<CompletedMarker> {
 
 fn unary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     if p.at(MINUS) || p.at(TILDE) {
+        if let Err(e) = p.nest() {
+            return Some(e);
+        }
         let m = p.start();
         p.bump_any();
         unary(p);
+        p.unnest();
         return Some(m.complete(p, PREFIX_EXPR));
     }
     power(p)
@@ -375,9 +414,13 @@ fn coalesce(p: &mut Parser<'_>) -> Option<CompletedMarker> {
 /// The right of `??`, which may start with a sign: `a ?? -1`.
 fn coalesce_rhs(p: &mut Parser<'_>) {
     if p.at(MINUS) || p.at(TILDE) {
+        if p.nest().is_err() {
+            return;
+        }
         let m = p.start();
         p.bump_any();
         coalesce_rhs(p);
+        p.unnest();
         m.complete(p, PREFIX_EXPR);
     } else {
         coalesce(p);
@@ -386,7 +429,18 @@ fn coalesce_rhs(p: &mut Parser<'_>) {
 
 fn postfix(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     let mut lhs = primary(p)?;
+    let mut links = 0;
     loop {
+        if matches!(p.current(), DOT | QUESTION_DOT | L_PAREN | L_BRACE | L_BRACK | QUESTION_BRACK | QUESTION | LT)
+            && !(p.at_line_break() && !matches!(p.current(), DOT | QUESTION_DOT))
+            && p.chain_full(links)
+        {
+            let m = p.start();
+            p.skip_construct();
+            m.complete(p, ERROR);
+            break;
+        }
+        links += 1;
         lhs = match p.current() {
             DOT | QUESTION_DOT => {
                 let m = lhs.precede(p);
@@ -810,6 +864,7 @@ fn match_expr(p: &mut Parser<'_>) -> SyntaxKind {
     p.bump(L_BRACE);
     let outer = std::mem::replace(&mut p.no_trailing_lambda, false);
     while !p.at(R_BRACE) && !p.at_end() {
+        let before = p.pos();
         let arm = p.start();
         if p.at(ELSE_KW) {
             p.bump(ELSE_KW);
@@ -842,6 +897,7 @@ fn match_expr(p: &mut Parser<'_>) -> SyntaxKind {
         if !p.eat(COMMA) && !p.at(R_BRACE) && !p.at_line_break() {
             error_line(p, "expected a line break after the arm");
         }
+        p.progress(before, "expected an arm: `pattern -> value`");
     }
     p.no_trailing_lambda = outer;
     p.expect(R_BRACE);
@@ -855,6 +911,7 @@ fn select_expr(p: &mut Parser<'_>) -> CompletedMarker {
     p.bump_remap(SELECT_KW);
     p.bump(L_BRACE);
     while !p.at(R_BRACE) && !p.at_end() {
+        let before = p.pos();
         let arm = p.start();
         if p.at_contextual(AFTER_KW) {
             p.bump_remap(AFTER_KW);
@@ -875,6 +932,7 @@ fn select_expr(p: &mut Parser<'_>) -> CompletedMarker {
         if !p.eat(COMMA) && !p.at(R_BRACE) && !p.at_line_break() {
             error_line(p, "expected a line break after the arm");
         }
+        p.progress(before, "expected an arm: `message from channel -> ...`");
     }
     p.expect(R_BRACE);
     m.complete(p, SELECT_EXPR)

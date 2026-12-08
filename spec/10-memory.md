@@ -173,6 +173,18 @@ When an object's count reaches zero, or the collector finds it in a garbage cycl
 - **A `close()` that fails** (it cannot return an error, but a bug can fail) is reported with its stack trace and the destruction goes on: the remaining fields are still released and the remaining objects of the cascade still destroyed. If the release was itself part of unwinding another failure, the first failure keeps unwinding and the second is attached to it as suppressed ([9.7](09-errors.md#97-deterministic-cleanup)).
 - **A `close()` that parks** parks its fiber like any other code. Cancellation does not interrupt it ([11.4](11-concurrency.md#114-cancellation-and-timeouts)).
 
+## 10.13 Objects and other machines
+
+A program can run as a cluster of nodes ([chapter 29](29-distributed-execution.md)). The invariants above hold on each node unchanged, and one more connects them:
+
+**Invariant O3 (no counted reference crosses a machine).** What crosses machines is transferable data ([29.3](29-distributed-execution.md#293-what-may-cross-machines)), copied into the receiving node's memory, where it gets an owner like any new object. A `Remote<T>` is an address, not a counted reference: it does not keep its object alive, and a call after the object is gone returns `RemoteError.Gone`.
+
+Consequences:
+
+- **No distributed reference counting and no distributed cycle collection.** Every count and every cycle is inside one node, and by C1 inside one fiber or among the shared objects of one node.
+- **No shared memory between machines.** Two nodes never see the same object, so the concurrent memory model of [25](25-semantics.md) needs no extension and there are no data races across machines.
+- **Destruction stays local.** An object is destroyed on its own node by the rules above; the nodes that held addresses of it learn of it only when they next call it.
+
 ---
 
 This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

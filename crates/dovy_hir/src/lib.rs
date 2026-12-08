@@ -16,26 +16,29 @@
 
 mod check;
 mod collect;
+mod effects;
 mod exhaust;
+mod packages;
+pub mod incremental;
 pub mod ty;
 
 use dovy_syntax::Parse;
 pub use dovy_syntax::{TextRange, TextSize};
 pub use ty::{AdtId, FloatTy, IntTy, ParamId, Ty, TyDisplay, TyId};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FuncId(pub u32);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LocalId(pub u32);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ExprId(pub u32);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PatId(pub u32);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TraitId(pub u32);
 
 /// A problem in the program, pointing into one of the package's files.
@@ -55,7 +58,7 @@ pub struct Span {
 }
 
 /// The checked package.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Hir {
     pub adts: Vec<AdtDef>,
     pub traits: Vec<TraitDef>,
@@ -89,6 +92,14 @@ pub struct Hir {
     pub closeable: Option<TraitId>,
     /// The type parameters of every generic declaration, by [`ParamId`].
     pub params: Vec<GenericParam>,
+    /// Methods marked `@ParksLocked`: they may park holding their object's
+    /// lock, by the author's choice (chapter 11.6).
+    pub parks_locked: Vec<FuncId>,
+    /// Warnings, such as unused imports: they do not stop the build.
+    pub warnings: Vec<Diagnostic>,
+    /// The package of each file, by its dotted path (`""` for the root and
+    /// the prelude), which symbols include (chapter 12.1).
+    pub file_packages: Vec<String>,
 }
 
 /// The types built from other types, each made once and named by a
@@ -241,7 +252,7 @@ pub enum TyData {
     Fn(Vec<Ty>, Ty),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct GenericParam {
     pub name: String,
     /// The traits a type standing for it implements: `T: Shape`.
@@ -257,7 +268,7 @@ pub struct TraitRef {
     pub args: Vec<Ty>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct TraitDef {
     pub name: String,
     pub generics: Vec<ParamId>,
@@ -266,7 +277,7 @@ pub struct TraitDef {
     pub members: Vec<TraitMember>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct TraitMember {
     pub name: String,
     /// The declaration: without a body when `required`.
@@ -559,7 +570,7 @@ impl AdtKind {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct AdtDef {
     pub name: String,
     pub kind: AdtKind,
@@ -579,7 +590,7 @@ pub struct AdtDef {
     pub shared: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct VariantDef {
     pub name: String,
     pub fields: Vec<FieldDef>,
@@ -587,7 +598,7 @@ pub struct VariantDef {
     pub named: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct FieldDef {
     pub name: String,
     pub ty: Ty,
@@ -620,9 +631,16 @@ pub enum FuncKind {
         trait_: TraitId,
         index: usize,
     },
+    /// An extension function or property declared outside its receiver's
+    /// type (chapter 3.8): takes `self` of type `recv` first, which may
+    /// name the function's own type parameters.
+    Extension {
+        recv: Ty,
+        getter: bool,
+    },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct FuncDef {
     /// For diagnostics and symbols: `area`, `Point.scale`.
     pub name: String,
@@ -636,7 +654,7 @@ pub struct FuncDef {
     pub generics: Vec<ParamId>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Param {
     pub name: String,
     pub ty: Ty,
@@ -649,7 +667,7 @@ pub struct Param {
 }
 
 /// A checked function body (or default value).
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Body {
     pub locals: Vec<LocalDef>,
     /// The parameters, in order; for methods `self` comes first.
@@ -673,14 +691,14 @@ impl Body {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Pat {
     pub kind: PatKind,
     pub ty: Ty,
     pub span: Span,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum PatKind {
     /// `_`, and `else`.
     Wild,
@@ -702,7 +720,7 @@ pub enum PatKind {
     Some(PatId),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Arm {
     /// `None` in a `match` without a subject, where the guard is the
     /// condition (and `else` has neither).
@@ -711,7 +729,7 @@ pub struct Arm {
     pub body: ExprId,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct LocalDef {
     pub name: String,
     pub ty: Ty,
@@ -725,7 +743,7 @@ pub struct LocalDef {
     pub inout: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Expr {
     pub kind: ExprKind,
     pub ty: Ty,
@@ -821,13 +839,13 @@ pub enum Builtin {
     WaitUntil,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum InterpPart {
     Text(String),
     Expr(ExprId),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum ExprKind {
     Lit(Lit),
     Local(LocalId),
@@ -955,7 +973,7 @@ pub enum ExprKind {
     Error,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Stmt {
     Let {
         local: LocalId,
@@ -990,9 +1008,31 @@ pub const PRELUDE: &str = include_str!("prelude.dovy");
 /// Check a package. Its files are followed by the prelude, which has the
 /// index `files.len()` in spans.
 pub fn check_package(files: &[Parse]) -> (Hir, Vec<Diagnostic>) {
+    check_project(files, &vec![""; files.len()])
+}
+
+/// Check a project: `files` with the package of each, its dotted path
+/// under `src/` (`orders`, `storage.postgres`, and `""` for the root,
+/// whose `fun main` the program starts at). The prelude follows them.
+pub fn check_project(files: &[Parse], packages: &[&str]) -> (Hir, Vec<Diagnostic>) {
     let mut all = files.to_vec();
     all.push(dovy_syntax::parse(PRELUDE));
-    let mut cx = collect::collect(&all);
+    let mut pkgs = packages.to_vec();
+    pkgs.push("");
+    let (hir, diags, _) = check_parses(&all, &pkgs, TyTable::default(), incremental::Incr::default());
+    (hir, diags)
+}
+
+/// Check the package's files followed by the prelude, interning types in
+/// `tys`, with `incr` saying which bodies may be reused.
+pub(crate) fn check_parses(
+    all: &[Parse],
+    pkgs: &[&str],
+    tys: TyTable,
+    incr: incremental::Incr,
+) -> (Hir, Vec<Diagnostic>, incremental::Incr) {
+    let mut cx = collect::collect_with(all, pkgs, tys);
+    cx.incr = incr;
     check::check_bodies(&mut cx);
     let mut diags = std::mem::take(&mut cx.diags);
     if cx.hir.entry.is_none() && diags.is_empty() {
@@ -1003,8 +1043,46 @@ pub fn check_package(files: &[Parse]) -> (Hir, Vec<Diagnostic>) {
             help: Some("a program starts at `fun main() { ... }` in `src/main.dovy`".into()),
         });
     }
+    if diags.is_empty() {
+        diags.extend(unreported_error(&cx.hir));
+    }
+    // The proofs about object locks need every body checked (chapter 11.6).
+    if diags.is_empty() {
+        effects::check(&cx.hir, &mut diags);
+    }
     diags.sort_by_key(|d| (d.file, d.range.start()));
-    (cx.hir, diags)
+    cx.hir.warnings = packages::unused_imports(&cx);
+    cx.hir.file_packages = cx.pkgs.file_pkg.iter().map(|p| cx.pkgs.names[*p].clone()).collect();
+    if let Some(last) = cx.hir.file_packages.last_mut() {
+        last.clear();
+    }
+    let incr = std::mem::take(&mut cx.incr);
+    (cx.hir, diags, incr)
+}
+
+/// A checker that gives up on an expression reports why. If one gave up
+/// silently, the program would reach lowering with a hole in it: report it
+/// here as a compiler bug at the place it happened, instead of crashing.
+fn unreported_error(hir: &Hir) -> Option<Diagnostic> {
+    let bug = |span: Span| Diagnostic {
+        file: span.file,
+        range: span.range,
+        message: "internal compiler error: this was rejected without a reason".into(),
+        help: Some("this is a bug in the compiler; please report it with this program".into()),
+    };
+    for f in &hir.funcs {
+        let Some(body) = &f.body else { continue };
+        if f.ret == Ty::Error {
+            return Some(bug(f.span));
+        }
+        if let Some(e) = body.exprs.iter().find(|e| e.ty == Ty::Error || matches!(e.kind, ExprKind::Error)) {
+            return Some(bug(e.span));
+        }
+        if body.locals.iter().any(|l| l.ty == Ty::Error) {
+            return Some(bug(f.span));
+        }
+    }
+    None
 }
 
 #[cfg(test)]

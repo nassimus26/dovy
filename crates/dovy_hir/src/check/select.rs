@@ -56,8 +56,8 @@ struct ChannelArm {
 impl BodyCk<'_> {
     pub(super) fn select_expr(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
         let range = node.text_range();
-        let adt = |ck: &Self, name: &str| match ck.cx.items.get(name) {
-            Some(Item::Adt(a)) => Some(*a),
+        let adt = |ck: &Self, name: &str| match ck.cx.prelude_item(name) {
+            Some(Item::Adt(a)) => Some(a),
             _ => None,
         };
         let (Some(channel), Some(selector), Some(duration)) =
@@ -154,8 +154,8 @@ impl BodyCk<'_> {
         }
         let deadline = after.as_ref().map(|(d, _, _)| {
             let dl = self.temp(Ty::Int(IntTy::I64));
-            let now = match self.cx.items.get("nowNanos") {
-                Some(Item::Func(f)) => *f,
+            let now = match self.cx.prelude_item("nowNanos") {
+                Some(Item::Func(f)) => f,
                 _ => unreachable!("the prelude declares `nowNanos`"),
             };
             let now = self.alloc(
@@ -240,7 +240,7 @@ impl BodyCk<'_> {
         let mut bodies: Vec<ExprId> = Vec::new();
         let mut first: Option<Ty> = None;
         for a in &arms {
-            self.scopes.push(Vec::new());
+            self.scopes.push();
             let item = local(self, a.item);
             let value = self.alloc(ExprKind::NonNull(item), a.elem, range);
             let bind = match &a.name {

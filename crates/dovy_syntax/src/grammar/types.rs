@@ -8,6 +8,14 @@ use super::*;
 pub(crate) const TYPE_FIRST: TokenSet = TokenSet::new(&[IDENT, L_PAREN, SELF_TYPE_KW]);
 
 pub(crate) fn type_(p: &mut Parser<'_>) {
+    if p.nest().is_err() {
+        return;
+    }
+    type_inner(p);
+    p.unnest();
+}
+
+fn type_inner(p: &mut Parser<'_>) {
     let Some(mut ty) = type_atom(p) else { return };
     loop {
         let split_question = p.at(QUESTION_DOT) && p.type_stop.is_some();

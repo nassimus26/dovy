@@ -1,0 +1,298 @@
+# 29. Distributed execution
+
+[Back to the index](../SPEC.md)
+
+Running one program across many machines, with the fibers, channels, structured concurrency and supervision of [chapter 11](11-concurrency.md) working the same way across them, is **Locked**. The design below is **Locked** as well. It is scheduled for Phases 4 and 5 of the [roadmap](roadmap.md); the compile-time rules of 29.3 constrain every feature from now on, as WebAssembly does.
+
+## 29.1 Principles
+
+Fibers already spread a program over every core of one machine. A cluster spreads it over many machines, and Dovy treats that as the next step of the same model, not as a separate framework:
+
+- **One program, many nodes.** A *node* is one running process of the program. Every node runs a native binary built from the same source; nodes may be on different operating systems and architectures. No code is shipped at run time and nothing is interpreted: a node asks another to run code that is already compiled into both ([29.8](#298-code-identity-and-rolling-upgrades)).
+- **Location-transparent communication, visible failure.** Sending on a channel, calling a method of a remote object and starting a task are written the same way whether the other end is local or remote. What changes is what can go wrong: a machine can disappear, so every operation that crosses a machine has a failure that the types show ([29.6](#296-failure)).
+- **Only data crosses machines.** A value sent to another node is copied in a canonical wire format. Objects with identity, locks and references to local memory never cross; the compiler checks it ([29.3](#293-what-may-cross-machines)).
+- **Locks stay local.** An object lock is held only on the node of its object, and the parking proof of 11.6 already forbids holding one across a remote call. No lock, and no deadlock through object locks, ever spans machines ([29.5](#295-remote-objects)).
+- **Structured across machines.** A remote task belongs to the scope that started it, exactly as a local one does. When the scope ends, or its node dies, the remote work is cancelled: a cluster never keeps orphaned work running ([29.4](#294-remote-tasks)).
+- **Nothing to install.** The cluster runtime is part of the runtime library of [23.1](23-targets-and-execution.md#231-execution-model-no-virtual-machine). There is no broker, coordinator service or agent to run beside the program, and a program that never joins a cluster pays nothing for the feature.
+
+```kotlin dovy
+import cluster
+
+fun main() {
+    use node = cluster.join()?                         // reads [cluster] from dovy.toml
+    let workers = cluster.nodes(label = "worker")
+
+    let reports = workers.parMap { w ->
+        w.run { analyse(loadShard(w.index)) }          // runs on w; Result<Report, RemoteError>
+    }
+    print(merge(reports.filterOk()))
+}
+```
+
+## 29.2 Nodes and the cluster
+
+A program becomes a node by calling `cluster.join()`, which returns a `Node` handle for itself and closes its membership when the handle is closed. The configuration comes from the `[cluster]` table of `dovy.toml` ([chapter 12](12-modules-and-packages.md)) and may be overridden by the environment, like any configuration ([24.3](24-conveniences.md#243-configuration)):
+
+```toml
+[cluster]
+name = "billing"
+discovery = "dns:billing-nodes.internal"     # or "static", "kubernetes", "mdns" for development
+transport = "quic"                           # "tcp", "quic"; "shm" is chosen automatically between nodes on one host
+labels = ["worker", "gpu"]
+identity = "certs/node.pem"                  # mutual TLS is required outside `dovy run --dev`
+```
+
+| Operation | Gives |
+|---|---|
+| `cluster.join()` | `Result<Node, ClusterError>`; the node is a member until the handle is closed |
+| `cluster.self` | This node |
+| `cluster.nodes(label = ...)` | The live members, optionally filtered by label |
+| `cluster.members` | A `Signal<Set<Node>>` ([28.8](28-collections-and-streams.md#288-push-based-streams-events-state-and-subscriptions)) that changes when a node joins, leaves or is declared lost |
+| `cluster.any`, `cluster.least(load)`, `cluster.owner(key)` | Placement choices: any live node, the least loaded, or the node that owns a key by consistent hashing |
+
+**Membership** uses a gossip protocol with indirect probing (SWIM): each node probes a few others, a node that misses its probes is first suspected and then declared lost, and the declaration reaches every member in a time logarithmic in the size of the cluster. A node declared lost is never readmitted under the same identity; if it was only partitioned away, it rejoins as a new node, so no member ever sees the same node die and come back.
+
+**Transport.** Nodes on one host talk through shared memory, other nodes through QUIC or TCP with TLS 1.3 and mutual authentication by certificate. Messages to one node share one connection, with separate streams so that a large transfer does not delay small messages.
+
+**Security.** A node accepts connections only from nodes whose certificate the cluster trusts. A peer can ask a node to run only the entry points compiled into its binary ([29.8](#298-code-identity-and-rolling-upgrades)), with arguments that are checked data, never code. A compromised node can therefore misuse the program's own operations but cannot run code of its choosing elsewhere. `cluster.restrict` limits which labels may call which entry points.
+
+## 29.3 What may cross machines
+
+A type is **transferable** if a value of it can be copied to another machine and mean the same thing there. Like shareable ([11.5](11-concurrency.md#115-what-may-cross-fibers)), the property is derived by the compiler and never declared, and generic code states it as a bound: `fun publish<T: Transfer>(item: T)`. Every transferable type is shareable.
+
+| Type | Transferable? |
+|---|---|
+| Primitives, `String`, `Bytes`, `Decimal`, `Duration`, `Instant`, dates and times, `Uuid` | Yes |
+| Values, enums, tuples, `Array<T, N>` and collections of transferable types | Yes. They are copied |
+| `Remote<T>`, `Node`, a `Channel<T>` of a transferable `T` | Yes. They are addresses, not the things they name ([29.5](#295-remote-objects), [29.7](#297-channels-across-machines)) |
+| Tensors of transferable elements | Yes; [29.10](#tensors-and-training-on-many-machines) |
+| A lambda | Only if everything it captures is transferable. Its code is not sent: an identifier of code compiled into every node is ([29.8](#298-code-identity-and-rolling-upgrades)) |
+| An instance of a plain `class` | No. It belongs to one fiber |
+| An instance of a `shared class` | Not by value. It is reached through `Remote<T>` |
+| `Lock`, `Mutex`, `RwLock`, `Atomic`, `Condition`, the concurrent collections, `Task`, `TaskScope` | No. They synchronize memory of one machine |
+| `weak` references, `Ptr`, foreign handles, files, sockets, anything that holds one | No. They name local resources |
+
+What the compiler checks:
+
+- A block run on another node (`run`, `spawn(on = ...)`, `parMap(on = ...)`, distributed pipelines) may capture only transferable values.
+- The parameters and results of a method called through `Remote<T>` must be transferable.
+- What is sent on a channel that may cross machines must be transferable. A `Channel<T>` with a shareable but not transferable `T` stays usable locally, and the compiler rejects only the point where it would leave the node.
+
+The error names the field that stops a type from crossing:
+
+```text
+error: `Order` cannot cross machines: field `customer` is a `Customer`, a class
+  --> billing.dovy:12:24
+   |  w.run { price(order) }
+   |                ^^^^^ captured here
+help: send a value instead (`CustomerInfo`), or publish the object and send a `Remote<Customer>`
+```
+
+**The wire format** is generated per type at compile time, like the encoders of [24.2](24-conveniences.md#242-serialization), and streams: a large collection is sent and received element by element. A `value` whose fields are all fixed-size numbers is sent as its bytes in a canonical little-endian layout, and `Bytes` and numeric buffers are sent without a copy on either side where the transport allows it. Each type has a schema fingerprint, used by the compatibility check of 29.8. `@Derive(Binary)` uses the same format, so a value can be stored and later sent unchanged.
+
+## 29.4 Remote tasks
+
+Work runs on another node in two ways, the distributed forms of a call and of `spawn`:
+
+```kotlin dovy
+let report = node.run { analyse(shard) }               // Result<Report, RemoteError>: parks until done
+let price = async { pricing.run { quote(cart) } }      // a local task waiting on a remote one
+
+scope.spawn(on = cluster.least(Load.Cpu)) {
+    while true { index(feed.receive() ?? break) }
+}
+```
+
+- `node.run { }` runs the block on `node` and returns its value as `Result<T, RemoteError>`. The calling fiber parks while it waits, so concurrency comes from the usual tools: `async`, `parMap`, `race`.
+- `scope.spawn(on = placement) { }` starts long-lived work on another node, owned by a local `TaskScope`, exactly as in [11.3](11-concurrency.md#113-structured-concurrency).
+- **Structure holds across machines.** A remote task belongs to the scope that started it. When the scope ends, fails or is cancelled, its remote tasks are cancelled and awaited like local ones, and the scope does not finish until they have.
+- **Leases.** A remote task holds a lease from its parent's node, renewed by the membership protocol. If the parent's node is lost, the lease runs out and the task is cancelled on its own node. No work outlives the node that owns it.
+- **Cancellation and deadlines travel.** Cancelling a remote task cancels it on its node with the semantics of [11.4](11-concurrency.md#114-cancellation-and-timeouts). A `Deadline` in the context goes with the task, and so does every context value whose type is transferable ([11.9](11-concurrency.md#119-context-values)): request identifiers and trace spans follow work from node to node without code.
+- **Failures.** A bug in a remote task, `fail(...)`, comes back as `RemoteError.Failed`, carrying the message and the remote stack trace. The caller decides: `?` passes it on as an error, and `.orFail()` turns it back into a failure of the calling fiber.
+- `parMap(on = placement)` and `race(on = ...)` are the distributed forms of the helpers of 11.2.
+
+## 29.5 Remote objects
+
+A `shared class` instance can be published, which makes it callable from every node. This is how mutable state is shared between machines: each object lives on one node, its *home*, and other nodes send it calls. It is the actor model, written as an ordinary class.
+
+```kotlin dovy
+shared class Inventory {
+    var stock: Map<Sku, Int> = [:]
+
+    pub fun reserve(sku: Sku, n: Int): Bool {
+        let have = stock[sku] ?? 0
+        if have < n then return false
+        stock[sku] = have - n
+        true
+    }
+}
+
+let inventory = Inventory()
+cluster.publish("inventory", inventory)                 // on the home node
+
+let remote = cluster.lookup<Inventory>("inventory")?    // on any node: Remote<Inventory>
+let ok = remote.reserve(sku, 2)?                        // Result<Bool, RemoteError>
+```
+
+- `Remote<T>` exposes every `pub` method and property of `T` whose parameters and result are transferable. Each returns `Result<R, RemoteError>`, or `Result<R, E | RemoteError>` for a method that already returns `Result<R, E>`.
+- **A call runs as a local call on the home node**, on a fiber there, holding the object's lock there for the duration of the method, as in [11.6](11-concurrency.md#116-shared-class). Calls from one caller fiber to one object arrive in the order they were made.
+- **Locks never span nodes.** A remote call parks, so a method that holds its object's lock cannot make one: the parking proof of 11.6 rejects it at compile time, with the remote call on the path it shows. The lock-order proof therefore never needs to reason about other machines, and no cycle of object locks can cross the network. `locked(a, b)` rejects a `Remote` argument.
+- **Lifetime is local.** A published object lives as long as its home keeps it, through the scope that published it or a reference held there. A `Remote<T>` does not keep it alive: once the object is gone or unpublished, calls return `RemoteError.Gone`. There is no distributed reference counting and no distributed cycle collection to get wrong ([10.13](10-memory.md#1013-objects-and-other-machines)).
+- **Placement.** `cluster.publish(name, obj)` keeps the object where it was made. `cluster.host(name, on = placement) { Inventory() }` builds it on the chosen node, and with a `Supervisor` rebuilds it elsewhere when that node is lost.
+- **Sharded objects.** `cluster.sharded<K, T>(name) { key -> T(key) }` gives one object per key, placed by consistent hashing over the members, created on first use and moved when membership changes. `shards[key].method(...)` routes to the right node. This is the virtual-actor model of Orleans with Dovy's checked types.
+
+## 29.6 Failure
+
+Across machines, failure is normal and must be visible in the types. Everything in this chapter that crosses a machine returns a `Result` whose error is or includes `RemoteError`:
+
+```kotlin dovy
+enum RemoteError : Error {
+    NodeLost(node: Node)                       // the node was declared lost during the call
+    Unreachable(node: Node)                    // no connection could be made
+    TimedOut                                   // the deadline passed
+    Gone                                       // the remote object no longer exists
+    Incompatible(entry: String)                // the nodes' builds disagree on this entry point (29.8)
+    Rejected(reason: String)                   // refused by `cluster.restrict` or by backpressure
+    Failed(message: String, trace: RemoteTrace)
+
+    get isTransient = match self {
+        NodeLost(_) | Unreachable(_) | TimedOut -> true
+        else                                    -> false
+    }
+}
+```
+
+- **What a lost reply means.** If a node is lost during a call, the call returns `NodeLost`, and the caller cannot know whether the work was done. Remote calls are at most once: the runtime never retries one on its own.
+- **Retrying.** A method or a block that is safe to repeat says so with `@Idempotent`, and then the runtime retries it on a transient error, on another node if the placement allows it. `@Retry`, `@Timeout` and `@CircuitBreaker` of [24.7](24-conveniences.md#247-caching-scheduling-and-resilience) apply to remote calls unchanged, since they act on `isTransient`.
+- **Exactly once** is not promised by the transport, which no system can do across failures. Effects that must happen once use an idempotency key, as `charge` does in 24.7, or the replicated state of 29.9.
+- **Supervision.** A `Supervisor` ([11.12](11-concurrency.md#1112-supervision)) takes a placement: `Supervisor(on = cluster.nodes(label = "worker"), restart = Backoff(1s, max = 1min))`. When a supervised remote task fails or its node is lost, it is restarted according to its policy on a live node. Supervisors nest across machines as they do on one.
+- **Partitions.** A partitioned node sees the others as lost and is seen as lost by them; each side keeps running what it owns. Anything that must not run twice during a partition uses a lease or a leader from 29.9.
+
+## 29.7 Channels across machines
+
+A `Channel<T>` of a transferable `T` can be sent to another node, or looked up by name, and then has ends on two machines. It keeps its whole interface ([11.7](11-concurrency.md#117-channels)), so a producer or a consumer does not change when it moves:
+
+```kotlin dovy
+let orders = cluster.channel<Order>("orders", capacity = 1000)?    // one named channel, any node
+
+scope.spawn(on = cluster.nodes(label = "worker")) {
+    for order in orders { fulfil(order) }                          // consumers on every worker
+}
+
+for order in incoming { orders.send(order) }
+```
+
+- **Backpressure crosses the network.** Flow control is by credit: a sender gets credit for the free space in the receiving buffer, and `send` parks while it has none, exactly as on a full local channel. A slow consumer slows its producers on other machines, never a queue that grows without bound.
+- **Order.** Items from one sending fiber are received in the order sent. Items from several senders interleave.
+- **Loss closes.** If a node holding one end is lost, the channel closes. `receive` then gives null once the items already delivered are taken, and `channel.closedBy` tells why: `Normal`, `NodeLost(node)` or `Failed(error)`. A `send` on a closed channel fails as it does locally, and `trySend` returns false.
+- **Delivery.** An item received was sent once. An item in flight when a node is lost may be lost with it; work that must survive that uses acknowledgement, through a reply channel or a `Remote` call, or the durable queues of the `events` module.
+- `select` works over channels with remote ends, local ends and timers in one statement.
+
+## 29.8 Code identity and rolling upgrades
+
+Dovy ships no bytecode and has no interpreter ([23.1](23-targets-and-execution.md#231-execution-model-no-virtual-machine)), so a node can only run code it already has. What travels is an identifier:
+
+- **Entry points.** Every block that may run on another node, every method reachable through `Remote<T>` and every transferable type gets a stable identifier, derived from its package, its path in the source and, for a lambda, its position in its function. Its *fingerprint* is a hash of its signature and its captured or field types.
+- **The cluster manifest.** The compiler writes these identifiers and fingerprints into the binary. When two nodes connect, they exchange manifests. A call whose entry point both builds share with the same fingerprint goes through; any other returns `Incompatible`. Two builds of the same source always agree, on every target and architecture.
+- **Rolling upgrades are checked before deployment.** `dovy cluster check old new` compares the manifests of two builds and lists every entry point and type that the two versions would not agree on, with the reason. Adding a field with a default, adding a method and adding an enum variant that the old build never receives are compatible; the report says which changes need a two-step rollout.
+- **Different programs.** Two programs may form one cluster if they share a package that defines their remote interface. Only the entry points of that package are callable between them.
+
+## 29.9 Agreement: leases, leaders and replicated state
+
+The tools above make each operation fail visibly; some programs also need nodes to agree. The `cluster.consensus` module provides it, built on Raft:
+
+```kotlin dovy
+@Derive(Binary)
+enum Command { Credit(account: AccountId, amount: Money) }
+
+let ledger = cluster.replicated<Ledger, Command>("ledger", replicas = 5) { state, cmd ->
+    match cmd {
+        Credit(account, amount) -> state.credit(account, amount)
+    }
+}
+ledger.apply(Credit(id, Money(50)))?            // linearizable: applied once, by every replica, in one order
+let balance = ledger.read { it.balance(id) }?   // reads the agreed state
+```
+
+| Type | Use |
+|---|---|
+| `Replicated<S, C>` | A state of type `S` changed only by commands `C`, replicated on several nodes and applied in one agreed order. The update function must be deterministic, which the compiler checks: it may not reach I/O, the clock, random numbers or remote calls |
+| `cluster.lease(name, ttl)` | Held by at most one node at a time while the majority is reachable, with a fencing token to pass to external systems |
+| `cluster.leader(name)` | A `Signal<Node?>`: the current holder of a leadership lease |
+| `cluster.lock(name)` | A distributed mutual-exclusion lease, with a fencing token. It is not an object lock and gives no compile-time proof; it is for coordinating work, not memory |
+
+## 29.10 Data-parallel work on a cluster
+
+`collection.parallel()` spreads a pipeline over the cores of one machine ([28.9](28-collections-and-streams.md#289-parallel-pipelines)); `distributed()` spreads it over the cluster with the same operators:
+
+```kotlin dovy
+let revenue = cluster.dataset<Sale>("s3://sales/2026/*.parquet")
+    .distributed()
+    .filter { it.country == "FR" }
+    .groupBy { it.product }
+    .map { (product, sales) -> (product, sales.sumOf { it.amount }) }
+    .collect()?                                  // Result<Map<ProductId, Money>, JobError>
+```
+
+- **Partitions.** The input is split into partitions, each processed as a fused, vectorized loop on one node, close to its data when the source reports locality. `groupBy`, `join` and `sortBy` exchange data between nodes over the transport, streamed and with backpressure.
+- **Lambdas** must be transferable (29.3). Nothing is serialized but their captured values.
+- **Fault tolerance by recomputation.** The runtime records how each partition was computed. When a node is lost, its partitions are recomputed on others from their inputs, which is correct only if the stages have no other effect. The compiler infers that from the call graph, as it infers parking ([11.6](11-concurrency.md#what-the-compiler-proves-about-object-locks)): a pipeline whose stages are free of effects outside their result is recomputed on loss; one with an effect, such as writing to a database, runs each partition at most once, and losing a partition fails the job with `JobError.Lost` unless the stage is marked `@Idempotent`.
+- **Determinism.** `reduce` and `fold` need an associative function, as on one machine, and the result is deterministic for a given partitioning.
+- `parMap(on = placement)` covers the simple case of independent tasks without a pipeline.
+
+### Tensors and training on many machines
+
+Tensors are transferable, and the `tensor` and `ml` modules of [chapter 14](14-numerics-and-ai.md) extend to a cluster:
+
+- A `Mesh` names devices across nodes, such as 8 GPUs on each of 4 nodes. `tensor.shard(mesh, axis = 0)` splits a tensor over it, and operations on sharded tensors run where their shards are, with the communication inserted by the compiler from the sharding of their operands.
+- Collectives (`allReduce`, `allGather`, `reduceScatter`, `broadcast`) go over the fastest path available: the vendor's collective library between GPUs (NCCL, RCCL), RDMA between hosts where it is present, the cluster transport otherwise.
+- Data-parallel, tensor-parallel and pipeline-parallel training are strategies of the `ml` module over a `Mesh`, with checkpoints written so that a job restarts on a different number of nodes.
+
+## 29.11 Observability, debugging and testing
+
+- **Tracing.** Every remote call, task and channel hop carries the trace context, so a request is one trace across every node it touched ([24.8](24-conveniences.md#248-observability)).
+- **Stack traces cross machines.** A failure in a remote task shows its own stack followed by the logical stack of the caller on the other node, as the logical stack of [20.3](20-debugging.md#203-fibers-in-the-debugger) does across fibers.
+- **The debugger attaches to several nodes** at once and shows one task tree for the cluster, with each remote task under the scope that started it. `dovy cluster status` shows the members, their load, the published objects and the remote tasks of a running cluster.
+- **The flight recorder** of each node records the cluster's messages with the fiber events, so a recording from several nodes replays as one timeline.
+- **Deterministic simulation.** In tests, `test.cluster(nodes = 5)` runs a whole cluster inside the test process, with a simulated network, the virtual clock of [19.9](19-testing.md#199-concurrency-in-tests) and one seeded random source. Faults are injected by policy: lost and reordered messages, slow links, partitions, nodes that crash and restart. A failure prints its seed, and the same seed replays the same run exactly:
+
+```kotlin dovy
+test "a reservation survives the loss of the home node" {
+    let net = test.cluster(nodes = 5, faults = Faults.random(seed = 42))
+    net.run { deployInventory() }
+    net.partition(net.nodes[0])
+    net.crash(net.nodes[1])
+    assert net.run { totalReserved() } == Ok(expectedTotal)
+}
+```
+
+## 29.12 WebAssembly and other targets
+
+- Every native tier-1 target can be a full node. Nodes of different architectures and operating systems mix freely, since the wire format is canonical.
+- `wasm32-wasi` builds can be full nodes where the host gives them sockets.
+- `wasm32-web` builds join as **client nodes** over WebTransport or WebSocket through a gateway node: they can call `Remote` objects and use channels, but no task is placed on them, since a browser tab can leave at any time.
+- The `freestanding` profile ([23.8](23-targets-and-execution.md#238-running-without-the-runtime)) has no cluster runtime.
+
+## 29.13 Performance requirements
+
+Targets, not measurements. They join the benchmark gates of [chapter 27](27-performance.md) when the cluster runtime lands:
+
+| Measure | Target |
+|---|---|
+| A remote call with small arguments, nodes in one data centre | At most 20 µs above the network round trip, at the 99th percentile |
+| Remote calls between nodes on one host | Under 5 µs, through shared memory |
+| Encoding of fixed-size values and numeric buffers | No copy beyond the transport's own |
+| Channel throughput between two nodes, small items | At least 80% of the link's bandwidth, with batching |
+| A node declared lost | Within 2 s by default, configurable |
+| A distributed pipeline against the leading cluster frameworks | At least 2x faster on the same hardware, and lower memory per node |
+
+## 29.14 What is deliberately not done
+
+- **No transparent remote objects without `Result`.** Making a remote call look exactly like a local one hides the commonest failure of a distributed system; Dovy keeps the syntax and changes the type.
+- **No code shipping.** Sending closures as code would need a virtual machine or a run-time compiler; identifiers of compiled entry points give the same reach with the security and speed of ahead-of-time code.
+- **No distributed garbage collection.** Remote references do not keep objects alive, so nothing has to agree about reachability across machines.
+- **No distributed object locks.** Agreement goes through leases and replicated state (29.9), which are explicit and fenced.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

@@ -629,3 +629,31 @@ pub shared class Channel<T>(capacity: Int = 0) {
 
     pub fun next(): T? = receive()
 }
+
+// Runs `body` holding the locks of `a` and `b`, two instances of `shared
+// class`es (chapter 11.6). They are taken in a fixed order, by identity, so
+// no two fibers take them in opposite orders; the compiler accepts it where
+// it would reject taking one lock while holding the other.
+pub fun locked<A, B, R>(a: A, b: B, body: () -> R): R {
+    var out = List<R>()
+    lockBoth(a, b)
+    let failure = runCaught { out.add(body()) }
+    unlockBoth(a, b)
+    let f = failure ?? return out[0]
+    raise(f)
+    return out[0]
+}
+
+fun lockBoth<A, B>(a: A, b: B): Unit = intrinsic()
+fun unlockBoth<A, B>(a: A, b: B): Unit = intrinsic()
+
+// Runs `block` on the receiver and gives the receiver back, for a step on
+// the side of a chain: `repo.find(id)?.also { log.info(it.name) }`.
+pub fun T.also<T>(block: (T) -> Unit): T {
+    block(self)
+    return self
+}
+
+// Runs `block` on the receiver and gives its result:
+// `user?.run { it.name } ?? "guest"`.
+pub fun T.run<T, R>(block: (T) -> R): R = block(self)

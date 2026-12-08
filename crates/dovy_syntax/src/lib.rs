@@ -14,10 +14,11 @@ mod parser;
 mod syntax_kind;
 
 use rowan::{GreenNode, GreenNodeBuilder};
-pub use rowan::{NodeOrToken, TextRange, TextSize};
+pub use rowan::{NodeOrToken, TextRange, TextSize, WalkEvent};
 pub use syntax_kind::{DovyLanguage, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use parser::{Event, Input, Parser};
+pub use parser::{MAX_CHAIN, MAX_NESTING};
 
 /// A syntax error, with the range it applies to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,8 +180,20 @@ fn build_tree(text: &str, lexed: &lexer::Lexed, input: &Input, mut events: Vec<E
         }
     }
     errors.sort_by_key(|e| e.range.start());
+    if errors.len() > MAX_ERRORS {
+        let at = errors[MAX_ERRORS].range;
+        errors.truncate(MAX_ERRORS);
+        errors.push(SyntaxError {
+            range: at,
+            message: format!("more syntax errors follow; these are the first {MAX_ERRORS}"),
+        });
+    }
     Parse { green: builder.finish(), errors }
 }
+
+/// A file reports at most this many syntax errors: past the first ones,
+/// the rest are usually consequences of them.
+pub const MAX_ERRORS: usize = 100;
 
 #[cfg(test)]
 mod tests;

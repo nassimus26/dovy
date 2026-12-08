@@ -5,6 +5,11 @@ The compiler, runtime, standard library and tools are licensed under either the
 MIT License (LICENSE-MIT) or the Apache License, Version 2.0 (LICENSE-APACHE),
 at your option.
 
+Every program compiled by Dovy contains parts of the runtime and standard
+library. Distributing such a program requires including this copyright notice
+and the licence text, as those licences require; there is no runtime exception.
+The THIRD-PARTY-NOTICES.txt file written by `dovy build` satisfies this.
+
 The specification and documentation (SPEC.md, spec/, docs/) are licensed under
 CC BY-NC-SA 4.0 (LICENSE-DOCS); commercial use needs a commercial licence
 (COMMERCIAL-LICENSE.md).

@@ -28,6 +28,7 @@ Dovy is compiled ahead of time to machine code, like Rust, Go, Swift and C++. *(
 | The JIT optimizes using what the program actually does | Profile-guided optimization: `dovy build --release --pgo profile.data` feeds a recorded run back into the compiler, including recordings taken in production by the always-on flight recorder ([20.9](20-debugging.md#209-profiling)). Whole-program optimization replaces speculative inlining |
 | One artefact runs on every platform | Cross-compilation to every target from any machine (23.4), and WebAssembly as the portable format (23.5) |
 | Loading classes at run time, plugins | Lazily loaded dynamic libraries, versioned plugin interfaces, or WebAssembly components run in a sandbox (23.9) |
+| Running one program over many machines (Erlang distribution, Java RMI) | Every node runs a native binary of the same program; nodes send each other data and identifiers of compiled entry points, never code ([chapter 29](29-distributed-execution.md)) |
 | Runtime reflection | Compile-time reflection, and opt-in `@Derive(Reflect)` tables generated at build time ([13.5](13-annotations-and-comptime.md#135-reflection)) |
 | Hot code replacement | In dev builds, through `dovy run --watch` |
 | Heap dumps, thread dumps, live management, always-on profiling | The diagnostics endpoint, fiber dumps, the flight recorder and the profilers of [chapter 20](20-debugging.md#209-profiling), attachable to a live process |
@@ -162,6 +163,10 @@ Code that uses these is marked with `@When`, and the compiler reports a use that
 | Native, tiers 1 and 2 | Cranelift | LLVM |
 | Native, tier 3 | LLVM without optimization | LLVM |
 | WebAssembly | LLVM without optimization | LLVM, then a size and speed pass over the module |
+| Embedded and `freestanding` | LLVM without optimization | LLVM |
+| Tensor graphs and `@Kernel` code, every target | MLIR, fewer passes | MLIR, then LLVM for CPU code; PTX, AMDGPU code, SPIR-V, MSL or WGSL for GPUs |
+
+One binary mixes their output: the program from Cranelift or LLVM, and its fused loops and kernels from MLIR. A dev build can also compile its dependencies and its hot functions with LLVM ([21.8](21-implementation.md#mixed-builds)). Why each backend is used where it is, and the interface they share, are in [21.8](21-implementation.md#218-three-backends-one-behaviour).
 
 Release options: whole-program optimization (on by default), `--pgo` and `--pgo auto` ([27.3](27-performance.md#273-the-release-backend)), `--layout-opt`, `--opt size` for the smallest output, `--strip` to remove symbols, and `debug = true` to keep debug information in a separate file.
 
@@ -265,6 +270,15 @@ A Dovy dynamic library (`type = "dynamic"`) makes none of these promises: it sha
 ### What this costs
 
 Calls across a dynamic boundary cannot be inlined or specialized, and code in a dynamic library is not removed by whole-program optimization. Release builds therefore report, per dynamic dependency, the size it adds and the number of call sites that lost inlining, so the choice is made with numbers.
+
+## 23.10 Clusters
+
+A program can run as several cooperating nodes ([chapter 29](29-distributed-execution.md)). Deployment stays one binary per node:
+
+- **The same build everywhere, or a compatible one.** Each binary carries a manifest of its remote entry points and transferable types. Nodes of different architectures and operating systems mix freely, since the wire format is canonical, and `dovy cluster check old new` proves before a rolling upgrade that two builds can run side by side ([29.8](29-distributed-execution.md#298-code-identity-and-rolling-upgrades)).
+- **No extra process.** Membership, transport, placement and consensus are in the runtime library. A program that never calls `cluster.join()` links none of it.
+- **Targets.** Every native tier-1 target can be a full node, `wasm32-wasi` where the host gives it sockets, and `wasm32-web` as a client node through a gateway ([29.12](29-distributed-execution.md#2912-webassembly-and-other-targets)).
+- `dovy build --cluster-manifest` writes the manifest next to the binary for deployment tools, and `dovy cluster status` inspects a running cluster.
 
 ---
 

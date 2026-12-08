@@ -95,8 +95,10 @@ impl Drop for Blocks {
     }
 }
 
-/// A worker's collector: the candidates of the blocks its fibers own.
-/// Only the worker's own thread touches it.
+/// A fiber's collector: the candidates among the blocks it owns
+/// (chapter 10.12, C3). Only the fiber itself touches it, on whatever
+/// thread runs it; at `await` the candidates of a finished task go to the
+/// fiber that takes its result, with the objects themselves.
 pub struct State {
     roots: Blocks,
     /// Where `visit` puts the blocks a block references.
@@ -110,11 +112,31 @@ impl State {
     }
 }
 
-/// This thread's collector.
+/// The current fiber's collector.
 fn state() -> &'static mut State {
-    // SAFETY: each worker's state is used only by its own thread, and no
+    // SAFETY: each fiber's state is used only by that fiber, and no
     // reference to it is held across a call that takes another.
-    unsafe { &mut (*crate::fiber::worker()).cycles }
+    unsafe { &mut *crate::fiber::cycles() }
+}
+
+/// Take over the candidates of `from`, a finished fiber's collector whose
+/// objects now belong to the current fiber, and free its buffers.
+///
+/// # Safety
+/// `from` belongs to a fiber that has finished, and whose end
+/// synchronized with the current fiber.
+pub(crate) unsafe fn adopt(from: *mut State) {
+    // SAFETY: guaranteed by the caller.
+    let from = unsafe { &mut *from };
+    let st = state();
+    while let Some(b) = from.roots.pop() {
+        st.roots.push(b);
+    }
+    from.roots = Blocks::new();
+    from.found = Blocks::new();
+    if st.roots.len >= THRESHOLD && !st.collecting {
+        collect();
+    }
 }
 
 fn header(b: *mut u8) -> *mut Header {

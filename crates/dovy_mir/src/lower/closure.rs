@@ -237,7 +237,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         };
         let func = Function {
             name,
-            symbol: mangle(package, &format!("{}$$lambda{}$${plain}", def.name, e.0)),
+            symbol: mangle(&l.package_path(package, def.span.file), &format!("{}$$lambda{}$${plain}", def.name, e.0)),
             locals: Vec::new(),
             params: Vec::new(),
             ret,
@@ -288,6 +288,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             f.func.ret_refs = f.l.refs_of(f.ret_ty);
             f.note_refs(r, f.ret_ty);
         }
+        f.poll();
         f.start_ownership();
         // The captures are borrowed from the environment, which the caller
         // holds for the whole call.

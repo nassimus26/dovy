@@ -1,0 +1,793 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! What the compiler proves about object locks (chapter 11.6), over the
+//! whole program once every body is checked:
+//!
+//! 1. **No parking while holding a lock.** For every function the pass
+//!    infers whether it may park (sleep, read input, await a task, end a
+//!    block that started one, wait on a condition of another object), from
+//!    the call graph, through trait implementations and lambdas. A method
+//!    of a `shared class` that holds its lock and may park is an error
+//!    showing the call path, unless it is marked `@ParksLocked`.
+//! 2. **No lock-order deadlocks.** While one object's lock is held, a call
+//!    that takes another's makes an edge between their classes; a cycle is
+//!    an error showing every edge. Two instances of one class make a cycle
+//!    with itself; `locked(a, b) { ... }` takes both in a fixed order.
+//!
+//! Taking a lock in an order the second proof accepts is not parking in
+//! the sense of the first: the wait is bounded by work that cannot wait
+//! for this fiber. `waitUntil` gives its own object's lock back, so it
+//! parks only for the other locks held. `print` writes to the standard
+//! output without parking.
+//!
+//! A lambda counts as running where it is written, holding the locks held
+//! there; one passed to a method holding a lock runs under that lock too.
+//! A function value called from anywhere but a parameter may be any lambda
+//! with that many parameters.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use crate::{
+    AdtId, AdtKind, Body, Builtin, Diagnostic, ExprId, ExprKind, FuncId, FuncKind, Hir, LocalId, Span, Stmt, Ty,
+};
+
+/// Why a node may park or take a lock: the first step of the path.
+#[derive(Debug, Clone)]
+enum Why {
+    /// A primitive, named.
+    Here(String),
+    /// A call to a node that may.
+    Via(Node),
+}
+
+/// A function body, or a lambda inside one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Node {
+    Func(FuncId),
+    Lambda(FuncId, ExprId),
+}
+
+/// The receiver of a call, as far as locks are concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Recv {
+    None,
+    SelfObj,
+    Local(LocalId),
+    Other,
+}
+
+#[derive(Debug, Default)]
+struct Facts {
+    /// Parking primitives other than `waitUntil` on its own object.
+    parks: Option<Why>,
+    /// `waitUntil` on the object whose method this is.
+    self_wait: bool,
+    /// Calls: the possible callees, the receiver, where.
+    calls: Vec<(Vec<FuncId>, Recv)>,
+    /// Lambdas that run as part of this node.
+    inline: Vec<Node>,
+    /// Calls through function values that are not parameters, by arity.
+    value_calls: Vec<usize>,
+    /// Locks taken right here: an unlocked access to a `var` field of
+    /// another shared object, or `locked(a, b)`.
+    takes: Vec<AdtId>,
+}
+
+struct Pass<'a> {
+    hir: &'a Hir,
+    facts: BTreeMap<Node, Facts>,
+    /// Every lambda, with its arity, for calls through function values.
+    lambdas: Vec<(Node, usize)>,
+    /// `strict`: may park other than by `waitUntil` on its own object;
+    /// `any`: may park at all.
+    strict: HashMap<Node, Why>,
+    any: HashMap<Node, Why>,
+    /// The classes whose lock a node may take, with why.
+    takes: HashMap<Node, BTreeMap<AdtId, Why>>,
+    /// The prelude's `locked(a, b) { ... }`.
+    locked_fn: Option<FuncId>,
+    /// [`param_like`] of the body being collected.
+    params: BTreeSet<LocalId>,
+}
+
+/// Run both proofs, adding their errors to `diags`.
+pub(crate) fn check(hir: &Hir, diags: &mut Vec<Diagnostic>) {
+    let locked_fn = hir.funcs.iter().position(|f| f.name == "locked" && f.span.file == hir.prelude_file);
+    let mut pass = Pass {
+        hir,
+        facts: BTreeMap::new(),
+        lambdas: Vec::new(),
+        strict: HashMap::new(),
+        any: HashMap::new(),
+        takes: HashMap::new(),
+        locked_fn: locked_fn.map(|i| FuncId(i as u32)),
+        params: BTreeSet::new(),
+    };
+    for (i, f) in hir.funcs.iter().enumerate() {
+        let Some(body) = &f.body else { continue };
+        let Some(root) = body.root else { continue };
+        let id = FuncId(i as u32);
+        let mut facts = Facts::default();
+        pass.params = param_like(body);
+        pass.collect(id, body, root, &mut facts);
+        pass.facts.insert(Node::Func(id), facts);
+    }
+    pass.solve();
+    let mut edges = Vec::new();
+    for (i, f) in hir.funcs.iter().enumerate() {
+        let Some(body) = &f.body else { continue };
+        let Some(root) = body.root else { continue };
+        let id = FuncId(i as u32);
+        let held: Vec<(AdtId, Recv)> = match lock_of(hir, id) {
+            Some(adt) => vec![(adt, Recv::SelfObj)],
+            None => Vec::new(),
+        };
+        let params = param_like(body);
+        let mut walk = Walk {
+            pass: &pass,
+            func: id,
+            body,
+            params,
+            edges: &mut edges,
+            parked: None,
+            under: None,
+            bad_locked: None,
+        };
+        walk.expr(root, &held);
+        diags.extend(walk.bad_locked.take());
+        if let Some(d) = walk.parked
+            && !hir.parks_locked.contains(&id)
+        {
+            diags.push(d);
+        }
+    }
+    cycles(hir, &edges, diags);
+    for f in &hir.parks_locked {
+        if lock_of(hir, *f).is_none() {
+            let def = &hir.funcs[f.0 as usize];
+            diags.push(Diagnostic {
+                file: def.span.file,
+                range: def.span.range,
+                message: format!("`{}` holds no lock, so `@ParksLocked` says nothing", def.name),
+                help: Some("only a method of a `shared class` with a `var` field holds its object's lock".into()),
+            });
+        }
+    }
+}
+
+/// The class whose lock a method holds for its whole call: a method or
+/// property of a `shared class` with a `var` field.
+fn lock_of(hir: &Hir, f: FuncId) -> Option<AdtId> {
+    match hir.funcs[f.0 as usize].kind {
+        FuncKind::Method { adt, .. } if locks(hir, adt) => Some(adt),
+        _ => None,
+    }
+}
+
+fn locks(hir: &Hir, adt: AdtId) -> bool {
+    let def = &hir.adts[adt.0 as usize];
+    def.kind == AdtKind::Class && def.shared && def.fields.iter().any(|f| f.mutable)
+}
+
+fn locked_class(hir: &Hir, ty: Ty) -> Option<AdtId> {
+    hir.adt_of(ty).map(|(a, _)| a).filter(|a| locks(hir, *a))
+}
+
+impl Pass<'_> {
+    /// The functions a call may run: a trait member runs some
+    /// implementation of it.
+    fn targets(&self, f: FuncId) -> Vec<FuncId> {
+        match self.hir.funcs[f.0 as usize].kind {
+            FuncKind::Trait { trait_, index } => {
+                let mut out = vec![f];
+                for a in &self.hir.adts {
+                    for imp in a.impls.iter().filter(|i| i.trait_ref.trait_ == trait_) {
+                        out.extend(imp.funcs.get(index).copied());
+                    }
+                }
+                out.sort_by_key(|f| f.0);
+                out.dedup();
+                out
+            }
+            _ => vec![f],
+        }
+    }
+
+    fn recv(&self, body: &Body, e: Option<ExprId>) -> Recv {
+        let Some(e) = e else { return Recv::None };
+        match body.expr(e).kind {
+            ExprKind::Local(l) if body.local(l).is_self => Recv::SelfObj,
+            ExprKind::Local(l) => Recv::Local(l),
+            _ => Recv::Other,
+        }
+    }
+
+    /// The facts of `e` and everything under it, into `facts`; lambdas get
+    /// nodes of their own.
+    fn collect(&mut self, func: FuncId, body: &Body, e: ExprId, facts: &mut Facts) {
+        match &body.expr(e).kind {
+            ExprKind::Lambda { params, body: inner, .. } => {
+                let node = Node::Lambda(func, e);
+                let mut own = Facts::default();
+                self.collect(func, body, *inner, &mut own);
+                self.facts.insert(node, own);
+                self.lambdas.push((node, params.len()));
+                facts.inline.push(node);
+                return;
+            }
+            ExprKind::Async(lambda) => {
+                // The new fiber runs the lambda; the block that started it
+                // waits for it at its end.
+                if let ExprKind::Lambda { body: inner, params, .. } = &body.expr(*lambda).kind {
+                    let node = Node::Lambda(func, *lambda);
+                    let mut own = Facts::default();
+                    self.collect(func, body, *inner, &mut own);
+                    self.facts.insert(node, own);
+                    self.lambdas.push((node, params.len()));
+                }
+                facts.parks.get_or_insert(Why::Here("waiting for the task it starts".into()));
+                return;
+            }
+            ExprKind::Await(_) => {
+                facts.parks.get_or_insert(Why::Here("`await`".into()));
+            }
+            ExprKind::Builtin(Builtin::WaitUntil, _) => {
+                facts.self_wait = true;
+            }
+            ExprKind::Call { func: f, receiver, args, defaults, .. } => {
+                let name = &self.hir.funcs[f.0 as usize].name;
+                let prelude = self.hir.funcs[f.0 as usize].span.file == self.hir.prelude_file;
+                if prelude && matches!(name.as_str(), "sleep" | "readLine") {
+                    facts.parks.get_or_insert(Why::Here(format!("`{name}`")));
+                }
+                if Some(*f) == self.locked_fn {
+                    for (_, a) in args.iter().take(2) {
+                        if let Some(adt) = locked_class(self.hir, body.expr(*a).ty) {
+                            facts.takes.push(adt);
+                        }
+                    }
+                }
+                let recv = self.recv(body, *receiver);
+                facts.calls.push((self.targets(*f), recv));
+                for i in defaults {
+                    if let Some(d) = self.hir.funcs[f.0 as usize].params.get(*i).and_then(|p| p.default) {
+                        facts.calls.push((vec![d], Recv::None));
+                    }
+                }
+            }
+            ExprKind::CallValue { callee, args } => {
+                let param = matches!(body.expr(*callee).kind, ExprKind::Local(l) if self.params.contains(&l));
+                if !param {
+                    facts.value_calls.push(args.len());
+                }
+            }
+            ExprKind::Field { base, index } => {
+                let ty = body.expr(*base).ty;
+                if let Some(adt) = locked_class(self.hir, ty)
+                    && self.hir.adts[adt.0 as usize].fields.get(*index).is_some_and(|f| f.mutable)
+                    && self.recv(body, Some(*base)) != Recv::SelfObj
+                {
+                    facts.takes.push(adt);
+                }
+            }
+            _ => {}
+        }
+        for c in children(body, e) {
+            self.collect(func, body, c, facts);
+        }
+    }
+
+    /// Both facts for every node, to a fixed point.
+    fn solve(&mut self) {
+        let nodes: Vec<Node> = self.facts.keys().copied().collect();
+        loop {
+            let mut changed = false;
+            let lambda_parks: BTreeMap<usize, Node> =
+                self.lambdas.iter().filter(|(n, _)| self.any.contains_key(n)).map(|(n, arity)| (*arity, *n)).collect();
+            for &n in &nodes {
+                let f = &self.facts[&n];
+                if !self.strict.contains_key(&n) {
+                    let mut why = f.parks.clone();
+                    for (callees, recv) in &f.calls {
+                        for c in callees {
+                            let table = if *recv == Recv::SelfObj { &self.strict } else { &self.any };
+                            if why.is_none() && table.contains_key(&Node::Func(*c)) {
+                                why = Some(Why::Via(Node::Func(*c)));
+                            }
+                        }
+                    }
+                    for l in &f.inline {
+                        if why.is_none() && self.strict.contains_key(l) {
+                            why = Some(Why::Via(*l));
+                        }
+                    }
+                    for arity in &f.value_calls {
+                        if why.is_none()
+                            && let Some(l) = lambda_parks.get(arity)
+                        {
+                            why = Some(Why::Via(*l));
+                        }
+                    }
+                    if let Some(w) = why {
+                        self.strict.insert(n, w);
+                        changed = true;
+                    }
+                }
+                if !self.any.contains_key(&n) {
+                    let f = &self.facts[&n];
+                    let mut why = self.strict.get(&n).cloned();
+                    if why.is_none() && f.self_wait {
+                        why = Some(Why::Here("`waitUntil`".into()));
+                    }
+                    for l in &f.inline {
+                        if why.is_none() && self.any.contains_key(l) {
+                            why = Some(Why::Via(*l));
+                        }
+                    }
+                    if let Some(w) = why {
+                        self.any.insert(n, w);
+                        changed = true;
+                    }
+                }
+                // Locks taken.
+                let f = &self.facts[&n];
+                let mut found: Vec<(AdtId, Why)> = Vec::new();
+                for adt in &f.takes {
+                    found.push((*adt, Why::Here(String::new())));
+                }
+                for (callees, recv) in &f.calls {
+                    for c in callees {
+                        if let Some(adt) = lock_of(self.hir, *c)
+                            && *recv != Recv::SelfObj
+                        {
+                            found.push((adt, Why::Via(Node::Func(*c))));
+                        }
+                        if let Some(t) = self.takes.get(&Node::Func(*c)) {
+                            found.extend(t.keys().map(|a| (*a, Why::Via(Node::Func(*c)))));
+                        }
+                    }
+                }
+                for l in &f.inline {
+                    if let Some(t) = self.takes.get(l) {
+                        found.extend(t.keys().map(|a| (*a, Why::Via(*l))));
+                    }
+                }
+                let mine = self.takes.entry(n).or_default();
+                for (adt, why) in found {
+                    if let std::collections::btree_map::Entry::Vacant(v) = mine.entry(adt) {
+                        v.insert(why);
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    fn name(&self, n: Node) -> String {
+        match n {
+            Node::Func(f) => self.hir.funcs[f.0 as usize].name.clone(),
+            Node::Lambda(f, _) => format!("a lambda in {}", self.hir.funcs[f.0 as usize].name),
+        }
+    }
+
+    /// `fetch → Connection.read → \`sleep\``: how `n` comes to park.
+    fn park_path(&self, n: Node, strict: bool) -> String {
+        let mut out = vec![self.name(n)];
+        let mut cur = n;
+        let mut first = true;
+        for _ in 0..12 {
+            let table = if strict && first { &self.strict } else { &self.any };
+            first = false;
+            match table.get(&cur).or_else(|| self.any.get(&cur)) {
+                Some(Why::Here(what)) => {
+                    out.push(what.clone());
+                    break;
+                }
+                Some(Why::Via(next)) => {
+                    if matches!(next, Node::Func(_)) {
+                        out.push(self.name(*next));
+                    }
+                    cur = *next;
+                }
+                None => break,
+            }
+        }
+        out.dedup();
+        out.join(" → ")
+    }
+
+    /// How `n` comes to take the lock of `adt`.
+    fn take_path(&self, n: Node, adt: AdtId) -> String {
+        let mut out = vec![self.name(n)];
+        let mut cur = n;
+        for _ in 0..12 {
+            match self.takes.get(&cur).and_then(|t| t.get(&adt)) {
+                Some(Why::Via(next)) => {
+                    if matches!(next, Node::Func(_)) {
+                        out.push(self.name(*next));
+                    }
+                    if lock_of(self.hir, node_func(*next)) == Some(adt) && matches!(next, Node::Func(_)) {
+                        break;
+                    }
+                    cur = *next;
+                }
+                _ => break,
+            }
+        }
+        out.dedup();
+        out.join(" → ")
+    }
+}
+
+fn node_func(n: Node) -> FuncId {
+    match n {
+        Node::Func(f) | Node::Lambda(f, _) => f,
+    }
+}
+
+/// The parameters of a body and of its lambdas: a function value in one
+/// of them was given by the caller, which accounts for it.
+fn param_like(body: &Body) -> BTreeSet<LocalId> {
+    let mut out: BTreeSet<LocalId> = body.params.iter().copied().collect();
+    for e in &body.exprs {
+        if let ExprKind::Lambda { params, .. } = &e.kind {
+            out.extend(params.iter().copied());
+        }
+    }
+    out
+}
+
+/// An edge of the lock-order graph: `from`'s lock is held when `to`'s is
+/// taken.
+struct Edge {
+    from: AdtId,
+    to: AdtId,
+    span: Span,
+    /// `Ledger.post holds Ledger and calls Account.apply`.
+    text: String,
+}
+
+struct Walk<'a, 'b> {
+    pass: &'a Pass<'a>,
+    func: FuncId,
+    body: &'a Body,
+    params: BTreeSet<LocalId>,
+    /// Walking a lambda given to this method, which holds this lock while
+    /// it runs the lambda.
+    under: Option<(FuncId, AdtId)>,
+    edges: &'b mut Vec<Edge>,
+    /// The first place this function parks while holding a lock.
+    parked: Option<Diagnostic>,
+    /// An argument of `locked` that has no lock.
+    bad_locked: Option<Diagnostic>,
+}
+
+impl Walk<'_, '_> {
+    fn hir(&self) -> &Hir {
+        self.pass.hir
+    }
+
+    fn class(&self, adt: AdtId) -> String {
+        self.hir().adts[adt.0 as usize].name.clone()
+    }
+
+    fn holder(&self, held: &[(AdtId, Recv)]) -> String {
+        let names: Vec<String> = held.iter().map(|(a, _)| format!("`{}`", self.class(*a))).collect();
+        let f = &self.hir().funcs[self.func.0 as usize].name;
+        let which = if names.len() == 1 { "the lock of" } else { "the locks of" };
+        format!("`{f}` holds {which} {}", names.join(" and "))
+    }
+
+    fn park(&mut self, held: &[(AdtId, Recv)], span: Span, what: String, path: Option<String>) {
+        if held.is_empty() || self.parked.is_some() {
+            return;
+        }
+        let path = path.map(|p| format!(" ({p})")).unwrap_or_default();
+        let holder = match self.under {
+            Some((m, adt)) => format!(
+                "`{}` holds the lock of `{}` while it runs this lambda,",
+                self.hir().funcs[m.0 as usize].name,
+                self.class(adt)
+            ),
+            None => self.holder(held),
+        };
+        let message = format!("{holder} and {what} may park{path}");
+        let mut help =
+            "do the slow work outside the lock and call a short locked method to store the result".to_string();
+        if lock_of(self.hir(), self.func).is_some() {
+            help += "; or mark the method `@ParksLocked` if waiting under the lock is intended";
+        }
+        self.parked = Some(Diagnostic { file: span.file, range: span.range, message, help: Some(help) });
+    }
+
+    fn edge(&mut self, held: &[(AdtId, Recv)], to: AdtId, span: Span, how: String) {
+        for (from, _) in held {
+            let text = format!("{} holds {} and {how}", self.hir().funcs[self.func.0 as usize].name, self.class(*from));
+            self.edges.push(Edge { from: *from, to, span, text });
+        }
+    }
+
+    fn expr(&mut self, e: ExprId, held: &[(AdtId, Recv)]) {
+        let span = self.body.expr(e).span;
+        match &self.body.expr(e).kind {
+            ExprKind::Lambda { body, .. } => {
+                // It runs where it is written.
+                self.expr(*body, held);
+                return;
+            }
+            ExprKind::Async(lambda) => {
+                self.park(held, span, "waiting for the task it starts".into(), None);
+                if let ExprKind::Lambda { body, .. } = &self.body.expr(*lambda).kind {
+                    self.expr(*body, &[]);
+                }
+                return;
+            }
+            ExprKind::Await(_) => self.park(held, span, "`await`".into(), None),
+            ExprKind::Builtin(Builtin::WaitUntil, _) => {
+                // Gives back the lock of its own object only.
+                let others: Vec<(AdtId, Recv)> = held.iter().filter(|(_, r)| *r != Recv::SelfObj).copied().collect();
+                self.park(&others, span, "`waitUntil`".into(), None);
+            }
+            ExprKind::Call { func: f, receiver, args, .. } => {
+                let f = *f;
+                let recv = self.pass.recv(self.body, *receiver);
+                let held_here = held.iter().any(|(_, r)| *r == recv && recv != Recv::Other && recv != Recv::None);
+                let name = self.hir().funcs[f.0 as usize].name.clone();
+                if Some(f) == self.pass.locked_fn {
+                    self.locked(f, args, span, held);
+                    return;
+                }
+                for g in self.pass.targets(f) {
+                    let gname = self.hir().funcs[g.0 as usize].name.clone();
+                    if let Some(adt) = lock_of(self.hir(), g)
+                        && !held_here
+                    {
+                        self.edge(held, adt, span, format!("calls {gname}"));
+                    }
+                    if let Some(t) = self.pass.takes.get(&Node::Func(g)) {
+                        for adt in t.keys() {
+                            let path = self.pass.take_path(Node::Func(g), *adt);
+                            self.edge(held, *adt, span, format!("calls {path}"));
+                        }
+                    }
+                    // A re-entered lock is given back by a `waitUntil` the
+                    // callee makes; any other lock held stays held.
+                    let only_reentered = held_here && held.len() == 1;
+                    let table = if only_reentered { &self.pass.strict } else { &self.pass.any };
+                    if table.contains_key(&Node::Func(g)) {
+                        let path = self.pass.park_path(Node::Func(g), only_reentered);
+                        self.park(held, span, format!("`{gname}`"), Some(path));
+                    }
+                }
+                let prelude = self.hir().funcs[f.0 as usize].span.file == self.hir().prelude_file;
+                if prelude && matches!(name.as_str(), "sleep" | "readLine") {
+                    self.park(held, span, format!("`{name}`"), None);
+                }
+                // A lambda given to a method that holds a lock runs under it.
+                if let Some(adt) = lock_of(self.hir(), f) {
+                    let mut inner = held.to_vec();
+                    inner.push((adt, Recv::Other));
+                    for (_, a) in args {
+                        if let ExprKind::Lambda { body, .. } = &self.body.expr(*a).kind {
+                            let body = *body;
+                            let outer = self.under.replace((f, adt));
+                            self.expr(body, &inner);
+                            self.under = outer;
+                        } else {
+                            self.expr(*a, held);
+                        }
+                    }
+                    if let Some(r) = receiver {
+                        self.expr(*r, held);
+                    }
+                    return;
+                }
+            }
+            ExprKind::CallValue { callee, args } => {
+                let param = matches!(self.body.expr(*callee).kind, ExprKind::Local(l) if self.params.contains(&l));
+                if !param
+                    && let Some((n, _)) =
+                        self.pass.lambdas.iter().find(|(n, a)| *a == args.len() && self.pass.any.contains_key(n))
+                {
+                    let path = self.pass.park_path(*n, false);
+                    self.park(held, span, "a function value".into(), Some(path));
+                }
+            }
+            ExprKind::Field { base, index } => {
+                let ty = self.body.expr(*base).ty;
+                let recv = self.pass.recv(self.body, Some(*base));
+                if let Some(adt) = locked_class(self.hir(), ty)
+                    && self.hir().adts[adt.0 as usize].fields.get(*index).is_some_and(|f| f.mutable)
+                    && recv != Recv::SelfObj
+                    && !held.iter().any(|(_, r)| *r == recv && recv != Recv::Other)
+                {
+                    let field = self.hir().adts[adt.0 as usize].fields[*index].name.clone();
+                    let class = self.class(adt);
+                    self.edge(held, adt, span, format!("reads `{class}.{field}`"));
+                }
+            }
+            _ => {}
+        }
+        for c in children(self.body, e) {
+            self.expr(c, held);
+        }
+    }
+
+    /// `locked(a, b) { ... }`: takes both locks, in a fixed order, and runs
+    /// the lambda holding them.
+    fn locked(&mut self, _f: FuncId, args: &[(usize, ExprId)], span: Span, held: &[(AdtId, Recv)]) {
+        let mut inner = held.to_vec();
+        let mut lambda = None;
+        for (_, a) in args {
+            let ty = self.body.expr(*a).ty;
+            match &self.body.expr(*a).kind {
+                ExprKind::Lambda { body, .. } => lambda = Some(*body),
+                _ => {
+                    self.expr(*a, held);
+                    if locked_class(self.hir(), ty).is_none() && self.bad_locked.is_none() {
+                        let t = self.hir().show(ty);
+                        let at = self.body.expr(*a).span;
+                        self.bad_locked = Some(Diagnostic {
+                            file: at.file,
+                            range: at.range,
+                            message: format!("`locked` takes objects with a lock, and `{t}` has none"),
+                            help: Some("only an instance of a `shared class` with a `var` field has a lock".into()),
+                        });
+                    }
+                    if let Some(adt) = locked_class(self.hir(), ty) {
+                        let recv = self.pass.recv(self.body, Some(*a));
+                        if !held.iter().any(|(_, r)| *r == recv && recv != Recv::Other) {
+                            let class = self.class(adt);
+                            self.edge(held, adt, span, format!("takes `{class}` with `locked`"));
+                        }
+                        inner.push((adt, recv));
+                    }
+                }
+            }
+        }
+        if let Some(body) = lambda {
+            self.expr(body, &inner);
+        }
+    }
+}
+
+/// The expressions directly under `e`.
+fn children(body: &Body, e: ExprId) -> Vec<ExprId> {
+    let mut out = Vec::new();
+    let stmt = |s: &Stmt, out: &mut Vec<ExprId>| match s {
+        Stmt::Let { init, .. } => out.extend(init.iter().copied()),
+        Stmt::Expr(e) => out.push(*e),
+        Stmt::Use { init, close, .. } => out.extend([*init, *close]),
+        Stmt::Assign { target, value } | Stmt::CompoundAssign { target, value, .. } => out.extend([*target, *value]),
+    };
+    match &body.expr(e).kind {
+        ExprKind::Lit(_) | ExprKind::Local(_) | ExprKind::Break | ExprKind::Continue | ExprKind::Error => {}
+        ExprKind::Lambda { body, .. } => out.push(*body),
+        ExprKind::Async(x)
+        | ExprKind::Await(x)
+        | ExprKind::Lift(x)
+        | ExprKind::ToDyn(x)
+        | ExprKind::NonNull(x)
+        | ExprKind::Try(x)
+        | ExprKind::Unary(_, x) => out.push(*x),
+        ExprKind::CallValue { callee, args } => {
+            out.push(*callee);
+            out.extend(args.iter().copied());
+        }
+        ExprKind::Field { base, .. } => out.push(*base),
+        ExprKind::Call { receiver, args, .. } => {
+            out.extend(receiver.iter().copied());
+            out.extend(args.iter().map(|(_, a)| *a));
+        }
+        ExprKind::New { fields, .. } | ExprKind::ListLit(fields) | ExprKind::Builtin(_, fields) => {
+            out.extend(fields.iter().copied())
+        }
+        ExprKind::Variant { fields, .. } => out.extend(fields.iter().map(|(_, f)| *f)),
+        ExprKind::Match { scrutinee, arms } => {
+            out.extend(scrutinee.iter().copied());
+            for a in arms {
+                out.extend(a.guard.iter().copied());
+                out.push(a.body);
+            }
+        }
+        ExprKind::IsNull { value, .. } => out.push(*value),
+        ExprKind::Elvis { value, default } => out.extend([*value, *default]),
+        ExprKind::SafeAccess { base, access, .. } => out.extend([*base, *access]),
+        ExprKind::Binary(_, a, b) | ExprKind::Logic(_, a, b) => out.extend([*a, *b]),
+        ExprKind::Block { stmts, tail } => {
+            for s in stmts {
+                stmt(s, &mut out);
+            }
+            out.extend(tail.iter().copied());
+        }
+        ExprKind::If { cond, then, els } => {
+            out.extend([*cond, *then]);
+            out.extend(els.iter().copied());
+        }
+        ExprKind::While { cond, body } => out.extend([*cond, *body]),
+        ExprKind::ForEach { list, body, .. } => out.extend([*list, *body]),
+        ExprKind::ForRange { start, end, body, .. } => out.extend([*start, *end, *body]),
+        ExprKind::Return(v) => out.extend(v.iter().copied()),
+        ExprKind::Interp(parts) => out.extend(parts.iter().filter_map(|p| match p {
+            crate::InterpPart::Expr(e) => Some(*e),
+            crate::InterpPart::Text(_) => None,
+        })),
+    }
+    out
+}
+
+/// Report each cycle of the lock-order graph once, with every edge.
+fn cycles(hir: &Hir, edges: &[Edge], diags: &mut Vec<Diagnostic>) {
+    let mut graph: BTreeMap<AdtId, BTreeSet<AdtId>> = BTreeMap::new();
+    for e in edges {
+        graph.entry(e.from).or_default().insert(e.to);
+    }
+    let mut reported: BTreeSet<Vec<AdtId>> = BTreeSet::new();
+    for &start in graph.keys() {
+        // The shortest way back to `start`, by breadth-first search.
+        let mut prev: BTreeMap<AdtId, AdtId> = BTreeMap::new();
+        let mut queue = std::collections::VecDeque::from([start]);
+        let mut found = false;
+        while let Some(a) = queue.pop_front() {
+            for &b in graph.get(&a).into_iter().flatten() {
+                if b == start {
+                    prev.insert(start, a);
+                    found = true;
+                    break;
+                }
+                if let std::collections::btree_map::Entry::Vacant(v) = prev.entry(b) {
+                    v.insert(a);
+                    queue.push_back(b);
+                }
+            }
+            if found {
+                break;
+            }
+        }
+        if !found {
+            continue;
+        }
+        let mut cycle = vec![start];
+        let mut cur = prev[&start];
+        while cur != start {
+            cycle.push(cur);
+            cur = prev[&cur];
+        }
+        cycle.reverse();
+        cycle.rotate_right(1);
+        // `cycle` is start, then each class in order. One report per cycle.
+        let mut key = cycle.clone();
+        let min = key.iter().enumerate().min_by_key(|(_, a)| a.0).map(|(i, _)| i).unwrap_or(0);
+        key.rotate_left(min);
+        if !reported.insert(key) {
+            continue;
+        }
+        let names: Vec<String> =
+            cycle.iter().chain([&start]).map(|a| format!("`{}`", hir.adts[a.0 as usize].name)).collect();
+        let mut lines = Vec::new();
+        let mut first = None;
+        for (i, from) in cycle.iter().enumerate() {
+            let to = cycle.get(i + 1).copied().unwrap_or(start);
+            if let Some(e) = edges.iter().find(|e| e.from == *from && e.to == to) {
+                first.get_or_insert(e.span);
+                lines.push(e.text.clone());
+            }
+        }
+        let span = first.unwrap_or(hir.funcs[0].span);
+        let both = if cycle.len() == 1 {
+            "two instances of one class: take both with `locked(a, b) { ... }`, which orders them"
+        } else {
+            "take the locks in one order everywhere, or together with `locked(a, b) { ... }`"
+        };
+        diags.push(Diagnostic {
+            file: span.file,
+            range: span.range,
+            message: format!("lock-order cycle: {}", names.join(" → ")),
+            help: Some(format!("{}\n{both}", lines.join("\n"))),
+        });
+    }
+}

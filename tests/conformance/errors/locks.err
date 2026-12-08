@@ -1,0 +1,53 @@
+error: `Cache.get` holds the lock of `Cache` and `fetch` may park (fetch → `sleep`)
+  --> locks.dovy:18:16
+   |
+18 |         return fetch()
+   |                ^^^^^^^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result; or mark the method `@ParksLocked` if waiting under the lock is intended
+error: lock-order cycle: `Ledger` → `Account` → `Ledger`
+  --> locks.dovy:33:9
+   |
+33 |         a.apply(1)
+   |         ^^^^^^^^^^
+   |
+help: Ledger.post holds Ledger and calls Account.apply
+Account.check holds Account and calls Ledger.audit
+take the locks in one order everywhere, or together with `locked(a, b) { ... }`
+error: lock-order cycle: `Account` → `Account`
+  --> locks.dovy:54:9
+   |
+54 |         other.apply(n)
+   |         ^^^^^^^^^^^^^^
+   |
+help: Account.transferTo holds Account and calls Account.apply
+two instances of one class: take both with `locked(a, b) { ... }`, which orders them
+error: `Door.enter` holds the lock of `Door` and `Gate.pass` may park (Gate.pass → `waitUntil`)
+  --> locks.dovy:72:9
+   |
+72 |         g.pass()
+   |         ^^^^^^^^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result; or mark the method `@ParksLocked` if waiting under the lock is intended
+error: `Plain.nothing` holds no lock, so `@ParksLocked` says nothing
+  --> locks.dovy:86:9
+   |
+86 |     fun nothing() {}
+   |         ^^^^^^^
+   |
+help: only a method of a `shared class` with a `var` field holds its object's lock
+error: `Box.update` holds the lock of `Box` while it runs this lambda, and `sleep` may park
+  --> locks.dovy:93:9
+   |
+93 |         sleep(1ms)
+   |         ^^^^^^^^^^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result
+error: `locked` takes objects with a lock, and `Plain` has none
+  --> locks.dovy:96:12
+   |
+96 |     locked(Plain(), b) {}
+   |            ^^^^^^^
+   |
+help: only an instance of a `shared class` with a `var` field has a lock
+error: could not compile `locks`: 7 errors

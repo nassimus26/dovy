@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Extension functions and properties (chapter 3.8): `self` is the
+// receiver, whose visible members are in scope without `self.`; generic
+// receivers, nullable receivers, the most specific extension winning, and
+// the prelude's `also` and `run`.
+
+value Point(pub x: Int, pub y: Int)
+
+fun Point.sum(): Int = x + y
+get Point.isOrigin = x == 0 and y == 0
+fun Point.scaled(k: Int): Point = Point(x * k, y * k)
+// Other extensions of the receiver are in scope too.
+fun Point.twiceSum(): Int = scaled(2).sum()
+
+fun String.shout(): String = self + "!"
+get String.size = byteCount
+fun String?.orEmpty(): String = self ?? ""
+
+fun List<T>.second<T>(): T? = if count >= 2 { self[1] } else { null }
+fun List<Int>.total(): Int {
+    var t = 0
+    for v in self {
+        t += v
+    }
+    return t
+}
+
+// The most specific receiver wins.
+fun T.kind<T>(): String = "something"
+fun Int.kind(): String = "an Int"
+
+trait Shape {
+    fun area(): Int
+}
+
+class Square(side: Int) : Shape {
+    pub fun area(): Int = side * side
+}
+
+// A bounded receiver: applies to every type implementing `Shape`, and
+// only to those, so `kind`'s rule above is not disturbed.
+fun T.report<T: Shape>(): String = "area ${area()}"
+trait Named {
+    fun name(): String
+}
+
+value Tag(pub label: String) : Named {
+    pub fun name(): String = label
+}
+
+fun T.report<T: Named>(): String = "named ${name()}"
+
+class User(pub name: String)
+
+fun find(id: Int): User? = if id == 1 { User("ada") } else { null }
+
+fun main() {
+    let p = Point(2, 3)
+    print(p.sum())
+    print(p.isOrigin)
+    print(Point(0, 0).isOrigin)
+    print(p.twiceSum())
+
+    print("hi".shout())
+    print("hello".size)
+    let missing: String? = null
+    print("[${missing.orEmpty()}] [${"x".orEmpty()}]")
+
+    print([1, 2, 3].second() ?? -1)
+    print([7].second() ?? -1)
+    print([1, 2, 3, 4].total())
+
+    print(1.kind())
+    print("s".kind())
+    print(Square(3).report())
+    print(Tag("t").report())
+
+    let u = find(1)?.also { print("loaded ${it.name}") }
+    print(u?.run { "<${it.name}>" } ?? "guest")
+    print(find(2)?.run { "<${it.name}>" } ?? "guest")
+    print(20.also { print(it) }.run { it + 1 })
+    // A lambda inside an extension sees `self`'s members.
+    print(p.run { it.scaled(10) }.sum())
+}

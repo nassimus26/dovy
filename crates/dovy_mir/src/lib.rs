@@ -109,6 +109,8 @@ pub struct Program {
     pub functions: Vec<Function>,
     /// Constant bytes, such as the text of string literals.
     pub data: Vec<Vec<u8>>,
+    /// Each blob of `data`, to give the same bytes the same id.
+    data_ids: std::collections::HashMap<Vec<u8>, DataId>,
     pub layouts: Vec<Layout>,
     pub vtables: Vec<VTable>,
     pub type_infos: Vec<TypeInfo>,
@@ -143,6 +145,7 @@ impl Program {
             files: Vec::new(),
             functions: Vec::new(),
             data: Vec::new(),
+            data_ids: Default::default(),
             layouts: vec![s],
             vtables: Vec::new(),
             type_infos: Vec::new(),
@@ -161,11 +164,13 @@ impl Program {
     }
 
     pub fn add_data(&mut self, bytes: Vec<u8>) -> DataId {
-        if let Some(i) = self.data.iter().position(|d| *d == bytes) {
-            return DataId(i as u32);
+        if let Some(i) = self.data_ids.get(&bytes) {
+            return *i;
         }
+        let id = DataId(self.data.len() as u32);
+        self.data_ids.insert(bytes.clone(), id);
         self.data.push(bytes);
-        DataId(self.data.len() as u32 - 1)
+        id
     }
 
     pub fn size_of(&self, ty: MTy) -> u32 {
@@ -665,6 +670,10 @@ pub enum RuntimeFn {
     MonitorEnter,
     MonitorExit,
     MonitorWait,
+    /// `(a, b)`: take the locks of two instances in the order of their
+    /// addresses, or give them back in reverse (`locked(a, b)`, 11.6).
+    MonitorEnterPair,
+    MonitorExitPair,
     /// `(failure)`: raise a failure again; does not return.
     Rethrow,
     /// `(slot) -> failure`: the failure of a finished task, or null.
@@ -697,6 +706,10 @@ pub enum RuntimeFn {
     /// `first` unwinds, to `first` as suppressed; takes `second`'s
     /// reference.
     Suppress,
+    /// `()`: a preemption poll, at function entry and loop back-edges
+    /// (chapter 11.1). Backends read the runtime's flag inline and call
+    /// the slow path only when it is set; it may run other fibers.
+    Poll,
 }
 
 /// The bytes of a `shared class` instance's lock, before its fields.
@@ -743,6 +756,8 @@ impl RuntimeFn {
             RuntimeFn::MonitorEnter => "dovy_rt_monitor_enter",
             RuntimeFn::MonitorExit => "dovy_rt_monitor_exit",
             RuntimeFn::MonitorWait => "dovy_rt_monitor_wait",
+            RuntimeFn::MonitorEnterPair => "dovy_rt_monitor_enter_pair",
+            RuntimeFn::MonitorExitPair => "dovy_rt_monitor_exit_pair",
             RuntimeFn::Rethrow => "dovy_rt_rethrow",
             RuntimeFn::TaskFailure => "dovy_rt_task_failure",
             RuntimeFn::TaskDropFailure => "dovy_rt_task_drop_failure",
@@ -756,6 +771,7 @@ impl RuntimeFn {
             RuntimeFn::ReadLine => "dovy_rt_read_line",
             RuntimeFn::CloseFailed => "dovy_rt_close_failed",
             RuntimeFn::Suppress => "dovy_rt_suppress",
+            RuntimeFn::Poll => "dovy_rt_preempt_poll",
         }
     }
 
@@ -788,11 +804,12 @@ impl RuntimeFn {
             RuntimeFn::FiberWait | RuntimeFn::FiberJoin => (&[Ptr], None),
             RuntimeFn::Sleep => (&[I64], None),
             RuntimeFn::MonitorEnter | RuntimeFn::MonitorExit | RuntimeFn::MonitorWait => (&[Ptr], None),
+            RuntimeFn::MonitorEnterPair | RuntimeFn::MonitorExitPair => (&[Ptr, Ptr], None),
             RuntimeFn::Rethrow | RuntimeFn::TaskDropFailure | RuntimeFn::CloseFailed => (&[Ptr], None),
             RuntimeFn::Suppress => (&[Ptr, Ptr], None),
             RuntimeFn::TaskFailure => (&[Ptr], Some(Ptr)),
             RuntimeFn::FailureText => (&[Ptr, I32, Ptr], None),
-            RuntimeFn::CheckCancelled => (&[], None),
+            RuntimeFn::CheckCancelled | RuntimeFn::Poll => (&[], None),
             RuntimeFn::TaskCancel => (&[Ptr, Ptr], None),
             RuntimeFn::TimeoutArm => (&[I64], Some(I64)),
             RuntimeFn::TimeoutDisarm => (&[I64], None),

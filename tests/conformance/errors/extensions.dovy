@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Extensions (chapter 3.8): a member always wins, private members stay
+// private, and a call must be able to choose one extension.
+
+class Account(pub owner: String, secret: Int) {
+    pub fun describe(): String = owner
+}
+
+// Shadowed by the member: never callable.
+fun Account.describe(): String = "account"
+
+// An extension cannot read a private member.
+fun Account.leak(): Int = secret
+
+fun Int.twice(): Int = self * 2
+fun Int.twice(): Int = self + self
+
+fun Int.label(): String = "int"
+get Int.label = "property"
+
+fun T.tag<T>(): String = "any"
+
+// The same extension, up to the name of its type parameter.
+fun A.pick<A>(): Int = 1
+fun B.pick<B>(): Int = 2
+
+trait Shape {
+    fun area(): Int
+}
+
+trait Named {
+    fun name(): String
+}
+
+class Both : Shape, Named {
+    pub fun area(): Int = 1
+    pub fun name(): String = "both"
+}
+
+// Equally specific for a `Both`: a call cannot choose.
+fun T.show<T: Shape>(): String = "shape"
+fun T.show<T: Named>(): String = "named"
+
+// Applies only to types implementing `Shape`.
+fun T.need<T: Shape>(): Int = area()
+
+fun main() {
+    let a = Account("ada", 1)
+    print(a.leak())
+    print(3.label)
+    print(3.tag)
+    print(true.pick())
+    print(Both().show())
+    print(1.need())
+}

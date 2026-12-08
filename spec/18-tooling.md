@@ -28,6 +28,7 @@ One tool for everything is **Locked**. The details are **Locked** as well.
 | `dovy tree` / `why` | Show the dependency graph |
 | `dovy fetch` / `vendor` | Download locked dependencies; copy them into `vendor/` for offline builds |
 | `dovy audit` | Check dependencies against known vulnerabilities |
+| `dovy licences` | Print the licence notices a distributed build must include (Dovy's and every linked dependency's); `--check` against the project's allowed licences ([26.7](26-evolution.md#267-licence)) |
 | `dovy release` | Check the public API and create the version tag; publishing to a registry is added when one exists |
 | `dovy migrate` | Translate a Java, Python, PHP or Rust project; [chapter 16](16-migration.md) |
 | `dovy bind` | Generate bindings for a C, C++ or Rust library; [chapter 15](15-interop.md) |
@@ -36,7 +37,7 @@ One tool for everything is **Locked**. The details are **Locked** as well.
 | `dovy clean` | Remove build output |
 | `dovy explain E0412` | Explain an error code with an example |
 
-The tool is one static binary with no dependencies. It contains the compiler, both backends, the formatter, the test runner, the language server and the package manager.
+The tool is one static binary with no dependencies. It contains the compiler, the Cranelift and LLVM backends, the formatter, the test runner, the language server and the package manager. The MLIR backend for tensors and GPU kernels is a toolchain component, fetched and checked against its signature the first time a project imports `tensor` or `gpu`, and pinned to the compiler's version ([21.8](21-implementation.md#what-is-given-up)).
 
 ## 18.2 Diagnostics
 

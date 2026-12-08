@@ -114,6 +114,7 @@ What the compiler checks:
 - `Channel<T>` requires `T` to be shareable.
 - A top-level `let` and a `static let` must be shareable.
 - Generic code states the requirement as a bound: `fun broadcast<T: Share>(item: T)`.
+- What crosses machines must also be **transferable**, a stricter property derived the same way: data that means the same on another machine, never an object with identity or a lock ([29.3](29-distributed-execution.md#293-what-may-cross-machines)).
 
 The result: no data races in safe code, and no ownership annotations in ordinary code.
 
@@ -367,7 +368,23 @@ Three things can hold an OS thread: a long loop with no calls, a blocking system
 
 ## 11.12 Supervision
 
-`Supervisor` in the standard library restarts failed long-lived tasks according to a policy (always, with back-off, up to a limit), in the style of Erlang. It is a library built on `TaskScope`, not a language feature.
+`Supervisor` in the standard library restarts failed long-lived tasks according to a policy (always, with back-off, up to a limit), in the style of Erlang. It is a library built on `TaskScope`, not a language feature. A supervisor can also place work on other machines and restart it on a live node when its machine is lost ([29.6](29-distributed-execution.md#296-failure)).
+
+## 11.13 Across machines
+
+The model of this chapter extends to a cluster of machines running the same program ([chapter 29](29-distributed-execution.md)):
+
+| On one machine | Across machines |
+|---|---|
+| `async { }`, `parMap`, `race` | `node.run { }`, `parMap(on = ...)`, `race(on = ...)`, giving `Result<T, RemoteError>` |
+| `scope.spawn { }` | `scope.spawn(on = placement) { }`, owned by the same local scope and cancelled with it |
+| A `shared class` instance | `Remote<T>`: the object stays on its home machine, other machines send it calls |
+| `Channel<T>` | The same `Channel<T>`, with ends on two machines and backpressure across the network |
+| Shareable (`Share`) | Transferable (`Transfer`) |
+| Object locks, proved free of parking and lock-order cycles | Unchanged and local: a remote call parks, so the parking proof already forbids one under a lock |
+| `Supervisor` | `Supervisor(on = placement)` |
+
+Code written for fibers moves to a cluster by choosing where work runs and handling the extra failure the types show; nothing else about it changes.
 
 ---
 

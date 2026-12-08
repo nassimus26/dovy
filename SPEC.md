@@ -41,6 +41,7 @@ An early compiler implements a first subset of the language; most examples in th
 | 12 | [Modules, packages and projects](spec/12-modules-and-packages.md) | Packages, imports, `dovy.toml`, dependencies from GitHub and Git tags, lock file, vendoring, C, C++, Python, Java, Rust and npm dependencies from their own ecosystems, features, editions, profiles |
 | 13 | [Annotations and compile-time code](spec/13-annotations-and-comptime.md) | Annotations, `const`, compile-time reflection, `@Derive` |
 | 14 | [Numerics, mathematics and AI](spec/14-numerics-and-ai.md) | Operator overloading, slicing, numeric types, SIMD, NumPy and PyTorch, tensors, GPU kernels, automatic differentiation |
+| 29 | [Distributed execution](spec/29-distributed-execution.md) | One program over many machines: nodes and clusters, remote tasks, objects and channels, what may cross machines, failure as `Result`, supervision, rolling upgrades, consensus, distributed pipelines and training, simulated clusters in tests |
 
 ### The ecosystem
 
@@ -59,7 +60,7 @@ An early compiler implements a first subset of the language; most examples in th
 
 | # | Chapter | Covers |
 |---|---|---|
-| 21 | [Implementation architecture](spec/21-implementation.md) | Compiler pipeline, crates, representation, runtime |
+| 21 | [Implementation architecture](spec/21-implementation.md) | Compiler pipeline, crates, representation, runtime, the three backends (Cranelift, LLVM, MLIR) and their shared interface |
 | 22 | [Grammar](spec/22-grammar.md) | EBNF summary and disambiguation rules |
 | 23 | [Targets and execution model](spec/23-targets-and-execution.md) | Ahead-of-time native code with no virtual machine, native platforms, cross-compilation, WebAssembly |
 | 25 | [Semantic rules and conformance](spec/25-semantics.md) | Name resolution, subtyping, inference, evaluation and initialization order, concurrent memory model, undefined behaviour in `unsafe`, C layout, floating point, the conformance suite |
@@ -125,6 +126,7 @@ Reference counting, bounds checks and overflow checks would cost speed if they r
 | Tooling | Go, Cargo | One `dovy` command, one static binary |
 | Ergonomics | Kotlin, Swift | Interpolation, named and default arguments, lambdas with `it` |
 | Fault tolerance | Erlang | Supervisors, as a library |
+| Distribution | Erlang, Orleans, Ray, Spark, FoundationDB | Remote tasks, objects and channels with checked transfer, failure in the type, structured concurrency across machines, deterministic cluster simulation |
 | Accelerators and gradients | Julia, Swift, CUDA | Portable `Simd`, `@Kernel` for every GPU vendor, `@Differentiable` as a compiler transform |
 
 ## Out of scope for 1.0

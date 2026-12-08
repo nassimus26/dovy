@@ -1,0 +1,58 @@
+error: `Account` already has a member `describe`, so this extension would never be called
+  --> extensions.dovy:12:13
+   |
+12 | fun Account.describe(): String = "account"
+   |             ^^^^^^^^
+   |
+help: a member always wins over an extension; give the extension another name
+error: `secret` is private to `Account`
+  --> extensions.dovy:15:27
+   |
+15 | fun Account.leak(): Int = secret
+   |                           ^^^^^^
+   |
+help: mark it `pub` or `internal` to use it outside `Account`
+error: `Int.twice` is declared twice in this package
+  --> extensions.dovy:18:9
+   |
+18 | fun Int.twice(): Int = self + self
+   |         ^^^^^
+error: `Int.label` is declared twice in this package
+  --> extensions.dovy:21:9
+   |
+21 | get Int.label = "property"
+   |         ^^^^^
+error: `B.pick` is declared twice in this package
+  --> extensions.dovy:27:7
+   |
+27 | fun B.pick<B>(): Int = 2
+   |       ^^^^
+error: `label` is a function
+  --> extensions.dovy:52:13
+   |
+52 |     print(3.label)
+   |             ^^^^^
+   |
+help: call it: `label(...)`
+error: `tag` is a function
+  --> extensions.dovy:53:13
+   |
+53 |     print(3.tag)
+   |             ^^^
+   |
+help: call it: `tag(...)`
+error: more than one extension `show` applies to a `Both`: `T.show` where `T: Shape`, `T.show` where `T: Named`
+  --> extensions.dovy:55:18
+   |
+55 |     print(Both().show())
+   |                  ^^^^
+   |
+help: remove or rename one of them
+error: no extension `need` applies to an `Int`
+  --> extensions.dovy:56:13
+   |
+56 |     print(1.need())
+   |             ^^^^
+   |
+help: the extensions of that name: `T.need` where `T: Shape`
+error: could not compile `extensions`: 9 errors
