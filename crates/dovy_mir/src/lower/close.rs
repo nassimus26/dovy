@@ -34,13 +34,56 @@ impl Lower<'_> {
         let shown = self.show(ty);
         let plain: String = shown.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
         let method = self.close_method(ty).expect("a `Closeable` class");
-        let targs = self.tys.adt_of(ty).map(|(_, a)| a.to_vec()).unwrap_or_default();
+        let (method, targs) = self.instance_for(method, ty);
         let callee = self.func_id(method, targs);
         let loc = self.loc(self.hir.func(method).span);
         let me = Operand::Copy(Place::local(LocalId(0), MTy::Ptr));
         let exn = Operand::Copy(Place::local(LocalId(1), MTy::Ptr));
         let call = Stmt::Call { dest: None, callee: Callee::Func(callee), args: vec![me] };
         let report = Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::CloseFailed), args: vec![exn] };
+        // In a class line the flag is tested here, as at any call.
+        let mut first = Vec::new();
+        if self.in_line(ty)
+            && let Some(off) = self.closed_flag(ty)
+        {
+            let flag = Place { base: Base::Deref(LocalId(0)), offset: OBJECT_HEADER + off, ty: MTy::I8 };
+            first.push(Block {
+                stmts: Vec::new(),
+                term: Terminator::Branch { cond: Operand::Copy(flag), then: BlockId(3), els: BlockId(1) },
+                term_loc: loc,
+                unwind: None,
+            });
+        }
+        let base = first.len() as u32;
+        let flag_set = (base > 0).then(|| {
+            let off = self.closed_flag(ty).unwrap();
+            let flag = Place { base: Base::Deref(LocalId(0)), offset: OBJECT_HEADER + off, ty: MTy::I8 };
+            Statement {
+                kind: Stmt::Assign(flag, Rvalue::Use(Operand::Const(crate::Const::Int(1, MTy::I8)))),
+                loc,
+                unwind: None,
+            }
+        });
+        let mut blocks = first;
+        blocks.push(Block {
+            stmts: flag_set
+                .into_iter()
+                .chain([Statement { kind: call, loc, unwind: Some(BlockId(base + 1)) }])
+                .collect(),
+            term: Terminator::Return,
+            term_loc: loc,
+            unwind: None,
+        });
+        blocks.push(Block {
+            stmts: vec![Statement { kind: report, loc, unwind: None }],
+            term: Terminator::Return,
+            term_loc: loc,
+            unwind: None,
+        });
+        if base > 0 {
+            // Closed already: nothing to do.
+            blocks.push(Block { stmts: Vec::new(), term: Terminator::Return, term_loc: loc, unwind: None });
+        }
         Function {
             name: format!("close {shown}"),
             symbol: mangle(package, &format!("close$${}$${plain}", id.0)),
@@ -48,20 +91,7 @@ impl Lower<'_> {
             params: vec![LocalId(0)],
             ret: None,
             ret_local: None,
-            blocks: vec![
-                Block {
-                    stmts: vec![Statement { kind: call, loc, unwind: Some(BlockId(1)) }],
-                    term: Terminator::Return,
-                    term_loc: loc,
-                    unwind: None,
-                },
-                Block {
-                    stmts: vec![Statement { kind: report, loc, unwind: None }],
-                    term: Terminator::Return,
-                    term_loc: loc,
-                    unwind: None,
-                },
-            ],
+            blocks,
             loc,
             vars: Vec::new(),
             abi: Abi::C,
@@ -79,7 +109,7 @@ impl FnLower<'_, '_> {
     pub(super) fn close_once(&mut self) {
         let Some(i) = self.body.locals.iter().position(|l| l.is_self) else { return };
         let self_ty = self.local_tys[i];
-        if self.l.close_method(self_ty) != Some(self.owner) {
+        if self.l.close_method(self_ty) != Some(self.owner) || self.l.in_line(self_ty) {
             return;
         }
         let (Some(me), Some(off)) = (self.locals[i], self.l.closed_flag(self_ty)) else { return };

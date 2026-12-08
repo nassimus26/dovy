@@ -1,0 +1,25 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// C's variable arguments that are refused (chapter 15.2).
+
+@Foreign("printf")
+unsafe fun show(format: c.Str, args: c.Arg...): c.Int
+
+@Foreign("printf")
+unsafe fun early(args: c.Arg..., format: c.Str): c.Int
+
+fun notForeign(args: c.Arg...) {}
+
+fun wrongPlace(x: c.Arg) {}
+
+@Layout(C)
+value Pair(a: i32, b: i32)
+
+fun main() {
+    unsafe {
+        show("%s".toC(), "text")
+        show("%d".toC(), Pair(1, 2))
+        show("%d".toC(), [1, 2])
+    }
+}

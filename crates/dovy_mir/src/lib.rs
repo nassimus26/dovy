@@ -66,7 +66,23 @@ pub struct TypeInfo {
     /// For a `Closeable` class: calls its `close()`, which the runtime runs
     /// before `drop` when the last reference goes (chapter 10.12).
     pub close: Option<FuncId>,
+    /// For a class in a hierarchy: the method table, after the words the
+    /// runtime reads; a call to a member a subclass replaces loads its
+    /// entry (chapter 5.6).
+    pub methods: Vec<TableEntry>,
 }
+
+/// An entry of a class's method table: a function, or the class's method
+/// table for a trait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableEntry {
+    Func(FuncId),
+    VTable(VTableId),
+}
+
+/// The words of a type's information before its method table: drop,
+/// trace, flags and close.
+pub const TYPE_INFO_WORDS: u32 = 4;
 
 /// The words before the first method in a method table: the type's
 /// number and the data's offset in its block.
@@ -121,7 +137,67 @@ pub struct Program {
     pub entry: Option<FuncId>,
     /// 8 on 64-bit targets, 4 on WebAssembly.
     pub ptr_bytes: u32,
+    /// The C functions the program calls (chapter 15.2).
+    pub foreigns: Vec<Foreign>,
+    /// The `@Layout(C)` values that cross to C by value: each scalar in
+    /// them, nested ones flattened, by its offset. A backend passes them as
+    /// the platform's C convention says (chapter 25.8).
+    pub c_structs: std::collections::HashMap<LayoutId, Vec<(u32, MTy)>>,
+    /// The `@Layout(C)` enums that cross to C: C sees their tag, an
+    /// integer of this type, signed or not.
+    pub c_enums: std::collections::HashMap<LayoutId, (MTy, bool)>,
+    /// The functions of the C convention that C calls by their symbol:
+    /// `@Export` (chapter 15.2). The linker keeps them.
+    pub exports: Vec<Export>,
+    /// The C declaration of each of `exports`, for a library's header.
+    pub prototypes: Vec<CPrototype>,
+    /// The structs they use, each after the structs its fields use.
+    pub c_struct_decls: Vec<CStructDecl>,
 }
+
+/// A function C calls by its symbol, and how a narrow integer result is
+/// extended: `Some(true)` as signed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Export {
+    pub func: FuncId,
+    pub ret_signed: Option<bool>,
+}
+
+/// A `@Layout(C)` value an `@Export` function takes or gives, as a C
+/// header declares it: its name, the file that declares it (a binding of
+/// `import c`, or Dovy code), and each field's C type and name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CStructDecl {
+    pub name: String,
+    pub file: u32,
+    pub fields: Vec<(String, String)>,
+    /// For a `@Layout(C)` enum: its integer type, as C spells it, and its
+    /// variants' names and values. It has no fields.
+    pub values: Option<(String, Vec<(String, i64)>)>,
+}
+
+/// An `@Export` function as a C header declares it, without its symbol:
+/// the result type and each parameter's type and name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CPrototype {
+    pub ret: String,
+    pub params: Vec<(String, String)>,
+}
+
+/// A C function: its symbol, and its parameters and result, each with
+/// whether a narrow integer is extended as signed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Foreign {
+    pub symbol: String,
+    pub params: Vec<(MTy, bool)>,
+    pub ret: Option<(MTy, bool)>,
+    /// For one call of a C variadic function: how many of `params` C
+    /// declares; the others are its `...`, promoted as C promotes them.
+    pub variadic: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ForeignId(pub u32);
 
 impl Program {
     pub fn new(ptr_bytes: u32) -> Program {
@@ -144,6 +220,11 @@ impl Program {
         Program {
             files: Vec::new(),
             functions: Vec::new(),
+            exports: Vec::new(),
+            prototypes: Vec::new(),
+            c_struct_decls: Vec::new(),
+            c_structs: Default::default(),
+            c_enums: Default::default(),
             data: Vec::new(),
             data_ids: Default::default(),
             layouts: vec![s],
@@ -152,6 +233,7 @@ impl Program {
             tags: Vec::new(),
             entry: None,
             ptr_bytes,
+            foreigns: Vec::new(),
         }
     }
 
@@ -303,6 +385,8 @@ pub struct TagNames {
     pub name: String,
     pub bytes: u8,
     pub variants: Vec<String>,
+    /// The tag of each variant: its index, or a C enum's value.
+    pub values: Vec<i64>,
 }
 
 /// A variable of the source, for the debugger.
@@ -474,6 +558,8 @@ pub enum Const {
     VTable(VTableId),
     /// The address of a function.
     FuncAddr(FuncId),
+    /// The address of a C function (chapter 15.2).
+    ForeignAddr(ForeignId),
     /// The address of a type's information, for a block header.
     TypeInfo(TypeInfoId),
 }
@@ -579,6 +665,22 @@ pub enum Callee {
     /// The function whose address is in the place: its parameters are the
     /// types of the arguments, its result the type of the destination.
     Indirect(Place),
+    /// A C function, called with the platform's C convention. Only the
+    /// thunk of a C call does this, on the carrier's stack (chapter 15.8).
+    Foreign(ForeignId),
+    /// A C function whose address is in the place, with the signature of
+    /// the foreign entry: the thunk of a call through a C function pointer.
+    ForeignPtr(ForeignId, Place),
+}
+
+impl Callee {
+    /// The place holding the address called, if any.
+    pub fn place(&self) -> Option<&Place> {
+        match self {
+            Callee::Indirect(p) | Callee::ForeignPtr(_, p) => Some(p),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -617,6 +719,33 @@ pub enum RuntimeFn {
     FmtI64,
     /// `(out: *String, v: u64)`
     FmtU64,
+    /// `(out: *String, v: u64)`: hexadecimal, for an object's identity.
+    FmtHex,
+    /// `(thunk: fn(*u8), data: *u8)`: run the thunk of a C call on the
+    /// carrier's stack (chapter 15.8).
+    FfiCall,
+    /// `(text: *String) -> *u8`: a copy ending in a zero byte, freed by
+    /// `CRelease`.
+    ToC,
+    /// `(out: *String, p: *u8)`: a copy of a C string.
+    FromC,
+    /// `() -> i64`: where the fiber's C strings are now.
+    CMark,
+    /// `(mark: i64)`: free the C strings made since the mark.
+    CRelease,
+    /// `() -> I8`: C calls a Dovy function. 1 on a thread of Dovy's: it
+    /// runs as the fiber that called C, which stays on its carrier until
+    /// the function returns (15.8). 0 on another thread: run it with
+    /// `RunForeign`.
+    CallbackEnter,
+    /// `(entry: fn(*u8), slots: *u8)`: run the entry on a temporary fiber
+    /// while this thread, which Dovy did not start, waits.
+    RunForeign,
+    /// `()`: the Dovy function C called returns.
+    CallbackLeave,
+    /// `(failure: *u8)`: the Dovy function C called failed; the failure
+    /// cannot unwind through C, so it ends the program. Does not return.
+    CallbackFailed,
     /// `(out: *String, v: f64)`
     FmtF64,
     /// `(out: *String, v: f32)`
@@ -726,6 +855,16 @@ impl RuntimeFn {
             RuntimeFn::Concat => "dovy_rt_concat",
             RuntimeFn::FmtI64 => "dovy_rt_fmt_i64",
             RuntimeFn::FmtU64 => "dovy_rt_fmt_u64",
+            RuntimeFn::FmtHex => "dovy_rt_fmt_hex",
+            RuntimeFn::FfiCall => "dovy_rt_ffi_call",
+            RuntimeFn::ToC => "dovy_rt_to_c",
+            RuntimeFn::FromC => "dovy_rt_from_c",
+            RuntimeFn::CMark => "dovy_rt_c_mark",
+            RuntimeFn::CRelease => "dovy_rt_c_release",
+            RuntimeFn::CallbackEnter => "dovy_rt_callback_enter",
+            RuntimeFn::RunForeign => "dovy_rt_run_foreign",
+            RuntimeFn::CallbackLeave => "dovy_rt_callback_leave",
+            RuntimeFn::CallbackFailed => "dovy_rt_callback_failed",
             RuntimeFn::FmtF64 => "dovy_rt_fmt_f64",
             RuntimeFn::FmtF32 => "dovy_rt_fmt_f32",
             RuntimeFn::FmtBool => "dovy_rt_fmt_bool",
@@ -781,7 +920,15 @@ impl RuntimeFn {
         match self {
             RuntimeFn::Print => (&[Ptr], None),
             RuntimeFn::Concat => (&[Ptr, Ptr, Ptr], None),
-            RuntimeFn::FmtI64 | RuntimeFn::FmtU64 => (&[Ptr, I64], None),
+            RuntimeFn::FmtI64 | RuntimeFn::FmtU64 | RuntimeFn::FmtHex => (&[Ptr, I64], None),
+            RuntimeFn::FfiCall | RuntimeFn::FromC => (&[Ptr, Ptr], None),
+            RuntimeFn::ToC => (&[Ptr], Some(Ptr)),
+            RuntimeFn::CMark => (&[], Some(I64)),
+            RuntimeFn::CRelease => (&[I64], None),
+            RuntimeFn::CallbackEnter => (&[], Some(I8)),
+            RuntimeFn::CallbackLeave => (&[], None),
+            RuntimeFn::RunForeign => (&[Ptr, Ptr], None),
+            RuntimeFn::CallbackFailed => (&[Ptr], None),
             RuntimeFn::FmtF64 => (&[Ptr, F64], None),
             RuntimeFn::FmtF32 => (&[Ptr, F32], None),
             RuntimeFn::FmtBool => (&[Ptr, I8], None),
@@ -876,6 +1023,7 @@ impl fmt::Display for Operand {
             Operand::Const(Const::DataAt(d, o)) => write!(f, "&d{}+{o}", d.0),
             Operand::Const(Const::VTable(v)) => write!(f, "&vtable{}", v.0),
             Operand::Const(Const::FuncAddr(id)) => write!(f, "&f{}", id.0),
+            Operand::Const(Const::ForeignAddr(id)) => write!(f, "&c{}", id.0),
             Operand::Const(Const::TypeInfo(id)) => write!(f, "&typeinfo{}", id.0),
         }
     }
@@ -929,6 +1077,8 @@ impl fmt::Display for Program {
                                 Callee::Func(id) => format!("f{}", id.0),
                                 Callee::Runtime(rt) => rt.symbol().to_string(),
                                 Callee::Indirect(p) => format!("*{p}"),
+                                Callee::Foreign(id) => format!("c f{}", id.0),
+                                Callee::ForeignPtr(id, p) => format!("c *{p} as f{}", id.0),
                             };
                             let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
                             match dest {

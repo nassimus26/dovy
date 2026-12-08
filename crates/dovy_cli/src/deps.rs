@@ -190,8 +190,24 @@ pub fn remove(name: &str, offline: bool) -> Result<(), String> {
 /// `dovy update [names]`.
 pub fn update(names: &[String], offline: bool) -> Result<(), String> {
     let root = root()?;
-    let before = std::fs::read_to_string(root.join("dovy.lock")).ok().map(|t| dovy_pkg::lock::parse(&t)).transpose()?;
-    let g = project::graph(&root, &DepOptions { offline, update: Some(names.to_vec()), dev: false })?;
+    let text = std::fs::read_to_string(root.join("dovy.lock")).ok();
+    let before = text.as_deref().map(dovy_pkg::lock::parse).transpose()?;
+    let foreign_before = text.as_deref().map(dovy_pkg::lock::parse_foreign).transpose()?.unwrap_or_default();
+    let opts = DepOptions { offline, update: Some(names.to_vec()), dev: false };
+    let g = project::graph(&root, &opts)?;
+    // The C libraries `dovy` builds move too.
+    project::c_libraries(&root, &g, crate::targets::host_triple(), &opts)?;
+    let after = std::fs::read_to_string(root.join("dovy.lock")).unwrap_or_default();
+    for f in dovy_pkg::lock::parse_foreign(&after)? {
+        let label = |x: &dovy_pkg::lock::Foreign| {
+            x.tag.clone().or(x.commit.as_ref().map(|c| c[..12.min(c.len())].to_string())).unwrap_or_default()
+        };
+        match foreign_before.iter().find(|o| o.name == f.name && o.source == f.source) {
+            Some(o) if o.commit != f.commit => eprintln!("Updated C library {} {} -> {}", f.name, label(o), label(&f)),
+            None => eprintln!("Added C library {} {}", f.name, label(&f)),
+            _ => {}
+        }
+    }
     for p in &g.packages[1..] {
         let Some(l) = &p.locked else { continue };
         let old = before.as_ref().and_then(|b| b.iter().find(|x| x.source == l.source && x.name == l.name));

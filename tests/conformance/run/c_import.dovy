@@ -1,0 +1,39 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `import c` (chapter 15.2): clang reads the headers, and their functions,
+// enum constants, simple macros and the structs they point to become a
+// package of bindings.
+
+import c "c_import.h" as local
+import c "stdio.h"
+import c "ctype.h"
+import c "string.h"
+
+fun main() {
+    // Macros that are plain literals, with their C types.
+    print(local.GREETING)
+    print(local.ANSWER + 1)
+    print(local.MASK)
+    print(local.RATIO * 2.0)
+    print(local.NEGATIVE)
+    // Enum constants count on from the last value given.
+    print("${local.SHADE_LIGHT} ${local.SHADE_DARK} ${local.SHADE_DARKER}")
+
+    unsafe {
+        print(local.strlen("four".toC()))
+        print(local.abs(-12))
+        let p = local.calloc(4, 8)
+        print(p != null)
+        local.free(p)
+
+        // `FILE` is a struct that C only points to.
+        let file: Ptr<stdio.FILE>? = stdio.fopen("c_import.h".toC(), "r".toC())
+        if file != null {
+            stdio.fgetc(file)
+            print(ctype.toupper(stdio.fgetc(file)))
+            stdio.fclose(file)
+        }
+        print(string.strcmp("a".toC(), "b".toC()) < 0)
+    }
+}

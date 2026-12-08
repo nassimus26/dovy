@@ -1,0 +1,10 @@
+{"id":1,"name":"Ada","address":{"city":"Paris","zip":75001}}
+42
+"a""a"
+Vault: label: String
+Vault: label: String code: Int
+Box: item: String count: Int
+Box kind=Value show=true ord=false arg=f64
+Int? kind=Nullable show=true ord=false inner=Int
+Vault kind=Class show=true ord=false
+7

@@ -124,6 +124,7 @@ Rules that hold for the whole family:
 | `Atomic<T>` for a class reference or any immutable value | `load`, `store`, `swap`, `compareAndSet` (by identity for classes, by `Eq` for values), `update { }` | `load`: wait-free; the rest lock-free. A value wider than one machine word is published as a reference to an immutable copy |
 | `AtomicArray<T>` | The operations of `Atomic<T>` on each element | As `Atomic<T>` |
 | `Counter` | `add`, `increment`, `sum`, `reset` | `add`: wait-free, on a stripe per core; `sum`: O(number of cores) |
+| `SeqLock<T>` for a `value` type of fixed size | `read` (a copy), `write`, `update { }` | `read`: lock-free, never writes to shared memory; it copies the value and retries if a writer was active, so a torn copy is never returned. Writers take turns on one lock. For small, read-mostly state such as index page headers and routing tables |
 
 `update { old -> new }` retries its function until its compare-and-swap succeeds, so the function must have no effects other than its result. Every operation is sequentially consistent by default. `load(order = Acquire)`, `store(v, order = Release)`, `Relaxed` and `AcqRel` are available where profiling shows that the default costs too much; the compiler checks that the order is valid for the operation.
 

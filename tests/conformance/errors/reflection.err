@@ -1,0 +1,85 @@
+error: `T.fields` exists only while the program is compiled, so it has no value at run time
+ --> reflection.dovy:9:18
+  |
+9 |     let fields = T.fields
+  |                  ^^^^^^^^
+  |
+help: use what it tells, such as `.name`, or go over it with `comptime for`
+error: `+` cannot combine `Int` and `String`
+  --> reflection.dovy:12:13
+   |
+12 |         n = n + x.get(f)
+   |             ^^^^^^^^^^^^
+   |
+help: `+` needs two operands of the same type
+error: a type has no `size` at compile time (here `Int`)
+  --> reflection.dovy:17:31
+   |
+17 | fun unknown<T>(x: T): Int = T.size
+   |                               ^^^^
+   |
+help: a type gives `name`, `qualifiedName`, `kind`, `fields`, `typeArgs` and `inner`
+error: `inferred` reflects on its types, so its result type must be written
+  --> reflection.dovy:19:5
+   |
+19 | fun inferred<T>(x: T) = T.name
+   |     ^^^^^^^^
+   |
+help: write it after the parameters: `fun inferred<...>(...): Type = ...`
+error: `n` is a variable of the running program, which a `comptime` block cannot read
+  --> reflection.dovy:23:17
+   |
+23 |     comptime if n > 0 { return 1 }
+   |                 ^
+   |
+help: a `comptime` block runs in the compiler: it sees constants and functions, and its own variables
+error: `break` or `continue` in `comptime for` is not compiled yet
+  --> reflection.dovy:29:38
+   |
+29 |         comptime for f in T.fields { break }
+   |                                      ^^^^^
+   |
+help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
+error: `comptime for` goes over what reflection lists
+  --> reflection.dovy:34:23
+   |
+34 |     comptime for x in xs { }
+   |                       ^^
+   |
+help: use `T.fields` or `T.typeArgs` of a type parameter; a list known only at run time needs a plain `for`
+error: `leak` does not compile for `Secret`
+  --> reflection.dovy:38:5
+   |
+38 |     leak(Secret("a", 1))
+   |     ^^^^^^^^^^^^^^^^^^^^
+   |
+help: its body, expanded for these types, has the errors reported with it
+error: `unknown` does not compile for `Int`
+  --> reflection.dovy:39:5
+   |
+39 |     unknown(2)
+   |     ^^^^^^^^^^
+   |
+help: its body, expanded for these types, has the errors reported with it
+error: `runtimeCondition` does not compile for `Int`
+  --> reflection.dovy:40:5
+   |
+40 |     runtimeCondition(1)
+   |     ^^^^^^^^^^^^^^^^^^^
+   |
+help: its body, expanded for these types, has the errors reported with it
+error: `jump` does not compile for `Secret`
+  --> reflection.dovy:41:5
+   |
+41 |     jump(Secret("a", 1))
+   |     ^^^^^^^^^^^^^^^^^^^^
+   |
+help: its body, expanded for these types, has the errors reported with it
+error: `overList` does not compile for `Int`
+  --> reflection.dovy:42:5
+   |
+42 |     overList([1])
+   |     ^^^^^^^^^^^^^
+   |
+help: its body, expanded for these types, has the errors reported with it
+error: could not compile `reflection`: 12 errors

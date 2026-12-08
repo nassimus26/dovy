@@ -186,3 +186,48 @@ pub fn resolve_prefix(url: &str, prefix: &str, cache: &Path) -> Result<String, S
         id.object().and_then(|o| o.peel_to_commit()).map_err(|e| err(&format!("{prefix} is not a commit"))(&e))?;
     Ok(commit.id.to_string())
 }
+
+/// Write the files of `commit` into `dest`, writable, with their
+/// executable bits and symbolic links, as a build needs them (chapter
+/// 12.11). Submodules are not fetched.
+pub fn checkout(url: &str, commit: &str, cache: &Path, dest: &Path) -> Result<(), String> {
+    let repo = cache_repo(url, cache)?;
+    let tree = commit_tree(&repo, commit)?;
+    write_tree(&repo, tree, dest)
+}
+
+fn write_tree(repo: &gix::Repository, tree: gix::Tree<'_>, at: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(at).map_err(|e| err(&format!("cannot create {}", at.display()))(&e))?;
+    for entry in tree.iter() {
+        let entry = entry.map_err(|e| err("cannot read the tree")(&e))?;
+        let path = at.join(entry.filename().to_string());
+        let mode = entry.mode();
+        if mode.is_commit() {
+            continue;
+        }
+        let obj = repo.find_object(entry.oid()).map_err(|e| err("cannot read an object")(&e))?;
+        let write_err = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
+        if mode.is_tree() {
+            write_tree(repo, obj.into_tree(), &path)?;
+        } else if mode.is_link() {
+            let target = String::from_utf8_lossy(&obj.data).to_string();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&target, &path).map_err(write_err)?;
+            #[cfg(not(unix))]
+            {
+                let from = path.parent().unwrap_or(at).join(&target);
+                if std::fs::copy(&from, &path).is_err() {
+                    std::fs::write(&path, target.as_bytes()).map_err(write_err)?;
+                }
+            }
+        } else {
+            std::fs::write(&path, &obj.data).map_err(write_err)?;
+            #[cfg(unix)]
+            if mode.is_executable() {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).map_err(write_err)?;
+            }
+        }
+    }
+    Ok(())
+}

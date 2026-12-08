@@ -1,0 +1,57 @@
+error: the parameter `s` is a `String`, which C cannot pass
+  --> c_callbacks.dovy:12:5
+   |
+12 | fun shout(s: String): String = s
+   |     ^^^^^
+   |
+help: C sees numbers, `Bool`, `Char`, `Ptr<T>`, `c.Str`, their nullable pointer forms and `@Layout(C)` values; pass text as `c.Str` and other data through `Ptr`
+error: the result is a `String`, which cannot cross to C
+  --> c_callbacks.dovy:12:5
+   |
+12 | fun shout(s: String): String = s
+   |     ^^^^^
+   |
+help: C sees numbers, `Bool`, `Char`, `Ptr<T>`, `c.Str`, their nullable pointer forms and `@Layout(C)` values; pass text as `c.Str` and other data through `Ptr`
+error: the annotation of a function type is `@Convention(C)`
+  --> c_callbacks.dovy:14:14
+   |
+14 | fun swift(f: @Convention(Swift) (c.Int) -> c.Int) {}
+   |              ^^^^^^^^^^^^^^^^^^
+   |
+help: it makes the type a C function pointer (chapter 15.2)
+error: a C function cannot take or give a `String`
+  --> c_callbacks.dovy:16:13
+   |
+16 | fun text(f: @Convention(C) (String) -> c.Int) {}
+   |             ^^^^^^^^^^^^^^
+   |
+help: C sees numbers, `Bool`, `Char`, `Ptr<T>`, `c.Str`, their nullable pointer forms and `@Layout(C)` values; pass text as `c.Str` and other data through `Ptr`
+error: `wrongTypes` is a `(Int) -> Int`, but C calls a `(i32) -> i32` here
+  --> c_callbacks.dovy:19:46
+   |
+19 |     let f: @Convention(C) (c.Int) -> c.Int = wrongTypes
+   |                                              ^^^^^^^^^^
+   |
+help: a C callback has exactly the parameter and result types C calls it with
+error: `generic` cannot be called by C
+  --> c_callbacks.dovy:20:46
+   |
+20 |     let g: @Convention(C) (c.Int) -> c.Int = generic
+   |                                              ^^^^^^^
+   |
+help: C calls a top-level function without type parameters
+error: a C function pointer is called only inside `unsafe { ... }`
+  --> c_callbacks.dovy:23:5
+   |
+23 |     h()
+   |     ^^^
+   |
+help: the compiler cannot check what C does with memory; wrap the call in `unsafe`, once, in a safe function
+error: this C function pointer may be null
+  --> c_callbacks.dovy:25:14
+   |
+25 |     unsafe { maybe() }
+   |              ^^^^^
+   |
+help: check it first: `if f != null { ... }`
+error: could not compile `c_callbacks`: 8 errors

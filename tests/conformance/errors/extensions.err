@@ -41,11 +41,11 @@ error: `tag` is a function
    |             ^^^
    |
 help: call it: `tag(...)`
-error: more than one extension `show` applies to a `Both`: `T.show` where `T: Shape`, `T.show` where `T: Named`
+error: more than one extension `present` applies to a `Both`: `T.present` where `T: Shape`, `T.present` where `T: Named`
   --> extensions.dovy:55:18
    |
-55 |     print(Both().show())
-   |                  ^^^^
+55 |     print(Both().present())
+   |                  ^^^^^^^
    |
 help: remove or rename one of them
 error: no extension `need` applies to an `Int`

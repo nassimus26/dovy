@@ -1,0 +1,165 @@
+# First project: a sharded multi-model database
+
+[Back to the first projects](README.md)
+
+A distributed database that stores relational tables, documents, vectors and geospatial data in one engine, spread over many nodes. It is a design for a project that starts **once the compiler is ready** (see the [readiness gates](README.md#when-each-project-starts)); nothing here is built yet, and nothing here changes the order of the [roadmap](../../spec/roadmap.md). Its purpose today is to show which features of Dovy such a system needs, when each arrives, and which gaps in the specification it exposed (now filled).
+
+## 1. Why this project
+
+A database is the hardest honest test of a systems language: it needs predictable memory, fast I/O, SIMD, lock-free structures, a network protocol, a distributed runtime and years of correctness under failure. Each of those is a chapter of the specification:
+
+| What the database stresses | Where Dovy answers it |
+|---|---|
+| Memory without pauses, under a buffer cache of many gigabytes | Reference counting with moves and reuse, per-fiber cycle collection ([10](../../spec/10-memory.md)), `Arena` for query execution ([10.10](../../spec/10-memory.md#1010-allocation)) |
+| Tens of thousands of concurrent connections and queries | Fibers, the scheduler and `io_uring` ([11](../../spec/11-concurrency.md), [27.10](../../spec/27-performance.md#2710-web-and-io)) |
+| Latches and shard state without deadlocks | `shared class` with the compile-time lock proofs of [11.6](../../spec/11-concurrency.md#116-shared-class) |
+| Vectorized query execution and vector distances | Auto-vectorization and `Simd<T, N>` ([27.5](../../spec/27-performance.md#275-simd-portable-vectors-first-class-from-the-first-release)) |
+| Shards, replicas and distributed queries | The cluster runtime of [chapter 29](../../spec/29-distributed-execution.md): `Remote<T>`, channels with backpressure, leases, `Replicated` |
+| Correctness under crashes and partitions | Deterministic cluster simulation, `test.cluster` ([29.11](../../spec/29-distributed-execution.md#2911-observability-debugging-and-testing)) |
+
+If Dovy can carry this, it can carry any service. That is why the [overview](README.md) makes it the flagship.
+
+## 2. What the database is
+
+The target is a complete product, not a toy, built in milestones (section 6).
+
+- **Relational.** SQL with transactions at serializable isolation, secondary indexes, joins, aggregation and window functions. It speaks the **PostgreSQL wire protocol**, so existing drivers, tools and Dovy's own `sql` module ([17.2](../../spec/17-standard-library.md#172-modules)) connect unchanged.
+- **Documents and key-value.** JSON documents with indexes on paths, and a plain key-value API for the fastest path.
+- **Vectors.** Exact search by SIMD scan, approximate search with HNSW graphs and IVF with product quantization, distances in `f32`, `f16`, `bf16` and `i8`, and **filtered search** that combines a vector query with SQL predicates in one plan.
+- **Geospatial.** Points, lines and polygons (GeoJSON and WKB), indexed by hierarchical cell ids on a sphere (S2-style) stored in the same ordered key space, plus an R-tree for polygon containment; distance, containment, intersection and k-nearest queries in SQL.
+- **Distribution.** Data split into ranges, each range replicated by Raft on three or five nodes, ranges split, merged and moved by load, and transactions across ranges. Reads from followers when a stale bound is acceptable.
+- **Operations.** One static binary per node, no external coordinator, online schema changes, rolling upgrades checked by `dovy cluster check` ([29.8](../../spec/29-distributed-execution.md#298-code-identity-and-rolling-upgrades)), backups to object storage, metrics and traces through OpenTelemetry.
+
+## 3. Architecture, mapped to Dovy
+
+```text
+client ──pgwire/HTTP/gRPC──▶ gateway fibers ──▶ planner ──▶ distributed executor
+                                                              │ plan fragments via node.run,
+                                                              │ row batches via cluster channels
+                                                              ▼
+            node ┌─────────────────────────────────────────────────────┐
+                 │ range replicas (one Raft group each)                │
+                 │   ├── MVCC layer (HLC timestamps, intents)          │
+                 │   └── storage engine (LSM: memtable, WAL, SSTables) │
+                 │ block cache · vector indexes · geo indexes          │
+                 └─────────────────────────────────────────────────────┘
+```
+
+### 3.1 Nodes and membership
+
+Each database process is a cluster node: it calls `cluster.join()` and uses the membership, transport and mutual TLS of [29.2](../../spec/29-distributed-execution.md#292-nodes-and-the-cluster). Nothing in the database reimplements gossip or connection handling. Node labels (`"storage"`, `"gateway"`, `"gpu"`) drive placement.
+
+### 3.2 Ranges, replication and placement
+
+The key space is ordered and split into **ranges** of about 512 MB. Each range is a Raft group with its replicas on different nodes, and its leader holds a **lease** so that it can serve consistent reads without a round of consensus.
+
+- Raft groups are built on `cluster.consensus` ([29.9](../../spec/29-distributed-execution.md#299-agreement-leases-leaders-and-replicated-state)). A database needs **many thousands of groups per node** sharing heartbeats, a log stored in its own storage engine, snapshots that stream a range to a new replica, and membership changes. The specification today describes one replicated state per name, so this is gap [G6](README.md#g6-consensus-at-database-scale).
+- A range replica is a `shared class` on its node. Its lock protects only in-memory state; the parking proof of 11.6 already forbids holding it across disk or network waits, which is exactly the discipline a database needs, enforced by the compiler instead of by review.
+- Placement is by key range, not by hash, and ranges move with load. `cluster.sharded` ([29.5](../../spec/29-distributed-execution.md#295-remote-objects)) places by consistent hashing only, so the database needs a placement hook: gap [G7](README.md#g7-custom-placement-for-sharded-objects).
+- Range lookups go through a replicated meta-range, cached on every gateway.
+
+### 3.3 Storage engine
+
+An **LSM tree** per node, shared by all its ranges: writes go to a write-ahead log and a memtable, which flushes into sorted, immutable SSTables that background fibers compact. It is chosen over a B+tree because it writes sequentially, compresses well and makes snapshots and range moves cheap (SSTables are shipped as files).
+
+| Part | Dovy feature | Note |
+|---|---|---|
+| Write-ahead log | `fs` with group commit on a dedicated fiber | Needs positional writes, `fdatasync`, preallocation and direct I/O: gap [G2](README.md#g2-durable-file-io) |
+| Memtable | `ConcurrentSortedMap` of `sync` ([28.4](../../spec/28-collections-and-streams.md#284-thread-safe-collections)), or an arena-backed skip list | Keys and values stored as `Bytes` slices, no per-entry objects |
+| SSTable blocks | `Bytes` slices from aligned buffers; fixed-layout headers read in place | Reading a block header as a value without copying is gap [G3](README.md#g3-zero-copy-views-of-plain-data) |
+| Block cache | Sharded LRU of `Bytes`, with a memory budget | Budgets and huge-page buffers are gap [G5](README.md#g5-memory-budgets-and-large-buffers) |
+| Compaction | Background fibers at low priority, `compress` (zstd, LZ4) | Uses the preemption and work stealing of 11.1 so compaction never starves queries |
+| Bloom and ribbon filters | Bit operations on `List<u64>`, `Simd` for probing | |
+
+Index pages and other read-mostly structures want **optimistic reads**: read without a lock, then validate a version. Doing that safely in a language with no data races needs a primitive in `sync`: gap [G4](README.md#g4-optimistic-reads).
+
+### 3.4 Transactions
+
+- **MVCC** with hybrid logical clock timestamps; every key holds versions, old versions are removed by compaction after a garbage-collection window.
+- **Serializable snapshot isolation.** Writes are provisional intents; a transaction across ranges commits by a parallel two-phase commit whose record lives in one range's Raft log.
+- **Clock uncertainty.** Nodes measure their clock offset through the membership protocol; a node whose offset exceeds the configured bound leaves the cluster. This is library code over `time.Instant` and needs nothing new from the language.
+- **Errors.** Every cross-node step returns `Result<_, RemoteError>` ([29.6](../../spec/29-distributed-execution.md#296-failure)). Retries are explicit and keyed: the transaction coordinator is `@Idempotent` only where the protocol makes it so, and the compiler shows every place where a lost reply must be handled.
+
+### 3.5 Query engine
+
+- **Parser and planner** written in Dovy: SQL to a logical plan, then a cost-based optimizer (join ordering, predicate push-down, index choice across B-tree-like ranges, vector and geo indexes).
+- **Execution is vectorized**, on column batches of about 1,024 rows, with each operator a tight loop over `List<i64>`, `List<f64>`, `List<u8>` and so on, which Dovy keeps flat and free of reference counting ([27.4](../../spec/27-performance.md#274-checks-that-cost-nothing-in-hot-loops)). `--explain` and the `perf-hot-loop` lint keep those loops honest.
+- **No code generation at run time.** Dovy ships no JIT ([23.1](../../spec/23-targets-and-execution.md#231-execution-model-no-virtual-machine)), so operators are specialized at compile time instead: generics are monomorphized per column type ([F16](../../spec/design-foundations.md)), and compile-time evaluation ([13](../../spec/13-annotations-and-comptime.md)) generates the operator variants for each type and null-handling case. This is how vectorized engines without a JIT already reach the speed of compiled ones.
+- **Distributed plans.** A plan is cut into fragments placed near their ranges. Fragments run with `node.run` or `scope.spawn(on = ...)`, and batches flow between them on cluster channels, so backpressure, cancellation of the whole query when the client leaves, and deadlines all come from [29.4](../../spec/29-distributed-execution.md#294-remote-tasks) and [29.7](../../spec/29-distributed-execution.md#297-channels-across-machines) without database code.
+- **Batch work** (index builds, backfills, analytics over a snapshot) uses `distributed()` pipelines ([29.10](../../spec/29-distributed-execution.md#2910-data-parallel-work-on-a-cluster)), which recompute lost partitions on their own.
+- Each query runs inside an `Arena` for its plan and intermediate structures; only results leave it, through `arena.export`.
+
+### 3.6 Vector search
+
+- Vectors are stored in the same ranges, as fixed-size values in column batches.
+- **Distances** (L2, inner product, cosine) are `Simd` loops with `fma`, on `f32`, on `f16` and `bf16` converted lane by lane, and on `i8` with the dot-product instructions of the CPU (VNNI, SDOT). Half-precision types came from gap [G1](README.md#g1-half-precision-and-8-bit-number-types).
+- **HNSW** graphs are kept as flat adjacency arrays (`List<u32>` per level), never as objects that point at each other, so traversal does no reference counting and no cycle collection ever sees the graph.
+- **IVF-PQ** for indexes that do not fit in memory, with codebooks trained by k-means over a sample; the training is a `distributed()` pipeline.
+- **Filtered search** walks the graph with a bitmap of allowed rows from the SQL predicate, or switches to an exact scan when the filter is selective; the planner chooses.
+- **GPU builds** of large indexes through `@Kernel` and `tensor` once the GPU backend exists (Phase 4); the engine runs without a GPU.
+
+### 3.7 Geospatial
+
+- Geometries in WKB, with cell coverings computed on insert. Cell ids are `u64` and become ordinary keys, so a region query is a set of range scans the rest of the engine already knows how to distribute.
+- Exact predicates (orientation, containment) use robust floating-point with error bounds, falling back to exact arithmetic from `math` when the bound is not met.
+- An R-tree per range for polygon-heavy tables.
+
+### 3.8 Interfaces
+
+- PostgreSQL wire protocol over `net` with TLS, one fiber per connection.
+- HTTP/JSON and gRPC (`http`, `grpc` modules) for the document, vector and admin APIs.
+- An embedded mode: the same engine as a Dovy package with no network, for tests and edge devices.
+
+## 4. Testing and correctness
+
+Correctness is the product, so the test plan is part of the design.
+
+- **Deterministic simulation from the first commit.** Every component runs inside `test.cluster` ([29.11](../../spec/29-distributed-execution.md#2911-observability-debugging-and-testing)) with a seeded network, the virtual clock and injected faults; a failure prints its seed and replays exactly. A database also needs a **simulated disk** that tears writes, loses data written but not synced, returns read errors and fills up: gap [G8](README.md#g8-simulated-storage-in-tests).
+- **Linearizability and isolation checkers** over recorded histories (in the manner of Knossos and Elle), run against the simulated cluster on every merge.
+- **Property tests** ([19](../../spec/19-testing.md)) for the storage engine against a model (`SortedMap`), for the SQL engine against SQLite on generated queries, and for vector search recall against exact search.
+- **Benchmarks** as gates, like the language's own ([27.9](../../spec/27-performance.md#279-benchmark-gates)): YCSB, TPC-C, TPC-H, ANN-benchmarks recall and throughput, and a geo workload. They join the language's benchmark suite as real-world workloads.
+
+## 5. Language, compiler and runtime features it needs
+
+| Need | Spec | Roadmap phase | Needed by milestone |
+|---|---|---|---|
+| Fibers, scheduler, channels, `shared class` | [11](../../spec/11-concurrency.md) | 1 (done) | D1 |
+| Lock proofs, preemption, work stealing | [11.1](../../spec/11-concurrency.md#111-fibers), [11.6](../../spec/11-concurrency.md#116-shared-class) | 1 (done) | D1 |
+| Packages, `dovy test`, `dovy fmt` | [12](../../spec/12-modules-and-packages.md), [19](../../spec/19-testing.md) | 1 | D1 |
+| Annotations and compile-time evaluation (operator specialization, `@Derive(Binary)`) | [13](../../spec/13-annotations-and-comptime.md) | 1 | D1 |
+| C interop (zstd, LZ4, optional bindings) | [15.2](../../spec/15-interop.md#152-c) | 1 | D1 |
+| `inout`, `Arena`, `use` | [3.4](../../spec/03-bindings-and-functions.md), [10.10](../../spec/10-memory.md#1010-allocation) | 1 | D1 |
+| LLVM release builds, PGO, `--explain` | [27.3](../../spec/27-performance.md#273-the-release-backend) | 2 | D1 |
+| `Simd<T, N>` | [27.5](../../spec/27-performance.md#275-simd-portable-vectors-first-class-from-the-first-release) | 2 | D1 |
+| `io_uring` networking, TLS, HTTP, gRPC | [17](../../spec/17-standard-library.md), [27.10](../../spec/27-performance.md#2710-web-and-io) | 2 | D1 |
+| Durable file I/O, zero-copy views, optimistic reads, budgets, half floats | Gaps G1 to G5 | 2 | D1 |
+| Cluster runtime: membership, `Remote<T>`, cluster channels, transfer checks, `test.cluster` | [29.2](../../spec/29-distributed-execution.md#292-nodes-and-the-cluster) to [29.8](../../spec/29-distributed-execution.md#298-code-identity-and-rolling-upgrades), [29.11](../../spec/29-distributed-execution.md#2911-observability-debugging-and-testing) | 4 | D2 |
+| Simulated disk, custom placement | Gaps G7, G8 | 4 | D2 |
+| `Replicated` at database scale, leases | [29.9](../../spec/29-distributed-execution.md#299-agreement-leases-leaders-and-replicated-state), gap G6 | 5 | D3 |
+| Distributed pipelines | [29.10](../../spec/29-distributed-execution.md#2910-data-parallel-work-on-a-cluster) | 5 | D3 |
+| `tensor`, `gpu`, `@Kernel` for GPU index builds | [27.6](../../spec/27-performance.md#276-tensors), [27.7](../../spec/27-performance.md#277-gpu-programming) | 4 | D3 (optional) |
+
+## 6. Milestones
+
+Each milestone ends in something usable, like the roadmap's phases, and starts only when the phase it depends on is done.
+
+| Milestone | Starts after | Delivers |
+|---|---|---|
+| **D1. One node** | Phase 2 | Storage engine with WAL, MVCC and compaction; SQL subset over the PostgreSQL protocol; documents and key-value; exact and HNSW vector search; geo cells; embedded mode; simulation tests and benchmarks for one node |
+| **D2. Sharded** | Phase 4 cluster runtime | Range sharding over many nodes, distributed query execution, range moves, gateway nodes; replication by a simple primary-backup log until D3, clearly labelled as not fault tolerant for writes |
+| **D3. Replicated and complete** | Phase 5 replicated state | Raft per range on `cluster.consensus`, cross-range serializable transactions, follower reads, online schema changes, IVF-PQ and GPU index builds, distributed analytics, backups |
+
+The consensus work of D3 is the same work as the Phase 5 item "replicated state and leases": the database is its first and most demanding user, so building them together makes each piece count twice, without changing the phase it belongs to.
+
+## 7. Risks
+
+| Risk | Mitigation |
+|---|---|
+| Reference counting on hot paths of the storage engine | Keep data in `Bytes` slices and flat value arrays, never in object graphs; `--explain` and the `perf-hot-loop` lint as gates |
+| Latency spikes from cycle collection | Index structures hold no class references (flat arrays), so the collector has nothing to scan there |
+| Raft and transactions are notoriously hard to get right | Deterministic simulation with fault injection from day one, history checkers on every merge |
+| Scope: a production database is a multi-year effort | Milestones that each end in a usable product, and the engine doubles as the reference workload of the cluster runtime |
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../../LICENSE-DOCS), like the documentation.

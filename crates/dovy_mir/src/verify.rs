@@ -334,6 +334,12 @@ impl Contract<'_> {
                     }
                     MTy::Ptr
                 }
+                Const::ForeignAddr(id) => {
+                    if id.0 as usize >= self.program.foreigns.len() {
+                        self.err(bi, si, format!("names C function {}, which does not exist", id.0));
+                    }
+                    MTy::Ptr
+                }
                 Const::TypeInfo(t) => {
                     if t.0 as usize >= self.program.type_infos.len() {
                         self.err(bi, si, format!("names type information {}, which does not exist", t.0));
@@ -469,6 +475,31 @@ impl Contract<'_> {
                         self.place(bi, at, p);
                         if p.ty != MTy::Ptr {
                             self.err(bi, at, format!("calls through {p}, which is not a pointer"));
+                        }
+                    }
+                    Callee::Foreign(id) | Callee::ForeignPtr(id, _) => {
+                        if let Callee::ForeignPtr(_, p) = callee {
+                            self.place(bi, at, p);
+                        }
+                        let c = &self.program.foreigns[id.0 as usize];
+                        if c.params.len() != args.len() {
+                            self.err(bi, at, format!("passes {} arguments to `{}`", args.len(), c.symbol));
+                            return;
+                        }
+                        for (i, ((p, _), a)) in c.params.iter().zip(args).enumerate() {
+                            // A `@Layout(C)` value goes by address, as to Dovy.
+                            if p.is_agg() {
+                                if !matches!(a, Operand::Addr(_)) {
+                                    let what =
+                                        format!("passes argument {i} of `{}` by value, not by address", c.symbol);
+                                    self.err(bi, at, what);
+                                }
+                                continue;
+                            }
+                            self.expect(bi, at, &format!("argument {i} of `{}`", c.symbol), tys[i], *p);
+                        }
+                        if let (Some(d), Some((r, _))) = (dest, c.ret) {
+                            self.expect(bi, at, "the destination", d.ty, r);
                         }
                     }
                 }
@@ -1469,7 +1500,7 @@ impl<'a> Prover<'a> {
                     }
                     vals.push(v);
                 }
-                if let Callee::Indirect(p) = callee {
+                if let Some(p) = callee.place() {
                     self.operand(st, &Operand::Copy(*p), pos, born)?;
                 }
                 if self.touches_heap(callee) {
@@ -1497,6 +1528,12 @@ impl<'a> Prover<'a> {
                     Callee::Runtime(rt) => {
                         return self.call_runtime(st, *rt, &vals, dest.as_ref(), unwind, pos, born, out);
                     }
+                    // C sees no counted reference: it gets and gives plain data.
+                    Callee::Foreign(_) | Callee::ForeignPtr(..) => {
+                        if let Some(d) = dest {
+                            self.result(st, d, &[], pos, born)?;
+                        }
+                    }
                 }
             }
         }
@@ -1508,7 +1545,7 @@ impl<'a> Prover<'a> {
     fn touches_heap(&self, callee: &Callee) -> bool {
         use RuntimeFn as R;
         match callee {
-            Callee::Func(_) | Callee::Indirect(_) => true,
+            Callee::Func(_) | Callee::Indirect(_) | Callee::Foreign(_) | Callee::ForeignPtr(..) => true,
             Callee::Runtime(rt) => matches!(
                 rt,
                 R::FiberStart
@@ -1619,14 +1656,15 @@ impl<'a> Prover<'a> {
             R::Retain | R::RetainStr | R::RetainDyn => self.retain(st, vals[0], false, pos)?,
             R::Release | R::ReleaseStr | R::ReleaseDyn => self.release(st, vals[0], false, pos)?,
             // Both take the reference of the failure of `close()`.
-            R::CloseFailed => self.release(st, vals[0], false, pos)?,
+            R::CloseFailed | R::CallbackFailed => self.release(st, vals[0], false, pos)?,
             R::Suppress => self.release(st, vals[1], false, pos)?,
             R::WeakRetain => self.retain(st, vals[0], true, pos)?,
             R::WeakRelease => self.release(st, vals[0], true, pos)?,
-            R::Concat | R::FmtI64 | R::FmtU64 | R::FmtF64 | R::FmtF32 | R::FmtBool | R::FmtChar => {
+            R::Concat | R::FmtI64 | R::FmtU64 | R::FmtHex | R::FmtF64 | R::FmtF32 | R::FmtBool | R::FmtChar => {
                 string_out(self, st, vals[0]);
             }
             R::FailureText => string_out(self, st, vals[2]),
+            R::FromC => string_out(self, st, vals[0]),
             R::ReadLine => {
                 let d = dest.expect("`ReadLine` gives whether there was a line");
                 let (r, off) = self.resolve(st, d, pos, born)?;
@@ -1990,7 +2028,7 @@ fn dead_after(func: &Function, live_in: &[HashSet<u32>]) -> Vec<Vec<Vec<u32>>> {
                         if let Some(d) = dest {
                             see(d, i, &mut last);
                         }
-                        if let Callee::Indirect(p) = callee {
+                        if let Some(p) = callee.place() {
                             see(p, i, &mut last);
                         }
                         args.iter().for_each(|a| op(a, &mut last));
@@ -2075,7 +2113,7 @@ fn liveness(program: &Program, func: &Function) -> Vec<HashSet<u32>> {
                     for a in args {
                         use_op(a, &mut uses, &kills);
                     }
-                    if let Callee::Indirect(p) = callee {
+                    if let Some(p) = callee.place() {
                         use_op(&Operand::Copy(*p), &mut uses, &kills);
                     }
                     written = dest.as_ref();
@@ -2340,6 +2378,11 @@ mod tests {
         assert!(!files.is_empty());
         for path in files {
             let src = std::fs::read_to_string(&path).unwrap();
+            // Its bindings are made by the `dovy` command, which the
+            // conformance suite runs, verifier included.
+            if src.contains("\nimport c ") {
+                continue;
+            }
             let p = lower(&src);
             let r = verify(&p, "test");
             assert!(r.is_ok(), "{}: {}", path.display(), r.errors[0]);

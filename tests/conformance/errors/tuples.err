@@ -1,0 +1,98 @@
+error: `(Int, String)` has elements 0 to 1, so there is no `.2`
+  --> tuples.dovy:12:23
+   |
+12 |     let tooFar = pair.2
+   |                       ^
+error: `.0` reads an element of a tuple, and this is a `Point`
+  --> tuples.dovy:13:32
+   |
+13 |     let notTuple = Point(1, 2).0
+   |                                ^
+   |
+help: read a field by its name
+error: `.0` reads an element of a tuple, and this is a `(Int, Int)?`
+  --> tuples.dovy:15:28
+   |
+15 |     let unsafeRead = maybe.0
+   |                            ^
+   |
+help: it may be null: read it with `?.`
+error: a tuple has two or more elements
+  --> tuples.dovy:16:15
+   |
+16 |     let one = (1,)
+   |               ^^^^
+   |
+help: drop the comma to group an expression
+error: a tuple has at most 8 elements, and this one has 9
+  --> tuples.dovy:17:16
+   |
+17 |     let nine = (1, 2, 3, 4, 5, 6, 7, 8, 9)
+   |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: declare a `value` with named fields
+error: expected `Int`, found `String`
+  --> tuples.dovy:18:33
+   |
+18 |     let wrong: (Int, String) = ("one", 1)
+   |                                 ^^^^^
+error: expected `String`, found `Int`
+  --> tuples.dovy:18:40
+   |
+18 |     let wrong: (Int, String) = ("one", 1)
+   |                                        ^
+   |
+help: make text from it with interpolation: "$x"
+error: `(Int, String)` has 2 parts, and this pattern gives 3
+  --> tuples.dovy:19:9
+   |
+19 |     let (a, b, c) = pair
+   |         ^^^^^^^^^
+   |
+help: use `_` for the parts you do not need
+error: this pattern can fail to match, and a binding needs one that always does
+  --> tuples.dovy:20:13
+   |
+20 |     let (x, 0) = (1, 2)
+   |             ^
+   |
+help: test it with `if x is ...` or `match`
+error: `Plain` cannot be taken apart into 2 parts
+  --> tuples.dovy:21:9
+   |
+21 |     let (p, q) = Plain(1, 2)
+   |         ^^^^^^
+   |
+help: a class is taken apart by its header fields with `@Data` on `Plain`
+error: `n` is bound twice in this pattern
+  --> tuples.dovy:22:13
+   |
+22 |     let (n, n) = (1, 2)
+   |             ^
+error: `pair` is declared with `let`, so it cannot be assigned
+  --> tuples.dovy:24:9
+   |
+24 |     (k, pair) = (1, (2, "two"))
+   |         ^^^^
+   |
+help: declare it with `var pair`
+error: `+=` does not take values apart; use `=`
+  --> tuples.dovy:25:12
+   |
+25 |     (k, _) += (1, 2)
+   |            ^^
+error: a range gives integers, which cannot be taken apart
+  --> tuples.dovy:26:9
+   |
+26 |     for (i, j) in 0..3 {
+   |         ^^^^^^
+   |
+help: name the integer: `for i in a..b`
+error: `(Int, String)` has 2 parts, and this pattern gives 3
+  --> tuples.dovy:30:9
+   |
+30 |         (1, s, t) -> s
+   |         ^^^^^^^^^
+   |
+help: use `_` for the parts you do not need
+error: could not compile `tuples`: 15 errors

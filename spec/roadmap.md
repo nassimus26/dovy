@@ -35,13 +35,15 @@ For comparison, the languages that reached a stable release in this space each t
 
 WebAssembly constrains the design from Phase 1: every feature is checked against what WebAssembly can express, even though the target is built in Phase 4. Distribution does the same from now: every feature that moves values between fibers is checked against the transfer rules of [29.3](29-distributed-execution.md#293-what-may-cross-machines), so that it can move them between machines as well.
 
+Two first projects are planned on top of the language: a sharded multi-model database and a rewrite of the genta multi-task AI project ([First projects](../docs/first-projects/README.md)). Neither starts before the phase it depends on is done, and they do not change the order of the phases; their designs list the features each needs and which phase brings them. The gaps they found (G1 to G11) are now in the specification, each in the phase where it belongs.
+
 ## Implementation status
 
-Status of `main` on 2026-12-06, read from the compiler's code, its conformance tests and its commits, not from this specification. ✅ done, 🔄 in progress, ⬜ not started.
+Status of `main` on 2026-12-08, read from the compiler's code, its conformance tests and its commits, not from this specification. ✅ done, 🔄 in progress, ⬜ not started.
 
 **How the percentages are weighted.** Each phase counts in proportion to its estimate above, taken at the middle of its range (Phase 0: 1 month, Phase 1: 12, Phase 2: 8.5, Phase 3: 7.5, Phase 4: 27, Phase 5: 19; 75 months in all). Inside a phase, each step carries the weight shown, which is its share of the phase's effort. A step counts only when it is done: work in progress counts as 0 until it is on `main` with its conformance tests passing, so the figures never run ahead of the code.
 
-**Overall: about 12%** (8.7 of 75 months of estimated work).
+**Overall: about 15%** (11.1 of 75 months of estimated work).
 
 ### Phase 0. Foundation: 100%
 
@@ -52,7 +54,7 @@ Status of `main` on 2026-12-06, read from the compiler's code, its conformance t
 | ✅ | Lexer and parser for the whole grammar; every example in the specification parses | 30% |
 | ✅ | "Hello world" through Cranelift on every native target | 20% |
 
-### Phase 1. Core language: 64%
+### Phase 1. Core language: 84%
 
 | | Step | Weight |
 |---|---|---|
@@ -61,18 +63,18 @@ Status of `main` on 2026-12-06, read from the compiler's code, its conformance t
 | ✅ | 3. Enums, `match` with exhaustiveness, nullable types, `Result` and `?`, generics, traits with static and dynamic dispatch, the prelude and `Error` | 14% |
 | ✅ | 4. Reference counting with moves; strings, `List`, `Map` and `Set`; weak references; the cycle collector | 14% |
 | ✅ | 5. Runtime: fibers, scheduler, I/O, `async`/`await`, channels, `shared class` | 16% |
-| ⬜ | 6. Packages, imports, the manifest, `dovy test`, `dovy fmt` | 10% |
-| ⬜ | 7. Annotations, compile-time evaluation and reflection; `@Derive`, `@Data`, `@Builder` | 10% |
-| ⬜ | 8. C interop | 6% |
-| 🔄 | 9. The rest of the core language (lambdas, closures, extensions, inheritance and the others listed below), with the MIR verifier, the lock proofs of 11.6, preemption and work stealing; lambdas, closures, function types and the List operations taking lambdas are done | 10% |
+| ✅ | 6. Packages, imports, the manifest, `dovy test`, `dovy fmt` | 10% |
+| ✅ | 7. Annotations, compile-time evaluation and reflection; `@Derive`, `@Data`, `@Builder` | 10% |
+| 🔄 | 8. C interop; `@Foreign` functions, `Ptr<T>`, `c.Str`, C calls on the carrier's stack, `import c`, system libraries, C callbacks, C function pointers, `@Export`, C libraries with their header, calls from C threads, structs by value (`@Layout(C)`), C enums with enum backing values, variadic C functions, and C libraries from Git, archives, vcpkg and Conan are done; C libraries for other targets and on Windows wait for the bundled toolchain | 6% |
+| 🔄 | 9. The rest of the core language (lambdas, closures, extensions, inheritance and the others listed below), with the MIR verifier, the lock proofs of 11.6, preemption and work stealing; lambdas, closures, function types, the List operations taking lambdas, tuples with destructuring, and class inheritance are done | 10% |
 
 ### Phase 2. Services: 0%
 
 | | Step | Weight |
 |---|---|---|
 | ⬜ | 1. LLVM backend behind the shared backend interface; release builds; mixed dev builds; differential testing; PGO and `--explain` | 20% |
-| ⬜ | 2. `Simd<T, N>` and the benchmark suite with its gates; the first published comparison, one application written in Python, Rust and Dovy | 10% |
-| ⬜ | 3. Native standard library core: Unicode, regex, numbers, date and time, I/O, networking | 15% |
+| ⬜ | 2. `Simd<T, N>`, with `f16` and `bf16` lanes and the half-precision types, and the benchmark suite with its gates; the first published comparison, one application written in Python, Rust and Dovy | 10% |
+| ⬜ | 3. Native standard library core: Unicode, regex, numbers, date and time, I/O, networking; durable files, views of bytes, `SeqLock` and memory budgets (17.10) | 15% |
 | ⬜ | 4. TLS; HTTP/1.1, HTTP/2, then HTTP/3 | 12% |
 | ⬜ | 5. Data formats, validation, configuration, dependency injection | 10% |
 | ⬜ | 6. Controllers, typed clients, checked SQL, migrations, repositories | 12% |
@@ -93,25 +95,25 @@ Status of `main` on 2026-12-06, read from the compiler's code, its conformance t
 | | Item | Weight |
 |---|---|---|
 | ⬜ | WebAssembly targets (`wasm32-wasi`, `wasm32-web`) | 13% |
-| ⬜ | The MLIR backend (the `dovy.tensor` and `dovy.kernel` dialects, the toolchain component); native tensors with fusion and CPU linear algebra through it | 17% |
+| ⬜ | The MLIR backend (the `dovy.tensor` and `dovy.kernel` dialects, the toolchain component); native tensors with fusion (horizontal fusion included), ragged tensors and CPU linear algebra through it | 17% |
 | ⬜ | The `gpu` package: `@Kernel` for CUDA and Metal through MLIR, vendor library bindings | 17% |
 | ⬜ | Migration from Python | 17% |
 | ⬜ | Rust and Java interop | 9% |
 | ⬜ | Package registry | 4% |
 | ⬜ | Stable APIs; security review of the runtime and of `crypto` | 10% |
-| ⬜ | The cluster runtime: membership, transport, remote tasks, `Remote<T>` and channels across machines, the transfer checks, the cluster manifest and `dovy cluster check`, simulated clusters in tests (29.2 to 29.8, 29.11) | 13% |
+| ⬜ | The cluster runtime: membership, transport, remote tasks, `Remote<T>` and channels across machines, the transfer checks, the cluster manifest and `dovy cluster check`, custom placement, simulated clusters and disks in tests (29.2 to 29.8, 29.11, 19.9) | 13% |
 
 ### Phase 5. 1.0: 0%
 
 | | Item | Weight |
 |---|---|---|
 | ⬜ | `@Kernel` for Vulkan, WebGPU and ROCm | 13% |
-| ⬜ | Automatic differentiation and the `ml` package; GPU, training and inference targets met | 22% |
+| ⬜ | Automatic differentiation with reusable pullbacks and `jacobian`, and the `ml` package; GPU, training and inference targets met | 22% |
 | ⬜ | Migration from PHP and from Rust | 22% |
 | ⬜ | C++ bindings and mobile library targets | 9% |
 | ⬜ | Complete conformance suite | 9% |
 | ⬜ | Documentation, a book, and the long-term-support release | 13% |
-| ⬜ | Distributed pipelines, replicated state and leases, sharded tensors and training across machines, and the cluster performance targets (29.9, 29.10, 29.13) | 12% |
+| ⬜ | Distributed pipelines, replicated state and leases with consensus at database scale, sharded tensors and training across machines, and the cluster performance targets (29.9, 29.10, 29.13) | 12% |
 
 ## Phase 1 in order
 
@@ -130,8 +132,8 @@ Each step ends with conformance tests that run in both build modes once the seco
 ## Phase 2 in order
 
 1. The backend interface of [21.8](21-implementation.md#the-backend-interface), with Cranelift moved behind it; the LLVM backend and release builds; mixed dev builds, with dependencies and hot functions compiled by LLVM; differential testing against Cranelift and the reference MIR interpreter; PGO and the `--explain` report.
-2. `Simd<T, N>` and the benchmark suite with its gates, running on every merge from here on. Its first public result is one application written in Python, Rust and Dovy, compared on speed, memory, startup, build time and length of code, with every number reproducible from the repository.
-3. Native standard library core: Unicode, regex, numbers, date and time, I/O, networking.
+2. `Simd<T, N>`, with the half-precision types `f16` and `bf16` (25.9), and the benchmark suite with its gates, running on every merge from here on. Its first public result is one application written in Python, Rust and Dovy, compared on speed, memory, startup, build time and length of code, with every number reproducible from the repository.
+3. Native standard library core: Unicode, regex, numbers, date and time, I/O, networking; durable files, views of bytes, `SeqLock` and memory budgets (17.10, 28.4).
 4. TLS over the audited cryptography library; HTTP/1.1 and HTTP/2, then HTTP/3.
 5. Data formats, validation, configuration, dependency injection.
 6. Controllers, typed clients, checked SQL, migrations, repositories.

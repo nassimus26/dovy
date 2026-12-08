@@ -1,0 +1,75 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Compile-time reflection (chapter 13.5): each call expands the function
+// for its types, with `comptime for` unrolled over the real fields.
+
+value Address(pub city: String, pub zip: Int)
+
+value Customer(pub id: Int, pub name: String, pub address: Address)
+
+class Vault(pub label: String, code: Int) {
+    // Inside its type, reflection sees the private field too.
+    pub fun dump(): String = names<Vault>()
+}
+
+value Box<T>(pub item: T, pub count: Int)
+
+value Stats(pub a: Int, pub b: Int, pub label: String, pub c: Int)
+
+fun toJson<T>(x: T): String {
+    comptime if T.kind == Primitive {
+        comptime if T.name == "String" {
+            return "\"" + x.show() + "\""
+        }
+        return x.show()
+    }
+    var out = ""
+    comptime for field in T.fields {
+        if out != "" { out = out + "," }
+        out = out + "\"${field.name}\":${toJson(x.get(field))}"
+    }
+    "{" + out + "}"
+}
+
+fun names<T>(): String {
+    var out = "${T.name}:"
+    comptime for f in T.fields {
+        out = out + " " + f.name + ": " + f.type.name + (if f.isVar { " (var)" } else { "" })
+    }
+    out
+}
+
+fun info<T>(x: T): String {
+    var out = "${T.qualifiedName} kind=${T.kind} show=${T.implements<Show>()} ord=${T.implements<Ord>()}"
+    comptime for a in T.typeArgs { out = out + " arg=" + a.name }
+    comptime if T.kind == Nullable { out = out + " inner=" + T.inner.name }
+    out
+}
+
+// Only the `Int` fields are added; the others are left out at compile time.
+fun sumInts<T>(x: T): Int {
+    var total = 0
+    comptime for f in T.fields {
+        comptime if f.type.name == "Int" {
+            total += x.get(f)
+        }
+    }
+    total
+}
+
+// Calls a reflective function with its own type parameter: expanded too.
+fun twice<U>(u: U): String = toJson(u) + toJson(u)
+
+fun main() {
+    print(toJson(Customer(1, "Ada", Address("Paris", 75001))))
+    print(toJson(42))
+    print(twice("a"))
+    print(names<Vault>())
+    print(Vault("a", 1).dump())
+    print(names<Box<String>>())
+    print(info(Box(1.5, 2)))
+    print(info<Int?>(3))
+    print(info(Vault("a", 1)))
+    print(sumInts(Stats(1, 2, "x", 4)))
+}

@@ -1,0 +1,76 @@
+error: a `@Foreign` function is written in C, so it has no body here
+  --> c_calls.dovy:10:5
+   |
+10 | fun withBody(): c.Int { 1 }
+   |     ^^^^^^^^
+   |
+help: remove the body, or remove `@Foreign` to write the function in Dovy
+error: the parameter `s` is a `String`, which cannot cross to C
+  --> c_calls.dovy:13:12
+   |
+13 | unsafe fun takesString(s: String): c.Int
+   |            ^^^^^^^^^^^
+   |
+help: C sees numbers, `Bool`, `Char`, `Ptr<T>`, `c.Str`, their nullable pointer forms and `@Layout(C)` values; pass text as `c.Str` and other data through `Ptr`
+error: the result is a `List<Int>`, which cannot cross from C
+  --> c_calls.dovy:16:12
+   |
+16 | unsafe fun givesList(): List<Int>
+   |            ^^^^^^^^^
+   |
+help: C sees numbers, `Bool`, `Char`, `Ptr<T>`, `c.Str`, their nullable pointer forms and `@Layout(C)` values; pass text as `c.Str` and other data through `Ptr`
+error: the function `noBody` has no body
+  --> c_calls.dovy:20:5
+   |
+20 | fun noBody(): Int
+   |     ^^^^^^
+error: `strlen` is a C function, which can be called only inside `unsafe { ... }`
+  --> c_calls.dovy:23:13
+   |
+23 |     let n = strlen("x".toC())
+   |             ^^^^^^^^^^^^^^^^^
+   |
+help: the compiler cannot check what C does with memory; wrap the call in `unsafe`, once, in a safe function
+error: `toC()` gives memory that C reads, so it is used only inside `unsafe { ... }`
+  --> c_calls.dovy:23:20
+   |
+23 |     let n = strlen("x".toC())
+   |                    ^^^^^^^^^
+   |
+help: the compiler cannot check what C does with memory; wrap the call in `unsafe`, once, in a safe function
+error: `risky` is `unsafe`, so it can be called only inside `unsafe { ... }`
+  --> c_calls.dovy:24:13
+   |
+24 |     let r = risky()
+   |             ^^^^^^^
+   |
+help: the compiler cannot check what C does with memory; wrap the call in `unsafe`, once, in a safe function
+error: `String.fromC` reads C memory, so it is used only inside `unsafe { ... }`
+  --> c_calls.dovy:25:13
+   |
+25 |     let s = String.fromC(3)
+   |             ^^^^^^^^^^^^^^^
+   |
+help: the compiler cannot check what C does with memory; wrap the call in `unsafe`, once, in a safe function
+error: `String.fromC` reads a `c.Str`, and this is an `Int`
+  --> c_calls.dovy:25:26
+   |
+25 |     let s = String.fromC(3)
+   |                          ^
+   |
+help: pass a `c.Str`, or a `Ptr<c.Char>` or `Ptr<u8>` to bytes ending in a zero byte
+error: there is no C type `c.Whatever`
+  --> c_calls.dovy:26:14
+   |
+26 |     let t: c.Whatever = 1
+   |              ^^^^^^^^
+   |
+help: the C types are `c.Char`, `c.Short`, `c.Int`, `c.Long`, `c.LongLong`, their unsigned forms such as `c.UInt`, `c.Size`, `c.SSize`, `c.Float`, `c.Double`, `c.Bool` and `c.Str`
+error: a `Ptr<String>` cannot be read or written: a `String` has no C layout
+  --> c_calls.dovy:33:19
+   |
+33 |             print(p.read())
+   |                   ^^^^^^^^
+   |
+help: point to numbers, `Bool`, `Char`, other pointers or `@Layout(C)` values
+error: could not compile `c_calls`: 11 errors

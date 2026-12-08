@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What compile-time reflection refuses (chapter 13.5).
+
+class Secret(pub label: String, code: Int)
+
+fun leak<T>(x: T): Int {
+    let fields = T.fields
+    var n = 0
+    comptime for f in T.fields {
+        n = n + x.get(f)
+    }
+    n
+}
+
+fun unknown<T>(x: T): Int = T.size
+
+fun inferred<T>(x: T) = T.name
+
+fun runtimeCondition<T>(x: T): Int {
+    var n = 1
+    comptime if n > 0 { return 1 }
+    2
+}
+
+fun jump<T>(x: T) {
+    for i in 0..2 {
+        comptime for f in T.fields { break }
+    }
+}
+
+fun overList<T>(xs: List<T>) {
+    comptime for x in xs { }
+}
+
+fun main() {
+    leak(Secret("a", 1))
+    unknown(2)
+    runtimeCondition(1)
+    jump(Secret("a", 1))
+    overList([1])
+}

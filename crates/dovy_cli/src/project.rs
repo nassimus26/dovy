@@ -17,6 +17,9 @@ pub struct File {
     /// Its package: the dotted path of its directory under `src/`, `""`
     /// for `src/` itself (chapter 12.1).
     pub package: String,
+    /// Written by `dovy`, like the bindings of `import c`: its warnings are
+    /// not shown.
+    pub generated: bool,
 }
 
 #[derive(Clone)]
@@ -35,6 +38,11 @@ pub struct Unit {
     pub scopes: Vec<dovy_hir::ProjectScope>,
     /// The project's directory; none for a single file.
     pub root: Option<PathBuf>,
+    /// The C libraries of `[c-dependencies]`.
+    pub c_libs: crate::cimport::CLibs,
+    /// A C library, `[lib] type = "c"` (chapter 15.2): built from
+    /// `src/lib.dovy`, with no `fun main`.
+    pub library: bool,
 }
 
 /// How dependencies are resolved for this command.
@@ -83,6 +91,11 @@ pub fn graph(root: &Path, opts: &DepOptions) -> Result<dovy_pkg::resolve::Graph,
         Some(t) => dovy_pkg::lock::parse(t)?,
         None => Vec::new(),
     };
+    // The C libraries `dovy` builds are locked by `load`; kept as they are.
+    let foreign = match &old {
+        Some(t) => dovy_pkg::lock::parse_foreign(t)?,
+        None => Vec::new(),
+    };
     let ropts = dovy_pkg::resolve::Options {
         cache: dovy_pkg::resolve::dovy_home().join("cache"),
         offline: opts.offline,
@@ -96,7 +109,7 @@ pub fn graph(root: &Path, opts: &DepOptions) -> Result<dovy_pkg::resolve::Graph,
     // Dev-only resolutions keep the lock's other entries (`dovy test`).
     let mut lock = g.lock.clone();
     if !opts.dev {
-        let new = dovy_pkg::lock::write(&lock);
+        let new = dovy_pkg::lock::write_all(&lock, &foreign);
         let has_deps = !manifest.dependencies.is_empty() || old.is_some();
         if has_deps && old.as_deref() != Some(new.as_str()) {
             std::fs::write(&lock_path, new).map_err(|e| format!("cannot write dovy.lock: {e}"))?;
@@ -107,7 +120,7 @@ pub fn graph(root: &Path, opts: &DepOptions) -> Result<dovy_pkg::resolve::Graph,
                 lock.push(l.clone());
             }
         }
-        let new = dovy_pkg::lock::write(&lock);
+        let new = dovy_pkg::lock::write_all(&lock, &foreign);
         if old.as_deref() != Some(new.as_str()) && !lock.is_empty() {
             std::fs::write(&lock_path, new).map_err(|e| format!("cannot write dovy.lock: {e}"))?;
         }
@@ -151,22 +164,48 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let stem = path.file_stem().unwrap().to_string_lossy();
         let name = package_name(&stem);
-        return Ok(Unit {
+        let mut unit = Unit {
             executable: single_file_out.join(exe_name(&name, triple)),
             out_dir: single_file_out.join(".dovy-build"),
             name,
-            files: vec![File { display: display(&path), path: absolute(&path), text, package: String::new() }],
+            files: vec![File {
+                display: display(&path),
+                path: absolute(&path),
+                text,
+                package: String::new(),
+                generated: false,
+            }],
             file_scope: Vec::new(),
             scopes: Vec::new(),
             root: None,
-        });
+            c_libs: Default::default(),
+            library: false,
+        };
+        crate::cimport::add_bindings(&mut unit)?;
+        return Ok(unit);
     }
     let root = find_root(&path)?;
     let graph = graph(&root, deps)?;
     let name = package_name(&graph.packages[0].manifest.name);
 
     let src = root.join("src");
-    if !src.join("main.dovy").is_file() {
+    let library = match graph.packages[0].manifest.lib_type.as_deref() {
+        None => false,
+        Some("c") => true,
+        Some(other) => {
+            return Err(format!(
+                "[lib] type = \"{other}\" is not supported yet; this compiler builds applications and C libraries (`type = \"c\"`)"
+            ));
+        }
+    };
+    if library {
+        if !src.join("lib.dovy").is_file() {
+            return Err(format!(
+                "{} has no src/lib.dovy; a C library (`[lib] type = \"c\"`) is built from it",
+                root.display()
+            ));
+        }
+    } else if !src.join("main.dovy").is_file() {
         return Err(format!("{} has no src/main.dovy; an application starts at `fun main` there", root.display()));
     }
     let mut files = Vec::new();
@@ -188,7 +227,8 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         scopes.push(dovy_hir::ProjectScope { prefix: p.name.clone(), deps });
     }
     let out_dir = root.join("target").join("dev");
-    Ok(Unit {
+    let c_libs = c_libraries(&root, &graph, triple, deps)?;
+    let mut unit = Unit {
         executable: out_dir.join(exe_name(&name, triple)),
         name,
         files,
@@ -196,7 +236,43 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         file_scope,
         scopes,
         root: Some(root),
-    })
+        c_libs,
+        library,
+    };
+    crate::cimport::add_bindings(&mut unit)?;
+    Ok(unit)
+}
+
+/// The C libraries of every package's `[c-dependencies]`: the installed
+/// ones found, the others built (chapter 12.11) and pinned in the lock
+/// file, which is written when they change.
+pub fn c_libraries(
+    root: &Path,
+    graph: &dovy_pkg::resolve::Graph,
+    triple: &str,
+    deps: &DepOptions,
+) -> Result<crate::cimport::CLibs, String> {
+    let c_deps: Vec<_> = graph.packages.iter().flat_map(|p| p.manifest.c_dependencies.iter().cloned()).collect();
+    let mut c_libs = crate::cimport::system_libs(&c_deps)?;
+    if c_deps.iter().all(|d| matches!(d.source, dovy_pkg::manifest::CSource::System(_))) {
+        return Ok(c_libs);
+    }
+    let lock_path = root.join("dovy.lock");
+    let old = std::fs::read_to_string(&lock_path).unwrap_or_default();
+    let built = crate::cbuild::build(
+        &c_deps,
+        &dovy_pkg::lock::parse_foreign(&old)?,
+        triple,
+        deps.offline,
+        deps.update.as_deref(),
+    )?;
+    c_libs.cflags.splice(0..0, built.libs.cflags);
+    c_libs.link.splice(0..0, built.libs.link);
+    let new = dovy_pkg::lock::write_all(&dovy_pkg::lock::parse(&old)?, &built.lock);
+    if new != old {
+        std::fs::write(&lock_path, new).map_err(|e| format!("cannot write dovy.lock: {e}"))?;
+    }
+    Ok(c_libs)
 }
 
 /// Every `.dovy` file under `src`, with its package: `src/main.dovy`
@@ -215,7 +291,7 @@ pub fn sources_in(src: &Path, prefix: &str, tests: bool) -> Result<Vec<File>, St
     let mut files = Vec::new();
     for (package, p) in found {
         let text = std::fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
-        files.push(File { display: display(&p), path: absolute(&p), text, package });
+        files.push(File { display: display(&p), path: absolute(&p), text, package, generated: false });
     }
     Ok(files)
 }
@@ -231,7 +307,7 @@ fn walk(dir: &Path, package: &str, tests: bool, out: &mut Vec<(String, PathBuf)>
             }
             if !is_package_name(&name) {
                 return Err(format!(
-                    "{} cannot be a package: a package's directory is named like an identifier, in lowercase (`orders`, `order_items`)",
+                    "{} cannot be a package: a package's directory is named like an identifier, in lowercase and not starting with `__` (`orders`, `order_items`)",
                     path.display()
                 ));
             }
@@ -251,7 +327,8 @@ fn walk(dir: &Path, package: &str, tests: bool, out: &mut Vec<(String, PathBuf)>
 /// A directory name that can be a package: a lowercase identifier.
 fn is_package_name(name: &str) -> bool {
     let mut chars = name.chars();
-    chars.next().is_some_and(|c| c.is_ascii_lowercase() || c == '_')
+    !name.starts_with("__")
+        && chars.next().is_some_and(|c| c.is_ascii_lowercase() || c == '_')
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 

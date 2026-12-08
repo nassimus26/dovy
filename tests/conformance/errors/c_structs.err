@@ -1,0 +1,51 @@
+error: the field `name` is a `String`, which has no C layout
+ --> c_structs.dovy:7:7
+  |
+7 | value Named(name: String, id: i32)
+  |       ^^^^^
+  |
+help: C sees numbers, `Bool`, `Char`, `Ptr<T>`, `c.Str`, their nullable pointer forms and `@Layout(C)` values; pass text as `c.Str` and other data through `Ptr`
+error: a `@Layout(C)` value has no type parameters
+  --> c_structs.dovy:10:7
+   |
+10 | value Boxed<T>(item: T)
+   |       ^^^^^
+   |
+help: C structs have one layout
+error: `@Layout` takes `C` or `Packed`
+  --> c_structs.dovy:12:1
+   |
+12 | @Layout(Tight)
+   | ^^^^^^^^^^^^^^
+   |
+help: `@Layout(C)` lays the fields out as a C compiler would, so the value crosses to C by value; `@Layout(Packed)` leaves no padding
+error: only a `value` type chooses its layout
+  --> c_structs.dovy:15:1
+   |
+15 | @Layout(C)
+   | ^^^^^^^^^^
+   |
+help: a class lives on the heap behind a header; use a `value` for memory C shares
+error: `@Align` takes a power of two up to 4096, such as `@Align(64)`
+  --> c_structs.dovy:18:1
+   |
+18 | @Align(3)
+   | ^^^^^^^^^
+error: a type is `@Layout(C)` or `@Layout(Packed)`, not both
+  --> c_structs.dovy:21:1
+   |
+21 | @Layout(C)
+   | ^
+error: the parameter `h` is a `Header`, which cannot cross to C
+  --> c_structs.dovy:29:12
+   |
+29 | unsafe fun send(h: Header): c.Int
+   |            ^^^^
+   |
+help: C sees numbers, `Bool`, `Char`, `Ptr<T>`, `c.Str`, their nullable pointer forms and `@Layout(C)` values; pass text as `c.Str` and other data through `Ptr`
+error: `@Layout` is written on a `value` or `enum` declaration
+  --> c_structs.dovy:31:1
+   |
+31 | @Layout(C)
+   | ^^^^^^^^^^
+error: could not compile `c_structs`: 8 errors

@@ -1,0 +1,28 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What `@Data`, `@Key` and `copy` refuse (chapter 4.8).
+
+class Plain(@Key id: Int)
+
+@Data
+class Account(id: Int, var name: String)
+
+class Identity(id: Int)
+
+value Point(x: Int, y: Int)
+
+pub(read) value Email(raw: String) {
+    pub static fun of(raw: String): Email = Email(raw)
+}
+
+fun main() {
+    let a = Account(1, "a")
+    let b = a.copy(2)
+    let c = a.copy(nme = "b")
+    let d = a.copy(name = 3)
+    let e = Identity(1).copy(id = 2)
+    let f = Point(1, 2).copy(x = 1, x = 2)
+    let g = Email.of("x").copy(raw = "y")
+    print(Identity(1) == Identity(1))
+}

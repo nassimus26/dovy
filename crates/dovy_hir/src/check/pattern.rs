@@ -220,7 +220,10 @@ impl BodyCk<'_> {
             let plain = match node.kind() {
                 WILDCARD_PAT | OR_PAT => true,
                 BIND_PAT => !self.names_variant(node, inner),
-                TUPLE_PAT => true,
+                // `(p)` only groups: `p` decides.
+                TUPLE_PAT => {
+                    node.children().filter(|n| is_pattern(n.kind())).count() == 1 && token(node, COMMA).is_none()
+                }
                 _ => false,
             };
             if is_null {
@@ -329,8 +332,7 @@ impl BodyCk<'_> {
                 if inner.len() == 1 && token(node, COMMA).is_none() {
                     return self.pattern(&inner[0], ty, binds);
                 }
-                self.not_yet(range, "a tuple pattern");
-                PatKind::Wild
+                self.tuple_pattern(node, ty, binds)
             }
             LIST_PAT => {
                 self.not_yet(range, "a list pattern");
@@ -525,15 +527,6 @@ impl BodyCk<'_> {
     /// What `segs` names in a pattern matching a `ty`: a variant, or (with
     /// `None`) the value type itself.
     fn resolve_ctor(&mut self, segs: &[(String, TextRange)], ty: Ty) -> Option<(AdtId, Option<usize>)> {
-        let mismatch = |ck: &mut Self, found: AdtId, range: TextRange| {
-            if ty != Ty::Error {
-                let (g, w) = (ck.show(Ty::Adt(found)), ck.show(ty));
-                ck.error(
-                    range,
-                    format!("this pattern is {}, but the value matched is {}", a(g.as_str()), a(w.as_str())),
-                );
-            }
-        };
         match segs {
             [(name, range)] => {
                 if let Some(adt) = self.enum_of(ty)
@@ -545,7 +538,7 @@ impl BodyCk<'_> {
                     Some(Item::Adt(id)) => {
                         let kind = self.cx.hir.adts[id.0 as usize].kind;
                         if self.cx.hir.adt_of(ty).map(|(a, _)| a) != Some(id) {
-                            mismatch(self, id, *range);
+                            self.pattern_mismatch(ty, id, *range);
                             None
                         } else if kind == AdtKind::Value {
                             Some((id, None))
@@ -569,24 +562,19 @@ impl BodyCk<'_> {
                     }
                 }
             }
+            [(pname, prange), (tname, trange), (vname, vrange)] if self.cx.pkgs.alias(self.file, pname).is_some() => {
+                let pkg = self.cx.pkgs.alias(self.file, pname)?;
+                let Some(Item::Adt(id)) = self.cx.qualified_item(self.file, pkg, tname, *trange) else {
+                    return None;
+                };
+                self.variant_of(ty, id, (tname, prange.cover(*trange)), (vname, *vrange))
+            }
             [(tname, trange), (vname, vrange)] => {
                 let Some(Item::Adt(id)) = self.cx.lookup(self.file, tname) else {
                     self.error(*trange, format!("cannot find the type `{tname}`"));
                     return None;
                 };
-                let Some(Member::Variant(v)) = self.cx.members[id.0 as usize].get(vname).copied() else {
-                    if self.cx.hir.adts[id.0 as usize].kind == AdtKind::Enum {
-                        self.unknown_variant(id, vname, *vrange);
-                    } else {
-                        self.error(*vrange, format!("`{tname}` is not an enum, so `{vname}` is not a variant"));
-                    }
-                    return None;
-                };
-                if self.cx.hir.adt_of(ty).map(|(a, _)| a) != Some(id) {
-                    mismatch(self, id, trange.cover(*vrange));
-                    return None;
-                }
-                Some((id, Some(v)))
+                self.variant_of(ty, id, (tname, *trange), (vname, *vrange))
             }
             [] => None,
             [.., (_, last)] => {
@@ -594,5 +582,173 @@ impl BodyCk<'_> {
                 None
             }
         }
+    }
+
+    /// The variant `vname` of `id`, the type a pattern names, which must
+    /// be the type matched.
+    fn variant_of(
+        &mut self,
+        ty: Ty,
+        id: AdtId,
+        (tname, trange): (&str, TextRange),
+        (vname, vrange): (&str, TextRange),
+    ) -> Option<(AdtId, Option<usize>)> {
+        let Some(Member::Variant(v)) = self.cx.members[id.0 as usize].get(vname).copied() else {
+            if self.cx.hir.adts[id.0 as usize].kind == AdtKind::Enum {
+                self.unknown_variant(id, vname, vrange);
+            } else {
+                self.error(vrange, format!("`{tname}` is not an enum, so `{vname}` is not a variant"));
+            }
+            return None;
+        };
+        if self.cx.hir.adt_of(ty).map(|(a, _)| a) != Some(id) {
+            self.pattern_mismatch(ty, id, trange.cover(vrange));
+            return None;
+        }
+        Some((id, Some(v)))
+    }
+
+    fn pattern_mismatch(&mut self, ty: Ty, found: AdtId, range: TextRange) {
+        if ty != Ty::Error {
+            let (g, w) = (self.show(Ty::Adt(found)), self.show(ty));
+            self.error(range, format!("this pattern is {}, but the value matched is {}", a(g.as_str()), a(w.as_str())));
+        }
+    }
+}
+
+impl BodyCk<'_> {
+    /// `let (x, y) = ...`, `let Point(px, py) = ...` and the pattern of a
+    /// `for`: the names `node` binds, each set from its part of `src`. The
+    /// pattern must always match (chapter 3.1).
+    pub(super) fn let_pattern(&mut self, node: &SyntaxNode, ty: Ty, src: LocalId, mutable: bool) -> Vec<Stmt> {
+        let mut binds = Binds::default();
+        let p = self.pattern(node, ty, &mut binds);
+        for (name, l, _) in binds.list {
+            if self.scopes.in_last(&name) {
+                let range =
+                    self.body.pats.iter().find(|q| matches!(q.kind, PatKind::Bind(b) if b == l)).map(|q| q.span.range);
+                self.error_help(
+                    range.unwrap_or(node.text_range()),
+                    format!("`{name}` is already declared in this block"),
+                    "give it another name",
+                );
+            }
+            self.body.locals[l.0 as usize].mutable = mutable;
+            self.scopes.add(name, l);
+        }
+        let mut out = Vec::new();
+        if let Some(range) = self.refutable(p) {
+            self.error_help(
+                range,
+                "this pattern can fail to match, and a binding needs one that always does",
+                "test it with `if x is ...` or `match`",
+            );
+            return out;
+        }
+        self.bind_parts(p, src, &mut Vec::new(), &mut out);
+        out
+    }
+
+    /// Where `p` can fail to match, if it can.
+    fn refutable(&self, p: PatId) -> Option<TextRange> {
+        let pat = self.body.pat(p);
+        match &pat.kind {
+            PatKind::Wild | PatKind::Bind(_) => None,
+            PatKind::Fields { fields, .. } => fields.iter().find_map(|(_, f)| self.refutable(*f)),
+            _ if pat.ty == Ty::Error => None,
+            _ => Some(pat.span.range),
+        }
+    }
+
+    fn bind_parts(&mut self, p: PatId, src: LocalId, path: &mut Vec<(usize, Ty)>, out: &mut Vec<Stmt>) {
+        let pat = self.body.pat(p).clone();
+        match pat.kind {
+            PatKind::Bind(local) => {
+                let init = self.place(src, path, pat.span.range);
+                out.push(Stmt::Let { local, init: Some(init) });
+            }
+            PatKind::Fields { fields, .. } => {
+                for (i, f) in fields {
+                    let ty = self.body.pat(f).ty;
+                    path.push((i, ty));
+                    self.bind_parts(f, src, path, out);
+                    path.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `(a, b)` in a pattern: the elements of a tuple, or the fields of a
+    /// value in order.
+    fn tuple_pattern(&mut self, node: &SyntaxNode, ty: Ty, binds: &mut Binds) -> PatKind {
+        let range = node.text_range();
+        let inner: Vec<SyntaxNode> = node.children().filter(|n| is_pattern(n.kind())).collect();
+        let parts = self.parts_of(ty);
+        let Some((adt, fields)) = parts else {
+            if ty != Ty::Error {
+                let shown = self.show(ty);
+                let class =
+                    self.cx.hir.adt_of(ty).filter(|(a, _)| self.cx.hir.adts[a.0 as usize].kind == AdtKind::Class);
+                let help = match class {
+                    Some((a, _)) => format!(
+                        "a class is taken apart by its header fields with `@Data` on `{}`",
+                        self.cx.hir.adts[a.0 as usize].name
+                    ),
+                    None => "a tuple pattern matches a tuple or a value, by position".to_string(),
+                };
+                self.error_help(range, format!("`{shown}` cannot be taken apart into {} parts", inner.len()), help);
+            }
+            for p in &inner {
+                self.pattern(p, Ty::Error, binds);
+            }
+            return PatKind::Wild;
+        };
+        if fields.len() != inner.len() {
+            let shown = self.show(ty);
+            let n = fields.len();
+            let s = if n == 1 { "" } else { "s" };
+            self.error_help(
+                range,
+                format!("`{shown}` has {n} part{s}, and this pattern gives {}", inner.len()),
+                "use `_` for the parts you do not need",
+            );
+            for p in &inner {
+                self.pattern(p, Ty::Error, binds);
+            }
+            return PatKind::Wild;
+        }
+        super::note_fields(self.cx, adt);
+        let mut out = Vec::new();
+        for (i, p) in inner.iter().enumerate() {
+            out.push((i, self.pattern(p, fields[i], binds)));
+        }
+        PatKind::Fields { adt, fields: out }
+    }
+
+    /// The parts a tuple pattern takes apart: a tuple's elements, a value's
+    /// fields, or the header fields of a `@Data` class.
+    fn parts_of(&mut self, ty: Ty) -> Option<(AdtId, Vec<Ty>)> {
+        let (adt, _) = self.cx.hir.adt_of(ty)?;
+        let def = &self.cx.hir.adts[adt.0 as usize];
+        let indexes: Vec<usize> = match def.kind {
+            AdtKind::Value => (0..def.fields.len()).collect(),
+            AdtKind::Class if self.cx.hir.builtin_on(crate::Annotated::Adt(adt), "Data").is_some() => {
+                self.cx.hir.eq_fields(adt)
+            }
+            _ => return None,
+        };
+        if indexes.iter().enumerate().any(|(i, f)| i != *f) {
+            return None;
+        }
+        let subst = self.cx.hir.adt_subst(ty);
+        let tys = indexes
+            .iter()
+            .map(|i| {
+                let raw = self.cx.hir.adts[adt.0 as usize].fields[*i].ty;
+                self.cx.hir.subst(raw, &subst)
+            })
+            .collect();
+        Some((adt, tys))
     }
 }

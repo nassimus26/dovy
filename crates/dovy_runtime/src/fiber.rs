@@ -67,6 +67,13 @@ pub struct Fiber {
     /// another carrier only once the one it last ran on has switched away
     /// from it.
     off_cpu: bool,
+    /// The C strings `toC()` made in its `unsafe` blocks, newest first
+    /// (see `ffi`).
+    c_strings: *mut u8,
+    /// Dovy functions C called on this fiber that have not returned: their
+    /// frames are under C frames on this carrier's stacks, so the fiber
+    /// stays on its carrier (chapter 15.8).
+    pins: usize,
 }
 
 /// Where a fiber is parked, as far as cancelling it is concerned.
@@ -120,6 +127,10 @@ pub struct Worker {
     /// Its current fiber ran past its slice while others wait: it yields
     /// at its next poll (chapter 11.1).
     preempt: bool,
+    /// The stack C calls run on, made at the first one, and how many C
+    /// calls run on it now (chapter 15.8).
+    ffi_stack: *mut u8,
+    ffi_depth: usize,
 }
 
 extern "C" fn no_entry(_: *mut u8) {}
@@ -143,6 +154,8 @@ const fn thread_fiber() -> Fiber {
         destroying: false,
         cycles: crate::cycles::State::new(),
         off_cpu: false,
+        c_strings: null_mut(),
+        pins: 0,
     }
 }
 
@@ -193,6 +206,115 @@ const IO_MAX: usize = 64;
 
 /// Set up the main thread as the first worker. Called before `main`.
 pub fn init() {
+    make_workers();
+    // SAFETY: one thread so far.
+    unsafe { sys::tls_set(TLS, WORKERS.cast()) };
+    INIT.store(2, Ordering::Release);
+}
+
+/// 0 before the runtime is set up, 1 while a thread sets it up, 2 after.
+static INIT: AtomicU8 = AtomicU8::new(0);
+
+/// In a C library, no thread of the host is a worker: the pool runs the
+/// fibers, and an idle pool is no deadlock (chapter 15.2).
+static mut LIBRARY: bool = false;
+
+/// Set up the runtime the first time C calls into a Dovy library, from
+/// whichever thread that is: every worker gets a thread of its own.
+pub fn init_library() {
+    if INIT.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+        make_workers();
+        crate::io::init();
+        // SAFETY: only this thread runs runtime code until `INIT` is 2.
+        unsafe {
+            LIBRARY = true;
+            STARTED = 0;
+            RUNNING = 0;
+            lock();
+            start_pool();
+            unlock();
+        }
+        INIT.store(2, Ordering::Release);
+    }
+    while INIT.load(Ordering::Acquire) != 2 {
+        core::hint::spin_loop();
+    }
+}
+
+/// A call from a thread Dovy did not start: the fiber running it and the
+/// waiting thread's condition.
+struct Visit {
+    entry: extern "C" fn(*mut u8),
+    arg: *mut u8,
+    done: bool,
+    cond: *mut u8,
+}
+
+/// Run `entry(arg)` on a temporary fiber of the pool while this thread,
+/// which Dovy did not start, waits for it (chapter 15.8).
+pub fn run_foreign(entry: extern "C" fn(*mut u8), arg: *mut u8) {
+    init_library();
+    // SAFETY: `FOREIGN` is set by `make_workers`; the condition is this
+    // thread's own, made once.
+    let cond = unsafe {
+        let mut c = sys::tls_get(FOREIGN);
+        if c.is_null() {
+            c = sys::cond_new();
+            sys::tls_set(FOREIGN, c);
+        }
+        c
+    };
+    let mut visit = Visit { entry, arg, done: false, cond };
+    let stack = sys::stack_alloc(STACK_SIZE);
+    if stack.is_null() {
+        crate::fail_plain(b"out of memory for a fiber's stack");
+    }
+    let f = crate::raw_alloc(core::mem::size_of::<Fiber>()).cast::<Fiber>();
+    lock();
+    // SAFETY: as in `dovy_rt_fiber_start`; `LOCK` is held, and `visit`
+    // outlives the fiber, which this thread waits for.
+    unsafe {
+        start_pool();
+        let w = WORKERS.add(NEXT_VISIT % STARTED.max(1));
+        NEXT_VISIT += 1;
+        let arg = (&raw mut visit).cast();
+        f.write(Fiber { stack, entry: visit_main, arg, worker: w, off_cpu: true, ..thread_fiber() });
+        (*f).sp = initial_frame(stack, stack.add(STACK_SIZE), f);
+        valgrind_stack(stack, stack.add(STACK_SIZE));
+        make_ready(f);
+        while !visit.done {
+            sys::cond_wait(cond, LOCK, None);
+        }
+        unlock();
+        while !(*f).exited.load(Ordering::Acquire) {
+            core::hint::spin_loop();
+        }
+        // Blocks that may be in cycles stay with the fiber's state, which
+        // ends here: cycles made by one call from C are not collected.
+        sys::stack_free((*f).stack, STACK_SIZE);
+        core::ptr::drop_in_place(&raw mut (*f).dying);
+        core::ptr::drop_in_place(&raw mut (*f).cycles);
+        crate::raw_free(f.cast());
+    }
+}
+
+static mut NEXT_VISIT: usize = 0;
+static mut FOREIGN: usize = 0;
+
+extern "C" fn visit_main(arg: *mut u8) {
+    let v = arg.cast::<Visit>();
+    // SAFETY: `run_foreign` waits for this fiber, so `v` is alive.
+    unsafe {
+        ((*v).entry)((*v).arg);
+        lock();
+        (*v).done = true;
+        sys::cond_signal((*v).cond);
+        unlock();
+    }
+}
+
+/// The workers, with none of them started.
+fn make_workers() {
     let n = threads_wanted();
     let size = core::mem::size_of::<Worker>() * n;
     let workers = crate::raw_alloc(size).cast::<Worker>();
@@ -215,6 +337,8 @@ pub fn init() {
                 timers: null_mut(),
                 slice_start: 0,
                 preempt: false,
+                ffi_stack: null_mut(),
+                ffi_depth: 0,
             });
             (*w).base.worker = w;
             (*w).current = &raw mut (*w).base;
@@ -225,7 +349,7 @@ pub fn init() {
         IO_COND = sys::cond_new();
         TICK_COND = sys::cond_new();
         TLS = sys::tls_new();
-        sys::tls_set(TLS, workers.cast());
+        FOREIGN = sys::tls_new();
     }
 }
 
@@ -275,6 +399,78 @@ pub fn dying() -> Option<(*mut crate::cycles::Blocks, *mut bool)> {
 fn current() -> *mut Fiber {
     // SAFETY: the worker of this thread.
     unsafe { (*worker()).current }
+}
+
+/// The stack a C call from the current fiber runs on: the top of the
+/// carrier's C stack, or `None` to run the call where it is (on a thread's
+/// own stack, or inside another C call). `ffi_leave` ends it.
+pub(crate) fn ffi_enter(size: usize) -> Option<*mut u8> {
+    let w = worker();
+    if w.is_null() {
+        return None;
+    }
+    // SAFETY: this thread's worker and its running fiber.
+    unsafe {
+        (*w).ffi_depth += 1;
+        if (*w).ffi_depth > 1 || (*(*w).current).stack.is_null() {
+            return None;
+        }
+        if (*w).ffi_stack.is_null() {
+            let s = sys::stack_alloc(size);
+            if s.is_null() {
+                crate::fail_plain(b"out of memory for the stack of C calls");
+            }
+            (*w).ffi_stack = s;
+        }
+        Some((*w).ffi_stack.add(size))
+    }
+}
+
+/// C calls a Dovy function on this thread: it runs as the fiber that
+/// called C, kept on this carrier until it returns. Returns false on a
+/// thread Dovy did not start.
+pub(crate) fn callback_enter() -> bool {
+    // A C library's first call comes before the runtime is set up.
+    if INIT.load(Ordering::Acquire) != 2 {
+        return false;
+    }
+    let w = worker();
+    if w.is_null() {
+        return false;
+    }
+    // SAFETY: this thread's worker and its running fiber.
+    unsafe { (*(*w).current).pins += 1 }
+    true
+}
+
+pub(crate) fn callback_leave() {
+    let w = worker();
+    if !w.is_null() {
+        // SAFETY: this thread's worker and its running fiber.
+        unsafe { (*(*w).current).pins -= 1 }
+    }
+}
+
+pub(crate) fn ffi_leave() {
+    let w = worker();
+    if !w.is_null() {
+        // SAFETY: this thread's worker.
+        unsafe { (*w).ffi_depth -= 1 }
+    }
+}
+
+/// Where the current fiber's list of C strings starts.
+pub(crate) fn c_strings() -> *mut *mut u8 {
+    static mut NO_FIBER: *mut u8 = null_mut();
+    let w = worker();
+    // SAFETY: this thread's worker and its running fiber; a thread without
+    // fibers is the only one running Dovy code.
+    unsafe {
+        if w.is_null() || (*w).current.is_null() {
+            return &raw mut NO_FIBER;
+        }
+        &raw mut (*(*w).current).c_strings
+    }
 }
 
 /// The current fiber's cycle collector.
@@ -349,8 +545,9 @@ fn steal(w: *mut Worker) -> bool {
         let mut link = &raw mut (*victim).ready_head;
         while !(*link).is_null() && taken < want {
             let f = *link;
-            // A thread's own fiber runs on its own thread's stack.
-            if (*f).off_cpu && !(*f).stack.is_null() {
+            // A thread's own fiber runs on its own thread's stack, and a
+            // fiber inside a callback from C stays where C called it.
+            if (*f).off_cpu && !(*f).stack.is_null() && (*f).pins == 0 {
                 *link = (*f).next;
                 (*victim).ready_len -= 1;
                 (*f).next = null_mut();
@@ -539,7 +736,7 @@ fn park_locked() {
                 continue;
             }
             RUNNING -= 1;
-            if RUNNING == 0 && SLEEPING == 0 && TIMERS == 0 && IO_PENDING == 0 {
+            if RUNNING == 0 && SLEEPING == 0 && TIMERS == 0 && IO_PENDING == 0 && !LIBRARY {
                 unlock();
                 crate::fail_plain(b"deadlock: every fiber is waiting, and nothing can wake one");
             }

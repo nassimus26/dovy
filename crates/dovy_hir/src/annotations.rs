@@ -1,0 +1,574 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Annotations (chapter 13): declaring them, checking where they are
+//! written and with which arguments, and the meaning the compiler gives to
+//! the built-in ones the prelude declares.
+//!
+//! Each argument of a use, and each default of a declaration, becomes a
+//! constant without parameters: it is type-checked like any default value
+//! and computed by the compile-time interpreter with the `const`s.
+
+use dovy_syntax::SyntaxKind::*;
+use dovy_syntax::SyntaxNode;
+use dovy_syntax::ast::{self, AstNode};
+
+use crate::collect::{Cx, Item, RetState, Source};
+use crate::{
+    AdtId, AnnId, AnnParam, Annotated, AnnotationDef, AnnotationUse, Body, Diagnostic, ExprId, ExprKind, FuncDef,
+    FuncId, FuncKind, Hir, Lit, Span, Stmt, Target,
+};
+
+/// Built-in annotations whose meaning arrives in a later step: reported
+/// as not compiled yet rather than as unknown.
+const LATER: &[&str] = &[
+    "Experimental",
+    "When",
+    "Convention",
+    "PluginInterface",
+    "Plugin",
+    "FastMath",
+    "MultiVersion",
+    "Differentiable",
+    "Derivative",
+    "Checkpoint",
+    "Kernel",
+    "Hot",
+];
+
+/// A declaration with annotations, read once every name is known.
+pub(crate) struct Pending {
+    file: usize,
+    node: SyntaxNode,
+    owner: Annotated,
+    target: Target,
+}
+
+fn has_annotations(node: &SyntaxNode) -> bool {
+    node.children().any(|n| n.kind() == ANNOTATION)
+}
+
+/// Remember the annotations of `node`, and of its parameters for a
+/// function.
+pub(crate) fn note(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated, target: Target) {
+    let params =
+        node.children().find(|n| n.kind() == PARAM_LIST).is_some_and(|l| l.children().any(|p| has_annotations(&p)));
+    if has_annotations(node) || params {
+        cx.pending_annotations.push(Pending { file, node: node.clone(), owner, target });
+    }
+}
+
+/// `annotation Name(params) on Targets`.
+pub(crate) fn declare(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
+    let Some(name_node) = decl.children().find(|n| n.kind() == NAME) else { return };
+    let (name, range) = (name_node.text().to_string(), name_node.text_range());
+    if let Some(a) = decl.children().find(|n| n.kind() == ANNOTATION) {
+        cx.not_yet(file, a.text_range(), "an annotation on an annotation declaration");
+    }
+    if !crate::collect::declare(cx, file, &name, range) {
+        return;
+    }
+    if let Some(body) = decl.children().find(|n| n.kind() == BODY) {
+        cx.not_yet(file, body.text_range(), "an annotation with a body (`apply`)");
+    }
+    let mut params: Vec<AnnParam> = Vec::new();
+    if let Some(header) = decl.children().find(|n| n.kind() == HEADER) {
+        for f in header.children().filter(|n| n.kind() == FIELD) {
+            let Some(n) = f.children().find(|n| n.kind() == NAME) else { continue };
+            let (pname, prange) = (n.text().to_string(), n.text_range());
+            if let Some(t) = f
+                .children_with_tokens()
+                .filter_map(|e| e.into_token())
+                .find(|t| matches!(t.kind(), VAR_KW | LET_KW | PUB_KW | INTERNAL_KW | PROTECTED_KW))
+            {
+                cx.error(
+                    file,
+                    t.text_range(),
+                    format!("the parameters of an annotation are plain names, without `{}`", t.text()),
+                    None,
+                );
+            }
+            if params.iter().any(|p| p.name == pname) {
+                cx.error(file, prange, format!("`{pname}` is declared twice in `{name}`"), None);
+                continue;
+            }
+            let ty = match f.children().find(|n| crate::collect::is_type_node(n.kind())) {
+                Some(t) => cx.resolve_type(file, &t, None),
+                None => {
+                    cx.error(file, prange, format!("the parameter `{pname}` needs a type: `{pname}: Type`"), None);
+                    crate::Ty::Error
+                }
+            };
+            let default = crate::collect::initializer(&f)
+                .map(|expr| crate::collect::add_default(cx, file, &format!("@{name}"), &pname, ty, expr));
+            params.push(AnnParam { name: pname, ty, default });
+        }
+    }
+    let targets = decl.children().find(|n| n.kind() == ANNOTATION_TARGETS).map(|t| {
+        let mut out = Vec::new();
+        for tok in t.children_with_tokens().filter_map(|e| e.into_token()) {
+            if tok.kind().is_trivia() || matches!(tok.kind(), ON_KW | COMMA) || tok.text() == "on" {
+                continue;
+            }
+            match Target::ALL.iter().find(|x| x.name() == tok.text()) {
+                Some(x) if out.contains(x) => {
+                    cx.error(file, tok.text_range(), format!("`{}` is listed twice", tok.text()), None)
+                }
+                Some(x) => out.push(*x),
+                None => {
+                    let names: Vec<&str> = Target::ALL.iter().map(|x| x.name()).collect();
+                    cx.error(
+                        file,
+                        tok.text_range(),
+                        format!("`{}` is not a kind of declaration", tok.text()),
+                        Some(format!("an annotation is used on {}", names.join(", "))),
+                    );
+                }
+            }
+        }
+        out
+    });
+    let builtin = cx.pkgs.pkg_of(file) == cx.pkgs.prelude;
+    let id = AnnId(cx.hir.annotation_defs.len() as u32);
+    cx.hir.annotation_defs.push(AnnotationDef {
+        name: name.clone(),
+        span: Span { file, range },
+        params,
+        targets,
+        builtin,
+    });
+    cx.insert_item(file, name, Item::Annotation(id));
+}
+
+/// Read every annotation written, now that every declaration is known.
+pub(crate) fn resolve(cx: &mut Cx) {
+    let saved = std::mem::take(&mut cx.scope);
+    for p in std::mem::take(&mut cx.pending_annotations) {
+        let mut seen: Vec<AnnId> = Vec::new();
+        for a in p.node.children().filter(|n| n.kind() == ANNOTATION) {
+            if let Some(id) = read_use(cx, p.file, &a, p.owner, p.target) {
+                if seen.contains(&id) {
+                    let name = cx.hir.annotation_defs[id.0 as usize].name.clone();
+                    cx.error(p.file, a.text_range(), format!("`@{name}` is written twice here"), None);
+                    cx.hir.annotations.pop();
+                } else {
+                    seen.push(id);
+                }
+            }
+        }
+        if let Annotated::Func(f) = p.owner
+            && let Some(list) = p.node.children().find(|n| n.kind() == PARAM_LIST)
+        {
+            for (i, param) in list.children().filter(|n| n.kind() == PARAM).enumerate() {
+                let mut seen: Vec<AnnId> = Vec::new();
+                for a in param.children().filter(|n| n.kind() == ANNOTATION) {
+                    if let Some(id) = read_use(cx, p.file, &a, Annotated::Param(f, i), Target::Parameter) {
+                        if seen.contains(&id) {
+                            let name = cx.hir.annotation_defs[id.0 as usize].name.clone();
+                            cx.error(p.file, a.text_range(), format!("`@{name}` is written twice here"), None);
+                            cx.hir.annotations.pop();
+                        } else {
+                            seen.push(id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    cx.scope = saved;
+    contradictions(cx);
+}
+
+/// One `@Name(args)`: the annotation, its target and its arguments.
+fn read_use(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated, target: Target) -> Option<AnnId> {
+    let range = node.text_range();
+    let names: Vec<SyntaxNode> = node
+        .children()
+        .find(|n| n.kind() == PATH)
+        .map(|p| p.children().filter(|n| n.kind() == NAME_REF).collect())
+        .unwrap_or_default();
+    let last = names.last()?;
+    let name = last.text().to_string();
+    let found = match names.len() {
+        1 => cx.item(file, &name, last.text_range()),
+        2 => match cx.pkgs.alias(file, &names[0].text().to_string()) {
+            Some(pkg) => cx.qualified_item(file, pkg, &name, last.text_range()),
+            None => {
+                let pkg = names[0].text().to_string();
+                cx.error(file, names[0].text_range(), format!("no package `{pkg}` is imported here"), None);
+                return None;
+            }
+        },
+        _ => {
+            cx.not_yet(file, range, "an annotation named by a path longer than `package.Name`");
+            return None;
+        }
+    };
+    if names.len() == 1 && name == "Derive" && !matches!(found, Some(Item::Annotation(_))) {
+        derive(cx, file, node, owner);
+        return None;
+    }
+    let id = match found {
+        Some(Item::Annotation(id)) => id,
+        Some(_) => {
+            cx.error(
+                file,
+                last.text_range(),
+                format!("`{name}` is not an annotation"),
+                Some(format!("declare one with `annotation {name}`")),
+            );
+            return None;
+        }
+        // Read with the type's declaration (`foreign::read_repr`).
+        None if names.len() == 1 && ["Layout", "Align"].contains(&name.as_str()) => {
+            if !matches!(owner, Annotated::Adt(_)) {
+                cx.error(file, range, format!("`@{name}` is written on a `value` or `enum` declaration"), None);
+            }
+            return None;
+        }
+        None if names.len() == 1 && LATER.contains(&name.as_str()) => {
+            cx.not_yet(file, range, &format!("`@{name}`"));
+            return None;
+        }
+        None if names.len() == 1 => {
+            cx.error(
+                file,
+                last.text_range(),
+                format!("there is no annotation `{name}`"),
+                Some(format!("declare it: `annotation {name}`, or import the package that does")),
+            );
+            return None;
+        }
+        None => return None,
+    };
+    let def = cx.hir.annotation_defs[id.0 as usize].clone();
+    if let Some(targets) = &def.targets
+        && !targets.contains(&target)
+    {
+        let allowed: Vec<&str> = targets.iter().map(|t| t.describe()).collect();
+        cx.error(
+            file,
+            range,
+            format!("`@{name}` is not used on {}", target.describe()),
+            Some(format!("it is declared for {}", join_or(&allowed))),
+        );
+        return None;
+    }
+    let mut given: Vec<Option<SyntaxNode>> = vec![None; def.params.len()];
+    let mut ok = true;
+    if let Some(list) = node.children().find_map(ast::ArgList::cast) {
+        let mut positional = 0;
+        let mut seen_named = false;
+        for a in list.args() {
+            let Some(expr) = a.expr() else { continue };
+            if a.is_spread() {
+                cx.error(file, a.syntax().text_range(), "an annotation takes no spread arguments", None);
+                ok = false;
+                continue;
+            }
+            let index = match a.name() {
+                Some(n) => {
+                    seen_named = true;
+                    let text = n.syntax().text().to_string();
+                    match def.params.iter().position(|p| p.name == text) {
+                        Some(i) => i,
+                        None => {
+                            cx.error(
+                                file,
+                                n.syntax().text_range(),
+                                format!("`@{name}` has no parameter named `{text}`"),
+                                None,
+                            );
+                            ok = false;
+                            continue;
+                        }
+                    }
+                }
+                None if seen_named => {
+                    cx.error(file, a.syntax().text_range(), "positional arguments come before named ones", None);
+                    ok = false;
+                    continue;
+                }
+                None => {
+                    positional += 1;
+                    if positional > def.params.len() {
+                        let n = def.params.len();
+                        let message = if n == 0 {
+                            format!("`@{name}` takes no arguments")
+                        } else {
+                            format!("too many arguments: `@{name}` takes {n}")
+                        };
+                        cx.error(file, a.syntax().text_range(), message, None);
+                        ok = false;
+                        continue;
+                    }
+                    positional - 1
+                }
+            };
+            if given[index].is_some() {
+                let p = &def.params[index].name;
+                cx.error(file, a.syntax().text_range(), format!("`{p}` is given twice"), None);
+                ok = false;
+                continue;
+            }
+            given[index] = Some(expr);
+        }
+    }
+    let mut args = Vec::new();
+    for (p, expr) in def.params.iter().zip(given) {
+        match (expr, p.default) {
+            (Some(expr), _) => {
+                let f = FuncDef {
+                    // Unique: each use has its own.
+                    name: format!("@{name}.{}${}", p.name, cx.hir.funcs.len()),
+                    kind: FuncKind::Free,
+                    params: Vec::new(),
+                    ret: p.ty,
+                    body: None,
+                    span: Span { file, range: expr.text_range() },
+                    generics: Vec::new(),
+                };
+                args.push(cx.add_func(f, Source::Default { file, expr }, RetState::Known));
+            }
+            (None, Some(d)) => args.push(d),
+            (None, None) => {
+                cx.error(file, range, format!("`@{name}` needs a value for `{}`", p.name), None);
+                ok = false;
+            }
+        }
+    }
+    if !ok {
+        return None;
+    }
+    cx.hir.annotations.push(AnnotationUse { owner, ann: id, args, span: Span { file, range } });
+    Some(id)
+}
+
+/// `@Derive(Trait, ...)` on a type (chapter 13.7).
+fn derive(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated) {
+    let range = node.text_range();
+    let Annotated::Adt(adt) = owner else {
+        cx.error(file, range, "`@Derive` is used on a type: a value, a class or an enum".to_string(), None);
+        return;
+    };
+    let Some(list) = node.children().find_map(ast::ArgList::cast) else {
+        cx.error(file, range, "`@Derive` lists the traits to implement: `@Derive(Eq, Hash)`".to_string(), None);
+        return;
+    };
+    for a in list.args() {
+        let Some(expr) = a.expr() else { continue };
+        let arange = expr.text_range();
+        if a.name().is_some() || expr.kind() != PATH_EXPR {
+            cx.not_yet(file, arange, "a derived trait with options");
+            continue;
+        }
+        let tname = expr.text().to_string();
+        let found = if tname.contains('.') { None } else { cx.item(file, &tname, arange) };
+        // `Default` has a static function, which a trait cannot declare
+        // yet: the type gets `static fun default()` (chapter 4.8).
+        if tname == "Default" && found.is_none() {
+            if cx.hir.derive_default.iter().any(|(a, _)| *a == adt) {
+                cx.error(file, arange, "`Default` is listed twice".to_string(), None);
+            } else {
+                cx.hir.derive_default.push((adt, Span { file, range: arange }));
+            }
+            continue;
+        }
+        let Some(Item::Trait(t)) = found else {
+            match found {
+                Some(_) => cx.error(file, arange, format!("`{tname}` is not a trait"), None),
+                None if matches!(tname.as_str(), "Json" | "Binary" | "Row" | "Args" | "Reflect") => {
+                    cx.not_yet(file, arange, &format!("`@Derive({tname})`"))
+                }
+                None => cx.error(file, arange, format!("there is no trait `{tname}`"), None),
+            }
+            continue;
+        };
+        if cx.hir.derives.iter().any(|d| d.adt == adt && d.trait_ == t) {
+            cx.error(file, arange, format!("`{tname}` is listed twice"), None);
+            continue;
+        }
+        let known = [cx.hir.show_trait, cx.hir.eq_trait, cx.hir.hash_trait, cx.hir.ord_trait];
+        if !known.contains(&Some(t)) {
+            cx.not_yet(file, arange, &format!("`@Derive({tname})`"));
+            continue;
+        }
+        cx.hir.derives.push(crate::Derived { adt, trait_: t, span: Span { file, range: arange } });
+    }
+}
+
+fn join_or(items: &[&str]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.to_string(),
+        [rest @ .., last] => format!("{} or {last}", rest.join(", ")),
+    }
+}
+
+/// Built-ins that cannot be written together.
+fn contradictions(cx: &mut Cx) {
+    let mut errors = Vec::new();
+    for u in &cx.hir.annotations {
+        if cx.hir.builtin_name(u.ann) == Some("NoInline") && cx.hir.has_builtin(u.owner, "Inline") {
+            errors.push((u.span, "a function cannot be both `@Inline` and `@NoInline`"));
+        }
+    }
+    for (span, message) in errors {
+        cx.error(span.file, span.range, message.to_string(), None);
+    }
+}
+
+impl Hir {
+    /// The annotations written on `owner`.
+    pub fn annotations_on(&self, owner: Annotated) -> impl Iterator<Item = &AnnotationUse> {
+        self.annotations.iter().filter(move |u| u.owner == owner)
+    }
+
+    fn builtin_name(&self, ann: AnnId) -> Option<&str> {
+        let d = &self.annotation_defs[ann.0 as usize];
+        d.builtin.then_some(d.name.as_str())
+    }
+
+    /// The use of the prelude's annotation `name` on `owner`, if written.
+    pub fn builtin_on(&self, owner: Annotated, name: &str) -> Option<&AnnotationUse> {
+        self.annotations_on(owner).find(|u| self.builtin_name(u.ann) == Some(name))
+    }
+
+    pub fn has_builtin(&self, owner: Annotated, name: &str) -> bool {
+        self.builtin_on(owner, name).is_some()
+    }
+
+    /// The computed value of a string argument, once constants are
+    /// computed.
+    pub fn annotation_str(&self, u: &AnnotationUse, index: usize) -> Option<String> {
+        let f = *u.args.get(index)?;
+        let body = self.funcs[f.0 as usize].body.as_ref()?;
+        match &body.expr(body.root?).kind {
+            ExprKind::Lit(Lit::Str(s)) => Some(s.clone()),
+            _ => None,
+        }
+    }
+
+    /// Where a function belongs, for annotations written on the type.
+    fn func_adt(&self, f: FuncId) -> Option<AdtId> {
+        match self.funcs[f.0 as usize].kind {
+            FuncKind::Method { adt, .. } | FuncKind::Static { adt } | FuncKind::Ctor { adt } => Some(adt),
+            _ => None,
+        }
+    }
+}
+
+/// `@MustUse`: a call whose result is dropped as a statement, to a
+/// function or returning a type marked with it, is an error (chapter 13.2).
+pub(crate) fn must_use(hir: &Hir, diags: &mut Vec<Diagnostic>) {
+    for def in &hir.funcs {
+        let Some(body) = &def.body else { continue };
+        for e in &body.exprs {
+            let ExprKind::Block { stmts, .. } = &e.kind else { continue };
+            for s in stmts {
+                let Stmt::Expr(x) = s else { continue };
+                if body.discarded.contains(x) {
+                    continue;
+                }
+                let x = body.expr(*x);
+                let ExprKind::Call { func, .. } = &x.kind else { continue };
+                let name = &hir.funcs[func.0 as usize].name;
+                let by_type = hir.adt_of(x.ty).is_some_and(|(adt, _)| hir.has_builtin(Annotated::Adt(adt), "MustUse"));
+                if hir.has_builtin(Annotated::Func(*func), "MustUse") || by_type {
+                    let what = if by_type {
+                        format!("its result, a `{}`, is marked `@MustUse`", hir.show(x.ty))
+                    } else {
+                        format!("`{name}` is marked `@MustUse`")
+                    };
+                    diags.push(Diagnostic {
+                        file: x.span.file,
+                        range: x.span.range,
+                        message: format!("the result of this call is dropped, but {what}"),
+                        help: Some("use it, or drop it on purpose with `let _ = ...`".into()),
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// `@Deprecated`: a warning at every use in code, except inside the
+/// deprecated declaration itself and where `@Suppress("deprecation")`
+/// says otherwise.
+pub(crate) fn deprecations(hir: &Hir) -> Vec<Diagnostic> {
+    let mut out: Vec<Diagnostic> = Vec::new();
+    if !hir.annotations.iter().any(|u| hir.builtin_name(u.ann) == Some("Deprecated")) {
+        return out;
+    }
+    let deprecated = |owner: Annotated| hir.builtin_on(owner, "Deprecated");
+    let suppressed = |owner: Annotated| {
+        hir.annotations_on(owner).any(|u| {
+            hir.builtin_name(u.ann) == Some("Suppress") && hir.annotation_str(u, 0).as_deref() == Some("deprecation")
+        })
+    };
+    for (i, def) in hir.funcs.iter().enumerate() {
+        let here = FuncId(i as u32);
+        let Some(body) = &def.body else { continue };
+        let home = hir.func_adt(here);
+        if suppressed(Annotated::Func(here)) || home.is_some_and(|a| suppressed(Annotated::Adt(a))) {
+            continue;
+        }
+        let inside = |owner: Annotated| match owner {
+            Annotated::Func(f) => f == here,
+            Annotated::Adt(a) | Annotated::Field(a, _) | Annotated::Variant(a, _) => home == Some(a),
+            _ => false,
+        };
+        let mut warn = |owner: Annotated, what: String, at: ExprId, body: &Body| {
+            if inside(owner) {
+                return;
+            }
+            let Some(u) = deprecated(owner) else { return };
+            let span = body.expr(at).span;
+            let message = match hir.annotation_str(u, 0).filter(|m| !m.is_empty()) {
+                Some(m) => format!("{what} is deprecated: {m}"),
+                None => format!("{what} is deprecated"),
+            };
+            if !out.iter().any(|d| d.file == span.file && d.range == span.range) {
+                out.push(Diagnostic {
+                    file: span.file,
+                    range: span.range,
+                    message,
+                    help: Some("write `@Suppress(\"deprecation\")` on the function to keep using it".into()),
+                });
+            }
+        };
+        for (k, e) in body.exprs.iter().enumerate() {
+            let at = ExprId(k as u32);
+            match &e.kind {
+                ExprKind::Call { func, .. } => {
+                    let f = &hir.funcs[func.0 as usize];
+                    if f.name.contains('$') || f.name.starts_with('@') {
+                        continue;
+                    }
+                    warn(Annotated::Func(*func), format!("`{}`", f.name), at, body);
+                    if let Some(adt) = hir.func_adt(*func) {
+                        let name = hir.adts[adt.0 as usize].name.clone();
+                        warn(Annotated::Adt(adt), format!("`{name}`"), at, body);
+                    }
+                }
+                ExprKind::Variant { adt, variant, .. } => {
+                    let d = &hir.adts[adt.0 as usize];
+                    warn(Annotated::Adt(*adt), format!("`{}`", d.name), at, body);
+                    let v = format!("`{}.{}`", d.name, d.variants[*variant].name);
+                    warn(Annotated::Variant(*adt, *variant), v, at, body);
+                }
+                ExprKind::Field { base, index } => {
+                    if let Some((adt, _)) = hir.adt_of(body.expr(*base).ty) {
+                        let d = &hir.adts[adt.0 as usize];
+                        if let Some(f) = d.fields.get(*index) {
+                            warn(Annotated::Field(adt, *index), format!("`{}.{}`", d.name, f.name), at, body);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out.sort_by_key(|d| (d.file, d.range.start()));
+    out
+}

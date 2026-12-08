@@ -194,7 +194,7 @@ unsafe extern "C" fn raise_entry(regs: *const [usize; 3]) -> ! {
 }
 
 /// Print a failure nothing handled, and end the program.
-fn uncaught(failure: *mut u8) -> ! {
+pub(crate) fn uncaught(failure: *mut u8) -> ! {
     // SAFETY: `failure` is a failure block.
     unsafe {
         let f = failure.cast::<Failure>();

@@ -211,6 +211,7 @@ test "sorting is idempotent" for list in arbitrary<List<Int>>() {
 
 - `async`, `await`, channels and `shared class` work in tests as anywhere else, and every fiber a test starts belongs to the test: it is cancelled and awaited when the test ends, and its failure fails the test.
 - `test.clock` is virtual: `sleep(1h)` returns at once and timers fire in order, so time-dependent code is tested without waiting.
+- `test.fs` is a simulated file system that `fs` uses inside the test, on one node or each node of `test.cluster` ([29.11](29-distributed-execution.md#2911-observability-debugging-and-testing)). Faults are injected by policy, from the test's seed: writes torn at any sector, data written but not synced lost at a crash, renames and creates not made durable by `fs.syncDir` undone, read errors, a full disk, and slow devices. `test.fs.crash()` drops everything not synced, so recovery code is tested against what a real crash leaves.
 - `dovy test --race` runs with a scheduler that explores different interleavings, and reports deadlocks and failures with the schedule that produced them, which `--schedule` replays.
 
 ## 19.10 Snapshot tests

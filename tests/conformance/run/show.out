@@ -1,0 +1,23 @@
+Point(x=1, y=2)
+p = Point(x=1, y=2)
+Circle(r=1.5)
+Square(2)
+Empty
+[1, 2, 3]
+[Point(x=1, y=2), Point(x=3, y=4)]
+[a: 1, b: 2]
+[:]
+Customer(id=1, name=Ada)
+Box(item=Point(x=1, y=2))
+Box(item=text)
+<n>
+[<a>]
+it is Point(x=1, y=2)
+it is 5
+Point(x=1, y=2)
+5
+null
+Point(x=1, y=2)
+Ok(3)
+Point(x=7, y=8)
+Err(boom)

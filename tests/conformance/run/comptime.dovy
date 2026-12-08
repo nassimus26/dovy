@@ -1,0 +1,68 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Constants, `comptime` blocks and the arguments of annotations are
+// computed by the compiler (chapter 13.4).
+
+fun fib(n: Int): Int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+
+fun primesBelow(n: Int): List<Int> {
+    var out: List<Int> = []
+    var i = 2
+    while i < n {
+        var prime = true
+        var d = 2
+        while d * d <= i {
+            if i % d == 0 { prime = false }
+            d += 1
+        }
+        if prime { out.add(i) }
+        i += 1
+    }
+    return out
+}
+
+value Point(x: Int, y: Int)
+
+enum Shape {
+    Circle(r: Int)
+    Square(side: Int)
+}
+
+const FIB = fib(22)
+const PRIMES = primesBelow(30)
+const ORIGIN = Point(0, fib(5))
+const SHAPE = Shape.Circle(FIB % 7)
+const NAMES = ["a": 1, "b": 2]
+const GREETING = "dovy ${fib(10)}"
+const MAYBE: Int? = if FIB > 0 { FIB } else { null }
+
+annotation Route(method: String, path: String = "/") on Function
+
+@Route("GET", "/items/${fib(6)}")
+fun items(): Int = 3
+
+@Deprecated("use items")
+fun oldItems(): Int = items()
+
+fun main() {
+    print(FIB)
+    print(PRIMES.count)
+    print(PRIMES[9])
+    print(ORIGIN.y)
+    match SHAPE {
+        Shape.Circle(r) -> print(r)
+        Shape.Square(s) -> print(s)
+    }
+    print(NAMES["b"] ?? 0)
+    print(GREETING)
+    print(MAYBE ?? 0)
+    let x = comptime { fib(20) + PRIMES.count }
+    print(x)
+    let table = comptime { primesBelow(12) }
+    print(table.count)
+    print(oldItems())
+}

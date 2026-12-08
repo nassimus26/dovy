@@ -1,0 +1,39 @@
+error: a variant has a backing value only when the enum names its type
+ --> enum_backing.dovy:7:9
+  |
+7 |     A = 1
+  |         ^
+  |
+help: write the type after the name: `enum Level: Int { Low = 1 }`
+error: `A` and `B` have the same backing value
+  --> enum_backing.dovy:10:6
+   |
+10 | enum Twice: Int {
+   |      ^^^^^
+   |
+help: each variant's value must be its own, so that `fromRaw` finds one
+error: 300 does not fit in u8
+  --> enum_backing.dovy:16:9
+   |
+16 |     A = 300
+   |         ^^^
+error: an enum with a backing value has no fields in its variants, and `A` has some
+  --> enum_backing.dovy:19:18
+   |
+19 | enum WithFields: Int {
+   |                  ^^^
+error: a `@Layout(C)` enum has an integer backing type, which `Text` lacks
+  --> enum_backing.dovy:24:6
+   |
+24 | enum Text: String {
+   |      ^^^^
+   |
+help: write it: `enum Text: c.Int { ... }`; C sees that integer
+error: a `@Layout(C)` enum has an integer backing type, which `Plain` lacks
+  --> enum_backing.dovy:29:6
+   |
+29 | enum Plain {
+   |      ^^^^^
+   |
+help: write it: `enum Plain: c.Int { ... }`; C sees that integer
+error: could not compile `enum_backing`: 6 errors

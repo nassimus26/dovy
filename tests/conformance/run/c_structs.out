@@ -1,0 +1,8 @@
+div 3 2
+ldiv 100000000000 7
+mirror -2 1.5
+brighter 15 25 35
+longer 3 6 1
+late 3236
+ptr 4 5 0
+sizes 16 3 40

@@ -1,0 +1,36 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What C calls refuse (chapters 10.8 and 15.2).
+
+@Foreign
+unsafe fun strlen(s: c.Str): c.Size
+
+@Foreign
+fun withBody(): c.Int { 1 }
+
+@Foreign
+unsafe fun takesString(s: String): c.Int
+
+@Foreign
+unsafe fun givesList(): List<Int>
+
+unsafe fun risky(): Int = 1
+
+fun noBody(): Int
+
+fun main() {
+    let n = strlen("x".toC())
+    let r = risky()
+    let s = String.fromC(3)
+    let t: c.Whatever = 1
+}
+
+fun pointers() {
+    let p: Ptr<String>? = null
+    unsafe {
+        if p != null {
+            print(p.read())
+        }
+    }
+}

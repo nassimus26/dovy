@@ -40,8 +40,8 @@ class Both : Shape, Named {
 }
 
 // Equally specific for a `Both`: a call cannot choose.
-fun T.show<T: Shape>(): String = "shape"
-fun T.show<T: Named>(): String = "named"
+fun T.present<T: Shape>(): String = "shape"
+fun T.present<T: Named>(): String = "named"
 
 // Applies only to types implementing `Shape`.
 fun T.need<T: Shape>(): Int = area()
@@ -52,6 +52,6 @@ fun main() {
     print(3.label)
     print(3.tag)
     print(true.pick())
-    print(Both().show())
+    print(Both().present())
     print(1.need())
 }

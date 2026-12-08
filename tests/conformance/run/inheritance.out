@@ -1,0 +1,22 @@
+open account 1
+premium 50
+open account 20
+open account 30
+1: 95 (premium, after plain)
+20: 5 (plain)
+30: -4 (plain)
+open account 4
+premium 9
+4 7 9 premium, after plain
+Box(1) / Hello, box of 1 / 1
+IntBox <- Box(3) / Hi; Hello, box of 3 / 3
+IntBox <- Box(4) / Good day; Hi; Hello, box of 4 / 4
+Good day; Hi; Hello, box of 6
+Good day; Hi; Hello, box of 6
+Good day; Hi; Hello, box of 6
+IntBox <- Box(8)
+flush 4
+close cache
+hits 11
+flush 3
+close db

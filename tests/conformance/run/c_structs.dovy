@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Layout(C)` values cross to C by value (chapters 10.5, 15.2 and
+// 25.8): the C library's `div` and `ldiv`, Dovy functions called through
+// their C addresses with structs in registers and on the stack, and
+// structs read and written through `Ptr`.
+
+import c "stdlib.h"
+
+@Layout(C)
+value Div(quot: c.Int, rem: c.Int)
+
+@Layout(C)
+value LDiv(quot: c.Long, rem: c.Long)
+
+@Layout(C)
+value Point(x: f64, y: f64)
+
+@Layout(C)
+value Rgb(r: u8, g: u8, b: u8)
+
+@Layout(C)
+value Segment(from: Point, to: Point, width: f32)
+
+@Foreign
+unsafe fun div(a: c.Int, b: c.Int): Div
+
+@Foreign
+unsafe fun ldiv(a: c.Long, b: c.Long): LDiv
+
+fun mirror(p: Point): Point = Point(p.y, p.x)
+
+fun brighter(c: Rgb, by: u8): Rgb = Rgb(c.r + by, c.g + by, c.b + by)
+
+// Larger than two registers: by a copy, and back through a hidden pointer.
+fun longer(s: Segment, k: f64): Segment =
+    Segment(s.from, Point(s.to.x * k, s.to.y * k), s.width * 2.0)
+
+// The struct comes after every argument register is taken.
+fun late(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, p: Point, h: i64): f64 =
+    f64(a + b + c + d + e + f + g + h) + p.x * 100.0 + p.y * 1000.0
+
+fun main() {
+    calls()
+}
+
+fun calls(): Unit = unsafe {
+    let d = div(17, 5)
+    print("div ${d.quot} ${d.rem}")
+    let l = ldiv(1000000000007, 10)
+    print("ldiv ${l.quot} ${l.rem}")
+
+    let m: @Convention(C) (Point) -> Point = mirror
+    let p = m(Point(1.5, -2.0))
+    print("mirror ${p.x} ${p.y}")
+    let b: @Convention(C) (Rgb, u8) -> Rgb = brighter
+    let c = b(Rgb(10, 20, 30), 5)
+    print("brighter ${c.r} ${c.g} ${c.b}")
+    let g: @Convention(C) (Segment, f64) -> Segment = longer
+    let s = g(Segment(Point(0.0, 0.0), Point(1.0, 2.0), 0.5), 3.0)
+    print("longer ${s.to.x} ${s.to.y} ${s.width}")
+    let t: @Convention(C) (i64, i64, i64, i64, i64, i64, i64, Point, i64) -> f64 = late
+    print("late ${t(1, 2, 3, 4, 5, 6, 7, Point(2.0, 3.0), 8)}")
+
+    // Through C memory.
+    let mem = stdlib.calloc(4, 32) ?? return
+    let q = mem.cast<Point>()
+    q.offset(1).write(Point(4.0, 5.0))
+    let back = q.offset(1).read()
+    print("ptr ${back.x} ${back.y} ${q.read().x}")
+    print("sizes ${q.offset(1).address - q.address} ${mem.cast<Rgb>().offset(1).address - mem.address} ${mem.cast<Segment>().offset(1).address - mem.address}")
+    stdlib.free(mem)
+}

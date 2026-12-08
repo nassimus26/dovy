@@ -85,9 +85,9 @@ fun clampAll(xs: inout List<f32>, lo: f32, hi: f32) {
 }
 ```
 
-- **Types.** `Simd<T, N>` for any numeric `T` and power-of-two `N`, and `Mask<N>` for lane conditions. `N = auto` picks the widest efficient width of the target, including the scalable widths of SVE.
+- **Types.** `Simd<T, N>` for any numeric `T`, `f16` and `bf16` included, and power-of-two `N`, and `Mask<N>` for lane conditions. Half-precision lanes use the native instructions where the target has them (AVX-512 FP16, Armv8.2 FP16, BF16 dot products) and widen to `f32` otherwise. `N = auto` picks the widest efficient width of the target, including the scalable widths of SVE.
 - **Operators.** The arithmetic, bitwise and comparison operators of [chapter 14](14-numerics-and-ai.md) apply lane by lane. A comparison returns a `Mask`, and `mask.select(a, b)` chooses lanes.
-- **Operations.** `load`, `store`, masked `loadPartial` and `storePartial`, `gather`, `scatter`, `shuffle`, `fma`, `min`, `max`, `abs`, `sqrt`, conversions between lane types, and reductions `sum`, `product`, `min`, `max`, `any`, `all`.
+- **Operations.** `load`, `store`, masked `loadPartial` and `storePartial`, `gather`, `scatter`, `shuffle`, `fma`, `min`, `max`, `abs`, `sqrt`, conversions between lane types, widening dot products of 8-bit integers into 32-bit lanes (`dotAccumulate`, on VNNI, SDOT and `simd128` relaxed dot products) for quantized vectors, and reductions `sum`, `product`, `min`, `max`, `any`, `all`.
 - **Iteration.** `list.lanes(width)` yields full vectors and then one masked tail, so loops need no separate scalar tail.
 - **Mathematics.** `math` functions such as `exp`, `log`, `sin` and `tanh` accept `Simd` values and use vectorized implementations.
 - **Auto-vectorization** stays the default for plain loops (14.5). `Simd` is for code the compiler cannot vectorize on its own, and `--explain` says when that is the case.
@@ -98,6 +98,8 @@ fun clampAll(xs: inout List<f32>, lo: f32, hi: f32) {
 
 - **One type for CPU and GPU.** A tensor lives on a device: `Tensor.zeros([1024, 1024], on = gpu)`. Operations run where their operands are; moving data is explicit with `x.to(device)`.
 - **Fusion.** Chains of element-wise operations and reductions are fused into one loop on the CPU and one kernel on the GPU, with no temporaries. The fusion is done at compile time where the expression is visible, by the MLIR backend ([21.8](21-implementation.md#how-the-mlir-path-works)). For a graph built dynamically, a small planner at run time composes precompiled kernels on the CPU, so the shipped program generates no machine code; on a GPU, the fused kernel is compiled by the vendor's driver, as GPU code always is ([23.1](23-targets-and-execution.md#where-compilation-at-run-time-does-appear)).
+- **Horizontal fusion.** Independent operations of the same kind in one step, such as the small heads of a multi-task model or the per-layer updates of an optimizer, are batched into one kernel when their shapes allow it, so many small operations cost one launch.
+- **Ragged tensors.** `RaggedTensor<T>` ([14.7](14-numerics-and-ai.md#147-native-tensors)) is fused like a dense tensor, and attention over it skips the padding a dense batch would carry.
 - **Vendor libraries for the heavy operations.** Matrix products, convolutions and attention call the best library for the device: an optimized BLAS on the CPU, cuBLAS and cuDNN on NVIDIA, rocBLAS and MIOpen on AMD, Metal Performance Shaders on Apple, and oneDNN where it is faster. They run at the library's own speed: buffers are passed directly, with no copies and no wrapper runtime.
 - **Zero-copy exchange.** Tensors share memory with other frameworks through DLPack and the buffer protocol, on the CPU and on the GPU.
 
@@ -127,6 +129,7 @@ fun main(): Result<Unit> {
 - **One kernel language, every vendor.** A `@Kernel` function is compiled through MLIR ([21.8](21-implementation.md#how-the-mlir-path-works)), and LLVM's GPU code generators where they are the last step, to PTX for CUDA, to AMDGPU code for ROCm and to SPIR-V for Vulkan. For Metal and WebGPU, the SPIR-V is translated to Metal Shading Language and to WGSL at build time. The kernel is embedded in the binary for every enabled backend, and `Device.best()` chooses at run time.
 - **What a kernel may use.** Value types, `Simd`, `Array`, `math` functions, `GpuSlice` and shared memory through `gpu.shared<T>(n)`. Allocation, class references, fibers and I/O are compile errors inside a kernel, so a kernel can never hide a slow path.
 - **Control.** `thread`, `block` and `grid` indices, `gpu.sync()`, atomics, warp and subgroup operations, tensor-core matrix operations where the device has them, and streams for overlapping copies and kernels.
+- **Launch graphs.** `dev.capture { step(batch) }` records the kernels, copies and collectives of a block once and returns a `LaunchGraph` that `graph.replay(...)` runs again with one call, through CUDA graphs, Metal indirect command buffers or Vulkan secondary command buffers, and as a recorded sequence elsewhere. A replay may change the contents of buffers but not their shapes; a block whose shapes change is captured once per shape.
 - **Libraries.** The `gpu` package binds the vendor libraries of 27.6 and NCCL for multi-GPU collectives. Any other GPU library is bound through the C interop of [chapter 15](15-interop.md), and its device buffers are usable as `GpuSlice` directly.
 - **Debugging and profiling.** Kernels carry debug information; `dovy profile` shows kernel times next to CPU time and exports to the vendor profilers.
 
@@ -157,6 +160,7 @@ b -= rate * db
 ```
 
 - **Modes.** Reverse mode with `grad`, `valueAndGrad` and `vjp`; forward mode with `jvp`.
+- **Reusable pullbacks.** `vjp(f)(x)` returns the value and a pullback. The pullback keeps what the backward pass needs and can be called several times with different cotangents without running the forward pass again, which gives per-task gradients over shared layers from one forward pass (gradient surgery, GradNorm). `jacobian(losses, wrt = ...)` gives the gradient of each of several outputs at once, batched into one backward pass where the compiler can.
 - **What it differentiates.** Scalars, `Simd`, value types made of differentiable fields, and tensors on any device; through `if`, `match`, loops, recursion and calls to other differentiable functions.
 - **Custom derivatives.** `@Derivative(of = f)` supplies a derivative by hand, for numerical stability or to call a fused vendor kernel.
 - **Memory.** Checkpointing is chosen by the compiler for long loops, and `@Checkpoint` forces it for a call.

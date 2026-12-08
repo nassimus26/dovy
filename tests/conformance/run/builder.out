@@ -1,0 +1,4 @@
+Ok(HttpRequest(url=https://example.com/api, method=Get, headers=[:], note=null))
+Err(MissingField(name=note))
+Err(MissingField(name=url))
+1

@@ -1,0 +1,101 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Tuples (chapter 2.7) and destructuring (chapters 3.1, 7.13 and 8.3).
+
+value Point(pub x: Int, pub y: Int)
+
+@Data
+class Account(let owner: String, var balance: Int)
+
+enum Light { Red, Green }
+
+fun divmod(a: Int, b: Int): (Int, Int) = (a / b, a % b)
+
+fun swap<A, B>(t: (A, B)): (B, A) = (t.1, t.0)
+
+fun describe(t: (Light, Bool)): String = match t {
+    (Light.Red, true) -> "red, blinking"
+    (Light.Red, false) -> "red"
+    (Light.Green, _) -> "green"
+}
+
+fun firstOf(t: (Int, String)?): Int? = t?.0
+
+fun pairs<K, V>(ks: List<K>, vs: List<V>): List<(K, V)> {
+    var out: List<(K, V)> = []
+    for i in 0..<ks.count {
+        out.add((ks[i], vs[i]))
+    }
+    return out
+}
+
+fun typeOf<T>(x: T): String = "${T.name}, a tuple: ${T.kind == TypeKind.Tuple}"
+
+fun main() {
+    let pair: (Int, String) = (1, "one")
+    let (n, name) = pair
+    print("${pair.0} ${pair.1} $n $name")
+    print(pair)
+    print(swap(pair))
+
+    let (q, r) = divmod(17, 5)
+    print("$q $r")
+
+    let nested = ((1, 2), "x")
+    print(nested.0.1)
+    let ((a1, _), label) = nested
+    print("$a1 $label")
+
+    let (px, py) = Point(3, 4)
+    let Point(ax, ay) = Point(5, 6)
+    let Point(y = onlyY) = Point(7, 8)
+    print("$px $py $ax $ay $onlyY")
+    let (owner, balance) = Account("ada", 10)
+    print("$owner $balance")
+
+    var a = 1
+    var b = 2
+    (a, b) = (b, a + b)
+    print("$a $b")
+    var p = Point(0, 0)
+    (p, _) = (Point(9, 9), "dropped")
+    print(p)
+
+    var (u, w) = (1, 2)
+    u += w
+    print(u)
+
+    let scores = ["ada": 3, "bob": 5]
+    for (who, score) in scores {
+        print("$who=$score")
+    }
+    print(scores.entries)
+    for (i, s) in ["x", "y"].indexed() {
+        print("$i $s")
+    }
+    print([1, 2, 3].zip(["a", "b"]))
+    print(pairs(["k"], [true]))
+
+    print(describe((Light.Red, true)))
+    print(describe((Light.Green, false)))
+    let size = match divmod(7, 2) {
+        (3, 1) -> "three and a half"
+        (_, 0) -> "even"
+        else -> "other"
+    }
+    print(size)
+
+    print(pair == (1, "one"))
+    print(pair != (2, "one"))
+    let keyed = [(1, 2): "a", (2, 1): "b"]
+    print(keyed[(2, 1)])
+    let maybe: (Int, String)? = null
+    print(firstOf(maybe))
+    print(firstOf((4, "four")))
+    let optional: (Int?, String) = (null, "none")
+    print(optional)
+    print(typeOf(pair))
+    let wide = (1, 2.5, 'c', true)
+    print(wide)
+}

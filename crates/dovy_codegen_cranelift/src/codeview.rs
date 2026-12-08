@@ -378,7 +378,7 @@ impl<'p> Types<'p> {
                     for (i, v) in tag.variants.iter().enumerate() {
                         w.u16(LF_ENUMERATE);
                         w.u16(3); // public
-                        w.numeric(i as u32);
+                        w.numeric(tag.values.get(i).copied().unwrap_or(i as i64) as u32);
                         w.cstr(v);
                         pad(w, 2);
                     }

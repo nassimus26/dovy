@@ -1,0 +1,67 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Calling C (chapters 10.8 and 15.2): `@Foreign` functions of the C
+// library, `c.Str`, `Ptr<T>`, and C calls from fibers, which run on the
+// carrier's stack (15.8).
+
+@Foreign
+unsafe fun strlen(s: c.Str): c.Size
+
+@Foreign("abs")
+unsafe fun cAbs(n: c.Int): c.Int
+
+@Foreign
+unsafe fun malloc(size: c.Size): Ptr<u8>?
+
+@Foreign
+unsafe fun free(p: Ptr<u8>?)
+
+@Foreign
+unsafe fun toupper(c: c.Int): c.Int
+
+@Foreign
+unsafe fun strchr(s: c.Str, c: c.Int): c.Str?
+
+// A safe wrapper, written once.
+fun length(s: String): Int = unsafe { i64(strlen(s.toC())) }
+
+fun upper(s: String): String = unsafe {
+    let n = strlen(s.toC())
+    let p = malloc(n + 1)
+    if p == null { return s }
+    var i = 0
+    while i < i64(n) {
+        let ch = s.toC().bytes().offset(i).read()
+        p.offset(i).write(u8(toupper(i32(ch))))
+        i += 1
+    }
+    p.offset(i).write(0)
+    let out = String.fromC(p)
+    free(p)
+    out
+}
+
+fun after(s: String, ch: c.Int): String? = unsafe {
+    let found = strchr(s.toC(), ch)
+    if found == null { null } else { String.fromC(found) }
+}
+
+fun main() {
+    print(length("hello, C"))
+    print(unsafe { cAbs(-42) })
+    print(upper("dovy"))
+    print(after("key=value", 61) ?? "none")
+    print(after("plain", 61) ?? "none")
+    let p: Ptr<u8>? = null
+    print(p == null)
+    var tasks: List<Task<Int>> = []
+    for i in 0..4 {
+        tasks.add(async { length("fiber $i") })
+    }
+    var total = 0
+    for t in tasks {
+        total += await t
+    }
+    print(total)
+}

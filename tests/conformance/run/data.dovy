@@ -1,0 +1,54 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Data` and `@Derive(Eq, Hash)` give a class equality and hashing by
+// content, by its `@Key` fields when it has some; `copy` makes a changed
+// instance through the constructor (chapter 4.8).
+
+@Data
+class Customer(id: Int, var name: String, @Hidden var password: String)
+
+@Derive(Eq, Hash)
+class Order(@Key id: Int, var status: String)
+
+@Data
+class Node(value: Int, next: Node?)
+
+value P(@Key a: Int, b: Int)
+
+fun main() {
+    let a = Customer(1, "Ada", "s3cret")
+    let b = Customer(1, "Ada", "s3cret")
+    print(a == b)
+    print(a === b)
+    print(a)
+    print(a.hash() == b.hash())
+    let o1 = Order(7, "pending")
+    let o2 = Order(7, "shipped")
+    print(o1 == o2)
+    var seen: Set<Order> = Set()
+    seen.add(o1)
+    seen.add(o2)
+    print(seen.count)
+    let n1 = Node(1, Node(2, null))
+    let n2 = Node(1, Node(2, null))
+    print(n1 == n2)
+    print(n1 == Node(1, Node(3, null)))
+    print(n1)
+    print(P(1, 2) == P(1, 3))
+    let m: Map<Customer, Int> = [a: 5]
+    print(m[b] ?? 0)
+    more()
+}
+
+value Pt(x: Int, y: Int)
+
+fun more() {
+    let p = Pt(1, 2)
+    print(p.copy(y = 5))
+    let c = Customer(1, "Ada", "pw")
+    let d = c.copy(name = "Grace")
+    print(d)
+    print(c === d)
+    print(comptime { Pt(3, 4).copy(x = 0) })
+}

@@ -665,16 +665,22 @@ fn children(body: &Body, e: ExprId) -> Vec<ExprId> {
         Stmt::Assign { target, value } | Stmt::CompoundAssign { target, value, .. } => out.extend([*target, *value]),
     };
     match &body.expr(e).kind {
-        ExprKind::Lit(_) | ExprKind::Local(_) | ExprKind::Break | ExprKind::Continue | ExprKind::Error => {}
+        ExprKind::Lit(_)
+        | ExprKind::Local(_)
+        | ExprKind::CCallback(_)
+        | ExprKind::Break
+        | ExprKind::Continue
+        | ExprKind::Error => {}
         ExprKind::Lambda { body, .. } => out.push(*body),
         ExprKind::Async(x)
         | ExprKind::Await(x)
         | ExprKind::Lift(x)
         | ExprKind::ToDyn(x)
+        | ExprKind::Upcast(x)
         | ExprKind::NonNull(x)
         | ExprKind::Try(x)
         | ExprKind::Unary(_, x) => out.push(*x),
-        ExprKind::CallValue { callee, args } => {
+        ExprKind::CallValue { callee, args } | ExprKind::CallC { callee, args } => {
             out.push(*callee);
             out.extend(args.iter().copied());
         }

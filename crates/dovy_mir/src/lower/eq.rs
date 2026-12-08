@@ -72,7 +72,7 @@ impl FnLower<'_, '_> {
                 let (id, _) = self.l.tys.adt_of(ty).unwrap();
                 let (pa, pb) = (self.mem(a, mty), self.mem(b, mty));
                 if self.l.hir.adt(id).kind == AdtKind::Value {
-                    for i in 0..self.l.hir.adt(id).fields.len() {
+                    for i in self.l.hir.eq_fields(id) {
                         let fty = self.l.field_ty(ty, i);
                         if let Some((off, fm)) = self.l.field(ty, i) {
                             self.eq_into(at(pa.field(off, fm)), at(pb.field(off, fm)), fty, fail);
@@ -92,6 +92,35 @@ impl FnLower<'_, '_> {
                         }
                     }
                 });
+            }
+            // `T?` of a class that derives `Eq`: both null, or equal objects.
+            Ty::Nullable(_) if self.l.tys.inner(ty).and_then(|t| self.class_equality(t)).is_some() => {
+                let inner = self.l.tys.inner(ty).unwrap();
+                let (eq, _, args) = self.class_equality(inner).unwrap();
+                let (oa, ob) = (self.op(a, MTy::Ptr), self.op(b, MTy::Ptr));
+                let ptr = self.l.ptr_num();
+                let join = self.new_block();
+                let same = self.compute(MTy::I8, Rvalue::Bin(BinOp::Eq, ptr, oa, ob, site));
+                let differ = self.new_block();
+                self.term_to(Terminator::Branch { cond: same, then: join, els: differ }, differ);
+                for o in [&oa, &ob] {
+                    let null = self.int(0, MTy::Ptr);
+                    let set = self.compute(MTy::I8, Rvalue::Bin(BinOp::Ne, ptr, *o, null, site));
+                    self.guard_or(set, fail);
+                }
+                let callee = Callee::Func(self.l.func_id(eq, args));
+                let equal = self.temp(MTy::I8);
+                self.push(Stmt::Call { dest: Some(equal), callee, args: vec![oa, ob] });
+                self.guard_or(Operand::Copy(equal), fail);
+                self.term_to(Terminator::Goto(join), join);
+            }
+            _ if self.class_equality(ty).is_some() => {
+                let (eq, _, args) = self.class_equality(ty).unwrap();
+                let (oa, ob) = (self.op(a, MTy::Ptr), self.op(b, MTy::Ptr));
+                let callee = Callee::Func(self.l.func_id(eq, args));
+                let same = self.temp(MTy::I8);
+                self.push(Stmt::Call { dest: Some(same), callee, args: vec![oa, ob] });
+                self.guard_or(Operand::Copy(same), fail);
             }
             _ => {
                 // Numbers, `Bool`, `Char`; class references and trait
@@ -128,6 +157,129 @@ impl FnLower<'_, '_> {
         self.hash_into(acc, value, ty);
         if let Some(r) = self.func.ret_local {
             self.assign(Place::local(r, MTy::I64), Rvalue::Use(Operand::Copy(acc)));
+        }
+        self.term(Terminator::Return);
+    }
+
+    /// The body of `show()` on a type without one of its own: a
+    /// primitive, shown by the runtime.
+    pub(super) fn show_intrinsic(&mut self) {
+        let (i, _) = self.body.locals.iter().enumerate().find(|(_, l)| l.is_self).expect("`show` is a method");
+        let ty = self.local_tys[i];
+        let value = match self.locals[i] {
+            Some(l) => at(Place::local(l, self.func.locals[l.0 as usize])),
+            None => Val::None,
+        };
+        let s = self.show(value, ty);
+        if let Some(r) = self.func.ret_local {
+            let v = self.take(Val::Mem(s), Ty::Str);
+            self.store(Place::local(r, MTy::Agg(STRING)), v);
+        }
+        self.term(Terminator::Return);
+    }
+
+    /// For a class that derives `Eq` (chapter 4.8): its generated `__eq`
+    /// and `hash`, and its type arguments.
+    fn class_equality(&self, ty: Ty) -> Option<(dovy_hir::FuncId, dovy_hir::FuncId, Vec<Ty>)> {
+        if !self.l.is_class(ty) {
+            return None;
+        }
+        let (adt, args) = self.l.tys.adt_of(ty)?;
+        let (eq, hash) = *self.l.hir.eq_methods.get(&adt)?;
+        Some((eq, hash, args.to_vec()))
+    }
+
+    /// `self` and, for `__eq`, `other`: the parameters of a generated
+    /// member of a class, as pointers.
+    fn class_params(&mut self) -> (Ty, Vec<crate::LocalId>) {
+        let (i, _) = self.body.locals.iter().enumerate().find(|(_, l)| l.is_self).expect("a method");
+        let ty = self.local_tys[i];
+        let ptrs = self.body.params.iter().filter_map(|p| self.locals[p.0 as usize]).collect();
+        (ty, ptrs)
+    }
+
+    /// The field `index` of the object `obj` points to.
+    fn object_field(&mut self, obj: crate::LocalId, ty: Ty, index: usize) -> Option<(Place, Ty)> {
+        let (off, fm) = self.l.field(ty, index)?;
+        let place = Place { base: crate::Base::Deref(obj), offset: crate::OBJECT_HEADER + off, ty: fm };
+        Some((place, self.l.field_ty(ty, index)))
+    }
+
+    /// The body of the generated `__eq(other)` of a class: the same
+    /// object, or equal compared fields.
+    pub(super) fn class_eq_intrinsic(&mut self) {
+        let (ty, ptrs) = self.class_params();
+        let (adt, _) = self.l.tys.adt_of(ty).unwrap();
+        let (me, other) = (ptrs[0], ptrs[1]);
+        let out = self.temp(MTy::I8);
+        let one = self.int(1, MTy::I8);
+        self.assign(out, Rvalue::Use(one));
+        let (fail, done) = (self.new_block(), self.new_block());
+        let site = self.l.program.add_data(Vec::new());
+        let ptr = self.l.ptr_num();
+        let (pa, pb) = (Operand::Copy(Place::local(me, MTy::Ptr)), Operand::Copy(Place::local(other, MTy::Ptr)));
+        let same = self.compute(MTy::I8, Rvalue::Bin(BinOp::Eq, ptr, pa, pb, site));
+        let fields = self.new_block();
+        self.term_to(Terminator::Branch { cond: same, then: done, els: fields }, fields);
+        for i in self.l.hir.eq_fields(adt) {
+            if let (Some((fa, fty)), Some((fb, _))) = (self.object_field(me, ty, i), self.object_field(other, ty, i)) {
+                self.eq_into(at(fa), at(fb), fty, fail);
+            }
+        }
+        self.term_to(Terminator::Goto(done), fail);
+        let zero = self.int(0, MTy::I8);
+        self.assign(out, Rvalue::Use(zero));
+        self.term_to(Terminator::Goto(done), done);
+        if let Some(r) = self.func.ret_local {
+            self.assign(Place::local(r, MTy::I8), Rvalue::Use(Operand::Copy(out)));
+        }
+        self.term(Terminator::Return);
+    }
+
+    /// The body of the generated `hash()` of a class: its compared fields.
+    pub(super) fn class_hash_intrinsic(&mut self) {
+        let (ty, ptrs) = self.class_params();
+        let (adt, _) = self.l.tys.adt_of(ty).unwrap();
+        let acc = self.temp(MTy::I64);
+        let seed = self.int(0x2545_f491_4f6c_dd1d, MTy::I64);
+        self.assign(acc, Rvalue::Use(seed));
+        for i in self.l.hir.eq_fields(adt) {
+            if let Some((f, fty)) = self.object_field(ptrs[0], ty, i) {
+                self.hash_into(acc, at(f), fty);
+            }
+        }
+        if let Some(r) = self.func.ret_local {
+            self.assign(Place::local(r, MTy::I64), Rvalue::Use(Operand::Copy(acc)));
+        }
+        self.term(Terminator::Return);
+    }
+
+    /// The body of `compare(other)` on a primitive: -1, 0 or 1.
+    pub(super) fn compare_intrinsic(&mut self) {
+        let (i, _) = self.body.locals.iter().enumerate().find(|(_, l)| l.is_self).expect("`compare` is a method");
+        let ty = self.local_tys[i];
+        let place = |f: &mut Self, p: dovy_hir::LocalId| match f.locals[p.0 as usize] {
+            Some(l) => at(Place::local(l, f.func.locals[l.0 as usize])),
+            None => Val::None,
+        };
+        let (a, b) = (place(self, self.body.params[0]), place(self, self.body.params[1]));
+        let site = self.l.program.add_data(Vec::new());
+        let out = self.temp(MTy::I64);
+        let zero = self.int(0, MTy::I64);
+        self.assign(out, Rvalue::Use(zero));
+        let done = self.new_block();
+        for (op, k) in [(dovy_hir::BinOp::Lt, -1), (dovy_hir::BinOp::Gt, 1)] {
+            let test = self.binary(site, op, ty, a, b);
+            let cond = self.op(test, MTy::I8);
+            let (yes, next) = (self.new_block(), self.new_block());
+            self.term_to(Terminator::Branch { cond, then: yes, els: next }, yes);
+            let v = self.int(k, MTy::I64);
+            self.assign(out, Rvalue::Use(v));
+            self.term_to(Terminator::Goto(done), next);
+        }
+        self.term_to(Terminator::Goto(done), done);
+        if let Some(r) = self.func.ret_local {
+            self.assign(Place::local(r, MTy::I64), Rvalue::Use(Operand::Copy(out)));
         }
         self.term(Terminator::Return);
     }
@@ -198,7 +350,7 @@ impl FnLower<'_, '_> {
                 let (id, _) = self.l.tys.adt_of(ty).unwrap();
                 let p = self.mem(v, mty);
                 if self.l.hir.adt(id).kind == AdtKind::Value {
-                    for i in 0..self.l.hir.adt(id).fields.len() {
+                    for i in self.l.hir.eq_fields(id) {
                         let fty = self.l.field_ty(ty, i);
                         if let Some((off, fm)) = self.l.field(ty, i) {
                             self.hash_into(acc, at(p.field(off, fm)), fty);
@@ -217,6 +369,31 @@ impl FnLower<'_, '_> {
                         }
                     }
                 });
+            }
+            Ty::Nullable(_) if self.l.tys.inner(ty).and_then(|t| self.class_equality(t)).is_some() => {
+                let inner = self.l.tys.inner(ty).unwrap();
+                let (_, hash, args) = self.class_equality(inner).unwrap();
+                let o = self.op(v, MTy::Ptr);
+                let ptr = self.l.ptr_num();
+                let null = self.int(0, MTy::Ptr);
+                let set = self.compute(MTy::I8, Rvalue::Bin(BinOp::Ne, ptr, o, null, site));
+                let wide = self.widen(set, Num::Int { bits: 8, signed: false });
+                self.mix(acc, wide);
+                let (some, join) = (self.new_block(), self.new_block());
+                self.term_to(Terminator::Branch { cond: set, then: some, els: join }, some);
+                let callee = Callee::Func(self.l.func_id(hash, args));
+                let h = self.temp(MTy::I64);
+                self.push(Stmt::Call { dest: Some(h), callee, args: vec![o] });
+                self.mix(acc, Operand::Copy(h));
+                self.term_to(Terminator::Goto(join), join);
+            }
+            _ if self.class_equality(ty).is_some() => {
+                let (_, hash, args) = self.class_equality(ty).unwrap();
+                let o = self.op(v, MTy::Ptr);
+                let callee = Callee::Func(self.l.func_id(hash, args));
+                let h = self.temp(MTy::I64);
+                self.push(Stmt::Call { dest: Some(h), callee, args: vec![o] });
+                self.mix(acc, Operand::Copy(h));
             }
             _ => {
                 // Class references and trait values: by identity.

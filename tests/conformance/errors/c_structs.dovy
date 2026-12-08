@@ -1,0 +1,34 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What `@Layout` and `@Align` refuse (chapters 10.5 and 25.8).
+
+@Layout(C)
+value Named(name: String, id: i32)
+
+@Layout(C)
+value Boxed<T>(item: T)
+
+@Layout(Tight)
+value Odd(a: i32)
+
+@Layout(C)
+class Node(next: i64)
+
+@Align(3)
+value Lane(v: i32)
+
+@Layout(C)
+@Layout(Packed)
+value Both(a: u8)
+
+@Layout(Packed)
+value Header(tag: u8, length: u32)
+
+@Foreign
+unsafe fun send(h: Header): c.Int
+
+@Layout(C)
+fun notAType() {}
+
+fun main() {}

@@ -1,0 +1,3 @@
+a Dovy function called from C failed, and a failure cannot return into C
+failure: no comparing today
+  at refuse  c_callback_failure.dovy:10

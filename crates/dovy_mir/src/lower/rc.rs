@@ -355,9 +355,10 @@ impl Lower<'_> {
         let trace = self.trace_fn(ty);
         let close = self.close_fn(ty);
         let cyclic = self.is_class(ty) && self.may_cycle(ty);
-        let info = (drop.is_some() || trace.is_some() || cyclic || close.is_some()).then(|| {
+        let methods = self.method_table(ty);
+        let info = (drop.is_some() || trace.is_some() || cyclic || close.is_some() || !methods.is_empty()).then(|| {
             let name = self.show(ty);
-            self.program.type_infos.push(TypeInfo { name, drop, trace, cyclic, close });
+            self.program.type_infos.push(TypeInfo { name, drop, trace, cyclic, close, methods });
             TypeInfoId(self.program.type_infos.len() as u32 - 1)
         });
         self.infos.insert(ty, info);
@@ -847,7 +848,14 @@ impl Lower<'_> {
             let name = if matches!(slots, [Slot::Val(_)]) { "cell" } else { "closure" };
             // A closure can capture what holds it.
             let cyclic = trace.is_some();
-            self.program.type_infos.push(TypeInfo { name: name.into(), drop, trace, cyclic, close: None });
+            self.program.type_infos.push(TypeInfo {
+                name: name.into(),
+                drop,
+                trace,
+                cyclic,
+                close: None,
+                methods: Vec::new(),
+            });
             TypeInfoId(self.program.type_infos.len() as u32 - 1)
         });
         self.envs.insert(slots.to_vec(), info);

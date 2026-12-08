@@ -67,6 +67,15 @@ pub(crate) struct Packages {
     /// Per file: test code, whose imports reach every declaration of its
     /// own project (chapter 19.2).
     pub relaxed: Vec<bool>,
+    /// Packages of C bindings (chapter 15.2): the header's shown name, and
+    /// what the header declares that is not bound yet, with why.
+    pub foreign: HashMap<usize, Foreign>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Foreign {
+    pub shown: String,
+    pub unbound: HashMap<String, String>,
 }
 
 impl Packages {
@@ -166,6 +175,9 @@ impl Packages {
 
     /// The package's shown name: `orders`, or `the root package`.
     pub fn shown(&self, pkg: usize) -> String {
+        if let Some(f) = self.foreign.get(&pkg) {
+            return f.shown.clone();
+        }
         match self.names[pkg].as_str() {
             "" => "the root package".to_string(),
             n => format!("package `{n}`"),
@@ -264,13 +276,17 @@ pub(crate) fn read_imports(cx: &mut Cx, files: &[Parse]) {
     for (file, parse) in files.iter().enumerate() {
         // The parser reports an import after a declaration.
         for decl in parse.tree().decls().filter(|d| d.kind() == IMPORT) {
-            read_import(cx, file, &decl);
+            read_import(cx, file, &decl, files);
         }
     }
 }
 
-fn read_import(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
+fn read_import(cx: &mut Cx, file: usize, decl: &SyntaxNode, files: &[Parse]) {
     let public = vis_of(decl) == Vis::Pub;
+    if let Some(f) = dovy_syntax::ast::ForeignImport::of(decl) {
+        foreign_import(cx, file, &f, decl.text_range(), public, files);
+        return;
+    }
     let Some(path) = child(decl, PATH) else { return };
     let segs: Vec<SyntaxNode> = path.children().filter(|n| n.kind() == NAME_REF).collect();
     let text: Vec<String> = segs.iter().map(|s| s.text().to_string()).collect();
@@ -305,6 +321,95 @@ fn read_import(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
     let Some(pkg) = package(cx, file, &text[..text.len() - 1], path.text_range()) else { return };
     let name = text.last().cloned().unwrap_or_default();
     push(cx, ImportKind::Name, pkg, name.clone(), alias.unwrap_or(name), range);
+}
+
+/// `import c "x.h" as x`: the `dovy` command has read the header into a
+/// package of bindings (chapter 15.2), which the import binds.
+fn foreign_import(
+    cx: &mut Cx,
+    file: usize,
+    f: &dovy_syntax::ast::ForeignImport,
+    range: TextRange,
+    public: bool,
+    files: &[Parse],
+) {
+    if f.lang != "c" {
+        let what = match f.lang.as_str() {
+            "py" => "Python",
+            "java" => "Java",
+            "js" => "JavaScript",
+            "rust" => "Rust",
+            "cpp" => "C++",
+            _ => {
+                cx.error(
+                    file,
+                    range,
+                    format!("Dovy does not import from `{}`", f.lang),
+                    Some("the languages are `c`, `cpp`, `py`, `java`, `rust` and `js` (chapter 15)".into()),
+                );
+                return;
+            }
+        };
+        cx.not_yet(file, range, &format!("importing from {what}"));
+        return;
+    }
+    let bind = f.bind();
+    if !is_identifier(&bind) {
+        cx.error(
+            file,
+            f.target_range,
+            format!("`{}` does not give a name to import it as", f.target),
+            Some("name it: `import c \"...\" as name`".into()),
+        );
+        return;
+    }
+    match cx.pkgs.find_from(file, &f.package()) {
+        Some(pkg) => {
+            if !cx.pkgs.foreign.contains_key(&pkg) {
+                let text = cx.pkgs.files_of[pkg].first().and_then(|f| files.get(*f)).map(|p| p.syntax().to_string());
+                cx.pkgs.foreign.insert(
+                    pkg,
+                    Foreign {
+                        shown: format!("the C header \"{}\"", f.target),
+                        unbound: unbound(&text.unwrap_or_default()),
+                    },
+                );
+            }
+            cx.pkgs.imports[file].push(Import {
+                kind: ImportKind::Package,
+                pkg,
+                name: String::new(),
+                bind,
+                range,
+                public,
+            })
+        }
+        None => cx.error(
+            file,
+            f.target_range,
+            format!("the C header `{}` was not read", f.target),
+            Some("`import c` is compiled by the `dovy` command, which reads the header with clang".into()),
+        ),
+    }
+}
+
+/// The `// - \`name\`: why` lines that end a package of C bindings.
+fn unbound(text: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for line in text.lines() {
+        let Some(rest) = line.strip_prefix("// - `") else { continue };
+        if let Some((name, why)) = rest.split_once("`: ") {
+            out.insert(name.to_string(), why.to_string());
+        }
+    }
+    out
+}
+
+fn is_identifier(s: &str) -> bool {
+    let mut c = s.chars();
+    c.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && c.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && dovy_syntax::SyntaxKind::from_keyword(s).is_none()
 }
 
 /// The package a path names, reporting it when there is none.

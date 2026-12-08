@@ -251,6 +251,8 @@ let Customer(id, name, _) = a
 ```
 
 - `@Data` generates `Eq`, `Hash`, `Show`, `copy` and destructuring from the header fields. Body fields are not included.
+- `copy` takes the fields to change by name, `a.copy(name = "Grace")`, and calls the constructor with the other header fields read from the instance. Values have it as well.
+- Two objects that are the same object are equal without comparing their fields. Comparing two object graphs follows their references, so a cycle of `@Data` objects compares without end; give such classes `@Key` fields.
 - On a `value` it is redundant, and a lint says so.
 - Hashing reads `var` fields, so a lint warns when a `@Data` class with `var` fields is used as a map key or set element.
 
@@ -278,6 +280,8 @@ let seen: Set<Order> = [a, b]   // one element
 ### Controlling `show()`
 
 - `@Hidden` on a field leaves it out of the generated `show()`, so passwords, tokens and keys never reach logs. The debugger still shows the field.
+- The generated forms: a value `Point(x=1, y=2)`; a variant `Circle(r=1.5)` with named fields, `Square(2)` with positional ones, `Empty` without fields; `Ok(3)` and `Err(...)` for `Result`; a list `[1, 2, 3]`; a map `[a: 1, b: 2]`, or `[:]` when empty; a set like a list; `null`; a class `Customer@7f3a2c10`, its name and identity, unless it has `@Data` or `@Derive(Show)`. Text and characters inside are shown as they are, without quotes. An `any Error` shows its `message`.
+- A type's `show()` is used everywhere it is shown: interpolation, `print`, inside the generated `show()` of other types, and in generic code, which can show any type.
 - For any other format, write `show()` yourself.
 
 ### Builders: `@Builder`
@@ -301,6 +305,16 @@ let request = b.build()?            // Err(MissingField("url")) if url was never
 - The builder is a value type, `HttpRequest.Builder`, with one method per header field. Each returns an updated builder, so a partly filled builder can be kept and reused as a template.
 - `build()` returns `Result<T, BuildError>`. It reports header fields that have no default and were never set, then calls the constructor, so `init` blocks and field guards still run.
 - `@Builder` works on values and classes, and respects the constructor's visibility.
+- A `T?` field without a default must still be set, even to `null`: leaving it out is a `MissingField`, not a silent `null`.
+- Status: the current compiler names the builder `HttpRequestBuilder` until nested types can be named from outside; `@Builder` on a `pub(read)` type and on function-typed fields is not yet supported.
+
+### Ordering: `@Derive(Ord)`
+
+- `@Derive(Ord)` generates `compare(other)`, returning a negative number, `0` or a positive number. `<`, `<=`, `>` and `>=` on the type call it.
+- A value or class compares its header fields in order, the first difference deciding. `null` comes before any other value, and `false` before `true`.
+- An enum compares by variant first, in declaration order, then by the variant's fields.
+- Every field's type must itself have an order. If one has none, `@Derive(Ord)` does not compile and names the field.
+- A generic `T: Ord` accepts numbers, `String`, `Char`, `Bool` and every type with `Ord`.
 
 ### Constructors without arguments
 
@@ -310,7 +324,7 @@ The header is the only constructor, so there is no annotation for constructors:
 |---|---|
 | All fields as arguments | The header: `User(id = 1, name = "Ada")` |
 | No arguments | Give every header field a default; then `User()` works |
-| No arguments, without writing defaults | `@Derive(Default)`: `User.default()` uses each field's header default, or else its type's `Default` (`0`, `""`, empty collections, `null` for `T?`). It does not compile if a field's type has no `Default` |
+| No arguments, without writing defaults | `@Derive(Default)`: `User.default()` uses each field's header default, or else its type's `Default` (`0`, `""`, empty collections, `null` for `T?`). It does not compile if a field's type has no `Default`, or on an enum |
 | Some required, some optional | Defaults on the optional fields only |
 | Other named ways to build | `static fun` ([4.2](#42-construction)) |
 

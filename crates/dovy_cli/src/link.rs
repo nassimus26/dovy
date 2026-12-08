@@ -11,8 +11,10 @@
 use std::path::Path;
 use std::process::Command;
 
-pub fn link(object: &Path, runtime: &Path, output: &Path, triple: &str) -> Result<(), String> {
+/// `libs` are `-L` and `-l` flags for C libraries (chapter 12.11).
+pub fn link(object: &Path, runtime: &Path, output: &Path, triple: &str, libs: &[String]) -> Result<(), String> {
     let mut cmd = linker_command(object, runtime, output, triple)?;
+    add_libs(&mut cmd, libs);
     let shown = format!("{cmd:?}");
     let result = cmd.output().map_err(|e| missing_linker(triple, &e.to_string()))?;
     if !result.status.success() {
@@ -23,6 +25,26 @@ pub fn link(object: &Path, runtime: &Path, output: &Path, triple: &str) -> Resul
         ));
     }
     Ok(())
+}
+
+#[cfg(not(windows))]
+fn add_libs(cmd: &mut Command, libs: &[String]) {
+    cmd.args(libs);
+}
+
+/// MSVC's linker spells `-L dir` and `-l name` as `/LIBPATH:dir` and
+/// `name.lib`.
+#[cfg(windows)]
+fn add_libs(cmd: &mut Command, libs: &[String]) {
+    for l in libs {
+        if let Some(dir) = l.strip_prefix("-L") {
+            cmd.arg(format!("/LIBPATH:{dir}"));
+        } else if let Some(name) = l.strip_prefix("-l") {
+            cmd.arg(format!("{name}.lib"));
+        } else {
+            cmd.arg(l);
+        }
+    }
 }
 
 fn missing_linker(triple: &str, why: &str) -> String {

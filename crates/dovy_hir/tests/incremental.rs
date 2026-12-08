@@ -229,10 +229,11 @@ fn a_changed_inferred_field_type_checks_its_readers_again() {
     let (_, diags) = s.check(&[before]);
     assert!(diags.is_empty(), "{diags:?}");
     // `base` now gives a `String`: the constructor infers another field
-    // type, and `show`, which reads the field, is checked again.
+    // type, and `show`, which reads the field, is checked again, with the
+    // generated `Box.show()`, which reads `Box`.
     let changed = before.replace("= 2", "= \"2\"");
     let (_, diags) = s.check(&[&changed]);
     assert!(!s.stats().items_changed);
-    assert_eq!(s.stats().checked, 3, "{:?}", s.stats());
+    assert_eq!(s.stats().checked, 4, "{:?}", s.stats());
     assert!(diags.iter().any(|d| d.message.contains("String")), "{diags:?}");
 }

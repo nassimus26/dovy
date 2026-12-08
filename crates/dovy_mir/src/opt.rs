@@ -169,7 +169,7 @@ fn reads_or_writes(s: &Stmt, l: LocalId) -> bool {
         Stmt::Copy { dst, src } => uses(dst, l) || uses(src, l),
         Stmt::Call { dest, callee, args } => {
             dest.as_ref().is_some_and(|d| uses(d, l))
-                || matches!(callee, Callee::Indirect(p) if uses(p, l))
+                || callee.place().is_some_and(|p| uses(p, l))
                 || args.iter().any(|a| op_uses(a, l))
         }
     }

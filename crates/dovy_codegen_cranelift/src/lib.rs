@@ -20,9 +20,9 @@ use std::collections::HashMap;
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
-    AbiParam, Block as ClBlock, BlockArg, BlockCall, ExceptionTableData, ExceptionTableItem, GlobalValueData,
-    InstBuilder, MemFlagsData, SigRef, Signature, SourceLoc, StackSlotData, StackSlotKey, StackSlotKind, TrapCode,
-    Type, UserFuncName, Value, types,
+    AbiParam, ArgumentPurpose, Block as ClBlock, BlockArg, BlockCall, ExceptionTableData, ExceptionTableItem,
+    GlobalValueData, InstBuilder, MemFlagsData, SigRef, Signature, SourceLoc, StackSlotData, StackSlotKey,
+    StackSlotKind, TrapCode, Type, UserFuncName, Value, types,
 };
 use cranelift_codegen::isa::{self, CallConv, OwnedTargetIsa};
 use cranelift_codegen::settings::{self, Configurable};
@@ -36,6 +36,7 @@ use dovy_mir::{
     Rvalue, Site, Stmt, TRAP_SYMBOL, Terminator, TrapKind, UnOp, VTABLE_HEADER_WORDS,
 };
 
+mod cabi;
 mod codeview;
 mod debug;
 mod trace;
@@ -105,8 +106,18 @@ struct Ctx {
     type_infos: Vec<ClDataId>,
     funcs: Vec<ClFuncId>,
     runtime: HashMap<&'static str, ClFuncId>,
+    /// The C functions declared, by symbol.
+    foreigns: HashMap<String, ClFuncId>,
     /// The runtime's preemption flag, once a function polls it.
     preempt: Option<ClDataId>,
+    /// The C convention of the target, for `@Layout(C)` values.
+    arch: cabi::Arch,
+    /// Windows, whose C variadic functions read every variable argument
+    /// from the integer registers or the stack.
+    windows: bool,
+    /// On x86-64 System V, the stubs that call a C variadic function with
+    /// `al` set, by the function's symbol.
+    va_stubs: HashMap<String, ClFuncId>,
 }
 
 impl Ctx {
@@ -122,7 +133,21 @@ impl Ctx {
         }
     }
 
-    fn signature(&self, program: &Program, func: &Function) -> Signature {
+    fn signature(&self, program: &Program, func: &Function) -> Result<Signature, Error> {
+        if let Some(plan) = self.c_plan_of(program, func)? {
+            let params: Vec<(MTy, bool)> = func.params.iter().map(|p| (func.locals[p.0 as usize], false)).collect();
+            let export = program.exports.iter().find(|e| program.functions[e.func.0 as usize].symbol == func.symbol);
+            let ret = func.ret.map(|r| (r, export.and_then(|e| e.ret_signed) == Some(true)));
+            let mut sig = self.planned_signature(&plan, &params, ret);
+            // An unsigned narrow result is zero-extended, as before.
+            if let (Some(r), cabi::Ret::Scalar) = (func.ret, &plan.ret)
+                && export.and_then(|e| e.ret_signed) == Some(false)
+                && self.cl(r).bits() < 32
+            {
+                sig.returns[0] = AbiParam::new(self.cl(r)).uext();
+            }
+            return Ok(sig);
+        }
         let mut sig = self.module.make_signature();
         if func.abi == Abi::Dovy {
             sig.call_conv = CallConv::Tail;
@@ -134,10 +159,140 @@ impl Ctx {
             sig.params.push(AbiParam::new(self.cl(func.locals[p.0 as usize])));
         }
         if let Some(r) = func.ret.filter(|r| !r.is_agg()) {
-            sig.returns.push(AbiParam::new(self.cl(r)));
+            // C reads a narrow integer an `@Export` gives as its C type
+            // says, which some platforms leave to the callee.
+            let export = program.exports.iter().find(|e| program.functions[e.func.0 as usize].symbol == func.symbol);
+            let p = AbiParam::new(self.cl(r));
+            sig.returns.push(match export.and_then(|e| e.ret_signed) {
+                Some(true) => p.sext(),
+                Some(false) => p.uext(),
+                None => p,
+            });
         }
-        let _ = program;
+        Ok(sig)
+    }
+
+    /// The plan of a function of the C convention that takes or gives a
+    /// `@Layout(C)` value; none for one of scalars only.
+    fn c_plan_of(&self, program: &Program, func: &Function) -> Result<Option<cabi::Plan>, Error> {
+        if func.abi != Abi::C {
+            return Ok(None);
+        }
+        let params: Vec<MTy> = func.params.iter().map(|p| func.locals[p.0 as usize]).collect();
+        let plan = cabi::plan(self.arch, program, &params, func.ret).map_err(Error)?;
+        Ok(plan.has_structs().then_some(plan))
+    }
+
+    /// The plan of a call to the C function `c`.
+    fn c_plan(&self, program: &Program, c: &dovy_mir::Foreign) -> Result<cabi::Plan, Error> {
+        let params: Vec<MTy> = c.params.iter().map(|p| p.0).collect();
+        cabi::plan(self.arch, program, &params, c.ret.map(|r| r.0)).map_err(Error)
+    }
+
+    /// The Cranelift signature a plan gives.
+    fn planned_signature(&self, plan: &cabi::Plan, params: &[(MTy, bool)], ret: Option<(MTy, bool)>) -> Signature {
+        let mut sig = self.module.make_signature();
+        let abi = |cx: &Self, (ty, signed): (MTy, bool)| {
+            let t = cx.cl(ty);
+            let p = AbiParam::new(t);
+            match (t.is_int() && t.bits() < 32, signed) {
+                (true, true) => p.sext(),
+                (true, false) => p.uext(),
+                _ => p,
+            }
+        };
+        if plan.ret == cabi::Ret::Sret {
+            sig.params.push(AbiParam::special(self.ptr, ArgumentPurpose::StructReturn));
+        }
+        let extended = |t: Type, signed: bool| {
+            let p = AbiParam::new(t);
+            match (t.bits() < 32, signed) {
+                (true, true) => p.sext(),
+                (true, false) => p.uext(),
+                _ => p,
+            }
+        };
+        for (pass, p) in plan.params.iter().zip(params) {
+            match pass {
+                cabi::Pass::Scalar => sig.params.push(abi(self, *p)),
+                cabi::Pass::Parts { skip, parts } => {
+                    sig.params.extend(skip.iter().map(|t| AbiParam::new(*t)));
+                    sig.params.extend(parts.iter().map(|(_, t)| AbiParam::new(*t)));
+                }
+                cabi::Pass::Stack(size) => {
+                    sig.params.push(AbiParam::special(self.ptr, ArgumentPurpose::StructArgument(*size)))
+                }
+                cabi::Pass::Ref => sig.params.push(AbiParam::new(self.ptr)),
+                cabi::Pass::Enum(t, signed) => sig.params.push(extended(*t, *signed)),
+            }
+        }
+        match &plan.ret {
+            cabi::Ret::Enum(t, signed) => sig.returns.push(extended(*t, *signed)),
+            cabi::Ret::Scalar => sig.returns.extend(ret.map(|r| abi(self, r))),
+            cabi::Ret::Parts(parts) => sig.returns.extend(parts.iter().map(|(_, t)| AbiParam::new(*t))),
+            cabi::Ret::None | cabi::Ret::Sret => {}
+        }
         sig
+    }
+
+    /// A C function, called with the platform's C convention: narrow
+    /// integers are extended as their C type says (chapter 15.2).
+    fn foreign(&mut self, program: &Program, c: &dovy_mir::Foreign) -> Result<ClFuncId, Error> {
+        if let Some(id) = self.foreigns.get(&c.symbol) {
+            return Ok(*id);
+        }
+        // A variadic function is declared with the parameters C declares.
+        let fixed;
+        let c = match c.variadic {
+            Some(n) => {
+                fixed = dovy_mir::Foreign { params: c.params[..n].to_vec(), variadic: None, ..c.clone() };
+                &fixed
+            }
+            None => c,
+        };
+        let sig = self.c_signature(program, c)?;
+        let id = self
+            .module
+            .declare_function(&c.symbol, Linkage::Import, &sig)
+            .map_err(|e| err("declaring a C function")(&e))?;
+        self.foreigns.insert(c.symbol.clone(), id);
+        Ok(id)
+    }
+
+    /// On x86-64 System V, a stub that sets `al`, which a variadic
+    /// function reads as how many vector registers hold arguments, to 8,
+    /// the most it may be, then jumps to the C function `c`.
+    fn va_stub(&mut self, program: &Program, c: &dovy_mir::Foreign) -> Result<ClFuncId, Error> {
+        if let Some(id) = self.va_stubs.get(&c.symbol) {
+            return Ok(*id);
+        }
+        let target = self.foreign(program, c)?;
+        let sig = self.module.make_signature();
+        let name = format!("dovy$va${}", c.symbol);
+        let id = self
+            .module
+            .declare_function(&name, Linkage::Local, &sig)
+            .map_err(|e| err("declaring a variadic call stub")(&e))?;
+        // mov al, 8; jmp rel32
+        let bytes = [0xb0, 0x08, 0xe9, 0, 0, 0, 0];
+        let reloc = cranelift_module::ModuleReloc {
+            offset: 3,
+            kind: cranelift_codegen::binemit::Reloc::X86CallPLTRel4,
+            name: cranelift_module::ModuleRelocTarget::user(0, target.as_u32()),
+            addend: -4,
+        };
+        self.module
+            .define_function_bytes(id, 16, &bytes, &[reloc])
+            .map_err(|e| err("defining a variadic call stub")(&e))?;
+        self.va_stubs.insert(c.symbol.clone(), id);
+        Ok(id)
+    }
+
+    /// The signature of a C function, with narrow integers extended as
+    /// their C types say.
+    fn c_signature(&self, program: &Program, c: &dovy_mir::Foreign) -> Result<Signature, Error> {
+        let plan = self.c_plan(program, c)?;
+        Ok(self.planned_signature(&plan, &c.params, c.ret))
     }
 
     fn import(&mut self, symbol: &'static str, params: &[Type], ret: Option<Type>) -> Result<ClFuncId, Error> {
@@ -176,7 +331,17 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
     let absolute_data = triple.architecture
         == target_lexicon::Architecture::Aarch64(target_lexicon::Aarch64Architecture::Aarch64)
         && triple.binary_format == target_lexicon::BinaryFormat::Coff;
+    let arch = match triple.architecture {
+        target_lexicon::Architecture::Aarch64(_) => {
+            cabi::Arch::Aapcs64 { apple: triple.operating_system.is_like_darwin() }
+        }
+        _ if triple.operating_system == target_lexicon::OperatingSystem::Windows => cabi::Arch::Win64,
+        _ => cabi::Arch::SysV64,
+    };
     let mut cx = Ctx {
+        arch,
+        windows: triple.operating_system == target_lexicon::OperatingSystem::Windows,
+        va_stubs: HashMap::new(),
         module,
         ptr,
         absolute_data,
@@ -186,6 +351,7 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
         type_infos: Vec::new(),
         funcs: Vec::new(),
         runtime: HashMap::new(),
+        foreigns: HashMap::new(),
         preempt: None,
     };
 
@@ -206,12 +372,12 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
     }
 
     // Declare every function before defining any, so calls can go forward.
-    for func in &program.functions {
-        let sig = cx.signature(program, func);
-        let id = cx
-            .module
-            .declare_function(&func.symbol, Linkage::Local, &sig)
-            .map_err(|e| err("declaring a function")(&e))?;
+    for (i, func) in program.functions.iter().enumerate() {
+        let sig = cx.signature(program, func)?;
+        let exported = program.exports.iter().any(|e| e.func.0 as usize == i);
+        let linkage = if exported { Linkage::Export } else { Linkage::Local };
+        let id =
+            cx.module.declare_function(&func.symbol, linkage, &sig).map_err(|e| err("declaring a function")(&e))?;
         cx.funcs.push(id);
     }
 
@@ -219,7 +385,7 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
     let mut fctx = FunctionBuilderContext::new();
     let mut compiled = Vec::with_capacity(program.functions.len());
     for (index, func) in program.functions.iter().enumerate() {
-        ctx.func.signature = cx.signature(program, func);
+        ctx.func.signature = cx.signature(program, func)?;
         ctx.func.name = UserFuncName::user(0, index as u32);
         let locs = {
             let b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
@@ -267,8 +433,9 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
     }
     for (info, id) in program.type_infos.iter().zip(&cx.type_infos) {
         let mut desc = DataDescription::new();
-        // Drop, trace, flags, close: the runtime's `TypeInfo`.
-        let mut bytes = vec![0u8; word * 4];
+        // Drop, trace, flags, close: the runtime's `TypeInfo`; then the
+        // method table of a class in a hierarchy.
+        let mut bytes = vec![0u8; word * (4 + info.methods.len())];
         let flags = u64::from(info.cyclic);
         let big_endian = triple.endianness().is_ok_and(|e| e == target_lexicon::Endianness::Big);
         let at = &mut bytes[2 * word..3 * word];
@@ -284,6 +451,19 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
                 desc.write_function_addr((word * i) as u32, fref);
             }
         }
+        for (i, e) in info.methods.iter().enumerate() {
+            let at = (word * (4 + i)) as u32;
+            match e {
+                dovy_mir::TableEntry::Func(f) => {
+                    let fref = cx.module.declare_func_in_data(cx.funcs[f.0 as usize], &mut desc);
+                    desc.write_function_addr(at, fref);
+                }
+                dovy_mir::TableEntry::VTable(v) => {
+                    let gv = cx.module.declare_data_in_data(cx.vtables[v.0 as usize], &mut desc);
+                    desc.write_data_addr(at, gv, 0);
+                }
+            }
+        }
         cx.module.define_data(*id, &desc).map_err(|e| err("defining type information")(&e))?;
     }
     trace::define_table(&mut cx.module, program, &cx.funcs, &compiled)?;
@@ -291,10 +471,11 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
     // `dovy_entry`, called by the runtime, runs `fun main`.
     if let Some(entry) = program.entry {
         let sig = cx.module.make_signature();
-        let id = cx
+        let entry_id = cx
             .module
             .declare_function(ENTRY_SYMBOL, Linkage::Export, &sig)
             .map_err(|e| err("declaring the entry point")(&e))?;
+        let id = entry_id;
         ctx.func.signature = sig;
         ctx.func.name = UserFuncName::user(0, program.functions.len() as u32);
         {
@@ -308,6 +489,46 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
             b.finalize(cx.module.target_config());
         }
         cx.module.define_function(id, &mut ctx).map_err(|e| Error(format!("compiling the entry point: {e:?}")))?;
+        cx.module.clear_context(&mut ctx);
+
+        // The process's `main`, which the C start-up code calls: the
+        // runtime's, so that a C library, which has none, links with the
+        // same runtime.
+        let mut sig = cx.module.make_signature();
+        sig.params.push(AbiParam::new(types::I32));
+        sig.params.push(AbiParam::new(cx.ptr));
+        sig.returns.push(AbiParam::new(types::I32));
+        let id = cx.module.declare_function("main", Linkage::Export, &sig).map_err(|e| err("declaring `main`")(&e))?;
+        let mut rt_sig = sig.clone();
+        rt_sig.params.push(AbiParam::new(cx.ptr));
+        let rt = cx
+            .module
+            .declare_function("dovy_rt_main", Linkage::Import, &rt_sig)
+            .map_err(|e| err("declaring the runtime's main")(&e))?;
+        ctx.func.signature = sig;
+        ctx.func.name = UserFuncName::user(0, program.functions.len() as u32 + 1);
+        {
+            let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
+            let block = b.create_block();
+            b.append_block_params_for_function_params(block);
+            b.switch_to_block(block);
+            let mut args = b.block_params(block).to_vec();
+            let entry_ref = cx.module.declare_func_in_func(entry_id, b.func);
+            if cx.absolute_data {
+                b.func.dfg.ext_funcs[entry_ref].colocated = false;
+            }
+            args.push(b.ins().func_addr(cx.ptr, entry_ref));
+            let target = cx.module.declare_func_in_func(rt, b.func);
+            if cx.absolute_data {
+                b.func.dfg.ext_funcs[target].colocated = false;
+            }
+            let call = b.ins().call(target, &args);
+            let code = b.inst_results(call)[0];
+            b.ins().return_(&[code]);
+            b.seal_all_blocks();
+            b.finalize(cx.module.target_config());
+        }
+        cx.module.define_function(id, &mut ctx).map_err(|e| Error(format!("compiling `main`: {e:?}")))?;
         cx.module.clear_context(&mut ctx);
     }
 
@@ -340,6 +561,9 @@ struct FnGen<'c, 'b> {
     slots: Vec<Slot>,
     blocks: Vec<ClBlock>,
     sret: Option<Value>,
+    /// For a function C calls that takes or gives a `@Layout(C)` value: how
+    /// the C convention passes them.
+    c_plan: Option<cabi::Plan>,
     /// The function's index in the program, which failures pass to the
     /// runtime to name the failing function.
     index: u32,
@@ -424,6 +648,7 @@ impl<'c, 'b> FnGen<'c, 'b> {
             slots,
             blocks,
             sret: None,
+            c_plan: None,
             index,
             locs: Vec::new(),
             unwind: None,
@@ -433,7 +658,8 @@ impl<'c, 'b> FnGen<'c, 'b> {
         g.b.switch_to_block(entry);
         let params: Vec<Value> = g.b.block_params(entry).to_vec();
         let mut params = params.into_iter();
-        if func.ret.is_some_and(MTy::is_agg) {
+        g.c_plan = g.cx.c_plan_of(program, func)?;
+        if func.ret.is_some_and(MTy::is_agg) && g.c_plan.as_ref().is_none_or(|p| p.ret == cabi::Ret::Sret) {
             g.sret = params.next();
         }
         // Every scalar starts at zero, so no path reads an undefined one.
@@ -443,7 +669,43 @@ impl<'c, 'b> FnGen<'c, 'b> {
                 g.b.def_var(v, zero);
             }
         }
-        for (p, value) in func.params.iter().zip(params) {
+        // From C: each `@Layout(C)` value as the C convention passed it.
+        if let Some(plan) = g.c_plan.clone() {
+            for (p, pass) in func.params.iter().zip(&plan.params) {
+                let ty = func.locals[p.0 as usize];
+                match pass {
+                    cabi::Pass::Scalar => {
+                        let value = params.next().expect("a parameter");
+                        match g.slots[p.0 as usize] {
+                            Slot::Var(v) => g.b.def_var(v, value),
+                            Slot::Mem(_) => g.store(Place::local(*p, ty), value),
+                        }
+                    }
+                    cabi::Pass::Parts { skip, parts } => {
+                        params.by_ref().take(skip.len()).for_each(drop);
+                        let tmp = g.struct_slot(ty);
+                        for (off, _) in parts {
+                            let v = params.next().expect("a part of a struct");
+                            g.b.ins().stack_store(g.cx.ptr, v, tmp, *off as i32);
+                        }
+                        let (dst, src) = (g.addr(Place::local(*p, ty)), g.b.ins().stack_addr(g.cx.ptr, tmp, 0));
+                        g.copy(dst, src, ty);
+                    }
+                    cabi::Pass::Stack(_) | cabi::Pass::Ref => {
+                        let src = params.next().expect("a struct's address");
+                        let dst = g.addr(Place::local(*p, ty));
+                        g.copy(dst, src, ty);
+                    }
+                    cabi::Pass::Enum(..) => {
+                        let v = params.next().expect("an enum's value");
+                        let dst = g.addr(Place::local(*p, ty));
+                        g.b.ins().store(MemFlagsData::trusted(), v, dst, 0);
+                    }
+                }
+            }
+        }
+        let plain = if g.c_plan.is_some() { &[][..] } else { &func.params[..] };
+        for (p, value) in plain.iter().zip(params) {
             let ty = func.locals[p.0 as usize];
             match g.slots[p.0 as usize] {
                 Slot::Var(v) => g.b.def_var(v, value),
@@ -589,6 +851,13 @@ impl<'c, 'b> FnGen<'c, 'b> {
                 }
                 self.b.ins().func_addr(self.cx.ptr, fref)
             }
+            Operand::Const(Const::ForeignAddr(id)) => {
+                let c = self.program.foreigns[id.0 as usize].clone();
+                let cl = self.cx.foreign(self.program, &c).expect("declaring a C function");
+                let fref = self.cx.module.declare_func_in_func(cl, self.b.func);
+                self.b.func.dfg.ext_funcs[fref].colocated = false;
+                self.b.ins().func_addr(self.cx.ptr, fref)
+            }
         }
     }
 
@@ -601,7 +870,12 @@ impl<'c, 'b> FnGen<'c, 'b> {
             Operand::Const(Const::F64(_)) => types::F64,
             Operand::Addr(_)
             | Operand::Const(
-                Const::Data(_) | Const::DataAt(..) | Const::VTable(_) | Const::FuncAddr(_) | Const::TypeInfo(_),
+                Const::Data(_)
+                | Const::DataAt(..)
+                | Const::VTable(_)
+                | Const::FuncAddr(_)
+                | Const::ForeignAddr(_)
+                | Const::TypeInfo(_),
             ) => self.cx.ptr,
         }
     }
@@ -711,6 +985,175 @@ impl<'c, 'b> FnGen<'c, 'b> {
         results
     }
 
+    /// A call of a C function, directly or through a pointer, with its
+    /// `@Layout(C)` values passed as the platform's C convention says.
+    fn c_call(
+        &mut self,
+        id: dovy_mir::ForeignId,
+        callee: &Callee,
+        dest: Option<Place>,
+        args: &[Operand],
+    ) -> Result<(), Error> {
+        let c = &self.program.foreigns[id.0 as usize];
+        if let Some(n) = c.variadic {
+            return self.c_variadic_call(c, n, dest, args);
+        }
+        let plan = self.cx.c_plan(self.program, c)?;
+        let mut values = Vec::new();
+        if plan.ret == cabi::Ret::Sret {
+            values.push(self.addr(dest.expect("a struct result has a destination")));
+        }
+        for ((a, (ty, _)), pass) in args.iter().zip(&c.params).zip(&plan.params) {
+            let v = self.operand(a);
+            match pass {
+                cabi::Pass::Scalar => values.push(v),
+                cabi::Pass::Parts { skip, parts } => {
+                    for t in skip {
+                        let zero = if t.is_float() { self.b.ins().f64const(0.0) } else { self.b.ins().iconst(*t, 0) };
+                        values.push(zero);
+                    }
+                    let tmp = self.struct_copy(v, *ty);
+                    for (off, t) in parts {
+                        values.push(self.b.ins().stack_load(self.cx.ptr, *t, tmp, *off as i32));
+                    }
+                }
+                cabi::Pass::Stack(_) | cabi::Pass::Ref => {
+                    let tmp = self.struct_copy(v, *ty);
+                    values.push(self.b.ins().stack_addr(self.cx.ptr, tmp, 0));
+                }
+                cabi::Pass::Enum(t, _) => values.push(self.b.ins().load(*t, MemFlagsData::trusted(), v, 0)),
+            }
+        }
+        let results = match callee {
+            Callee::ForeignPtr(_, p) => {
+                let sig = self.cx.c_signature(self.program, c)?;
+                let sigref = self.b.import_signature(sig);
+                let target = self.load(*p);
+                self.call(Target::Indirect(sigref, target), &values)
+            }
+            _ => {
+                let f = self.cx.foreign(self.program, c)?;
+                let fref = self.cx.module.declare_func_in_func(f, self.b.func);
+                self.call(Target::Direct(fref), &values)
+            }
+        };
+        match (&plan.ret, dest) {
+            (cabi::Ret::Scalar, Some(d)) => self.store(d, results[0]),
+            (cabi::Ret::Enum(..), Some(d)) => {
+                let at = self.addr(d);
+                self.b.ins().store(MemFlagsData::trusted(), results[0], at, 0);
+            }
+            (cabi::Ret::Parts(parts), Some(d)) => {
+                let tmp = self.struct_slot(d.ty);
+                for ((off, _), r) in parts.iter().zip(results) {
+                    self.b.ins().stack_store(self.cx.ptr, r, tmp, *off as i32);
+                }
+                let (dst, src) = (self.addr(d), self.b.ins().stack_addr(self.cx.ptr, tmp, 0));
+                self.copy(dst, src, d.ty);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// A call of a C variadic function: its declared parameters as for any
+    /// C call, then its variable arguments, already promoted, where the
+    /// platform's convention for `...` puts them.
+    fn c_variadic_call(
+        &mut self,
+        c: &dovy_mir::Foreign,
+        n: usize,
+        dest: Option<Place>,
+        args: &[Operand],
+    ) -> Result<(), Error> {
+        let fixed = dovy_mir::Foreign { params: c.params[..n].to_vec(), variadic: None, ..c.clone() };
+        let plan = self.cx.c_plan(self.program, &fixed)?;
+        let scalar = |p: &cabi::Pass| matches!(p, cabi::Pass::Scalar | cabi::Pass::Enum(..));
+        if !plan.params.iter().all(scalar)
+            || !matches!(plan.ret, cabi::Ret::None | cabi::Ret::Scalar | cabi::Ret::Enum(..))
+        {
+            return Err(Error(format!(
+                "`{}` is variadic and takes or gives a struct by value, which is not compiled yet",
+                c.symbol
+            )));
+        }
+        let mut sig = self.cx.planned_signature(&plan, &fixed.params, fixed.ret);
+        let mut values = Vec::new();
+        for (a, pass) in args[..n].iter().zip(&plan.params) {
+            let v = self.operand(a);
+            values.push(match pass {
+                cabi::Pass::Enum(t, _) => self.b.ins().load(*t, MemFlagsData::trusted(), v, 0),
+                _ => v,
+            });
+        }
+        if let cabi::Arch::Aapcs64 { apple: true } = self.cx.arch {
+            // Apple passes every variable argument on the stack, in 8 bytes:
+            // fill the argument registers first.
+            let gp = sig.params.iter().filter(|p| p.value_type.is_int()).count();
+            let fp = sig.params.iter().filter(|p| p.value_type.is_float()).count();
+            for _ in gp..8 {
+                sig.params.push(AbiParam::new(types::I64));
+                values.push(self.b.ins().iconst(types::I64, 0));
+            }
+            for _ in fp..8 {
+                sig.params.push(AbiParam::new(types::F64));
+                values.push(self.b.ins().f64const(0.0));
+            }
+        }
+        for (a, (ty, signed)) in args[n..].iter().zip(&c.params[n..]) {
+            let mut v = self.operand(a);
+            let mut t = self.cx.cl(*ty);
+            if self.cx.windows && t.is_float() {
+                // Windows reads a variable `double` from an integer register.
+                v = self.b.ins().bitcast(types::I64, MemFlagsData::new(), v);
+                t = types::I64;
+            } else if matches!(self.cx.arch, cabi::Arch::Aapcs64 { apple: true }) && t.is_int() && t.bits() < 64 {
+                v = if *signed { self.b.ins().sextend(types::I64, v) } else { self.b.ins().uextend(types::I64, v) };
+                t = types::I64;
+            }
+            sig.params.push(AbiParam::new(t));
+            values.push(v);
+        }
+        let callee = if self.cx.arch == cabi::Arch::SysV64 {
+            self.cx.va_stub(self.program, c)?
+        } else {
+            self.cx.foreign(self.program, c)?
+        };
+        let fref = self.cx.module.declare_func_in_func(callee, self.b.func);
+        let target = self.b.ins().func_addr(self.cx.ptr, fref);
+        let sigref = self.b.import_signature(sig);
+        let results = self.call(Target::Indirect(sigref, target), &values);
+        match (&plan.ret, dest, results.first()) {
+            (cabi::Ret::Enum(..), Some(d), Some(r)) => {
+                let at = self.addr(d);
+                self.b.ins().store(MemFlagsData::trusted(), *r, at, 0);
+            }
+            (_, Some(d), Some(r)) => self.store(d, *r),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// A stack slot for a C struct, at least 16 bytes and a multiple of 8,
+    /// so that its registers' worth may be read or written whole.
+    fn struct_slot(&mut self, ty: MTy) -> cranelift_codegen::ir::StackSlot {
+        let size = self.program.size_of(ty).max(16).next_multiple_of(8);
+        let align = self.program.align_of(ty).max(8);
+        self.b.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            size,
+            align.trailing_zeros() as u8,
+        ))
+    }
+
+    /// A copy of the C struct at `src` in a new [`Self::struct_slot`].
+    fn struct_copy(&mut self, src: Value, ty: MTy) -> cranelift_codegen::ir::StackSlot {
+        let tmp = self.struct_slot(ty);
+        let dst = self.b.ins().stack_addr(self.cx.ptr, tmp, 0);
+        self.copy(dst, src, ty);
+        tmp
+    }
+
     fn catch(&mut self, handler: BlockId) -> ClBlock {
         if let Some(c) = self.catches.get(&handler) {
             return *c;
@@ -744,6 +1187,9 @@ impl<'c, 'b> FnGen<'c, 'b> {
                 for a in args {
                     values.push(self.operand(a));
                 }
+                if let Callee::Foreign(id) | Callee::ForeignPtr(id, _) = callee {
+                    return self.c_call(*id, callee, *dest, args);
+                }
                 if let Callee::Indirect(p) = callee {
                     let mut sig = self.cx.module.make_signature();
                     if sret {
@@ -772,7 +1218,7 @@ impl<'c, 'b> FnGen<'c, 'b> {
                         let ret = ret.map(|t| self.cx.cl(t));
                         self.cx.import(rt.symbol(), &params, ret)?
                     }
-                    Callee::Indirect(_) => unreachable!("handled above"),
+                    Callee::Indirect(_) | Callee::Foreign(_) | Callee::ForeignPtr(..) => unreachable!("handled above"),
                 };
                 let fref = self.cx.module.declare_func_in_func(target, self.b.func);
                 let results = self.call(Target::Direct(fref), &values);
@@ -996,6 +1442,21 @@ impl<'c, 'b> FnGen<'c, 'b> {
                 self.b.ins().brif(c, t, &[], e, &[]);
             }
             Terminator::Return => match (self.func.ret, self.func.ret_local) {
+                (Some(ty), Some(r)) if ty.is_agg() && self.sret.is_none() => {
+                    // To C, in registers.
+                    let parts = match self.c_plan.clone() {
+                        Some(cabi::Plan { ret: cabi::Ret::Parts(parts), .. }) => parts,
+                        Some(cabi::Plan { ret: cabi::Ret::Enum(t, _), .. }) => vec![(0, t)],
+                        _ => unreachable!("an aggregate result goes through a hidden parameter or C registers"),
+                    };
+                    let src = self.addr(Place::local(r, ty));
+                    let tmp = self.struct_copy(src, ty);
+                    let values: Vec<Value> = parts
+                        .iter()
+                        .map(|(off, t)| self.b.ins().stack_load(self.cx.ptr, *t, tmp, *off as i32))
+                        .collect();
+                    self.b.ins().return_(&values);
+                }
                 (Some(ty), Some(r)) if ty.is_agg() => {
                     let src = self.addr(Place::local(r, ty));
                     let dst = self.sret.expect("aggregate results have a hidden parameter");

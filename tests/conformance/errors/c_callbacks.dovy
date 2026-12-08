@@ -1,0 +1,26 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What C function pointers and `@Export` refuse (chapter 15.2).
+
+fun wrongTypes(n: Int): Int = n
+
+fun generic<T>(x: T): c.Int = 0
+
+// C cannot pass a `String`.
+@Export
+fun shout(s: String): String = s
+
+fun swift(f: @Convention(Swift) (c.Int) -> c.Int) {}
+
+fun text(f: @Convention(C) (String) -> c.Int) {}
+
+fun main() {
+    let f: @Convention(C) (c.Int) -> c.Int = wrongTypes
+    let g: @Convention(C) (c.Int) -> c.Int = generic
+    let h: @Convention(C) () -> Unit = main
+    // C function pointers are called in `unsafe`, and not when null.
+    h()
+    let maybe: (@Convention(C) () -> Unit)? = main
+    unsafe { maybe() }
+}

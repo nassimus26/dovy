@@ -1,0 +1,17 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A failure cannot unwind through C frames: when a Dovy function C called
+// fails, the program ends with it (chapter 15.9).
+
+import c "stdlib.h"
+
+fun refuse(a: Ptr<Unit>?, b: Ptr<Unit>?): c.Int {
+    fail("no comparing today")
+}
+
+fun main() {
+    print("sorting")
+    unsafe { stdlib.qsort(stdlib.calloc(4, 8), 4, 8, refuse) }
+    print("not reached")
+}

@@ -1,0 +1,184 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! C calls (chapters 15.2 and 15.8).
+//!
+//! A fiber's stack is small. A C call runs on a stack of the carrier
+//! thread instead, made at its first C call: the compiled code puts the
+//! arguments in slots and passes a thunk, which this module runs on that
+//! stack. The fiber cannot move to another carrier during the call, since
+//! C code never parks. A C call inside another one (a callback calling C
+//! again) runs where it is.
+//!
+//! The text `toC()` gives C is copied with a zero byte at the end, into a
+//! block of the current fiber's list; its `unsafe` block frees what it made
+//! when it ends, by giving back the mark it took when it started.
+
+use crate::{Str, fiber, raw_alloc, raw_free};
+
+/// The bytes of a carrier's stack for C calls, guard page included: what
+/// C code usually expects of a thread's stack.
+const FFI_STACK: usize = 8 * 1024 * 1024;
+
+/// Run `thunk(data)` on the carrier's stack for C calls.
+///
+/// # Safety
+/// `thunk` must be the thunk of a C call and `data` its slots.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_ffi_call(thunk: extern "C" fn(*mut u8), data: *mut u8) {
+    match fiber::ffi_enter(FFI_STACK) {
+        // SAFETY: `top` is the top of a stack no one else uses now.
+        Some(top) => unsafe { arch::call_on_stack(thunk, data, top) },
+        None => thunk(data),
+    }
+    fiber::ffi_leave();
+}
+
+/// C calls a Dovy function (chapter 15.8): 1 on a thread of Dovy's, where
+/// the function runs as the fiber that called C; 0 on another thread,
+/// where the caller runs it with `dovy_rt_run_foreign`.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_callback_enter() -> u8 {
+    u8::from(fiber::callback_enter())
+}
+
+/// Run `entry(slots)` on a temporary fiber while this thread, which Dovy
+/// did not start, waits; the first call sets up the runtime of a C
+/// library.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_run_foreign(entry: extern "C" fn(*mut u8), slots: *mut u8) {
+    fiber::run_foreign(entry, slots);
+}
+
+/// The Dovy function C called returns.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_callback_leave() {
+    fiber::callback_leave();
+}
+
+/// The Dovy function C called failed. The failure cannot unwind through
+/// the C frames above it, so the program ends (chapter 15.9).
+///
+/// # Safety
+/// `failure` must be a failure block.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_callback_failed(failure: *mut u8) -> ! {
+    crate::sys::write_stderr(b"a Dovy function called from C failed, and a failure cannot return into C\n");
+    crate::unwind::uncaught(failure)
+}
+
+/// A C string's block: the next newer block, then the bytes.
+const LINK: usize = 16;
+
+/// `s.toC()`: a copy of `s` ending in a zero byte, on the fiber's list.
+///
+/// # Safety
+/// `s` must point to a valid string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_to_c(s: *const Str) -> *mut u8 {
+    // SAFETY: guaranteed by the caller; the block has room for the link,
+    // the bytes and the zero.
+    unsafe {
+        let bytes = (*s).bytes();
+        let block = raw_alloc(LINK + bytes.len() + 1);
+        let head = fiber::c_strings();
+        block.cast::<*mut u8>().write(*head);
+        *head = block;
+        let p = block.add(LINK);
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+        p.add(bytes.len()).write(0);
+        p
+    }
+}
+
+/// Where the fiber's C strings are now, for `dovy_rt_c_release`.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_c_mark() -> i64 {
+    // SAFETY: the current fiber's list.
+    unsafe { *fiber::c_strings() as i64 }
+}
+
+/// Free the C strings made since `mark`.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_c_release(mark: i64) {
+    let head = fiber::c_strings();
+    // SAFETY: the blocks on the list were made by `dovy_rt_to_c` and are
+    // freed once, newest first, down to the mark.
+    unsafe {
+        while !(*head).is_null() && *head as i64 != mark {
+            let block = *head;
+            *head = block.cast::<*mut u8>().read();
+            raw_free(block);
+        }
+    }
+}
+
+/// `String.fromC(p)`: a copy of the C string at `p`; empty for null.
+///
+/// # Safety
+/// `p` must be null or point to bytes ending in a zero byte; `out` to
+/// writable memory for a string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_from_c(out: *mut Str, p: *const u8) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        let mut len = 0;
+        if !p.is_null() {
+            while p.add(len).read() != 0 {
+                len += 1;
+            }
+        }
+        let s = crate::new_str(len, |dst| core::ptr::copy_nonoverlapping(p, dst.as_mut_ptr(), len));
+        out.write(s);
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+mod arch {
+    /// Call `f(arg)` with the stack pointer at `top`, then come back.
+    #[unsafe(naked)]
+    pub unsafe extern "C" fn call_on_stack(f: extern "C" fn(*mut u8), arg: *mut u8, top: *mut u8) {
+        core::arch::naked_asm!(
+            "push rbp",
+            "mov rbp, rsp",
+            "and rdx, -16",
+            "mov rsp, rdx",
+            "mov rax, rdi",
+            "mov rdi, rsi",
+            "call rax",
+            "mov rsp, rbp",
+            "pop rbp",
+            "ret",
+        )
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", not(windows)))]
+mod arch {
+    /// Call `f(arg)` with the stack pointer at `top`, then come back.
+    #[unsafe(naked)]
+    pub unsafe extern "C" fn call_on_stack(f: extern "C" fn(*mut u8), arg: *mut u8, top: *mut u8) {
+        core::arch::naked_asm!(
+            "stp x29, x30, [sp, #-16]!",
+            "mov x29, sp",
+            "and x2, x2, #-16",
+            "mov sp, x2",
+            "mov x9, x0",
+            "mov x0, x1",
+            "blr x9",
+            "mov sp, x29",
+            "ldp x29, x30, [sp], #16",
+            "ret",
+        )
+    }
+}
+
+/// On Windows the thread environment block records the stack's bounds,
+/// which C code and the system check; until the switch keeps them, a C
+/// call runs on the fiber's stack.
+#[cfg(any(windows, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
+mod arch {
+    pub unsafe fn call_on_stack(f: extern "C" fn(*mut u8), arg: *mut u8, _top: *mut u8) {
+        f(arg)
+    }
+}
