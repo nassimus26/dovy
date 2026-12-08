@@ -7,7 +7,16 @@
 
 # Dovy
 
-Dovy is a statically typed, compiled, general-purpose programming language. It aims to read like the most concise scripting languages, be the fastest practical choice for AI, mathematics and web services, ship as one native binary or as a modular application whose libraries load on demand, run as WebAssembly too, and bring existing code bases with it.
+**Write it like Python. Run it like C. Ship it as one file.**
+
+Dovy is a statically typed, compiled language for code that has to be quick to write *and* fast to run: AI and numeric work, web services, and the systems underneath them. One language, from the first script to the production cluster.
+
+- **Concise as a script.** Types are inferred, there is no boilerplate, no lifetimes to annotate and no garbage-collector pauses.
+- **Native speed by design.** LLVM code generation, SIMD, tensors and GPU kernels are part of the language, and every change is benchmarked against C.
+- **Safe without ceremony.** No null crashes and no data races, locks checked for deadlocks at compile time, and deterministic memory through reference counting.
+- **Concurrency that scales out.** Lightweight fibers use every core, and the same model runs across machines.
+- **One binary, any target.** Linux, macOS, Windows, WebAssembly and microcontrollers, shipping only the code the program actually uses.
+- **Bring your code with you.** Verified migration from Java (Spring Boot, JPA) and Python, plus direct C interop, so existing systems move instead of being rewritten.
 
 **Author:** Nassim MOUALEK
 
@@ -224,7 +233,7 @@ A service is declared in a few lines ([a taste](#a-taste)), and the runtime unde
 
 ### Your existing code
 
-The best language is worth little if moving to it means a rewrite. `dovy migrate` translates whole projects from **Java, Python, PHP and Rust**, runs their own test suites against the result, and keeps only what passes. Each source gains something different: memory, startup and the end of collector pauses from Java; 10x to 100x speed on CPU-bound Python code; speed and types from PHP; and from Rust, the same performance in code that is shorter, builds faster and is easier for a whole team to change ([chapter 16](spec/16-migration.md)).
+The best language is worth little if moving to it means a rewrite. `dovy migrate` has the language model of your choice translate whole projects from **Java, Python, PHP and Rust**, guided by a porting kit that ships with the compiler, then runs the projects' own test suites and differential runs against the result, and keeps only what passes. Each source gains something different: memory, startup and the end of collector pauses from Java; 10x to 100x speed on CPU-bound Python code; speed and types from PHP; and from Rust, the same performance in code that is shorter, builds faster and is easier for a whole team to change ([chapter 16](spec/16-migration.md)).
 
 ## Performance targets
 

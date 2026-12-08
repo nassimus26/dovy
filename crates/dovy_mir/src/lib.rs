@@ -17,6 +17,7 @@
 pub mod lower;
 pub mod opt;
 pub mod reach;
+pub mod vector;
 pub mod verify;
 
 use std::fmt;
@@ -270,12 +271,14 @@ impl Program {
             MTy::I64 | MTy::F64 => 8,
             MTy::Ptr => self.ptr_bytes,
             MTy::Agg(l) => self.layout(l).size,
+            MTy::Vec(lane, n) => lane.size() * u32::from(n),
         }
     }
 
     pub fn align_of(&self, ty: MTy) -> u32 {
         match ty {
             MTy::Agg(l) => self.layout(l).align,
+            MTy::Vec(lane, _) => lane.size(),
             t => self.size_of(t),
         }
     }
@@ -421,11 +424,65 @@ pub enum MTy {
     Ptr,
     /// Memory of the given layout.
     Agg(LayoutId),
+    /// `n` lanes of a scalar type side by side, worked on all at once: the
+    /// lanes of a `Simd` (chapter 27.5). In memory it is the lanes in
+    /// order with no padding, aligned like one lane. It is only ever a
+    /// place inside memory, never a local: see [`vector`].
+    Vec(Lane, u8),
 }
 
 impl MTy {
     pub fn is_agg(self) -> bool {
         matches!(self, MTy::Agg(_))
+    }
+
+    pub fn is_vec(self) -> bool {
+        matches!(self, MTy::Vec(..))
+    }
+}
+
+/// The type of each lane of a [`MTy::Vec`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Lane {
+    I8,
+    I16,
+    I32,
+    I64,
+    F32,
+    F64,
+}
+
+impl Lane {
+    pub fn of(ty: MTy) -> Option<Lane> {
+        Some(match ty {
+            MTy::I8 => Lane::I8,
+            MTy::I16 => Lane::I16,
+            MTy::I32 => Lane::I32,
+            MTy::I64 => Lane::I64,
+            MTy::F32 => Lane::F32,
+            MTy::F64 => Lane::F64,
+            _ => return None,
+        })
+    }
+
+    pub fn mty(self) -> MTy {
+        match self {
+            Lane::I8 => MTy::I8,
+            Lane::I16 => MTy::I16,
+            Lane::I32 => MTy::I32,
+            Lane::I64 => MTy::I64,
+            Lane::F32 => MTy::F32,
+            Lane::F64 => MTy::F64,
+        }
+    }
+
+    pub fn size(self) -> u32 {
+        match self {
+            Lane::I8 => 1,
+            Lane::I16 => 2,
+            Lane::I32 | Lane::F32 => 4,
+            Lane::I64 | Lane::F64 => 8,
+        }
     }
 }
 
@@ -684,6 +741,8 @@ pub enum Rvalue {
     /// checked against its block's length already: it cannot overflow,
     /// and is computed without a check. Pointer-sized.
     Offset(Operand, Operand, u32),
+    /// A vector of the destination's type with every lane the scalar.
+    Splat(Operand),
     /// A numeric conversion that fails if an integer result cannot hold the
     /// value. A float result is the nearest one; it fails only if the value
     /// is too large for it.
@@ -1203,6 +1262,7 @@ impl fmt::Display for Program {
                                 Rvalue::Bin(op, n, a, b, _) => format!("{op:?}.{n:?}({a}, {b})"),
                                 Rvalue::Un(op, n, a, _) => format!("{op:?}.{n:?}({a})"),
                                 Rvalue::Offset(a, b, k) => format!("offset({a}, {b} * {k})"),
+                                Rvalue::Splat(a) => format!("splat({a})"),
                                 Rvalue::Cast { from, to, value, .. } => format!("cast {from:?} -> {to:?} ({value})"),
                             };
                             writeln!(f, "    {p} = {rv}")?;

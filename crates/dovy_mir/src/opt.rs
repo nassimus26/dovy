@@ -189,7 +189,9 @@ fn reads_or_writes(s: &Stmt, l: LocalId) -> bool {
         Stmt::Assign(dst, rv) => {
             uses(dst, l)
                 || match rv {
-                    Rvalue::Use(o) | Rvalue::Un(_, _, o, _) | Rvalue::Cast { value: o, .. } => op_uses(o, l),
+                    Rvalue::Use(o) | Rvalue::Splat(o) | Rvalue::Un(_, _, o, _) | Rvalue::Cast { value: o, .. } => {
+                        op_uses(o, l)
+                    }
                     Rvalue::Bin(_, _, a, b, _) | Rvalue::Offset(a, b, _) => op_uses(a, l) || op_uses(b, l),
                 }
         }
@@ -216,7 +218,10 @@ fn addressed_locals(func: &Function) -> Vec<LocalId> {
     for b in &func.blocks {
         for s in &b.stmts {
             match &s.kind {
-                Stmt::Assign(_, Rvalue::Use(o) | Rvalue::Un(_, _, o, _) | Rvalue::Cast { value: o, .. }) => note(o),
+                Stmt::Assign(
+                    _,
+                    Rvalue::Use(o) | Rvalue::Splat(o) | Rvalue::Un(_, _, o, _) | Rvalue::Cast { value: o, .. },
+                ) => note(o),
                 Stmt::Assign(_, Rvalue::Bin(_, _, a, c, _) | Rvalue::Offset(a, c, _)) => {
                     note(a);
                     note(c);

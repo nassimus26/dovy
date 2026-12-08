@@ -39,6 +39,33 @@ impl FnLower<'_, '_> {
         Lanes { elem, n, mty, size }
     }
 
+    /// The vector a whole `Simd` is viewed as, for lanes a vector moves:
+    /// every number but the halves, which are worked on as `f32`.
+    fn vec_of(&mut self, lanes: Lanes) -> Option<MTy> {
+        if matches!(self.l.num(lanes.elem), Num::Half { .. }) {
+            return None;
+        }
+        let lane = crate::Lane::of(lanes.mty)?;
+        u8::try_from(lanes.n).ok().filter(|n| *n >= 2).map(|n| MTy::Vec(lane, n))
+    }
+
+    /// The vector for lanes a vector also computes on: floats, whose
+    /// arithmetic cannot fail. Integer lanes are checked one by one.
+    fn arith_vec_of(&mut self, lanes: Lanes) -> Option<MTy> {
+        if !matches!(self.l.num(lanes.elem), Num::Float { .. }) {
+            return None;
+        }
+        self.vec_of(lanes)
+    }
+
+    /// `op` on whole vectors: a new vector of the return type.
+    fn vec_bin(&mut self, v: MTy, op: BinOp, num: Num, a: Place, b: Place, site: crate::Site) -> Val {
+        let out = self.temp(self.func.ret.unwrap());
+        let rv = Rvalue::Bin(op, num, Operand::Copy(a.field(0, v)), Operand::Copy(b.field(0, v)), site);
+        self.assign(out.field(0, v), rv);
+        Val::Mem(out)
+    }
+
     fn param_place(&self, i: usize) -> Place {
         let l: LocalId = self.locals[self.body.params[i].0 as usize].expect("a parameter");
         Place::local(l, self.func.locals[l.0 as usize])
@@ -77,13 +104,30 @@ impl FnLower<'_, '_> {
 
     fn simd_member(&mut self, name: &str, lanes: Lanes, site: crate::Site) -> Val {
         let elem = lanes.elem;
+        let arith = self.arith_vec_of(lanes);
+        let num = self.l.num(elem);
         let bin = |f: &mut Self, op: hir::BinOp| {
             let (a, b) = (f.param_place(0), f.param_place(1));
+            let mir = match op {
+                hir::BinOp::Add => Some(BinOp::Add),
+                hir::BinOp::Sub => Some(BinOp::Sub),
+                hir::BinOp::Mul => Some(BinOp::Mul),
+                hir::BinOp::Div => Some(BinOp::Div),
+                _ => None,
+            };
+            if let (Some(v), Some(mir)) = (arith, mir) {
+                return f.vec_bin(v, mir, num, a, b, site);
+            }
             f.build(|f, i| f.binary(site, op, elem, at(lanes.at(a, i)), at(lanes.at(b, i))))
         };
         match name {
             "splat" => {
                 let x = self.param_place(0);
+                if let Some(v) = self.vec_of(lanes) {
+                    let out = self.temp(self.func.ret.unwrap());
+                    self.assign(out.field(0, v), Rvalue::Splat(Operand::Copy(x)));
+                    return Val::Mem(out);
+                }
                 self.build(|_, _| at(x))
             }
             "of" | "toArray" => {
@@ -105,7 +149,11 @@ impl FnLower<'_, '_> {
             "rem" => bin(self, hir::BinOp::Rem),
             "neg" => {
                 let a = self.param_place(0);
-                let num = self.l.num(elem);
+                if let Some(v) = arith {
+                    let out = self.temp(self.func.ret.unwrap());
+                    self.assign(out.field(0, v), Rvalue::Un(UnOp::Neg, num, Operand::Copy(a.field(0, v)), site));
+                    return Val::Mem(out);
+                }
                 self.build(|f, i| {
                     let o = f.op(at(lanes.at(a, i)), num.mty());
                     Val::Op(f.compute(num.mty(), Rvalue::Un(UnOp::Neg, num, o, site)))
@@ -113,6 +161,18 @@ impl FnLower<'_, '_> {
             }
             "fma" => {
                 let (a, b, c) = (self.param_place(0), self.param_place(1), self.param_place(2));
+                if let Some(v) = arith {
+                    let Val::Mem(out) = self.vec_bin(v, BinOp::Mul, num, a, b, site) else { unreachable!() };
+                    let sum = Rvalue::Bin(
+                        BinOp::Add,
+                        num,
+                        Operand::Copy(out.field(0, v)),
+                        Operand::Copy(c.field(0, v)),
+                        site,
+                    );
+                    self.assign(out.field(0, v), sum);
+                    return Val::Mem(out);
+                }
                 self.build(|f, i| {
                     let p = f.binary(site, hir::BinOp::Mul, elem, at(lanes.at(a, i)), at(lanes.at(b, i)));
                     f.binary(site, hir::BinOp::Add, elem, p, at(lanes.at(c, i)))
@@ -259,7 +319,12 @@ impl FnLower<'_, '_> {
     /// Lanes `0..N` of `out` from elements `start..start + N` of `list`,
     /// which the caller checked are all inside it.
     fn load_whole(&mut self, out: Place, lanes: Lanes, list: Operand, start: Operand) {
+        let v = self.vec_of(lanes);
         if let Some(first) = self.elem_place(list, start, lanes.elem) {
+            if let Some(v) = v {
+                self.assign(out.field(0, v), Rvalue::Use(Operand::Copy(Place { ty: v, ..first })));
+                return;
+            }
             for i in 0..lanes.n {
                 let p = Place { offset: first.offset + i * lanes.size, ..first };
                 self.store(lanes.at(out, i), at(p));

@@ -198,6 +198,11 @@ impl Contract<'_> {
     fn check(&mut self) {
         let f = self.func;
         let n = f.locals.len();
+        for (i, t) in f.locals.iter().enumerate() {
+            if t.is_vec() {
+                self.err(0, None, format!("_{i} is a vector: vectors are places in memory, not locals"));
+            }
+        }
         let mut seen = HashSet::new();
         for p in &f.params {
             if p.0 as usize >= n || !seen.insert(*p) {
@@ -375,6 +380,40 @@ impl Contract<'_> {
                     Rvalue::Use(o) => {
                         let t = self.op_ty(bi, at, o);
                         self.expect(bi, at, "the value", t, dst.ty);
+                    }
+                    Rvalue::Bin(op, num, a, b, _) if dst.ty.is_vec() => {
+                        // Lane by lane: only operations that cannot fail.
+                        let (ta, tb) = (self.op_ty(bi, at, a), self.op_ty(bi, at, b));
+                        self.expect(bi, at, "the left operand", ta, dst.ty);
+                        self.expect(bi, at, "the right operand", tb, dst.ty);
+                        if let MTy::Vec(lane, _) = dst.ty {
+                            self.expect(bi, at, "a lane", lane.mty(), num.mty());
+                        }
+                        let ok = match num {
+                            Num::Float { .. } => matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div),
+                            Num::Int { .. } => matches!(op, BinOp::And | BinOp::Or | BinOp::Xor),
+                            Num::Half { .. } => false,
+                        };
+                        if !ok {
+                            self.err(bi, at, format!("{op:?} on a vector of {num:?}"));
+                        }
+                    }
+                    Rvalue::Un(op, num, a, _) if dst.ty.is_vec() => {
+                        let t = self.op_ty(bi, at, a);
+                        self.expect(bi, at, "the operand", t, dst.ty);
+                        if let MTy::Vec(lane, _) = dst.ty {
+                            self.expect(bi, at, "a lane", lane.mty(), num.mty());
+                        }
+                        if !matches!(num, Num::Float { .. }) {
+                            self.err(bi, at, format!("{op:?} on a vector of {num:?}"));
+                        }
+                    }
+                    Rvalue::Splat(o) => {
+                        let t = self.op_ty(bi, at, o);
+                        match dst.ty {
+                            MTy::Vec(lane, _) => self.expect(bi, at, "the lane", t, lane.mty()),
+                            _ => self.err(bi, at, format!("splats into {dst}, which is not a vector")),
+                        }
                     }
                     Rvalue::Bin(op, num, a, b, _) => {
                         let (ta, tb) = (self.op_ty(bi, at, a), self.op_ty(bi, at, b));
@@ -1479,6 +1518,15 @@ impl<'a> Prover<'a> {
         born: (u32, u32),
         out: &mut Vec<(u32, State)>,
     ) -> Res<bool> {
+        // A vector holds numbers only: the proof follows it lane by lane.
+        if let Some(lanes) = crate::vector::lanes(s) {
+            for lane in &lanes {
+                if !self.stmt(st, lane, unwind, pos, born, out)? {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
         match s {
             Stmt::Assign(dst, rv) => {
                 let v = self.rvalue(st, rv, pos, born)?;
@@ -1800,7 +1848,7 @@ impl<'a> Prover<'a> {
                     _ => plain(self, st),
                 }
             }
-            Rvalue::Un(_, _, a, _) => {
+            Rvalue::Un(_, _, a, _) | Rvalue::Splat(a) => {
                 self.operand(st, a, pos, born)?;
                 plain(self, st)
             }
@@ -2014,7 +2062,10 @@ fn dead_after(func: &Function, live_in: &[HashSet<u32>]) -> Vec<Vec<Vec<u32>>> {
     for b in &func.blocks {
         for s in &b.stmts {
             match &s.kind {
-                Stmt::Assign(_, Rvalue::Use(o) | Rvalue::Un(_, _, o, _) | Rvalue::Cast { value: o, .. }) => mentions(o),
+                Stmt::Assign(
+                    _,
+                    Rvalue::Use(o) | Rvalue::Splat(o) | Rvalue::Un(_, _, o, _) | Rvalue::Cast { value: o, .. },
+                ) => mentions(o),
                 Stmt::Assign(_, Rvalue::Bin(_, _, a, c, _) | Rvalue::Offset(a, c, _)) => {
                     mentions(a);
                     mentions(c);
@@ -2059,7 +2110,10 @@ fn dead_after(func: &Function, live_in: &[HashSet<u32>]) -> Vec<Vec<Vec<u32>>> {
                     Stmt::Assign(d, rv) => {
                         see(d, i, &mut last);
                         match rv {
-                            Rvalue::Use(o) | Rvalue::Un(_, _, o, _) | Rvalue::Cast { value: o, .. } => op(o, &mut last),
+                            Rvalue::Use(o)
+                            | Rvalue::Splat(o)
+                            | Rvalue::Un(_, _, o, _)
+                            | Rvalue::Cast { value: o, .. } => op(o, &mut last),
                             Rvalue::Bin(_, _, a, c, _) | Rvalue::Offset(a, c, _) => {
                                 op(a, &mut last);
                                 op(c, &mut last);
@@ -2141,7 +2195,7 @@ fn liveness(program: &Program, func: &Function) -> Vec<HashSet<u32>> {
             match &s.kind {
                 Stmt::Assign(dst, rv) => {
                     match rv {
-                        Rvalue::Use(o) | Rvalue::Un(_, _, o, _) | Rvalue::Cast { value: o, .. } => {
+                        Rvalue::Use(o) | Rvalue::Splat(o) | Rvalue::Un(_, _, o, _) | Rvalue::Cast { value: o, .. } => {
                             use_op(o, &mut uses, &kills)
                         }
                         Rvalue::Bin(_, _, a, c, _) | Rvalue::Offset(a, c, _) => {
@@ -2414,6 +2468,111 @@ mod tests {
         }
         let e = check(&p, &f).errors.first().cloned().expect("a contract error");
         assert!(e.message.contains("arguments"), "{e}");
+    }
+
+    const SIMD: &str = "fun axpy(a: f64, xs: List<f64>, ys: List<f64>): Simd<f64, 4> {\n    let x: Simd<f64, 4> = Simd.load(xs, 0)\n    let y: Simd<f64, 4> = Simd.load(ys, 0)\n    return Simd.splat(a) * x + y\n}\nfun main() {\n    print(axpy(2.0, [1.0, 2.0, 3.0, 4.0], [1.0, 1.0, 1.0, 1.0]).sum())\n}\n";
+
+    fn vector_assigns(f: &Function) -> Vec<(BlockId, usize)> {
+        let mut out = Vec::new();
+        for (bi, b) in f.blocks.iter().enumerate() {
+            for (si, s) in b.stmts.iter().enumerate() {
+                if matches!(&s.kind, Stmt::Assign(d, _) if d.ty.is_vec()) {
+                    out.push((BlockId(bi as u32), si));
+                }
+            }
+        }
+        out
+    }
+
+    /// Float lanes are added, multiplied, splatted and loaded as whole
+    /// vectors (27.5), and the proof follows them lane by lane.
+    #[test]
+    fn simd_lanes_are_vectors_and_proven() {
+        let p = lower(SIMD);
+        let r = verify(&p, "test");
+        assert!(r.is_ok(), "{}", r.errors[0]);
+        for name in ["Simd.add", "Simd.mul", "Simd.splat", "Simd.load"] {
+            let f = p.functions.iter().find(|f| f.name.starts_with(name)).unwrap_or_else(|| panic!("{name}"));
+            assert!(!vector_assigns(f).is_empty(), "{name} works on a vector:\n{p}");
+        }
+        // A vector operation that could fail is refused.
+        let mut f = p.functions.iter().find(|f| f.name.starts_with("Simd.add")).unwrap().clone();
+        let (b, i) = vector_assigns(&f)[0];
+        if let Stmt::Assign(_, Rvalue::Bin(op, ..)) = &mut f.blocks[b.0 as usize].stmts[i].kind {
+            *op = BinOp::Rem;
+        }
+        let e = check(&p, &f).errors.first().cloned().expect("a vector remainder");
+        assert!(e.message.contains("on a vector"), "{e}");
+        // And so is a vector local.
+        let mut f = p.functions.iter().find(|f| f.name.starts_with("Simd.add")).unwrap().clone();
+        f.locals.push(MTy::Vec(crate::Lane::F64, 4));
+        let e = check(&p, &f).errors.first().cloned().expect("a vector local");
+        assert!(e.message.contains("not locals"), "{e}");
+    }
+
+    /// An element read with `let` from a borrowed list is borrowed: no
+    /// count in the loop, and the proof agrees (27.4).
+    #[test]
+    fn borrowed_list_elements_are_not_counted() {
+        let src = "class P(pub var x: Int)\nfun total(ps: List<P>): Int {\n    var t = 0\n    var i = 0\n    while i < ps.count {\n        let p = ps[i]\n        t += p.x\n        i += 1\n    }\n    return t\n}\nfun main() {\n    print(total([P(1), P(2)]))\n}\n";
+        let p = lower(src);
+        let r = verify(&p, "test");
+        assert!(r.is_ok(), "{}", r.errors[0]);
+        let f = func(&p, "total");
+        let counts = f
+            .blocks
+            .iter()
+            .flat_map(|b| &b.stmts)
+            .filter(|s| is_rt(s, RuntimeFn::Retain) || is_rt(s, RuntimeFn::Release))
+            .count();
+        let calls = f
+            .blocks
+            .iter()
+            .flat_map(|b| &b.stmts)
+            .filter(|s| matches!(s.kind, Stmt::Call { callee: Callee::Func(_), .. }))
+            .count();
+        assert_eq!((counts, calls), (0, 0), "{p}");
+    }
+
+    /// `xs[i]` on a list parameter is read in place, checked against the
+    /// count read at entry: no call is left for the optimizer to inline.
+    #[test]
+    fn list_parameter_reads_use_the_count_read_at_entry() {
+        let src = "fun total(xs: List<Int>): Int {\n    var t = 0\n    var i = 0\n    while i < xs.count {\n        t += xs[i]\n        i += 1\n    }\n    return t\n}\nfun main() {\n    print(total([1, 2, 3]))\n}\n";
+        let p = lower(src);
+        assert!(verify(&p, "test").is_ok());
+        let f = func(&p, "total");
+        let calls = f
+            .blocks
+            .iter()
+            .flat_map(|b| &b.stmts)
+            .filter(|s| matches!(s.kind, Stmt::Call { callee: Callee::Func(_), .. }))
+            .count();
+        assert_eq!(calls, 0, "{p}");
+    }
+
+    #[test]
+    fn vector_statements_split_into_lanes() {
+        let l = crate::LocalId(0);
+        let v = MTy::Vec(crate::Lane::F32, 4);
+        let dst = Place::local(l, MTy::I64).field(16, v);
+        let src = Place::local(l, MTy::I64).field(0, v);
+        let site = crate::DataId(0);
+        let s = Stmt::Assign(
+            dst,
+            Rvalue::Bin(BinOp::Mul, Num::Float { bits: 32 }, Operand::Copy(src), Operand::Copy(dst), site),
+        );
+        let lanes = crate::vector::lanes(&s).expect("a vector statement");
+        assert_eq!(lanes.len(), 4);
+        let Stmt::Assign(d, Rvalue::Bin(_, _, Operand::Copy(a), _, _)) = &lanes[3] else { panic!("{:?}", lanes[3]) };
+        assert_eq!((d.offset, d.ty, a.offset, a.ty), (28, MTy::F32, 12, MTy::F32));
+        let splat = Stmt::Assign(dst, Rvalue::Splat(Operand::Const(Const::F32(1.0))));
+        assert!(
+            crate::vector::lanes(&splat)
+                .unwrap()
+                .iter()
+                .all(|s| matches!(s, Stmt::Assign(_, Rvalue::Use(Operand::Const(_)))))
+        );
     }
 
     #[test]

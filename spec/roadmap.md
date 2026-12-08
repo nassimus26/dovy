@@ -11,20 +11,20 @@ These estimates are made with the whole specification in view, including the nat
 | 0. Foundation | 1 month | Specification locked (Draft 0.3, done); repository, continuous integration on macOS, Linux and Windows; lexer and parser for the whole grammar; "hello world" through Cranelift | A native binary produced by `dovy build` prints a line on all three operating systems |
 | 1. Core language | 10 to 14 months | Type checker for the whole language, Cranelift backend, reference counting with its optimizations, fibers and the scheduler, debugger, packages, `dovy test`, formatter, C interop | The conformance suite for chapters 1 to 13 and 25 passes on every native tier-1 target, and a program can be stepped through in an editor |
 | 2. Services | 8 to 11 months | LLVM backend behind the shared backend interface of 21.8, release builds with PGO, and mixed dev builds (dependencies and hot functions through LLVM); portable `Simd`; the benchmark suite and its gates (chapter 27); `io_uring` I/O; standard library for services (chapter 17); built-in conveniences (chapter 24); Python interop; language server; the IntelliJ platform plugin, for Android Studio and IntelliJ IDEA (18.5); first-party database drivers (PostgreSQL, MySQL and MariaDB, SQLite) and a Kafka client as packages of this repository, built by group (12.6) | The web service of the tour runs from one binary, starts in under 10 ms, and passes its tests in both build modes, and the scalar, numeric, SIMD and web targets of chapter 27 are met |
-| 3. Database proof of concept | 12 to 16 months | A database written in Dovy that stores relational tables, documents and key-value data under one transaction model, first on one node, then sharded and replicated across nodes ([First projects](../docs/first-projects/01-sharded-database.md), milestones D1 and D2); the cluster runtime of chapter 29 and replicated state with consensus (29.9), which it is the first user of | One node and a cluster of at least three nodes run serializable transactions that mix relational and document data, over the PostgreSQL protocol, keep their guarantees under the injected crashes and partitions of simulated cluster tests, and lose no committed write when a node is lost; benchmarks for one node and for the cluster are published |
-| 4. Migration demo | 6 to 9 months | `dovy migrate` from Java on a real web service of 20,000 to 50,000 lines, with its framework mapped; the Java bridge (chapter 15), which keeps unmapped Java libraries working in the migrated service | The migrated service passes its original tests, and a benchmark of memory, startup and throughput against the original is published |
-| 5. Usable 0.x | 22 to 29 months | WebAssembly targets (`wasm32-wasi`, `wasm32-web`); embedded targets and the `embedded` and `freestanding` profiles (23.8); package registry; migration from Python; Rust interop; JavaScript interop for `wasm32-web`; the MLIR backend of 21.8, with native tensors, fusion and CPU linear algebra through it; the `gpu` package with `@Kernel` for CUDA and Metal through MLIR and bindings to the vendor libraries; stable APIs; security review of the runtime and of `crypto` | Outside teams ship services on it, the same package builds for every tier-1 target, and a service runs as a cluster that keeps serving when a node is lost |
-| 6. 1.0 | 15 to 20 months | `@Kernel` for Vulkan, WebGPU and ROCm; automatic differentiation and the `ml` package; distributed pipelines and training across machines (chapter 29); GPU, training and inference targets met; migration from PHP and Rust; C++ bindings; mobile library targets, with the Gradle plugin that builds Dovy code into Android apps from Android Studio (18.5); complete conformance suite; documentation and a book; long-term-support release | The stability guarantee of chapter 26 begins |
+| 3. Database proof of concept | 14 to 19 months | A database written in Dovy, one core with each data model a module compiled in only when used (relational, documents and key-value, vectors, geospatial, graphs, time series, in any mix) under one transaction model, with hot backups, first on one node, then sharded and replicated across nodes ([First projects](../docs/first-projects/01-sharded-database.md), milestones D1 and D2); the cluster runtime of chapter 29 and replicated state with consensus (29.9), which it is the first user of | One node and a cluster of at least three nodes run serializable transactions that mix relational and document data, over the PostgreSQL protocol, keep their guarantees under the injected crashes and partitions of simulated cluster tests, and lose no committed write when a node is lost; benchmarks for one node and for the cluster are published |
+| 4. Migration demo | 4 to 6 months | `dovy migrate` from Java on a real web service of 20,000 to 50,000 lines: the verification harness of 16.1, the analyses that guide and check each translation, the Java porting kit (16.12) and `compat.java`, with its framework covered by the libraries of chapter 24; the Java bridge (chapter 15), which keeps unmapped Java libraries working and runs the original tests against the migrated service | The migrated service passes its original tests, and a benchmark of memory, startup and throughput against the original is published |
+| 5. Usable 0.x | 19 to 26 months | WebAssembly targets (`wasm32-wasi`, `wasm32-web`); embedded targets and the `embedded` and `freestanding` profiles (23.8); package registry; migration from Python (its porting kit and `compat.py`); Rust interop; JavaScript interop for `wasm32-web`; the MLIR backend of 21.8, with native tensors, fusion and CPU linear algebra through it; the `gpu` package with `@Kernel` for CUDA and Metal through MLIR and bindings to the vendor libraries; stable APIs; security review of the runtime and of `crypto` | Outside teams ship services on it, the same package builds for every tier-1 target, and a service runs as a cluster that keeps serving when a node is lost |
+| 6. 1.0 | 12 to 17 months | `@Kernel` for Vulkan, WebGPU and ROCm; automatic differentiation and the `ml` package; distributed pipelines and training across machines (chapter 29); GPU, training and inference targets met; migration from PHP and Rust (their porting kits and compatibility libraries); C++ bindings; mobile library targets, with the Gradle plugin that builds Dovy code into Android apps from Android Studio (18.5); complete conformance suite; documentation and a book; long-term-support release | The stability guarantee of chapter 26 begins |
 
 | Milestone | Estimate |
 |---|---|
 | First native binary | 1 month (done) |
 | A real web service on Dovy, at its performance targets | about 1.5 to 2 years |
-| The database proof of concept, on one node and on a cluster | about 2.5 to 3.5 years |
-| One program running across many machines | about 2.5 to 3.5 years |
+| The database proof of concept, on one node and on a cluster | about 2.75 to 3.75 years |
+| One program running across many machines | about 2.75 to 3.75 years |
 | Public migration demo | about 3 to 4.25 years |
-| Native tensors and GPU kernels | about 5 to 6.75 years |
-| 1.0 | about 6 to 8.25 years |
+| Native tensors and GPU kernels | about 4.75 to 6.5 years |
+| 1.0 | about 5.75 to 8 years |
 
 For comparison, the languages that reached a stable release in this space each took several years with a full-time team. The estimate is realistic only because the scope is fixed by this specification and the work is ordered so that each phase ends in something usable.
 
@@ -36,9 +36,9 @@ Two first projects are planned on top of the language: a sharded multi-model dat
 
 Status of `main` on 2026-12-08, read from the compiler's code, its conformance tests and its commits, not from this specification. ✅ done, 🔄 in progress, ⬜ not started.
 
-**How the percentages are weighted.** Each phase counts in proportion to its estimate above, taken at the middle of its range (Phase 0: 1 month, Phase 1: 12, Phase 2: 9.5, Phase 3: 14, Phase 4: 7.5, Phase 5: 25.5, Phase 6: 17.5; 87 months in all). Inside a phase, each step carries the weight shown, which is its share of the phase's effort. A step counts only when it is done: work in progress counts as 0 until it is on `main` with its conformance tests passing, so the figures never run ahead of the code.
+**How the percentages are weighted.** Each phase counts in proportion to its estimate above, taken at the middle of its range (Phase 0: 1 month, Phase 1: 12, Phase 2: 9.5, Phase 3: 16.5, Phase 4: 5, Phase 5: 22.5, Phase 6: 14.5; 81 months in all). Inside a phase, each step carries the weight shown, which is its share of the phase's effort. A step counts only when it is done: work in progress counts as 0 until it is on `main` with its conformance tests passing, so the figures never run ahead of the code.
 
-**Overall: about 15%** (13 of 87 months of estimated work).
+**Overall: about 16%** (13 of 81 months of estimated work).
 
 ### Phase 0. Foundation: 100%
 
@@ -63,12 +63,12 @@ Status of `main` on 2026-12-08, read from the compiler's code, its conformance t
 | ✅ | 8. C interop; `@Foreign` functions, `Ptr<T>`, `c.Str`, C calls on the carrier's stack, `import c`, system libraries, C callbacks, C function pointers, `@Export`, C libraries with their header, calls from C threads, structs by value (`@Layout(C)`), C enums with enum backing values, variadic C functions, inline C functions through shims, and C libraries from Git, archives, vcpkg and Conan are done, for the host and for other targets (`--target`, with LLVM's tools and the target's sysroot, 23.4) and on Windows with MSVC | 6% |
 | ✅ | 9. The rest of the core language, with the checks of the 2026-12-07 design audit. Done: the MIR verifier, the lock proofs of 11.6, guaranteed preemption and work stealing; lambdas, closures, function types and the List operations taking lambdas; extensions; tuples with destructuring; class inheritance; `inout`; lazy and variadic parameters; `main` with arguments and a result; `lazy let`; `some` types; type tests and casts; range patterns with open ends and constants; scripts, files without `main` run with `dovy run` (18.7); `dyn`, with method calls and operators on it; list patterns with `...rest`; the query graph of 21.3 for the front end: `parse`, `items`, `check`, `effects` and `lockOrder`, each with early cut-off and checked against checks from scratch after random edits | 10% |
 
-### Phase 2. Services: 0% (step 1 about 90% done, step 2 about 45% done)
+### Phase 2. Services: 0% (step 1 about 90% done, step 2 about 55% done)
 
 | | Step | Weight |
 |---|---|---|
 | 🔄 | 1. LLVM backend behind the shared backend interface; release builds, with the runtime split into components linked only when used and `--size-report` (23.7); mixed dev builds; differential testing; PGO and `--explain`; the queries `mir(instance)` and `object(instance)` of 21.3, and `items` split into `signature`, `resolve` and `layout` per item so a header edit re-checks only its readers. Done: the backend interface with Cranelift behind it; LLVM release builds running the whole conformance suite with the same output and stack traces as dev builds, inlined functions included; one calling convention for both backends, with failures returned instead of unwound; mixed dev builds with `@Optimize` and `[profile.dev] deps = "release"`, the suite passing with the standard library compiled by LLVM; a differential test of random programs, dev against release; `--explain` with inlining and vectorization by source line; PGO from recorded runs (`--pgo record`, `--pgo <path>`); `object(instance)` for dev builds, reusing each unchanged function's machine code between builds; `signature(item)` for free functions, members and fields, so a change of their types re-checks only the bodies that name them; `resolve(item)` for free functions, so adding or removing one re-checks only the bodies that name it; `layout(item)` for fields, so adding, removing or reordering fields re-checks only the bodies that name the type or its fields; `--size-report` by package, runtime component and function with why each is reachable, and `size-budget`; runtime components left out when the program cannot reach them (preemption without fibers, the cycle collector without cyclic types), hello world's code from 14 KB to 5.3 KB; `--timings` by phase, which shows lowering at 2% of a dev build and linking near half, so `mir(instance)` waits for lowering to matter; the reference MIR interpreter (`dovy interpret`), checking every memory access, with fibers under a deterministic scheduler on virtual time and seeded random schedules, agreeing with dev builds on every conformance program but those calling C, and on random programs. the checks, reference-count operations and allocations left in loops, in the `--explain` report and as the `perf-hot-loop` lint for `@Hot` functions and the loops a profile says are hot; profiles that reach internal functions. About 90% of this step is done; left: `mir(instance)`, waiting on measurement | 18% |
-| 🔄 | 2. `Simd<T, N>`, with `f16` and `bf16` lanes and the half-precision types, and the benchmark suite with its gates; the first published comparison, one application written in Python, Rust and Dovy. Done: `f16` and `bf16` in every build mode and the interpreter, computed in `f32` and rounded once, with constants folded alike and shortest round-trip printing; defaults on type parameters and the operator traits, which `Simd` needs; compile-time integer parameters (`N: Int`) and `Array<T, N>` (2.8), which give `Simd` its lane count; the operator traits implemented by the primitive types, so `Simd` can be written once for every lane type; `Simd<T, N>` and `Mask<N>` with loads and stores, masked tails, arithmetic, `fma`, `min`, `max`, reductions and comparisons, written out lane by lane so that release builds use vector instructions (27.5). The benchmark suite: `bench/manifest.toml`, `dovy bench-gate` with the 27.2 targets and the Mann-Whitney regression gate, five benchmarks with C references, and `x.sqrt()`; the first numbers missed every target (2.3x to 7.4x the reference); after the first round of fixes (acyclic `let` classes, inline counting, borrowed fields, constructors in place, unchecked element addresses, whole-vector loads, one exit per function, a pool of small blocks per worker, `@Inline`/`@NoInline`/`@Cold` in release builds) they are 0.93x to 1.28x, with the `Simd` dot product at 1.28x, the gap that the vector type in MIR closes. Left: the vector type in MIR, `auto` width, `lanes`, the remaining operations, the rest of the suites and the managed-stack comparisons, the gate machines, and closing the measured gaps | 9% |
+| 🔄 | 2. `Simd<T, N>`, with `f16` and `bf16` lanes and the half-precision types, and the benchmark suite with its gates; the first published comparison, one application written in Python, Rust and Dovy. Done: `f16` and `bf16` in every build mode and the interpreter, computed in `f32` and rounded once, with constants folded alike and shortest round-trip printing; defaults on type parameters and the operator traits, which `Simd` needs; compile-time integer parameters (`N: Int`) and `Array<T, N>` (2.8), which give `Simd` its lane count; the operator traits implemented by the primitive types, so `Simd` can be written once for every lane type; `Simd<T, N>` and `Mask<N>` with loads and stores, masked tails, arithmetic, `fma`, `min`, `max`, reductions and comparisons, written out lane by lane so that release builds use vector instructions (27.5). The benchmark suite: `bench/manifest.toml`, `dovy bench-gate` with the 27.2 targets and the Mann-Whitney regression gate, five benchmarks with C references, and `x.sqrt()`; the first numbers missed every target (2.3x to 7.4x the reference); after the first round of fixes (acyclic `let` classes, inline counting, borrowed fields, constructors in place, unchecked element addresses, whole-vector loads, one exit per function, a pool of small blocks per worker, `@Inline`/`@NoInline`/`@Cold` in release builds) they are 0.93x to 1.28x, with the `Simd` dot product at 1.28x; the vector type in MIR, which LLVM keeps whole and the other backends work on lane by lane, brings the `Simd` dot product to 0.88x to 1.00x, so the SIMD and numeric suites meet their targets; list elements read from a borrowed list are borrowed and its count read once, n-body 1.25x to 1.13x. Left: `auto` width, `lanes`, the remaining operations, the rest of the suites and the managed-stack comparisons, the gate machines, and closing the measured gaps | 9% |
 | ⬜ | 3. Native standard library core: Unicode, regex, numbers, date and time, I/O, networking; durable files, views of bytes, `SeqLock` and memory budgets (17.10); the full collection set of 28.3 (recency, enum, identity and weak maps, `BiMap`, `MultiSet`, `Table`, ranges, tries, sketches, sorted navigation) | 13% |
 | ⬜ | 4. TLS; HTTP/1.1, HTTP/2, then HTTP/3 | 11% |
 | ⬜ | 5. Data formats, validation, configuration, dependency injection with profiles, conditions, scopes and lifecycle (24.4) | 7% |
@@ -83,45 +83,49 @@ Status of `main` on 2026-12-08, read from the compiler's code, its conformance t
 
 | | Item | Weight |
 |---|---|---|
-| ⬜ | The cluster runtime: membership, transport, remote tasks, `Remote<T>` and channels across machines, the transfer checks, the cluster manifest and `dovy cluster check`, custom placement, simulated clusters and disks in tests (29.2 to 29.8, 29.11, 19.9) | 25% |
-| ⬜ | Replicated state and leases with consensus at database scale: `cluster.consensus`, Raft groups by the thousand on one node, batched and pipelined (29.9) | 11% |
-| ⬜ | D1 storage engine: write-ahead log on durable files, MVCC, pages and compaction, serializable snapshot transactions over relational tables, documents and key-value data in one engine | 28% |
-| ⬜ | D1 queries: a SQL subset with joins and secondary indexes, document queries and indexes on paths, the PostgreSQL wire protocol (so the drivers of Phase 2 and existing tools connect), and an embedded mode | 14% |
-| ⬜ | D2 on several nodes: range sharding, Raft per range, serializable transactions across ranges and nodes, range moves, gateway nodes, distributed query execution | 16% |
-| ⬜ | Simulated cluster tests with injected crashes, partitions and disk faults, replayable from a seed; benchmarks for one node and for the cluster, published | 6% |
+| ⬜ | The cluster runtime: membership, transport, remote tasks, `Remote<T>` and channels across machines, the transfer checks, the cluster manifest and `dovy cluster check`, custom placement, simulated clusters and disks in tests (29.2 to 29.8, 29.11, 19.9) | 20% |
+| ⬜ | Replicated state and leases with consensus at database scale: `cluster.consensus`, Raft groups by the thousand on one node, batched and pipelined (29.9) | 9% |
+| ⬜ | D1 core: write-ahead log on durable files, MVCC, pages and compaction, serializable snapshot transactions, the catalog and the module interface every data model plugs into, so a build links only the models it uses | 23% |
+| ⬜ | D1 relational, documents and key-value: a SQL subset with joins and secondary indexes, document queries and indexes on paths, the PostgreSQL wire protocol (so the drivers of Phase 2 and existing tools connect), and an embedded mode | 12% |
+| ⬜ | D1 further models on the same core and transactions: vectors (exact and HNSW, filtered search), geospatial (cell ids and R-tree), graphs (adjacency indexes, pattern queries) and time series (columnar chunks, downsampling, retention), mixable in one transaction and one query | 14% |
+| ⬜ | D2, the cluster module: range sharding, Raft per range, serializable transactions across ranges and nodes, range moves, gateway nodes, distributed query execution | 13% |
+| ⬜ | Hot backup and restore: online snapshots that never block, continuous log archiving with point-in-time recovery, incremental backups, scheduled backups with retention and alerts, cluster backups consistent at one timestamp, to disk and object storage; restore of a database, a cluster or one table in one command, verified in tests | 5% |
+| ⬜ | Simulated cluster tests with injected crashes, partitions and disk faults, replayable from a seed; benchmarks for one node and for the cluster, published; the database's own documentation in `db/docs/`, under CC BY-NC-SA 4.0 like the specification | 4% |
 
 ### Phase 4. Migration demo: 0%
 
 | | Item | Weight |
 |---|---|---|
-| ⬜ | `dovy migrate` from Java, with Spring Boot, JPA, Jackson and JUnit mapped | 70% |
-| ⬜ | A real Java service of 20,000 to 50,000 lines migrated, its tests passing | 20% |
+| ⬜ | The verification harness of 16.1: original tests run through the Java bridge against the migrated program, differential runs in a controlled environment, the coverage floor, the report | 35% |
+| ⬜ | The index and the analyses of 16.3, the model step with its checks, retries and fallback to the bridge (16.2) | 15% |
+| ⬜ | The Java porting kit (16.12) and `compat.java`, with Spring Boot, JPA, Jackson and JUnit covered by the libraries of chapter 24 | 15% |
+| ⬜ | A real Java service of 20,000 to 50,000 lines migrated, its tests passing | 25% |
 | ⬜ | Benchmark of memory, startup and throughput against the original, published | 10% |
 
 ### Phase 5. Usable 0.x: 0%
 
 | | Item | Weight |
 |---|---|---|
-| ⬜ | WebAssembly targets (`wasm32-wasi`, `wasm32-web`) | 14% |
-| ⬜ | The MLIR backend (the `dovy.tensor` and `dovy.kernel` dialects, the toolchain component); native tensors with fusion (horizontal fusion included), ragged tensors and CPU linear algebra through it | 18% |
-| ⬜ | The `gpu` package: `@Kernel` for CUDA and Metal through MLIR, vendor library bindings | 18% |
-| ⬜ | Migration from Python | 18% |
-| ⬜ | Rust interop, and JavaScript interop for `wasm32-web` | 9% |
-| ⬜ | Package registry | 5% |
-| ⬜ | Stable APIs; security review of the runtime and of `crypto` | 10% |
-| ⬜ | Embedded: the `embedded` and `freestanding` profiles, the Cortex-M and RISC-V targets, `@Interrupt`, `Volatile<T>`, `@NoAlloc`, `dovy bind svd`, flashing, on-board and emulated tests (23.8) | 8% |
+| ⬜ | WebAssembly targets (`wasm32-wasi`, `wasm32-web`) | 16% |
+| ⬜ | The MLIR backend (the `dovy.tensor` and `dovy.kernel` dialects, the toolchain component); native tensors with fusion (horizontal fusion included), ragged tensors and CPU linear algebra through it | 21% |
+| ⬜ | The `gpu` package: `@Kernel` for CUDA and Metal through MLIR, vendor library bindings | 20% |
+| ⬜ | Migration from Python: profiling, its porting kit and `compat.py` | 7% |
+| ⬜ | Rust interop, and JavaScript interop for `wasm32-web` | 10% |
+| ⬜ | Package registry | 6% |
+| ⬜ | Stable APIs; security review of the runtime and of `crypto` | 11% |
+| ⬜ | Embedded: the `embedded` and `freestanding` profiles, the Cortex-M and RISC-V targets, `@Interrupt`, `Volatile<T>`, `@NoAlloc`, `dovy bind svd`, flashing, on-board and emulated tests (23.8) | 9% |
 
 ### Phase 6. 1.0: 0%
 
 | | Item | Weight |
 |---|---|---|
-| ⬜ | `@Kernel` for Vulkan, WebGPU and ROCm | 14% |
-| ⬜ | Automatic differentiation with reusable pullbacks and `jacobian`, and the `ml` package; GPU, training and inference targets met | 24% |
-| ⬜ | Migration from PHP and from Rust | 24% |
-| ⬜ | C++ bindings and mobile library targets, with the Android Gradle plugin (18.5) | 10% |
-| ⬜ | Complete conformance suite | 10% |
-| ⬜ | Documentation, a book, and the long-term-support release | 14% |
-| ⬜ | Distributed pipelines, sharded tensors and training across machines, and the cluster performance targets (29.10, 29.13) | 4% |
+| ⬜ | `@Kernel` for Vulkan, WebGPU and ROCm | 17% |
+| ⬜ | Automatic differentiation with reusable pullbacks and `jacobian`, and the `ml` package; GPU, training and inference targets met | 29% |
+| ⬜ | Migration from PHP and from Rust: their porting kits and compatibility libraries | 8% |
+| ⬜ | C++ bindings and mobile library targets, with the Android Gradle plugin (18.5) | 12% |
+| ⬜ | Complete conformance suite | 12% |
+| ⬜ | Documentation, a book, and the long-term-support release | 17% |
+| ⬜ | Distributed pipelines, sharded tensors and training across machines, and the cluster performance targets (29.10, 29.13) | 5% |
 
 ## Phase 1 in order
 
@@ -153,12 +157,13 @@ Each step ends with conformance tests that run in both build modes once the seco
 
 ## Phase 3 in order
 
-1. D1 storage engine on one node: the write-ahead log, MVCC and compaction, with relational tables, documents and key-value data under one transaction model.
-2. D1 queries: the SQL subset, document queries, the PostgreSQL protocol and the embedded mode; tested with the Phase 2 drivers and `psql`.
-3. The cluster runtime of chapter 29, with the database's node-to-node traffic as its acceptance workload.
-4. Replicated state and consensus (29.9), built together with the database's Raft layer.
-5. D2: sharding, transactions across ranges and nodes, range moves, distributed queries.
-6. Simulated cluster tests with faults, then the published benchmarks.
+1. D1 core on one node: the write-ahead log, MVCC and compaction, and the module interface, so each data model is compiled in only when the program or the server's features use it.
+2. D1 relational, documents and key-value: the SQL subset, document queries, the PostgreSQL protocol and the embedded mode; tested with the Phase 2 drivers and `psql`. Then hot backup and point-in-time recovery.
+3. D1 vectors, geospatial, graphs and time series, each a module, mixable in one transaction.
+4. The cluster runtime of chapter 29, with the database's node-to-node traffic as its acceptance workload.
+5. Replicated state and consensus (29.9), built together with the database's Raft layer.
+6. D2, the cluster module: sharding, transactions across ranges and nodes, range moves, distributed queries, backups consistent across nodes.
+7. Simulated cluster tests with faults, then the published benchmarks.
 
 ## Main risks
 
@@ -166,7 +171,7 @@ Each step ends with conformance tests that run in both build modes once the seco
 |---|---|---|
 | 1 | Cycles in shared, migrated object graphs ([Q5](decisions.md#q5)) may force a concurrent collector into the compatibility runtime | Measure on the database of Phase 3 and the migrated service of Phase 4 before designing it |
 | 2 | Three backends that must agree; every difference is a bug users will hit | One MIR and one backend interface, all semantics decided before code generation, the conformance suite in both build modes, differential testing and fuzzing judged by the reference MIR interpreter, and stated tolerances for tensor and kernel results |
-| 3 | Migration fidelity for frameworks built on runtime reflection | Interop first, then mapped frameworks, one at a time |
+| 3 | Migration fidelity for frameworks built on runtime reflection, and translations by models that vary in quality | GraalVM reachability metadata and Spring's ahead-of-time output make reflection explicit before translation; interop first, then mapped frameworks, one at a time; nothing a model writes is kept unless the original tests and the differential runs of 16.1 accept it |
 | 4 | The per-object lock of `shared class` allows deadlock ([Q4](decisions.md#q4)) | Deadlock detection in the runtime and the test scheduler; lock-free types in `sync` |
 | 5 | Scope: the full feature list is several years of work | Each phase ends in something that can be shown; later phases are cut before earlier ones are diluted |
 | 6 | Performance targets not met | They are release gates (chapter 27): the suite runs on every merge from Phase 2, a regression is fixed before more work lands, and results are published with the losses |

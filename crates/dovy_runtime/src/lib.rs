@@ -264,9 +264,9 @@ fn retained_dying() -> ! {
 /// # Safety
 /// `block` must be a block whose strong count just reached zero.
 unsafe fn destroy(block: *mut u8) {
-    let Some((list, busy)) = fiber::dying() else {
+    let Some((list, busy, pool)) = fiber::dying() else {
         // SAFETY: guaranteed by the caller.
-        unsafe { destroy_one(block, None) };
+        unsafe { destroy_one(block, None, None) };
         return;
     };
     // SAFETY: the current fiber's own list and flag, used by it alone.
@@ -277,7 +277,7 @@ unsafe fn destroy(block: *mut u8) {
         }
         *busy = true;
         while let Some(b) = (*list).pop() {
-            destroy_one(b, Some(list));
+            destroy_one(b, Some(list), Some(pool));
         }
         *busy = false;
     }
@@ -285,7 +285,7 @@ unsafe fn destroy(block: *mut u8) {
 
 /// # Safety
 /// `block` must be a dying block.
-unsafe fn destroy_one(block: *mut u8, list: Option<*mut cycles::Blocks>) {
+unsafe fn destroy_one(block: *mut u8, list: Option<*mut cycles::Blocks>, pool: Option<*mut pool::Pool>) {
     let h = block.cast::<Header>();
     // SAFETY: the block is dying and kept by a weak reference.
     unsafe {
@@ -305,7 +305,7 @@ unsafe fn destroy_one(block: *mut u8, list: Option<*mut cycles::Blocks>) {
                 }
             }
         }
-        dovy_rt_weak_release(block);
+        weak_release(block, pool);
     }
 }
 
@@ -421,6 +421,15 @@ pub unsafe extern "C" fn dovy_rt_weak_retain(block: *mut u8) {
 /// that the caller gives up.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_weak_release(block: *mut u8) {
+    // SAFETY: guaranteed by the caller.
+    unsafe { weak_release(block, None) }
+}
+
+/// # Safety
+/// As for `dovy_rt_weak_release`; `pool` is this thread's pool (null if
+/// it has none) when the caller already looked it up.
+#[inline(always)]
+unsafe fn weak_release(block: *mut u8, pool: Option<*mut pool::Pool>) {
     let h = block.cast::<Header>();
     if h.is_null() {
         return;
@@ -446,7 +455,7 @@ pub unsafe extern "C" fn dovy_rt_weak_release(block: *mut u8) {
             LIVE.fetch_sub(1, Ordering::Relaxed);
         }
         // SAFETY: no reference to the block is left.
-        unsafe { pool::dealloc(block) };
+        unsafe { pool::dealloc_in(pool.unwrap_or_else(fiber::pool), block) };
     }
 }
 

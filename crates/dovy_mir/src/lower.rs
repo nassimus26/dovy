@@ -1050,6 +1050,12 @@ struct FnLower<'l, 'a> {
     uses: HashMap<LocalId, ExprId>,
     /// While lowering a `close()` of `use`: where its failure goes.
     forced_unwind: Option<BlockId>,
+    /// The count of each list parameter the function never reassigns,
+    /// read once at entry: its block is shared with the caller, so nothing
+    /// changes it in place while the function runs (copy on write), and
+    /// one read lets the optimizer see that a loop bound and the index
+    /// checks against it agree.
+    list_counts: HashMap<hir::LocalId, Operand>,
 }
 
 impl<'a> Lower<'a> {
@@ -1140,6 +1146,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             in_handler: false,
             uses: HashMap::new(),
             forced_unwind: None,
+            list_counts: HashMap::new(),
         };
         f.loc = f.func.loc;
         let lambda_of = closure::lambda_of_locals(body);
@@ -1193,6 +1200,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         } else if let Some(root) = body.root {
             f.poll();
             f.start_ownership();
+            f.count_lists();
             f.close_once();
             let v = f.expr(root);
             // The implicit return stops at the end of the body.
@@ -1528,6 +1536,23 @@ impl<'l, 'a> FnLower<'l, 'a> {
             },
             ExprKind::Call { func, args, .. } if self.l.hir.foreign.contains(func) => {
                 self.foreign_call(*func, args, ty)
+            }
+            ExprKind::Call { .. } if self.known_count(e).is_some() => Val::Op(self.known_count(e).unwrap()),
+            ExprKind::Call { receiver: Some(r), args, .. } if self.known_get(e).is_some() => {
+                // `xs[i]` on a list parameter whose count was read at entry:
+                // checked against that count, then read in place.
+                let n = self.known_get(e).unwrap();
+                let (r, idx) = (*r, args[0].1);
+                let list = self.expr(r);
+                let list = self.op(list, MTy::Ptr);
+                let index = self.expr(idx);
+                let index = self.op(index, MTy::I64);
+                self.check_index_against(n, index);
+                let elem = self.l.list_elem(self.ty(r)).expect("a list");
+                match self.elem_place(list, index, elem) {
+                    Some(place) => self.take(at(place), elem),
+                    None => Val::None,
+                }
             }
             ExprKind::Call { func, receiver, args, defaults, targs } => {
                 let targs: Vec<Ty> = targs.iter().map(|t| self.l.tys.subst(*t, &self.subst)).collect();
@@ -3007,6 +3032,33 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     self.store(Place::local(l, ty), v);
                 }
             }
+            hir::Stmt::Let { local, init: Some(e) } if self.borrows_element(*local, *e) => {
+                // An element of a list the function borrows: the list's
+                // block is shared, so nothing changes it in place while the
+                // function runs, and the element needs no count of its own.
+                self.borrowed.push(*local);
+                let ExprKind::Call { receiver: Some(r), ref args, .. } = self.body.expr(*e).kind else {
+                    unreachable!()
+                };
+                let idx = args[0].1;
+                let list = self.expr(r);
+                let list = self.op(list, MTy::Ptr);
+                let index = self.expr(idx);
+                let index = self.op(index, MTy::I64);
+                let root = match self.body.expr(r).kind {
+                    ExprKind::Local(root) => self.list_counts.get(&root).cloned(),
+                    _ => None,
+                };
+                match root {
+                    Some(n) => self.check_index_against(n, index),
+                    None => self.check_index(list, index),
+                }
+                let elem = self.l.list_elem(self.ty(r)).expect("a list");
+                if let (Some(place), Some(l)) = (self.elem_place(list, index, elem), self.locals[local.0 as usize]) {
+                    let ty = self.func.locals[l.0 as usize];
+                    self.store(Place::local(l, ty), at(place));
+                }
+            }
             hir::Stmt::Let { local, init } => {
                 let v = match init {
                     Some(e) => self.expr(*e),
@@ -3100,6 +3152,79 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 _ => return false,
             }
         }
+    }
+
+    /// Read the count of each list parameter that is never reassigned.
+    fn count_lists(&mut self) {
+        for p in self.params.clone() {
+            let d = self.body.local(p);
+            if d.mutable || d.boxed || d.inout || d.is_self || self.cells[p.0 as usize] {
+                continue;
+            }
+            if self.l.list_elem(self.local_tys[p.0 as usize]).is_none() {
+                continue;
+            }
+            let Some(l) = self.locals[p.0 as usize] else { continue };
+            let n = self.list_len(Operand::Copy(Place::local(l, MTy::Ptr)));
+            self.list_counts.insert(p, n);
+        }
+    }
+
+    /// `xs.count` read at entry, for a list parameter `count_lists` saw.
+    fn known_count(&self, e: ExprId) -> Option<Operand> {
+        let ExprKind::Call { func, receiver: Some(r), ref args, .. } = self.body.expr(e).kind else { return None };
+        let f = self.l.hir.func(func);
+        let FuncKind::Method { adt, .. } = f.kind else { return None };
+        if Some(adt) != self.l.hir.list || f.name.rsplit('.').next() != Some("count") || !args.is_empty() {
+            return None;
+        }
+        let ExprKind::Local(root) = self.body.expr(r).kind else { return None };
+        self.list_counts.get(&root).cloned()
+    }
+
+    /// For `xs[i]`, `xs` a list parameter whose count was read at entry and
+    /// whose elements hold no references: that count.
+    fn known_get(&mut self, e: ExprId) -> Option<Operand> {
+        let ExprKind::Call { func, receiver: Some(r), ref args, .. } = self.body.expr(e).kind else { return None };
+        let f = self.l.hir.func(func);
+        let FuncKind::Method { adt, .. } = f.kind else { return None };
+        if Some(adt) != self.l.hir.list || f.name.rsplit('.').next() != Some("get") || args.len() != 1 {
+            return None;
+        }
+        if !f.body.as_ref().is_some_and(|b| b.root.is_some_and(|root| is_intrinsic(b, root))) {
+            return None;
+        }
+        // Elements that hold references go through the call, which hands
+        // over a counted value; numbers are plain copies.
+        let elem = self.l.list_elem(self.ty(r));
+        if elem.is_none_or(|t| self.l.managed(t)) {
+            return None;
+        }
+        let ExprKind::Local(root) = self.body.expr(r).kind else { return None };
+        self.list_counts.get(&root).cloned()
+    }
+
+    /// Whether `let local = e` can borrow an element of a list instead of
+    /// counting it: `e` is `xs[i]` (the list's own `get`), `xs` a list the
+    /// function borrows and never reassigns, and `local` a `let`.
+    fn borrows_element(&mut self, local: hir::LocalId, e: ExprId) -> bool {
+        let def = self.body.local(local);
+        if def.mutable || def.boxed || self.cells[local.0 as usize] || !self.l.managed(def.ty) {
+            return false;
+        }
+        let ExprKind::Call { func, receiver: Some(r), ref args, .. } = self.body.expr(e).kind else { return false };
+        let f = self.l.hir.func(func);
+        let FuncKind::Method { adt, .. } = f.kind else { return false };
+        if Some(adt) != self.l.hir.list || f.name.rsplit('.').next() != Some("get") || args.len() != 1 {
+            return false;
+        }
+        if !f.body.as_ref().is_some_and(|b| b.root.is_some_and(|root| is_intrinsic(b, root))) {
+            return false;
+        }
+        let ExprKind::Local(root) = self.body.expr(r).kind else { return false };
+        let rd = self.body.local(root);
+        let stable = !rd.mutable && !rd.boxed && !rd.inout && !self.cells[root.0 as usize];
+        stable && (self.params.contains(&root) || self.borrowed.contains(&root))
     }
 
     /// Store `v` in a weak field, which takes a weak reference to it.

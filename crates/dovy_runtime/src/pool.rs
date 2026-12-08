@@ -63,7 +63,17 @@ pub(crate) fn alloc(size: usize) -> *mut u8 {
 /// `p` came from `alloc` and nothing uses it any more.
 #[inline]
 pub(crate) unsafe fn dealloc(p: *mut u8) {
-    let pool = crate::fiber::pool();
+    // SAFETY: guaranteed by the caller; the pool is this thread's own.
+    unsafe { dealloc_in(crate::fiber::pool(), p) }
+}
+
+/// `dealloc` with this thread's pool, or null, already looked up: a
+/// destruction frees many blocks and looks the pool up once.
+///
+/// # Safety
+/// As for `dealloc`; `pool` is null or `crate::fiber::pool()`.
+#[inline]
+pub(crate) unsafe fn dealloc_in(pool: *mut Pool, p: *mut u8) {
     if !pool.is_null() {
         // SAFETY: `p` is a live `malloc` block.
         let usable = unsafe { sys::usable_size(p) };

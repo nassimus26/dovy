@@ -129,7 +129,9 @@ fun main() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     let err = text(&out.stderr);
     assert!(
-        err.contains("index check (in `List.get<Int>`) left in a loop, and the profile says this loop is hot [perf-hot-loop]\n  --> hot.dovy:4"),
+        err.contains(
+            "index check left in a loop, and the profile says this loop is hot [perf-hot-loop]\n  --> hot.dovy:4"
+        ),
         "{err}"
     );
     // The loop that ran three times is not hot.

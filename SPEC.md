@@ -48,7 +48,7 @@ An early compiler implements a first subset of the language; most examples in th
 | # | Chapter | Covers |
 |---|---|---|
 | 15 | [Interoperability](spec/15-interop.md) | C, Python, Rust, Java, C++, WebAssembly |
-| 16 | [Migration](spec/16-migration.md) | `dovy migrate`: pipeline, analyses, compatibility libraries, mappings, report |
+| 16 | [Migration](spec/16-migration.md) | `dovy migrate`: model translation and its verification, analyses, compatibility libraries, mappings, porting kit, report |
 | 17 | [Standard library](spec/17-standard-library.md) | Modules, collections, strings, web, SQL, time, logging |
 | 18 | [Tooling](spec/18-tooling.md) | The `dovy` command, diagnostics, formatter, lints, editor support, documentation |
 | 19 | [Testing](spec/19-testing.md) | `test`, `assert`, mocks, property tests, benchmarks, coverage |

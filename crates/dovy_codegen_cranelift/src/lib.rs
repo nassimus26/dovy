@@ -129,6 +129,7 @@ impl Ctx {
             MTy::F32 => types::F32,
             MTy::F64 => types::F64,
             MTy::Ptr | MTy::Agg(_) => self.ptr,
+            MTy::Vec(..) => unreachable!("vectors are written out lane by lane"),
         }
     }
 
@@ -697,7 +698,9 @@ fn addressed_locals(func: &Function) -> std::collections::HashSet<u32> {
         for s in &block.stmts {
             match &s.kind {
                 Stmt::Assign(_, rv) => match rv {
-                    Rvalue::Use(o) | Rvalue::Un(_, _, o, _) | Rvalue::Cast { value: o, .. } => see(o),
+                    Rvalue::Use(o) | Rvalue::Splat(o) | Rvalue::Un(_, _, o, _) | Rvalue::Cast { value: o, .. } => {
+                        see(o)
+                    }
                     Rvalue::Bin(_, _, a, b, _) | Rvalue::Offset(a, b, _) => {
                         see(a);
                         see(b);
@@ -1282,6 +1285,14 @@ impl<'c, 'b> FnGen<'c, 'b> {
     // ---------------------------------------------------------- statements
 
     fn stmt(&mut self, s: &Stmt) -> Result<(), Error> {
+        // Vectors are written out lane by lane: the release backend keeps
+        // them whole.
+        if let Some(lanes) = dovy_mir::vector::lanes(s) {
+            for s in &lanes {
+                self.stmt(s)?;
+            }
+            return Ok(());
+        }
         match s {
             Stmt::Assign(dst, rv) => {
                 let v = self.rvalue(rv)?;
@@ -1382,6 +1393,7 @@ impl<'c, 'b> FnGen<'c, 'b> {
     fn rvalue(&mut self, rv: &Rvalue) -> Result<Value, Error> {
         Ok(match rv {
             Rvalue::Use(o) => self.operand(o),
+            Rvalue::Splat(_) => unreachable!("vectors are written out lane by lane"),
             Rvalue::Bin(op, num, a, b, site) => {
                 let (a, b) = (self.operand(a), self.operand(b));
                 self.binary(*op, *num, a, b, *site)?

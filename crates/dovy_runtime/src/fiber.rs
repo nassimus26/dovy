@@ -401,7 +401,7 @@ fn unlock() {
 
 /// The current fiber's destruction work list and whether it is
 /// destroying objects already; `None` on a thread with no fibers.
-pub fn dying() -> Option<(*mut crate::cycles::Blocks, *mut bool)> {
+pub fn dying() -> Option<(*mut crate::cycles::Blocks, *mut bool, *mut crate::pool::Pool)> {
     let w = worker();
     if w.is_null() {
         return None;
@@ -412,7 +412,8 @@ pub fn dying() -> Option<(*mut crate::cycles::Blocks, *mut bool)> {
         if f.is_null() {
             return None;
         }
-        Some((&raw mut (*f).dying, &raw mut (*f).destroying))
+        let pool = if INIT.load(Ordering::Relaxed) == 2 { &raw mut (*w).pool } else { null_mut() };
+        Some((&raw mut (*f).dying, &raw mut (*f).destroying, pool))
     }
 }
 

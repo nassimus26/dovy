@@ -27,8 +27,28 @@ The target is a complete product, not a toy, built in milestones (section 6).
 - **Documents and key-value.** JSON documents with indexes on paths, and a plain key-value API for the fastest path.
 - **Vectors.** Exact search by SIMD scan, approximate search with HNSW graphs and IVF with product quantization, distances in `f32`, `f16`, `bf16` and `i8`, and **filtered search** that combines a vector query with SQL predicates in one plan.
 - **Geospatial.** Points, lines and polygons (GeoJSON and WKB), indexed by hierarchical cell ids on a sphere (S2-style) stored in the same ordered key space, plus an R-tree for polygon containment; distance, containment, intersection and k-nearest queries in SQL.
+- **Graphs.** Nodes and edges with properties, stored as rows with adjacency indexes in both directions, traversed by pattern queries in SQL (the property-graph queries of SQL:2023) and by a traversal API, so a graph step joins relational and document data in the same plan.
+- **Time series.** Append-mostly series in columnar chunks by time, compressed (delta-of-delta, Gorilla-style floats), with downsampling, retention by age and window aggregates, in the same key space and transactions as the rest.
+- **Any mix.** Every model is stored in the same ordered key space under the same MVCC transactions, so one transaction may write a row, a document, an edge, a vector and a point, and one query may combine them.
 - **Distribution.** Data split into ranges, each range replicated by Raft on three or five nodes, ranges split, merged and moved by load, and transactions across ranges. Reads from followers when a stale bound is acceptable.
-- **Operations.** One static binary per node, no external coordinator, online schema changes, rolling upgrades checked by `dovy cluster check` ([29.8](../../spec/29-distributed-execution.md#298-code-identity-and-rolling-upgrades)), backups to object storage, metrics and traces through OpenTelemetry.
+- **Operations.** One static binary per node, no external coordinator, online schema changes, rolling upgrades checked by `dovy cluster check` ([29.8](../../spec/29-distributed-execution.md#298-code-identity-and-rolling-upgrades)), hot backups (2.2), metrics and traces through OpenTelemetry.
+
+### 2.1 One core, models as modules, chosen at build time
+
+The database is one core and a set of modules. The core is always in the binary: the storage engine, the write-ahead log, MVCC transactions, the catalog, the planner's framework and the executor. Each data model (relational, documents and key-value, vectors, geospatial, graphs, time series) is a module that adds its types, its indexes and its query operators to the core, and multi-node operation (the cluster runtime, Raft, sharding) is a module too. Because every model sits on the same transactions and key space, modules mix freely: a program that uses relational and vector data gets both in one transaction.
+
+What is built follows what is used, through Dovy's rule that a program ships only what it reaches ([23.7](../../spec/23-targets-and-execution.md#237-what-a-program-ships)):
+
+- **Embedded** in a Dovy program, the database is a package; the models and the cluster module the program imports and creates are compiled in, and the others are not. A single-node, relational-only application does not link the vector, graph or cluster code.
+- **The server** is built with features in its manifest, `dovy build --features relational,documents,vector,cluster` (12.7), and its release packages come in a `full` build with every module and a few common subsets.
+- **Extensions from third parties** (a new index or model) are libraries loaded at run time through the plugin boundary ([23.9](../../spec/23-targets-and-execution.md)). The first-party models are never loaded dynamically: compiled together with the core, they inline across the storage and model layers and share one transaction manager, which the performance targets depend on.
+
+### 2.2 Hot backup
+
+Backups never stop writes or reads. A backup is an MVCC snapshot at one timestamp: the immutable SSTables it needs are copied (or hard-linked, then uploaded) while the engine keeps running, and compaction keeps those files until the copy is done. The write-ahead log is archived continuously, so a database is restored to any point in time between backups. Backups after the first are incremental: only the SSTables made since the previous backup are copied. On a cluster, a backup is taken at one hybrid-logical-clock timestamp across every range, so it is consistent across nodes without pausing them. Targets are local disks and object storage (S3-compatible); every backup is verified by checksums, and `restore --verify` reads one back into a scratch node in the test suite.
+
+- **Restore is one command:** `restore <backup> [--to-time T | --to-backup ID] [--into DIR | --cluster MANIFEST]` finds the base backup, the incrementals and the archived log it needs, checks them, and brings up a database (one node or a whole cluster, onto the same or a different number of nodes) at that point. A restore of a single table, collection or graph into a running database is the same command with `--only`.
+- **Scheduled backups** are part of the server's configuration, not an external cron job: full and incremental schedules, retention (for example hourly incrementals for two days, daily fulls for a month), and alerts when a backup fails or falls behind. Each run is recorded in a catalog that `backups list` and the restore command read.
 
 ## 3. Architecture, mapped to Dovy
 
@@ -145,9 +165,9 @@ Each milestone ends in something usable, like the roadmap's phases. D1 and D2 ar
 
 | Milestone | Starts after | Delivers |
 |---|---|---|
-| **D1. One node** | Phase 2 (it is Phase 3) | Storage engine with WAL, MVCC and compaction; SQL subset over the PostgreSQL protocol; documents and key-value; exact and HNSW vector search; geo cells; embedded mode; simulation tests and benchmarks for one node |
-| **D2. Sharded and replicated** | Phase 3's cluster runtime and consensus | Range sharding over many nodes, Raft per range on `cluster.consensus`, serializable transactions across ranges and nodes, distributed query execution, range moves, gateway nodes |
-| **D3. Complete** | Phase 6, and Phase 5 for GPU builds | Follower reads, online schema changes, IVF-PQ and GPU index builds, distributed analytics, backups |
+| **D1. One node** | Phase 2 (it is Phase 3) | The core and its modules (2.1); storage engine with WAL, MVCC and compaction; SQL subset over the PostgreSQL protocol; documents and key-value; graphs and time series; hot backup with point-in-time recovery (2.2); exact and HNSW vector search; geo cells; embedded mode; simulation tests and benchmarks for one node |
+| **D2. Sharded and replicated** | Phase 3's cluster runtime and consensus | The cluster module: range sharding over many nodes, Raft per range on `cluster.consensus`, serializable transactions across ranges and nodes, distributed query execution, range moves, gateway nodes, hot backups consistent across nodes |
+| **D3. Complete** | Phase 6, and Phase 5 for GPU builds | Follower reads, online schema changes, IVF-PQ and GPU index builds, distributed analytics |
 
 The consensus work of D2 is the same work as the roadmap item "replicated state and leases", which moved into Phase 3 with the database: the database is its first and most demanding user, so building them together makes each piece count twice.
 

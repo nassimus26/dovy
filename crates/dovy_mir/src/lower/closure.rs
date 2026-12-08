@@ -282,6 +282,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             in_handler: false,
             uses: std::collections::HashMap::new(),
             forced_unwind: None,
+            list_counts: std::collections::HashMap::new(),
         };
         let lambda_of = lambda_of_locals(body);
         f.make_locals(|i| lambda_of[i] == Some(e) || captures.contains(&hir::LocalId(i as u32)));
