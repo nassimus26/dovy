@@ -235,7 +235,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         file_scope.extend(std::iter::repeat_n(i, found.len()));
         files.extend(found);
         let deps = p.deps.iter().map(|(k, d)| (k.clone(), graph.packages[*d].name.clone())).collect();
-        scopes.push(dovy_hir::ProjectScope { prefix: p.name.clone(), deps });
+        scopes.push(dovy_hir::ProjectScope { prefix: p.name.clone(), deps, migrated: p.manifest.migrated });
     }
     let out_dir = root.join("target").join("dev");
     let c_libs = c_libraries(&root, &graph, triple, deps)?;

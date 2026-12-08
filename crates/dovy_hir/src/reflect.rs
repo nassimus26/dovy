@@ -150,6 +150,10 @@ fn reflects(decl: &SyntaxNode, params: &[String]) -> bool {
 }
 
 fn calls_any(decl: &SyntaxNode, names: &HashSet<String>) -> bool {
+    // A value converted to `dyn` goes through the prelude's `__toDyn`.
+    if names.contains("__toDyn") && decl.descendants().any(|n| n.kind() == DYN_TYPE) {
+        return true;
+    }
     decl.descendants().filter(|n| n.kind() == CALL_EXPR).any(|c| {
         c.children()
             .next()

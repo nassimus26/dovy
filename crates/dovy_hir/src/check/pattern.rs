@@ -13,6 +13,9 @@ use crate::{Arm, Pat, PatId, PatKind};
 pub(super) struct Binds {
     list: Vec<(String, LocalId, Ty)>,
     first: Option<Vec<(String, LocalId, Ty)>>,
+    /// `...rest` bindings: the rest's local, the list's, and how many
+    /// elements the pattern takes from the front and from the back.
+    pub(super) rests: Vec<(LocalId, LocalId, usize, usize)>,
 }
 
 impl Binds {
@@ -87,8 +90,17 @@ impl BodyCk<'_> {
                     self.narrow.push((l, target));
                 }
                 if let Some(g) = kids.get(next).filter(|n| n.kind() == MATCH_GUARD) {
+                    let start = self.body.exprs.len();
                     guard = g.children().next().map(|e| self.expr(&e, Expect::Ty(Ty::Bool)));
                     next += 1;
+                    // The rest of a list is made for the arm's body.
+                    let rests: Vec<LocalId> = self.arm_rests.iter().map(|r| r.0).collect();
+                    if let Some(e) = (start..self.body.exprs.len())
+                        .find(|i| matches!(self.body.exprs[*i].kind, ExprKind::Local(l) if rests.contains(&l)))
+                    {
+                        let r = self.body.exprs[e].span.range;
+                        self.not_yet(r, "a `...rest` binding used in a guard");
+                    }
                 }
                 if guard.is_none() && pat.is_some_and(|p| self.matches_null(p)) {
                     null_seen = true;
@@ -97,6 +109,7 @@ impl BodyCk<'_> {
                 guard = c.children().next().map(|e| self.expr(&e, Expect::Ty(Ty::Bool)));
                 next = 1;
             }
+            let rests = std::mem::take(&mut self.arm_rests);
             let body = match kids.get(next) {
                 Some(b) => match expect {
                     Expect::Discard | Expect::Ty(_) => self.expr(b, expect),
@@ -125,6 +138,14 @@ impl BodyCk<'_> {
                     }
                 },
                 None => self.error_expr(arm.text_range()),
+            };
+            let body = if rests.is_empty() {
+                body
+            } else {
+                let span = self.range(body);
+                let stmts = self.rest_lets(&rests, span);
+                let ty = self.ty(body);
+                self.alloc(ExprKind::Block { stmts, tail: Some(body) }, ty, span)
             };
             self.narrow.truncate(narrowed);
             self.scopes.pop();
@@ -218,6 +239,7 @@ impl BodyCk<'_> {
         for (name, l, _) in binds.list {
             self.scopes.add(name, l);
         }
+        self.arm_rests = binds.rests;
         p
     }
 
@@ -285,7 +307,7 @@ impl BodyCk<'_> {
                         continue;
                     }
                     let first = binds.list[start..].to_vec();
-                    let mut b = Binds { list: Vec::new(), first: Some(first.clone()) };
+                    let mut b = Binds { list: Vec::new(), first: Some(first.clone()), rests: Vec::new() };
                     out.push(self.pattern(alt, ty, &mut b));
                     for (name, ..) in first.iter().filter(|(n, ..)| !b.list.iter().any(|(m, ..)| m == n)) {
                         self.error_help(
@@ -434,10 +456,7 @@ impl BodyCk<'_> {
                 }
                 self.tuple_pattern(node, ty, binds)
             }
-            LIST_PAT => {
-                self.not_yet(range, "a list pattern");
-                PatKind::Wild
-            }
+            LIST_PAT => return self.list_pattern(node, ty, binds),
             TYPE_PAT => {
                 let target = node.children().find(|n| crate::collect::is_type_node(n.kind()));
                 let to = target.map_or(Ty::Error, |t| self.cx.resolve_type(self.file, &t, self.self_adt));
@@ -508,6 +527,88 @@ impl BodyCk<'_> {
         };
         binds.list.push((name, local, ty));
         PatKind::Bind(local)
+    }
+
+    /// `[]`, `[only]`, `[first, ...rest]`, `[...init, last]`.
+    fn list_pattern(&mut self, node: &SyntaxNode, ty: Ty, binds: &mut Binds) -> PatId {
+        let range = node.text_range();
+        let elem = match self.cx.hir.adt_of(self.strip(ty)) {
+            Some((a, args)) if Some(a) == self.cx.hir.list => args[0],
+            _ => {
+                if ty != Ty::Error {
+                    let shown = self.show(ty);
+                    self.error(range, format!("a list pattern matches a `List`, and this value is {}", a(&shown)));
+                }
+                for c in node.children().filter(|n| is_pattern(n.kind())) {
+                    self.pattern(&c, Ty::Error, binds);
+                }
+                return self.alloc_pat(PatKind::Wild, Ty::Error, range);
+            }
+        };
+        let (mut before, mut after) = (Vec::new(), Vec::new());
+        let mut rest: Option<(Option<(String, TextRange)>, TextRange)> = None;
+        for c in node.children() {
+            if c.kind() == REST_PAT {
+                if rest.is_some() {
+                    self.error(c.text_range(), "a list pattern has at most one `...`");
+                    continue;
+                }
+                rest = Some((name_of(&c), c.text_range()));
+            } else if is_pattern(c.kind()) {
+                let p = self.pattern(&c, elem, binds);
+                if rest.is_some() { after.push(p) } else { before.push(p) }
+            }
+        }
+        let mut whole = None;
+        if let Some((Some((name, nrange)), _)) = &rest {
+            if binds.first.is_some() {
+                self.not_yet(*nrange, "a `...rest` binding in an alternative of `|`");
+            } else if let PatKind::Bind(r) = self.bind(name.clone(), ty, *nrange, binds) {
+                let l = LocalId(self.body.locals.len() as u32);
+                self.body.locals.push(LocalDef {
+                    name: String::new(),
+                    ty,
+                    mutable: false,
+                    is_self: false,
+                    boxed: false,
+                    inout: false,
+                });
+                whole = Some(l);
+                binds.rests.push((r, l, before.len(), after.len()));
+            }
+        }
+        let kind = PatKind::List { before, after, rest: rest.is_some(), whole };
+        self.alloc_pat(kind, ty, range)
+    }
+
+    /// The statement that gives each `...rest` of an arm its list.
+    pub(super) fn rest_lets(&mut self, rests: &[(LocalId, LocalId, usize, usize)], span: TextRange) -> Vec<Stmt> {
+        let Some(f) = self.cx.hir.sublist else { return Vec::new() };
+        rests
+            .iter()
+            .map(|&(r, whole, front, back)| {
+                let ty = self.body.locals[r.0 as usize].ty;
+                let list = self.alloc(ExprKind::Local(whole), ty, span);
+                let front = self.alloc(ExprKind::Lit(Lit::Int(front as i128)), Ty::Int(IntTy::I64), span);
+                let back = self.alloc(ExprKind::Lit(Lit::Int(back as i128)), Ty::Int(IntTy::I64), span);
+                let elem = match self.cx.hir.adt_of(ty) {
+                    Some((_, args)) => args[0],
+                    None => Ty::Error,
+                };
+                let call = self.alloc(
+                    ExprKind::Call {
+                        func: f,
+                        receiver: None,
+                        args: vec![(0, list), (1, front), (2, back)],
+                        defaults: Vec::new(),
+                        targs: vec![elem],
+                    },
+                    ty,
+                    span,
+                );
+                Stmt::Let { local: r, init: Some(call) }
+            })
+            .collect()
     }
 
     /// The value of a literal in a pattern, checked against the type matched.

@@ -65,8 +65,8 @@ Status of `main` on 2026-12-08, read from the compiler's code, its conformance t
 | ✅ | 5. Runtime: fibers, scheduler, I/O, `async`/`await`, channels, `shared class` | 16% |
 | ✅ | 6. Packages, imports, the manifest, `dovy test`, `dovy fmt` | 10% |
 | ✅ | 7. Annotations, compile-time evaluation and reflection; `@Derive`, `@Data`, `@Builder` | 10% |
-| 🔄 | 8. C interop; `@Foreign` functions, `Ptr<T>`, `c.Str`, C calls on the carrier's stack, `import c`, system libraries, C callbacks, C function pointers, `@Export`, C libraries with their header, calls from C threads, structs by value (`@Layout(C)`), C enums with enum backing values, variadic C functions, and C libraries from Git, archives, vcpkg and Conan are done; C libraries for other targets and on Windows wait for the bundled toolchain | 6% |
-| 🔄 | 9. The rest of the core language, with the checks of the 2026-12-07 design audit. Done: the MIR verifier, the lock proofs of 11.6, guaranteed preemption and work stealing; lambdas, closures, function types and the List operations taking lambdas; extensions; tuples with destructuring; class inheritance; `inout`; lazy and variadic parameters; `main` with arguments and a result; `lazy let`; `some` types; type tests and casts; range patterns with open ends and constants; scripts, files without `main` run with `dovy run` (18.7). Left: `dyn` (in progress), list patterns, the query graph of 21.3 | 10% |
+| 🔄 | 8. C interop; `@Foreign` functions, `Ptr<T>`, `c.Str`, C calls on the carrier's stack, `import c`, system libraries, C callbacks, C function pointers, `@Export`, C libraries with their header, calls from C threads, structs by value (`@Layout(C)`), C enums with enum backing values, variadic C functions, inline C functions through shims, and C libraries from Git, archives, vcpkg and Conan are done; C libraries for other targets and on Windows wait for the bundled toolchain | 6% |
+| 🔄 | 9. The rest of the core language, with the checks of the 2026-12-07 design audit. Done: the MIR verifier, the lock proofs of 11.6, guaranteed preemption and work stealing; lambdas, closures, function types and the List operations taking lambdas; extensions; tuples with destructuring; class inheritance; `inout`; lazy and variadic parameters; `main` with arguments and a result; `lazy let`; `some` types; type tests and casts; range patterns with open ends and constants; scripts, files without `main` run with `dovy run` (18.7); `dyn`, apart from operators and method calls on it; list patterns with `...rest`. Left: method calls and operators on `dyn`, the query graph of 21.3 | 10% |
 
 ### Phase 2. Services: 0%
 
@@ -76,8 +76,8 @@ Status of `main` on 2026-12-08, read from the compiler's code, its conformance t
 | ⬜ | 2. `Simd<T, N>`, with `f16` and `bf16` lanes and the half-precision types, and the benchmark suite with its gates; the first published comparison, one application written in Python, Rust and Dovy | 10% |
 | ⬜ | 3. Native standard library core: Unicode, regex, numbers, date and time, I/O, networking; durable files, views of bytes, `SeqLock` and memory budgets (17.10) | 15% |
 | ⬜ | 4. TLS; HTTP/1.1, HTTP/2, then HTTP/3 | 12% |
-| ⬜ | 5. Data formats, validation, configuration, dependency injection | 8% |
-| ⬜ | 6. Controllers, typed clients, checked SQL, migrations, repositories | 12% |
+| ⬜ | 5. Data formats, validation, configuration, dependency injection with profiles, conditions, scopes and lifecycle (24.4) | 8% |
+| ⬜ | 6. Controllers, typed clients, checked SQL, migrations, repositories, with queries derived from method names and object mapping with relations checked at compile time (24.6) | 12% |
 | ⬜ | 7. Caching, scheduling, resilience, observability, events | 6% |
 | ⬜ | 8. Python interop | 8% |
 | ⬜ | 9. Language server | 6% |
@@ -138,7 +138,7 @@ Each step ends with conformance tests that run in both build modes once the seco
 3. Native standard library core: Unicode, regex, numbers, date and time, I/O, networking; durable files, views of bytes, `SeqLock` and memory budgets (17.10, 28.4).
 4. TLS over the audited cryptography library; HTTP/1.1 and HTTP/2, then HTTP/3.
 5. Data formats, validation, configuration, dependency injection.
-6. Controllers, typed clients, checked SQL, migrations, repositories.
+6. Controllers, typed clients, checked SQL, migrations, repositories, with queries derived from method names and object mapping with relations checked at compile time (24.6).
 7. Caching, scheduling, resilience, observability, events.
 8. Python interop.
 9. Language server.

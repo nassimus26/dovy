@@ -1,0 +1,20 @@
+text of 3 bytes
+number 42
+user ann
+other 2.5
+Admin
+something else
+Server(host=example.org, port=Port(n=8080), tags=[a, b])
+example.org
+8080
+8080
+b
+9001
+3
+not a string
+null
+false
+4
+7
+2
+example.org

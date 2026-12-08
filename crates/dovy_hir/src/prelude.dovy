@@ -569,6 +569,10 @@ class Lazy<T>(compute: () -> T) {
     }
 }
 
+// The rest of a list matched by `[first, ...rest]` (chapter 8.2): the
+// elements between the `from` first and the `fromEnd` last.
+fun __sublist<T>(l: List<T>, from: Int, fromEnd: Int): List<T> = l.drop(from).take(l.count - from - fromEnd)
+
 // The list a variadic parameter receives when its arguments mix single
 // values and spread lists: `sum(1, ...rest, 9)`.
 fun concatLists<T>(parts: List<List<T>>): List<T> {
@@ -907,3 +911,102 @@ pub annotation Suppress(lint: String)
 
 // A method that may park holding its object's lock (chapter 11.6).
 pub annotation ParksLocked on Function
+
+// `dyn` (chapter 2.15): a value of any type, with its fields and elements
+// reached by name at run time. Every type implements `Anything`, so any
+// value can be held; `is` and `as` test the value held.
+trait Anything {}
+
+class Dynamic(
+    pub value: (any Anything)?,
+    pub text: () -> String,
+    pub member: (String) -> Dynamic?,
+    pub item: (Dynamic) -> Dynamic?,
+) : Show {
+    override fun show(): String {
+        let t = text
+        return t()
+    }
+
+    // `x[key]`: an element of a list or a map, or a field by its name.
+    pub fun get(key: Dynamic): Dynamic {
+        let f = item
+        return f(key) ?? fail("this `dyn` value has no element ${key.show()}")
+    }
+
+    fun __member(name: String): Dynamic {
+        let f = member
+        return f(name) ?? fail("this `dyn` value has no member `$name`")
+    }
+}
+
+// What a static value is as `dyn`: expanded for each type converted.
+fun __toDyn<T>(x: T): Dynamic {
+    comptime if T.name == "dyn" {
+        return x
+    }
+    comptime if T.kind == Nullable {
+        if x != null {
+            return __toDyn(x)
+        }
+        return __nullDyn()
+    }
+    comptime if T.kind != Nullable and T.name != "dyn" {
+        return __toDynValue(x)
+    }
+    fail("unreachable")
+}
+
+fun __toDynValue<T>(x: T): Dynamic {
+    var member: (String) -> Dynamic? = { name -> null }
+    var item: (Dynamic) -> Dynamic? = { key -> null }
+    comptime if T.kind == Value or T.kind == Class {
+        member = { name ->
+            var found: Dynamic? = null
+            comptime for f in T.fields {
+                if f.name == name {
+                    found = __toDyn(x.get(f))
+                }
+            }
+            found
+        }
+        item = { key ->
+            let name = __cast<String>(key)
+            if name != null { member(name) } else { null }
+        }
+    }
+    comptime if T.name == "List" {
+        item = { key -> __listItem(x, key) }
+    }
+    comptime if T.name == "Map" {
+        item = { key -> __mapItem(x, key) }
+    }
+    return Dynamic(x, { "$x" }, member, item)
+}
+
+fun __nullDyn(): Dynamic = Dynamic(null, { "null" }, { name -> null }, { key -> null })
+
+fun __cast<K>(d: Dynamic): K? {
+    comptime if K.kind == K.kind {}
+    return d.value as? K
+}
+
+fun __listItem<E>(l: List<E>, key: Dynamic): Dynamic? {
+    let i = __cast<Int>(key)
+    if i == null or i < 0 or i >= l.count {
+        return null
+    }
+    return __toDyn(l[i])
+}
+
+fun __mapItem<K, V>(m: Map<K, V>, key: Dynamic): Dynamic? {
+    let k = __cast<K>(key)
+    if k == null {
+        return null
+    }
+    let v = m.get(k)
+    if v == null {
+        return null
+    }
+    return __toDyn(v)
+}

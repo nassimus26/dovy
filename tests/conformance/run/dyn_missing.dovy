@@ -1,0 +1,12 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A member a `dyn` value does not have fails at run time (chapter 2.15).
+
+value Port(pub n: Int)
+
+fun main() {
+    let p: dyn = Port(1)
+    print(p.n)
+    print(p.missing)
+}

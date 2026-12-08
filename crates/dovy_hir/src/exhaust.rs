@@ -22,6 +22,9 @@ enum P {
     /// The integers or characters from the first to the second, both
     /// included.
     Range(i128, i128),
+    /// A list pattern: elements from the front, from the back, and whether
+    /// a `...` lets the list be longer.
+    List(Vec<P>, Vec<P>, bool),
 }
 
 #[derive(Debug, Clone)]
@@ -30,6 +33,8 @@ enum W {
     /// An integer or a character, by its number.
     Num(i128),
     Ctor(usize, Vec<W>),
+    /// A list of these elements; `true` when it may also be longer.
+    List(Vec<W>, bool),
 }
 
 /// `None` when the patterns cover every value of `ty`; otherwise the
@@ -74,7 +79,53 @@ fn reduce(hir: &Hir, body: &Body, id: PatId) -> P {
         // Refutable, unless the value is always one (which is warned).
         PatKind::Type { target, .. } if *target == pat.ty => P::Wild,
         PatKind::Type { .. } => P::Some,
+        PatKind::List { before, after, rest, .. } => P::List(
+            before.iter().map(|p| reduce(hir, body, *p)).collect(),
+            after.iter().map(|p| reduce(hir, body, *p)).collect(),
+            *rest,
+        ),
     }
+}
+
+/// The element type of a `List`.
+fn list_elem(hir: &Hir, ty: Ty) -> Option<Ty> {
+    match hir.adt_of(ty) {
+        Some((a, args)) if Some(a) == hir.list => args.first().copied(),
+        _ => None,
+    }
+}
+
+/// The lengths worth telling apart: each up to the longest a pattern
+/// names, and one more, which stands for every longer list.
+fn longest(rows: &[Vec<P>], q: Option<&P>) -> usize {
+    rows.iter()
+        .map(|r| &r[0])
+        .chain(q)
+        .map(|p| match p {
+            P::List(b, a, _) => b.len() + a.len(),
+            _ => 0,
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// A list pattern as one of exactly `k` elements; `None` when it never
+/// matches that length. `open` is the length standing for longer lists.
+fn list_row(head: &P, k: usize, open: usize) -> Option<Vec<P>> {
+    match head {
+        P::Wild => Some(vec![P::Wild; k]),
+        P::List(b, _, false) => (b.len() == k && k != open).then(|| b.clone()),
+        P::List(b, a, true) if b.len() + a.len() <= k => {
+            Some(b.iter().cloned().chain(vec![P::Wild; k - b.len() - a.len()]).chain(a.iter().cloned()).collect())
+        }
+        _ => None,
+    }
+}
+
+fn list_rows(rows: &[Vec<P>], k: usize, open: usize) -> Vec<Vec<P>> {
+    rows.iter()
+        .filter_map(|r| Some(list_row(&r[0], k, open)?.into_iter().chain(r[1..].iter().cloned()).collect()))
+        .collect()
 }
 
 fn spread(hir: &Hir, body: &Body, n: usize, fields: &[(usize, PatId)]) -> Vec<P> {
@@ -201,6 +252,19 @@ fn search(hir: &mut Hir, rows: Vec<Vec<P>>, tys: &[Ty]) -> Option<Vec<W>> {
         }
         return None;
     }
+    if let Some(elem) = list_elem(hir, ty)
+        && rows.iter().any(|r| matches!(r[0], P::List(..)))
+    {
+        let open = longest(&rows, None) + 1;
+        for k in 0..=open {
+            let tys: Vec<Ty> = std::iter::repeat_n(elem, k).chain(rest_tys.iter().copied()).collect();
+            if let Some(mut w) = search(hir, list_rows(&rows, k, open), &tys) {
+                let rest = w.split_off(k);
+                return Some(prepend(W::List(w, k == open), rest));
+            }
+        }
+        return None;
+    }
     let Some(cs) = ctors(hir, ty) else {
         return search(hir, default(), rest_tys).map(|w| prepend(W::Wild, w));
     };
@@ -270,6 +334,17 @@ fn useful(hir: &mut Hir, rows: Vec<Vec<P>>, q: Vec<P>, tys: &[Ty]) -> bool {
             .filter(|p| within.is_none_or(|(a, b)| a <= p.0 && p.1 <= b))
             .any(|p| useful(hir, covering(&rows, p), q[1..].to_vec(), rest_tys));
     }
+    if let Some(elem) = list_elem(hir, ty)
+        && (matches!(q[0], P::List(..)) || rows.iter().any(|r| matches!(r[0], P::List(..))))
+    {
+        let open = longest(&rows, Some(&q[0])) + 1;
+        return (0..=open).any(|k| {
+            let Some(head) = list_row(&q[0], k, open) else { return false };
+            let q: Vec<P> = head.into_iter().chain(q[1..].iter().cloned()).collect();
+            let tys: Vec<Ty> = std::iter::repeat_n(elem, k).chain(rest_tys.iter().copied()).collect();
+            useful(hir, list_rows(&rows, k, open), q, &tys)
+        });
+    }
     let cs = ctors(hir, ty);
     let specialize = |rows: &[Vec<P>], c: usize, arity: usize| -> Vec<Vec<P>> {
         rows.iter()
@@ -321,6 +396,14 @@ fn show(hir: &mut Hir, ty: Ty, w: &W) -> String {
             },
             _ => n.to_string(),
         };
+    }
+    if let W::List(elems, more) = w {
+        let elem = list_elem(hir, ty).unwrap_or(Ty::Error);
+        let mut parts: Vec<String> = elems.iter().map(|e| show(hir, elem, e)).collect();
+        if *more {
+            parts.push("...".into());
+        }
+        return format!("[{}]", parts.join(", "));
     }
     let W::Ctor(c, subs) = w else { return "_".into() };
     let (name, field_tys): (String, Vec<Ty>) = match ty {

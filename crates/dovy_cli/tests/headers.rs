@@ -45,7 +45,8 @@ fn every_source_file_has_the_header() {
         .filter(|f| {
             let c = comment(f).unwrap();
             let text = std::fs::read_to_string(f).unwrap();
-            let mut lines = text.lines();
+            // A script may start with `#!`, before the header.
+            let mut lines = text.lines().skip(usize::from(text.starts_with("#!")));
             !LINES.iter().all(|l| lines.next().map(str::trim_end) == Some(&format!("{c} {l}")))
         })
         .map(|f| f.strip_prefix(&root).unwrap_or(f).display().to_string())

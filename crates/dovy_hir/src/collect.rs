@@ -167,6 +167,8 @@ pub(crate) struct Cx {
     /// While a function's parameter types are resolved: the type
     /// parameters each `some Trait` stands for (chapter 2.14).
     some_params: Option<Vec<ParamId>>,
+    /// Packages already warned about `dyn` (chapter 2.15).
+    pub(crate) dyn_warned: std::collections::HashSet<usize>,
     /// Traits used as types, with where: checked once members are known.
     pending_dyn: Vec<(TraitId, usize, TextRange)>,
     /// Extension functions and properties by their short name (chapter 3.8).
@@ -528,10 +530,10 @@ impl Cx {
                 }
             }
             SELF_TYPE => self.self_type(file, node, self_adt),
-            DYN_TYPE => {
-                self.not_yet(file, node.text_range(), "the `dyn` type");
-                Ty::Error
-            }
+            DYN_TYPE => match self.prelude_item("Dynamic") {
+                Some(Item::Adt(id)) => Ty::Adt(id),
+                _ => Ty::Error,
+            },
             ANY_TYPE => {
                 let Some(inner) = child(node, PATH_TYPE) else { return Ty::Error };
                 self.after_any = true;
@@ -948,6 +950,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         scope: Vec::new(),
         pending_bounds: Vec::new(),
         some_params: None,
+        dyn_warned: Default::default(),
         pending_dyn: Vec::new(),
         extensions: HashMap::new(),
         tests: layout.tests.cloned(),
@@ -1216,6 +1219,17 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         .collect();
     if let Some(Item::Adt(id)) = &cx.prelude_item("Lazy") {
         cx.hir.lazy = Some(*id);
+    }
+    if let Some(Item::Adt(id)) = &cx.prelude_item("Dynamic") {
+        cx.hir.dynamic = Some(*id);
+        // Shown, and reflected on, as it is written.
+        cx.hir.adts[id.0 as usize].name = "dyn".into();
+    }
+    if let Some(Item::Trait(id)) = &cx.prelude_item("Anything") {
+        cx.hir.anything = Some(*id);
+    }
+    if let Some(Item::Func(id)) = &cx.prelude_item("__sublist") {
+        cx.hir.sublist = Some(*id);
     }
     if let Some(Item::Func(id)) = &cx.prelude_item("concatLists") {
         cx.hir.concat_lists = Some(*id);

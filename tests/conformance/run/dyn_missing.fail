@@ -1,0 +1,9 @@
+warning: `dyn` checks its operations only when the program runs
+ --> dyn_missing.dovy:9:18
+  |
+9 |     let p: dyn = Port(1)
+  |                  ^^^^^^^
+  |
+help: give the value a static type, or mark the package as migrated: `migrated = true` under `[package]` in dovy.toml
+failure: this `dyn` value has no member `missing`
+  at main  dyn_missing.dovy:11

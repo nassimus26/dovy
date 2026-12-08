@@ -150,11 +150,49 @@ fun main(): Result<Unit> {
 - `@Component` registers a type. Its header parameters are its dependencies. It is also registered under every trait it implements.
 - `@Provides` registers a function's return type. A function returning `Result<T>` makes the wiring fallible.
 - `wire<T>()` builds `T` and everything it needs. The compiler turns it into plain constructor calls in dependency order. It returns `T`, or `Result<T>` when any provider can fail.
-- A missing binding, two bindings for the same type, or a cycle is a compile error that shows the chain of dependencies. There are no qualifiers: when two things of one type are needed, each gets its own one-field `value` type, such as `value ReadPool(pool: Pool)`.
+- A missing binding, two bindings for the same type with neither marked `@Primary`, or a cycle not broken by `Lazy<T>` is a compile error that shows the chain of dependencies. When two things of one type are needed, the recommended way is to give each its own one-field `value` type, such as `value ReadPool(pool: Pool)`; `@Named` is there for traits with several implementations (below).
 - By default `wire` creates one instance of each component and shares it. `@Component(scope = Each)` creates a new instance for every dependent. A component with the default scope is shared by every fiber that uses it, so `@Component` and `@Controller` make a class a `shared class` ([11.6](11-concurrency.md#116-shared-class)): its fields must be shareable, which the compiler checks, and a component with no `var` fields takes no lock, so this costs nothing. A `@Component(scope = Each)` class stays a plain class. Per-request data travels in context values, not in components.
 - Components that implement `Closeable` are closed in reverse order of creation when the value returned by `wire` is released.
 - Tests replace bindings: `wire<OrderService>(with = [mock<Mailer>(), fake<Clock>()])`. Each instance passed replaces the binding of its type.
 - Injection is optional. `OrderService(repo, mailer, clock)` still works.
+
+### Profiles, conditions, scopes and lifecycle
+
+```kotlin dovy
+@Component(profile = "dev")
+shared class ConsoleMailer : Mailer
+
+@Component(profile = "prod")
+shared class SmtpMailer(config: AppConfig) : Mailer
+
+@Component(when = Feature.enabled("search"))
+shared class SearchIndex(pool: Pool)
+
+@Component(scope = Request)
+class RequestContext(user: User, traceId: TraceId)
+
+@Component
+shared class Warmup(cache: Cache, index: SearchIndex?) {
+    @Init
+    fun start(): Result<Unit> = cache.load()
+
+    @Destroy
+    fun stop() { cache.flush() }
+}
+
+@Component
+class ReportJob(builder: Lazy<ReportBuilder>, exporters: List<any Exporter>)
+```
+
+- **Profiles.** `profile = "dev"` registers a component only in that profile; `!prod` means every profile but `prod`. The profile is chosen at build time with `dovy build --profile prod` or `[inject] profile` in `dovy.toml`, so a program built for `prod` contains none of the `dev` components, and every profile's graph is checked at once: a binding missing in one profile is a compile error that names the profile. `wire<T>(profile = env("APP_PROFILE"))` chooses among the checked graphs at run time instead, keeping every profile's components in the binary.
+- **Conditions.** `when = ...` takes a compile-time condition (13.4): a feature from `[features]`, the target, or a constant. A component whose condition is false does not exist, and what needs it must take it as `T?` (`index: SearchIndex?` above) or the build fails with the reason.
+- **Scopes.** `Shared` (the default) makes one instance per `wire`; `Each` makes one per dependent; `Request` makes one per HTTP request or message handled, held in the request's context and released with it, and `Fiber` one per fiber. A longer-lived component that depends on a shorter-lived one is a compile error (a shared component cannot hold a `Request` one); it asks for `Provider<T>` instead, whose `get()` returns the current one.
+- **Lifecycle.** `@Init` runs after the component and its dependencies are built, in dependency order; returning `Err` makes `wire` fail and closes what was already built. `@Destroy` runs in reverse order when the wired graph is released, like `Closeable`. There are no `@PostConstruct` surprises: what runs at startup is visible in the generated code.
+- **Optional, lazy and many.** `T?` is `null` when nothing provides `T`. `Lazy<T>` builds `T` at its first `get()`, which also breaks a dependency cycle the compiler would otherwise refuse. `List<any T>` and `Map<String, any T>` receive every component implementing `T`, in declaration order or by name; `@Order(n)` sets the order.
+- **Choosing among several.** Where two components implement one trait, `@Primary` marks the one injected by default, and a parameter can name the other with `@Named("smtp")`; this complements one-field `value` types, which remain the recommended way for values such as pools.
+- **Seeing the graph.** `dovy inject graph` prints the graph of each profile, and the editor shows, on a parameter, which component it receives.
+
+Status: design; it arrives with dependency injection in Phase 2, step 5.
 
 ## 24.5 HTTP endpoints and clients
 
@@ -259,11 +297,204 @@ trait TodoRepo : Crud<Todo, Int> {
 - `@Repository` generates the implementation of a trait, as a component (24.4).
 - `@Query` methods run exactly the SQL written. Parameters bind by position, or by name with `:name`.
 - `Crud<T, K>` adds `find(id)`, `all()`, `insert(x)`, `update(x)`, `delete(id)` and `count()` for a type with `@Table` and `@Id`.
-- Every query is visible in the source. There is no generated query language, no lazy loading and no change tracking.
+- A method without `@Query` whose name reads as a query gets its SQL from its name and signature (below).
+- Every query can be read before it runs: written in `@Query`, derived from a name, or built from relations (below), and shown by the tools. Nothing is loaded lazily and nothing is written without a call that says so.
+
+### Queries from method names
+
+A method of a `@Repository` trait with no `@Query` is a query when its name reads as one. The compiler parses the name against the fields of the row type, writes the SQL for the project's dialect, and checks it against the schema like any other query (above).
+
+```kotlin dovy
+@Derive(Row)
+@Table("products")
+value Product(@Id id: Int, code: String, name: String, price: Decimal, stock: Int,
+              category: String, active: Bool, createdAt: Instant)
+
+@Repository
+trait ProductRepo : Crud<Product, Int> {
+    fun findById(id: Int): Result<Product?>                    // null when there is no row
+    fun getById(id: Int): Result<Product>                      // Err(NotFound) when there is no row
+    fun findOneByCode(code: String): Result<Product?>          // Err(NotUnique) when two rows match
+    fun findByCode(code: String): Result<Product?>
+    fun findByCategoryAndActiveTrue(category: String): Result<List<Product>>
+    fun findByPriceBetweenOrderByPriceDesc(lo: Decimal, hi: Decimal): Result<List<Product>>
+    fun findTop10ByCategoryOrderByCreatedAtDesc(category: String): Result<List<Product>>
+    fun findByNameContainingIgnoreCase(part: String, page: Page): Result<Slice<Product>>
+    fun streamByActiveTrue(): Stream<Result<Product>>
+    fun countByStockLessThan(n: Int): Result<Int>
+    fun existsByCode(code: String): Result<Bool>
+    fun deleteByActiveFalseAndCreatedAtBefore(time: Instant): Result<Int>
+    fun findByCategoryIn(categories: List<String>): Result<List<ProductSummary>>   // a projection
+}
+
+@Derive(Row)
+value ProductSummary(id: Int, name: String, price: Decimal)
+```
+
+**The name.** A name is a verb, an optional limit, `By`, conditions, and an optional order:
+
+| Part | Forms |
+|---|---|
+| Verb | `find`, `get`, `read`, `query`, `stream`, `count`, `exists`, `delete` (also `remove`) |
+| Limit | `One`, `First`, `FirstN`, `TopN` (N a number), `Distinct`; none means every matching row |
+| Condition | a field in UpperCamelCase, then an operator; conditions are joined by `And` and `Or`, and `And` binds tighter |
+| Order | `OrderBy` then fields, each with `Asc` (the default) or `Desc`: `OrderByCategoryAscPriceDesc` |
+
+`findAll()`, `countAll()` and `deleteAll()` take no condition. A field of a nested `@Embedded` value is reached with its path, `findByAddressCity` for `address.city`; joins across tables are written with `@Query`.
+
+**Operators.** Each takes the parameters shown, in order, with the field's type unless said otherwise:
+
+| Operator | SQL | Parameters |
+|---|---|---|
+| none, `Is`, `Equals` | `= ?` | 1 |
+| `Not` | `<> ?` | 1 |
+| `LessThan`, `LessThanEqual`, `GreaterThan`, `GreaterThanEqual` | `<`, `<=`, `>`, `>=` | 1 |
+| `Before`, `After` | `<`, `>` on a time | 1 |
+| `Between` | `between ? and ?` | 2 |
+| `In`, `NotIn` | `in (...)`, `not in (...)` | 1, a `List` or `Set` of the field's type |
+| `Like`, `NotLike` | `like ?`, `not like ?`, the pattern as given | 1 `String` |
+| `StartingWith`, `EndingWith`, `Containing`, `NotContaining` | `like` with `%` added and the argument's `%` and `_` escaped | 1 `String` |
+| `IsNull`, `IsNotNull` | `is null`, `is not null` | 0, on a nullable field |
+| `True`, `False` | `= true`, `= false` | 0, on a `Bool` field |
+| `IgnoreCase` after another operator, or `AllIgnoreCase` at the end | compares with `lower(...)` on both sides | none added |
+
+Parameters bind by position to the operators that take them. A parameter may also be named after the field it binds, in any order, when every parameter is named that way.
+
+**The result type** says how many rows are wanted, and is checked against the verb:
+
+| Result | Meaning |
+|---|---|
+| `Result<T?>` | `find`, `read`, `query`, `findOne`: at most one row; two or more is `Err(NotUnique)`, never a silent first row. `findFirst` takes the first by the order given and never fails for more |
+| `Result<T>` | `get`: exactly one row; none is `Err(NotFound)`, two or more `Err(NotUnique)` |
+| `Result<List<T>>`, `Result<Set<T>>` | every matching row, limited by `TopN`/`FirstN` |
+| `Stream<Result<T>>` | `stream`: rows read as they are consumed, inside the caller's transaction or a read-only one of its own |
+| `Result<Slice<T>>`, `Result<PageOf<T>>` | with a trailing `page: Page` parameter: `Slice` knows whether more follow, `PageOf` also runs the count |
+| `Result<Int>` | `count`, and `delete`, which returns the number of rows removed |
+| `Result<Bool>` | `exists` |
+
+`T` is the row type, or a projection: any `@Derive(Row)` value whose fields are fields of the row type, by name and type. A projection selects only its columns. A trailing `sort: Sort` parameter adds an order at run time, checked against the row type's fields when the `Sort` is built from field references (`Sort.by(Product::price.desc())`).
+
+**Errors at compile time.** A name that does not parse, a field the row type does not have, a parameter missing or of the wrong type, a result the verb cannot produce, or a `delete` outside a mutating repository is an error that names the part at fault and suggests the nearest field: *`findByCdoe`: `Product` has no field `cdoe`; did you mean `code`?*. When a field's name ends like another (`createdAt` and `createdAtDay`), the longest field that matches wins, and the method can be renamed with `@Query` if neither reading is meant. A name that does not start with a verb is not a query, and a method without `@Query` and without a query name is an error, so a repository never has a method the compiler cannot implement.
+
+**Seeing the SQL.** The derived SQL is part of the program's interface, not hidden: hovering the method in the editor shows it (18.5), `dovy db queries` lists every repository method with its SQL and the plan's indexes when a database is reachable, and `@Query` can always replace a derived method without changing its callers. Derived queries are written at compile time and prepared once per connection, so they cost the same as a written `@Query`.
+
+Status: design; it arrives with repositories in Phase 2, step 6.
+
+### Relations and object mapping
+
+Dovy's object mapping maps rows to values, relations to fields and changes to updates, like an ORM. It keeps an ORM's convenience and removes its three classic surprises: a query hidden behind a field read, N+1 queries, and writes nobody asked for.
+
+```kotlin dovy
+@Derive(Row)
+@Table("customers")
+value Customer(
+    @Id id: Int,
+    name: String,
+    @Embedded address: Address,
+    @HasMany(by = "customerId") orders: Rel<List<Order>>,
+    @HasOne(by = "customerId") profile: Rel<Profile?>,
+)
+
+@Derive(Row)
+@Table("orders")
+value Order(
+    @Id id: Int,
+    customerId: Int,
+    total: Decimal,
+    placedAt: Instant,
+    @Version version: Int,
+    @BelongsTo(by = "customerId") customer: Rel<Customer>,
+    @HasMany(by = "orderId", owned = true) lines: Rel<List<OrderLine>>,
+)
+
+@Repository
+trait CustomerRepo : Crud<Customer, Int> {
+    @Load("orders.lines", "profile")
+    fun getWithOrdersById(id: Int): Result<Customer>
+}
+
+fun invoiceTotal(@Loaded("orders") c: Customer): Decimal =
+    c.orders.sumOf { it.total }
+```
+
+**Relations.** `@HasMany`, `@HasOne`, `@BelongsTo` and `@ManyToMany(through = "table")` declare a relation by its foreign key; the compiler checks the key against the schema (24.6) and the related type's `@Table`. A relation field has the type `Rel<T>`: the related rows, or nothing loaded yet. `@Embedded` maps a value's fields to columns of the same table, prefixed by the field's name.
+
+**Loading is in the type.** Whether a relation is loaded is known at compile time, as a fact on the value's type (13.6). A value read by a method with `@Load("orders.lines")`, by `repo.load(c, "orders")`, or by a query that names the relation, has a type that records the loaded paths (shown as `Customer[orders.lines, profile]` in messages and the editor). Reading a loaded relation gives the value itself: `c.orders` is a `List<Order>`. Reading one that is not loaded is a compile error, never a hidden query: *`orders` is not loaded here: add `@Load("orders")` to `findById`, or call `customers.load(c, "orders")`*. A parameter asks for what it reads with `@Loaded("orders")`, so the requirement shows in the signature and is checked at each call. Loading never runs one query per row: each level of a path is one query with `where key in (...)`, so `orders.lines` for 500 customers is three queries, whatever the data. The loaded paths flow through `let`, `if`, `match` and collections like a narrowed nullable type does (2.9), and `copy` keeps them.
+
+**Writing.** Values are immutable, so a change is a new value: `customers.save(c.copy(name = "Ada"))`. A value read from the database carries a snapshot of the columns it was read with, and `save` updates only the columns that differ, and only when something differs; a value never read (no snapshot) is inserted. A `@Version` field makes the update optimistic: it adds `where version = ?`, increments the field, and returns `Err(Conflict)` when another writer got there first. A relation with `owned = true` is part of its parent's aggregate: `save` inserts, updates and deletes its rows to match the list, and `delete` removes them first. A relation without `owned` is never written through its parent; it is saved by its own repository. Nothing is flushed at the end of a transaction: what is written is exactly what `save`, `insert`, `update` and `delete` were called with.
+
+**Typed queries.** For queries that a name cannot express, `query<T>()` builds one from lambdas, checked like the rest:
+
+```kotlin dovy
+let big = customers.query()
+    .filter { it.address.city == city and it.orders.any { o -> o.total > limit } }
+    .orderBy { it.name }
+    .load("orders")
+    .limit(50)
+    .list()?
+```
+
+The lambdas are not run: the compiler reads them at compile time (13.5) and writes the SQL, turning a relation into a join or an `exists`, so `it.orders.any { ... }` becomes `exists (select 1 from orders ...)`. Only fields, relations, comparisons, `and`, `or`, `not`, arithmetic, string matching, `in`, `any`, `all`, `count` and the values captured from the surrounding code are allowed inside; calling another function is a compile error that names it. Captured values become parameters, never text in the SQL.
+
+**Alternatives.** A closed set of row kinds is an enum (5.8), as in the rest of Dovy: `@Table("payments") @Discriminator("kind") enum Payment { Card(...), Transfer(...), Cash }` maps to one table, with a discriminator column holding the variant's name (or its `@DiscriminatorValue`) and the columns of every variant, nullable where a variant lacks them. A `match` over the loaded rows is exhaustive as usual. A class hierarchy with `@Table` on each class maps to one table per class, joined by the parent's key.
+
+**The schema follows the model.** `dovy db diff` compares the mapped types with the schema built from `migrations/` and writes the next migration file for what changed (a new field, a new relation's key and index, a renamed field when `@Renamed("old")` says so); the build reports a model that the migrations do not match. The SQL of every relation load, `save` and typed query is listed by `dovy db queries` and shown on hover, like derived queries.
+
+Status: design; it arrives with repositories in Phase 2, step 6. Typed queries need compile-time reading of lambdas (13.5), which is implemented for reflection; the SQL writer is new work in that step.
+
+### Writing your own data layer
+
+Repositories, derived queries and object mapping live in the first-party `sql` package (17.1): released with the toolchain, versioned on its own, and compiled into a program only when it uses them (23.7). They use nothing a third-party package cannot:
+
+- **The same building blocks.** `@Repository`, `@Table`, `@Query` and the name parser are ordinary annotations and compile-time code (chapter 13): reflection over a trait's methods and a type's fields, implementing a trait's bodiless methods, facts for loaded relations (13.6), and compile errors with suggestions. The `sql` package is written with these public features only, and its test suite checks that it uses nothing else. Another ORM, a jOOQ-style query builder or a document mapper is written the same way and is as fast.
+- **The same checks.** `sql.schema` is the schema model built from `migrations/` and `sql.check(dialect, schema, text)` the compile-time SQL checker, both callable from compile-time code, so another layer checks its queries against the migrations at build time without its own SQL parser. `sql.Dialect` writes SQL for each database, and drivers implement the public `sql.Driver` trait, so a new database works with every layer.
+- **The same tools.** The editor's generated-code view, hover and `dovy db queries` read what any annotation generates; a package lists its queries by implementing `sql.QuerySource`.
+- **Layers mix.** The driver, the connection pool and transactions, row mapping, and repositories with object mapping are separate modules: a third-party ORM can use `sql`'s pool and transactions (so `@Transactional` and `db.transaction` cover it) and replace the rest.
+- **Names do not clash.** An explicit import hides the prelude's annotation in that file (12.2): after `import myorm.Repository`, `@Repository` is `myorm`'s.
 
 ### Transactions
 
 `db.transaction { tx -> ... }` commits when the block returns `Ok` and rolls back on `Err`, on a failure and on cancellation. A transaction is a `Finish` ([9.7](09-errors.md#97-deterministic-cleanup)), so `use tx = db.begin()?` does the same for the rest of a block: `finish()` commits and reports a failed commit as an error, `close()` rolls back. `@Transactional` on a function does the same, and nested calls join the outer transaction. The transaction travels as a context value, so repositories called inside it use it automatically.
+
+### `@Transactional`
+
+```kotlin dovy
+@Component
+class Checkout(orders: OrderRepo, stock: StockRepo, audit: AuditRepo, events: Events) {
+    @Transactional(isolation = Isolation.Serializable, timeout = 5s)
+    @Retry(times = 3)                                    // retries the whole transaction on a serialization failure
+    fun place(cart: Cart): Result<Order> {
+        stock.reserve(cart.items)?
+        let order = orders.insert(Order.from(cart))?
+        record(order)?                                   // its own transaction: kept even if `place` rolls back
+        afterCommit { events.publish(OrderPlaced(order.id)) }
+        return Ok(order)
+    }
+
+    @Transactional(propagation = Propagation.RequiresNew)
+    fun record(order: Order): Result<Unit> = audit.insert(AuditEntry.placed(order))
+
+    @Transactional(readOnly = true)
+    fun history(customer: Int): Result<List<Order>> = orders.findByCustomerIdOrderByPlacedAtDesc(customer)
+}
+```
+
+| Parameter | Values | Default |
+|---|---|---|
+| `propagation` | `Required`: join the current transaction or start one. `RequiresNew`: suspend the current one and run in a new one, committed or rolled back on its own. `Nested`: a savepoint inside the current one, rolled back alone on `Err` (a new transaction when there is none). `Mandatory`: there must be one. `Supports`: join one if there is one. `NotSupported`: run outside, suspending the current one. `Never`: there must be none | `Required` |
+| `isolation` | `Default` (the database's), `ReadCommitted`, `RepeatableRead`, `Serializable`; `ReadUncommitted` where the database has it | `Default` |
+| `readOnly` | `true` starts a read-only transaction; a write inside it is an error from the database, and a repository method that writes, called inside it, is a compile error when the call is visible | `false` |
+| `timeout` | a `Duration`: past it the transaction is cancelled and rolled back, and the call returns `Err(TimedOut)` | none |
+| `db` | which database, when the program has more than one (24.4) | the only one |
+
+- **The result decides.** A function returning `Result` commits on `Ok` and rolls back on `Err`, on a failure and on cancellation, so there is no list of exceptions that roll back. A function that does not return `Result` commits unless it fails. `Err` from a `Nested` call rolls back only its savepoint, so the caller can handle the error and go on.
+- **No proxies, so no self-call trap.** The annotation wraps the function itself (13.6), not a proxy around its class, so it applies to every call: from another component, from the same class (`record(order)` above opens its own transaction), from a lambda, and on a `private` function. In Spring, a call within the same class bypasses the proxy and silently gets no transaction; here that cannot happen.
+- **Checked at compile time.** The compiler knows which functions run inside a transaction, the way it tracks parking under a lock (11.6). A call to a `Mandatory` function from code that cannot be inside a transaction is an error, and so is a call to a `Never` function from code that always is. Calling an `@Http` client, sending a message or sleeping inside a transaction is a warning that suggests `afterCommit`, since the transaction holds a connection and locks while it waits. A transaction cannot be passed to another fiber: a `spawn` inside one runs outside it, and a `Mandatory` function called there is an error.
+- **Retries are whole.** `@Retry` on a `@Transactional` function retries the whole transaction, a new one each time, when the error `isTransient` (a serialization failure, a deadlock, a lost connection before commit). `@Retry` inside a transaction, on a function it calls, is a compile error, since retrying part of a transaction repeats work the transaction already holds.
+- **After the outcome.** `afterCommit { }` and `afterRollback { }` register code to run once the outermost transaction ends that way, outside it; with no transaction, `afterCommit` runs at once. Events (24.9) published inside a transaction are delivered after commit, unless the listener says `@On(phase = Phase.BeforeCommit)`.
+- **Tests.** `test.rollback { }` runs a block in a transaction that is always rolled back, so a test leaves the database as it found it (24.10).
+
+Status: design; it arrives with transactions in Phase 2, step 6.
 
 ## 24.7 Caching, scheduling and resilience
 
