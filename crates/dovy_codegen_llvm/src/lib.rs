@@ -218,6 +218,8 @@ struct Module<'p> {
     locs: HashMap<(usize, u32, u32), usize>,
     /// Branch weights for a path taken almost never.
     unlikely: usize,
+    /// Branch weights for a fast path almost always taken.
+    likely: usize,
     /// In a mixed build: which functions this part holds, and whether it is
     /// the first part, which defines the shared data.
     part: Option<(Vec<bool>, bool)>,
@@ -239,6 +241,7 @@ impl<'p> Module<'p> {
             sub_ty: 0,
             locs: HashMap::new(),
             unlikely: 0,
+            likely: 0,
             part: options.part.as_ref().map(|p| (p.functions.clone(), p.index == 0)),
         };
         m.no_file = m.md("!DIFile(filename: \"<generated>\", directory: \"\")".into());
@@ -253,6 +256,7 @@ impl<'p> Module<'p> {
         ));
         m.sub_ty = m.md("!DISubroutineType(types: !{})".into());
         m.unlikely = m.md("!{!\"branch_weights\", i32 1, i32 2000}".into());
+        m.likely = m.md("!{!\"branch_weights\", i32 2000, i32 1}".into());
         m
     }
 
@@ -288,6 +292,130 @@ impl<'p> Module<'p> {
 
     fn declare(&mut self, symbol: &str, line: String) {
         self.decls.entry(symbol.to_string()).or_insert(line);
+    }
+
+    /// The inline fast path of `Retain` and `Release`, defined in the
+    /// module on first use; `None` for every other runtime function.
+    ///
+    /// A block that only its own thread uses (no `ATOMIC` bit), that is
+    /// not immortal, not being collected (no color, not buffered) and
+    /// still alive has its count changed in place. So does a release that
+    /// is not the last, of a type that cannot be part of a cycle (its type
+    /// information has no `CYCLIC` flag), which would otherwise make it a
+    /// candidate for the collector. Everything else calls the runtime,
+    /// which decides the same way (chapter 10.4).
+    fn counting(&mut self, rt: RuntimeFn) -> Option<&'static str> {
+        let (name, body) = match rt {
+            RuntimeFn::Retain => (
+                "@\"dovy.rc.retain\"",
+                "  %c = load atomic i64, ptr %p monotonic, align 8\n\
+                 \x20 %hi = lshr i64 %c, 59\n\
+                 \x20 %s = and i64 %c, 4294967295\n\
+                 \x20 %plain = icmp eq i64 %hi, 0\n\
+                 \x20 %alive = icmp ne i64 %s, 0\n\
+                 \x20 %ok = and i1 %plain, %alive\n\
+                 \x20 br i1 %ok, label %fast, label %slow, !prof !LIKELY\n\
+                 fast:\n\
+                 \x20 %n = add i64 %c, 1\n\
+                 \x20 store atomic i64 %n, ptr %p monotonic, align 8\n\
+                 \x20 ret void\n\
+                 slow:\n\
+                 \x20 call void @\"dovy_rt_retain\"(ptr %p)\n\
+                 \x20 ret void\n",
+            ),
+            RuntimeFn::Release | RuntimeFn::ReleaseInto => (
+                if rt == RuntimeFn::Release { "@\"dovy.rc.release\"" } else { "@\"dovy.rc.release_into\"" },
+                "  %c = load atomic i64, ptr %p monotonic, align 8\n\
+                 \x20 %hi = lshr i64 %c, 59\n\
+                 \x20 %s = and i64 %c, 4294967295\n\
+                 \x20 %plain = icmp eq i64 %hi, 0\n\
+                 \x20 %more = icmp ugt i64 %s, 1\n\
+                 \x20 %ok = and i1 %plain, %more\n\
+                 \x20 br i1 %ok, label %info, label %slow, !prof !LIKELY\n\
+                 info:\n\
+                 \x20 %ip = getelementptr i8, ptr %p, i64 8\n\
+                 \x20 %i = load ptr, ptr %ip, align 8\n\
+                 \x20 %none = icmp eq ptr %i, null\n\
+                 \x20 br i1 %none, label %fast, label %flags\n\
+                 flags:\n\
+                 \x20 %fp = getelementptr i8, ptr %i, i64 16\n\
+                 \x20 %f = load i64, ptr %fp, align 8\n\
+                 \x20 %cyc = and i64 %f, 1\n\
+                 \x20 %acyclic = icmp eq i64 %cyc, 0\n\
+                 \x20 br i1 %acyclic, label %fast, label %slow, !prof !LIKELY\n\
+                 fast:\n\
+                 \x20 %n = sub i64 %c, 1\n\
+                 \x20 store atomic i64 %n, ptr %p monotonic, align 8\n\
+                 \x20 ret void\n\
+                 slow:\n\
+                 \x20 SLOW\n\
+                 \x20 ret void\n",
+            ),
+            _ => return None,
+        };
+        let (params, slow) = if rt == RuntimeFn::ReleaseInto {
+            ("ptr %p, ptr %list", "call void @\"dovy_rt_release_into\"(ptr %p, ptr %list)")
+        } else {
+            ("ptr %p", "call void @\"dovy_rt_release\"(ptr %p)")
+        };
+        self.declare(
+            name,
+            format!(
+                "define internal void {name}({params}) #3 {{\n\
+                 entry:\n\
+                 \x20 %null = icmp eq ptr %p, null\n\
+                 \x20 br i1 %null, label %done, label %load\n\
+                 done:\n\
+                 \x20 ret void\n\
+                 load:\n{}}}",
+                body.replace("!LIKELY", &format!("!{}", self.likely)).replace("SLOW", slow)
+            ),
+        );
+        Some(name)
+    }
+
+    /// The inline fast path of `ListReserve`, defined in the module on
+    /// first use: a list held only by its variable, with room for `extra`
+    /// more elements, needs nothing, which is what nearly every `add` in a
+    /// loop finds. Anything else calls the runtime.
+    fn reserving(&mut self, rt: RuntimeFn) -> Option<&'static str> {
+        if rt != RuntimeFn::ListReserve {
+            return None;
+        }
+        let name = "@\"dovy.list.reserve\"";
+        // STRONG | WEAK | IMMORTAL | BUFFERED of the runtime's count word.
+        let mask: i64 = -4035225266123964417;
+        self.declare(
+            name,
+            format!(
+                "define internal void {name}(ptr %slot, ptr %size, ptr %extra, ptr %retain, ptr %info) #3 {{\n\
+                 entry:\n\
+                 \x20 %old = load ptr, ptr %slot, align 8\n\
+                 \x20 %null = icmp eq ptr %old, null\n\
+                 \x20 br i1 %null, label %slow, label %head\n\
+                 head:\n\
+                 \x20 %c = load atomic i64, ptr %old monotonic, align 8\n\
+                 \x20 %m = and i64 %c, {mask}\n\
+                 \x20 %unique = icmp eq i64 %m, 1\n\
+                 \x20 %lp = getelementptr i8, ptr %old, i64 16\n\
+                 \x20 %len = load i64, ptr %lp, align 8\n\
+                 \x20 %cp = getelementptr i8, ptr %old, i64 24\n\
+                 \x20 %cap = load i64, ptr %cp, align 8\n\
+                 \x20 %x = ptrtoint ptr %extra to i64\n\
+                 \x20 %need = add nuw i64 %len, %x\n\
+                 \x20 %fits = icmp ule i64 %need, %cap\n\
+                 \x20 %ok = and i1 %unique, %fits\n\
+                 \x20 br i1 %ok, label %done, label %slow, !prof !{}\n\
+                 done:\n\
+                 \x20 ret void\n\
+                 slow:\n\
+                 \x20 call void @\"dovy_rt_list_reserve\"(ptr %slot, ptr %size, ptr %extra, ptr %retain, ptr %info)\n\
+                 \x20 ret void\n\
+                 }}",
+                self.likely
+            ),
+        );
+        Some(name)
     }
 
     /// Declare a runtime function, with the C convention.
@@ -527,6 +655,8 @@ impl<'p> Module<'p> {
         out += "declare double @llvm.trunc.f64(double)\n";
         out += "declare float @llvm.fabs.f32(float)\n";
         out += "declare double @llvm.fabs.f64(double)\n";
+        out += "declare float @llvm.sqrt.f32(float)\n";
+        out += "declare double @llvm.sqrt.f64(double)\n";
         for op in ["sadd", "uadd", "ssub", "usub", "smul", "umul"] {
             for bits in [8, 16, 32, 64] {
                 let _ = writeln!(out, "declare {{ i{bits}, i1 }} @llvm.{op}.with.overflow.i{bits}(i{bits}, i{bits})");
@@ -541,7 +671,13 @@ impl<'p> Module<'p> {
         out += "attributes #1 = { cold nounwind }\n";
         // On the calls that make a failure: two of them are never merged
         // into one, which would leave the trace one line for both.
-        out += "attributes #2 = { nomerge }\n\n";
+        out += "attributes #2 = { nomerge }\n";
+        out += "attributes #3 = { alwaysinline nounwind }\n";
+        // `@Inline`, `@NoInline` and `@Cold` (chapter 13.4), with #0's.
+        let base = "nounwind uwtable \"frame-pointer\"=\"all\" \"disable-tail-calls\"=\"true\"";
+        let _ = writeln!(out, "attributes #4 = {{ alwaysinline {base} }}");
+        let _ = writeln!(out, "attributes #5 = {{ noinline {base} }}");
+        let _ = writeln!(out, "attributes #6 = {{ cold noinline {base} }}\n");
         let _ = writeln!(out, "!llvm.dbg.cu = !{{!{}}}", self.unit);
         let dwarf = if self.darwin { 4 } else { 5 };
         let flags = self.meta.len();
@@ -591,6 +727,17 @@ struct FnGen<'m, 'p> {
     /// The hidden parameter an aggregate result is written through.
     sret: Option<String>,
     c_plan: Option<cabi::Plan>,
+    /// The label of the block being generated.
+    cur: String,
+    /// Each way out of a function returning a `{ ptr, T }` pair: the block,
+    /// the failure (or null) and the result. They all branch to one exit
+    /// block that builds the pair, so that once the function is inlined
+    /// the failure is a plain pointer `phi`, and the caller's test of it
+    /// folds away on each path where it is known: a failure path then goes
+    /// straight to the caller's own exit, instead of rejoining the hot
+    /// path and keeping its values on the stack around the call that made
+    /// the failure.
+    exits: Vec<(String, String, String)>,
 }
 
 impl<'m, 'p> FnGen<'m, 'p> {
@@ -599,7 +746,20 @@ impl<'m, 'p> FnGen<'m, 'p> {
         let sp = if held { m.subprogram(func) } else { 0 };
         let dbg = if held { m.loc(sp, func.loc.line, func.loc.col) } else { 0 };
         let c_plan = m.c_plan_of(func)?;
-        let mut g = FnGen { m, func, index, out: String::new(), next: 0, dbg, sp, unwind: None, sret: None, c_plan };
+        let mut g = FnGen {
+            m,
+            func,
+            index,
+            out: String::new(),
+            next: 0,
+            dbg,
+            sp,
+            unwind: None,
+            sret: None,
+            c_plan,
+            cur: String::new(),
+            exits: Vec::new(),
+        };
         g.body()?;
         let text = std::mem::take(&mut g.out);
         g.m.code += &text;
@@ -635,6 +795,14 @@ impl<'m, 'p> FnGen<'m, 'p> {
 
     fn start(&mut self, label: &str) {
         let _ = writeln!(self.out, "{label}:");
+        self.cur = label.to_string();
+    }
+
+    /// Leave through the shared exit block with `failure` and `value`.
+    fn exit_with(&mut self, failure: &str, value: &str) {
+        let from = self.cur.clone();
+        self.exits.push((from, failure.to_string(), value.to_string()));
+        self.term_line("br label %exit".into());
     }
 
     fn set_loc(&mut self, loc: Loc) {
@@ -715,9 +883,15 @@ impl<'m, 'p> FnGen<'m, 'p> {
         }
         let _ = writeln!(
             self.out,
-            "define {linkage}{ret_text} {}({}) #0 !dbg !{} {{",
+            "define {linkage}{ret_text} {}({}) #{} !dbg !{} {{",
             sym(&func.symbol),
             params.join(", "),
+            match func.inline {
+                dovy_mir::Inline::Default => 0,
+                dovy_mir::Inline::Always => 4,
+                dovy_mir::Inline::Never => 5,
+                dovy_mir::Inline::Cold => 6,
+            },
             self.sp
         );
         self.start("entry");
@@ -804,6 +978,19 @@ impl<'m, 'p> FnGen<'m, 'p> {
             self.set_loc(block.term_loc);
             self.unwind = block.unwind;
             self.term(&block.term)?;
+        }
+        if !self.exits.is_empty() {
+            let t = func.ret.expect("a pair result");
+            let rt = dovy_ret(Some(t));
+            let exits = std::mem::take(&mut self.exits);
+            self.start("exit");
+            let f: Vec<String> = exits.iter().map(|(b, f, _)| format!("[ {f}, %{b} ]")).collect();
+            let v: Vec<String> = exits.iter().map(|(b, _, v)| format!("[ {v}, %{b} ]")).collect();
+            let fail = self.ins(format!("phi ptr {}", f.join(", ")));
+            let val = self.ins(format!("phi {} {}", ty(t), v.join(", ")));
+            let a = self.ins(format!("insertvalue {rt} poison, ptr {fail}, 0"));
+            let b = self.ins(format!("insertvalue {rt} {a}, {} {val}, 1", ty(t)));
+            self.term_line(format!("ret {rt} {b}"));
         }
         self.out += "}\n\n";
         Ok(())
@@ -935,11 +1122,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
             self.term_line(format!("br label %b{}", h.0));
         } else if self.func.abi == Abi::Dovy {
             match self.func.ret.filter(|t| !t.is_agg()) {
-                Some(t) => {
-                    let rt = dovy_ret(Some(t));
-                    let r = self.ins(format!("insertvalue {rt} poison, ptr {failure}, 0"));
-                    self.term_line(format!("ret {rt} {r}"));
-                }
+                Some(_) => self.exit_with(failure, "poison"),
                 None => self.term_line(format!("ret ptr {failure}")),
             }
         } else {
@@ -971,7 +1154,10 @@ impl<'m, 'p> FnGen<'m, 'p> {
     fn trap(&mut self, kind: TrapKind, site: Site) {
         self.m.runtime("dovy_rt_trap_value", &["i32", "ptr", "i64", "ptr", "i32"], Some("ptr"), true);
         let args = self.site_args(site);
-        let f = self.ins(format!("call ptr @dovy_rt_trap_value(i32 {}, {args}) #2", kind as u32));
+        // Never null: knowing it, the optimizer sends the failure path
+        // straight to the function's exit instead of back through the
+        // hot path's check, where it would keep values on the stack.
+        let f = self.ins(format!("call nonnull ptr @dovy_rt_trap_value(i32 {}, {args}) #2", kind as u32));
         self.raise(&f);
     }
 
@@ -1105,6 +1291,10 @@ impl<'m, 'p> FnGen<'m, 'p> {
         let ps: Vec<&str> = params.iter().map(|t| ty(*t)).collect();
         let r = ret.map(ty);
         self.m.runtime(rt.symbol(), &ps, r, false);
+        if let Some(helper) = self.m.counting(rt).or_else(|| self.m.reserving(rt)) {
+            self.emit(format!("call void {helper}({})", text.join(", ")));
+            return;
+        }
         let call = format!("call {} {}({})", r.unwrap_or("void"), sym(rt.symbol()), text.join(", "));
         match (r, dest) {
             (Some(r), Some(d)) => {
@@ -1245,6 +1435,12 @@ impl<'m, 'p> FnGen<'m, 'p> {
                 let (a, b) = (self.coerce(a, t), self.coerce(b, t));
                 self.binary(*op, *num, &a.text, &b.text, *site)
             }
+            Rvalue::Offset(a, b, k) => {
+                let (a, b) = (self.operand(a), self.operand(b));
+                let (a, b) = (self.coerce(a, "ptr"), self.coerce(b, "i64"));
+                let off = self.ins(format!("mul nuw i64 {}, {k}", b.text));
+                V::new(self.ins(format!("getelementptr i8, ptr {}, i64 {off}", a.text)), "ptr")
+            }
             Rvalue::Un(op, num, a, site) => {
                 let t = ty(num.mty());
                 let a = self.operand(a);
@@ -1260,6 +1456,11 @@ impl<'m, 'p> FnGen<'m, 'p> {
                         V::new(self.ins(format!("sub {t} 0, {}", a.text)), t)
                     }
                     (UnOp::Not, _) => V::new(self.ins(format!("xor {t} {}, -1", a.text)), t),
+                    (UnOp::Sqrt, Num::Float { bits }) => {
+                        let f = if *bits == 32 { "f32" } else { "f64" };
+                        V::new(self.ins(format!("call {t} @llvm.sqrt.{f}({t} {})", a.text)), t)
+                    }
+                    (UnOp::Sqrt, _) => unreachable!("the square root of a float"),
                 }
             }
             Rvalue::Cast { from, to, value, site } => {
@@ -1462,7 +1663,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
                 self.m.runtime("dovy_rt_fail_value", &["ptr", "ptr", "i64", "ptr", "i32"], Some("ptr"), true);
                 let m = self.operand(message);
                 let args = self.site_args(*site);
-                let f = self.ins(format!("call ptr @dovy_rt_fail_value(ptr {}, {args}) #2", m.text));
+                let f = self.ins(format!("call nonnull ptr @dovy_rt_fail_value(ptr {}, {args}) #2", m.text));
                 self.raise(&f);
             }
             Terminator::Trap { kind, site } => self.trap(*kind, *site),
@@ -1520,10 +1721,8 @@ impl<'m, 'p> FnGen<'m, 'p> {
             }
             (Abi::Dovy, Some((t, r))) => {
                 let v = self.load(Place::local(r, t));
-                let rt = dovy_ret(Some(t));
-                let a = self.ins(format!("insertvalue {rt} poison, ptr null, 0"));
-                let b = self.ins(format!("insertvalue {rt} {a}, {} {}, 1", v.ty, v.text));
-                self.term_line(format!("ret {rt} {b}"));
+                let v = self.coerce(v, ty(t));
+                self.exit_with("null", &v.text);
             }
             (Abi::Dovy, None) => self.term_line("ret ptr null".into()),
             (Abi::C, Some((t, r))) if t.is_agg() => {

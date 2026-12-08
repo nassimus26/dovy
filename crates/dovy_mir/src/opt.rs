@@ -34,7 +34,8 @@ pub fn moves(func: &mut Function) {
             if let Some((place, release)) = retained(&func.blocks[bi].stmts[i].kind)
                 && let Base::Local(l) = place.base
                 && !addressed.contains(&l)
-                && let Some((j, raising)) = matching_release(&func.blocks[bi].stmts[i + 1..], place, l, release)
+                && let Some((j, raising)) =
+                    matching_release(&func.blocks[bi].stmts[i + 1..], place, l, release, &addressed)
             {
                 let mut retarget = Vec::new();
                 for k in raising {
@@ -106,21 +107,47 @@ fn lighter_handler(
 /// The index of the release of `place` that ends the variable's ownership,
 /// if nothing between needs the variable to keep its own reference, with
 /// the statements after the copy that may raise to a handler.
-fn matching_release(rest: &[Statement], place: Place, l: LocalId, release: RuntimeFn) -> Option<(usize, Vec<usize>)> {
+///
+/// The variable may also hand its value over to a temporary before it is
+/// reassigned, as `x = y` does (`t = x; x = y; release(t)`): after the
+/// move to its new owner, the release of that temporary ends the old
+/// value's ownership just the same, as long as nothing in between can
+/// raise or touch the temporary.
+fn matching_release(
+    rest: &[Statement],
+    place: Place,
+    l: LocalId,
+    release: RuntimeFn,
+    addressed: &[LocalId],
+) -> Option<(usize, Vec<usize>)> {
     let mut copies = 0;
     let mut raising = Vec::new();
+    // After a hand-over: the temporary holding the value.
+    let mut handed: Option<(Place, LocalId)> = None;
     for (j, s) in rest.iter().enumerate() {
         if raises_to_handler(s) {
-            if copies == 0 {
+            if copies == 0 || handed.is_some() {
                 return None;
             }
             raising.push(j);
         }
+        let (now, nl) = handed.unwrap_or((place, l));
         match &s.kind {
             Stmt::Call { dest: None, callee: Callee::Runtime(f), args }
-                if *f == release && args.as_slice() == [Operand::Copy(place)] =>
+                if *f == release && args.as_slice() == [Operand::Copy(now)] =>
             {
                 return Some((j, raising));
+            }
+            _ if handed.is_some() => {
+                if reads_or_writes(&s.kind, nl) {
+                    return None;
+                }
+            }
+            // The hand-over, once the value has its new owner.
+            Stmt::Assign(dst @ Place { base: Base::Local(t), offset: 0, .. }, Rvalue::Use(Operand::Copy(src)))
+                if *src == place && copies == 1 && *t != l && !addressed.contains(t) && dst.ty == place.ty =>
+            {
+                handed = Some((*dst, *t));
             }
             // The move: the value goes to another place.
             Stmt::Assign(dst, Rvalue::Use(Operand::Copy(src))) if *src == place && !uses(dst, l) => copies += 1,
@@ -163,7 +190,7 @@ fn reads_or_writes(s: &Stmt, l: LocalId) -> bool {
             uses(dst, l)
                 || match rv {
                     Rvalue::Use(o) | Rvalue::Un(_, _, o, _) | Rvalue::Cast { value: o, .. } => op_uses(o, l),
-                    Rvalue::Bin(_, _, a, b, _) => op_uses(a, l) || op_uses(b, l),
+                    Rvalue::Bin(_, _, a, b, _) | Rvalue::Offset(a, b, _) => op_uses(a, l) || op_uses(b, l),
                 }
         }
         Stmt::Copy { dst, src } => uses(dst, l) || uses(src, l),
@@ -190,7 +217,7 @@ fn addressed_locals(func: &Function) -> Vec<LocalId> {
         for s in &b.stmts {
             match &s.kind {
                 Stmt::Assign(_, Rvalue::Use(o) | Rvalue::Un(_, _, o, _) | Rvalue::Cast { value: o, .. }) => note(o),
-                Stmt::Assign(_, Rvalue::Bin(_, _, a, c, _)) => {
+                Stmt::Assign(_, Rvalue::Bin(_, _, a, c, _) | Rvalue::Offset(a, c, _)) => {
                     note(a);
                     note(c);
                 }
@@ -209,12 +236,16 @@ fn addressed_locals(func: &Function) -> Vec<LocalId> {
 mod tests {
     use crate::{Callee, Loc, RuntimeFn, Stmt};
 
-    fn rc_calls(src: &str, func: &str) -> (usize, usize) {
+    fn program(src: &str) -> crate::Program {
         let parse = dovy_syntax::parse(src);
         let (hir, diags) = dovy_hir::check_package(&[parse]);
         assert!(diags.is_empty(), "{diags:?}");
         let files = ["t.dovy", "<prelude>"].map(|n| crate::SourceFile { display: n.into(), path: n.into() }).to_vec();
-        let program = crate::lower::lower(&hir, &["t"], 8, files, &|s| Loc { file: s.file as u32, line: 1, col: 1 });
+        crate::lower::lower(&hir, &["t"], 8, files, &|s| Loc { file: s.file as u32, line: 1, col: 1 })
+    }
+
+    fn rc_calls(src: &str, func: &str) -> (usize, usize) {
+        let program = program(src);
         let f = program.functions.iter().find(|f| f.name == func).unwrap();
         let count = |which: RuntimeFn| {
             f.blocks
@@ -231,6 +262,40 @@ mod tests {
         let src = "class Node(next: Node?)\nfun build(n: Int): Node {\n    var head = Node(null)\n    var i = 0\n    while i < n {\n        let node = Node(head)\n        head = node\n        i += 1\n    }\n    return head\n}\nfun main() {\n    let h = build(3)\n}\n";
         let (retains, _) = rc_calls(src, "build");
         assert_eq!(retains, 0, "storing `node` into `head` and returning `head` move their references");
+    }
+
+    const TREE: &str = "class Node(pub let left: Node?, pub let right: Node?)\n\
+        fun make(d: Int): Node = if d == 0 { Node(null, null) } else { Node(make(d - 1), make(d - 1)) }\n\
+        fun check(n: Node): Int {\n    var c = 1\n    let l = n.left\n    if l != null {\n        c += check(l)\n    }\n    return c\n}\n\
+        class Link(pub var next: Link?)\n\
+        open class Base(pub let x: Int)\n\
+        class Held(pub let base: Base)\n\
+        fun main() {\n    print(check(make(3)))\n    let k = Link(null)\n    k.next = k\n    let h = Held(Base(1))\n    print(h.base.x)\n}\n";
+
+    /// A plain constructor is built in place: the results of `make` move
+    /// into the new node's fields, with nothing retained or released.
+    #[test]
+    fn plain_constructors_move_owned_arguments() {
+        // The one release is on the failure path: the first child, when
+        // the second call fails.
+        assert_eq!(rc_calls(TREE, "make"), (0, 1));
+    }
+
+    /// `let l = n.left` borrows: `n` is a parameter and `left` a `let`.
+    #[test]
+    fn let_fields_of_parameters_are_borrowed() {
+        assert_eq!(rc_calls(TREE, "check"), (0, 0));
+    }
+
+    /// Only references stored after construction close a cycle (10.5).
+    #[test]
+    fn classes_whose_self_references_are_let_are_acyclic() {
+        let program = program(TREE);
+        let cyclic = |name: &str| program.type_infos.iter().find(|t| t.name == name).map(|t| t.cyclic);
+        assert_eq!(cyclic("Node"), Some(false));
+        assert_eq!(cyclic("Link"), Some(true));
+        // A subclass of `Base` may add a `var` field back to `Held`.
+        assert_eq!(cyclic("Held"), Some(true));
     }
 }
 

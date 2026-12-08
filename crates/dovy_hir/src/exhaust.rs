@@ -72,7 +72,13 @@ fn reduce(hir: &Hir, body: &Body, id: PatId) -> P {
             let n = hir.adt(*adt).variants[*variant].fields.len();
             P::Ctor(*variant, spread(hir, body, n, fields))
         }
-        PatKind::Fields { adt, fields } => P::Ctor(0, spread(hir, body, hir.adt(*adt).fields.len(), fields)),
+        PatKind::Fields { adt, fields } => {
+            let n = match hir.array_len(pat.ty) {
+                Some(n) => n,
+                None => hir.adt(*adt).fields.len(),
+            };
+            P::Ctor(0, spread(hir, body, n, fields))
+        }
         PatKind::Or(alts) => P::Or(alts.iter().map(|a| reduce(hir, body, *a)).collect()),
         PatKind::Null => P::Ctor(0, Vec::new()),
         PatKind::Some(p) => P::Ctor(1, vec![reduce(hir, body, *p)]),
@@ -145,7 +151,10 @@ fn ctors(hir: &mut Hir, ty: Ty) -> Option<Vec<Vec<Ty>>> {
         Ty::Unit => Some(vec![vec![]]),
         Ty::Nullable(_) => Some(vec![vec![], vec![hir.inner(ty).unwrap()]]),
         Ty::Adt(_) | Ty::App(_) => {
-            let (id, _) = hir.adt_of(ty).unwrap();
+            let (id, args) = hir.adt_of(ty).unwrap();
+            if let Some(n) = hir.array_len(ty) {
+                return Some(vec![vec![args[0]; n]]);
+            }
             let subst = hir.adt_subst(ty);
             let def = hir.adt(id);
             let raw: Vec<Vec<Ty>> = match def.kind {

@@ -1,0 +1,16 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A primitive implements an operator trait only where the operator
+// applies to it (2.14).
+
+fun power<T: Pow>(a: T, b: T): T = a ** b
+fun bits<T: BitAnd>(a: T, b: T): T = a & b
+fun minus<T: Sub>(a: T, b: T): T = a - b
+
+fun main() {
+    print(power(2.0, 3.0))
+    print(bits(1.5, 2.5))
+    print(minus("a", "b"))
+    print(power(2, 10))
+}

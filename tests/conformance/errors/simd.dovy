@@ -1,0 +1,15 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The lanes of a `Simd` are numbers, and there is a power of two of
+// them, up to 64 (27.5).
+
+fun main() {
+    let a: Simd<String, 4> = Simd.splat("x")
+    let b: Simd<f32, 3> = Simd.splat(1.0)
+    let c: Mask<128> = Mask.splat(true)
+    let d: Simd<Bool, 2> = Simd.splat(true)
+    let e: Simd<f32, 4> = Simd.of([1.0, 2.0])
+    let f: Simd<f32, 4> = Simd.splat(1.0)
+    let g: Simd<f32, 8> = f
+}

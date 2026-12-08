@@ -81,6 +81,9 @@ pub(crate) fn detect(cx: &mut Cx) {
         let names: Vec<String> = list
             .children()
             .filter(|n| n.kind() == TYPE_PARAM)
+            // A size parameter `N: Int` read as a value is a number, not
+            // a reflection on a type.
+            .filter(|tp| !tp.children().filter(|n| n.kind() == BOUND).any(|b| b.children().any(|t| t.text() == "Int")))
             .filter_map(|tp| tp.children().find(|n| n.kind() == NAME).map(|n| n.text().to_string()))
             .collect();
         if !names.is_empty() {

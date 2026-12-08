@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `Simd<T, N>` and `Mask<N>`: lanes worked on together, with masked
+// loads and stores for the tail of a list (27.5).
+
+fun dot(a: List<f32>, b: List<f32>): f32 {
+    var acc: Simd<f32, 8> = Simd.splat(0.0)
+    var i = 0
+    while i < a.count {
+        let x: Simd<f32, 8> = Simd.loadPartial(a, i)
+        let y: Simd<f32, 8> = Simd.loadPartial(b, i)
+        acc = x.fma(y, acc)
+        i += 8
+    }
+    return acc.sum()
+}
+
+fun clampAll(xs: inout List<f32>, lo: f32, hi: f32) {
+    let low: Simd<f32, 4> = Simd.splat(lo)
+    let high: Simd<f32, 4> = Simd.splat(hi)
+    var i = 0
+    while i < xs.count {
+        let v: Simd<f32, 4> = Simd.loadPartial(xs, i)
+        xs.storePartial(i, v.max(low).min(high))
+        i += 4
+    }
+}
+
+fun main() {
+    let a: Simd<Int, 4> = Simd.of([1, 2, 3, 4])
+    let b: Simd<Int, 4> = Simd.splat(10)
+    print(a + b)
+    print(a * b - a)
+    print(-a)
+    print("${a.sum()} ${a.product()} ${a.reduceMin()} ${a.reduceMax()} ${a.get(2)}")
+    let m = a.gt(Simd.splat(2))
+    print("$m ${m.any()} ${m.all()} ${m.trueCount()}")
+    print(m.select(a, b))
+    print(m & Mask.firstN(3))
+    print(~m)
+    var xs: List<f32> = [1.0, -5.0, 3.0, 9.0, 0.5, 7.0]
+    clampAll(&xs, 0.0, 4.0)
+    print(xs)
+    print(dot([1.0, 2.0, 3.0], [4.0, 5.0, 6.0]))
+    let h: Simd<f16, 2> = Simd.of([f16(1.5), f16(2.0)])
+    print((h * h).abs())
+    print(a == Simd.of([1, 2, 3, 4]))
+    var out: List<Int> = [0, 0, 0, 0, 0]
+    out.store(1, a)
+    print(out)
+    let c: Simd<Int, 4> = Simd.load(out, 2)
+}

@@ -15,9 +15,11 @@
 
 #![no_std]
 
+mod blocks;
 mod cycles;
 mod ffi;
 mod fiber;
+mod pool;
 mod half;
 mod io;
 mod sys;
@@ -33,6 +35,7 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 /// by name so that the same runtime archive serves both.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_main(argc: c_int, argv: *const *const c_char, entry: extern "C" fn()) -> c_int {
+    start_counting();
     ARGC.store(argc.max(0) as usize, Ordering::Relaxed);
     ARGV.store(argv as *mut *const c_char, Ordering::Relaxed);
     fiber::init();
@@ -120,8 +123,10 @@ struct Header {
 /// Emitted by the compiler, one per type stored in heap blocks.
 #[repr(C)]
 struct TypeInfo {
-    /// Releases what a block holds.
-    drop: Option<unsafe extern "C" fn(*mut Header)>,
+    /// Releases what a block holds. The second argument is the work list
+    /// of the destruction it is part of, or null: the blocks it releases
+    /// for the last time join that list (`dovy_rt_release_into`).
+    drop: Option<unsafe extern "C" fn(*mut Header, *mut cycles::Blocks)>,
     /// Calls its second argument with each block the first references.
     trace: Option<unsafe extern "C" fn(*mut u8, unsafe extern "C" fn(*mut u8))>,
     /// Bit 0: blocks of this type can be part of a cycle.
@@ -162,6 +167,16 @@ const CYCLIC: usize = 1;
 
 /// Blocks allocated and not freed, for `DOVY_CHECK_LEAKS`.
 static LIVE: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether `LIVE` is kept: only with `DOVY_CHECK_LEAKS` set, read once at
+/// start-up, so that an ordinary run pays no shared atomic counter on
+/// every allocation and free (chapter 27.9).
+static COUNT_LIVE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Read `DOVY_CHECK_LEAKS` before the first allocation.
+pub(crate) fn start_counting() {
+    COUNT_LIVE.store(sys::env_set(b"DOVY_CHECK_LEAKS\0"), Ordering::Relaxed);
+}
 
 /// The count word of a block, which other threads may change.
 fn count_of(h: *mut Header) -> &'static AtomicU64 {
@@ -281,7 +296,7 @@ unsafe fn destroy_one(block: *mut u8, list: Option<*mut cycles::Blocks>) {
             }
             if let Some(drop) = (*info).drop {
                 let from = list.map_or(0, |l| (*l).len);
-                drop(h);
+                drop(h, list.unwrap_or(core::ptr::null_mut()));
                 // The fields were released last to first, and the list
                 // pops its last entry first: restore declaration order
                 // reversed.
@@ -301,6 +316,28 @@ unsafe fn destroy_one(block: *mut u8, list: Option<*mut cycles::Blocks>) {
 /// the caller gives up.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_release(block: *mut u8) {
+    // SAFETY: guaranteed by the caller.
+    unsafe { release(block, core::ptr::null_mut()) }
+}
+
+/// `dovy_rt_release` from a type's drop function: `list` is the work list
+/// of the destruction under way on this fiber, or null. A block whose last
+/// reference goes joins it directly, without looking up the current
+/// fiber's list again.
+///
+/// # Safety
+/// As for `dovy_rt_release`; `list` is null or the list a running
+/// `destroy` on this thread works through.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_release_into(block: *mut u8, list: *mut u8) {
+    // SAFETY: guaranteed by the caller.
+    unsafe { release(block, list.cast()) }
+}
+
+/// # Safety
+/// As for `dovy_rt_release_into`.
+#[inline(always)]
+unsafe fn release(block: *mut u8, list: *mut cycles::Blocks) {
     let h = block.cast::<Header>();
     if h.is_null() {
         return;
@@ -342,7 +379,9 @@ pub unsafe extern "C" fn dovy_rt_release(block: *mut u8) {
     // SAFETY: the block is live; with `last`, it is kept by the weak
     // reference just added.
     unsafe {
-        if last {
+        if last && !list.is_null() {
+            (*list).push(block);
+        } else if last {
             destroy(block);
         } else if c & ATOMIC == 0 && !(*h).info.is_null() && (*(*h).info).flags & CYCLIC != 0 {
             // The rest may be references from within a cycle.
@@ -403,9 +442,11 @@ pub unsafe extern "C" fn dovy_rt_weak_release(block: *mut u8) {
         (c - WEAK_ONE) & (STRONG | WEAK) == 0
     };
     if gone {
-        LIVE.fetch_sub(1, Ordering::Relaxed);
+        if COUNT_LIVE.load(Ordering::Relaxed) {
+            LIVE.fetch_sub(1, Ordering::Relaxed);
+        }
         // SAFETY: no reference to the block is left.
-        unsafe { sys::dealloc(block) };
+        unsafe { pool::dealloc(block) };
     }
 }
 
@@ -651,11 +692,13 @@ pub unsafe extern "C" fn dovy_rt_print(s: *const Str) {
 /// header included. The caller writes the header.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_alloc(size: usize, _align: usize) -> *mut u8 {
-    let p = sys::alloc(size);
+    let p = pool::alloc(size);
     if p.is_null() {
         out_of_memory();
     }
-    LIVE.fetch_add(1, Ordering::Relaxed);
+    if COUNT_LIVE.load(Ordering::Relaxed) {
+        LIVE.fetch_add(1, Ordering::Relaxed);
+    }
     p
 }
 

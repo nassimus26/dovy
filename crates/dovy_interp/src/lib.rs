@@ -548,7 +548,8 @@ impl<'p> Machine<'p> {
             let drop = self.load(info, MTy::Ptr)?;
             if drop != 0 {
                 let from = self.dying.len();
-                self.call_addr_c(drop, &[b])?;
+                // No work list: the interpreter's `release` finds its own.
+                self.call_addr_c(drop, &[b, 0])?;
                 // Fields were released last to first; the list pops its
                 // last entry first: restore declaration order reversed.
                 self.dying[from..].reverse();
@@ -774,7 +775,7 @@ impl<'p> Machine<'p> {
             if info != 0 {
                 let drop = self.load(info, MTy::Ptr)?;
                 if drop != 0 {
-                    self.call_addr_c(drop, &[b])?;
+                    self.call_addr_c(drop, &[b, 0])?;
                 }
             }
             self.store(b + 8, MTy::Ptr, 0)?;
@@ -1040,6 +1041,10 @@ impl<'p> Machine<'p> {
                     }
                 }
             }
+            Rvalue::Offset(a, b, k) => {
+                let (a, b) = (self.operand(f, locals, a)?, self.operand(f, locals, b)?);
+                Ok(a.wrapping_add(b.wrapping_mul(u64::from(*k))))
+            }
             Rvalue::Un(op, num, a, site) => {
                 let a = self.operand(f, locals, a)?;
                 match (op, num) {
@@ -1057,6 +1062,8 @@ impl<'p> Machine<'p> {
                         Ok(trunc(x.wrapping_neg() as u64, *bits))
                     }
                     (UnOp::Not, n) => Ok(trunc(!a, bits_of(*n))),
+                    (UnOp::Sqrt, Num::Float { bits: 32 }) => Ok(u64::from(f32::from_bits(a as u32).sqrt().to_bits())),
+                    (UnOp::Sqrt, _) => Ok(f64::from_bits(a).sqrt().to_bits()),
                 }
             }
             Rvalue::Cast { from, to, value, site } => {
@@ -1215,7 +1222,9 @@ impl<'p> Machine<'p> {
                 self.retain(arg(0)?)?;
                 None
             }
-            R::Release => {
+            // The work list a drop function passes on is the runtime's; the
+            // interpreter keeps its own.
+            R::Release | R::ReleaseInto => {
                 self.release(arg(0)?)?;
                 None
             }

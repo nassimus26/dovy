@@ -228,7 +228,7 @@ impl FnLower<'_, '_> {
     }
 
     /// The site of the code being lowered, for a failure.
-    fn site_here(&mut self) -> crate::Site {
+    pub(super) fn site_here(&mut self) -> crate::Site {
         let loc = self.loc;
         let text = format!("{}:{}", self.l.program.files[loc.file as usize].display, loc.line);
         self.l.program.add_data(text.into_bytes())
@@ -238,11 +238,8 @@ impl FnLower<'_, '_> {
     /// elements take no space.
     pub(super) fn elem_place(&mut self, p: Operand, index: Operand, elem: Ty) -> Option<Place> {
         let emty = self.l.mty(elem)?;
-        let size = self.int(i64::from(self.l.program.size_of(emty)), MTy::Ptr);
-        let num = self.l.ptr_num();
-        let site = self.l.program.add_data(Vec::new());
-        let off = self.compute(MTy::Ptr, Rvalue::Bin(BinOp::Mul, num, index, size, site));
-        let addr = self.compute(MTy::Ptr, Rvalue::Bin(BinOp::Add, num, p, off, site));
+        let size = self.l.program.size_of(emty);
+        let addr = self.compute(MTy::Ptr, Rvalue::Offset(p, index, size));
         let l = self.ptr_local(addr);
         Some(Place { base: Base::Deref(l), offset: LIST_ELEMS, ty: emty })
     }
@@ -276,7 +273,7 @@ impl FnLower<'_, '_> {
     }
 
     /// A pointer in a local of its own, to address through.
-    fn ptr_local(&mut self, p: Operand) -> LocalId {
+    pub(super) fn ptr_local(&mut self, p: Operand) -> LocalId {
         if let Operand::Copy(Place { base: Base::Local(l), offset: 0, ty: MTy::Ptr }) = p
             && self.is_temp(Place::local(l, MTy::Ptr))
         {

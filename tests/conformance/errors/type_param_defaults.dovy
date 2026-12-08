@@ -1,0 +1,23 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Type parameter defaults: they come last, a default naming `Self` needs
+// an implementing type, and functions take none yet.
+
+trait Add<Rhs = Self, Out = Self> {
+    fun add(other: Rhs): Out
+}
+
+trait Bad<A = Int, B> {
+    fun f(a: A, b: B)
+}
+
+fun g(x: any Add) {}
+
+value P(x: Int) : Add<P, P, P> {
+    fun add(other: P): P = other
+}
+
+fun pick<T = Int>(x: T): T = x
+
+fun main() {}

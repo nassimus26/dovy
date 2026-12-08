@@ -1,0 +1,32 @@
+error: `+` is not defined for `T`
+  --> operator_traits.dovy:12:25
+   |
+12 | fun twice<T>(a: T): T = a + a
+   |                         ^^^^^
+   |
+help: bound it with `Add`: `<T: Add>`
+error: `+` is not defined for `P`
+  --> operator_traits.dovy:17:11
+   |
+17 |     print(P(1) + P(2))
+   |           ^^^^^^^^^^^
+   |
+help: implement `Add` on `P`, with `fun add(other: P): P`
+error: expected `V`, found `Int`
+  --> operator_traits.dovy:18:18
+   |
+18 |     print(V(1) + 2)
+   |                  ^
+error: `-` is not defined for `V`
+  --> operator_traits.dovy:19:11
+   |
+19 |     print(-V(1))
+   |           ^^^^^
+error: `+=` on a field or element with an operator trait is not compiled yet
+  --> operator_traits.dovy:21:9
+   |
+21 |     b.v += V(2)
+   |         ^^
+   |
+help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
+error: could not compile `operator_traits`: 5 errors

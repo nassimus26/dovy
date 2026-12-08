@@ -1,0 +1,78 @@
+error: `N` is a compile-time integer, not a type
+ --> arrays.dovy:9:22
+  |
+9 | fun wrong<N: Int>(x: N): Int = 0
+  |                      ^
+  |
+help: it is given where a size is expected, as in `Array<T, N>`
+error: the length of `Array<Int, N>` is not known here, so a literal cannot be checked against it
+  --> arrays.dovy:11:40
+   |
+11 | fun literal<N: Int>(): Array<Int, N> = [1, 2]
+   |                                        ^^^^^^
+   |
+help: make it with `Array.filled(x)` and set the elements
+error: `N` is a compile-time integer, which takes no trait bounds
+  --> arrays.dovy:13:16
+   |
+13 | fun bounded<N: Int + Show>(): Int = N
+   |                ^^^^^^^^^^
+error: an `Array<Int, 3>` holds 3 elements, and this literal has 2
+  --> arrays.dovy:16:28
+   |
+16 |     let a: Array<Int, 3> = [1, 2]
+   |                            ^^^^^^
+error: `N` of `Array` is a compile-time integer, and `String` is a type
+  --> arrays.dovy:17:23
+   |
+17 |     let b: Array<Int, String> = Array.filled(0)
+   |                       ^^^^^^
+   |
+help: write a number, as in `Array<…, 4>`
+error: `T` of `Array` is a type, and `4` is a compile-time integer
+  --> arrays.dovy:18:18
+   |
+18 |     let c: Array<4, Int> = Array.filled(0)
+   |                  ^
+error: `N` of `Array` is a compile-time integer, and `Int` is a type
+  --> arrays.dovy:18:21
+   |
+18 |     let c: Array<4, Int> = Array.filled(0)
+   |                     ^^^
+   |
+help: write a number, as in `Array<…, 4>`
+error: expected `Array<Int, 4>`, found `Array<Int, 3>`
+  --> arrays.dovy:20:28
+   |
+20 |     let e: Array<Int, 4> = d
+   |                            ^
+error: `T` of `List` is a type, and `4` is a compile-time integer
+  --> arrays.dovy:21:17
+   |
+21 |     let f: List<4> = []
+   |                 ^
+error: cannot tell what this empty list holds
+  --> arrays.dovy:21:22
+   |
+21 |     let f: List<4> = []
+   |                      ^^
+   |
+help: write the type: `let xs: List<Int> = []`
+error: a size is never negative
+  --> arrays.dovy:22:23
+   |
+22 |     let g: Array<Int, -1> = Array.filled(0)
+   |                       ^^
+error: `N` of `first` is a compile-time integer, and `String` is a type
+  --> arrays.dovy:24:16
+   |
+24 |     print(first<String>(d))
+   |                ^^^^^^^^
+error: `Array<Int, 3>` has 3 parts, and this pattern gives 2
+  --> arrays.dovy:25:9
+   |
+25 |     let (x, y) = d
+   |         ^^^^^^
+   |
+help: use `_` for the parts you do not need
+error: could not compile `arrays`: 13 errors

@@ -19,8 +19,8 @@ close explicit
 generic
 close generic
 chain gone
-close q, peer p
-close p, peer q
 end of main
 close dyn
 close shared
+close q, peer p
+close p, peer q

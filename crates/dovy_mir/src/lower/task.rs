@@ -92,7 +92,8 @@ impl Lower<'_> {
             local_refs: Default::default(),
             by_ref: Default::default(),
             optimize: false,
-        }
+            inline: crate::Inline::Default,
+                    }
     }
 }
 

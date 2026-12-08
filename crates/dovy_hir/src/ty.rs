@@ -118,6 +118,10 @@ pub enum Ty {
     Fn(TyId),
     /// The type of `null` before it meets the nullable type it becomes.
     Null,
+    /// A compile-time integer given for a size parameter: the `4` of
+    /// `Array<Int, 4>` (chapter 2.8). It is a type argument, never the
+    /// type of a value.
+    Size(u32),
     /// The type of an expression that already has an error; it matches
     /// anything, so one mistake gives one message.
     Error,
@@ -185,6 +189,7 @@ impl fmt::Display for TyDisplay<'_> {
             Ty::Adt(id) => return f.write_str(&self.adt_names[id.0 as usize]),
             Ty::Nullable(_) | Ty::App(_) | Ty::Param(_) | Ty::Dyn(_) | Ty::Fn(_) => "{compound}",
             Ty::Null => "Null",
+            Ty::Size(n) => return write!(f, "{n}"),
             Ty::Error => "{error}",
         };
         f.write_str(s)

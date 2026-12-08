@@ -235,6 +235,14 @@ pub struct Hir {
     /// The prelude's `Ptr<T>` and `CStr` (`c.Str`): addresses of C memory,
     /// not counted (chapters 10.8 and 15.2).
     pub ptr: Option<AdtId>,
+    /// The prelude's `Array<T, N>` (chapter 2.8).
+    pub array: Option<AdtId>,
+    /// The prelude's `Simd<T, N>` and `Mask<N>` (chapter 27.5).
+    pub simd: Option<AdtId>,
+    pub mask: Option<AdtId>,
+    /// The prelude's operator traits (`Add`, `Neg`, ...) and the operator
+    /// each stands for, which the primitive types implement built in.
+    pub operator_traits: Vec<(TraitId, Operator)>,
     pub cstr: Option<AdtId>,
     /// The prelude's `Tuple2` to `Tuple8`: `(A, B)` and longer (chapter 2.7).
     pub tuples: Vec<AdtId>,
@@ -483,6 +491,9 @@ pub struct GenericParam {
     pub bounds: Vec<TraitRef>,
     /// The type it stands for when left out: `E = Error`.
     pub default: Option<Ty>,
+    /// `N: Int`: it stands for a compile-time integer, such as the size of
+    /// an `Array<T, N>`, and reads as that `Int` in expressions.
+    pub size: bool,
 }
 
 /// A trait with its type arguments: `Shape`, `Repository<User, Int>`.
@@ -789,6 +800,36 @@ impl Hir {
         (0..n).collect()
     }
 
+    /// The operator of an operator trait implemented built in by the
+    /// primitive `ty`, with these trait arguments: `Int: Add<Int, Int>`,
+    /// `String: Add<String, String>`, `Bool: BitAnd<Bool, Bool>`.
+    pub fn primitive_operator(&self, ty: Ty, tr: &TraitRef) -> Option<Operator> {
+        let &(_, op) = self.operator_traits.iter().find(|(t, _)| *t == tr.trait_)?;
+        let all_ty = tr.args.iter().all(|a| *a == ty);
+        let fits = match op {
+            Operator::Bin(BinOp::Add) => ty.is_numeric() || ty == Ty::Str,
+            Operator::Bin(BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem) | Operator::Un(UnOp::Neg) => {
+                ty.is_numeric()
+            }
+            Operator::Bin(BinOp::Pow) => matches!(ty, Ty::Int(_)),
+            Operator::Bin(BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor) => matches!(ty, Ty::Int(_) | Ty::Bool),
+            Operator::Bin(BinOp::Shl | BinOp::Shr) | Operator::Un(UnOp::BitNot) => matches!(ty, Ty::Int(_)),
+            _ => false,
+        };
+        (fits && all_ty).then_some(op)
+    }
+
+    /// The length of an `Array<T, N>` whose `N` is known.
+    pub fn array_len(&self, ty: Ty) -> Option<usize> {
+        match self.adt_of(ty) {
+            Some((id, args)) if Some(id) == self.array => match args[1] {
+                Ty::Size(n) => Some(n as usize),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     pub fn derives_eq(&mut self, ty: Ty) -> bool {
         self.derives_eq_in(ty, &mut Vec::new())
     }
@@ -807,8 +848,11 @@ impl Hir {
                 }
                 let Some((id, args)) = self.adt_of(ty) else { return false };
                 let args = args.to_vec();
-                if Some(id) == self.list {
+                if Some(id) == self.list || Some(id) == self.array || Some(id) == self.simd {
                     return self.derives_eq_in(args[0], seen);
+                }
+                if Some(id) == self.mask {
+                    return true;
                 }
                 // Their contents do not depend on insertion order, so the
                 // field-by-field comparison does not apply; they get `Eq`
@@ -1113,6 +1157,13 @@ pub enum UnOp {
     Not,
 }
 
+/// The operator an operator trait stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Operator {
+    Bin(BinOp),
+    Un(UnOp),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinOp {
     Add,
@@ -1204,6 +1255,9 @@ pub enum InterpPart {
 pub enum ExprKind {
     Lit(Lit),
     Local(LocalId),
+    /// A size parameter `N: Int` read as a value: the `Int` it stands for
+    /// in each specialization (chapter 2.8).
+    SizeParam(ParamId),
     /// `{ params -> body }`: its own locals are `locals.0..locals.1`; the
     /// enclosing function's locals it uses are `captures`.
     Lambda {

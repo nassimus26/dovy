@@ -185,6 +185,33 @@ A tuple is an anonymous value type. Tuples of more than three elements draw a li
 
 `Array<T, N>` is a fixed-size value type stored inline, with `N` a compile-time integer: `let m: Array<f64, 16>`. It is meant for numeric code and for C interop. `List<T>` is the general-purpose sequence.
 
+```kotlin dovy
+fun total<N: Int>(xs: Array<Int, N>): Int {
+    var sum = 0
+    for x in xs {
+        sum += x
+    }
+    return sum
+}
+
+value Pixel(rgb: Array<u8, 3>, alpha: u8)
+
+fun main() {
+    var a: Array<Int, 4> = [1, 2, 3, 4]
+    a[2] = 30
+    let zeros: Array<f64, 16> = Array.filled(0.0)
+    let (r, g, b) = Pixel([255, 128, 0], 9).rgb
+    print("${total(a)} ${zeros.count} $r")
+}
+```
+
+- A list literal makes an array where one is expected, and must have exactly `N` elements. `Array.filled(x)` makes one of any length; an array has no other constructor, so an element is never left unset.
+- `a[i]` reads and `a[i] = x` sets an element, failing when `i` is out of range, as for a list. `for x in a` goes over a copy taken when the loop starts. A tuple pattern `(r, g, b)` takes an array apart, in `let` and in `match`.
+- The length is part of the type: an `Array<Int, 3>` is not an `Array<Int, 4>`. A type parameter written `N: Int` stands for a compile-time integer. It is given where a size is expected, as in `Array<T, N>`, and in expressions it reads as the `Int` it stands for. Each length gets its own specialization, as each type does (21.5).
+- An array is laid out as a value whose `N` fields are its elements, so it is copied, compared, hashed, shown and released as a value is, and costs no allocation.
+
+**Status:** implemented in dev, release and mixed builds, the reference interpreter and compile-time evaluation, with literals, `Array.filled`, indexing, `for`, tuple patterns, generated equality and hashing, and `N: Int` parameters on functions and types. A size is written as an integer literal; computed sizes such as `N * 2` and shapes such as `[2, 3]` come with tensors (27.6). Releasing an array of counted references is written out per element, which a loop will replace for long arrays.
+
 ## 2.9 Nullable types *(Locked)*
 
 `T` never holds null. `T?` may.
@@ -251,8 +278,10 @@ fun index<K, V>(items: List<V>, key: (V) -> K): Map<K, V>
 - Type arguments are inferred at call sites. They can be given explicitly: `parse<Int>(text)`.
 - A type parameter may have a default: `Result<T, E = any Error>`.
 - Generic code is specialized per type in every build, so `List<Point>` is flat and calls are direct ([21.5](21-implementation.md#215-generics)).
-- `Array<T, N>` shows the one kind of non-type parameter: a compile-time integer.
+- `Array<T, N>` shows the one kind of non-type parameter: a compile-time integer, declared `N: Int` (2.8).
 - There are no associated types. A trait that needs a related type takes it as a parameter: `Iterator<T>`.
+
+**Status:** defaults are implemented on the type parameters of types and traits. A default may name the parameters before it and, in a trait, `Self`: the implementing type where the trait is implemented, and the bounded parameter in a bound, so `T: Add` means `Add<T, T>`. A parameter after one with a default needs one too. Where `Self` means nothing, as in `any Add`, the arguments are written out. Defaults on a function's type parameters come with the operator traits, in Phase 2.
 
 Variance:
 
@@ -337,6 +366,8 @@ Operator overloading is part of the language. A type gets an operator by impleme
 - **Element-wise comparison.** `Eq` and `Ord` return `Bool`. A type such as a tensor implements `Equal` and `Compare` instead, with its own result type, so `a < b` gives a tensor of booleans. A type implements one family or the other, never both.
 - **Several indices** form a tuple: `m[i, j]` calls `get((i, j))`. Ranges are valid indices, so `t[0..<3, .., 2]` is a slice.
 - There are no user-defined operator symbols, and precedence is fixed.
+
+**Status:** the operator traits `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Pow`, `Neg`, `BitAnd`, `BitOr`, `BitXor`, `BitNot`, `Shl` and `Shr` are in the prelude and implemented: on a type that implements one, and on a type parameter bounded by one, the operator calls its method, the right operand is checked against `Rhs`, and the result has the type `Out`. `a += b` on a local means `a = a + b`. The primitive types implement them built in wherever the operator applies, with `Rhs` and `Out` their own type: numbers have the arithmetic traits, integers also `Pow`, the bitwise traits and the shifts, `Bool` the bitwise traits, and `String` has `Add`. So `fun sum<T: Add>(xs: List<T>, zero: T)` runs on `Int`, `f16` or `String`, and in each specialization the operator is the machine instruction, with the same overflow checks as when written directly. Still to come: several implementations of one trait with different right operands (`Mul<Matrix>` beside `Mul<f64>`), the scalar on the left (`2.0 * m`), compound assignment to fields and elements and the `AddAssign` family, `MatMul`, and `Equal`, `Compare`, `Index`, `IndexSet` and `Contains`.
 
 [Chapter 14](14-numerics-and-ai.md) shows these in mathematical code.
 

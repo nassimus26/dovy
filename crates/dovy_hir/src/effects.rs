@@ -800,6 +800,7 @@ fn children(body: &Body, e: ExprId) -> Vec<ExprId> {
     match &body.expr(e).kind {
         ExprKind::Lit(_)
         | ExprKind::Local(_)
+        | ExprKind::SizeParam(_)
         | ExprKind::CCallback(_)
         | ExprKind::Break
         | ExprKind::Continue

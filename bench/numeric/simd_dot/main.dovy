@@ -1,0 +1,33 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A dot product over lists of `f32` with `Simd<f32, 8>`, full vectors
+// then a masked tail (27.5). The runner writes the length into `SIZE`.
+
+const SIZE: Int = 1000
+
+fun dot(a: List<f32>, b: List<f32>): f32 {
+    var acc: Simd<f32, 8> = Simd.splat(0.0)
+    var i = 0
+    while i < a.count {
+        let x: Simd<f32, 8> = Simd.loadPartial(a, i)
+        let y: Simd<f32, 8> = Simd.loadPartial(b, i)
+        acc = x.fma(y, acc)
+        i += 8
+    }
+    return acc.sum()
+}
+
+fun main() {
+    var a: List<f32> = []
+    var b: List<f32> = []
+    for i in 0..<SIZE {
+        a.add(f32(i % 7) * 0.5)
+        b.add(f32(i % 5) * 0.25)
+    }
+    var total = 0.0
+    for _ in 0..<200 {
+        total += f64(dot(a, b))
+    }
+    print(total)
+}

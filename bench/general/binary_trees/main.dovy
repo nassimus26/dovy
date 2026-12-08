@@ -1,0 +1,42 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// binary-trees: allocates and walks many short-lived trees and one
+// long-lived tree. The runner writes the maximum depth into `SIZE`.
+
+const SIZE: Int = 10
+
+class Node(pub let left: Node?, pub let right: Node?)
+
+fun make(depth: Int): Node =
+    if depth == 0 { Node(null, null) } else { Node(make(depth - 1), make(depth - 1)) }
+
+fun check(node: Node): Int {
+    var n = 1
+    let l = node.left
+    if l != null {
+        n += check(l)
+    }
+    let r = node.right
+    if r != null {
+        n += check(r)
+    }
+    return n
+}
+
+fun main() {
+    let maxDepth = if SIZE < 6 { 6 } else { SIZE }
+    print("stretch tree of depth ${maxDepth + 1}\t check: ${check(make(maxDepth + 1))}")
+    let longLived = make(maxDepth)
+    var depth = 4
+    while depth <= maxDepth {
+        let iterations = 1 << (maxDepth - depth + 4)
+        var total = 0
+        for _ in 0..<iterations {
+            total += check(make(depth))
+        }
+        print("$iterations\t trees of depth $depth\t check: $total")
+        depth += 2
+    }
+    print("long lived tree of depth $maxDepth\t check: ${check(longLived)}")
+}

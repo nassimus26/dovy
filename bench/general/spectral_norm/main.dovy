@@ -1,0 +1,68 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// spectral-norm: the largest singular value of an infinite matrix, by
+// power iteration on a SIZE x SIZE corner of it. The runner writes the
+// problem size into `SIZE`.
+
+const SIZE: Int = 100
+
+fun a(i: Int, j: Int): f64 = 1.0 / f64((i + j) * (i + j + 1) / 2 + i + 1)
+
+fun times(v: List<f64>, out: inout List<f64>) {
+    var i = 0
+    while i < v.count {
+        var sum = 0.0
+        var j = 0
+        while j < v.count {
+            sum += a(i, j) * v[j]
+            j += 1
+        }
+        out[i] = sum
+        i += 1
+    }
+}
+
+fun timesTransposed(v: List<f64>, out: inout List<f64>) {
+    var i = 0
+    while i < v.count {
+        var sum = 0.0
+        var j = 0
+        while j < v.count {
+            sum += a(j, i) * v[j]
+            j += 1
+        }
+        out[i] = sum
+        i += 1
+    }
+}
+
+fun timesAtA(v: List<f64>, out: inout List<f64>, tmp: inout List<f64>) {
+    times(v, &tmp)
+    timesTransposed(tmp, &out)
+}
+
+fun filled(n: Int, x: f64): List<f64> {
+    var out: List<f64> = []
+    for _ in 0..<n {
+        out.add(x)
+    }
+    return out
+}
+
+fun main() {
+    var u = filled(SIZE, 1.0)
+    var v = filled(SIZE, 0.0)
+    var tmp = filled(SIZE, 0.0)
+    for _ in 0..<10 {
+        timesAtA(u, &v, &tmp)
+        timesAtA(v, &u, &tmp)
+    }
+    var vBv = 0.0
+    var vv = 0.0
+    for i in 0..<SIZE {
+        vBv += u[i] * v[i]
+        vv += v[i] * v[i]
+    }
+    print((vBv / vv).sqrt())
+}

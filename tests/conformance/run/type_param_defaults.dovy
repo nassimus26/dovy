@@ -1,0 +1,45 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Defaults on the type parameters of types and traits (2.13): left-out
+// arguments take them, with the arguments before them and `Self` put in.
+
+trait Plus<Rhs = Self, Out = Self> {
+    fun add(other: Rhs): Out
+}
+
+value V(pub x: Int, pub y: Int) : Plus {
+    fun add(other: V): V = V(x + other.x, y + other.y)
+}
+
+value S(pub k: Int) : Plus<V, V> {
+    fun add(other: V): V = V(k + other.x, k + other.y)
+}
+
+fun twice<T: Plus>(a: T): T = a.add(a)
+
+value Pair<A, B = A>(pub first: A, pub second: B)
+
+trait Convert<To = String> {
+    fun convert(): To
+}
+
+value Celsius(pub degrees: f64) : Convert {
+    fun convert(): String = "${degrees} C"
+}
+
+value Meters(pub n: Int) : Convert<Int> {
+    fun convert(): Int = n * 100
+}
+
+fun describe<T: Convert>(x: T): String = x.convert()
+
+fun main() {
+    print(V(1, 2).add(V(3, 4)))
+    print(S(10).add(V(1, 2)))
+    print(twice(V(1, 1)))
+    let p: Pair<Int> = Pair(1, 2)
+    print(p)
+    print(describe(Celsius(21.5)))
+    print(Meters(3).convert())
+}

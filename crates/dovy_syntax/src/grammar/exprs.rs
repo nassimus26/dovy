@@ -222,7 +222,8 @@ fn binary_loop(
 ) -> Option<CompletedMarker> {
     let mut lhs = next(p)?;
     let mut links = 0;
-    while p.at_ts(ops) && !p.at_line_break() {
+    // In type arguments `>>` closes two lists: `List<Array<Int, 2>>`.
+    while p.at_ts(ops) && !p.at_line_break() && !(p.in_type_args && p.at_ts(TokenSet::new(&[SHR, SHR_EQ]))) {
         if p.chain_full(links) {
             let m = p.start();
             while p.at_ts(ops) && !p.at_line_break() {

@@ -935,7 +935,14 @@ impl BodyCk<'_> {
     /// The parts a tuple pattern takes apart: a tuple's elements, a value's
     /// fields, or the header fields of a `@Data` class.
     fn parts_of(&mut self, ty: Ty) -> Option<(AdtId, Vec<Ty>)> {
-        let (adt, _) = self.cx.hir.adt_of(ty)?;
+        let (adt, args) = self.cx.hir.adt_of(ty)?;
+        // `let (r, g, b) = rgb` on an `Array<u8, 3>`.
+        if Some(adt) == self.cx.hir.array {
+            return match args[1] {
+                Ty::Size(n) => Some((adt, vec![args[0]; n as usize])),
+                _ => None,
+            };
+        }
         let def = &self.cx.hir.adts[adt.0 as usize];
         let indexes: Vec<usize> = match def.kind {
             AdtKind::Value => (0..def.fields.len()).collect(),

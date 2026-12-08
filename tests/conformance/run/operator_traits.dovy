@@ -1,0 +1,38 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Operator traits (2.14): `a + b` is `a.add(b)` when the type implements
+// `Add`, in generic code through a bound too, and `a += b` is
+// `a = a + b`.
+
+value V(pub x: f64, pub y: f64) : Add, Sub, Mul<f64>, Neg {
+    fun add(other: V): V = V(x + other.x, y + other.y)
+    fun sub(other: V): V = V(x - other.x, y - other.y)
+    fun mul(other: f64): V = V(x * other, y * other)
+    fun neg(): V = V(-x, -y)
+}
+
+value Money(pub cents: Int) : Add, Div<Int, Money> {
+    fun add(other: Money): Money = Money(cents + other.cents)
+    fun div(other: Int): Money = Money(cents / other)
+}
+
+fun total<T: Add>(xs: List<T>, zero: T): T {
+    var acc = zero
+    for x in xs {
+        acc += x
+    }
+    acc
+}
+
+fun main() {
+    let a = V(1, 2)
+    let b = V(0.5, 0.25)
+    print(a + b)
+    print(a - b * 2)
+    print(-a)
+    print(total([Money(100), Money(250)], Money(0)) / 2)
+    var m = Money(5)
+    m += Money(7)
+    print(m)
+}

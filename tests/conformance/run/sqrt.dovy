@@ -1,0 +1,13 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `sqrt` on every float type, correctly rounded (14.4).
+
+fun main() {
+    let x = 2.0
+    print(x.sqrt())
+    print(f32(9.0).sqrt())
+    print(f16(2.0).sqrt())
+    print(bf16(2.0).sqrt())
+    print((-1.0).sqrt())
+}

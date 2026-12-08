@@ -18,7 +18,7 @@ pub(super) fn on_half(rv: &Rvalue) -> bool {
     match rv {
         Rvalue::Bin(_, n, ..) | Rvalue::Un(_, n, ..) => matches!(n, Num::Half { .. }),
         Rvalue::Cast { from, to, .. } => matches!(from, Num::Half { .. }) || matches!(to, Num::Half { .. }),
-        Rvalue::Use(_) => false,
+        Rvalue::Use(_) | Rvalue::Offset(..) => false,
     }
 }
 
@@ -43,6 +43,13 @@ impl FnLower<'_, '_> {
                     self.assign(r, Rvalue::Bin(op, F32, wa, wb, site));
                 }
                 self.half_narrow(dst, Operand::Copy(r), F32, brain);
+            }
+            // In `f32`, rounded once: the `f32` root of a half is exact
+            // enough that rounding it gives the correctly rounded half.
+            Rvalue::Un(UnOp::Sqrt, Num::Half { brain }, a, site) => {
+                let w = self.half_widen(a, brain);
+                let r = self.compute(MTy::F32, Rvalue::Un(UnOp::Sqrt, F32, w, site));
+                self.half_narrow(dst, r, F32, brain);
             }
             // The sign bit alone, as IEEE 754 negation is.
             Rvalue::Un(UnOp::Neg, Num::Half { .. }, a, site) => {

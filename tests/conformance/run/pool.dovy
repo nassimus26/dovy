@@ -1,0 +1,59 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The pool of small blocks (chapter 10.4): blocks of every small size
+// class are freed and taken again, by fibers on different workers, and
+// keep their contents. Large blocks bypass the pool. The suite runs with
+// the leak check on, so a block lost or freed twice fails it.
+
+class Node(pub let next: Node?, pub let value: Int)
+
+fun chain(n: Int): Node? {
+    var head: Node? = null
+    for i in 0..<n {
+        head = Node(head, i)
+    }
+    return head
+}
+
+fun total(head: Node?): Int {
+    var t = 0
+    var at = head
+    while true {
+        let n = at ?? break
+        t += n.value
+        at = n.next
+    }
+    return t
+}
+
+// Lists of growing sizes: their blocks walk through every size class,
+// then past the largest.
+fun sizes(rounds: Int): Int {
+    var sum = 0
+    for r in 0..<rounds {
+        var xs: List<Int> = []
+        for i in 0..<(r % 50) {
+            xs.add(i)
+        }
+        for x in xs {
+            sum += x
+        }
+        let s = "block ${r}"
+        sum += s.byteCount
+    }
+    return sum
+}
+
+fun main() {
+    for _ in 0..<3 {
+        print(total(chain(10000)))
+    }
+    print(sizes(2000))
+    let a = async { total(chain(5000)) + sizes(500) }
+    let b = async { total(chain(5001)) + sizes(501) }
+    let c = async { total(chain(5002)) + sizes(502) }
+    print(await a)
+    print(await b)
+    print(await c)
+}
