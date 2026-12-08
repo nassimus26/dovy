@@ -31,15 +31,57 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 /// first call from C (chapter 15.2). `entry` is passed rather than linked
 /// by name so that the same runtime archive serves both.
 #[unsafe(no_mangle)]
-pub extern "C" fn dovy_rt_main(_argc: c_int, _argv: *const *const c_char, entry: extern "C" fn()) -> c_int {
+pub extern "C" fn dovy_rt_main(argc: c_int, argv: *const *const c_char, entry: extern "C" fn()) -> c_int {
+    ARGC.store(argc.max(0) as usize, Ordering::Relaxed);
+    ARGV.store(argv as *mut *const c_char, Ordering::Relaxed);
     fiber::init();
     io::init();
     entry();
+    fiber::release_onces();
     // Cycles still alive at the end are freed, so that the leak check sees
     // only real leaks.
     cycles::collect();
     check_leaks();
-    0
+    EXIT_STATUS.load(Ordering::Relaxed) as c_int
+}
+
+/// The command line, as the C start-up code gave it (chapter 3.9).
+static ARGC: AtomicUsize = AtomicUsize::new(0);
+static ARGV: core::sync::atomic::AtomicPtr<*const c_char> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+/// The status `main` returned, or 1 after it returned an `Err`.
+static EXIT_STATUS: AtomicU64 = AtomicU64::new(0);
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_arg_count() -> i64 {
+    ARGC.load(Ordering::Relaxed) as i64
+}
+
+/// # Safety
+/// `out` is writable, and `index` is below [`dovy_rt_arg_count`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_arg_at(out: *mut Str, index: i64) {
+    let argv = ARGV.load(Ordering::Relaxed);
+    let ok = !argv.is_null() && index >= 0 && (index as usize) < ARGC.load(Ordering::Relaxed);
+    // SAFETY: argv holds argc C strings, by the C start-up code.
+    unsafe {
+        let p = if ok { argv.add(index as usize).read() as *const u8 } else { core::ptr::null() };
+        ffi::dovy_rt_from_c(out, p);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_set_exit_status(code: i64) {
+    EXIT_STATUS.store(code as u64, Ordering::Relaxed);
+}
+
+/// # Safety
+/// `s` points to a valid string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_print_error(s: *const Str) {
+    // SAFETY: guaranteed by the caller.
+    let text = unsafe { (*s).bytes() };
+    sys::write_stderr(text);
+    sys::write_stderr(b"\n");
 }
 
 // ------------------------------------------------------ reference counting
@@ -85,7 +127,35 @@ struct TypeInfo {
     flags: usize,
     /// For a `Closeable` class: runs its `close()`, before `drop`.
     close: Option<unsafe extern "C" fn(*mut Header)>,
+    /// For a class with a superclass: the superclass's information.
+    parent: *const TypeInfo,
 }
+
+/// `x is C` on a class instance (chapter 2.16): whether its class is `C`
+/// or a subclass of it, by walking up from its own type information.
+///
+/// # Safety
+/// `obj` is null or a block; `target` is type information.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_is_a(obj: *mut u8, target: *const TypeInfo) -> u8 {
+    if obj.is_null() {
+        return 0;
+    }
+    // SAFETY: guaranteed by the caller; the chain ends with null.
+    unsafe {
+        let mut info = (*obj.cast::<Header>()).info;
+        while !info.is_null() {
+            if info == target {
+                return 1;
+            }
+            info = (*info).parent;
+        }
+    }
+    0
+}
+
+// SAFETY: type information is never written after the program starts.
+unsafe impl Sync for TypeInfo {}
 
 const CYCLIC: usize = 1;
 
@@ -114,6 +184,20 @@ fn check_leaks() {
         let n = f.1;
         sys::write_stderr(&buf[..n]);
         sys::exit(FAILURE_STATUS);
+    }
+}
+
+/// Count the references of `block` atomically from now on: it is about
+/// to be shared with fibers on other threads, such as the failure of a
+/// `lazy let` (chapter 3.1).
+///
+/// # Safety
+/// `block` must point to a block header that only this thread uses yet.
+pub(crate) unsafe fn make_atomic(block: *mut u8) {
+    let h = block.cast::<Header>();
+    // SAFETY: guaranteed by the caller.
+    if !h.is_null() && load(h) & IMMORTAL == 0 {
+        count_of(h).fetch_or(ATOMIC, Ordering::Relaxed);
     }
 }
 

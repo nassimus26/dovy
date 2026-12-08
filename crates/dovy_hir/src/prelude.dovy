@@ -534,6 +534,51 @@ pub value Set<T: Hash>(map: Map<T, Bool> = Map()) {
 // at its end.
 pub class Task<T>()
 
+// The command line, for a `main` that takes it (chapter 3.9): the
+// arguments after the program's name.
+fun __programArgs(): List<String> {
+    var out: List<String> = []
+    let n = __argCount()
+    var i = 1
+    while i < n {
+        out.add(__argAt(i))
+        i += 1
+    }
+    return out
+}
+
+fun __argCount(): Int = intrinsic()
+
+fun __argAt(index: Int): String = intrinsic()
+
+fun __setExitStatus(code: Int): Unit = intrinsic()
+
+fun __printError(text: String): Unit = intrinsic()
+
+// The argument of a `lazy` parameter (chapter 3.4): the call passes the
+// argument's code, and the first read of the parameter runs it, once.
+class Lazy<T>(compute: () -> T) {
+    var slot: List<T> = []
+
+    fun get(): T {
+        if slot.isEmpty {
+            let f = compute
+            slot = [f()]
+        }
+        return slot[0]
+    }
+}
+
+// The list a variadic parameter receives when its arguments mix single
+// values and spread lists: `sum(1, ...rest, 9)`.
+fun concatLists<T>(parts: List<List<T>>): List<T> {
+    var out: List<T> = []
+    for p in parts {
+        out.addAll(p)
+    }
+    return out
+}
+
 // Tuples (chapter 2.7): `(A, B)` is `Tuple2<A, B>`, and `t.0` its first
 // element. The compiler names them; programs write the tuple syntax.
 value Tuple2<A, B>(pub item0: A, pub item1: B) {

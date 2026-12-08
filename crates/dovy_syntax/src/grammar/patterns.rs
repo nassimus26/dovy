@@ -17,6 +17,8 @@ pub(crate) const PATTERN_FIRST: TokenSet = TokenSet::new(&[
     FALSE_KW,
     NULL_KW,
     MINUS,
+    DOT2,
+    DOT2_LT,
     IS_KW,
     L_PAREN,
     L_BRACK,
@@ -45,11 +47,19 @@ fn pattern_inner(p: &mut Parser<'_>) {
             literal_pattern(p);
             if p.at(DOT2) || p.at(DOT2_LT) {
                 p.bump_any();
-                literal_pattern(p);
+                if at_bound(p) {
+                    range_bound(p);
+                }
                 RANGE_PAT
             } else {
                 LITERAL_PAT
             }
+        }
+        // `..<0`, `..9`: no lower bound.
+        DOT2 | DOT2_LT => {
+            p.bump_any();
+            range_bound(p);
+            RANGE_PAT
         }
         IS_KW => {
             p.bump(IS_KW);
@@ -76,7 +86,15 @@ fn pattern_inner(p: &mut Parser<'_>) {
             LIST_PAT
         }
         IDENT | SELF_TYPE_KW => {
-            if p.at(IDENT) && !p.nth_at(1, DOT) && !p.nth_at(1, L_PAREN) {
+            if p.at(IDENT) && (p.nth_at(1, DOT2) || p.nth_at(1, DOT2_LT)) {
+                // `LIMIT..`: a constant as the lower bound.
+                path(p);
+                p.bump_any();
+                if at_bound(p) {
+                    range_bound(p);
+                }
+                RANGE_PAT
+            } else if p.at(IDENT) && !p.nth_at(1, DOT) && !p.nth_at(1, L_PAREN) {
                 name(p);
                 if p.eat(IS_KW) {
                     type_(p);
@@ -107,6 +125,23 @@ fn pattern_inner(p: &mut Parser<'_>) {
         }
     };
     m.complete(p, kind);
+}
+
+/// Whether an upper bound follows `..`: a literal, or a constant's name.
+fn at_bound(p: &mut Parser<'_>) -> bool {
+    !p.at_line_break()
+        && (LITERAL_FIRST.contains(p.current())
+            || (p.at(MINUS) && matches!(p.nth(1), INT_NUMBER | FLOAT_NUMBER))
+            || (p.at(IDENT) && p.current_text().starts_with(char::is_uppercase)))
+}
+
+/// A bound of a range pattern: a literal, or the name of a constant.
+fn range_bound(p: &mut Parser<'_>) {
+    if p.at(IDENT) {
+        path(p);
+    } else {
+        literal_pattern(p);
+    }
 }
 
 fn literal_pattern(p: &mut Parser<'_>) {

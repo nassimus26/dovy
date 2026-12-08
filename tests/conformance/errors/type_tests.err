@@ -1,0 +1,57 @@
+error: `T` names a type parameter, which is not known at run time
+  --> type_tests.dovy:24:31
+   |
+24 | fun generic<T>(u: User): T? = u as? T
+   |                               ^^^^^^^
+   |
+help: test for a type the program names, or add a bound and call the trait's members
+error: a `User` is never a `Robot`
+  --> type_tests.dovy:28:16
+   |
+28 |     print(u is Robot)
+   |                ^^^^^
+   |
+help: only a subclass of `User` can be tested for
+error: a `Robot` is never an `Admin`
+  --> type_tests.dovy:29:23
+   |
+29 |     print(Robot(1) is Admin)
+   |                       ^^^^^
+   |
+help: `Robot` is not `open`, so nothing else is a `Robot`
+error: `Point` does not implement `Shape`, so an `any Shape` is never one
+  --> type_tests.dovy:31:16
+   |
+31 |     print(s is Point)
+   |                ^^^^^
+   |
+help: only a type that implements the trait can be in an `any` value
+error: `Shape` is a trait: a value is tested for a type, not for a trait
+  --> type_tests.dovy:32:16
+   |
+32 |     print(u is Shape)
+   |                ^^^^^
+   |
+help: test for the types that implement it
+error: `Box` takes 1 type argument, and 0 are given
+  --> type_tests.dovy:33:17
+   |
+33 |     print(u as? Box)
+   |                 ^^^
+   |
+help: write them: `Box<T>`
+error: numbers convert with the type's name, not `as`
+  --> type_tests.dovy:34:11
+   |
+34 |     print(1 as Int)
+   |           ^^^^^^^^
+   |
+help: write `Int(x)`, which fails when the value does not fit, or `Int.wrapping(x)`
+error: `is` cannot bind `r`: it would exist only where the test is true
+  --> type_tests.dovy:35:16
+   |
+35 |     print(s is r)
+   |                ^
+   |
+help: use `match`, or test the type and use the variable itself, which is narrowed
+error: could not compile `type_tests`: 8 errors

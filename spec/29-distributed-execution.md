@@ -282,7 +282,7 @@ test "a reservation survives the loss of the home node" {
 - Every native tier-1 target can be a full node. Nodes of different architectures and operating systems mix freely, since the wire format is canonical.
 - `wasm32-wasi` builds can be full nodes where the host gives them sockets.
 - `wasm32-web` builds join as **client nodes** over WebTransport or WebSocket through a gateway node: they can call `Remote` objects and use channels, but no task is placed on them, since a browser tab can leave at any time.
-- The `freestanding` profile ([23.8](23-targets-and-execution.md#238-running-without-the-runtime)) has no cluster runtime.
+- The `freestanding` profile ([23.8](23-targets-and-execution.md#238-embedded-and-freestanding-programs)) has no cluster runtime.
 
 ## 29.13 Performance requirements
 

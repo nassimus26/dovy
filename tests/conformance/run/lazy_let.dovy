@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `lazy let` (chapter 3.1): computed on first use, once, from any fiber.
+
+shared class Counter() {
+    var n = 0
+    pub fun next(): Int {
+        n += 1
+        return n
+    }
+}
+
+lazy let counter = Counter()
+
+fun load(): String {
+    print("loading config")
+    return "config #${counter.next()}"
+}
+
+lazy let config = load()
+lazy let size: Int = config.byteCount * 2
+lazy let names = ["a", "b", config]
+
+fun boom(): Int {
+    print("computing")
+    return 1 / 0
+}
+
+lazy let broken = boom()
+
+fun slow(): Int {
+    sleep(20ms)
+    print("computed once")
+    return 42
+}
+
+lazy let answer = slow()
+
+fun main() {
+    print("start")
+    print(config)
+    print(config)
+    print(size)
+    print(names)
+    let t = async { config }
+    print(await t)
+    print(counter.next())
+
+    // A failure fails the first use and every later one; it is not retried.
+    let first = catchFailure { broken }
+    match first {
+        Ok(v) -> print("ok $v")
+        Err(f) -> print("first: ${f.message}")
+    }
+    let again = catchFailure { broken + 1 }
+    match again {
+        Ok(v) -> print("ok $v")
+        Err(f) -> print("again: ${f.message}")
+    }
+
+    // Twenty fibers read it at once; one computes it, the others wait.
+    var tasks: List<Task<Int>> = []
+    var i = 0
+    while i < 20 {
+        tasks.add(async { answer })
+        i += 1
+    }
+    var total = 0
+    for t in tasks {
+        total += await t
+    }
+    print(total)
+}

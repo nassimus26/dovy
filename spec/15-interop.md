@@ -177,6 +177,21 @@ The `wasm32-wasi` target runs Dovy on server-side WebAssembly runtimes. The `was
 
 Objects handed to foreign code must be shareable or pinned for the duration of the call, so the data-race guarantee holds as long as the foreign code keeps its side of the contract.
 
+### Views of the same memory
+
+A `List<T>` of values, an `Array` and a `Tensor` are copy-on-write buffers with a count ([10.4](10-memory.md)). Sharing one with foreign code without a copy follows four rules, and a case that satisfies none of them copies:
+
+| Case | Rule |
+|---|---|
+| Dovy passes a collection | The foreign side gets a **read-only view** and holds one count on the buffer for as long as it keeps the view, during the call or after it. It is one more holder of a snapshot: a later mutation in Dovy finds the buffer shared and copies first, so the view never changes and never dangles |
+| Dovy passes a collection as `inout` | The buffer is made unique, and the foreign side gets a **writable view for the duration of the call**. If the foreign side still holds the view when the call returns, the Dovy binding takes a private copy at that point, so a later foreign write cannot be seen from Dovy. The copy is counted by the profiler and reported by a lint when it is seen in tests |
+| Foreign code returns a buffer | It stays a foreign handle (`np.NDArray<T>`, `dyn`) that forwards every access. Converting it with `as` to `List<T>`, `Array` or `Tensor` is without a copy only when the buffer is read-only, or when Dovy holds the only reference to its owner and so takes it over; otherwise the conversion copies. A Dovy collection is therefore never backed by memory that foreign code can still write |
+| A device operation outlives the call | A GPU operation holds a count on every buffer it reads or writes until it completes. Reading its result waits for it, and a failure on the device is the `Err` of that read ([27.7](27-performance.md#277-gpu-programming)) |
+
+- Read-only is enforced where the protocol can express it: the buffer protocol's read-only flag, the read-only flag of DLPack 1.0. A consumer that only speaks an older DLPack gets a copy unless the call is `inout`.
+- Another fiber that holds the same collection holds its own count, so none of the above changes what it sees.
+- C has no such protocol. A pointer passed to C is valid for the call only, and keeping it longer is the `unsafe` block's responsibility ([15.2](#152-c)).
+
 ---
 
 This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

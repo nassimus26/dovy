@@ -22,7 +22,7 @@ An implementation conforms when it accepts every program the specification accep
 - **Scopes**, from innermost outwards: block, function (parameters and type parameters), type (members, then type parameters), file (imports), package (all top-level declarations of every file in the directory), prelude.
 - A name resolves to the innermost declaration that is visible ([chapter 6](06-visibility.md)). A local may shadow a name from an outer scope; two declarations of one name in one scope are an error.
 - **Imports never shadow package declarations.** An import of a name that the package also declares is an error, so a file's meaning does not change when another file of the package changes.
-- **Members.** In `x.name`, a member of `x`'s type wins over an extension. Among extensions, one declared in the current package wins over an imported one; two imported extensions of one name that both apply are an error at the use, resolved by importing only one.
+- **Members.** In `x.name`, a member of `x`'s type wins over an extension. Among extensions, the one with the most specific receiver wins first: `Int` over a generic `T`, `String` over `String?` ([3.8](03-bindings-and-functions.md#38-extension-functions)). Among equally specific ones, one declared in the current package wins over an imported one; two imported extensions of one name that both apply are an error at the use, resolved by importing only one.
 - **Inside a type**, an unqualified name is looked up as a local, then a member of `self`, then outer scopes. `self.name` and `Type.name` force member lookup.
 - **Patterns.** In a pattern, a name that starts with a lowercase letter or `_` is always a new binding. A name that starts with an uppercase letter must resolve to a fieldless variant, a `const` or a type, and is an error otherwise ([8.2](08-control-flow.md#patterns)). Resolution never decides whether a name binds.
 
@@ -52,7 +52,7 @@ The subtype relation `A <: B` is the smallest relation closed under these rules:
 
 - Inference is local to a function body ([chapter 2](02-types.md#217-type-inference)). Parameter types are always written. Return types and the types of properties and constants are written on every `pub` declaration and every recursive function; elsewhere an expression body may leave them out, and its inferred type becomes the signature.
 - Within a body, types flow in two directions: from initializers to bindings, and from an expected type into expressions such as lambdas, empty collection literals, `null`, numeric literals and generic calls.
-- A numeric literal with no expected type is `Int` or `f64`. An expected type fixes it, and a literal that does not fit that type is a compile error.
+- A numeric literal with no expected type is `Int` or `f64`. An expected type fixes it, and a literal that does not fit that type is a compile error. An integer literal is accepted where a float type is expected, so `let x: f64 = 1` is valid; this is the type of the literal, not a conversion ([1.5](01-lexical.md#15-literals)).
 - Type arguments of a generic call are solved from the arguments and the expected result type together. When a solution is not unique, or a parameter is not constrained at all, the call needs explicit type arguments.
 - Inference never chooses `dyn`, never inserts a conversion, and never depends on code outside the function.
 
@@ -109,7 +109,7 @@ Dovy's own layout is unspecified and may change between compiler versions (F7). 
 - A `@Layout(C)` enum is its backing value in memory and in a C call, extended to 32 bits where the C ABI extends a narrower integer. C may only pass one of its variants' values (25.7). In a C library's header, an `int32_t`-backed enum is a C `enum`, and another is a `typedef` of its integer with an `enum` of its values named `Type_Variant`.
 - `String`, `List`, classes, enums with fields and `T?` for non-pointer `T` do not cross by value. Bindings pass them through `Ptr`, `c.Str` or handles, which the binding generator produces.
 - Exported symbols use the name given in `@Export`, or the Dovy name prefixed by its package path with `_` separators. No other symbol of a Dovy program is part of any interface.
-- Callbacks from C into Dovy may arrive on any thread. The runtime attaches the thread for the duration of the call.
+- Callbacks from C into Dovy may arrive on any thread. A callback made during a C call from Dovy runs as the calling fiber. A call from a thread Dovy did not start runs on a temporary fiber of Dovy's pool while that thread waits ([15.8](15-interop.md#158-foreign-calls-and-fibers)).
 
 ## 25.9 Floating point
 
@@ -119,7 +119,7 @@ Dovy's own layout is unspecified and may change between compiler versions (F7). 
 - **One meaning per operator.** `==`, `!=`, `<`, `<=`, `>` and `>=` on floats follow IEEE 754 everywhere: written directly, called through `Eq` or `Ord` in generic code, and in the generated equality of a value with float fields. `NaN != NaN`, and `-0.0 == 0.0`. A generic function never sees a different answer from the same comparison written inline.
 - **`Hash`** for floats normalizes `-0.0` to `0.0`, so equal floats hash equally. A `NaN` can never be found again by equality, so inserting one as a key of a `Map` or an element of a `Set` fails, like an index out of range: it is a bug, reported where it happens rather than as a map that grows on every lookup.
 - **Sorting** uses `Ord.compare`, which for floats is the IEEE 754 `totalOrder`: `-NaN < -∞ < ... < -0.0 < 0.0 < ... < ∞ < NaN`. `sorted()`, `min()`, `max()`, `SortedMap` and binary search therefore always terminate with a consistent order, and NaNs sort to the ends. The operators and `compare` disagree only on `NaN` and on the sign of zero, which is exactly where IEEE comparison is not an order.
-- Converting a float to an integer fails when the value is `NaN` or out of range. `i64.truncating(x)` and `i64.saturating(x)` are the explicit alternatives.
+- Converting a float to an integer fails when the value is `NaN`, not whole, or out of range ([2.2](02-types.md#22-built-in-types)). `i64.truncating(x)` and `i64.saturating(x)` are the explicit alternatives.
 
 ## 25.10 Conformance suite
 

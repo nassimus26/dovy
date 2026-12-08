@@ -1,0 +1,29 @@
+error: `some` is written in the type of a function's parameter
+  --> some_types.dovy:16:13
+   |
+16 | fun make(): some Shape = Square(1)
+   |             ^^^^^^^^^^
+   |
+help: name a type parameter, `<T: Shape>`, or hold any implementation: `any Shape`
+error: `Circle` is a type, not a trait
+  --> some_types.dovy:18:17
+   |
+18 | fun bad(x: some Circle) {}
+   |                 ^^^^^^
+   |
+help: only a trait can be implemented; reuse a type's code by holding one
+error: `some` is written in the type of a function's parameter
+  --> some_types.dovy:23:12
+   |
+23 |     let s: some Shape = Square(2)
+   |            ^^^^^^^^^^
+   |
+help: name a type parameter, `<T: Shape>`, or hold any implementation: `any Shape`
+error: `Circle` does not implement `Shape`, which `some Shape` requires in `describe`
+  --> some_types.dovy:24:5
+   |
+24 |     describe(Circle(1))
+   |     ^^^^^^^^^^^^^^^^^^^
+   |
+help: list it after `:` where `Circle` is declared
+error: could not compile `some_types`: 4 errors

@@ -1,0 +1,42 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `some Trait` in a parameter: an unnamed type parameter (chapter 2.14).
+
+trait Shape {
+    fun area(): Int
+}
+
+value Square(pub side: Int) : Shape {
+    pub fun area(): Int = side * side
+}
+
+class Rect(pub w: Int, pub h: Int) : Shape {
+    pub fun area(): Int = w * h
+}
+
+fun describe(s: some Shape): String = "area ${s.area()}"
+
+fun total(a: some Shape, b: some Shape): Int = a.area() + b.area()
+
+fun sum(shapes: List<some Shape>): Int {
+    var t = 0
+    for s in shapes {
+        t += s.area()
+    }
+    return t
+}
+
+class Printer() {
+    pub fun show(s: some Shape) {
+        print("shape of ${s.area()}")
+    }
+}
+
+fun main() {
+    print(describe(Square(3)))
+    print(describe(Rect(2, 5)))
+    print(total(Square(2), Rect(1, 7)))
+    print(sum([Square(1), Square(2)]))
+    Printer().show(Rect(3, 3))
+}

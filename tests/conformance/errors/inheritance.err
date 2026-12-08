@@ -116,16 +116,23 @@ error: `Square` implements `Walker` through its superclass already
    |                         ^^^^^^
    |
 help: remove `Walker` here; override the members to change them
-error: `guarded` is protected in `Base`
-  --> inheritance.dovy:79:13
+error: `Base` is a class, not a trait
+  --> inheritance.dovy:78:16
    |
-79 |     print(b.guarded())
+78 | fun bounded<T: Base>(t: T) {}
+   |                ^^^^
+   |
+help: write `Base` itself as the type: its subclasses convert to it; only a class extends a class
+error: `guarded` is protected in `Base`
+  --> inheritance.dovy:82:13
+   |
+82 |     print(b.guarded())
    |             ^^^^^^^
    |
 help: mark it `pub` or `internal` to use it outside `Base`
 error: expected `Other`, found `NoMark`
-  --> inheritance.dovy:80:16
+  --> inheritance.dovy:83:16
    |
-80 |     takesOther(NoMark(1))
+83 |     takesOther(NoMark(1))
    |                ^^^^^^^^^
-error: could not compile `inheritance`: 20 errors
+error: could not compile `inheritance`: 21 errors

@@ -25,6 +25,7 @@ Everything in this chapter is **Locked**.
 | `u8` `u16` `u32` `u64` | 1 to 8 bytes | Unsigned |
 | `Int` | 8 bytes | Alias of `i64`. The default integer type |
 | `f32` `f64` | 4 and 8 bytes | IEEE 754 |
+| `f16` `bf16` | 2 bytes | IEEE 754 half precision and bfloat16, for storage, vectors and mixed-precision training ([14.4](14-numerics-and-ai.md#144-numeric-types), [25.9](25-semantics.md#259-floating-point)) |
 | `Float` | 8 bytes | Alias of `f64`. The default float type |
 | `Char` | 4 bytes | One Unicode scalar value |
 
@@ -79,7 +80,7 @@ q.x = 10           // p is unchanged
 - A value is always stored inline: in locals, in fields of other types and in arrays. `List<Point>` is one contiguous block. This is guaranteed, not an optimization.
 - Values have mutable value semantics. Assignment copies; mutation never affects another binding.
 - A field of class type holds a reference. Copying the value copies the reference, not the object: in `value Wrapper(item: Account)`, `copy.item = other` changes only `copy`, while `copy.item.deposit(5)` changes the one `Account` both copies refer to.
-- `Eq`, `Hash` and `Show` are generated. `copy` is generated: `p.copy(x = 5)`. A class gets the same members with `@Data` ([chapter 4](04-type-members.md#data-classes-data)).
+- `Eq`, `Hash` and `Show` are generated. `copy` is generated: `p.copy(x = 5)`. `Eq` and `Hash` are generated when every field's type has them, and compare and hash every field. A value with a field of a class type without `Eq`, or of a function type, is still a valid value: it has no `==` and no `hash`, and using either, or using it as a map key, is a compile error at that use which says the value holds a type without `Eq`. The fix is to give the class `Eq` with `@Data` or `@Derive(Eq, Hash)`. `Show` has no such condition. A class gets the same members with `@Data` ([chapter 4](04-type-members.md#data-classes-data)).
 - All fields are declared in the header. Fields are mutable exactly when the binding that holds the value is `var`. *(Locked)*
 - A value cannot be extended. It can implement traits and delegate.
 - A value cannot contain itself directly. Use `Box<T>` or a collection for recursive data.
@@ -101,9 +102,9 @@ class Account(id: Int, var balance: Money) {
     }
 }
 
-let a = Account(1, 100)
+let a = Account(1, Money(100))
 let b = a          // same object
-b.deposit(50)      // a sees it
+b.deposit(Money(50))   // a sees it
 a === b            // true
 ```
 
@@ -192,6 +193,18 @@ A tuple is an anonymous value type. Tuples of more than three elements draw a li
 - After a null check the compiler narrows the type, so there is no `!!` operator.
 - Narrowing applies to local bindings and to immutable fields. A `var` field can change between the check and the use, so it must be copied to a local first.
 - `T?` is a real sum type, so `T??` is representable. `?.` flattens: a call through `?.` to a method returning `U?` gives `U?`.
+- `T??` is never written by hand in ordinary code; it appears when a generic type is used with a nullable argument, as in `Map<K, V?>.get`, which returns `V??`. Its two absent states are told apart with no extra syntax:
+  - `null` is always the outermost absent state of the expected type. A value of type `T?`, null or not, is accepted where `T??` is expected and is then *present*.
+  - A null check removes one level. After `if x != null`, an `x` of type `T??` is a `T?`, which is checked again.
+
+  ```kotlin dovy
+  let cache = Map<String, User?>()
+  let hit = cache.get(id)                  // User??
+  if hit == null then return load(id)      // no entry
+  if hit == null then return notFound()    // hit is User? here: an entry that records "no such user"
+  show(hit)                                // User
+  ```
+- `==` between a `T??` and `null` therefore tests the outer level only. A lint warns when `T??` is written out in a signature, since a small enum usually says it better.
 
 ```kotlin dovy
 fun greet(name: String?) {
@@ -237,7 +250,7 @@ fun index<K, V>(items: List<V>, key: (V) -> K): Map<K, V>
 - Type parameters may have trait bounds, joined with `+`, either inline or in a `where` clause.
 - Type arguments are inferred at call sites. They can be given explicitly: `parse<Int>(text)`.
 - A type parameter may have a default: `Result<T, E = any Error>`.
-- Release builds specialize generic code per type, so `List<Point>` is flat and calls are direct.
+- Generic code is specialized per type in every build, so `List<Point>` is flat and calls are direct ([21.5](21-implementation.md#215-generics)).
 - `Array<T, N>` shows the one kind of non-type parameter: a compile-time integer.
 - There are no associated types. A trait that needs a related type takes it as a parameter: `Iterator<T>`.
 
@@ -280,6 +293,9 @@ fun largest<T: Shape>(shapes: List<T>): T? { ... }    // one concrete type, flat
 The bare name `Shape` is only ever a bound. The word `any` is required because the two forms differ in cost, by a box per element and an indirect call per method, and a reader must see that at the declaration. Languages that let the bare name mean the boxed form have had to add a marker later and migrate their users. A trait that mentions `Self` in a parameter or return type, or has static functions, cannot be used with `any`. `any Error?` reads as `(any Error)?`.
 
 `some Shape` in a parameter type is the short form of a type parameter: `fun draw(s: some Shape)` means `fun draw<T: Shape>(s: T)`. Each `some` is its own anonymous parameter, so the static, flat form is as short to write as the boxed one, and choosing between them is a choice of cost, never of convenience.
+
+- `some` may appear anywhere inside a parameter's type, `List<some Shape>`, and nowhere else: a result, a field or a local names its type or uses `any`. Messages name such a parameter `some Shape`.
+- Status: `any` and `some` are implemented.
 
 ### Standard traits
 
@@ -349,6 +365,10 @@ if x is String then print(x.upper())        // narrowed to String
 | `x as? T` | `T?` |
 
 These apply to class hierarchies, trait objects and `dyn`. Numeric conversion uses the type name, not `as`.
+
+- A test names a type the program can tell at run time: a subclass of a class, a type that implements the trait of an `any` value, or the `T` of a `T?`. A test that can never hold, or that names a type parameter, is a compile error; one that always holds is a warning. `x as? T` gives `null` where `x as T` fails with the message `the value is not a T`.
+- After `x is T` in a condition, a `let` local or a parameter `x` is a `T` where the test holds, as after a null check; in a `match`, an `is T` arm narrows the subject the same way.
+- Status: implemented for class hierarchies, `any` values and nullable values. `dyn` is not yet implemented, and so neither are its tests.
 
 ## 2.17 Type inference
 

@@ -39,6 +39,8 @@ pub(super) fn runtime_intrinsic(name: &str) -> Option<RuntimeFn> {
         "unlockBoth" => RuntimeFn::MonitorExitPair,
         "__cMark" => RuntimeFn::CMark,
         "__cRelease" => RuntimeFn::CRelease,
+        "__argCount" => RuntimeFn::ArgCount,
+        "__setExitStatus" => RuntimeFn::SetExitStatus,
         _ => return None,
     })
 }
@@ -132,6 +134,23 @@ impl FnLower<'_, '_> {
         let flag = place.field(0, MTy::I8);
         let args = vec![Operand::Addr(payload)];
         self.push(Stmt::Call { dest: Some(flag), callee: Callee::Runtime(RuntimeFn::ReadLine), args });
+        self.term(Terminator::Return);
+    }
+
+    /// The prelude's `__argAt(index): String` and `__printError(text)`,
+    /// whose strings the runtime takes and gives by address.
+    pub(super) fn string_intrinsic(&mut self, name: &str) {
+        let p = self.locals[self.body.params[0].0 as usize].expect("a parameter");
+        let ty = self.func.locals[p.0 as usize];
+        if name == "__argAt" {
+            let r = self.func.ret_local.expect("`__argAt` gives a string");
+            let out = Place::local(r, self.func.locals[r.0 as usize]);
+            let args = vec![Operand::Addr(out), Operand::Copy(Place::local(p, ty))];
+            self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::ArgAt), args });
+        } else {
+            let args = vec![Operand::Addr(Place::local(p, ty))];
+            self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::PrintError), args });
+        }
         self.term(Terminator::Return);
     }
 

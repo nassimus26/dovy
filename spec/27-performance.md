@@ -88,7 +88,7 @@ fun clampAll(xs: inout List<f32>, lo: f32, hi: f32) {
 - **Types.** `Simd<T, N>` for any numeric `T`, `f16` and `bf16` included, and power-of-two `N`, and `Mask<N>` for lane conditions. Half-precision lanes use the native instructions where the target has them (AVX-512 FP16, Armv8.2 FP16, BF16 dot products) and widen to `f32` otherwise. `N = auto` picks the widest efficient width of the target, including the scalable widths of SVE.
 - **Operators.** The arithmetic, bitwise and comparison operators of [chapter 14](14-numerics-and-ai.md) apply lane by lane. A comparison returns a `Mask`, and `mask.select(a, b)` chooses lanes.
 - **Operations.** `load`, `store`, masked `loadPartial` and `storePartial`, `gather`, `scatter`, `shuffle`, `fma`, `min`, `max`, `abs`, `sqrt`, conversions between lane types, widening dot products of 8-bit integers into 32-bit lanes (`dotAccumulate`, on VNNI, SDOT and `simd128` relaxed dot products) for quantized vectors, and reductions `sum`, `product`, `min`, `max`, `any`, `all`.
-- **Iteration.** `list.lanes(width)` yields full vectors and then one masked tail, so loops need no separate scalar tail.
+- **Iteration.** `list.lanes(width)` yields full vectors and then one masked tail, so loops need no separate scalar tail. In the tail, the inactive lanes hold the operation's identity and never touch memory: a masked load reads nothing beyond the list and gives zero, a masked store writes nothing, an arithmetic operation cannot fail or trap in an inactive lane, and a reduction skips inactive lanes (`sum` adds 0, `product` multiplies by 1, `min` and `max` ignore them, `any` sees false, `all` sees true). A loop over `lanes` therefore gives the result of the scalar loop over the same elements, up to the order of floating-point additions, which is fixed by the lane count.
 - **Mathematics.** `math` functions such as `exp`, `log`, `sin` and `tanh` accept `Simd` values and use vectorized implementations.
 - **Auto-vectorization** stays the default for plain loops (14.5). `Simd` is for code the compiler cannot vectorize on its own, and `--explain` says when that is the case.
 
@@ -179,7 +179,21 @@ Every release, including each eight-week release of [chapter 26](26-evolution.md
   - the runtime suite: fiber spawn, context switch, channels, JSON, TLS handshakes;
   - the collections and streams suite: the operations and pipelines of [chapter 28](28-collections-and-streams.md#2811-performance-requirements).
 - **Fair comparisons.** Comparison programs are idiomatic, use each language's fastest maintained libraries, run on its latest stable release with tuned settings and warm-up, and are open to review by those languages' communities.
-- **Machines.** Dedicated, unshared hardware: Linux x64, Linux arm64, macOS arm64 and Windows x64, one NVIDIA GPU, one AMD GPU and an Apple GPU. Each figure is the median of repeated runs with its variance reported.
+- **Machines.** Dedicated, unshared hardware: Linux x64, Linux arm64, macOS arm64 and Windows x64, one NVIDIA GPU, one AMD GPU and an Apple GPU. Each figure is the median of repeated runs with its variance reported. A tier-1 target with no machine of its own in this list is gated on correctness only, and the published results say so.
+- **The manifest.** Each benchmark has an entry in `bench/manifest.toml`, versioned with the compiler, and a gate is defined by that entry and nothing else:
+
+  | Field | Fixes |
+  |---|---|
+  | `workload` | The program, its input data by content hash, and the problem size |
+  | `metric`, `unit` | What is measured: wall time, throughput, p99 latency, peak memory, startup; cold or warm is stated for each |
+  | `precision` | Float width and the accepted error for numeric and tensor results; a faster wrong answer fails |
+  | `targets` | The machines the entry runs on, with their CPU governor, core pinning and SMT setting |
+  | `baseline` | The reference implementation and comparison programs with pinned versions and flags. Versions move forward only in a commit that changes the manifest, once per release cycle |
+  | `runs` | Warm-up count and repetitions, at least 10 |
+  | `tolerance` | The threshold for this entry when it differs from gate 2 |
+  | `exception` | A link to the decision-log row that allows a miss, with its expiry release |
+
+- **A regression, exactly.** A benchmark has regressed when the medians differ by more than the tolerance *and* the difference is significant at 1% by a Mann-Whitney test over the runs. A result inside the tolerance or within noise is not a regression. Correctness of the output is checked first and separately: a benchmark whose result is wrong fails whatever its speed.
 - **Gates.**
   1. Every target of 27.2 that is in force for the phase is met.
   2. No regression against the previous release over 2% on a suite's geometric mean or over 5% on a single benchmark.

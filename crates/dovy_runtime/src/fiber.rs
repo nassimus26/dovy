@@ -1629,3 +1629,166 @@ fn io_main(_: *mut u8) {
         }
     }
 }
+
+// --------------------------------------------------------------- lazy let
+//
+// A `lazy let` (chapter 3.1) is computed by the first fiber that reads it.
+// Its state lives in a cell of static memory the compiler zeroes; the
+// fibers that read it while it is computed park until it is done.
+
+/// The cell of a `lazy let`: [`dovy_mir::GLOBAL_BYTES`] long.
+#[repr(C)]
+pub struct Once {
+    /// 0: never read; 1: being computed; 2: computed; 3: failed.
+    state: core::sync::atomic::AtomicU64,
+    /// The fiber computing it.
+    owner: *mut Fiber,
+    /// The fibers waiting for it.
+    queue: *mut Fiber,
+    /// The heap cell holding the value, or the failure.
+    value: *mut u8,
+    /// The next computed cell, for the release at exit.
+    next: *mut Once,
+}
+
+/// The cells computed or failed, most recent first.
+static mut ONCES: *mut Once = null_mut();
+
+/// Whether the caller computes the value: the first reader. Parks while
+/// another fiber computes it. A fiber reading the value its own
+/// computation needs fails: the initializer depends on itself.
+///
+/// # Safety
+/// `o` is the cell of a `lazy let`; `name` a C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_once_begin(o: *mut Once, name: *const u8) -> u8 {
+    // SAFETY: guaranteed by the caller; the fields change under `LOCK`.
+    unsafe {
+        if (*o).state.load(Ordering::Acquire) >= 2 {
+            return 0;
+        }
+        let me = current();
+        loop {
+            lock();
+            match (*o).state.load(Ordering::Acquire) {
+                0 => {
+                    (*o).state.store(1, Ordering::Release);
+                    (*o).owner = me;
+                    unlock();
+                    return 1;
+                }
+                1 if (*o).owner == me => {
+                    unlock();
+                    let mut len = 0;
+                    while name.add(len).read() != 0 {
+                        len += 1;
+                    }
+                    sys::write_stderr(b"failure: `");
+                    sys::write_stderr(core::slice::from_raw_parts(name, len));
+                    sys::write_stderr(b"` is read while its `lazy let` is computed: its initializer depends on itself\n");
+                    sys::exit(70);
+                }
+                1 => {
+                    append(&raw mut (*o).queue, me);
+                    park_locked();
+                }
+                _ => {
+                    unlock();
+                    return 0;
+                }
+            }
+        }
+    }
+}
+
+/// Finish a cell: keep `value` (a reference the caller gives), wake the
+/// fibers waiting for it.
+///
+/// # Safety
+/// The current fiber computes `o`.
+unsafe fn once_finish(o: *mut Once, value: *mut u8, state: u64) {
+    lock();
+    // SAFETY: guaranteed by the caller; `LOCK` is held.
+    unsafe {
+        (*o).value = value;
+        (*o).owner = null_mut();
+        (*o).next = ONCES;
+        ONCES = o;
+        (*o).state.store(state, Ordering::Release);
+        while !(*o).queue.is_null() {
+            let f = (*o).queue;
+            (*o).queue = (*f).next;
+            make_ready(f);
+        }
+    }
+    unlock();
+}
+
+/// # Safety
+/// The current fiber computes `o`; `value` is a heap cell it gives.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_once_done(o: *mut Once, value: *mut u8) {
+    // SAFETY: guaranteed by the caller.
+    unsafe { once_finish(o, value, 2) }
+}
+
+/// # Safety
+/// The current fiber computes `o`; it gives a reference to `failure`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_once_fail(o: *mut Once, failure: *mut u8) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        crate::make_atomic(failure);
+        once_finish(o, failure, 3);
+    }
+}
+
+/// # Safety
+/// `o` is computed or failed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_once_failed(o: *mut Once) -> u8 {
+    // SAFETY: guaranteed by the caller.
+    unsafe { u8::from((*o).state.load(Ordering::Acquire) == 3) }
+}
+
+/// # Safety
+/// `o` failed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_once_failure(o: *mut Once) -> *mut u8 {
+    // SAFETY: guaranteed by the caller; the failure is shared by readers.
+    unsafe {
+        let f = (*o).value;
+        crate::dovy_rt_retain(f);
+        f
+    }
+}
+
+/// # Safety
+/// `o` is computed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_once_value(o: *mut Once) -> *mut u8 {
+    // SAFETY: guaranteed by the caller.
+    unsafe { (*o).value }
+}
+
+/// At the end of the program: release every `lazy let`'s value, most
+/// recent first, so that the leak check sees only real leaks.
+pub fn release_onces() {
+    loop {
+        lock();
+        // SAFETY: `LOCK` is held; the cells live for the whole program.
+        let o = unsafe {
+            let o = ONCES;
+            if !o.is_null() {
+                ONCES = (*o).next;
+            }
+            o
+        };
+        unlock();
+        if o.is_null() {
+            return;
+        }
+        // SAFETY: a computed cell owns its value or failure.
+        unsafe { crate::dovy_rt_release((*o).value) };
+    }
+}

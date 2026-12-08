@@ -44,10 +44,14 @@ source ─► lexer ─► parser ─► syntax tree ─► name resolution ─�
 | `dovy_codegen` | The backend interface all three implement, and the reference MIR interpreter | |
 | `dovy_runtime` | Allocator, counts, cycle collector, fibers, scheduler, I/O | |
 | `dovy_std` | Standard library, mostly written in Dovy | |
-| `dovy_cli` | The `dovy` command, build graph, cache, package manager | |
+| `dovy_pkg` | Manifest, version resolution, Git fetching, the package cache and lock file | `gix` |
+| `dovy_cli` | The `dovy` command, build graph, cache | |
+| `dovy_fuzz` | Coverage-guided fuzz targets for the front end and the MIR verifier | `cargo-fuzz` |
 | `dovy_lsp`, `dovy_dap`, `dovy_fmt`, `dovy_doc` | Editor and documentation tools | `tower-lsp` |
 | `dovy_ffi_c`, `dovy_ffi_py`, `dovy_ffi_rust`, `dovy_ffi_java` | Binding generators and bridges | `libclang` |
 | `dovy_migrate_java`, `dovy_migrate_py`, `dovy_migrate_php`, `dovy_verify` | Migrators and the verification harness | |
+
+The table is the layout at 1.0. A crate is split out when its part is built, not before. Status: `dovy_syntax`, `dovy_hir`, `dovy_mir`, `dovy_codegen_cranelift`, `dovy_runtime`, `dovy_pkg`, `dovy_cli` and `dovy_fuzz` exist. Until their crates exist, the compile-time interpreter lives in `dovy_hir`, the formatter, the debug adapter and C imports in `dovy_cli`, and the standard library's first part is the prelude in `dovy_hir`.
 
 ## 21.3 Front end
 
@@ -141,7 +145,7 @@ The internal calling convention and layouts are not stable. The stable boundarie
 - **Scheduler.** Work-stealing, with one carrier thread per core and one run queue per thread.
 - **Fiber stacks.** Each fiber gets a reserved virtual stack with a guard page; physical memory is committed as it is used ([Q8](decisions.md#q8)).
 - **I/O.** `io_uring` on Linux, for sockets and files (with registered buffers, and direct I/O when a file is opened with it), with `epoll` and the I/O thread pool as the fallback for older kernels, `kqueue` on macOS, IOCP on Windows. Buffers are reference-counted `Bytes` slices, so data is not copied between the kernel, the parser and the handler ([27.10](27-performance.md#2710-web-and-io)).
-- **Preemption.** Fibers yield at I/O, at `await`, at lock and channel operations, and at a check on loop back-edges.
+- **Preemption.** Fibers yield at I/O, at `await`, at lock and channel operations, and at a check on every loop back-edge and function entry ([11.1](11-concurrency.md#how-fibers-are-scheduled)).
 - **Timers.** A hierarchical timer wheel per thread.
 - **Foreign calls.** On the carrier thread's own stack, with a replacement carrier started when a call runs long.
 - **Allocator.** Per-thread free lists with size classes; large objects from the OS, page-aligned, on huge pages when asked for ([17.10](17-standard-library.md#1710-files-bytes-and-memory-for-systems-software)). Allocations charged to a `memory.Budget` are counted against it.

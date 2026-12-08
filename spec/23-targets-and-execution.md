@@ -58,7 +58,8 @@ Native builds for every major operating system, and the WebAssembly build, are r
 - **Linux** binaries are fully static with musl, or link glibc dynamically for compatibility with native libraries. A static binary runs in an empty container image.
 - **macOS and Windows** binaries link only the system libraries.
 - **iOS and Android** are library targets: Dovy code is built as a native library with a generated Swift or Kotlin interface, so application logic can be shared with a mobile app.
-- **Object formats**: Mach-O, ELF and PE/COFF, with DWARF or PDB debug information.
+- **Embedded** targets build programs for microcontrollers with no operating system ([23.8](#238-embedded-and-freestanding-programs)): `thumbv6m-none` (Cortex-M0/M0+), `thumbv7em-none` (Cortex-M4/M7, with or without an FPU), `thumbv8m-none` (Cortex-M33), `riscv32imc-none` and `riscv32imac-none` (ESP32-C3/C6, GD32V and other RISC-V parts). They enter tier 3 in Phase 4, and `thumbv7em-none` and `riscv32imac-none` move to tier 2 once their test boards run in continuous integration. Embedded Linux boards use the ordinary `linux-arm64-musl`, `linux-armv7-musl` and `linux-riscv64` targets.
+- **Object formats**: Mach-O, ELF and PE/COFF, with DWARF or PDB debug information; ELF, raw binary and Intel HEX images for embedded targets.
 
 ## 23.3 Kinds of output
 
@@ -180,9 +181,45 @@ Targets, not measurements:
 | HTTP service, native | A few MB | Under 10 ms | Under 20 MB |
 | Hello world, WebAssembly | Under 100 KB | | |
 
-## 23.8 Running without the runtime
+### A program ships only what it uses
 
-A `freestanding` profile builds without fibers, I/O and the cycle collector, for kernels, firmware and other environments with no operating system. Reference counting and the allocator can be supplied by the program. This is a post-1.0 target; the constraint it places on the design now is that the core language (values, enums, traits, generics, `match`) depends on nothing in the runtime.
+A binary contains the code its program can reach, and nothing else. This holds for the runtime as much as for the program and its packages:
+
+- **The runtime is a set of components, linked only when used.** The scheduler and its worker threads, the I/O event loop, timers, the cycle collector, the lock machinery of `shared class`, the failure and unwinding support, the C stack for foreign calls, and the debugger hooks are separate parts. The compiler records which ones the program reaches, and the linker takes only those: a program that never starts a fiber has no scheduler and starts no thread; one that holds no class that can form a cycle has no cycle collector; one that never touches the network has no event loop.
+- **Data tables are code too.** The Unicode tables, the time-zone database and the certificate store are linked per table, only when a function that reads them is reachable; `--tz host` and `--certs host` read them from the system instead.
+- **Generic code is specialized only for the types used**, and whole-program optimization removes every function nothing calls, across packages, before code generation ([27.3](27-performance.md#273-the-release-backend)).
+- **Reflection costs nothing at run time**: it is expanded at compile time ([13.5](13-annotations-and-comptime.md)), so no type tables are kept for it.
+- `dovy build --size-report` lists what the binary contains, by package, by runtime component and by function, with what made each one reachable, so a team can see why a byte is there and remove it. A release gate can fail a build that grows past a budget: `size-budget = "600 KB"` in `[profile.release]`.
+
+The footprint targets above are checked by the benchmark suite on every merge from Phase 2 on.
+
+## 23.8 Embedded and freestanding programs
+
+Dovy builds firmware for microcontrollers as well as programs for operating systems. The core language (values, enums, traits, generics, `match`, `Result`, compile-time evaluation) depends on nothing in the runtime, so it runs where there is no operating system; the parts that need one are replaced by small embedded versions, or left out.
+
+**Profiles.** `[profile] runtime` chooses what a program runs on:
+
+| Profile | For | What it has |
+|---|---|---|
+| `hosted` (default) | Programs on an operating system | Everything in this specification |
+| `embedded` | Microcontrollers, with a heap | Fibers on a single-core cooperative executor, interrupts as wakers, timers from a hardware timer, reference counting without atomics on single-core parts, the cycle collector if the program needs it, failures that end in a handler the program gives |
+| `freestanding` | Bootloaders, kernels, the smallest parts | No fibers, no heap unless the program gives an allocator, no cycle collector; failures call `@PanicHandler` |
+
+A package states what it needs, `runtime = ["hosted"]` or `["embedded", "hosted"]`, and the compiler refuses to link it into a program whose profile it does not support, naming the function that needs the missing part. Most of the standard library (collections, text, numbers, `Result`, formatting, date arithmetic, the data formats) works in every profile.
+
+**Memory.** An embedded program chooses its allocator: a fixed arena (`@Heap(size = 32.KiB)`), a pool of fixed-size blocks, or one the program writes. `@NoAlloc` on a function is checked at compile time: the function and everything it calls allocate nothing, which interrupt handlers and hard real-time loops need. Values are stored inline as everywhere else, so most embedded code allocates only at startup.
+
+**Hardware.**
+- `@Interrupt(TIMER0)` marks a handler, placed in the vector table by the compiler. A handler is `@NoAlloc` and does not park; it wakes fibers through an `InterruptSignal`.
+- `Volatile<T>` reads and writes memory-mapped registers; `@Layout(C)` values with `@At(0x4000_0000)` place a register block at its address. Bit fields of registers are typed values, not masks.
+- `dovy bind svd chip.svd` generates a typed register package from the vendor's SVD file, as `import c` does for C headers ([15.2](15-interop.md)); vendor C HALs and RTOS libraries are called through the C interop of chapter 15 unchanged.
+- `critical { }` runs a block with interrupts masked, the embedded form of a lock, and the lock proofs of [11.6](11-concurrency.md) count it.
+
+**Build, flash, debug.** `dovy build --target thumbv7em-none --chip stm32f411` links with the chip's memory map, `dovy run` flashes the board through a probe (CMSIS-DAP, ST-Link, J-Link, ESP USB-JTAG) and streams its log, and `dovy test --target ...` runs tests on the board or in an emulator (QEMU, Renode). The debugger of [chapter 18](18-tooling.md) steps through firmware over the same probe, with fibers shown as threads.
+
+**Size.** Everything in [23.7](#a-program-ships-only-what-it-uses) applies, with `--opt size` the default for embedded release builds. Target: a blinking-LED program under 4 KB of flash and 1 KB of RAM on Cortex-M0+; an embedded program with the executor, a timer and a serial log under 16 KB.
+
+- Status: not yet implemented. The runtime components of 23.7 are built with the release builds of Phase 2 step 1; the `embedded` and `freestanding` profiles, the embedded targets, flashing and on-board tests are a Phase 4 item of the [roadmap](roadmap.md). Until then, the design constraint holds: nothing in the core language may depend on the runtime.
 
 ## 23.9 Libraries, dynamic linking and plugins
 

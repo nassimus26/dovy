@@ -6,7 +6,7 @@ Debugging support from the first release is a **Locked** requirement. The detail
 
 ## 20.1 Debug information
 
-- Both backends emit DWARF, so `lldb` and `gdb` work on Dovy binaries directly. Windows builds emit PDB.
+- Every backend emits DWARF, so `lldb` and `gdb` work on Dovy binaries directly. Windows builds emit PDB.
 - Dev builds are unoptimized: every variable is visible and every line can hold a breakpoint.
 - Release builds can keep debug information (`debug = true`), stored in a separate file so the binary stays small. Optimized code may hide or merge some variables.
 - Function and type names are shown as written in the source, not in a mangled form.

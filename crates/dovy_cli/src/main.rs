@@ -230,7 +230,7 @@ fn check_and_lower(
     let mut sources: Vec<diag::Source<'_>> =
         unit.files.iter().map(|f| diag::Source { path: &f.display, text: &f.text }).collect();
     sources.push(diag::Source { path: PRELUDE_NAME, text: dovy_hir::PRELUDE });
-    let parses: Vec<_> = unit.files.iter().map(|f| dovy_syntax::parse(&f.text)).collect();
+    let parses: Vec<_> = unit.files.iter().map(|f| f.parse()).collect();
 
     let packages: Vec<&str> = unit.files.iter().map(|f| f.package.as_str()).collect();
 

@@ -1,0 +1,32 @@
+#!/usr/bin/env dovy run
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A script (chapter 18.7): a file without `main`, whose statements at the
+// top are the program. `args` is the command line, and `?` passes a
+// failure on as an `Err` returned from `main` would.
+
+const GREETING = "hello"
+
+class BadNumber(pub message: String) : Error
+
+let name = if args.count > 0 then args[0] else "world"
+print(greet(name))
+
+fun greet(who: String): String = "$GREETING, $who"
+
+var total = 0
+for i in 1..3 {
+    total += i
+}
+print("total $total")
+
+let n = number("42")?
+print(n + 1)
+number(args[1])?
+print("not reached")
+
+fun number(s: String): Result<Int> {
+    if s == "42" then return Ok(42)
+    Err(BadNumber("not a number: $s"))
+}

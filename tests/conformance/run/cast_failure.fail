@@ -1,0 +1,2 @@
+failure: the value is not an `Admin`
+  at main  cast_failure.dovy:13

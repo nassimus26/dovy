@@ -243,8 +243,18 @@ pub(crate) fn key(source: &Source, func: FuncId) -> u64 {
         | Source::Test { file, node } => hash(&(0u8, *file, node.text().to_string())),
         Source::Default { file, expr } => hash(&(1u8, *file, expr.text().to_string())),
         Source::ParentInit { file, node } => hash(&(4u8, *file, node.text().to_string())),
+        Source::Lazy { file, node } => hash(&(5u8, *file, node.text().to_string())),
+        Source::LazyGetter { file, node, init } => hash(&(6u8, *file, node.text().to_string(), init.0)),
         Source::FieldGetter { file, adt, index } => hash(&(2u8, *file, adt.0, *index, func.0)),
         Source::Generated { file, node, at } => hash(&(3u8, *file, node.text().to_string(), u32::from(at.start()))),
+        Source::Script { file, stmts, .. } => {
+            // With where each statement is, after the first: declarations
+            // between them may change size.
+            let start = stmts.first().map_or(0, |s| u32::from(s.text_range().start()));
+            let parts: Vec<(u32, String)> =
+                stmts.iter().map(|s| (u32::from(s.text_range().start()) - start, s.text().to_string())).collect();
+            hash(&(7u8, *file, parts))
+        }
     }
 }
 
@@ -257,9 +267,15 @@ pub(crate) fn extent(source: &Source, span: crate::Span) -> (usize, TextRange) {
         | Source::Ctor { file, node }
         | Source::Test { file, node } => (*file, node.text_range()),
         Source::Default { file, expr } => (*file, expr.text_range()),
-        Source::ParentInit { file, node } => (*file, node.text_range()),
+        Source::ParentInit { file, node } | Source::Lazy { file, node } | Source::LazyGetter { file, node, .. } => {
+            (*file, node.text_range())
+        }
         Source::FieldGetter { file, .. } => (*file, span.range),
         Source::Generated { file, at, .. } => (*file, *at),
+        Source::Script { file, stmts, .. } => {
+            let cover = stmts.iter().map(|s| s.text_range()).reduce(|a, b| a.cover(b));
+            (*file, cover.unwrap_or(span.range))
+        }
     }
 }
 

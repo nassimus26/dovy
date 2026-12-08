@@ -1,6 +1,6 @@
 # The Dovy language specification
 
-Draft 0.3, 2026-12-06
+Draft 0.4, 2026-12-08
 
 Dovy is a statically typed, compiled, general-purpose language. It aims to be as readable as Kotlin or Swift, to be the fastest practical language for AI, mathematics and web services with predictable memory use, to build fast, and to take existing Java, Python, PHP and Rust projects with it through automatic, verified migration.
 
@@ -10,7 +10,7 @@ The specification is licensed under [CC BY-NC-SA 4.0](LICENSE-DOCS); commercial 
 
 ## How to read it
 
-Every decision in this specification is **Locked**: decided by the project owner, and changed only by an explicit new decision recorded in the [decision log](spec/decisions.md). Draft 0.3 settled every point that was still Proposed or Open on its recommended option. The options that were weighed are kept in [design foundations](spec/design-foundations.md) and [settled questions](spec/decisions.md#settled-questions).
+Every decision in this specification is **Locked**: decided by the project owner, and changed only by an explicit new decision recorded in the [decision log](spec/decisions.md). Draft 0.3 settled every point that was still Proposed or Open on its recommended option, and draft 0.4 did the same for the questions two reviews of the text raised, so no question is open. The options that were weighed are kept in [design foundations](spec/design-foundations.md) and [settled questions](spec/decisions.md#settled-questions).
 
 An early compiler implements a first subset of the language; most examples in this specification have not been compiled yet. Examples show intended syntax and behaviour.
 
@@ -120,7 +120,7 @@ Reference counting, bounds checks and overflow checks would cost speed if they r
 | Data modelling | Rust, Kotlin, ML | Enums with data, exhaustive `match`, patterns |
 | Memory | Swift, Koka, Lean 4 | Optimized reference counting, no tracing collector |
 | Abstraction | Rust traits, Scala traits, Kotlin | `trait` with optional state, delegation, extensions |
-| Compile-time code | Zig, C# | Compile-time reflection and annotations, no runtime reflection |
+| Compile-time code | Zig, C# | Compile-time reflection and annotations; runtime reflection only for types that opt in |
 | Gradual typing | TypeScript | `dyn`, for migrated and interop code |
 | Numerics | Julia, Fortran | Operator traits, `@`, `**`, multi-dimensional slicing |
 | Tooling | Go, Cargo | One `dovy` command, one static binary |
@@ -133,7 +133,7 @@ Reference counting, bounds checks and overflow checks would cost speed if they r
 
 - Tensor shapes in types ([14.8](spec/14-numerics-and-ai.md#148-shapes-in-types-research)). Shapes are checked at run time, and at compile time where they are constants.
 - Full C++ interop. A practical subset comes in 1.0 (Phase 5).
-- Runtime reflection. Compile-time reflection replaces it.
+- Implicit runtime reflection. Compile-time reflection replaces it, and a type is inspectable at run time only when it opts in with `@Derive(Reflect)` ([13.5](spec/13-annotations-and-comptime.md#135-reflection)).
 - User-defined operator symbols and syntax macros.
 - A compiler written in Dovy.
 

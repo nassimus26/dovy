@@ -15,6 +15,13 @@ pub(super) struct Binds {
     first: Option<Vec<(String, LocalId, Ty)>>,
 }
 
+impl Binds {
+    /// The first name the pattern binds.
+    pub(super) fn first_bound(&self) -> Option<&(String, LocalId, Ty)> {
+        self.list.first()
+    }
+}
+
 fn is_pattern(kind: SyntaxKind) -> bool {
     matches!(
         kind,
@@ -48,8 +55,14 @@ impl BodyCk<'_> {
         let arm_nodes: Vec<SyntaxNode> = child(node, MATCH_ARM_LIST)
             .map(|l| l.children().filter(|n| n.kind() == MATCH_ARM).collect())
             .unwrap_or_default();
+        // `is T` narrows a subject that is a `let` local or a parameter.
+        let subject_local = scrutinee.and_then(|e| match *self.kind(e) {
+            ExprKind::Local(l) if !self.body.locals[l.0 as usize].mutable => Some(l),
+            _ => None,
+        });
         for arm in &arm_nodes {
             self.scopes.push();
+            let narrowed = self.narrow.len();
             let kids: Vec<SyntaxNode> = arm.children().collect();
             let mut next = 0;
             let mut pat = None;
@@ -67,6 +80,11 @@ impl BodyCk<'_> {
                         bad.push(arms.len());
                     }
                     next = 1;
+                }
+                if let (Some(l), Some(p)) = (subject_local, pat)
+                    && let PatKind::Type { target, .. } = self.body.pat(p).kind
+                {
+                    self.narrow.push((l, target));
                 }
                 if let Some(g) = kids.get(next).filter(|n| n.kind() == MATCH_GUARD) {
                     guard = g.children().next().map(|e| self.expr(&e, Expect::Ty(Ty::Bool)));
@@ -108,6 +126,7 @@ impl BodyCk<'_> {
                 },
                 None => self.error_expr(arm.text_range()),
             };
+            self.narrow.truncate(narrowed);
             self.scopes.pop();
             bodies.push(body);
             arms.push(Arm { pat, guard, body });
@@ -212,13 +231,33 @@ impl BodyCk<'_> {
         matches!(self.cx.members[adt.0 as usize].get(&name), Some(Member::Variant(_)))
     }
 
-    fn pattern(&mut self, node: &SyntaxNode, ty: Ty, binds: &mut Binds) -> PatId {
+    /// Whether a pattern is an uppercase name that names a type rather
+    /// than a variant of `ty`.
+    fn names_type(&self, node: &SyntaxNode, ty: Ty) -> bool {
+        let Some((name, _)) = name_of(node) else { return false };
+        if !name.starts_with(char::is_uppercase) {
+            return false;
+        }
+        if let Some(adt) = self.enum_of(self.strip(ty))
+            && self.cx.members[adt.0 as usize].contains_key(&name)
+        {
+            return false;
+        }
+        matches!(self.cx.lookup(self.file, &name), Some(Item::Adt(_)))
+            || (self.cx.lookup(self.file, &name).is_none() && Ty::primitive(&name).is_some())
+    }
+
+    pub(super) fn pattern(&mut self, node: &SyntaxNode, ty: Ty, binds: &mut Binds) -> PatId {
         let range = node.text_range();
         if let Some(inner) = self.cx.hir.inner(ty) {
             let is_null = node.kind() == LITERAL_PAT
                 && node.children().next().and_then(|c| c.first_token()).is_some_and(|t| t.kind() == NULL_KW);
             let plain = match node.kind() {
                 WILDCARD_PAT | OR_PAT => true,
+                // A type test sees the nullable value whole: `is T` holds
+                // only when it is not null.
+                BIND_PAT if token(node, IS_KW).is_some() || self.names_type(node, inner) => true,
+                TYPE_PAT => true,
                 BIND_PAT => !self.names_variant(node, inner),
                 // `(p)` only groups: `p` decides.
                 TUPLE_PAT => {
@@ -260,8 +299,17 @@ impl BodyCk<'_> {
             }
             BIND_PAT => {
                 if token(node, IS_KW).is_some() {
-                    self.not_yet(range, "a type test in a pattern");
-                    return self.alloc_pat(PatKind::Wild, Ty::Error, range);
+                    let target = node.children().find(|n| crate::collect::is_type_node(n.kind()));
+                    let Some(target) = target else { return self.alloc_pat(PatKind::Wild, Ty::Error, range) };
+                    let to = self.cx.resolve_type(self.file, &target, self.self_adt);
+                    if !self.testable(ty, to, range) {
+                        return self.alloc_pat(PatKind::Wild, Ty::Error, range);
+                    }
+                    let bind = name_of(node).map(|(name, nrange)| match self.bind(name, to, nrange, binds) {
+                        PatKind::Bind(l) => Some(l),
+                        _ => None,
+                    });
+                    return self.alloc_pat(PatKind::Type { target: to, bind: bind.flatten() }, ty, range);
                 }
                 let Some((name, nrange)) = name_of(node) else {
                     return self.alloc_pat(PatKind::Wild, Ty::Error, range);
@@ -285,7 +333,22 @@ impl BodyCk<'_> {
                     None => {
                         match self.cx.lookup(self.file, &name) {
                             Some(Item::Const(_)) => self.not_yet(nrange, "a constant in a pattern"),
-                            Some(Item::Adt(_) | Item::Trait(_)) => self.not_yet(nrange, "a type test in a pattern"),
+                            Some(Item::Adt(id)) => {
+                                let to = self.named_type(id, nrange);
+                                if to != Ty::Error && self.testable(ty, to, nrange) {
+                                    return self.alloc_pat(PatKind::Type { target: to, bind: None }, ty, range);
+                                }
+                            }
+                            None if let Some(to) = Ty::primitive(&name) => {
+                                if self.testable(ty, to, nrange) {
+                                    return self.alloc_pat(PatKind::Type { target: to, bind: None }, ty, range);
+                                }
+                            }
+                            Some(Item::Trait(_)) => self.error_help(
+                                nrange,
+                                format!("`{name}` is a trait: a value is tested for a type, not for a trait"),
+                                "test for the types that implement it",
+                            ),
                             _ if ty == Ty::Error => {}
                             _ => self.error_help(
                                 nrange,
@@ -302,10 +365,47 @@ impl BodyCk<'_> {
                 None => PatKind::Wild,
             },
             RANGE_PAT => {
-                let ends: Vec<SyntaxNode> = node.children().collect();
-                let lo = ends.first().and_then(|c| self.pattern_lit(c, ty));
-                let hi = ends.get(1).and_then(|c| self.pattern_lit(c, ty));
-                let inclusive = token(node, DOT2).is_some();
+                let Some(op) = token(node, DOT2).or_else(|| token(node, DOT2_LT)) else {
+                    return self.alloc_pat(PatKind::Wild, Ty::Error, range);
+                };
+                let inclusive = op.kind() == DOT2;
+                let at = op.text_range().start();
+                let lo_node = node.children().find(|c| c.text_range().end() <= at);
+                let hi_node = node.children().find(|c| c.text_range().start() >= at);
+                if let Some(c) = [&lo_node, &hi_node].into_iter().flatten().find(|c| c.kind() == PATH) {
+                    self.not_yet(c.text_range(), "a constant in a pattern");
+                    return self.alloc_pat(PatKind::Wild, Ty::Error, range);
+                }
+                // The ends of the type stand for a bound that is not written.
+                let (min, max) = match ty {
+                    Ty::Int(t) => (Lit::Int(t.min()), Lit::Int(t.max())),
+                    Ty::Char => (Lit::Char('\0'), Lit::Char(char::MAX)),
+                    _ => {
+                        if ty != Ty::Error {
+                            self.error(range, "a range pattern needs integers or characters");
+                        }
+                        return self.alloc_pat(PatKind::Wild, Ty::Error, range);
+                    }
+                };
+                if lo_node.is_none() && hi_node.is_none() {
+                    return self.alloc_pat(PatKind::Wild, Ty::Error, range);
+                }
+                let lo = match &lo_node {
+                    Some(c) => self.pattern_lit(c, ty),
+                    None => Some(min),
+                };
+                let (hi, inclusive) = match &hi_node {
+                    Some(c) => (self.pattern_lit(c, ty), inclusive),
+                    None if inclusive => (Some(max), true),
+                    None => {
+                        self.error_help(
+                            range,
+                            "`..<` needs an upper bound",
+                            "write `..` for a range with no upper bound",
+                        );
+                        (None, true)
+                    }
+                };
                 match (lo, hi) {
                     (Some(lo), Some(hi)) => {
                         let empty = match (&lo, &hi) {
@@ -339,8 +439,13 @@ impl BodyCk<'_> {
                 PatKind::Wild
             }
             TYPE_PAT => {
-                self.not_yet(range, "a type test in a pattern");
-                PatKind::Wild
+                let target = node.children().find(|n| crate::collect::is_type_node(n.kind()));
+                let to = target.map_or(Ty::Error, |t| self.cx.resolve_type(self.file, &t, self.self_adt));
+                if to != Ty::Error && self.testable(ty, to, range) {
+                    PatKind::Type { target: to, bind: None }
+                } else {
+                    PatKind::Wild
+                }
             }
             _ => PatKind::Wild,
         };

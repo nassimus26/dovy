@@ -1,0 +1,38 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Type tests and casts where they are refused (chapter 2.16).
+
+open class User(pub name: String)
+
+class Admin(name: String) : User(name)
+
+class Robot(pub id: Int)
+
+value Point(x: Int, y: Int)
+
+trait Shape {
+    fun area(): Int
+}
+
+value Rect(w: Int) : Shape {
+    fun area() = w
+}
+
+class Box<T>(pub item: T)
+
+fun generic<T>(u: User): T? = u as? T
+
+fun main() {
+    let u: User = Admin("ann")
+    print(u is Robot)
+    print(Robot(1) is Admin)
+    let s: any Shape = Rect(1)
+    print(s is Point)
+    print(u is Shape)
+    print(u as? Box)
+    print(1 as Int)
+    print(s is r)
+    let p = Point(1, 2)
+    print(p is Point)
+}

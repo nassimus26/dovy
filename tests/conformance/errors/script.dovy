@@ -1,0 +1,10 @@
+// A file with `main` is not a script: statements stay inside functions.
+// (A script's own errors are reported where they are written.)
+
+fun helper(): Int = 1
+
+fun main() {
+    print(helper())
+}
+
+print("outside")

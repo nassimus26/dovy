@@ -186,7 +186,10 @@ fn match_must_be_exhaustive() {
         format!("{SHAPES}\nfun f(s: Shape) = match s {{\n    Circle(_) -> 1\n    Empty -> 2\n}}\nfun main() {{}}\n");
     assert_eq!(errors(&src), ["`match` does not handle every case: `Rect(_, _)` is missing"]);
     let src = "fun f(n: Int) = match n {\n    0 -> 1\n    1..9 -> 2\n}\nfun main() {}\n";
-    assert_eq!(errors(src), ["`match` on `Int` does not handle every value"]);
+    assert_eq!(errors(src), ["`match` does not handle every case: `-1` is missing"]);
+    // Ranges open at either end count toward covering the type (8.2).
+    let src = "fun f(n: Int) = match n {\n    ..<0 -> 1\n    0 -> 2\n    1.. -> 3\n}\nfun main() {}\n";
+    assert!(errors(src).is_empty());
     let src = "fun f(a: Bool, n: Int) = match a {\n    true -> 1\n}\nfun main() {}\n";
     assert_eq!(errors(src), ["`match` does not handle every case: `false` is missing"]);
     // A guarded arm does not count.

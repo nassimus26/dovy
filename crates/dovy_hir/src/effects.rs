@@ -677,6 +677,10 @@ fn children(body: &Body, e: ExprId) -> Vec<ExprId> {
         | ExprKind::Lift(x)
         | ExprKind::ToDyn(x)
         | ExprKind::Upcast(x)
+        | ExprKind::Downcast(x)
+        | ExprKind::TypeTest { value: x, .. }
+        | ExprKind::Cast { value: x, .. }
+        | ExprKind::Matches { value: x, .. }
         | ExprKind::NonNull(x)
         | ExprKind::Try(x)
         | ExprKind::Unary(_, x) => out.push(*x),

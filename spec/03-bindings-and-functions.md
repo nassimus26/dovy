@@ -40,7 +40,9 @@ lazy let config = loadConfig()   // top-level: computed once, on first use
 - `const` is evaluated by the compiler. Its initializer may call any function that can run at compile time ([chapter 13](13-annotations-and-comptime.md)).
 - A top-level binding computed at run time is written `lazy let`. It is initialized on first use, exactly once, safely from any fiber. Its type must be shareable between fibers: a value type or a `shared class`. A plain top-level `let` is an error whose fix-it offers `const` or `lazy let`.
 - The word is required because run-time global initialization is where hidden costs and hidden order live: the first request that touches `config` pays for loading it, and a failure in `loadConfig` surfaces wherever that first use happens to be. `lazy` puts that fact at the declaration, with the same meaning it has on a field ([4.1](04-type-members.md#body-fields)). A failure in the initializer fails the first use, and every later use fails with the same message; it is never retried.
-- There is no top-level `var`. Global mutable state is a `shared class` instance or an `Atomic<T>` held in a top-level `let`, so every access is synchronized by construction.
+- There is no top-level `var`. Global mutable state is a `shared class` instance or an `Atomic<T>` held in a top-level `lazy let`, so every access is synchronized by construction.
+- Fibers that read a `lazy let` while another computes it wait for it. An initializer that reads its own binding, directly or through another `lazy let`, fails at run time naming it. Values still held when `main` returns are released then, so their `close()` runs.
+- Status: `const` and `lazy let` are implemented. A cycle between `lazy let`s is found at run time, not yet at compile time; reading one while holding an object's lock is not yet counted as a possible park by the lock proofs of 11.6.
 
 ## 3.3 Functions
 
@@ -132,6 +134,10 @@ sum(...list)            // spread a list
 
 The last parameter may be variadic. Inside the function it is a `List<T>`.
 
+- With no arguments it is the empty list. A variadic parameter has no default value and cannot be `inout`.
+- `...list` spreads a list among the arguments, alone or mixed with single values: `sum(1, ...rest, 9)`. Passed by name, it takes the list itself: `sum(numbers = list)`.
+- Status: implemented.
+
 ### `inout` parameters
 
 ```kotlin dovy
@@ -166,6 +172,9 @@ debug("state: ${expensiveDump()}")     // expensiveDump runs only if debug loggi
 ```
 
 A `lazy` parameter receives its argument unevaluated. The argument is evaluated the first time the parameter is read, and at most once. The call site looks like any other call. This is how `require`, `assert` messages, `??`-like helpers and the logging functions avoid work that is not needed. A `lazy` parameter cannot be `inout` or variadic.
+
+- The argument may be passed on to another `lazy` parameter, which stays unevaluated, and a lambda may keep the parameter and read it later. A `lazy` parameter has no default value.
+- Status: implemented. The call allocates the argument's closure and its cache; removing that allocation when the callee does not let the parameter escape is a later optimization.
 
 ### Function-typed parameters and trailing lambdas
 
@@ -223,8 +232,10 @@ fun List<T>.second<T>(): T? = self?[1]
 - Type parameters follow the function's name, as on every generic function, and may be used in the receiver type before it: `fun List<T>.second<T>()`.
 - An extension function adds a method to an existing type without modifying it. Inside, `self` is the receiver and its visible members are in scope.
 - It is resolved statically from the declared type of the receiver. It cannot be overridden and it cannot access private members.
-- A member of the type always wins over an extension of the same name.
-- An extension is visible where it is imported, like any other function.
+- A member of the type always wins over an extension of the same name, so declaring an extension on a type that already has a member of that name is an error, not dead code.
+- An extension is visible where it is imported, like any other function. Without `pub` or `internal` it is visible in its own file only.
+- A trait is not a receiver type. An extension for every type that implements a trait takes a bounded receiver: `fun T.report<T: Shape>() = "$name: ${area()}"`.
+- When several extensions of one name apply, the most specific receiver wins: `Int` over `T`, `String` over `String?`. A tie is an error at the call that names both. A non-null receiver is accepted by an extension on `T?`.
 
 Extension properties use the same form: `get String.isBlank = trim().isEmpty`.
 
@@ -250,6 +261,11 @@ fun main(args: List<String>): Result<Unit> {
 ```
 
 A program starts at `fun main` in `src/main.dovy`. It may take the command-line arguments and may return `Result<Unit>` or `Int`. An `Err` prints the error and exits with status 1.
+
+- The arguments are a `List<String>` without the program's name. An `Int` result is the exit status. An `Err` prints `error: ` and the error's `message` on the standard error.
+- `main` writes its result type when it returns a value, since that value becomes the exit status: `fun main() = 3` is an error.
+- `Unit` is also the name of the one value of the type `Unit`, as `()` is: `Ok(Unit)`.
+- Status: implemented.
 
 ---
 

@@ -16,14 +16,19 @@ enum P {
     /// only constructor of a value), with its fields.
     Ctor(usize, Vec<P>),
     Or(Vec<P>),
-    /// A literal or range of a type with too many values to list: covers
-    /// some of them, never all.
+    /// A literal of a type with too many values to list (a string, a
+    /// float): covers some of them, never all.
     Some,
+    /// The integers or characters from the first to the second, both
+    /// included.
+    Range(i128, i128),
 }
 
 #[derive(Debug, Clone)]
 enum W {
     Wild,
+    /// An integer or a character, by its number.
+    Num(i128),
     Ctor(usize, Vec<W>),
 }
 
@@ -44,7 +49,20 @@ fn reduce(hir: &Hir, body: &Body, id: PatId) -> P {
         PatKind::Wild | PatKind::Bind(_) => P::Wild,
         PatKind::Lit(Lit::Bool(b)) => P::Ctor(usize::from(*b), Vec::new()),
         PatKind::Lit(Lit::Unit) => P::Wild,
-        PatKind::Lit(_) | PatKind::Range { .. } => P::Some,
+        PatKind::Lit(Lit::Int(v)) => P::Range(*v, *v),
+        PatKind::Lit(Lit::Char(c)) => P::Range(*c as i128, *c as i128),
+        PatKind::Range { lo, hi, inclusive } => {
+            let num = |l: &Lit| match l {
+                Lit::Int(v) => Some(*v),
+                Lit::Char(c) => Some(*c as i128),
+                _ => None,
+            };
+            match (num(lo), num(hi)) {
+                (Some(lo), Some(hi)) => P::Range(lo, if *inclusive { hi } else { hi - 1 }),
+                _ => P::Some,
+            }
+        }
+        PatKind::Lit(_) => P::Some,
         PatKind::Variant { adt, variant, fields } => {
             let n = hir.adt(*adt).variants[*variant].fields.len();
             P::Ctor(*variant, spread(hir, body, n, fields))
@@ -53,6 +71,9 @@ fn reduce(hir: &Hir, body: &Body, id: PatId) -> P {
         PatKind::Or(alts) => P::Or(alts.iter().map(|a| reduce(hir, body, *a)).collect()),
         PatKind::Null => P::Ctor(0, Vec::new()),
         PatKind::Some(p) => P::Ctor(1, vec![reduce(hir, body, *p)]),
+        // Refutable, unless the value is always one (which is warned).
+        PatKind::Type { target, .. } if *target == pat.ty => P::Wild,
+        PatKind::Type { .. } => P::Some,
     }
 }
 
@@ -87,6 +108,54 @@ fn ctors(hir: &mut Hir, ty: Ty) -> Option<Vec<Vec<Ty>>> {
     }
 }
 
+/// The values of an integer or character type, as ranges of numbers.
+fn domain(ty: Ty) -> Option<Vec<(i128, i128)>> {
+    match ty {
+        Ty::Int(t) => Some(vec![(t.min(), t.max())]),
+        // The surrogates are not characters.
+        Ty::Char => Some(vec![(0, 0xD7FF), (0xE000, 0x10FFFF)]),
+        _ => None,
+    }
+}
+
+/// `dom` cut where a range at the head of a row (or `extra`) starts or
+/// ends, so each piece is wholly inside or wholly outside every range.
+fn pieces(rows: &[Vec<P>], extra: Option<(i128, i128)>, dom: &[(i128, i128)]) -> Vec<(i128, i128)> {
+    let mut cuts: Vec<i128> = Vec::new();
+    let heads = rows.iter().filter_map(|r| match r[0] {
+        P::Range(a, b) => Some((a, b)),
+        _ => None,
+    });
+    for (a, b) in heads.chain(extra) {
+        cuts.push(a);
+        cuts.push(b.saturating_add(1));
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut out = Vec::new();
+    for &(lo, hi) in dom {
+        let mut start = lo;
+        for &c in cuts.iter().filter(|c| **c > lo && **c <= hi) {
+            out.push((start, c - 1));
+            start = c;
+        }
+        out.push((start, hi));
+    }
+    out
+}
+
+/// The rows that match every number of the piece `lo..hi`, without their head.
+fn covering(rows: &[Vec<P>], (lo, hi): (i128, i128)) -> Vec<Vec<P>> {
+    rows.iter()
+        .filter(|r| match r[0] {
+            P::Wild => true,
+            P::Range(a, b) => a <= lo && hi <= b,
+            _ => false,
+        })
+        .map(|r| r[1..].to_vec())
+        .collect()
+}
+
 /// Rows with an `|` at their head become one row per alternative.
 fn expand(rows: Vec<Vec<P>>) -> Vec<Vec<P>> {
     let mut out = Vec::new();
@@ -118,6 +187,19 @@ fn search(hir: &mut Hir, rows: Vec<Vec<P>>, tys: &[Ty]) -> Option<Vec<W>> {
         // Already reported, or no values: every head matches.
         let all = rows.iter().map(|r| r[1..].to_vec()).collect();
         return search(hir, all, rest_tys).map(|w| prepend(W::Wild, w));
+    }
+    if let Some(dom) = domain(ty) {
+        if !rows.iter().any(|r| matches!(r[0], P::Range(..))) {
+            return search(hir, default(), rest_tys).map(|w| prepend(W::Wild, w));
+        }
+        for piece in pieces(&rows, None, &dom) {
+            if let Some(w) = search(hir, covering(&rows, piece), rest_tys) {
+                // The number nearest zero reads best.
+                let n = if piece.0 <= 0 && 0 <= piece.1 { 0 } else if piece.1 < 0 { piece.1 } else { piece.0 };
+                return Some(prepend(W::Num(n), w));
+            }
+        }
+        return None;
     }
     let Some(cs) = ctors(hir, ty) else {
         return search(hir, default(), rest_tys).map(|w| prepend(W::Wild, w));
@@ -178,6 +260,16 @@ fn useful(hir: &mut Hir, rows: Vec<Vec<P>>, q: Vec<P>, tys: &[Ty]) -> bool {
     if matches!(ty, Ty::Error | Ty::Never) {
         return useful(hir, rows.iter().map(tail).collect(), q[1..].to_vec(), rest_tys);
     }
+    if let Some(dom) = domain(ty) {
+        let within = match q[0] {
+            P::Range(a, b) => Some((a, b)),
+            _ => None,
+        };
+        return pieces(&rows, within, &dom)
+            .into_iter()
+            .filter(|p| within.is_none_or(|(a, b)| a <= p.0 && p.1 <= b))
+            .any(|p| useful(hir, covering(&rows, p), q[1..].to_vec(), rest_tys));
+    }
     let cs = ctors(hir, ty);
     let specialize = |rows: &[Vec<P>], c: usize, arity: usize| -> Vec<Vec<P>> {
         rows.iter()
@@ -221,6 +313,15 @@ fn prepend(head: W, mut rest: Vec<W>) -> Vec<W> {
 }
 
 fn show(hir: &mut Hir, ty: Ty, w: &W) -> String {
+    if let W::Num(n) = w {
+        return match ty {
+            Ty::Char => match u32::try_from(*n).ok().and_then(char::from_u32) {
+                Some(c) if !c.is_control() => format!("'{c}'"),
+                _ => format!("'\\u{{{n:X}}}'"),
+            },
+            _ => n.to_string(),
+        };
+    }
     let W::Ctor(c, subs) = w else { return "_".into() };
     let (name, field_tys): (String, Vec<Ty>) = match ty {
         Ty::Bool => return if *c == 1 { "true".into() } else { "false".into() },

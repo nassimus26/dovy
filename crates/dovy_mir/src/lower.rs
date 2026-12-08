@@ -15,9 +15,11 @@ mod close;
 mod closure;
 mod eq;
 mod foreign;
+mod lazy;
 mod list;
 mod rc;
 mod task;
+mod typetest;
 pub(crate) mod unwind;
 
 use rc::at;
@@ -1047,7 +1049,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
             f.func.ret_refs = f.l.refs_of(f.ret_ty);
             f.note_refs(r, f.ret_ty);
         }
-        if let Some(root) = body.root
+        if let Some(&init) = f.l.hir.lazy_lets.get(&id) {
+            f.lazy_getter(init);
+        } else if let Some(root) = body.root
             && is_intrinsic(body, root)
         {
             match def.kind {
@@ -1058,6 +1062,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 FuncKind::Free if def.name == "runCaught" => f.run_caught_intrinsic(),
                 FuncKind::Free if def.name == "raise" => f.raise_intrinsic(),
                 FuncKind::Free if def.name == "readLine" => f.read_line_intrinsic(),
+                FuncKind::Free if matches!(def.name.as_str(), "__argAt" | "__printError") => {
+                    f.string_intrinsic(&def.name)
+                }
                 FuncKind::Free if let Some(rt) = unwind::runtime_intrinsic(&def.name) => f.call_intrinsic(rt),
                 FuncKind::Method { adt, .. } if f.l.hir.eq_methods.get(&adt).is_some_and(|m| m.0 == id) => {
                     f.class_eq_intrinsic()
@@ -1420,6 +1427,13 @@ impl<'l, 'a> FnLower<'l, 'a> {
             ExprKind::ToDyn(x) => self.box_dyn(*x, ty),
             // The same reference: a subclass keeps its superclass's layout.
             ExprKind::Upcast(x) => self.expr(*x),
+            ExprKind::TypeTest { value, target, negated } => self.lower_type_test(*value, *target, *negated),
+            ExprKind::Downcast(x) => {
+                let (from, v) = (self.ty(*x), self.expr(*x));
+                self.downcast(v, from, ty)
+            }
+            ExprKind::Cast { value, target, optional } => self.cast(e, *value, *target, *optional),
+            ExprKind::Matches { value, pat } => self.matches(*value, *pat),
             ExprKind::Lambda { captures, .. } => self.make_closure(e, captures, ty),
             ExprKind::Async(f) => self.start_task(*f, ty),
             ExprKind::Await(t) => self.await_task(*t, ty),
@@ -2386,6 +2400,16 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let inner = self.l.tys.inner(ty).unwrap();
                 let p = self.payload_place(place, ty);
                 self.match_pat(*sub, p, inner, fail);
+            }
+            hir::PatKind::Type { target, bind } => {
+                let test = self.type_test(value(place), ty, *target);
+                self.guard_or(test, fail);
+                if let Some(l) = bind
+                    && let Some(p) = self.var_place(*l)
+                {
+                    let d = self.downcast(value(place), ty, *target);
+                    self.store(p, d);
+                }
             }
             hir::PatKind::Or(alts) => {
                 let ok = self.new_block();

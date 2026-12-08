@@ -1,0 +1,22 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Lazy and variadic parameters (chapter 3.4): the rules.
+
+fun a(xs: Int..., y: Int) {}
+fun b(x: lazy Int = 3) {}
+fun c(xs: Int... = [1]) {}
+fun d(xs: Int...) {}
+fun e(x: Int) {}
+fun f(x: lazy Int) {}
+fun g(xs: inout Int...) {}
+
+fun main() {
+    d(1, "two")
+    d(...[1], ...["x"])
+    e(...[1])
+    d(xs = ...[1])
+    d(1, xs = [2])
+    f("s")
+    d(&1)
+}

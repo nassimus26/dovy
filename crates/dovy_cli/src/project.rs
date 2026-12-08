@@ -20,6 +20,9 @@ pub struct File {
     /// Written by `dovy`, like the bindings of `import c`: its warnings are
     /// not shown.
     pub generated: bool,
+    /// A file outside any project, which may be a script (chapter 18.7):
+    /// without `fun main`, its statements at the top are the program.
+    pub script: bool,
 }
 
 #[derive(Clone)]
@@ -43,6 +46,12 @@ pub struct Unit {
     /// A C library, `[lib] type = "c"` (chapter 15.2): built from
     /// `src/lib.dovy`, with no `fun main`.
     pub library: bool,
+}
+
+impl File {
+    pub fn parse(&self) -> dovy_syntax::Parse {
+        if self.script { dovy_syntax::parse_snippet(&self.text) } else { dovy_syntax::parse(&self.text) }
+    }
 }
 
 /// How dependencies are resolved for this command.
@@ -174,6 +183,8 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
                 text,
                 package: String::new(),
                 generated: false,
+                // Its statements at the top, if any, make it a script.
+                script: true,
             }],
             file_scope: Vec::new(),
             scopes: Vec::new(),
@@ -291,7 +302,7 @@ pub fn sources_in(src: &Path, prefix: &str, tests: bool) -> Result<Vec<File>, St
     let mut files = Vec::new();
     for (package, p) in found {
         let text = std::fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
-        files.push(File { display: display(&p), path: absolute(&p), text, package, generated: false });
+        files.push(File { display: display(&p), path: absolute(&p), text, package, generated: false, script: false });
     }
     Ok(files)
 }

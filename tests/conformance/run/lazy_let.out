@@ -1,0 +1,13 @@
+start
+loading config
+config #1
+config #1
+18
+[a, b, config #1]
+config #1
+2
+computing
+first: division by zero
+again: division by zero
+computed once
+840

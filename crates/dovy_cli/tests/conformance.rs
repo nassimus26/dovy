@@ -75,13 +75,20 @@ fn programs_run_as_specified() {
     for program in programs(&dir) {
         let name = program.file_name().unwrap().to_str().unwrap();
         let input = std::fs::read(program.with_extension("in")).ok();
-        let out = dovy_with_input(&dir, &["run", name], input.clone(), None);
+        // `name.args`: the program's command line, one argument a line.
+        let extra = std::fs::read_to_string(program.with_extension("args")).unwrap_or_default();
+        let mut args = vec!["run", name];
+        if !extra.is_empty() {
+            args.push("--");
+            args.extend(extra.lines());
+        }
+        let out = dovy_with_input(&dir, &args, input.clone(), None);
         let fail_file = program.with_extension("fail");
         // On a single carrier too: fibers that never park must still let
         // the others run, through preemption (chapter 11.1). In this loop,
         // since `dovy run` builds every program at the same place.
         if !bless() {
-            let one = dovy_with_input(&dir, &["run", name], input, Some("1"));
+            let one = dovy_with_input(&dir, &args, input, Some("1"));
             if one.status.code() != out.status.code() || one.stdout != out.stdout {
                 failures.push(format!(
                     "{name}: on one carrier, exited with {:?} and printed\n{}{}",
@@ -92,6 +99,18 @@ fn programs_run_as_specified() {
             }
         }
         let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+        // `name.status`: the exit status `main` gives, with what it wrote
+        // on the standard error in `name.stderr`.
+        if let Ok(status) = std::fs::read_to_string(program.with_extension("status")) {
+            let want: i32 = status.trim().parse().expect("a `.status` file holds a number");
+            if out.status.code() != Some(want) {
+                failures.push(format!("{name}: expected status {want}, got {:?}\n{stderr}", out.status.code()));
+                continue;
+            }
+            failures.extend(expect(&program.with_extension("stderr"), &stderr));
+            failures.extend(expect(&program.with_extension("out"), &stdout));
+            continue;
+        }
         if fail_file.exists() || (bless() && out.status.code() == Some(70)) {
             if out.status.code() != Some(70) {
                 failures.push(format!("{name}: expected a failure (status 70), got {:?}\n{stderr}", out.status.code()));

@@ -1,0 +1,8 @@
+error: `main` takes no parameters, or one: the command-line arguments
+ --> main.dovy:6:5
+  |
+6 | fun main(n: Int): String = "x"
+  |     ^^^^
+  |
+help: write `fun main(args: List<String>)`
+error: could not compile `main`: 1 error

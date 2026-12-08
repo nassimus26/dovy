@@ -1,0 +1,1 @@
+failure: `a` is read while its `lazy let` is computed: its initializer depends on itself

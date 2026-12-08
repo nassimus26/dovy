@@ -356,9 +356,23 @@ impl Lower<'_> {
         let close = self.close_fn(ty);
         let cyclic = self.is_class(ty) && self.may_cycle(ty);
         let methods = self.method_table(ty);
-        let info = (drop.is_some() || trace.is_some() || cyclic || close.is_some() || !methods.is_empty()).then(|| {
+        // A class in a hierarchy always has type information, which type
+        // tests walk up (chapter 2.16).
+        let line = self.tys.adt_of(ty).map(|(a, x)| (a, x.to_vec())).filter(|(a, _)| {
+            let def = self.hir.adt(*a);
+            def.kind == AdtKind::Class && (def.open || def.parent.is_some())
+        });
+        let parent = line.as_ref().and_then(|(a, args)| {
+            let def = self.hir.adt(*a);
+            let p = def.parent?;
+            let s: Vec<(hir::ParamId, Ty)> = def.generics.iter().copied().zip(args.iter().copied()).collect();
+            Some(self.tys.subst(p, &s))
+        });
+        let parent = parent.and_then(|p| self.type_info(p));
+        let needed = drop.is_some() || trace.is_some() || cyclic || close.is_some() || !methods.is_empty();
+        let info = (needed || line.is_some()).then(|| {
             let name = self.show(ty);
-            self.program.type_infos.push(TypeInfo { name, drop, trace, cyclic, close, methods });
+            self.program.type_infos.push(TypeInfo { name, drop, trace, cyclic, close, methods, parent });
             TypeInfoId(self.program.type_infos.len() as u32 - 1)
         });
         self.infos.insert(ty, info);
@@ -855,6 +869,7 @@ impl Lower<'_> {
                 cyclic,
                 close: None,
                 methods: Vec::new(),
+                parent: None,
             });
             TypeInfoId(self.program.type_infos.len() as u32 - 1)
         });

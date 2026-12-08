@@ -95,7 +95,7 @@ impl Lower<'_> {
 
 impl<'l, 'a> FnLower<'l, 'a> {
     /// A new heap block holding these slots, with a count of one.
-    fn alloc_env(&mut self, slots: &[Slot]) -> (Place, Vec<Option<(u32, MTy)>>) {
+    pub(super) fn alloc_env(&mut self, slots: &[Slot]) -> (Place, Vec<Option<(u32, MTy)>>) {
         let (offsets, size, align) = self.l.env_layout(slots);
         let size = self.int(size as i64, MTy::Ptr);
         let align = self.int(align as i64, MTy::Ptr);

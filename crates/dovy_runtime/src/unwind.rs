@@ -53,7 +53,7 @@ unsafe extern "C" fn drop_failure(h: *mut Header) {
     }
 }
 
-static FAILURE_INFO: TypeInfo = TypeInfo { drop: Some(drop_failure), trace: None, flags: 0, close: None };
+static FAILURE_INFO: TypeInfo = TypeInfo { drop: Some(drop_failure), trace: None, flags: 0, close: None, parent: core::ptr::null() };
 
 /// A growable buffer outside the counted heap.
 struct Buf {

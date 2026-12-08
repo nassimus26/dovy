@@ -17,10 +17,10 @@ These estimates are made with the whole specification in view, including the nat
 |---|---|---|---|
 | 0. Foundation | 1 month | Specification locked (Draft 0.3, done); repository, continuous integration on macOS, Linux and Windows; lexer and parser for the whole grammar; "hello world" through Cranelift | A native binary produced by `dovy build` prints a line on all three operating systems |
 | 1. Core language | 10 to 14 months | Type checker for the whole language, Cranelift backend, reference counting with its optimizations, fibers and the scheduler, debugger, packages, `dovy test`, formatter, C interop | The conformance suite for chapters 1 to 13 and 25 passes on every native tier-1 target, and a program can be stepped through in an editor |
-| 2. Services | 7 to 10 months | LLVM backend behind the shared backend interface of 21.8, release builds with PGO, and mixed dev builds (dependencies and hot functions through LLVM); portable `Simd`; the benchmark suite and its gates (chapter 27); `io_uring` I/O; standard library for services (chapter 17); built-in conveniences (chapter 24); Python interop; language server | The web service of the tour runs from one binary, starts in under 10 ms, and passes its tests in both build modes, and the scalar, numeric, SIMD and web targets of chapter 27 are met |
+| 2. Services | 7 to 10 months | LLVM backend behind the shared backend interface of 21.8, release builds with PGO, and mixed dev builds (dependencies and hot functions through LLVM); portable `Simd`; the benchmark suite and its gates (chapter 27); `io_uring` I/O; standard library for services (chapter 17); built-in conveniences (chapter 24); Python interop; language server; the IntelliJ platform plugin, for Android Studio and IntelliJ IDEA (18.5) | The web service of the tour runs from one binary, starts in under 10 ms, and passes its tests in both build modes, and the scalar, numeric, SIMD and web targets of chapter 27 are met |
 | 3. Migration demo | 6 to 9 months | `dovy migrate` from Java on a real web service of 20,000 to 50,000 lines, with its framework mapped; the Java bridge (chapter 15), which keeps unmapped Java libraries working in the migrated service | The migrated service passes its original tests, and a benchmark of memory, startup and throughput against the original is published |
-| 4. Usable 0.x | 23 to 31 months | WebAssembly targets (`wasm32-wasi`, `wasm32-web`); package registry; the cluster runtime of chapter 29 (remote tasks, objects and channels, the transfer checks, the cluster manifest and its rolling-upgrade check, simulated clusters in tests); migration from Python; Rust interop; JavaScript interop for `wasm32-web`; the MLIR backend of 21.8, with native tensors, fusion and CPU linear algebra through it; the `gpu` package with `@Kernel` for CUDA and Metal through MLIR and bindings to the vendor libraries; stable APIs; security review of the runtime and of `crypto` | Outside teams ship services on it, the same package builds for every tier-1 target, and a service runs as a cluster that keeps serving when a node is lost |
-| 5. 1.0 | 16 to 22 months | `@Kernel` for Vulkan, WebGPU and ROCm; automatic differentiation and the `ml` package; distributed pipelines, replicated state and training across machines (chapter 29); GPU, training and inference targets met; migration from PHP and Rust; C++ bindings; mobile library targets; complete conformance suite; documentation and a book; long-term-support release | The stability guarantee of chapter 26 begins |
+| 4. Usable 0.x | 25 to 33 months | WebAssembly targets (`wasm32-wasi`, `wasm32-web`); embedded targets and the `embedded` and `freestanding` profiles (23.8); package registry; the cluster runtime of chapter 29 (remote tasks, objects and channels, the transfer checks, the cluster manifest and its rolling-upgrade check, simulated clusters in tests); migration from Python; Rust interop; JavaScript interop for `wasm32-web`; the MLIR backend of 21.8, with native tensors, fusion and CPU linear algebra through it; the `gpu` package with `@Kernel` for CUDA and Metal through MLIR and bindings to the vendor libraries; stable APIs; security review of the runtime and of `crypto` | Outside teams ship services on it, the same package builds for every tier-1 target, and a service runs as a cluster that keeps serving when a node is lost |
+| 5. 1.0 | 16 to 22 months | `@Kernel` for Vulkan, WebGPU and ROCm; automatic differentiation and the `ml` package; distributed pipelines, replicated state and training across machines (chapter 29); GPU, training and inference targets met; migration from PHP and Rust; C++ bindings; mobile library targets, with the Gradle plugin that builds Dovy code into Android apps from Android Studio (18.5); complete conformance suite; documentation and a book; long-term-support release | The stability guarantee of chapter 26 begins |
 
 | Milestone | Estimate |
 |---|---|
@@ -29,9 +29,9 @@ These estimates are made with the whole specification in view, including the nat
 | Public migration demo | about 2 to 3 years |
 | Native tensors and GPU kernels | about 4 to 5.5 years |
 | One program running across many machines | about 4 to 5.5 years |
-| 1.0 | about 5.25 to 7.25 years |
+| 1.0 | about 5.5 to 7.5 years |
 
-For comparison, the languages that reached a stable release in this space each took several years with teams larger than four. The estimate is realistic only because the scope is fixed by this specification and the work is ordered so that each phase ends in something usable.
+For comparison, the languages that reached a stable release in this space each took several years with a full-time team. The estimate is realistic only because the scope is fixed by this specification and the work is ordered so that each phase ends in something usable.
 
 WebAssembly constrains the design from Phase 1: every feature is checked against what WebAssembly can express, even though the target is built in Phase 4. Distribution does the same from now: every feature that moves values between fibers is checked against the transfer rules of [29.3](29-distributed-execution.md#293-what-may-cross-machines), so that it can move them between machines as well.
 
@@ -41,9 +41,9 @@ Two first projects are planned on top of the language: a sharded multi-model dat
 
 Status of `main` on 2026-12-08, read from the compiler's code, its conformance tests and its commits, not from this specification. ✅ done, 🔄 in progress, ⬜ not started.
 
-**How the percentages are weighted.** Each phase counts in proportion to its estimate above, taken at the middle of its range (Phase 0: 1 month, Phase 1: 12, Phase 2: 8.5, Phase 3: 7.5, Phase 4: 27, Phase 5: 19; 75 months in all). Inside a phase, each step carries the weight shown, which is its share of the phase's effort. A step counts only when it is done: work in progress counts as 0 until it is on `main` with its conformance tests passing, so the figures never run ahead of the code.
+**How the percentages are weighted.** Each phase counts in proportion to its estimate above, taken at the middle of its range (Phase 0: 1 month, Phase 1: 12, Phase 2: 8.5, Phase 3: 7.5, Phase 4: 29, Phase 5: 19; 77 months in all). Inside a phase, each step carries the weight shown, which is its share of the phase's effort. A step counts only when it is done: work in progress counts as 0 until it is on `main` with its conformance tests passing, so the figures never run ahead of the code.
 
-**Overall: about 15%** (11.1 of 75 months of estimated work).
+**Overall: about 14%** (11.1 of 77 months of estimated work).
 
 ### Phase 0. Foundation: 100%
 
@@ -66,21 +66,22 @@ Status of `main` on 2026-12-08, read from the compiler's code, its conformance t
 | ✅ | 6. Packages, imports, the manifest, `dovy test`, `dovy fmt` | 10% |
 | ✅ | 7. Annotations, compile-time evaluation and reflection; `@Derive`, `@Data`, `@Builder` | 10% |
 | 🔄 | 8. C interop; `@Foreign` functions, `Ptr<T>`, `c.Str`, C calls on the carrier's stack, `import c`, system libraries, C callbacks, C function pointers, `@Export`, C libraries with their header, calls from C threads, structs by value (`@Layout(C)`), C enums with enum backing values, variadic C functions, and C libraries from Git, archives, vcpkg and Conan are done; C libraries for other targets and on Windows wait for the bundled toolchain | 6% |
-| 🔄 | 9. The rest of the core language (lambdas, closures, extensions, inheritance and the others listed below), with the MIR verifier, the lock proofs of 11.6, preemption and work stealing; lambdas, closures, function types, the List operations taking lambdas, tuples with destructuring, and class inheritance are done | 10% |
+| 🔄 | 9. The rest of the core language, with the checks of the 2026-12-07 design audit. Done: the MIR verifier, the lock proofs of 11.6, guaranteed preemption and work stealing; lambdas, closures, function types and the List operations taking lambdas; extensions; tuples with destructuring; class inheritance; `inout`; lazy and variadic parameters; `main` with arguments and a result; `lazy let`; `some` types; type tests and casts; range patterns with open ends and constants. Left: `dyn` (in progress), list patterns, the query graph of 21.3 | 10% |
 
 ### Phase 2. Services: 0%
 
 | | Step | Weight |
 |---|---|---|
-| ⬜ | 1. LLVM backend behind the shared backend interface; release builds; mixed dev builds; differential testing; PGO and `--explain` | 20% |
+| ⬜ | 1. LLVM backend behind the shared backend interface; release builds, with the runtime split into components linked only when used and `--size-report` (23.7); mixed dev builds; differential testing; PGO and `--explain` | 20% |
 | ⬜ | 2. `Simd<T, N>`, with `f16` and `bf16` lanes and the half-precision types, and the benchmark suite with its gates; the first published comparison, one application written in Python, Rust and Dovy | 10% |
 | ⬜ | 3. Native standard library core: Unicode, regex, numbers, date and time, I/O, networking; durable files, views of bytes, `SeqLock` and memory budgets (17.10) | 15% |
 | ⬜ | 4. TLS; HTTP/1.1, HTTP/2, then HTTP/3 | 12% |
-| ⬜ | 5. Data formats, validation, configuration, dependency injection | 10% |
+| ⬜ | 5. Data formats, validation, configuration, dependency injection | 8% |
 | ⬜ | 6. Controllers, typed clients, checked SQL, migrations, repositories | 12% |
 | ⬜ | 7. Caching, scheduling, resilience, observability, events | 6% |
 | ⬜ | 8. Python interop | 8% |
-| ⬜ | 9. Language server | 7% |
+| ⬜ | 9. Language server | 6% |
+| ⬜ | 10. The IntelliJ platform plugin for Android Studio and IntelliJ IDEA: highlighting, the language server, build, run, test and debug configurations (18.5) | 3% |
 
 ### Phase 3. Migration demo: 0%
 
@@ -94,14 +95,15 @@ Status of `main` on 2026-12-08, read from the compiler's code, its conformance t
 
 | | Item | Weight |
 |---|---|---|
-| ⬜ | WebAssembly targets (`wasm32-wasi`, `wasm32-web`) | 13% |
-| ⬜ | The MLIR backend (the `dovy.tensor` and `dovy.kernel` dialects, the toolchain component); native tensors with fusion (horizontal fusion included), ragged tensors and CPU linear algebra through it | 17% |
-| ⬜ | The `gpu` package: `@Kernel` for CUDA and Metal through MLIR, vendor library bindings | 17% |
-| ⬜ | Migration from Python | 17% |
-| ⬜ | Rust and Java interop | 9% |
+| ⬜ | WebAssembly targets (`wasm32-wasi`, `wasm32-web`) | 12% |
+| ⬜ | The MLIR backend (the `dovy.tensor` and `dovy.kernel` dialects, the toolchain component); native tensors with fusion (horizontal fusion included), ragged tensors and CPU linear algebra through it | 16% |
+| ⬜ | The `gpu` package: `@Kernel` for CUDA and Metal through MLIR, vendor library bindings | 16% |
+| ⬜ | Migration from Python | 16% |
+| ⬜ | Rust interop, and JavaScript interop for `wasm32-web` | 8% |
 | ⬜ | Package registry | 4% |
-| ⬜ | Stable APIs; security review of the runtime and of `crypto` | 10% |
-| ⬜ | The cluster runtime: membership, transport, remote tasks, `Remote<T>` and channels across machines, the transfer checks, the cluster manifest and `dovy cluster check`, custom placement, simulated clusters and disks in tests (29.2 to 29.8, 29.11, 19.9) | 13% |
+| ⬜ | Stable APIs; security review of the runtime and of `crypto` | 9% |
+| ⬜ | The cluster runtime: membership, transport, remote tasks, `Remote<T>` and channels across machines, the transfer checks, the cluster manifest and `dovy cluster check`, custom placement, simulated clusters and disks in tests (29.2 to 29.8, 29.11, 19.9) | 12% |
+| ⬜ | Embedded: the `embedded` and `freestanding` profiles, the Cortex-M and RISC-V targets, `@Interrupt`, `Volatile<T>`, `@NoAlloc`, `dovy bind svd`, flashing, on-board and emulated tests (23.8) | 7% |
 
 ### Phase 5. 1.0: 0%
 
@@ -110,7 +112,7 @@ Status of `main` on 2026-12-08, read from the compiler's code, its conformance t
 | ⬜ | `@Kernel` for Vulkan, WebGPU and ROCm | 13% |
 | ⬜ | Automatic differentiation with reusable pullbacks and `jacobian`, and the `ml` package; GPU, training and inference targets met | 22% |
 | ⬜ | Migration from PHP and from Rust | 22% |
-| ⬜ | C++ bindings and mobile library targets | 9% |
+| ⬜ | C++ bindings and mobile library targets, with the Android Gradle plugin (18.5) | 9% |
 | ⬜ | Complete conformance suite | 9% |
 | ⬜ | Documentation, a book, and the long-term-support release | 13% |
 | ⬜ | Distributed pipelines, replicated state and leases with consensus at database scale, sharded tensors and training across machines, and the cluster performance targets (29.9, 29.10, 29.13) | 12% |
@@ -140,6 +142,7 @@ Each step ends with conformance tests that run in both build modes once the seco
 7. Caching, scheduling, resilience, observability, events.
 8. Python interop.
 9. Language server.
+10. The IntelliJ platform plugin (18.5), so Android Studio and IntelliJ IDEA build, run, test and debug Dovy through `dovy lsp`, `dovy dap` and the CLI. It is a client of step 9 and adds weeks, not months, so the phase estimate is unchanged.
 
 ## Main risks
 
