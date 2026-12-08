@@ -100,11 +100,17 @@ unsafe {
 
 These apply to value types and are needed for C interop and for some numeric code.
 
+- A `@Layout(C)` value crosses to C by value (15.2): every field must have a C layout itself (numbers, `Bool`, `Char`, pointers, other `@Layout(C)` values), and it has no type parameters. A `@Layout(Packed)` value does not cross by value, since C compilers disagree on how packed structs are passed.
+- `@Layout(C)` on an enum requires an integer backing type and variants without fields (2.6). The enum is stored as that integer, its variants' backing values, and crosses to C as a C enum or integer of that type. A value from C that is no variant's is undefined behaviour (25.7); a binding that may receive other values takes the integer and calls `fromRaw`.
+- `@Align(n)` takes a power of two up to 4096; it raises the alignment, and the size rounds up to it. Like C's `aligned` attribute, it does not change how C passes the value.
+- Status: all three are implemented.
+
 ## 10.10 Allocation
 
 - The runtime uses per-thread free lists with size classes; freeing on the allocating thread takes no lock.
 - `List.withCapacity(n)` and `StringBuilder(capacity = n)` reserve storage in advance.
 - `Arena` in the standard library allocates many objects that are freed together, for parsers and request handlers that build large temporary graphs. Objects in an arena are not counted, so building and dropping the graph costs no count updates. Safety comes from scope: an arena is bound with `use`, and the compiler checks that a reference to an object in the arena is never stored outside the arena's objects and the locals of its block, returned from that block, captured by a closure that outlives it, or sent to another fiber, as it checks a `Task` (11.3). A result that must outlive the arena is copied out with `arena.export(x)`, which copies the graph reachable from `x` into ordinary counted objects.
+- `memory.Budget` bounds the memory of one part of a program, such as a cache or a query: buffers and arenas created with `budget = b` are charged to it, and an allocation past its limit returns an error instead of growing the process. Budgets nest and report their use as metrics ([17.10](17-standard-library.md#1710-files-bytes-and-memory-for-systems-software)).
 
 ## 10.11 Why safe code is memory safe without a borrow checker
 

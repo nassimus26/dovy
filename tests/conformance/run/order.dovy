@@ -1,0 +1,40 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+@Derive(Ord)
+value Version(major: Int, minor: Int, label: String?)
+
+@Derive(Ord, Show)
+enum Priority {
+    Low
+    Mid(weight: Int)
+    High
+}
+
+@Derive(Default)
+value Settings(name: String, retries: Int = 3, verbose: Bool, tags: List<String>, limit: f64?)
+
+@Derive(Default, Ord)
+class Counter(pub var n: Int)
+
+fun maxOf<T: Ord>(a: T, b: T): T = if a < b { b } else { a }
+
+fun main() {
+    let a = Version(1, 2, null)
+    let b = Version(1, 10, "rc")
+    print(a < b)
+    print(b <= a)
+    print(Version(1, 2, "a") > Version(1, 2, null))
+    print(a.compare(a))
+    print(Priority.Low < Priority.High)
+    print(Priority.Mid(5) < Priority.Mid(7))
+    print(Priority.High > Priority.Mid(100))
+    print(maxOf(3, 9))
+    print(maxOf("pear", "apple"))
+    print(maxOf(a, b))
+    print(Settings.default())
+    print(Counter.default().n)
+    print(Counter(2) < Counter(3))
+    print(5.compare(3))
+    print(comptime { Version(2, 0, null) > Version(1, 9, null) })
+}

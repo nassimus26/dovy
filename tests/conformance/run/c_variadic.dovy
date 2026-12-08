@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Variadic C functions (chapter 15.2): `args: c.Arg...` stands for C's
+// `...`. Each variable argument is passed with C's promotions: narrower
+// integers, `Bool` and `@Layout(C)` enums as `int`, `f32` as `double`.
+
+import c "stdio.h"
+import c "stdlib.h"
+
+@Layout(C)
+enum Level: u8 {
+    Low = 3
+    High = 250
+}
+
+@Foreign("snprintf")
+unsafe fun format(buffer: Ptr<u8>?, size: c.Size, format: c.Str, args: c.Arg...): c.Int
+
+fun formatted(text: String, a: i32, b: Int, f: f32, d: f64, level: Level, flag: Bool): String = unsafe {
+    // A call with type arguments whose receiver holds calls too.
+    let buffer = (stdlib.calloc(128, 1) ?? return "").cast<u8>()
+    // More than eight of each kind, so some go on the stack.
+    format(buffer, 128, "%s %d %lld %.2f %.3f %d %d | %d %d %d %d %d %d %d %d %.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f".toC(),
+        text.toC(), a, b, f, d, level, flag,
+        i8(-1), u16(65535), i32(3), i32(4), i32(5), i32(6), i32(7), i32(8),
+        1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.5)
+    let s = String.fromC(buffer)
+    stdlib.free(buffer.cast<Unit>())
+    return s
+}
+
+fun main() {
+    print(formatted("hi", -7, 1234567890123, 1.5, 2.25, Level.High, true))
+    // From `import c`, which binds `...` the same way.
+    unsafe {
+        let n = stdio.snprintf(null, 0, "%d-%s".toC(), i32(42), "xyz".toC())
+        print(n)
+        stdio.printf("from C: %d %s\n".toC(), i32(7), "ok".toC())
+        stdio.fflush(null)
+    }
+    print("after")
+}

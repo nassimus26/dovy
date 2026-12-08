@@ -5,7 +5,7 @@
 
 use super::*;
 
-pub(crate) const TYPE_FIRST: TokenSet = TokenSet::new(&[IDENT, L_PAREN, SELF_TYPE_KW]);
+pub(crate) const TYPE_FIRST: TokenSet = TokenSet::new(&[IDENT, L_PAREN, SELF_TYPE_KW, AT]);
 
 pub(crate) fn type_(p: &mut Parser<'_>) {
     if p.nest().is_err() {
@@ -32,6 +32,21 @@ fn type_inner(p: &mut Parser<'_>) {
 fn type_atom(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     let m = p.start();
     let kind = match p.current() {
+        // `@Convention(C) (A) -> R`: an annotated function type (13.1).
+        AT => {
+            items::annotation(p);
+            if !p.at(L_PAREN) {
+                p.error("expected a function type after the annotation: `(A) -> R`");
+                return Some(m.complete(p, FUN_TYPE));
+            }
+            delimited(p, L_PAREN, R_PAREN, "a type", TYPE_FIRST, type_);
+            if p.eat(ARROW) {
+                type_(p);
+            } else {
+                p.error("expected `->` and the result: an annotation applies to a function type");
+            }
+            FUN_TYPE
+        }
         L_PAREN => {
             delimited(p, L_PAREN, R_PAREN, "a type", TYPE_FIRST, type_);
             if p.eat(ARROW) {

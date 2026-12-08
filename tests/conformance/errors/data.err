@@ -1,0 +1,53 @@
+error: `@Key` chooses the fields `==` compares, but `Plain` has no derived `==`
+ --> data.dovy:6:13
+  |
+6 | class Plain(@Key id: Int)
+  |             ^^^^
+  |
+help: add `@Derive(Eq, Hash)` or `@Data` to the class
+error: `copy` takes the fields to change by name
+  --> data.dovy:21:20
+   |
+21 |     let b = a.copy(2)
+   |                    ^
+   |
+help: write `x.copy(id = ...)`
+error: `Account` has no field `nme` to copy
+  --> data.dovy:22:20
+   |
+22 |     let c = a.copy(nme = "b")
+   |                    ^^^
+   |
+help: did you mean `name`?
+error: expected `String`, found `Int`
+  --> data.dovy:23:27
+   |
+23 |     let d = a.copy(name = 3)
+   |                           ^
+   |
+help: make text from it with interpolation: "$x"
+error: `Identity` has no member `copy`
+  --> data.dovy:24:25
+   |
+24 |     let e = Identity(1).copy(id = 2)
+   |                         ^^^^
+error: `x` is given twice
+  --> data.dovy:25:37
+   |
+25 |     let f = Point(1, 2).copy(x = 1, x = 2)
+   |                                     ^^^^^
+error: `copy` makes a new `Email` with its constructor, which is private to it
+  --> data.dovy:26:27
+   |
+26 |     let g = Email.of("x").copy(raw = "y")
+   |                           ^^^^
+   |
+help: use one of its static functions
+error: `==` on a class compares contents, and `Identity` does not implement `Eq`
+  --> data.dovy:27:11
+   |
+27 |     print(Identity(1) == Identity(1))
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: compare identity with `===`, or compare contents with `@Data` or `@Derive(Eq, Hash)` on the class
+error: could not compile `data`: 8 errors

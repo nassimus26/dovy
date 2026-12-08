@@ -1,0 +1,26 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What `@Derive(Ord)`, `@Derive(Default)` and `@Builder` refuse (chapter 4.8).
+
+class Opaque(id: Int)
+
+@Derive(Ord)
+value Wrapped(inner: Opaque)
+
+@Derive(Default)
+enum Light { Red, Green }
+
+@Derive(Default)
+value Holder(item: Opaque)
+
+@Derive(Ord, Ord)
+value Twice(n: Int)
+
+@Builder
+value Request(url: String)
+
+fun main() {
+    let r = Request.builder().build()
+    let x: Int = r
+}

@@ -25,6 +25,17 @@ pub trait Closeable {
 pub value List<T>() {
     pub get count: Int = intrinsic()
 
+    // `[1, 2, 3]`.
+    pub fun show(): String {
+        var out = "["
+        var i = 0
+        while i < count {
+            out = if i == 0 { "$out${get(i)}" } else { "$out, ${get(i)}" }
+            i += 1
+        }
+        return "$out]"
+    }
+
     pub get isEmpty: Bool = count == 0
 
     pub get first: T? = if count == 0 { null } else { get(0) }
@@ -235,6 +246,26 @@ pub value List<T>() {
         return out
     }
 
+    // Each element with its position: `for (i, x) in xs.indexed()`.
+    pub fun indexed(): List<(Int, T)> {
+        var out: List<(Int, T)> = []
+        for i in 0..<count {
+            out.add((i, get(i)))
+        }
+        return out
+    }
+
+    // Pairs of the elements at the same position, as long as the shorter.
+    pub fun zip<U>(other: List<U>): List<(T, U)> {
+        var out: List<(T, U)> = []
+        var i = 0
+        while i < count and i < other.count {
+            out.add((get(i), other[i]))
+            i += 1
+        }
+        return out
+    }
+
     pub fun reversed(): List<T> {
         var out: List<T> = []
         var i = count - 1
@@ -249,6 +280,22 @@ pub value List<T>() {
 // `==` and `!=` (chapter 2.14). Values, enums, strings, the other built-in
 // types and collections of them have it generated, comparing contents.
 pub trait Eq {
+}
+
+// Text for interpolation and `print` (chapter 2.14). Generated for every
+// type: values and enums show their contents, `Point(x=1, y=2)`; classes
+// their name and identity, or their contents with `@Data` or
+// `@Derive(Show)`. Writing `show()` replaces the generated one.
+pub trait Show {
+    fun show(): String = intrinsic()
+}
+
+// An order (chapter 2.14): `<`, `<=`, `>` and `>=`. `a.compare(b)` is
+// negative when `a` comes first, zero when neither does, and positive
+// otherwise. Numbers, characters and text have it; a type gets it with
+// `@Derive(Ord)`, or by implementing `compare`.
+pub trait Ord {
+    fun compare(other: Self): Int = intrinsic()
 }
 
 // A hash consistent with `==`: equal values have equal hashes. Generated
@@ -274,6 +321,25 @@ pub value Map<K: Hash, V>(
     pub get count: Int = live
 
     pub get isEmpty: Bool = live == 0
+
+    // `[a: 1, b: 2]`, in insertion order; `[:]` when empty.
+    pub fun show(): String {
+        if live == 0 {
+            return "[:]"
+        }
+        var out = "["
+        var first = true
+        var i = 0
+        while i < entryKeys.count {
+            if entryLive[i] {
+                let entry = "${entryKeys[i]}: ${entryValues[i]}"
+                out = if first { "$out$entry" } else { "$out, $entry" }
+                first = false
+            }
+            i += 1
+        }
+        return "$out]"
+    }
 
     // `map[key]`: the value for `key`, or null.
     pub fun get(key: K): V? {
@@ -365,6 +431,18 @@ pub value Map<K: Hash, V>(
         return out
     }
 
+    // The entries as `(key, value)`, in insertion order. `for (k, v) in
+    // map` goes over them.
+    pub get entries: List<(K, V)> {
+        var out: List<(K, V)> = []
+        for i in 0..<entryKeys.count {
+            if entryLive[i] {
+                out.add((entryKeys[i], entryValues[i]))
+            }
+        }
+        return out
+    }
+
     // The position of the entry for `key`, or -1.
     fun find(key: K): Int {
         if slots.count == 0 {
@@ -426,6 +504,9 @@ pub value Set<T: Hash>(map: Map<T, Bool> = Map()) {
 
     pub get isEmpty: Bool = map.isEmpty
 
+    // `[1, 2, 3]`, in insertion order.
+    pub fun show(): String = elements.show()
+
     pub fun contains(element: T): Bool = map.containsKey(element)
 
     // Adds `element`; false when it was already there.
@@ -453,6 +534,35 @@ pub value Set<T: Hash>(map: Map<T, Bool> = Map()) {
 // at its end.
 pub class Task<T>()
 
+// Tuples (chapter 2.7): `(A, B)` is `Tuple2<A, B>`, and `t.0` its first
+// element. The compiler names them; programs write the tuple syntax.
+value Tuple2<A, B>(pub item0: A, pub item1: B) {
+    pub fun show(): String = "(${item0}, ${item1})"
+}
+
+value Tuple3<A, B, C>(pub item0: A, pub item1: B, pub item2: C) {
+    pub fun show(): String = "(${item0}, ${item1}, ${item2})"
+}
+
+value Tuple4<A, B, C, D>(pub item0: A, pub item1: B, pub item2: C, pub item3: D) {
+    pub fun show(): String = "(${item0}, ${item1}, ${item2}, ${item3})"
+}
+
+value Tuple5<A, B, C, D, E>(pub item0: A, pub item1: B, pub item2: C, pub item3: D, pub item4: E) {
+    pub fun show(): String = "(${item0}, ${item1}, ${item2}, ${item3}, ${item4})"
+}
+
+value Tuple6<A, B, C, D, E, F>(pub item0: A, pub item1: B, pub item2: C, pub item3: D, pub item4: E, pub item5: F) {
+    pub fun show(): String = "(${item0}, ${item1}, ${item2}, ${item3}, ${item4}, ${item5})"
+}
+
+value Tuple7<A, B, C, D, E, F, G>(pub item0: A, pub item1: B, pub item2: C, pub item3: D, pub item4: E, pub item5: F, pub item6: G) {
+    pub fun show(): String = "(${item0}, ${item1}, ${item2}, ${item3}, ${item4}, ${item5}, ${item6})"
+}
+
+value Tuple8<A, B, C, D, E, F, G, H>(pub item0: A, pub item1: B, pub item2: C, pub item3: D, pub item4: E, pub item5: F, pub item6: G, pub item7: H) {
+    pub fun show(): String = "(${item0}, ${item1}, ${item2}, ${item3}, ${item4}, ${item5}, ${item6}, ${item7})"
+}
 // An exact length of time (chapter 17.6), written `250ms`, `5s`, `2min`.
 pub value Duration(pub nanos: Int)
 
@@ -657,3 +767,98 @@ pub fun T.also<T>(block: (T) -> Unit): T {
 // Runs `block` on the receiver and gives its result:
 // `user?.run { it.name } ?? "guest"`.
 pub fun T.run<T, R>(block: (T) -> R): R = block(self)
+
+// Built-in annotations (chapter 13.2). The compiler gives them their
+// meaning; the others of chapter 13.2 arrive with the features they
+// belong to.
+
+// Warn at every use of the declaration.
+pub annotation Deprecated(message: String = "")
+
+// Make an ignored result an error.
+pub annotation MustUse on Function, Type
+
+// Give a class equality, hashing, `show()` and `copy` by the contents of
+// its header fields, as a value has (chapter 4.8).
+pub annotation Data on Type
+
+// Generate a builder: `T.builder()`, one method per header field, then
+// `build()` (chapter 4.8).
+pub annotation Builder on Type
+
+// What `build()` of a generated builder reports.
+pub enum BuildError : Error {
+    MissingField(name: String)
+
+    pub get message: String = match self {
+        MissingField(name) -> "the field `$name` was never set"
+    }
+}
+
+// What kind of type `T` is, in a function that reflects on it:
+// `T.kind` (chapter 13.5).
+pub enum TypeKind { Value, Class, Enum, Trait, Primitive, Tuple, Function, Nullable }
+
+// The address of C memory holding a `T`, not counted (chapters 10.8 and
+// 15.2). Only `unsafe` code reads or writes through it, or moves it.
+pub(read) value Ptr<T>() {
+    // Read the `T` at the address.
+    pub unsafe fun read(): T = intrinsic()
+    // Write a `T` at the address.
+    pub unsafe fun write(value: T): Unit = intrinsic()
+    // The address `count` elements of `T` further on.
+    pub unsafe fun offset(count: Int): Ptr<T> = intrinsic()
+    // The same address, read as holding a `U`.
+    pub unsafe fun cast<U>(): Ptr<U> = intrinsic()
+    pub get address: Int = intrinsic()
+    pub fun show(): String = "Ptr(0x${__hex(address)})"
+}
+
+// A C function pointer, written `@Convention(C) (A) -> R` (chapter 15.2):
+// the address of a top-level Dovy function C may call, or of a C function.
+pub(read) value CFunction<F>() {
+    pub get address: Int = intrinsic()
+    pub fun show(): String = "CFunction(0x${__hex(address)})"
+}
+
+// `c.Str`: a C string, `const char*`, owned by C or made by `toC()`.
+pub(read) value CStr() {
+    pub get address: Int = intrinsic()
+    // The bytes of the text, which end at a zero byte.
+    pub unsafe fun bytes(): Ptr<u8> = intrinsic()
+    pub fun show(): String = "c.Str(0x${__hex(address)})"
+}
+
+// Name a C function the binding calls; `import c` writes these
+// (chapter 15.2). The symbol is the function's name unless given.
+pub annotation Foreign(symbol: String = "") on Function
+
+// Let C call a top-level function by its symbol: the name given, or the
+// function's package path and name joined by `_` (chapters 15.2 and 25.8).
+pub annotation Export(name: String = "") on Function
+
+// The C strings `toC()` makes in an `unsafe` block, freed when it ends.
+class CScratch(mark: Int) : Closeable {
+    pub fun close(): Unit = __cRelease(mark)
+}
+
+fun __cMark(): Int = intrinsic()
+fun __cRelease(mark: Int): Unit = intrinsic()
+fun __hex(n: Int): String = intrinsic()
+
+// Leave the field out of the generated `show()`.
+pub annotation Hidden on Field
+
+// The only fields used by derived `Eq` and `Hash`.
+pub annotation Key on Field
+
+// Guide inlining; mark as rarely called.
+pub annotation Inline on Function
+pub annotation NoInline on Function
+pub annotation Cold on Function
+
+// Silence a lint inside the declaration, such as "deprecation".
+pub annotation Suppress(lint: String)
+
+// A method that may park holding its object's lock (chapter 11.6).
+pub annotation ParksLocked on Function

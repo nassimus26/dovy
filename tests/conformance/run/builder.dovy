@@ -1,0 +1,29 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+enum Method { Get, Post }
+
+@Builder
+pub value HttpRequest(
+    url: String,
+    method: Method = Method.Get,
+    headers: Map<String, String> = [:],
+    note: String?,
+)
+
+@Builder
+class Box<T>(pub item: T, pub count: Int = 1)
+
+fun main() {
+    let b = HttpRequest.builder().url("https://example.com/api")
+    let r = b.note(null).build()
+    print(r)
+    let missing = HttpRequest.builder().url("x").build()
+    print(missing)
+    print(HttpRequest.builder().note("n").build())
+    let bb: BoxBuilder<Int> = Box.builder()
+    match bb.item(5).build() {
+        Ok(x) -> print(x.count)
+        Err(e) -> print(e)
+    }
+}

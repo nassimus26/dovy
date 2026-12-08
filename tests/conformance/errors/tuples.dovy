@@ -1,0 +1,33 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Tuples and destructuring that are refused (chapters 2.7, 3.1 and 7.13).
+
+value Point(pub x: Int, pub y: Int)
+
+class Plain(let a: Int, let b: Int)
+
+fun main() {
+    let pair = (1, "one")
+    let tooFar = pair.2
+    let notTuple = Point(1, 2).0
+    let maybe: (Int, Int)? = null
+    let unsafeRead = maybe.0
+    let one = (1,)
+    let nine = (1, 2, 3, 4, 5, 6, 7, 8, 9)
+    let wrong: (Int, String) = ("one", 1)
+    let (a, b, c) = pair
+    let (x, 0) = (1, 2)
+    let (p, q) = Plain(1, 2)
+    let (n, n) = (1, 2)
+    var k = 0
+    (k, pair) = (1, (2, "two"))
+    (k, _) += (1, 2)
+    for (i, j) in 0..3 {
+        print(i)
+    }
+    let s = match pair {
+        (1, s, t) -> s
+        else -> ""
+    }
+}

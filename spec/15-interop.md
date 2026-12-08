@@ -20,10 +20,20 @@ Bindings to C, C++, Python and Rust are a **Locked** requirement. The designs be
 ```kotlin dovy
 import c "sqlite3.h" as sqlite
 
-fun version(): String = unsafe { String.fromC(sqlite.sqlite3_libversion()) }
+fun version(): String = unsafe {
+    let v = sqlite.sqlite3_libversion() ?? return "unknown"
+    String.fromC(v)
+}
 ```
 
-`import c` parses the header with libclang during the build and exposes its functions, structs, enums, constants and simple macros. The library to link is named in `dovy.toml`.
+`import c` parses the header with clang during the build and exposes its functions, structs, enums, constants and simple macros. The library to link is named in `dovy.toml`.
+
+- **What it binds.** The import binds the header's name without its extension (`sqlite3`, `stat` for `"sys/stat.h"`), or the name after `as`. Through it come the header's functions, as `@Foreign` functions; each named enum (by its tag or the typedef that names it), as a `@Layout(C)` enum backed by the enum's C integer type, whose variants are the C constants (a constant that repeats an earlier value stays only a `const`); its enum constants and its macros that are a plain number or string, as `const` with their C type; and each struct that a binding uses: a `@Layout(C)` value with its fields when every field crosses, otherwise an opaque value used through `Ptr<T>` (unions, packed or aligned structs, bit fields, arrays). Names starting with `__` are the C library's own and are left out.
+- **Pointers may be null.** A pointer parameter or result is `Ptr<T>?` or `c.Str?` unless the header says it is never null (`_Nonnull`, `returns_nonnull`). Passing a non-null pointer is always fine; a result is checked, as in the example above.
+- **Variadic functions.** C's `...` is a last parameter `args: c.Arg...`, in a binding and in a `@Foreign` declaration: `@Foreign unsafe fun printf(format: c.Str, args: c.Arg...): c.Int`. A call passes any number of numbers, `Bool`s, pointers, `c.Str`s and `@Layout(C)` enums after the declared parameters, each with C's promotions: integers narrower than `int`, `Bool` and their enums as `int`, `f32` as `double`, and the others as they are, so an `Int` is a `long long` (`%lld`). A `String` must be converted with `toC()`, and a struct is passed through a pointer. The call is made as the platform's C compiler makes it: `al` set on x86-64 System V, every variable argument on the stack on Apple's Arm, and `double`s in integer registers on Windows. Nothing checks the arguments against a format string.
+- **What is not bound yet** is listed at the end of the generated package, with why: function pointers to variadic functions, structs by value whose layout is not plain C's, `long double`, and macros that compute their value. Using one says so: *the C header "math.h" has no `sinl`; the header declares it, but it is not bound yet: `long double` as its result*.
+- **Headers are found** in the directory of the file that imports them, the project's root, the system's include paths, and those of the `[c-dependencies]`. The bindings are written to `target/<profile>/c/` and made again only when the header or a file it includes changes.
+- **Libraries.** A `[c-dependencies]` entry with `system = "name"` is found with pkg-config, which gives its include paths and link flags and checks its `version`; a library pkg-config does not know is linked by its name. When the header or the library is missing, the error names the library and the command from its `install` table for this machine (12.11).
 
 | C | Dovy |
 |---|---|
@@ -34,12 +44,51 @@ fun version(): String = unsafe { String.fromC(sqlite.sqlite3_libversion()) }
 | `struct` | A `value` with `@Layout(C)` |
 | `enum` | An enum with an integer backing value |
 | Function pointer | A function type marked `@Convention(C)` |
+| `...` | A last parameter `args: c.Arg...` |
 | `void*` | `Ptr<Unit>` |
 
 - Calling a C function requires `unsafe`, because the compiler cannot check what C does with memory. A binding package wraps the calls in a safe API once.
-- A top-level Dovy function that captures nothing can be passed as a C callback.
-- `@Export("name")` exposes a Dovy function to C. A project of kind `c` produces a library and its header.
+- A `@Layout(C)` value is passed and returned by value as the platform's C compiler does: on x86-64 Linux and macOS, up to 16 bytes in general or vector registers as its fields say, larger ones on the stack; on Arm, up to four floats of one type in vector registers, other structs up to 16 bytes in general registers, larger ones by a pointer to a copy; on x86-64 Windows, structs of 1, 2, 4 or 8 bytes as an integer and others by a pointer to a copy. Larger results come back through a hidden pointer. This holds both ways: calling C, and C calling `@Export` functions and callbacks.
+- A top-level Dovy function that captures nothing can be passed as a C callback: where a `@Convention(C) (A) -> R` is expected, its name gives its address, if its parameter and result types are exactly `A` and `R`. A `@Foreign` function gives the C function's own address. `import c` binds a C function pointer, or a typedef of one, as such a type, nullable unless the header says otherwise. A value of such a type is called like a function, inside `unsafe`, on the carrier's stack like any C call; a nullable one is checked first.
+- `@Export("name")` exposes a Dovy function to C under that symbol, or under its package path and name joined by `_` (25.8). Its parameters and result cross the C boundary like a `@Foreign` function's. A project with `[lib] type = "c"` in its manifest is a C library (12.5): it is built from `src/lib.dovy`, needs no `fun main`, and `dovy build` writes `lib<name>.a`, a shared library (`lib<name>.so`, `lib<name>.dylib`) that exports only the `@Export` functions, and `include/<name>.h`, which declares them with the `<stdint.h>` types:
+
+```c
+int64_t mathlib_add(int64_t a, int64_t b);
+int32_t ml_length(const char *text);
+```
+
+The runtime is inside both libraries and starts at the first call from C: its workers are threads of their own, so no thread of the host becomes a carrier. A program that links the static archive also links the system's thread library.
+
+```kotlin dovy
+import c "stdlib.h"
+
+fun descending(a: Ptr<Unit>?, b: Ptr<Unit>?): c.Int {
+    if a == null or b == null {
+        return 0
+    }
+    let x = unsafe { a.cast<i64>().read() }
+    let y = unsafe { b.cast<i64>().read() }
+    return if x > y { -1 } else if x < y { 1 } else { 0 }
+}
+
+fun sortDescending(p: Ptr<i64>, count: Int) = unsafe {
+    stdlib.qsort(p.cast<Unit>(), u64(count), 8, descending)
+}
+```
 - Memory received from C is not reference counted. It is wrapped in a `Closeable` class whose `close()` calls the C free function.
+
+What `import c` generates is ordinary Dovy, which a binding package may also write by hand for a function a header hides behind a macro:
+
+```kotlin dovy
+@Foreign("strlen")
+unsafe fun strlen(s: c.Str): c.Size
+```
+
+- `@Foreign` declares a C function without a body. The symbol is the function's name unless the annotation gives one. A C function is `unsafe` to call. Its parameters and result are what crosses the C boundary by value ([25.8](25-semantics.md#258-layout-at-the-c-boundary)): numbers, `Bool`, `Char`, `Ptr<T>`, `c.Str`, and `Ptr<T>?` and `c.Str?`, which are null pointers when null. Anything else is a compile error at the declaration.
+- **`c.Str`.** `s.toC()` copies the text with a zero byte at its end. The copy lives until the end of the `unsafe` block that made it, however the block ends, so a C function may read it during any call in that block and must not keep it. `String.fromC(p)` copies a C string, from a `c.Str` or a `Ptr<c.Char>` or `Ptr<u8>`, into a new `String`; the C memory stays C's.
+- **`Ptr<T>`** has `read()`, `write(value)`, `offset(count)` (in elements of `T`), `cast<U>()` and `address`. Reading and writing need `unsafe`, and `T` must have a C layout. A `Ptr` is never constructed in Dovy: C gives it, and `null` is its nullable form. `c.Str` gives its bytes as `bytes()`.
+- The `c.` types are `Char`, `SChar`, `UChar`, `Short`, `UShort`, `Int`, `UInt`, `Long`, `ULong`, `LongLong`, `ULongLong`, `Size`, `SSize`, `IntPtr`, `UIntPtr`, `PtrDiff`, `Float`, `Double`, `Bool` and `Str`. `c.Long` is 32 bits on Windows and 64 elsewhere.
+- Status: `@Foreign`, `c.` types, `c.Str`, `Ptr<T>`, the carrier's stack (15.8), `import c`, system libraries in `[c-dependencies]`, C callbacks, calls through C function pointers and `@Export` are implemented. C calling Dovy on a thread Dovy did not start and C libraries (`[lib] type = "c"`, on macOS and Linux; Windows comes with the bundled linker) are implemented, and so are structs by value with `@Layout(C)`, checked against the C compiler on x86-64 and Arm, and C enums as `@Layout(C)` enums, both from `import c` and in a C library's header. Variadic C functions such as `printf` are implemented, checked against the C library on x86-64 and Arm Linux and against the convention's disassembly for Apple's Arm and Windows. Libraries that `dovy` builds itself from Git, source archives, vcpkg and Conan are implemented (12.11). C libraries built for other targets, and C libraries on Windows, wait for the bundled toolchain.
 
 ## 15.3 Python
 
@@ -112,10 +161,11 @@ The `wasm32-wasi` target runs Dovy on server-side WebAssembly runtimes. The `was
 
 ## 15.8 Foreign calls and fibers
 
-- A foreign call runs on the carrier thread's own stack, not on the fiber's small stack.
+- A foreign call runs on the carrier thread's own stack, not on the fiber's small stack. Each carrier makes an 8 MiB stack for C at its first C call; the call site passes the arguments in slots, and a thunk of the C calling convention makes the call there. A C call made while another runs on that stack, as from a callback, runs where it is. Status: on Windows, whose thread block records the stack's bounds, a C call still runs on the fiber's stack.
 - A fiber is pinned to its thread for the duration of the call.
 - If the call runs long, the scheduler starts a replacement carrier thread so the remaining fibers keep their parallelism.
-- A callback from foreign code into Dovy runs on a temporary fiber on the same thread.
+- A callback from foreign code into Dovy runs on the same thread, as the fiber that made the C call, on the stack the C code runs on. That fiber stays on its carrier until the callback returns, so it may park: other fibers keep the carrier busy meanwhile, and their own C calls run on their stacks. A call from a thread Dovy did not start, such as a thread of the host program calling a C library, runs on a temporary fiber of Dovy's pool while that thread waits; the fiber may park like any other, and is freed when the call returns. A failure in a call from C ends the program, since it cannot unwind into C (15.9).
+- A failure cannot unwind through C frames: when a Dovy function C called fails, the program ends with the failure and its trace.
 
 ## 15.9 Safety at the boundary
 

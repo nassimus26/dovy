@@ -37,6 +37,8 @@ pub(super) fn runtime_intrinsic(name: &str) -> Option<RuntimeFn> {
         "nowNanos" => RuntimeFn::Now,
         "lockBoth" => RuntimeFn::MonitorEnterPair,
         "unlockBoth" => RuntimeFn::MonitorExitPair,
+        "__cMark" => RuntimeFn::CMark,
+        "__cRelease" => RuntimeFn::CRelease,
         _ => return None,
     })
 }

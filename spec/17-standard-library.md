@@ -21,7 +21,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `math` | Functions, constants, `BigInt`, `Decimal`, `Rational`, `Complex`, `random`, `simd` (portable vectors, stable from the first release), `diff` (automatic differentiation) |
 | `time` | `Instant`, `Duration`, `Date`, `Time`, `DateTime`, `ZonedDateTime`, `TimeZone`, formatting |
 | `io` | `Reader`, `Writer`, buffering, `stdin`, `stdout`, `stderr` |
-| `fs` | `Path`, `File`, directories, watching, temporary files |
+| `fs` | `Path`, `File`, directories, watching, temporary files, positional and direct I/O, durability (17.10) |
 | `net` | TCP, UDP, DNS, TLS 1.3, QUIC, Unix sockets |
 | `http` | Client, server, routing, middleware, HTTP/1.1, HTTP/2 and HTTP/3, WebSocket, server-sent events |
 | `json`, `toml`, `yaml`, `csv`, `xml` | Parsing and writing; `@Derive` support |
@@ -34,6 +34,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `log` | Structured logging with levels and context |
 | `metrics`, `trace` | Counters, histograms, spans; OpenTelemetry export |
 | `os` | Environment, arguments, processes, signals |
+| `memory` | `Budget`, aligned and huge-page buffers, allocator statistics (17.10) |
 | `test` | Assertions, fixtures, mocks, property testing, benchmarks |
 | `cli` | Argument parsing with `@Derive(Args)` |
 | `term` | Colours, tables, progress bars, prompts, terminal size |
@@ -224,6 +225,26 @@ The rule: **Dovy writes its own code wherever behaviour must be identical everyw
 ## 17.9 Stability
 
 Every public API carries a stability level: stable, `@Experimental`, or `@Deprecated`. Stable APIs change only with a new edition. The standard library follows the same visibility and documentation rules as user code and is written almost entirely in Dovy.
+
+## 17.10 Files, bytes and memory for systems software
+
+Databases, storage engines, data loaders and caches need control that ordinary services do not. It is in the standard library, in safe code.
+
+**Durable files.** `fs.File` offers, besides streams:
+
+| Operation | Meaning |
+|---|---|
+| `file.readAt(offset, into = buf)`, `file.writeAt(offset, bytes)` | Positional I/O, with no shared cursor, so many fibers use one file at once |
+| `file.sync()`, `file.syncData()` | Wait until the data and metadata, or the data alone, are on stable storage (fsync, fdatasync, `F_FULLFSYNC` on macOS) |
+| `fs.syncDir(path)` | Make a create, rename or delete in a directory durable |
+| `file.allocate(offset, length)` | Reserve space ahead of writes |
+| `File.open(path, direct = true)` | Direct I/O around the page cache, where the system has it; buffers and offsets must be aligned, which `Bytes.aligned` gives and the call checks |
+
+On Linux these go through `io_uring` and park only the fiber ([11.1](11-concurrency.md#111-fibers)); elsewhere they use the I/O thread pool. In tests, the simulated file system of [19.9](19-testing.md#199-concurrency-in-tests) replaces them.
+
+**Views of bytes.** A `value` whose fields are all fixed-size numbers, arrays of them, or other such values has a canonical little-endian layout ([29.3](29-distributed-execution.md#293-what-may-cross-machines)). For exactly those types, `bytes.view<T>(at = offset)` reads a `T` in place and `bytes.viewList<T>(at = offset, count = n)` gives a read-only list over the bytes, without copying; length and alignment are checked once, when the view is made, and `bytes.write(at = offset, value)` writes one back into a mutable buffer. No pointer and no unsafe code is involved, and a type with any other field is rejected at compile time with the field named.
+
+**Memory.** `memory.Budget(limit = 8.gib)` bounds the memory of one part of a program ([10.10](10-memory.md#1010-allocation)); `Bytes.aligned(size, alignment = 4096)` and `Bytes.allocate(size, hugePages = true)` give buffers for direct I/O and large caches; `memory.stats()` reports the allocator's use per size class, per budget and per fiber.
 
 ---
 

@@ -1,0 +1,15 @@
+true
+false
+Customer(id=1, name=Ada)
+true
+true
+1
+true
+false
+Node(value=1, next=Node(value=2, next=null))
+true
+5
+Pt(x=1, y=5)
+Customer(id=1, name=Grace)
+false
+Pt(x=0, y=4)

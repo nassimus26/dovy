@@ -1,0 +1,123 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Class inheritance (chapters 4.2, 5.4 and 5.6): open classes, inherited
+// fields and members, overrides reached through the superclass's type,
+// `super`, construction order, generic superclasses, traits implemented
+// through a superclass, `Closeable` and `shared` lines.
+
+open class Account(pub id: Int, pub var balance: Int) {
+    let opened = "account $id"
+
+    init {
+        print("open $opened")
+    }
+
+    pub open fun fee(): Int = 0
+
+    pub fun withdraw(amount: Int) {
+        balance -= amount + fee()
+    }
+
+    pub open get kind: String = "plain"
+}
+
+class Premium(id: Int, balance: Int, pub limit: Int) : Account(id, balance) {
+    init {
+        print("premium $limit")
+    }
+
+    override fun fee(): Int = 0
+
+    override get kind: String = "premium, after ${super.kind}"
+}
+
+open class Basic(id: Int, balance: Int) : Account(id * 10, balance + 1) {
+    override fun fee(): Int = 1
+}
+
+class Student(id: Int) : Basic(id, 0) {
+    override fun fee(): Int = super.fee() - 1
+}
+
+trait Named {
+    fun name(): String
+    fun greet(): String = "Hello, ${name()}"
+}
+
+trait Polite {
+    fun greet(): String = "Good day"
+}
+
+open class Box<T>(pub item: T) : Named {
+    fun name(): String = "box of $item"
+    pub open fun describe(): String = "Box($item)"
+}
+
+open class IntBox(n: Int) : Box<Int>(n + 1) {
+    override fun describe(): String = "IntBox <- ${super.describe()}"
+    override fun greet(): String = "Hi; ${super.greet()}"
+}
+
+class Courteous(n: Int) : IntBox(n), Polite {
+    override fun greet(): String = "${super<Polite>.greet()}; ${super.greet()}"
+}
+
+fun describeAll(boxes: List<Box<Int>>) {
+    for b in boxes {
+        print("${b.describe()} / ${b.greet()} / ${b.item}")
+    }
+}
+
+fun greetAny(n: any Named): String = n.greet()
+
+fun greetStatic<N: Named>(n: N): String = n.greet()
+
+open class Resource(pub name: String) : Closeable {
+    pub open fun close() {
+        print("close $name")
+    }
+}
+
+class Logged(name: String, pub tag: Int) : Resource(name) {
+    override fun close() {
+        print("flush $tag")
+        super.close()
+    }
+}
+
+open shared class Counter(var n: Int = 0) {
+    pub fun bump() {
+        n += 1
+    }
+    pub fun read(): Int = n
+}
+
+class NamedCounter(pub label: String) : Counter(10)
+
+fun main() {
+    let accounts: List<Account> = [Premium(1, 100, 50), Basic(2, 10), Student(3)]
+    for a in accounts {
+        a.withdraw(5)
+        print("${a.id}: ${a.balance} (${a.kind})")
+    }
+    let p = Premium(4, 7, 9)
+    print("${p.id} ${p.balance} ${p.limit} ${p.kind}")
+
+    describeAll([Box(1), IntBox(2), Courteous(3)])
+    let c = Courteous(5)
+    print(greetAny(c))
+    let asBox: Box<Int> = c
+    print(greetAny(asBox))
+    print(greetStatic(asBox))
+    let maybe: Box<Int>? = IntBox(7)
+    print(maybe?.describe())
+
+    use r = Logged("db", 3)
+    let plain: Resource = Logged("cache", 4)
+    plain.close()
+
+    let counter = NamedCounter("hits")
+    counter.bump()
+    print("${counter.label} ${counter.read()}")
+}

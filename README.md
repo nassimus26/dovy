@@ -287,6 +287,7 @@ Start with [SPEC.md](SPEC.md). It links to:
 - [Semantic rules and conformance](spec/25-semantics.md), [versions, evolution and governance](spec/26-evolution.md) and [performance goals and benchmark gates](spec/27-performance.md)
 - [Getting started](docs/01-getting-started.md): build the tool, then create, build, run, check and debug a program today
 - [Memory without a garbage collector](docs/02-memory-model.md): reference counting, moves, `inout`, cycles and arenas, compared with ownership and borrowing
+- [First projects](docs/first-projects/README.md): designs for a sharded multi-model database and the genta AI rewrite, the Dovy features each needs, and the gaps they found in the specification
 - [The roadmap](spec/roadmap.md) and [the decision log](spec/decisions.md)
 
 ## Migration service

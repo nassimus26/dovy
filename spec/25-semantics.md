@@ -106,6 +106,7 @@ Dovy's own layout is unspecified and may change between compiler versions (F7). 
 | `Array<T, N>` of a C-compatible `T`, inside a `@Layout(C)` value | `T[N]` |
 | A function type with `@Convention(C)` | A function pointer |
 
+- A `@Layout(C)` enum is its backing value in memory and in a C call, extended to 32 bits where the C ABI extends a narrower integer. C may only pass one of its variants' values (25.7). In a C library's header, an `int32_t`-backed enum is a C `enum`, and another is a `typedef` of its integer with an `enum` of its values named `Type_Variant`.
 - `String`, `List`, classes, enums with fields and `T?` for non-pointer `T` do not cross by value. Bindings pass them through `Ptr`, `c.Str` or handles, which the binding generator produces.
 - Exported symbols use the name given in `@Export`, or the Dovy name prefixed by its package path with `_` separators. No other symbol of a Dovy program is part of any interface.
 - Callbacks from C into Dovy may arrive on any thread. The runtime attaches the thread for the duration of the call.
@@ -113,6 +114,7 @@ Dovy's own layout is unspecified and may change between compiler versions (F7). 
 ## 25.9 Floating point
 
 - `f32` and `f64` are IEEE 754 binary32 and binary64. Operations round to nearest, ties to even. There is no fast-math by default; `@FastMath` on a function allows reassociation inside it.
+- `f16` is IEEE 754 binary16 and `bf16` is bfloat16 (the upper half of a binary32). Both round to nearest, ties to even, and follow every rule of this section. Arithmetic on them gives the result of computing in `f32` and rounding once to the operand type, whether or not the processor computes in half precision natively, so results are identical across targets. Conversions between float types are explicit (`f32(x)`, `bf16(y)`), and narrowing rounds to nearest even.
 - Fused multiply-add is used only when written as `fma(a, b, c)`, so results are identical across targets and build modes.
 - **One meaning per operator.** `==`, `!=`, `<`, `<=`, `>` and `>=` on floats follow IEEE 754 everywhere: written directly, called through `Eq` or `Ord` in generic code, and in the generated equality of a value with float fields. `NaN != NaN`, and `-0.0 == 0.0`. A generic function never sees a different answer from the same comparison written inline.
 - **`Hash`** for floats normalizes `-0.0` to `0.0`, so equal floats hash equally. A `NaN` can never be found again by equality, so inserting one as a key of a `Map` or an element of a `Set` fails, like an index out of range: it is a bug, reported where it happens rather than as a map that grows on every lookup.

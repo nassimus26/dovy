@@ -1,0 +1,158 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Compile-time reflection (chapter 13.5): which generic functions are
+//! expanded for each type they are called with, and those expansions.
+//!
+//! A generic function that reflects on a type parameter (`T.fields`,
+//! `comptime for`, `comptime if`) is not checked once for every `T`, like
+//! other generic functions. Each call with known type arguments gets its own
+//! copy, checked with `T` bound to those arguments, so `comptime for` is
+//! unrolled over the real fields and `x.get(field)` has the field's type.
+//! The copy is an ordinary function without type parameters: the code
+//! generator sees straight-line code, and nothing of reflection is left at
+//! run time.
+
+use std::collections::{HashMap, HashSet};
+
+use dovy_syntax::SyntaxKind::*;
+use dovy_syntax::SyntaxNode;
+
+use crate::collect::{Cx, RetState, Source};
+use crate::{AdtId, FuncId, FuncKind, ParamId, Ty};
+
+/// The most expansions of one function: past this, the function most
+/// likely calls itself with ever larger types (`f<List<T>>` in `f<T>`).
+pub(crate) const EXPANSION_LIMIT: usize = 1000;
+/// The most expansions checked inside one another.
+pub(crate) const NESTING_LIMIT: usize = 48;
+
+/// Where an expansion is asked for. Reflection sees the members that
+/// ordinary code there would see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Site {
+    pub pkg: usize,
+    /// The type whose members are in scope at the call.
+    pub adt: Option<AdtId>,
+    /// Test code sees every member of its project (chapter 19.2).
+    pub test: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Expansion {
+    pub template: FuncId,
+    pub bindings: Vec<(ParamId, Ty)>,
+    pub site: Site,
+    /// Checking it reported errors.
+    pub failed: bool,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Reflect {
+    /// Generic functions expanded per type.
+    pub reflective: HashSet<FuncId>,
+    /// Each expansion, by what it was made for.
+    pub made: HashMap<(FuncId, Vec<Ty>, Site), FuncId>,
+    pub expansions: HashMap<FuncId, Expansion>,
+    /// What the type parameters of the expansion being checked stand for.
+    pub bindings: Vec<(ParamId, Ty)>,
+    /// Expansions being checked, innermost last.
+    pub nesting: usize,
+}
+
+impl Reflect {
+    pub fn is_expansion(&self, f: FuncId) -> bool {
+        self.expansions.contains_key(&f)
+    }
+
+    /// A function whose body is checked only in its expansions.
+    pub fn is_template(&self, f: FuncId) -> bool {
+        self.reflective.contains(&f)
+    }
+}
+
+/// Find the generic functions that reflect on their type parameters, and
+/// those that pass their type parameters on to them.
+pub(crate) fn detect(cx: &mut Cx) {
+    let mut candidates: Vec<(FuncId, SyntaxNode, Vec<String>)> = Vec::new();
+    for (i, source) in cx.sources.iter().enumerate() {
+        let Source::Fun { node, .. } = source else { continue };
+        let Some(list) = node.children().find(|n| n.kind() == TYPE_PARAMS) else { continue };
+        let names: Vec<String> = list
+            .children()
+            .filter(|n| n.kind() == TYPE_PARAM)
+            .filter_map(|tp| tp.children().find(|n| n.kind() == NAME).map(|n| n.text().to_string()))
+            .collect();
+        if !names.is_empty() {
+            candidates.push((FuncId(i as u32), node.clone(), names));
+        }
+    }
+    let mut found: HashSet<FuncId> = HashSet::new();
+    for (f, node, names) in &candidates {
+        if reflects(node, names) {
+            found.insert(*f);
+        }
+    }
+    // A generic function calling a reflective one is expanded too, so the
+    // type it passes on is known.
+    loop {
+        let names: HashSet<String> = found.iter().map(|f| short(&cx.hir.funcs[f.0 as usize].name)).collect();
+        let before = found.len();
+        for (f, node, _) in &candidates {
+            if !found.contains(f) && calls_any(node, &names) {
+                found.insert(*f);
+            }
+        }
+        if found.len() == before {
+            break;
+        }
+    }
+    for f in found {
+        let def = &cx.hir.funcs[f.0 as usize];
+        let (file, range) = match &cx.sources[f.0 as usize] {
+            Source::Fun { file, node } => {
+                (*file, node.children().find(|n| n.kind() == NAME).map_or(def.span.range, |n| n.text_range()))
+            }
+            _ => continue,
+        };
+        match def.kind {
+            FuncKind::Free => {
+                if cx.ret_state[f.0 as usize] == RetState::Infer {
+                    let name = def.name.clone();
+                    cx.error(
+                        file,
+                        range,
+                        format!("`{name}` reflects on its types, so its result type must be written"),
+                        Some(format!("write it after the parameters: `fun {name}<...>(...): Type = ...`")),
+                    );
+                    cx.ret_state[f.0 as usize] = RetState::Known;
+                    cx.hir.funcs[f.0 as usize].ret = Ty::Error;
+                }
+                cx.reflect.reflective.insert(f);
+            }
+            _ => cx.not_yet(file, range, "compile-time reflection in a method or an extension"),
+        }
+    }
+}
+
+fn short(name: &str) -> String {
+    name.rsplit('.').next().unwrap_or(name).to_string()
+}
+
+/// `comptime for`, `comptime if`, or a type parameter used as a value
+/// (`T.fields`, `T.name`).
+fn reflects(decl: &SyntaxNode, params: &[String]) -> bool {
+    decl.descendants().any(|n| match n.kind() {
+        COMPTIME_EXPR => n.children().any(|c| matches!(c.kind(), FOR_STMT | IF_EXPR)),
+        PATH_EXPR => params.contains(&n.text().to_string()),
+        _ => false,
+    })
+}
+
+fn calls_any(decl: &SyntaxNode, names: &HashSet<String>) -> bool {
+    decl.descendants().filter(|n| n.kind() == CALL_EXPR).any(|c| {
+        c.children()
+            .next()
+            .is_some_and(|callee| callee.kind() == PATH_EXPR && names.contains(&callee.text().to_string()))
+    })
+}

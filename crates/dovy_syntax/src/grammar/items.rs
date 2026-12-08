@@ -109,7 +109,9 @@ pub(crate) fn decl(p: &mut Parser<'_>, ctx: Ctx) -> Option<SyntaxKind> {
     if at_visibility(p, 0) {
         visibility(p);
     }
-    let Some(head) = head else {
+    // The annotations' arguments may hold errors that the lookahead
+    // skipped differently: find the head again where parsing stands.
+    let Some(head) = head.and_then(|_| head_at(p, 0, ctx)) else {
         p.error("expected a declaration after the annotations or the visibility");
         return Some(m.complete(p, ERROR).kind());
     };

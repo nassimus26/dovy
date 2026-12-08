@@ -4,6 +4,7 @@
 //! Dependencies (chapter 12.4): the manifest's `[dependencies]`, version
 //! requirements, resolution, the lock file, the cache and the Git client.
 
+pub mod archive;
 pub mod git;
 pub mod lock;
 pub mod manifest;

@@ -14,13 +14,19 @@
 //! become cached queries when the language server needs incremental
 //! re-checking (Phase 2), without changing their shape.
 
+mod annotations;
 mod check;
 mod collect;
+pub mod comptime;
+mod derive;
 mod effects;
 mod exhaust;
+mod foreign;
 pub mod incremental;
+mod inherit;
 mod init_cycles;
 mod packages;
+mod reflect;
 pub mod testing;
 pub mod ty;
 
@@ -44,6 +50,112 @@ pub struct PatId(pub u32);
 pub struct TraitId(pub u32);
 
 /// A problem in the program, pointing into one of the package's files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AnnId(pub u32);
+
+/// `@Derive(Trait)` on a type.
+#[derive(Debug, Clone, Copy)]
+pub struct Derived {
+    pub adt: AdtId,
+    pub trait_: TraitId,
+    pub span: Span,
+}
+
+/// `annotation Name(params) on targets` (chapter 13.3).
+#[derive(Debug, Clone)]
+pub struct AnnotationDef {
+    pub name: String,
+    pub span: Span,
+    pub params: Vec<AnnParam>,
+    /// Where it may be written; `None` for anywhere.
+    pub targets: Option<Vec<Target>>,
+    /// Declared by the prelude: the compiler gives it its meaning.
+    pub builtin: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct AnnParam {
+    pub name: String,
+    pub ty: Ty,
+    /// A constant computing the default value.
+    pub default: Option<FuncId>,
+}
+
+/// The kinds of declaration an annotation may be written on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Target {
+    Type,
+    Function,
+    Field,
+    Parameter,
+    Variant,
+    Property,
+    Constant,
+    Import,
+}
+
+impl Target {
+    pub const ALL: [Target; 8] = [
+        Target::Type,
+        Target::Function,
+        Target::Field,
+        Target::Parameter,
+        Target::Variant,
+        Target::Property,
+        Target::Constant,
+        Target::Import,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Target::Type => "Type",
+            Target::Function => "Function",
+            Target::Field => "Field",
+            Target::Parameter => "Parameter",
+            Target::Variant => "Variant",
+            Target::Property => "Property",
+            Target::Constant => "Constant",
+            Target::Import => "Import",
+        }
+    }
+
+    /// How a declaration of this kind is described in a message.
+    pub fn describe(self) -> &'static str {
+        match self {
+            Target::Type => "a type",
+            Target::Function => "a function",
+            Target::Field => "a field",
+            Target::Parameter => "a parameter",
+            Target::Variant => "a variant",
+            Target::Property => "a property",
+            Target::Constant => "a constant",
+            Target::Import => "an import",
+        }
+    }
+}
+
+/// What an annotation is written on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Annotated {
+    /// A function, method, property, or constant.
+    Func(FuncId),
+    Adt(AdtId),
+    Trait(TraitId),
+    Field(AdtId, usize),
+    Variant(AdtId, usize),
+    Param(FuncId, usize),
+}
+
+/// One annotation written on a declaration. Each argument, given or
+/// default, is a constant the compiler computes (chapter 13.4).
+#[derive(Debug, Clone)]
+pub struct AnnotationUse {
+    pub owner: Annotated,
+    pub ann: AnnId,
+    pub args: Vec<FuncId>,
+    pub span: Span,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
     pub file: usize,
@@ -57,6 +169,32 @@ pub struct Diagnostic {
 pub struct Span {
     pub file: usize,
     pub range: TextRange,
+}
+
+/// The backing type of an enum and each variant's value (chapter 2.6).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Backing {
+    pub ty: Ty,
+    pub values: Vec<RawValue>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum RawValue {
+    Int(i128),
+    /// A string, as its literal is written in the source.
+    Str(String),
+}
+
+/// How a value type is laid out (chapter 10.5): `@Layout(C)` fixes C's
+/// field order and padding, so that it crosses to C by value (25.8);
+/// `@Layout(Packed)` leaves no padding; `@Align(n)` raises the alignment.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Repr {
+    pub c: bool,
+    pub packed: bool,
+    pub align: Option<u32>,
+    /// The file that declares the type.
+    pub file: u32,
 }
 
 /// The checked package.
@@ -89,6 +227,50 @@ pub struct Hir {
     /// the other built-in types get generated (chapter 4.8).
     pub eq_trait: Option<TraitId>,
     pub hash_trait: Option<TraitId>,
+    pub show_trait: Option<TraitId>,
+    pub ord_trait: Option<TraitId>,
+    /// The prelude's `TypeKind`, what `T.kind` gives (chapter 13.5).
+    pub type_kind: Option<AdtId>,
+    /// The prelude's `Ptr<T>` and `CStr` (`c.Str`): addresses of C memory,
+    /// not counted (chapters 10.8 and 15.2).
+    pub ptr: Option<AdtId>,
+    pub cstr: Option<AdtId>,
+    /// The prelude's `Tuple2` to `Tuple8`: `(A, B)` and longer (chapter 2.7).
+    pub tuples: Vec<AdtId>,
+    /// Methods and getters of classes that a subclass may replace: declared
+    /// `open`, or replacing one in an `open class` (chapter 5.6).
+    pub virtuals: std::collections::HashSet<FuncId>,
+    /// Each `override` of a superclass member, and the member it replaces.
+    pub overrides: std::collections::HashMap<FuncId, FuncId>,
+    /// Per extended class: the function that computes its fields for a
+    /// subclass's constructor, and the value type that holds them.
+    pub parent_inits: std::collections::HashMap<AdtId, (FuncId, AdtId)>,
+    /// Per class in a hierarchy: its method table, the superclass's
+    /// entries first, so that an entry has one index in every subclass.
+    pub method_tables: std::collections::HashMap<AdtId, Vec<TableEntry>>,
+    /// The entry of an open class's table holding the method table of a
+    /// trait it implements: an instance stored as `any Trait` takes the
+    /// table of its own class from there.
+    pub trait_entries: std::collections::HashMap<(AdtId, TraitId), usize>,
+    /// A call to the member `f` on a `C` goes through the method table,
+    /// at this entry, because a subclass of `C` replaces it.
+    pub dispatch: std::collections::HashMap<(AdtId, FuncId), usize>,
+    /// The prelude's `CFunction<F>`: `@Convention(C) F`.
+    pub cfn: Option<AdtId>,
+    /// `@Export` functions (chapter 15.2).
+    pub exports: Vec<FuncId>,
+    /// `@Layout` and `@Align` of value types (chapter 10.5).
+    pub reprs: std::collections::HashMap<AdtId, Repr>,
+    /// Enums with a backing value, `enum Level: Int` (chapter 2.6).
+    pub backings: std::collections::HashMap<AdtId, Backing>,
+    /// Functions declared `@Foreign`: C functions, called through the C
+    /// calling convention (chapter 15.2).
+    pub foreign: std::collections::HashSet<FuncId>,
+    /// Functions only `unsafe` code may call (chapter 10.8).
+    pub unsafe_funcs: std::collections::HashSet<FuncId>,
+    /// The `@Foreign` functions that end with `c.Arg...`, a C `...`: a
+    /// call passes any number of C values after the declared parameters.
+    pub c_variadic: std::collections::HashSet<FuncId>,
     /// The prelude's `Closeable`, which `use` and the last release close
     /// (chapters 9.7 and 10.12).
     pub closeable: Option<TraitId>,
@@ -97,6 +279,21 @@ pub struct Hir {
     /// Methods marked `@ParksLocked`: they may park holding their object's
     /// lock, by the author's choice (chapter 11.6).
     pub parks_locked: Vec<FuncId>,
+    /// Declared annotations, the prelude's built-ins included (chapter 13.3).
+    pub annotation_defs: Vec<AnnotationDef>,
+    /// Every annotation written, in source order (chapter 13.1).
+    pub annotations: Vec<AnnotationUse>,
+    /// The traits each type asks for with `@Derive` (chapter 13.7).
+    pub derives: Vec<Derived>,
+    /// The `show()` of each type, generated or written (chapter 4.8).
+    pub show_methods: std::collections::HashMap<AdtId, FuncId>,
+    /// The generated equality of each class that derives `Eq` (with
+    /// `@Data` or `@Derive(Eq, Hash)`): `__eq(other)`, and its `hash()`.
+    pub eq_methods: std::collections::HashMap<AdtId, (FuncId, FuncId)>,
+    /// The generated `compare(other)` of each type with `@Derive(Ord)`.
+    pub ord_methods: std::collections::HashMap<AdtId, FuncId>,
+    /// The types with `@Derive(Default)`: they get `static fun default()`.
+    pub derive_default: Vec<(AdtId, Span)>,
     /// Warnings, such as unused imports: they do not stop the build.
     pub warnings: Vec<Diagnostic>,
     /// The package of each file, by its dotted path (`""` for the root and
@@ -309,6 +506,30 @@ pub struct Impl {
     pub funcs: Vec<FuncId>,
 }
 
+/// An entry of a class's method table (chapter 5.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableEntry {
+    /// The member that runs for the class.
+    Func(FuncId),
+    /// The class's method table for this trait.
+    Trait(TraitId),
+}
+
+/// `ty` seen as an instance of its ancestor class `owner`, with the type
+/// table `tys` (the program's, or a copy of it).
+pub fn ancestor(adts: &[AdtDef], tys: &mut TyTable, mut ty: Ty, owner: AdtId) -> Option<Ty> {
+    loop {
+        let (adt, args) = tys.adt_of(ty).map(|(a, x)| (a, x.to_vec()))?;
+        if adt == owner {
+            return Some(ty);
+        }
+        let def = &adts[adt.0 as usize];
+        let parent = def.parent?;
+        let s: Vec<(ParamId, Ty)> = def.generics.iter().copied().zip(args.iter().copied()).collect();
+        ty = tys.subst(parent, &s);
+    }
+}
+
 /// The types that stand for type parameters, in an instance.
 pub type Subst = [(ParamId, Ty)];
 
@@ -366,6 +587,18 @@ impl Hir {
         }
     }
 
+    /// `ty` seen as an instance of its ancestor class `owner`: `Base<Int>`
+    /// for a `Derived` declared `class Derived : Base<Int>(...)`.
+    pub fn ancestor(&mut self, ty: Ty, owner: AdtId) -> Option<Ty> {
+        ancestor(&self.adts, &mut self.tys, ty, owner)
+    }
+
+    /// The number of elements, when `ty` is a tuple.
+    pub fn tuple_arity(&self, ty: Ty) -> Option<usize> {
+        let (adt, _) = self.adt_of(ty)?;
+        self.tuples.contains(&adt).then(|| self.adts[adt.0 as usize].fields.len())
+    }
+
     pub fn adt(&self, id: AdtId) -> &AdtDef {
         &self.adts[id.0 as usize]
     }
@@ -419,6 +652,31 @@ impl Hir {
         self.tys.adt_of(ty)
     }
 
+    /// An enum with an integer backing value and `@Layout(C)`, stored as
+    /// that value: C sees an integer (chapter 25.8).
+    pub fn c_enum(&self, adt: AdtId) -> Option<IntTy> {
+        let b = self.backings.get(&adt)?;
+        match (b.ty, self.reprs.get(&adt)) {
+            (Ty::Int(t), Some(r)) if r.c => Some(t),
+            _ => None,
+        }
+    }
+
+    /// The `@Layout(C)` value type of `ty`, which crosses to C by value.
+    pub fn c_struct(&self, ty: Ty) -> Option<AdtId> {
+        let (a, _) = self.adt_of(ty)?;
+        (self.reprs.get(&a).is_some_and(|r| r.c) && self.adts[a.0 as usize].kind == AdtKind::Value).then_some(a)
+    }
+
+    /// The variant tag of `variant` in memory: its index, or for a
+    /// `@Layout(C)` enum its backing value (chapter 25.8).
+    pub fn tag_value(&self, adt: AdtId, variant: usize) -> i64 {
+        match (self.c_enum(adt), self.backings.get(&adt).and_then(|b| b.values.get(variant))) {
+            (Some(_), Some(RawValue::Int(n))) => *n as i64,
+            _ => variant as i64,
+        }
+    }
+
     pub fn subst(&mut self, ty: Ty, subst: &Subst) -> Ty {
         self.tys.subst(ty, subst)
     }
@@ -439,8 +697,10 @@ impl Hir {
             Ty::Adt(id) => self.adts[id.0 as usize].name.clone(),
             Ty::Nullable(_) => {
                 let inner = tys.inner(ty).unwrap();
+                let cfn = tys.adt_of(inner).is_some_and(|(a, _)| Some(a) == self.cfn);
                 match inner {
                     Ty::Fn(_) => format!("({})?", self.show_with(tys, inner)),
+                    _ if cfn => format!("({})?", self.show_with(tys, inner)),
                     _ => format!("{}?", self.show_with(tys, inner)),
                 }
             }
@@ -449,9 +709,16 @@ impl Hir {
                 let params: Vec<String> = params.iter().map(|p| self.show_with(tys, *p)).collect();
                 format!("({}) -> {}", params.join(", "), self.show_with(tys, ret))
             }
+            Ty::App(_) if tys.adt_of(ty).is_some_and(|(a, _)| Some(a) == self.cfn) => {
+                let (_, args) = tys.adt_of(ty).unwrap();
+                format!("@Convention(C) {}", self.show_with(tys, args[0]))
+            }
             Ty::App(_) => {
                 let (adt, args) = tys.adt_of(ty).unwrap();
                 let args: Vec<String> = args.iter().map(|a| self.show_with(tys, *a)).collect();
+                if self.tuples.contains(&adt) {
+                    return format!("({})", args.join(", "));
+                }
                 format!("{}<{}>", self.adts[adt.0 as usize].name, args.join(", "))
             }
             Ty::Param(p) => self.params[p.0 as usize].name.clone(),
@@ -485,6 +752,23 @@ impl Hir {
     /// Whether `ty` has the generated `Eq` and `Hash`: primitives,
     /// strings, and values, enums, nullable types and lists made of such
     /// types; a type parameter bound by `Eq` or `Hash`.
+    /// The fields `==` and `hash()` read (chapter 4.8): the `@Key` fields
+    /// if any; otherwise every field of a value, and the header fields of a
+    /// class.
+    pub fn eq_fields(&self, adt: AdtId) -> Vec<usize> {
+        let def = self.adt(adt);
+        let keys: Vec<usize> =
+            (0..def.fields.len()).filter(|i| self.has_builtin(Annotated::Field(adt, *i), "Key")).collect();
+        if !keys.is_empty() {
+            return keys;
+        }
+        let n = match def.kind {
+            AdtKind::Class => self.funcs[def.ctor.0 as usize].params.len(),
+            _ => def.fields.len(),
+        };
+        (0..n).collect()
+    }
+
     pub fn derives_eq(&mut self, ty: Ty) -> bool {
         self.derives_eq_in(ty, &mut Vec::new())
     }
@@ -513,12 +797,14 @@ impl Hir {
                     return false;
                 }
                 let def = self.adt(id);
-                if def.kind == AdtKind::Class {
+                if def.kind == AdtKind::Class && !self.eq_methods.contains_key(&id) {
                     return false;
                 }
                 seen.push(ty);
                 let subst: Vec<(ParamId, Ty)> = def.generics.iter().copied().zip(args).collect();
-                let fields = def.fields.iter().chain(def.variants.iter().flat_map(|v| v.fields.iter()));
+                let compared = self.eq_fields(id);
+                let fields =
+                    compared.iter().map(|i| &def.fields[*i]).chain(def.variants.iter().flat_map(|v| v.fields.iter()));
                 let tys: Vec<Ty> = fields.map(|f| f.ty).collect();
                 tys.into_iter().all(|t| {
                     let t = self.tys.subst(t, &subst);
@@ -600,6 +886,13 @@ pub struct AdtDef {
     pub impls: Vec<Impl>,
     /// A `shared class` (chapter 11.6).
     pub shared: bool,
+    /// An `open class`, which other classes may extend (chapter 5.6).
+    pub open: bool,
+    /// The superclass, with the type's own parameters in its arguments.
+    pub parent: Option<Ty>,
+    /// How many of `fields` come from the superclass: they come first, at
+    /// the offsets they have in it.
+    pub inherited: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -687,6 +980,13 @@ pub struct Body {
     pub exprs: Vec<Expr>,
     pub pats: Vec<Pat>,
     pub root: Option<ExprId>,
+    /// Results dropped on purpose, with `let _ = e` or `_ = e`.
+    pub discarded: Vec<ExprId>,
+    /// `comptime { ... }` blocks, inner ones first (chapter 13.4).
+    pub comptime: Vec<ExprId>,
+    /// Calls through `super`: they run the implementation named, never a
+    /// subclass's replacement (chapter 5.4).
+    pub direct: Vec<ExprId>,
 }
 
 impl Body {
@@ -849,6 +1149,16 @@ pub enum Builtin {
     /// `waitUntil { condition }` in a method of a `shared class`: the
     /// arguments are `self` and the condition.
     WaitUntil,
+    /// The identity of an object, as text: its address in hexadecimal.
+    Identity,
+    /// The index of the variant an enum value holds, for a generated
+    /// `compare` (chapter 4.8).
+    Tag,
+    /// `s.toC()`: a copy of the text ending in a zero byte, for C, freed
+    /// at the end of the `unsafe` block (chapter 15.2).
+    ToC,
+    /// `String.fromC(p)`: a copy of a C string.
+    FromC,
 }
 
 #[derive(Debug, Clone)]
@@ -873,6 +1183,18 @@ pub enum ExprKind {
     Async(ExprId),
     /// `await task`.
     Await(ExprId),
+    /// A top-level function as a C function pointer, `@Convention(C)`
+    /// (chapter 15.2): a C function's own address, or a Dovy function's
+    /// through a wrapper of the C convention.
+    CCallback(FuncId),
+    /// Calling a C function pointer, `@Convention(C)` (chapter 15.2).
+    CallC {
+        callee: ExprId,
+        args: Vec<ExprId>,
+    },
+    /// A class instance seen as an instance of one of its superclasses: the
+    /// same reference (chapter 5.6).
+    Upcast(ExprId),
     /// Calling a value of a function type.
     CallValue {
         callee: ExprId,
@@ -1049,24 +1371,26 @@ pub fn check_with_dependencies(
     file_scope: &[usize],
     scopes: &[ProjectScope],
 ) -> (Hir, Vec<Diagnostic>) {
-    check_view(files, packages, file_scope, scopes, None)
+    check_view(files, packages, file_scope, scopes, None, false)
 }
 
 /// [`check_with_dependencies`], as the test view when `tests` is given
 /// (chapter 19.2): test blocks are compiled, and test code sees every
 /// declaration of its project. Without it, test blocks are skipped.
+/// A `library` (chapter 15.2) needs no `fun main`.
 pub fn check_view(
     files: &[Parse],
     packages: &[&str],
     file_scope: &[usize],
     scopes: &[ProjectScope],
     tests: Option<&testing::TestView>,
+    library: bool,
 ) -> (Hir, Vec<Diagnostic>) {
     let mut all = files.to_vec();
     all.push(dovy_syntax::parse(PRELUDE));
     let mut pkgs = packages.to_vec();
     pkgs.push("");
-    let layout = Layout { packages: &pkgs, file_scope, scopes, tests };
+    let layout = Layout { packages: &pkgs, file_scope, scopes, tests, library };
     let (hir, diags, _) = check_parses(&all, &layout, TyTable::default(), incremental::Incr::default());
     (hir, diags)
 }
@@ -1077,6 +1401,8 @@ pub(crate) struct Layout<'a> {
     pub file_scope: &'a [usize],
     pub scopes: &'a [ProjectScope],
     pub tests: Option<&'a testing::TestView>,
+    /// A C library (chapter 15.2): it has no `fun main`.
+    pub library: bool,
 }
 
 /// Check the package's files followed by the prelude, interning types in
@@ -1091,7 +1417,8 @@ pub(crate) fn check_parses(
     cx.incr = incr;
     check::check_bodies(&mut cx);
     let mut diags = std::mem::take(&mut cx.diags);
-    if cx.hir.entry.is_none() && diags.is_empty() {
+    annotations::must_use(&cx.hir, &mut diags);
+    if cx.hir.entry.is_none() && !layout.library && diags.is_empty() {
         diags.push(Diagnostic {
             file: 0,
             range: TextRange::empty(0.into()),
@@ -1105,12 +1432,20 @@ pub(crate) fn check_parses(
     if diags.is_empty() {
         init_cycles::check(&cx, &mut diags);
     }
+    // Constants are computed by the compiler (chapter 13.4).
+    if diags.is_empty() {
+        comptime::evaluate_consts(&mut cx, &mut diags);
+    }
     // The proofs about object locks need every body checked (chapter 11.6).
     if diags.is_empty() {
         effects::check(&cx.hir, &mut diags);
     }
     diags.sort_by_key(|d| (d.file, d.range.start()));
-    cx.hir.warnings = packages::unused_imports(&cx);
+    let unused = packages::unused_imports(&cx);
+    cx.hir.warnings.extend(unused);
+    if diags.is_empty() {
+        cx.hir.warnings.extend(annotations::deprecations(&cx.hir));
+    }
     cx.hir.file_packages = cx.pkgs.file_pkg.iter().map(|p| cx.pkgs.names[*p].clone()).collect();
     if let Some(last) = cx.hir.file_packages.last_mut() {
         last.clear();

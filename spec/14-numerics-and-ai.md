@@ -85,6 +85,8 @@ An index list in brackets is passed to `Index.get` as a tuple. Each element may 
 | Type | Where | Purpose |
 |---|---|---|
 | `i8` to `i64`, `u8` to `u64`, `f32`, `f64` | Built in | Machine numbers |
+| `f16`, `bf16` | Built in | Half-precision floats (IEEE 754 binary16 and bfloat16), for storage, vectors and mixed-precision training; arithmetic as in [25.9](25-semantics.md#259-floating-point) |
+| `f8e4m3`, `f8e5m2` | `tensor` | 8-bit floats (OCP FP8), storage types for tensors and kernels; converted to a wider type for arithmetic |
 | `BigInt` | `math` | Unbounded integers |
 | `Decimal` | `math` | Exact decimal arithmetic, for money |
 | `Rational` | `math` | Exact fractions |
@@ -158,6 +160,7 @@ let y = (x @ w).softmax(axis = 1)                // vendor matmul, then one fuse
 ```
 
 - Chains of element-wise operations and reductions are fused into one loop or one GPU kernel, with no temporaries.
+- `RaggedTensor<T>` holds a batch of rows of different lengths (sequences, token lists, variable-size samples) as one buffer and one list of row offsets, without padding. Element-wise operations, reductions per row, matrix products against a dense tensor and attention accept it directly, and `ragged.padded(to = n)` and `Tensor.ragged(rows)` convert.
 - Matrix products, convolutions and attention call the fastest library for the device: an optimized BLAS on the CPU, cuBLAS and cuDNN, rocBLAS and MIOpen, Metal Performance Shaders, oneDNN.
 - Tensors share memory with NumPy and PyTorch through the buffer protocol and DLPack, on the CPU and the GPU.
 

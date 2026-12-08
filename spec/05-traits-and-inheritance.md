@@ -235,6 +235,11 @@ class BasicAccount(id: Int, balance: Money) : Account(id, balance) {
 - **A class is always concrete.** A type that leaves members unimplemented is a trait.
 - **Values and enums cannot be extended.** A value's size must be known to store it inline.
 - **A subclass of a `shared class` is shared.**
+- **Construction.** The superclass's constructor runs first, with the arguments in the header, `: Account(id, balance)`. A header parameter named like an inherited field passes the value on; it cannot be `var` again.
+- **Overriding.** `override` must name an `open` member with the same signature, and keeps its visibility. Replacing a member without `override` is an error. In an `open` class an override stays open below. A method with type parameters of its own cannot be `open`. `super.fee()` calls the superclass's version directly; `super<Polite>.greet()` picks a trait's default when two parents supply one. `protected` members are visible in every descendant.
+- **Dispatch.** A call to an `open` method that something below overrides goes through the class's method table; every other call is direct. A subclass converts to its superclass implicitly, and an open class keeps its overrides when used as `any Trait`.
+- **Closing.** A `Closeable` line closes once: `close()` overridden below runs once even when it calls `super.close()`.
+- Status: implemented: open classes and members, inherited fields, parent construction, overrides, `super` and `super<T>` calls, virtual dispatch, upcasts and closing along a line. Not yet: reading an inherited field by name inside the subclass's `init`, and `show()` on a class names the static type, not the dynamic one.
 
 ## 5.7 Inheritance and composition
 

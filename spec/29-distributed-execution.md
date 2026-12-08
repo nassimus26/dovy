@@ -140,6 +140,7 @@ let ok = remote.reserve(sku, 2)?                        // Result<Bool, RemoteEr
 - **Lifetime is local.** A published object lives as long as its home keeps it, through the scope that published it or a reference held there. A `Remote<T>` does not keep it alive: once the object is gone or unpublished, calls return `RemoteError.Gone`. There is no distributed reference counting and no distributed cycle collection to get wrong ([10.13](10-memory.md#1013-objects-and-other-machines)).
 - **Placement.** `cluster.publish(name, obj)` keeps the object where it was made. `cluster.host(name, on = placement) { Inventory() }` builds it on the chosen node, and with a `Supervisor` rebuilds it elsewhere when that node is lost.
 - **Sharded objects.** `cluster.sharded<K, T>(name) { key -> T(key) }` gives one object per key, placed by consistent hashing over the members, created on first use and moved when membership changes. `shards[key].method(...)` routes to the right node. This is the virtual-actor model of Orleans with Dovy's checked types.
+- **Custom placement.** `cluster.sharded(name, placement = p)` takes any implementation of the `Placement` trait instead of consistent hashing: `cluster.RangePlacement` partitions an ordered key space into ranges that split when they grow, merge when they shrink and move by load. A move hands the object over in two steps: calls are held briefly at the old home, then forwarded to the new one, so a caller never sees a call lost or applied twice by the move itself.
 
 ## 29.6 Failure
 
@@ -221,6 +222,16 @@ let balance = ledger.read { it.balance(id) }?   // reads the agreed state
 | `cluster.leader(name)` | A `Signal<Node?>`: the current holder of a leadership lease |
 | `cluster.lock(name)` | A distributed mutual-exclusion lease, with a fencing token. It is not an object lock and gives no compile-time proof; it is for coordinating work, not memory |
 
+**At database scale.** A store that replicates each range of its data separately runs thousands of groups per node. `cluster.consensus.Group` supports that:
+
+- **Many groups per node.** Groups on the same pair of nodes share one heartbeat and one connection, and idle groups stop ticking until they are written to.
+- **The log where the program wants it.** A group takes a `LogStore` (append, sync, truncate, read a range); the default stores it in files with the durability operations of [17.10](17-standard-library.md#1710-files-bytes-and-memory-for-systems-software), and a database stores it in its own engine.
+- **Snapshots.** The state machine provides `snapshot()` and `restore(stream)`; a new or lagging replica receives a streamed snapshot, then the log after it.
+- **Membership changes** by joint consensus, adding and removing replicas one change at a time while the group keeps serving.
+- **Leader leases.** A leader that holds a lease serves linearizable reads without a round of consensus, under a stated bound on clock drift; reads from followers take a staleness bound instead.
+
+`cluster.replicated` is the one-group form of the same machinery.
+
 ## 29.10 Data-parallel work on a cluster
 
 `collection.parallel()` spreads a pipeline over the cores of one machine ([28.9](28-collections-and-streams.md#289-parallel-pipelines)); `distributed()` spreads it over the cluster with the same operators:
@@ -254,7 +265,7 @@ Tensors are transferable, and the `tensor` and `ml` modules of [chapter 14](14-n
 - **Stack traces cross machines.** A failure in a remote task shows its own stack followed by the logical stack of the caller on the other node, as the logical stack of [20.3](20-debugging.md#203-fibers-in-the-debugger) does across fibers.
 - **The debugger attaches to several nodes** at once and shows one task tree for the cluster, with each remote task under the scope that started it. `dovy cluster status` shows the members, their load, the published objects and the remote tasks of a running cluster.
 - **The flight recorder** of each node records the cluster's messages with the fiber events, so a recording from several nodes replays as one timeline.
-- **Deterministic simulation.** In tests, `test.cluster(nodes = 5)` runs a whole cluster inside the test process, with a simulated network, the virtual clock of [19.9](19-testing.md#199-concurrency-in-tests) and one seeded random source. Faults are injected by policy: lost and reordered messages, slow links, partitions, nodes that crash and restart. A failure prints its seed, and the same seed replays the same run exactly:
+- **Deterministic simulation.** In tests, `test.cluster(nodes = 5)` runs a whole cluster inside the test process, with a simulated network, the virtual clock of [19.9](19-testing.md#199-concurrency-in-tests) and one seeded random source. Faults are injected by policy: lost and reordered messages, slow links, partitions, nodes that crash and restart, and storage faults on each node's simulated disk ([19.9](19-testing.md#199-concurrency-in-tests)). A failure prints its seed, and the same seed replays the same run exactly:
 
 ```kotlin dovy
 test "a reservation survives the loss of the home node" {

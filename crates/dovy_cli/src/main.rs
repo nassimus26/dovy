@@ -3,6 +3,9 @@
 
 //! The `dovy` command (chapter 18).
 
+mod cbuild;
+mod cimport;
+mod clib;
 mod dap;
 mod deps;
 mod diag;
@@ -143,11 +146,15 @@ fn command(cli: Cli) -> ExitCode {
             eprintln!("Created {}. Run it with: cd {} && dovy run", name.display(), name.display());
             ExitCode::SUCCESS
         }),
-        Command::Build(args) => build(&args, false).map(|exe| {
-            eprintln!("Built {}", exe.display());
+        Command::Build(args) => build(&args, false).map(|outputs| {
+            for out in outputs {
+                eprintln!("Built {}", out.display());
+            }
             ExitCode::SUCCESS
         }),
-        Command::Run { build: args, args: program_args } => build(&args, true).and_then(|exe| run(&exe, &program_args)),
+        Command::Run { build: args, args: program_args } => {
+            build(&args, true).and_then(|outputs| run(&outputs[0], &program_args))
+        }
         Command::Check { path, watch: true } => watch(path.as_deref()),
         Command::Check { path, watch: false } => {
             frontend(path.as_deref(), &std::env::temp_dir()).map(|_| ExitCode::SUCCESS)
@@ -228,9 +235,9 @@ fn check_and_lower(
     let packages: Vec<&str> = unit.files.iter().map(|f| f.package.as_str()).collect();
 
     // Syntax errors come back with the type errors, in source order.
-    let (hir, diags) = dovy_hir::check_view(&parses, &packages, &unit.file_scope, &unit.scopes, tests);
+    let (hir, diags) = dovy_hir::check_view(&parses, &packages, &unit.file_scope, &unit.scopes, tests, unit.library);
     if diags.is_empty() {
-        for d in &hir.warnings {
+        for d in hir.warnings.iter().filter(|d| !unit.files.get(d.file).is_some_and(|f| f.generated)) {
             eprint!(
                 "{}",
                 diag::render_warning(&diag::Diagnostic {
@@ -294,6 +301,7 @@ fn watch(path: Option<&Path>) -> Result<ExitCode, Failure> {
             let packages: Vec<&str> = unit.files.iter().map(|f| f.package.as_str()).collect();
             session.set_packages(&packages);
             session.set_projects(&unit.file_scope, &unit.scopes);
+            session.library = unit.library;
             let (_, diags) = session.check(&refs);
             let took = start.elapsed();
             let mut sources: Vec<diag::Source<'_>> =
@@ -330,7 +338,9 @@ fn watch(path: Option<&Path>) -> Result<ExitCode, Failure> {
     }
 }
 
-fn build(args: &BuildArgs, for_run: bool) -> Result<PathBuf, Failure> {
+/// Build the program, or the C library, and say what was written: the
+/// executable, or the library's files.
+fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     if args.release {
         return Err("release builds go through the LLVM backend, which arrives in Phase 2 of the roadmap; dev builds (Cranelift) work now".to_string().into());
     }
@@ -350,13 +360,38 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<PathBuf, Failure> {
         std::env::current_dir().map_err(|e| e.to_string())?
     };
     let (unit, program) = frontend(args.path.as_deref(), &single_out)?;
+    if unit.library {
+        if for_run {
+            return Err(format!(
+                "`{}` is a C library, which has nothing to run; build it with `dovy build`, or test it with `dovy test`",
+                unit.name
+            )
+            .into());
+        }
+        let (object, runtime) = emit_object(&unit, &program)?;
+        let out = args.output.clone().unwrap_or(unit.out_dir.clone());
+        return Ok(clib::build(&object, &runtime, &unit.name, &program, &unit.files, &out, &unit.c_libs.link)
+            .map_err(|e| format!("{}{}", e.trim_end(), unit.c_libs.hints(None)))?);
+    }
     let exe = args.output.clone().unwrap_or(unit.executable.clone());
     emit(&unit, &program, &exe)?;
-    Ok(exe)
+    Ok(vec![exe])
 }
 
 /// Generate code for `program` and link it into `exe`.
 fn emit(unit: &project::Unit, program: &dovy_mir::Program, exe: &Path) -> Result<(), Failure> {
+    let (obj_path, runtime) = emit_object(unit, program)?;
+    if let Some(dir) = exe.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    }
+    link::link(&obj_path, &runtime, exe, targets::host_triple(), &unit.c_libs.link)
+        .map_err(|e| format!("{}{}", e.trim_end(), unit.c_libs.hints(None)))?;
+    Ok(())
+}
+
+/// Generate code for `program` into the build directory, beside the
+/// runtime library: the paths of the object and of the runtime.
+fn emit_object(unit: &project::Unit, program: &dovy_mir::Program) -> Result<(PathBuf, PathBuf), Failure> {
     let isa = dovy_codegen_cranelift::target_isa(None).map_err(|e| e.to_string())?;
     let object = dovy_codegen_cranelift::compile(program, isa, &unit.name)
         .map_err(|e| format!("code generation failed: {e}"))?;
@@ -367,12 +402,7 @@ fn emit(unit: &project::Unit, program: &dovy_mir::Program, exe: &Path) -> Result
     write(&obj_path, &object)?;
     let runtime = unit.out_dir.join(if windows { "dovy_runtime.lib" } else { "libdovy_runtime.a" });
     write_if_changed(&runtime, RUNTIME)?;
-
-    if let Some(dir) = exe.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    }
-    link::link(&obj_path, &runtime, exe, targets::host_triple())?;
-    Ok(())
+    Ok((obj_path, runtime))
 }
 
 /// The runtime library for this machine, built with the tool.

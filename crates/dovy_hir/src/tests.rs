@@ -335,7 +335,7 @@ fn view_errors(files: &[&str], test_files: &[bool]) -> Vec<String> {
     let parses: Vec<_> = files.iter().map(|s| dovy_syntax::parse(s)).collect();
     let packages = vec![""; files.len()];
     let view = crate::testing::TestView { test_files: test_files.to_vec(), runner: None };
-    let (_, diags) = crate::check_view(&parses, &packages, &[], &[], Some(&view));
+    let (_, diags) = crate::check_view(&parses, &packages, &[], &[], Some(&view), false);
     diags.into_iter().map(|d| d.message).collect()
 }
 

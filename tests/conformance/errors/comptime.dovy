@@ -1,0 +1,28 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the compiler cannot compute at compile time (chapter 13.4): each
+// failure is reported once, where it happened.
+
+annotation Size(n: Int) on Type
+
+fun forever(n: Int): Int = forever(n + 1)
+
+fun half(n: Int): Int = n / 0
+
+const BIG = 9223372036854775807 + 1
+const DEEP = forever(0)
+const USES_BIG = BIG * 2
+const ZERO = half(4)
+
+@Size(1 / 0)
+value C(x: Int)
+
+class Box(n: Int)
+
+const BOX = Box(1)
+
+fun main() {
+    let x = comptime { half(2) }
+    print(x)
+}

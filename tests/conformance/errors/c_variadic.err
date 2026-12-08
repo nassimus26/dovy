@@ -1,0 +1,41 @@
+error: `c.Arg...` is the last parameter, as `...` is in C
+  --> c_variadic.dovy:10:18
+   |
+10 | unsafe fun early(args: c.Arg..., format: c.Str): c.Int
+   |                  ^^^^^^^^^^^^^^
+error: only a `@Foreign` function has a `c.Arg...` parameter
+  --> c_variadic.dovy:12:16
+   |
+12 | fun notForeign(args: c.Arg...) {}
+   |                ^^^^^^^^^^^^^^
+   |
+help: it stands for C's `...`, the variable arguments of a C function such as `printf`
+error: `c.Arg` is only the type of C's variable arguments
+  --> c_variadic.dovy:14:16
+   |
+14 | fun wrongPlace(x: c.Arg) {}
+   |                ^^^^^^^^
+   |
+help: write the last parameter of a `@Foreign` function as `args: c.Arg...`
+error: a value of the type `String` cannot be one of C's variable arguments
+  --> c_variadic.dovy:21:26
+   |
+21 |         show("%s".toC(), "text")
+   |                          ^^^^^^
+   |
+help: pass `text.toC()`, a `c.Str`, for a `%s`
+error: a value of the type `Pair` cannot be one of C's variable arguments
+  --> c_variadic.dovy:22:26
+   |
+22 |         show("%d".toC(), Pair(1, 2))
+   |                          ^^^^^^^^^^
+   |
+help: pass its address, `Ptr<T>`, or its fields one by one
+error: a value of the type `List<Int>` cannot be one of C's variable arguments
+  --> c_variadic.dovy:23:26
+   |
+23 |         show("%d".toC(), [1, 2])
+   |                          ^^^^^^
+   |
+help: C's variable arguments are numbers, `Bool`, pointers, `c.Str` and `@Layout(C)` enums
+error: could not compile `c_variadic`: 6 errors

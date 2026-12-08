@@ -1,0 +1,45 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// C enums (chapters 10.9 and 15.2): `import c` binds a named C enum as a
+// `@Layout(C)` enum whose backing values are the C constants, and a Dovy
+// enum with `@Layout(C)` and an integer backing type is stored as that
+// integer, so it crosses to C.
+
+import c "c_import.h" as local
+
+@Layout(C)
+enum Priority: c.UChar {
+    Low = 1
+    High = 200
+}
+
+fun describe(s: local.shade): String = match s {
+    local.shade.SHADE_LIGHT -> "light"
+    local.shade.SHADE_DARK -> "dark"
+    local.shade.SHADE_DARKER -> "darker"
+}
+
+fun main() {
+    print(local.shade.SHADE_DARKER.raw)
+    print(describe(local.shade.SHADE_DARK))
+    print(local.shade.fromRaw(11))
+    print(local.shade.fromRaw(3))
+    // The constants stay too, as plain integers.
+    print(local.SHADE_DARK == local.shade.SHADE_DARK.raw)
+    print(Priority.High.raw)
+    print(Priority.all)
+    memory()
+}
+
+// In memory a `@Layout(C)` enum is its backing value.
+fun memory(): Unit = unsafe {
+    let raw = local.calloc(2, 1) ?? return
+    let p = raw.cast<Priority>()
+    p.write(Priority.High)
+    p.offset(1).write(Priority.Low)
+    let bytes = raw.cast<u8>()
+    print("${bytes.read()} ${bytes.offset(1).read()}")
+    print(p.offset(1).read())
+    local.free(raw)
+}

@@ -1,0 +1,29 @@
+error: importing from Python is not compiled yet
+ --> c_import.dovy:7:1
+  |
+7 | import py "numpy" as np
+  | ^^^^^^^^^^^^^^^^^^^^^^^
+  |
+help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
+error: Dovy does not import from `cobol`
+ --> c_import.dovy:8:1
+  |
+8 | import cobol "ledger"
+  | ^^^^^^^^^^^^^^^^^^^^^
+  |
+help: the languages are `c`, `cpp`, `py`, `java`, `rust` and `js` (chapter 15)
+error: `abs` is a C function, which can be called only inside `unsafe { ... }`
+  --> c_import.dovy:12:5
+   |
+12 |     stdlib.abs(-1)
+   |     ^^^^^^^^^^^^^^
+   |
+help: the compiler cannot check what C does with memory; wrap the call in `unsafe`, once, in a safe function
+error: the C header "stdlib.h" has no `MB_CUR_MAX`
+  --> c_import.dovy:16:18
+   |
+16 |     print(stdlib.MB_CUR_MAX)
+   |                  ^^^^^^^^^^
+   |
+help: the header declares it, but it is not bound yet: a macro that is not a plain constant (chapter 15.2)
+error: could not compile `c_import`: 4 errors

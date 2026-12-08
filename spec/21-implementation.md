@@ -140,11 +140,11 @@ The internal calling convention and layouts are not stable. The stable boundarie
 
 - **Scheduler.** Work-stealing, with one carrier thread per core and one run queue per thread.
 - **Fiber stacks.** Each fiber gets a reserved virtual stack with a guard page; physical memory is committed as it is used ([Q8](decisions.md#q8)).
-- **I/O.** `io_uring` on Linux with `epoll` as the fallback for older kernels, `kqueue` on macOS, IOCP on Windows. Buffers are reference-counted `Bytes` slices, so data is not copied between the kernel, the parser and the handler ([27.10](27-performance.md#2710-web-and-io)).
+- **I/O.** `io_uring` on Linux, for sockets and files (with registered buffers, and direct I/O when a file is opened with it), with `epoll` and the I/O thread pool as the fallback for older kernels, `kqueue` on macOS, IOCP on Windows. Buffers are reference-counted `Bytes` slices, so data is not copied between the kernel, the parser and the handler ([27.10](27-performance.md#2710-web-and-io)).
 - **Preemption.** Fibers yield at I/O, at `await`, at lock and channel operations, and at a check on loop back-edges.
 - **Timers.** A hierarchical timer wheel per thread.
 - **Foreign calls.** On the carrier thread's own stack, with a replacement carrier started when a call runs long.
-- **Allocator.** Per-thread free lists with size classes; large objects from the OS.
+- **Allocator.** Per-thread free lists with size classes; large objects from the OS, page-aligned, on huge pages when asked for ([17.10](17-standard-library.md#1710-files-bytes-and-memory-for-systems-software)). Allocations charged to a `memory.Budget` are counted against it.
 - **Cycle collector.** Per fiber, trial deletion over candidate objects.
 - **Failures.** Dovy functions use a calling convention that keeps no register across a call that fails, so unwinding needs no register restore: the runtime walks the frame pointers and resumes the first frame whose call has a handler in the compiler's table, which runs that frame's cleanups and raises again. Frames with nothing to clean up cost nothing. Debuggers and profilers read the platform's unwind tables, which are emitted as well.
 

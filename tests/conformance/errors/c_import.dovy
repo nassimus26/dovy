@@ -1,0 +1,17 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What `import c` refuses (chapter 15.2).
+
+import c "stdlib.h"
+import py "numpy" as np
+import cobol "ledger"
+
+fun main() {
+    // A C function is called in `unsafe`.
+    stdlib.abs(-1)
+    // Only what the header declares is bound.
+    unsafe { stdlib.qsort(null, 0, 0, null) }
+    // A macro that computes its value is not bound.
+    print(stdlib.MB_CUR_MAX)
+}

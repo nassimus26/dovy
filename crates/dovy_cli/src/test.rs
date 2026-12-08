@@ -96,6 +96,7 @@ pub fn run(args: &TestArgs, offline: bool) -> Result<ExitCode, Failure> {
         path: root.join("<test runner>"),
         text: runner(&tests, &to_run, jobs, args.fail_fast),
         package: unit.files.first().map(|f| f.package.clone()).unwrap_or_default(),
+        generated: true,
     });
     if !view_unit.file_scope.is_empty() {
         view_unit.file_scope.push(0);

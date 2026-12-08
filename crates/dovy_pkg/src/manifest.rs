@@ -15,6 +15,62 @@ pub struct Manifest {
     pub dev_dependencies: Vec<Dep>,
     /// `[patch]`: a package, by its identity, replaced everywhere.
     pub patches: Vec<(String, Source)>,
+    /// `[c-dependencies]` (chapter 12.11).
+    pub c_dependencies: Vec<CDep>,
+    /// `[lib] type` (chapter 12.5): `"c"` builds a C library.
+    pub lib_type: Option<String>,
+}
+
+/// A C library: `png = { system = "libpng", header = "png.h" }`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CDep {
+    pub key: String,
+    pub source: CSource,
+    /// The header that `import c` names, when given.
+    pub header: Option<String>,
+    /// A version requirement: `">=1.6"`, `"1.6"` (at least) or `"=1.6.43"`.
+    pub version: Option<String>,
+    /// Install commands by package manager: `brew`, `apt`, `dnf`, ...
+    pub install: Vec<(String, String)>,
+    /// For a library built from source: `cmake`, `meson`, `make` or
+    /// `configure`; found from the source's files when not given.
+    pub build: Option<String>,
+    /// Build options: CMake or Meson `-D` definitions, or `configure`
+    /// flags, in order.
+    pub options: Vec<(String, String)>,
+    /// The libraries to link, by name (`zstd` for `libzstd.a`); every
+    /// static library the build installs when not given.
+    pub libs: Vec<String>,
+    /// For vcpkg: the port's features to build.
+    pub features: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CSource {
+    /// An installed library, found with pkg-config or by its name.
+    System(String),
+    /// A Git repository, built by `dovy`: its URL to fetch, its identity
+    /// and the commit to build.
+    Git { url: String, id: String, select: Select },
+    /// A vcpkg port, built in manifest mode inside `dovy`'s cache.
+    Vcpkg(String),
+    /// A Conan reference, `zstd/1.5.6`.
+    Conan(String),
+    /// A source archive over HTTPS, with the SHA-256 it must have.
+    Archive { url: String, sha256: Option<String> },
+}
+
+impl CSource {
+    /// How the lock file names the source.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            CSource::System(_) => "system",
+            CSource::Git { .. } => "git",
+            CSource::Vcpkg(_) => "vcpkg",
+            CSource::Conan(_) => "conan",
+            CSource::Archive { .. } => "archive",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -225,7 +281,164 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
             patches.push((id, dep.source));
         }
     }
-    Ok(Manifest { name, version, dependencies, dev_dependencies, patches })
+    let c_dependencies = match table.get("c-dependencies") {
+        None => Vec::new(),
+        Some(t) => {
+            let t = t.as_table().ok_or("[c-dependencies] must be a table")?;
+            t.iter().map(|(k, v)| parse_c_dep(k, v)).collect::<Result<_, _>>()?
+        }
+    };
+    let lib_type = match table.get("lib") {
+        None => None,
+        Some(t) => {
+            let t = t.as_table().ok_or("[lib] must be a table, like `[lib]` then `type = \"c\"`")?;
+            if let Some(k) = t.keys().find(|k| *k != "type") {
+                return Err(format!("[lib]: unknown key `{k}`; [lib] takes `type`"));
+            }
+            match t.get("type") {
+                None => return Err("[lib] needs a `type`: \"c\", \"python\", \"dynamic\" or \"plugin\"".into()),
+                Some(toml::Value::String(s)) if ["c", "python", "dynamic", "plugin"].contains(&s.as_str()) => {
+                    Some(s.clone())
+                }
+                Some(v) => {
+                    return Err(format!(
+                        "[lib] type = {v} is not a kind of library; write \"c\", \"python\", \"dynamic\" or \"plugin\""
+                    ));
+                }
+            }
+        }
+    };
+    Ok(Manifest { name, version, dependencies, dev_dependencies, patches, c_dependencies, lib_type })
+}
+
+/// One entry of `[c-dependencies]`.
+pub fn parse_c_dep(key: &str, value: &toml::Value) -> Result<CDep, String> {
+    let ctx = format!("C dependency `{key}`");
+    let t = value.as_table().ok_or_else(|| {
+        format!("{ctx}: write it as a table, like `{key} = {{ system = \"{key}\", header = \"{key}.h\" }}`")
+    })?;
+    for k in t.keys() {
+        if ![
+            "system", "vcpkg", "conan", "git", "build", "tag", "branch", "rev", "version", "header", "install",
+            "targets", "options", "libs", "features", "url", "sha256",
+        ]
+        .contains(&k.as_str())
+        {
+            return Err(format!("{ctx}: unknown key `{k}`"));
+        }
+    }
+    let sources: Vec<&str> =
+        ["system", "vcpkg", "conan", "git", "url"].into_iter().filter(|k| t.contains_key(*k)).collect();
+    let source = match sources.as_slice() {
+        [] => return Err(format!("{ctx}: say where it comes from: `system`, `vcpkg`, `conan`, `git` or `url`")),
+        [_, b, ..] => return Err(format!("{ctx}: give `{}` or `{b}`, not both", sources[0])),
+        ["system"] => CSource::System(str_field(t, "system", &ctx)?.unwrap_or_default().to_string()),
+        ["vcpkg"] => CSource::Vcpkg(str_field(t, "vcpkg", &ctx)?.unwrap_or_default().to_string()),
+        ["url"] => {
+            let url = str_field(t, "url", &ctx)?.unwrap_or_default();
+            if !url.starts_with("https://") && !url.starts_with("file://") {
+                return Err(format!("{ctx}: an archive is fetched over `https://`"));
+            }
+            let sha256 = str_field(t, "sha256", &ctx)?.map(|s| s.trim_start_matches("sha256:").to_ascii_lowercase());
+            if sha256.as_ref().is_some_and(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit())) {
+                return Err(format!("{ctx}: `sha256` is 64 hexadecimal digits"));
+            }
+            CSource::Archive { url: url.to_string(), sha256 }
+        }
+        ["conan"] => {
+            let r = str_field(t, "conan", &ctx)?.unwrap_or_default();
+            if !r.contains('/') {
+                return Err(format!("{ctx}: a Conan reference names its version: `{r}/1.2.3`"));
+            }
+            CSource::Conan(r.to_string())
+        }
+        _ => {
+            let (url, id) =
+                normalize_url(str_field(t, "git", &ctx)?.unwrap_or_default()).map_err(|e| format!("{ctx}: {e}"))?;
+            let picks: Vec<&str> = ["tag", "branch", "rev"].into_iter().filter(|k| t.contains_key(*k)).collect();
+            let select = match picks.as_slice() {
+                [] => Select::Newest,
+                ["tag"] => Select::Tag(str_field(t, "tag", &ctx)?.unwrap_or_default().to_string()),
+                ["branch"] => Select::Branch(str_field(t, "branch", &ctx)?.unwrap_or_default().to_string()),
+                ["rev"] => Select::Rev(str_field(t, "rev", &ctx)?.unwrap_or_default().to_string()),
+                _ => return Err(format!("{ctx}: give one of `tag`, `branch` and `rev`")),
+            };
+            CSource::Git { url, id, select }
+        }
+    };
+    if !matches!(source, CSource::Git { .. }) {
+        for k in ["tag", "branch", "rev"] {
+            if t.contains_key(k) {
+                return Err(format!("{ctx}: `{k}` is for a library built from a Git repository"));
+            }
+        }
+    }
+    if !matches!(source, CSource::Git { .. } | CSource::Archive { .. }) && t.contains_key("build") {
+        return Err(format!("{ctx}: `build` is for a library built from a Git repository or an archive"));
+    }
+    if !matches!(source, CSource::Archive { .. }) && t.contains_key("sha256") {
+        return Err(format!("{ctx}: `sha256` is for an archive given by `url`"));
+    }
+    let build = str_field(t, "build", &ctx)?.map(str::to_string);
+    if let Some(b) = &build
+        && !["cmake", "meson", "make", "configure"].contains(&b.as_str())
+    {
+        return Err(format!("{ctx}: `build` is `cmake`, `meson`, `make` or `configure`, not `{b}`"));
+    }
+    let options = match t.get("options") {
+        None => Vec::new(),
+        Some(toml::Value::Table(o)) => o
+            .iter()
+            .map(|(k, v)| match v {
+                toml::Value::String(s) => Ok((k.clone(), s.clone())),
+                toml::Value::Boolean(b) => Ok((k.clone(), if *b { "ON" } else { "OFF" }.to_string())),
+                toml::Value::Integer(i) => Ok((k.clone(), i.to_string())),
+                _ => Err(format!("{ctx}: `options.{k}` must be a string, a number or a boolean")),
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err(format!("{ctx}: `options` must be a table like `{{ BUILD_TESTING = false }}`")),
+    };
+    let features = match t.get("features") {
+        None => Vec::new(),
+        Some(_) if !matches!(source, CSource::Vcpkg(_)) => {
+            return Err(format!("{ctx}: `features` are a vcpkg port's"));
+        }
+        Some(toml::Value::Array(a)) => a
+            .iter()
+            .map(|v| v.as_str().map(str::to_string).ok_or_else(|| format!("{ctx}: `features` lists names as strings")))
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err(format!("{ctx}: `features` must be a list like `[\"zstd\"]`")),
+    };
+    let libs = match t.get("libs") {
+        None => Vec::new(),
+        Some(toml::Value::Array(a)) => a
+            .iter()
+            .map(|v| v.as_str().map(str::to_string).ok_or_else(|| format!("{ctx}: `libs` lists names as strings")))
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err(format!("{ctx}: `libs` must be a list like `[\"zstd\"]`")),
+    };
+    let install = match t.get("install") {
+        None => Vec::new(),
+        Some(toml::Value::Table(i)) => i
+            .iter()
+            .map(|(k, v)| match v {
+                toml::Value::String(s) => Ok((k.clone(), s.clone())),
+                _ => Err(format!("{ctx}: `install.{k}` must be a string")),
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err(format!("{ctx}: `install` must be a table like `{{ brew = \"...\", apt = \"...\" }}`")),
+    };
+    Ok(CDep {
+        key: key.to_string(),
+        source,
+        header: str_field(t, "header", &ctx)?.map(str::to_string),
+        version: str_field(t, "version", &ctx)?.map(str::to_string),
+        install,
+        build,
+        options,
+        libs,
+        features,
+    })
 }
 
 #[cfg(test)]
@@ -235,6 +448,54 @@ mod tests {
     fn dep(key: &str, toml_value: &str) -> Result<Dep, String> {
         let t: toml::Table = format!("x = {toml_value}").parse().unwrap();
         parse_dep(key, &t["x"], Path::new("/p"))
+    }
+
+    #[test]
+    fn c_dependencies_parse() {
+        let m = parse(
+            "[package]\nname = \"a\"\n[c-dependencies]\npng = { system = \"libpng\", version = \">=1.6\", header = \"png.h\", install = { brew = \"libpng\" } }\nzstd = { conan = \"zstd/1.5.6\" }\n",
+            Path::new("/p"),
+        )
+        .unwrap();
+        assert_eq!(m.c_dependencies[0].source, CSource::System("libpng".into()));
+        assert_eq!(m.c_dependencies[0].header.as_deref(), Some("png.h"));
+        assert_eq!(m.c_dependencies[0].install, vec![("brew".to_string(), "libpng".to_string())]);
+        assert_eq!(m.c_dependencies[1].source, CSource::Conan("zstd/1.5.6".into()));
+        let g = parse(
+            "[package]\nname = \"a\"\n[c-dependencies]\nz = { git = \"github.com/madler/zlib\", tag = \"v1.3.1\", build = \"cmake\", options = { ZLIB_BUILD_EXAMPLES = false }, libs = [\"z\"] }\n",
+            Path::new("/p"),
+        )
+        .unwrap();
+        let z = &g.c_dependencies[0];
+        assert_eq!(
+            z.source,
+            CSource::Git {
+                url: "https://github.com/madler/zlib".into(),
+                id: "github.com/madler/zlib".into(),
+                select: Select::Tag("v1.3.1".into())
+            }
+        );
+        assert_eq!(z.options, vec![("ZLIB_BUILD_EXAMPLES".to_string(), "OFF".to_string())]);
+        assert_eq!(z.libs, vec!["z".to_string()]);
+        let bad =
+            |s: &str| parse(&format!("[package]\nname = \"a\"\n[c-dependencies]\n{s}\n"), Path::new("/p")).unwrap_err();
+        assert!(bad("x = \"1\"").contains("table"));
+        assert!(bad("x = { header = \"x.h\" }").contains("where it comes from"));
+        assert!(bad("x = { system = \"x\", colour = 1 }").contains("unknown key"));
+        assert!(bad("x = { system = \"x\", vcpkg = \"x\" }").contains("not both"));
+        assert!(bad("x = { vcpkg = \"x\", tag = \"v1\" }").contains("Git repository"));
+        assert!(bad("x = { git = \"github.com/a/b\", build = \"bazel\" }").contains("`cmake`"));
+        assert!(bad("x = { conan = \"zstd\" }").contains("names its version"));
+        assert!(bad("x = { conan = \"zstd/1.5.6\", features = [\"a\"] }").contains("vcpkg port's"));
+    }
+
+    #[test]
+    fn lib_type_parses() {
+        let m = |s: &str| parse(&format!("[package]\nname = \"a\"\n{s}\n"), Path::new("/p"));
+        assert_eq!(m("[lib]\ntype = \"c\"").unwrap().lib_type.as_deref(), Some("c"));
+        assert_eq!(m("").unwrap().lib_type, None);
+        assert!(m("[lib]\ntype = \"elf\"").unwrap_err().contains("not a kind of library"));
+        assert!(m("[lib]\nkind = \"c\"").unwrap_err().contains("unknown key"));
     }
 
     #[test]

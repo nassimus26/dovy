@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Backing values (chapter 2.6): an enum that names an integer or `String`
+// type gives each variant a value, and every enum has `name`, `parse`,
+// `all`, `raw` and `fromRaw`.
+
+enum Level: Int {
+    Debug = 0
+    Info = 1
+    Error = 2
+}
+
+enum Signal: i32 {
+    Hup = 1
+    Int
+    Quit
+    Kill = 9
+    Low = -5
+}
+
+enum Mode: String {
+    Read = "r"
+    Write = "w"
+    Append
+}
+
+enum Color {
+    Red
+    Green
+}
+
+fun main() {
+    print(Level.Info.raw)
+    print(Level.fromRaw(2))
+    print(Level.fromRaw(7))
+    print(Level.all)
+    print(Level.Info.name)
+    print(Level.parse("Info"))
+    print(Level.parse("Nope"))
+    print(Signal.Quit.raw)
+    print(Signal.fromRaw(-5))
+    print(Mode.Append.raw)
+    print(Mode.fromRaw("w"))
+    print(Color.all)
+    print(Color.Green.name)
+}

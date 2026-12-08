@@ -68,6 +68,9 @@ annotation Route(method: String, path: String) on Function
 - `on` lists where it may be used: `Type`, `Function`, `Field`, `Parameter`, `Variant`, `Property`, `Constant`, `Import`. Several targets are separated by commas. Without `on`, it may be used anywhere.
 - An annotation with nothing else is **metadata**: it does nothing by itself and can be read by compile-time code.
 - Annotations have visibility and are imported like any other declaration.
+- Arguments are matched to parameters as in a call: positional first, then named. Each argument, and each default a use relies on, is computed by the compiler like a `const` ([13.4](#134-compile-time-evaluation)); one that cannot be computed is an error at the argument.
+- The same annotation is written at most once on a declaration.
+- The built-in annotations of [13.2](#132-built-in-annotations) are declared in the prelude like any other, with their targets, and the compiler gives them their meaning. `@MustUse` makes dropping the result in a statement an error; `let _ = f()` drops it on purpose. `@Deprecated` warns at every use in code outside the deprecated declaration itself; `@Suppress("deprecation")` on a function or type silences it inside.
 
 ## 13.4 Compile-time evaluation
 
@@ -83,6 +86,9 @@ const BUILD = BuildInfo(version = env("VERSION") ?? "dev")
 - The exceptions are `embed(path)`, which reads a file inside the project, and `env(name)`, which reads a build variable. Both are recorded as build inputs.
 - Evaluation has a step limit, so a build cannot hang.
 - `compileError("message")` reports an error at the place that triggered the evaluation.
+- The limits are 100 million evaluation steps for one constant or block and 1,000 nested calls. Integer overflow, division by zero and an index out of range stop evaluation with the same message as at run time, as an error at the place they happened, naming the constant or block being computed. A constant that fails is reported once, not again at each constant that reads it.
+- A `comptime` block sees constants, functions and its own variables, but no variable of the function around it: those exist only when the program runs.
+- The value of a constant, an annotation argument or a `comptime` block must be data: numbers, characters, booleans, text, lists, maps, values, enums and nullable forms of them. A class instance has an identity and a function has code, so neither can be computed ahead of the program; both are errors at the declaration.
 
 ## 13.5 Reflection
 
@@ -132,6 +138,13 @@ fun toJson<T>(x: T): String {
 ```
 
 For `Customer`, this compiles to straight-line code that reads three fields. There is no lookup by name at run time, and a field that cannot be serialized is a compile error at the call.
+
+- A function that reflects on a type parameter is **expanded** for each set of types it is called with: its body is checked with `T` bound to those types, `comptime for` is unrolled over the real fields, and `x.get(field)` has that field's type. An error in an expansion is reported in the body, and the call says which types it failed for. A generic function that passes its own type parameter to a reflective one is expanded too.
+- Its result type must be written, since the call is checked before any expansion is.
+- `comptime if` checks only the branch it takes, so the other branch may use what this type does not have. Its condition is computed by the compiler, like a `comptime` block: it sees reflection, constants and functions, and no variable of the running program.
+- A meta-object (`T`, `T.fields`, the variable of `comptime for`) exists only during compilation: storing one in a variable or passing it as a value is an error. Use what it tells, such as `field.name`.
+- Expansion stops at 1,000 expansions of one function and 48 nested inside one another, so a function that calls itself with ever larger types (`f<List<T>>` inside `f<T>`) is an error, not a hang.
+- Status: `T.name`, `T.qualifiedName`, `T.kind`, `T.fields`, `T.typeArgs`, `T.inner`, `T.implements<Trait>()`, `field.name`, `field.type`, `field.isVar` and `x.get(field)` are implemented in free functions. `T.constructor`, `T.variants`, `T.methods`, `T.traits`, `T.supertype`, `annotation<A>()`, `x.set`, `x.call`, `T.construct`, `break` inside `comptime for`, and reflection in methods are not compiled yet.
 
 **Reflection respects visibility.** `T.fields`, `T.methods` and `x.get(field)` list and reach only the members visible where the generic function is instantiated, as ordinary code there would. The one exception is code the type's author attached: an annotation on the type, `@Derive`, `@Data` and `@Builder` see every member, private ones included ([6.2](06-visibility.md#62-rules)), because the author asked for them. So a type opts in to having its private fields serialized, and no generic function elsewhere can read or write a private field by reflection. Test code follows [19.2](19-testing.md#192-test-access-every-member-whatever-its-visibility): it sees every member of the project.
 

@@ -1,0 +1,131 @@
+error: `Closed` is not open, so `FromClosed` cannot extend it
+ --> inheritance.dovy:8:28
+  |
+8 | class FromClosed(x: Int) : Closed(x)
+  |                            ^^^^^^
+  |
+help: declare it `open class Closed` to allow subclasses
+error: `generic` has type parameters of its own, so it cannot be `open`
+  --> inheritance.dovy:15:9
+   |
+15 |     pub open fun generic<T>(t: T): Int = 0
+   |         ^^^^
+   |
+help: each type argument would need its own entry in the method table; make it a free function
+error: `area` replaces `Base.area`
+  --> inheritance.dovy:19:9
+   |
+19 |     fun area(): Int = 2
+   |         ^^^^
+   |
+help: mark it `override` so that readers see the change
+error: `Base.fixed` is not open, so it cannot be replaced
+  --> inheritance.dovy:23:5
+   |
+23 |     override fun fixed(): Int = 5
+   |     ^^^^^^^^
+   |
+help: declare it `open` in `Base`, or give this member another name
+error: `area` does not have the signature of `Base.area`
+  --> inheritance.dovy:27:18
+   |
+27 |     override fun area(): String = "two"
+   |                  ^^^^
+   |
+help: it takes () and gives `Int`
+error: `area` is a method of `Base`, and here it is not
+  --> inheritance.dovy:30:30
+   |
+30 | class FieldAgain(x: Int, pub area: Int) : Base(x)
+   |                              ^^^^
+error: `hidden` is private to `Base`
+  --> inheritance.dovy:33:27
+   |
+33 |     pub fun peek(): Int = hidden() + guarded()
+   |                           ^^^^^^
+   |
+help: mark it `pub` or `internal` to use it outside `Base`
+error: `TwoParents` already has a superclass, and a class has at most one
+  --> inheritance.dovy:38:37
+   |
+38 | class TwoParents(x: Int) : Base(x), Other(1)
+   |                                     ^^^^^^^^
+   |
+help: implement a trait that `Other` implements, or delegate to a part: `Trait by field`
+error: a value cannot extend a class
+  --> inheritance.dovy:40:23
+   |
+40 | value Point(x: Int) : Base(x)
+   |                       ^^^^
+   |
+help: hold an instance in a field, or delegate a trait to it: `Shape by inner`
+error: a value cannot be extended: its size must be known to store it inline
+  --> inheritance.dovy:42:1
+   |
+42 | open value Pair(a: Int)
+   | ^^^^
+   |
+help: share behaviour through a trait
+error: `nothing` is `open`, and `Plain` is not, so nothing can replace it
+  --> inheritance.dovy:45:5
+   |
+45 |     open fun nothing(): Int = 0
+   |     ^^^^
+   |
+help: declare the class `open class Plain`, or remove `open`
+error: a `shared class` cannot extend `Base`, which is not shared
+  --> inheritance.dovy:48:31
+   |
+48 | shared class Locked(x: Int) : Base(x)
+   |                               ^^^^
+   |
+help: declare `Base` shared too, or hold it in a field
+error: `NoCall` must call the constructor of `Base`
+  --> inheritance.dovy:50:16
+   |
+50 | class NoCall : Base
+   |                ^^^^
+   |
+help: pass its arguments: `Base(...)`
+error: `Loop1` inherits from itself
+  --> inheritance.dovy:52:12
+   |
+52 | open class Loop1 : Loop2()
+   |            ^^^^^
+error: `Loop2` inherits from itself
+  --> inheritance.dovy:53:12
+   |
+53 | open class Loop2 : Loop1()
+   |            ^^^^^
+error: `Walker` and `Swimmer` each give a default `move`
+  --> inheritance.dovy:64:41
+   |
+64 |     override fun move(): String = super.move()
+   |                                         ^^^^
+   |
+help: say which one: `super<Walker>.move(...)`
+error: `Base` has no method or property `missing` for `super` to call
+  --> inheritance.dovy:68:33
+   |
+68 |     pub fun call(): Int = super.missing()
+   |                                 ^^^^^^^
+error: `Square` implements `Walker` through its superclass already
+  --> inheritance.dovy:73:25
+   |
+73 | class Square : Shape(), Walker
+   |                         ^^^^^^
+   |
+help: remove `Walker` here; override the members to change them
+error: `guarded` is protected in `Base`
+  --> inheritance.dovy:79:13
+   |
+79 |     print(b.guarded())
+   |             ^^^^^^^
+   |
+help: mark it `pub` or `internal` to use it outside `Base`
+error: expected `Other`, found `NoMark`
+  --> inheritance.dovy:80:16
+   |
+80 |     takesOther(NoMark(1))
+   |                ^^^^^^^^^
+error: could not compile `inheritance`: 20 errors

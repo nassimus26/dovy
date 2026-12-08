@@ -309,3 +309,52 @@ fn unescape(text: &str) -> String {
     }
     out
 }
+
+/// `import c "sqlite3.h" as sqlite`: an import from another language.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignImport {
+    /// `c`, `py`, `java`, ...
+    pub lang: String,
+    /// The header, module or class named, as written.
+    pub target: String,
+    /// The name given with `as`.
+    pub alias: Option<String>,
+    /// The string literal's range.
+    pub target_range: rowan::TextRange,
+}
+
+impl ForeignImport {
+    /// The import declaration `decl` when it names another language.
+    pub fn of(decl: &SyntaxNode) -> Option<ForeignImport> {
+        if decl.kind() != IMPORT {
+            return None;
+        }
+        let lang = token(decl, IDENT)?.text().to_string();
+        let lit = decl.children().find_map(StringLit::cast)?;
+        let target = lit.value()?;
+        let alias = decl
+            .children()
+            .find(|n| n.kind() == IMPORT_ALIAS)
+            .and_then(|a| a.children().find(|n| n.kind() == NAME))
+            .map(|n| n.text().to_string());
+        Some(ForeignImport { lang, target, alias, target_range: lit.syntax().text_range() })
+    }
+
+    /// The name of the package that holds the bindings: `__c_sqlite3_h`.
+    /// A project's own packages cannot be named so: their names do not
+    /// start with `__`.
+    pub fn package(&self) -> String {
+        let clean: String = self.target.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+        format!("__{}_{clean}", self.lang)
+    }
+
+    /// The name the import binds when `as` gives none: the file's stem,
+    /// `sqlite3` for `"sqlite3.h"` and `stat` for `"sys/stat.h"`.
+    pub fn bind(&self) -> String {
+        if let Some(a) = &self.alias {
+            return a.clone();
+        }
+        let file = self.target.rsplit(['/', '\\']).next().unwrap_or(&self.target);
+        file.split('.').next().unwrap_or(file).to_string()
+    }
+}

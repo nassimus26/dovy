@@ -90,6 +90,8 @@ pub struct Session {
     /// The project of each file, with dependencies (chapter 12.4).
     file_scope: Vec<usize>,
     scopes: Vec<crate::ProjectScope>,
+    /// Checking a C library (chapter 15.2), which has no `fun main`.
+    pub library: bool,
 }
 
 impl Session {
@@ -146,7 +148,13 @@ impl Session {
         let incr = Incr { enabled: true, prior: std::mem::take(&mut self.cache), ..Incr::default() };
         let tys = std::mem::take(&mut self.tys);
         let pkgs = self.package_list(files.len());
-        let layout = crate::Layout { packages: &pkgs, file_scope: &self.file_scope, scopes: &self.scopes, tests: None };
+        let layout = crate::Layout {
+            packages: &pkgs,
+            file_scope: &self.file_scope,
+            scopes: &self.scopes,
+            tests: None,
+            library: self.library,
+        };
         let (hir, diags, incr) = crate::check_parses(&all, &layout, tys, incr);
         self.tys = hir.tys.clone();
         self.cache = incr.produced;
@@ -169,7 +177,13 @@ impl Session {
         let mut all: Vec<Parse> = files.iter().map(|t| dovy_syntax::parse(t)).collect();
         all.push(dovy_syntax::parse(PRELUDE));
         let pkgs = self.package_list(files.len());
-        let layout = crate::Layout { packages: &pkgs, file_scope: &self.file_scope, scopes: &self.scopes, tests: None };
+        let layout = crate::Layout {
+            packages: &pkgs,
+            file_scope: &self.file_scope,
+            scopes: &self.scopes,
+            tests: None,
+            library: self.library,
+        };
         let (hir, diags, _) = crate::check_parses(&all, &layout, self.tys.clone(), Incr::default());
         (hir, diags)
     }
@@ -228,7 +242,9 @@ pub(crate) fn key(source: &Source, func: FuncId) -> u64 {
         | Source::Ctor { file, node }
         | Source::Test { file, node } => hash(&(0u8, *file, node.text().to_string())),
         Source::Default { file, expr } => hash(&(1u8, *file, expr.text().to_string())),
+        Source::ParentInit { file, node } => hash(&(4u8, *file, node.text().to_string())),
         Source::FieldGetter { file, adt, index } => hash(&(2u8, *file, adt.0, *index, func.0)),
+        Source::Generated { file, node, at } => hash(&(3u8, *file, node.text().to_string(), u32::from(at.start()))),
     }
 }
 
@@ -241,7 +257,9 @@ pub(crate) fn extent(source: &Source, span: crate::Span) -> (usize, TextRange) {
         | Source::Ctor { file, node }
         | Source::Test { file, node } => (*file, node.text_range()),
         Source::Default { file, expr } => (*file, expr.text_range()),
+        Source::ParentInit { file, node } => (*file, node.text_range()),
         Source::FieldGetter { file, .. } => (*file, span.range),
+        Source::Generated { file, at, .. } => (*file, *at),
     }
 }
 

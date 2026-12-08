@@ -216,7 +216,7 @@ A registry, when it exists, adds discovery, search and a shorter form, and chang
 |---|---|---|
 | Application | `src/main.dovy` with `fun main` | One static executable |
 | Library | `src/lib.dovy` | A package others depend on |
-| C library | `[lib] type = "c"` | A `.a` or `.so` with a generated C header |
+| C library | `[lib] type = "c"` and `src/lib.dovy` | A `.a` and a `.so` or `.dylib` exporting the `@Export` functions, with a generated C header (15.2) |
 | Python module | `[lib] type = "python"` | An importable extension module |
 | Dovy dynamic library | `[lib] type = "dynamic"` | A `.so`, `.dylib` or `.dll` loaded by Dovy programs built with the same compiler; [chapter 23](23-targets-and-execution.md#239-libraries-dynamic-linking-and-plugins) |
 | Plugin | `[lib] type = "plugin"` | A dynamic library implementing a plugin interface, loadable across compiler versions; [chapter 23](23-targets-and-execution.md#plugins) |
@@ -320,6 +320,9 @@ chart = "npm:chart.js@4.4"                          # for wasm32-web only
 | JavaScript | npm | For `wasm32-web`: modules are resolved and bundled with the generated loader |
 
 - **Interpreters and runtimes.** `[python] version` and `[java] jdk` pin a relocatable CPython and a JDK, which `dovy` downloads into its cache like any other dependency and records in the lock file. The release build ships them next to the executable (`lib/python/`, `lib/java/`), with the JDK reduced to the modules the jars use, so the target machine needs nothing installed. `"system"` uses the installed one instead.
+- **C libraries built from Git.** `git` names the repository, with `tag`, `branch` or `rev`; without one, the newest version tag is built. `build` is `cmake`, `meson`, `configure` or `make`, found from the files at the repository's root when not given. `options` are passed as `-D` definitions to CMake and Meson, as `--name=value` to `configure` and as variables to Make: `options = { ZSTD_LEGACY_SUPPORT = false }`. The library is built static and position-independent, installed into its own prefix in the cache, and reused for the same commit, options and target. Its headers are what `import c` reads; its static libraries are linked, all of them or those `libs` names, with the system libraries its pkg-config files ask for. Git submodules are not fetched yet.
+- **C libraries from source archives.** `url` names a `.tar.gz`, `.tgz` or `.tar` archive over HTTPS, `sha256` the checksum it must have: `lua = { url = "https://www.lua.org/ftp/lua-5.4.7.tar.gz", sha256 = "9fbf5e28...", build = "make" }`. The checksum is written to the lock file, so a changed archive fails the build even when the manifest gives none. A single directory at the top of the archive is left out, and the sources are built as a Git repository's are.
+- **C libraries from vcpkg and Conan.** `vcpkg = "port"` installs the port in manifest mode, with its `features`, at least `version` when given, for the machine's static triplet (`x64-linux`, `arm64-osx`, `x64-windows-static-md`, ...). The registry's commit is the baseline written to the lock file; `VCPKG_ROOT` chooses a vcpkg already installed, and otherwise `dovy` clones and bootstraps its own in `~/.dovy/tools/vcpkg`. `conan = "name/version"` installs the reference and its graph, static and in release, with `options` given to the package (`-o name/*:key=value`), in a Conan home of `dovy`'s own (`~/.dovy/cache/conan`); the lock file lists every reference of the graph with its recipe revision, and later builds install exactly those. Conan is the machine's Conan 2, or one that `dovy` installs with Python's `venv`. Both download sources and binaries, so they run with network access, outside the build sandbox.
 - **Private sources.** Private Python indexes, Maven repositories, vcpkg and Conan registries and npm registries take credentials the same way as Git: the system's credential store, or a token per host in `~/.dovy/config.toml` or the environment. Tokens never reach the lock file.
 
 ### Locking
@@ -371,6 +374,7 @@ Each foreign dependency is resolved for every target the build asks for, and the
 - Fetching and resolving foreign dependencies never runs their code.
 - Building C, C++ and Rust sources, and Python source distributions where allowed, runs their build systems. They run with no network access and may write only to their build directory, using the operating system's sandbox where it has one (namespaces on Linux, the sandbox on macOS, job objects and AppContainer on Windows).
 - `dovy audit` checks foreign packages against their ecosystems' advisory databases as well, and lists every foreign dependency with its source and licence.
+- Status: system C libraries and C libraries from Git and source archives (CMake, Meson, `configure`, Make), vcpkg and Conan are implemented, locked as `[[foreign]]` entries and moved by `dovy update`, for the machine's own target. Builds from Git and archives have no network on Linux (a network namespace, where the kernel allows one) and on macOS (`sandbox-exec`, which also limits writes). C libraries built for other targets wait for the bundled toolchain; `dovy audit` and the other languages' dependencies are not implemented yet.
 
 
 ---

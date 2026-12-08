@@ -1,0 +1,32 @@
+error: `Ord` compares `inner`, and `Opaque` has no order
+ --> derive.dovy:8:9
+  |
+8 | @Derive(Ord)
+  |         ^^^
+  |
+help: give `Opaque` an order with `@Derive(Ord)`, or leave `Ord` out
+error: an enum has no `Default` to derive
+  --> derive.dovy:11:9
+   |
+11 | @Derive(Default)
+   |         ^^^^^^^
+   |
+help: write `static fun default()` returning the variant that is the default
+error: `Default` needs a value for `item`, and `Opaque` has no default
+  --> derive.dovy:14:9
+   |
+14 | @Derive(Default)
+   |         ^^^^^^^
+   |
+help: give the field a default in the header: `item: Opaque = ...`
+error: `Ord` is listed twice
+  --> derive.dovy:17:14
+   |
+17 | @Derive(Ord, Ord)
+   |              ^^^
+error: expected `Int`, found `Result<Request, BuildError>`
+  --> derive.dovy:25:18
+   |
+25 |     let x: Int = r
+   |                  ^
+error: could not compile `derive`: 5 errors

@@ -1,0 +1,43 @@
+error: computing `DEEP` at compile time stopped here: calls nest more than 1000 deep at compile time
+ --> comptime.dovy:9:28
+  |
+9 | fun forever(n: Int): Int = forever(n + 1)
+  |                            ^^^^^^^^^^^^^^
+  |
+help: a `const` is computed by the compiler; use a function for a value known only at run time
+error: the `comptime` block in `main` failed: division by zero
+  --> comptime.dovy:11:25
+   |
+11 | fun half(n: Int): Int = n / 0
+   |                         ^^^^^
+   |
+help: a `comptime` block is run by the compiler, before the program exists
+error: computing `ZERO` at compile time stopped here: division by zero
+  --> comptime.dovy:11:25
+   |
+11 | fun half(n: Int): Int = n / 0
+   |                         ^^^^^
+   |
+help: a `const` is computed by the compiler; use a function for a value known only at run time
+error: computing `BIG` at compile time stopped here: integer overflow
+  --> comptime.dovy:13:13
+   |
+13 | const BIG = 9223372036854775807 + 1
+   |             ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: a `const` is computed by the compiler; use a function for a value known only at run time
+error: the argument `n` of `@Size` cannot be computed at compile time: division by zero
+  --> comptime.dovy:18:7
+   |
+18 | @Size(1 / 0)
+   |       ^^^^^
+   |
+help: a `const` is computed by the compiler; use a function for a value known only at run time
+error: `BOX` cannot be a constant: it holds a class instance, which has an identity
+  --> comptime.dovy:23:7
+   |
+23 | const BOX = Box(1)
+   |       ^^^
+   |
+help: a constant holds data: numbers, text, lists, maps, values and enums
+error: could not compile `comptime`: 6 errors

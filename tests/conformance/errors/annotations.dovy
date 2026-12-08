@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Annotations are declared, then written where their declaration allows,
+// with constant arguments (chapter 13).
+
+annotation Table(name: String) on Type
+annotation Size(n: Int = 8) on Field, Type
+annotation Bad on Banana
+
+@Table
+value A(x: Int)
+
+@Table(42)
+value B(x: Int)
+
+@Nope
+fun f() { }
+
+@Table("t")
+fun g() { }
+
+@Size(1, 2)
+value D(@Size(n = 4) @Size x: Int)
+
+@Size(m = 3)
+value E(x: Int)
+
+@Inline
+@NoInline
+fun h() { }
+
+@Derive(Eq)
+value F(x: Int)
+
+@MustUse
+fun m(): Int = 1
+
+@MustUse
+value Token(n: Int)
+
+fun token(): Token = Token(1)
+
+fun main() {
+    m()
+    token()
+    let _ = m()
+    Table("x")
+}
+
+@Derive(Show, Show)
+class Twice(n: Int)
+
+@Derive(Nope, Point)
+class Unknown(n: Int)
+
+@Derive(Show)
+fun notAType() { }
+
+@Hidden
+fun hidden() { }
+
+value Point(x: Int)

@@ -156,6 +156,12 @@ Level.parse("Info")   // Level?
 
 `fromRaw` is not called `from`, because `From<T>` conversions always succeed and this one may not. `name`, `parse` and `all` exist for every enum whose variants carry no fields, with or without a backing value.
 
+- The backing type is `Int`, a sized integer such as `i32` or `u8`, a `c.` integer such as `c.Int`, or `String`. It is written where a parent type would be, and it is not a trait the enum implements.
+- An integer value left out is the previous one plus one, and the first is 0. A `String` value left out is the variant's name.
+- Each value is a literal, fits the backing type, and differs from the others, so that `fromRaw` finds one variant.
+- `all` is a static property: `Level.all`, in declaration order. A member the enum declares itself with one of these names replaces the generated one.
+- A `@Layout(C)` enum with an integer backing type is stored as its backing value and crosses to C as that integer (10.9, 25.8). Any other enum stores its variant's index, whatever its backing values.
+
 ## 2.7 Tuples
 
 ```kotlin dovy
@@ -165,6 +171,14 @@ pair.0                // 1
 ```
 
 A tuple is an anonymous value type. Tuples of more than three elements draw a lint that suggests a named `value`.
+
+- A tuple has two to eight elements. `()` is `Unit`, and `(x)` is `x` in parentheses.
+- `t.0`, `t.1` read the elements; `t.0.1` reads into a nested tuple, and `t?.0` reads through a nullable tuple.
+- Tuples compare with `==`, hash, and show as `(1, one)`, so they serve as map keys. They have no order.
+- A tuple's type is written `(Int, String)` everywhere, in messages and in `T.name` too; `T.kind` is `Tuple`.
+- A tuple pattern `(a, b)` takes apart a tuple, a value by its fields in order, or a `@Data` class by its header fields, in `let`, `for` and `match` ([3.1](03-bindings-and-functions.md#31-local-bindings), [8.2](08-control-flow.md#82-match)). In `let` and `for` the pattern must always match.
+- `for (key, value) in map` goes over `map.entries`, in insertion order; `list.indexed()` and `list.zip(other)` give lists of pairs.
+- Status: implemented, with destructuring in `let`, `for`, `match` and assignment `(a, b) = (b, a)`.
 
 ## 2.8 Arrays
 

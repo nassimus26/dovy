@@ -1,0 +1,67 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Every type can be shown (chapter 2.14): values and enums by contents,
+// collections by elements, classes with `@Derive(Show)` by their header
+// fields except `@Hidden` ones. A written `show()` replaces the generated
+// one, and generic code shows any type.
+
+value Point(x: Int, y: Int)
+
+enum Shape {
+    Circle(r: f64)
+    Square(f64)
+    Empty
+}
+
+
+@Derive(Show)
+class Customer(id: Int, name: String, @Hidden password: String)
+
+value Box<T>(item: T)
+
+value Named(label: String) {
+    pub fun show(): String = "<$label>"
+}
+
+fun describe<T>(x: T): String = "it is ${x}"
+
+fun main() {
+    let p = Point(1, 2)
+    print(p)
+    print("p = $p")
+    print(Shape.Circle(1.5))
+    print(Shape.Square(2.0))
+    print(Shape.Empty)
+    print([1, 2, 3])
+    print([p, Point(3, 4)])
+    let m = ["a": 1, "b": 2]
+    print(m)
+    let e: Map<String, Int> = [:]
+    print(e)
+    print(Customer(1, "Ada", "secret"))
+    print(Box(p))
+    print(Box("text"))
+    print(Named("n"))
+    print([Named("a")])
+    print(describe(p))
+    print(describe(5))
+    print(p.show())
+    print(5.show())
+    let n: Point? = null
+    print(n)
+    let q: Point? = p
+    print(q)
+    let r: Result<Int> = Ok(3)
+    print(r)
+    print(comptime { "${Point(7, 8)}" })
+    later()
+}
+
+value Failed(message: String) : Error
+
+fun failing(): Result<Int> = Err(Failed("boom"))
+
+fun later() {
+    print(failing())
+}

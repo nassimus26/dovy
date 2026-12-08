@@ -204,6 +204,22 @@ fn package_cycles_work_and_unused_imports_warn() {
     assert!(stderr(&run).contains("warning: nothing from `math` is used"), "{}", stderr(&run));
 }
 
+#[test]
+fn lints_warn_without_stopping_the_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let program = "@Data\nvalue Point(x: Int)\n\n@Derive(Eq, Hash)\nclass Order(@Key var id: Int)\n\n\
+                   @Deprecated(\"use b\")\nfun a(): Int = 1\n\nfun main() {\n    print(a())\n}\n";
+    write_tree(root, &[("lint.dovy", program)]);
+    let run = dovy(root, &["run", "lint.dovy"]);
+    assert!(run.status.success(), "{}", stderr(&run));
+    let err = stderr(&run);
+    assert!(err.contains("warning: `@Data` is redundant on a value"), "{err}");
+    assert!(err.contains("warning: the key field `id` is a `var`"), "{err}");
+    assert!(err.contains("warning: `a` is deprecated: use b"), "{err}");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "1\n");
+}
+
 fn dovy_home(dir: &Path, home: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_dovy"))
         .args(args)
@@ -398,4 +414,423 @@ fn dovy_fmt_formats_and_checks() {
     std::fs::write(root.join("src/bad.dovy"), "fun (\n").unwrap();
     let bad = dovy(root, &["fmt"]);
     assert!(!bad.status.success() && stderr(&bad).contains("syntax errors"), "{}", stderr(&bad));
+}
+
+/// `import c` reads headers with clang, so this needs clang on the PATH.
+#[test]
+#[cfg(not(windows))]
+fn c_headers_are_imported_and_their_libraries_linked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_tree(
+        root,
+        &[
+            (
+                "dovy.toml",
+                "[package]\nname = \"cmath\"\n\n[c-dependencies]\nm = { system = \"m\", header = \"math.h\", install = { apt = \"libc6-dev\" } }\n",
+            ),
+            ("native/shapes.h", "#define SIDES 4\ndouble cbrt(double x);\n"),
+            (
+                "src/main.dovy",
+                "import c \"native/shapes.h\" as shapes\nimport geometry.root\n\nfun main() {\n    print(shapes.SIDES)\n    print(unsafe { shapes.cbrt(27.0) })\n    print(root(2.0) > 1.41)\n}\n",
+            ),
+            ("src/geometry/root.dovy", "import c \"math.h\"\n\npub fun root(x: f64): f64 = unsafe { math.sqrt(x) }\n"),
+        ],
+    );
+    let run = dovy(root, &["run"]);
+    assert!(run.status.success(), "{}", stderr(&run));
+    assert_eq!(stdout(&run), "4\n3\ntrue\n");
+    assert!(root.join("target/dev/c/__c_native_shapes_h.dovy").is_file());
+
+    // The bindings are made again when the header changes.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    write_tree(root, &[("native/shapes.h", "#define SIDES 6\ndouble cbrt(double x);\n")]);
+    let run = dovy(root, &["run"]);
+    assert!(run.status.success(), "{}", stderr(&run));
+    assert_eq!(stdout(&run), "6\n3\ntrue\n");
+
+    // A missing header says which library may be missing.
+    write_tree(root, &[("src/geometry/root.dovy", "import c \"nosuch.h\"\n\npub fun root(x: f64): f64 = x\n")]);
+    let check = dovy(root, &["check"]);
+    assert!(!check.status.success());
+    assert!(stderr(&check).contains("`import c \"nosuch.h\"`: clang could not read the header"), "{}", stderr(&check));
+}
+
+/// A C library (chapter 15.2): a static archive, a shared library and a
+/// header, called from C's main thread and from threads Dovy did not start.
+#[test]
+#[cfg(unix)]
+fn c_libraries_are_built_with_a_header_and_called_from_c_threads() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_tree(
+        root,
+        &[
+            ("dovy.toml", "[package]\nname = \"mathlib\"\n\n[lib]\ntype = \"c\"\n"),
+            (
+                "src/lib.dovy",
+                "import c \"shapes.h\"\n\n@Export\nfun add(a: Int, b: Int): Int = a + b\n\n@Export(\"ml_length\")\nfun length(text: c.Str): c.Int {\n    var n = 0\n    unsafe {\n        let p = text.bytes()\n        while p.offset(n).read() != 0 {\n            n += 1\n        }\n    }\n    return i32(n)\n}\n\n// Parks, on a fiber of the pool when the caller is a C thread.\n@Export\nfun total(n: Int): Int {\n    var sum = 0\n    for i in 0..<n {\n        sum = sum + i\n    }\n    sleep(1ms)\n    return sum\n}\n\n@Layout(C)\nvalue Stats(count: i64, mean: f64)\n\n@Export\nfun stats(a: f64, b: f64): Stats = Stats(2, (a + b) / 2.0)\n\n// Structs by value both ways, through a C function pointer too.\n@Export\nfun scale(v: shapes.vec3, k: f64): shapes.vec3 {\n    sleep(1ms)\n    return shapes.vec3(v.x * k, v.y * k, v.z * k)\n}\n\n@Export\nfun apply(f: (@Convention(C) (shapes.vec3) -> shapes.vec3)?, v: shapes.vec3): shapes.vec3 {\n    if f != null {\n        return unsafe { f(v) }\n    }\n    return v\n}\n\n// Enums both ways: a C one, and one of the library's.\n@Export\nfun next(c: shapes.color): shapes.color = match c {\n    shapes.color.RED -> shapes.color.BLUE\n    shapes.color.BLUE -> shapes.color.RED\n}\n\n@Layout(C)\npub enum Speed: u8 {\n    Fast = 1\n    Slow = 4\n}\n\n@Export\nfun slower(s: Speed): Speed = Speed.Slow\n",
+            ),
+            (
+                "shapes.h",
+                "typedef struct { double x, y, z; } vec3;\nvec3 vec3_add(vec3 a, vec3 b);\ntypedef enum { RED = 1, BLUE = 7 } color;\n",
+            ),
+            (
+                "main.c",
+                "#include <pthread.h>\n#include <stdio.h>\n#include \"mathlib.h\"\n\nstatic int64_t results[4];\n\nstatic double scaled[4];\n\nstatic vec3 neg(vec3 v) { return (vec3){-v.x, -v.y, -v.z}; }\n\nstatic void *worker(void *arg) {\n    intptr_t i = (intptr_t)arg;\n    results[i] = mathlib_total(10 * (i + 1));\n    scaled[i] = mathlib_scale((vec3){1, 2, 3}, (double)i).z;\n    return NULL;\n}\n\nint main(void) {\n    printf(\"%lld %d\\n\", (long long)mathlib_add(40, 2), ml_length(\"hello\"));\n    pthread_t t[4];\n    for (intptr_t i = 0; i < 4; i++) pthread_create(&t[i], NULL, worker, (void *)i);\n    for (int i = 0; i < 4; i++) pthread_join(t[i], NULL);\n    for (int i = 0; i < 4; i++) printf(\"%lld\\n\", (long long)results[i]);\n    printf(\"%lld\\n\", (long long)mathlib_total(100));\n    for (int i = 0; i < 4; i++) printf(\"%g \", scaled[i]);\n    Stats s = mathlib_stats(1.0, 2.0);\n    vec3 v = mathlib_apply(neg, (vec3){1, 2, 3});\n    vec3 w = mathlib_apply(NULL, (vec3){4, 5, 6});\n    printf(\"%lld %g %g %g %g %g\\n\", (long long)s.count, s.mean, v.x, v.z, w.x, w.z);\n    printf(\"%d %d %d\\n\", mathlib_next(RED), mathlib_next(BLUE), mathlib_slower(Speed_Fast));\n    return 0;\n}\n",
+            ),
+        ],
+    );
+    let build = dovy(root, &["build"]);
+    assert!(build.status.success(), "{}", stderr(&build));
+    let dev = root.join("target/dev");
+    let header = std::fs::read_to_string(dev.join("include/mathlib.h")).unwrap();
+    assert!(header.contains("int64_t mathlib_add(int64_t a, int64_t b);"), "{header}");
+    assert!(header.contains("int32_t ml_length(const char *text);"), "{header}");
+    assert!(header.contains("#include \"shapes.h\""), "{header}");
+    assert!(header.contains("typedef struct Stats {\n    int64_t count;\n    double mean;\n} Stats;"), "{header}");
+    assert!(header.contains("vec3 mathlib_apply(vec3 (*f)(vec3), vec3 v);"), "{header}");
+    assert!(header.contains("color mathlib_next(color c);"), "{header}");
+    assert!(
+        header.contains("typedef uint8_t Speed;\nenum {\n    Speed_Fast = 1,\n    Speed_Slow = 4,\n};"),
+        "{header}"
+    );
+    let shared = dev.join(if cfg!(target_os = "macos") { "libmathlib.dylib" } else { "libmathlib.so" });
+    assert!(shared.is_file());
+
+    let expected = "42 5\n45\n190\n435\n780\n4950\n0 3 6 9 2 1.5 -1 -3 4 6\n7 1 4\n";
+    let include = format!("-I{}", dev.join("include").display());
+    let root_include = format!("-I{}", root.display());
+    let static_exe = root.join("static_main");
+    let mut cc = std::process::Command::new("cc");
+    cc.arg(root.join("main.c"))
+        .arg(&include)
+        .arg(&root_include)
+        .arg(dev.join("libmathlib.a"))
+        .arg("-o")
+        .arg(&static_exe);
+    if cfg!(target_os = "linux") {
+        cc.args(["-lpthread", "-ldl", "-lm"]);
+    }
+    let out = cc.output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let run = std::process::Command::new(&static_exe).output().unwrap();
+    assert!(run.status.success(), "{}", stderr(&run));
+    assert_eq!(stdout(&run), expected);
+
+    let shared_exe = root.join("shared_main");
+    let out = std::process::Command::new("cc")
+        .arg(root.join("main.c"))
+        .arg(&include)
+        .arg(&root_include)
+        .arg(format!("-L{}", dev.display()))
+        .arg("-lmathlib")
+        .arg(format!("-Wl,-rpath,{}", dev.display()))
+        .arg("-lpthread")
+        .arg("-o")
+        .arg(&shared_exe)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let run = std::process::Command::new(&shared_exe).output().unwrap();
+    assert!(run.status.success(), "{}", stderr(&run));
+    assert_eq!(stdout(&run), expected);
+
+    // A C library has nothing to run, and needs src/lib.dovy.
+    let run = dovy(root, &["run"]);
+    assert!(stderr(&run).contains("is a C library, which has nothing to run"), "{}", stderr(&run));
+    std::fs::remove_file(root.join("src/lib.dovy")).unwrap();
+    let build = dovy(root, &["build"]);
+    assert!(stderr(&build).contains("has no src/lib.dovy"), "{}", stderr(&build));
+}
+
+/// C libraries that `dovy` builds itself (chapter 12.11): from Git
+/// repositories, with CMake and its options and with Make, pinned in the
+/// lock file until `dovy update`.
+#[test]
+#[cfg(unix)]
+fn c_libraries_are_built_from_git_and_locked() {
+    let have = |p: &str| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success());
+    if !have("git") || !have("cmake") || !have("make") {
+        eprintln!("skipped: git, cmake and make are needed");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let git = |dir: &Path, args: &[&str]| {
+        let o = Command::new("git")
+            .args(["-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "init.defaultBranch=main"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", stderr(&o));
+    };
+    write_tree(
+        root,
+        &[
+            (
+                "adder/CMakeLists.txt",
+                "cmake_minimum_required(VERSION 3.10)\nproject(adder C)\nadd_library(adder adder.c)\ntarget_compile_definitions(adder PRIVATE OFFSET=${ADDER_OFFSET})\ninstall(TARGETS adder ARCHIVE DESTINATION lib)\ninstall(FILES adder.h DESTINATION include)\n",
+            ),
+            ("adder/adder.h", "int adder_add(int a, int b);\n"),
+            ("adder/adder.c", "#include \"adder.h\"\nint adder_add(int a, int b) { return a + b + OFFSET; }\n"),
+            ("mul/mul.h", "long mul(long a, long b);\n"),
+            ("mul/mul.c", "#include \"mul.h\"\nlong mul(long a, long b) { return a * b; }\n"),
+            (
+                "mul/Makefile",
+                "all: libmul.a\nlibmul.a: mul.o\n\tar rcs libmul.a mul.o\nmul.o: mul.c\n\t$(CC) $(CFLAGS) -c mul.c -o mul.o\ninstall: all\n\tmkdir -p $(PREFIX)/lib $(PREFIX)/include\n\tcp libmul.a $(PREFIX)/lib/\n\tcp mul.h $(PREFIX)/include/\n",
+            ),
+        ],
+    );
+    for (dir, tag) in [("adder", "v1.0.0"), ("mul", "v0.1.0")] {
+        let d = root.join(dir);
+        git(&d, &["init", "-q"]);
+        git(&d, &["add", "-A"]);
+        git(&d, &["commit", "-qm", "first"]);
+        git(&d, &["tag", tag]);
+    }
+    let url = |d: &str| format!("file://{}", root.join(d).display());
+    write_tree(
+        root,
+        &[
+            (
+                "app/dovy.toml",
+                &format!(
+                    "[package]\nname = \"app\"\n\n[c-dependencies]\nadder = {{ git = \"{}\", tag = \"v1.0.0\", header = \"adder.h\", options = {{ ADDER_OFFSET = 100 }} }}\nmul = {{ git = \"{}\", header = \"mul.h\" }}\n",
+                    url("adder"),
+                    url("mul")
+                ),
+            ),
+            (
+                "app/src/main.dovy",
+                "import c \"adder.h\"\nimport c \"mul.h\"\n\nfun main() {\n    unsafe {\n        print(adder.adder_add(1, 2))\n        print(mul.mul(6, 7))\n    }\n}\n",
+            ),
+        ],
+    );
+    let app = root.join("app");
+    let home = root.join("home");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(args)
+            .current_dir(&app)
+            .env("NO_COLOR", "1")
+            .env("DOVY_HOME", &home)
+            .output()
+            .unwrap()
+    };
+    let first = run(&["run"]);
+    assert!(first.status.success(), "{}", stderr(&first));
+    assert_eq!(stdout(&first), "103\n42\n");
+    assert!(stderr(&first).contains("Building C library adder (cmake"), "{}", stderr(&first));
+    let lock = std::fs::read_to_string(app.join("dovy.lock")).unwrap();
+    assert!(lock.contains("[[foreign]]\nkind     = \"c\"\nname     = \"mul\""), "{lock}");
+    assert!(lock.contains("tag      = \"v0.1.0\""), "{lock}");
+
+    // A new tag is not taken until `dovy update`; the cached build is reused.
+    std::fs::write(root.join("mul/mul.c"), "#include \"mul.h\"\nlong mul(long a, long b) { return 2 * a * b; }\n")
+        .unwrap();
+    git(&root.join("mul"), &["commit", "-qam", "second"]);
+    git(&root.join("mul"), &["tag", "v0.2.0"]);
+    let again = run(&["run", "--offline"]);
+    assert!(again.status.success(), "{}", stderr(&again));
+    assert_eq!(stdout(&again), "103\n42\n");
+    assert!(!stderr(&again).contains("Building"), "{}", stderr(&again));
+    let update = run(&["update"]);
+    assert!(update.status.success(), "{}", stderr(&update));
+    assert!(stderr(&update).contains("Updated C library mul v0.1.0 -> v0.2.0"), "{}", stderr(&update));
+    let updated = run(&["run"]);
+    assert_eq!(stdout(&updated), "103\n84\n", "{}", stderr(&updated));
+}
+
+/// A C library from Conan (chapter 12.11), here a recipe exported into
+/// the cache `dovy` gives Conan, with an option, pinned by its revision.
+#[test]
+#[cfg(unix)]
+fn c_libraries_come_from_conan() {
+    let ok = |c: &mut Command| c.output().is_ok_and(|o| o.status.success());
+    if !ok(Command::new("conan").arg("--version")) || !ok(Command::new("cmake").arg("--version")) {
+        eprintln!("skipped: conan and cmake are needed");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_tree(
+        root,
+        &[
+            (
+                "recipe/conanfile.py",
+                "from conan import ConanFile\nfrom conan.tools.cmake import CMake, cmake_layout\n\nclass Greet(ConanFile):\n    name = \"greet\"\n    version = \"1.2.0\"\n    settings = \"os\", \"arch\", \"compiler\", \"build_type\"\n    options = {\"shared\": [True, False], \"fPIC\": [True, False], \"excited\": [True, False]}\n    default_options = {\"shared\": False, \"fPIC\": True, \"excited\": False}\n    exports_sources = \"CMakeLists.txt\", \"src/*\"\n    generators = \"CMakeToolchain\"\n\n    def configure(self):\n        self.settings.rm_safe(\"compiler.libcxx\")\n        self.settings.rm_safe(\"compiler.cppstd\")\n\n    def layout(self):\n        cmake_layout(self)\n\n    def build(self):\n        cmake = CMake(self)\n        cmake.configure(variables={\"EXCITED\": \"1\" if self.options.excited else \"0\"})\n        cmake.build()\n\n    def package(self):\n        CMake(self).install()\n\n    def package_info(self):\n        self.cpp_info.libs = [\"greet\"]\n",
+            ),
+            (
+                "recipe/CMakeLists.txt",
+                "cmake_minimum_required(VERSION 3.15)\nproject(greet C)\nadd_library(greet src/greet.c)\ntarget_compile_definitions(greet PRIVATE EXCITED=${EXCITED})\ninstall(TARGETS greet ARCHIVE DESTINATION lib)\ninstall(FILES src/greet.h DESTINATION include)\n",
+            ),
+            ("recipe/src/greet.h", "int greet_level(void);\n"),
+            ("recipe/src/greet.c", "#include \"greet.h\"\nint greet_level(void) { return EXCITED ? 11 : 1; }\n"),
+            (
+                "app/dovy.toml",
+                "[package]\nname = \"app\"\n\n[c-dependencies]\ngreet = { conan = \"greet/1.2.0\", header = \"greet.h\", options = { excited = true } }\n",
+            ),
+            (
+                "app/src/main.dovy",
+                "import c \"greet.h\"\n\nfun main() {\n    unsafe {\n        print(greet.greet_level())\n    }\n}\n",
+            ),
+        ],
+    );
+    let home = root.join("home");
+    let conan_home = home.join("cache/conan");
+    let conan = |args: &[&str]| {
+        let o = Command::new("conan")
+            .args(args)
+            .current_dir(root.join("recipe"))
+            .env("CONAN_HOME", &conan_home)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "conan {args:?}: {}", stderr(&o));
+    };
+    conan(&["profile", "detect"]);
+    conan(&["remote", "disable", "*"]);
+    conan(&["export", "."]);
+    let app = root.join("app");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(args)
+            .current_dir(&app)
+            .env("NO_COLOR", "1")
+            .env("DOVY_HOME", &home)
+            .env_remove("CONAN_HOME")
+            .output()
+            .unwrap()
+    };
+    let first = run(&["run"]);
+    assert!(first.status.success(), "{}", stderr(&first));
+    assert_eq!(stdout(&first), "11\n");
+    let lock = std::fs::read_to_string(app.join("dovy.lock")).unwrap();
+    assert!(lock.contains("source   = \"conan\"\nversion  = \"1.2.0\"\nrequires = [\n    \"greet/1.2.0#"), "{lock}");
+    let again = run(&["run", "--offline"]);
+    assert_eq!(stdout(&again), "11\n", "{}", stderr(&again));
+    assert!(!stderr(&again).contains("Building"), "{}", stderr(&again));
+}
+
+/// A C library from vcpkg (chapter 12.11), here an overlay port with its
+/// sources beside it, pinned by the registry's baseline. Runs where
+/// `VCPKG_ROOT` names a bootstrapped vcpkg.
+#[test]
+#[cfg(unix)]
+fn c_libraries_come_from_vcpkg() {
+    let Some(vcpkg) = std::env::var_os("VCPKG_ROOT").filter(|r| Path::new(r).join("vcpkg").is_file()) else {
+        eprintln!("skipped: VCPKG_ROOT does not name a bootstrapped vcpkg");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_tree(
+        root,
+        &[
+            (
+                "ports/greet/vcpkg.json",
+                "{ \"name\": \"greet\", \"version\": \"1.2.0\", \"dependencies\": [{ \"name\": \"vcpkg-cmake\", \"host\": true }] }\n",
+            ),
+            (
+                "ports/greet/portfile.cmake",
+                "vcpkg_cmake_configure(SOURCE_PATH \"${CMAKE_CURRENT_LIST_DIR}/src\")\nvcpkg_cmake_install()\nfile(INSTALL \"${CMAKE_CURRENT_LIST_DIR}/src/greet.h\" DESTINATION \"${CURRENT_PACKAGES_DIR}/include\")\nfile(WRITE \"${CURRENT_PACKAGES_DIR}/share/${PORT}/copyright\" \"MIT\")\n",
+            ),
+            (
+                "ports/greet/src/CMakeLists.txt",
+                "cmake_minimum_required(VERSION 3.15)\nproject(greet C)\nadd_library(greet greet.c)\ninstall(TARGETS greet ARCHIVE DESTINATION lib)\n",
+            ),
+            ("ports/greet/src/greet.h", "int greet_level(void);\n"),
+            ("ports/greet/src/greet.c", "#include \"greet.h\"\nint greet_level(void) { return 7; }\n"),
+            (
+                "app/dovy.toml",
+                "[package]\nname = \"app\"\n\n[c-dependencies]\ngreet = { vcpkg = \"greet\", header = \"greet.h\" }\n",
+            ),
+            (
+                "app/src/main.dovy",
+                "import c \"greet.h\"\n\nfun main() {\n    unsafe {\n        print(greet.greet_level())\n    }\n}\n",
+            ),
+        ],
+    );
+    let app = root.join("app");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(args)
+            .current_dir(&app)
+            .env("NO_COLOR", "1")
+            .env("DOVY_HOME", root.join("home"))
+            .env("VCPKG_ROOT", &vcpkg)
+            .env("VCPKG_OVERLAY_PORTS", root.join("ports"))
+            .output()
+            .unwrap()
+    };
+    let first = run(&["run"]);
+    assert!(first.status.success(), "{}", stderr(&first));
+    assert_eq!(stdout(&first), "7\n");
+    let lock = std::fs::read_to_string(app.join("dovy.lock")).unwrap();
+    assert!(lock.contains("source   = \"vcpkg\"\nversion  = \"1.2.0\"\nbaseline = \""), "{lock}");
+    let again = run(&["run", "--offline"]);
+    assert_eq!(stdout(&again), "7\n", "{}", stderr(&again));
+    assert!(!stderr(&again).contains("Building"), "{}", stderr(&again));
+}
+
+/// A C library from a source archive (chapter 12.11): checked against
+/// its `sha256`, unpacked without its top directory and built.
+#[test]
+#[cfg(unix)]
+fn c_libraries_are_built_from_archives() {
+    let have = |p: &str| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success());
+    if !have("make") || !have("tar") {
+        eprintln!("skipped: make and tar are needed");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_tree(
+        root,
+        &[
+            ("mul-1.0/mul.h", "long mul(long a, long b);\n"),
+            ("mul-1.0/mul.c", "#include \"mul.h\"\nlong mul(long a, long b) { return a * b; }\n"),
+            (
+                "mul-1.0/Makefile",
+                "all: libmul.a\nlibmul.a: mul.o\n\tar rcs libmul.a mul.o\nmul.o: mul.c\n\t$(CC) $(CFLAGS) -c mul.c -o mul.o\ninstall: all\n\tmkdir -p $(PREFIX)/lib $(PREFIX)/include\n\tcp libmul.a $(PREFIX)/lib/\n\tcp mul.h $(PREFIX)/include/\n",
+            ),
+            (
+                "app/src/main.dovy",
+                "import c \"mul.h\"\n\nfun main() {\n    unsafe {\n        print(mul.mul(6, 7))\n    }\n}\n",
+            ),
+        ],
+    );
+    let o = Command::new("tar").args(["czf", "mul-1.0.tar.gz", "mul-1.0"]).current_dir(root).output().unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    let url = format!("file://{}", root.join("mul-1.0.tar.gz").display());
+    let app = root.join("app");
+    let manifest = |sum: &str| {
+        std::fs::write(
+            app.join("dovy.toml"),
+            format!(
+                "[package]\nname = \"app\"\n\n[c-dependencies]\nmul = {{ url = \"{url}\", header = \"mul.h\"{sum} }}\n"
+            ),
+        )
+        .unwrap()
+    };
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .arg("run")
+            .current_dir(&app)
+            .env("NO_COLOR", "1")
+            .env("DOVY_HOME", root.join("home"))
+            .output()
+            .unwrap()
+    };
+    manifest(&format!(", sha256 = \"{}\"", "0".repeat(64)));
+    let wrong = run();
+    assert!(!wrong.status.success());
+    assert!(stderr(&wrong).contains("the archive changed"), "{}", stderr(&wrong));
+    manifest("");
+    let built = run();
+    assert!(built.status.success(), "{}", stderr(&built));
+    assert_eq!(stdout(&built), "42\n");
+    let lock = std::fs::read_to_string(app.join("dovy.lock")).unwrap();
+    assert!(lock.contains(&format!("source   = \"archive+{url}\"\nsha256   = \"sha256:")), "{lock}");
 }

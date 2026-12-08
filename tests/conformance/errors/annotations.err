@@ -1,0 +1,102 @@
+error: `Banana` is not a kind of declaration
+ --> annotations.dovy:9:19
+  |
+9 | annotation Bad on Banana
+  |                   ^^^^^^
+  |
+help: an annotation is used on Type, Function, Field, Parameter, Variant, Property, Constant, Import
+error: `@Table` needs a value for `name`
+  --> annotations.dovy:11:1
+   |
+11 | @Table
+   | ^^^^^^
+error: expected `String`, found `Int`
+  --> annotations.dovy:14:8
+   |
+14 | @Table(42)
+   |        ^^
+   |
+help: make text from it with interpolation: "$x"
+error: there is no annotation `Nope`
+  --> annotations.dovy:17:2
+   |
+17 | @Nope
+   |  ^^^^
+   |
+help: declare it: `annotation Nope`, or import the package that does
+error: `@Table` is not used on a function
+  --> annotations.dovy:20:1
+   |
+20 | @Table("t")
+   | ^^^^^^^^^^^
+   |
+help: it is declared for a type
+error: too many arguments: `@Size` takes 1
+  --> annotations.dovy:23:10
+   |
+23 | @Size(1, 2)
+   |          ^
+error: `@Size` is written twice here
+  --> annotations.dovy:24:22
+   |
+24 | value D(@Size(n = 4) @Size x: Int)
+   |                      ^^^^^
+error: `@Size` has no parameter named `m`
+  --> annotations.dovy:26:7
+   |
+26 | @Size(m = 3)
+   |       ^
+error: a function cannot be both `@Inline` and `@NoInline`
+  --> annotations.dovy:30:1
+   |
+30 | @NoInline
+   | ^^^^^^^^^
+error: the result of this call is dropped, but `m` is marked `@MustUse`
+  --> annotations.dovy:45:5
+   |
+45 |     m()
+   |     ^^^
+   |
+help: use it, or drop it on purpose with `let _ = ...`
+error: the result of this call is dropped, but its result, a `Token`, is marked `@MustUse`
+  --> annotations.dovy:46:5
+   |
+46 |     token()
+   |     ^^^^^^^
+   |
+help: use it, or drop it on purpose with `let _ = ...`
+error: `Table` is an annotation, not a function
+  --> annotations.dovy:48:5
+   |
+48 |     Table("x")
+   |     ^^^^^
+   |
+help: write it before a declaration: `@Table(...)`
+error: `Show` is listed twice
+  --> annotations.dovy:51:15
+   |
+51 | @Derive(Show, Show)
+   |               ^^^^
+error: there is no trait `Nope`
+  --> annotations.dovy:54:9
+   |
+54 | @Derive(Nope, Point)
+   |         ^^^^
+error: `Point` is not a trait
+  --> annotations.dovy:54:15
+   |
+54 | @Derive(Nope, Point)
+   |               ^^^^^
+error: `@Derive` is used on a type: a value, a class or an enum
+  --> annotations.dovy:57:1
+   |
+57 | @Derive(Show)
+   | ^^^^^^^^^^^^^
+error: `@Hidden` is not used on a function
+  --> annotations.dovy:60:1
+   |
+60 | @Hidden
+   | ^^^^^^^
+   |
+help: it is declared for a field
+error: could not compile `annotations`: 17 errors

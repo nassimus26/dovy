@@ -1,0 +1,33 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Backing values that are refused (chapters 2.6 and 10.9).
+
+enum NoType {
+    A = 1
+}
+
+enum Twice: Int {
+    A = 1
+    B = 1
+}
+
+enum TooBig: u8 {
+    A = 300
+}
+
+enum WithFields: Int {
+    A(x: Int)
+}
+
+@Layout(C)
+enum Text: String {
+    A
+}
+
+@Layout(C)
+enum Plain {
+    A
+}
+
+fun main() {}

@@ -14,6 +14,7 @@ use dovy_hir::{AdtKind, ExprId, ExprKind, FuncKind, Hir, Ty};
 mod close;
 mod closure;
 mod eq;
+mod foreign;
 mod list;
 mod rc;
 mod task;
@@ -65,6 +66,11 @@ pub fn lower(
         managed_tys: HashMap::new(),
         drops: HashMap::new(),
         closers: HashMap::new(),
+        ffi: HashMap::new(),
+        callbacks: HashMap::new(),
+        callback_entries: HashMap::new(),
+        ffi_ptrs: HashMap::new(),
+        ffi_vars: HashMap::new(),
         retains: HashMap::new(),
         traces: HashMap::new(),
         infos: HashMap::new(),
@@ -76,9 +82,31 @@ pub fn lower(
         }
     }
     for (i, def) in hir.funcs.iter().enumerate() {
-        if def.generics.is_empty() {
+        // A C function has no Dovy body: its calls go through a thunk.
+        // `Ptr` and `c.Str` are never constructed: C gives them.
+        let raw_ctor = matches!(def.kind, FuncKind::Ctor { adt } if [hir.ptr, hir.cstr, hir.cfn].contains(&Some(adt)));
+        if def.generics.is_empty() && !hir.foreign.contains(&hir::FuncId(i as u32)) && !raw_ctor {
             l.func_id(hir::FuncId(i as u32), Vec::new());
         }
+    }
+    for &f in &hir.exports {
+        let func = l.callback(f);
+        let ret = hir.func(f).ret;
+        let ret_signed = match ret {
+            Ty::Int(t) if t.bits() < 32 => Some(t.signed()),
+            Ty::Bool => Some(false),
+            _ => None,
+        };
+        l.program.exports.push(crate::Export { func, ret_signed });
+        let def = hir.func(f);
+        let ret =
+            if ret == Ty::Unit { "void".to_string() } else { foreign::c_name(hir, ret, &mut l.program.c_struct_decls) };
+        let params = def
+            .params
+            .iter()
+            .map(|p| (foreign::c_name(hir, p.ty, &mut l.program.c_struct_decls), p.name.clone()))
+            .collect();
+        l.program.prototypes.push(crate::CPrototype { ret, params });
     }
     let verify = crate::verify::enabled();
     let mut unoptimized = Vec::new();
@@ -93,6 +121,11 @@ pub fn lower(
             Work::EnvGlue(slots, trace) => l.env_glue(&slots, trace, id, package),
             Work::TaskEntry(ty) => l.task_entry(ty, id, package),
             Work::Close(ty) => l.close_glue(ty, id, package),
+            Work::FfiThunk(f) => l.ffi_thunk(f, package),
+            Work::Callback(f) => l.callback_wrapper(f, package),
+            Work::FfiPtrThunk(id) => l.ffi_ptr_thunk(id, package),
+            Work::FfiVarThunk(id) => l.ffi_var_thunk(id, package),
+            Work::CallbackEntry(f) => l.callback_entry(f, package),
         };
         if verify {
             unoptimized.push(func.clone());
@@ -166,6 +199,18 @@ enum Work {
     TaskEntry(Ty),
     /// What the runtime calls to close a dying `Closeable` instance.
     Close(Ty),
+    /// The thunk of a C function, run on the carrier's stack.
+    FfiThunk(hir::FuncId),
+    /// A function of the C convention that calls a Dovy function: what C
+    /// calls back, or calls by the symbol of an `@Export`.
+    Callback(hir::FuncId),
+    /// The thunk of calls through C function pointers of one signature.
+    FfiPtrThunk(crate::ForeignId),
+    /// The thunk of a call of a C variadic function with these arguments.
+    FfiVarThunk(crate::ForeignId),
+    /// What a temporary fiber runs when C calls a Dovy function on a thread
+    /// Dovy did not start: the arguments and result in slots.
+    CallbackEntry(hir::FuncId),
 }
 
 struct Lower<'a> {
@@ -190,6 +235,14 @@ struct Lower<'a> {
     drops: HashMap<Ty, Option<FuncId>>,
     /// Per `Closeable` class: what the runtime calls to close an instance.
     closers: HashMap<Ty, FuncId>,
+    /// Each C function called: its description, thunk and slots.
+    ffi: HashMap<hir::FuncId, (crate::ForeignId, FuncId, crate::LayoutId)>,
+    callbacks: HashMap<hir::FuncId, FuncId>,
+    callback_entries: HashMap<hir::FuncId, (FuncId, crate::LayoutId)>,
+    ffi_ptrs: HashMap<Ty, (crate::ForeignId, FuncId, crate::LayoutId)>,
+    /// The thunks of calls of C variadic functions, by the function and
+    /// the C types of its variable arguments.
+    ffi_vars: HashMap<(hir::FuncId, Vec<(MTy, bool)>), (crate::ForeignId, FuncId, crate::LayoutId)>,
     /// The function retaining the elements of each list type.
     retains: HashMap<Ty, Option<FuncId>>,
     traces: HashMap<Ty, Option<FuncId>>,
@@ -239,14 +292,78 @@ impl Lower<'_> {
         id
     }
 
+    /// The method table of a class in a hierarchy: per entry, the function
+    /// that runs for an instance of exactly `ty` (chapter 5.6).
+    pub(super) fn method_table(&mut self, ty: Ty) -> Vec<crate::TableEntry> {
+        let Some((adt, args)) = self.tys.adt_of(ty).map(|(a, x)| (a, x.to_vec())) else { return Vec::new() };
+        let Some(entries) = self.hir.method_tables.get(&adt).cloned() else { return Vec::new() };
+        let mut out = Vec::new();
+        for e in entries {
+            match e {
+                hir::TableEntry::Func(g) => {
+                    let (f, t) = self.instance_for(g, ty);
+                    out.push(crate::TableEntry::Func(self.func_id(f, t)));
+                }
+                hir::TableEntry::Trait(t) => {
+                    let s: Vec<(hir::ParamId, Ty)> =
+                        self.hir.adt(adt).generics.iter().copied().zip(args.iter().copied()).collect();
+                    let imp = self.hir.adt(adt).impls.iter().find(|i| i.trait_ref.trait_ == t).expect("implemented");
+                    let targs: Vec<Ty> =
+                        imp.trait_ref.args.clone().into_iter().map(|a| self.tys.subst(a, &s)).collect();
+                    let dyn_ty = self.tys.dyn_(hir::TraitRef { trait_: t, args: targs });
+                    out.push(crate::TableEntry::VTable(self.vtable(ty, dyn_ty)));
+                }
+            }
+        }
+        out
+    }
+
+    /// The function and type arguments that run the member `g` of the
+    /// class type `ty`: declared by `ty`'s class or an ancestor, or the
+    /// default of a trait it implements.
+    pub(super) fn instance_for(&mut self, g: hir::FuncId, ty: Ty) -> (hir::FuncId, Vec<Ty>) {
+        match self.hir.func(g).kind {
+            FuncKind::Method { adt: owner, .. } => {
+                let up = hir::ancestor(&self.hir.adts, &mut self.tys, ty, owner).unwrap_or(ty);
+                let args = self.tys.adt_of(up).map(|(_, a)| a.to_vec()).unwrap_or_default();
+                (g, args)
+            }
+            FuncKind::Trait { trait_, .. } => {
+                let (adt, args) = self.tys.adt_of(ty).map(|(a, x)| (a, x.to_vec())).expect("a class");
+                let imp = self.hir.adt(adt).impls.iter().find(|i| i.trait_ref.trait_ == trait_);
+                let s: Vec<(hir::ParamId, Ty)> =
+                    self.hir.adt(adt).generics.iter().copied().zip(args.iter().copied()).collect();
+                let mut targs: Vec<Ty> = match imp {
+                    Some(i) => i.trait_ref.args.clone().into_iter().map(|a| self.tys.subst(a, &s)).collect(),
+                    None => Vec::new(),
+                };
+                targs.push(ty);
+                self.resolve(g, targs)
+            }
+            _ => (g, Vec::new()),
+        }
+    }
+
     /// A call to a trait member, sent to the function that implements it
     /// for the concrete `Self` (static dispatch).
-    fn resolve(&self, f: hir::FuncId, targs: Vec<Ty>) -> (hir::FuncId, Vec<Ty>) {
+    fn resolve(&mut self, f: hir::FuncId, targs: Vec<Ty>) -> (hir::FuncId, Vec<Ty>) {
         let FuncKind::Trait { trait_, index } = self.hir.func(f).kind else { return (f, targs) };
         let g = self.hir.trait_def(trait_).generics.len();
         // A generated `Hash` (on a primitive, or a type that does not write
         // its own) is the trait's default, made for this `Self`.
         let Some((adt, args)) = self.tys.adt_of(targs[g]) else { return (f, targs) };
+        // `show()`: generated or written, without naming the trait; and
+        // a derived `compare`.
+        if Some(trait_) == self.hir.show_trait
+            && let Some(m) = self.hir.show_methods.get(&adt)
+        {
+            return (*m, args.to_vec());
+        }
+        if Some(trait_) == self.hir.ord_trait
+            && let Some(m) = self.hir.ord_methods.get(&adt)
+        {
+            return (*m, args.to_vec());
+        }
         let Some(imp) = self.hir.adt(adt).impls.iter().find(|i| i.trait_ref.trait_ == trait_) else {
             return (f, targs);
         };
@@ -256,6 +373,15 @@ impl Lower<'_> {
             return (f, targs);
         }
         let mut t: Vec<Ty> = args.to_vec();
+        // A method inherited from a superclass takes the superclass's
+        // type arguments.
+        if let FuncKind::Method { adt: owner, .. } = self.hir.func(target).kind
+            && owner != adt
+            && let Some(up) = hir::ancestor(&self.hir.adts, &mut self.tys, targs[g], owner)
+            && let Some((_, a)) = self.tys.adt_of(up)
+        {
+            t = a.to_vec();
+        }
         t.extend_from_slice(&targs[g + 1..]);
         (target, t)
     }
@@ -370,11 +496,22 @@ impl Lower<'_> {
         let mut offsets = Vec::new();
         let mut fields = Vec::new();
         let mut refs = Vec::new();
+        let repr = self.hir.reprs.get(&id).copied().unwrap_or_default();
+        // The closed flag of a `Closeable` class follows its fields; in a
+        // hierarchy it comes before the own fields of the class that made
+        // the line `Closeable`, so that it has one offset in all of them.
+        let closed_at = self.closed_index(ty);
+        let mut closed = None;
         for fi in 0..self.hir.adt(id).fields.len() {
+            if closed_at == Some(fi) {
+                closed = Some(size);
+                size += 1;
+            }
             let fty = self.field_ty(ty, fi);
             match self.mty(fty) {
                 Some(t) => {
-                    let (s, a) = (self.program.size_of(t), self.program.align_of(t));
+                    // `@Layout(Packed)`: no padding (chapter 10.5).
+                    let (s, a) = (self.program.size_of(t), if repr.packed { 1 } else { self.program.align_of(t) });
                     size = size.next_multiple_of(a);
                     offsets.push(Some(size));
                     if self.is_weak(ty, fi) {
@@ -395,11 +532,13 @@ impl Lower<'_> {
                 None => offsets.push(None),
             }
         }
-        let closed = self.close_method(ty).is_some().then(|| {
-            let at = size;
+        if closed_at.is_some() && closed.is_none() {
+            closed = Some(size);
             size += 1;
-            at
-        });
+        }
+        if let Some(n) = repr.align {
+            align = align.max(n);
+        }
         let size = size.next_multiple_of(align);
         let class = self.hir.adt(id).kind == AdtKind::Class;
         let name = self.show(ty);
@@ -417,6 +556,39 @@ impl Lower<'_> {
         let a = AdtLayout { layout, offsets, variants: Vec::new(), closed };
         self.adts.insert(ty, a.clone());
         a
+    }
+
+    /// A class with a superclass or subclasses: its `close()` may be
+    /// replaced, and `super.close()` must still run, so the flag is tested
+    /// where `close()` is called, not inside it.
+    pub(super) fn in_line(&self, ty: Ty) -> bool {
+        self.tys.adt_of(ty).is_some_and(|(a, _)| {
+            let d = self.hir.adt(a);
+            d.kind == AdtKind::Class && (d.open || d.parent.is_some())
+        })
+    }
+
+    /// Before which field a `Closeable` class keeps its closed flag.
+    fn closed_index(&mut self, ty: Ty) -> Option<usize> {
+        self.close_method(ty)?;
+        let (id, _) = self.tys.adt_of(ty)?;
+        let def = self.hir.adt(id);
+        if def.parent.is_none() && !def.open {
+            return Some(def.fields.len());
+        }
+        // The topmost class of the line that is `Closeable`.
+        let mut at = ty;
+        loop {
+            let (a, args) = self.tys.adt_of(at).map(|(a, x)| (a, x.to_vec()))?;
+            let d = self.hir.adt(a);
+            let Some(p) = d.parent else { return Some(d.inherited) };
+            let s: Vec<(hir::ParamId, Ty)> = d.generics.iter().copied().zip(args).collect();
+            let up = self.tys.subst(p, &s);
+            if self.close_method(up).is_none() {
+                return Some(d.inherited);
+            }
+            at = up;
+        }
     }
 
     /// The `close()` of a class that implements `Closeable`.
@@ -527,6 +699,7 @@ impl Lower<'_> {
             name: format!("{}.tag", self.show(ty)),
             bytes: tag_size as u8,
             variants: self.hir.adt(id).variants.iter().map(|v| v.name.clone()).collect(),
+            values: (0..self.hir.adt(id).variants.len()).map(|v| self.hir.tag_value(id, v)).collect(),
         };
         let tag_id = self.program.tags.len() as u32;
         self.program.tags.push(tag_names);
@@ -566,7 +739,10 @@ impl Lower<'_> {
     /// Whether a `T?` is a pointer that is null for null: when `T` is a class.
     fn niche(&self, ty: Ty) -> bool {
         match self.tys.inner(ty).and_then(|t| self.tys.adt_of(t)) {
-            Some((id, _)) => self.hir.adt(id).kind == AdtKind::Class,
+            Some((id, _)) => {
+                self.hir.adt(id).kind == AdtKind::Class
+                    || [self.hir.ptr, self.hir.cstr, self.hir.cfn].contains(&Some(id))
+            }
             None => false,
         }
     }
@@ -600,8 +776,17 @@ impl Lower<'_> {
         (layout, off)
     }
 
-    /// The type of an enum's tag: the variant's index.
-    fn tag_mty(&self, id: hir::AdtId) -> MTy {
+    /// The type of an enum's tag: the variant's index, or for a
+    /// `@Layout(C)` enum its backing value (chapter 25.8).
+    pub(super) fn tag_mty(&self, id: hir::AdtId) -> MTy {
+        if let Some(t) = self.hir.c_enum(id) {
+            return match t.bits() {
+                8 => MTy::I8,
+                16 => MTy::I16,
+                32 => MTy::I32,
+                _ => MTy::I64,
+            };
+        }
         match self.hir.adt(id).variants.len() {
             0..=256 => MTy::I8,
             257..=65536 => MTy::I16,
@@ -632,7 +817,7 @@ impl Lower<'_> {
             },
             Ty::Float(hir::FloatTy::F32) => MTy::F32,
             Ty::Float(hir::FloatTy::F64) => MTy::F64,
-            _ if self.list_elem(ty).is_some() => MTy::Ptr,
+            _ if self.list_elem(ty).is_some() || self.is_raw_ptr(ty) => MTy::Ptr,
             Ty::Adt(_) | Ty::App(_) => match self.hir.adt(self.tys.adt_of(ty).unwrap().0).kind {
                 AdtKind::Value | AdtKind::Enum => MTy::Agg(self.layout(ty)),
                 AdtKind::Class => MTy::Ptr,
@@ -656,6 +841,7 @@ impl Lower<'_> {
             Ty::Int(t) => DbgTy::Int { bits: t.bits() as u8, signed: t.signed() },
             Ty::Float(hir::FloatTy::F32) => DbgTy::Float { bits: 32 },
             Ty::Float(hir::FloatTy::F64) => DbgTy::Float { bits: 64 },
+            _ if self.is_raw_ptr(ty) => DbgTy::Int { bits: 64, signed: false },
             _ if self.list_elem(ty).is_some() => DbgTy::Bytes,
             Ty::Adt(_) | Ty::App(_) => match self.hir.adt(self.tys.adt_of(ty).unwrap().0).kind {
                 AdtKind::Value | AdtKind::Enum => DbgTy::Value(self.layout(ty)),
@@ -792,15 +978,21 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let ret = l.mty(ret_ty);
         let path = l.package_path(package, def.span.file);
         let package = path.as_slice();
+        // A parent-construction function shares its class's name in messages, not its symbol.
+        let base = if l.hir.parent_inits.values().any(|(f, _)| *f == id) {
+            format!("{}$parts", def.name)
+        } else {
+            def.name.clone()
+        };
         let (name, symbol) = if let Some(test) = l.hir.test_name(id) {
             (format!("test \"{test}\""), mangle(package, &def.name))
         } else if targs.is_empty() {
-            (def.name.clone(), mangle(package, &def.name))
+            (def.name.clone(), mangle(package, &base))
         } else {
             let shown: Vec<String> = targs.iter().map(|t| l.show(*t)).collect();
             let name = format!("{}<{}>", def.name, shown.join(", "));
             let plain: String = shown.join("_").chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
-            (name, mangle(package, &format!("{}$${plain}", def.name)))
+            (name, mangle(package, &format!("{base}$${plain}")))
         };
         let func = Function {
             name,
@@ -860,12 +1052,24 @@ impl<'l, 'a> FnLower<'l, 'a> {
         {
             match def.kind {
                 FuncKind::Trait { trait_, .. } if Some(trait_) == f.l.hir.hash_trait => f.hash_intrinsic(),
+                FuncKind::Trait { trait_, .. } if Some(trait_) == f.l.hir.show_trait => f.show_intrinsic(),
+                FuncKind::Trait { trait_, .. } if Some(trait_) == f.l.hir.ord_trait => f.compare_intrinsic(),
                 FuncKind::Free if def.name == "sleep" => f.sleep_intrinsic(),
                 FuncKind::Free if def.name == "runCaught" => f.run_caught_intrinsic(),
                 FuncKind::Free if def.name == "raise" => f.raise_intrinsic(),
                 FuncKind::Free if def.name == "readLine" => f.read_line_intrinsic(),
                 FuncKind::Free if let Some(rt) = unwind::runtime_intrinsic(&def.name) => f.call_intrinsic(rt),
+                FuncKind::Method { adt, .. } if f.l.hir.eq_methods.get(&adt).is_some_and(|m| m.0 == id) => {
+                    f.class_eq_intrinsic()
+                }
+                FuncKind::Method { adt, .. } if f.l.hir.eq_methods.get(&adt).is_some_and(|m| m.1 == id) => {
+                    f.class_hash_intrinsic()
+                }
                 FuncKind::Method { adt, .. } if Some(adt) == f.l.hir.failure => f.failure_intrinsic(&def.name),
+                FuncKind::Method { adt, .. } if [f.l.hir.ptr, f.l.hir.cstr, f.l.hir.cfn].contains(&Some(adt)) => {
+                    f.ptr_intrinsic(&def.name)
+                }
+                FuncKind::Free if def.name == "__hex" => f.hex_intrinsic(),
                 _ => f.intrinsic(&def.name),
             }
         } else if let Some(root) = body.root {
@@ -1083,7 +1287,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
         match &self.body.expr(e).kind {
             ExprKind::Lit(_) | ExprKind::Local(_) | ExprKind::Lambda { .. } => false,
             ExprKind::Field { base, .. } => self.may_write(*base),
-            ExprKind::Unary(_, a) | ExprKind::Lift(a) | ExprKind::NonNull(a) => self.may_write(*a),
+            ExprKind::Unary(_, a) | ExprKind::Lift(a) | ExprKind::NonNull(a) | ExprKind::Upcast(a) => {
+                self.may_write(*a)
+            }
             ExprKind::IsNull { value, .. } => self.may_write(*value),
             ExprKind::Variant { fields, .. } => fields.iter().any(|(_, e)| self.may_write(*e)),
             ExprKind::Binary(_, a, b) | ExprKind::Logic(_, a, b) => self.may_write(*a) || self.may_write(*b),
@@ -1170,6 +1376,15 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let ty = self.ty(e);
         match &self.body.expr(e).kind {
             ExprKind::Lit(lit) => self.lit(lit, ty),
+            ExprKind::CallC { callee, args } => self.c_pointer_call(*callee, args),
+            ExprKind::CCallback(f) => {
+                let addr = if self.l.hir.foreign.contains(f) {
+                    Const::ForeignAddr(self.l.foreign_id(*f))
+                } else {
+                    Const::FuncAddr(self.l.callback(*f))
+                };
+                Val::Op(self.compute(MTy::Ptr, Rvalue::Use(Operand::Const(addr))))
+            }
             ExprKind::Field { base, index } if self.l.is_weak(self.ty(*base), *index) => {
                 // A weak reference reads as a strong one, or null.
                 let Some(p) = self.place(e) else { return Val::None };
@@ -1186,9 +1401,14 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 Some(p) => Val::Op(Operand::Copy(p)),
                 None => Val::None,
             },
+            ExprKind::Call { func, args, .. } if self.l.hir.foreign.contains(func) => {
+                self.foreign_call(*func, args, ty)
+            }
             ExprKind::Call { func, receiver, args, defaults, targs } => {
                 let targs: Vec<Ty> = targs.iter().map(|t| self.l.tys.subst(*t, &self.subst)).collect();
-                self.call(*func, targs, *receiver, args, defaults, ty)
+                // `super.m()` runs exactly the member it names.
+                let direct = self.body.direct.contains(&e);
+                self.call_with(*func, targs, *receiver, args, defaults, ty, direct)
             }
             ExprKind::New { adt, fields } => self.new_instance(*adt, ty, fields),
             ExprKind::Variant { adt, variant, fields } => self.variant(*adt, ty, *variant, fields),
@@ -1198,6 +1418,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 self.wrap(v, ty)
             }
             ExprKind::ToDyn(x) => self.box_dyn(*x, ty),
+            // The same reference: a subclass keeps its superclass's layout.
+            ExprKind::Upcast(x) => self.expr(*x),
             ExprKind::Lambda { captures, .. } => self.make_closure(e, captures, ty),
             ExprKind::Async(f) => self.start_task(*f, ty),
             ExprKind::Await(t) => self.await_task(*t, ty),
@@ -1411,7 +1633,52 @@ impl<'l, 'a> FnLower<'l, 'a> {
             Ty::Bool => (RuntimeFn::FmtBool, self.op(v, MTy::I8)),
             Ty::Char => (RuntimeFn::FmtChar, self.op(v, MTy::I32)),
             Ty::Never => return self.temp(MTy::Agg(STRING)),
-            _ => unreachable!("checked: only primitives are shown"),
+            // An error shows its message.
+            Ty::Dyn(_)
+                if let Some(tr) = self.l.tys.dyn_of(ty)
+                    && self.l.hir.trait_def(tr.trait_).name == "Error"
+                    && let Some(index) =
+                        self.l.hir.trait_def(tr.trait_).members.iter().position(|m| m.name == "message") =>
+            {
+                let p = self.l.program.ptr_bytes;
+                let mty = self.l.mty(ty).unwrap();
+                let fat = self.mem(v, mty);
+                let table = self.temp(MTy::Ptr);
+                self.assign(table, Rvalue::Use(Operand::Copy(fat.field(p, MTy::Ptr))));
+                let Base::Local(t) = table.base else { unreachable!() };
+                let slot =
+                    Place { base: Base::Deref(t), offset: p * (VTABLE_HEADER_WORDS + index as u32), ty: MTy::Ptr };
+                let out = self.temp(MTy::Agg(STRING));
+                self.push(Stmt::Call {
+                    dest: Some(out),
+                    callee: Callee::Indirect(slot),
+                    args: vec![Operand::Copy(fat.field(0, MTy::Ptr))],
+                });
+                self.own(Val::Mem(out), Ty::Str);
+                return out;
+            }
+            // Reached through a type parameter: a trait type or a function.
+            Ty::Dyn(_) | Ty::Fn(_) => {
+                let text = format!("<{}>", self.l.show(ty));
+                let s = self.str_lit(&text);
+                return s;
+            }
+            _ => {
+                // Values, enums, classes and lists: their `show()`,
+                // generated or written (chapter 4.8).
+                let (adt, args) = self.l.tys.adt_of(ty).map(|(a, x)| (a, x.to_vec())).expect("checked: showable");
+                let f = *self.l.hir.show_methods.get(&adt).expect("checked: the type has `show()`");
+                let callee = Callee::Func(self.l.func_id(f, args));
+                let mty = self.l.mty(ty);
+                let recv = match mty {
+                    Some(m) => vec![self.arg(v, m)],
+                    None => Vec::new(),
+                };
+                let out = self.temp(MTy::Agg(STRING));
+                self.push(Stmt::Call { dest: Some(out), callee, args: recv });
+                self.own(Val::Mem(out), Ty::Str);
+                return out;
+            }
         };
         let out = self.temp(MTy::Agg(STRING));
         self.push(Stmt::Call { dest: None, callee: Callee::Runtime(rt), args: vec![Operand::Addr(out), value] });
@@ -1473,6 +1740,20 @@ impl<'l, 'a> FnLower<'l, 'a> {
         defaults: &[usize],
         ret_ty: Ty,
     ) -> Val {
+        self.call_with(func, targs, receiver, args, defaults, ret_ty, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn call_with(
+        &mut self,
+        func: hir::FuncId,
+        targs: Vec<Ty>,
+        receiver: Option<ExprId>,
+        args: &[(usize, ExprId)],
+        defaults: &[usize],
+        ret_ty: Ty,
+        direct: bool,
+    ) -> Val {
         // A trait member called on a trait type goes through the table.
         let dyn_slot = match self.l.hir.func(func).kind {
             FuncKind::Trait { trait_, index } => {
@@ -1481,7 +1762,18 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
             _ => None,
         };
-        let (func, targs) = if dyn_slot.is_some() { (func, targs) } else { self.l.resolve(func, targs) };
+        // `super.m()` naming a trait's default runs that default.
+        let keep = dyn_slot.is_some() || (direct && matches!(self.l.hir.func(func).kind, FuncKind::Trait { .. }));
+        let (func, targs) = if keep { (func, targs) } else { self.l.resolve(func, targs) };
+        // A member a subclass replaces, called on an instance of an open
+        // class, goes through the instance's method table (chapter 5.6).
+        let class_slot = match receiver {
+            Some(r) if dyn_slot.is_none() && !direct => {
+                let rt = self.ty(r);
+                self.l.tys.adt_of(rt).and_then(|(a, _)| self.l.hir.dispatch.get(&(a, func)).copied())
+            }
+            _ => None,
+        };
         let mut indirect = None;
         let def = self.l.hir.func(func);
         let callee_subst: Vec<(hir::ParamId, Ty)> = def.generics.iter().copied().zip(targs.iter().copied()).collect();
@@ -1498,7 +1790,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         }
         // `inout` arguments are places, taken after the others are
         // evaluated (the checker allows no other argument to reach them).
-        let inout = |i: usize| def.params[i].inout;
+        let inout = |i: usize| def.params.get(i).is_some_and(|p| p.inout);
         let has_inout = args.iter().any(|(i, _)| inout(*i));
         exprs.extend(args.iter().filter(|(i, _)| !inout(*i)).map(|(_, e)| *e));
         let vals = self.eval_args(&exprs, Some(by_ref || has_inout));
@@ -1522,6 +1814,20 @@ impl<'l, 'a> FnLower<'l, 'a> {
                         Place { base: Base::Deref(t), offset: p * (VTABLE_HEADER_WORDS + index as u32), ty: MTy::Ptr };
                     indirect = Some(slot);
                     operands.push(Operand::Copy(fat.field(0, MTy::Ptr)));
+                }
+                None if class_slot.is_some() => {
+                    let obj = self.op(v, MTy::Ptr);
+                    let objp = self.temp(MTy::Ptr);
+                    self.assign(objp, Rvalue::Use(obj));
+                    let Base::Local(o) = objp.base else { unreachable!() };
+                    let info = self.temp(MTy::Ptr);
+                    let header = Place { base: Base::Deref(o), offset: 8, ty: MTy::Ptr };
+                    self.assign(info, Rvalue::Use(Operand::Copy(header)));
+                    let Base::Local(t) = info.base else { unreachable!() };
+                    let p = self.l.program.ptr_bytes;
+                    let at = p * (crate::TYPE_INFO_WORDS + class_slot.unwrap() as u32);
+                    indirect = Some(Place { base: Base::Deref(t), offset: at, ty: MTy::Ptr });
+                    operands.push(Operand::Copy(objp));
                 }
                 None => operands.push(self.arg(v, mty)),
             }
@@ -1558,11 +1864,34 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
         }
         let dest = self.l.mty(ret_ty).map(|t| self.temp(t));
+        // `close()` on a class of a line runs at most once (chapter 10.12).
+        let once = match receiver {
+            Some(r) if !direct && operands.first().is_some() => {
+                let rt = self.ty(r);
+                (self.l.in_line(rt) && self.l.close_method(rt) == Some(func)).then(|| self.l.closed_flag(rt)).flatten()
+            }
+            _ => None,
+        };
+        let join = once.map(|off| {
+            let objp = self.temp(MTy::Ptr);
+            self.assign(objp, Rvalue::Use(operands[0].clone()));
+            operands[0] = Operand::Copy(objp);
+            let Base::Local(o) = objp.base else { unreachable!() };
+            let flag = Place { base: Base::Deref(o), offset: OBJECT_HEADER + off, ty: MTy::I8 };
+            let (go, join) = (self.new_block(), self.new_block());
+            self.term_to(Terminator::Branch { cond: Operand::Copy(flag), then: join, els: go }, go);
+            let one = self.int(1, MTy::I8);
+            self.assign(flag, Rvalue::Use(one));
+            join
+        });
         let callee = match indirect {
             Some(slot) => Callee::Indirect(slot),
             None => Callee::Func(self.l.func_id(func, targs)),
         };
         self.push(Stmt::Call { dest, callee, args: operands });
+        if let Some(join) = join {
+            self.term_to(Terminator::Goto(join), join);
+        }
         let v = self.result_of(dest);
         self.own(v, ret_ty)
     }
@@ -1602,12 +1931,32 @@ impl<'l, 'a> FnLower<'l, 'a> {
             // A value that takes no space: any address will do.
             None => self.int(OBJECT_HEADER as i64, MTy::Ptr),
         };
-        let table = self.l.vtable(concrete, ty);
+        let p = self.l.program.ptr_bytes;
+        // An instance of an open class may be of a subclass: its own class's
+        // table for the trait is in its method table (chapter 5.6).
+        let entry = self
+            .l
+            .tys
+            .adt_of(concrete)
+            .zip(self.l.tys.dyn_of(ty))
+            .and_then(|((a, _), tr)| self.l.hir.trait_entries.get(&(a, tr.trait_)).copied());
+        let table = match entry {
+            Some(i) => {
+                let objp = self.temp(MTy::Ptr);
+                self.assign(objp, Rvalue::Use(data.clone()));
+                let Base::Local(o) = objp.base else { unreachable!() };
+                let info = self.temp(MTy::Ptr);
+                self.assign(info, Rvalue::Use(Operand::Copy(Place { base: Base::Deref(o), offset: 8, ty: MTy::Ptr })));
+                let Base::Local(t) = info.base else { unreachable!() };
+                let at = p * (crate::TYPE_INFO_WORDS + i as u32);
+                Operand::Copy(Place { base: Base::Deref(t), offset: at, ty: MTy::Ptr })
+            }
+            None => Operand::Const(Const::VTable(self.l.vtable(concrete, ty))),
+        };
         let layout = self.l.dyn_layout();
         let fat = self.temp(MTy::Agg(layout));
         self.assign(fat.field(0, MTy::Ptr), Rvalue::Use(data));
-        let p = self.l.program.ptr_bytes;
-        self.assign(fat.field(p, MTy::Ptr), Rvalue::Use(Operand::Const(Const::VTable(table))));
+        self.assign(fat.field(p, MTy::Ptr), Rvalue::Use(table));
         self.own(Val::Mem(fat), ty)
     }
 
@@ -1636,10 +1985,19 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let layout = self.l.layout(ty);
         match self.l.hir.adt(adt).kind {
             AdtKind::Value | AdtKind::Enum => {
-                let t = self.temp(MTy::Agg(layout));
+                // Every field is computed, and owned by the statement, before
+                // any is stored: a later one may fail, and unwinding then
+                // releases what the earlier ones made.
+                let mut vals = Vec::new();
                 for (i, f) in fields.iter().enumerate() {
                     let v = self.expr(*f);
-                    let v = self.take(v, self.ty(*f));
+                    let fty = self.ty(*f);
+                    let v = if i + 1 < fields.len() && self.l.managed(fty) { self.pin(v, fty) } else { v };
+                    vals.push((v, fty));
+                }
+                let t = self.temp(MTy::Agg(layout));
+                for (i, (v, fty)) in vals.into_iter().enumerate() {
+                    let v = self.take(v, fty);
                     if let Some((off, mty)) = self.l.field(ty, i) {
                         self.store(t.field(off, mty), v);
                     }
@@ -1881,7 +2239,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let mty = MTy::Agg(self.l.layout(ty));
         let t = self.temp(mty);
         let tag = self.l.tag_mty(adt);
-        let k = self.int(variant as i64, tag);
+        let k = self.int(self.l.hir.tag_value(adt, variant), tag);
         self.assign(t.field(0, tag), Rvalue::Use(k));
         for (i, v) in fields {
             if let Some((off, fty)) = self.l.variant_field(ty, variant, i) {
@@ -1997,7 +2355,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let tag = self.l.tag_mty(adt);
                 let site = self.pat_site(id);
                 let num = Num::Int { bits: (self.l.program.size_of(tag) * 8) as u8, signed: false };
-                let k = self.int(variant as i64, tag);
+                let k = self.int(self.l.hir.tag_value(adt, variant), tag);
                 let eq =
                     self.compute(MTy::I8, Rvalue::Bin(BinOp::Eq, num, Operand::Copy(place.field(0, tag)), k, site));
                 self.guard_or(eq, fail);
@@ -2060,6 +2418,34 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 Val::None
             }
             hir::Builtin::WaitUntil => self.wait_until(args[0], args[1]),
+            hir::Builtin::Tag => {
+                let ty = self.ty(args[0]);
+                let v = self.expr(args[0]);
+                let (adt, _) = self.l.tys.adt_of(ty).expect("checked: an enum");
+                let mty = self.l.mty(ty).unwrap();
+                let tag = self.l.tag_mty(adt);
+                let p = self.mem(v, mty);
+                let num = Num::Int { bits: (self.l.program.size_of(tag) * 8) as u8, signed: false };
+                let site = self.l.program.add_data(Vec::new());
+                let to = Num::Int { bits: 64, signed: true };
+                Val::Op(
+                    self.compute(MTy::I64, Rvalue::Cast { from: num, to, value: Operand::Copy(p.field(0, tag)), site }),
+                )
+            }
+            hir::Builtin::ToC => self.c_string(true, args[0]),
+            hir::Builtin::FromC => self.c_string(false, args[0]),
+            hir::Builtin::Identity => {
+                let v = self.expr(args[0]);
+                let p = self.op(v, MTy::Ptr);
+                let x = self.compute(MTy::I64, Rvalue::Use(p));
+                let out = self.temp(MTy::Agg(STRING));
+                self.push(Stmt::Call {
+                    dest: None,
+                    callee: Callee::Runtime(RuntimeFn::FmtHex),
+                    args: vec![Operand::Addr(out), x],
+                });
+                self.own(Val::Mem(out), Ty::Str)
+            }
             hir::Builtin::Fail => {
                 let v = self.expr(args[0]);
                 let s = self.mem(v, MTy::Agg(STRING));
@@ -2147,7 +2533,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
             || self.l.list_elem(ty).is_some()
             || self.l.tys.adt_of(ty).is_some_and(|(adt, _)| {
                 let def = self.l.hir.adt(adt);
-                def.kind == AdtKind::Value || def.variants.iter().any(|v| !v.fields.is_empty())
+                def.kind == AdtKind::Value
+                    || def.variants.iter().any(|v| !v.fields.is_empty())
+                    || self.l.hir.eq_methods.contains_key(&adt)
             });
         if structural && matches!(op, hir::BinOp::Eq | hir::BinOp::Ne) {
             let eq = self.equal(a, b, ty);

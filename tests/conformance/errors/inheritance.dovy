@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Inheritance that is refused (chapters 5.4 to 5.7).
+
+class Closed(pub x: Int)
+
+class FromClosed(x: Int) : Closed(x)
+
+open class Base(pub x: Int) {
+    pub open fun area(): Int = x
+    pub fun fixed(): Int = 1
+    fun hidden(): Int = 2
+    protected fun guarded(): Int = 3
+    pub open fun generic<T>(t: T): Int = 0
+}
+
+class NoMark(x: Int) : Base(x) {
+    fun area(): Int = 2
+}
+
+class ReplacesFinal(x: Int) : Base(x) {
+    override fun fixed(): Int = 5
+}
+
+class WrongSignature(x: Int) : Base(x) {
+    override fun area(): String = "two"
+}
+
+class FieldAgain(x: Int, pub area: Int) : Base(x)
+
+class UsesHidden(x: Int) : Base(x) {
+    pub fun peek(): Int = hidden() + guarded()
+}
+
+open class Other(pub y: Int)
+
+class TwoParents(x: Int) : Base(x), Other(1)
+
+value Point(x: Int) : Base(x)
+
+open value Pair(a: Int)
+
+class Plain(pub a: Int) {
+    open fun nothing(): Int = 0
+}
+
+shared class Locked(x: Int) : Base(x)
+
+class NoCall : Base
+
+open class Loop1 : Loop2()
+open class Loop2 : Loop1()
+
+trait Walker {
+    fun move(): String = "walks"
+}
+
+trait Swimmer {
+    fun move(): String = "swims"
+}
+
+class Duck : Walker, Swimmer {
+    override fun move(): String = super.move()
+}
+
+class Lonely(x: Int) : Base(x) {
+    pub fun call(): Int = super.missing()
+}
+
+open class Shape : Walker
+
+class Square : Shape(), Walker
+
+fun takesOther(o: Other) {}
+
+fun main() {
+    let b = Base(1)
+    print(b.guarded())
+    takesOther(NoMark(1))
+}

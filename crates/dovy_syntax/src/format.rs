@@ -484,6 +484,10 @@ fn rule(p: &Item, t: &Item) -> Option<bool> {
         return Some(true);
     }
     if t.kind == L_PAREN {
+        // `@Convention(C) (A) -> R`: the annotation, then the type.
+        if t.parent == FUN_TYPE && matches!(p.kind, IDENT | R_PAREN) {
+            return Some(true);
+        }
         if matches!(p.kind, IDENT | R_PAREN | R_BRACK | QUESTION) || is_type_angle(p) {
             return Some(false);
         }

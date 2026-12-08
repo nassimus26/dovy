@@ -413,7 +413,8 @@ impl<'p> Dwarf<'p> {
                     let c = self.unit.unit.add(id, DW_TAG_enumerator);
                     let e = self.unit.unit.get_mut(c);
                     e.set(DW_AT_name, AttributeValue::String(v.clone().into_bytes()));
-                    e.set(DW_AT_const_value, AttributeValue::Udata(i as u64));
+                    let value = tag.values.get(i).copied().unwrap_or(i as i64);
+                    e.set(DW_AT_const_value, AttributeValue::Sdata(value));
                 }
                 id
             }
