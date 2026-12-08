@@ -55,6 +55,65 @@ fn add_property(cx: &mut Cx, id: AdtId, file: usize, at: TextRange, member: &str
     cx.members[id.0 as usize].insert(member.into(), m);
 }
 
+/// `__dynCall` for each type a program declares (chapter 2.15): its public
+/// methods, reached by name from a `dyn` with arguments converted from
+/// `dyn`. A method that takes a function, a nullable, `inout`, `lazy` or
+/// variadic parameter, is generic, or changes a value, is left out.
+pub(crate) fn dyn_calls(cx: &mut Cx, adts: &[(AdtId, usize, TextRange)]) {
+    let Some(crate::collect::Item::Trait(tr)) = cx.prelude_item("DynCalls") else { return };
+    for &(id, file, at) in adts {
+        if cx.adt_pkg[id.0 as usize] == cx.pkgs.prelude || cx.members[id.0 as usize].contains_key("__dynCall") {
+            continue;
+        }
+        let own = cx.hir.adts[id.0 as usize].generics.len();
+        let mut methods: Vec<(String, crate::FuncId)> = cx.members[id.0 as usize]
+            .iter()
+            .filter_map(|(n, m)| match m {
+                Member::Method(f) => Some((n.clone(), *f)),
+                _ => None,
+            })
+            .collect();
+        methods.sort();
+        let mut arms = String::new();
+        for (name, f) in methods {
+            let def = &cx.hir.funcs[f.0 as usize];
+            let public = matches!(
+                cx.member_vis[id.0 as usize].get(&name),
+                None | Some(crate::collect::Vis::Pub) | Some(crate::collect::Vis::PubRead)
+            );
+            let plain = |t: Ty| !matches!(t, Ty::Fn(_) | Ty::Nullable(_) | Ty::Null);
+            if !public
+                || name.starts_with("__")
+                || matches!(name.as_str(), "show" | "get")
+                || def.generics.len() > own
+                || matches!(def.kind, FuncKind::Method { mutates: true, .. })
+                || !matches!(def.kind, FuncKind::Method { .. })
+                || def.params.iter().any(|p| p.inout || p.lazy || p.variadic || !plain(p.ty))
+            {
+                continue;
+            }
+            let n = def.params.len();
+            let args: Vec<String> = (0..n).map(|i| format!("__dynArg(args, {i}, name)")).collect();
+            let call = format!("self.{name}({})", args.join(", "));
+            let result = if def.ret == Ty::Unit || def.ret == Ty::Never {
+                format!("{call}\n            __nullDyn()")
+            } else {
+                format!("__toDyn({call})")
+            };
+            arms.push_str(&format!(
+                "        \"{name}\" -> {{\n            __dynArity(name, args, {n})\n            {result}\n        }}\n"
+            ));
+        }
+        let text = format!(
+            "pub fun __dynCall(name: String, args: List<dyn>): dyn? = match name {{\n{arms}        else -> null\n    }}\n"
+        );
+        let Some(f) = add_method(cx, id, file, at, "__dynCall", &text) else { continue };
+        cx.hir.adts[id.0 as usize]
+            .impls
+            .push(crate::Impl { trait_ref: crate::TraitRef { trait_: tr, args: Vec::new() }, funcs: vec![f] });
+    }
+}
+
 /// The members of an enum whose variants carry no fields (chapter 2.6):
 /// `name`, `parse` and `all`, and with a backing value `raw` and
 /// `fromRaw`. A member the enum declares itself wins.

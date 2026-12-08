@@ -1,0 +1,28 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Operators on `dyn` (chapter 2.15) apply to the values held when the
+// program runs.
+
+fun main() {
+    let a: dyn = 7
+    let b: dyn = 2
+    print(a + b)
+    print(a - b)
+    print(a * b)
+    print(a / b)
+    print(a % b)
+    print(a ** b)
+    print(a + 0.5)
+    print(a < b)
+    print(a >= 7)
+    print(a == 7)
+    print(a != b)
+    let s: dyn = "ab"
+    print(s + "cd")
+    print(s < "b")
+    print(s == "ab")
+    let config: dyn = ["port": 8080, "workers": 4]
+    print(config["port"] + 1)
+    print(config["workers"] * 2 == 8)
+}

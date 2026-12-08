@@ -1,0 +1,1541 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The release backend (chapter 21.8): MIR to an optimized object file
+//! through LLVM.
+//!
+//! The backend writes LLVM IR as text and hands it to the LLVM toolchain
+//! (`clang`), which optimizes it and writes assembly; the backend adds the
+//! table the runtime reads for stack traces ([`asm`]) and assembles the
+//! result. It needs no LLVM library linked into `dovy`, only the toolchain,
+//! which the bundled toolchain of chapter 23.4 will provide; until then
+//! `clang` 15 or later on the `PATH`, or the one `DOVY_CLANG` names.
+//!
+//! It keeps every decision MIR made: the same checks with the same
+//! messages, the same reference counts, layouts and evaluation order.
+//! Only how failures travel differs from the Cranelift backend, which
+//! unwinds: here a Dovy function gives its failure as a second result (a
+//! null pointer when it succeeded), and each call checks it and goes to
+//! the handler MIR names, or gives the failure to its own caller. LLVM
+//! sees every path, so it optimizes across them, and a failure costs a
+//! test and a branch the processor predicts.
+//!
+//! Calling convention between Dovy functions: scalars are passed as
+//! values; an aggregate argument as the address of the caller's copy,
+//! which the callee copies on entry; an aggregate result is written
+//! through a hidden first parameter. The result is `{ ptr, T }` for a
+//! scalar result and `ptr` (the failure) otherwise: the failure comes
+//! first, in the first result register, so that a call through a function
+//! value whose result is not used, which MIR types as giving nothing,
+//! still finds it there. Functions the runtime
+//! or C calls use the C convention.
+
+mod asm;
+mod dwarf;
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
+
+use dovy_codegen::{Backend, Capabilities, ENTRY_SYMBOL, Error, Options, PREEMPT_SYMBOL, Triple, cabi};
+use dovy_mir::{
+    Abi, Base, BinOp, BlockId, Callee, Const, Function, Loc, MTy, Num, Operand, Place, Program, RuntimeFn, Rvalue,
+    Site, Stmt, Terminator, TrapKind, UnOp, VTABLE_HEADER_WORDS,
+};
+
+pub use asm::find_clang;
+
+/// The release backend.
+pub struct Llvm;
+
+impl Backend for Llvm {
+    fn name(&self) -> &'static str {
+        "LLVM"
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities { architectures: vec!["x86_64", "aarch64"], optimizes: true }
+    }
+
+    fn compile(&self, program: &Program, options: &Options) -> Result<Vec<u8>, Error> {
+        let triple = match &options.target {
+            Some(t) => t.clone(),
+            None => Triple::host(),
+        };
+        self.check_target(&triple)?;
+        let ir = emit_ir_with(program, &triple, options)?;
+        asm::build(program, &ir, &triple, options)
+    }
+}
+
+/// The LLVM IR of a program, as text.
+pub fn emit_ir(program: &Program, triple: &Triple) -> Result<String, Error> {
+    emit_ir_with(program, triple, &Options::new("module"))
+}
+
+/// The LLVM IR of a program, or of the part of it `options` asks for in a
+/// mixed build, as text.
+pub fn emit_ir_with(program: &Program, triple: &Triple, options: &Options) -> Result<String, Error> {
+    if program.ptr_bytes != 8 {
+        return Err(Error("the LLVM backend generates code for 64-bit targets only for now".into()));
+    }
+    let mut m = Module::new(program, triple, options);
+    m.globals();
+    for (index, func) in program.functions.iter().enumerate() {
+        FnGen::run(&mut m, func, index as u32)?;
+    }
+    if options.primary() {
+        m.entry_points();
+    }
+    Ok(m.finish(triple))
+}
+
+// ------------------------------------------------------------------ types
+
+/// The LLVM type of a scalar; an aggregate is held by its address.
+fn ty(t: MTy) -> &'static str {
+    match t {
+        MTy::I8 => "i8",
+        MTy::I16 => "i16",
+        MTy::I32 => "i32",
+        MTy::I64 => "i64",
+        MTy::F32 => "float",
+        MTy::F64 => "double",
+        MTy::Ptr | MTy::Agg(_) => "ptr",
+    }
+}
+
+fn is_float(t: &str) -> bool {
+    t == "float" || t == "double"
+}
+
+fn int_bits(t: &str) -> Option<u32> {
+    t.strip_prefix('i').and_then(|b| b.parse().ok())
+}
+
+/// A symbol as LLVM IR spells it, quoted so that any byte is allowed.
+fn sym(s: &str) -> String {
+    let mut out = String::from("@\"");
+    for b in s.bytes() {
+        if b == b'"' || b == b'\\' || !(0x20..0x7f).contains(&b) {
+            let _ = write!(out, "\\{b:02X}");
+        } else {
+            out.push(b as char);
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Bytes as an LLVM string constant.
+fn bytes_const(bytes: &[u8]) -> String {
+    let mut out = String::from("c\"");
+    for &b in bytes {
+        if b == b'"' || b == b'\\' || !(0x20..0x7f).contains(&b) {
+            let _ = write!(out, "\\{b:02X}");
+        } else {
+            out.push(b as char);
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Text for metadata strings.
+fn md_string(s: &str) -> String {
+    let mut out = String::from("\"");
+    for b in s.bytes() {
+        if b == b'"' || b == b'\\' || !(0x20..0x7f).contains(&b) {
+            let _ = write!(out, "\\{b:02X}");
+        } else {
+            out.push(b as char);
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// A float constant: LLVM takes the bits of the `double` holding it.
+fn float_const(v: f64) -> String {
+    format!("0x{:016X}", v.to_bits())
+}
+
+/// The result type of a Dovy function.
+fn dovy_ret(ret: Option<MTy>) -> String {
+    match ret {
+        Some(t) if !t.is_agg() => format!("{{ ptr, {} }}", ty(t)),
+        _ => "ptr".to_string(),
+    }
+}
+
+/// A result type with the extension attribute of a narrow integer, which
+/// comes before the type.
+fn ret_ext(t: &str, signed: bool) -> String {
+    match ext(t, signed) {
+        "" => t.to_string(),
+        a => format!("{} {t}", a.trim()),
+    }
+}
+
+/// The extension attribute of a narrow integer the C convention widens.
+fn ext(t: &str, signed: bool) -> &'static str {
+    match int_bits(t) {
+        Some(b) if b < 32 => {
+            if signed {
+                " signext"
+            } else {
+                " zeroext"
+            }
+        }
+        _ => "",
+    }
+}
+
+// ----------------------------------------------------------------- module
+
+struct Module<'p> {
+    program: &'p Program,
+    arch: cabi::Arch,
+    darwin: bool,
+    /// Declarations of external functions and data, by symbol.
+    decls: BTreeMap<String, String>,
+    /// Definitions of data.
+    data: String,
+    /// Definitions of functions.
+    code: String,
+    /// Metadata nodes; node `i` is `!i`.
+    meta: Vec<String>,
+    /// The compile unit, and the file of each source file.
+    unit: usize,
+    files: Vec<usize>,
+    /// The file of positions in no source file.
+    no_file: usize,
+    /// The subroutine type every subprogram shares.
+    sub_ty: usize,
+    /// Locations, by subprogram, line and column.
+    locs: HashMap<(usize, u32, u32), usize>,
+    /// Branch weights for a path taken almost never.
+    unlikely: usize,
+    /// In a mixed build: which functions this part holds, and whether it is
+    /// the first part, which defines the shared data.
+    part: Option<(Vec<bool>, bool)>,
+}
+
+impl<'p> Module<'p> {
+    fn new(program: &'p Program, triple: &Triple, options: &Options) -> Module<'p> {
+        let mut m = Module {
+            program,
+            arch: dovy_codegen::c_arch(triple),
+            darwin: triple.operating_system.is_like_darwin(),
+            decls: BTreeMap::new(),
+            data: String::new(),
+            code: String::new(),
+            meta: Vec::new(),
+            unit: 0,
+            files: Vec::new(),
+            no_file: 0,
+            sub_ty: 0,
+            locs: HashMap::new(),
+            unlikely: 0,
+            part: options.part.as_ref().map(|p| (p.functions.clone(), p.index == 0)),
+        };
+        m.no_file = m.md("!DIFile(filename: \"<generated>\", directory: \"\")".into());
+        for f in &program.files {
+            let path = if f.path.is_empty() { &f.display } else { &f.path };
+            let id = m.md(format!("!DIFile(filename: {}, directory: \"\")", md_string(path)));
+            m.files.push(id);
+        }
+        let first = m.files.first().copied().unwrap_or(m.no_file);
+        m.unit = m.md(format!(
+            "distinct !DICompileUnit(language: DW_LANG_C99, file: !{first}, producer: \"dovy\", isOptimized: true, runtimeVersion: 0, emissionKind: LineTablesOnly)"
+        ));
+        m.sub_ty = m.md("!DISubroutineType(types: !{})".into());
+        m.unlikely = m.md("!{!\"branch_weights\", i32 1, i32 2000}".into());
+        m
+    }
+
+    fn md(&mut self, text: String) -> usize {
+        self.meta.push(text);
+        self.meta.len() - 1
+    }
+
+    fn file_md(&self, file: u32) -> usize {
+        self.files.get(file as usize).copied().unwrap_or(self.no_file)
+    }
+
+    fn subprogram(&mut self, func: &Function) -> usize {
+        let file = self.file_md(func.loc.file);
+        let line = func.loc.line;
+        self.md(format!(
+            "distinct !DISubprogram(name: {}, linkageName: {}, scope: !{file}, file: !{file}, line: {line}, type: !{}, scopeLine: {line}, spFlags: DISPFlagDefinition | DISPFlagOptimized, unit: !{})",
+            md_string(&func.name),
+            md_string(&func.symbol),
+            self.sub_ty,
+            self.unit
+        ))
+    }
+
+    fn loc(&mut self, sp: usize, line: u32, col: u32) -> usize {
+        if let Some(id) = self.locs.get(&(sp, line, col)) {
+            return *id;
+        }
+        let id = self.md(format!("!DILocation(line: {line}, column: {col}, scope: !{sp})"));
+        self.locs.insert((sp, line, col), id);
+        id
+    }
+
+    fn declare(&mut self, symbol: &str, line: String) {
+        self.decls.entry(symbol.to_string()).or_insert(line);
+    }
+
+    /// Declare a runtime function, with the C convention.
+    fn runtime(&mut self, symbol: &str, params: &[&str], ret: Option<&str>, cold: bool) {
+        let params: Vec<String> = params.iter().map(|t| format!("{t}{}", ext(t, false))).collect();
+        let attrs = if cold { " #1" } else { "" };
+        let line = format!("declare {} {}({}){attrs}", ret.unwrap_or("void"), sym(symbol), params.join(", "));
+        self.declare(symbol, line);
+    }
+
+    /// The name of shared data: private to the object in a whole build,
+    /// shared by name between the parts of a mixed one.
+    fn shared(&self, kind: dovy_codegen::Shared, i: usize) -> String {
+        match (&self.part, kind) {
+            (None, dovy_codegen::Shared::Global) => format!("@.g{i}"),
+            (None, dovy_codegen::Shared::VTable) => format!("@.vt{i}"),
+            (None, dovy_codegen::Shared::TypeInfo) => format!("@.ti{i}"),
+            (Some(_), _) => sym(&dovy_codegen::shared_symbol(kind, i)),
+        }
+    }
+
+    /// Whether this object defines the shared data, and with what linkage.
+    fn shared_linkage(&self) -> Option<&'static str> {
+        match &self.part {
+            None => Some("private unnamed_addr"),
+            Some((_, true)) => Some("hidden"),
+            Some((_, false)) => None,
+        }
+    }
+
+    fn is_export(&self, index: usize) -> Option<&dovy_mir::Export> {
+        self.program.exports.iter().find(|e| e.func.0 as usize == index)
+    }
+
+    /// The plan of a function of the C convention that takes or gives a
+    /// `@Layout(C)` value; none for one of scalars only.
+    fn c_plan_of(&self, func: &Function) -> Result<Option<cabi::Plan>, Error> {
+        if func.abi != Abi::C {
+            return Ok(None);
+        }
+        let params: Vec<MTy> = func.params.iter().map(|p| func.locals[p.0 as usize]).collect();
+        let plan = cabi::plan(self.arch, self.program, &params, func.ret).map_err(Error)?;
+        Ok(plan.has_structs().then_some(plan))
+    }
+
+    fn c_plan(&self, c: &dovy_mir::Foreign) -> Result<cabi::Plan, Error> {
+        let params: Vec<MTy> = c.params.iter().map(|p| p.0).collect();
+        cabi::plan(self.arch, self.program, &params, c.ret.map(|r| r.0)).map_err(Error)
+    }
+
+    /// The parameter and result types of a C signature under a plan.
+    fn planned(&self, plan: &cabi::Plan, params: &[(MTy, bool)], ret: Option<(MTy, bool)>) -> (Vec<String>, String) {
+        let mut out = Vec::new();
+        if plan.ret == cabi::Ret::Sret {
+            let size = ret.map_or(0, |(t, _)| self.program.size_of(t));
+            out.push(format!("ptr sret([{size} x i8]) align 8"));
+        }
+        for (pass, (t, signed)) in plan.params.iter().zip(params) {
+            match pass {
+                cabi::Pass::Scalar => out.push(format!("{}{}", ty(*t), ext(ty(*t), *signed))),
+                cabi::Pass::Parts { skip, parts } => {
+                    out.extend(skip.iter().map(|t| ty(*t).to_string()));
+                    out.extend(parts.iter().map(|(_, t)| ty(*t).to_string()));
+                }
+                cabi::Pass::Stack(size) => out.push(format!("ptr byval([{size} x i8]) align 8")),
+                cabi::Pass::Ref => out.push("ptr".into()),
+                cabi::Pass::Enum(t, signed) => out.push(format!("{}{}", ty(*t), ext(ty(*t), *signed))),
+            }
+        }
+        let ret = match &plan.ret {
+            cabi::Ret::None | cabi::Ret::Sret => "void".to_string(),
+            cabi::Ret::Scalar => match ret {
+                Some((t, signed)) => ret_ext(ty(t), signed),
+                None => "void".to_string(),
+            },
+            cabi::Ret::Parts(parts) if parts.len() == 1 => ty(parts[0].1).to_string(),
+            cabi::Ret::Parts(parts) => {
+                let tys: Vec<&str> = parts.iter().map(|(_, t)| ty(*t)).collect();
+                format!("{{ {} }}", tys.join(", "))
+            }
+            cabi::Ret::Enum(t, signed) => ret_ext(ty(*t), *signed),
+        };
+        (out, ret)
+    }
+
+    /// Declare a C function with the parameters C declares for it.
+    fn foreign(&mut self, c: &dovy_mir::Foreign) -> Result<(), Error> {
+        let fixed = match c.variadic {
+            Some(n) => dovy_mir::Foreign { params: c.params[..n].to_vec(), variadic: None, ..c.clone() },
+            None => c.clone(),
+        };
+        let plan = self.c_plan(&fixed)?;
+        let (params, ret) = self.planned(&plan, &fixed.params, fixed.ret);
+        let dots = if c.variadic.is_some() { if params.is_empty() { "..." } else { ", ..." } } else { "" };
+        let line = format!("declare {ret} {}({}{dots})", sym(&c.symbol), params.join(", "));
+        self.declare(&c.symbol, line);
+        Ok(())
+    }
+
+    /// Constant data, method tables, type information and `lazy let` cells.
+    fn globals(&mut self) {
+        use dovy_codegen::Shared;
+        let p = self.program;
+        let Some(linkage) = self.shared_linkage() else {
+            // Another part defines them.
+            for (kind, n) in [
+                (Shared::Global, p.globals as usize),
+                (Shared::VTable, p.vtables.len()),
+                (Shared::TypeInfo, p.type_infos.len()),
+            ] {
+                for i in 0..n {
+                    let _ = writeln!(self.data, "{} = external hidden global i8", self.shared(kind, i));
+                }
+            }
+            for (i, bytes) in p.data.iter().enumerate() {
+                let contents: &[u8] = if bytes.is_empty() { &[0] } else { bytes };
+                let _ = writeln!(
+                    self.data,
+                    "@.d{i} = private unnamed_addr constant [{} x i8] {}, align 8",
+                    contents.len(),
+                    bytes_const(contents)
+                );
+            }
+            return;
+        };
+        let writable = if linkage == "hidden" { "hidden" } else { "internal" };
+        for g in 0..p.globals {
+            let _ = writeln!(
+                self.data,
+                "{} = {writable} global [{} x i8] zeroinitializer, align 8",
+                self.shared(Shared::Global, g as usize),
+                dovy_mir::GLOBAL_BYTES
+            );
+        }
+        for (i, bytes) in p.data.iter().enumerate() {
+            let contents: &[u8] = if bytes.is_empty() { &[0] } else { bytes };
+            let _ = writeln!(
+                self.data,
+                "@.d{i} = private unnamed_addr constant [{} x i8] {}, align 8",
+                contents.len(),
+                bytes_const(contents)
+            );
+        }
+        for (i, vt) in p.vtables.iter().enumerate() {
+            let mut fields = vec![format!("i64 {}", vt.type_id as i64), format!("i64 {}", vt.obj_offset)];
+            fields.extend(vt.funcs.iter().map(|f| format!("ptr {}", sym(&p.function(*f).symbol))));
+            let tys: Vec<&str> = fields.iter().map(|f| f.split(' ').next().unwrap()).collect();
+            debug_assert_eq!(VTABLE_HEADER_WORDS, 2);
+            let _ = writeln!(
+                self.data,
+                "{} = {linkage} constant <{{ {} }}> <{{ {} }}>, align 8",
+                self.shared(Shared::VTable, i),
+                tys.join(", "),
+                fields.join(", ")
+            );
+        }
+        for (i, info) in p.type_infos.iter().enumerate() {
+            let f = |x: Option<dovy_mir::FuncId>| match x {
+                Some(f) => format!("ptr {}", sym(&p.function(f).symbol)),
+                None => "ptr null".into(),
+            };
+            let mut fields = vec![
+                f(info.drop),
+                f(info.trace),
+                format!("i64 {}", u64::from(info.cyclic)),
+                f(info.close),
+                match info.parent {
+                    Some(t) => format!("ptr {}", self.shared(Shared::TypeInfo, t.0 as usize)),
+                    None => "ptr null".into(),
+                },
+            ];
+            for e in &info.methods {
+                fields.push(match e {
+                    dovy_mir::TableEntry::Func(f) => format!("ptr {}", sym(&p.function(*f).symbol)),
+                    dovy_mir::TableEntry::VTable(v) => format!("ptr {}", self.shared(Shared::VTable, v.0 as usize)),
+                });
+            }
+            let tys: Vec<&str> = fields.iter().map(|f| f.split(' ').next().unwrap()).collect();
+            let _ = writeln!(
+                self.data,
+                "{} = {linkage} constant <{{ {} }}> <{{ {} }}>, align 8",
+                self.shared(Shared::TypeInfo, i),
+                tys.join(", "),
+                fields.join(", ")
+            );
+        }
+    }
+
+    /// `dovy_entry`, which the runtime calls to run `fun main`, and the
+    /// process's `main`, which calls the runtime's.
+    fn entry_points(&mut self) {
+        let Some(entry) = self.program.entry else { return };
+        let main = self.program.function(entry);
+        let ret = dovy_ret(main.ret);
+        self.runtime("dovy_rt_uncaught", &["ptr"], None, true);
+        // It has debug information too: without it, the code of `main`
+        // and of what `main` calls that LLVM inlines into it would lose
+        // its lines, and stack traces their frames.
+        let file = self.no_file;
+        let sp = self.md(format!(
+            "distinct !DISubprogram(name: \"{ENTRY_SYMBOL}\", linkageName: \"{ENTRY_SYMBOL}\", scope: !{file}, file: !{file}, line: 0, type: !{}, scopeLine: 0, spFlags: DISPFlagDefinition | DISPFlagOptimized, unit: !{})",
+            self.sub_ty, self.unit
+        ));
+        let at = self.loc(sp, 0, 0);
+        let call = if main.ret.is_some_and(|t| !t.is_agg()) {
+            format!("  %r = call {ret} {}(), !dbg !{at}\n  %f = extractvalue {ret} %r, 0\n", sym(&main.symbol))
+        } else {
+            format!("  %f = call ptr {}(), !dbg !{at}\n", sym(&main.symbol))
+        };
+        let _ = write!(
+            self.code,
+            "define void {}() #0 !dbg !{sp} {{\n{call}  %failed = icmp ne ptr %f, null\n  br i1 %failed, label %bad, label %ok\nbad:\n  call void @dovy_rt_uncaught(ptr %f)\n  unreachable\nok:\n  ret void\n}}\n\n",
+            sym(ENTRY_SYMBOL)
+        );
+        self.runtime("dovy_rt_main", &["i32", "ptr", "ptr"], Some("i32"), false);
+        let _ = write!(
+            self.code,
+            "define i32 @main(i32 %argc, ptr %argv) #0 {{\n  %r = call i32 @dovy_rt_main(i32 %argc, ptr %argv, ptr {})\n  ret i32 %r\n}}\n\n",
+            sym(ENTRY_SYMBOL)
+        );
+    }
+
+    fn finish(self, triple: &Triple) -> String {
+        let mut out = String::new();
+        let _ = writeln!(out, "; Generated by dovy from MIR (chapter 21.8)");
+        let _ = writeln!(out, "target triple = \"{}\"", llvm_triple(triple));
+        out.push('\n');
+        out += &self.data;
+        out.push('\n');
+        let _ = writeln!(out, "@{PREEMPT_SYMBOL} = external global i8");
+        for line in self.decls.values() {
+            out += line;
+            out.push('\n');
+        }
+        out += "declare ptr @llvm.frameaddress.p0(i32)\n";
+        out += "declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1)\n";
+        out += "declare double @llvm.trunc.f64(double)\n";
+        out += "declare float @llvm.fabs.f32(float)\n";
+        out += "declare double @llvm.fabs.f64(double)\n";
+        for op in ["sadd", "uadd", "ssub", "usub", "smul", "umul"] {
+            for bits in [8, 16, 32, 64] {
+                let _ = writeln!(out, "declare {{ i{bits}, i1 }} @llvm.{op}.with.overflow.i{bits}(i{bits}, i{bits})");
+            }
+        }
+        out.push('\n');
+        out += &self.code;
+        // Frame pointers, and no tail calls: a failure's stack trace walks
+        // the frames, and a call that replaced its caller's frame would
+        // leave the caller out (chapter 21.8).
+        out += "attributes #0 = { nounwind uwtable \"frame-pointer\"=\"all\" \"disable-tail-calls\"=\"true\" }\n";
+        out += "attributes #1 = { cold nounwind }\n\n";
+        let _ = writeln!(out, "!llvm.dbg.cu = !{{!{}}}", self.unit);
+        let dwarf = if self.darwin { 4 } else { 5 };
+        let flags = self.meta.len();
+        let _ = writeln!(out, "!llvm.module.flags = !{{!{flags}, !{}}}", flags + 1);
+        for (i, m) in self.meta.iter().enumerate() {
+            let _ = writeln!(out, "!{i} = {m}");
+        }
+        let _ = writeln!(out, "!{flags} = !{{i32 7, !\"Dwarf Version\", i32 {dwarf}}}");
+        let _ = writeln!(out, "!{} = !{{i32 2, !\"Debug Info Version\", i32 3}}", flags + 1);
+        out
+    }
+}
+
+/// The triple as LLVM spells it.
+fn llvm_triple(triple: &Triple) -> String {
+    // target-lexicon and LLVM spell triples alike (LLVM takes `aarch64`
+    // for Apple's `arm64` too).
+    triple.to_string()
+}
+
+// --------------------------------------------------------------- functions
+
+/// A value: its text and its LLVM type.
+#[derive(Clone)]
+struct V {
+    text: String,
+    ty: String,
+}
+
+impl V {
+    fn new(text: impl Into<String>, ty: impl Into<String>) -> V {
+        V { text: text.into(), ty: ty.into() }
+    }
+}
+
+struct FnGen<'m, 'p> {
+    m: &'m mut Module<'p>,
+    func: &'p Function,
+    index: u32,
+    out: String,
+    next: u32,
+    /// The current source position.
+    dbg: usize,
+    sp: usize,
+    /// The handler of failures the statement being generated raises.
+    unwind: Option<BlockId>,
+    /// The hidden parameter an aggregate result is written through.
+    sret: Option<String>,
+    c_plan: Option<cabi::Plan>,
+}
+
+impl<'m, 'p> FnGen<'m, 'p> {
+    fn run(m: &'m mut Module<'p>, func: &'p Function, index: u32) -> Result<(), Error> {
+        let held = m.part.as_ref().is_none_or(|(fs, _)| fs[index as usize]);
+        let sp = if held { m.subprogram(func) } else { 0 };
+        let dbg = if held { m.loc(sp, func.loc.line, func.loc.col) } else { 0 };
+        let c_plan = m.c_plan_of(func)?;
+        let mut g = FnGen { m, func, index, out: String::new(), next: 0, dbg, sp, unwind: None, sret: None, c_plan };
+        g.body()?;
+        let text = std::mem::take(&mut g.out);
+        g.m.code += &text;
+        Ok(())
+    }
+
+    fn tmp(&mut self) -> String {
+        self.next += 1;
+        format!("%t{}", self.next)
+    }
+
+    fn label(&mut self) -> String {
+        self.next += 1;
+        format!("x{}", self.next)
+    }
+
+    /// An instruction with a result.
+    fn ins(&mut self, rhs: String) -> String {
+        let t = self.tmp();
+        let _ = writeln!(self.out, "  {t} = {rhs}, !dbg !{}", self.dbg);
+        t
+    }
+
+    /// An instruction without a result.
+    fn emit(&mut self, text: String) {
+        let _ = writeln!(self.out, "  {text}, !dbg !{}", self.dbg);
+    }
+
+    /// A terminator, which takes no debug location here.
+    fn term_line(&mut self, text: String) {
+        let _ = writeln!(self.out, "  {text}");
+    }
+
+    fn start(&mut self, label: &str) {
+        let _ = writeln!(self.out, "{label}:");
+    }
+
+    fn set_loc(&mut self, loc: Loc) {
+        if loc.line != 0 {
+            self.dbg = self.m.loc(self.sp, loc.line, loc.col);
+        }
+    }
+
+    fn local(l: dovy_mir::LocalId) -> String {
+        format!("%l{}", l.0)
+    }
+
+    fn body(&mut self) -> Result<(), Error> {
+        let func = self.func;
+        let program = self.m.program;
+        let export = self.m.is_export(self.index as usize).copied();
+        let held = self.m.part.as_ref().is_none_or(|(fs, _)| fs[self.index as usize]);
+        // In a mixed build the parts call each other's functions by name.
+        let linkage = match (export.is_some(), &self.m.part) {
+            (true, _) => "",
+            (false, Some(_)) => "hidden ",
+            (false, None) => "internal ",
+        };
+        let mut params: Vec<String> = Vec::new();
+        // The incoming values, for the prologue.
+        let mut incoming: Vec<V> = Vec::new();
+        let mut n = 0;
+        let mut param = |ty: &str, attrs: &str, params: &mut Vec<String>| {
+            n += 1;
+            let name = format!("%p{n}");
+            params.push(format!("{ty}{attrs} {name}"));
+            V::new(name, ty)
+        };
+        let ret_text: String = match (&self.c_plan, func.abi) {
+            (Some(plan), _) => {
+                let plan = plan.clone();
+                let ps: Vec<(MTy, bool)> = func.params.iter().map(|p| (func.locals[p.0 as usize], false)).collect();
+                let ret = func.ret.map(|r| (r, export.and_then(|e| e.ret_signed) == Some(true)));
+                let (tys, ret) = self.m.planned(&plan, &ps, ret);
+                for t in &tys {
+                    let (t, attrs) = match t.split_once(' ') {
+                        Some((t, a)) => (t.to_string(), format!(" {a}")),
+                        None => (t.clone(), String::new()),
+                    };
+                    incoming.push(param(&t, &attrs, &mut params));
+                }
+                ret
+            }
+            (None, Abi::C) => {
+                if func.ret.is_some_and(MTy::is_agg) {
+                    incoming.push(param("ptr", "", &mut params));
+                }
+                for p in &func.params {
+                    incoming.push(param(ty(func.locals[p.0 as usize]), "", &mut params));
+                }
+                match func.ret.filter(|r| !r.is_agg()) {
+                    Some(r) => match export.and_then(|e| e.ret_signed) {
+                        Some(signed) => ret_ext(ty(r), signed),
+                        None => ty(r).to_string(),
+                    },
+                    None => "void".into(),
+                }
+            }
+            (None, Abi::Dovy) => {
+                if func.ret.is_some_and(MTy::is_agg) {
+                    incoming.push(param("ptr", "", &mut params));
+                }
+                for p in &func.params {
+                    incoming.push(param(ty(func.locals[p.0 as usize]), "", &mut params));
+                }
+                dovy_ret(func.ret)
+            }
+        };
+        if !held {
+            // Another part of a mixed build compiles it.
+            let _ = writeln!(self.out, "declare {ret_text} {}({}) #0\n", sym(&func.symbol), params.join(", "));
+            return Ok(());
+        }
+        let _ = writeln!(
+            self.out,
+            "define {linkage}{ret_text} {}({}) #0 !dbg !{} {{",
+            sym(&func.symbol),
+            params.join(", "),
+            self.sp
+        );
+        self.start("entry");
+        // Every local in memory; LLVM promotes the scalars to registers.
+        for (i, t) in func.locals.iter().enumerate() {
+            let size = program.size_of(*t).max(1);
+            let align = program.align_of(*t).clamp(1, 16);
+            match t {
+                MTy::Agg(_) => {
+                    let _ = writeln!(self.out, "  %l{i} = alloca [{size} x i8], align {}", align.max(8));
+                }
+                t => {
+                    let _ = writeln!(self.out, "  %l{i} = alloca {}, align {align}", ty(*t));
+                }
+            }
+        }
+        // Every scalar starts at zero, so no path reads an undefined one.
+        for (i, t) in func.locals.iter().enumerate() {
+            if !t.is_agg() {
+                let zero = if is_float(ty(*t)) {
+                    "0.0"
+                } else if *t == MTy::Ptr {
+                    "null"
+                } else {
+                    "0"
+                };
+                let _ = writeln!(self.out, "  store {} {zero}, ptr %l{i}", ty(*t));
+            }
+        }
+        let mut incoming = incoming.into_iter();
+        if func.ret.is_some_and(MTy::is_agg) && self.c_plan.as_ref().is_none_or(|p| p.ret == cabi::Ret::Sret) {
+            self.sret = incoming.next().map(|v| v.text);
+        }
+        if let Some(plan) = self.c_plan.clone() {
+            for (p, pass) in func.params.iter().zip(&plan.params) {
+                let t = func.locals[p.0 as usize];
+                let dst = Self::local(*p);
+                match pass {
+                    cabi::Pass::Scalar => {
+                        let v = incoming.next().expect("a parameter");
+                        self.emit(format!("store {} {}, ptr {dst}", v.ty, v.text));
+                    }
+                    cabi::Pass::Parts { skip, parts } => {
+                        for _ in skip {
+                            incoming.next();
+                        }
+                        let tmp = self.struct_slot(t);
+                        for (off, _) in parts {
+                            let v = incoming.next().expect("a part of a struct");
+                            let at = self.gep(&tmp, *off);
+                            self.emit(format!("store {} {}, ptr {at}", v.ty, v.text));
+                        }
+                        self.copy(&dst, &tmp, t);
+                    }
+                    cabi::Pass::Stack(_) | cabi::Pass::Ref => {
+                        let v = incoming.next().expect("a struct's address");
+                        self.copy(&dst, &v.text, t);
+                    }
+                    cabi::Pass::Enum(..) => {
+                        let v = incoming.next().expect("an enum's value");
+                        self.emit(format!("store {} {}, ptr {dst}", v.ty, v.text));
+                    }
+                }
+            }
+        } else {
+            for (p, v) in func.params.iter().zip(incoming) {
+                let t = func.locals[p.0 as usize];
+                let dst = Self::local(*p);
+                if t.is_agg() {
+                    self.copy(&dst, &v.text, t);
+                } else {
+                    self.emit(format!("store {} {}, ptr {dst}", v.ty, v.text));
+                }
+            }
+        }
+        self.term_line("br label %b0".into());
+        for (i, block) in func.blocks.iter().enumerate() {
+            self.start(&format!("b{i}"));
+            for s in &block.stmts {
+                self.set_loc(s.loc);
+                self.unwind = s.unwind;
+                self.stmt(&s.kind)?;
+            }
+            self.set_loc(block.term_loc);
+            self.unwind = block.unwind;
+            self.term(&block.term)?;
+        }
+        self.out += "}\n\n";
+        Ok(())
+    }
+
+    // ----------------------------------------------------------- places
+
+    fn gep(&mut self, base: &str, offset: u32) -> String {
+        if offset == 0 {
+            return base.to_string();
+        }
+        self.ins(format!("getelementptr i8, ptr {base}, i64 {offset}"))
+    }
+
+    fn addr(&mut self, p: Place) -> String {
+        match p.base {
+            Base::Local(l) => {
+                let base = Self::local(l);
+                self.gep(&base, p.offset)
+            }
+            Base::Deref(l) => {
+                let base = self.ins(format!("load ptr, ptr {}", Self::local(l)));
+                self.gep(&base, p.offset)
+            }
+        }
+    }
+
+    fn load(&mut self, p: Place) -> V {
+        let at = self.addr(p);
+        let t = ty(p.ty);
+        let align = if matches!(p.base, Base::Local(_)) && p.offset == 0 { "" } else { ", align 1" };
+        V::new(self.ins(format!("load {t}, ptr {at}{align}")), t)
+    }
+
+    fn store(&mut self, p: Place, v: V) {
+        let t = ty(p.ty);
+        let v = self.coerce(v, t);
+        let at = self.addr(p);
+        let align = if matches!(p.base, Base::Local(_)) && p.offset == 0 { "" } else { ", align 1" };
+        self.emit(format!("store {t} {}, ptr {at}{align}", v.text));
+    }
+
+    fn copy(&mut self, dst: &str, src: &str, t: MTy) {
+        let size = self.m.program.size_of(t);
+        if size > 0 {
+            self.emit(format!("call void @llvm.memmove.p0.p0.i64(ptr {dst}, ptr {src}, i64 {size}, i1 false)"));
+        }
+    }
+
+    /// A stack slot for a C struct, at least 16 bytes and a multiple of 8,
+    /// so that its registers' worth may be read or written whole.
+    fn struct_slot(&mut self, t: MTy) -> String {
+        let size = self.m.program.size_of(t).max(16).next_multiple_of(8);
+        // In the entry block's allocas would be better; LLVM moves static
+        // allocas there when it inlines, and these are few.
+        self.ins(format!("alloca [{size} x i8], align 8"))
+    }
+
+    /// `v` as type `to`: a pointer and a pointer-sized integer are one type
+    /// in MIR.
+    fn coerce(&mut self, v: V, to: &str) -> V {
+        if v.ty == to {
+            return v;
+        }
+        match (v.ty.as_str(), to) {
+            ("ptr", "i64") => V::new(self.ins(format!("ptrtoint ptr {} to i64", v.text)), "i64"),
+            ("i64", "ptr") => V::new(self.ins(format!("inttoptr i64 {} to ptr", v.text)), "ptr"),
+            (from, to) if int_bits(from).is_some() && int_bits(to).is_some() => {
+                let (a, b) = (int_bits(from).unwrap(), int_bits(to).unwrap());
+                let op = if a > b { "trunc" } else { "zext" };
+                V::new(self.ins(format!("{op} {from} {} to {to}", v.text)), to)
+            }
+            ("ptr", to) if int_bits(to).is_some() => {
+                let w = self.ins(format!("ptrtoint ptr {} to i64", v.text));
+                V::new(self.ins(format!("trunc i64 {w} to {to}")), to)
+            }
+            (from, to) => panic!("MIR gives a `{from}` where a `{to}` is needed"),
+        }
+    }
+
+    fn operand(&mut self, o: &Operand) -> V {
+        let p = self.m.program;
+        match *o {
+            Operand::Copy(place) => self.load(place),
+            Operand::Addr(place) => V::new(self.addr(place), "ptr"),
+            Operand::Const(Const::Int(v, t)) => {
+                let lt = ty(t);
+                if t == MTy::Ptr {
+                    return if v == 0 {
+                        V::new("null", "ptr")
+                    } else {
+                        V::new(format!("inttoptr (i64 {v} to ptr)"), "ptr")
+                    };
+                }
+                let bits = int_bits(lt).unwrap_or(64);
+                let v = if bits < 64 { (v << (64 - bits)) >> (64 - bits) } else { v };
+                V::new(v.to_string(), lt)
+            }
+            Operand::Const(Const::F32(v)) => V::new(float_const(f64::from(v)), "float"),
+            Operand::Const(Const::F64(v)) => V::new(float_const(v), "double"),
+            Operand::Const(Const::Data(d)) => V::new(format!("@.d{}", d.0), "ptr"),
+            Operand::Const(Const::DataAt(d, off)) => {
+                V::new(format!("getelementptr (i8, ptr @.d{}, i64 {off})", d.0), "ptr")
+            }
+            Operand::Const(Const::VTable(v)) => {
+                V::new(self.m.shared(dovy_codegen::Shared::VTable, v.0 as usize), "ptr")
+            }
+            Operand::Const(Const::TypeInfo(t)) => {
+                V::new(self.m.shared(dovy_codegen::Shared::TypeInfo, t.0 as usize), "ptr")
+            }
+            Operand::Const(Const::Global(g)) => V::new(self.m.shared(dovy_codegen::Shared::Global, g as usize), "ptr"),
+            Operand::Const(Const::FuncAddr(f)) => V::new(sym(&p.function(f).symbol), "ptr"),
+            Operand::Const(Const::ForeignAddr(id)) => {
+                let c = &p.foreigns[id.0 as usize];
+                self.m.foreign(c).expect("declaring a C function");
+                V::new(sym(&c.symbol), "ptr")
+            }
+        }
+    }
+
+    // --------------------------------------------------------- failures
+
+    /// Go on with `failure`: to the handler of the current statement, which
+    /// finds it in the function's `exn` local, or out of the function.
+    fn raise(&mut self, failure: &str) {
+        if let Some(h) = self.unwind {
+            let exn = self.func.exn.expect("a function with handlers has an `exn` local");
+            self.emit(format!("store ptr {failure}, ptr {}", Self::local(exn)));
+            self.term_line(format!("br label %b{}", h.0));
+        } else if self.func.abi == Abi::Dovy {
+            match self.func.ret.filter(|t| !t.is_agg()) {
+                Some(t) => {
+                    let rt = dovy_ret(Some(t));
+                    let r = self.ins(format!("insertvalue {rt} poison, ptr {failure}, 0"));
+                    self.term_line(format!("ret {rt} {r}"));
+                }
+                None => self.term_line(format!("ret ptr {failure}")),
+            }
+        } else {
+            // Glue the runtime or C calls: a failure cannot go further.
+            self.m.runtime("dovy_rt_uncaught", &["ptr"], None, true);
+            self.emit(format!("call void @dovy_rt_uncaught(ptr {failure})"));
+            self.term_line("unreachable".into());
+        }
+    }
+
+    /// Raise `failure` when it is not null.
+    fn check_failure(&mut self, failure: &str) {
+        let failed = self.ins(format!("icmp ne ptr {failure}, null"));
+        let (bad, ok) = (self.label(), self.label());
+        self.term_line(format!("br i1 {failed}, label %{bad}, label %{ok}, !prof !{}", self.m.unlikely));
+        self.start(&bad);
+        self.raise(failure);
+        self.start(&ok);
+    }
+
+    /// What the runtime needs to make a failure: the site, then this
+    /// frame's frame pointer and this function's index, for the trace.
+    fn site_args(&mut self, site: Site) -> String {
+        let len = self.m.program.data[site.0 as usize].len();
+        let fp = self.ins("call ptr @llvm.frameaddress.p0(i32 0)".into());
+        format!("ptr @.d{}, i64 {len}, ptr {fp}, i32 {}", site.0, self.index)
+    }
+
+    fn trap(&mut self, kind: TrapKind, site: Site) {
+        self.m.runtime("dovy_rt_trap_value", &["i32", "ptr", "i64", "ptr", "i32"], Some("ptr"), true);
+        let args = self.site_args(site);
+        let f = self.ins(format!("call ptr @dovy_rt_trap_value(i32 {}, {args})", kind as u32));
+        self.raise(&f);
+    }
+
+    /// Fail with `kind` at `site` when the `i1` `cond` holds.
+    fn check(&mut self, cond: &str, kind: TrapKind, site: Site) {
+        let (bad, ok) = (self.label(), self.label());
+        self.term_line(format!("br i1 {cond}, label %{bad}, label %{ok}, !prof !{}", self.m.unlikely));
+        self.start(&bad);
+        self.trap(kind, site);
+        self.start(&ok);
+    }
+
+    /// A preemption poll (chapter 11.1): read the runtime's flag, and only
+    /// when it is set call the slow path, which may run other fibers.
+    fn poll(&mut self) {
+        self.m.runtime(RuntimeFn::Poll.symbol(), &[], None, false);
+        let flag = self.ins(format!("load atomic i8, ptr @{PREEMPT_SYMBOL} monotonic, align 1"));
+        let set = self.ins(format!("icmp ne i8 {flag}, 0"));
+        let (slow, go) = (self.label(), self.label());
+        self.term_line(format!("br i1 {set}, label %{slow}, label %{go}, !prof !{}", self.m.unlikely));
+        self.start(&slow);
+        self.emit(format!("call void {}()", sym(RuntimeFn::Poll.symbol())));
+        self.term_line(format!("br label %{go}"));
+        self.start(&go);
+    }
+
+    // ------------------------------------------------------- statements
+
+    fn stmt(&mut self, s: &Stmt) -> Result<(), Error> {
+        match s {
+            Stmt::Assign(dst, rv) => {
+                let v = self.rvalue(rv);
+                self.store(*dst, v);
+            }
+            Stmt::Copy { dst, src } => {
+                let (d, s) = (self.addr(*dst), self.addr(*src));
+                self.copy(&d, &s, dst.ty);
+            }
+            Stmt::Call { callee: Callee::Runtime(RuntimeFn::Poll), .. } => self.poll(),
+            Stmt::Call { dest, callee, args } => match callee {
+                Callee::Foreign(id) | Callee::ForeignPtr(id, _) => self.c_call(*id, callee, *dest, args)?,
+                Callee::Runtime(rt) => self.runtime_call(*rt, *dest, args),
+                Callee::Func(_) | Callee::Indirect(_) => self.dovy_call(callee, *dest, args),
+                Callee::IndirectC(place) => {
+                    let target = self.load(*place).text;
+                    let vals = self.args(args);
+                    let text: Vec<String> = vals.iter().map(|v| format!("{} {}", v.ty, v.text)).collect();
+                    let ret = dest.map(|d| ty(d.ty));
+                    let call = format!("call {} {target}({})", ret.unwrap_or("void"), text.join(", "));
+                    match (ret, dest) {
+                        (Some(r), Some(d)) => {
+                            let v = self.ins(call);
+                            self.store(*d, V::new(v, r));
+                        }
+                        _ => self.emit(call),
+                    }
+                }
+            },
+        }
+        Ok(())
+    }
+
+    fn args(&mut self, args: &[Operand]) -> Vec<V> {
+        args.iter().map(|a| self.operand(a)).collect()
+    }
+
+    fn dovy_call(&mut self, callee: &Callee, dest: Option<Place>, args: &[Operand]) {
+        let p = self.m.program;
+        let (target, params): (String, Option<Vec<&str>>) = match callee {
+            Callee::Func(f) => {
+                let func = p.function(*f);
+                let params = func.params.iter().map(|l| ty(func.locals[l.0 as usize])).collect();
+                (sym(&func.symbol), Some(params))
+            }
+            Callee::Indirect(place) => (self.load(*place).text, None),
+            _ => unreachable!("a Dovy call"),
+        };
+        let ret = match callee {
+            Callee::Func(f) => p.function(*f).ret,
+            _ => dest.map(|d| d.ty),
+        };
+        let sret = ret.is_some_and(MTy::is_agg);
+        let mut values = Vec::new();
+        if sret {
+            let d = self.addr(dest.expect("an aggregate result has a destination"));
+            values.push(format!("ptr {d}"));
+        }
+        let vals = self.args(args);
+        for (i, v) in vals.into_iter().enumerate() {
+            let v = match params.as_ref().and_then(|ps| ps.get(i)) {
+                Some(t) => self.coerce(v, t),
+                None => v,
+            };
+            values.push(format!("{} {}", v.ty, v.text));
+        }
+        let rt = dovy_ret(ret);
+        let r = self.ins(format!("call {rt} {target}({})", values.join(", ")));
+        match ret.filter(|t| !t.is_agg()) {
+            Some(t) => {
+                let failure = self.ins(format!("extractvalue {rt} {r}, 0"));
+                self.check_failure(&failure);
+                let v = self.ins(format!("extractvalue {rt} {r}, 1"));
+                if let Some(d) = dest {
+                    self.store(d, V::new(v, ty(t)));
+                }
+            }
+            None => self.check_failure(&r),
+        }
+    }
+
+    fn runtime_call(&mut self, rt: RuntimeFn, dest: Option<Place>, args: &[Operand]) {
+        let (params, ret) = rt.signature();
+        let vals = self.args(args);
+        let vals: Vec<V> = vals.into_iter().zip(params).map(|(v, t)| self.coerce(v, ty(*t))).collect();
+        let text: Vec<String> = vals.iter().map(|v| format!("{}{} {}", v.ty, ext(&v.ty, false), v.text)).collect();
+        if rt == RuntimeFn::Rethrow {
+            self.raise(&vals[0].text);
+            let dead = self.label();
+            self.start(&dead);
+            return;
+        }
+        if rt.raises() {
+            // The functions that park give a failure, or null.
+            let symbol = format!("{}_value", rt.symbol());
+            let ps: Vec<&str> = params.iter().map(|t| ty(*t)).collect();
+            self.m.runtime(&symbol, &ps, Some("ptr"), false);
+            let f = self.ins(format!("call ptr {}({})", sym(&symbol), text.join(", ")));
+            self.check_failure(&f);
+            return;
+        }
+        let ps: Vec<&str> = params.iter().map(|t| ty(*t)).collect();
+        let r = ret.map(ty);
+        self.m.runtime(rt.symbol(), &ps, r, false);
+        let call = format!("call {} {}({})", r.unwrap_or("void"), sym(rt.symbol()), text.join(", "));
+        match (r, dest) {
+            (Some(r), Some(d)) => {
+                let v = self.ins(call);
+                self.store(d, V::new(v, r));
+            }
+            _ => self.emit(call),
+        }
+    }
+
+    /// A call of a C function, directly or through a pointer, with its
+    /// `@Layout(C)` values passed as the platform's C convention says.
+    fn c_call(
+        &mut self,
+        id: dovy_mir::ForeignId,
+        callee: &Callee,
+        dest: Option<Place>,
+        args: &[Operand],
+    ) -> Result<(), Error> {
+        let p = self.m.program;
+        let c = &p.foreigns[id.0 as usize];
+        let n = c.variadic.unwrap_or(c.params.len());
+        let fixed = dovy_mir::Foreign { params: c.params[..n].to_vec(), variadic: None, ..c.clone() };
+        let plan = self.m.c_plan(&fixed)?;
+        if c.variadic.is_some()
+            && (!plan.params.iter().all(|p| matches!(p, cabi::Pass::Scalar | cabi::Pass::Enum(..)))
+                || !matches!(plan.ret, cabi::Ret::None | cabi::Ret::Scalar | cabi::Ret::Enum(..)))
+        {
+            return Err(Error(format!(
+                "`{}` is variadic and takes or gives a struct by value, which is not compiled yet",
+                c.symbol
+            )));
+        }
+        let (param_tys, ret) = self.m.planned(&plan, &fixed.params, fixed.ret);
+        let mut values = Vec::new();
+        if plan.ret == cabi::Ret::Sret {
+            let d = self.addr(dest.expect("a struct result has a destination"));
+            values.push(format!("{} {d}", param_tys[0]));
+        }
+        let mut k = values.len();
+        for ((a, (t, signed)), pass) in args.iter().zip(&fixed.params).zip(&plan.params) {
+            let v = self.operand(a);
+            match pass {
+                cabi::Pass::Scalar => {
+                    let v = self.coerce(v, ty(*t));
+                    values.push(format!("{}{} {}", v.ty, ext(&v.ty, *signed), v.text));
+                    k += 1;
+                }
+                cabi::Pass::Parts { skip, parts } => {
+                    for s in skip {
+                        let zero = if is_float(ty(*s)) { "0.0" } else { "0" };
+                        values.push(format!("{} {zero}", ty(*s)));
+                        k += 1;
+                    }
+                    let tmp = self.struct_slot(*t);
+                    self.copy(&tmp, &v.text, *t);
+                    for (off, pt) in parts {
+                        let at = self.gep(&tmp, *off);
+                        let x = self.ins(format!("load {}, ptr {at}, align 1", ty(*pt)));
+                        values.push(format!("{} {x}", ty(*pt)));
+                        k += 1;
+                    }
+                }
+                cabi::Pass::Stack(_) | cabi::Pass::Ref => {
+                    let tmp = self.struct_slot(*t);
+                    self.copy(&tmp, &v.text, *t);
+                    values.push(format!("{} {tmp}", param_tys[k]));
+                    k += 1;
+                }
+                cabi::Pass::Enum(et, signed) => {
+                    let x = self.ins(format!("load {}, ptr {}, align 1", ty(*et), v.text));
+                    values.push(format!("{}{} {x}", ty(*et), ext(ty(*et), *signed)));
+                    k += 1;
+                }
+            }
+        }
+        // The variable arguments, already promoted as C promotes them.
+        for (a, (t, signed)) in args[n..].iter().zip(&c.params[n..]) {
+            let v = self.operand(a);
+            let v = self.coerce(v, ty(*t));
+            values.push(format!("{}{} {}", v.ty, ext(&v.ty, *signed), v.text));
+        }
+        let ret_ty = ret.strip_prefix("signext ").or_else(|| ret.strip_prefix("zeroext ")).unwrap_or(&ret).to_string();
+        let fn_ty = if c.variadic.is_some() {
+            let fixed_tys: Vec<&str> = param_tys.iter().map(|t| t.split(' ').next().unwrap()).collect();
+            let dots = if fixed_tys.is_empty() { "..." } else { ", ..." };
+            format!("{ret_ty} ({}{dots})", fixed_tys.join(", "))
+        } else {
+            ret_ty.clone()
+        };
+        let target = match callee {
+            Callee::ForeignPtr(_, place) => self.load(*place).text,
+            _ => {
+                self.m.foreign(c)?;
+                sym(&c.symbol)
+            }
+        };
+        let call = format!("call {fn_ty} {target}({})", values.join(", "));
+        if ret_ty == "void" {
+            self.emit(call);
+            return Ok(());
+        }
+        let r = self.ins(call);
+        let Some(d) = dest else { return Ok(()) };
+        match &plan.ret {
+            cabi::Ret::Scalar => self.store(d, V::new(r, ret_ty)),
+            cabi::Ret::Enum(..) => {
+                let at = self.addr(d);
+                self.emit(format!("store {ret_ty} {r}, ptr {at}, align 1"));
+            }
+            cabi::Ret::Parts(parts) => {
+                let tmp = self.struct_slot(d.ty);
+                if parts.len() == 1 {
+                    self.emit(format!("store {ret_ty} {r}, ptr {tmp}"));
+                } else {
+                    for (i, (off, pt)) in parts.iter().enumerate() {
+                        let x = self.ins(format!("extractvalue {ret_ty} {r}, {i}"));
+                        let at = self.gep(&tmp, *off);
+                        self.emit(format!("store {} {x}, ptr {at}, align 1", ty(*pt)));
+                    }
+                }
+                let dst = self.addr(d);
+                self.copy(&dst, &tmp, d.ty);
+            }
+            cabi::Ret::None | cabi::Ret::Sret => {}
+        }
+        Ok(())
+    }
+
+    // ---------------------------------------------------------- rvalues
+
+    fn rvalue(&mut self, rv: &Rvalue) -> V {
+        match rv {
+            Rvalue::Use(o) => self.operand(o),
+            Rvalue::Bin(op, num, a, b, site) => {
+                let t = ty(num.mty());
+                let (a, b) = (self.operand(a), self.operand(b));
+                let (a, b) = (self.coerce(a, t), self.coerce(b, t));
+                self.binary(*op, *num, &a.text, &b.text, *site)
+            }
+            Rvalue::Un(op, num, a, site) => {
+                let t = ty(num.mty());
+                let a = self.operand(a);
+                let a = self.coerce(a, t);
+                match (op, num) {
+                    (UnOp::Neg, Num::Float { .. }) => V::new(self.ins(format!("fneg {t} {}", a.text)), t),
+                    (UnOp::Neg, Num::Int { bits, signed }) => {
+                        if *signed {
+                            let is_min = self.ins(format!("icmp eq {t} {}, {}", a.text, int_min(*bits)));
+                            self.check(&is_min, TrapKind::Overflow, *site);
+                        }
+                        V::new(self.ins(format!("sub {t} 0, {}", a.text)), t)
+                    }
+                    (UnOp::Not, _) => V::new(self.ins(format!("xor {t} {}, -1", a.text)), t),
+                }
+            }
+            Rvalue::Cast { from, to, value, site } => {
+                let v = self.operand(value);
+                let v = self.coerce(v, ty(from.mty()));
+                self.cast(*from, *to, &v.text, *site)
+            }
+        }
+    }
+
+    fn bool8(&mut self, cond: String) -> V {
+        V::new(self.ins(format!("zext i1 {cond} to i8")), "i8")
+    }
+
+    fn binary(&mut self, op: BinOp, num: Num, a: &str, b: &str, site: Site) -> V {
+        let t = ty(num.mty());
+        match num {
+            Num::Float { .. } => {
+                let arith = |name: &str| format!("{name} {t} {a}, {b}");
+                match op {
+                    BinOp::Add => V::new(self.ins(arith("fadd")), t),
+                    BinOp::Sub => V::new(self.ins(arith("fsub")), t),
+                    BinOp::Mul => V::new(self.ins(arith("fmul")), t),
+                    BinOp::Div => V::new(self.ins(arith("fdiv")), t),
+                    cmp => {
+                        let cc = match cmp {
+                            BinOp::Eq => "oeq",
+                            BinOp::Ne => "une",
+                            BinOp::Lt => "olt",
+                            BinOp::Le => "ole",
+                            BinOp::Gt => "ogt",
+                            BinOp::Ge => "oge",
+                            other => panic!("{other:?} on floats"),
+                        };
+                        let c = self.ins(format!("fcmp {cc} {t} {a}, {b}"));
+                        self.bool8(c)
+                    }
+                }
+            }
+            Num::Int { bits, signed } => match op {
+                BinOp::Add | BinOp::Sub | BinOp::Mul => {
+                    let name = match (op, signed) {
+                        (BinOp::Add, true) => "sadd",
+                        (BinOp::Add, false) => "uadd",
+                        (BinOp::Sub, true) => "ssub",
+                        (BinOp::Sub, false) => "usub",
+                        (_, true) => "smul",
+                        (_, false) => "umul",
+                    };
+                    let pair = self.ins(format!("call {{ {t}, i1 }} @llvm.{name}.with.overflow.{t}({t} {a}, {t} {b})"));
+                    let of = self.ins(format!("extractvalue {{ {t}, i1 }} {pair}, 1"));
+                    self.check(&of, TrapKind::Overflow, site);
+                    V::new(self.ins(format!("extractvalue {{ {t}, i1 }} {pair}, 0")), t)
+                }
+                BinOp::Div | BinOp::Rem => {
+                    let zero = self.ins(format!("icmp eq {t} {b}, 0"));
+                    self.check(&zero, TrapKind::DivideByZero, site);
+                    if !signed {
+                        let name = if op == BinOp::Div { "udiv" } else { "urem" };
+                        return V::new(self.ins(format!("{name} {t} {a}, {b}")), t);
+                    }
+                    let minus_one = self.ins(format!("icmp eq {t} {b}, -1"));
+                    if op == BinOp::Div {
+                        let is_min = self.ins(format!("icmp eq {t} {a}, {}", int_min(bits)));
+                        let of = self.ins(format!("and i1 {is_min}, {minus_one}"));
+                        self.check(&of, TrapKind::Overflow, site);
+                        V::new(self.ins(format!("sdiv {t} {a}, {b}")), t)
+                    } else {
+                        // `x % -1` is 0, as `x % 1`; the machine instruction
+                        // would fault for the most negative `x`.
+                        let d = self.ins(format!("select i1 {minus_one}, {t} 1, {t} {b}"));
+                        V::new(self.ins(format!("srem {t} {a}, {d}")), t)
+                    }
+                }
+                BinOp::Shl | BinOp::Shr => {
+                    let out = self.ins(format!("icmp uge {t} {b}, {bits}"));
+                    self.check(&out, TrapKind::ShiftOutOfRange, site);
+                    let name = match (op, signed) {
+                        (BinOp::Shl, _) => "shl",
+                        (_, true) => "ashr",
+                        (_, false) => "lshr",
+                    };
+                    V::new(self.ins(format!("{name} {t} {a}, {b}")), t)
+                }
+                BinOp::And => V::new(self.ins(format!("and {t} {a}, {b}")), t),
+                BinOp::Or => V::new(self.ins(format!("or {t} {a}, {b}")), t),
+                BinOp::Xor => V::new(self.ins(format!("xor {t} {a}, {b}")), t),
+                cmp => {
+                    let cc = match (cmp, signed) {
+                        (BinOp::Eq, _) => "eq",
+                        (BinOp::Ne, _) => "ne",
+                        (BinOp::Lt, true) => "slt",
+                        (BinOp::Lt, false) => "ult",
+                        (BinOp::Le, true) => "sle",
+                        (BinOp::Le, false) => "ule",
+                        (BinOp::Gt, true) => "sgt",
+                        (BinOp::Gt, false) => "ugt",
+                        (BinOp::Ge, true) => "sge",
+                        (_, _) => "uge",
+                    };
+                    let c = self.ins(format!("icmp {cc} {t} {a}, {b}"));
+                    self.bool8(c)
+                }
+            },
+        }
+    }
+
+    fn cast(&mut self, from: Num, to: Num, v: &str, site: Site) -> V {
+        let to_ty = ty(to.mty());
+        let from_ty = ty(from.mty());
+        let lossy = TrapKind::LossyConversion;
+        match (from, to) {
+            (Num::Int { bits: fb, signed: fs }, Num::Int { bits: tb, signed: ts }) => {
+                let wide = match (fb < 64, fs) {
+                    (false, _) => v.to_string(),
+                    (true, true) => self.ins(format!("sext {from_ty} {v} to i64")),
+                    (true, false) => self.ins(format!("zext {from_ty} {v} to i64")),
+                };
+                let (tmin, tmax) = int_range(tb, ts);
+                let (fmin, fmax) = int_range(fb, fs);
+                if fs {
+                    if tmin > fmin {
+                        let low = self.ins(format!("icmp slt i64 {wide}, {}", tmin as i64));
+                        self.check(&low, lossy, site);
+                    }
+                    if tmax < fmax {
+                        let high = self.ins(format!("icmp sgt i64 {wide}, {}", tmax as i64));
+                        self.check(&high, lossy, site);
+                    }
+                } else if tmax < fmax {
+                    let high = self.ins(format!("icmp ugt i64 {wide}, {}", tmax as i64));
+                    self.check(&high, lossy, site);
+                }
+                if tb < 64 {
+                    V::new(self.ins(format!("trunc i64 {wide} to {to_ty}")), to_ty)
+                } else {
+                    V::new(wide, "i64")
+                }
+            }
+            (Num::Int { bits, signed }, Num::Float { .. }) => {
+                let wide = match (bits < 64, signed) {
+                    (false, _) => v.to_string(),
+                    (true, true) => self.ins(format!("sext {from_ty} {v} to i64")),
+                    (true, false) => self.ins(format!("zext {from_ty} {v} to i64")),
+                };
+                let op = if signed { "sitofp" } else { "uitofp" };
+                V::new(self.ins(format!("{op} i64 {wide} to {to_ty}")), to_ty)
+            }
+            (Num::Float { bits: fb }, Num::Int { bits, signed }) => {
+                // Fails for NaN, for a fraction and for a value out of range.
+                let x = if fb == 32 { self.ins(format!("fpext float {v} to double")) } else { v.to_string() };
+                let t = self.ins(format!("call double @llvm.trunc.f64(double {x})"));
+                let frac = self.ins(format!("fcmp une double {t}, {x}"));
+                self.check(&frac, lossy, site);
+                let (lo, hi) = if signed {
+                    (-(2f64.powi(bits as i32 - 1)), 2f64.powi(bits as i32 - 1))
+                } else {
+                    (0.0, 2f64.powi(bits as i32))
+                };
+                let below = self.ins(format!("fcmp olt double {x}, {}", float_const(lo)));
+                let above = self.ins(format!("fcmp oge double {x}, {}", float_const(hi)));
+                let out = self.ins(format!("or i1 {below}, {above}"));
+                self.check(&out, lossy, site);
+                let op = if signed { "fptosi" } else { "fptoui" };
+                let r = self.ins(format!("{op} double {x} to i64"));
+                if bits < 64 { V::new(self.ins(format!("trunc i64 {r} to {to_ty}")), to_ty) } else { V::new(r, "i64") }
+            }
+            (Num::Float { bits: 32 }, Num::Float { .. }) => {
+                V::new(self.ins(format!("fpext float {v} to double")), "double")
+            }
+            (Num::Float { .. }, Num::Float { .. }) => {
+                // Rounds to the nearest `f32`; fails only when it is too large.
+                let r = self.ins(format!("fptrunc double {v} to float"));
+                let ar = self.ins(format!("call float @llvm.fabs.f32(float {r})"));
+                let av = self.ins(format!("call double @llvm.fabs.f64(double {v})"));
+                let r_inf = self.ins(format!("fcmp oeq float {ar}, {}", float_const(f64::INFINITY)));
+                let v_fin = self.ins(format!("fcmp olt double {av}, {}", float_const(f64::INFINITY)));
+                let over = self.ins(format!("and i1 {r_inf}, {v_fin}"));
+                self.check(&over, lossy, site);
+                V::new(r, "float")
+            }
+        }
+    }
+
+    // ------------------------------------------------------ terminators
+
+    fn term(&mut self, t: &Terminator) -> Result<(), Error> {
+        match t {
+            Terminator::Goto(b) => self.term_line(format!("br label %b{}", b.0)),
+            Terminator::Branch { cond, then, els } => {
+                let c = self.operand(cond);
+                let c = self.coerce(c, "i8");
+                let set = self.ins(format!("icmp ne i8 {}, 0", c.text));
+                self.term_line(format!("br i1 {set}, label %b{}, label %b{}", then.0, els.0));
+            }
+            Terminator::Return => self.ret(),
+            Terminator::Fail { message, site } => {
+                self.m.runtime("dovy_rt_fail_value", &["ptr", "ptr", "i64", "ptr", "i32"], Some("ptr"), true);
+                let m = self.operand(message);
+                let args = self.site_args(*site);
+                let f = self.ins(format!("call ptr @dovy_rt_fail_value(ptr {}, {args})", m.text));
+                self.raise(&f);
+            }
+            Terminator::Trap { kind, site } => self.trap(*kind, *site),
+            Terminator::Unreachable => self.term_line("unreachable".into()),
+        }
+        Ok(())
+    }
+
+    fn ret(&mut self) {
+        let func = self.func;
+        let result = match (func.ret, func.ret_local) {
+            (Some(t), Some(r)) => Some((t, r)),
+            _ => None,
+        };
+        if let Some(plan) = self.c_plan.clone() {
+            match (&plan.ret, result) {
+                (cabi::Ret::Parts(parts), Some((t, r))) => {
+                    let tmp = self.struct_slot(t);
+                    self.copy(&tmp, &Self::local(r), t);
+                    if parts.len() == 1 {
+                        let x = self.ins(format!("load {}, ptr {tmp}", ty(parts[0].1)));
+                        self.term_line(format!("ret {} {x}", ty(parts[0].1)));
+                    } else {
+                        let tys: Vec<&str> = parts.iter().map(|(_, t)| ty(*t)).collect();
+                        let st = format!("{{ {} }}", tys.join(", "));
+                        let mut acc = "poison".to_string();
+                        for (i, (off, pt)) in parts.iter().enumerate() {
+                            let at = self.gep(&tmp, *off);
+                            let x = self.ins(format!("load {}, ptr {at}, align 1", ty(*pt)));
+                            acc = self.ins(format!("insertvalue {st} {acc}, {} {x}, {i}", ty(*pt)));
+                        }
+                        self.term_line(format!("ret {st} {acc}"));
+                    }
+                    return;
+                }
+                (cabi::Ret::Enum(et, _), Some((_, r))) => {
+                    let x = self.ins(format!("load {}, ptr {}", ty(*et), Self::local(r)));
+                    self.term_line(format!("ret {} {x}", ty(*et)));
+                    return;
+                }
+                (cabi::Ret::Sret, Some((t, r))) => {
+                    let dst = self.sret.clone().expect("a hidden result parameter");
+                    self.copy(&dst, &Self::local(r), t);
+                    self.term_line("ret void".into());
+                    return;
+                }
+                _ => {}
+            }
+        }
+        match (func.abi, result) {
+            (Abi::Dovy, Some((t, r))) if t.is_agg() => {
+                let dst = self.sret.clone().expect("a hidden result parameter");
+                self.copy(&dst, &Self::local(r), t);
+                self.term_line("ret ptr null".into());
+            }
+            (Abi::Dovy, Some((t, r))) => {
+                let v = self.load(Place::local(r, t));
+                let rt = dovy_ret(Some(t));
+                let a = self.ins(format!("insertvalue {rt} poison, ptr null, 0"));
+                let b = self.ins(format!("insertvalue {rt} {a}, {} {}, 1", v.ty, v.text));
+                self.term_line(format!("ret {rt} {b}"));
+            }
+            (Abi::Dovy, None) => self.term_line("ret ptr null".into()),
+            (Abi::C, Some((t, r))) if t.is_agg() => {
+                let dst = self.sret.clone().expect("a hidden result parameter");
+                self.copy(&dst, &Self::local(r), t);
+                self.term_line("ret void".into());
+            }
+            (Abi::C, Some((t, r))) => {
+                let v = self.load(Place::local(r, t));
+                self.term_line(format!("ret {} {}", v.ty, v.text));
+            }
+            (Abi::C, None) => self.term_line("ret void".into()),
+        }
+    }
+}
+
+fn int_min(bits: u8) -> i64 {
+    if bits >= 64 { i64::MIN } else { -(1i64 << (bits - 1)) }
+}
+
+/// The range of an integer type, as `i128`.
+fn int_range(bits: u8, signed: bool) -> (i128, i128) {
+    if signed { (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1) } else { (0, (1i128 << bits) - 1) }
+}

@@ -57,6 +57,75 @@ impl BodyCk<'_> {
         ))
     }
 
+    /// `x.name(args)` on a `dyn`: the public method of that name of the
+    /// value held, found when the program runs, with the arguments
+    /// converted to `dyn`.
+    pub(super) fn dyn_call(&mut self, recv: ExprId, name: &str, args: &[ast::Arg], range: TextRange) -> ExprId {
+        let Some(adt) = self.cx.hir.dynamic else { return self.error_expr(range) };
+        let Some(Member::Method(f)) = self.cx.members[adt.0 as usize].get("__invoke").copied() else {
+            return self.error_expr(range);
+        };
+        let Some(list) = self.cx.hir.list else { return self.error_expr(range) };
+        let ty = Ty::Adt(adt);
+        let mut ids = Vec::new();
+        for a in args {
+            if let Some(n) = a.name() {
+                self.error_help(
+                    n.syntax().text_range(),
+                    "a method of a `dyn` value takes its arguments by position",
+                    "the method is found when the program runs, so its parameters' names are not known here",
+                );
+            }
+            let Some(e) = a.expr() else { continue };
+            ids.push(self.expr(&e, Expect::Ty(ty)));
+        }
+        let list_ty = self.cx.hir.app(list, vec![ty]);
+        let args = self.alloc(ExprKind::ListLit(ids), list_ty, range);
+        let key = self.alloc(ExprKind::Lit(Lit::Str(name.to_string())), Ty::Str, range);
+        self.alloc(
+            ExprKind::Call {
+                func: f,
+                receiver: Some(recv),
+                args: vec![(0, key), (1, args)],
+                defaults: Vec::new(),
+                targs: Vec::new(),
+            },
+            ty,
+            range,
+        )
+    }
+
+    /// `l op r` where either side is a `dyn`: the other side is converted,
+    /// and the operator is applied to the values held when the program
+    /// runs.
+    pub(super) fn dyn_binary(&mut self, op: BinOp, text: &str, l: ExprId, r: ExprId, range: TextRange) -> ExprId {
+        let Some(adt) = self.cx.hir.dynamic else { return self.error_expr(range) };
+        let ty = Ty::Adt(adt);
+        for e in [l, r] {
+            let got = self.ty(e);
+            if got == Ty::Error {
+                return self.error_expr(range);
+            }
+            if !self.cx.hir.is_dyn(got) {
+                self.to_dyn(e, got, ty);
+            }
+        }
+        let (name, result) = if op.is_comparison() { ("__dynTest", Ty::Bool) } else { ("__dynOp", ty) };
+        let Some(Item::Func(f)) = self.cx.prelude_item(name) else { return self.error_expr(range) };
+        let key = self.alloc(ExprKind::Lit(Lit::Str(text.to_string())), Ty::Str, range);
+        self.alloc(
+            ExprKind::Call {
+                func: f,
+                receiver: None,
+                args: vec![(0, key), (1, l), (2, r)],
+                defaults: Vec::new(),
+                targs: Vec::new(),
+            },
+            result,
+            range,
+        )
+    }
+
     /// The warning for `dyn` in a package not marked as migrated, once per
     /// package (chapter 2.15).
     fn note_dyn(&mut self, range: TextRange) {

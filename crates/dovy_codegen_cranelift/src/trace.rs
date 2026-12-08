@@ -16,18 +16,29 @@
 //! ```text
 //! header   u32 function count, u32 file count,
 //!          u32 files offset, u32 rows offset, u32 names offset,
-//!          u32 handlers offset
+//!          u32 handlers offset, u32 inlined frames offset, u32 0
+//!                                                              (32 bytes)
 //! function u64 address, u32 code size, u32 name offset, u32 name length,
 //!          u32 first row, u32 row count, u32 first handler,
 //!          u32 handler count, u32 0                            (40 bytes)
 //! file     u32 name offset, u32 name length
-//! row      u32 code offset, u32 file, u32 line                 (12 bytes)
+//! row      u32 code offset, u32 file, u32 line, u32 inlined frame
+//!                                                              (16 bytes)
 //! handler  u32 return offset, u32 handler offset, u32 stack pointer
 //!          below the frame pointer                             (12 bytes)
+//! inlined  u32 function, u32 file, u32 line, u32 caller      (16 bytes)
 //! names    UTF-8 bytes
 //! ```
 //!
-//! The handlers are what failures unwind to (the runtime's `unwind`).
+//! The inlined frames are for code an optimizer inlined (the LLVM
+//! backend): a row's inlined frame (1 for the first, 0 for none) says
+//! which function its code comes from; that frame's file and line are
+//! where its caller called it, and its caller is the inlined frame
+//! `caller`, or with 0 the function the code is part of. Cranelift
+//! inlines nothing, so its rows name none.
+//!
+//! The handler fields are kept in the layout but empty: failures are
+//! returned, not unwound (chapter 21.8).
 
 use cranelift_module::{DataDescription, FuncId as ClFuncId, Linkage, Module};
 use dovy_mir::Program;
@@ -35,20 +46,22 @@ use dovy_mir::Program;
 use crate::Error;
 use crate::debug::Compiled;
 
-/// The symbol the runtime looks the table up by.
-pub const TABLE_SYMBOL: &str = "dovy_trace_table";
-
-const HEADER: usize = 24;
+const HEADER: usize = 32;
 const FUNCTION: usize = 40;
 const FILE: usize = 8;
-const ROW: usize = 12;
+const ROW: usize = 16;
 const HANDLER: usize = 12;
 
+/// Define this object's table as `symbol`; `compiled` has `None` for the
+/// functions another object of a mixed build holds. With `tables`, also
+/// define the list of every object's table the runtime reads.
 pub fn define_table(
     module: &mut cranelift_object::ObjectModule,
     program: &Program,
     funcs: &[ClFuncId],
-    compiled: &[Compiled],
+    compiled: &[Option<Compiled>],
+    symbol: &str,
+    tables: Option<&[String]>,
 ) -> Result<(), Error> {
     let mut names: Vec<u8> = Vec::new();
     let mut name = |s: &str| {
@@ -64,22 +77,23 @@ pub fn define_table(
     let n = program.functions.len();
     let files_off = HEADER + n * FUNCTION;
     let rows_off = files_off + file_names.len() * FILE;
-    let total_rows: usize = compiled.iter().map(|c| c.rows.len()).sum();
+    let total_rows: usize = compiled.iter().flatten().map(|c| c.rows.len()).sum();
     let handlers_off = rows_off + total_rows * ROW;
-    let total_handlers: usize = compiled.iter().map(|c| c.handlers.len()).sum();
+    let total_handlers: usize = compiled.iter().flatten().map(|c| c.handlers.len()).sum();
     let names_off = handlers_off + total_handlers * HANDLER;
 
     let mut bytes = Vec::with_capacity(names_off + names.len());
     let u32 = |bytes: &mut Vec<u8>, v: usize| bytes.extend_from_slice(&(v as u32).to_le_bytes());
-    for v in [n, file_names.len(), files_off, rows_off, names_off, handlers_off] {
+    let inlines_off = names_off;
+    for v in [n, file_names.len(), files_off, rows_off, names_off, handlers_off, inlines_off, 0] {
         u32(&mut bytes, v);
     }
     let (mut first_row, mut first_handler) = (0, 0);
     for (c, (name_off, name_len)) in compiled.iter().zip(&func_names) {
         bytes.extend_from_slice(&0u64.to_le_bytes());
-        let (rows, handlers) = (c.rows.len(), c.handlers.len());
-        for v in [c.size as usize, *name_off as usize, *name_len as usize, first_row, rows, first_handler, handlers, 0]
-        {
+        let (size, rows, handlers) =
+            c.as_ref().map_or((0, 0, 0), |c| (c.size as usize, c.rows.len(), c.handlers.len()));
+        for v in [size, *name_off as usize, *name_len as usize, first_row, rows, first_handler, handlers, 0] {
             u32(&mut bytes, v);
         }
         first_row += rows;
@@ -89,14 +103,14 @@ pub fn define_table(
         u32(&mut bytes, *off as usize);
         u32(&mut bytes, *len as usize);
     }
-    for c in compiled {
+    for c in compiled.iter().flatten() {
         for (offset, loc) in &c.rows {
-            for v in [*offset as usize, loc.file as usize, loc.line as usize] {
+            for v in [*offset as usize, loc.file as usize, loc.line as usize, 0] {
                 u32(&mut bytes, v);
             }
         }
     }
-    for c in compiled {
+    for c in compiled.iter().flatten() {
         for (ret, handler, below) in &c.handlers {
             for v in [*ret, *handler, *below] {
                 u32(&mut bytes, v as usize);
@@ -109,11 +123,34 @@ pub fn define_table(
     desc.define(bytes.into_boxed_slice());
     desc.set_align(8);
     for (i, id) in funcs.iter().enumerate() {
-        let f = module.declare_func_in_data(*id, &mut desc);
-        desc.write_function_addr((HEADER + i * FUNCTION) as u32, f);
+        if compiled[i].is_some() {
+            let f = module.declare_func_in_data(*id, &mut desc);
+            desc.write_function_addr((HEADER + i * FUNCTION) as u32, f);
+        }
     }
     let id = module
-        .declare_data(TABLE_SYMBOL, Linkage::Export, false, false)
+        .declare_data(symbol, Linkage::Export, false, false)
         .map_err(|e| Error(format!("declaring the trace table: {e}")))?;
-    module.define_data(id, &desc).map_err(|e| Error(format!("defining the trace table: {e}")))
+    module.define_data(id, &desc).map_err(|e| Error(format!("defining the trace table: {e}")))?;
+    let Some(tables) = tables else { return Ok(()) };
+    // The list: each table's address, then null.
+    let word = program.ptr_bytes as usize;
+    let mut list = DataDescription::new();
+    list.define(vec![0u8; word * (tables.len() + 1)].into_boxed_slice());
+    list.set_align(8);
+    for (i, t) in tables.iter().enumerate() {
+        let tid = if t == symbol {
+            id
+        } else {
+            module
+                .declare_data(t, Linkage::Import, false, false)
+                .map_err(|e| Error(format!("declaring a trace table: {e}")))?
+        };
+        let gv = module.declare_data_in_data(tid, &mut list);
+        list.write_data_addr((i * word) as u32, gv, 0);
+    }
+    let lid = module
+        .declare_data(dovy_codegen::TRACE_TABLES_SYMBOL, Linkage::Export, false, false)
+        .map_err(|e| Error(format!("declaring the trace tables: {e}")))?;
+    module.define_data(lid, &list).map_err(|e| Error(format!("defining the trace tables: {e}")))
 }

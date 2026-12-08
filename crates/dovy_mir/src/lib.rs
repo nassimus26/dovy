@@ -483,13 +483,16 @@ pub struct Function {
     /// references stored there. The callee may replace them: the caller
     /// owns whatever is there when the call returns.
     pub by_ref: std::collections::BTreeMap<LocalId, Vec<RefSlot>>,
+    /// `@Optimize`: compiled by the release backend even in dev builds
+    /// (mixed builds, chapter 21.8).
+    pub optimize: bool,
 }
 
 /// How a function is called.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Abi {
-    /// From Dovy code only: Cranelift's `tail` convention, which failures
-    /// unwind through (the runtime's `unwind`).
+    /// From Dovy code only: the platform's C convention, returning the
+    /// failure, or null, first and the scalar result after it (21.8).
     #[default]
     Dovy,
     /// The platform's C convention, for functions the runtime calls: drop,
@@ -677,6 +680,9 @@ pub enum Callee {
     /// The function whose address is in the place: its parameters are the
     /// types of the arguments, its result the type of the destination.
     Indirect(Place),
+    /// As `Indirect`, for a function of the C convention that cannot fail:
+    /// the visitor the runtime gives a trace function.
+    IndirectC(Place),
     /// A C function, called with the platform's C convention. Only the
     /// thunk of a C call does this, on the carrier's stack (chapter 15.8).
     Foreign(ForeignId),
@@ -689,7 +695,7 @@ impl Callee {
     /// The place holding the address called, if any.
     pub fn place(&self) -> Option<&Place> {
         match self {
-            Callee::Indirect(p) | Callee::ForeignPtr(_, p) => Some(p),
+            Callee::Indirect(p) | Callee::IndirectC(p) | Callee::ForeignPtr(_, p) => Some(p),
             _ => None,
         }
     }
@@ -1026,8 +1032,9 @@ impl RuntimeFn {
     }
 
     /// Whether it may raise a failure: `Rethrow`, and the functions that
-    /// park, which fail when the fiber is cancelled (chapter 11.4). Such
-    /// functions take the `tail` convention, like Dovy code.
+    /// park, which fail when the fiber is cancelled (chapter 11.4). Code
+    /// calls the `_value` entry of a parking function, which gives the
+    /// failure or null; `Rethrow` is a jump to the handler or a return.
     pub fn raises(self) -> bool {
         matches!(
             self,
@@ -1039,10 +1046,6 @@ impl RuntimeFn {
         )
     }
 }
-
-/// The runtime function a failed check or `fail` calls; it does not return.
-pub const FAIL_SYMBOL: &str = "dovy_rt_fail";
-pub const TRAP_SYMBOL: &str = "dovy_rt_trap";
 
 /// A linker symbol for a Dovy function: `_DV`, then each component of the
 /// package path and the name, each preceded by its length in bytes.
@@ -1137,6 +1140,7 @@ impl fmt::Display for Program {
                                 Callee::Func(id) => format!("f{}", id.0),
                                 Callee::Runtime(rt) => rt.symbol().to_string(),
                                 Callee::Indirect(p) => format!("*{p}"),
+                                Callee::IndirectC(p) => format!("c *{p}"),
                                 Callee::Foreign(id) => format!("c f{}", id.0),
                                 Callee::ForeignPtr(id, p) => format!("c *{p} as f{}", id.0),
                             };

@@ -240,6 +240,7 @@ impl Lower<'_> {
             ret_refs: Vec::new(),
             local_refs: Default::default(),
             by_ref: Default::default(),
+            optimize: false,
         }
     }
 
@@ -323,6 +324,7 @@ impl Lower<'_> {
             ret_refs: Vec::new(),
             local_refs: Default::default(),
             by_ref: Default::default(),
+            optimize: false,
         }
     }
 
@@ -507,6 +509,7 @@ impl Lower<'_> {
             ret_refs: Vec::new(),
             local_refs: Default::default(),
             by_ref: Default::default(),
+            optimize: false,
         }
     }
 }

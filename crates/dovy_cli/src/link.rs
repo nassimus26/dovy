@@ -58,6 +58,27 @@ fn missing_linker(triple: &str, why: &str) -> String {
     format!("no linker found ({why}); {install}, or set DOVY_LINKER")
 }
 
+/// Combine object files into one relocatable object (`cc -r`), for the
+/// two halves of a mixed build.
+pub fn combine(objects: &[&Path], output: &Path) -> Result<(), String> {
+    let linker = std::env::var("DOVY_LINKER").unwrap_or_else(|_| "cc".to_string());
+    let out = Command::new(&linker)
+        .arg("-r")
+        .arg("-nostdlib")
+        .args(objects)
+        .arg("-o")
+        .arg(output)
+        .output()
+        .map_err(|e| format!("cannot run {linker}: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "combining the objects of a mixed build failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(not(windows))]
 fn linker_command(object: &Path, runtime: &Path, output: &Path, triple: &str) -> Result<Command, String> {
     let linker = std::env::var("DOVY_LINKER").unwrap_or_else(|_| "cc".to_string());

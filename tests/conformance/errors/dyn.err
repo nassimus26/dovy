@@ -1,27 +1,13 @@
-error: operators on a `dyn` value is not compiled yet
- --> dyn.dovy:9:11
-  |
-9 |     print(x + 1)
-  |           ^^^^^
-  |
-help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
-error: calling a method of a `dyn` value is not compiled yet
-  --> dyn.dovy:10:13
-   |
-10 |     print(x.upper())
-   |             ^^^^^
-   |
-help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
-error: operators on a `dyn` value is not compiled yet
-  --> dyn.dovy:11:11
-   |
-11 |     print(x == x)
-   |           ^^^^^^
-   |
-help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
 error: expected `Int`, found `dyn`
-  --> dyn.dovy:12:18
+ --> dyn.dovy:9:18
+  |
+9 |     let y: Int = x
+  |                  ^
+error: a method of a `dyn` value takes its arguments by position
+  --> dyn.dovy:10:17
    |
-12 |     let y: Int = x
-   |                  ^
-error: could not compile `dyn`: 4 errors
+10 |     print(x.pad(width = 4))
+   |                 ^^^^^
+   |
+help: the method is found when the program runs, so its parameters' names are not known here
+error: could not compile `dyn`: 2 errors

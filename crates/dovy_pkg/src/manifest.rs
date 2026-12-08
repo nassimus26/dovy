@@ -22,6 +22,9 @@ pub struct Manifest {
     /// `[package] migrated = true`: code `dovy migrate` produced, where
     /// `dyn` is expected and not warned about (chapter 2.15).
     pub migrated: bool,
+    /// `[profile.dev] deps = "release"` (chapter 21.8): dev builds compile
+    /// dependencies and the standard library with the release backend.
+    pub release_deps: bool,
 }
 
 /// A C library: `png = { system = "libpng", header = "png.h" }`.
@@ -316,7 +319,45 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
             }
         }
     };
-    Ok(Manifest { name, version, dependencies, dev_dependencies, patches, c_dependencies, lib_type, migrated })
+    let release_deps = match table.get("profile") {
+        None => false,
+        Some(t) => {
+            let t = t.as_table().ok_or("[profile] must be a table, like `[profile.dev]`")?;
+            if let Some(k) = t.keys().find(|k| *k != "dev") {
+                return Err(format!("[profile.{k}]: unknown profile; the profiles are `dev`"));
+            }
+            match t.get("dev") {
+                None => false,
+                Some(d) => {
+                    let d = d.as_table().ok_or("[profile.dev] must be a table")?;
+                    if let Some(k) = d.keys().find(|k| *k != "deps") {
+                        return Err(format!("[profile.dev]: unknown key `{k}`; [profile.dev] takes `deps`"));
+                    }
+                    match d.get("deps") {
+                        None => false,
+                        Some(toml::Value::String(s)) if s == "release" => true,
+                        Some(toml::Value::String(s)) if s == "dev" => false,
+                        Some(v) => {
+                            return Err(format!(
+                                "[profile.dev] deps = {v}: write \"release\" to compile dependencies with the release backend, or \"dev\""
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    };
+    Ok(Manifest {
+        name,
+        version,
+        dependencies,
+        dev_dependencies,
+        patches,
+        c_dependencies,
+        lib_type,
+        migrated,
+        release_deps,
+    })
 }
 
 /// One entry of `[c-dependencies]`.
@@ -495,6 +536,16 @@ mod tests {
         assert!(bad("x = { git = \"github.com/a/b\", build = \"bazel\" }").contains("`cmake`"));
         assert!(bad("x = { conan = \"zstd\" }").contains("names its version"));
         assert!(bad("x = { conan = \"zstd/1.5.6\", features = [\"a\"] }").contains("vcpkg port's"));
+    }
+
+    #[test]
+    fn profile_dev_deps_parses() {
+        let m = |extra: &str| parse(&format!("[package]\nname = \"x\"\n{extra}"), Path::new("/p"));
+        assert!(m("[profile.dev]\ndeps = \"release\"").unwrap().release_deps);
+        assert!(!m("[profile.dev]\ndeps = \"dev\"").unwrap().release_deps);
+        assert!(!m("").unwrap().release_deps);
+        assert!(m("[profile.dev]\ndeps = \"fast\"").unwrap_err().contains("deps"));
+        assert!(m("[profile.dev]\nopt = 3").unwrap_err().contains("unknown key"));
     }
 
     #[test]

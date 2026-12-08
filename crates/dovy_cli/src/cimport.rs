@@ -217,7 +217,14 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
             Some(s) if !s.prefix.is_empty() => format!("{}.{package}", s.prefix),
             _ => package,
         };
-        unit.files.push(File { display: format!("<c \"{header}\">"), path, text, package: full, generated: true, script: false });
+        unit.files.push(File {
+            display: format!("<c \"{header}\">"),
+            path,
+            text,
+            package: full,
+            generated: true,
+            script: false,
+        });
         if let Some(s) = scope {
             unit.file_scope.push(s);
         }

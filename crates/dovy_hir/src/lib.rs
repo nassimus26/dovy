@@ -1494,7 +1494,7 @@ pub(crate) fn check_parses(
     }
     // The proofs about object locks need every body checked (chapter 11.6).
     if diags.is_empty() {
-        effects::check(&cx.hir, &mut diags);
+        effects::check(&cx.hir, &mut cx.incr, &mut diags);
     }
     diags.sort_by_key(|d| (d.file, d.range.start()));
     let unused = packages::unused_imports(&cx);

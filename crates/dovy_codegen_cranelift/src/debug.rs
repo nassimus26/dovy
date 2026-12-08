@@ -124,7 +124,7 @@ pub fn emit(
     product: &mut ObjectProduct,
     program: &Program,
     funcs: &[ClFuncId],
-    compiled: &[Compiled],
+    compiled: &[Option<Compiled>],
     triple: &Triple,
     cie: Option<CommonInformationEntry>,
 ) -> Result<(), Error> {
@@ -173,7 +173,7 @@ pub fn emit(
         cie.fde_address_encoding = DW_EH_PE_pcrel | DW_EH_PE_sdata4;
         let mut table = FrameTable::default();
         let cie_id = table.add_cie(cie);
-        for (i, c) in compiled.iter().enumerate() {
+        for (i, c) in compiled.iter().enumerate().filter_map(|(i, c)| Some((i, c.as_ref()?))) {
             if let Some(UnwindInfo::SystemV(info)) = &c.unwind {
                 table.add_fde(cie_id, info.to_fde(Address::Symbol { symbol: i, addend: 0 }));
             }
@@ -238,7 +238,7 @@ struct Dwarf<'p> {
 }
 
 impl<'p> Dwarf<'p> {
-    fn build(program: &'p Program, compiled: &[Compiled], fp: Register) -> DwarfUnit {
+    fn build(program: &'p Program, compiled: &[Option<Compiled>], fp: Register) -> DwarfUnit {
         let encoding = Encoding { format: Format::Dwarf32, version: 4, address_size: 8 };
         let main = std::path::Path::new(&program.files[0].path);
         let comp_dir = main.parent().map(|p| p.display().to_string()).unwrap_or_default();
@@ -268,7 +268,7 @@ impl<'p> Dwarf<'p> {
 
         let mut unit = DwarfUnit::new(encoding);
         let mut ranges = Vec::new();
-        for (i, c) in compiled.iter().enumerate() {
+        for (i, c) in compiled.iter().enumerate().filter_map(|(i, c)| Some((i, c.as_ref()?))) {
             let begin = Address::Symbol { symbol: i, addend: 0 };
             ranges.push(Range::StartLength { begin, length: c.size as u64 });
             line.begin_sequence(Some(begin));
@@ -303,7 +303,9 @@ impl<'p> Dwarf<'p> {
         cu.set(DW_AT_stmt_list, AttributeValue::LineProgramRef);
 
         let mut d = Dwarf { unit, program, types: HashMap::new(), structs: HashMap::new() };
-        for (i, (func, c)) in program.functions.iter().zip(compiled).enumerate() {
+        for (i, (func, c)) in
+            program.functions.iter().zip(compiled).enumerate().filter_map(|(i, (f, c))| Some((i, (f, c.as_ref()?))))
+        {
             d.function(root, i, func, c, &files, fp);
         }
         d.unit

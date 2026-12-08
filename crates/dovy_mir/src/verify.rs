@@ -477,7 +477,7 @@ impl Contract<'_> {
                             (None, _) => {}
                         }
                     }
-                    Callee::Indirect(p) => {
+                    Callee::Indirect(p) | Callee::IndirectC(p) => {
                         self.place(bi, at, p);
                         if p.ty != MTy::Ptr {
                             self.err(bi, at, format!("calls through {p}, which is not a pointer"));
@@ -1514,7 +1514,7 @@ impl<'a> Prover<'a> {
                 }
                 match callee {
                     Callee::Func(id) => self.call_func(st, *id, args, &vals, dest.as_ref(), pos, born)?,
-                    Callee::Indirect(_) => {
+                    Callee::Indirect(_) | Callee::IndirectC(_) => {
                         if let Some(d) = dest {
                             let refs = match d.ty {
                                 MTy::Agg(l) => self.layout_refs(l).to_vec(),
@@ -1551,7 +1551,11 @@ impl<'a> Prover<'a> {
     fn touches_heap(&self, callee: &Callee) -> bool {
         use RuntimeFn as R;
         match callee {
-            Callee::Func(_) | Callee::Indirect(_) | Callee::Foreign(_) | Callee::ForeignPtr(..) => true,
+            Callee::Func(_)
+            | Callee::Indirect(_)
+            | Callee::IndirectC(_)
+            | Callee::Foreign(_)
+            | Callee::ForeignPtr(..) => true,
             Callee::Runtime(rt) => matches!(
                 rt,
                 R::FiberStart

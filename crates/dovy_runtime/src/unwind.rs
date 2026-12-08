@@ -1,29 +1,19 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Failures (chapter 9.6): a failure unwinds the fiber, running the
-//! cleanups of every frame, and fails its task.
+//! Failures (chapter 9.6): a failure goes up the fiber's calls, running
+//! the cleanups of every frame, and fails its task.
 //!
 //! A failure is a counted block holding its text: the message and the
 //! stack trace, formatted where it happened, since the frames are gone
-//! once it is handled. Raising one walks the chain of frame pointers.
-//! Each return address is looked up in the compiler's table
-//! (`dovy_codegen_cranelift::trace`): a call that has cleanups to run,
-//! or that ends a task, has a handler there. The walk resumes the frame
-//! at its handler, with the stack pointer the compiler says the handler
-//! expects and the failure in the first payload register. Compiled Dovy
-//! code uses Cranelift's `tail` calling convention, which saves no
-//! register across a failing call, so nothing else needs restoring.
-//!
-//! A handler runs its cleanups, then raises the failure again from its
-//! own frame (`dovy_rt_rethrow`), or stores it in its task. A failure that
-//! reaches the end of Dovy code (`main` returning to the runtime) is
-//! printed, and the program exits with a failure status.
-//!
-//! The functions compiled code raises with take its arguments in the
-//! registers of the `tail` convention; a stub stores them with the return
-//! address and frame pointer of the caller, which is where the walk
-//! starts, and calls Rust.
+//! once it is handled. Nothing unwinds: compiled code of both backends
+//! returns a failure from each Dovy function as its first result, and each
+//! caller tests it and goes to its handler, or returns it in turn
+//! (chapter 21.8). The runtime makes failures (`dovy_rt_fail_value`,
+//! `dovy_rt_trap_value`) and gives them back from the functions that park
+//! (`dovy_rt_sleep_value` and the others). A failure that reaches the end
+//! of Dovy code (`main` returning to the runtime) is printed, and the
+//! program exits with a failure status.
 
 use crate::{ATOMIC, FAILURE_STATUS, Header, Str, TypeInfo, sys, trace};
 
@@ -53,7 +43,8 @@ unsafe extern "C" fn drop_failure(h: *mut Header) {
     }
 }
 
-static FAILURE_INFO: TypeInfo = TypeInfo { drop: Some(drop_failure), trace: None, flags: 0, close: None, parent: core::ptr::null() };
+static FAILURE_INFO: TypeInfo =
+    TypeInfo { drop: Some(drop_failure), trace: None, flags: 0, close: None, parent: core::ptr::null() };
 
 /// A growable buffer outside the counted heap.
 struct Buf {
@@ -80,16 +71,21 @@ impl Buf {
     }
 }
 
+/// Where a failure happened: its site, the address the code that made it
+/// returns to (0 when unknown), which names the functions inlined there,
+/// and the frame pointer and index of the failing function.
+type At<'a> = (&'a [u8], usize, usize, u32);
+
 /// A new failure: `failure: message`, then the stack trace from the frame
 /// of `function`, whose frame pointer is `fp`, when `at` gives them with
 /// the failure's site.
-fn new_failure(message: &[u8], at: Option<(&[u8], usize, u32)>) -> *mut u8 {
+fn new_failure(message: &[u8], at: Option<At<'_>>) -> *mut u8 {
     let mut text = Buf { ptr: core::ptr::null_mut(), len: 0, cap: 0 };
     text.push(PREFIX);
     text.push(message);
     text.push(b"\n");
-    if let Some((site, fp, function)) = at {
-        trace::print(site, fp, function as usize, &mut |b| text.push(b));
+    if let Some((site, pc, fp, function)) = at {
+        trace::print(site, pc, fp, function as usize, &mut |b| text.push(b));
     }
     let block = crate::dovy_rt_alloc(core::mem::size_of::<Failure>(), 8);
     // SAFETY: a fresh block of the right size. Failures go from fiber to
@@ -180,19 +176,6 @@ pub unsafe extern "C" fn dovy_rt_suppress(first: *mut u8, second: *mut u8) {
     }
 }
 
-/// Raise `regs[0]`, a failure, from the frame `regs[2]` at the call
-/// returning to `regs[1]`: for stubs whose function found it.
-///
-/// # Safety
-/// As for `fail_entry`.
-unsafe extern "C" fn raise_entry(regs: *const [usize; 3]) -> ! {
-    // SAFETY: guaranteed by the caller.
-    unsafe {
-        let r = &*regs;
-        raise(r[0] as *mut u8, r[1], r[2])
-    }
-}
-
 /// Print a failure nothing handled, and end the program.
 pub(crate) fn uncaught(failure: *mut u8) -> ! {
     // SAFETY: `failure` is a failure block.
@@ -203,84 +186,135 @@ pub(crate) fn uncaught(failure: *mut u8) -> ! {
     sys::exit(FAILURE_STATUS)
 }
 
-/// Raise `failure` from the frame whose frame pointer is `fp`, at the call
-/// returning to `pc`: resume the first frame from there up with a handler
-/// for its call.
-fn raise(failure: *mut u8, mut pc: usize, mut fp: usize) -> ! {
-    loop {
-        if let Some((handler, below)) = trace::handler(pc) {
-            // SAFETY: the handler was compiled to run in this frame, with
-            // the stack pointer this far below its frame pointer.
-            unsafe { land(handler, fp - below, fp, failure) }
-        }
-        if !trace::in_dovy(pc) || fp == 0 || fp % core::mem::align_of::<usize>() != 0 {
-            break;
-        }
-        // SAFETY: Dovy frames keep the caller's frame pointer at `fp`, the
-        // return address just above it.
-        let (next, ret) = unsafe { (*(fp as *const usize), *(fp as *const usize).add(1)) };
-        if next <= fp {
-            break;
-        }
-        (pc, fp) = (ret, next);
+/// `fail(message)`: the failure, which the caller raises.
+/// `dovy_rt_fail_value(message, site, len, fp, index)` adds the address it
+/// returns to, where the trace table names the functions inlined there.
+///
+/// # Safety
+/// `message` must be a string, `site` `len` readable bytes and `fp` the
+/// frame pointer of function `index` of the trace table.
+unsafe extern "C" fn fail_value(
+    message: *const Str,
+    site: *const u8,
+    len: usize,
+    fp: usize,
+    index: u32,
+    pc: usize,
+) -> *mut u8 {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        let site = core::slice::from_raw_parts(site, len);
+        new_failure((*message).bytes(), Some((site, pc, fp, index)))
     }
+}
+
+/// A failed check: the failure, which the caller raises.
+/// `dovy_rt_trap_value(kind, site, len, fp, index)`, as for `fail_value`.
+///
+/// # Safety
+/// As for `fail_value`.
+unsafe extern "C" fn trap_value(kind: u32, site: *const u8, len: usize, fp: usize, index: u32, pc: usize) -> *mut u8 {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        let site = core::slice::from_raw_parts(site, len);
+        new_failure(trap_message(kind), Some((site, pc, fp, index)))
+    }
+}
+
+/// The entries of `fail_value` and `trap_value`: they pass the return
+/// address as a sixth argument.
+mod value_entries {
+    #[cfg(all(target_arch = "x86_64", not(windows)))]
+    macro_rules! with_pc {
+        ($name:ident, $entry:path) => {
+            #[unsafe(naked)]
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $name() {
+                core::arch::naked_asm!("mov r9, [rsp]", "jmp {entry}", entry = sym $entry)
+            }
+        };
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    macro_rules! with_pc {
+        ($name:ident, $entry:path) => {
+            #[unsafe(naked)]
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $name() {
+                core::arch::naked_asm!("mov x5, x30", "b {entry}", entry = sym $entry)
+            }
+        };
+    }
+
+    // Elsewhere the return address is not passed: the trace leaves out the
+    // functions inlined where the failure happened.
+    #[cfg(not(any(all(target_arch = "x86_64", not(windows)), target_arch = "aarch64")))]
+    macro_rules! with_pc {
+        ($name:ident, $entry:path) => {
+            /// # Safety
+            /// As for the function it calls.
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $name(a: usize, b: *const u8, c: usize, d: usize, e: u32) -> *mut u8 {
+                // SAFETY: guaranteed by the caller.
+                unsafe { $entry(a as _, b, c, d, e, 0) }
+            }
+        };
+    }
+
+    with_pc!(dovy_rt_fail_value, super::fail_value);
+    with_pc!(dovy_rt_trap_value, super::trap_value);
+}
+
+/// A failure that reached the end of Dovy code: print it and end the
+/// program.
+///
+/// # Safety
+/// `failure` must be a failure block.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_uncaught(failure: *mut u8) -> ! {
     uncaught(failure)
 }
 
-/// What the stubs pass: the six argument registers, the return address and
-/// the frame pointer.
-type Regs = [usize; 8];
-
-/// `fail(message)`: arguments message, site, site length, frame pointer
-/// and index of the failing function.
-///
-/// # Safety
-/// `regs` comes from the stub; the arguments are as compiled code passes.
-unsafe extern "C" fn fail_entry(regs: *const Regs) -> ! {
-    // SAFETY: guaranteed by the caller.
-    unsafe {
-        let r = &*regs;
-        let message = (*(r[0] as *const Str)).bytes();
-        let site = core::slice::from_raw_parts(r[1] as *const u8, r[2]);
-        raise(new_failure(message, Some((site, r[3], r[4] as u32))), r[6], r[7])
-    }
+/// `sleep`: a failure, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_sleep_value(nanos: usize) -> *mut u8 {
+    crate::fiber::sleep(nanos)
 }
 
-/// A failed check: arguments kind (`dovy_mir::TrapKind`), then as for
-/// `fail_entry`.
-///
-/// # Safety
-/// As for `fail_entry`.
-unsafe extern "C" fn trap_entry(regs: *const Regs) -> ! {
-    // SAFETY: guaranteed by the caller.
-    unsafe {
-        let r = &*regs;
-        let message: &[u8] = match r[0] as u32 {
-            1 => b"integer overflow",
-            2 => b"division by zero",
-            3 => b"shift amount out of range",
-            4 => b"the number does not fit in the type it is converted to",
-            5 => b"negative exponent in an integer power",
-            6 => b"requirement failed",
-            7 => b"assertion failed",
-            8 => b"index out of range",
-            _ => b"check failed",
-        };
-        let site = core::slice::from_raw_parts(r[1] as *const u8, r[2]);
-        raise(new_failure(message, Some((site, r[3], r[4] as u32))), r[6], r[7])
-    }
+/// `await`: a failure, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_fiber_wait_value(fiber: usize) -> *mut u8 {
+    crate::fiber::fiber_wait(fiber)
 }
 
-/// Raise a failure again, after a handler's cleanups or from `await`.
+/// `waitUntil`: a failure, or null.
 ///
 /// # Safety
-/// As for `fail_entry`; the argument is a failure whose reference the
-/// caller gives up.
-unsafe extern "C" fn rethrow_entry(regs: *const Regs) -> ! {
+/// As for `fiber::monitor_wait`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_monitor_wait_value(obj: usize) -> *mut u8 {
     // SAFETY: guaranteed by the caller.
-    unsafe {
-        let r = &*regs;
-        raise(r[0] as *mut u8, r[6], r[7])
+    unsafe { crate::fiber::monitor_wait(obj) }
+}
+
+/// `checkCancelled()`: a failure, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_check_cancelled_value() -> *mut u8 {
+    crate::fiber::check_cancelled(0)
+}
+
+/// The message of a failed check of kind `kind` (`dovy_mir::TrapKind`).
+fn trap_message(kind: u32) -> &'static [u8] {
+    match kind {
+        1 => b"integer overflow",
+        2 => b"division by zero",
+        3 => b"shift amount out of range",
+        4 => b"the number does not fit in the type it is converted to",
+        5 => b"negative exponent in an integer power",
+        6 => b"requirement failed",
+        7 => b"assertion failed",
+        8 => b"index out of range",
+        _ => b"check failed",
     }
 }
 
@@ -341,169 +375,5 @@ pub unsafe extern "C" fn dovy_rt_task_drop_failure(slot: *mut usize) {
             uncaught(f);
         }
         crate::dovy_rt_release(f);
-    }
-}
-
-use arch::land;
-
-#[cfg(target_arch = "x86_64")]
-mod arch {
-    // The stubs push the argument registers of the `tail` convention, the
-    // return address and the caller's frame pointer, in reverse, so the
-    // stack holds them in `Regs` order, and pass their address in both the
-    // System V and the Windows first-argument register. Windows wants 32
-    // bytes of shadow space below the call.
-    macro_rules! stub {
-        ($name:ident, $entry:path) => {
-            #[unsafe(naked)]
-            #[unsafe(no_mangle)]
-            pub unsafe extern "C" fn $name() -> ! {
-                core::arch::naked_asm!(
-                    "mov rax, [rsp]",
-                    "push rbp",
-                    "push rax",
-                    "push r9",
-                    "push r8",
-                    "push rcx",
-                    "push rdx",
-                    "push rsi",
-                    "push rdi",
-                    "mov rdi, rsp",
-                    "mov rcx, rsp",
-                    "and rsp, -16",
-                    "sub rsp, 32",
-                    "call {entry}",
-                    "ud2",
-                    entry = sym $entry,
-                )
-            }
-        };
-    }
-
-    stub!(dovy_rt_fail, super::fail_entry);
-    stub!(dovy_rt_trap, super::trap_entry);
-    stub!(dovy_rt_rethrow, super::rethrow_entry);
-
-    // A parking function: called with its one argument in rdi, it gives
-    // null, and the stub returns, or a failure, which the stub raises from
-    // its caller. It keeps the registers the `tail` convention saves, as
-    // the C convention saves them too.
-    macro_rules! park {
-        ($name:ident, $impl:path) => {
-            #[unsafe(naked)]
-            #[unsafe(no_mangle)]
-            pub unsafe extern "C" fn $name() {
-                core::arch::naked_asm!(
-                    "push rbp",
-                    "mov rcx, rdi",
-                    "sub rsp, 32",
-                    "call {imp}",
-                    "add rsp, 32",
-                    "pop rbp",
-                    "test rax, rax",
-                    "jnz 2f",
-                    "ret",
-                    "2:",
-                    "push rbp",
-                    "push qword ptr [rsp + 8]",
-                    "push rax",
-                    "mov rdi, rsp",
-                    "mov rcx, rsp",
-                    "and rsp, -16",
-                    "sub rsp, 32",
-                    "call {raise}",
-                    "ud2",
-                    imp = sym $impl,
-                    raise = sym super::raise_entry,
-                )
-            }
-        };
-    }
-
-    park!(dovy_rt_sleep, crate::fiber::sleep);
-    park!(dovy_rt_fiber_wait, crate::fiber::fiber_wait);
-    park!(dovy_rt_monitor_wait, crate::fiber::monitor_wait);
-    park!(dovy_rt_check_cancelled, crate::fiber::check_cancelled);
-
-    /// Continue at `handler` with these stack and frame pointers and the
-    /// failure in the first payload register (rax).
-    #[cfg(not(windows))]
-    #[unsafe(naked)]
-    pub unsafe extern "C" fn land(handler: usize, sp: usize, fp: usize, failure: *mut u8) -> ! {
-        core::arch::naked_asm!("mov rsp, rsi", "mov rbp, rdx", "mov rax, rcx", "xor edx, edx", "jmp rdi")
-    }
-
-    #[cfg(windows)]
-    #[unsafe(naked)]
-    pub unsafe extern "C" fn land(handler: usize, sp: usize, fp: usize, failure: *mut u8) -> ! {
-        core::arch::naked_asm!("mov rsp, rdx", "mov rbp, r8", "mov rax, r9", "xor edx, edx", "jmp rcx")
-    }
-}
-
-#[cfg(target_arch = "aarch64")]
-mod arch {
-    // The `tail` convention passes arguments from x2 (x0 and x1 are kept
-    // for a return area and an indirect callee).
-    macro_rules! stub {
-        ($name:ident, $entry:path) => {
-            #[unsafe(naked)]
-            #[unsafe(no_mangle)]
-            pub unsafe extern "C" fn $name() -> ! {
-                core::arch::naked_asm!(
-                    "sub sp, sp, #64",
-                    "stp x2, x3, [sp]",
-                    "stp x4, x5, [sp, #16]",
-                    "stp x6, x7, [sp, #32]",
-                    "stp x30, x29, [sp, #48]",
-                    "mov x0, sp",
-                    "bl {entry}",
-                    "brk #1",
-                    entry = sym $entry,
-                )
-            }
-        };
-    }
-
-    stub!(dovy_rt_fail, super::fail_entry);
-    stub!(dovy_rt_trap, super::trap_entry);
-    stub!(dovy_rt_rethrow, super::rethrow_entry);
-
-    // As on x86-64; the argument comes in x2.
-    macro_rules! park {
-        ($name:ident, $impl:path) => {
-            #[unsafe(naked)]
-            #[unsafe(no_mangle)]
-            pub unsafe extern "C" fn $name() {
-                core::arch::naked_asm!(
-                    "stp x29, x30, [sp, #-16]!",
-                    "mov x0, x2",
-                    "bl {imp}",
-                    "ldp x29, x30, [sp], #16",
-                    "cbnz x0, 2f",
-                    "ret",
-                    "2:",
-                    "sub sp, sp, #32",
-                    "str x0, [sp]",
-                    "stp x30, x29, [sp, #8]",
-                    "mov x0, sp",
-                    "bl {raise}",
-                    "brk #1",
-                    imp = sym $impl,
-                    raise = sym super::raise_entry,
-                )
-            }
-        };
-    }
-
-    park!(dovy_rt_sleep, crate::fiber::sleep);
-    park!(dovy_rt_fiber_wait, crate::fiber::fiber_wait);
-    park!(dovy_rt_monitor_wait, crate::fiber::monitor_wait);
-    park!(dovy_rt_check_cancelled, crate::fiber::check_cancelled);
-
-    /// Continue at `handler` with these stack and frame pointers and the
-    /// failure in the first payload register (x0).
-    #[unsafe(naked)]
-    pub unsafe extern "C" fn land(handler: usize, sp: usize, fp: usize, failure: *mut u8) -> ! {
-        core::arch::naked_asm!("mov sp, x1", "mov x29, x2", "mov x16, x0", "mov x0, x3", "mov x1, xzr", "br x16")
     }
 }
