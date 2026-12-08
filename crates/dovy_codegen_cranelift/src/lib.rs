@@ -45,6 +45,9 @@ pub use target_lexicon::Triple;
 const RAISING: [RuntimeFn; 5] =
     [RuntimeFn::Rethrow, RuntimeFn::Sleep, RuntimeFn::FiberWait, RuntimeFn::MonitorWait, RuntimeFn::CheckCancelled];
 
+/// The runtime's preemption flag (chapter 11.1).
+const PREEMPT_SYMBOL: &str = "dovy_rt_preempt";
+
 /// The function the runtime's `main` calls.
 pub const ENTRY_SYMBOL: &str = "dovy_entry";
 
@@ -102,6 +105,8 @@ struct Ctx {
     type_infos: Vec<ClDataId>,
     funcs: Vec<ClFuncId>,
     runtime: HashMap<&'static str, ClFuncId>,
+    /// The runtime's preemption flag, once a function polls it.
+    preempt: Option<ClDataId>,
 }
 
 impl Ctx {
@@ -181,6 +186,7 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
         type_infos: Vec::new(),
         funcs: Vec::new(),
         runtime: HashMap::new(),
+        preempt: None,
     };
 
     // Constant data: one read-only object per item, declared now and
@@ -610,6 +616,35 @@ impl<'c, 'b> FnGen<'c, 'b> {
         self.b.ins().symbol_value(self.cx.ptr, gv)
     }
 
+    /// A preemption poll (chapter 11.1): read the runtime's flag, and
+    /// only when it is set call the slow path, which may yield.
+    fn poll(&mut self) -> Result<(), Error> {
+        let id = match self.cx.preempt {
+            Some(id) => id,
+            None => {
+                let id = self
+                    .cx
+                    .module
+                    .declare_data(PREEMPT_SYMBOL, Linkage::Import, true, false)
+                    .map_err(|e| err("declaring the preemption flag")(&e))?;
+                self.cx.preempt = Some(id);
+                id
+            }
+        };
+        let flag = self.data_addr(id);
+        let set = self.b.ins().load(types::I8, MemFlagsData::trusted(), flag, 0);
+        let (slow, go_on) = (self.b.create_block(), self.b.create_block());
+        self.b.set_cold_block(slow);
+        self.b.ins().brif(set, slow, &[], go_on, &[]);
+        self.b.switch_to_block(slow);
+        let f = self.cx.import(RuntimeFn::Poll.symbol(), &[], None)?;
+        let fref = self.cx.module.declare_func_in_func(f, self.b.func);
+        self.b.ins().call(fref, &[]);
+        self.b.ins().jump(go_on, &[]);
+        self.b.switch_to_block(go_on);
+        Ok(())
+    }
+
     // -------------------------------------------------------------- checks
 
     /// Fail with `kind` at `site` when `cond` is not zero.
@@ -699,6 +734,7 @@ impl<'c, 'b> FnGen<'c, 'b> {
                 let (d, s) = (self.addr(*dst), self.addr(*src));
                 self.copy(d, s, dst.ty);
             }
+            Stmt::Call { callee: Callee::Runtime(RuntimeFn::Poll), .. } => self.poll()?,
             Stmt::Call { dest, callee, args } => {
                 let mut values = Vec::with_capacity(args.len() + 1);
                 let sret = dest.is_some_and(|d| d.ty.is_agg());

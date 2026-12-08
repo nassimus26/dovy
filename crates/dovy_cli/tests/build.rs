@@ -101,3 +101,87 @@ fn errors_point_at_the_source() {
         "error: cannot find `pritn`\n --> bad.dovy:2:5\n  |\n2 |     pritn(\"x\")\n  |     ^^^^^\n  |\nhelp: did you mean `print`?\nerror: could not compile `bad`: 1 error\n"
     );
 }
+
+/// Write `files` (path, text) under `root`, creating directories.
+fn write_tree(root: &Path, files: &[(&str, &str)]) {
+    for (path, text) in files {
+        let p = root.join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+}
+
+const SHOP: &[(&str, &str)] = &[
+    ("dovy.toml", "[package]\nname = \"shop\"\n"),
+    (
+        "src/main.dovy",
+        "import orders.{Order, total}\nimport storage.postgres as pg\nimport orders.second\n\nfun main() {\n    let o = Order(3, 250)\n    print(total(o))\n    let repo: pg.Repo = pg.open(\"db\")\n    repo.save(o)\n    print(pg.count(repo))\n    print(pg.Repo.named(\"x\").name)\n    print([1, 2, 3].second())\n    print(helper())\n}\n",
+    ),
+    ("src/util.dovy", "internal fun helper(): String = \"helped\"\n"),
+    (
+        "src/orders/order.dovy",
+        "pub value Order(pub count: Int, pub price: Int)\n\npub fun total(o: Order): Int = o.count * price(o)\n\ninternal fun price(o: Order): Int = o.price\n\npub fun List<T>.second<T>(): T = self[1]\n",
+    ),
+    (
+        "src/storage/postgres/repo.dovy",
+        "import orders.Order\n\npub class Repo(pub name: String) {\n    var saved: Int = 0\n\n    pub fun save(o: Order) {\n        saved += o.count\n    }\n\n    internal get savedCount: Int = saved\n\n    pub static fun named(n: String): Repo = Repo(n)\n}\n\npub fun open(name: String): Repo = Repo(name)\n\npub fun count(r: Repo): Int = r.savedCount\n\n// The same name as in `orders`: each package has its own.\nfun price(): Int = 0\n",
+    ),
+];
+
+#[test]
+fn packages_are_directories_and_imports_name_their_declarations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_tree(root, SHOP);
+    let run = dovy(root, &["run"]);
+    assert!(run.status.success(), "{}", stderr(&run));
+    assert_eq!(stdout(&run), "750\n3\nx\n2\nhelped\n");
+    assert!(!stderr(&run).contains("warning"), "{}", stderr(&run));
+}
+
+#[test]
+fn packages_see_only_what_others_export() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_tree(root, SHOP);
+    write_tree(
+        root,
+        &[(
+            "src/main.dovy",
+            "import orders.{Order, price}\nimport orders.missing\nimport ordrs.Thing\nimport storage.postgres as pg\n\nfun main() {\n    print(pg.nothing)\n    print(pg.open(\"a\").savedCount)\n}\n",
+        )],
+    );
+    let check = dovy(root, &["check"]);
+    assert!(!check.status.success());
+    let err = stderr(&check);
+    for expected in [
+        "error: `price` is `internal` to package `orders`",
+        "error: package `orders` has no `missing`",
+        "error: there is no package `ordrs`",
+        "help: did you mean `orders`?",
+        "error: package `storage.postgres` has no `nothing`",
+        "error: `savedCount` of `Repo` is `internal` to package `storage.postgres`",
+    ] {
+        assert!(err.contains(expected), "missing {expected:?} in\n{err}");
+    }
+}
+
+#[test]
+fn package_cycles_are_errors_and_unused_imports_warnings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_tree(root, SHOP);
+    write_tree(root, &[("src/orders/back.dovy", "import storage.postgres.Repo\n\nfun r(x: Repo): Int = 1\n")]);
+    let check = dovy(root, &["check"]);
+    assert!(!check.status.success());
+    let err = stderr(&check);
+    assert!(err.contains("packages may not import each other in a cycle"), "{err}");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_tree(root, SHOP);
+    write_tree(root, &[("src/math/m.dovy", "pub fun sq(x: Int): Int = x * x\n"), ("src/extra.dovy", "import math.*\n")]);
+    let run = dovy(root, &["run"]);
+    assert!(run.status.success(), "{}", stderr(&run));
+    assert!(stderr(&run).contains("warning: nothing from `math` is used"), "{}", stderr(&run));
+}

@@ -766,6 +766,20 @@ struct FnLower<'l, 'a> {
     forced_unwind: Option<BlockId>,
 }
 
+impl<'a> Lower<'a> {
+    /// The path symbols of `file`'s declarations start with: the program's,
+    /// then the file's package under `src/` (chapter 12.1).
+    pub(crate) fn package_path<'p>(&self, package: &[&'p str], file: usize) -> Vec<&'p str>
+    where
+        'a: 'p,
+    {
+        let mut path: Vec<&'p str> = package.to_vec();
+        let sub = self.hir.file_packages.get(file).map_or("", String::as_str);
+        path.extend(sub.split('.').filter(|s| !s.is_empty()));
+        path
+    }
+}
+
 impl<'l, 'a> FnLower<'l, 'a> {
     fn lower(l: &'l mut Lower<'a>, id: hir::FuncId, targs: &[Ty], package: &[&str]) -> Function {
         let def: &'a hir::FuncDef = l.hir.func(id);
@@ -776,6 +790,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let local_tys: Vec<Ty> = body.locals.iter().map(|x| l.tys.subst(x.ty, &subst)).collect();
         let ret_ty = l.tys.subst(def.ret, &subst);
         let ret = l.mty(ret_ty);
+        let path = l.package_path(package, def.span.file);
+        let package = path.as_slice();
         let (name, symbol) = if targs.is_empty() {
             (def.name.clone(), mangle(package, &def.name))
         } else {
@@ -851,6 +867,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 _ => f.intrinsic(&def.name),
             }
         } else if let Some(root) = body.root {
+            f.poll();
             f.start_ownership();
             f.close_once();
             let v = f.expr(root);
@@ -1292,9 +1309,17 @@ impl<'l, 'a> FnLower<'l, 'a> {
         }
     }
 
+    /// A preemption poll (chapter 11.1): at the entry of every function
+    /// and lambda and at the start of every loop iteration, so that no
+    /// fiber runs unbounded between two of them.
+    fn poll(&mut self) {
+        self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Poll), args: Vec::new() });
+    }
+
     /// A loop's body, which `continue` leaves for `cont`.
     fn loop_body(&mut self, cont: BlockId, brk: BlockId, body: ExprId) {
         self.loops.push(Loop { cont, brk, temps: self.owned.len(), scopes: self.scopes.len() });
+        self.poll();
         self.open_temps();
         self.expr(body);
         self.close_temps();
@@ -1311,6 +1336,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             hir::Lit::Char(c) => Const::Int(c as i64, MTy::I32),
             hir::Lit::Str(ref s) => return Val::Mem(self.str_lit(s)),
             hir::Lit::Unit => return Val::None,
+            // A discarded `null` keeps the type `Null`, which has no value.
+            hir::Lit::Null if ty == Ty::Null => return Val::None,
             hir::Lit::Null => return self.null_of(ty),
         }))
     }

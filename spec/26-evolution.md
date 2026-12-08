@@ -56,6 +56,12 @@ The copyright holder is Nassim MOUALEK. The repository has two licences:
 
 **Attribution.** The standard notice requirements of both licences apply: the copyright notice and the licence text are kept in copies and substantial portions of Dovy, and under the Apache licence the `NOTICE` file is kept as well.
 
+**Programs built with Dovy.** A program's source code belongs to its author, under any licence. The compiled program is different: it contains parts of the runtime and the standard library, which are substantial portions of Dovy. Whoever distributes a compiled program (a binary, a library, a container image, a WebAssembly module, firmware) must include Dovy's copyright notice and licence text with it. There is no runtime exception, by decision of the copyright holder. Running a program on one's own machines or serving it over a network is not distribution and needs nothing. To make this one step:
+
+- `dovy build` writes `THIRD-PARTY-NOTICES.txt` next to each output: Dovy's notice and licence text, followed by those of every package and foreign library linked into the output, read from their manifests ([12](12-modules-and-packages.md)). Only what is actually linked is listed.
+- The same text is embedded in the binary, and `program --dovy-notices` prints it, unless the build sets `notices = "file"` because the program forbids extra flags.
+- `dovy licences` prints the file for a project, and `dovy licences --check` fails when a dependency has no licence or one the project's `[licences] allow` list rejects.
+
 The migration tool is not separated or licensed differently, including when it runs as a hosted or self-hosted service ([chapter 16](16-migration.md#1611-the-migration-service)).
 
 Contributions are accepted with a Developer Certificate of Origin sign-off and no copyright assignment: code under the code licence, and specification or documentation text under CC BY-NC-SA 4.0 together with a grant to the copyright holder to also license that text commercially ([CONTRIBUTING.md](../CONTRIBUTING.md#licence-of-contributions)).

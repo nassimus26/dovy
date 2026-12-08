@@ -12,12 +12,17 @@ fn suite() -> PathBuf {
 }
 
 fn dovy(dir: &Path, args: &[&str]) -> Output {
-    dovy_with_input(dir, args, None)
+    dovy_with_input(dir, args, None, None)
 }
 
-/// Run `dovy`, with `input` as its standard input when given.
-fn dovy_with_input(dir: &Path, args: &[&str], input: Option<Vec<u8>>) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_dovy"))
+/// Run `dovy`, with `input` as its standard input when given, and the
+/// program on `threads` carriers when given.
+fn dovy_with_input(dir: &Path, args: &[&str], input: Option<Vec<u8>>, threads: Option<&str>) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dovy"));
+    if let Some(n) = threads {
+        command.env("DOVY_THREADS", n);
+    }
+    let mut child = command
         .args(args)
         .current_dir(dir)
         .env("NO_COLOR", "1")
@@ -70,8 +75,22 @@ fn programs_run_as_specified() {
     for program in programs(&dir) {
         let name = program.file_name().unwrap().to_str().unwrap();
         let input = std::fs::read(program.with_extension("in")).ok();
-        let out = dovy_with_input(&dir, &["run", name], input);
+        let out = dovy_with_input(&dir, &["run", name], input.clone(), None);
         let fail_file = program.with_extension("fail");
+        // On a single carrier too: fibers that never park must still let
+        // the others run, through preemption (chapter 11.1). In this loop,
+        // since `dovy run` builds every program at the same place.
+        if !bless() {
+            let one = dovy_with_input(&dir, &["run", name], input, Some("1"));
+            if one.status.code() != out.status.code() || one.stdout != out.stdout {
+                failures.push(format!(
+                    "{name}: on one carrier, exited with {:?} and printed\n{}{}",
+                    one.status.code(),
+                    text(&one.stdout),
+                    text(&one.stderr)
+                ));
+            }
+        }
         let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
         if fail_file.exists() || (bless() && out.status.code() == Some(70)) {
             if out.status.code() != Some(70) {

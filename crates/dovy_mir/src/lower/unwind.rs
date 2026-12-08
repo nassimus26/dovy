@@ -35,6 +35,8 @@ pub(super) fn runtime_intrinsic(name: &str) -> Option<RuntimeFn> {
         "disarmTimeout" => RuntimeFn::TimeoutDisarm,
         "isTimeout" => RuntimeFn::IsTimeout,
         "nowNanos" => RuntimeFn::Now,
+        "lockBoth" => RuntimeFn::MonitorEnterPair,
+        "unlockBoth" => RuntimeFn::MonitorExitPair,
         _ => return None,
     })
 }

@@ -27,6 +27,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `json`, `toml`, `yaml`, `csv`, `xml` | Parsing and writing; `@Derive` support |
 | `sql` | Connection pool, queries, transactions, row mapping; drivers for PostgreSQL, MySQL, SQLite |
 | `sync` | `Channel`, `Lock`, `Mutex`, `RwLock`, `Condition`, `Semaphore`, `Atomic`, `Once`, `Latch`, `Barrier`, `Promise`, `Counter`, `AtomicArray`, the thread-safe collections (`ConcurrentMap`, `ConcurrentSet`, `ConcurrentSortedMap`, `ConcurrentSortedSet`, `CopyOnWriteList`, `CopyOnWriteSet`, `ConcurrentQueue`, `SpscQueue`, `ConcurrentDeque`, `WorkStealingDeque`, `ConcurrentPriorityQueue`), `Thread`, `TaskScope`, `Supervisor` |
+| `cluster` | Nodes, membership, `Remote<T>`, remote tasks and channels, placement, sharded objects, `Replicated`, leases and leaders (`cluster.consensus`), distributed datasets, the simulated cluster for tests; [chapter 29](29-distributed-execution.md) |
 | `crypto` | Hashes, HMAC, key derivation, AEAD ciphers, signatures, key exchange, post-quantum ML-KEM and ML-DSA, secure random, password hashing, X.509 |
 | `encoding` | Base64, hex, URL, binary serialization |
 | `compress` | gzip, zstd, brotli |

@@ -147,18 +147,48 @@ pub(crate) struct Parser<'i> {
     input: &'i Input,
     pos: usize,
     events: Vec<Event>,
-    steps: Cell<u32>,
+    steps: Cell<u64>,
     /// Inside the head of `if`, `while`, `for`, `match` or after `by`, a `{`
     /// starts the body, not a trailing lambda.
     pub(crate) no_trailing_lambda: bool,
     /// When parsing a function receiver type, the position of the
     /// function's name: path types stop before it.
     pub(crate) type_stop: Option<usize>,
+    /// How deeply the constructs being parsed nest, and whether the limit
+    /// was reported (once per file).
+    nesting: u32,
+    too_deep: bool,
+    /// Whether an operator chain past `MAX_CHAIN` was reported.
+    too_long: bool,
+    /// How many steps the parser may take: proportional to the input, so
+    /// that a parser bug shows as a panic rather than a hang.
+    max_steps: u64,
 }
+
+/// Constructs nest at most this deep: parentheses, brackets, blocks,
+/// lambdas, types, patterns and prefix operators. Deeper input is
+/// reported and skipped, so no later pass recurses without bound.
+pub const MAX_NESTING: u32 = 256;
+
+/// One chain of binary operators, calls, member accesses or casts has
+/// at most this many links: each makes the tree a level deeper.
+pub const MAX_CHAIN: u32 = 10_000;
 
 impl<'i> Parser<'i> {
     pub(crate) fn new(input: &'i Input) -> Parser<'i> {
-        Parser { input, pos: 0, events: vec![], steps: Cell::new(0), no_trailing_lambda: false, type_stop: None }
+        let max_steps = 10_000_000 + 1_000 * input.len() as u64;
+        Parser {
+            input,
+            pos: 0,
+            events: vec![],
+            steps: Cell::new(0),
+            no_trailing_lambda: false,
+            type_stop: None,
+            nesting: 0,
+            too_deep: false,
+            too_long: false,
+            max_steps,
+        }
     }
 
     pub(crate) fn finish(self) -> Vec<Event> {
@@ -196,7 +226,7 @@ impl<'i> Parser<'i> {
 
     pub(crate) fn current(&self) -> SyntaxKind {
         let steps = self.steps.get();
-        assert!(steps < 10_000_000, "the parser is stuck");
+        assert!(steps < self.max_steps, "the parser is stuck");
         self.steps.set(steps + 1);
         self.nth(0)
     }
@@ -351,6 +381,76 @@ impl<'i> Parser<'i> {
             return;
         }
         self.err_and_bump(message);
+    }
+
+    /// Enter one more level of nesting. Past `MAX_NESTING`, report it
+    /// once, skip the rest of the construct and give the error node.
+    pub(crate) fn nest(&mut self) -> Result<(), CompletedMarker> {
+        if self.nesting < MAX_NESTING {
+            self.nesting += 1;
+            return Ok(());
+        }
+        let m = self.start();
+        if !self.too_deep {
+            self.too_deep = true;
+            self.error(format!(
+                "this is nested too deeply: more than {MAX_NESTING} levels; move the inner parts into functions or variables"
+            ));
+        }
+        self.skip_construct();
+        Err(m.complete(self, ERROR))
+    }
+
+    /// Skip the rest of a construct: up to the bracket that closes the
+    /// enclosing one, or the end of the line, always one token at least
+    /// so that parsing goes on.
+    pub(crate) fn skip_construct(&mut self) {
+        let mut balance = 0u32;
+        let mut first = true;
+        loop {
+            let k = self.current();
+            if k == EOF {
+                break;
+            }
+            if !first && balance == 0 && (self.at_line_break() || matches!(k, R_PAREN | R_BRACK | R_BRACE)) {
+                break;
+            }
+            match k {
+                L_PAREN | L_BRACK | L_BRACE | QUESTION_BRACK => balance += 1,
+                R_PAREN | R_BRACK | R_BRACE => balance = balance.saturating_sub(1),
+                _ => {}
+            }
+            first = false;
+            self.bump_any();
+        }
+    }
+
+    pub(crate) fn unnest(&mut self) {
+        self.nesting -= 1;
+    }
+
+    /// Whether a chain may take one more link after `links`. Past
+    /// `MAX_CHAIN`, report it once: the caller puts the rest of the chain
+    /// beside it in an error node.
+    pub(crate) fn chain_full(&mut self, links: u32) -> bool {
+        if links < MAX_CHAIN {
+            return false;
+        }
+        if !self.too_long {
+            self.too_long = true;
+            self.error(format!(
+                "this expression is too long: more than {MAX_CHAIN} operators or calls in a row; split it with `let`"
+            ));
+        }
+        true
+    }
+
+    /// In a loop over items: when one turn consumed nothing since
+    /// `before`, report and skip a token, so the loop always ends.
+    pub(crate) fn progress(&mut self, before: usize, message: &str) {
+        if self.pos == before && !self.at_end() {
+            self.err_and_bump(message);
+        }
     }
 
     pub(crate) fn err_and_bump(&mut self, message: impl Into<String>) {

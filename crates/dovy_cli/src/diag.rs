@@ -38,7 +38,61 @@ pub fn line_col(text: &str, offset: usize) -> (usize, usize) {
     (line, text[line_start..offset].chars().count() + 1)
 }
 
+/// Where each line of a text starts, for finding many positions in it.
+pub struct Lines {
+    starts: Vec<usize>,
+}
+
+impl Lines {
+    pub fn new(text: &str) -> Lines {
+        let starts = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
+        Lines { starts }
+    }
+
+    /// As [`line_col`], in logarithmic time plus the length of the line.
+    pub fn line_col(&self, text: &str, offset: usize) -> (usize, usize) {
+        let offset = offset.min(text.len());
+        let line = self.starts.partition_point(|&s| s <= offset);
+        let start = self.starts[line - 1];
+        (line, text[start..offset].chars().count() + 1)
+    }
+}
+
+/// The longest source line shown whole, in characters.
+const WIDE: usize = 160;
+
+/// A long line is shown around the marked span, with `…` for the parts
+/// left out; the column and the marks are adjusted to it.
+fn window(line: &str, col: usize, marks: usize) -> (String, usize, usize) {
+    let count = line.chars().count();
+    if count <= WIDE {
+        return (line.to_string(), col, marks);
+    }
+    let marks = marks.min(WIDE / 2);
+    let from = (col - 1).saturating_sub(WIDE / 4).min(count.saturating_sub(WIDE));
+    let to = (from + WIDE).min(count);
+    let mut shown: String = line.chars().skip(from).take(to - from).collect();
+    let mut col = col - from;
+    if from > 0 {
+        shown.insert(0, '…');
+        col += 1;
+    }
+    if to < count {
+        shown.push('…');
+    }
+    (shown, col, marks)
+}
+
 pub fn render(d: &Diagnostic<'_>) -> String {
+    render_as(d, false)
+}
+
+/// A warning: shown like an error, in yellow, and the build goes on.
+pub fn render_warning(d: &Diagnostic<'_>) -> String {
+    render_as(d, true)
+}
+
+fn render_as(d: &Diagnostic<'_>, warning: bool) -> String {
     let style = Style { on: std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none() };
     let text = d.source.text;
     let start: usize = d.range.start().into();
@@ -50,10 +104,12 @@ pub fn render(d: &Diagnostic<'_>) -> String {
     let line_start = text[..start.min(text.len())].rfind('\n').map_or(0, |i| i + 1);
     let line_end = line_start + line_text.len();
     let marks = text[start.min(line_end)..end.min(line_end).max(start.min(line_end))].chars().count().max(1);
+    let (line_text, col, marks) = window(line_text, col, marks);
 
     let blue = |s: &str| style.paint("1;34", s);
     let mut out = String::new();
-    out.push_str(&format!("{}{}\n", style.paint("1;31", "error"), style.paint("1", &format!(": {}", d.message))));
+    let (word, color) = if warning { ("warning", "1;33") } else { ("error", "1;31") };
+    out.push_str(&format!("{}{}\n", style.paint(color, word), style.paint("1", &format!(": {}", d.message))));
     out.push_str(&format!("{}{} {}:{}:{}\n", " ".repeat(gutter), blue("-->"), d.source.path, line, col));
     out.push_str(&format!("{} {}\n", " ".repeat(gutter), blue("|")));
     out.push_str(&format!("{} {} {}\n", blue(&line.to_string()), blue("|"), line_text));
@@ -62,7 +118,7 @@ pub fn render(d: &Diagnostic<'_>) -> String {
         " ".repeat(gutter),
         blue("|"),
         " ".repeat(col - 1),
-        style.paint("1;31", &"^".repeat(marks))
+        style.paint(color, &"^".repeat(marks))
     ));
     if let Some(help) = d.help {
         out.push_str(&format!("{} {}\n{}: {}\n", " ".repeat(gutter), blue("|"), style.paint("1;36", "help"), help));

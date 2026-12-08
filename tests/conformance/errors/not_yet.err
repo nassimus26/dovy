@@ -4,5 +4,5 @@ error: an `extend` block is not compiled yet
 4 | extend Int { fun twice() = self * 2 }
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
-help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits and lambdas; the rest of the language arrives in the next steps of the roadmap
+help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
 error: could not compile `not_yet`: 1 error

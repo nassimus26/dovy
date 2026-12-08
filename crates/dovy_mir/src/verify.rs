@@ -150,8 +150,7 @@ fn check_program(program: &Program, pass: &str, report: &mut Report) {
     for (i, l) in program.layouts.iter().enumerate() {
         for r in &l.refs {
             let width = if r.kind == RcKind::Dyn { 2 * program.ptr_bytes } else { program.ptr_bytes };
-            let base = if l.class { 0 } else { 0 };
-            if r.offset + width > l.size + base {
+            if r.offset + width > l.size {
                 report.errors.push(err(format!("layout {i} ({}): reference at {} is outside it", l.name, r.offset)));
             }
             for g in &r.guards {
@@ -219,7 +218,7 @@ impl Contract<'_> {
         {
             self.err(0, None, "the references of its result differ from its layout's".into());
         }
-        for (l, _) in &f.local_refs {
+        for l in f.local_refs.keys() {
             if f.locals.get(l.0 as usize).is_none_or(|t| t.is_agg()) {
                 self.err(0, None, format!("_{} is declared to hold a reference but is not a scalar local", l.0));
             }
@@ -681,6 +680,14 @@ struct Prover<'a> {
     /// Per block, the locals read on some path from its start before
     /// being overwritten: what the state must remember there.
     live_in: Vec<HashSet<u32>>,
+    /// Per block and statement, the locals the block never mentions again
+    /// and does not pass on: the state forgets them after the statement,
+    /// so a long block keeps a small state.
+    dead_after: Vec<Vec<Vec<u32>>>,
+    /// How many references the frame may own at once before the proof
+    /// calls it unbounded growth: `OWNED_LIMIT`, plus what the function's
+    /// own locals can hold, so a long function is not a loop.
+    owned_limit: usize,
 }
 
 type Res<T> = Result<T, Box<VerifyError>>;
@@ -696,7 +703,19 @@ struct Pos {
 impl<'a> Prover<'a> {
     fn new(program: &'a Program, func: &'a Function, pass: &'a str) -> Prover<'a> {
         let live_in = liveness(program, func);
-        Prover { program, func, pass, explored: 0, params: func.params.iter().map(|p| p.0).collect(), live_in }
+        let dead_after = dead_after(func, &live_in);
+        let params = func.params.iter().map(|p| p.0).collect();
+        let slots: usize = func
+            .locals
+            .iter()
+            .map(|t| match t {
+                MTy::Agg(l) => program.layout(*l).refs.len(),
+                MTy::Ptr => 1,
+                _ => 0,
+            })
+            .sum();
+        let owned_limit = OWNED_LIMIT + slots;
+        Prover { program, func, pass, explored: 0, params, live_in, dead_after, owned_limit }
     }
 
     fn fail<T>(&self, pos: &Pos, message: String) -> Res<T> {
@@ -736,7 +755,7 @@ impl<'a> Prover<'a> {
                 continue;
             }
             self.explored += 1;
-            if std::env::var_os("DOVY_VERIFY_TRACE").is_some() && self.explored % 2000 == 0 {
+            if std::env::var_os("DOVY_VERIFY_TRACE").is_some() && self.explored.is_multiple_of(2000) {
                 let c = self.canon(&st);
                 let mem: Vec<String> = c.mem.iter().map(|(r, o, t, v)| format!("{r:?}+{o}:{t:?}={v:?}")).collect();
                 let syms: Vec<String> = c
@@ -1248,31 +1267,26 @@ impl<'a> Prover<'a> {
 
     /// Every reference the frame owns must be held by one of its locals.
     fn holders(&self, st: &State, pos: &Pos) -> Res<()> {
-        let mut held: HashSet<Sym> = HashSet::new();
-        let mut owned = 0;
+        // Symbols are numbered densely: a bit per symbol.
+        let mut held = vec![false; st.next as usize + 1];
         for v in st.mem.values() {
+            if let Av::Sym(s) | Av::Ptr(Region::Obj(s), _) = v
+                && let Some(h) = held.get_mut(*s as usize)
             {
-                match v {
-                    Av::Sym(s) => {
-                        held.insert(*s);
-                    }
-                    Av::Ptr(Region::Obj(s), _) => {
-                        held.insert(*s);
-                    }
-                    _ => {}
-                }
+                *h = true;
             }
         }
+        let mut owned = 0;
         for (s, i) in &st.syms {
             owned += usize::from(i.strong > 0 || i.weak > 0);
-            if (i.strong > 0 || i.weak > 0) && !held.contains(s) && !self.void(st, *s) {
+            if (i.strong > 0 || i.weak > 0) && !held.get(*s as usize).copied().unwrap_or(false) && !self.void(st, *s) {
                 return self.fail(
                     pos,
                     format!("loses {}: nothing holds it any more and it was never released", self.describe(st, *s)),
                 );
             }
         }
-        if owned > OWNED_LIMIT {
+        if owned > self.owned_limit {
             return self.fail(pos, "owns more and more references (a loop that never releases what it makes)".into());
         }
         Ok(())
@@ -1334,7 +1348,29 @@ impl<'a> Prover<'a> {
             if !self.stmt(&mut st, &s.kind, s.unwind, &pos, born, &mut out)? {
                 return Ok(out);
             }
-            self.holders(&st, &pos)?;
+            let dead = &self.dead_after[b as usize][si];
+            for l in dead {
+                let keys: Vec<_> = st
+                    .mem
+                    .range(
+                        (Region::Local(*l), 0, MTy::I8)..=(Region::Local(*l), u32::MAX, MTy::Agg(LayoutId(u32::MAX))),
+                    )
+                    .map(|(k, _)| *k)
+                    .collect();
+                for k in keys {
+                    st.mem.remove(&k);
+                }
+            }
+            // A reference nothing holds stays lost, so in a long block with
+            // a large state checking every few statements finds the same
+            // leaks, at the cost of a less precise position.
+            let small = st.mem.len() + st.syms.len() < 1024;
+            if small || si % 256 == 255 || si + 1 == block.stmts.len() {
+                self.holders(&st, &pos)?;
+                if !dead.is_empty() || !small {
+                    self.forget_syms(&mut st);
+                }
+            }
         }
         pos.stmt = None;
         let born = (b, block.stmts.len() as u32);
@@ -1482,10 +1518,13 @@ impl<'a> Prover<'a> {
                     | R::MonitorEnter
                     | R::MonitorExit
                     | R::MonitorWait
+                    | R::MonitorEnterPair
+                    | R::MonitorExitPair
                     | R::TaskFailure
                     | R::TaskDropFailure
                     | R::TaskCancel
                     | R::CheckCancelled
+                    | R::Poll
             ),
         }
     }
@@ -1714,6 +1753,34 @@ impl<'a> Prover<'a> {
     /// level of the heap is enough for the proof (fields are read through a
     /// pointer held in a local), and it keeps a loop that builds a chain of
     /// objects from growing the state at each iteration.
+    /// Drop the symbols nothing refers to any more: no count, lock, fact,
+    /// guard or memory entry. What they stood for can never be seen again.
+    fn forget_syms(&self, st: &mut State) {
+        let mut keep: HashSet<Sym> = HashSet::new();
+        let note = |v: &Av, set: &mut HashSet<Sym>| match v {
+            Av::Sym(s) | Av::Cmp { a: s, .. } | Av::Ptr(Region::Obj(s), _) => {
+                set.insert(*s);
+            }
+            _ => {}
+        };
+        for ((r, _, _), v) in &st.mem {
+            if let Region::Obj(s) = r {
+                keep.insert(*s);
+            }
+            note(v, &mut keep);
+        }
+        keep.extend(st.facts.keys().copied());
+        for (s, i) in &st.syms {
+            if i.strong != 0 || i.weak != 0 || i.locks != 0 || i.held != 0 || i.held_weak != 0 {
+                keep.insert(*s);
+            }
+            for (v, _) in &i.guard {
+                note(v, &mut keep);
+            }
+        }
+        st.syms.retain(|s, _| keep.contains(s));
+    }
+
     fn gc(&self, st: &mut State) {
         // An owned reference known not to exist (a null, a variant the
         // value is not) is owed nothing.
@@ -1848,6 +1915,115 @@ impl<'a> Prover<'a> {
 fn place_local(p: &Place) -> u32 {
     let (Base::Local(l) | Base::Deref(l)) = p.base;
     l.0
+}
+
+/// Per block and statement: the locals mentioned last there (by the
+/// statement, or by the handler of a later one) that are not live after the
+/// block, and whose address the function never takes.
+fn dead_after(func: &Function, live_in: &[HashSet<u32>]) -> Vec<Vec<Vec<u32>>> {
+    let mut addressed: HashSet<u32> = HashSet::new();
+    let mut mentions = |o: &Operand| {
+        if let Operand::Addr(p) = o {
+            addressed.insert(place_local(p));
+        }
+    };
+    for b in &func.blocks {
+        for s in &b.stmts {
+            match &s.kind {
+                Stmt::Assign(_, Rvalue::Use(o) | Rvalue::Un(_, _, o, _) | Rvalue::Cast { value: o, .. }) => mentions(o),
+                Stmt::Assign(_, Rvalue::Bin(_, _, a, c, _)) => {
+                    mentions(a);
+                    mentions(c);
+                }
+                Stmt::Call { args, .. } => args.iter().for_each(&mut mentions),
+                Stmt::Copy { .. } => {}
+            }
+        }
+    }
+    let keep_always: HashSet<u32> =
+        func.params.iter().map(|p| p.0).chain(func.ret_local.map(|r| r.0)).chain(func.exn.map(|e| e.0)).collect();
+    func.blocks
+        .iter()
+        .enumerate()
+        .map(|(bi, b)| {
+            let mut out: HashSet<u32> = HashSet::new();
+            let succ = |t: BlockId, out: &mut HashSet<u32>| out.extend(live_in[t.0 as usize].iter().copied());
+            match &b.term {
+                Terminator::Goto(t) => succ(*t, &mut out),
+                Terminator::Branch { then, els, .. } => {
+                    succ(*then, &mut out);
+                    succ(*els, &mut out);
+                }
+                _ => {}
+            }
+            if let Some(h) = b.unwind {
+                succ(h, &mut out);
+            }
+            let _ = bi;
+            let mut last: HashMap<u32, usize> = HashMap::new();
+            let n = b.stmts.len();
+            let see = |p: &Place, i: usize, last: &mut HashMap<u32, usize>| {
+                last.insert(place_local(p), i);
+            };
+            for (i, s) in b.stmts.iter().enumerate() {
+                let op = |o: &Operand, last: &mut HashMap<u32, usize>| {
+                    if let Operand::Copy(p) | Operand::Addr(p) = o {
+                        last.insert(place_local(p), i);
+                    }
+                };
+                match &s.kind {
+                    Stmt::Assign(d, rv) => {
+                        see(d, i, &mut last);
+                        match rv {
+                            Rvalue::Use(o) | Rvalue::Un(_, _, o, _) | Rvalue::Cast { value: o, .. } => op(o, &mut last),
+                            Rvalue::Bin(_, _, a, c, _) => {
+                                op(a, &mut last);
+                                op(c, &mut last);
+                            }
+                        }
+                    }
+                    Stmt::Copy { dst, src } => {
+                        see(dst, i, &mut last);
+                        see(src, i, &mut last);
+                    }
+                    Stmt::Call { dest, callee, args } => {
+                        if let Some(d) = dest {
+                            see(d, i, &mut last);
+                        }
+                        if let Callee::Indirect(p) = callee {
+                            see(p, i, &mut last);
+                        }
+                        args.iter().for_each(|a| op(a, &mut last));
+                    }
+                }
+                if let Some(h) = s.unwind {
+                    for l in &live_in[h.0 as usize] {
+                        last.insert(*l, i);
+                    }
+                }
+            }
+            // The terminator's own uses stay to the end.
+            match &b.term {
+                Terminator::Branch { cond: Operand::Copy(p) | Operand::Addr(p), .. } => {
+                    last.insert(place_local(p), n);
+                }
+                Terminator::Fail { message: Operand::Copy(p) | Operand::Addr(p), .. } => {
+                    last.insert(place_local(p), n);
+                }
+                _ => {}
+            }
+            let mut dead: Vec<Vec<u32>> = vec![Vec::new(); n];
+            for (l, i) in last {
+                if i < n && !out.contains(&l) && !addressed.contains(&l) && !keep_always.contains(&l) {
+                    dead[i].push(l);
+                }
+            }
+            for d in &mut dead {
+                d.sort_unstable();
+            }
+            dead
+        })
+        .collect()
 }
 
 /// Per block, the locals live at its start. A local is used by any read

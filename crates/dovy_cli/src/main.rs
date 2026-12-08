@@ -42,6 +42,10 @@ enum Command {
     Check {
         /// A `.dovy` file, or a directory inside a project.
         path: Option<PathBuf>,
+        /// Check again whenever a file changes, re-checking only the
+        /// function bodies the change affects.
+        #[arg(long)]
+        watch: bool,
     },
     /// Serve the Debug Adapter Protocol on standard input and output, for editors.
     Dap,
@@ -68,12 +72,33 @@ struct BuildArgs {
     output: Option<PathBuf>,
 }
 
+/// The stack of the thread that compiles. The parser bounds how deeply a
+/// program nests (`dovy_syntax::MAX_NESTING` levels, chains of
+/// `dovy_syntax::MAX_CHAIN` links), and the passes after it recurse along
+/// the tree: this is room for the deepest program the parser accepts. It
+/// is address space; only the pages a compilation touches are used.
+const COMPILER_STACK: usize = 1 << 30;
+
+/// The diagnostics shown in full; the count says how many there are.
+const SHOWN_ERRORS: usize = 200;
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     if cli.verify_mir {
         // SAFETY: nothing else runs yet; lowering reads the variable.
         unsafe { std::env::set_var("DOVY_VERIFY_MIR", "1") };
     }
+    let compiler = std::thread::Builder::new().name("dovy".into()).stack_size(COMPILER_STACK);
+    match compiler.spawn(move || command(cli)) {
+        Ok(handle) => handle.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+        Err(e) => {
+            eprintln!("error: cannot start the compiler's thread: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn command(cli: Cli) -> ExitCode {
     let result = match cli.command {
         Command::New { name } => project::create(&name).map_err(Failure::from).map(|()| {
             eprintln!("Created {}. Run it with: cd {} && dovy run", name.display(), name.display());
@@ -84,7 +109,10 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }),
         Command::Run { build: args, args: program_args } => build(&args, true).and_then(|exe| run(&exe, &program_args)),
-        Command::Check { path } => frontend(path.as_deref(), &std::env::temp_dir()).map(|_| ExitCode::SUCCESS),
+        Command::Check { path, watch: true } => watch(path.as_deref()),
+        Command::Check { path, watch: false } => {
+            frontend(path.as_deref(), &std::env::temp_dir()).map(|_| ExitCode::SUCCESS)
+        }
         Command::Dap => dap::run().map(|()| ExitCode::SUCCESS).map_err(Failure::from),
         Command::Parse { file } => parse_tree(&file),
         Command::Mir { path } => frontend(path.as_deref(), &std::env::temp_dir()).map(|(_, program)| {
@@ -126,11 +154,27 @@ fn frontend(path: Option<&Path>, single_out: &Path) -> Result<(project::Unit, do
     sources.push(diag::Source { path: PRELUDE_NAME, text: dovy_hir::PRELUDE });
     let parses: Vec<_> = unit.files.iter().map(|f| dovy_syntax::parse(&f.text)).collect();
 
+    let packages: Vec<&str> = unit.files.iter().map(|f| f.package.as_str()).collect();
+
     // Syntax errors come back with the type errors, in source order.
-    let (hir, diags) = dovy_hir::check_package(&parses);
+    let (hir, diags) = dovy_hir::check_project(&parses, &packages);
     if diags.is_empty() {
+        for d in &hir.warnings {
+            eprint!(
+                "{}",
+                diag::render_warning(&diag::Diagnostic {
+                    source: &sources[d.file],
+                    range: d.range,
+                    message: &d.message,
+                    help: d.help.as_deref()
+                })
+            );
+        }
+        // Lowering asks for the position of every expression: each file's
+        // line starts are found once, then searched.
+        let lines: Vec<diag::Lines> = sources.iter().map(|s| diag::Lines::new(s.text)).collect();
         let locate = |span: dovy_hir::Span| {
-            let (line, col) = diag::line_col(sources[span.file].text, span.range.start().into());
+            let (line, col) = lines[span.file].line_col(sources[span.file].text, span.range.start().into());
             dovy_mir::Loc { file: span.file as u32, line: line as u32, col: col as u32 }
         };
         let files = unit
@@ -147,7 +191,7 @@ fn frontend(path: Option<&Path>, single_out: &Path) -> Result<(project::Unit, do
         return Ok((unit, program));
     }
     let errors = diags.len();
-    for d in &diags {
+    for d in diags.iter().take(SHOWN_ERRORS) {
         eprint!(
             "{}",
             diag::render(&diag::Diagnostic {
@@ -158,8 +202,60 @@ fn frontend(path: Option<&Path>, single_out: &Path) -> Result<(project::Unit, do
             })
         );
     }
+    if errors > SHOWN_ERRORS {
+        eprintln!("... and {} more", errors - SHOWN_ERRORS);
+    }
     eprintln!("error: could not compile `{}`: {errors} error{}", unit.name, if errors == 1 { "" } else { "s" });
     Err(Failure::Reported)
+}
+
+/// `dovy check --watch`: check, then check again after each change, with
+/// one incremental session (chapter 21.3), until interrupted.
+fn watch(path: Option<&Path>) -> Result<ExitCode, Failure> {
+    let mut session = dovy_hir::incremental::Session::new();
+    let mut last: Option<Vec<String>> = None;
+    loop {
+        let unit = project::load(path, targets::host_triple(), &std::env::temp_dir())?;
+        let texts: Vec<String> = unit.files.iter().map(|f| f.text.clone()).collect();
+        if last.as_ref() != Some(&texts) {
+            let start = std::time::Instant::now();
+            let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+            let packages: Vec<&str> = unit.files.iter().map(|f| f.package.as_str()).collect();
+            session.set_packages(&packages);
+            let (_, diags) = session.check(&refs);
+            let took = start.elapsed();
+            let mut sources: Vec<diag::Source<'_>> =
+                unit.files.iter().map(|f| diag::Source { path: &f.display, text: &f.text }).collect();
+            sources.push(diag::Source { path: PRELUDE_NAME, text: dovy_hir::PRELUDE });
+            for d in diags.iter().take(SHOWN_ERRORS) {
+                eprint!(
+                    "{}",
+                    diag::render(&diag::Diagnostic {
+                        source: &sources[d.file],
+                        range: d.range,
+                        message: &d.message,
+                        help: d.help.as_deref()
+                    })
+                );
+            }
+            let st = session.stats();
+            let verdict = match diags.len() {
+                0 => "no errors".to_string(),
+                1 => "1 error".to_string(),
+                n => format!("{n} errors"),
+            };
+            let bodies = |n: usize| if n == 1 { "1 body".to_string() } else { format!("{n} bodies") };
+            eprintln!(
+                "[{}] {verdict}; {} checked, {} reused, in {:.1} ms",
+                unit.name,
+                bodies(st.checked),
+                st.reused,
+                took.as_secs_f64() * 1000.0
+            );
+            last = Some(texts);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
 }
 
 fn build(args: &BuildArgs, for_run: bool) -> Result<PathBuf, Failure> {

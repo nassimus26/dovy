@@ -567,11 +567,13 @@ fn body(p: &mut Parser<'_>) {
 
 fn members(p: &mut Parser<'_>) {
     while !p.at(R_BRACE) && !p.at_end() {
+        let before = p.pos();
         if decl(p, Ctx::Member).is_none() {
             error_line(p, "expected a member: `fun`, `let`, `var`, `get`, `init`, a nested type, ...");
-            continue;
+        } else {
+            end_of_line(p);
         }
-        end_of_line(p);
+        p.progress(before, "expected a member");
     }
 }
 

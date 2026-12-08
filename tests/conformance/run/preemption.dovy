@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Preemption (chapter 11.1): a fiber that never parks still lets the
+// others run, even on a single carrier. Here one fiber spins until
+// another raises a flag; without preemption, on one carrier, the flag
+// would never be raised.
+
+shared class Flag(var raised: Bool) {
+    pub get isRaised: Bool = raised
+
+    pub fun raise() {
+        raised = true
+    }
+}
+
+fun spinUntil(flag: Flag): Bool {
+    var spins = 0
+    while not flag.isRaised {
+        spins += 1
+    }
+    return spins >= 0
+}
+
+fun countTo(n: Int): Int {
+    var total = 0
+    for i in 0..<n {
+        total += 1
+    }
+    return total
+}
+
+fun main() {
+    let flag = Flag(false)
+    let spinner = async { spinUntil(flag) }
+    let raiser = async { flag.raise() }
+    await raiser
+    print(await spinner)
+
+    // Two busy fibers both finish, whatever the number of carriers.
+    let a = async { countTo(30_000_000) }
+    let b = async { countTo(30_000_000) }
+    print(await a + await b)
+}

@@ -163,7 +163,7 @@ The result is one executable that starts in milliseconds, or, with one line in `
 
 ## Architecture
 
-- **Compiler** ✅, in Rust, under [`crates/`](crates/): a lossless parser (`dovy_syntax`), name resolution and a bidirectional type checker with exhaustiveness and shareability checks (`dovy_hir`), a mid-level IR where reference counting is inserted and then optimized away (`dovy_mir`), and native code through Cranelift (`dovy_codegen_cranelift`). 🎯 LLVM for release builds and WebAssembly from Phase 2 ([chapter 21](spec/21-implementation.md)).
+- **Compiler** ✅, in Rust, under [`crates/`](crates/): a lossless parser (`dovy_syntax`), name resolution and a bidirectional type checker with exhaustiveness and shareability checks (`dovy_hir`), a mid-level IR where reference counting is inserted and then optimized away (`dovy_mir`), and native code through Cranelift (`dovy_codegen_cranelift`). 🎯 LLVM for release builds and WebAssembly from Phase 2, and MLIR for tensors and GPU kernels from Phase 4, all three behind one backend interface ([21.8](spec/21-implementation.md#218-three-backends-one-behaviour)).
 - **Runtime** ✅, a small library linked into each binary, not a virtual machine (`dovy_runtime`): the allocator, reference counts, a per-fiber cycle collector, fibers on a multi-threaded scheduler, channels, timers and blocking I/O on I/O threads. 🎯 Work stealing, time slices and `io_uring`, `kqueue` and IOCP networking ([11.1](spec/11-concurrency.md#111-fibers)).
 - **Memory model** ✅: values are copied (copy-on-write for collections), objects are reference counted, and the compiler removes most count updates through borrowing, moves and reuse. Cycles are collected per fiber with no global pause, and shared objects must be acyclic or use `weak`. Why this is memory safe without a borrow checker, case by case: [10.11](spec/10-memory.md#1011-why-safe-code-is-memory-safe-without-a-borrow-checker); compared with ownership and borrowing: [Memory without a garbage collector](docs/02-memory-model.md).
 - **Tests**: a [conformance suite](tests/conformance/) of programs with their exact expected output, and every example in the specification is parsed on every change.
@@ -257,6 +257,7 @@ The best language is worth little if moving to it means a rewrite. `dovy migrate
 - 🔄 **Single or modular builds.** One static executable by default (✅); any dependency can instead be a dynamic library, loaded at startup or lazily on first call, changed with one line in `dovy.toml`; plugins with stable, versioned interfaces ([23.9](spec/23-targets-and-execution.md#239-libraries-dynamic-linking-and-plugins)).
 - 🔄 **Collections and streams.** `List`, `Map` and `Set` work today; persistent and concurrent variants, pipelines fused into single loops, and one `Seq` type for lazy, asynchronous, parallel, push-based and I/O streams with backpressure are coming ([chapter 28](spec/28-collections-and-streams.md)).
 - 🎯 **Dependencies from GitHub**, by URL and version tag, locked by commit and checksum, with vendoring and offline builds; C, C++, Python, Java, Rust and npm libraries fetched from their own ecosystems through the same `dovy.toml` ([chapter 12](spec/12-modules-and-packages.md#124-dependencies-versions-and-resolution)).
+- 🎯 **One program, many machines.** Fibers, channels, supervision and structured concurrency extend across a cluster: remote tasks and objects, channels with backpressure over the network, only checked data crossing machines, failure in the types, rolling upgrades proved compatible before deployment, and whole clusters simulated deterministically in tests ([chapter 29](spec/29-distributed-execution.md)).
 - 🔄 **One tool**, `dovy`: build, run, check and debug work today; test, format, lint, document, profile, manage packages and migrate are coming.
 
 ## Implementation status
@@ -269,9 +270,9 @@ Effort in months of full-time work for one developer working with Claude. Detail
 | 1. Core language | 10 to 14 months | 🔄 64% | The whole language compiles and runs natively, with a debugger |
 | 2. Services | 7 to 10 months | ⬜ 0% | A real web service in one binary at its performance targets, with release builds, SIMD and conveniences |
 | 3. Migration demo | 6 to 9 months | ⬜ 0% | A real Java service migrated automatically, tests passing, benchmarks published |
-| 4. Usable 0.x | 20 to 27 months | ⬜ 0% | WebAssembly, native tensors, CUDA and Metal kernels, package registry, migration from Python, outside users |
-| 5. 1.0 | 14 to 19 months | ⬜ 0% | Autodiff and training, every GPU backend, migration from PHP and Rust, stable API, full conformance suite, LTS |
-| **Total to 1.0** | **about 4.75 to 6.75 years** | **about 13%** | |
+| 4. Usable 0.x | 23 to 31 months | ⬜ 0% | WebAssembly, native tensors, CUDA and Metal kernels, programs running across machines, package registry, migration from Python, outside users |
+| 5. 1.0 | 16 to 22 months | ⬜ 0% | Autodiff and training, distributed pipelines and training, every GPU backend, migration from PHP and Rust, stable API, full conformance suite, LTS |
+| **Total to 1.0** | **about 5.25 to 7.25 years** | **about 12%** | |
 
 Phase 1 so far: the type checker, the Cranelift backend and `dovy run`; debug information and a debug adapter on every OS; enums, `match`, nullable types, `Result`, generics and traits; reference counting, strings, lists, maps, sets, weak references and a cycle collector; the runtime, with fibers on a multi-threaded scheduler, `async`/`await` with cancellation and timeouts, channels and `select`, `shared class`, failures that unwind, and console input; lambdas and closures. Percentages are weighted by each phase's estimated effort, and work counts only once it is on `main` with its tests passing.
 
@@ -281,7 +282,7 @@ Start with [SPEC.md](SPEC.md). It links to:
 
 - [Design foundations](spec/design-foundations.md): the 42 decisions that shape everything else, with the alternatives considered
 - [A tour of Dovy](spec/00-tour.md): the language in fifteen minutes
-- The language chapters, 1 to 14
+- The language chapters, 1 to 14, and [distributed execution](spec/29-distributed-execution.md)
 - The ecosystem chapters: interoperability, migration, standard library, tooling, testing, debugging and [built-in conveniences](spec/24-conveniences.md)
 - [Semantic rules and conformance](spec/25-semantics.md), [versions, evolution and governance](spec/26-evolution.md) and [performance goals and benchmark gates](spec/27-performance.md)
 - [Getting started](docs/01-getting-started.md): build the tool, then create, build, run, check and debug a program today
@@ -310,7 +311,7 @@ Copyright (c) 2026 Nassim MOUALEK.
 |---|---|---|
 | Compiler, runtime, standard library, tools (`crates/`, `tests/`) | MIT or Apache 2.0, at your option | Use it for anything, commercial products included |
 | Specification and documentation (`SPEC.md`, `spec/`, `docs/`) | CC BY-NC-SA 4.0 | Read, share, translate and adapt freely for non-commercial use; a paid book, course or training built on them needs a commercial licence |
-| Programs you write in Dovy | Yours | Neither licence applies to your code |
+| Programs you write in Dovy | Yours | Your source code is yours, under any licence you choose. A compiled program contains Dovy's runtime and standard library, so distributing it means including Dovy's licence notice; `dovy build` writes that file for you |
 
 **A - The Dovy compiler, runtime, standard library and tools are licensed under:**
 
@@ -318,6 +319,8 @@ Copyright (c) 2026 Nassim MOUALEK.
 - The Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
 
 at your option. The copyright and licence notices, and the [NOTICE](NOTICE) file for the Apache licence, must be kept as those licences require.
+
+**Distributing a program built with Dovy.** Every compiled Dovy program contains parts of the runtime and standard library. Whoever distributes the program, as a binary, a container image, an installer or embedded in a device, must include Dovy's copyright notice and licence text with it, as the MIT and Apache licences require. There is no runtime exception. `dovy build` writes a `THIRD-PARTY-NOTICES.txt` next to the program with Dovy's notice and those of every dependency built into it, and `dovy licences` prints it, so complying means shipping that file. A program that only runs on your own servers is not distributed, and needs nothing.
 
 **B - The specification and documentation** ([SPEC.md](SPEC.md), [`spec/`](spec/), and `docs/` when it exists) are licensed under [CC BY-NC-SA 4.0](LICENSE-DOCS): free to read, share, translate and adapt for non-commercial use. A paid book, course, training or certification that reproduces or adapts them needs a [commercial licence](COMMERCIAL-LICENSE.md) (10% royalty). Writing your own original material about Dovy needs no licence.
 

@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `locked(a, b) { ... }` (chapter 11.6) takes two locks in a fixed order:
+// two fibers transferring in opposite directions never deadlock. A failure
+// inside gives both locks back.
+
+shared class Account(var balance: Int) {
+    pub get amount: Int = balance
+
+    pub fun deposit(n: Int) {
+        balance += n
+    }
+
+    pub fun withdraw(n: Int) {
+        require(balance >= n, "not enough money")
+        balance -= n
+    }
+}
+
+fun transfer(from: Account, to: Account, n: Int) {
+    locked(from, to) {
+        from.withdraw(n)
+        to.deposit(n)
+    }
+}
+
+fun main() {
+    let a = Account(1000)
+    let b = Account(1000)
+    let t1 = async {
+        for i in 0..<500 {
+            transfer(a, b, 1)
+        }
+    }
+    let t2 = async {
+        for i in 0..<500 {
+            transfer(b, a, 2)
+        }
+    }
+    await t1
+    await t2
+    print("${a.amount} ${b.amount} ${a.amount + b.amount}")
+
+    // The same object twice is locked once.
+    print(locked(a, a) { a.amount })
+
+    // A failure inside gives both locks back.
+    let r = catchFailure { transfer(a, b, 1_000_000) }
+    match r {
+        Ok(_) -> print("transferred")
+        Err(f) -> print("failed: ${f.message}")
+    }
+    transfer(b, a, 500)
+    print("${a.amount} ${b.amount}")
+}

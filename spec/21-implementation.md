@@ -2,7 +2,7 @@
 
 [Back to the index](../SPEC.md)
 
-The compiler is written in Rust, with Cranelift for dev builds and LLVM for release builds. *(Locked)* The rest is **Locked** as well.
+The compiler is written in Rust, with three code generators fed by one MIR: Cranelift for dev builds, the REPL and the JIT of hot reload; LLVM for release builds, WebAssembly and every other target Cranelift lacks; and MLIR for tensor graphs and GPU kernels. *(Locked)* The rest is **Locked** as well. Why three, and what each must do, is in [21.8](#218-three-backends-one-behaviour).
 
 ## 21.1 Pipeline
 
@@ -19,14 +19,15 @@ source ─► lexer ─► parser ─► syntax tree ─► name resolution ─�
              · value layout             · generic specialization
              · closure conversion       · devirtualization, inlining (release)
                  │
-         ┌───────┴────────┐
-         ▼                ▼
-     Cranelift           LLVM
-     (dev, REPL)         (release)
-         │                │
-         └───────┬────────┘
-                 ▼
-     object files + debug info ─► linker ─► one static binary (program + runtime)
+         ┌───────┴──────────┬─────────────────────────┐
+         ▼                  ▼                         ▼
+     Cranelift            LLVM                      MLIR
+     (dev, REPL, JIT)     (release, WebAssembly,    (tensor graphs, @Kernel:
+         │                 tier 3, embedded)         linalg ─► vector ─► LLVM IR for CPU;
+         │                  │                        gpu ─► PTX, AMDGPU, SPIR-V ─► MSL, WGSL)
+         └─────────┬────────┴─────────────────────────┘
+                   ▼
+     object files + embedded kernels + debug info ─► linker ─► one static binary (program + runtime)
 ```
 
 ## 21.2 Crates
@@ -38,7 +39,9 @@ source ─► lexer ─► parser ─► syntax tree ─► name resolution ─�
 | `dovy_comptime` | Interpreter for compile-time code | |
 | `dovy_mir` | Ownership IR and its passes | |
 | `dovy_codegen_cranelift` | Dev backend and REPL JIT | `cranelift` |
-| `dovy_codegen_llvm` | Release backend | `inkwell` |
+| `dovy_codegen_llvm` | Release backend; WebAssembly, tier-3 and embedded targets | `inkwell` |
+| `dovy_codegen_mlir` | Tensor graphs and `@Kernel` functions: the `dovy.tensor` and `dovy.kernel` dialects, fusion, tiling, GPU code | `melior` (MLIR's C API) |
+| `dovy_codegen` | The backend interface all three implement, and the reference MIR interpreter | |
 | `dovy_runtime` | Allocator, counts, cycle collector, fibers, scheduler, I/O | |
 | `dovy_std` | Standard library, mostly written in Dovy | |
 | `dovy_cli` | The `dovy` command, build graph, cache, package manager | |
@@ -91,7 +94,7 @@ Release builds then specialize generics, devirtualize using whole-program knowle
 
 ### The MIR verifier
 
-Every pass that changes MIR is followed, in the compiler's own debug builds and in its test suite, by a verifier that is independent of the passes and of both backends. It checks, on every control-flow path, including unwinding edges:
+Every pass that changes MIR is followed, in the compiler's own debug builds and in its test suite, by a verifier that is independent of the passes and of every backend. It checks, on every control-flow path, including unwinding edges:
 
 - every owned value is dropped or moved exactly once, and never used after;
 - a borrowed value is used only while the value it borrows from is alive and unchanged;
@@ -147,9 +150,50 @@ The internal calling convention and layouts are not stable. The stable boundarie
 
 The runtime is linked statically. An empty program is a few hundred kilobytes.
 
-## 21.8 Two backends, one behaviour
+## 21.8 Three backends, one behaviour
 
-Both backends consume the same MIR after the same ownership passes. Everything observable (overflow, bounds, evaluation order, failure messages) is decided before code generation. The test suite runs every test in both modes and compares output, and a fuzzer generates programs and compares the two builds.
+No single code generator serves every goal of Dovy. Cranelift compiles an order of magnitude faster than LLVM but optimizes far less (little auto-vectorization, no inlining across functions, no profile-guided optimization) and targets only x64, arm64, RISC-V and s390x. LLVM optimizes as well as any compiler and reaches WebAssembly, embedded chips and the GPU instruction sets, but is slow to run. Neither knows what a tensor is. Dovy therefore uses each where it is best, behind one interface, as Rust, Swift and Julia do in part:
+
+| Backend | Used for | Why |
+|---|---|---|
+| **Cranelift** | Dev builds of native tier-1 and tier-2 targets, `dovy run --watch`, the REPL, the JIT of hot reload, and compile-time code that runs often enough to be worth compiling ([chapter 13](13-annotations-and-comptime.md)) | Build speed: the dev-build target of under a second for a one-function change ([goal 4](../SPEC.md#goals)) is out of reach with LLVM |
+| **LLVM** | Release builds at full optimization with whole-program optimization and PGO ([27.3](27-performance.md#273-the-release-backend)); every build of WebAssembly, tier-3 and embedded targets (`thumbv7em`, `riscv32`, the `freestanding` profile of [23.8](23-targets-and-execution.md#238-running-without-the-runtime)); the last step of the MLIR path | Peak speed and reach |
+| **MLIR** | Tensor expressions and graphs ([27.6](27-performance.md#276-tensors)), `@Kernel` functions ([27.7](27-performance.md#277-gpu-programming)), automatic differentiation of tensor code ([27.8](27-performance.md#278-automatic-differentiation)), and sharded tensors over many devices ([29.10](29-distributed-execution.md#2910-data-parallel-work-on-a-cluster)) | Fusion, tiling and layout choices need a representation that still knows the operations are tensor operations; MLIR's `linalg`, `vector`, `gpu` and `spirv` dialects are that representation, shared with the rest of the ML compiler world |
+
+### How the MLIR path works
+
+- MIR marks tensor operations and kernel bodies as regions. The MLIR backend receives those regions, already type-checked and with their ownership decided, in two dialects of Dovy's own: `dovy.tensor` (whole-tensor operations with their shapes, constant or symbolic) and `dovy.kernel` (the restricted kernel language of 27.7).
+- They are lowered through `linalg` for fusion, tiling and layout selection, then to `vector` and `scf` for CPU code, which leaves through LLVM IR into the same object file as the rest of the program, or to `gpu` with `nvvm` (PTX for CUDA), `rocdl` (AMDGPU code for ROCm) and `spirv` (Vulkan; translated at build time to Metal Shading Language and WGSL for Metal and WebGPU).
+- Heavy operations still call the vendor libraries (27.6): the MLIR path decides around them, fusing the element-wise work before and after a matrix product into its epilogue where the library allows it.
+- The same lowering serves graphs built at run time: their fused kernels are compiled ahead of time from the operation patterns the program can produce, so the shipped program generates no CPU code ([23.1](23-targets-and-execution.md#where-compilation-at-run-time-does-appear)).
+- Sharded tensors (29.10) are lowered with MLIR's sharding and mesh dialects, which insert the collectives.
+- Export: a tensor function can be written out as StableHLO with `dovy build --emit stablehlo`, for accelerators whose toolchains take it (TPUs and other NPUs). Such targets are tier 3 until a vendor backend is maintained.
+
+### The backend interface
+
+Every backend implements one Rust trait in `dovy_codegen`. It receives MIR after the ownership passes and the MIR verifier, and must:
+
+- keep every decision MIR already made: evaluation order, overflow and bounds checks, failure messages, reference-count operations, layout and calling convention. A backend may optimize only what is unobservable;
+- emit the preemption points of [11.1](11-concurrency.md#111-fibers), the frame pointers and handler tables of unwinding (21.7), and debug information (DWARF or CodeView) for every function it compiles;
+- produce object code that links with the code of the other backends, since one binary mixes them: Cranelift or LLVM for the program, MLIR for its kernels and fused loops;
+- declare what it supports (targets, features such as `Simd` widths or tail calls), so that a build fails with a clear error, never with wrong code, when a backend is asked for something it lacks.
+
+### Mixed builds
+
+The cache is per function and per backend, so a dev build can mix them:
+
+- **Optimized dependencies.** `[profile.dev] deps = "release"` in `dovy.toml` compiles dependencies once with LLVM and caches them, and the project's own code with Cranelift: fast edits, fast libraries.
+- **Hot functions.** `@Optimize` on a function, or the functions a recorded profile marks hot, are compiled with LLVM even in dev builds, in the background, and swapped in by hot reload when ready.
+- Tensor and kernel code always goes through MLIR, in both build modes, with fewer passes in dev builds.
+
+### One behaviour
+
+All three consume the same MIR after the same ownership passes. Everything observable (overflow, bounds, evaluation order, failure messages) is decided before code generation. The test suite runs every test in both build modes and compares output byte for byte, a fuzzer generates programs and compares the builds, and the reference interpreter over MIR is the judge when they disagree. Tensor and kernel results are compared against the CPU reference within the tolerance their element type allows, which the conformance suite states per operation; integer and exact operations must agree exactly.
+
+### What is given up
+
+- The `dovy` tool stays one static binary with Cranelift and LLVM. MLIR is large and only tensor and GPU code needs it, so it ships as a toolchain component fetched the first time a project imports `tensor` or `gpu`, pinned to the compiler's version ([18](18-tooling.md)).
+- MLIR and LLVM are C++ projects that change their interfaces often. Dovy pins one version of each per compiler release, uses MLIR through its stable C API, and upgrades them together on the release cadence of [26](26-evolution.md), with the benchmark gates of 27 deciding whether an upgrade ships.
 
 ## 21.9 Testing the compiler
 
@@ -157,14 +201,14 @@ Both backends consume the same MIR after the same ownership passes. Everything o
 |---|---|
 | Parser | Round-trip tests; every syntax error has a recorded message; fuzzing for termination, bounded recursion and bounded memory on malformed input |
 | Type checker | A corpus of accepted and rejected programs with expected diagnostics |
-| Code generation | Run-pass tests in both backends, compared byte for byte; differential fuzzing; a reference interpreter over MIR that every backend must agree with |
+| Code generation | Run-pass tests in both build modes, compared byte for byte; tensor and kernel results against the CPU reference within each operation's stated tolerance; differential fuzzing; a reference interpreter over MIR that every backend must agree with |
 | Memory model | Leak and count checks after every test; the MIR verifier after every pass; the formal model of 21.4; address and thread sanitizers on the runtime |
 | Concurrency | Schedule exploration; stress tests |
 | Whole system | The standard library's own tests; real migrated projects |
 
 ## 21.10 Platforms
 
-Tier 1 (tested on every change) is every major native platform, macOS, Linux and Windows on x64 and arm64, plus `wasm32-wasi` and `wasm32-web`, as [chapter 23](23-targets-and-execution.md#232-native-targets) requires. Musl and mobile targets follow. WebAssembly output goes through LLVM in both build modes. The full list, the tiers and the WebAssembly design are in [chapter 23](23-targets-and-execution.md).
+Tier 1 (tested on every change) is every major native platform, macOS, Linux and Windows on x64 and arm64, plus `wasm32-wasi` and `wasm32-web`, as [chapter 23](23-targets-and-execution.md#232-native-targets) requires. Musl and mobile targets follow. WebAssembly output goes through LLVM in both build modes, and GPU code through MLIR (21.8). The full list, the tiers and the WebAssembly design are in [chapter 23](23-targets-and-execution.md).
 
 ## 21.11 Self-hosting
 

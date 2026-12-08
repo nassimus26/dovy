@@ -49,7 +49,7 @@ impl BodyCk<'_> {
             .map(|l| l.children().filter(|n| n.kind() == MATCH_ARM).collect())
             .unwrap_or_default();
         for arm in &arm_nodes {
-            self.scopes.push(Vec::new());
+            self.scopes.push();
             let kids: Vec<SyntaxNode> = arm.children().collect();
             let mut next = 0;
             let mut pat = None;
@@ -197,7 +197,7 @@ impl BodyCk<'_> {
             _ => self.pattern(node, ty, &mut binds),
         };
         for (name, l, _) in binds.list {
-            self.scopes.last_mut().unwrap().push((name, l));
+            self.scopes.add(name, l);
         }
         p
     }
@@ -280,7 +280,7 @@ impl BodyCk<'_> {
                         }
                     },
                     None => {
-                        match self.cx.items.get(&name).copied() {
+                        match self.cx.lookup(self.file, &name) {
                             Some(Item::Const(_)) => self.not_yet(nrange, "a constant in a pattern"),
                             Some(Item::Adt(_) | Item::Trait(_)) => self.not_yet(nrange, "a type test in a pattern"),
                             _ if ty == Ty::Error => {}
@@ -445,6 +445,7 @@ impl BodyCk<'_> {
             }
             return self.alloc_pat(PatKind::Wild, Ty::Error, range);
         };
+        super::note_fields(self.cx, adt);
         let def = &self.cx.hir.adts[adt.0 as usize];
         let (cname, fields, named) = match variant {
             Some(v) => {
@@ -540,7 +541,7 @@ impl BodyCk<'_> {
                 {
                     return Some((adt, Some(v)));
                 }
-                match self.cx.items.get(name).copied() {
+                match self.cx.lookup(self.file, name) {
                     Some(Item::Adt(id)) => {
                         let kind = self.cx.hir.adts[id.0 as usize].kind;
                         if self.cx.hir.adt_of(ty).map(|(a, _)| a) != Some(id) {
@@ -569,7 +570,7 @@ impl BodyCk<'_> {
                 }
             }
             [(tname, trange), (vname, vrange)] => {
-                let Some(Item::Adt(id)) = self.cx.items.get(tname).copied() else {
+                let Some(Item::Adt(id)) = self.cx.lookup(self.file, tname) else {
                     self.error(*trange, format!("cannot find the type `{tname}`"));
                     return None;
                 };

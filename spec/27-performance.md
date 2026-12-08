@@ -43,7 +43,7 @@ The targets apply on every tier-1 native target. On WebAssembly the scalar, nume
 
 ## 27.3 The release backend
 
-- **LLVM at full optimization** for release builds, as in [chapter 23](23-targets-and-execution.md). Cranelift is used only where build speed matters more than peak speed: dev builds, the REPL and hot reload.
+- **LLVM at full optimization** for release builds, as in [chapter 23](23-targets-and-execution.md). Cranelift is used only where build speed matters more than peak speed: dev builds, the REPL and hot reload. Tensor graphs and GPU kernels go through MLIR in every build ([21.8](21-implementation.md#218-three-backends-one-behaviour)).
 - **Whole-program optimization by default.** A release build sees every package from source and optimizes across them, with link-time optimization over the bound C libraries where their bitcode is available.
 - **Monomorphization.** Generic code is specialized per type in release builds. `dyn` and trait objects are devirtualized when the compiler can see every implementation, which closed hierarchies and whole-program builds make common.
 - **Profile-guided optimization.** `--pgo profile.data` uses a recorded profile. `--pgo auto` runs the project's own benchmarks ([chapter 19](19-testing.md)) to record one, so every project gets PGO with no extra step. Recordings from production, taken by `dovy profile` or the always-on flight recorder ([20.9](20-debugging.md#209-profiling)), are accepted as well.
@@ -97,7 +97,7 @@ fun clampAll(xs: inout List<f32>, lo: f32, hi: f32) {
 `Tensor<T>` is part of 1.0, in the `tensor` package described in [chapter 14](14-numerics-and-ai.md#147-native-tensors).
 
 - **One type for CPU and GPU.** A tensor lives on a device: `Tensor.zeros([1024, 1024], on = gpu)`. Operations run where their operands are; moving data is explicit with `x.to(device)`.
-- **Fusion.** Chains of element-wise operations and reductions are fused into one loop on the CPU and one kernel on the GPU, with no temporaries. The fusion is done at compile time where the expression is visible. For a graph built dynamically, a small planner at run time composes precompiled kernels on the CPU, so the shipped program generates no machine code; on a GPU, the fused kernel is compiled by the vendor's driver, as GPU code always is ([23.1](23-targets-and-execution.md#where-compilation-at-run-time-does-appear)).
+- **Fusion.** Chains of element-wise operations and reductions are fused into one loop on the CPU and one kernel on the GPU, with no temporaries. The fusion is done at compile time where the expression is visible, by the MLIR backend ([21.8](21-implementation.md#how-the-mlir-path-works)). For a graph built dynamically, a small planner at run time composes precompiled kernels on the CPU, so the shipped program generates no machine code; on a GPU, the fused kernel is compiled by the vendor's driver, as GPU code always is ([23.1](23-targets-and-execution.md#where-compilation-at-run-time-does-appear)).
 - **Vendor libraries for the heavy operations.** Matrix products, convolutions and attention call the best library for the device: an optimized BLAS on the CPU, cuBLAS and cuDNN on NVIDIA, rocBLAS and MIOpen on AMD, Metal Performance Shaders on Apple, and oneDNN where it is faster. They run at the library's own speed: buffers are passed directly, with no copies and no wrapper runtime.
 - **Zero-copy exchange.** Tensors share memory with other frameworks through DLPack and the buffer protocol, on the CPU and on the GPU.
 
@@ -124,7 +124,7 @@ fun main(): Result<Unit> {
 }
 ```
 
-- **One kernel language, every vendor.** A `@Kernel` function is compiled through LLVM to PTX for CUDA, to AMDGPU code for ROCm and to SPIR-V for Vulkan. For Metal and WebGPU, the SPIR-V is translated to Metal Shading Language and to WGSL at build time. The kernel is embedded in the binary for every enabled backend, and `Device.best()` chooses at run time.
+- **One kernel language, every vendor.** A `@Kernel` function is compiled through MLIR ([21.8](21-implementation.md#how-the-mlir-path-works)), and LLVM's GPU code generators where they are the last step, to PTX for CUDA, to AMDGPU code for ROCm and to SPIR-V for Vulkan. For Metal and WebGPU, the SPIR-V is translated to Metal Shading Language and to WGSL at build time. The kernel is embedded in the binary for every enabled backend, and `Device.best()` chooses at run time.
 - **What a kernel may use.** Value types, `Simd`, `Array`, `math` functions, `GpuSlice` and shared memory through `gpu.shared<T>(n)`. Allocation, class references, fibers and I/O are compile errors inside a kernel, so a kernel can never hide a slow path.
 - **Control.** `thread`, `block` and `grid` indices, `gpu.sync()`, atomics, warp and subgroup operations, tensor-core matrix operations where the device has them, and streams for overlapping copies and kernels.
 - **Libraries.** The `gpu` package binds the vendor libraries of 27.6 and NCCL for multi-GPU collectives. Any other GPU library is bound through the C interop of [chapter 15](15-interop.md), and its device buffers are usable as `GpuSlice` directly.

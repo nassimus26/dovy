@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// Said when a feature parses but is not compiled yet.
-pub(crate) const NOT_YET: &str = "this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits and lambdas; the rest of the language arrives in the next steps of the roadmap";
+pub(crate) const NOT_YET: &str = "this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap";
 
 /// A name at the top level of the package.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,14 +90,16 @@ pub(crate) enum Progress {
 pub(crate) struct Cx {
     pub hir: Hir,
     pub diags: Vec<Diagnostic>,
-    pub items: HashMap<String, Item>,
+    /// The packages, their top-level names and each file's imports.
+    pub pkgs: crate::packages::Packages,
     pub members: Vec<HashMap<String, Member>>,
     /// Per type, its members that are restricted ([`Vis::Private`],
     /// [`Vis::Protected`] or [`Vis::PubRead`]). Members absent are as
     /// visible as their type.
     pub member_vis: Vec<HashMap<String, Vis>>,
-    /// Top-level declarations without a modifier, with their file.
-    pub private_items: HashMap<String, usize>,
+    /// The package of each type, by [`AdtId`]: `internal` members are seen
+    /// only inside it.
+    pub adt_pkg: Vec<usize>,
     /// Types declared `pub(read)`: only the type itself constructs them or
     /// changes their fields.
     pub read_only: std::collections::HashSet<AdtId>,
@@ -114,6 +116,24 @@ pub(crate) struct Cx {
     pending_bounds: Vec<(ParamId, usize, SyntaxNode, Vec<ParamId>)>,
     /// Traits used as types, with where: checked once members are known.
     pending_dyn: Vec<(TraitId, usize, TextRange)>,
+    /// Extension functions and properties by their short name (chapter 3.8).
+    pub extensions: HashMap<String, Vec<Extension>>,
+    /// Bodies that may be reused from the previous check, and the reads
+    /// of the bodies being checked (chapter 21.3).
+    pub incr: crate::incremental::Incr,
+}
+
+/// An extension function or property, and where it can be seen from.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Extension {
+    pub func: FuncId,
+    pub file: usize,
+    /// Declared `pub` or `internal`: visible in every file of the package.
+    /// Otherwise only in its own file, like any top-level declaration.
+    pub public: bool,
+    /// Declared `pub`: other packages see it once they import its name,
+    /// or everything of its package.
+    pub exported: bool,
 }
 
 impl Cx {
@@ -121,15 +141,90 @@ impl Cx {
         self.diags.push(Diagnostic { file, range, message: message.into(), help });
     }
 
+    /// A top-level name as `file` sees it, without reporting anything:
+    /// its package's, then its imports', then the prelude's.
+    pub fn lookup(&self, file: usize, name: &str) -> Option<Item> {
+        let own = self.pkgs.pkg_of(file);
+        if let Some(item) = self.pkgs.items[own].get(name) {
+            return Some(*item);
+        }
+        self.pkgs.imported(file, name).or_else(|| self.pkgs.exported(self.pkgs.prelude, name))
+    }
+
+    /// Whether the extension `name` is seen from `file`: in its own
+    /// package as any declaration is; from another, once imported.
+    pub fn extension_visible(&self, e: &Extension, name: &str, file: usize) -> bool {
+        let (own, theirs) = (self.pkgs.pkg_of(file), self.pkgs.pkg_of(e.file));
+        if own == theirs {
+            return e.public || e.file == file;
+        }
+        if !e.exported {
+            return false;
+        }
+        if theirs == self.pkgs.prelude {
+            return true;
+        }
+        let found = self.pkgs.imports[file].iter().position(|i| {
+            i.pkg == theirs
+                && match i.kind {
+                    crate::packages::ImportKind::Name => i.name == name,
+                    crate::packages::ImportKind::Star => true,
+                    crate::packages::ImportKind::Package => false,
+                }
+        });
+        if let Some(k) = found {
+            self.pkgs.used.borrow_mut().insert((file, k));
+        }
+        found.is_some()
+    }
+
+    /// A declaration of the prelude, which the compiler knows by name.
+    pub fn prelude_item(&self, name: &str) -> Option<Item> {
+        self.pkgs.items[self.pkgs.prelude].get(name).copied()
+    }
+
+    /// Record a top-level name of the package of `file`.
+    pub fn insert_item(&mut self, file: usize, name: String, item: Item) {
+        let pkg = self.pkgs.pkg_of(file);
+        self.pkgs.items[pkg].insert(name, item);
+    }
+
+    /// `pkg.name`, written in `file` with `pkg` an imported package,
+    /// reporting it when the package has no such public declaration.
+    pub fn qualified_item(&mut self, file: usize, pkg: usize, name: &str, range: TextRange) -> Option<Item> {
+        if let Some(item) = self.pkgs.exported(pkg, name) {
+            return Some(item);
+        }
+        let shown = self.pkgs.shown(pkg);
+        match self.pkgs.vis[pkg].get(name) {
+            Some((Vis::Internal, _)) => self.error(
+                file,
+                range,
+                format!("`{name}` is `internal` to {shown}"),
+                Some("mark it `pub` to use it from another package".into()),
+            ),
+            Some(_) => self.error(
+                file,
+                range,
+                format!("`{name}` is private to its file in {shown}"),
+                Some("mark it `pub` to use it from another package".into()),
+            ),
+            None => self.error(file, range, format!("{shown} has no `{name}`"), None),
+        }
+        None
+    }
+
     /// A top-level declaration named in `file`, reporting it when it is
     /// private to another file.
     pub fn item(&mut self, file: usize, name: &str, range: TextRange) -> Option<Item> {
-        let item = self.items.get(name).copied()?;
+        let item = self.lookup(file, name)?;
         let owner = match item {
             Item::Variant(adt, _) => self.hir.adts[adt.0 as usize].name.clone(),
             _ => name.to_string(),
         };
-        if let Some(&f) = self.private_items.get(&owner)
+        let own = self.pkgs.pkg_of(file);
+        if let Some(&(Vis::Private, f)) = self.pkgs.vis[own].get(&owner)
+            && self.pkgs.items[own].contains_key(&owner)
             && f != file
         {
             self.error(
@@ -169,11 +264,21 @@ impl Cx {
                     .map(|p| p.children().filter(|n| n.kind() == NAME_REF).collect())
                     .unwrap_or_default();
                 let targs = type_args(node);
-                if names.len() != 1 {
-                    self.not_yet(file, node.text_range(), "a qualified type name");
-                    return Ty::Error;
-                }
-                let name = names[0].text().to_string();
+                let qualifier = match names.len() {
+                    1 => None,
+                    2 => match self.pkgs.alias(file, &names[0].text().to_string()) {
+                        Some(pkg) => Some(pkg),
+                        None => {
+                            self.not_yet(file, node.text_range(), "a type nested in another");
+                            return Ty::Error;
+                        }
+                    },
+                    _ => {
+                        self.not_yet(file, node.text_range(), "a type nested in another");
+                        return Ty::Error;
+                    }
+                };
+                let name = names[names.len() - 1].text().to_string();
                 let plain = |cx: &mut Cx, ty: Ty| {
                     if targs.is_some() {
                         let t = cx.show(ty);
@@ -181,17 +286,23 @@ impl Cx {
                     }
                     ty
                 };
-                if let Some(p) = self.scope.iter().rev().find(|p| self.hir.params[p.0 as usize].name == name) {
-                    return plain(self, Ty::Param(*p));
-                }
-                if name == "Self" {
-                    let t = self.self_type(file, node, self_adt);
-                    return plain(self, t);
-                }
-                if let Some(ty) = Ty::primitive(&name) {
-                    return plain(self, ty);
-                }
-                match self.item(file, &name, node.text_range()).as_ref() {
+                let found = match qualifier {
+                    Some(pkg) => self.qualified_item(file, pkg, &name, names[1].text_range()),
+                    None => {
+                        if let Some(p) = self.scope.iter().rev().find(|p| self.hir.params[p.0 as usize].name == name) {
+                            return plain(self, Ty::Param(*p));
+                        }
+                        if name == "Self" {
+                            let t = self.self_type(file, node, self_adt);
+                            return plain(self, t);
+                        }
+                        if let Some(ty) = Ty::primitive(&name) {
+                            return plain(self, ty);
+                        }
+                        self.item(file, &name, node.text_range())
+                    }
+                };
+                match found.as_ref() {
                     Some(Item::Adt(id)) => {
                         let id = *id;
                         let generics = self.hir.adts[id.0 as usize].generics.clone();
@@ -245,8 +356,9 @@ impl Cx {
                         self.error(file, node.text_range(), format!("`{name}` is not a type"), None);
                         Ty::Error
                     }
+                    None if qualifier.is_some() => Ty::Error,
                     None => {
-                        let help = self.suggest_type(&name).map(|s| format!("did you mean `{s}`?"));
+                        let help = self.suggest_type(file, &name).map(|s| format!("did you mean `{s}`?"));
                         self.error(file, node.text_range(), format!("unknown type `{name}`"), help);
                         Ty::Error
                     }
@@ -379,12 +491,24 @@ impl Cx {
             _ => None,
         }
         .unwrap_or_default();
-        if names.len() != 1 {
+        let qualifier = match names.len() {
+            1 => None,
+            2 => self.pkgs.alias(file, &names[0].text().to_string()),
+            _ => None,
+        };
+        if names.len() != 1 && qualifier.is_none() {
             self.error(file, range, "expected the name of a trait", None);
             return None;
         }
-        let name = names[0].text().to_string();
-        let id = match self.item(file, &name, range) {
+        let name = names[names.len() - 1].text().to_string();
+        let found = match qualifier {
+            Some(pkg) => match self.qualified_item(file, pkg, &name, names[1].text_range()) {
+                None => return None,
+                found => found,
+            },
+            None => self.item(file, &name, range),
+        };
+        let id = match found {
             Some(Item::Trait(id)) => id,
             Some(Item::Adt(_)) => {
                 let kind = self.hir.adts.iter().find(|a| a.name == name).map(|a| a.kind);
@@ -411,7 +535,9 @@ impl Cx {
                 return None;
             }
             None => {
-                let traits = self.items.iter().filter(|(_, i)| matches!(i, Item::Trait(_))).map(|(n, _)| n.as_str());
+                let names = self.pkgs.visible_names(file);
+                let traits =
+                    names.iter().filter(|n| matches!(self.lookup(file, n), Some(Item::Trait(_)))).map(String::as_str);
                 let help = crate::check::closest(&name, traits).map(|s| format!("did you mean `{s}`?"));
                 self.error(file, range, format!("unknown trait `{name}`"), help);
                 return None;
@@ -437,12 +563,13 @@ impl Cx {
         Some(TraitRef { trait_: id, args })
     }
 
-    fn suggest_type(&self, name: &str) -> Option<String> {
+    fn suggest_type(&self, file: usize, name: &str) -> Option<String> {
         const PRIMS: [&str; 15] = [
             "Bool", "Char", "String", "Unit", "Never", "Int", "Float", "i8", "i16", "i32", "i64", "u8", "u16", "u32",
             "u64",
         ];
-        let adts = self.items.iter().filter(|(_, i)| matches!(i, Item::Adt(_))).map(|(n, _)| n.as_str());
+        let names = self.pkgs.visible_names(file);
+        let adts = names.iter().filter(|n| matches!(self.lookup(file, n), Some(Item::Adt(_)))).map(String::as_str);
         crate::check::closest(name, PRIMS.iter().copied().chain(adts).chain(["f32", "f64"]))
     }
 }
@@ -562,14 +689,17 @@ struct AdtSyntax {
     node: SyntaxNode,
 }
 
-pub(crate) fn collect(files: &[Parse]) -> Cx {
+/// The first pass, interning types in `tys` (kept across incremental
+/// checks, so that a type keeps its id).
+pub(crate) fn collect_with(files: &[Parse], pkgs: &[&str], tys: crate::TyTable) -> Cx {
     let mut cx = Cx {
-        hir: Hir::default(),
+        hir: Hir { tys, ..Hir::default() },
+        incr: Default::default(),
         diags: Vec::new(),
-        items: HashMap::new(),
+        pkgs: crate::packages::Packages::new(pkgs),
         members: Vec::new(),
         member_vis: Vec::new(),
-        private_items: HashMap::new(),
+        adt_pkg: Vec::new(),
         read_only: Default::default(),
         after_any: false,
         sources: Vec::new(),
@@ -578,6 +708,7 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
         scope: Vec::new(),
         pending_bounds: Vec::new(),
         pending_dyn: Vec::new(),
+        extensions: HashMap::new(),
     };
     for (file, parse) in prelude_first(files) {
         for e in parse.errors() {
@@ -587,15 +718,17 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
 
     builtin_result(&mut cx);
     for (file, parse) in prelude_first(files) {
+        let pkg = cx.pkgs.pkg_of(file);
         for decl in parse.tree().decls() {
             if let Some((name, _)) = name_of(&decl)
-                && vis_of(&decl) == Vis::Private
                 && decl.kind() != IMPORT
+                && child(&decl, RECEIVER).is_none()
             {
-                cx.private_items.insert(name, file);
+                cx.pkgs.vis[pkg].entry(name).or_insert((vis_of(&decl), file));
             }
         }
     }
+    crate::packages::read_imports(&mut cx, files);
 
     // Traits and types first, so that signatures can name ones declared
     // later.
@@ -616,12 +749,12 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
                 default: None,
             });
             cx.hir.traits.push(TraitDef { name: name.clone(), generics, self_param, members: Vec::new() });
-            cx.items.insert(name, Item::Trait(id));
+            cx.insert_item(file, name, Item::Trait(id));
             traits.push((id, file, decl));
         }
     }
     // `Result<T>` is `Result<T, Error>`.
-    if let (Some(Item::Trait(error)), Some(result)) = (cx.items.get("Error").copied(), cx.hir.result) {
+    if let (Some(Item::Trait(error)), Some(result)) = (cx.prelude_item("Error"), cx.hir.result) {
         let e = cx.hir.adts[result.0 as usize].generics[1];
         let ty = cx.hir.dyn_(TraitRef { trait_: error, args: Vec::new() });
         cx.hir.params[e.0 as usize].default = Some(ty);
@@ -654,10 +787,11 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
             });
             cx.members.push(HashMap::new());
             cx.member_vis.push(HashMap::new());
+            cx.adt_pkg.push(cx.pkgs.pkg_of(file));
             if vis_of(&decl) == Vis::PubRead {
                 cx.read_only.insert(id);
             }
-            cx.items.insert(name, Item::Adt(id));
+            cx.insert_item(file, name, Item::Adt(id));
             adts.push(AdtSyntax { id, file, node: decl });
         }
     }
@@ -675,12 +809,19 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
                         continue;
                     }
                     let Some((name, range)) = name_of(&decl) else { continue };
+                    if child(&decl, RECEIVER).is_some() {
+                        if let Some(id) = fun_signature(&mut cx, file, &decl, name.clone(), FuncKind::Free, None, false)
+                        {
+                            add_extension(&mut cx, file, &decl, name, range, id);
+                        }
+                        continue;
+                    }
                     if !declare(&mut cx, file, &name, range) {
                         continue;
                     }
                     if let Some(id) = fun_signature(&mut cx, file, &decl, name.clone(), FuncKind::Free, None, false) {
-                        cx.items.insert(name.clone(), Item::Func(id));
-                        if name == "main" {
+                        cx.insert_item(file, name.clone(), Item::Func(id));
+                        if name == "main" && cx.pkgs.names[cx.pkgs.pkg_of(file)].is_empty() {
                             check_main(&mut cx, id);
                             cx.hir.entry = Some(id);
                         }
@@ -715,7 +856,23 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
                         generics: Vec::new(),
                     };
                     let id = cx.add_func(def, Source::Const { file, node: decl.clone() }, state);
-                    cx.items.insert(name, Item::Const(id));
+                    cx.insert_item(file, name, Item::Const(id));
+                }
+                PROPERTY => {
+                    let Some((name, range)) = name_of(&decl) else { continue };
+                    if reject_annotations(&mut cx, file, &decl) {
+                        continue;
+                    }
+                    // The parser reports a top-level property without a receiver.
+                    let Some(t) = child(&decl, RECEIVER).and_then(|r| r.children().find(|n| is_type_node(n.kind())))
+                    else {
+                        continue;
+                    };
+                    let recv = cx.resolve_type(file, &t, None);
+                    let owner = cx.show(recv);
+                    let kind = FuncKind::Extension { recv, getter: true };
+                    let id = property_signature(&mut cx, file, &decl, &owner, kind, None, false);
+                    add_extension(&mut cx, file, &decl, name, range, id);
                 }
                 LET_DECL if token(&decl, LET_KW).is_some() && !modifiers(&decl).iter().any(|t| t.kind() == LAZY_KW) => {
                     let n = decl.descendants().find(|n| n.kind() == NAME);
@@ -731,6 +888,8 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
                     );
                 }
                 LET_DECL if token(&decl, LET_KW).is_some() => cx.not_yet(file, decl.text_range(), "a `lazy let`"),
+                // Read by `packages::read_imports`.
+                IMPORT => {}
                 kind => cx.not_yet(file, decl.text_range(), describe(kind)),
             }
         }
@@ -743,35 +902,38 @@ pub(crate) fn collect(files: &[Parse]) -> Cx {
         adt_members(&mut cx, adt);
     }
     resolve_bounds(&mut cx);
+    crate::packages::check_imports(&mut cx);
+    check_extensions(&mut cx);
     check_shared(&mut cx, &adts);
     cx.check_dyn();
     check_value_cycles(&mut cx, &adts);
     cx.hir.prelude_file = files.len().saturating_sub(1);
-    for (name, slot) in [("Eq", &mut cx.hir.eq_trait), ("Hash", &mut cx.hir.hash_trait)] {
-        if let Some(Item::Trait(id)) = cx.items.get(name) {
-            *slot = Some(*id);
-        }
-    }
-    if let Some(Item::Trait(id)) = cx.items.get("Closeable").copied() {
+    let trait_named = |cx: &Cx, name: &str| match cx.prelude_item(name) {
+        Some(Item::Trait(id)) => Some(id),
+        _ => None,
+    };
+    cx.hir.eq_trait = trait_named(&cx, "Eq");
+    cx.hir.hash_trait = trait_named(&cx, "Hash");
+    if let Some(Item::Trait(id)) = cx.prelude_item("Closeable") {
         cx.hir.closeable = Some(id);
         check_closeable(&mut cx, id);
     }
-    if let Some(Item::Adt(id)) = cx.items.get("Map") {
+    if let Some(Item::Adt(id)) = &cx.prelude_item("Map") {
         cx.hir.map = Some(*id);
     }
-    if let Some(Item::Adt(id)) = cx.items.get("Set") {
+    if let Some(Item::Adt(id)) = &cx.prelude_item("Set") {
         cx.hir.set = Some(*id);
     }
-    if let Some(Item::Adt(id)) = cx.items.get("Task") {
+    if let Some(Item::Adt(id)) = &cx.prelude_item("Task") {
         cx.hir.task = Some(*id);
     }
-    if let Some(Item::Adt(id)) = cx.items.get("Duration") {
+    if let Some(Item::Adt(id)) = &cx.prelude_item("Duration") {
         cx.hir.duration = Some(*id);
     }
-    if let Some(Item::Adt(id)) = cx.items.get("Failure") {
+    if let Some(Item::Adt(id)) = &cx.prelude_item("Failure") {
         cx.hir.failure = Some(*id);
     }
-    if let Some(Item::Adt(id)) = cx.items.get("List") {
+    if let Some(Item::Adt(id)) = &cx.prelude_item("List") {
         let def = &cx.hir.adts[id.0 as usize];
         if def.kind == AdtKind::Value && def.fields.is_empty() && def.generics.len() == 1 {
             cx.hir.list = Some(*id);
@@ -856,9 +1018,11 @@ fn builtin_result(cx: &mut Cx) {
     cx.hir.result = Some(id);
     cx.members.push(HashMap::from([("Ok".to_string(), Member::Variant(0)), ("Err".to_string(), Member::Variant(1))]));
     cx.member_vis.push(HashMap::new());
-    cx.items.insert("Result".into(), Item::Adt(id));
-    cx.items.insert("Ok".into(), Item::Variant(id, 0));
-    cx.items.insert("Err".into(), Item::Variant(id, 1));
+    let prelude = cx.pkgs.prelude;
+    cx.adt_pkg.push(prelude);
+    cx.pkgs.items[prelude].insert("Result".into(), Item::Adt(id));
+    cx.pkgs.items[prelude].insert("Ok".into(), Item::Variant(id, 0));
+    cx.pkgs.items[prelude].insert("Err".into(), Item::Variant(id, 1));
 }
 
 /// A `weak` field is a `var` of type `C?`, with `C` a class.
@@ -890,9 +1054,12 @@ fn type_params(cx: &mut Cx, file: usize, decl: &SyntaxNode) -> Vec<ParamId> {
         }
         // A type private to another file is not seen here, and the prelude
         // sees none of the package's.
-        let visible = cx.items.contains_key(&name)
-            && cx.private_items.get(&name).is_none_or(|&f| f == file)
-            && file != cx.hir.prelude_file;
+        let own = cx.pkgs.pkg_of(file);
+        let visible = own != cx.pkgs.prelude
+            && match cx.pkgs.items[own].get(&name) {
+                Some(_) => cx.pkgs.vis[own].get(&name).is_none_or(|&(v, f)| v != Vis::Private || f == file),
+                None => cx.lookup(file, &name).is_some(),
+            };
         if Ty::primitive(&name).is_some() || visible {
             cx.error(file, range, format!("`{name}` already names a type; give the type parameter another name"), None);
         }
@@ -946,7 +1113,9 @@ fn resolve_bounds(cx: &mut Cx) {
 
 /// Record a top-level name, or report that it is taken.
 fn declare(cx: &mut Cx, file: usize, name: &str, range: TextRange) -> bool {
-    if cx.items.contains_key(name) {
+    let own = cx.pkgs.pkg_of(file);
+    let prelude = cx.pkgs.prelude;
+    if cx.pkgs.items[own].contains_key(name) || (own != prelude && cx.pkgs.exported(prelude, name).is_some()) {
         cx.error(file, range, format!("`{name}` is declared twice in this package"), None);
         return false;
     }
@@ -957,12 +1126,114 @@ fn declare(cx: &mut Cx, file: usize, name: &str, range: TextRange) -> bool {
     true
 }
 
+/// The annotations of a method: `@ParksLocked` (chapter 11.6), whether
+/// it has it; `None` after reporting any other.
+fn method_annotations(cx: &mut Cx, file: usize, decl: &SyntaxNode) -> Option<bool> {
+    let mut parks_locked = false;
+    for a in decl.children().filter(|n| n.kind() == ANNOTATION) {
+        let name: String = a.children().find(|n| n.kind() == PATH).map(|p| p.text().to_string()).unwrap_or_default();
+        let has_args = a.children().any(|n| n.kind() == ARG_LIST);
+        if name == "ParksLocked" && !has_args {
+            parks_locked = true;
+        } else {
+            cx.not_yet(file, a.text_range(), "an annotation other than `@ParksLocked`");
+            return None;
+        }
+    }
+    Some(parks_locked)
+}
+
 fn reject_annotations(cx: &mut Cx, file: usize, decl: &SyntaxNode) -> bool {
     if let Some(a) = child(decl, ANNOTATION) {
         cx.not_yet(file, a.text_range(), "an annotation");
         return true;
     }
     false
+}
+
+/// Record an extension under its short name. Duplicates are found once
+/// bounds are resolved, by `check_extensions`.
+fn add_extension(cx: &mut Cx, file: usize, decl: &SyntaxNode, name: String, range: TextRange, func: FuncId) {
+    let _ = range;
+    let public = vis_of(decl) != Vis::Private;
+    let exported = matches!(vis_of(decl), Vis::Pub | Vis::PubRead);
+    cx.extensions.entry(name).or_default().push(Extension { func, file, public, exported });
+}
+
+/// Extensions that could never be called. A member always wins over an
+/// extension of the same name (chapter 3.8), so one on a declared type with
+/// such a member is dead; and two of one name whose receivers and bounds
+/// are the same up to the names of type parameters are declared twice.
+fn check_extensions(cx: &mut Cx) {
+    let mut errors = Vec::new();
+    let mut dead = Vec::new();
+    let mut names: Vec<&String> = cx.extensions.keys().collect();
+    names.sort();
+    for name in names {
+        let list = &cx.extensions[name];
+        let mut seen: Vec<String> = Vec::new();
+        for e in list {
+            let def = &cx.hir.funcs[e.func.0 as usize];
+            let FuncKind::Extension { recv, .. } = def.kind else { continue };
+            if let Some((adt, _)) = cx.hir.adt_of(recv)
+                && cx.members[adt.0 as usize].contains_key(name)
+            {
+                let tname = cx.hir.adts[adt.0 as usize].name.clone();
+                errors.push((
+                    def.span,
+                    format!("`{tname}` already has a member `{name}`, so this extension would never be called"),
+                    Some("a member always wins over an extension; give the extension another name".to_string()),
+                ));
+                dead.push(e.func);
+                continue;
+            }
+            let shape = extension_shape(cx, def, recv);
+            if seen.contains(&shape) {
+                errors.push((def.span, format!("`{}` is declared twice in this package", def.name), None));
+                dead.push(e.func);
+            } else {
+                seen.push(shape);
+            }
+        }
+    }
+    // Calls resolve as if the rejected ones were not there.
+    for list in cx.extensions.values_mut() {
+        list.retain(|e| !dead.contains(&e.func));
+    }
+    errors.sort_by_key(|(s, _, _)| (s.file, s.range.start()));
+    for (span, msg, help) in errors {
+        cx.error(span.file, span.range, msg, help);
+    }
+}
+
+/// An extension's receiver and bounds with its type parameters numbered in
+/// order, so `T.pick<T>` and `U.pick<U>` compare equal. A property and a
+/// function of one name on one receiver also collide.
+fn extension_shape(cx: &Cx, def: &FuncDef, recv: Ty) -> String {
+    let number = |name: &str| {
+        def.generics.iter().position(|p| cx.hir.params[p.0 as usize].name == name).map(|i| format!("#{i}"))
+    };
+    // Rename whole identifiers only: `T` in `List<T>`, not in `Tree`.
+    let shown = cx.show(recv);
+    let mut text = String::new();
+    let mut word = String::new();
+    for c in shown.chars().chain(std::iter::once(' ')) {
+        if c.is_alphanumeric() || c == '_' {
+            word.push(c);
+            continue;
+        }
+        let w = std::mem::take(&mut word);
+        text.push_str(&number(&w).unwrap_or(w));
+        text.push(c);
+    }
+    let mut bounds = Vec::new();
+    for (i, p) in def.generics.iter().enumerate() {
+        for b in &cx.hir.params[p.0 as usize].bounds {
+            bounds.push(format!("#{i}:{}", cx.hir.traits[b.trait_.0 as usize].name));
+        }
+    }
+    bounds.sort();
+    format!("{text}{}", bounds.join(","))
 }
 
 fn check_main(cx: &mut Cx, id: FuncId) {
@@ -1006,14 +1277,24 @@ fn fun_signature(
 ) -> Option<FuncId> {
     let fun = FunDecl::cast(decl.clone())?;
     let (_, range) = name_of(decl)?;
-    if fun.has_receiver() {
-        cx.not_yet(file, decl.text_range(), "an extension function");
+    if fun.has_receiver() && kind != FuncKind::Free {
+        cx.not_yet(file, decl.text_range(), "an extension function declared inside a type");
         return None;
     }
     let own = type_params(cx, file, decl);
     let outer = cx.scope.len();
     cx.scope.extend(&own);
     where_bounds(cx, file, decl);
+    // `fun List<T>.second<T>()`: the receiver may name the function's own
+    // type parameters, so it is resolved with them in scope.
+    let receiver = child(decl, RECEIVER).and_then(|r| r.children().find(|n| is_type_node(n.kind())));
+    let (kind, name) = match receiver {
+        Some(t) => {
+            let recv = cx.resolve_type(file, &t, None);
+            (FuncKind::Extension { recv, getter: false }, format!("{}.{name}", cx.show(recv)))
+        }
+        None => (kind, name),
+    };
     let generics = cx.scope.clone();
     let mut params = Vec::new();
     let param_nodes: Vec<SyntaxNode> =
@@ -1116,7 +1397,7 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
     let mut vis: HashMap<String, Vis> = HashMap::new();
     let restrict = |vis: &mut HashMap<String, Vis>, name: &str, n: &SyntaxNode| {
         let v = vis_of(n);
-        if matches!(v, Vis::Private | Vis::Protected | Vis::PubRead) {
+        if matches!(v, Vis::Private | Vis::Protected | Vis::PubRead | Vis::Internal) {
             vis.insert(name.to_string(), v);
         }
     };
@@ -1204,9 +1485,7 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                     }
                 }
                 FUN_DECL => {
-                    if reject_annotations(cx, file, &m) {
-                        continue;
-                    }
+                    let Some(parks_locked) = method_annotations(cx, file, &m) else { continue };
                     let Some((mname, mrange)) = name_of(&m) else { continue };
                     let mut is_static = false;
                     let mut mutates = false;
@@ -1242,6 +1521,9 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                     }
                     let full = format!("{adt_name}.{mname}");
                     if let Some(fid) = fun_signature(cx, file, &m, full, fkind, Some(id), false) {
+                        if parks_locked {
+                            cx.hir.parks_locked.push(fid);
+                        }
                         restrict(&mut vis, &mname, &m);
                         names.insert(mname, if is_static { Member::Static(fid) } else { Member::Method(fid) });
                         methods.push(fid);

@@ -1,0 +1,97 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the compiler proves about object locks (chapter 11.6): no parking
+// while holding one, and no lock-order cycle.
+
+fun fetch(): Int {
+    sleep(1ms)
+    return 1
+}
+
+shared class Cache {
+    var hits = 0
+
+    // Parks through a call path.
+    pub fun get(): Int {
+        hits += 1
+        return fetch()
+    }
+
+    // Intended, and said so.
+    @ParksLocked
+    pub fun refresh() {
+        hits = fetch()
+    }
+}
+
+shared class Ledger {
+    var posts = 0
+
+    pub fun post(a: Account) {
+        posts += 1
+        a.apply(1)
+    }
+
+    pub fun audit() {
+        posts += 0
+    }
+}
+
+shared class Account(var balance: Int) {
+    pub fun apply(n: Int) {
+        balance += n
+    }
+
+    pub fun check(l: Ledger) {
+        balance += 0
+        l.audit()
+    }
+
+    // Two instances of one class: a cycle with itself.
+    pub fun transferTo(other: Account, n: Int) {
+        balance -= n
+        other.apply(n)
+    }
+}
+
+shared class Gate {
+    var open = false
+
+    pub fun pass() {
+        waitUntil { open }
+    }
+}
+
+shared class Door {
+    var count = 0
+
+    // `waitUntil` gives back the lock of `Gate`, not of `Door`.
+    pub fun enter(g: Gate) {
+        count += 1
+        g.pass()
+    }
+}
+
+shared class Box {
+    var n = 0
+
+    pub fun update(f: (Int) -> Int) {
+        n = f(n)
+    }
+}
+
+class Plain {
+    @ParksLocked
+    fun nothing() {}
+}
+
+fun main() {
+    let b = Box()
+    // The lambda runs under the lock of `Box`.
+    b.update { x ->
+        sleep(1ms)
+        x + 1
+    }
+    locked(Plain(), b) {}
+}

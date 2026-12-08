@@ -11,7 +11,7 @@ error: `==` on maps and sets is not compiled yet
 14 |     print(m == m)
    |           ^^^^^^
    |
-help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits and lambdas; the rest of the language arrives in the next steps of the roadmap
+help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
 error: `C` does not implement `Hash`, which `T` requires in `Set`
   --> equality.dovy:15:21
    |

@@ -27,6 +27,14 @@ const LITERAL_FIRST: TokenSet =
     TokenSet::new(&[INT_NUMBER, FLOAT_NUMBER, DURATION, CHAR, STR_OPEN, RAW_STRING, TRUE_KW, FALSE_KW, NULL_KW]);
 
 pub(crate) fn pattern(p: &mut Parser<'_>) {
+    if p.nest().is_err() {
+        return;
+    }
+    pattern_inner(p);
+    p.unnest();
+}
+
+fn pattern_inner(p: &mut Parser<'_>) {
     let m = p.start();
     let kind = match p.current() {
         IDENT if p.current_text() == "_" => {

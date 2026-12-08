@@ -1,0 +1,390 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Packages and imports (chapter 12.1 and 12.2).
+//!
+//! Every file belongs to a package, named by its directory under `src/`
+//! (`orders`, `storage.postgres`; the root package has the empty name).
+//! Each package has its own top-level names. A file sees its package's
+//! names, then the names it imports, then the prelude's. Another
+//! package's declaration is seen only if it is `pub`, or re-exported with
+//! `pub import`. Imports between packages may not form a cycle.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+
+use dovy_syntax::SyntaxKind::*;
+use dovy_syntax::{Parse, SyntaxNode, TextRange};
+
+use crate::Diagnostic;
+use crate::collect::{Cx, Item, Vis, child, vis_of};
+
+/// The name of the prelude's package, which no file of a project can have.
+pub(crate) const PRELUDE: &str = "<prelude>";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ImportKind {
+    /// `import orders.Order`, `import orders.{Order, price}`.
+    Name,
+    /// `import storage.postgres as pg`: the package, as a qualifier.
+    Package,
+    /// `import math.*`.
+    Star,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Import {
+    pub kind: ImportKind,
+    /// The package imported from.
+    pub pkg: usize,
+    /// The declaration's name in that package (`Name` only).
+    pub name: String,
+    /// The name it gets in this file (empty for `Star`).
+    pub bind: String,
+    pub range: TextRange,
+    /// `pub import`: re-exported from this file's package.
+    pub public: bool,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Packages {
+    /// Dotted names; the root package is `""`.
+    pub names: Vec<String>,
+    pub file_pkg: Vec<usize>,
+    pub files_of: Vec<Vec<usize>>,
+    pub prelude: usize,
+    pub items: Vec<HashMap<String, Item>>,
+    /// The visibility written on each top-level declaration, with its file.
+    /// A name without an entry (`Result`, `Ok`, `Err`) is public.
+    pub vis: Vec<HashMap<String, (Vis, usize)>>,
+    pub imports: Vec<Vec<Import>>,
+    /// The imports used, by file and index.
+    pub used: RefCell<HashSet<(usize, usize)>>,
+}
+
+impl Packages {
+    /// `pkgs` names the package of each file; the prelude is the last file.
+    pub fn new(pkgs: &[&str]) -> Packages {
+        let mut p = Packages::default();
+        for (file, name) in pkgs.iter().enumerate() {
+            let name = if file + 1 == pkgs.len() { PRELUDE } else { name };
+            let id = match p.names.iter().position(|n| n == name) {
+                Some(i) => i,
+                None => {
+                    p.names.push(name.to_string());
+                    p.items.push(HashMap::new());
+                    p.vis.push(HashMap::new());
+                    p.files_of.push(Vec::new());
+                    p.names.len() - 1
+                }
+            };
+            p.file_pkg.push(id);
+            p.files_of[id].push(file);
+            p.imports.push(Vec::new());
+        }
+        p.prelude = p.file_pkg.last().copied().unwrap_or(0);
+        p
+    }
+
+    pub fn pkg_of(&self, file: usize) -> usize {
+        self.file_pkg[file]
+    }
+
+    pub fn find(&self, name: &str) -> Option<usize> {
+        self.names.iter().position(|n| n == name)
+    }
+
+    /// The package's shown name: `orders`, or `the root package`.
+    pub fn shown(&self, pkg: usize) -> String {
+        match self.names[pkg].as_str() {
+            "" => "the root package".to_string(),
+            n => format!("package `{n}`"),
+        }
+    }
+
+    /// What `pkg` exports under `name`: its own `pub` declaration, or a
+    /// name one of its files imports with `pub import`.
+    pub fn exported(&self, pkg: usize, name: &str) -> Option<Item> {
+        self.exported_at(pkg, name, 0)
+    }
+
+    fn exported_at(&self, pkg: usize, name: &str, depth: usize) -> Option<Item> {
+        if depth > self.names.len() {
+            return None;
+        }
+        if let Some(item) = self.items[pkg].get(name) {
+            return match self.vis[pkg].get(name) {
+                None | Some((Vis::Pub | Vis::PubRead, _)) => Some(*item),
+                _ => None,
+            };
+        }
+        self.files_of[pkg].iter().flat_map(|f| &self.imports[*f]).find_map(|i| match i.kind {
+            ImportKind::Name if i.public && i.bind == name => self.exported_at(i.pkg, &i.name, depth + 1),
+            ImportKind::Star if i.public => self.exported_at(i.pkg, name, depth + 1),
+            _ => None,
+        })
+    }
+
+    /// A name `file` imports, marking the import used.
+    pub fn imported(&self, file: usize, name: &str) -> Option<Item> {
+        let imports = &self.imports[file];
+        let found = imports.iter().enumerate().find_map(|(k, i)| match i.kind {
+            ImportKind::Name if i.bind == name => self.exported(i.pkg, &i.name).map(|item| (k, item)),
+            _ => None,
+        });
+        let found = found.or_else(|| {
+            imports.iter().enumerate().find_map(|(k, i)| match i.kind {
+                ImportKind::Star => self.exported(i.pkg, name).map(|item| (k, item)),
+                _ => None,
+            })
+        });
+        let (k, item) = found?;
+        self.used.borrow_mut().insert((file, k));
+        Some(item)
+    }
+
+    /// The package `file` imports under `name`, marking the import used.
+    pub fn alias(&self, file: usize, name: &str) -> Option<usize> {
+        let (k, i) =
+            self.imports[file].iter().enumerate().find(|(_, i)| i.kind == ImportKind::Package && i.bind == name)?;
+        self.used.borrow_mut().insert((file, k));
+        Some(i.pkg)
+    }
+
+    /// Every name `file` can use without a qualifier, for suggestions.
+    pub fn visible_names(&self, file: usize) -> Vec<String> {
+        let own = self.pkg_of(file);
+        let mut out: Vec<String> = self.items[own].keys().cloned().collect();
+        for i in &self.imports[file] {
+            match i.kind {
+                ImportKind::Name => out.push(i.bind.clone()),
+                ImportKind::Star => {
+                    out.extend(self.items[i.pkg].keys().filter(|n| self.exported(i.pkg, n).is_some()).cloned());
+                }
+                ImportKind::Package => {}
+            }
+        }
+        if own != self.prelude {
+            let p = self.prelude;
+            out.extend(self.items[p].keys().filter(|n| self.exported(p, n).is_some()).cloned());
+        }
+        out
+    }
+}
+
+/// Read the imports of every file. Run once the packages are known and
+/// before any name is resolved; whether each imported name exists is
+/// checked by [`check_imports`], once every declaration is collected.
+pub(crate) fn read_imports(cx: &mut Cx, files: &[Parse]) {
+    for (file, parse) in files.iter().enumerate() {
+        // The parser reports an import after a declaration.
+        for decl in parse.tree().decls().filter(|d| d.kind() == IMPORT) {
+            read_import(cx, file, &decl);
+        }
+    }
+}
+
+fn read_import(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
+    let public = vis_of(decl) == Vis::Pub;
+    let Some(path) = child(decl, PATH) else { return };
+    let segs: Vec<SyntaxNode> = path.children().filter(|n| n.kind() == NAME_REF).collect();
+    let text: Vec<String> = segs.iter().map(|s| s.text().to_string()).collect();
+    let alias = child(decl, IMPORT_ALIAS).and_then(|a| child(&a, NAME)).map(|n| n.text().to_string());
+    let names = child(decl, IMPORT_NAMES);
+    let star = decl.children_with_tokens().any(|t| t.kind() == STAR);
+    let range = decl.text_range();
+    let push = |cx: &mut Cx, kind, pkg, name: String, bind: String, range| {
+        cx.pkgs.imports[file].push(Import { kind, pkg, name, bind, range, public });
+    };
+    if names.is_some() || star {
+        let Some(pkg) = package(cx, file, &text, path.text_range()) else { return };
+        if star {
+            push(cx, ImportKind::Star, pkg, String::new(), String::new(), range);
+        }
+        for n in names.iter().flat_map(|n| n.children()).filter(|n| n.kind() == NAME_REF) {
+            let name = n.text().to_string();
+            push(cx, ImportKind::Name, pkg, name.clone(), name, n.text_range());
+        }
+        return;
+    }
+    let whole = text.join(".");
+    if let Some(pkg) = cx.pkgs.find(&whole).filter(|p| *p != cx.pkgs.prelude) {
+        let bind = alias.unwrap_or_else(|| text.last().cloned().unwrap_or_default());
+        push(cx, ImportKind::Package, pkg, String::new(), bind, range);
+        return;
+    }
+    if text.len() < 2 {
+        unknown_package(cx, file, &whole, path.text_range());
+        return;
+    }
+    let Some(pkg) = package(cx, file, &text[..text.len() - 1], path.text_range()) else { return };
+    let name = text.last().cloned().unwrap_or_default();
+    push(cx, ImportKind::Name, pkg, name.clone(), alias.unwrap_or(name), range);
+}
+
+/// The package a path names, reporting it when there is none.
+fn package(cx: &mut Cx, file: usize, path: &[String], range: TextRange) -> Option<usize> {
+    let name = path.join(".");
+    match cx.pkgs.find(&name).filter(|p| *p != cx.pkgs.prelude) {
+        Some(p) => Some(p),
+        None => {
+            unknown_package(cx, file, &name, range);
+            None
+        }
+    }
+}
+
+fn unknown_package(cx: &mut Cx, file: usize, name: &str, range: TextRange) {
+    let known: Vec<&str> =
+        cx.pkgs.names.iter().map(String::as_str).filter(|n| !n.is_empty() && *n != PRELUDE).collect();
+    let help = crate::check::closest(name, known.iter().copied())
+        .map(|s| format!("did you mean `{s}`?"))
+        .or_else(|| Some("a project's packages are the directories under `src/`".into()));
+    cx.error(file, range, format!("there is no package `{name}`"), help);
+}
+
+/// Once every declaration is known: each imported name exists and is
+/// `pub`, no import clashes with a declaration or another import, and the
+/// packages do not import each other in a cycle.
+pub(crate) fn check_imports(cx: &mut Cx) {
+    for file in 0..cx.pkgs.imports.len() {
+        let own = cx.pkgs.pkg_of(file);
+        let mut bound: HashMap<String, TextRange> = HashMap::new();
+        for i in cx.pkgs.imports[file].clone() {
+            if i.pkg == own {
+                cx.error(
+                    file,
+                    i.range,
+                    "this imports the file's own package",
+                    Some("the files of a package see each other's declarations without imports".into()),
+                );
+                continue;
+            }
+            let extension = cx.extensions.get(&i.name).is_some_and(|list| {
+                list.iter().any(|e| e.exported && cx.pkgs.pkg_of(e.file) == i.pkg)
+            });
+            if i.kind == ImportKind::Name && !extension && cx.pkgs.exported(i.pkg, &i.name).is_none() {
+                let pkg = cx.pkgs.shown(i.pkg);
+                match cx.pkgs.vis[i.pkg].get(&i.name) {
+                    Some((Vis::Internal, _)) => cx.error(
+                        file,
+                        i.range,
+                        format!("`{}` is `internal` to {pkg}", i.name),
+                        Some("mark it `pub` to use it from another package".into()),
+                    ),
+                    Some(_) => cx.error(
+                        file,
+                        i.range,
+                        format!("`{}` is private to its file in {pkg}", i.name),
+                        Some("mark it `pub` to use it from another package".into()),
+                    ),
+                    None => {
+                        let names: Vec<String> = cx.pkgs.items[i.pkg]
+                            .keys()
+                            .filter(|n| cx.pkgs.exported(i.pkg, n).is_some())
+                            .cloned()
+                            .collect();
+                        let help = crate::check::closest(&i.name, names.iter().map(String::as_str))
+                            .map(|s| format!("did you mean `{s}`?"));
+                        cx.error(file, i.range, format!("{pkg} has no `{}`", i.name), help);
+                    }
+                }
+                continue;
+            }
+            if i.kind == ImportKind::Star {
+                continue;
+            }
+            if cx.pkgs.items[own].contains_key(&i.bind) {
+                cx.error(
+                    file,
+                    i.range,
+                    format!("`{}` is imported, and declared in this package too", i.bind),
+                    Some(format!("rename one, or import it under another name: `import ... as Other{}`", i.bind)),
+                );
+            } else if bound.insert(i.bind.clone(), i.range).is_some() {
+                cx.error(file, i.range, format!("`{}` is imported twice", i.bind), None);
+            }
+        }
+    }
+    import_cycles(cx);
+}
+
+/// Report one cycle among the packages' imports, at an import on it.
+fn import_cycles(cx: &mut Cx) {
+    let n = cx.pkgs.names.len();
+    let mut edges: Vec<Vec<(usize, usize, TextRange)>> = vec![Vec::new(); n];
+    for (file, imports) in cx.pkgs.imports.iter().enumerate() {
+        let from = cx.pkgs.pkg_of(file);
+        for i in imports {
+            if i.pkg != from && !edges[from].iter().any(|e| e.0 == i.pkg) {
+                edges[from].push((i.pkg, file, i.range));
+            }
+        }
+    }
+    // Depth-first search; a back edge closes a cycle.
+    let mut state = vec![0u8; n];
+    let mut stack: Vec<(usize, usize, TextRange)> = Vec::new();
+    fn visit(
+        p: usize,
+        edges: &[Vec<(usize, usize, TextRange)>],
+        state: &mut [u8],
+        stack: &mut Vec<(usize, usize, TextRange)>,
+    ) -> Option<Vec<(usize, usize, TextRange)>> {
+        state[p] = 1;
+        for &(q, file, range) in &edges[p] {
+            stack.push((p, file, range));
+            if state[q] == 1 {
+                let start = stack.iter().position(|e| e.0 == q).unwrap_or(0);
+                return Some(stack[start..].to_vec());
+            }
+            if state[q] == 0
+                && let Some(c) = visit(q, edges, state, stack)
+            {
+                return Some(c);
+            }
+            stack.pop();
+        }
+        state[p] = 2;
+        None
+    }
+    for p in 0..n {
+        if state[p] != 0 {
+            continue;
+        }
+        if let Some(cycle) = visit(p, &edges, &mut state, &mut stack) {
+            let shown = |p: usize| match cx.pkgs.names[p].as_str() {
+                "" => "(root)".to_string(),
+                s => s.to_string(),
+            };
+            let mut path: Vec<String> = cycle.iter().map(|e| shown(e.0)).collect();
+            path.push(shown(cycle[0].0));
+            let (_, file, range) = cycle[0];
+            cx.error(
+                file,
+                range,
+                format!("packages may not import each other in a cycle: {}", path.join(" → ")),
+                Some("move what they share into a package that both import".into()),
+            );
+            return;
+        }
+    }
+}
+
+/// An import nothing uses is a warning (chapter 12.2).
+pub(crate) fn unused_imports(cx: &Cx) -> Vec<Diagnostic> {
+    let used = cx.pkgs.used.borrow();
+    let mut out = Vec::new();
+    for (file, imports) in cx.pkgs.imports.iter().enumerate() {
+        for (k, i) in imports.iter().enumerate() {
+            if i.public || used.contains(&(file, k)) {
+                continue;
+            }
+            let what = match i.kind {
+                ImportKind::Star => format!("nothing from `{}` is used", cx.pkgs.names[i.pkg]),
+                _ => format!("`{}` is imported but never used", i.bind),
+            };
+            out.push(Diagnostic { file, range: i.range, message: what, help: Some("remove the import".into()) });
+        }
+    }
+    out
+}
