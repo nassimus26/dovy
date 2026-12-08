@@ -8,6 +8,7 @@
 //! on incomplete code through the same tree the compiler uses.
 
 pub mod ast;
+pub mod format;
 mod grammar;
 pub mod lexer;
 mod parser;

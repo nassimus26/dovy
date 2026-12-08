@@ -4,10 +4,13 @@
 //! The `dovy` command (chapter 18).
 
 mod dap;
+mod deps;
 mod diag;
+mod fmt;
 mod link;
 mod project;
 mod targets;
+mod test;
 
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
@@ -21,6 +24,9 @@ struct Cli {
     /// compiler's own debug builds always do.
     #[arg(long, global = true)]
     verify_mir: bool,
+    /// Use only the dependency cache and `vendor/`, never the network.
+    #[arg(long, global = true)]
+    offline: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -47,14 +53,46 @@ enum Command {
         #[arg(long)]
         watch: bool,
     },
+    /// Format Dovy files in the one style (chapter 18.3).
+    Fmt(fmt::FmtArgs),
+    /// Run the project's tests (chapter 19).
+    Test(test::TestArgs),
     /// Serve the Debug Adapter Protocol on standard input and output, for editors.
     Dap,
+    /// Add a dependency: `dovy add github.com/acme/orm@0.9`.
+    Add(deps::AddArgs),
+    /// Remove a dependency.
+    Remove { name: String },
+    /// Move dependencies to the newest versions their requirements allow,
+    /// and follow branches; only the named ones when given.
+    Update { names: Vec<String> },
+    /// Show newer versions of the dependencies.
+    Outdated,
+    /// Show the dependency graph.
+    Tree,
+    /// Show why a package is in the dependency graph.
+    Why { name: String },
+    /// Download every locked dependency into the cache.
+    Fetch,
+    /// Copy every dependency's source into `vendor/`.
+    Vendor,
+    /// Manage the dependency cache.
+    Cache {
+        #[command(subcommand)]
+        action: CacheAction,
+    },
     /// Print the syntax tree of a file.
     #[command(hide = true)]
     Parse { file: PathBuf },
     /// Print the MIR of a program.
     #[command(hide = true)]
     Mir { path: Option<PathBuf> },
+}
+
+#[derive(Subcommand)]
+enum CacheAction {
+    /// Empty the cache of fetched packages.
+    Clean,
 }
 
 #[derive(clap::Args)]
@@ -84,6 +122,7 @@ const SHOWN_ERRORS: usize = 200;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let _ = OFFLINE.set(cli.offline);
     if cli.verify_mir {
         // SAFETY: nothing else runs yet; lowering reads the variable.
         unsafe { std::env::set_var("DOVY_VERIFY_MIR", "1") };
@@ -113,7 +152,18 @@ fn command(cli: Cli) -> ExitCode {
         Command::Check { path, watch: false } => {
             frontend(path.as_deref(), &std::env::temp_dir()).map(|_| ExitCode::SUCCESS)
         }
+        Command::Fmt(args) => fmt::run(&args),
+        Command::Test(args) => test::run(&args, cli.offline),
         Command::Dap => dap::run().map(|()| ExitCode::SUCCESS).map_err(Failure::from),
+        Command::Add(args) => done(deps::add(&args, cli.offline)),
+        Command::Remove { name } => done(deps::remove(&name, cli.offline)),
+        Command::Update { names } => done(deps::update(&names, cli.offline)),
+        Command::Outdated => done(deps::outdated()),
+        Command::Tree => done(deps::tree(cli.offline)),
+        Command::Why { name } => done(deps::why(&name, cli.offline)),
+        Command::Fetch => done(deps::fetch(cli.offline)),
+        Command::Vendor => done(deps::vendor(cli.offline)),
+        Command::Cache { action: CacheAction::Clean } => done(deps::cache_clean()),
         Command::Parse { file } => parse_tree(&file),
         Command::Mir { path } => frontend(path.as_deref(), &std::env::temp_dir()).map(|(_, program)| {
             print!("{program}");
@@ -128,6 +178,17 @@ fn command(cli: Cli) -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// `--offline`, for the commands that resolve dependencies.
+static OFFLINE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+fn deps_options() -> project::DepOptions {
+    project::DepOptions { offline: OFFLINE.get().copied().unwrap_or(false), ..Default::default() }
+}
+
+fn done(r: Result<(), String>) -> Result<ExitCode, Failure> {
+    r.map(|()| ExitCode::SUCCESS).map_err(Failure::from)
 }
 
 enum Failure {
@@ -147,7 +208,17 @@ impl From<String> for Failure {
 const PRELUDE_NAME: &str = "<prelude>";
 
 fn frontend(path: Option<&Path>, single_out: &Path) -> Result<(project::Unit, dovy_mir::Program), Failure> {
-    let unit = project::load(path, targets::host_triple(), single_out)?;
+    let unit = project::load(path, targets::host_triple(), single_out, &deps_options())?;
+    let program = check_and_lower(&unit, None)?;
+    Ok((unit, program))
+}
+
+/// Check `unit`, as the test view when `tests` is given, and lower it to
+/// MIR, printing the diagnostics.
+fn check_and_lower(
+    unit: &project::Unit,
+    tests: Option<&dovy_hir::testing::TestView>,
+) -> Result<dovy_mir::Program, Failure> {
     // The prelude comes after the package's files (see `check_package`).
     let mut sources: Vec<diag::Source<'_>> =
         unit.files.iter().map(|f| diag::Source { path: &f.display, text: &f.text }).collect();
@@ -157,7 +228,7 @@ fn frontend(path: Option<&Path>, single_out: &Path) -> Result<(project::Unit, do
     let packages: Vec<&str> = unit.files.iter().map(|f| f.package.as_str()).collect();
 
     // Syntax errors come back with the type errors, in source order.
-    let (hir, diags) = dovy_hir::check_project(&parses, &packages);
+    let (hir, diags) = dovy_hir::check_view(&parses, &packages, &unit.file_scope, &unit.scopes, tests);
     if diags.is_empty() {
         for d in &hir.warnings {
             eprint!(
@@ -188,7 +259,7 @@ fn frontend(path: Option<&Path>, single_out: &Path) -> Result<(project::Unit, do
         if std::env::var_os("DOVY_DUMP_MIR").is_some() {
             eprintln!("{program}");
         }
-        return Ok((unit, program));
+        return Ok(program);
     }
     let errors = diags.len();
     for d in diags.iter().take(SHOWN_ERRORS) {
@@ -215,13 +286,14 @@ fn watch(path: Option<&Path>) -> Result<ExitCode, Failure> {
     let mut session = dovy_hir::incremental::Session::new();
     let mut last: Option<Vec<String>> = None;
     loop {
-        let unit = project::load(path, targets::host_triple(), &std::env::temp_dir())?;
+        let unit = project::load(path, targets::host_triple(), &std::env::temp_dir(), &deps_options())?;
         let texts: Vec<String> = unit.files.iter().map(|f| f.text.clone()).collect();
         if last.as_ref() != Some(&texts) {
             let start = std::time::Instant::now();
             let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
             let packages: Vec<&str> = unit.files.iter().map(|f| f.package.as_str()).collect();
             session.set_packages(&packages);
+            session.set_projects(&unit.file_scope, &unit.scopes);
             let (_, diags) = session.check(&refs);
             let took = start.elapsed();
             let mut sources: Vec<diag::Source<'_>> =
@@ -278,9 +350,15 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<PathBuf, Failure> {
         std::env::current_dir().map_err(|e| e.to_string())?
     };
     let (unit, program) = frontend(args.path.as_deref(), &single_out)?;
+    let exe = args.output.clone().unwrap_or(unit.executable.clone());
+    emit(&unit, &program, &exe)?;
+    Ok(exe)
+}
 
+/// Generate code for `program` and link it into `exe`.
+fn emit(unit: &project::Unit, program: &dovy_mir::Program, exe: &Path) -> Result<(), Failure> {
     let isa = dovy_codegen_cranelift::target_isa(None).map_err(|e| e.to_string())?;
-    let object = dovy_codegen_cranelift::compile(&program, isa, &unit.name)
+    let object = dovy_codegen_cranelift::compile(program, isa, &unit.name)
         .map_err(|e| format!("code generation failed: {e}"))?;
 
     std::fs::create_dir_all(&unit.out_dir).map_err(|e| format!("cannot create {}: {e}", unit.out_dir.display()))?;
@@ -290,12 +368,11 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<PathBuf, Failure> {
     let runtime = unit.out_dir.join(if windows { "dovy_runtime.lib" } else { "libdovy_runtime.a" });
     write_if_changed(&runtime, RUNTIME)?;
 
-    let exe = args.output.clone().unwrap_or(unit.executable);
     if let Some(dir) = exe.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
-    link::link(&obj_path, &runtime, &exe, targets::host_triple())?;
-    Ok(exe)
+    link::link(&obj_path, &runtime, exe, targets::host_triple())?;
+    Ok(())
 }
 
 /// The runtime library for this machine, built with the tool.

@@ -62,6 +62,11 @@ pub(crate) enum Source {
         file: usize,
         expr: SyntaxNode,
     },
+    /// A `test` block (chapter 19.1).
+    Test {
+        file: usize,
+        node: SyntaxNode,
+    },
     /// A property made from a field, implementing a trait's property.
     FieldGetter {
         file: usize,
@@ -121,6 +126,13 @@ pub(crate) struct Cx {
     /// Bodies that may be reused from the previous check, and the reads
     /// of the bodies being checked (chapter 21.3).
     pub incr: crate::incremental::Incr,
+    /// The test view, when checking one (chapter 19.2).
+    pub tests: Option<crate::testing::TestView>,
+    /// A test block's body is being checked: it sees every declaration of
+    /// its project.
+    pub in_test_body: bool,
+    /// Each `__test_K`, which only the runner names.
+    pub test_items: HashMap<String, Item>,
 }
 
 /// An extension function or property, and where it can be seen from.
@@ -148,7 +160,24 @@ impl Cx {
         if let Some(item) = self.pkgs.items[own].get(name) {
             return Some(*item);
         }
-        self.pkgs.imported(file, name).or_else(|| self.pkgs.exported(self.pkgs.prelude, name))
+        if let Some(item) = self.pkgs.imported(file, name).or_else(|| self.pkgs.exported(self.pkgs.prelude, name)) {
+            return Some(item);
+        }
+        if self.is_runner(file) {
+            return self.test_items.get(name).or_else(|| self.pkgs.items[self.pkgs.prelude].get(name)).copied();
+        }
+        None
+    }
+
+    /// Whether code in `file` is test code, which sees every declaration
+    /// of its project whatever its visibility (chapter 19.2).
+    pub fn test_access(&self, file: usize) -> bool {
+        self.in_test_body || self.tests.as_ref().is_some_and(|t| t.test_files.get(file).copied().unwrap_or(false))
+    }
+
+    /// The runner `dovy test` generates.
+    pub fn is_runner(&self, file: usize) -> bool {
+        self.tests.as_ref().is_some_and(|t| t.runner == Some(file))
     }
 
     /// Whether the extension `name` is seen from `file`: in its own
@@ -195,6 +224,12 @@ impl Cx {
         if let Some(item) = self.pkgs.exported(pkg, name) {
             return Some(item);
         }
+        if self.test_access(file)
+            && self.pkgs.same_project(file, pkg)
+            && let Some(item) = self.pkgs.items[pkg].get(name)
+        {
+            return Some(*item);
+        }
         let shown = self.pkgs.shown(pkg);
         match self.pkgs.vis[pkg].get(name) {
             Some((Vis::Internal, _)) => self.error(
@@ -226,6 +261,7 @@ impl Cx {
         if let Some(&(Vis::Private, f)) = self.pkgs.vis[own].get(&owner)
             && self.pkgs.items[own].contains_key(&owner)
             && f != file
+            && !self.test_access(file)
         {
             self.error(
                 file,
@@ -691,12 +727,12 @@ struct AdtSyntax {
 
 /// The first pass, interning types in `tys` (kept across incremental
 /// checks, so that a type keeps its id).
-pub(crate) fn collect_with(files: &[Parse], pkgs: &[&str], tys: crate::TyTable) -> Cx {
+pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: crate::TyTable) -> Cx {
     let mut cx = Cx {
         hir: Hir { tys, ..Hir::default() },
         incr: Default::default(),
         diags: Vec::new(),
-        pkgs: crate::packages::Packages::new(pkgs),
+        pkgs: crate::packages::Packages::with_scopes(layout),
         members: Vec::new(),
         member_vis: Vec::new(),
         adt_pkg: Vec::new(),
@@ -709,6 +745,9 @@ pub(crate) fn collect_with(files: &[Parse], pkgs: &[&str], tys: crate::TyTable) 
         pending_bounds: Vec::new(),
         pending_dyn: Vec::new(),
         extensions: HashMap::new(),
+        tests: layout.tests.cloned(),
+        in_test_body: false,
+        test_items: HashMap::new(),
     };
     for (file, parse) in prelude_first(files) {
         for e in parse.errors() {
@@ -796,6 +835,7 @@ pub(crate) fn collect_with(files: &[Parse], pkgs: &[&str], tys: crate::TyTable) 
         }
     }
 
+    let mut next_test = 0;
     for (file, parse) in prelude_first(files) {
         for decl in parse.tree().decls() {
             match decl.kind() {
@@ -821,7 +861,12 @@ pub(crate) fn collect_with(files: &[Parse], pkgs: &[&str], tys: crate::TyTable) 
                     }
                     if let Some(id) = fun_signature(&mut cx, file, &decl, name.clone(), FuncKind::Free, None, false) {
                         cx.insert_item(file, name.clone(), Item::Func(id));
-                        if name == "main" && cx.pkgs.names[cx.pkgs.pkg_of(file)].is_empty() {
+                        let runner = cx.tests.as_ref().and_then(|t| t.runner);
+                        let entry = match runner {
+                            Some(r) => file == r && name == "__main",
+                            None => name == "main" && cx.pkgs.names[cx.pkgs.pkg_of(file)].is_empty(),
+                        };
+                        if entry {
                             check_main(&mut cx, id);
                             cx.hir.entry = Some(id);
                         }
@@ -890,6 +935,12 @@ pub(crate) fn collect_with(files: &[Parse], pkgs: &[&str], tys: crate::TyTable) 
                 LET_DECL if token(&decl, LET_KW).is_some() => cx.not_yet(file, decl.text_range(), "a `lazy let`"),
                 // Read by `packages::read_imports`.
                 IMPORT => {}
+                // Test code is compiled only by `dovy test` (chapter 19.1).
+                TEST_DECL | BENCH_DECL if cx.tests.is_none() => {}
+                TEST_DECL => {
+                    test_decl(&mut cx, file, &decl, next_test);
+                    next_test += 1;
+                }
                 kind => cx.not_yet(file, decl.text_range(), describe(kind)),
             }
         }
@@ -1234,6 +1285,35 @@ fn extension_shape(cx: &Cx, def: &FuncDef, recv: Ty) -> String {
     }
     bounds.sort();
     format!("{text}{}", bounds.join(","))
+}
+
+/// A `test` block: the function `__test_K`, returning `Result<Unit>` so
+/// that its body may use `?` (chapter 19.4).
+fn test_decl(cx: &mut Cx, file: usize, decl: &SyntaxNode, k: usize) {
+    let t = crate::testing::read(file, decl);
+    for (range, message) in &t.problems {
+        cx.error(file, *range, message.clone(), None);
+    }
+    if t.table {
+        cx.not_yet(file, t.range, "a table test (`test \"...\" for row in rows`)");
+        return;
+    }
+    let (Some(result), Some(Item::Trait(error))) = (cx.hir.result, cx.prelude_item("Error")) else { return };
+    let err = cx.hir.dyn_(TraitRef { trait_: error, args: Vec::new() });
+    let ret = cx.hir.tys.app(result, vec![Ty::Unit, err]);
+    let name = crate::testing::test_fn_name(k);
+    let def = FuncDef {
+        name: name.clone(),
+        kind: FuncKind::Free,
+        params: Vec::new(),
+        ret,
+        body: None,
+        span: Span { file, range: t.range },
+        generics: Vec::new(),
+    };
+    let id = cx.add_func(def, Source::Test { file, node: decl.clone() }, RetState::Known);
+    cx.hir.tests.push((id, t.name));
+    cx.test_items.insert(name, Item::Func(id));
 }
 
 fn check_main(cx: &mut Cx, id: FuncId) {

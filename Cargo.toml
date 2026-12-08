@@ -8,6 +8,7 @@ members = [
     "crates/dovy_hir",
     "crates/dovy_mir",
     "crates/dovy_codegen_cranelift",
+    "crates/dovy_pkg",
     "crates/dovy_cli",
 ]
 # The runtime is a freestanding static library with its own profile
@@ -27,6 +28,7 @@ dovy_syntax = { path = "crates/dovy_syntax" }
 dovy_hir = { path = "crates/dovy_hir" }
 dovy_mir = { path = "crates/dovy_mir" }
 dovy_codegen_cranelift = { path = "crates/dovy_codegen_cranelift" }
+dovy_pkg = { path = "crates/dovy_pkg" }
 
 [profile.dev]
 debug = "line-tables-only"

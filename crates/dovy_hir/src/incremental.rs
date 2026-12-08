@@ -87,6 +87,9 @@ pub struct Session {
     stats: Stats,
     /// The package of each file (chapter 12.1); the root's when missing.
     packages: Vec<String>,
+    /// The project of each file, with dependencies (chapter 12.4).
+    file_scope: Vec<usize>,
+    scopes: Vec<crate::ProjectScope>,
 }
 
 impl Session {
@@ -98,6 +101,13 @@ impl Session {
     /// [`crate::check_project`] takes them.
     pub fn set_packages(&mut self, packages: &[&str]) {
         self.packages = packages.iter().map(|p| p.to_string()).collect();
+    }
+
+    /// Say which project each file belongs to, as
+    /// [`crate::check_with_dependencies`] takes them.
+    pub fn set_projects(&mut self, file_scope: &[usize], scopes: &[crate::ProjectScope]) {
+        self.file_scope = file_scope.to_vec();
+        self.scopes = scopes.to_vec();
     }
 
     fn package_list(&self, files: usize) -> Vec<&str> {
@@ -125,7 +135,9 @@ impl Session {
         let mut all: Vec<Parse> = self.parses.iter().map(|(_, p)| p.clone()).collect();
         all.push(prelude);
 
-        let items = hash(&(items_fingerprint(&all), self.package_list(files.len())));
+        let scopes: Vec<(&str, &Vec<(String, String)>)> =
+            self.scopes.iter().map(|s| (s.prefix.as_str(), &s.deps)).collect();
+        let items = hash(&(items_fingerprint(&all), self.package_list(files.len()), &self.file_scope, scopes));
         stats.items_changed = self.items != Some(items);
         if stats.items_changed {
             self.cache.clear();
@@ -134,7 +146,8 @@ impl Session {
         let incr = Incr { enabled: true, prior: std::mem::take(&mut self.cache), ..Incr::default() };
         let tys = std::mem::take(&mut self.tys);
         let pkgs = self.package_list(files.len());
-        let (hir, diags, incr) = crate::check_parses(&all, &pkgs, tys, incr);
+        let layout = crate::Layout { packages: &pkgs, file_scope: &self.file_scope, scopes: &self.scopes, tests: None };
+        let (hir, diags, incr) = crate::check_parses(&all, &layout, tys, incr);
         self.tys = hir.tys.clone();
         self.cache = incr.produced;
         stats.checked = incr.stats.checked;
@@ -155,7 +168,9 @@ impl Session {
     pub fn check_from_scratch(&self, files: &[&str]) -> (Hir, Vec<Diagnostic>) {
         let mut all: Vec<Parse> = files.iter().map(|t| dovy_syntax::parse(t)).collect();
         all.push(dovy_syntax::parse(PRELUDE));
-        let (hir, diags, _) = crate::check_parses(&all, &self.package_list(files.len()), self.tys.clone(), Incr::default());
+        let pkgs = self.package_list(files.len());
+        let layout = crate::Layout { packages: &pkgs, file_scope: &self.file_scope, scopes: &self.scopes, tests: None };
+        let (hir, diags, _) = crate::check_parses(&all, &layout, self.tys.clone(), Incr::default());
         (hir, diags)
     }
 }
@@ -208,9 +223,10 @@ fn is_body(n: &SyntaxNode) -> bool {
 /// `check(fn)`. Everything else it reads is an item, or a recorded read.
 pub(crate) fn key(source: &Source, func: FuncId) -> u64 {
     match source {
-        Source::Fun { file, node } | Source::Const { file, node } | Source::Ctor { file, node } => {
-            hash(&(0u8, *file, node.text().to_string()))
-        }
+        Source::Fun { file, node }
+        | Source::Const { file, node }
+        | Source::Ctor { file, node }
+        | Source::Test { file, node } => hash(&(0u8, *file, node.text().to_string())),
         Source::Default { file, expr } => hash(&(1u8, *file, expr.text().to_string())),
         Source::FieldGetter { file, adt, index } => hash(&(2u8, *file, adt.0, *index, func.0)),
     }
@@ -220,9 +236,10 @@ pub(crate) fn key(source: &Source, func: FuncId) -> u64 {
 /// move with the declaration.
 pub(crate) fn extent(source: &Source, span: crate::Span) -> (usize, TextRange) {
     match source {
-        Source::Fun { file, node } | Source::Const { file, node } | Source::Ctor { file, node } => {
-            (*file, node.text_range())
-        }
+        Source::Fun { file, node }
+        | Source::Const { file, node }
+        | Source::Ctor { file, node }
+        | Source::Test { file, node } => (*file, node.text_range()),
         Source::Default { file, expr } => (*file, expr.text_range()),
         Source::FieldGetter { file, .. } => (*file, span.range),
     }

@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+#[derive(Clone)]
 pub struct File {
     /// The path shown in diagnostics, relative to where `dovy` runs when
     /// possible.
@@ -18,6 +19,7 @@ pub struct File {
     pub package: String,
 }
 
+#[derive(Clone)]
 pub struct Unit {
     /// The package name, used for symbols and the executable's name.
     pub name: String,
@@ -27,6 +29,90 @@ pub struct Unit {
     pub out_dir: PathBuf,
     /// The executable's path.
     pub executable: PathBuf,
+    /// The project of each file, in `scopes`: the root project, then each
+    /// dependency (chapter 12.4).
+    pub file_scope: Vec<usize>,
+    pub scopes: Vec<dovy_hir::ProjectScope>,
+    /// The project's directory; none for a single file.
+    pub root: Option<PathBuf>,
+}
+
+/// How dependencies are resolved for this command.
+#[derive(Debug, Clone, Default)]
+pub struct DepOptions {
+    /// `--offline`: only the cache and `vendor/`.
+    pub offline: bool,
+    /// `dovy update [names]`.
+    pub update: Option<Vec<String>>,
+    /// Include `[dev-dependencies]`, for `dovy test`.
+    pub dev: bool,
+}
+
+/// The project root above `path`: the nearest directory with `dovy.toml`.
+pub fn find_root(path: &Path) -> Result<PathBuf, String> {
+    std::fs::metadata(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let start = absolute(path);
+    Ok(start
+        .ancestors()
+        .find(|dir| dir.join("dovy.toml").is_file())
+        .ok_or_else(|| {
+            format!(
+                "no dovy.toml in {} or above it; create a project with `dovy new <name>`, or pass a .dovy file",
+                path.display()
+            )
+        })?
+        .to_path_buf())
+}
+
+/// Read the manifest and resolve the dependency graph against the lock
+/// file, writing the lock file when it changes. Warnings are printed.
+pub fn graph(root: &Path, opts: &DepOptions) -> Result<dovy_pkg::resolve::Graph, String> {
+    let text = std::fs::read_to_string(root.join("dovy.toml")).map_err(|e| format!("cannot read dovy.toml: {e}"))?;
+    let manifest = dovy_pkg::manifest::parse(&text, root)?;
+    for d in manifest.dependencies.iter().chain(&manifest.dev_dependencies) {
+        if root.join("src").join(&d.key).is_dir() {
+            return Err(format!(
+                "the dependency `{}` has the name of the package src/{}; rename the key in dovy.toml or the directory",
+                d.key, d.key
+            ));
+        }
+    }
+    let lock_path = root.join("dovy.lock");
+    let old = std::fs::read_to_string(&lock_path).ok();
+    let locked = match &old {
+        Some(t) => dovy_pkg::lock::parse(t)?,
+        None => Vec::new(),
+    };
+    let ropts = dovy_pkg::resolve::Options {
+        cache: dovy_pkg::resolve::dovy_home().join("cache"),
+        offline: opts.offline,
+        update: opts.update.clone(),
+        dev: opts.dev,
+    };
+    let g = dovy_pkg::resolve::resolve(root, &manifest, &locked, &ropts)?;
+    for w in &g.warnings {
+        eprintln!("warning: {w}");
+    }
+    // Dev-only resolutions keep the lock's other entries (`dovy test`).
+    let mut lock = g.lock.clone();
+    if !opts.dev {
+        let new = dovy_pkg::lock::write(&lock);
+        let has_deps = !manifest.dependencies.is_empty() || old.is_some();
+        if has_deps && old.as_deref() != Some(new.as_str()) {
+            std::fs::write(&lock_path, new).map_err(|e| format!("cannot write dovy.lock: {e}"))?;
+        }
+    } else {
+        for l in &locked {
+            if !lock.iter().any(|x| x.source == l.source && x.version == l.version) {
+                lock.push(l.clone());
+            }
+        }
+        let new = dovy_pkg::lock::write(&lock);
+        if old.as_deref() != Some(new.as_str()) && !lock.is_empty() {
+            std::fs::write(&lock_path, new).map_err(|e| format!("cannot write dovy.lock: {e}"))?;
+        }
+    }
+    Ok(g)
 }
 
 pub fn exe_name(name: &str, triple: &str) -> String {
@@ -59,7 +145,7 @@ fn absolute(path: &Path) -> PathBuf {
 
 /// Find the project or file to build. `path` may be a `.dovy` file, a
 /// directory inside a project, or nothing (the current directory).
-pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path) -> Result<Unit, String> {
+pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &DepOptions) -> Result<Unit, String> {
     let path = path.map_or_else(|| PathBuf::from("."), Path::to_path_buf);
     if path.extension().is_some_and(|e| e == "dovy") {
         let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
@@ -70,47 +156,60 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path) -> Result
             out_dir: single_file_out.join(".dovy-build"),
             name,
             files: vec![File { display: display(&path), path: absolute(&path), text, package: String::new() }],
+            file_scope: Vec::new(),
+            scopes: Vec::new(),
+            root: None,
         });
     }
-    std::fs::metadata(&path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
-    let start = absolute(&path);
-    let root = start
-        .ancestors()
-        .find(|dir| dir.join("dovy.toml").is_file())
-        .ok_or_else(|| {
-            format!(
-                "no dovy.toml in {} or above it; create a project with `dovy new <name>`, or pass a .dovy file",
-                path.display()
-            )
-        })?
-        .to_path_buf();
-    let manifest =
-        std::fs::read_to_string(root.join("dovy.toml")).map_err(|e| format!("cannot read dovy.toml: {e}"))?;
-    let manifest: toml::Table = manifest.parse().map_err(|e| format!("dovy.toml is not valid TOML: {e}"))?;
-    let name = manifest
-        .get("package")
-        .and_then(|p| p.get("name"))
-        .and_then(|n| n.as_str())
-        .ok_or("dovy.toml has no [package] name")?
-        .to_string();
+    let root = find_root(&path)?;
+    let graph = graph(&root, deps)?;
+    let name = package_name(&graph.packages[0].manifest.name);
 
     let src = root.join("src");
     if !src.join("main.dovy").is_file() {
         return Err(format!("{} has no src/main.dovy; an application starts at `fun main` there", root.display()));
     }
-    let files = sources(&src, false)?;
+    let mut files = Vec::new();
+    let mut file_scope = Vec::new();
+    let mut scopes = Vec::new();
+    for (i, p) in graph.packages.iter().enumerate() {
+        let mut found = sources_in(&p.root.join("src"), &p.name, i == 0 && deps.dev)?;
+        // Integration tests: every file under `tests/`, in the root
+        // package (chapter 19.1).
+        if i == 0 && deps.dev {
+            found.extend(sources_in(&p.root.join("tests"), &p.name, true)?.into_iter().map(|mut f| {
+                f.package = p.name.clone();
+                f
+            }));
+        }
+        file_scope.extend(std::iter::repeat_n(i, found.len()));
+        files.extend(found);
+        let deps = p.deps.iter().map(|(k, d)| (k.clone(), graph.packages[*d].name.clone())).collect();
+        scopes.push(dovy_hir::ProjectScope { prefix: p.name.clone(), deps });
+    }
     let out_dir = root.join("target").join("dev");
-    Ok(Unit { executable: out_dir.join(exe_name(&name, triple)), name, files, out_dir })
+    Ok(Unit {
+        executable: out_dir.join(exe_name(&name, triple)),
+        name,
+        files,
+        out_dir,
+        file_scope,
+        scopes,
+        root: Some(root),
+    })
 }
 
 /// Every `.dovy` file under `src`, with its package: `src/main.dovy`
 /// first, then the root package's other files, then each sub-package in
 /// order of its path. `*_test.dovy` files are included only for tests.
-pub fn sources(src: &Path, tests: bool) -> Result<Vec<File>, String> {
+pub fn sources_in(src: &Path, prefix: &str, tests: bool) -> Result<Vec<File>, String> {
     let mut found: Vec<(String, PathBuf)> = Vec::new();
-    walk(src, "", tests, &mut found)?;
+    if !src.is_dir() {
+        return Ok(Vec::new());
+    }
+    walk(src, prefix, tests, &mut found)?;
     found.sort_by(|(pa, a), (pb, b)| {
-        let main = |p: &str, f: &PathBuf| !(p.is_empty() && f.file_name() == Some("main.dovy".as_ref()));
+        let main = |p: &str, f: &PathBuf| !(p == prefix && f.file_name() == Some("main.dovy".as_ref()));
         (main(pa, a), pa, a).cmp(&(main(pb, b), pb, b))
     });
     let mut files = Vec::new();

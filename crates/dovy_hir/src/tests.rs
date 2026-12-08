@@ -330,3 +330,36 @@ fun main() {
     let errs = errors("fun f<T>(x: T) = x == x\nfun g<T>(): T? = null\nfun main() {\n    let y = g()\n}\n");
     assert_eq!(errs, ["`==` is not defined for `T`", "cannot tell which type `T` is in this call to `g`"]);
 }
+
+fn view_errors(files: &[&str], test_files: &[bool]) -> Vec<String> {
+    let parses: Vec<_> = files.iter().map(|s| dovy_syntax::parse(s)).collect();
+    let packages = vec![""; files.len()];
+    let view = crate::testing::TestView { test_files: test_files.to_vec(), runner: None };
+    let (_, diags) = crate::check_view(&parses, &packages, &[], &[], Some(&view));
+    diags.into_iter().map(|d| d.message).collect()
+}
+
+#[test]
+fn tests_see_every_member_but_keep_typing_rules() {
+    let program = "class Box() {\n    var n = 1\n    let fixed = 2\n    fun secret(): Int = n\n}\nfun main() {}\n";
+    let test = "test \"t\" {\n    let b = Box()\n    b.n = b.secret()\n    assert b.fixed == 2\n}\n";
+    // A test file sees private members of another file.
+    assert!(view_errors(&[program, test], &[false, true]).is_empty());
+    // The same code outside test code does not.
+    let plain = "fun peek(): Int {\n    let b = Box()\n    return b.secret()\n}\n";
+    assert!(!view_errors(&[program, plain], &[false, false]).is_empty());
+    // Typing rules stay: a `let` field cannot be assigned.
+    let assign = "test \"t\" {\n    let b = Box()\n    b.fixed = 3\n}\n";
+    let errs = view_errors(&[program, assign], &[false, true]);
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    // Normal checks skip test blocks.
+    ok("fun main() {}\ntest \"skipped\" {\n    undefined()\n}\n");
+    // Annotations of tests are checked.
+    let errs = view_errors(&["fun main() {}\n@Timeout(\"soon\")\n@Retry\ntest \"t\" {\n}\n"], &[false]);
+    assert_eq!(errs.len(), 2, "{errs:?}");
+}
+
+#[test]
+fn asserts_explain_comparisons() {
+    ok("fun main() {\n    let s = \"a\"\n    assert s == \"a\"\n    assert 1 < 2\n    assert true\n}\n");
+}

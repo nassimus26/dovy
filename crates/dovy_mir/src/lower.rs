@@ -792,7 +792,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let ret = l.mty(ret_ty);
         let path = l.package_path(package, def.span.file);
         let package = path.as_slice();
-        let (name, symbol) = if targs.is_empty() {
+        let (name, symbol) = if let Some(test) = l.hir.test_name(id) {
+            (format!("test \"{test}\""), mangle(package, &def.name))
+        } else if targs.is_empty() {
             (def.name.clone(), mangle(package, &def.name))
         } else {
             let shown: Vec<String> = targs.iter().map(|t| l.show(*t)).collect();

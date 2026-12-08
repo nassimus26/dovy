@@ -18,8 +18,10 @@ mod check;
 mod collect;
 mod effects;
 mod exhaust;
-mod packages;
 pub mod incremental;
+mod init_cycles;
+mod packages;
+pub mod testing;
 pub mod ty;
 
 use dovy_syntax::Parse;
@@ -100,6 +102,16 @@ pub struct Hir {
     /// The package of each file, by its dotted path (`""` for the root and
     /// the prelude), which symbols include (chapter 12.1).
     pub file_packages: Vec<String>,
+    /// In a test view: each `test` block's function, with its name
+    /// (chapter 19.1).
+    pub tests: Vec<(FuncId, String)>,
+}
+
+impl Hir {
+    /// The name of a test block's function: `test "deposit"`.
+    pub fn test_name(&self, f: FuncId) -> Option<&str> {
+        self.tests.iter().find(|(id, _)| *id == f).map(|(_, n)| n.as_str())
+    }
 }
 
 /// The types built from other types, each made once and named by a
@@ -1015,23 +1027,67 @@ pub fn check_package(files: &[Parse]) -> (Hir, Vec<Diagnostic>) {
 /// under `src/` (`orders`, `storage.postgres`, and `""` for the root,
 /// whose `fun main` the program starts at). The prelude follows them.
 pub fn check_project(files: &[Parse], packages: &[&str]) -> (Hir, Vec<Diagnostic>) {
+    check_with_dependencies(files, packages, &[], &[])
+}
+
+/// A project in a build with dependencies (chapter 12.4): its packages'
+/// names start with `prefix` (`""` for the root project, else the name the
+/// graph gives the dependency), and `deps` maps each key it imports a
+/// dependency by to that dependency's prefix.
+#[derive(Debug, Clone, Default)]
+pub struct ProjectScope {
+    pub prefix: String,
+    pub deps: Vec<(String, String)>,
+}
+
+/// Check a project with its dependencies: `packages` gives each file's
+/// full package name, `file_scope` its project in `scopes`. Import paths
+/// are read relative to the file's project.
+pub fn check_with_dependencies(
+    files: &[Parse],
+    packages: &[&str],
+    file_scope: &[usize],
+    scopes: &[ProjectScope],
+) -> (Hir, Vec<Diagnostic>) {
+    check_view(files, packages, file_scope, scopes, None)
+}
+
+/// [`check_with_dependencies`], as the test view when `tests` is given
+/// (chapter 19.2): test blocks are compiled, and test code sees every
+/// declaration of its project. Without it, test blocks are skipped.
+pub fn check_view(
+    files: &[Parse],
+    packages: &[&str],
+    file_scope: &[usize],
+    scopes: &[ProjectScope],
+    tests: Option<&testing::TestView>,
+) -> (Hir, Vec<Diagnostic>) {
     let mut all = files.to_vec();
     all.push(dovy_syntax::parse(PRELUDE));
     let mut pkgs = packages.to_vec();
     pkgs.push("");
-    let (hir, diags, _) = check_parses(&all, &pkgs, TyTable::default(), incremental::Incr::default());
+    let layout = Layout { packages: &pkgs, file_scope, scopes, tests };
+    let (hir, diags, _) = check_parses(&all, &layout, TyTable::default(), incremental::Incr::default());
     (hir, diags)
+}
+
+/// Where each file of a check belongs: its package, and its project.
+pub(crate) struct Layout<'a> {
+    pub packages: &'a [&'a str],
+    pub file_scope: &'a [usize],
+    pub scopes: &'a [ProjectScope],
+    pub tests: Option<&'a testing::TestView>,
 }
 
 /// Check the package's files followed by the prelude, interning types in
 /// `tys`, with `incr` saying which bodies may be reused.
 pub(crate) fn check_parses(
     all: &[Parse],
-    pkgs: &[&str],
+    layout: &Layout<'_>,
     tys: TyTable,
     incr: incremental::Incr,
 ) -> (Hir, Vec<Diagnostic>, incremental::Incr) {
-    let mut cx = collect::collect_with(all, pkgs, tys);
+    let mut cx = collect::collect_with(all, layout, tys);
     cx.incr = incr;
     check::check_bodies(&mut cx);
     let mut diags = std::mem::take(&mut cx.diags);
@@ -1045,6 +1101,9 @@ pub(crate) fn check_parses(
     }
     if diags.is_empty() {
         diags.extend(unreported_error(&cx.hir));
+    }
+    if diags.is_empty() {
+        init_cycles::check(&cx, &mut diags);
     }
     // The proofs about object locks need every body checked (chapter 11.6).
     if diags.is_empty() {

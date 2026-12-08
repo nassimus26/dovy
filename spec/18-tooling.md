@@ -66,6 +66,14 @@ help: handle the missing case
 
 `dovy fmt` has one style and no options. It sorts imports, uses four-space indentation, a 100-column limit and trailing commas in multi-line lists. Formatting never changes meaning, and formatted code formats to itself. Projects do not debate style.
 
+- **Line breaks are the author's.** The formatter keeps every line break, with at most one blank line in a row and none just inside braces. It adds breaks only to bring code under 100 columns: after the `=` of a declaration when the rest then fits, otherwise by putting each element of the longest `()` or `[]` list on its own line. A comment at the end of a line does not count toward the limit.
+- **A list is on one line or one element per line.** Once one element of an argument, parameter, list or map literal starts a line, every element does, the closing bracket gets its own line, and the last element a trailing comma. A list on one line has none.
+- **Indentation** is four spaces per open bracket; a continued line (after `=`, a binary operator, or starting with `.`) gets one more level, and the links of a method chain line up under it.
+- **Spaces** follow one rule per token pair: around binary and assignment operators and `->`, after `,` and `:`, none inside `()` and `[]` or around `.`, `?.`, `..` and type arguments, ` : ` before a parent list (`class Car(...) : Drivable`). Strings are never touched.
+- **Alignment**: the `->` of consecutive one-line `match` arms line up; a comment at the end of a line keeps the author's spacing, so aligned comments stay aligned.
+- **Imports** are sorted by path within each group; a blank line separates groups.
+- **Safety**: the formatter refuses a file with syntax errors, and checks every result: it must parse to the same tokens, apart from trailing commas and the order of imports. `dovy fmt --check` lists the files that are not formatted and fails, for CI.
+
 ## 18.4 Lints
 
 | Level | Meaning | Examples |

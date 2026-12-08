@@ -1,0 +1,363 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The dependency commands (chapter 12.4, *Commands*): `add`, `remove`,
+//! `update`, `outdated`, `tree`, `why`, `fetch`, `vendor` and `cache clean`.
+
+use std::path::Path;
+
+use dovy_pkg::manifest::{Select, Source};
+use dovy_pkg::resolve::Graph;
+use dovy_pkg::version::Version;
+
+use crate::project::{self, DepOptions};
+
+/// How `dovy add` selects what to build.
+#[derive(clap::Args, Debug, Clone, Default)]
+pub struct AddArgs {
+    /// The repository, with an optional version requirement:
+    /// `github.com/acme/orm@0.9`, or `--path ../utils`.
+    pub repo: Option<String>,
+    /// The name the code imports it by; the repository's name by default.
+    #[arg(long)]
+    pub name: Option<String>,
+    #[arg(long, conflicts_with_all = ["rev", "tag"])]
+    pub branch: Option<String>,
+    #[arg(long, conflicts_with = "tag")]
+    pub rev: Option<String>,
+    #[arg(long)]
+    pub tag: Option<String>,
+    /// The package's directory in the repository.
+    #[arg(long)]
+    pub dir: Option<String>,
+    /// A local package instead of a repository.
+    #[arg(long, conflicts_with_all = ["repo", "branch", "rev", "tag", "dir"])]
+    pub path: Option<String>,
+    /// Add it to `[dev-dependencies]`, for tests only.
+    #[arg(long)]
+    pub dev: bool,
+    #[arg(long, value_delimiter = ',')]
+    pub features: Vec<String>,
+}
+
+fn root() -> Result<std::path::PathBuf, String> {
+    project::find_root(Path::new("."))
+}
+
+fn read_doc(root: &Path) -> Result<toml_edit::DocumentMut, String> {
+    let text = std::fs::read_to_string(root.join("dovy.toml")).map_err(|e| format!("cannot read dovy.toml: {e}"))?;
+    text.parse().map_err(|e| format!("dovy.toml is not valid TOML: {e}"))
+}
+
+fn write_doc(root: &Path, doc: &toml_edit::DocumentMut) -> Result<(), String> {
+    std::fs::write(root.join("dovy.toml"), doc.to_string()).map_err(|e| format!("cannot write dovy.toml: {e}"))
+}
+
+/// The default key of a repository: its last path segment, as an
+/// identifier.
+fn default_key(repo: &str) -> String {
+    let last = repo.trim_end_matches('/').rsplit(['/', ':']).next().unwrap_or(repo);
+    let last = last.strip_suffix(".git").unwrap_or(last).to_ascii_lowercase();
+    let key: String = last.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    if key.starts_with(|c: char| c.is_ascii_digit()) { format!("_{key}") } else { key }
+}
+
+/// `dovy add`: write the dependency into the manifest, resolve, and lock.
+pub fn add(args: &AddArgs, offline: bool) -> Result<(), String> {
+    let root = root()?;
+    let mut doc = read_doc(&root)?;
+    let section = if args.dev { "dev-dependencies" } else { "dependencies" };
+    let (key, value): (String, toml_edit::Item) = if let Some(p) = &args.path {
+        let key = args.name.clone().unwrap_or_else(|| default_key(p));
+        let mut t = toml_edit::InlineTable::new();
+        t.insert("path", p.as_str().into());
+        (key, toml_edit::value(t))
+    } else {
+        let repo = args
+            .repo
+            .as_deref()
+            .ok_or("name a repository, such as `dovy add github.com/acme/orm@0.9`, or give --path")?;
+        let (url, req) = match repo.rsplit_once('@') {
+            Some((u, r)) if u.contains('/') => (u, Some(r)),
+            _ => (repo, None),
+        };
+        let key = args.name.clone().unwrap_or_else(|| default_key(url));
+        let fixed = [("branch", &args.branch), ("rev", &args.rev), ("tag", &args.tag)];
+        let pick = fixed.iter().find_map(|(k, v)| v.as_ref().map(|v| (*k, v.clone())));
+        if pick.is_some() && req.is_some() {
+            return Err("give a version requirement or --branch, --rev or --tag, not both".into());
+        }
+        let req = match (req, &pick) {
+            (Some(r), _) => Some(r.to_string()),
+            (None, Some(_)) => None,
+            // None given: the newest version, written into the manifest.
+            (None, None) => {
+                if offline {
+                    return Err("finding the newest version needs the network; give a requirement".into());
+                }
+                let (fetch_url, _) = dovy_pkg::manifest::normalize_url(url)?;
+                let cache = dovy_pkg::resolve::dovy_home().join("cache");
+                let dir = args.dir.clone().unwrap_or_default();
+                let newest = dovy_pkg::git::list_refs(&fetch_url, &cache)?
+                    .iter()
+                    .filter_map(|r| Version::from_tag(r.name.strip_prefix("refs/tags/")?, &dir))
+                    .filter(|v| !v.is_pre())
+                    .max()
+                    .ok_or_else(|| format!("{url} has no version tags; add it with --branch, --rev or --tag"))?;
+                Some(format!("{}.{}", newest.major, newest.minor))
+            }
+        };
+        let simple = args.dir.is_none() && pick.is_none() && args.features.is_empty();
+        if simple {
+            (key, toml_edit::value(format!("{url}@{}", req.unwrap_or_default())))
+        } else {
+            let mut t = toml_edit::InlineTable::new();
+            t.insert("git", url.into());
+            if let Some(r) = req {
+                t.insert("version", r.into());
+            }
+            if let Some((k, v)) = pick {
+                t.insert(k, v.into());
+            }
+            if let Some(d) = &args.dir {
+                t.insert("dir", d.as_str().into());
+            }
+            if !args.features.is_empty() {
+                let mut a = toml_edit::Array::new();
+                for f in &args.features {
+                    a.push(f.as_str());
+                }
+                t.insert("features", a.into());
+            }
+            (key, toml_edit::value(t))
+        }
+    };
+    // The key is checked as the manifest parser checks it.
+    let check: toml::Table = format!("{key} = {}", value.to_string().trim()).parse().map_err(|e| format!("{e}"))?;
+    dovy_pkg::manifest::parse_dep(&key, &check[&key], &root)?;
+    let table = doc
+        .entry(section)
+        .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
+        .as_table_mut()
+        .ok_or_else(|| format!("[{section}] in dovy.toml is not a table"))?;
+    if table.contains_key(&key) {
+        return Err(format!("`{key}` is already a dependency; remove it first, or pick another name with --name"));
+    }
+    table.insert(&key, value);
+    let backup = std::fs::read_to_string(root.join("dovy.toml")).unwrap_or_default();
+    write_doc(&root, &doc)?;
+    match project::graph(&root, &DepOptions { offline, dev: args.dev, ..Default::default() }) {
+        Ok(g) => {
+            let shown = g
+                .packages
+                .iter()
+                .find(|p| p.name == key)
+                .and_then(|p| p.locked.as_ref())
+                .map(|l| l.version.clone().or(l.commit.clone()).unwrap_or_default())
+                .unwrap_or_default();
+            eprintln!("Added {key} {shown}");
+            Ok(())
+        }
+        Err(e) => {
+            // Leave the manifest as it was.
+            let _ = std::fs::write(root.join("dovy.toml"), backup);
+            Err(e)
+        }
+    }
+}
+
+/// `dovy remove <name>`.
+pub fn remove(name: &str, offline: bool) -> Result<(), String> {
+    let root = root()?;
+    let mut doc = read_doc(&root)?;
+    let mut found = false;
+    for section in ["dependencies", "dev-dependencies"] {
+        if let Some(t) = doc.get_mut(section).and_then(|t| t.as_table_mut())
+            && t.remove(name).is_some()
+        {
+            found = true;
+        }
+    }
+    if !found {
+        return Err(format!("`{name}` is not a dependency"));
+    }
+    write_doc(&root, &doc)?;
+    project::graph(&root, &DepOptions { offline, ..Default::default() })?;
+    eprintln!("Removed {name}");
+    Ok(())
+}
+
+/// `dovy update [names]`.
+pub fn update(names: &[String], offline: bool) -> Result<(), String> {
+    let root = root()?;
+    let before = std::fs::read_to_string(root.join("dovy.lock")).ok().map(|t| dovy_pkg::lock::parse(&t)).transpose()?;
+    let g = project::graph(&root, &DepOptions { offline, update: Some(names.to_vec()), dev: false })?;
+    for p in &g.packages[1..] {
+        let Some(l) = &p.locked else { continue };
+        let old = before.as_ref().and_then(|b| b.iter().find(|x| x.source == l.source && x.name == l.name));
+        let now = l.version.clone().or(l.commit.clone()).unwrap_or_default();
+        match old {
+            Some(o) if o.commit != l.commit => {
+                eprintln!("Updated {} {} -> {now}", p.name, o.version.clone().or(o.commit.clone()).unwrap_or_default())
+            }
+            None => eprintln!("Added {} {now}", p.name),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn label(g: &Graph, i: usize) -> String {
+    let p = &g.packages[i];
+    match &p.locked {
+        None => p.manifest.name.clone(),
+        Some(l) => {
+            let what = if let Some(v) = &l.version {
+                format!("v{v}")
+            } else if let Some(b) = &l.branch {
+                format!("branch {b}")
+            } else if let Some(c) = &l.commit {
+                format!("commit {}", &c[..12.min(c.len())])
+            } else {
+                String::new()
+            };
+            let source = l.source.strip_prefix("git+").or(l.source.strip_prefix("path+")).unwrap_or(&l.source);
+            format!("{} {what} ({source})", p.name).replace("  ", " ")
+        }
+    }
+}
+
+/// `dovy tree`.
+pub fn tree(offline: bool) -> Result<(), String> {
+    let g = project::graph(&root()?, &DepOptions { offline, ..Default::default() })?;
+    fn walk(g: &Graph, i: usize, prefix: &str, seen: &mut Vec<usize>, out: &mut String) {
+        let deps = &g.packages[i].deps;
+        for (n, (_, d)) in deps.iter().enumerate() {
+            let last = n + 1 == deps.len();
+            let again = seen.contains(d);
+            out.push_str(&format!(
+                "{prefix}{}{}{}\n",
+                if last { "└── " } else { "├── " },
+                label(g, *d),
+                if again { " (*)" } else { "" }
+            ));
+            if !again {
+                seen.push(*d);
+                let next = format!("{prefix}{}", if last { "    " } else { "│   " });
+                walk(g, *d, &next, seen, out);
+            }
+        }
+    }
+    let mut out = format!("{}\n", label(&g, 0));
+    walk(&g, 0, "", &mut vec![0], &mut out);
+    print!("{out}");
+    Ok(())
+}
+
+/// `dovy why <name>`: every path from the root to the package.
+pub fn why(name: &str, offline: bool) -> Result<(), String> {
+    let g = project::graph(&root()?, &DepOptions { offline, ..Default::default() })?;
+    let target = g
+        .packages
+        .iter()
+        .position(|p| p.name == name)
+        .ok_or_else(|| format!("`{name}` is not in the dependency graph"))?;
+    let mut paths = Vec::new();
+    fn search(g: &Graph, i: usize, target: usize, path: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
+        if i == target {
+            out.push(path.clone());
+            return;
+        }
+        for (_, d) in &g.packages[i].deps {
+            if !path.contains(d) {
+                path.push(*d);
+                search(g, *d, target, path, out);
+                path.pop();
+            }
+        }
+    }
+    search(&g, 0, target, &mut vec![0], &mut paths);
+    for p in paths {
+        let names: Vec<String> = p
+            .iter()
+            .map(|i| if *i == 0 { g.packages[0].manifest.name.clone() } else { g.packages[*i].name.clone() })
+            .collect();
+        println!("{}", names.join(" -> "));
+    }
+    Ok(())
+}
+
+/// `dovy fetch`: everything in the lock file, into the cache.
+pub fn fetch(offline: bool) -> Result<(), String> {
+    let g = project::graph(&root()?, &DepOptions { offline, dev: true, ..Default::default() })?;
+    eprintln!("Fetched {} package{}", g.packages.len() - 1, if g.packages.len() == 2 { "" } else { "s" });
+    Ok(())
+}
+
+/// `dovy vendor`: every dependency's source into `vendor/`.
+pub fn vendor(offline: bool) -> Result<(), String> {
+    let root = root()?;
+    let g = project::graph(&root, &DepOptions { offline, dev: true, ..Default::default() })?;
+    let dirs = dovy_pkg::resolve::vendor(&g, &root)?;
+    eprintln!("Vendored {} package{} into vendor/", dirs.len(), if dirs.len() == 1 { "" } else { "s" });
+    Ok(())
+}
+
+/// `dovy outdated`: for each versioned dependency, the locked version, the
+/// newest its requirements allow, and the newest of all.
+pub fn outdated() -> Result<(), String> {
+    let root = root()?;
+    let g = project::graph(&root, &DepOptions::default())?;
+    let cache = dovy_pkg::resolve::dovy_home().join("cache");
+    println!("{:<16} {:<10} {:<10} {:<10}", "name", "locked", "allowed", "newest");
+    for p in &g.packages[1..] {
+        let Some(l) = &p.locked else { continue };
+        let Some(url) = l.source.strip_prefix("git+") else { continue };
+        let Some(current) = l.version.as_deref() else { continue };
+        let tags: Vec<Version> = dovy_pkg::git::list_refs(url, &cache)?
+            .iter()
+            .filter_map(|r| Version::from_tag(r.name.strip_prefix("refs/tags/")?, &l.dir))
+            .filter(|v| !v.is_pre())
+            .collect();
+        // The requirement of the package that required it first.
+        let req = g.packages.iter().flat_map(|q| q.manifest.dependencies.iter()).find_map(|d| match &d.source {
+            Source::Git(gd) if gd.url == url => match &gd.select {
+                Select::Version(r) => Some(r.clone()),
+                _ => None,
+            },
+            _ => None,
+        });
+        let allowed = tags.iter().filter(|v| req.as_ref().is_none_or(|r| r.matches(v))).max();
+        let newest = tags.iter().max();
+        let show = |v: Option<&Version>| v.map_or("-".to_string(), |v| v.to_string());
+        println!("{:<16} {:<10} {:<10} {:<10}", p.name, current, show(allowed), show(newest));
+    }
+    Ok(())
+}
+
+/// `dovy cache clean`.
+pub fn cache_clean() -> Result<(), String> {
+    let cache = dovy_pkg::resolve::dovy_home().join("cache");
+    if cache.exists() {
+        make_writable(&cache);
+        std::fs::remove_dir_all(&cache).map_err(|e| format!("cannot empty {}: {e}", cache.display()))?;
+    }
+    eprintln!("Emptied {}", cache.display());
+    Ok(())
+}
+
+/// The cache's files are read-only; they must be writable to be removed
+/// on Windows.
+fn make_writable(dir: &Path) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            make_writable(&p);
+        } else if let Ok(m) = std::fs::metadata(&p) {
+            let mut perm = m.permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            perm.set_readonly(false);
+            let _ = std::fs::set_permissions(&p, perm);
+        }
+    }
+}

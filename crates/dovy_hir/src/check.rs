@@ -431,8 +431,10 @@ impl<'a> BodyCk<'a> {
             | Source::Const { file, .. }
             | Source::Ctor { file, .. }
             | Source::Default { file, .. }
+            | Source::Test { file, .. }
             | Source::FieldGetter { file, .. } => *file,
         };
+        let outer_test = std::mem::replace(&mut cx.in_test_body, matches!(source, Source::Test { .. }));
         let mut ck = BodyCk {
             cx,
             file,
@@ -479,6 +481,7 @@ impl<'a> BodyCk<'a> {
                 }
             }
             Source::Ctor { node, .. } => ck.ctor_body(&node),
+            Source::Test { node, .. } => ck.test_body(&node),
             Source::FieldGetter { adt, index, .. } => {
                 let s = ck.self_local.unwrap();
                 let range = ck.cx.hir.funcs[func.0 as usize].span.range;
@@ -501,7 +504,66 @@ impl<'a> BodyCk<'a> {
                 );
             }
         }
+        ck.cx.in_test_body = outer_test;
         ck.body
+    }
+
+    /// `assert cond` without a message fails with the condition's source
+    /// and, for a comparison of numbers, strings, characters or booleans,
+    /// the value of each side, each evaluated once (chapter 19.3).
+    fn explained_assert(&mut self, cond: ExprId, text: &str, range: TextRange) -> ExprId {
+        let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let shown = |ck: &Self, e: ExprId| {
+            matches!(ck.strip(ck.ty(e)), Ty::Str | Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char)
+        };
+        if let ExprKind::Binary(op, l, r) = self.kind(cond).clone()
+            && op.is_comparison()
+            && shown(self, l)
+            && shown(self, r)
+        {
+            let (lt, rt) = (self.ty(l), self.ty(r));
+            let (tl, tr) = (self.temp(lt), self.temp(rt));
+            let (lr, rr) = (self.range(l), self.range(r));
+            let read_l = self.alloc(ExprKind::Local(tl), lt, lr);
+            let read_r = self.alloc(ExprKind::Local(tr), rt, rr);
+            let test = self.alloc(ExprKind::Binary(op, read_l, read_r), Ty::Bool, self.range(cond));
+            let show_l = self.alloc(ExprKind::Local(tl), lt, lr);
+            let show_r = self.alloc(ExprKind::Local(tr), rt, rr);
+            let quote = |t: Ty| if matches!(t, Ty::Str) { "\"" } else { "" };
+            let (ql, qr) = (quote(self.strip(lt)), quote(self.strip(rt)));
+            let message = self.alloc(
+                ExprKind::Interp(vec![
+                    InterpPart::Text(format!("assertion failed: {text}\n  left:  {ql}")),
+                    InterpPart::Expr(show_l),
+                    InterpPart::Text(format!("{ql}\n  right: {qr}")),
+                    InterpPart::Expr(show_r),
+                    InterpPart::Text(qr.to_string()),
+                ]),
+                Ty::Str,
+                range,
+            );
+            let check = self.alloc(ExprKind::Builtin(Builtin::Assert, vec![test, message]), Ty::Unit, range);
+            let stmts =
+                vec![Stmt::Let { local: tl, init: Some(l) }, Stmt::Let { local: tr, init: Some(r) }, Stmt::Expr(check)];
+            return self.alloc(ExprKind::Block { stmts, tail: None }, Ty::Unit, range);
+        }
+        let message = self.alloc(ExprKind::Lit(Lit::Str(format!("assertion failed: {text}"))), Ty::Str, range);
+        self.alloc(ExprKind::Builtin(Builtin::Assert, vec![cond, message]), Ty::Unit, range)
+    }
+
+    /// A test's block, then `Ok(Unit)`: an `Err` that `?` returns fails
+    /// the test (chapter 19.4).
+    fn test_body(&mut self, decl: &SyntaxNode) {
+        let Some(block) = child(decl, BLOCK) else { return };
+        let ret = self.ret.unwrap_or(Ty::Error);
+        let range = block.text_range();
+        let end = TextRange::empty(range.end());
+        let body = self.block(&block, Expect::Discard);
+        let Some(result) = self.cx.hir.result else { return };
+        let unit = self.alloc(ExprKind::Lit(Lit::Unit), Ty::Unit, end);
+        let ok = self.alloc(ExprKind::Variant { adt: result, variant: 0, fields: vec![(0, unit)] }, ret, end);
+        let root = self.alloc(ExprKind::Block { stmts: vec![Stmt::Expr(body)], tail: Some(ok) }, ret, range);
+        self.body.root = Some(root);
     }
 
     // ------------------------------------------------------------ helpers
@@ -1368,12 +1430,18 @@ impl<'a> BodyCk<'a> {
             ASSERT_STMT => {
                 let mut parts = node.children();
                 let cond = parts.next()?;
+                let text = cond.text().to_string();
                 let cond = self.expr(&cond, Expect::Ty(Ty::Bool));
-                let mut args = vec![cond];
                 if let Some(m) = parts.next() {
-                    args.push(self.expr(&m, Expect::Ty(Ty::Str)));
+                    let m = self.expr(&m, Expect::Ty(Ty::Str));
+                    let args = vec![cond, m];
+                    return Some(Stmt::Expr(self.alloc(
+                        ExprKind::Builtin(Builtin::Assert, args),
+                        Ty::Unit,
+                        node.text_range(),
+                    )));
                 }
-                Some(Stmt::Expr(self.alloc(ExprKind::Builtin(Builtin::Assert, args), Ty::Unit, node.text_range())))
+                Some(Stmt::Expr(self.explained_assert(cond, &text, node.text_range())))
             }
             FUN_DECL => {
                 self.not_yet(node.text_range(), "a local function");
@@ -1579,7 +1647,7 @@ impl<'a> BodyCk<'a> {
                 let Some((adt, _)) = self.cx.hir.adt_of(self.ty(base)) else { return Ok(()) };
                 let def = &self.cx.hir.adts[adt.0 as usize];
                 let field = &def.fields[index];
-                let inside = self.self_adt == Some(adt);
+                let inside = self.self_adt == Some(adt) || self.tests_see(adt);
                 if !inside && self.cx.member_vis[adt.0 as usize].get(&field.name) == Some(&Vis::PubRead) {
                     return Err((
                         format!("`{}` is `pub(read)`, so only `{}` can assign it", field.name, def.name),
@@ -2169,7 +2237,14 @@ impl<'a> BodyCk<'a> {
 
     /// A top-level declaration used as a value; `qualified` when it was
     /// named through its package, which reported it if it is missing.
-    fn item_value(&mut self, found: Option<Item>, name: &str, range: TextRange, expect: Expect, qualified: bool) -> ExprId {
+    fn item_value(
+        &mut self,
+        found: Option<Item>,
+        name: &str,
+        range: TextRange,
+        expect: Expect,
+        qualified: bool,
+    ) -> ExprId {
         let name = name.to_string();
         match found {
             Some(Item::Variant(adt, v)) => self.variant_value(adt, v, range, expect),
@@ -2814,7 +2889,7 @@ impl<'a> BodyCk<'a> {
         if matches!(vt, Ty::Error | Ty::Never) {
             return self.error_expr(range);
         }
-        let in_fun = matches!(self.cx.sources[self.func.0 as usize], Source::Fun { .. });
+        let in_fun = matches!(self.cx.sources[self.func.0 as usize], Source::Fun { .. } | Source::Test { .. });
         let ret = match self.ret {
             Some(r) if in_fun => r,
             _ if !in_fun => {
@@ -3084,7 +3159,7 @@ impl<'a> BodyCk<'a> {
                 self.error_expr(range)
             }
             Some(Item::Adt(id)) => {
-                if self.cx.read_only.contains(&id) && self.self_adt != Some(id) {
+                if self.cx.read_only.contains(&id) && self.self_adt != Some(id) && !self.tests_see(id) {
                     self.error_help(
                         name_range,
                         format!("`{name}` is `pub(read)`, so only `{name}` itself can make one"),
@@ -3325,7 +3400,9 @@ impl<'a> BodyCk<'a> {
             return None;
         }
         let name = base.text().to_string();
-        if self.lookup_local(&name).is_some() || self.member(&name).is_some() || self.cx.lookup(self.file, &name).is_some()
+        if self.lookup_local(&name).is_some()
+            || self.member(&name).is_some()
+            || self.cx.lookup(self.file, &name).is_some()
         {
             return None;
         }
@@ -3392,8 +3469,13 @@ impl<'a> BodyCk<'a> {
 
     /// Report a member used outside its type when its visibility keeps it
     /// inside.
+    /// Test code sees every member of its project's types (chapter 19.2).
+    fn tests_see(&self, adt: AdtId) -> bool {
+        self.cx.test_access(self.file) && self.cx.pkgs.same_project(self.file, self.cx.adt_pkg[adt.0 as usize])
+    }
+
     fn check_vis(&mut self, adt: AdtId, name: &str, range: TextRange) {
-        if self.self_adt == Some(adt) {
+        if self.self_adt == Some(adt) || self.tests_see(adt) {
             return;
         }
         let Some(v) = self.cx.member_vis[adt.0 as usize].get(name).copied() else { return };
@@ -4006,10 +4088,7 @@ impl<'a> BodyCk<'a> {
         let Some(list) = self.cx.extensions.get(name).cloned() else { return Vec::new() };
         let file = self.file;
         let visible: Vec<_> = list.iter().filter(|e| self.cx.extension_visible(e, name, file)).collect();
-        visible
-            .into_iter()
-            .filter_map(|e| self.extension_receiver(e.func, actual).map(|t| (e.func, t)))
-            .collect()
+        visible.into_iter().filter_map(|e| self.extension_receiver(e.func, actual).map(|t| (e.func, t))).collect()
     }
 
     /// The extension `recv.name` calls, when `recv`'s type has no member of

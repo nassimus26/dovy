@@ -46,7 +46,11 @@ pub import orders.Order                   // import and re-export
 - An unused import is a warning. The formatter sorts imports.
 - The standard prelude is imported everywhere: primitives, `String`, `List`, `Map`, `Set`, `Result`, `Error`, `print`, `require`, `fail` and the core traits.
 
-**Dependencies between packages may not form a cycle.** Files inside one package may refer to each other freely.
+**Packages of one project may import each other in a cycle.** Files inside one package refer to each other freely, and so do the packages of one project: `orders` may import `billing` while `billing` imports `orders`. Splitting a project into packages is a matter of organization, never a fight with the compiler.
+
+- **How it compiles.** The compiler finds each strongly connected group of packages, the packages that import each other directly or through others, and checks each group as one unit, after the groups it imports. The incremental query graph ([21.3](21-implementation.md)) tracks each function body on its own, so a cycle costs nothing when one file changes: only the bodies that read what changed are checked again.
+- **Libraries may not form a cycle.** Between the projects of a dependency graph (12.4), cycles stay forbidden: `a` depending on `b` while `b` depends on `a` is an error that shows the chain, `a → b → a`. Versions, the lock file and `dovy release` need an order in which each library comes after what it depends on. Two libraries that need each other belong in one project, or share a third library.
+- **Initialization cycles are compile errors.** A top-level value (`const`, `lazy let`) whose initializer needs that same value, directly, through other top-level values, or through the functions their initializers call, is reported with its chain: `` `limit` needs its own value to be computed: `limit` reads `cap`, which reads `limit` ``. The check follows every call the compiler can see statically, across packages; a call through a trait object or a function value is not followed, and such a cycle fails at run time with the chain of values being initialized instead of overflowing the stack.
 
 ## 12.3 The manifest
 

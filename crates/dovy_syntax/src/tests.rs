@@ -275,3 +275,117 @@ fn elide(block: &str) -> String {
         .map(|l| l + "\n")
         .collect()
 }
+
+/// The formatter on every Dovy file of the repository: it succeeds, keeps
+/// the tokens (checked inside `format`), and formats its own output to
+/// itself.
+#[test]
+fn formatter_is_stable_on_the_repository() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = vec![root.join("crates/dovy_hir/src/prelude.dovy")];
+    for dir in ["tests/conformance/run", "tests/conformance/errors"] {
+        for e in std::fs::read_dir(root.join(dir)).unwrap() {
+            let p = e.unwrap().path();
+            if p.extension().is_some_and(|x| x == "dovy") {
+                files.push(p);
+            }
+        }
+    }
+    files.sort();
+    let mut problems = Vec::new();
+    let mut changed = Vec::new();
+    for f in &files {
+        let text = std::fs::read_to_string(f).unwrap();
+        if !parse(&text).errors().is_empty() {
+            continue;
+        }
+        match crate::format::format(&text) {
+            Err(e) => problems.push(format!("{}: {e}", f.display())),
+            Ok(once) => {
+                if once != text {
+                    changed.push(f.display().to_string());
+                    std::fs::write(std::env::temp_dir().join("dovy-fmt").join(f.file_name().unwrap()), &once).ok();
+                }
+                match crate::format::format(&once) {
+                    Ok(twice) if twice == once => {}
+                    Ok(_) => problems.push(format!("{}: not idempotent", f.display())),
+                    Err(e) => problems.push(format!("{}: second pass: {e}", f.display())),
+                }
+            }
+        }
+    }
+    // Every example of the specification, as a snippet.
+    let mut examples = 0;
+    for entry in std::fs::read_dir(root.join("spec")).unwrap() {
+        let path = entry.unwrap().path();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut block: Option<String> = None;
+        for line in text.lines() {
+            match &mut block {
+                None if matches!(line.trim_start(), "```dovy" | "```kotlin dovy") => block = Some(String::new()),
+                Some(b) if line.trim_start() == "```" => {
+                    let code = elide(b);
+                    block = None;
+                    if !parse_snippet(&code).errors().is_empty() {
+                        continue;
+                    }
+                    examples += 1;
+                    match crate::format::format_snippet(&code) {
+                        Err(e) => problems.push(format!("{}: {e}\n{code}", path.display())),
+                        Ok(once) => match crate::format::format_snippet(&once) {
+                            Ok(twice) if twice == once => {}
+                            Ok(twice) => {
+                                problems.push(format!("{}: not idempotent:\n{once}\n---\n{twice}", path.display()))
+                            }
+                            Err(e) => problems.push(format!("{}: second pass: {e}\n{once}", path.display())),
+                        },
+                    }
+                }
+                Some(b) => {
+                    b.push_str(line);
+                    b.push('\n');
+                }
+                None => {}
+            }
+        }
+    }
+    assert!(examples > 100, "{examples}");
+    eprintln!("changed by the formatter: {changed:#?}");
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
+#[test]
+fn formatter_style() {
+    let f = |s: &str| crate::format::format(s).unwrap();
+    // Spaces, indentation, imports, trailing commas.
+    assert_eq!(
+        f(
+            "import zeta.Z\nimport alpha.{ B }\nfun main( ){\nlet  x=1+2*3\n  print( x )\nlet l = [1,2,3,]\nlet m = foo(a,\nb)\n}\n"
+        ),
+        "import alpha.{B}\nimport zeta.Z\nfun main() {\n    let x = 1 + 2 * 3\n    print(x)\n    let l = [1, 2, 3]\n    let m = foo(\n        a,\n        b,\n    )\n}\n"
+    );
+    // Generics, nullable types, `?`, ranges, parents, prefix operators.
+    assert_eq!(
+        f("class A<T> (x : List< T >?) : B {\n    fun f(): Int? = g( - x ) ?. h ?? 0\n}\n"),
+        "class A<T>(x: List<T>?) : B {\n    fun f(): Int? = g(-x)?.h ?? 0\n}\n"
+    );
+    // Match arms line up; a blank line starts a new group.
+    assert_eq!(
+        f("fun f(n: Int) = match n {\n    0 -> \"zero\"\n    10 | 20 -> \"ten\"\n\n    else -> \"x\"\n}\n"),
+        "fun f(n: Int) = match n {\n    0       -> \"zero\"\n    10 | 20 -> \"ten\"\n\n    else -> \"x\"\n}\n"
+    );
+    // A long line breaks after `=`, then at its longest list.
+    let long = format!("fun f() = g({})\n", (0..30).map(|i| format!("a{i}")).collect::<Vec<_>>().join(", "));
+    let out = f(&long);
+    assert!(out.lines().all(|l| l.chars().count() <= 100), "{out}");
+    assert!(out.contains("    a29,\n"), "{out}");
+    // Strings, comments and continued lines are kept.
+    assert_eq!(
+        f("fun f() {\n    let s = \"a  ${ x }\"   // note\n    let t = a\n    + b\n}\n"),
+        "fun f() {\n    let s = \"a  ${ x }\"   // note\n    let t = a\n        + b\n}\n"
+    );
+    // `>` `>` and `- -x` keep their meaning.
+    assert_eq!(f("fun f(a: List<List<Int>>) = 1 - -2\n"), "fun f(a: List<List<Int>>) = 1 - -2\n");
+    // Syntax errors are reported, not formatted.
+    assert!(crate::format::format("fun (\n").is_err());
+}
