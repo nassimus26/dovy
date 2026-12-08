@@ -50,7 +50,7 @@ The targets apply on every tier-1 native target. On WebAssembly the scalar, nume
 - **Post-link layout.** `--layout-opt` reorders functions and blocks of the final binary using the profile.
 - **CPU selection.** `--cpu native`, named baselines such as `x86-64-v3` and `armv9`, and `@MultiVersion` for functions that choose their instruction set at startup.
 
-**Status:** release builds compile with LLVM at full optimization within each program, with stack traces identical to dev builds ([21.8](21-implementation.md#the-backend-interface)). Whole-program optimization across bound C libraries, PGO, post-link layout and CPU selection come later in Phase 2, step 1.
+**Status:** release builds compile with LLVM at full optimization within each program, with stack traces identical to dev builds ([21.8](21-implementation.md#the-backend-interface)). `--explain` is described in 27.4. PGO works with recordings: `--pgo record` builds a program that writes a profile each time it runs (into `target/pgo` in a project, `<name>.pgo` beside a single file), and `--pgo <path>` (that directory, a `.profraw` or a `.profdata`) merges the recording with `llvm-profdata` and optimizes with it. A function changed since the recording is optimized without its profile, with a warning. `--pgo auto` waits for `dovy bench`, and recordings from `dovy profile` and the flight recorder for those tools. Whole-program optimization across bound C libraries, post-link layout and CPU selection come later in Phase 2, step 1.
 
 ## 27.4 Checks that cost nothing in hot loops
 
@@ -63,6 +63,8 @@ Safety is not traded for speed. The compiler removes the cost instead, and repor
 - **Cycle collection** runs per fiber, off the hot path, and never over value types.
 
 `dovy build --release --explain` writes a report, per function, of every check and reference-count operation that remains inside a loop, every loop that was not vectorized with the reason, and every allocation in a loop. The lint `perf-hot-loop` turns each of these into a warning in functions marked `@Hot` or listed by the profile.
+
+**Status:** `--explain` writes `<name>.explain.txt` beside the executable, by file and line with the source's function names: each call inlined or not inlined (with the reason and the cost against the limit), and each loop or block vectorized, unrolled or not (with the vectorizer's reason). It reads LLVM's optimization record, so a dev build reports on its `@Optimize` functions, and a dev build with none says how to get a report. Checks, reference-count operations and allocations left in loops, and the `perf-hot-loop` lint, come later in Phase 2, step 1.
 
 ## 27.5 SIMD: portable vectors, first class from the first release
 

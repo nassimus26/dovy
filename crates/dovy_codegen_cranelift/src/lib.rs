@@ -38,6 +38,7 @@ use dovy_mir::{
 
 mod codeview;
 use dovy_codegen::cabi;
+mod cache;
 mod debug;
 mod trace;
 pub use target_lexicon::Triple;
@@ -339,6 +340,38 @@ pub fn compile(program: &Program, isa: OwnedTargetIsa, module_name: &str) -> Res
     compile_with(program, isa, &dovy_codegen::Options::new(module_name))
 }
 
+/// Compile the function in `ctx` and define it as `id`: from the cache
+/// when it holds the same function (`object(instance)`, chapter 21.3).
+fn define(
+    module: &mut ObjectModule,
+    id: ClFuncId,
+    ctx: &mut cranelift_codegen::Context,
+    cache: Option<&mut cache::DiskCache>,
+) -> Result<(), String> {
+    let isa = module.isa().to_owned();
+    let mut plane = cranelift_codegen::control::ControlPlane::default();
+    match cache {
+        Some(store) => {
+            let (_, hit) = ctx.compile_with_cache(&*isa, store, &mut plane).map_err(|e| format!("{:?}", e.inner))?;
+            if hit {
+                store.hits += 1;
+            } else {
+                store.misses += 1;
+            }
+        }
+        None => {
+            ctx.compile(&*isa, &mut plane).map_err(|e| format!("{:?}", e.inner))?;
+        }
+    }
+    let code = ctx.compiled_code().expect("the function was just compiled");
+    let alignment = u64::from(code.buffer.min_alignment);
+    let relocs: Vec<cranelift_module::ModuleReloc> =
+        code.buffer.relocs().iter().map(|r| cranelift_module::ModuleReloc::from_mach_reloc(r, &ctx.func, id)).collect();
+    let bytes = code.buffer.data().to_vec();
+    module.define_function_bytes(id, alignment, &bytes, &relocs).map_err(|e| format!("{e:?}"))?;
+    Ok(())
+}
+
 /// Compile a program, or the part of it `options` asks for in a mixed
 /// build, to the bytes of a relocatable object file.
 pub fn compile_with(program: &Program, isa: OwnedTargetIsa, options: &dovy_codegen::Options) -> Result<Vec<u8>, Error> {
@@ -422,6 +455,7 @@ pub fn compile_with(program: &Program, isa: OwnedTargetIsa, options: &dovy_codeg
     let mut ctx = cx.module.make_context();
     let mut fctx = FunctionBuilderContext::new();
     let mut compiled = Vec::with_capacity(program.functions.len());
+    let mut cache = options.cache.as_deref().and_then(cache::DiskCache::open);
     for (index, func) in program.functions.iter().enumerate() {
         if !options.holds(index) {
             compiled.push(None);
@@ -433,11 +467,16 @@ pub fn compile_with(program: &Program, isa: OwnedTargetIsa, options: &dovy_codeg
             let b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
             FnGen::run(&mut cx, program, func, index as u32, b)?
         };
-        cx.module
-            .define_function(cx.funcs[index], &mut ctx)
-            .map_err(|e| Error(format!("compiling `{}`: {e:?}", func.name)))?;
+        define(&mut cx.module, cx.funcs[index], &mut ctx, cache.as_mut())
+            .map_err(|e| Error(format!("compiling `{}`: {e}", func.name)))?;
         compiled.push(Some(debug::Compiled::new(&ctx, cx.module.isa(), func, &locs)));
         cx.module.clear_context(&mut ctx);
+    }
+    if let (Some(c), Some(root)) = (&cache, &options.cache) {
+        if std::env::var_os("DOVY_CACHE_STATS").is_some() {
+            eprintln!("cache: {} reused, {} compiled", c.hits, c.misses);
+        }
+        cache::prune(root, cache::LIMIT_BYTES);
     }
     // Data is defined after the code, so that the code section comes first
     // in the object file and starts at address 0: Mach-O debuggers read

@@ -54,11 +54,40 @@ pub struct Options {
     /// For a mixed build, the part of the program this object holds; the
     /// whole program when `None`.
     pub part: Option<Part>,
+    /// Where to write the `--explain` report (chapter 27.3): what the
+    /// optimizer did, by source line. Only the LLVM backend writes one.
+    pub explain: Option<std::path::PathBuf>,
+    /// Profile-guided optimization (chapter 27.3); only the LLVM backend
+    /// uses it.
+    pub profile: Profile,
+    /// Where a backend may keep compiled functions between builds
+    /// (`object(instance)`, chapter 21.3); nothing is kept when `None`.
+    pub cache: Option<std::path::PathBuf>,
+}
+
+/// What a release build does with execution profiles.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Profile {
+    #[default]
+    None,
+    /// Instrument the code: the program writes its profile into this
+    /// directory when it exits.
+    Record(std::path::PathBuf),
+    /// Optimize with this merged profile (`.profdata`).
+    Use(std::path::PathBuf),
 }
 
 impl Options {
     pub fn new(module_name: &str) -> Options {
-        Options { target: None, module_name: module_name.to_string(), opt: OptLevel::Dev, part: None }
+        Options {
+            target: None,
+            module_name: module_name.to_string(),
+            opt: OptLevel::Dev,
+            part: None,
+            explain: None,
+            profile: Profile::None,
+            cache: None,
+        }
     }
 
     /// Whether this object holds the code of function `f`.

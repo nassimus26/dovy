@@ -909,9 +909,11 @@ impl Lower<'_> {
             let place = block.field(off, mty);
             match (slot, trace) {
                 (Slot::Cell, false) => b.call(RuntimeFn::Release, vec![Operand::Copy(place)]),
-                (Slot::Cell, true) => {
-                    b.push(Stmt::Call { dest: None, callee: Callee::IndirectC(visit), args: vec![Operand::Copy(place)] })
-                }
+                (Slot::Cell, true) => b.push(Stmt::Call {
+                    dest: None,
+                    callee: Callee::IndirectC(visit),
+                    args: vec![Operand::Copy(place)],
+                }),
                 (Slot::Val(t), false) => self.rc(&mut b, at(place), *t, true),
                 (Slot::Val(t), true) => self.visit(&mut b, at(place), *t, visit),
             }

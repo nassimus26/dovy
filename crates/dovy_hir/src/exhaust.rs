@@ -246,7 +246,13 @@ fn search(hir: &mut Hir, rows: Vec<Vec<P>>, tys: &[Ty]) -> Option<Vec<W>> {
         for piece in pieces(&rows, None, &dom) {
             if let Some(w) = search(hir, covering(&rows, piece), rest_tys) {
                 // The number nearest zero reads best.
-                let n = if piece.0 <= 0 && 0 <= piece.1 { 0 } else if piece.1 < 0 { piece.1 } else { piece.0 };
+                let n = if piece.0 <= 0 && 0 <= piece.1 {
+                    0
+                } else if piece.1 < 0 {
+                    piece.1
+                } else {
+                    piece.0
+                };
                 return Some(prepend(W::Num(n), w));
             }
         }

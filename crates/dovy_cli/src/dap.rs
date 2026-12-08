@@ -162,7 +162,14 @@ fn prepare_launch(message: &mut Value) -> Result<(), String> {
 }
 
 fn build_for_debugging(path: Option<&Path>) -> Result<PathBuf, String> {
-    let args = crate::BuildArgs { path: path.map(Path::to_path_buf), release: false, target: None, output: None };
+    let args = crate::BuildArgs {
+        path: path.map(Path::to_path_buf),
+        release: false,
+        target: None,
+        output: None,
+        explain: false,
+        pgo: None,
+    };
     crate::build(&args, true).map(|outputs| outputs[0].clone()).map_err(|f| match f {
         crate::Failure::Reported => "the program does not compile; see the errors in the output".to_string(),
         crate::Failure::Message(m) => m,
