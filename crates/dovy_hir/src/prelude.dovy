@@ -1165,6 +1165,10 @@ pub annotation Inline on Function
 pub annotation NoInline on Function
 pub annotation Cold on Function
 
+// Warn about every check, count and allocation the optimizer leaves in
+// its loops: the lint `perf-hot-loop` (chapter 27.4).
+pub annotation Hot on Function
+
 // Compile with the release backend even in dev builds (chapter 21.8).
 pub annotation Optimize on Function
 

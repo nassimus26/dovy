@@ -501,6 +501,9 @@ pub struct Function {
     /// `@Inline`, `@NoInline` and `@Cold` (chapter 13.4): what the release
     /// backend tells its inliner. The reference backends ignore it.
     pub inline: Inline,
+    /// `@Hot`: what the optimizer leaves in its loops is a `perf-hot-loop`
+    /// warning (chapter 27.4).
+    pub hot: bool,
 }
 
 /// An inlining hint for the release backend.

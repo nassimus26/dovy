@@ -37,15 +37,15 @@ Dovy becomes the host program; models stay in PyTorch through `import py` ([14.6
 - The interpreter lock is taken only around calls into Python, on a dedicated thread ([15.3](../../spec/15-interop.md#the-interpreter-lock)); with free-threaded Python, calls run in parallel.
 - **Expected gain:** all of the data-loading cost and most of the per-step host overhead. It needs Python interop (Phase 2, step 8), so this stage is the earliest useful one.
 
-### Stage 2. Native inference and kernels (after Phase 4)
+### Stage 2. Native inference and kernels (after Phase 5)
 
-- `dovy migrate` from Python (Phase 4) translates genta's non-model code that Stage 1 did not rewrite by hand.
+- `dovy migrate` from Python (Phase 5) translates genta's non-model code that Stage 1 did not rewrite by hand.
 - Models are rewritten with native `Tensor` and loaded from PyTorch checkpoints converted to safetensors. **Inference runs natively**, fused by the MLIR backend, with vendor libraries for matrix products and attention ([27.6](../../spec/27-performance.md#276-tensors)).
 - genta's custom CUDA or Triton kernels, if it has any, become `@Kernel` functions ([27.7](../../spec/27-performance.md#277-gpu-programming)), which run on CUDA, Metal, Vulkan and later ROCm and WebGPU from one source.
 - Training still calls PyTorch for gradients; native tensors and PyTorch tensors share memory through DLPack on the GPU, so mixing them costs no copies.
 - **Expected gain:** inference latency and throughput, deployment as one binary with no Python, and the custom kernels on every GPU vendor.
 
-### Stage 3. Native training (after Phase 5)
+### Stage 3. Native training (after Phase 6)
 
 - Losses and models are `@Differentiable` ([27.8](../../spec/27-performance.md#278-automatic-differentiation)); the `ml` package supplies layers, optimizers, mixed precision and data parallelism.
 - Distributed training over a `Mesh` with data, tensor and pipeline parallelism ([29.10](../../spec/29-distributed-execution.md#tensors-and-training-on-many-machines)), and checkpoints that restart on a different number of nodes.

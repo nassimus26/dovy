@@ -33,7 +33,6 @@ const LATER: &[&str] = &[
     "Derivative",
     "Checkpoint",
     "Kernel",
-    "Hot",
 ];
 
 /// A declaration with annotations, read once every name is known.

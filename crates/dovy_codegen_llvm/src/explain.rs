@@ -14,6 +14,8 @@ use std::fmt::Write as _;
 
 use dovy_mir::Program;
 
+use crate::residue::{Kind, Residue};
+
 /// One remark of the record.
 #[derive(Default, Debug)]
 struct Remark {
@@ -156,7 +158,7 @@ fn parse(record: &str) -> Vec<Remark> {
 }
 
 /// The report for `record`, an LLVM optimization record of `program`.
-pub(crate) fn report(program: &Program, record: &str, module: &str) -> String {
+pub(crate) fn report(program: &Program, record: &str, residues: &[Residue], module: &str) -> String {
     let names: HashMap<&str, &str> = program.functions.iter().map(|f| (f.symbol.as_str(), f.name.as_str())).collect();
     let name_of = |s: &str| -> String {
         let s = s.strip_prefix('_').filter(|t| names.contains_key(t)).unwrap_or(s);
@@ -248,14 +250,35 @@ pub(crate) fn report(program: &Program, record: &str, module: &str) -> String {
             entry.1.push(message);
         }
     }
+    // What is left in loops (chapter 27.4), each once per line.
+    let mut left = [0usize; 3];
+    for r in residues {
+        let Some(file) = display.get(r.file.as_str()).copied() else { continue };
+        let mut m = format!("left in a loop: {}", r.what);
+        if let Some(via) = &r.via {
+            m += &format!(" (in `{via}`)");
+        }
+        let entry = by_line.entry((file.to_string(), r.line)).or_insert_with(|| (name_of(&r.function), Vec::new()));
+        if !entry.1.contains(&m) {
+            entry.1.push(m);
+            left[r.kind as usize] += 1;
+        }
+    }
     let mut out = String::new();
     let _ = writeln!(out, "What the optimizer did to `{module}`, by source line (chapter 27.3).");
     let plural = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     let _ = writeln!(
         out,
-        "{} inlined, {} vectorized.\n",
+        "{} inlined, {} vectorized.",
         plural(inlined, "call", "calls"),
         plural(vectorized, "loop or block", "loops or blocks")
+    );
+    let _ = writeln!(
+        out,
+        "Left in loops: {}, {}, {}.\n",
+        plural(left[Kind::Check as usize], "check", "checks"),
+        plural(left[Kind::Count as usize], "reference-count operation", "reference-count operations"),
+        plural(left[Kind::Alloc as usize], "allocation", "allocations")
     );
     for ((file, line), (function, messages)) in &by_line {
         let _ = writeln!(out, "{file}:{line}  in {function}");
@@ -264,6 +287,33 @@ pub(crate) fn report(program: &Program, record: &str, module: &str) -> String {
         }
     }
     out
+}
+
+/// The lint `perf-hot-loop` (chapter 27.4): each check, count and
+/// allocation left in a loop of a `@Hot` function, or of a loop the profile
+/// says is hot, is a warning, once per line and kind.
+pub(crate) fn hot_loop_warnings(program: &Program, residues: &[Residue]) {
+    let by_symbol: HashMap<&str, &dovy_mir::Function> =
+        program.functions.iter().map(|f| (f.symbol.as_str(), f)).collect();
+    let display: HashMap<&str, &str> = program.files.iter().map(|f| (f.path.as_str(), f.display.as_str())).collect();
+    let mut seen = std::collections::HashSet::new();
+    for r in residues {
+        let hot = r.chain.iter().filter_map(|s| by_symbol.get(s.as_str())).find(|f| f.hot);
+        let why = match hot {
+            Some(f) => format!("`{}` is `@Hot`", f.name),
+            None if r.hot_in_profile => "the profile says this loop is hot".to_string(),
+            None => continue,
+        };
+        let file = display.get(r.file.as_str()).copied().unwrap_or(r.file.as_str());
+        if !seen.insert((file.to_string(), r.line, r.what.clone())) {
+            continue;
+        }
+        let via = r.via.as_ref().map(|v| format!(" (in `{v}`)")).unwrap_or_default();
+        eprintln!(
+            "warning: {}{via} left in a loop, and {why} [perf-hot-loop]\n  --> {file}:{}\n   = help: `--explain` lists what the optimizer left in every loop\n",
+            r.what, r.line
+        );
+    }
 }
 
 #[cfg(test)]

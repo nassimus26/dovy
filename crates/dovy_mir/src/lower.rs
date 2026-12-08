@@ -1111,6 +1111,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             by_ref: Default::default(),
             optimize: l.hir.has_builtin(hir::Annotated::Func(id), "Optimize"),
             inline: l.inline_hint(id),
+            hot: l.hir.has_builtin(hir::Annotated::Func(id), "Hot"),
         };
         let mut f = FnLower {
             l,

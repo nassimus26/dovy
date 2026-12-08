@@ -242,6 +242,7 @@ impl Lower<'_> {
             by_ref: Default::default(),
             optimize: false,
             inline: crate::Inline::Default,
+            hot: false,
         }
     }
 
@@ -327,6 +328,7 @@ impl Lower<'_> {
             by_ref: Default::default(),
             optimize: false,
             inline: crate::Inline::Default,
+            hot: false,
         }
     }
 
@@ -513,6 +515,7 @@ impl Lower<'_> {
             by_ref: Default::default(),
             optimize: false,
             inline: crate::Inline::Default,
+            hot: false,
         }
     }
 }

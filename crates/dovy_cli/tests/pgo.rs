@@ -81,6 +81,65 @@ fn recorded_profile_optimizes_the_same_program() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A loop the profile says is hot is checked as if its function were
+/// `@Hot` (chapter 27.4): what the optimizer left in it is a warning. This
+/// needs the profile of internal functions, named after the module rather
+/// than the build's scratch directory, to reach the build that uses it.
+#[test]
+fn the_profile_names_hot_loops() {
+    let dir = std::env::temp_dir().join(format!("dovy-pgo-hot-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = "fun pick(xs: List<Int>, at: List<Int>): Int {
+    var t = 0
+    for i in at {
+        t += xs[i]
+    }
+    return t
+}
+
+fun once(xs: List<Int>): Int {
+    var t = 0
+    for x in xs {
+        t += x
+    }
+    return t
+}
+
+fun main() {
+    var xs: List<Int> = []
+    for i in 0..<100000 {
+        xs.add(i % 7)
+    }
+    var t = 0
+    for r in 0..<40 {
+        t += pick(xs, xs)
+    }
+    print(t + once([1, 2, 3]))
+}
+";
+    std::fs::write(dir.join("hot.dovy"), program).unwrap();
+    if !can_record(&dir) {
+        eprintln!("skipped: recording needs clang with its profile runtime");
+        return;
+    }
+    let run = Command::new(dir.join("release/hot")).output().unwrap();
+    assert!(run.status.success(), "{}", text(&run.stderr));
+    let out = dovy(&dir, &["build", "--release", "--pgo", "hot.pgo", "hot.dovy"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let err = text(&out.stderr);
+    assert!(
+        err.contains("index check (in `List.get<Int>`) left in a loop, and the profile says this loop is hot [perf-hot-loop]\n  --> hot.dovy:4"),
+        "{err}"
+    );
+    // The loop that ran three times is not hot.
+    assert!(!err.contains("hot.dovy:12"), "{err}");
+    // Without a profile or `@Hot`, the same build says nothing.
+    let out = dovy(&dir, &["build", "--release", "hot.dovy"]);
+    assert!(!text(&out.stderr).contains("perf-hot-loop"), "{}", text(&out.stderr));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn pgo_needs_a_release_build_and_a_profile() {
     let dir = std::env::temp_dir().join(format!("dovy-pgo-errors-{}", std::process::id()));

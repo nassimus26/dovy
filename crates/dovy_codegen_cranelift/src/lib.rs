@@ -1686,6 +1686,7 @@ mod tests {
             by_ref: Default::default(),
             optimize: false,
             inline: dovy_mir::Inline::Default,
+            hot: false,
             blocks: vec![Block {
                 stmts: vec![
                     Stmt::Assign(at(0, MTy::Ptr), Rvalue::Use(Operand::Const(Const::Data(text)))),
