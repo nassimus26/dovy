@@ -17,6 +17,7 @@ mod size;
 mod targets;
 mod test;
 mod timings;
+mod toolchain;
 
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
@@ -82,6 +83,9 @@ enum Command {
     Fetch,
     /// Copy every dependency's source into `vendor/`.
     Vendor,
+    /// Show the targets this `dovy` builds for, and what each still needs
+    /// (chapter 23.4).
+    Targets,
     /// Manage the dependency cache.
     Cache {
         #[command(subcommand)]
@@ -213,6 +217,10 @@ fn command(cli: Cli) -> ExitCode {
         Command::Fetch => done(deps::fetch(cli.offline)),
         Command::Vendor => done(deps::vendor(cli.offline)),
         Command::Cache { action: CacheAction::Clean } => done(deps::cache_clean()),
+        Command::Targets => {
+            print!("{}", toolchain::report());
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Parse { file } => parse_tree(&file),
         Command::Interpret { path, args } => interpret(path.as_deref(), &args),
         Command::BenchGate(args) => bench::run(&args).map_err(Failure::from),
@@ -254,12 +262,23 @@ impl From<String> for Failure {
     }
 }
 
+/// Build for `triple` from now on (`--target`, chapter 23.4): check that
+/// this `dovy` carries its runtime and that its toolchain is there, before
+/// any work.
+fn select_target(triple: &str) -> Result<(), Failure> {
+    targets::select(triple);
+    targets::runtime(triple)?;
+    toolchain::current()?;
+    dovy_hir::foreign::set_long_is_32(triple.contains("windows"));
+    Ok(())
+}
+
 /// Parse and lower: everything before code generation.
 /// How the prelude's file is named in messages and debug information.
 const PRELUDE_NAME: &str = "<prelude>";
 
 fn frontend(path: Option<&Path>, single_out: &Path) -> Result<(project::Unit, dovy_mir::Program), Failure> {
-    let unit = timings::time("load", || project::load(path, targets::host_triple(), single_out, &deps_options()))?;
+    let unit = timings::time("load", || project::load(path, targets::current(), single_out, &deps_options()))?;
     let program = check_and_lower(&unit, None)?;
     Ok((unit, program))
 }
@@ -389,9 +408,11 @@ fn watch(path: Option<&Path>) -> Result<ExitCode, Failure> {
 fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     if let Some(name) = &args.target {
         let (triple, _) = targets::resolve(name)?;
-        if triple != targets::host_triple() {
+        select_target(&triple)?;
+        if for_run && targets::cross() {
             return Err(format!(
-                "this build of dovy only targets {}; cross-compilation to {name} arrives with the bundled linker and runtimes",
+                "`dovy run` runs programs for this machine ({}); build for {name} with `dovy build --target {name}`, \
+                 then run the program there",
                 targets::host_name()
             )
             .into());
@@ -530,10 +551,8 @@ fn emit(
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
     let recording = matches!(extra.profile, dovy_codegen::Profile::Record(_));
-    timings::time("link", || {
-        link::link(&obj_path, &runtime, exe, targets::host_triple(), &unit.c_libs.link, recording)
-    })
-    .map_err(|e| format!("{}{}", e.trim_end(), unit.c_libs.hints(None)))?;
+    timings::time("link", || link::link(&obj_path, &runtime, exe, targets::current(), &unit.c_libs.link, recording))
+        .map_err(|e| format!("{}{}", e.trim_end(), unit.c_libs.hints(None)))?;
     Ok(())
 }
 
@@ -558,9 +577,11 @@ fn emit_object(
     if let Some(dir) = explain.and_then(Path::parent).filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
-    let windows = targets::host_triple().contains("windows");
-    let obj_path = unit.out_dir.join(format!("{}.{}", unit.name, if windows { "obj" } else { "o" }));
+    let target = targets::current();
+    let windows = target.contains("windows");
+    let obj_path = unit.out_dir.join(format!("{}.{}", unit.name, if targets::msvc(target) { "obj" } else { "o" }));
     let mut options = dovy_codegen::Options::new(&unit.name);
+    options.target = targets::cross().then(targets::current_parsed);
     // Dev builds keep each function's machine code between builds
     // (`object(instance)`, chapter 21.3); `DOVY_CACHE=0` turns that off.
     if std::env::var_os("DOVY_CACHE").is_none_or(|v| v != "0") {
@@ -578,6 +599,7 @@ fn emit_object(
             .compile(program, &options)
             .map_err(|e| format!("code generation failed: {e}"))?;
         let mut llvm = dovy_codegen::Options::new(&unit.name);
+        llvm.target = options.target.clone();
         llvm.opt = dovy_codegen::OptLevel::Release;
         llvm.part = Some(dovy_codegen::Part { index: 1, count: 2, functions: fast });
         llvm.explain = explain.map(Path::to_path_buf);
@@ -609,8 +631,8 @@ fn emit_object(
         let object = backend.compile(program, &options).map_err(|e| format!("code generation failed: {e}"))?;
         write(&obj_path, &object)?;
     }
-    let runtime = unit.out_dir.join(if windows { "dovy_runtime.lib" } else { "libdovy_runtime.a" });
-    write_if_changed(&runtime, RUNTIME)?;
+    let runtime = unit.out_dir.join(if targets::msvc(target) { "dovy_runtime.lib" } else { "libdovy_runtime.a" });
+    write_if_changed(&runtime, targets::runtime(target)?)?;
     Ok((obj_path, runtime))
 }
 
@@ -637,9 +659,6 @@ fn optimized_functions(unit: &project::Unit, program: &dovy_mir::Program) -> Vec
         .map(|(i, _)| i)
         .collect()
 }
-
-/// The runtime library for this machine, built with the tool.
-static RUNTIME: &[u8] = include_bytes!(env!("DOVY_RUNTIME_LIB"));
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::write(path, bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))

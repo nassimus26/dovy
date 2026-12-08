@@ -43,7 +43,7 @@ Status of `main` on 2026-12-08, read from the compiler's code, its conformance t
 
 **How the percentages are weighted.** Each phase counts in proportion to its estimate above, taken at the middle of its range (Phase 0: 1 month, Phase 1: 12, Phase 2: 8.5, Phase 3: 7.5, Phase 4: 29, Phase 5: 19; 77 months in all). Inside a phase, each step carries the weight shown, which is its share of the phase's effort. A step counts only when it is done: work in progress counts as 0 until it is on `main` with its conformance tests passing, so the figures never run ahead of the code.
 
-**Overall: about 16%** (12.3 of 77 months of estimated work).
+**Overall: about 17%** (13 of 77 months of estimated work).
 
 ### Phase 0. Foundation: 100%
 
@@ -54,7 +54,7 @@ Status of `main` on 2026-12-08, read from the compiler's code, its conformance t
 | ✅ | Lexer and parser for the whole grammar; every example in the specification parses | 30% |
 | ✅ | "Hello world" through Cranelift on every native target | 20% |
 
-### Phase 1. Core language: 94%
+### Phase 1. Core language: 100%
 
 | | Step | Weight |
 |---|---|---|
@@ -65,7 +65,7 @@ Status of `main` on 2026-12-08, read from the compiler's code, its conformance t
 | ✅ | 5. Runtime: fibers, scheduler, I/O, `async`/`await`, channels, `shared class` | 16% |
 | ✅ | 6. Packages, imports, the manifest, `dovy test`, `dovy fmt` | 10% |
 | ✅ | 7. Annotations, compile-time evaluation and reflection; `@Derive`, `@Data`, `@Builder` | 10% |
-| 🔄 | 8. C interop; `@Foreign` functions, `Ptr<T>`, `c.Str`, C calls on the carrier's stack, `import c`, system libraries, C callbacks, C function pointers, `@Export`, C libraries with their header, calls from C threads, structs by value (`@Layout(C)`), C enums with enum backing values, variadic C functions, inline C functions through shims, and C libraries from Git, archives, vcpkg and Conan are done; C libraries for other targets and on Windows wait for the bundled toolchain | 6% |
+| ✅ | 8. C interop; `@Foreign` functions, `Ptr<T>`, `c.Str`, C calls on the carrier's stack, `import c`, system libraries, C callbacks, C function pointers, `@Export`, C libraries with their header, calls from C threads, structs by value (`@Layout(C)`), C enums with enum backing values, variadic C functions, inline C functions through shims, and C libraries from Git, archives, vcpkg and Conan are done, for the host and for other targets (`--target`, with LLVM's tools and the target's sysroot, 23.4) and on Windows with MSVC | 6% |
 | ✅ | 9. The rest of the core language, with the checks of the 2026-12-07 design audit. Done: the MIR verifier, the lock proofs of 11.6, guaranteed preemption and work stealing; lambdas, closures, function types and the List operations taking lambdas; extensions; tuples with destructuring; class inheritance; `inout`; lazy and variadic parameters; `main` with arguments and a result; `lazy let`; `some` types; type tests and casts; range patterns with open ends and constants; scripts, files without `main` run with `dovy run` (18.7); `dyn`, with method calls and operators on it; list patterns with `...rest`; the query graph of 21.3 for the front end: `parse`, `items`, `check`, `effects` and `lockOrder`, each with early cut-off and checked against checks from scratch after random edits | 10% |
 
 ### Phase 2. Services: 0% (step 1 about 80% done, step 2 about 45% done)

@@ -58,3 +58,24 @@ jobs:
           "$dovy" build
           ./target/dev/hello | tee out.txt
           test "$(tr -d '\r' < out.txt)" = "Hello, Dovy"
+
+  # Builds for other targets (chapter 23.4): a dovy carrying the runtimes
+  # of 64-bit Arm Linux, musl and MinGW builds programs and C libraries
+  # for them, run under qemu and Wine.
+  cross:
+    name: cross builds from linux-x64
+    runs-on: ubuntu-latest
+    env:
+      DOVY_RUNTIME_TARGETS: aarch64-unknown-linux-gnu,x86_64-unknown-linux-musl,x86_64-pc-windows-gnu
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu,x86_64-unknown-linux-musl,x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+      - name: Toolchains
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm cmake meson ninja-build gcc-aarch64-linux-gnu qemu-user musl-tools mingw-w64 wine64
+      - name: Test
+        run: cargo test -p dovy_cli --test cross -- --nocapture

@@ -102,7 +102,8 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
         let tables: Vec<String> =
             (0..options.part.as_ref().map_or(1, |p| p.count)).map(dovy_codegen::table_symbol).collect();
         let list = options.primary().then_some(&tables[..]);
-        let text = text + &table(program, &info, darwin, &options.table_symbol(), list);
+        let coff = triple.operating_system == target_lexicon::OperatingSystem::Windows;
+        let text = text + &table(program, &info, darwin, coff, &options.table_symbol(), list);
         std::fs::write(&with_table, text).map_err(|e| Error(format!("cannot write {}: {e}", with_table.display())))?;
         run(Command::new(&clang).args(["-target", &target, "-c"]).arg(&with_table).arg("-o").arg(&obj))?;
         std::fs::read(&obj).map_err(|e| Error(format!("cannot read {}: {e}", obj.display())))
@@ -173,7 +174,14 @@ fn quoted(symbol: &str, darwin: bool) -> String {
 }
 
 /// The trace table, as assembly.
-fn table(program: &Program, info: &super::dwarf::Info, darwin: bool, symbol: &str, list: Option<&[String]>) -> String {
+fn table(
+    program: &Program,
+    info: &super::dwarf::Info,
+    darwin: bool,
+    coff: bool,
+    symbol: &str,
+    list: Option<&[String]>,
+) -> String {
     const HEADER: usize = 32;
     const FUNCTION: usize = 40;
     const FILE: usize = 8;
@@ -223,6 +231,8 @@ fn table(program: &Program, info: &super::dwarf::Info, darwin: bool, symbol: &st
     let mut out = String::new();
     if darwin {
         out += "\t.section\t__DATA,__const\n";
+    } else if coff {
+        out += "\t.section\t.rdata$dovy_trace_table,\"dr\"\n";
     } else {
         out += "\t.section\t.data.rel.ro.dovy_trace_table,\"aw\",@progbits\n";
     }

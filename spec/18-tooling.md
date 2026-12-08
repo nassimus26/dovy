@@ -15,6 +15,7 @@ One tool for everything is **Locked**. The details are **Locked** as well.
 | `dovy upgrade` | Update the `dovy` tool itself |
 | `dovy run` | Build and run. `dovy run script.dovy` runs a single file |
 | `dovy build` | Build. `--release` for an optimized binary, `--target` to cross-compile |
+| `dovy targets` | List the targets and what each still needs on this machine ([23.4](23-targets-and-execution.md#234-cross-compilation)) |
 | `dovy check` | Type-check without generating code; the fastest feedback. `--watch` checks again on every change, incrementally |
 | `dovy test` | Run tests; [chapter 19](19-testing.md) |
 | `dovy bench` | Run benchmarks |

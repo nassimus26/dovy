@@ -170,6 +170,12 @@ fn absolute(path: &Path) -> PathBuf {
     out
 }
 
+/// The folder of a build for another target than the host: the target's
+/// name.
+fn cross_dir(triple: &str) -> Option<&str> {
+    (triple != crate::targets::host_triple()).then(|| crate::targets::name_of(triple))
+}
+
 /// Find the project or file to build. `path` may be a `.dovy` file, a
 /// directory inside a project, or nothing (the current directory).
 pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &DepOptions) -> Result<Unit, String> {
@@ -178,9 +184,14 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let stem = path.file_stem().unwrap().to_string_lossy();
         let name = package_name(&stem);
+        // A build for another target goes into a folder named after it.
+        let (exe_dir, out_dir) = match cross_dir(triple) {
+            Some(t) => (single_file_out.join(t), single_file_out.join(".dovy-build").join(t)),
+            None => (single_file_out.to_path_buf(), single_file_out.join(".dovy-build")),
+        };
         let mut unit = Unit {
-            executable: single_file_out.join(exe_name(&name, triple)),
-            out_dir: single_file_out.join(".dovy-build"),
+            executable: exe_dir.join(exe_name(&name, triple)),
+            out_dir,
             name,
             files: vec![File {
                 display: display(&path),
@@ -244,7 +255,10 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         let deps = p.deps.iter().map(|(k, d)| (k.clone(), graph.packages[*d].name.clone())).collect();
         scopes.push(dovy_hir::ProjectScope { prefix: p.name.clone(), deps, migrated: p.manifest.migrated });
     }
-    let out_dir = root.join("target").join("dev");
+    let out_dir = match cross_dir(triple) {
+        Some(t) => root.join("target").join(t).join("dev"),
+        None => root.join("target").join("dev"),
+    };
     let c_libs = c_libraries(&root, &graph, triple, deps)?;
     let mut unit = Unit {
         executable: out_dir.join(exe_name(&name, triple)),

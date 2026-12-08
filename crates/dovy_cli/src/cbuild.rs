@@ -36,14 +36,13 @@ pub fn build(
 ) -> Result<Built, String> {
     let mut out = Built { libs: CLibs::default(), lock: Vec::new() };
     let cache = dovy_pkg::resolve::dovy_home().join("cache");
+    if deps.iter().all(|d| matches!(d.source, CSource::System(_))) {
+        return Ok(out);
+    }
+    // Libraries are built for the target, with its toolchain (chapter 23.4).
+    let tc = crate::toolchain::for_target(triple)?;
     for d in deps {
         if let CSource::Conan(reference) = &d.source {
-            if triple != crate::targets::host_triple() {
-                return Err(format!(
-                    "C dependency `{}`: libraries from Conan are built for this machine only for now, not for {triple}",
-                    d.key
-                ));
-            }
             let old = locked.iter().find(|f| f.kind == "c" && f.name == d.key && f.source == "conan");
             let updating = update.is_some_and(|u| u.is_empty() || u.iter().any(|n| n == &d.key));
             let version = reference.split_once('/').map(|(_, v)| v.to_string());
@@ -54,7 +53,7 @@ pub fn build(
                     d.key
                 ));
             }
-            let (libs, requires) = conan(d, reference, pinned.as_deref(), &cache)?;
+            let (libs, requires) = conan(d, reference, pinned.as_deref(), &cache, &tc)?;
             out.libs.cflags.extend(libs.cflags);
             out.libs.link.extend(libs.link);
             out.lock.push(Foreign {
@@ -68,12 +67,6 @@ pub fn build(
             continue;
         }
         if let CSource::Vcpkg(port) = &d.source {
-            if triple != crate::targets::host_triple() {
-                return Err(format!(
-                    "C dependency `{}`: libraries from vcpkg are built for this machine only for now, not for {triple}",
-                    d.key
-                ));
-            }
             let old = locked.iter().find(|f| f.kind == "c" && f.name == d.key && f.source == "vcpkg");
             let updating = update.is_some_and(|u| u.is_empty() || u.iter().any(|n| n == &d.key));
             let baseline = old.filter(|_| !updating).and_then(|f| f.baseline.clone());
@@ -83,7 +76,7 @@ pub fn build(
                     d.key
                 ));
             }
-            let (prefix, baseline, version) = vcpkg(d, port, baseline, &cache)?;
+            let (prefix, baseline, version) = vcpkg(d, port, baseline, &cache, &tc)?;
             add_flags(d, &prefix, &mut out.libs)?;
             out.lock.push(Foreign {
                 kind: "c".into(),
@@ -96,12 +89,6 @@ pub fn build(
             continue;
         }
         if let CSource::Archive { url, sha256 } = &d.source {
-            if triple != crate::targets::host_triple() {
-                return Err(format!(
-                    "C dependency `{}`: libraries built from source are built for this machine only for now, not for {triple}",
-                    d.key
-                ));
-            }
             let old = locked.iter().find(|f| f.kind == "c" && f.name == d.key && f.source == format!("archive+{url}"));
             let ctx = |e: String| format!("C dependency `{}`: {e}", d.key);
             let (bytes, sum) = dovy_pkg::archive::fetch(url, &cache, offline).map_err(ctx)?;
@@ -111,7 +98,7 @@ pub fn build(
             {
                 return Err(ctx(format!("{url} has the checksum {sum}, but {w} is required; the archive changed")));
             }
-            let prefix = build_one(d, &sum, &cache, |src| dovy_pkg::archive::unpack(url, &bytes, src))?;
+            let prefix = build_one(d, &sum, &cache, &tc, |src| dovy_pkg::archive::unpack(url, &bytes, src))?;
             add_flags(d, &prefix, &mut out.libs)?;
             out.lock.push(Foreign {
                 kind: "c".into(),
@@ -123,12 +110,6 @@ pub fn build(
             continue;
         }
         let CSource::Git { url, select, .. } = &d.source else { continue };
-        if triple != crate::targets::host_triple() {
-            return Err(format!(
-                "C dependency `{}`: libraries built from source are built for this machine only for now, not for {triple}",
-                d.key
-            ));
-        }
         let source = format!("git+{url}");
         let old = locked.iter().find(|f| f.kind == "c" && f.name == d.key && f.source == source);
         let updating = update.is_some_and(|u| u.is_empty() || u.iter().any(|n| n == &d.key));
@@ -141,7 +122,7 @@ pub fn build(
         let pinned = old.filter(still).filter(|_| !updating).and_then(|f| f.commit.clone());
         let (commit, tag) = match pinned {
             Some(c) => {
-                if !offline || !built_before(&cache, d, &c) {
+                if !offline || !built_before(&cache, d, &c, triple) {
                     dovy_pkg::git::fetch(url, &c, &cache).map_err(|e| format!("C dependency `{}`: {e}", d.key))?;
                 }
                 (c, old.and_then(|f| f.tag.clone()))
@@ -166,32 +147,78 @@ pub fn build(
             commit: Some(commit.clone()),
             ..Default::default()
         };
-        let prefix = build_one(d, &commit, &cache, |src| dovy_pkg::git::checkout(url, &commit, &cache, src))?;
+        let prefix = build_one(d, &commit, &cache, &tc, |src| dovy_pkg::git::checkout(url, &commit, &cache, src))?;
         add_flags(d, &prefix, &mut out.libs)?;
         out.lock.push(entry);
     }
     Ok(out)
 }
 
-/// The vcpkg triplet of this machine, static.
-fn vcpkg_triplet() -> Result<&'static str, String> {
-    let host = crate::targets::host_triple();
-    let arch = if host.starts_with("x86_64") {
+/// The vcpkg triplet of the target, static.
+fn vcpkg_triplet(triple: &str) -> Result<&'static str, String> {
+    let arch = if triple.starts_with("x86_64") {
         "x64"
-    } else if host.starts_with("aarch64") {
+    } else if triple.starts_with("aarch64") {
         "arm64"
     } else {
-        return Err(format!("vcpkg has no triplet for {host}"));
+        return Err(format!("vcpkg has no triplet for {triple}"));
     };
-    Ok(match (arch, std::env::consts::OS) {
+    let os = if triple.ends_with("linux-gnu") {
+        "linux"
+    } else if triple.contains("apple") {
+        "osx"
+    } else if crate::targets::msvc(triple) {
+        "windows"
+    } else if triple.ends_with("windows-gnu") {
+        "mingw"
+    } else {
+        return Err(format!(
+            "vcpkg has no triplet for {}; build the library from Git or an archive instead",
+            crate::targets::name_of(triple)
+        ));
+    };
+    Ok(match (arch, os) {
         ("x64", "linux") => "x64-linux",
         ("arm64", "linux") => "arm64-linux",
-        ("x64", "macos") => "x64-osx",
-        ("arm64", "macos") => "arm64-osx",
+        ("x64", "osx") => "x64-osx",
+        ("arm64", "osx") => "arm64-osx",
         ("x64", "windows") => "x64-windows-static-md",
         ("arm64", "windows") => "arm64-windows-static-md",
-        (_, os) => return Err(format!("vcpkg has no triplet for {os}")),
+        ("x64", _) => "x64-mingw-static",
+        _ => "arm64-mingw-static",
     })
+}
+
+/// A vcpkg triplet that builds static libraries for the target with
+/// `clang` and `lld`: the triplet, and the CMake toolchain it chains to.
+fn write_triplet(dir: &Path, name: &str, tc: &crate::toolchain::Toolchain) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let toolchain = dir.join(format!("{name}.toolchain.cmake"));
+    let mut text = String::from("# Written by dovy: the target's LLVM toolchain (chapter 23.4).\n");
+    for d in tc.cmake_defines() {
+        let Some((k, v)) = d.trim_start_matches("-D").split_once('=') else { continue };
+        text.push_str(&format!("set({k} \"{v}\")\n"));
+    }
+    // The flags stay for every try-compile too.
+    text.push_str(
+        "set(CMAKE_TRY_COMPILE_PLATFORM_VARIABLES CMAKE_C_COMPILER_TARGET CMAKE_CXX_COMPILER_TARGET CMAKE_SYSROOT)\n",
+    );
+    std::fs::write(&toolchain, text).map_err(|e| format!("cannot write {}: {e}", toolchain.display()))?;
+    let arch = if tc.triple.starts_with("aarch64") { "arm64" } else { "x64" };
+    let system = if tc.triple.contains("windows") {
+        "MinGW"
+    } else if tc.triple.contains("apple") {
+        "Darwin"
+    } else {
+        "Linux"
+    };
+    let triplet = format!(
+        "set(VCPKG_TARGET_ARCHITECTURE {arch})\nset(VCPKG_CRT_LINKAGE dynamic)\nset(VCPKG_LIBRARY_LINKAGE static)\n\
+         set(VCPKG_CMAKE_SYSTEM_NAME {system})\nset(VCPKG_CHAINLOAD_TOOLCHAIN_FILE \"{}\")\nset(VCPKG_BUILD_TYPE release)\n",
+        toolchain.display()
+    );
+    let path = dir.join(format!("{name}.cmake"));
+    std::fs::write(&path, triplet).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 /// vcpkg: `VCPKG_ROOT` when it holds one, otherwise a clone of its
@@ -233,10 +260,24 @@ fn vcpkg_root() -> Result<PathBuf, String> {
 /// Install a vcpkg port in manifest mode, against `baseline` or the
 /// registry's newest commit; its install prefix, the baseline and the
 /// port's version.
-fn vcpkg(d: &CDep, port: &str, baseline: Option<String>, cache: &Path) -> Result<(PathBuf, String, String), String> {
+fn vcpkg(
+    d: &CDep,
+    port: &str,
+    baseline: Option<String>,
+    cache: &Path,
+    tc: &crate::toolchain::Toolchain,
+) -> Result<(PathBuf, String, String), String> {
     let ctx = |e: String| format!("C dependency `{}`: {e}", d.key);
     let root = vcpkg_root().map_err(ctx)?;
-    let triplet = vcpkg_triplet().map_err(ctx)?;
+    // A cross build has a triplet of its own, which builds every port with
+    // the target's LLVM toolchain (vcpkg's own cross triplets want GCC
+    // cross compilers).
+    let triplet = if tc.cross {
+        format!("dovy-{}", crate::targets::name_of(&tc.triple))
+    } else {
+        vcpkg_triplet(&tc.triple).map_err(ctx)?.to_string()
+    };
+    let triplet = triplet.as_str();
     let git = |args: &[&str]| -> Result<String, String> {
         let o =
             Command::new("git").arg("-C").arg(&root).args(args).output().map_err(|e| format!("cannot run git: {e}"))?;
@@ -269,6 +310,9 @@ fn vcpkg(d: &CDep, port: &str, baseline: Option<String>, cache: &Path) -> Result
         let manifest = serde_json::json!({ "dependencies": [dep], "builtin-baseline": baseline });
         std::fs::write(dir.join("vcpkg.json"), manifest.to_string())
             .map_err(|e| format!("cannot write the cache: {e}"))?;
+        if tc.cross {
+            write_triplet(&dir.join("triplets"), triplet, tc).map_err(ctx)?;
+        }
         eprintln!("   Building C library {} (vcpkg, {port})", d.key);
         let exe = root.join(if cfg!(windows) { "vcpkg.exe" } else { "vcpkg" });
         let o = Command::new(exe)
@@ -276,6 +320,7 @@ fn vcpkg(d: &CDep, port: &str, baseline: Option<String>, cache: &Path) -> Result
             .arg(format!("--x-manifest-root={}", dir.display()))
             .arg(format!("--x-install-root={}", dir.join("installed").display()))
             .arg(format!("--triplet={triplet}"))
+            .args(tc.cross.then(|| format!("--overlay-triplets={}", dir.join("triplets").display())))
             .arg("--disable-metrics")
             .env("VCPKG_ROOT", &root)
             .env("VCPKG_DISABLE_METRICS", "1")
@@ -343,7 +388,13 @@ fn conan_tool() -> Result<PathBuf, String> {
 /// Install a Conan reference and its dependencies, static and of the
 /// release build type, into a directory of the cache; the flags that use
 /// them and the graph's references with their revisions, which pin it.
-fn conan(d: &CDep, reference: &str, pinned: Option<&[String]>, cache: &Path) -> Result<(CLibs, Vec<String>), String> {
+fn conan(
+    d: &CDep,
+    reference: &str,
+    pinned: Option<&[String]>,
+    cache: &Path,
+    tc: &crate::toolchain::Toolchain,
+) -> Result<(CLibs, Vec<String>), String> {
     let conan = conan_tool().map_err(|e| format!("C dependency `{}`: {e}", d.key))?;
     let home = cache.join("conan");
     let in_home = |args: &[&str]| -> Result<std::process::Output, String> {
@@ -359,8 +410,7 @@ fn conan(d: &CDep, reference: &str, pinned: Option<&[String]>, cache: &Path) -> 
     // One directory per pinned graph and options; a graph resolved anew is
     // moved to its pinned directory once its revisions are known.
     let dir_for = |pinned: Option<&[String]>| {
-        let key =
-            format!("{BUILDER}\nconan\n{reference}\n{pinned:?}\n{:?}\n{}", d.options, crate::targets::host_triple());
+        let key = format!("{BUILDER}\nconan\n{reference}\n{pinned:?}\n{:?}\n{}", d.options, tc.triple);
         cache.join("c").join(&dovy_pkg::hex_digest(key.as_bytes())[..24])
     };
     let mut dir = dir_for(pinned);
@@ -393,6 +443,7 @@ fn conan(d: &CDep, reference: &str, pinned: Option<&[String]>, cache: &Path) -> 
             args.push("-o".into());
             args.push(format!("{name}/*:{k}={v}"));
         }
+        args.extend(tc.conan_host_args());
         if let Some(requires) = pinned {
             let pinned_lock = dir.join("pinned.lock");
             let list: Vec<String> = requires.iter().map(|r| format!("\"{r}\"")).collect();
@@ -518,20 +569,14 @@ fn resolve(d: &CDep, url: &str, select: &Select, cache: &Path) -> Result<(String
 
 /// Where a build of `d` at `commit` is kept: one directory per commit,
 /// build system, options and compiler.
-fn build_dir(cache: &Path, d: &CDep, commit: &str) -> PathBuf {
+fn build_dir(cache: &Path, d: &CDep, commit: &str, triple: &str) -> PathBuf {
     let cc = std::env::var("CC").unwrap_or_default();
-    let key = format!(
-        "{BUILDER}\n{commit}\n{:?}\n{:?}\n{:?}\n{}\n{cc}",
-        d.build,
-        d.options,
-        d.libs,
-        crate::targets::host_triple()
-    );
+    let key = format!("{BUILDER}\n{commit}\n{:?}\n{:?}\n{:?}\n{triple}\n{cc}", d.build, d.options, d.libs);
     cache.join("c").join(&dovy_pkg::hex_digest(key.as_bytes())[..24])
 }
 
-fn built_before(cache: &Path, d: &CDep, commit: &str) -> bool {
-    build_dir(cache, d, commit).join("built").is_file()
+fn built_before(cache: &Path, d: &CDep, commit: &str, triple: &str) -> bool {
+    build_dir(cache, d, commit, triple).join("built").is_file()
 }
 
 /// Build `d` at `commit` (a Git commit, or an archive's checksum) unless
@@ -540,9 +585,10 @@ fn build_one(
     d: &CDep,
     commit: &str,
     cache: &Path,
+    tc: &crate::toolchain::Toolchain,
     fetch: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<PathBuf, String> {
-    let dir = build_dir(cache, d, commit);
+    let dir = build_dir(cache, d, commit, &tc.triple);
     let prefix = dir.join("prefix");
     if dir.join("built").is_file() {
         return Ok(prefix);
@@ -569,7 +615,15 @@ fn build_one(
             ));
         }
     };
-    eprintln!("   Building C library {} ({system}, {})", d.key, &commit.trim_start_matches("sha256:")[..12]);
+    if crate::targets::msvc(&tc.triple) && matches!(system, "configure" | "make") {
+        return Err(format!(
+            "C dependency `{}`: {system} builds need a Unix shell and compiler, which MSVC targets do not have; \
+             use the library's CMake or Meson build (`build = \"cmake\"`), or vcpkg",
+            d.key
+        ));
+    }
+    let target = if tc.cross { format!(", for {}", crate::targets::name_of(&tc.triple)) } else { String::new() };
+    eprintln!("   Building C library {} ({system}, {}{target})", d.key, &commit.trim_start_matches("sha256:")[..12]);
     let p = prefix.display().to_string();
     let jobs = std::thread::available_parallelism().map_or(4, |n| n.get()).to_string();
     let defines = |dash_d: bool| -> Vec<String> {
@@ -591,6 +645,7 @@ fn build_one(
                 "-DCMAKE_POSITION_INDEPENDENT_CODE=ON".into(),
                 "-DCMAKE_EXPORT_NO_PACKAGE_REGISTRY=ON".into(),
             ];
+            configure.extend(tc.cmake_defines());
             configure.extend(defines(true));
             vec![
                 (configure, work.clone()),
@@ -630,6 +685,10 @@ fn build_one(
                 "--default-library=static".into(),
                 "-Db_staticpic=true".into(),
             ];
+            std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+            if let Some(cross) = tc.meson_cross_file(&dir)? {
+                setup.push(format!("--cross-file={}", cross.display()));
+            }
             setup.extend(defines(true));
             vec![
                 (setup, work.clone()),
@@ -647,6 +706,9 @@ fn build_one(
                 "--enable-static".into(),
                 "--with-pic".into(),
             ];
+            if let Some(host) = tc.configure_host() {
+                configure.push(format!("--host={host}"));
+            }
             configure.extend(defines(false));
             vec![
                 (configure, work.clone()),
@@ -658,6 +720,13 @@ fn build_one(
             // Make builds in its source directory.
             let vars: Vec<String> = d.options.iter().map(|(k, v)| format!("{k}={v}")).collect();
             let mut all = vec!["make".to_string(), format!("-j{jobs}"), format!("PREFIX={p}")];
+            // On the command line, the target's tools win over a
+            // Makefile's own `CC = gcc`.
+            for (k, v) in tc.build_env() {
+                if k == "CC" || k == "AR" {
+                    all.push(format!("{k}={v}"));
+                }
+            }
             all.extend(vars.iter().cloned());
             let mut install = vec!["make".to_string(), "install".into(), format!("PREFIX={p}")];
             install.extend(vars);
@@ -669,7 +738,10 @@ fn build_one(
     for (args, cwd) in &steps {
         let mut cmd = sandboxed(&args[0], &dir);
         cmd.args(&args[1..]).current_dir(cwd);
-        cmd.env("CFLAGS", append_env("CFLAGS", "-fPIC")).env("CXXFLAGS", append_env("CXXFLAGS", "-fPIC"));
+        if !crate::targets::msvc(&tc.triple) {
+            cmd.env("CFLAGS", append_env("CFLAGS", "-fPIC")).env("CXXFLAGS", append_env("CXXFLAGS", "-fPIC"));
+        }
+        cmd.envs(tc.build_env());
         let output = cmd.output().map_err(|e| {
             format!(
                 "C dependency `{}`: cannot run `{}`: {e}; install it to build the library with {system}",
@@ -795,7 +867,7 @@ fn add_flags(d: &CDep, prefix: &Path, out: &mut CLibs) -> Result<(), String> {
             }
         }
     }
-    let group = cfg!(target_os = "linux") && archives.len() > 1;
+    let group = crate::targets::current().contains("linux") && archives.len() > 1;
     if group {
         out.link.push("-Wl,--start-group".into());
     }

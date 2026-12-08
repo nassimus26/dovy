@@ -33,11 +33,20 @@ pub(crate) const C_INT_NAMES: &[&str] = &[
 
 pub(crate) const C_TYPES_HELP: &str = "the C types are `c.Char`, `c.Short`, `c.Int`, `c.Long`, `c.LongLong`, their unsigned forms such as `c.UInt`, `c.Size`, `c.SSize`, `c.Float`, `c.Double`, `c.Bool` and `c.Str`";
 
-/// The Dovy type of the C type `c.name`, for the platform the compiler
-/// runs on (cross-compilation comes later, chapter 23.4).
+static LONG_IS_32: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(cfg!(windows));
+
+/// Check for a target whose C `long` has 32 bits (Windows) or 64 (the
+/// others): the machine the compiler runs on until a cross build says
+/// otherwise (chapter 23.4).
+pub fn set_long_is_32(yes: bool) {
+    LONG_IS_32.store(yes, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The Dovy type of the C type `c.name`, for the target.
 pub(crate) fn c_type(cx: &Cx, name: &str) -> Option<Ty> {
-    let long = if cfg!(windows) { IntTy::I32 } else { IntTy::I64 };
-    let ulong = if cfg!(windows) { IntTy::U32 } else { IntTy::U64 };
+    let narrow = LONG_IS_32.load(std::sync::atomic::Ordering::Relaxed);
+    let long = if narrow { IntTy::I32 } else { IntTy::I64 };
+    let ulong = if narrow { IntTy::U32 } else { IntTy::U64 };
     Some(match name {
         "Char" | "SChar" => Ty::Int(IntTy::I8),
         "UChar" => Ty::Int(IntTy::U8),
