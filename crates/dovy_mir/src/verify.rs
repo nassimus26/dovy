@@ -2551,6 +2551,24 @@ mod tests {
         assert_eq!(calls, 0, "{p}");
     }
 
+    /// `for x in xs` over a list parameter takes no reference of its own
+    /// to the list, and the proof agrees (27.4).
+    #[test]
+    fn loops_over_list_parameters_take_no_count() {
+        let src = "class P(pub var x: Int)\nfun bump(ps: List<P>) {\n    for p in ps {\n        p.x += 1\n    }\n}\nfun main() {\n    let ps = [P(1), P(2)]\n    bump(ps)\n    print(ps[0].x)\n}\n";
+        let p = lower(src);
+        let r = verify(&p, "test");
+        assert!(r.is_ok(), "{}", r.errors[0]);
+        let f = func(&p, "bump");
+        let counts = f
+            .blocks
+            .iter()
+            .flat_map(|b| &b.stmts)
+            .filter(|s| is_rt(s, RuntimeFn::Retain) || is_rt(s, RuntimeFn::Release))
+            .count();
+        assert_eq!(counts, 0, "{p}");
+    }
+
     #[test]
     fn vector_statements_split_into_lanes() {
         let l = crate::LocalId(0);

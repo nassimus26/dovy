@@ -271,17 +271,18 @@ The best language is worth little if moving to it means a rewrite. `dovy migrate
 
 ## Implementation status
 
-Effort in months of full-time work for one developer working with Claude. Details, risks and the full implementation checklist are in [the roadmap](spec/roadmap.md#implementation-status).
+Estimates are calibrated on the measured pace: Phases 0 and 1 took about 30 hours of work. Details, risks and the full implementation checklist are in [the roadmap](spec/roadmap.md#implementation-status).
 
 | Phase | Estimate | Done | Ends with |
 |---|---|---|---|
-| 0. Foundation | 1 month | ✅ 100% | Native "hello world" on macOS, Linux and Windows |
-| 1. Core language | 10 to 14 months | 🔄 64% | The whole language compiles and runs natively, with a debugger |
-| 2. Services | 7 to 10 months | ⬜ 0% | A real web service in one binary at its performance targets, with release builds, SIMD and conveniences |
-| 3. Migration demo | 6 to 9 months | ⬜ 0% | A real Java service migrated automatically, tests passing, benchmarks published |
-| 4. Usable 0.x | 23 to 31 months | ⬜ 0% | WebAssembly, native tensors, CUDA and Metal kernels, programs running across machines, package registry, migration from Python, outside users |
-| 5. 1.0 | 16 to 22 months | ⬜ 0% | Autodiff and training, distributed pipelines and training, every GPU backend, migration from PHP and Rust, stable API, full conformance suite, LTS |
-| **Total to 1.0** | **about 5.25 to 7.25 years** | **about 12%** | |
+| 0. Foundation | Done | ✅ 100% | Native "hello world" on macOS, Linux and Windows |
+| 1. Core language | Done | ✅ 100% | The whole language compiles and runs natively, with a debugger |
+| 2. Services | 3 to 5 days | 🔄 | A real web service in one binary at its performance targets, with release builds, SIMD and conveniences |
+| 3. Database proof of concept | 2 to 3 weeks | ⬜ 0% | A multi-model transactional database written in Dovy, on one node and on a cluster |
+| 4. Migration demo | 4 to 7 days | ⬜ 0% | A real Java service migrated, tests passing, benchmarks published |
+| 5. Usable 0.x | 3 to 5 weeks | ⬜ 0% | WebAssembly, native tensors, CUDA and Metal kernels, embedded targets, package registry, migration from Python, outside users |
+| 6. 1.0 | 2 to 4 weeks | ⬜ 0% | Autodiff and training, distributed pipelines and training, every GPU backend, migration from PHP and Rust, stable API, full conformance suite, LTS |
+| **Total to 1.0, code complete** | **about 3 to 4 months** | **about 16%** | Outside users and an outside security review set the final date |
 
 Phase 1 so far: the type checker, the Cranelift backend and `dovy run`; debug information and a debug adapter on every OS; enums, `match`, nullable types, `Result`, generics and traits; reference counting, strings, lists, maps, sets, weak references and a cycle collector; the runtime, with fibers on a multi-threaded scheduler, `async`/`await` with cancellation and timeouts, channels and `select`, `shared class`, failures that unwind, and console input; lambdas and closures. Percentages are weighted by each phase's estimated effort, and work counts only once it is on `main` with its tests passing.
 
