@@ -24,6 +24,11 @@ use dovy_mir::{Abi, Program};
 /// The `clang` the backend runs: `DOVY_CLANG`, or `clang` on the `PATH`,
 /// version 15 or later (opaque pointers).
 pub fn find_clang() -> Result<PathBuf, Error> {
+    find_clang_version().map(|(clang, _)| clang)
+}
+
+/// `find_clang`, with its major version when `--version` says it.
+pub(crate) fn find_clang_version() -> Result<(PathBuf, Option<u32>), Error> {
     let clang = std::env::var_os("DOVY_CLANG").map_or_else(|| PathBuf::from("clang"), PathBuf::from);
     let out = Command::new(&clang).arg("--version").output().map_err(|e| {
         Error(format!(
@@ -39,9 +44,9 @@ pub fn find_clang() -> Result<PathBuf, Error> {
         .and_then(|v| v.split('.').next())
         .and_then(|v| v.parse::<u32>().ok());
     match version {
-        Some(v) if v >= 15 => Ok(clang),
+        Some(v) if v >= 15 => Ok((clang, Some(v))),
         Some(v) => Err(Error(format!("release builds need clang 15 or later, and {} is {v}", clang.display()))),
-        None => Ok(clang),
+        None => Ok((clang, None)),
     }
 }
 
@@ -58,11 +63,32 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
         let obj = dir.join("module.o");
         std::fs::write(&ll, ir).map_err(|e| Error(format!("cannot write {}: {e}", ll.display())))?;
         let target = super::llvm_triple(triple);
-        run(Command::new(&clang)
-            .args(["-target", &target, "-x", "ir", "-S", if release { "-O3" } else { "-O1" }])
-            .arg(&ll)
-            .arg("-o")
-            .arg(&s))?;
+        let record = dir.join("remarks.yaml");
+        let mut optimize = Command::new(&clang);
+        optimize.args(["-target", &target, "-x", "ir", "-S", if release { "-O3" } else { "-O1" }]);
+        match &options.profile {
+            dovy_codegen::Profile::None => {}
+            dovy_codegen::Profile::Record(dir) => {
+                optimize.arg(format!("-fprofile-generate={}", dir.display()));
+            }
+            dovy_codegen::Profile::Use(data) => {
+                optimize.arg(format!("-fprofile-use={}", data.display()));
+            }
+        }
+        if options.explain.is_some() {
+            optimize
+                .arg("-fsave-optimization-record=yaml")
+                .arg(format!("-foptimization-record-file={}", record.display()));
+        }
+        let warnings = run(optimize.arg(&ll).arg("-o").arg(&s))?;
+        if matches!(options.profile, dovy_codegen::Profile::Use(_)) {
+            stale_profile_warning(&warnings);
+        }
+        if let Some(path) = &options.explain {
+            let yaml = std::fs::read_to_string(&record).unwrap_or_default();
+            let report = super::explain::report(program, &yaml, name);
+            std::fs::write(path, report).map_err(|e| Error(format!("cannot write {}: {e}", path.display())))?;
+        }
         let text = std::fs::read_to_string(&s).map_err(|e| Error(format!("cannot read {}: {e}", s.display())))?;
         let darwin = triple.operating_system.is_like_darwin();
         // Assemble once to read back what LLVM's debug information says
@@ -100,7 +126,24 @@ fn scratch_dir(name: &str) -> Result<PathBuf, Error> {
     Ok(dir)
 }
 
-fn run(cmd: &mut Command) -> Result<(), Error> {
+/// Say once when the profile no longer fits the code: functions whose
+/// control flow changed since the recording are optimized without it.
+fn stale_profile_warning(warnings: &str) {
+    let stale: Vec<&str> = warnings
+        .lines()
+        .filter(|l| l.contains("profile-instr-out-of-date") || l.contains("control flow change"))
+        .collect();
+    if !stale.is_empty() {
+        eprintln!(
+            "warning: the profile is out of date for {}, optimized without it; record it again with `--pgo record`",
+            if stale.len() == 1 { "1 function".to_string() } else { format!("{} functions", stale.len()) }
+        );
+    }
+}
+
+/// Run a tool of the toolchain: its warnings (standard error) when it
+/// succeeds.
+fn run(cmd: &mut Command) -> Result<String, Error> {
     let shown = format!("{cmd:?}");
     let out = cmd.output().map_err(|e| Error(format!("cannot run {shown}: {e}")))?;
     if !out.status.success() {
@@ -110,7 +153,7 @@ fn run(cmd: &mut Command) -> Result<(), Error> {
             String::from_utf8_lossy(&out.stderr)
         )));
     }
-    Ok(())
+    Ok(String::from_utf8_lossy(&out.stderr).into_owned())
 }
 
 /// A symbol as the assembly spells it, quoted.

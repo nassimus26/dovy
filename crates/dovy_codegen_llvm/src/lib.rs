@@ -32,6 +32,8 @@
 
 mod asm;
 mod dwarf;
+mod explain;
+mod profile;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -43,6 +45,7 @@ use dovy_mir::{
 };
 
 pub use asm::find_clang;
+pub use profile::merge_profiles;
 
 /// The release backend.
 pub struct Llvm;

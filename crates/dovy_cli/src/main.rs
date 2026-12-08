@@ -111,6 +111,25 @@ struct BuildArgs {
     /// Where to write the executable.
     #[arg(short, long)]
     output: Option<PathBuf>,
+    /// Write what the optimizer did, by source line, beside the build
+    /// (`<name>.explain.txt`): inlining, vectorization and unrolling, and
+    /// why they did not happen (chapter 27.3).
+    #[arg(long)]
+    explain: bool,
+    /// Profile-guided optimization, for release builds (chapter 27.3):
+    /// `record` builds a program that writes its profile each time it runs;
+    /// a path (the recorded directory, a `.profraw` or a `.profdata`)
+    /// optimizes with that profile.
+    #[arg(long, value_name = "record|PATH")]
+    pgo: Option<String>,
+}
+
+/// What code generation does beyond the build mode.
+#[derive(Default)]
+pub(crate) struct Extra {
+    /// Where to write the `--explain` report.
+    explain: Option<PathBuf>,
+    profile: dovy_codegen::Profile,
 }
 
 /// The stack of the thread that compiles. The parser bounds how deeply a
@@ -360,7 +379,11 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     if args.release {
         release_paths(&mut unit);
     }
+    let extra = Extra { explain: args.explain.then(|| explain_path(&unit)), profile: profile(args, &unit)? };
     if unit.library {
+        if matches!(extra.profile, dovy_codegen::Profile::Record(_)) {
+            return Err("`--pgo record` records a program's runs; a C library has none of its own".to_string().into());
+        }
         if for_run {
             return Err(format!(
                 "`{}` is a C library, which has nothing to run; build it with `dovy build`, or test it with `dovy test`",
@@ -368,14 +391,69 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
             )
             .into());
         }
-        let (object, runtime) = emit_object(&unit, &program, args.release)?;
+        let (object, runtime) = emit_object(&unit, &program, args.release, &extra)?;
+        if let Some(path) = &extra.explain {
+            eprintln!("explain: {}", path.display());
+        }
         let out = args.output.clone().unwrap_or(unit.out_dir.clone());
         return Ok(clib::build(&object, &runtime, &unit.name, &program, &unit.files, &out, &unit.c_libs.link)
             .map_err(|e| format!("{}{}", e.trim_end(), unit.c_libs.hints(None)))?);
     }
     let exe = args.output.clone().unwrap_or(unit.executable.clone());
-    emit(&unit, &program, &exe, args.release)?;
+    emit(&unit, &program, &exe, args.release, &extra)?;
+    if let Some(path) = &extra.explain {
+        eprintln!("explain: {}", path.display());
+    }
+    if let dovy_codegen::Profile::Record(dir) = &extra.profile {
+        eprintln!(
+            "pgo: each run writes its profile into {}; then build with `--release --pgo {}`",
+            dir.display(),
+            dir.display()
+        );
+    }
     Ok(vec![exe])
+}
+
+/// What `--pgo` asks for. Recordings go to `target/pgo` in a project, and
+/// to `<name>.pgo` beside a single file; a recording or a raw profile is
+/// merged into the build directory first.
+fn profile(args: &BuildArgs, unit: &project::Unit) -> Result<dovy_codegen::Profile, Failure> {
+    let Some(pgo) = &args.pgo else { return Ok(dovy_codegen::Profile::None) };
+    if !args.release {
+        return Err("`--pgo` is for release builds: add `--release`".to_string().into());
+    }
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    match pgo.as_str() {
+        "record" => {
+            let dir = match &unit.root {
+                Some(root) => root.join("target/pgo"),
+                None => {
+                    let file = args.path.clone().unwrap_or_default();
+                    let parent = file.parent().map(Path::to_path_buf).unwrap_or_default();
+                    parent.join(format!("{}.pgo", unit.name))
+                }
+            };
+            let dir = cwd.join(dir);
+            std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+            Ok(dovy_codegen::Profile::Record(dir))
+        }
+        "auto" => Err("`--pgo auto` records the project's benchmarks, which arrive with `dovy bench`; \
+             until then, build with `--pgo record`, run the program on typical work, and build with the recording"
+            .to_string()
+            .into()),
+        path => {
+            std::fs::create_dir_all(&unit.out_dir)
+                .map_err(|e| format!("cannot create {}: {e}", unit.out_dir.display()))?;
+            let merged = unit.out_dir.join(format!("{}.profdata", unit.name));
+            let data = dovy_codegen_llvm::merge_profiles(&cwd.join(path), &merged).map_err(|e| e.to_string())?;
+            Ok(dovy_codegen::Profile::Use(data))
+        }
+    }
+}
+
+/// Where `--explain` writes its report: beside the executable.
+fn explain_path(unit: &project::Unit) -> PathBuf {
+    unit.executable.with_file_name(format!("{}.explain.txt", unit.name))
 }
 
 /// Release builds go beside dev builds: `target/release` in a project,
@@ -393,12 +471,19 @@ fn release_paths(unit: &mut project::Unit) {
 }
 
 /// Generate code for `program` and link it into `exe`.
-fn emit(unit: &project::Unit, program: &dovy_mir::Program, exe: &Path, release: bool) -> Result<(), Failure> {
-    let (obj_path, runtime) = emit_object(unit, program, release)?;
+fn emit(
+    unit: &project::Unit,
+    program: &dovy_mir::Program,
+    exe: &Path,
+    release: bool,
+    extra: &Extra,
+) -> Result<(), Failure> {
+    let (obj_path, runtime) = emit_object(unit, program, release, extra)?;
     if let Some(dir) = exe.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
-    link::link(&obj_path, &runtime, exe, targets::host_triple(), &unit.c_libs.link)
+    let recording = matches!(extra.profile, dovy_codegen::Profile::Record(_));
+    link::link(&obj_path, &runtime, exe, targets::host_triple(), &unit.c_libs.link, recording)
         .map_err(|e| format!("{}{}", e.trim_end(), unit.c_libs.hints(None)))?;
     Ok(())
 }
@@ -410,17 +495,28 @@ fn emit(unit: &project::Unit, program: &dovy_mir::Program, exe: &Path, release: 
 /// release backend: `@Optimize` ones, and with `[profile.dev] deps =
 /// "release"` those of dependencies and the standard library. LLVM then
 /// compiles those, Cranelift the rest, and the two objects are combined
-/// into one.
+/// into one. With `explain`, LLVM writes there what it did to the code it
+/// compiled; when it compiled none, the report says how to get one.
 fn emit_object(
     unit: &project::Unit,
     program: &dovy_mir::Program,
     release: bool,
+    extra: &Extra,
 ) -> Result<(PathBuf, PathBuf), Failure> {
+    let explain = extra.explain.as_deref();
     use dovy_codegen::Backend;
     std::fs::create_dir_all(&unit.out_dir).map_err(|e| format!("cannot create {}: {e}", unit.out_dir.display()))?;
+    if let Some(dir) = explain.and_then(Path::parent).filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    }
     let windows = targets::host_triple().contains("windows");
     let obj_path = unit.out_dir.join(format!("{}.{}", unit.name, if windows { "obj" } else { "o" }));
     let mut options = dovy_codegen::Options::new(&unit.name);
+    // Dev builds keep each function's machine code between builds
+    // (`object(instance)`, chapter 21.3); `DOVY_CACHE=0` turns that off.
+    if std::env::var_os("DOVY_CACHE").is_none_or(|v| v != "0") {
+        options.cache = Some(unit.out_dir.join("cache"));
+    }
     let optimized = if release { Vec::new() } else { optimized_functions(unit, program) };
     if !optimized.is_empty() && !windows && dovy_codegen_llvm::find_clang().is_ok() {
         let mut fast = vec![false; program.functions.len()];
@@ -435,6 +531,7 @@ fn emit_object(
         let mut llvm = dovy_codegen::Options::new(&unit.name);
         llvm.opt = dovy_codegen::OptLevel::Release;
         llvm.part = Some(dovy_codegen::Part { index: 1, count: 2, functions: fast });
+        llvm.explain = explain.map(Path::to_path_buf);
         let second =
             dovy_codegen_llvm::Llvm.compile(program, &llvm).map_err(|e| format!("code generation failed: {e}"))?;
         let (a, b) =
@@ -445,8 +542,19 @@ fn emit_object(
     } else {
         let backend: &dyn Backend = if release {
             options.opt = dovy_codegen::OptLevel::Release;
+            options.cache = None;
+            options.explain = explain.map(Path::to_path_buf);
+            options.profile = extra.profile.clone();
             &dovy_codegen_llvm::Llvm
         } else {
+            if let Some(path) = explain {
+                let note = format!(
+                    "The dev build of `{}` compiled nothing with LLVM, so there is nothing to explain.\n\
+                     Build with --release, or mark the functions to optimize @Optimize (chapter 21.8).\n",
+                    unit.name
+                );
+                write(path, note.as_bytes())?;
+            }
             &dovy_codegen_cranelift::Cranelift
         };
         let object = backend.compile(program, &options).map_err(|e| format!("code generation failed: {e}"))?;

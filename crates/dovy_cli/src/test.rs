@@ -111,7 +111,7 @@ pub fn run(args: &TestArgs, offline: bool) -> Result<ExitCode, Failure> {
     let out_dir = root.join("target").join("test");
     view_unit.out_dir = out_dir.clone();
     let exe = out_dir.join(project::exe_name(&format!("{}_test", unit.name), crate::targets::host_triple()));
-    crate::emit(&view_unit, &mir, &exe, false)?;
+    crate::emit(&view_unit, &mir, &exe, false, &crate::Extra::default())?;
 
     let started = std::time::Instant::now();
     let output = std::process::Command::new(&exe)

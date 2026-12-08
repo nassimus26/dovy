@@ -11,9 +11,33 @@
 use std::path::Path;
 use std::process::Command;
 
-/// `libs` are `-L` and `-l` flags for C libraries (chapter 12.11).
-pub fn link(object: &Path, runtime: &Path, output: &Path, triple: &str, libs: &[String]) -> Result<(), String> {
-    let mut cmd = linker_command(object, runtime, output, triple)?;
+/// `libs` are `-L` and `-l` flags for C libraries (chapter 12.11). With
+/// `recording`, the program is instrumented for profile-guided
+/// optimization and links LLVM's profile runtime, which writes the
+/// profile when the program exits: `clang` is the linker then, since it
+/// knows where that runtime is.
+pub fn link(
+    object: &Path,
+    runtime: &Path,
+    output: &Path,
+    triple: &str,
+    libs: &[String],
+    recording: bool,
+) -> Result<(), String> {
+    let mut cmd = if recording {
+        if cfg!(windows) {
+            return Err("`--pgo record` is not supported on Windows yet".into());
+        }
+        let linker = match std::env::var_os("DOVY_LINKER") {
+            Some(l) => std::path::PathBuf::from(l),
+            None => dovy_codegen_llvm::find_clang().map_err(|e| e.to_string())?,
+        };
+        let mut cmd = Command::new(linker);
+        cmd.arg("-fprofile-generate").arg(object).arg(runtime).arg("-o").arg(output);
+        cmd
+    } else {
+        linker_command(object, runtime, output, triple)?
+    };
     add_libs(&mut cmd, libs);
     let shown = format!("{cmd:?}");
     let result = cmd.output().map_err(|e| missing_linker(triple, &e.to_string()))?;
