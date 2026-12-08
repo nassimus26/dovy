@@ -123,7 +123,8 @@ enum PkgConfig {
 }
 
 fn pkg_config(lib: &str, version: Option<&str>) -> PkgConfig {
-    let run = |args: &[&str]| Command::new("pkg-config").args(args).output().ok();
+    let env = crate::toolchain::current().map(|t| t.pkg_config_env()).unwrap_or_default();
+    let run = |args: &[&str]| Command::new("pkg-config").args(args).envs(env.iter().cloned()).output().ok();
     let Some(exists) = run(&["--exists", lib]) else { return PkgConfig::Missing };
     if !exists.status.success() {
         return PkgConfig::Missing;
@@ -193,7 +194,10 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
             ForeignImport { lang: "c".into(), target: header.clone(), alias: None, target_range: Default::default() }
                 .package();
         if !made.contains_key(&header) {
-            let mut flags = unit.c_libs.cflags.clone();
+            // A cross build reads the target's headers, as the target's
+            // compiler sees them.
+            let mut flags = crate::toolchain::current()?.target_flags();
+            flags.extend(unit.c_libs.cflags.iter().cloned());
             if let Some(root) = &unit.root {
                 flags.push(format!("-I{}", root.display()));
             }
@@ -229,7 +233,8 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
             unit.file_scope.push(s);
         }
     }
-    if !cfg!(target_os = "macos") && !cfg!(windows) && !unit.c_libs.link.iter().any(|l| l == "-lm") {
+    let target = crate::targets::current();
+    if target.contains("linux") && !unit.c_libs.link.iter().any(|l| l == "-lm") {
         // The C math library is separate from libc on Linux.
         unit.c_libs.link.push("-lm".into());
     }
@@ -237,7 +242,15 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
 }
 
 fn clang() -> String {
-    std::env::var("DOVY_CLANG").unwrap_or_else(|_| "clang".into())
+    if let Ok(c) = std::env::var("DOVY_CLANG") {
+        return c;
+    }
+    if crate::targets::cross()
+        && let Some(c) = crate::toolchain::tool("clang")
+    {
+        return c.display().to_string();
+    }
+    "clang".into()
 }
 
 fn no_clang(e: &std::io::Error) -> String {
@@ -872,7 +885,7 @@ fn enum_values(d: &serde_json::Value) -> Option<(&'static str, Vec<(String, i128
         None if out.iter().all(|(_, v)| fits("c.Int", *v)) => "c.Int",
         None if out.iter().all(|(_, v)| fits("c.UInt", *v)) => "c.UInt",
         // Beyond both, gcc and clang widen to 64 bits; MSVC does not.
-        None if cfg!(windows) => return None,
+        None if crate::targets::current().contains("windows") => return None,
         None => "c.LongLong",
     };
     out.iter().all(|(_, v)| fits(ty, *v)).then_some((ty, out))
@@ -925,8 +938,8 @@ fn fits(ty: &str, value: i128) -> bool {
         "c.UShort" | "u16" => (0, u16::MAX.into()),
         "c.Int" | "i32" => (i32::MIN.into(), i32::MAX.into()),
         "c.UInt" | "u32" => (0, u32::MAX.into()),
-        "c.Long" if cfg!(windows) => (i32::MIN.into(), i32::MAX.into()),
-        "c.ULong" if cfg!(windows) => (0, u32::MAX.into()),
+        "c.Long" if crate::targets::current().contains("windows") => (i32::MIN.into(), i32::MAX.into()),
+        "c.ULong" if crate::targets::current().contains("windows") => (0, u32::MAX.into()),
         "c.ULong" | "c.ULongLong" | "c.Size" | "u64" => (0, u64::MAX.into()),
         _ => (i64::MIN.into(), i64::MAX.into()),
     };

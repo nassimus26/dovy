@@ -984,17 +984,18 @@ impl Cx {
             return true;
         }
         let mut ok = true;
-        if simd && let (Some(t), Some(node)) = (args.first(), nodes.first()) {
-            if !matches!(t, Ty::Int(_) | Ty::Float(_) | Ty::Param(_)) {
-                let shown = self.show(*t);
-                self.error(
-                    file,
-                    node.text_range(),
-                    format!("the lanes of a `Simd` are numbers, and `{shown}` is not one"),
-                    Some("use an integer or floating-point type, such as `f32` or `i32`".into()),
-                );
-                ok = false;
-            }
+        if simd
+            && let (Some(t), Some(node)) = (args.first(), nodes.first())
+            && !matches!(t, Ty::Int(_) | Ty::Float(_) | Ty::Param(_))
+        {
+            let shown = self.show(*t);
+            self.error(
+                file,
+                node.text_range(),
+                format!("the lanes of a `Simd` are numbers, and `{shown}` is not one"),
+                Some("use an integer or floating-point type, such as `f32` or `i32`".into()),
+            );
+            ok = false;
         }
         let at = if simd { 1 } else { 0 };
         if let (Some(Ty::Size(n)), Some(node)) = (args.get(at), nodes.get(at))

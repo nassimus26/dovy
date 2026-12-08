@@ -242,7 +242,7 @@ impl Lower<'_> {
             by_ref: Default::default(),
             optimize: false,
             inline: crate::Inline::Default,
-                    }
+        }
     }
 
     /// What `Work::CallbackEntry(f)` makes: `(slots: *u8)`, run by a
@@ -327,7 +327,7 @@ impl Lower<'_> {
             by_ref: Default::default(),
             optimize: false,
             inline: crate::Inline::Default,
-                    }
+        }
     }
 
     /// The C function `f`, its thunk and the layout of its slots.
@@ -513,7 +513,7 @@ impl Lower<'_> {
             by_ref: Default::default(),
             optimize: false,
             inline: crate::Inline::Default,
-                    }
+        }
     }
 }
 

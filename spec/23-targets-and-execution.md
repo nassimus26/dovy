@@ -52,7 +52,7 @@ Native builds for every major operating system, and the WebAssembly build, are r
 | Tier | Meaning | Targets |
 |---|---|---|
 | 1 | Required. Built and tested on every change | `macos-arm64`, `macos-x64`, `linux-x64`, `linux-arm64`, `windows-x64`, `windows-arm64`, `wasm32-wasi`, `wasm32-web` |
-| 2 | Built on every change, tested before each release | `linux-x64-musl`, `linux-arm64-musl` |
+| 2 | Built on every change, tested before each release | `linux-x64-musl`, `linux-arm64-musl`, `windows-x64-gnu` (MinGW: Windows programs built from any host without Microsoft's SDK) |
 | 3 | Builds; maintained by the community | `linux-riscv64`, `freebsd-x64`, `ios-arm64`, `android-arm64` |
 
 - **Linux** binaries are fully static with musl, or link glibc dynamically for compatibility with native libraries. A static binary runs in an empty container image.
@@ -88,6 +88,8 @@ dovy build --release --target all            # every target listed in dovy.toml
 - `--cpu` selects the instruction-set baseline. `--cpu native` uses everything the build machine has. Functions marked `@MultiVersion` are compiled for several instruction sets and chosen at startup, so one binary uses AVX-512 or SVE where present.
 
 Builds are reproducible: the same sources (including embedded files and declared environment inputs), lock file, compiler version, target, CPU baseline and build options produce the same bytes.
+
+**Status:** `--target` builds programs, C libraries written in Dovy (`[lib] type = "c"`) and the C libraries a project depends on (12.11) for the native targets. The tool carries the runtime of every target it was built with (`DOVY_RUNTIME_TARGETS` when building `dovy`; a release lists every native target). A build for another target compiles with the same backends, links with LLVM's `lld` through `clang`, archives with `llvm-ar`, and compiles C for the target with `clang`; `import c` reads the target's headers, and `c.Long` takes the target's width. Toolchain components live in `~/.dovy/toolchains/`: the LLVM tools in `llvm/bin`, and each target's C library in `<target>/sysroot` (or `DOVY_SYSROOT_<TARGET>`). Where a target has none, the sysroots of the system's cross packages are used (`gcc-aarch64-linux-gnu`, `mingw-w64`), and Debian's `musl-dev` is made into a sysroot by `dovy` itself. musl programs are linked statically. `dovy targets` lists each target and what it still needs. Output goes to `target/<target>/` in a project and to a folder named after the target for a single file, so builds for several targets live side by side; `dovy run` runs only programs for the host. Tested: `linux-arm64` under `qemu`, static `linux-x64-musl`, and `windows-x64-gnu`, from Linux, with C libraries from Git (CMake, `configure`), archives (Make), Meson, vcpkg and Conan. Not yet: fetching the LLVM tools and sysroots as pinned toolchain components, so that nothing has to be installed (they come with the release server, as MLIR does); `windows-x64` from a non-Windows host, which needs Microsoft's SDK; `macos-*` from other hosts, which Apple's SDK licence allows only on Apple machines; `--cpu`, `--target all` and `@When`.
 
 ## 23.5 WebAssembly
 

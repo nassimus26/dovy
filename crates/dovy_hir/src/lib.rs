@@ -21,7 +21,7 @@ pub mod comptime;
 mod derive;
 mod effects;
 mod exhaust;
-mod foreign;
+pub mod foreign;
 pub mod half;
 pub mod incremental;
 mod inherit;

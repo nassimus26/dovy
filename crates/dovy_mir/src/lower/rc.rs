@@ -173,7 +173,7 @@ impl Lower<'_> {
             by_ref: Default::default(),
             optimize: false,
             inline: crate::Inline::Default,
-                    };
+        };
         let mut b = Builder { func: &mut func, cur: BlockId(0), loc };
         let block = Place { base: Base::Deref(LocalId(0)), offset: OBJECT_HEADER, ty: MTy::I64 };
         if self.is_task(ty) {
@@ -945,7 +945,7 @@ impl Lower<'_> {
             by_ref: Default::default(),
             optimize: false,
             inline: crate::Inline::Default,
-                    };
+        };
         let mut b = Builder { func: &mut func, cur: BlockId(0), loc };
         let visit = Place::local(LocalId(1), MTy::Ptr);
         let block = Place { base: Base::Deref(LocalId(0)), offset: 0, ty: MTy::I64 };

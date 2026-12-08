@@ -3,10 +3,10 @@
 
 //! Linking the program's object file with the runtime into one executable.
 //!
-//! The platform's own linker is used for now: the C compiler driver on
-//! macOS and Linux, and the MSVC linker on Windows. Bundling a linker, so
-//! that any host can build for any target with nothing installed
-//! (chapter 23.4), comes with cross-compilation.
+//! A build for the machine the tool runs on uses the platform's own
+//! linker: the C compiler driver on macOS and Linux, and the MSVC linker
+//! on Windows. A build for another target links with LLVM's `lld` through
+//! `clang`, against the target's sysroot (chapter 23.4, [`crate::toolchain`]).
 
 use std::path::Path;
 use std::process::Command;
@@ -35,10 +35,21 @@ pub fn link(
         let mut cmd = Command::new(linker);
         cmd.arg("-fprofile-generate").arg(object).arg(runtime).arg("-o").arg(output);
         cmd
+    } else if crate::targets::cross() {
+        let tc = crate::toolchain::current()?;
+        let mut cmd = tc.linker();
+        cmd.arg(object).arg(runtime).arg("-o").arg(output);
+        if !triple.contains("apple") && !triple.contains("windows") {
+            cmd.arg("-Wl,--gc-sections");
+        }
+        cmd.args(libs).args(tc.system_libs());
+        cmd
     } else {
         linker_command(object, runtime, output, triple)?
     };
-    add_libs(&mut cmd, libs);
+    if !crate::targets::cross() {
+        add_libs(&mut cmd, libs);
+    }
     let shown = format!("{cmd:?}");
     let result = cmd.output().map_err(|e| missing_linker(triple, &e.to_string()))?;
     if !result.status.success() {
@@ -85,15 +96,18 @@ fn missing_linker(triple: &str, why: &str) -> String {
 /// Combine object files into one relocatable object (`cc -r`), for the
 /// two halves of a mixed build.
 pub fn combine(objects: &[&Path], output: &Path) -> Result<(), String> {
-    let linker = std::env::var("DOVY_LINKER").unwrap_or_else(|_| "cc".to_string());
-    let out = Command::new(&linker)
-        .arg("-r")
-        .arg("-nostdlib")
-        .args(objects)
-        .arg("-o")
-        .arg(output)
-        .output()
-        .map_err(|e| format!("cannot run {linker}: {e}"))?;
+    let mut cmd = if crate::targets::cross() {
+        // `lld` itself: it reads objects of every architecture.
+        let lld = crate::toolchain::tool("ld.lld").ok_or("combining the objects of a mixed build needs `ld.lld`")?;
+        Command::new(lld)
+    } else {
+        let mut c = Command::new(std::env::var("DOVY_LINKER").unwrap_or_else(|_| "cc".to_string()));
+        c.arg("-nostdlib");
+        c
+    };
+    let linker = format!("{:?}", cmd.get_program());
+    let out =
+        cmd.arg("-r").args(objects).arg("-o").arg(output).output().map_err(|e| format!("cannot run {linker}: {e}"))?;
     if !out.status.success() {
         return Err(format!(
             "combining the objects of a mixed build failed:\n{}",

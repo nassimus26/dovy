@@ -850,3 +850,72 @@ fn c_libraries_are_built_from_archives() {
     let lock = std::fs::read_to_string(app.join("dovy.lock")).unwrap();
     assert!(lock.contains(&format!("source   = \"archive+{url}\"\nsha256   = \"sha256:")), "{lock}");
 }
+
+/// On Windows, with MSVC (chapter 12.11, 15.2): a C library built from Git
+/// with CMake and linked into a program, and a C library written in Dovy,
+/// as a static `.lib` and a DLL with its import library.
+#[test]
+#[cfg(windows)]
+fn c_libraries_on_windows() {
+    let have = |p: &str| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success());
+    if !have("git") || !have("cmake") || !have("clang") {
+        eprintln!("skipped: git, cmake and clang are needed");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_tree(
+        root,
+        &[
+            (
+                "adder/CMakeLists.txt",
+                "cmake_minimum_required(VERSION 3.10)\nproject(adder C)\nadd_library(adder adder.c)\ninstall(TARGETS adder ARCHIVE DESTINATION lib)\ninstall(FILES adder.h DESTINATION include)\n",
+            ),
+            ("adder/adder.h", "int adder_add(int a, int b);\n"),
+            ("adder/adder.c", "#include \"adder.h\"\nint adder_add(int a, int b) { return a + b + (int)sizeof(long); }\n"),
+            (
+                "app/src/main.dovy",
+                "import c \"adder.h\"\n\nfun main() {\n    unsafe {\n        print(adder.adder_add(1, 2))\n    }\n}\n",
+            ),
+            ("mathlib/dovy.toml", "[package]\nname = \"mathlib\"\n\n[lib]\ntype = \"c\"\n"),
+            ("mathlib/src/lib.dovy", "@Export\nfun add(a: Int, b: Int): Int = a + b\n"),
+        ],
+    );
+    let adder = root.join("adder");
+    for args in [&["init", "-q"][..], &["add", "-A"], &["commit", "-qm", "first"], &["tag", "v1.0.0"]] {
+        let o = Command::new("git")
+            .args(["-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "init.defaultBranch=main"])
+            .args(args)
+            .current_dir(&adder)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", stderr(&o));
+    }
+    let url = file_url(&adder);
+    write_tree(
+        root,
+        &[(
+            "app/dovy.toml",
+            &format!(
+                "[package]\nname = \"app\"\n\n[c-dependencies]\nadder = {{ git = \"{url}\", tag = \"v1.0.0\", header = \"adder.h\" }}\n"
+            ),
+        )],
+    );
+    let run = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .arg("run")
+        .current_dir(root.join("app"))
+        .env("NO_COLOR", "1")
+        .env("DOVY_HOME", root.join("home"))
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{}", stderr(&run));
+    // `long` has 32 bits on Windows.
+    assert_eq!(stdout(&run), "7\n");
+
+    let lib = dovy(&root.join("mathlib"), &["build"]);
+    assert!(lib.status.success(), "{}", stderr(&lib));
+    let dev = root.join("mathlib/target/dev");
+    for f in ["mathlib.lib", "mathlib.dll", "mathlib.dll.lib", "include/mathlib.h"] {
+        assert!(dev.join(f).is_file(), "no {f}");
+    }
+}

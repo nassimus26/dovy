@@ -1,0 +1,456 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The C toolchain of a build (chapter 23.4): what compiles C for the
+//! target, links the program and archives a library.
+//!
+//! A build for the machine the tool runs on uses the platform's own tools,
+//! as before: `cc` and `ar`, or the MSVC tools on Windows. A build for any
+//! other target uses LLVM's: `clang` for C and as the linker driver, with
+//! `lld` as the linker and `llvm-ar`, all three targeting every
+//! architecture from one install, and a sysroot holding the target's C
+//! library. Toolchain components live in `~/.dovy/toolchains/`: the LLVM
+//! tools in `llvm/bin` (used before the ones on `PATH`), and a target's
+//! sysroot in `<target>/sysroot`. Where a target has none there, the
+//! sysroots that system packages install are used (`/usr/aarch64-linux-gnu`
+//! from `gcc-aarch64-linux-gnu`, `/usr/lib/musl` from `musl-tools`,
+//! `/usr/x86_64-w64-mingw32` from `mingw-w64`), which `clang` finds by
+//! itself.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// The tools that build for one target.
+#[derive(Debug, Clone)]
+pub struct Toolchain {
+    pub triple: String,
+    /// Built with LLVM's tools for another machine.
+    pub cross: bool,
+    /// `clang` and its flags for the target, when cross.
+    clang: Option<PathBuf>,
+    sysroot: Option<PathBuf>,
+}
+
+/// Where toolchain components are kept.
+pub fn home() -> PathBuf {
+    dovy_pkg::resolve::dovy_home().join("toolchains")
+}
+
+/// The toolchain of the target this run builds for.
+pub fn current() -> Result<Toolchain, String> {
+    for_target(crate::targets::current())
+}
+
+pub fn for_target(triple: &str) -> Result<Toolchain, String> {
+    let cross = triple != crate::targets::host_triple();
+    if !cross {
+        return Ok(Toolchain { triple: triple.to_string(), cross, clang: None, sysroot: None });
+    }
+    let name = crate::targets::name_of(triple);
+    if triple.starts_with("wasm32") {
+        return Err(format!("building for {name} arrives with the WebAssembly targets (Phase 4 of the roadmap)"));
+    }
+    let clang = tool("clang").ok_or_else(|| missing("clang", name))?;
+    if tool(if crate::targets::msvc(triple) { "lld-link" } else { "ld.lld" }).is_none() && tool("lld").is_none() {
+        return Err(missing("lld", name));
+    }
+    let sysroot = sysroot(triple)?;
+    Ok(Toolchain { triple: triple.to_string(), cross, clang: Some(clang), sysroot })
+}
+
+/// An LLVM tool: from the toolchain component, else on `PATH`.
+pub fn tool(name: &str) -> Option<PathBuf> {
+    let exe = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
+    let bundled = home().join("llvm").join("bin").join(&exe);
+    if bundled.is_file() {
+        return Some(bundled);
+    }
+    if name == "clang"
+        && let Ok(c) = dovy_codegen_llvm::find_clang()
+    {
+        return Some(c);
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).map(|d| d.join(&exe)).find(|p| p.is_file())
+}
+
+fn missing(tool: &str, target: &str) -> String {
+    format!(
+        "building for {target} needs LLVM's `{tool}`; put LLVM 15 or later in {} or on PATH \
+         (`apt install clang lld llvm`, `brew install llvm`, or the LLVM installer on Windows)",
+        home().join("llvm").display()
+    )
+}
+
+/// The sysroot of `triple`: `DOVY_SYSROOT_<TARGET>`, the toolchain
+/// component, or none when the system's own cross packages are there for
+/// `clang` to find.
+fn sysroot(triple: &str) -> Result<Option<PathBuf>, String> {
+    let name = crate::targets::name_of(triple);
+    let var = format!("DOVY_SYSROOT_{}", name.to_ascii_uppercase().replace('-', "_"));
+    if let Some(p) = std::env::var_os(&var) {
+        return Ok(Some(PathBuf::from(p)));
+    }
+    let component = home().join(name).join("sysroot");
+    if component.is_dir() {
+        return Ok(Some(component));
+    }
+    let arch = triple.split('-').next().unwrap_or("");
+    let system: Option<PathBuf> = if triple.ends_with("linux-gnu") {
+        let p = PathBuf::from(format!("/usr/{arch}-linux-gnu"));
+        // The system's own sysroot is the host's.
+        (p.join("lib").is_dir() || triple.starts_with(std::env::consts::ARCH)).then_some(p)
+    } else if triple.ends_with("linux-musl") {
+        // Debian's `musl-dev` puts musl beside glibc, in multiarch folders:
+        // a sysroot of two links makes it whole.
+        let lib = PathBuf::from(format!("/usr/lib/{arch}-linux-musl"));
+        let include = PathBuf::from(format!("/usr/include/{arch}-linux-musl"));
+        if lib.join("crt1.o").is_file() && include.is_dir() {
+            let usr = component.join("usr");
+            std::fs::create_dir_all(&usr).map_err(|e| format!("cannot create {}: {e}", usr.display()))?;
+            link_dir(&include, &usr.join("include"))?;
+            link_dir(&lib, &usr.join("lib"))?;
+            return Ok(Some(component));
+        }
+        None
+    } else if triple.ends_with("windows-gnu") {
+        Some(PathBuf::from(format!("/usr/{arch}-w64-mingw32"))).filter(|p| p.join("lib").is_dir())
+    } else {
+        None
+    };
+    match system {
+        Some(_) => Ok(None),
+        None => Err(format!(
+            "no sysroot for {name}: put the target's C library and headers in {}, or point {var} at them{}",
+            component.display(),
+            hint(triple)
+        )),
+    }
+}
+
+#[cfg(unix)]
+fn link_dir(to: &Path, at: &Path) -> Result<(), String> {
+    if at.exists() {
+        return Ok(());
+    }
+    std::os::unix::fs::symlink(to, at).map_err(|e| format!("cannot link {} to {}: {e}", at.display(), to.display()))
+}
+
+#[cfg(not(unix))]
+fn link_dir(to: &Path, _at: &Path) -> Result<(), String> {
+    Err(format!("{} is a Debian layout, which only Linux has", to.display()))
+}
+
+/// Where a sysroot for `triple` can come from.
+fn hint(triple: &str) -> String {
+    let arch = triple.split('-').next().unwrap_or("");
+    let package = if triple.ends_with("linux-gnu") {
+        format!("gcc-{}-linux-gnu", arch.replace('_', "-"))
+    } else if triple.ends_with("linux-musl") {
+        if arch == "x86_64" { "musl-tools".into() } else { return String::new() }
+    } else if triple.ends_with("windows-gnu") {
+        "mingw-w64".into()
+    } else if triple.contains("apple") {
+        return "; Apple's SDK comes with Xcode, and its licence allows it only on Apple machines".into();
+    } else if crate::targets::msvc(triple) {
+        return "; the Windows SDK and the MSVC libraries come with Visual Studio Build Tools \
+                (copy their `lib` and `include` folders into the sysroot), or build for windows-x64-gnu"
+            .into();
+    } else {
+        return String::new();
+    };
+    format!("; on Debian and Ubuntu, `apt install {package}` provides one")
+}
+
+impl Toolchain {
+    /// The `--target` and `--sysroot` flags of `clang`, when cross.
+    pub fn target_flags(&self) -> Vec<String> {
+        if !self.cross {
+            return Vec::new();
+        }
+        let mut flags = vec![format!("--target={}", clang_triple(&self.triple))];
+        if let Some(s) = &self.sysroot {
+            flags.push(format!("--sysroot={}", s.display()));
+        }
+        flags
+    }
+
+    /// The command that links objects into a program or shared library,
+    /// for every target but the host's MSVC: a C compiler driver.
+    pub fn linker(&self) -> Command {
+        if let Some(l) = std::env::var_os("DOVY_LINKER") {
+            return Command::new(l);
+        }
+        match &self.clang {
+            Some(c) => {
+                let mut cmd = Command::new(c);
+                cmd.args(self.target_flags()).args(self.link_flags());
+                cmd
+            }
+            None => Command::new("cc"),
+        }
+    }
+
+    /// The flags that link for the target, after [`Self::target_flags`]:
+    /// `lld`, and for musl a static program (it runs on any Linux, which
+    /// is what the target is for) with LLVM's builtins standing in for
+    /// GCC's support library, which a musl sysroot does not have.
+    pub fn link_flags(&self) -> Vec<String> {
+        if !self.cross {
+            return Vec::new();
+        }
+        let mut flags = vec!["-fuse-ld=lld".to_string()];
+        if self.triple.ends_with("linux-musl") {
+            flags.push("-static".into());
+            if self.has_builtins() {
+                flags.push("-rtlib=compiler-rt".into());
+            }
+        }
+        flags
+    }
+
+    /// Whether clang has LLVM's builtins library for the target.
+    fn has_builtins(&self) -> bool {
+        let Some(clang) = &self.clang else { return false };
+        Command::new(clang)
+            .args(self.target_flags())
+            .args(["-rtlib=compiler-rt", "-print-libgcc-file-name"])
+            .output()
+            .ok()
+            .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
+            .is_some_and(|p| p.is_file())
+    }
+
+    /// The archiver: `ar` for the host, `llvm-ar` otherwise.
+    pub fn ar(&self) -> PathBuf {
+        if let Some(a) = std::env::var_os("DOVY_AR") {
+            return PathBuf::from(a);
+        }
+        if self.cross
+            && let Some(a) = tool("llvm-ar")
+        {
+            return a;
+        }
+        PathBuf::from("ar")
+    }
+
+    /// The system libraries every program for the target links: those the
+    /// runtime needs.
+    pub fn system_libs(&self) -> Vec<String> {
+        if self.triple.ends_with("windows-gnu") {
+            ["-lws2_32", "-luserenv", "-lntdll", "-lbcrypt", "-lkernel32", "-ladvapi32", "-lsynchronization"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect()
+        } else if self.triple.contains("linux") {
+            ["-lpthread", "-ldl", "-lm"].iter().map(|s| s.to_string()).collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The environment that makes a C build system build for the target:
+    /// `CC`, `CXX`, `AR` and the flags, when cross.
+    pub fn build_env(&self) -> Vec<(String, String)> {
+        let Some(clang) = &self.clang else { return Vec::new() };
+        let flags = self.target_flags().join(" ");
+        let clangxx = clang.with_file_name(if cfg!(windows) { "clang++.exe" } else { "clang++" });
+        let cxx = if clangxx.is_file() { clangxx } else { clang.clone() };
+        vec![
+            ("CC".into(), format!("{} {flags}", clang.display())),
+            ("CXX".into(), format!("{} {flags}", cxx.display())),
+            ("AR".into(), self.ar().display().to_string()),
+            ("LDFLAGS".into(), self.link_flags().join(" ")),
+        ]
+    }
+
+    /// The CMake definitions that build for the target, when cross.
+    pub fn cmake_defines(&self) -> Vec<String> {
+        let Some(clang) = &self.clang else { return Vec::new() };
+        let t = clang_triple(&self.triple);
+        let clangxx = clang.with_file_name(if cfg!(windows) { "clang++.exe" } else { "clang++" });
+        let mut d = vec![
+            format!("-DCMAKE_SYSTEM_NAME={}", system_name(&self.triple)),
+            format!("-DCMAKE_SYSTEM_PROCESSOR={}", self.triple.split('-').next().unwrap_or("")),
+            format!("-DCMAKE_C_COMPILER={}", clang.display()),
+            format!("-DCMAKE_CXX_COMPILER={}", if clangxx.is_file() { clangxx } else { clang.clone() }.display()),
+            format!("-DCMAKE_C_COMPILER_TARGET={t}"),
+            format!("-DCMAKE_CXX_COMPILER_TARGET={t}"),
+            format!("-DCMAKE_AR={}", self.ar().display()),
+            format!("-DCMAKE_EXE_LINKER_FLAGS={}", self.link_flags().join(" ")),
+            "-DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld".into(),
+            "-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY".into(),
+            "-DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER".into(),
+        ];
+        if let Some(s) = &self.sysroot {
+            d.push(format!("-DCMAKE_SYSROOT={}", s.display()));
+        }
+        if let Some(rc) = tool("llvm-rc").filter(|_| self.triple.contains("windows")) {
+            d.push(format!("-DCMAKE_RC_COMPILER={}", rc.display()));
+        }
+        d
+    }
+
+    /// A Meson cross file for the target, written into `dir`, when cross.
+    pub fn meson_cross_file(&self, dir: &Path) -> Result<Option<PathBuf>, String> {
+        let Some(clang) = &self.clang else { return Ok(None) };
+        let flags: Vec<String> = self.target_flags().iter().map(|f| format!("'{f}'")).collect();
+        let arch = self.triple.split('-').next().unwrap_or("");
+        let family = match arch {
+            "aarch64" => "aarch64",
+            "x86_64" => "x86_64",
+            a => a,
+        };
+        let link: Vec<String> = self.link_flags().iter().map(|f| format!("'{f}'")).collect();
+        let link = link.join(", ");
+        let text = format!(
+            "[binaries]\nc = ['{clang}', {flags}]\ncpp = ['{clang}', {flags}]\nar = '{ar}'\nstrip = 'llvm-strip'\n\n\
+             [built-in options]\nc_link_args = [{link}]\ncpp_link_args = [{link}]\n\n\
+             [host_machine]\nsystem = '{system}'\ncpu_family = '{family}'\ncpu = '{arch}'\nendian = 'little'\n",
+            clang = clang.display(),
+            flags = flags.join(", "),
+            ar = self.ar().display(),
+            system = system_name(&self.triple).to_ascii_lowercase(),
+        );
+        let path = dir.join("cross.ini");
+        std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        Ok(Some(path))
+    }
+
+    /// What makes `pkg-config` describe the target's system libraries
+    /// rather than the host's, when cross: the sysroot's `.pc` files, or
+    /// on Debian and Ubuntu the multiarch directory that `libfoo-dev:arm64`
+    /// fills.
+    pub fn pkg_config_env(&self) -> Vec<(String, String)> {
+        if !self.cross {
+            return Vec::new();
+        }
+        let multiarch = clang_triple(&self.triple);
+        match &self.sysroot {
+            Some(s) => {
+                let dirs = [
+                    s.join("usr/lib/pkgconfig"),
+                    s.join(format!("usr/lib/{multiarch}/pkgconfig")),
+                    s.join("usr/share/pkgconfig"),
+                    s.join("lib/pkgconfig"),
+                ];
+                let joined =
+                    std::env::join_paths(dirs.iter()).map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+                vec![
+                    ("PKG_CONFIG_SYSROOT_DIR".into(), s.display().to_string()),
+                    ("PKG_CONFIG_LIBDIR".into(), joined),
+                    ("PKG_CONFIG_PATH".into(), String::new()),
+                ]
+            }
+            None => vec![
+                ("PKG_CONFIG_LIBDIR".into(), format!("/usr/lib/{multiarch}/pkgconfig:/usr/{multiarch}/lib/pkgconfig")),
+                ("PKG_CONFIG_PATH".into(), String::new()),
+            ],
+        }
+    }
+
+    /// The settings and configuration of Conan's host profile that build
+    /// for the target, when cross: its operating system and architecture,
+    /// and `clang` with the target's flags as the compiler.
+    pub fn conan_host_args(&self) -> Vec<String> {
+        let Some(clang) = &self.clang else { return Vec::new() };
+        let os = match system_name(&self.triple) {
+            "Darwin" => "Macos",
+            other => other,
+        };
+        let arch = if self.triple.starts_with("aarch64") { "armv8" } else { "x86_64" };
+        let version = Command::new(clang)
+            .arg("--version")
+            .output()
+            .ok()
+            .and_then(|o| {
+                let text = String::from_utf8_lossy(&o.stdout).to_string();
+                let at = text.find("version ")? + "version ".len();
+                text[at..].split('.').next().map(str::to_string)
+            })
+            .unwrap_or_else(|| "18".into());
+        let clangxx = clang.with_file_name(if cfg!(windows) { "clang++.exe" } else { "clang++" });
+        let flags: Vec<String> = self.target_flags().iter().map(|f| format!("'{f}'")).collect();
+        let mut args = vec![
+            format!("-s:h=os={os}"),
+            format!("-s:h=arch={arch}"),
+            "-s:h=compiler=clang".into(),
+            format!("-s:h=compiler.version={version}"),
+            "-s:h=compiler.libcxx=libstdc++11".into(),
+            format!(
+                "-c:h=tools.build:compiler_executables={{'c': '{}', 'cpp': '{}'}}",
+                clang.display(),
+                if clangxx.is_file() { clangxx } else { clang.clone() }.display()
+            ),
+            format!("-c:h=tools.build:cflags=[{}]", flags.join(", ")),
+            format!("-c:h=tools.build:cxxflags=[{}]", flags.join(", ")),
+            format!(
+                "-c:h=tools.build:exelinkflags=[{}]",
+                self.link_flags().iter().map(|f| format!("'{f}'")).collect::<Vec<_>>().join(", ")
+            ),
+            "-c:h=tools.build:sharedlinkflags=['-fuse-ld=lld']".into(),
+        ];
+        if let Some(s) = &self.sysroot {
+            args.push(format!("-c:h=tools.build:sysroot={}", s.display()));
+        }
+        args
+    }
+
+    /// `--host` for a `configure` script, when cross.
+    pub fn configure_host(&self) -> Option<String> {
+        self.cross.then(|| clang_triple(&self.triple))
+    }
+}
+
+/// The triple `clang` and GNU tools know the target by.
+pub fn clang_triple(triple: &str) -> String {
+    let arch = triple.split('-').next().unwrap_or("");
+    if triple.ends_with("linux-gnu") {
+        format!("{arch}-linux-gnu")
+    } else if triple.ends_with("linux-musl") {
+        format!("{arch}-linux-musl")
+    } else if triple.ends_with("windows-gnu") {
+        format!("{arch}-w64-mingw32")
+    } else if triple.contains("apple") {
+        if arch == "aarch64" { "arm64-apple-macos11".into() } else { "x86_64-apple-macos10.13".into() }
+    } else {
+        triple.to_string()
+    }
+}
+
+/// CMake's name of the target's operating system.
+fn system_name(triple: &str) -> &'static str {
+    if triple.contains("linux") {
+        "Linux"
+    } else if triple.contains("windows") {
+        "Windows"
+    } else if triple.contains("apple") {
+        "Darwin"
+    } else {
+        "Generic"
+    }
+}
+
+/// `dovy targets`: each target, and whether this `dovy` can build for it
+/// here, or what it still needs.
+pub fn report() -> String {
+    let carried = crate::targets::carried();
+    let mut out = String::from("target              status\n");
+    for (name, triple) in crate::targets::TARGETS {
+        let status = if !carried.contains(triple) {
+            "this dovy does not carry its runtime".to_string()
+        } else if *triple == crate::targets::host_triple() {
+            "ready (this machine)".to_string()
+        } else {
+            match for_target(triple) {
+                Ok(tc) => match &tc.sysroot {
+                    Some(s) => format!("ready (sysroot {})", s.display()),
+                    None => "ready (the system's cross packages)".to_string(),
+                },
+                Err(e) => e,
+            }
+        };
+        out.push_str(&format!("{name:<19} {status}\n"));
+    }
+    out
+}

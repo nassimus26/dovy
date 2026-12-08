@@ -18,51 +18,168 @@ pub fn build(
     out: &Path,
     libs: &[String],
 ) -> Result<Vec<PathBuf>, String> {
-    let triple = crate::targets::host_triple();
-    if triple.contains("windows") {
-        return Err(
-            "C libraries are built on macOS and Linux for now; Windows (.lib and .dll) comes with the bundled linker"
-                .into(),
-        );
-    }
+    let triple = crate::targets::current();
+    let tc = crate::toolchain::current()?;
     let symbols: Vec<&str> =
         program.exports.iter().map(|e| program.functions[e.func.0 as usize].symbol.as_str()).collect();
     if symbols.is_empty() {
         eprintln!("warning: the C library `{name}` exports nothing; mark the functions C calls `@Export`");
     }
     std::fs::create_dir_all(out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
+    let mut written = if crate::targets::msvc(triple) {
+        if tc.cross {
+            return Err("a C library for MSVC targets is built on Windows; from here, build for windows-x64-gnu".into());
+        }
+        msvc(object, runtime, name, &symbols, out, libs)?
+    } else {
+        unix(object, runtime, name, &symbols, out, libs, &tc)?
+    };
+    let header = out.join("include").join(format!("{name}.h"));
+    std::fs::create_dir_all(header.parent().unwrap()).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
+    write(&header, &header_text(name, program, files))?;
+    written.push(header);
+    Ok(written)
+}
 
+/// The archive and shared library with the C compiler driver and `ar`,
+/// or LLVM's for another target: `.a` with `.so`, `.dylib`, or for
+/// MinGW `.dll` with its import library `lib<name>.dll.a`.
+fn unix(
+    object: &Path,
+    runtime: &Path,
+    name: &str,
+    symbols: &[&str],
+    out: &Path,
+    libs: &[String],
+    tc: &crate::toolchain::Toolchain,
+) -> Result<Vec<PathBuf>, String> {
+    let triple = tc.triple.as_str();
     // The static archive: the runtime's members, then the program's object.
     let archive = out.join(format!("lib{name}.a"));
     std::fs::copy(runtime, &archive).map_err(|e| format!("cannot write {}: {e}", archive.display()))?;
-    let ar = std::env::var("DOVY_AR").unwrap_or_else(|_| "ar".to_string());
-    run(Command::new(&ar).arg("rs").arg(&archive).arg(object), "archiving", "ar")?;
+    let ar = tc.ar();
+    run(Command::new(&ar).arg("rs").arg(&archive).arg(object), "archiving", &ar.display().to_string())?;
 
     // The shared library: only the exported symbols are visible.
     let apple = triple.contains("apple");
-    let shared = out.join(format!("lib{name}.{}", if apple { "dylib" } else { "so" }));
-    let linker = std::env::var("DOVY_LINKER").unwrap_or_else(|_| "cc".to_string());
-    let mut cmd = Command::new(linker);
-    let list = out.join(format!("{name}.exports"));
+    let mingw = triple.ends_with("windows-gnu");
+    let shared = out.join(if apple {
+        format!("lib{name}.dylib")
+    } else if mingw {
+        format!("{name}.dll")
+    } else {
+        format!("lib{name}.so")
+    });
+    let mut cmd = tc.linker();
+    let mut extra = Vec::new();
     if apple {
+        let list = out.join(format!("{name}.exports"));
         let text: String = symbols.iter().map(|s| format!("_{s}\n")).collect();
         write(&list, &text)?;
         cmd.arg("-dynamiclib")
             .arg(format!("-Wl,-install_name,@rpath/lib{name}.dylib"))
             .arg(format!("-Wl,-exported_symbols_list,{}", list.display()))
             .arg("-Wl,-dead_strip");
+    } else if mingw {
+        // A module-definition file lists what the DLL exports.
+        let def = out.join(format!("{name}.def"));
+        let text: String = symbols.iter().map(|s| format!("    {s}\n")).collect();
+        write(&def, &format!("LIBRARY {name}.dll\nEXPORTS\n{text}"))?;
+        let implib = out.join(format!("lib{name}.dll.a"));
+        cmd.arg("-shared").arg(&def).arg(format!("-Wl,--out-implib,{}", implib.display()));
+        extra.push(implib);
     } else {
+        let list = out.join(format!("{name}.exports"));
         let globals: String = symbols.iter().map(|s| format!(" {s};")).collect();
         write(&list, &format!("{{\n  global:{globals}\n  local: *;\n}};\n"))?;
         cmd.arg("-shared").arg(format!("-Wl,--version-script={}", list.display())).arg("-Wl,--gc-sections");
     }
     cmd.arg(object).arg(runtime).arg("-o").arg(&shared).args(libs);
+    if tc.cross {
+        cmd.args(tc.system_libs());
+    }
     run(&mut cmd, "linking the shared library", "a C compiler such as cc")?;
+    let mut written = vec![archive, shared];
+    written.extend(extra);
+    Ok(written)
+}
 
-    let header = out.join("include").join(format!("{name}.h"));
-    std::fs::create_dir_all(header.parent().unwrap()).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
-    write(&header, &header_text(name, program, files))?;
-    Ok(vec![archive, shared, header])
+/// The static library `<name>.lib` with `lib.exe`, and `<name>.dll` with
+/// its import library `<name>.dll.lib` with `link.exe`, exporting what a
+/// module-definition file lists.
+fn msvc(
+    object: &Path,
+    runtime: &Path,
+    name: &str,
+    symbols: &[&str],
+    out: &Path,
+    libs: &[String],
+) -> Result<Vec<PathBuf>, String> {
+    let triple = crate::targets::current();
+    let tool = |exe: &str| -> Result<Command, String> {
+        if let Some(l) = std::env::var_os(if exe == "lib.exe" { "DOVY_AR" } else { "DOVY_LINKER" }) {
+            return Ok(Command::new(l));
+        }
+        find_msvc_tool(triple, exe)
+    };
+    let archive = out.join(format!("{name}.lib"));
+    let mut lib = tool("lib.exe")?;
+    lib.arg("/NOLOGO").arg(format!("/OUT:{}", archive.display())).arg(runtime).arg(object);
+    run(&mut lib, "archiving", "lib.exe")?;
+
+    let def = out.join(format!("{name}.def"));
+    let text: String = symbols.iter().map(|s| format!("    {s}\n")).collect();
+    write(&def, &format!("LIBRARY {name}.dll\nEXPORTS\n{text}"))?;
+    let dll = out.join(format!("{name}.dll"));
+    let implib = out.join(format!("{name}.dll.lib"));
+    let mut link = tool("link.exe")?;
+    link.args(["/NOLOGO", "/DLL", "/DEBUG", "/INCREMENTAL:NO", "/OPT:REF"])
+        .arg(format!("/DEF:{}", def.display()))
+        .arg(format!("/OUT:{}", dll.display()))
+        .arg(format!("/IMPLIB:{}", implib.display()))
+        .arg(object)
+        .arg(runtime)
+        .args(MSVC_SYSTEM_LIBS);
+    for l in libs {
+        if let Some(dir) = l.strip_prefix("-L") {
+            link.arg(format!("/LIBPATH:{dir}"));
+        } else if let Some(n) = l.strip_prefix("-l") {
+            link.arg(format!("{n}.lib"));
+        } else {
+            link.arg(l);
+        }
+    }
+    run(&mut link, "linking the DLL", "link.exe")?;
+    Ok(vec![archive, dll, implib])
+}
+
+/// What a DLL links besides its own code: the C runtime, and what the
+/// Dovy runtime calls in Windows.
+const MSVC_SYSTEM_LIBS: &[&str] = &[
+    "kernel32.lib",
+    "msvcrt.lib",
+    "ucrt.lib",
+    "vcruntime.lib",
+    "ws2_32.lib",
+    "userenv.lib",
+    "ntdll.lib",
+    "bcrypt.lib",
+    "advapi32.lib",
+    "synchronization.lib",
+];
+
+#[cfg(windows)]
+fn find_msvc_tool(triple: &str, exe: &str) -> Result<Command, String> {
+    cc::windows_registry::find_tool(triple, exe).map(|t| t.to_command()).ok_or_else(|| {
+        format!(
+            "{exe} was not found; install Visual Studio Build Tools with the \"Desktop development with C++\" workload"
+        )
+    })
+}
+
+#[cfg(not(windows))]
+fn find_msvc_tool(_triple: &str, exe: &str) -> Result<Command, String> {
+    Err(format!("{exe} is the MSVC toolchain's, which runs on Windows"))
 }
 
 /// The C header of a library: the structs its functions use, then one
