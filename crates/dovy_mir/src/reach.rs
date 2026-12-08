@@ -63,7 +63,7 @@ pub fn reach(program: &Program) -> Reach {
                         Rvalue::Use(o) | Rvalue::Un(_, _, o, _) | Rvalue::Cast { value: o, .. } => {
                             operand(o, &mut found)
                         }
-                        Rvalue::Bin(_, _, a, b, _) => {
+                        Rvalue::Bin(_, _, a, b, _) | Rvalue::Offset(a, b, _) => {
                             operand(a, &mut found);
                             operand(b, &mut found);
                         }

@@ -22,6 +22,9 @@ mod imp {
         fn free(p: *mut c_void);
         #[link_name = "realloc"]
         fn c_realloc(p: *mut c_void, size: usize) -> *mut c_void;
+        #[cfg_attr(any(target_os = "macos", target_os = "ios"), link_name = "malloc_size")]
+        #[cfg_attr(not(any(target_os = "macos", target_os = "ios")), link_name = "malloc_usable_size")]
+        fn c_usable_size(p: *const c_void) -> usize;
         fn getenv(name: *const core::ffi::c_char) -> *const core::ffi::c_char;
         #[cfg_attr(any(target_os = "macos", target_os = "ios"), link_name = "__error")]
         #[cfg_attr(target_os = "linux", link_name = "__errno_location")]
@@ -91,6 +94,15 @@ mod imp {
     pub unsafe fn dealloc(p: *mut u8) {
         // SAFETY: guaranteed by the caller.
         unsafe { free(p.cast()) }
+    }
+
+    /// How many bytes the block `p` can hold.
+    ///
+    /// # Safety
+    /// `p` must come from `alloc` and not be freed yet.
+    pub unsafe fn usable_size(p: *mut u8) -> usize {
+        // SAFETY: guaranteed by the caller.
+        unsafe { c_usable_size(p.cast()) }
     }
 
     /// # Safety
@@ -348,6 +360,7 @@ mod imp {
     unsafe extern "C" {
         fn malloc(size: usize) -> *mut c_void;
         fn free(p: *mut c_void);
+        fn _msize(p: *mut c_void) -> usize;
         #[link_name = "realloc"]
         fn c_realloc(p: *mut c_void, size: usize) -> *mut c_void;
         fn getenv(name: *const core::ffi::c_char) -> *const core::ffi::c_char;
@@ -410,6 +423,15 @@ mod imp {
     pub unsafe fn dealloc(p: *mut u8) {
         // SAFETY: guaranteed by the caller.
         unsafe { free(p.cast()) }
+    }
+
+    /// How many bytes the block `p` can hold.
+    ///
+    /// # Safety
+    /// `p` must come from `alloc` and not be freed yet.
+    pub unsafe fn usable_size(p: *mut u8) -> usize {
+        // SAFETY: guaranteed by the caller.
+        unsafe { _msize(p.cast()) }
     }
 
     /// # Safety

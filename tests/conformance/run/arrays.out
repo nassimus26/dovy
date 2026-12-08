@@ -1,0 +1,16 @@
+[1, 2, 3, 4]
+30 4 37
+4 elements: [1, 2, 30, 4]
+[ann, bob] [cy, bob]
+[x, x, x]
+Pixel(rgb=[255, 128, 0], alpha=9)
+true
+false
+[1, 2, 30, 4]
+[7, 10, 15, 22]
+left left
+[] true
+[[1, 2], [3, 4]]
+[2, 3, 5, 7] [7, 7] 7
+255 128 0
+ann and bob

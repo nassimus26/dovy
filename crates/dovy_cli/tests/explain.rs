@@ -91,3 +91,49 @@ fn dev_report_covers_optimize_functions() {
     assert!(!report.contains("into `total`"), "{report}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn inline_annotations_reach_the_release_inliner() {
+    if dovy_codegen_llvm::find_clang().is_err() {
+        eprintln!("skipped: release builds need clang 15 or later");
+        return;
+    }
+    let dir = scratch("hints");
+    std::fs::write(
+        dir.join("hot.dovy"),
+        "@NoInline
+fun square(x: Int): Int = x * x
+
+@Cold
+fun report(x: Int): Int = x + 1
+
+@Inline
+fun heavy(x: Int): Int {
+    var t = x
+    for i in 0..5 {
+        t = t * 31 + i
+        if t > 1000000 { t = t - 999999 }
+        t = t * 7 + i * 3
+        if t > 2000000 { t = t - 1999999 }
+    }
+    return t
+}
+
+fun main() {
+    print(square(3) + square(4))
+    print(heavy(1) + heavy(2) + heavy(3) + heavy(4) + heavy(5))
+    print(report(2))
+}
+",
+    )
+    .unwrap();
+    let out = dovy(&dir, &["build", "--release", "--explain", "hot.dovy"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let report = std::fs::read_to_string(dir.join("release/hot.explain.txt")).unwrap();
+    assert!(report.contains("did not inline `square` into `main`: it should never be inlined"), "{report}");
+    assert!(report.contains("did not inline `report` into `main`: it should never be inlined"), "{report}");
+    assert!(report.contains("inlined `heavy` into `main`"), "{report}");
+    let run = Command::new(dir.join("release/hot")).output().expect("it runs");
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -198,6 +198,15 @@ impl<'h> Interp<'h> {
         {
             let name = def.name.clone();
             let kind = def.kind;
+            if matches!(kind, FuncKind::Static { adt } if Some(adt) == self.hir.array) && name.ends_with("filled") {
+                // `Array.filled(x)`: the length is the instance's `N`.
+                let n = match targs.get(1) {
+                    Some(Ty::Size(n)) => *n as usize,
+                    _ => return self.fail(at, "the length of the array is not known here"),
+                };
+                let x = args.into_iter().next().unwrap_or(V::Unit);
+                return Ok((V::List(Rc::new(vec![x; n])), Vec::new(), f));
+            }
             return self.intrinsic(f, &name, kind, args, at).map(|(v, s)| (v, s, f));
         }
         let mut frame = Frame { func: f, locals: vec![None; body.locals.len()], subst };
@@ -310,7 +319,10 @@ impl<'h> Interp<'h> {
             let text = self.show_value(args[0].clone(), ty, at)?;
             return Ok((V::Str(text.into()), args));
         }
-        let is_list = matches!(kind, FuncKind::Method { adt, .. } if Some(adt) == self.hir.list);
+        // An array is held as a list at compile time; its length is fixed
+        // by its type, so only `get` and `set` reach here.
+        let is_list =
+            matches!(kind, FuncKind::Method { adt, .. } if Some(adt) == self.hir.list || Some(adt) == self.hir.array);
         if is_list {
             let index = |v: &V| if let V::Int(i, _) = v { *i } else { -1 };
             let arg1 = args.get(1).cloned();
@@ -388,6 +400,10 @@ impl<'h> Interp<'h> {
                 Ok(self.lit(&l, ty))
             }
             ExprKind::Local(l) => self.local(frame, l, span),
+            ExprKind::SizeParam(p) => match self.subst(Ty::Param(p), frame) {
+                Ty::Size(n) => Ok(V::Int(i128::from(n), IntTy::I64)),
+                _ => self.fail(span, "the size is not known here"),
+            },
             ExprKind::Lambda { params, body, captures, .. } => {
                 let captures = captures
                     .iter()

@@ -72,7 +72,7 @@ impl FnLower<'_, '_> {
                 let (id, _) = self.l.tys.adt_of(ty).unwrap();
                 let (pa, pb) = (self.mem(a, mty), self.mem(b, mty));
                 if self.l.hir.adt(id).kind == AdtKind::Value {
-                    for i in self.l.hir.eq_fields(id) {
+                    for i in self.l.eq_fields(ty) {
                         let fty = self.l.field_ty(ty, i);
                         if let Some((off, fm)) = self.l.field(ty, i) {
                             self.eq_into(at(pa.field(off, fm)), at(pb.field(off, fm)), fty, fail);
@@ -350,7 +350,7 @@ impl FnLower<'_, '_> {
                 let (id, _) = self.l.tys.adt_of(ty).unwrap();
                 let p = self.mem(v, mty);
                 if self.l.hir.adt(id).kind == AdtKind::Value {
-                    for i in self.l.hir.eq_fields(id) {
+                    for i in self.l.eq_fields(ty) {
                         let fty = self.l.field_ty(ty, i);
                         if let Some((off, fm)) = self.l.field(ty, i) {
                             self.hash_into(acc, at(p.field(off, fm)), fty);

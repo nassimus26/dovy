@@ -1,0 +1,35 @@
+error: the lanes of a `Simd` are numbers, and `String` is not one
+ --> simd.dovy:8:17
+  |
+8 |     let a: Simd<String, 4> = Simd.splat("x")
+  |                 ^^^^^^
+  |
+help: use an integer or floating-point type, such as `f32` or `i32`
+error: a `Simd` has a power of two lanes, up to 64, and 3 is not one
+ --> simd.dovy:9:22
+  |
+9 |     let b: Simd<f32, 3> = Simd.splat(1.0)
+  |                      ^
+error: a `Mask` has a power of two lanes, up to 64, and 128 is not one
+  --> simd.dovy:10:17
+   |
+10 |     let c: Mask<128> = Mask.splat(true)
+   |                 ^^^
+error: the lanes of a `Simd` are numbers, and `Bool` is not one
+  --> simd.dovy:11:17
+   |
+11 |     let d: Simd<Bool, 2> = Simd.splat(true)
+   |                 ^^^^
+   |
+help: use an integer or floating-point type, such as `f32` or `i32`
+error: an `Array<f32, 4>` holds 4 elements, and this literal has 2
+  --> simd.dovy:12:35
+   |
+12 |     let e: Simd<f32, 4> = Simd.of([1.0, 2.0])
+   |                                   ^^^^^^^^^^
+error: expected `Simd<f32, 8>`, found `Simd<f32, 4>`
+  --> simd.dovy:14:27
+   |
+14 |     let g: Simd<f32, 8> = f
+   |                           ^
+error: could not compile `simd`: 6 errors

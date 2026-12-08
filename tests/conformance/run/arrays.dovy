@@ -1,0 +1,90 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `Array<T, N>`: a fixed number of elements stored inline, and
+// compile-time integer parameters (2.8, 2.14).
+
+fun total<N: Int>(xs: Array<Int, N>): Int {
+    var sum = 0
+    for x in xs {
+        sum += x
+    }
+    return sum
+}
+
+// `N` reads as the `Int` it stands for.
+fun describe<T, N: Int>(xs: Array<T, N>): String = "$N elements: $xs"
+
+value Pixel(rgb: Array<u8, 3>, alpha: u8)
+
+value Matrix(cells: Array<f64, 4>) {
+    pub fun times(other: Matrix): Matrix {
+        var out: Array<f64, 4> = [0.0, 0.0, 0.0, 0.0]
+        for row in 0..<2 {
+            for col in 0..<2 {
+                var sum = 0.0
+                for k in 0..<2 {
+                    sum += cells[row * 2 + k] * other.cells[k * 2 + col]
+                }
+                out[row * 2 + col] = sum
+            }
+        }
+        return Matrix(out)
+    }
+}
+
+class Node(pub let name: String)
+
+// Arrays are computed at compile time like lists.
+const PRIMES: Array<Int, 4> = [2, 3, 5, 7]
+const SEVENS: Array<Int, 2> = Array.filled(7)
+const LAST_PRIME: Int = PRIMES[3]
+
+fun main() {
+    var a: Array<Int, 4> = [1, 2, 3, 4]
+    print(a)
+    a[2] = 30
+    print("${a[2]} ${a.count} ${total(a)}")
+    print(describe(a))
+
+    // A copy is a value of its own.
+    let names: Array<String, 2> = ["ann", "bob"]
+    var copy = names
+    copy[0] = "cy"
+    print("$names $copy")
+
+    let filled: Array<String, 3> = Array.filled("x")
+    print(filled)
+    let p = Pixel([255, 128, 0], 9)
+    print(p)
+    print(a == [1, 2, 30, 4])
+    print(a == [1, 2, 3, 4])
+    print(a.toList())
+
+    let m = Matrix([1.0, 2.0, 3.0, 4.0])
+    print(m.times(m).cells)
+
+    // Class references in an array are counted like fields.
+    var nodes: Array<Node, 2> = [Node("left"), Node("right")]
+    nodes[1] = nodes[0]
+    print("${nodes[0].name} ${nodes[1].name}")
+
+    let empty: Array<Int, 0> = []
+    print("$empty ${empty.isEmpty}")
+
+    let grid: List<Array<Int, 2>> = [[1, 2], [3, 4]]
+    print(grid)
+
+    print("$PRIMES $SEVENS $LAST_PRIME")
+
+    // A tuple pattern takes an array apart.
+    let (r, g, b) = p.rgb
+    print("$r $g $b")
+    match names {
+        ("ann", other) -> print("ann and $other")
+        _ -> print("someone else")
+    }
+
+    let i = a.count
+    print(a[i])
+}

@@ -3,6 +3,7 @@
 
 //! The `dovy` command (chapter 18).
 
+mod bench;
 mod cbuild;
 mod cimport;
 mod clib;
@@ -95,6 +96,9 @@ enum Command {
     /// Run a program in the reference MIR interpreter (chapter 21.8),
     /// which checks every memory access. Arguments after `--` go to the
     /// program.
+    /// Run the benchmark gates of chapter 27.9 from `bench/manifest.toml`.
+    #[command(hide = true)]
+    BenchGate(bench::GateArgs),
     #[command(hide = true)]
     Interpret {
         path: Option<PathBuf>,
@@ -211,6 +215,7 @@ fn command(cli: Cli) -> ExitCode {
         Command::Cache { action: CacheAction::Clean } => done(deps::cache_clean()),
         Command::Parse { file } => parse_tree(&file),
         Command::Interpret { path, args } => interpret(path.as_deref(), &args),
+        Command::BenchGate(args) => bench::run(&args).map_err(Failure::from),
         Command::Mir { path } => frontend(path.as_deref(), &std::env::temp_dir()).map(|(_, program)| {
             print!("{program}");
             ExitCode::SUCCESS

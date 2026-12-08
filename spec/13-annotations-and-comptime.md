@@ -70,7 +70,7 @@ annotation Route(method: String, path: String) on Function
 - Annotations have visibility and are imported like any other declaration.
 - Arguments are matched to parameters as in a call: positional first, then named. Each argument, and each default a use relies on, is computed by the compiler like a `const` ([13.4](#134-compile-time-evaluation)); one that cannot be computed is an error at the argument.
 - The same annotation is written at most once on a declaration.
-- The built-in annotations of [13.2](#132-built-in-annotations) are declared in the prelude like any other, with their targets, and the compiler gives them their meaning. `@MustUse` makes dropping the result in a statement an error; `let _ = f()` drops it on purpose. `@Deprecated` warns at every use in code outside the deprecated declaration itself; `@Suppress("deprecation")` on a function or type silences it inside.
+- The built-in annotations of [13.2](#132-built-in-annotations) are declared in the prelude like any other, with their targets, and the compiler gives them their meaning. `@MustUse` makes dropping the result in a statement an error; `let _ = f()` drops it on purpose. `@Deprecated` warns at every use in code outside the deprecated declaration itself; `@Suppress("deprecation")` on a function or type silences it inside. In release builds `@Inline` asks for the function to be inlined at every call that can be inlined, `@NoInline` keeps it a call, and `@Cold` keeps it a call and lays out the paths that call it last; `dovy build --explain` reports each (27.3). The reference backends ignore them.
 
 ## 13.4 Compile-time evaluation
 

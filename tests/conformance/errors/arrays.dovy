@@ -1,0 +1,26 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An array's length is part of its type, and a size parameter is a
+// compile-time integer, never a type (2.8).
+
+fun first<N: Int>(xs: Array<Int, N>): Int = xs[0]
+
+fun wrong<N: Int>(x: N): Int = 0
+
+fun literal<N: Int>(): Array<Int, N> = [1, 2]
+
+fun bounded<N: Int + Show>(): Int = N
+
+fun main() {
+    let a: Array<Int, 3> = [1, 2]
+    let b: Array<Int, String> = Array.filled(0)
+    let c: Array<4, Int> = Array.filled(0)
+    let d: Array<Int, 3> = [1, 2, 3]
+    let e: Array<Int, 4> = d
+    let f: List<4> = []
+    let g: Array<Int, -1> = Array.filled(0)
+    print(first(d))
+    print(first<String>(d))
+    let (x, y) = d
+}

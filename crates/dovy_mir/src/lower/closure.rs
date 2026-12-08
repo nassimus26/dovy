@@ -252,6 +252,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             by_ref: Default::default(),
             // A lambda is compiled as its function is.
             optimize: l.hir.has_builtin(hir::Annotated::Func(owner), "Optimize"),
+            inline: crate::Inline::Default,
         };
         let mut f = FnLower {
             l,
@@ -274,6 +275,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             targs: targs.to_vec(),
             params: params.clone(),
             cells: body.locals.iter().map(|x| x.boxed).collect(),
+            borrowed: Vec::new(),
             cell_locals: HashSet::new(),
             handlers: std::collections::HashMap::new(),
             in_handler: false,

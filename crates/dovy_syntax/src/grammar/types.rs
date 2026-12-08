@@ -152,7 +152,9 @@ pub(crate) fn type_args(p: &mut Parser<'_>) {
 fn type_arg(p: &mut Parser<'_>) {
     if matches!(p.current(), INT_NUMBER | MINUS | L_BRACK | STR_OPEN) {
         let m = p.start();
+        let outer = std::mem::replace(&mut p.in_type_args, true);
         exprs::additive(p);
+        p.in_type_args = outer;
         m.complete(p, CONST_ARG);
     } else {
         type_(p);

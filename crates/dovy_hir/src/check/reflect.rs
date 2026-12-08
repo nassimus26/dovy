@@ -55,6 +55,10 @@ impl BodyCk<'_> {
                 }
                 let p = self.cx.scope.iter().rev().find(|p| self.cx.hir.params[p.0 as usize].name == name)?;
                 let t = self.cx.reflect.bindings.iter().find(|(q, _)| q == p).map(|(_, t)| *t)?;
+                // A size parameter is a number, read as one.
+                if matches!(t, Ty::Size(_)) {
+                    return None;
+                }
                 Some(Meta::Type(t))
             }
             FIELD_EXPR => {

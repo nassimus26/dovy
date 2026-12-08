@@ -28,6 +28,7 @@ fn component_name(c: &str) -> &'static str {
     match c {
         "fiber" => "runtime: scheduler and fibers",
         "cycles" => "runtime: cycle collector",
+        "blocks" => "runtime: core (memory, strings, lists)",
         "io" => "runtime: I/O",
         "ffi" => "runtime: C calls",
         "unwind" => "runtime: failures and stack traces",

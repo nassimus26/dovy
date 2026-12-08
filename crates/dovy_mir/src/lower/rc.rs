@@ -96,7 +96,7 @@ impl Lower<'_> {
                 let def = self.hir.adt(id);
                 let m = match def.kind {
                     AdtKind::Class => true,
-                    AdtKind::Value => (0..def.fields.len()).any(|i| {
+                    AdtKind::Value => (0..self.field_count(ty)).any(|i| {
                         let f = self.field_ty(ty, i);
                         self.managed(f)
                     }),
@@ -159,8 +159,8 @@ impl Lower<'_> {
         let mut func = Function {
             name: format!("drop {shown}"),
             symbol: mangle(package, &format!("drop$${}$${plain}", id.0)),
-            locals: vec![MTy::Ptr],
-            params: vec![LocalId(0)],
+            locals: vec![MTy::Ptr, MTy::Ptr],
+            params: vec![LocalId(0), LocalId(1)],
             ret: None,
             ret_local: None,
             blocks: vec![Block::default()],
@@ -172,7 +172,8 @@ impl Lower<'_> {
             local_refs: Default::default(),
             by_ref: Default::default(),
             optimize: false,
-        };
+            inline: crate::Inline::Default,
+                    };
         let mut b = Builder { func: &mut func, cur: BlockId(0), loc };
         let block = Place { base: Base::Deref(LocalId(0)), offset: OBJECT_HEADER, ty: MTy::I64 };
         if self.is_task(ty) {
@@ -196,6 +197,7 @@ impl Lower<'_> {
         }
         let end = b.new_block();
         b.term_to(Terminator::Return, end);
+        release_into_list(&mut func);
         func
     }
 
@@ -242,7 +244,7 @@ impl Lower<'_> {
                 let (id, _) = self.tys.adt_of(ty).unwrap();
                 let def = self.hir.adt(id);
                 if def.kind == AdtKind::Value {
-                    for i in 0..def.fields.len() {
+                    for i in 0..self.field_count(ty) {
                         let fty = self.field_ty(ty, i);
                         if let Some((off, mty)) = self.field(ty, i) {
                             self.rc(b, at(p.field(off, mty)), fty, release);
@@ -294,6 +296,8 @@ impl Lower<'_> {
         func.name = format!("retain elements of {}", self.show(ty));
         func.symbol = func.symbol.replacen("drop", "retain", 1);
         func.blocks = vec![Block::default()];
+        func.locals = vec![MTy::Ptr];
+        func.params = vec![LocalId(0)];
         let elem = self.list_elem(ty).unwrap();
         let loc = func.loc;
         let mut b = Builder { func: &mut func, cur: BlockId(0), loc };
@@ -409,7 +413,9 @@ impl Lower<'_> {
             Ty::Adt(_) | Ty::App(_) => {
                 let (id, _) = self.tys.adt_of(ty).unwrap();
                 let def = self.hir.adt(id);
-                let shape: Vec<Vec<usize>> = std::iter::once((0..def.fields.len()).collect())
+                let own = if def.kind == AdtKind::Value { self.field_count(ty) } else { def.fields.len() };
+                let def = self.hir.adt(id);
+                let shape: Vec<Vec<usize>> = std::iter::once((0..own).collect())
                     .chain(def.variants.iter().map(|v| (0..v.fields.len()).collect()))
                     .collect();
                 shape.into_iter().enumerate().any(|(k, fields)| {
@@ -423,47 +429,84 @@ impl Lower<'_> {
         }
     }
 
-    /// Whether an instance of the class `ty` can reach itself through
-    /// strong references, so it can be part of a cycle (chapter 10.5).
+    /// Whether an instance of the class `ty` can be part of a cycle of
+    /// strong references (chapter 10.5).
+    ///
+    /// A cycle needs at least one reference that was stored after the
+    /// object it points to was built: an object cannot be passed anywhere
+    /// until its construction ends (chapter 4.2), so references stored by
+    /// constructors only ever point to older objects. Such a later store
+    /// can only go into a `var` field, a list element, or something whose
+    /// contents the compiler cannot see (a trait value, a closure, an
+    /// instance of an open class's subclass). So a class reaches itself in
+    /// a cycle only along a path through one of those; a class whose
+    /// references back to itself are all `let`, such as a tree node, is
+    /// never a candidate and never visited by the collector.
     fn may_cycle(&mut self, ty: Ty) -> bool {
         if let Some(c) = self.cyclic.get(&ty) {
             return *c;
         }
         let mut seen = Vec::new();
-        let parts = self.parts(ty);
-        let c = parts.into_iter().any(|p| self.reaches(p, ty, &mut seen));
+        let parts = self.strong_parts(ty);
+        let c = parts.into_iter().any(|(p, mutable)| self.reaches(p, ty, mutable, &mut seen));
         self.cyclic.insert(ty, c);
         c
     }
 
-    fn reaches(&mut self, ty: Ty, target: Ty, seen: &mut Vec<Ty>) -> bool {
+    /// The types a block holding a `ty` references strongly, each with
+    /// whether the reference can be stored after construction.
+    fn strong_parts(&mut self, ty: Ty) -> Vec<(Ty, bool)> {
+        if let Some(elem) = self.list_elem(ty) {
+            return vec![(elem, true)];
+        }
+        if self.is_class(ty) {
+            let (id, _) = self.tys.adt_of(ty).unwrap();
+            let def = self.hir.adt(id);
+            let strong: Vec<(usize, bool)> =
+                def.fields.iter().enumerate().filter(|(_, f)| !f.weak).map(|(i, f)| (i, f.mutable)).collect();
+            return strong.into_iter().map(|(i, m)| (self.field_ty(ty, i), m)).collect();
+        }
+        vec![(ty, false)]
+    }
+
+    /// Whether a value of `ty`, reached along a path that went through a
+    /// later store when `mutable`, can reference `target` along a path
+    /// with such a store.
+    fn reaches(&mut self, ty: Ty, target: Ty, mutable: bool, seen: &mut Vec<(Ty, bool)>) -> bool {
         match ty {
             Ty::Dyn(_) | Ty::Fn(_) => true,
             Ty::Nullable(_) => {
                 let inner = self.tys.inner(ty).unwrap();
-                self.reaches(inner, target, seen)
+                self.reaches(inner, target, mutable, seen)
             }
             _ if self.is_class(ty) || self.list_elem(ty).is_some() => {
                 if ty == target {
+                    return mutable;
+                }
+                if self.tys.adt_of(ty).is_some_and(|(id, _)| self.hir.adt(id).open) {
+                    // A subclass may add `var` fields the compiler does not
+                    // see here.
                     return true;
                 }
-                if seen.contains(&ty) {
+                if seen.contains(&(ty, mutable)) {
                     return false;
                 }
-                seen.push(ty);
-                let parts = self.parts(ty);
-                parts.into_iter().any(|p| self.reaches(p, target, seen))
+                seen.push((ty, mutable));
+                let parts = self.strong_parts(ty);
+                parts.into_iter().any(|(p, m)| self.reaches(p, target, mutable || m, seen))
             }
             Ty::Adt(_) | Ty::App(_) => {
-                if seen.contains(&ty) {
+                if seen.contains(&(ty, mutable)) {
                     return false;
                 }
-                seen.push(ty);
+                seen.push((ty, mutable));
                 let (id, _) = self.tys.adt_of(ty).unwrap();
                 let def = self.hir.adt(id);
-                let mut fields: Vec<Ty> = Vec::new();
+                // A value's fields change only with the place that holds
+                // it, whose `mutable` this path carries already.
                 let (nf, shape): (usize, Vec<usize>) =
                     (def.fields.len(), def.variants.iter().map(|v| v.fields.len()).collect());
+                let mut fields: Vec<Ty> = Vec::new();
                 for i in 0..nf {
                     fields.push(self.field_ty(ty, i));
                 }
@@ -472,7 +515,7 @@ impl Lower<'_> {
                         fields.push(self.variant_field_ty(ty, v, i));
                     }
                 }
-                fields.into_iter().any(|f| self.reaches(f, target, seen))
+                fields.into_iter().any(|f| self.reaches(f, target, mutable, seen))
             }
             _ => false,
         }
@@ -590,7 +633,7 @@ impl Lower<'_> {
                 let p = mem(v);
                 let (id, _) = self.tys.adt_of(ty).unwrap();
                 if self.hir.adt(id).kind == AdtKind::Value {
-                    for i in 0..self.hir.adt(id).fields.len() {
+                    for i in 0..self.field_count(ty) {
                         let fty = self.field_ty(ty, i);
                         if let Some((off, mty)) = self.field(ty, i) {
                             self.visit(b, at(p.field(off, mty)), fty, visit);
@@ -886,8 +929,10 @@ impl Lower<'_> {
         let mut func = Function {
             name: format!("{what} closure"),
             symbol: mangle(package, &format!("{what}$$env$${}", id.0)),
-            locals: if trace { vec![MTy::Ptr, MTy::Ptr] } else { vec![MTy::Ptr] },
-            params: if trace { vec![LocalId(0), LocalId(1)] } else { vec![LocalId(0)] },
+            // The second parameter: the function to visit with, or the
+            // work list of the destruction under way.
+            locals: vec![MTy::Ptr, MTy::Ptr],
+            params: vec![LocalId(0), LocalId(1)],
             ret: None,
             ret_local: None,
             blocks: vec![Block::default()],
@@ -899,7 +944,8 @@ impl Lower<'_> {
             local_refs: Default::default(),
             by_ref: Default::default(),
             optimize: false,
-        };
+            inline: crate::Inline::Default,
+                    };
         let mut b = Builder { func: &mut func, cur: BlockId(0), loc };
         let visit = Place::local(LocalId(1), MTy::Ptr);
         let block = Place { base: Base::Deref(LocalId(0)), offset: 0, ty: MTy::I64 };
@@ -920,6 +966,9 @@ impl Lower<'_> {
         }
         let end = b.new_block();
         b.term_to(Terminator::Return, end);
+        if !trace {
+            release_into_list(&mut func);
+        }
         func
     }
 }
@@ -938,6 +987,21 @@ impl Lower<'_> {
         self.rc(b, at(block(TASK_FN, MTy::Agg(layout))), fty, true);
         if let Some(m) = self.mty(result) {
             self.rc(b, at(block(TASK_RESULT, m)), result, true);
+        }
+    }
+}
+
+/// In a drop function, whose second parameter is the work list of the
+/// destruction it is part of (or null): each block it releases goes to
+/// that list (`ReleaseInto`).
+fn release_into_list(func: &mut Function) {
+    let list = Operand::Copy(Place::local(LocalId(1), MTy::Ptr));
+    for block in &mut func.blocks {
+        for s in &mut block.stmts {
+            if let Stmt::Call { callee: Callee::Runtime(rt @ RuntimeFn::Release), args, .. } = &mut s.kind {
+                *rt = RuntimeFn::ReleaseInto;
+                args.push(list.clone());
+            }
         }
     }
 }

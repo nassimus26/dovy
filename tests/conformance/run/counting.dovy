@@ -1,0 +1,122 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Reference counting shortcuts (chapter 10.4): a `let` that borrows a
+// `let` field, constructors built in place, classes that cannot be part
+// of a cycle, and failures that leave a hot loop. The suite runs with the
+// leak check on, so a missing or extra count fails it.
+
+// Only `let` references back to itself: never a cycle candidate.
+class Tree(pub let left: Tree?, pub let right: Tree?, pub let label: String)
+
+// A `var` reference back to itself: a candidate, and collected.
+class Link(pub name: String) : Closeable {
+    pub var next: Link? = null
+    fun close() {
+        print("close ${name}")
+    }
+}
+
+// A `let` field of an open class: a subclass may add a `var` field.
+open class Base(pub let name: String)
+
+class Derived(name: String) : Base(name) {
+    pub var back: Base? = null
+}
+
+class Holder(pub let base: Base)
+
+class Box(pub var tree: Tree?)
+
+fun make(depth: Int, label: String): Tree =
+    if depth == 0 { Tree(null, null, label) } else { Tree(make(depth - 1, "${label}l"), make(depth - 1, "${label}r"), label) }
+
+fun count(t: Tree): Int {
+    var n = 1
+    let l = t.left
+    if l != null {
+        n += count(l)
+    }
+    let r = t.right
+    if r != null {
+        n += count(r)
+    }
+    return n
+}
+
+// Borrowed `let`s that are then kept: returned, stored, captured.
+fun leftmost(t: Tree): Tree {
+    let l = t.left
+    if l == null {
+        return t
+    }
+    return leftmost(l)
+}
+
+fun keep(t: Tree, box: Box) {
+    let l = t.left
+    box.tree = l
+}
+
+fun later(t: Tree): () -> String {
+    let r = t.right
+    return { r?.label ?? "none" }
+}
+
+// Through a borrowed `let`, one more `let` field.
+fun grandchild(t: Tree): String {
+    let l = t.left
+    if l == null {
+        return "-"
+    }
+    let ll = l.left
+    return ll?.label ?? "-"
+}
+
+fun sum(xs: List<Int>): Int {
+    var total = 0
+    var i = 0
+    while i < xs.count {
+        total += xs[i]
+        i += 1
+    }
+    return total
+}
+
+fun doubled(xs: List<Int>, at: Int): Int = xs[at] * 2
+
+fun checked(xs: List<Int>, at: Int): Int = catchFailure { doubled(xs, at) }.ok() ?? -1
+
+fun main() {
+    let t = make(4, "t")
+    print(count(t))
+    print(leftmost(t).label)
+    let box = Box(null)
+    keep(t, box)
+    print(box.tree?.label ?? "none")
+    let f = later(t)
+    print(f())
+    print(grandchild(t))
+    box.tree = null
+
+    // A cycle through `var` fields is still found.
+    let a = Link("a")
+    let b = Link("b")
+    a.next = b
+    b.next = a
+
+    // A cycle through an open class's `let` field.
+    let d = Derived("d")
+    let h = Holder(d)
+    d.back = h.base
+    print(h.base.name)
+
+    var xs: List<Int> = []
+    for i in 0..<1000 {
+        xs.add(i)
+    }
+    print(sum(xs))
+    print(checked(xs, 10))
+    print(checked(xs, 5000))
+    print("end of main")
+}

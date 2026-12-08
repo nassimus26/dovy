@@ -1,0 +1,28 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The primitive types implement the operator traits built in, so generic
+// code bounded by them runs on numbers, text and booleans (2.14).
+
+fun neg<T: Neg>(x: T): T = -x
+fun flip<T: BitNot>(x: T): T = ~x
+fun both<T: BitAnd>(a: T, b: T): T = a & b
+fun join<T: Add>(a: T, b: T): T = a + b
+fun total<T: Add>(xs: List<T>, zero: T): T {
+    var acc = zero
+    for x in xs {
+        acc += x
+    }
+    return acc
+}
+fun shift<T: Shl<T>>(a: T, n: T): T = a << n
+
+fun main() {
+    print("${neg(5)} ${neg(2.5)} ${flip(0)} ${both(true, false)} ${both(12, 10)}")
+    print(join("ab", "cd"))
+    print(total([1, 2, 3], 0))
+    print(total([f16(1.5), f16(2.25)], f16(0.0)))
+    print(shift(1, 4))
+    let i: i32 = 7
+    print(neg(i))
+}

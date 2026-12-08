@@ -151,6 +151,8 @@ pub(crate) struct Parser<'i> {
     /// Inside the head of `if`, `while`, `for`, `match` or after `by`, a `{`
     /// starts the body, not a trailing lambda.
     pub(crate) no_trailing_lambda: bool,
+    /// Parsing a compile-time argument inside `<...>`.
+    pub(crate) in_type_args: bool,
     /// When parsing a function receiver type, the position of the
     /// function's name: path types stop before it.
     pub(crate) type_stop: Option<usize>,
@@ -183,6 +185,7 @@ impl<'i> Parser<'i> {
             events: vec![],
             steps: Cell::new(0),
             no_trailing_lambda: false,
+            in_type_args: false,
             type_stop: None,
             nesting: 0,
             too_deep: false,

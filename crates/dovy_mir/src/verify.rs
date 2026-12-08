@@ -388,6 +388,12 @@ impl Contract<'_> {
                             self.err(bi, at, format!("{op:?} on floats"));
                         }
                     }
+                    Rvalue::Offset(a, b, _) => {
+                        let (ta, tb) = (self.op_ty(bi, at, a), self.op_ty(bi, at, b));
+                        self.expect(bi, at, "the base", ta, MTy::Ptr);
+                        self.expect(bi, at, "the index", tb, MTy::Ptr);
+                        self.expect(bi, at, "the result", dst.ty, MTy::Ptr);
+                    }
                     Rvalue::Un(_, num, a, _) => {
                         let t = self.op_ty(bi, at, a);
                         self.expect(bi, at, "the operand", t, num.mty());
@@ -1664,7 +1670,7 @@ impl<'a> Prover<'a> {
         };
         match rt {
             R::Retain | R::RetainStr | R::RetainDyn => self.retain(st, vals[0], false, pos)?,
-            R::Release | R::ReleaseStr | R::ReleaseDyn => self.release(st, vals[0], false, pos)?,
+            R::Release | R::ReleaseStr | R::ReleaseDyn | R::ReleaseInto => self.release(st, vals[0], false, pos)?,
             // Both take the reference of the failure of `close()`.
             R::CloseFailed | R::CallbackFailed => self.release(st, vals[0], false, pos)?,
             // The runtime keeps the value's cell, or the failure.
@@ -1798,6 +1804,12 @@ impl<'a> Prover<'a> {
                 self.operand(st, a, pos, born)?;
                 plain(self, st)
             }
+            // An element of a block: any address, as for `Add` above.
+            Rvalue::Offset(a, b, _) => {
+                self.operand(st, a, pos, born)?;
+                self.operand(st, b, pos, born)?;
+                plain(self, st)
+            }
             Rvalue::Cast { value, .. } => match self.operand(st, value, pos, born)? {
                 Av::Int(x) => Av::Int(x),
                 _ => plain(self, st),
@@ -1871,19 +1883,32 @@ impl<'a> Prover<'a> {
         // hold besides references (numbers, a list's elements being
         // sorted) never decides ownership, and would only split states.
         let tested: HashSet<Sym> = st.facts.keys().copied().collect();
+        let mut forgotten: HashSet<Sym> = HashSet::new();
         st.mem.retain(|(r, _, t), v| match r {
             Region::Local(_) => true,
             Region::Obj(b) => {
-                roots.contains(b)
+                let keep = roots.contains(b)
                     && match v {
                         Av::Sym(s) => roots.contains(s) || tested.contains(s),
                         Av::Ptr(Region::Obj(s), _) => roots.contains(s),
                         // Tags and flags of values held in blocks.
                         Av::Int(_) => matches!(t, MTy::I8 | MTy::I16),
                         _ => false,
-                    }
+                    };
+                if !keep {
+                    forgotten.insert(*b);
+                }
+                keep
             }
         });
+        // A new block whose fields were written and then forgotten here is
+        // no longer known to be unwritten: a later read of a field is
+        // whatever the heap holds, as after a call.
+        for b in forgotten {
+            if let Some(i) = st.syms.get_mut(&b) {
+                i.fresh = false;
+            }
+        }
         for ((r, _, _), v) in &st.mem {
             if let (Region::Obj(_), Av::Sym(s)) = (r, v) {
                 roots.insert(*s);
@@ -1990,7 +2015,7 @@ fn dead_after(func: &Function, live_in: &[HashSet<u32>]) -> Vec<Vec<Vec<u32>>> {
         for s in &b.stmts {
             match &s.kind {
                 Stmt::Assign(_, Rvalue::Use(o) | Rvalue::Un(_, _, o, _) | Rvalue::Cast { value: o, .. }) => mentions(o),
-                Stmt::Assign(_, Rvalue::Bin(_, _, a, c, _)) => {
+                Stmt::Assign(_, Rvalue::Bin(_, _, a, c, _) | Rvalue::Offset(a, c, _)) => {
                     mentions(a);
                     mentions(c);
                 }
@@ -2035,7 +2060,7 @@ fn dead_after(func: &Function, live_in: &[HashSet<u32>]) -> Vec<Vec<Vec<u32>>> {
                         see(d, i, &mut last);
                         match rv {
                             Rvalue::Use(o) | Rvalue::Un(_, _, o, _) | Rvalue::Cast { value: o, .. } => op(o, &mut last),
-                            Rvalue::Bin(_, _, a, c, _) => {
+                            Rvalue::Bin(_, _, a, c, _) | Rvalue::Offset(a, c, _) => {
                                 op(a, &mut last);
                                 op(c, &mut last);
                             }
@@ -2119,7 +2144,7 @@ fn liveness(program: &Program, func: &Function) -> Vec<HashSet<u32>> {
                         Rvalue::Use(o) | Rvalue::Un(_, _, o, _) | Rvalue::Cast { value: o, .. } => {
                             use_op(o, &mut uses, &kills)
                         }
-                        Rvalue::Bin(_, _, a, c, _) => {
+                        Rvalue::Bin(_, _, a, c, _) | Rvalue::Offset(a, c, _) => {
                             use_op(a, &mut uses, &kills);
                             use_op(c, &mut uses, &kills);
                         }

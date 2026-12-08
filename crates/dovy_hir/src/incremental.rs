@@ -39,6 +39,8 @@ pub(crate) struct Cached {
     /// Where the function's span started when it was checked.
     pub start: TextSize,
     pub body: Body,
+    /// Whether it was reflective, so its body was left unchecked.
+    pub template: bool,
     /// What other bodies may read of this one: see [`exports`].
     pub exports: Vec<Ty>,
     pub diags: Vec<Diagnostic>,
@@ -392,7 +394,8 @@ struct Head {
 /// templates, hashing, builders, and what derived members read.
 const IMPLICIT: &[&str] = &[
     "compare", "get", "set", "iterator", "next", "hasNext", "contains", "show", "hash", "equals", "close", "invoke",
-    "builder", "default", "fromRaw", "parse", "count",
+    "builder", "default", "fromRaw", "parse", "count", "add", "sub", "mul", "div", "rem", "pow", "neg", "bitAnd",
+    "bitOr", "bitXor", "bitNot", "shl", "shr",
 ];
 
 /// A function whose callers all name it: one declared at the top of a

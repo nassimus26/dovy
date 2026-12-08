@@ -1,0 +1,22 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Operators on types without their trait, and operands of the wrong type.
+
+value P(x: Int)
+
+value V(pub x: Int) : Add {
+    fun add(other: V): V = V(x + other.x)
+}
+
+fun twice<T>(a: T): T = a + a
+
+class Box(pub var v: V)
+
+fun main() {
+    print(P(1) + P(2))
+    print(V(1) + 2)
+    print(-V(1))
+    let b = Box(V(1))
+    b.v += V(2)
+}

@@ -200,6 +200,11 @@ pub(crate) fn report(program: &Program, record: &str, module: &str) -> String {
         let message = if r.pass == "inline" {
             let arg = |key: &str| r.args.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
             let (Some(callee), Some(caller)) = (arg("Callee"), arg("Caller")) else { continue };
+            // The backend's own fast paths (`dovy.rc.retain` and the like)
+            // are always inlined, and are not the program's calls.
+            if callee.starts_with("dovy.") {
+                continue;
+            }
             let (callee, caller) = (name_of(callee), name_of(caller));
             if r.kind == "Passed" {
                 inlined += 1;

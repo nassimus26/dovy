@@ -498,6 +498,23 @@ pub struct Function {
     /// `@Optimize`: compiled by the release backend even in dev builds
     /// (mixed builds, chapter 21.8).
     pub optimize: bool,
+    /// `@Inline`, `@NoInline` and `@Cold` (chapter 13.4): what the release
+    /// backend tells its inliner. The reference backends ignore it.
+    pub inline: Inline,
+}
+
+/// An inlining hint for the release backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Inline {
+    #[default]
+    Default,
+    /// `@Inline`: inlined at every call the backend can inline.
+    Always,
+    /// `@NoInline`: kept a call.
+    Never,
+    /// `@Cold`: rarely called, so kept out of line and the paths that call
+    /// it laid out last.
+    Cold,
 }
 
 /// How a function is called.
@@ -632,6 +649,8 @@ pub enum UnOp {
     Neg,
     /// Bitwise complement.
     Not,
+    /// The square root of a float, correctly rounded (IEEE 754).
+    Sqrt,
 }
 
 /// Why a check fails. The runtime has the message for each.
@@ -658,6 +677,10 @@ pub enum Rvalue {
     /// of the full width or more. Comparisons give an `I8` that is 0 or 1.
     Bin(BinOp, Num, Operand, Operand, Site),
     Un(UnOp, Num, Operand, Site),
+    /// `base + index * scale`, the address of an element whose index was
+    /// checked against its block's length already: it cannot overflow,
+    /// and is computed without a check. Pointer-sized.
+    Offset(Operand, Operand, u32),
     /// A numeric conversion that fails if an integer result cannot hold the
     /// value. A float result is the nearest one; it fails only if the value
     /// is too large for it.
@@ -811,6 +834,10 @@ pub enum RuntimeFn {
     Retain,
     /// Give up a reference to a heap block, freeing it with the last one.
     Release,
+    /// `(block, list)`: `Release` from a type's drop function, which is
+    /// given the work list of the destruction it is part of: a block whose
+    /// last reference goes joins that list directly (chapter 10.12).
+    ReleaseInto,
     /// `Retain` on the block of a string's bytes.
     RetainStr,
     ReleaseStr,
@@ -957,6 +984,7 @@ impl RuntimeFn {
             RuntimeFn::RemF32 => "dovy_rt_rem_f32",
             RuntimeFn::Retain => "dovy_rt_retain",
             RuntimeFn::Release => "dovy_rt_release",
+            RuntimeFn::ReleaseInto => "dovy_rt_release_into",
             RuntimeFn::RetainStr => "dovy_rt_retain_str",
             RuntimeFn::ReleaseStr => "dovy_rt_release_str",
             RuntimeFn::RetainDyn => "dovy_rt_retain_dyn",
@@ -1042,6 +1070,7 @@ impl RuntimeFn {
             RuntimeFn::HashStr => (&[Ptr], Some(I64)),
             RuntimeFn::HashF64 => (&[F64], Some(I64)),
             RuntimeFn::WeakRetain | RuntimeFn::WeakRelease => (&[Ptr], None),
+            RuntimeFn::ReleaseInto => (&[Ptr, Ptr], None),
             RuntimeFn::WeakLoad => (&[Ptr], Some(Ptr)),
             RuntimeFn::FiberStart => (&[Ptr, Ptr], Some(Ptr)),
             RuntimeFn::FiberWait | RuntimeFn::FiberJoin => (&[Ptr], None),
@@ -1170,6 +1199,7 @@ impl fmt::Display for Program {
                                 Rvalue::Use(o) => o.to_string(),
                                 Rvalue::Bin(op, n, a, b, _) => format!("{op:?}.{n:?}({a}, {b})"),
                                 Rvalue::Un(op, n, a, _) => format!("{op:?}.{n:?}({a})"),
+                                Rvalue::Offset(a, b, k) => format!("offset({a}, {b} * {k})"),
                                 Rvalue::Cast { from, to, value, .. } => format!("cast {from:?} -> {to:?} ({value})"),
                             };
                             writeln!(f, "    {p} = {rv}")?;

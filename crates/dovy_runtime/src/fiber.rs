@@ -131,6 +131,8 @@ pub struct Worker {
     /// calls run on it now (chapter 15.8).
     ffi_stack: *mut u8,
     ffi_depth: usize,
+    /// The small blocks this thread keeps for reuse.
+    pool: crate::pool::Pool,
 }
 
 extern "C" fn no_entry(_: *mut u8) {}
@@ -223,6 +225,7 @@ static mut LIBRARY: bool = false;
 /// whichever thread that is: every worker gets a thread of its own.
 pub fn init_library() {
     if INIT.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+        crate::start_counting();
         crate::cycles::dovy_rt_use_cycles();
         make_workers();
         crate::io::init();
@@ -340,6 +343,7 @@ fn make_workers() {
                 preempt: false,
                 ffi_stack: null_mut(),
                 ffi_depth: 0,
+                pool: crate::pool::Pool::new(),
             });
             (*w).base.worker = w;
             (*w).current = &raw mut (*w).base;
@@ -362,6 +366,21 @@ fn threads_wanted() -> usize {
         }
         _ => sys::cpu_count().clamp(1, 1024),
     }
+}
+
+/// This thread's pool of small blocks; null on a thread that is not a
+/// worker, or before the runtime is set up.
+#[inline]
+pub(crate) fn pool() -> *mut crate::pool::Pool {
+    if INIT.load(Ordering::Relaxed) != 2 {
+        return null_mut();
+    }
+    let w = worker();
+    if w.is_null() {
+        return null_mut();
+    }
+    // SAFETY: this thread's worker.
+    unsafe { &raw mut (*w).pool }
 }
 
 /// The worker this thread is.

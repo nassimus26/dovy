@@ -698,7 +698,7 @@ fn addressed_locals(func: &Function) -> std::collections::HashSet<u32> {
             match &s.kind {
                 Stmt::Assign(_, rv) => match rv {
                     Rvalue::Use(o) | Rvalue::Un(_, _, o, _) | Rvalue::Cast { value: o, .. } => see(o),
-                    Rvalue::Bin(_, _, a, b, _) => {
+                    Rvalue::Bin(_, _, a, b, _) | Rvalue::Offset(a, b, _) => {
                         see(a);
                         see(b);
                     }
@@ -1386,6 +1386,11 @@ impl<'c, 'b> FnGen<'c, 'b> {
                 let (a, b) = (self.operand(a), self.operand(b));
                 self.binary(*op, *num, a, b, *site)?
             }
+            Rvalue::Offset(a, b, k) => {
+                let (a, b) = (self.operand(a), self.operand(b));
+                let off = self.b.ins().imul_imm_u(b, i64::from(*k));
+                self.b.ins().iadd(a, off)
+            }
             Rvalue::Un(op, num, a, site) => {
                 let a = self.operand(a);
                 match (op, num) {
@@ -1400,6 +1405,7 @@ impl<'c, 'b> FnGen<'c, 'b> {
                         self.b.ins().ineg(a)
                     }
                     (UnOp::Not, _) => self.b.ins().bnot(a),
+                    (UnOp::Sqrt, _) => self.b.ins().sqrt(a),
                 }
             }
             Rvalue::Cast { from, to, value, site } => {
@@ -1679,7 +1685,8 @@ mod tests {
             local_refs: Default::default(),
             by_ref: Default::default(),
             optimize: false,
-            blocks: vec![Block {
+            inline: dovy_mir::Inline::Default,
+                        blocks: vec![Block {
                 stmts: vec![
                     Stmt::Assign(at(0, MTy::Ptr), Rvalue::Use(Operand::Const(Const::Data(text)))),
                     Stmt::Assign(at(8, MTy::Ptr), Rvalue::Use(Operand::Const(Const::Int(5, MTy::Ptr)))),

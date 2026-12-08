@@ -21,7 +21,6 @@
 //! A candidate is held by a weak reference, so its memory stays until the
 //! collector looks at it even if it is freed meanwhile.
 
-use crate::sys;
 use crate::{ATOMIC, BUFFERED, COLOR, COLOR_SHIFT, Header, IMMORTAL, STRONG};
 
 const BLACK: u64 = 0;
@@ -32,68 +31,7 @@ const PURPLE: u64 = 3;
 /// Collect once this many candidates are waiting.
 const THRESHOLD: usize = 10_000;
 
-/// A growable array of block addresses, outside the counted heap.
-pub(crate) struct Blocks {
-    ptr: *mut *mut u8,
-    pub(crate) len: usize,
-    cap: usize,
-}
-
-impl Blocks {
-    pub(crate) const fn new() -> Self {
-        Blocks { ptr: core::ptr::null_mut(), len: 0, cap: 0 }
-    }
-
-    pub(crate) fn push(&mut self, b: *mut u8) {
-        if self.len == self.cap {
-            let cap = (self.cap * 2).max(64);
-            let bytes = cap * core::mem::size_of::<*mut u8>();
-            // SAFETY: `ptr` is null or came from `sys::alloc`/`sys::realloc`.
-            let p =
-                unsafe { if self.ptr.is_null() { sys::alloc(bytes) } else { sys::realloc(self.ptr.cast(), bytes) } };
-            if p.is_null() {
-                crate::out_of_memory();
-            }
-            self.ptr = p.cast();
-            self.cap = cap;
-        }
-        // SAFETY: `len < cap`.
-        unsafe { self.ptr.add(self.len).write(b) };
-        self.len += 1;
-    }
-
-    pub(crate) fn pop(&mut self) -> Option<*mut u8> {
-        if self.len == 0 {
-            return None;
-        }
-        self.len -= 1;
-        // SAFETY: `len` was in bounds.
-        Some(unsafe { self.ptr.add(self.len).read() })
-    }
-
-    fn get(&self, i: usize) -> *mut u8 {
-        debug_assert!(i < self.len);
-        // SAFETY: `i < len`.
-        unsafe { self.ptr.add(i).read() }
-    }
-
-    /// Reverse the order of the entries from `from` on.
-    pub(crate) fn reverse_from(&mut self, from: usize) {
-        if from < self.len {
-            // SAFETY: `from..len` is in bounds.
-            unsafe { core::slice::from_raw_parts_mut(self.ptr.add(from), self.len - from).reverse() };
-        }
-    }
-}
-
-impl Drop for Blocks {
-    fn drop(&mut self) {
-        if !self.ptr.is_null() {
-            // SAFETY: allocated by `sys`.
-            unsafe { sys::dealloc(self.ptr.cast()) };
-        }
-    }
-}
+pub(crate) use crate::blocks::Blocks;
 
 /// A fiber's collector: the candidates among the blocks it owns
 /// (chapter 10.12, C3). Only the fiber itself touches it, on whatever
@@ -196,6 +134,9 @@ fn children(b: *mut u8, out: &mut Blocks) {
 
 /// Called by `release` when a block of a cyclic type keeps references: it
 /// may now be garbage held only by a cycle.
+// Inlined into the release paths: what a program without the collector
+// links is that bookkeeping, never the collector itself (chapter 23.7).
+#[inline(always)]
 pub(crate) fn candidate(b: *mut u8) {
     // SAFETY: `b` is a live block.
     unsafe {
@@ -390,7 +331,7 @@ fn free_white(white: &Blocks, kids: &mut Blocks) {
             if !info.is_null()
                 && let Some(drop) = (*info).drop
             {
-                drop(header(b));
+                drop(header(b), core::ptr::null_mut());
             }
             (*header(b)).info = core::ptr::null();
         }

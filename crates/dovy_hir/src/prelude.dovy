@@ -11,6 +11,61 @@ pub trait Error {
     get isTransient: Bool = false
 }
 
+// Operator traits (chapter 2.14): a type gets an operator by implementing
+// its trait, and `a + b` is `a.add(b)`. The right operand and the result
+// default to the type itself.
+pub trait Add<Rhs = Self, Out = Self> {
+    fun add(other: Rhs): Out
+}
+
+pub trait Sub<Rhs = Self, Out = Self> {
+    fun sub(other: Rhs): Out
+}
+
+pub trait Mul<Rhs = Self, Out = Self> {
+    fun mul(other: Rhs): Out
+}
+
+pub trait Div<Rhs = Self, Out = Self> {
+    fun div(other: Rhs): Out
+}
+
+pub trait Rem<Rhs = Self, Out = Self> {
+    fun rem(other: Rhs): Out
+}
+
+pub trait Pow<Rhs = Self, Out = Self> {
+    fun pow(other: Rhs): Out
+}
+
+pub trait Neg<Out = Self> {
+    fun neg(): Out
+}
+
+pub trait BitAnd<Rhs = Self, Out = Self> {
+    fun bitAnd(other: Rhs): Out
+}
+
+pub trait BitOr<Rhs = Self, Out = Self> {
+    fun bitOr(other: Rhs): Out
+}
+
+pub trait BitXor<Rhs = Self, Out = Self> {
+    fun bitXor(other: Rhs): Out
+}
+
+pub trait BitNot<Out = Self> {
+    fun bitNot(): Out
+}
+
+pub trait Shl<Rhs = Int, Out = Self> {
+    fun shl(bits: Rhs): Out
+}
+
+pub trait Shr<Rhs = Int, Out = Self> {
+    fun shr(bits: Rhs): Out
+}
+
 // A resource with something to release (chapters 9.7 and 10.12): `use`
 // closes it when its block ends, and its last reference going away closes
 // it otherwise. `close()` runs at most once per object and cannot fail.
@@ -61,6 +116,29 @@ pub value List<T>() {
     pub mut fun removeLast(): T? = intrinsic()
 
     pub mut fun clear(): Unit = intrinsic()
+
+    // Writes the lanes of `v` to the elements from `start` (27.5). Fails
+    // unless all of them exist.
+    pub mut fun store<N: Int>(start: Int, v: Simd<T, N>) {
+        require(start >= 0 and start + N <= count, "lanes $start..<${start + N} are out of range for a list of $count")
+        var i = 0
+        while i < N {
+            set(start + i, v.get(i))
+            i += 1
+        }
+    }
+
+    // Writes the lanes of `v` to the elements from `start` that exist,
+    // and nothing beyond the list.
+    pub mut fun storePartial<N: Int>(start: Int, v: Simd<T, N>) {
+        var i = 0
+        while i < N and start + i < count {
+            if start + i >= 0 {
+                set(start + i, v.get(i))
+            }
+            i += 1
+        }
+    }
 
     pub mut fun insert(index: Int, element: T) {
         require(index >= 0 and index <= count, "index $index is out of range for a list of $count")
@@ -302,6 +380,178 @@ pub trait Ord {
 // along with `Eq`.
 pub trait Hash {
     fun hash(): Int = intrinsic()
+}
+
+// A fixed number of elements stored inline (chapter 2.8): an
+// `Array<f64, 16>` is 128 bytes wherever it is, in a local, a field or a
+// list, with no heap block of its own. It is a value, copied whole, and
+// made from a list literal of its length or with `Array.filled(x)`.
+pub(read) value Array<T, N: Int>() {
+    pub get count: Int = N
+
+    pub get isEmpty: Bool = N == 0
+
+    // Every element `element`.
+    pub static fun filled(element: T): Array<T, N> = intrinsic()
+
+    // `array[index]`. Fails when the index is out of range.
+    pub fun get(index: Int): T = intrinsic()
+
+    // `array[index] = element`.
+    pub mut fun set(index: Int, element: T): Unit = intrinsic()
+
+    // `[1, 2, 3]`.
+    pub fun show(): String {
+        var out = "["
+        var i = 0
+        while i < N {
+            out = if i == 0 { "$out${get(i)}" } else { "$out, ${get(i)}" }
+            i += 1
+        }
+        return "$out]"
+    }
+
+    // The elements in a new list.
+    pub fun toList(): List<T> {
+        var out: List<T> = []
+        var i = 0
+        while i < N {
+            out.add(get(i))
+            i += 1
+        }
+        return out
+    }
+}
+
+// A vector of `N` numbers of type `T`, worked on together (chapter 27.5):
+// `a + b` adds lane by lane. `N` is a power of two up to 64. Arithmetic
+// has the meaning it has on one number, overflow checks included.
+pub(read) value Simd<T, N: Int>() : Add, Sub, Mul, Div, Rem, Neg {
+    pub get count: Int = N
+
+    // Every lane `value`.
+    pub static fun splat(value: T): Simd<T, N> = intrinsic()
+
+    // The lanes of `lanes`, in order.
+    pub static fun of(lanes: Array<T, N>): Simd<T, N> = intrinsic()
+
+    // `N` elements of `list` from `start`. Fails unless all are there.
+    pub static fun load(list: List<T>, start: Int): Simd<T, N> = intrinsic()
+
+    // The elements of `list` from `start` that exist, up to `N`; the
+    // lanes past its end are zero. Reads nothing beyond the list.
+    pub static fun loadPartial(list: List<T>, start: Int): Simd<T, N> = intrinsic()
+
+    // Lane `index`.
+    pub fun get(index: Int): T = intrinsic()
+
+    pub fun add(other: Simd<T, N>): Simd<T, N> = intrinsic()
+
+    pub fun sub(other: Simd<T, N>): Simd<T, N> = intrinsic()
+
+    pub fun mul(other: Simd<T, N>): Simd<T, N> = intrinsic()
+
+    pub fun div(other: Simd<T, N>): Simd<T, N> = intrinsic()
+
+    pub fun rem(other: Simd<T, N>): Simd<T, N> = intrinsic()
+
+    pub fun neg(): Simd<T, N> = intrinsic()
+
+    // `self * a + b`, lane by lane.
+    pub fun fma(a: Simd<T, N>, b: Simd<T, N>): Simd<T, N> = intrinsic()
+
+    // The smaller of each pair of lanes.
+    pub fun min(other: Simd<T, N>): Simd<T, N> = intrinsic()
+
+    // The larger of each pair of lanes.
+    pub fun max(other: Simd<T, N>): Simd<T, N> = intrinsic()
+
+    pub fun abs(): Simd<T, N> = intrinsic()
+
+    // The sum of the lanes, added in a fixed order.
+    pub fun sum(): T = intrinsic()
+
+    // The product of the lanes.
+    pub fun product(): T = intrinsic()
+
+    // The smallest lane.
+    pub fun reduceMin(): T = intrinsic()
+
+    // The largest lane.
+    pub fun reduceMax(): T = intrinsic()
+
+    // Lane comparisons: which lanes of `self` are `<`, `<=`, `>`, `>=`,
+    // `==` or `!=` those of `other`.
+    pub fun lt(other: Simd<T, N>): Mask<N> = intrinsic()
+
+    pub fun le(other: Simd<T, N>): Mask<N> = intrinsic()
+
+    pub fun gt(other: Simd<T, N>): Mask<N> = intrinsic()
+
+    pub fun ge(other: Simd<T, N>): Mask<N> = intrinsic()
+
+    pub fun eq(other: Simd<T, N>): Mask<N> = intrinsic()
+
+    pub fun ne(other: Simd<T, N>): Mask<N> = intrinsic()
+
+    // The lanes as an array.
+    pub fun toArray(): Array<T, N> = intrinsic()
+
+    // `<1, 2, 3, 4>`.
+    pub fun show(): String {
+        var out = "<"
+        var i = 0
+        while i < N {
+            out = if i == 0 { "$out${get(i)}" } else { "$out, ${get(i)}" }
+            i += 1
+        }
+        return "$out>"
+    }
+}
+
+// Which lanes of a `Simd` with `N` lanes a condition holds for
+// (chapter 27.5), from a comparison or `Mask.firstN`.
+pub(read) value Mask<N: Int>() : BitAnd, BitOr, BitXor, BitNot {
+    pub get count: Int = N
+
+    // The first `n` lanes set: the active lanes of a tail of `n` elements.
+    pub static fun firstN(n: Int): Mask<N> = intrinsic()
+
+    // Every lane `value`.
+    pub static fun splat(value: Bool): Mask<N> = intrinsic()
+
+    pub fun get(index: Int): Bool = intrinsic()
+
+    // Whether any lane is set.
+    pub fun any(): Bool = intrinsic()
+
+    // Whether every lane is set.
+    pub fun all(): Bool = intrinsic()
+
+    // How many lanes are set.
+    pub fun trueCount(): Int = intrinsic()
+
+    // For each lane, the lane of `yes` where set and of `no` where not.
+    pub fun select<T>(yes: Simd<T, N>, no: Simd<T, N>): Simd<T, N> = intrinsic()
+
+    pub fun bitAnd(other: Mask<N>): Mask<N> = intrinsic()
+
+    pub fun bitOr(other: Mask<N>): Mask<N> = intrinsic()
+
+    pub fun bitXor(other: Mask<N>): Mask<N> = intrinsic()
+
+    pub fun bitNot(): Mask<N> = intrinsic()
+
+    // `<true, false>`.
+    pub fun show(): String {
+        var out = "<"
+        var i = 0
+        while i < N {
+            out = if i == 0 { "$out${get(i)}" } else { "$out, ${get(i)}" }
+            i += 1
+        }
+        return "$out>"
+    }
 }
 
 // A hash map that keeps insertion order (chapter 28.3): the entries in
@@ -816,6 +1066,15 @@ pub fun T.also<T>(block: (T) -> Unit): T {
 // Runs `block` on the receiver and gives its result:
 // `user?.run { it.name } ?? "guest"`.
 pub fun T.run<T, R>(block: (T) -> R): R = block(self)
+
+// The square root, correctly rounded; NaN for a negative number.
+pub fun f64.sqrt(): f64 = intrinsic()
+
+pub fun f32.sqrt(): f32 = intrinsic()
+
+pub fun f16.sqrt(): f16 = intrinsic()
+
+pub fun bf16.sqrt(): bf16 = intrinsic()
 
 // Built-in annotations (chapter 13.2). The compiler gives them their
 // meaning; the others of chapter 13.2 arrive with the features they

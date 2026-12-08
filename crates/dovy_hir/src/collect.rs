@@ -14,7 +14,7 @@ use crate::{
     AdtDef, AdtId, AdtKind, Diagnostic, FieldDef, FuncDef, FuncId, FuncKind, GenericParam, Hir, Impl, Param, ParamId,
     Span, TraitDef, TraitId, TraitMember, TraitRef, Ty, VariantDef,
 };
-use crate::{Annotated, Target};
+use crate::{Annotated, BinOp, Operator, Target, UnOp};
 
 /// Said when a feature parses but is not compiled yet.
 pub(crate) const NOT_YET: &str = "this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap";
@@ -164,6 +164,14 @@ pub(crate) struct Cx {
     /// type is known: the parameter, its file, the `BOUND` node and the
     /// type parameters in scope there.
     pending_bounds: Vec<(ParamId, usize, SyntaxNode, Vec<ParamId>)>,
+    /// Defaults written on type parameters (`Rhs = Self`), resolved when
+    /// first needed: the file, the type and the type parameters in scope.
+    pending_defaults: HashMap<ParamId, (usize, SyntaxNode, Vec<ParamId>)>,
+    /// Defaults being resolved, to catch one that needs itself.
+    resolving_defaults: Vec<(ParamId, usize, TextRange)>,
+    /// The type `Self` stands for in the trait being resolved, when that
+    /// is a bound on a type parameter (`T: Add` means `Add<T, T>`).
+    bound_self: Option<Ty>,
     /// While a function's parameter types are resolved: the type
     /// parameters each `some Trait` stands for (chapter 2.14).
     some_params: Option<Vec<ParamId>>,
@@ -454,6 +462,15 @@ impl Cx {
                     Some(pkg) => self.qualified_item(file, pkg, &name, names[1].text_range()),
                     None => {
                         if let Some(p) = self.scope.iter().rev().find(|p| self.hir.params[p.0 as usize].name == name) {
+                            if self.hir.params[p.0 as usize].size {
+                                self.error(
+                                    file,
+                                    node.text_range(),
+                                    format!("`{name}` is a compile-time integer, not a type"),
+                                    Some(format!("it is given where a size is expected, as in `Array<T, {name}>`")),
+                                );
+                                return Ty::Error;
+                            }
                             let bound = self.reflect.bindings.iter().find(|(q, _)| q == p).map(|(_, t)| *t);
                             return plain(self, bound.unwrap_or(Ty::Param(*p)));
                         }
@@ -472,8 +489,7 @@ impl Cx {
                         let id = *id;
                         let generics = self.hir.adts[id.0 as usize].generics.clone();
                         let want = generics.len();
-                        let required =
-                            generics.iter().take_while(|p| self.hir.params[p.0 as usize].default.is_none()).count();
+                        let required = generics.iter().rposition(|p| !self.has_default(*p)).map_or(0, |i| i + 1);
                         let given = targs.unwrap_or_default();
                         if given.len() < required || given.len() > want {
                             let s = if want == 1 { "" } else { "s" };
@@ -497,12 +513,19 @@ impl Cx {
                             );
                             return Ty::Error;
                         }
-                        let mut args: Vec<Ty> = given.iter().map(|t| self.resolve_type(file, t, self_adt)).collect();
-                        if args.contains(&Ty::Error) {
+                        let mut args: Vec<Ty> = given.iter().map(|t| self.resolve_targ(file, t, self_adt)).collect();
+                        if args.contains(&Ty::Error)
+                            || !self.kinds_match(file, &name, &generics, &given, &args)
+                            || !self.lanes_fit(file, id, &given, &args)
+                        {
                             return Ty::Error;
                         }
-                        for p in &generics[args.len()..] {
-                            args.push(self.hir.params[p.0 as usize].default.expect("checked: it has a default"));
+                        for i in args.len()..generics.len() {
+                            let d = self.param_default(generics[i]).expect("checked: it has a default");
+                            let subst: Vec<(ParamId, Ty)> =
+                                generics.iter().copied().zip(args.iter().copied()).collect();
+                            let d = self.hir.subst(d, &subst);
+                            args.push(d);
                         }
                         self.hir.app(id, args)
                     }
@@ -572,6 +595,7 @@ impl Cx {
                     name: node.text().to_string().split_whitespace().collect::<Vec<_>>().join(" "),
                     bounds: Vec::new(),
                     default: None,
+                    size: false,
                 });
                 let mut scope = self.scope.clone();
                 scope.push(id);
@@ -712,6 +736,31 @@ impl Cx {
         }
     }
 
+    /// Whether the type parameter `p` has a default, resolved or not.
+    fn has_default(&self, p: ParamId) -> bool {
+        self.hir.params[p.0 as usize].default.is_some() || self.pending_defaults.contains_key(&p)
+    }
+
+    /// The default of the type parameter `p`, resolved the first time.
+    fn param_default(&mut self, p: ParamId) -> Option<Ty> {
+        if let Some(&(_, file, range)) = self.resolving_defaults.iter().find(|r| r.0 == p) {
+            let name = self.hir.params[p.0 as usize].name.clone();
+            self.error(file, range, format!("the default of `{name}` needs itself"), None);
+            self.hir.params[p.0 as usize].default = Some(Ty::Error);
+        }
+        if let Some((file, node, scope)) = self.pending_defaults.remove(&p) {
+            self.resolving_defaults.push((p, file, node.text_range()));
+            let saved = std::mem::replace(&mut self.scope, scope);
+            let bound = self.bound_self.take();
+            let ty = self.resolve_type(file, &node, None);
+            self.bound_self = bound;
+            self.scope = saved;
+            self.resolving_defaults.retain(|r| r.0 != p);
+            self.hir.params[p.0 as usize].default = Some(ty);
+        }
+        self.hir.params[p.0 as usize].default
+    }
+
     /// Resolve a trait named with its type arguments: `Shape`,
     /// `Repository<User, Int>`. `None` after reporting a problem.
     pub fn resolve_trait_ref(&mut self, file: usize, node: &SyntaxNode, self_adt: Option<AdtId>) -> Option<TraitRef> {
@@ -780,11 +829,14 @@ impl Cx {
                 return None;
             }
         };
-        let want = self.hir.traits[id.0 as usize].generics.len();
+        let generics = self.hir.traits[id.0 as usize].generics.clone();
+        let want = generics.len();
+        let required = generics.iter().rposition(|p| !self.has_default(*p)).map_or(0, |i| i + 1);
         let given = type_args(node).unwrap_or_default();
-        if given.len() != want {
+        if given.len() < required || given.len() > want {
             let s = if want == 1 { "" } else { "s" };
             let verb = if given.len() == 1 { "is" } else { "are" };
+            let want = if required < want { format!("{required} to {want}") } else { want.to_string() };
             self.error(
                 file,
                 range,
@@ -793,11 +845,180 @@ impl Cx {
             );
             return None;
         }
-        let args: Vec<Ty> = given.iter().map(|t| self.resolve_type(file, t, self_adt)).collect();
-        if args.contains(&Ty::Error) {
+        let mut args: Vec<Ty> = given.iter().map(|t| self.resolve_targ(file, t, self_adt)).collect();
+        if args.contains(&Ty::Error) || !self.kinds_match(file, &name, &generics, &given, &args) {
             return None;
         }
+        if args.len() < want {
+            // The defaults, with the arguments before them and `Self` put
+            // in: the implementing type, or the parameter a bound is on.
+            let self_param = self.hir.traits[id.0 as usize].self_param;
+            let self_ty = match (self.bound_self, self_adt) {
+                (Some(t), _) => Some(t),
+                (None, Some(adt)) => Some(self.hir.self_ty(adt)),
+                (None, None) => None,
+            };
+            for i in args.len()..want {
+                let d = self.param_default(generics[i]).expect("checked: it has a default");
+                if self.mentions(d, self_param) && self_ty.is_none() {
+                    let ps: Vec<String> = generics.iter().map(|p| self.hir.params[p.0 as usize].name.clone()).collect();
+                    self.error(
+                        file,
+                        range,
+                        format!("`{name}`'s defaults mention `Self`, which means nothing here"),
+                        Some(format!("write every type argument: `{name}<{}>`", ps.join(", "))),
+                    );
+                    return None;
+                }
+                let mut subst: Vec<(ParamId, Ty)> = generics.iter().copied().zip(args.iter().copied()).collect();
+                subst.extend(self_ty.map(|t| (self_param, t)));
+                let d = self.hir.subst(d, &subst);
+                args.push(d);
+            }
+        }
         Some(TraitRef { trait_: id, args })
+    }
+
+    /// A type argument: a type, a compile-time integer such as the `4` of
+    /// `Array<Int, 4>`, or a size parameter in scope.
+    pub(crate) fn resolve_targ(&mut self, file: usize, node: &SyntaxNode, self_adt: Option<AdtId>) -> Ty {
+        if node.kind() == CONST_ARG {
+            return self.const_size(file, node);
+        }
+        if node.kind() == PATH_TYPE && child(node, TYPE_ARGS).is_none() {
+            let name = node.text().to_string();
+            let name = name.trim();
+            if let Some(p) = self.scope.iter().rev().find(|p| self.hir.params[p.0 as usize].name == name)
+                && self.hir.params[p.0 as usize].size
+            {
+                let bound = self.reflect.bindings.iter().find(|(q, _)| q == p).map(|(_, t)| *t);
+                return bound.unwrap_or(Ty::Param(*p));
+            }
+        }
+        self.resolve_type(file, node, self_adt)
+    }
+
+    /// The compile-time integer written as a type argument.
+    fn const_size(&mut self, file: usize, node: &SyntaxNode) -> Ty {
+        let range = node.text_range();
+        let kids: Vec<SyntaxNode> = node.children().collect();
+        let lit = match kids.as_slice() {
+            [l] if l.kind() == LITERAL => token(l, INT_NUMBER),
+            [p] if p.kind() == PREFIX_EXPR && token(p, MINUS).is_some() => {
+                self.error(file, range, "a size is never negative", None);
+                return Ty::Error;
+            }
+            _ => None,
+        };
+        let Some(lit) = lit else {
+            let what = match kids.first().map(|k| k.kind()) {
+                Some(LIST_EXPR) => "a shape as a type argument",
+                Some(STRING_LIT) => "a string as a type argument",
+                _ => "a computed size as a type argument",
+            };
+            self.not_yet(file, range, what);
+            return Ty::Error;
+        };
+        let text: String = lit.text().chars().filter(|c| *c != '_').collect();
+        let value = if let Some(h) = text.strip_prefix("0x") {
+            u64::from_str_radix(h, 16).ok()
+        } else if let Some(b) = text.strip_prefix("0b") {
+            u64::from_str_radix(b, 2).ok()
+        } else {
+            text.parse::<u64>().ok()
+        };
+        match value.and_then(|v| u32::try_from(v).ok()) {
+            Some(n) => Ty::Size(n),
+            None => {
+                self.error(file, range, format!("`{}` is too large for a size", lit.text()), None);
+                Ty::Error
+            }
+        }
+    }
+
+    /// Whether each argument is of the kind its parameter takes: a type,
+    /// or a compile-time integer for a size parameter (`N: Int`).
+    pub(crate) fn kinds_match(
+        &mut self,
+        file: usize,
+        owner: &str,
+        generics: &[ParamId],
+        nodes: &[SyntaxNode],
+        args: &[Ty],
+    ) -> bool {
+        let mut ok = true;
+        for ((p, node), arg) in generics.iter().zip(nodes).zip(args) {
+            let size = self.hir.params[p.0 as usize].size;
+            let given_size = self.is_size(*arg);
+            let pname = self.hir.params[p.0 as usize].name.clone();
+            if size && !given_size {
+                let shown = self.show(*arg);
+                self.error(
+                    file,
+                    node.text_range(),
+                    format!("`{pname}` of `{owner}` is a compile-time integer, and `{shown}` is a type"),
+                    Some(format!("write a number, as in `{owner}<…, 4>`")),
+                );
+                ok = false;
+            } else if !size && given_size {
+                let shown = self.show(*arg);
+                self.error(
+                    file,
+                    node.text_range(),
+                    format!("`{pname}` of `{owner}` is a type, and `{shown}` is a compile-time integer"),
+                    None,
+                );
+                ok = false;
+            }
+        }
+        ok
+    }
+
+    /// The lanes of a `Simd<T, N>` or `Mask<N>`: `T` a number and `N` a
+    /// power of two up to 64 (chapter 27.5).
+    fn lanes_fit(&mut self, file: usize, id: AdtId, nodes: &[SyntaxNode], args: &[Ty]) -> bool {
+        // Before the prelude's ids are recorded, while it is collected.
+        let simd = self.prelude_item("Simd") == Some(Item::Adt(id));
+        let mask = self.prelude_item("Mask") == Some(Item::Adt(id));
+        if !simd && !mask {
+            return true;
+        }
+        let mut ok = true;
+        if simd && let (Some(t), Some(node)) = (args.first(), nodes.first()) {
+            if !matches!(t, Ty::Int(_) | Ty::Float(_) | Ty::Param(_)) {
+                let shown = self.show(*t);
+                self.error(
+                    file,
+                    node.text_range(),
+                    format!("the lanes of a `Simd` are numbers, and `{shown}` is not one"),
+                    Some("use an integer or floating-point type, such as `f32` or `i32`".into()),
+                );
+                ok = false;
+            }
+        }
+        let at = if simd { 1 } else { 0 };
+        if let (Some(Ty::Size(n)), Some(node)) = (args.get(at), nodes.get(at))
+            && !(n.is_power_of_two() && *n <= 64)
+        {
+            let what = if simd { "Simd" } else { "Mask" };
+            self.error(
+                file,
+                node.text_range(),
+                format!("a `{what}` has a power of two lanes, up to 64, and {n} is not one"),
+                None,
+            );
+            ok = false;
+        }
+        ok
+    }
+
+    /// A compile-time integer, or a size parameter standing for one.
+    pub(crate) fn is_size(&self, t: Ty) -> bool {
+        match t {
+            Ty::Size(_) => true,
+            Ty::Param(p) => self.hir.params[p.0 as usize].size,
+            _ => false,
+        }
     }
 
     fn suggest_type(&self, file: usize, name: &str) -> Option<String> {
@@ -830,11 +1051,15 @@ pub(crate) fn name_of(node: &SyntaxNode) -> Option<(String, TextRange)> {
 }
 
 /// The type arguments written on a path type: `<A, B>`.
-fn type_args(node: &SyntaxNode) -> Option<Vec<SyntaxNode>> {
+pub(crate) fn type_args(node: &SyntaxNode) -> Option<Vec<SyntaxNode>> {
     child(node, TYPE_ARGS).map(|a| {
         a.children()
             .flat_map(|t| {
-                if is_type_node(t.kind()) { vec![t] } else { t.children().filter(|c| is_type_node(c.kind())).collect() }
+                if is_type_node(t.kind()) || t.kind() == CONST_ARG {
+                    vec![t]
+                } else {
+                    t.children().filter(|c| is_type_node(c.kind())).collect()
+                }
             })
             .collect()
     })
@@ -949,6 +1174,9 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         checked: Vec::new(),
         scope: Vec::new(),
         pending_bounds: Vec::new(),
+        pending_defaults: HashMap::new(),
+        resolving_defaults: Vec::new(),
+        bound_self: None,
         some_params: None,
         dyn_warned: Default::default(),
         pending_dyn: Vec::new(),
@@ -1001,7 +1229,13 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                 name: "Self".into(),
                 bounds: vec![TraitRef { trait_: id, args }],
                 default: None,
+                size: false,
             });
+            for g in &generics {
+                if let Some(d) = cx.pending_defaults.get_mut(g) {
+                    d.2.push(self_param);
+                }
+            }
             cx.hir.traits.push(TraitDef { name: name.clone(), generics, self_param, members: Vec::new() });
             cx.insert_item(file, name, Item::Trait(id));
             traits.push((id, file, decl));
@@ -1170,6 +1404,12 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     }
     crate::inherit::finish(&mut cx, &adts);
     resolve_bounds(&mut cx);
+    // Defaults no reference needed are still checked.
+    let mut left: Vec<ParamId> = cx.pending_defaults.keys().copied().collect();
+    left.sort();
+    for p in left {
+        cx.param_default(p);
+    }
     for (name, slot) in [("Show", 0), ("Eq", 1), ("Hash", 2), ("Ord", 3)] {
         if let Some(Item::Trait(id)) = cx.prelude_item(name) {
             let slots = [&mut cx.hir.show_trait, &mut cx.hir.eq_trait, &mut cx.hir.hash_trait, &mut cx.hir.ord_trait];
@@ -1241,6 +1481,41 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         let def = &cx.hir.adts[id.0 as usize];
         if def.kind == AdtKind::Value && def.fields.is_empty() && def.generics.len() == 1 {
             cx.hir.list = Some(*id);
+        }
+    }
+    for (name, op) in [
+        ("Add", Operator::Bin(BinOp::Add)),
+        ("Sub", Operator::Bin(BinOp::Sub)),
+        ("Mul", Operator::Bin(BinOp::Mul)),
+        ("Div", Operator::Bin(BinOp::Div)),
+        ("Rem", Operator::Bin(BinOp::Rem)),
+        ("Pow", Operator::Bin(BinOp::Pow)),
+        ("BitAnd", Operator::Bin(BinOp::BitAnd)),
+        ("BitOr", Operator::Bin(BinOp::BitOr)),
+        ("BitXor", Operator::Bin(BinOp::BitXor)),
+        ("Shl", Operator::Bin(BinOp::Shl)),
+        ("Shr", Operator::Bin(BinOp::Shr)),
+        ("Neg", Operator::Un(UnOp::Neg)),
+        ("BitNot", Operator::Un(UnOp::BitNot)),
+    ] {
+        if let Some(Item::Trait(id)) = cx.prelude_item(name) {
+            cx.hir.operator_traits.push((id, op));
+        }
+    }
+    if let Some(Item::Adt(id)) = cx.prelude_item("Simd") {
+        cx.hir.simd = Some(id);
+    }
+    if let Some(Item::Adt(id)) = cx.prelude_item("Mask") {
+        cx.hir.mask = Some(id);
+    }
+    if let Some(Item::Adt(id)) = &cx.prelude_item("Array") {
+        let def = &cx.hir.adts[id.0 as usize];
+        if def.kind == AdtKind::Value
+            && def.fields.is_empty()
+            && def.generics.len() == 2
+            && cx.hir.params[def.generics[1].0 as usize].size
+        {
+            cx.hir.array = Some(*id);
         }
     }
     // Generated members, once the prelude's types are known (chapter 4.8).
@@ -1324,7 +1599,7 @@ fn builtin_result(cx: &mut Cx) {
     let mut generics = Vec::new();
     for name in ["T", "E"] {
         generics.push(ParamId(cx.hir.params.len() as u32));
-        cx.hir.params.push(GenericParam { name: name.into(), bounds: Vec::new(), default: None });
+        cx.hir.params.push(GenericParam { name: name.into(), bounds: Vec::new(), default: None, size: false });
     }
     let variant = |name: &str, field: &str, p: ParamId| VariantDef {
         name: name.into(),
@@ -1372,8 +1647,11 @@ fn type_params(cx: &mut Cx, file: usize, decl: &SyntaxNode) -> Vec<ParamId> {
     let mut bounds = Vec::new();
     for tp in list.children().filter(|n| n.kind() == TYPE_PARAM) {
         let Some((name, range)) = name_of(&tp) else { continue };
-        if let Some(b) = tp.children().find(|n| is_type_node(n.kind())) {
-            cx.not_yet(file, b.text_range(), "a default on a type parameter");
+        let default = tp.children().find(|n| is_type_node(n.kind()));
+        if let Some(b) = &default
+            && decl.kind() == FUN_DECL
+        {
+            cx.not_yet(file, b.text_range(), "a default on a function's type parameter");
         }
         if tp.first_token().is_some_and(|t| t.kind() == IN_KW || t.text() == "out") {
             cx.not_yet(file, tp.text_range(), "variance on a type parameter");
@@ -1394,10 +1672,40 @@ fn type_params(cx: &mut Cx, file: usize, decl: &SyntaxNode) -> Vec<ParamId> {
             cx.error(file, range, format!("`{name}` already names a type; give the type parameter another name"), None);
         }
         let id = ParamId(cx.hir.params.len() as u32);
-        cx.hir.params.push(GenericParam { name, bounds: Vec::new(), default: None });
+        cx.hir.params.push(GenericParam { name, bounds: Vec::new(), default: None, size: false });
+        if let Some(b) = default.filter(|_| decl.kind() != FUN_DECL) {
+            let mut scope = cx.scope.clone();
+            scope.extend(&out);
+            cx.pending_defaults.insert(id, (file, b, scope));
+        } else if out.iter().any(|p| cx.pending_defaults.contains_key(p)) {
+            let name = cx.hir.params[id.0 as usize].name.clone();
+            cx.error(
+                file,
+                range,
+                format!("`{name}` comes after a type parameter with a default, so it needs one too"),
+                None,
+            );
+        }
         out.push(id);
         if let Some(b) = child(&tp, BOUND) {
-            bounds.push((id, b));
+            // `N: Int`: a compile-time integer (chapter 2.8).
+            let written: Vec<SyntaxNode> = b.children().filter(|n| is_type_node(n.kind())).collect();
+            if written.iter().any(|t| t.text() == "Int") {
+                if written.len() > 1 {
+                    cx.error(
+                        file,
+                        b.text_range(),
+                        format!("`{}` is a compile-time integer, which takes no trait bounds", tp_name(cx, id)),
+                        None,
+                    );
+                }
+                if decl.kind() == TRAIT_DECL {
+                    cx.not_yet(file, tp.text_range(), "a compile-time integer parameter on a trait");
+                }
+                cx.hir.params[id.0 as usize].size = true;
+            } else {
+                bounds.push((id, b));
+            }
         }
     }
     let mut scope = cx.scope.clone();
@@ -1406,6 +1714,10 @@ fn type_params(cx: &mut Cx, file: usize, decl: &SyntaxNode) -> Vec<ParamId> {
         cx.pending_bounds.push((id, file, b, scope.clone()));
     }
     out
+}
+
+fn tp_name(cx: &Cx, id: ParamId) -> String {
+    cx.hir.params[id.0 as usize].name.clone()
 }
 
 /// `where T: Shape + Show, U: Eq`, on a declaration whose type parameters
@@ -1427,7 +1739,10 @@ fn resolve_bounds(cx: &mut Cx) {
     for (id, file, bound, scope) in std::mem::take(&mut cx.pending_bounds) {
         cx.scope = scope;
         for t in bound.children().filter(|n| is_type_node(n.kind())) {
-            if let Some(tr) = cx.resolve_trait_ref(file, &t, None) {
+            cx.bound_self = Some(Ty::Param(id));
+            let tr = cx.resolve_trait_ref(file, &t, None);
+            cx.bound_self = None;
+            if let Some(tr) = tr {
                 let p = &mut cx.hir.params[id.0 as usize];
                 if p.bounds.iter().any(|b| b.trait_ == tr.trait_) {
                     let name = cx.hir.traits[tr.trait_.0 as usize].name.clone();
@@ -1479,13 +1794,10 @@ fn declare_adt(cx: &mut Cx, file: usize, decl: &SyntaxNode, kind: AdtKind) -> Op
 /// Record a top-level name, or report that it is taken.
 pub(crate) fn declare(cx: &mut Cx, file: usize, name: &str, range: TextRange) -> bool {
     let own = cx.pkgs.pkg_of(file);
-    let prelude = cx.pkgs.prelude;
-    // C's `sleep` may sit beside the prelude's: bindings are always used
-    // through the import's name (chapter 15.2).
-    let bindings = cx.pkgs.names[own].rsplit('.').next().is_some_and(|n| n.starts_with("__c_"));
-    if cx.pkgs.items[own].contains_key(name)
-        || (own != prelude && !bindings && cx.pkgs.exported(prelude, name).is_some())
-    {
+    // A package's own declaration hides the prelude's name inside it, as
+    // an explicit import does (chapter 12.2): the prelude can grow without
+    // breaking a program that already uses one of its new names.
+    if cx.pkgs.items[own].contains_key(name) {
         cx.error(file, range, format!("`{name}` is declared twice in this package"), None);
         return false;
     }
@@ -1856,8 +2168,11 @@ fn fun_signature(
         let Some((pname, prange)) = name_of(&p) else { continue };
         let inout = token(&p, INOUT_KW).is_some();
         // `args: c.Arg...`: C's `...`, for a `@Foreign` function (15.2).
-        let c_arg =
-            written_type(&p).is_some_and(|t| t.text().to_string().split_whitespace().collect::<String>() == "c.Arg");
+        let c_arg = written_type(&p).is_some_and(|t| {
+            // Comments inside the type do not count.
+            let tokens = t.descendants_with_tokens().filter_map(|e| e.into_token());
+            tokens.filter(|k| !k.kind().is_trivia()).map(|k| k.text().to_string()).collect::<String>() == "c.Arg"
+        });
         if c_arg && token(&p, DOT3).is_some() && token(&p, LAZY_KW).is_none() && !inout {
             if !crate::foreign::is_foreign_decl(decl) {
                 cx.error(

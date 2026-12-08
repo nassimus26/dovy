@@ -1,0 +1,25 @@
+error: `B` comes after a type parameter with a default, so it needs one too
+  --> type_param_defaults.dovy:11:20
+   |
+11 | trait Bad<A = Int, B> {
+   |                    ^
+error: `Add`'s defaults mention `Self`, which means nothing here
+  --> type_param_defaults.dovy:15:14
+   |
+15 | fun g(x: any Add) {}
+   |              ^^^
+   |
+help: write every type argument: `Add<Rhs, Out>`
+error: `Add` takes 0 to 2 type arguments, and 3 are given
+  --> type_param_defaults.dovy:17:19
+   |
+17 | value P(x: Int) : Add<P, P, P> {
+   |                   ^^^^^^^^^^^^
+error: a default on a function's type parameter is not compiled yet
+  --> type_param_defaults.dovy:21:14
+   |
+21 | fun pick<T = Int>(x: T): T = x
+   |              ^^^
+   |
+help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
+error: could not compile `type_param_defaults`: 4 errors

@@ -1,0 +1,31 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A plain dot product over lists of `f64`, repeated: the loop of 14.5
+// that the optimizer vectorizes. The runner writes the length into `SIZE`.
+
+const SIZE: Int = 1000
+
+fun dot(a: List<f64>, b: List<f64>): f64 {
+    var sum = 0.0
+    var i = 0
+    while i < a.count {
+        sum += a[i] * b[i]
+        i += 1
+    }
+    return sum
+}
+
+fun main() {
+    var a: List<f64> = []
+    var b: List<f64> = []
+    for i in 0..<SIZE {
+        a.add(f64(i % 7) * 0.5)
+        b.add(f64(i % 5) * 0.25)
+    }
+    var total = 0.0
+    for _ in 0..<200 {
+        total += dot(a, b)
+    }
+    print(total)
+}
