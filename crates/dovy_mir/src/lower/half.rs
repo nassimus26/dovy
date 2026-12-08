@@ -18,7 +18,7 @@ pub(super) fn on_half(rv: &Rvalue) -> bool {
     match rv {
         Rvalue::Bin(_, n, ..) | Rvalue::Un(_, n, ..) => matches!(n, Num::Half { .. }),
         Rvalue::Cast { from, to, .. } => matches!(from, Num::Half { .. }) || matches!(to, Num::Half { .. }),
-        Rvalue::Use(_) | Rvalue::Offset(..) => false,
+        Rvalue::Use(_) | Rvalue::Splat(_) | Rvalue::Offset(..) => false,
     }
 }
 

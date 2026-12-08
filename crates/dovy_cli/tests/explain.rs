@@ -191,7 +191,7 @@ fn report_lists_what_loops_keep_and_hot_functions_warn() {
     assert!(report.contains("Left in loops: "), "{report}");
     for line in [
         "loops.dovy:7  in pick\n",
-        "    left in a loop: index check (in `List.get<Int>`)\n",
+        "    left in a loop: index check\n",
         "    left in a loop: overflow check\n",
         "    left in a loop: allocation\n",
         "    left in a loop: list growth, which may allocate (in `List.add<Point>`)\n",
@@ -202,7 +202,7 @@ fn report_lists_what_loops_keep_and_hot_functions_warn() {
     }
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
-        err.contains("warning: index check (in `List.get<Int>`) left in a loop, and `pick` is `@Hot` [perf-hot-loop]\n  --> loops.dovy:7\n"),
+        err.contains("warning: index check left in a loop, and `pick` is `@Hot` [perf-hot-loop]\n  --> loops.dovy:7\n"),
         "{err}"
     );
     // Only the `@Hot` function warns.
@@ -212,5 +212,56 @@ fn report_lists_what_loops_keep_and_hot_functions_warn() {
     // A dev build has no optimizer to report on, and does not warn.
     let out = dovy(&dir, &["build", "loops.dovy"]);
     assert!(out.status.success() && !String::from_utf8_lossy(&out.stderr).contains("perf-hot-loop"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A `Simd` of floats reaches LLVM as whole vectors (27.5), so a vector
+/// held across a loop stays in a vector register.
+#[test]
+fn simd_floats_reach_llvm_as_vectors() {
+    if dovy_codegen_llvm::find_clang().is_err() {
+        eprintln!("skipped: release builds need clang 15 or later");
+        return;
+    }
+    let dir = scratch("vectors");
+    let tmp = dir.join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let program = "fun dot(a: List<f64>, b: List<f64>): f64 {
+    var acc: Simd<f64, 4> = Simd.splat(0.0)
+    var i = 0
+    while i + 4 <= a.count {
+        let x: Simd<f64, 4> = Simd.load(a, i)
+        let y: Simd<f64, 4> = Simd.load(b, i)
+        acc = x.fma(y, acc)
+        i += 4
+    }
+    return acc.sum()
+}
+
+fun main() {
+    print(dot([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0], [1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0]))
+}
+";
+    std::fs::write(dir.join("vec.dovy"), program).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(["build", "--release", "vec.dovy"])
+        .current_dir(&dir)
+        .env("NO_COLOR", "1")
+        .env("DOVY_KEEP_LLVM", "1")
+        .env("TMPDIR", &tmp)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let module = std::fs::read_dir(&tmp)
+        .unwrap()
+        .map(|e| e.unwrap().path().join("module.ll"))
+        .find(|p| p.is_file())
+        .expect("the module is kept");
+    let ir = std::fs::read_to_string(module).unwrap();
+    for op in ["fmul <4 x double>", "fadd <4 x double>", "load <4 x double>", "shufflevector <4 x double>"] {
+        assert!(ir.contains(op), "{op}");
+    }
+    let run = Command::new(dir.join("release/vec")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "62\n");
     let _ = std::fs::remove_dir_all(&dir);
 }

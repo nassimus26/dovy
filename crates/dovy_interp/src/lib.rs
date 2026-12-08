@@ -979,6 +979,13 @@ impl<'p> Machine<'p> {
     }
 
     fn stmt(&mut self, f: &'p Function, locals: &[u64], s: &Statement) -> Result<(), Raise> {
+        // A vector is worked on lane by lane, in lane order.
+        if let Some(lanes) = dovy_mir::vector::lanes(&s.kind) {
+            for kind in lanes {
+                self.stmt(f, locals, &Statement { kind, ..s.clone() })?;
+            }
+            return Ok(());
+        }
         match &s.kind {
             Stmt::Assign(place, rv) => {
                 let v = self.rvalue(f, locals, rv)?;
@@ -1031,6 +1038,7 @@ impl<'p> Machine<'p> {
     fn rvalue(&mut self, f: &Function, locals: &[u64], rv: &Rvalue) -> Result<u64, Raise> {
         match rv {
             Rvalue::Use(o) => self.operand(f, locals, o),
+            Rvalue::Splat(_) => unreachable!("vectors are written out lane by lane"),
             Rvalue::Bin(op, num, a, b, site) => {
                 let (a, b) = (self.operand(f, locals, a)?, self.operand(f, locals, b)?);
                 match binary(*op, *num, a, b) {
@@ -1578,6 +1586,7 @@ fn size_of(ty: MTy) -> usize {
         MTy::I32 | MTy::F32 => 4,
         MTy::I64 | MTy::F64 | MTy::Ptr => 8,
         MTy::Agg(_) => 8,
+        MTy::Vec(..) => unreachable!("vectors are written out lane by lane"),
     }
 }
 

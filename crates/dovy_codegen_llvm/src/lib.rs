@@ -95,9 +95,11 @@ pub fn emit_ir_with(program: &Program, triple: &Triple, options: &Options) -> Re
 
 // ------------------------------------------------------------------ types
 
-/// The LLVM type of a scalar; an aggregate is held by its address.
+/// The LLVM type of a scalar or a vector; an aggregate is held by its
+/// address.
 fn ty(t: MTy) -> &'static str {
     match t {
+        MTy::Vec(lane, n) => vec_ty(lane, n),
         MTy::I8 => "i8",
         MTy::I16 => "i16",
         MTy::I32 => "i32",
@@ -106,6 +108,19 @@ fn ty(t: MTy) -> &'static str {
         MTy::F64 => "double",
         MTy::Ptr | MTy::Agg(_) => "ptr",
     }
+}
+
+/// `<n x lane>`, made once per kind of vector.
+fn vec_ty(lane: dovy_mir::Lane, n: u8) -> &'static str {
+    use std::sync::Mutex;
+    static MADE: Mutex<Vec<(dovy_mir::Lane, u8, &'static str)>> = Mutex::new(Vec::new());
+    let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, _, t)) = made.iter().find(|(l, k, _)| *l == lane && *k == n) {
+        return t;
+    }
+    let t: &'static str = Box::leak(format!("<{n} x {}>", ty(lane.mty())).into_boxed_str());
+    made.push((lane, n, t));
+    t
 }
 
 fn is_float(t: &str) -> bool {
@@ -1022,7 +1037,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
     fn load(&mut self, p: Place) -> V {
         let at = self.addr(p);
         let t = ty(p.ty);
-        let align = if matches!(p.base, Base::Local(_)) && p.offset == 0 { "" } else { ", align 1" };
+        let align = Self::align(p);
         V::new(self.ins(format!("load {t}, ptr {at}{align}")), t)
     }
 
@@ -1030,8 +1045,24 @@ impl<'m, 'p> FnGen<'m, 'p> {
         let t = ty(p.ty);
         let v = self.coerce(v, t);
         let at = self.addr(p);
-        let align = if matches!(p.base, Base::Local(_)) && p.offset == 0 { "" } else { ", align 1" };
+        let align = Self::align(p);
         self.emit(format!("store {t} {}, ptr {at}{align}", v.text));
+    }
+
+    /// The alignment a load or store of `p` states: none for a scalar local
+    /// itself, one lane for a vector (its lanes are only lane-aligned), and
+    /// one byte inside memory.
+    fn align(p: Place) -> &'static str {
+        match p.ty {
+            MTy::Vec(lane, _) => match lane.size() {
+                1 => ", align 1",
+                2 => ", align 2",
+                4 => ", align 4",
+                _ => ", align 8",
+            },
+            _ if matches!(p.base, Base::Local(_)) && p.offset == 0 => "",
+            _ => ", align 1",
+        }
     }
 
     fn copy(&mut self, dst: &str, src: &str, t: MTy) {
@@ -1189,6 +1220,10 @@ impl<'m, 'p> FnGen<'m, 'p> {
 
     fn stmt(&mut self, s: &Stmt) -> Result<(), Error> {
         match s {
+            Stmt::Assign(dst, rv) if dst.ty.is_vec() => {
+                let v = self.vector(dst.ty, rv);
+                self.store(*dst, v);
+            }
             Stmt::Assign(dst, rv) => {
                 let v = self.rvalue(rv);
                 self.store(*dst, v);
@@ -1430,6 +1465,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
     fn rvalue(&mut self, rv: &Rvalue) -> V {
         match rv {
             Rvalue::Use(o) => self.operand(o),
+            Rvalue::Splat(_) => unreachable!("a splat makes a vector"),
             Rvalue::Bin(op, num, a, b, site) => {
                 let t = ty(num.mty());
                 let (a, b) = (self.operand(a), self.operand(b));
@@ -1469,6 +1505,51 @@ impl<'m, 'p> FnGen<'m, 'p> {
                 let v = self.coerce(v, ty(from.mty()));
                 self.cast(*from, *to, &v.text, *site)
             }
+        }
+    }
+
+    /// A vector rvalue of type `t`: every lane at once (chapter 27.5).
+    fn vector(&mut self, t: MTy, rv: &Rvalue) -> V {
+        let vt = ty(t);
+        let MTy::Vec(lane, n) = t else { unreachable!("a vector") };
+        let lt = ty(lane.mty());
+        let bits = 8 * lane.size();
+        match rv {
+            Rvalue::Use(o) => self.operand(o),
+            Rvalue::Splat(o) => {
+                let s = self.operand(o);
+                let s = self.coerce(s, lt);
+                let one = self.ins(format!("insertelement {vt} poison, {lt} {}, i64 0", s.text));
+                V::new(self.ins(format!("shufflevector {vt} {one}, {vt} poison, <{n} x i32> zeroinitializer")), vt)
+            }
+            Rvalue::Bin(op, num, a, b, _) => {
+                let (a, b) = (self.operand(a), self.operand(b));
+                let name = match (op, num) {
+                    (BinOp::Add, Num::Float { .. }) => "fadd",
+                    (BinOp::Sub, Num::Float { .. }) => "fsub",
+                    (BinOp::Mul, Num::Float { .. }) => "fmul",
+                    (BinOp::Div, Num::Float { .. }) => "fdiv",
+                    (BinOp::And, Num::Int { .. }) => "and",
+                    (BinOp::Or, Num::Int { .. }) => "or",
+                    (BinOp::Xor, Num::Int { .. }) => "xor",
+                    other => unreachable!("{other:?} on a vector"),
+                };
+                V::new(self.ins(format!("{name} {vt} {}, {}", a.text, b.text)), vt)
+            }
+            Rvalue::Un(op, _, a, _) => {
+                let a = self.operand(a);
+                match op {
+                    UnOp::Neg => V::new(self.ins(format!("fneg {vt} {}", a.text)), vt),
+                    UnOp::Sqrt => {
+                        let f = if bits == 32 { "f32" } else { "f64" };
+                        let name = format!("@llvm.sqrt.v{n}{f}");
+                        self.m.declare(&name, format!("declare {vt} {name}({vt})"));
+                        V::new(self.ins(format!("call {vt} {name}({vt} {})", a.text)), vt)
+                    }
+                    UnOp::Not => unreachable!("`not` on a vector of floats"),
+                }
+            }
+            other => unreachable!("{other:?} as a vector"),
         }
     }
 

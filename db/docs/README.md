@@ -1,0 +1,19 @@
+# Dovy DB documentation
+
+The documentation of the database written in Dovy, the language's first proof of concept (Phase 3 of the [roadmap](../../spec/roadmap.md)). Its design, the reasons behind it and the features of Dovy it relies on are in [the design](../../docs/first-projects/01-sharded-database.md); this folder is the database's own documentation, for the people who run it and build on it. It grows with the code: each part is written when that part of the database is built.
+
+| Part | Covers | Status |
+|---|---|---|
+| Overview | What the database is: one core, data models as modules (relational, documents and key-value, vectors, geospatial, graphs, time series, in any mix), one node or a cluster | Planned |
+| Getting started | Embedding it in a Dovy program; running the server; connecting with PostgreSQL drivers and `psql` | Planned |
+| Building | Choosing the modules: what an embedding program imports, or the server's `--features`; the `full` build | Planned |
+| Data models | Each model's types, indexes and queries, and mixing them in one transaction | Planned |
+| Transactions | Isolation, snapshots, conflicts and retries | Planned |
+| Backup and restore | Hot backups, incremental backups, point-in-time recovery, scheduled backups and retention, one-command restore, verification | Planned |
+| Clusters | Nodes, ranges, replication, rebalancing, failures, rolling upgrades | Planned |
+| Operations | Configuration, monitoring, metrics and traces, capacity | Planned |
+| Reference | SQL dialect, wire protocols, configuration keys, command-line tools, error codes | Planned |
+
+## Licence
+
+This documentation is licensed under [CC BY-NC-SA 4.0](../../LICENSE-DOCS), like Dovy's specification and documentation: anyone may read, share, translate and adapt it for non-commercial use, with attribution and under the same licence, and commercial use (a paid book, course or training built on it) needs a commercial licence ([COMMERCIAL-LICENSE.md](../../COMMERCIAL-LICENSE.md)). The database's code, under `db/` outside this folder, is licensed like the compiler, under the MIT License or the Apache License 2.0.

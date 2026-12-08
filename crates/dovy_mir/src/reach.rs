@@ -60,7 +60,7 @@ pub fn reach(program: &Program) -> Reach {
             for s in &block.stmts {
                 match &s.kind {
                     Stmt::Assign(_, rv) => match rv {
-                        Rvalue::Use(o) | Rvalue::Un(_, _, o, _) | Rvalue::Cast { value: o, .. } => {
+                        Rvalue::Use(o) | Rvalue::Splat(o) | Rvalue::Un(_, _, o, _) | Rvalue::Cast { value: o, .. } => {
                             operand(o, &mut found)
                         }
                         Rvalue::Bin(_, _, a, b, _) | Rvalue::Offset(a, b, _) => {

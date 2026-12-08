@@ -2,7 +2,8 @@ Dovy specification and documentation
 Copyright (c) 2026 Nassim MOUALEK
 
 The Dovy specification and documentation (SPEC.md, everything under spec/,
-and everything under docs/ when it exists) are licensed under the Creative
+everything under docs/, and the database's documentation under db/docs/)
+are licensed under the Creative
 Commons Attribution-NonCommercial-ShareAlike 4.0 International licence
 (CC BY-NC-SA 4.0):
 

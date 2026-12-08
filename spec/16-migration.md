@@ -4,6 +4,8 @@
 
 Automatic migration is a **Locked** requirement: it is how the language gets adopted. The design below is **Locked** as well.
 
+Dovy does not write and maintain a translator for each source language. Translation is done by a large language model, the user's choice of model; what Dovy builds and keeps current is everything that makes the model's result trustworthy: the acceptance conditions of 16.1 and the harness that checks them, the analyses that guide and check each translation (16.3), the compatibility libraries (16.4), the bridges of [chapter 15](15-interop.md), and a porting kit that teaches Dovy to the model (16.12). When a source language gains a feature, or Dovy does, the kit changes, not a compiler (16.13).
+
 ## 16.1 The promise
 
 ```
@@ -16,8 +18,8 @@ After migration the project's own tests pass, the program behaves the same on ev
 
 A migration is **accepted** when all of the following hold. `dovy migrate` exits with a failure status otherwise, and the report says which condition failed.
 
-1. **Tests.** Every test of the original project that passed before passes after. The tests are translated by rule only; a test the rules cannot translate is run in its original language against the migrated program through the bridge, never rewritten by the LLM, so an application and its tests cannot be bent the same wrong way.
-2. **Differential runs.** For every unit that was not translated purely by rule, and for every public entry point, the original and the migrated program are run on the same inputs and their observations compared: return values, failures and their kinds, and the ordered effects at the boundary (bytes written, queries sent, requests made). The inputs are those recorded while the original tests ran, plus generated edge cases for each parameter type: empty, zero, negative, extreme, non-ASCII, null where the source type allows it.
+1. **Tests.** Every test of the original project that passed before passes after. The original tests decide acceptance unchanged: they run in their original language against the migrated program, through the bridge or at its boundary (HTTP, command line, database), and are never rewritten by the model that translated the application, so an application and its tests cannot be bent the same wrong way. Translated tests ([19.13](19-testing.md#1913-migrated-tests)) are delivered as well and must agree with the originals, but they never decide acceptance.
+2. **Differential runs.** For every unit and every public entry point, the original and the migrated program are run on the same inputs and their observations compared: return values, failures and their kinds, and the ordered effects at the boundary (bytes written, queries sent, requests made). The inputs are those recorded while the original tests ran, plus generated edge cases for each parameter type: empty, zero, negative, extreme, non-ASCII, null where the source type allows it.
 3. **Controlled environment.** During comparison the clock, the random source, the environment variables and the network are replaced by recorded ones, identical on both sides. Where order is not defined in the original, such as iteration of a hash map or the interleaving of threads, observations are compared as sets, and the report lists each place where this was done.
 4. **Coverage floor.** A unit refined beyond its compatibility form (16.4) must have its changed lines executed by a test or a differential run. A refinement with no execution that could have refuted it is not kept: the absence of a failing test is not evidence.
 5. **Nothing silent.** Every construct with no rule and no verified translation is left on the bridge and listed.
@@ -26,13 +28,15 @@ The report keeps five things apart, and never adds them into one figure: observe
 
 ## 16.2 Pipeline
 
-1. **Parse with the source language's own front end**, to get a fully resolved, typed tree: the JDK compiler API for Java, the `ast` module plus a type checker for Python, a PHP parser plus a static analyser for PHP, and the Rust compiler's own front end for Rust, after macro expansion and type inference.
-2. **Profile.** For Python and PHP (Java and Rust are fully typed and need no profiling), run the project's tests under a tracer and record the types actually seen at every function and field.
-3. **Analyse.** See 16.3.
-4. **Translate by rule.** A deterministic translator emits Dovy for every construct it has a rule for, with a source map to the original lines.
-5. **Fill the gaps with an LLM**, only for constructs with no rule, and only inside the verification loop.
-6. **Verify.** Run the original test suite and the differential runs of 16.1 against both versions and compare. A change that fails, or that no run exercised, is rejected and that unit falls back to its compatibility form.
+1. **Index with the source language's own tools**, never a front end of Dovy's: the JDK compiler API for Java, the `ast` module plus a type checker for Python, a PHP static analyser for PHP, and the Rust compiler's own front end for Rust, after macro expansion and type inference. The index holds what translation and checking need: units and their dependencies, signatures and resolved types, entry points, tests, and build files. For Java it also takes what the Native Image ecosystem already computes: the reachability metadata that GraalVM's tracing agent records while the tests run (each reflective access, proxy and resource actually used), which becomes the member table of 16.4, and, for Spring Boot, the plain Java that Spring's ahead-of-time engine generates in place of run-time dependency injection and configuration, which the model translates instead of the reflective original.
+2. **Profile.** For Python and PHP (Java and Rust are fully typed and need no profiling), run the project's tests under a tracer and record the types actually seen at every function and field, and the inputs that 16.1 replays.
+3. **Analyse.** See 16.3. The results are facts given to the model and checked afterwards.
+4. **Translate with a model**, one unit at a time in dependency order. The model receives the unit, the facts the index and the analyses hold about it, the Dovy signatures of what it depends on, and the porting kit (16.12). It returns Dovy code and a source map to the original lines.
+5. **Check.** The unit must compile, keep the public signatures the index records, and agree with the analyses: a parameter that can be null must be `T?`, a type shared between threads must be a `shared class`, and so on. A departure the model does not justify in a comment is rejected.
+6. **Verify.** Run the original test suite and the differential runs of 16.1 against both versions and compare. A unit that fails is translated again with the failure in hand, up to a limit; then it falls back to its compatibility form, or stays on the bridge, and is listed.
 7. **Report.**
+
+The pipeline is deterministic everywhere except step 4, and step 4 decides nothing on its own: every unit it produces is kept only if steps 5 and 6 accept it. Two runs with different models may produce different code; both are accepted by the same conditions, and the report names the model.
 
 ## 16.3 Analyses
 
@@ -71,6 +75,8 @@ Migrated code must keep its exact behaviour. Where a native Dovy construct behav
 `dovy migrate --refine` can be run repeatedly. Each run replaces more compatibility forms with native ones, verifies again, and updates the percentage in the report.
 
 ## 16.5 Construct mapping
+
+These tables are part of the porting kit (16.12). The model is told to follow them, and the check of step 5 in 16.2 rejects a translation that departs from them without a stated reason.
 
 | Java | Dovy |
 |---|---|
@@ -142,7 +148,7 @@ PHP follows the Java mapping for classes, interfaces and visibility, and the Pyt
 
 - **Interop first.** Migrated code keeps calling its original libraries through the Python or Java bridge. It works immediately. It keeps the cost of that runtime, so the gain is limited to the application's own code.
 - **Framework mapping.** The most used frameworks are mapped to native Dovy libraries one at a time, in this order: Spring Boot (web, dependency injection, configuration), JPA and JDBC, Jackson, JUnit; FastAPI, Flask, Django, SQLAlchemy, pytest; then Laravel and Symfony; for Rust, serde, tokio, axum and actix-web, sqlx and Diesel, clap, thiserror and anyhow, tracing.
-- A mapped framework is a Dovy library with the same concepts, plus translation rules for its annotations, configuration and idioms. The native targets of these mappings are the built-in conveniences of [chapter 24](24-conveniences.md), and the annotation mapping is in [chapter 13](13-annotations-and-comptime.md#138-migration-mapping).
+- A mapped framework is a Dovy library with the same concepts, plus a section of the porting kit (16.12) for its annotations, configuration and idioms. The native targets of these mappings are the built-in conveniences of [chapter 24](24-conveniences.md), and the annotation mapping is in [chapter 13](13-annotations-and-comptime.md#138-migration-mapping).
 
 ## 16.7 The report
 
@@ -151,8 +157,8 @@ Migration report: shop-service (Java 21, Spring Boot 3)
 
 Files migrated            1,284 of 1,284
 Tests passing             2,117 of 2,117
-Translated by rule        93.4 %
-Translated with LLM        5.9 %     (all verified by tests)
+Model                     the user's choice, named here
+Translated                99.3 %     (all verified; 2.1 % on a second attempt)
 Left on the Java bridge    0.7 %     (pdfbox, 3 call sites)
 
 Differential runs         48,210 inputs, 0 differences
@@ -196,7 +202,31 @@ Java first, because static types make translation reliable. Then Python, where t
 - **A hosted website.** A project is uploaded or connected from its repository, migrated with its own test suite on the service's machines, and returned with the full report, the translated tests and the history of each run.
 - **A self-hosted installation** of the same service, for code that may not leave a company's network.
 
-Both run the open-source tool unchanged: nothing that makes a migration correct exists only in the service. Uploaded code is used only for that migration, deleted on request, and never used to train models or to improve mappings without written consent.
+Both run the open-source tool unchanged: nothing that makes a migration correct exists only in the service. Uploaded code is used only for that migration, deleted on request, and never used to train models or to improve mappings without written consent. The self-hosted installation can use a model that also runs inside the network.
+
+## 16.12 The porting kit
+
+The porting kit is what a model needs to write good Dovy from a given language, kept with the compiler and released with it:
+
+- **The language, in a form a model reads well:** the specification, the grammar of [chapter 22](22-grammar.md), and a short "Dovy for Java (Python, PHP, Rust) developers" for each source language.
+- **The idiom tables** of 16.5 and 13.8, and for each mapped framework (16.6) its concepts in Dovy with examples.
+- **The compatibility libraries** of 16.4, with when to use each form and when to refine it.
+- **Pairs of original and translated code**, covering every row of the tables. They are part of the conformance suite: each translated side must compile and behave like its original on every release, so a kit that falls behind the language fails the build instead of misleading a model.
+
+`dovy migrate kit --from java` writes the kit for a language to a directory, so that any tool that drives a model can use it, and `dovy lsp` serves it to editors and agents. `dovy migrate` uses the same kit. The model is configured once (`dovy migrate --model`, or `[migrate] model` in the user's configuration): a hosted model, or a local one for code that may not leave the machine.
+
+## 16.13 What Dovy maintains
+
+Translators written by hand for each source language and framework would have to cover all of each language and follow every release of it, and of Dovy, for as long as migration is offered. Dovy maintains instead:
+
+| Part | Changes when |
+|---|---|
+| The harness of 16.1 and the report | Rarely: it compares programs at their boundary and does not depend on the source language beyond running its tests |
+| The index and the analyses of 16.3 | A source language changes its type system; they use that language's own tools, which follow its releases |
+| The compatibility libraries and the bridges | A source language changes a behaviour the libraries reproduce |
+| The porting kit | Dovy or a source language changes; its pairs of examples fail the build until it is updated |
+
+The work that grows with each language is therefore a kit, a compatibility library and a bridge, not a compiler. The quality of translation follows the models as they improve, at no cost to the project, while the guarantee stays where it was: nothing is kept that the original tests and the differential runs did not accept.
 
 ---
 

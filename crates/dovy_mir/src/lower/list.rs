@@ -216,8 +216,13 @@ impl FnLower<'_, '_> {
     }
 
     /// Fail unless `0 <= index < count`.
-    fn check_index(&mut self, p: Operand, index: Operand) {
+    pub(super) fn check_index(&mut self, p: Operand, index: Operand) {
         let n = self.list_len(p);
+        self.check_index_against(n, index);
+    }
+
+    /// Fail unless `0 <= index < n`.
+    pub(super) fn check_index_against(&mut self, n: Operand, index: Operand) {
         let site = self.l.program.add_data(Vec::new());
         let num = Num::Int { bits: 64, signed: false };
         let ok = self.compute(MTy::I8, Rvalue::Bin(BinOp::Lt, num, index, n, site));
