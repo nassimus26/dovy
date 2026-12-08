@@ -309,8 +309,8 @@ impl FnLower<'_, '_> {
             }
             Ty::Float(_) => {
                 let mut x = self.op(v, mty);
-                if mty == MTy::F32 {
-                    let (from, to) = (Num::Float { bits: 32 }, Num::Float { bits: 64 });
+                if mty != MTy::F64 {
+                    let (from, to) = (self.l.num(ty), Num::Float { bits: 64 });
                     x = self.compute(MTy::F64, Rvalue::Cast { from, to, value: x, site });
                 }
                 let h = self.temp(MTy::I64);

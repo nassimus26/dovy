@@ -233,3 +233,37 @@ mod tests {
         assert_eq!(retains, 0, "storing `node` into `head` and returning `head` move their references");
     }
 }
+
+/// Leave out the runtime components the program cannot reach, even
+/// where the runtime's start-up would name them (chapter 23.7).
+///
+/// - Preemption polls, when nothing can run beside `main`: no fiber is
+///   started, and no C thread calls in. One fiber never needs to yield,
+///   and without the polls the scheduler's slow paths are not linked.
+/// - The cycle collector, unless a type can be part of a cycle: the
+///   runtime reaches it only through a hook that the entry point sets
+///   with [`RuntimeFn::UseCycles`].
+///
+/// A C library (no entry point) keeps both: its callers are C threads.
+pub fn components(program: &mut crate::Program) {
+    let Some(entry) = program.entry else { return };
+    let reach = crate::reach::reach(program);
+    let uses = |r: RuntimeFn| reach.runtime.contains_key(r.symbol());
+    let alone = !uses(RuntimeFn::FiberStart)
+        && !uses(RuntimeFn::RunForeign)
+        && !uses(RuntimeFn::CallbackEnter)
+        && program.exports.is_empty();
+    if alone {
+        for f in &mut program.functions {
+            for b in &mut f.blocks {
+                b.stmts.retain(|s| !matches!(&s.kind, Stmt::Call { callee: Callee::Runtime(RuntimeFn::Poll), .. }));
+            }
+        }
+    }
+    if reach.type_infos.iter().any(|t| program.type_infos[t.0 as usize].cyclic) {
+        let f = &mut program.functions[entry.0 as usize];
+        let loc = f.loc;
+        let call = Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::UseCycles), args: Vec::new() };
+        f.blocks[0].stmts.insert(0, crate::Statement { kind: call, loc, unwind: None });
+    }
+}

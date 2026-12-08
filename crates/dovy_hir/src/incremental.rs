@@ -44,6 +44,12 @@ pub(crate) struct Cached {
     pub diags: Vec<Diagnostic>,
     /// The functions whose exports it read, and what they were.
     pub reads: Vec<(FuncId, Vec<Ty>)>,
+    /// The names its text mentions (hashed): the free functions whose
+    /// signature it may have read (`signature(item)`).
+    pub idents: Vec<u64>,
+    /// The traits its body uses as types, checked once all bodies are
+    /// (`check_dyn`): replayed when the body is reused.
+    pub dyn_uses: Vec<(crate::TraitId, usize, TextRange)>,
 }
 
 /// The incremental state the checker sees during one check.
@@ -70,6 +76,11 @@ pub(crate) struct Incr {
     pub prior_solved: Option<effects::Solved>,
     pub solved: Option<effects::Solved>,
     pub stats: Stats,
+    /// When the ids may have moved (`resolve(item)`): the identity of each
+    /// function of the previous check, by its old id; and, once the
+    /// declarations are collected, the old id of each new one.
+    pub prior_ids: Vec<String>,
+    pub old_of: Option<HashMap<FuncId, FuncId>>,
 }
 
 /// How much work the last check did.
@@ -83,6 +94,14 @@ pub struct Stats {
     pub reused: usize,
     /// Whether the items changed, so that no body could be reused.
     pub items_changed: bool,
+    /// Free functions whose signature changed while every other item held:
+    /// only the bodies that name them were checked again.
+    pub signatures_changed: usize,
+    /// Free functions added, removed or changed while every other item
+    /// held (`resolve(item)`): the declarations' ids moved, every body
+    /// kept was moved to the new ids, and only the bodies that name those
+    /// functions were checked again.
+    pub declarations_changed: usize,
     /// Bodies whose effects were collected again (`effects(fn)`).
     pub effects: usize,
     /// Whether the lock facts were solved again (`lockOrder(program)`).
@@ -99,6 +118,14 @@ pub struct Session {
     prelude: Option<Parse>,
     tys: TyTable,
     items: Option<u64>,
+    /// `items` without the types in free functions' headers, and those
+    /// headers one by one: see [`split_items`].
+    shape: Option<u64>,
+    rest: Option<u64>,
+    headers: Vec<Head>,
+    /// The functions of the last check, by name in order: a check after a
+    /// signature-only change must declare the same ones.
+    funcs: Vec<String>,
     cache: HashMap<FuncId, Cached>,
     effects: HashMap<FuncId, effects::Collected>,
     solved: Option<effects::Solved>,
@@ -138,6 +165,8 @@ impl Session {
     /// result as [`crate::check_package`] on their parses.
     pub fn check(&mut self, files: &[&str]) -> (Hir, Vec<Diagnostic>) {
         let mut stats = Stats::default();
+        // Whether the declarations' ids may have moved since the last check.
+        let mut remap = false;
         self.parses.truncate(files.len());
         for (i, text) in files.iter().enumerate() {
             let h = hash(text);
@@ -158,18 +187,73 @@ impl Session {
         let scopes: Vec<(&str, &Vec<(String, String)>)> =
             self.scopes.iter().map(|s| (s.prefix.as_str(), &s.deps)).collect();
         let items = hash(&(items_fingerprint(&all), self.package_list(files.len()), &self.file_scope, scopes));
-        stats.items_changed = self.items != Some(items);
-        if stats.items_changed {
-            self.cache.clear();
+        let split = split_items(&all);
+        let shape = hash(&(split.shape, items_scope(self, files.len())));
+        if self.items != Some(items) {
+            // The effects and lock facts read every header: found again.
             self.effects.clear();
             self.solved = None;
+            let changed: Vec<usize> = (0..split.headers.len())
+                .filter(|&i| self.headers.get(i).is_none_or(|h| h.hash != split.headers[i].hash))
+                .collect();
+            let rest = hash(&(split.rest, items_scope(self, files.len())));
+            let others = |h: &[Head]| -> Vec<u64> { h.iter().filter(|x| !x.movable).map(|x| x.hash).collect() };
+            if self.shape == Some(shape) && self.headers.len() == split.headers.len() {
+                // `signature(item)`: only the types in some named items'
+                // headers changed. Every declaration keeps its id, and a
+                // body that does not name those items read nothing that
+                // changed.
+                let names: HashSet<u64> =
+                    changed.iter().flat_map(|&i| &split.headers[i].names).map(|n| hash(n.as_str())).collect();
+                self.cache.retain(|_, c| !c.idents.iter().any(|n| names.contains(n)));
+                stats.signatures_changed = changed.len();
+            } else if self.rest == Some(rest) && others(&self.headers) == others(&split.headers) {
+                // `resolve(item)` and `layout(item)`: free functions and
+                // fields came, went or changed, and nothing else did. Ids
+                // move; the bodies kept are moved to the new ids by name,
+                // and those that name a function, or a type or any field
+                // of a type, that came, went or changed are checked again.
+                let movable = |h: &[Head]| -> HashMap<(Vec<String>, u64), (usize, Vec<String>)> {
+                    let mut m: HashMap<(Vec<String>, u64), (usize, Vec<String>)> = HashMap::new();
+                    for x in h.iter().filter(|x| x.movable) {
+                        let e = m.entry((x.names.clone(), x.hash)).or_default();
+                        e.0 += 1;
+                        e.1.extend(x.siblings.iter().cloned());
+                    }
+                    m
+                };
+                let (old, new) = (movable(&self.headers), movable(&split.headers));
+                let differ: Vec<&(Vec<String>, u64)> = old
+                    .iter()
+                    .filter(|(k, n)| new.get(*k).map(|v| v.0) != Some(n.0))
+                    .chain(new.iter().filter(|(k, n)| old.get(*k).map(|v| v.0) != Some(n.0)))
+                    .map(|(k, _)| k)
+                    .collect();
+                let names: HashSet<u64> = differ
+                    .iter()
+                    .flat_map(|k| k.0.iter().chain(old.get(*k).into_iter().chain(new.get(*k)).flat_map(|v| &v.1)))
+                    .map(|n| hash(n.as_str()))
+                    .collect();
+                // A body with errors may suggest names (`did you mean`),
+                // which read every name in scope.
+                self.cache.retain(|_, c| c.diags.is_empty() && !c.idents.iter().any(|n| names.contains(n)));
+                stats.declarations_changed = differ.len();
+                remap = true;
+            } else {
+                stats.items_changed = true;
+                self.cache.clear();
+            }
         }
         self.items = Some(items);
+        self.shape = Some(shape);
+        self.rest = Some(hash(&(split.rest, items_scope(self, files.len()))));
+        self.headers = split.headers;
         let incr = Incr {
             enabled: true,
             prior: std::mem::take(&mut self.cache),
             prior_effects: std::mem::take(&mut self.effects),
             prior_solved: self.solved.take(),
+            prior_ids: if remap { self.funcs.clone() } else { Vec::new() },
             ..Incr::default()
         };
         let tys = std::mem::take(&mut self.tys);
@@ -181,7 +265,18 @@ impl Session {
             tests: None,
             library: self.library,
         };
-        let (hir, diags, incr) = crate::check_parses(&all, &layout, tys, incr);
+        let (mut hir, mut diags, mut incr) = crate::check_parses(&all, &layout, tys, incr);
+        let funcs = declared(&hir);
+        if stats.signatures_changed > 0 && funcs != self.funcs {
+            // The declarations did not keep their ids after all, so the
+            // bodies kept were read under the wrong ids: check from
+            // scratch.
+            stats.signatures_changed = 0;
+            stats.items_changed = true;
+            let fresh = Incr { enabled: true, ..Incr::default() };
+            (hir, diags, incr) = crate::check_parses(&all, &layout, hir.tys.clone(), fresh);
+        }
+        self.funcs = declared(&hir);
         self.tys = hir.tys.clone();
         self.cache = incr.produced;
         self.effects = incr.effects;
@@ -220,6 +315,313 @@ impl Session {
     }
 }
 
+/// What a check declared, in order: what must hold for the ids of the
+/// previous check to mean the same.
+fn declared(hir: &Hir) -> Vec<String> {
+    let mut out = identities(hir);
+    out.push(format!("{} {} {}", hir.params.len(), hir.adts.len(), hir.traits.len()));
+    out
+}
+
+/// Each function's identity across checks: its name, and how many
+/// functions of that name come before it.
+pub(crate) fn identities(hir: &Hir) -> Vec<String> {
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    hir.funcs
+        .iter()
+        .map(|f| {
+            let n = seen.entry(f.name.as_str()).or_insert(0);
+            *n += 1;
+            format!("{}#{}", f.name, *n - 1)
+        })
+        .collect()
+}
+
+/// Move a kept body's function ids from the previous check's to this
+/// one's; `None` when it calls a function that no longer exists.
+pub(crate) fn remap_ids(body: &mut Body, new_of: &HashMap<FuncId, FuncId>) -> Option<()> {
+    for e in &mut body.exprs {
+        match &mut e.kind {
+            crate::ExprKind::Call { func, .. } | crate::ExprKind::CCallback(func) => {
+                *func = *new_of.get(func)?;
+            }
+            _ => {}
+        }
+    }
+    Some(())
+}
+
+/// What `items` depends on beyond the files' text.
+fn items_scope(session: &Session, files: usize) -> u64 {
+    let scopes: Vec<(&str, &Vec<(String, String)>)> =
+        session.scopes.iter().map(|s| (s.prefix.as_str(), &s.deps)).collect();
+    hash(&(session.package_list(files), &session.file_scope, scopes))
+}
+
+/// `items` split for `signature(item)` and `resolve(item)`.
+struct Split {
+    /// Every token outside bodies, as [`items_fingerprint`] reads them,
+    /// except that in the parameter and result types of named items
+    /// (free functions, members, fields) only the shape of each type
+    /// counts, not its names: changing `Int` to `String` there keeps the
+    /// shape, `Int` to `Int?` does not.
+    shape: u64,
+    rest: u64,
+    /// The same without free functions and fields: what must hold for
+    /// them to come and go while every other item keeps its meaning.
+    headers: Vec<Head>,
+}
+
+/// A named item of [`Split`].
+#[derive(Clone, Debug)]
+struct Head {
+    /// The names whose mention marks a body as its reader.
+    names: Vec<String>,
+    /// The whole header, with a field's place among its type's fields.
+    hash: u64,
+    /// A free function or a field: it may come and go without moving
+    /// what `rest` holds (`resolve(item)`, `layout(item)`).
+    movable: bool,
+    /// For a field, every field of its type: when one comes or goes, the
+    /// others move, and the bodies that read them by name are read again.
+    siblings: Vec<String>,
+}
+
+/// Members the language calls without their name appearing in the
+/// caller's text: operators, indexing, loops, `in`, `use`, string
+/// templates, hashing, builders, and what derived members read.
+const IMPLICIT: &[&str] = &[
+    "compare", "get", "set", "iterator", "next", "hasNext", "contains", "show", "hash", "equals", "close", "invoke",
+    "builder", "default", "fromRaw", "parse", "count",
+];
+
+/// A function whose callers all name it: one declared at the top of a
+/// file with no receiver, or a member of a class, trait or object that
+/// the language never calls implicitly. (Extensions can be called on any
+/// value of their type, and are left out.)
+fn is_named_item(n: &SyntaxNode) -> bool {
+    if n.kind() != FUN_DECL || n.children().any(|c| c.kind() == RECEIVER) {
+        return false;
+    }
+    let name = n.children().find(|c| c.kind() == NAME).map(|c| c.text().to_string()).unwrap_or_default();
+    // `main`'s result type decides whether an entry point is generated,
+    // and each `some` type is a type parameter of its own.
+    if name == "main" || name.starts_with("__") {
+        return false;
+    }
+    if n.descendants().any(|d| d.kind() == SOME_TYPE && !d.ancestors().any(|a| a.kind() == FUN_BODY)) {
+        return false;
+    }
+    match n.parent() {
+        Some(p) if p.kind() == SOURCE_FILE => true,
+        Some(p) if p.kind() == BODY => {
+            p.parent().is_some_and(|t| matches!(t.kind(), CLASS_DECL | VALUE_DECL | ENUM_DECL | TRAIT_DECL))
+                && !IMPLICIT.contains(&name.as_str())
+        }
+        _ => false,
+    }
+}
+
+/// A field of a class or value type, neither annotated: its readers
+/// name it (`p.x`, `x` in a member) or its type (constructor calls and
+/// patterns, which may take fields by position).
+fn is_named_field(n: &SyntaxNode) -> bool {
+    let owner = match n.kind() {
+        FIELD => n.parent().filter(|p| p.kind() == HEADER).and_then(|p| p.parent()),
+        BODY_FIELD => n.parent().filter(|p| p.kind() == BODY).and_then(|p| p.parent()),
+        _ => None,
+    };
+    // An annotation on the type (`@Builder`, `@Data`, `@Derive`) generates
+    // members from the fields' types, which their callers do not name.
+    owner.is_some_and(|t| matches!(t.kind(), CLASS_DECL | VALUE_DECL) && !t.children().any(|c| c.kind() == ANNOTATION))
+        && !n.children().any(|c| c.kind() == ANNOTATION)
+        && !inherited(n)
+}
+
+/// The names whose mention in a body's text marks it as a reader of the
+/// item `n`: a function's name; a field's name and its type's name.
+fn readers_names(n: &SyntaxNode) -> Vec<String> {
+    let name = |n: &SyntaxNode| n.children().find(|c| c.kind() == NAME).map(|c| c.text().to_string());
+    let mut out: Vec<String> = name(n).into_iter().collect();
+    if matches!(n.kind(), FIELD | BODY_FIELD)
+        && let Some(owner) = n.ancestors().find(|a| matches!(a.kind(), CLASS_DECL | VALUE_DECL))
+    {
+        out.extend(name(&owner));
+    }
+    out
+}
+
+/// Whether the field `n` belongs to an `open` class: its subclasses'
+/// constructors read its type, and their fields come after it, all under
+/// the subclasses' names.
+fn inherited(n: &SyntaxNode) -> bool {
+    n.ancestors().find(|a| matches!(a.kind(), CLASS_DECL | VALUE_DECL)).is_some_and(|owner| {
+        owner
+            .children_with_tokens()
+            .take_while(|c| c.kind() != NAME)
+            .flat_map(|c| match c {
+                NodeOrToken::Node(n) => n.descendants_with_tokens().filter_map(|d| d.into_token()).collect(),
+                NodeOrToken::Token(t) => vec![t],
+            })
+            .any(|t| t.text() == "open")
+    })
+}
+
+/// The names of the fields of the type that declares the field `n`, in
+/// order: the header's, then the body's.
+fn fields_of(n: &SyntaxNode) -> Vec<String> {
+    let Some(owner) = n.ancestors().find(|a| matches!(a.kind(), CLASS_DECL | VALUE_DECL)) else {
+        return Vec::new();
+    };
+    let name = |n: &SyntaxNode| n.children().find(|c| c.kind() == NAME).map(|c| c.text().to_string());
+    owner
+        .children()
+        .filter(|c| matches!(c.kind(), HEADER | BODY))
+        .flat_map(|c| c.children())
+        .filter(|f| matches!(f.kind(), FIELD | BODY_FIELD))
+        .filter_map(|f| name(&f))
+        .collect()
+}
+
+fn is_type(kind: dovy_syntax::SyntaxKind) -> bool {
+    matches!(kind, PATH_TYPE | NULLABLE_TYPE | TUPLE_TYPE | FUN_TYPE | DYN_TYPE | ANY_TYPE | SOME_TYPE | SELF_TYPE)
+}
+
+fn split_items(files: &[Parse]) -> Split {
+    let (shape, headers) = split_pass(files, false);
+    let (rest, _) = split_pass(files, true);
+    Split { shape, rest, headers }
+}
+
+fn is_free(n: &SyntaxNode) -> bool {
+    n.parent().is_some_and(|p| p.kind() == SOURCE_FILE)
+}
+
+fn split_pass(files: &[Parse], skip_free: bool) -> (u64, Vec<Head>) {
+    let mut shape = std::hash::DefaultHasher::new();
+    let mut headers = Vec::new();
+    for p in files {
+        let mut walk = p.syntax().preorder_with_tokens();
+        while let Some(event) = walk.next() {
+            let WalkEvent::Enter(el) = event else { continue };
+            match el {
+                NodeOrToken::Node(n) if is_body(&n) => {
+                    body_shape(&n).hash(&mut shape);
+                    walk.skip_subtree();
+                }
+                // A generic function's type parameters are numbered in
+                // declaration order, and an annotated one may declare more
+                // (`@Foreign`, `@Export`): those stay in `rest`, so that
+                // adding or removing one keeps every other id.
+                NodeOrToken::Node(n)
+                    if skip_free
+                        && is_named_item(&n)
+                        && is_free(&n)
+                        && !n.children().any(|c| matches!(c.kind(), TYPE_PARAMS | ANNOTATION)) =>
+                {
+                    walk.skip_subtree();
+                }
+                // Fields too, with the commas between them: their readers
+                // name them or their type.
+                NodeOrToken::Node(n) if skip_free && is_named_field(&n) => walk.skip_subtree(),
+                NodeOrToken::Token(t)
+                    if skip_free
+                        && t.kind() == COMMA
+                        && t.parent()
+                            .is_some_and(|h| h.kind() == HEADER && h.children().any(|f| is_named_field(&f))) => {}
+                NodeOrToken::Node(n) if is_named_item(&n) || is_named_field(&n) => {
+                    let mut head = std::hash::DefaultHasher::new();
+                    n.kind().hash(&mut shape);
+                    header(&n, false, &mut shape, &mut head);
+                    let field = matches!(n.kind(), FIELD | BODY_FIELD);
+                    let siblings = if field { fields_of(&n) } else { Vec::new() };
+                    if field {
+                        let name = n.children().find(|c| c.kind() == NAME).map(|c| c.text().to_string());
+                        siblings.iter().position(|f| Some(f) == name.as_ref()).hash(&mut head);
+                    }
+                    let movable = field
+                        || (n.kind() == FUN_DECL
+                            && is_free(&n)
+                            && !n.children().any(|c| matches!(c.kind(), TYPE_PARAMS | ANNOTATION)));
+                    headers.push(Head { names: readers_names(&n), hash: head.finish(), movable, siblings });
+                    walk.skip_subtree();
+                }
+                NodeOrToken::Node(n) => n.kind().hash(&mut shape),
+                NodeOrToken::Token(t) if t.kind().is_trivia() => {}
+                NodeOrToken::Token(t) => {
+                    t.kind().hash(&mut shape);
+                    t.text().hash(&mut shape);
+                }
+            }
+        }
+        0xFFu8.hash(&mut shape);
+    }
+    (shape.finish(), headers)
+}
+
+/// What the first pass reads of a body: whether there is one, and whether
+/// its result type is inferred.
+fn body_shape(n: &SyntaxNode) -> (bool, Option<bool>) {
+    let eq = n.children_with_tokens().any(|t| t.kind() == EQ);
+    let first = n.children().next().map(|c| c.kind() == BLOCK);
+    (eq, first)
+}
+
+/// Hash a free function's header: everything into `head`, and into
+/// `shape` everything but the names inside its parameter and result types.
+fn header(n: &SyntaxNode, in_type: bool, shape: &mut impl Hasher, head: &mut impl Hasher) {
+    for child in n.children_with_tokens() {
+        match child {
+            NodeOrToken::Node(c) if is_body(&c) => {
+                body_shape(&c).hash(shape);
+                body_shape(&c).hash(head);
+            }
+            NodeOrToken::Node(c) => {
+                let typed = in_type || (is_type(c.kind()) && matches!(n.kind(), PARAM | RET_TYPE | FIELD | BODY_FIELD));
+                c.kind().hash(shape);
+                c.kind().hash(head);
+                header(&c, typed, shape, head);
+            }
+            NodeOrToken::Token(t) if t.kind().is_trivia() => {}
+            NodeOrToken::Token(t) => {
+                t.kind().hash(head);
+                t.text().hash(head);
+                t.kind().hash(shape);
+                if !in_type {
+                    t.text().hash(shape);
+                }
+            }
+        }
+    }
+}
+
+/// The names a body's text mentions, hashed.
+pub(crate) fn idents(source: &Source) -> Vec<u64> {
+    let nodes: Vec<&SyntaxNode> = match source {
+        Source::Fun { node, .. }
+        | Source::Const { node, .. }
+        | Source::Ctor { node, .. }
+        | Source::Test { node, .. }
+        | Source::ParentInit { node, .. }
+        | Source::Lazy { node, .. }
+        | Source::LazyGetter { node, .. }
+        | Source::Generated { node, .. } => vec![node],
+        Source::Default { expr, .. } => vec![expr],
+        Source::Script { node, stmts, .. } => std::iter::once(node).chain(stmts).collect(),
+        Source::FieldGetter { .. } => Vec::new(),
+    };
+    let mut out: Vec<u64> = nodes
+        .iter()
+        .flat_map(|n| n.descendants_with_tokens())
+        .filter_map(|e| e.into_token())
+        .filter(|t| t.text().starts_with(|c: char| c.is_alphabetic() || c == '_'))
+        .map(|t| hash(t.text()))
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 pub(crate) fn hash<T: Hash + ?Sized>(t: &T) -> u64 {
     // A fixed hasher: the same text gives the same fingerprint in every run.
     let mut h = std::hash::DefaultHasher::new();
@@ -246,7 +648,9 @@ fn items_fingerprint(files: &[Parse]) -> u64 {
                     (eq, first).hash(&mut h);
                     walk.skip_subtree();
                 }
-                NodeOrToken::Node(_) => {}
+                // The tree's shape too: the same tokens can parse into other
+                // declarations when a line break between them goes.
+                NodeOrToken::Node(n) => n.kind().hash(&mut h),
                 NodeOrToken::Token(t) if t.kind().is_trivia() => {}
                 NodeOrToken::Token(t) => {
                     t.kind().hash(&mut h);

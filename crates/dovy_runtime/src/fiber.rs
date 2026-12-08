@@ -223,6 +223,7 @@ static mut LIBRARY: bool = false;
 /// whichever thread that is: every worker gets a thread of its own.
 pub fn init_library() {
     if INIT.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+        crate::cycles::dovy_rt_use_cycles();
         make_workers();
         crate::io::init();
         // SAFETY: only this thread runs runtime code until `INIT` is 2.

@@ -46,5 +46,30 @@ fn main() {
     let lib = target_dir.join(&target).join("release").join(file);
     assert!(lib.exists(), "the runtime library was not produced at {}", lib.display());
     println!("cargo:rustc-env=DOVY_RUNTIME_LIB={}", lib.display());
+    components(&runtime.join("src"), &out);
     println!("cargo:rustc-env=DOVY_HOST_TARGET={target}");
+}
+
+/// Which runtime component (source module) defines each exported
+/// `dovy_rt_*` function, for `dovy build --size-report` (chapter 23.7): the
+/// exported names carry no module path of their own.
+fn components(src: &std::path::Path, out: &std::path::Path) {
+    let mut table = String::from("&[\n");
+    let mut files: Vec<_> = std::fs::read_dir(src).unwrap().flatten().map(|e| e.path()).collect();
+    files.sort();
+    for file in files {
+        let Some(stem) = file.file_stem().and_then(|s| s.to_str()) else { continue };
+        let component = if stem == "lib" { "core" } else { stem };
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        for line in text.lines() {
+            let Some(at) = line.find("fn dovy_rt_") else { continue };
+            if !line.contains("extern \"C\"") {
+                continue;
+            }
+            let name: String = line[at + 3..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+            table.push_str(&format!("    ({name:?}, {component:?}),\n"));
+        }
+    }
+    table.push_str("]\n");
+    std::fs::write(out.join("runtime_components.rs"), table).unwrap();
 }

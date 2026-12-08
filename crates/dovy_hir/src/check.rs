@@ -206,7 +206,9 @@ fn ensure_body(cx: &mut Cx, id: FuncId) {
     };
     let scope = std::mem::replace(&mut cx.scope, generics);
     let bindings = std::mem::replace(&mut cx.reflect.bindings, bindings);
+    let dyn_before = cx.pending_dyn.len();
     let body = BodyCk::run(cx, id);
+    let dyn_uses = cx.pending_dyn[dyn_before.min(cx.pending_dyn.len())..].to_vec();
     cx.scope = scope;
     cx.reflect.bindings = bindings;
     let mut reads = cx.incr.reading.pop().unwrap_or_default();
@@ -223,14 +225,19 @@ fn ensure_body(cx: &mut Cx, id: FuncId) {
         let (file, extent) = incremental::extent(source, cx.hir.funcs[i].span);
         // A body read while it was still being checked (a cycle, which is
         // an error) gives no stable fact to compare: check again next time.
-        let settled = reads.iter().all(|g| cx.checked[g.0 as usize] == Progress::Done);
+        let settled = reads.iter().all(|g| cx.checked[g.0 as usize] == Progress::Done || generic_only(cx, *g));
         // Expansions are made afresh by each check, so their ids change.
         let expands = expansion.is_some()
             || body
                 .exprs
                 .iter()
                 .any(|e| matches!(e.kind, ExprKind::Call { func, .. } if cx.reflect.is_expansion(func)));
-        if settled && !expands && incremental::self_contained(&body, &diags, file, extent) {
+        // The members of a generated type (`@Builder`) come from a tree of
+        // their own, whose positions say nothing of where they are.
+        let synthetic =
+            cx.synthetic.contains_key(&id) || cx.builders.iter().any(|b| cx.hir.adts[b.0.0 as usize].ctor == id);
+        let dyn_inside = dyn_uses.iter().all(|u| u.1 == file && extent.contains_range(u.2));
+        if settled && !expands && !synthetic && dyn_inside && incremental::self_contained(&body, &diags, file, extent) {
             let cached = incremental::Cached {
                 key: incremental::key(source, id),
                 start: extent.start(),
@@ -238,6 +245,16 @@ fn ensure_body(cx: &mut Cx, id: FuncId) {
                 exports: exports(cx, id),
                 diags,
                 reads: reads.iter().map(|g| (*g, exports(cx, *g))).collect(),
+                // A default value is checked against its function's
+                // header, which its own text does not name.
+                dyn_uses: dyn_uses.clone(),
+                // Every part of its own name: a default value
+                // (`Cell.wrap.label$default`) reads its function's header.
+                idents: {
+                    let mut v = incremental::idents(source);
+                    v.extend(cx.hir.funcs[i].name.split(['.', '$']).map(incremental::hash));
+                    v
+                },
             };
             cx.incr.produced.insert(id, cached);
         }
@@ -253,6 +270,11 @@ fn exports(cx: &Cx, f: FuncId) -> Vec<Ty> {
     if let FuncKind::Ctor { adt } = def.kind {
         out.extend(cx.hir.adts[adt.0 as usize].fields.iter().map(|x| x.ty));
     }
+    // A body edit can make a generic function reflective (21.3), and its
+    // callers then expand it rather than call it.
+    if cx.reflect.is_template(f) {
+        out.push(Ty::Error);
+    }
     out
 }
 
@@ -260,15 +282,49 @@ fn exports(cx: &Cx, f: FuncId) -> Vec<Ty> {
 /// every fact it read from other bodies still holds.
 fn reuse_body(cx: &mut Cx, id: FuncId) -> bool {
     let i = id.0 as usize;
-    let Some(mut c) = cx.incr.prior.remove(&id) else { return false };
+    // After free functions came or went, ids moved: find this function's
+    // previous id by its identity, and move the kept body to the new ids.
+    let old = if cx.incr.prior_ids.is_empty() {
+        id
+    } else {
+        if cx.incr.old_of.is_none() {
+            let before: std::collections::HashMap<&str, FuncId> =
+                cx.incr.prior_ids.iter().enumerate().map(|(k, n)| (n.as_str(), FuncId(k as u32))).collect();
+            let now = incremental::identities(&cx.hir);
+            let map = now.iter().enumerate().filter_map(|(k, n)| Some((FuncId(k as u32), *before.get(n.as_str())?)));
+            cx.incr.old_of = Some(map.collect());
+        }
+        match cx.incr.old_of.as_ref().and_then(|m| m.get(&id)) {
+            Some(o) => *o,
+            None => return false,
+        }
+    };
+    let Some(mut c) = cx.incr.prior.remove(&old) else { return false };
     if c.key != incremental::key(&cx.sources[i], id) {
         return false;
     }
-    for (g, want) in &c.reads {
-        if cx.checked[g.0 as usize] == Progress::Running {
+    if old != id || !cx.incr.prior_ids.is_empty() {
+        let new_of: std::collections::HashMap<FuncId, FuncId> =
+            cx.incr.old_of.as_ref().map(|m| m.iter().map(|(n, o)| (*o, *n)).collect()).unwrap_or_default();
+        if incremental::remap_ids(&mut c.body, &new_of).is_none() {
             return false;
         }
-        ensure_body(cx, *g);
+        for (g, _) in &mut c.reads {
+            match new_of.get(g) {
+                Some(n) => *g = *n,
+                None => return false,
+            }
+        }
+    }
+    for (g, want) in &c.reads {
+        // A generic function with a written result type is read for
+        // whether it is reflective, which is known before any body.
+        if !generic_only(cx, *g) {
+            if cx.checked[g.0 as usize] == Progress::Running {
+                return false;
+            }
+            ensure_body(cx, *g);
+        }
         if exports(cx, *g) != *want {
             return false;
         }
@@ -276,6 +332,10 @@ fn reuse_body(cx: &mut Cx, id: FuncId) -> bool {
     let (_, extent) = incremental::extent(&cx.sources[i], cx.hir.funcs[i].span);
     let delta = u32::from(extent.start()) as i64 - u32::from(c.start) as i64;
     incremental::shift(&mut c.body, &mut c.diags, delta);
+    for u in &mut c.dyn_uses {
+        u.2 = incremental::move_range(u.2, delta);
+    }
+    cx.pending_dyn.extend(c.dyn_uses.iter().copied());
     c.start = extent.start();
     cx.hir.funcs[i].ret = c.exports[0];
     if let FuncKind::Ctor { adt } = cx.hir.funcs[i].kind {
@@ -291,9 +351,21 @@ fn reuse_body(cx: &mut Cx, id: FuncId) -> bool {
     true
 }
 
+/// Whether `f` is read only for whether it is reflective: a generic
+/// function whose result type is written, which says so before any body
+/// is checked.
+fn generic_only(cx: &Cx, f: FuncId) -> bool {
+    !cx.incr.inferred.get(f.0 as usize).copied().unwrap_or(false)
+        && matches!(cx.sources[f.0 as usize], Source::Fun { .. })
+}
+
 /// Note that the body being checked read a fact `f`'s body may change.
 pub(crate) fn note_read(cx: &mut Cx, f: FuncId) {
-    if cx.incr.inferred.get(f.0 as usize).copied().unwrap_or(false)
+    // A generic function's body decides whether it is reflective, and so
+    // expanded at each call (see [`exports`]).
+    let generic = cx.hir.funcs.get(f.0 as usize).is_some_and(|d| !d.generics.is_empty())
+        && matches!(cx.sources[f.0 as usize], Source::Fun { .. });
+    if (generic || cx.incr.inferred.get(f.0 as usize).copied().unwrap_or(false))
         && let Some(r) = cx.incr.reading.last_mut()
     {
         r.push(f);
@@ -346,8 +418,8 @@ fn edit_distance(a: &str, b: &str) -> usize {
 }
 
 const BUILTINS: [&str; 4] = ["print", "require", "fail", "waitUntil"];
-const CONVERSIONS: [&str; 13] =
-    ["Int", "Float", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "Char"];
+const CONVERSIONS: [&str; 15] =
+    ["Int", "Float", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "f16", "bf16", "Char"];
 
 /// What the context wants from an expression.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2611,8 +2683,11 @@ impl<'a> BodyCk<'a> {
                     Some(Ty::Float(f)) => Ty::Float(f),
                     _ => Ty::FLOAT,
                 };
-                if ty == Ty::Float(crate::FloatTy::F32) && v.is_finite() && (v as f32).is_infinite() {
-                    self.error(range, "this number is too large for `f32`");
+                if let Ty::Float(f) = ty
+                    && f.overflows(v)
+                {
+                    let shown = self.show(ty);
+                    self.error(range, format!("this number is too large for `{shown}`"));
                 }
                 self.alloc(ExprKind::Lit(Lit::Float(v)), ty, range)
             }

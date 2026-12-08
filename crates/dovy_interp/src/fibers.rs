@@ -1,0 +1,643 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Fibers in the interpreter, under a deterministic scheduler.
+//!
+//! A call in the program is a call of the interpreter, so each fiber needs
+//! a stack of its own: it runs on a thread of its own. Only one of them
+//! runs at a time. They pass a baton, and a fiber runs only while it holds
+//! the baton. Which fiber runs next is decided here, at the points where
+//! the runtime decides it: start, `await`, `sleep`, locks, `waitUntil`,
+//! `lazy let`, and the preemption polls. So the same program always runs
+//! the same way. A seed picks the next fiber at random instead, and makes
+//! polls yield at random, so tests can try many interleavings, each of
+//! them repeatable.
+//!
+//! Time is virtual: it advances with the statements run, and jumps
+//! forward when every fiber sleeps. Timeouts are therefore exact.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Condvar, Mutex};
+
+use dovy_mir::MTy;
+
+use crate::{Error, FAILURE_STATUS, Frame, Machine, Raise, fault};
+
+/// Why a fiber is cancelled: a timer's number, or this.
+pub(crate) const CANCELLED: u64 = u64::MAX;
+/// Fiber handles, as the program holds them: never dereferenced.
+const FIBER_BLOCKS: u64 = 0xE000_0000;
+/// The virtual nanoseconds one statement takes.
+const NANOS_PER_STEP: u64 = 10;
+/// Polls between preemptions when the order is fixed.
+const SLICE: u64 = 1000;
+/// Polls between preemptions on average, with a seed.
+const GAP: u64 = 128;
+/// The stack of each fiber's thread: reserved, not touched.
+const FIBER_STACK: usize = 256 << 20;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Park {
+    None,
+    Sleep(u64),
+    Wait(usize),
+    Condition(u64),
+    /// Waiting for a lock, or a `lazy let`: not cancellable there.
+    Lock,
+}
+
+#[derive(Default)]
+pub(crate) struct Fiber {
+    pub done: bool,
+    waiter: Option<usize>,
+    parked: Option<Park>,
+    cancel: u64,
+    /// The lock depth to restore when it gets a lock back.
+    depth: u64,
+    /// Its state while another fiber runs.
+    stack: Vec<Frame>,
+    dying: Vec<u64>,
+    dying_busy: bool,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+#[derive(Default)]
+pub(crate) struct Monitor {
+    owner: Option<usize>,
+    depth: u64,
+    queue: VecDeque<usize>,
+    waiting: Vec<usize>,
+}
+
+struct Timer {
+    fiber: usize,
+    at: u64,
+    id: u64,
+}
+
+/// How the program ended, for the main fiber to report.
+pub(crate) enum End {
+    Exit(i32),
+    Error(Error),
+}
+
+#[derive(Default)]
+pub(crate) struct Baton {
+    run: Mutex<usize>,
+    cv: Condvar,
+}
+
+/// The scheduler's state, kept in the machine.
+pub(crate) struct Sched {
+    pub fibers: Vec<Fiber>,
+    pub cur: usize,
+    ready: VecDeque<usize>,
+    timers: Vec<Timer>,
+    next_timer: u64,
+    skip: u64,
+    monitors: HashMap<u64, Monitor>,
+    /// `lazy let` cells being computed: by whom, and who waits.
+    onces: HashMap<u64, (usize, Vec<usize>)>,
+    rng: Option<u64>,
+    polls: u64,
+    pub end: Option<End>,
+    pub stopping: bool,
+    baton: Arc<Baton>,
+}
+
+impl Sched {
+    pub fn new(seed: Option<u64>) -> Sched {
+        Sched {
+            fibers: vec![Fiber::default()],
+            cur: 0,
+            ready: VecDeque::new(),
+            timers: Vec::new(),
+            next_timer: 1,
+            skip: 0,
+            monitors: HashMap::new(),
+            onces: HashMap::new(),
+            rng: seed.map(|s| s.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1),
+            polls: if seed.is_some() { 0 } else { SLICE - 1 },
+            end: None,
+            stopping: false,
+            baton: Arc::new(Baton::default()),
+        }
+    }
+
+    fn random(&mut self, n: usize) -> Option<usize> {
+        let s = self.rng.as_mut()?;
+        *s ^= *s >> 12;
+        *s ^= *s << 25;
+        *s ^= *s >> 27;
+        Some((s.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as usize % n.max(1))
+    }
+}
+
+/// The machine, for a fiber's thread. Only the thread holding the baton
+/// uses it.
+struct Shared(*mut Machine<'static>);
+// SAFETY: the baton makes every use exclusive, and the mutex orders them.
+unsafe impl Send for Shared {}
+
+/// Pass the baton to fiber `to`. `m` is the machine: it escapes here, so
+/// that the compiler keeps no part of it in registers across the hand-off
+/// (another thread changes it meanwhile).
+fn give(baton: &Baton, to: usize, m: *mut ()) {
+    std::hint::black_box(m);
+    *baton.run.lock().unwrap() = to;
+    baton.cv.notify_all();
+}
+
+/// Wait until fiber `me` holds the baton; the machine may have changed.
+fn wait_for(baton: &Baton, me: usize, m: *mut ()) {
+    std::hint::black_box(m);
+    let mut run = baton.run.lock().unwrap();
+    while *run != me {
+        run = baton.cv.wait(run).unwrap();
+    }
+    drop(run);
+    std::hint::black_box(m);
+}
+
+fn handle(id: usize) -> u64 {
+    (FIBER_BLOCKS + id as u64) << 32
+}
+
+impl Machine<'_> {
+    pub(crate) fn now(&self) -> u64 {
+        self.steps.saturating_mul(NANOS_PER_STEP).saturating_add(self.sched.skip)
+    }
+
+    fn fiber_of(&self, h: u64) -> Result<usize, Raise> {
+        let id = (h >> 32).wrapping_sub(FIBER_BLOCKS) as usize;
+        if h & 0xFFFF_FFFF != 0 || id == 0 || id >= self.sched.fibers.len() {
+            return fault(format!("{h:#x} is not a fiber"));
+        }
+        Ok(id)
+    }
+
+    fn make_ready(&mut self, f: usize) {
+        self.sched.fibers[f].parked = None;
+        self.sched.ready.push_back(f);
+    }
+
+    fn pop_ready(&mut self) -> Option<usize> {
+        let n = self.sched.ready.len();
+        if n == 0 {
+            return None;
+        }
+        match self.sched.random(n) {
+            Some(i) => self.sched.ready.remove(i),
+            None => self.sched.ready.pop_front(),
+        }
+    }
+
+    /// Wake the sleepers whose time came, and fire the timers due.
+    fn wake_due(&mut self) {
+        let now = self.now();
+        for f in 0..self.sched.fibers.len() {
+            if let Some(Park::Sleep(at)) = self.sched.fibers[f].parked
+                && at <= now
+            {
+                self.make_ready(f);
+            }
+        }
+        let mut k = 0;
+        while k < self.sched.timers.len() {
+            if self.sched.timers[k].at <= now {
+                let t = self.sched.timers.remove(k);
+                self.cancel_fiber(t.fiber, t.id);
+            } else {
+                k += 1;
+            }
+        }
+    }
+
+    /// The next time something is due, if anything waits for one.
+    fn next_due(&self) -> Option<u64> {
+        let sleeps = self.sched.fibers.iter().filter_map(|f| match f.parked {
+            Some(Park::Sleep(at)) => Some(at),
+            _ => None,
+        });
+        sleeps.chain(self.sched.timers.iter().map(|t| t.at)).min()
+    }
+
+    fn cancel_fiber(&mut self, f: usize, reason: u64) {
+        let fb = &mut self.sched.fibers[f];
+        if fb.done {
+            return;
+        }
+        if fb.cancel == 0 {
+            fb.cancel = reason;
+        }
+        match fb.parked {
+            None | Some(Park::None) | Some(Park::Lock) => {}
+            Some(Park::Sleep(_)) => self.make_ready(f),
+            Some(Park::Wait(target)) => {
+                self.sched.fibers[target].waiter = None;
+                self.make_ready(f);
+            }
+            Some(Park::Condition(obj)) => {
+                // Back to waiting for the lock: it fails once it holds it.
+                self.sched.fibers[f].parked = Some(Park::Lock);
+                let m = self.sched.monitors.entry(obj).or_default();
+                m.waiting.retain(|&w| w != f);
+                m.queue.push_back(f);
+                if m.owner.is_none() {
+                    self.hand_over(obj);
+                }
+            }
+        }
+    }
+
+    /// The current fiber's cancellation, as a failure, if it is cancelled.
+    fn cancelled(&mut self) -> Result<Option<u64>, Raise> {
+        self.wake_due();
+        let reason = self.sched.fibers[self.sched.cur].cancel;
+        if reason == 0 {
+            return Ok(None);
+        }
+        let message: &[u8] = if reason == CANCELLED { b"cancelled" } else { b"timed out" };
+        let f = self.new_failure(message, None)?;
+        self.store(f + 40, MTy::I64, reason)?;
+        Ok(Some(f))
+    }
+
+    fn fail_if_cancelled(&mut self) -> Result<(), Raise> {
+        match self.cancelled()? {
+            Some(f) => Err(Raise::Failure(f)),
+            None => Ok(()),
+        }
+    }
+
+    /// Stop the current fiber, which something else makes ready again,
+    /// and run the next one; returns once this fiber runs again.
+    fn park(&mut self) -> Result<(), Raise> {
+        loop {
+            self.wake_due();
+            if let Some(n) = self.pop_ready() {
+                return self.switch_to(n);
+            }
+            if let Some(t) = self.next_due() {
+                let now = self.now();
+                self.sched.skip += t.saturating_sub(now);
+                continue;
+            }
+            return self.deadlock();
+        }
+    }
+
+    fn deadlock<T>(&mut self) -> Result<T, Raise> {
+        self.out.stderr.extend_from_slice(b"failure: deadlock: every fiber is waiting, and nothing can wake one\n");
+        Err(Raise::Exit(FAILURE_STATUS))
+    }
+
+    fn save(&mut self, me: usize) {
+        let f = &mut self.sched.fibers[me];
+        f.stack = std::mem::take(&mut self.stack);
+        f.dying = std::mem::take(&mut self.dying);
+        f.dying_busy = self.dying_busy;
+    }
+
+    fn restore(&mut self, me: usize) {
+        self.sched.cur = me;
+        let f = &mut self.sched.fibers[me];
+        self.stack = std::mem::take(&mut f.stack);
+        self.dying = std::mem::take(&mut f.dying);
+        self.dying_busy = f.dying_busy;
+    }
+
+    fn switch_to(&mut self, n: usize) -> Result<(), Raise> {
+        let me = self.sched.cur;
+        if n == me {
+            return Ok(());
+        }
+        self.save(me);
+        let baton = self.sched.baton.clone();
+        give(&baton, n, (self as *mut Self).cast());
+        wait_for(&baton, me, (self as *mut Self).cast());
+        self.restore(me);
+        self.after_resume(me)
+    }
+
+    fn after_resume(&mut self, me: usize) -> Result<(), Raise> {
+        if self.sched.stopping {
+            return Err(Raise::Stop);
+        }
+        if me == 0 {
+            match self.sched.end.take() {
+                Some(End::Exit(s)) => return Err(Raise::Exit(s)),
+                Some(End::Error(e)) => return Err(Raise::Error(e)),
+                None => {}
+            }
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------- operations
+
+    pub(crate) fn fiber_start(&mut self, entry: u64, arg: u64) -> Result<u64, Raise> {
+        let id = self.sched.fibers.len();
+        self.sched.fibers.push(Fiber::default());
+        let shared = Shared((self as *mut Machine<'_>).cast::<Machine<'static>>());
+        let thread = std::thread::Builder::new()
+            .name(format!("dovy-fiber-{id}"))
+            .stack_size(FIBER_STACK)
+            .spawn(move || {
+                let shared = shared;
+                // SAFETY: the machine outlives every fiber thread (they are
+                // joined before it goes), and is used only with the baton.
+                let m = unsafe { &mut *shared.0 };
+                fiber_main(m, id, entry, arg);
+            })
+            .map_err(|e| Raise::Error(Error::Unsupported(format!("a thread for a fiber: {e}"))))?;
+        self.sched.fibers[id].thread = Some(thread);
+        self.make_ready(id);
+        Ok(handle(id))
+    }
+
+    /// `await` (cancellable) and joins: wait until fiber `f` has finished.
+    pub(crate) fn fiber_wait(&mut self, h: u64, cancellable: bool) -> Result<(), Raise> {
+        if cancellable {
+            self.fail_if_cancelled()?;
+        }
+        let f = self.fiber_of(h)?;
+        let me = self.sched.cur;
+        if !self.sched.fibers[f].done {
+            self.sched.fibers[f].waiter = Some(me);
+            self.sched.fibers[me].parked = Some(if cancellable { Park::Wait(f) } else { Park::None });
+            self.park()?;
+        }
+        if cancellable {
+            self.fail_if_cancelled()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn fiber_join(&mut self, h: u64) -> Result<(), Raise> {
+        if h == 0 {
+            return Ok(());
+        }
+        self.fiber_wait(h, false)?;
+        let f = self.fiber_of(h)?;
+        if let Some(t) = self.sched.fibers[f].thread.take() {
+            // It gave the baton away as its last step.
+            t.join().map_err(|_| Raise::Error(Error::Fault("a fiber's thread panicked".into())))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn sleep(&mut self, nanos: i64) -> Result<(), Raise> {
+        self.fail_if_cancelled()?;
+        let me = self.sched.cur;
+        if nanos <= 0 {
+            self.make_ready(me);
+        } else {
+            self.sched.fibers[me].parked = Some(Park::Sleep(self.now().saturating_add(nanos as u64)));
+        }
+        self.park()?;
+        self.fail_if_cancelled()
+    }
+
+    pub(crate) fn check_cancelled(&mut self) -> Result<(), Raise> {
+        self.fail_if_cancelled()
+    }
+
+    /// A preemption poll: in the fixed order, yield every `SLICE` polls;
+    /// with a seed, after a random number of polls, `GAP` on average.
+    pub(crate) fn poll(&mut self) -> Result<(), Raise> {
+        if self.sched.polls > 0 {
+            self.sched.polls -= 1;
+            return Ok(());
+        }
+        self.sched.polls = match self.sched.random(2 * GAP as usize) {
+            Some(r) => r as u64,
+            None => SLICE - 1,
+        };
+        self.wake_due();
+        if !self.sched.ready.is_empty() {
+            let me = self.sched.cur;
+            self.make_ready(me);
+            self.park()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn task_cancel(&mut self, task: u64, at: u64) -> Result<(), Raise> {
+        if task == 0 {
+            return Ok(());
+        }
+        let h = self.load(task + at, MTy::Ptr)?;
+        if h == 0 {
+            return Ok(());
+        }
+        let f = self.fiber_of(h)?;
+        self.cancel_fiber(f, CANCELLED);
+        Ok(())
+    }
+
+    pub(crate) fn timeout_arm(&mut self, nanos: i64) -> u64 {
+        let id = self.sched.next_timer;
+        self.sched.next_timer += 1;
+        let at = self.now().saturating_add(nanos.max(0) as u64);
+        let fiber = self.sched.cur;
+        self.sched.timers.push(Timer { fiber, at, id });
+        id
+    }
+
+    pub(crate) fn timeout_disarm(&mut self, id: u64) {
+        self.sched.timers.retain(|t| t.id != id);
+        let me = self.sched.cur;
+        if self.sched.fibers[me].cancel == id {
+            self.sched.fibers[me].cancel = 0;
+        }
+    }
+
+    // ------------------------------------------------------------ locks
+
+    fn hand_over(&mut self, obj: u64) {
+        let m = self.sched.monitors.entry(obj).or_default();
+        match m.queue.pop_front() {
+            Some(f) => {
+                m.owner = Some(f);
+                m.depth = self.sched.fibers[f].depth;
+                self.make_ready(f);
+            }
+            None => {
+                m.owner = None;
+                m.depth = 0;
+            }
+        }
+    }
+
+    pub(crate) fn monitor_enter(&mut self, obj: u64) -> Result<(), Raise> {
+        let me = self.sched.cur;
+        let m = self.sched.monitors.entry(obj).or_default();
+        match m.owner {
+            None => {
+                m.owner = Some(me);
+                m.depth = 1;
+            }
+            Some(o) if o == me => m.depth += 1,
+            Some(_) => {
+                m.queue.push_back(me);
+                self.sched.fibers[me].depth = 1;
+                self.sched.fibers[me].parked = Some(Park::Lock);
+                // `hand_over` makes this fiber the owner before it runs.
+                self.park()?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn monitor_exit(&mut self, obj: u64) -> Result<(), Raise> {
+        let me = self.sched.cur;
+        let m = self.sched.monitors.entry(obj).or_default();
+        if m.owner != Some(me) || m.depth == 0 {
+            return fault(format!("giving back the lock of {obj:#x}, which this fiber does not hold"));
+        }
+        m.depth -= 1;
+        if m.depth == 0 {
+            let waiting = std::mem::take(&mut m.waiting);
+            m.queue.extend(waiting);
+            self.hand_over(obj);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn monitor_wait(&mut self, obj: u64) -> Result<(), Raise> {
+        self.fail_if_cancelled()?;
+        let me = self.sched.cur;
+        let m = self.sched.monitors.entry(obj).or_default();
+        if m.owner != Some(me) {
+            return fault(format!("`waitUntil` on {obj:#x} without its lock"));
+        }
+        self.sched.fibers[me].depth = m.depth;
+        m.waiting.push(me);
+        self.sched.fibers[me].parked = Some(Park::Condition(obj));
+        self.hand_over(obj);
+        self.park()?;
+        self.fail_if_cancelled()
+    }
+
+    // -------------------------------------------------------- lazy let
+
+    /// Whether the caller computes the cell; parks while another fiber
+    /// does.
+    pub(crate) fn once_begin(&mut self, cell: u64, name: u64) -> Result<bool, Raise> {
+        loop {
+            match self.load(cell, MTy::I64)? {
+                0 => {
+                    self.store(cell, MTy::I64, 1)?;
+                    self.sched.onces.insert(cell, (self.sched.cur, Vec::new()));
+                    self.onces.push(cell);
+                    return Ok(true);
+                }
+                1 => {
+                    let me = self.sched.cur;
+                    let owner = self.sched.onces.get(&cell).map_or(me, |e| e.0);
+                    if owner == me {
+                        let mut text = b"failure: `".to_vec();
+                        let mut at = name;
+                        loop {
+                            let b = self.load(at, MTy::I8)? as u8;
+                            if b == 0 {
+                                break;
+                            }
+                            text.push(b);
+                            at += 1;
+                        }
+                        text.extend_from_slice(
+                            b"` is read while its `lazy let` is computed: its initializer depends on itself\n",
+                        );
+                        self.out.stderr.extend_from_slice(&text);
+                        return Err(Raise::Exit(FAILURE_STATUS));
+                    }
+                    self.sched.onces.entry(cell).or_insert((owner, Vec::new())).1.push(me);
+                    self.sched.fibers[me].parked = Some(Park::Lock);
+                    self.park()?;
+                }
+                _ => return Ok(false),
+            }
+        }
+    }
+
+    pub(crate) fn once_finish(&mut self, cell: u64) {
+        if let Some((_, waiting)) = self.sched.onces.remove(&cell) {
+            for f in waiting {
+                self.make_ready(f);
+            }
+        }
+    }
+
+    // --------------------------------------------------------- the end
+
+    /// After `main`: stop every fiber still running, one at a time, and
+    /// join their threads.
+    pub(crate) fn stop_fibers(&mut self) {
+        self.sched.stopping = true;
+        let baton = self.sched.baton.clone();
+        self.save(0);
+        for id in 1..self.sched.fibers.len() {
+            let Some(t) = self.sched.fibers[id].thread.take() else { continue };
+            if !t.is_finished() && !self.sched.fibers[id].done {
+                give(&baton, id, (self as *mut Self).cast());
+                wait_for(&baton, 0, (self as *mut Self).cast());
+            }
+            let _ = t.join();
+        }
+        self.restore(0);
+    }
+}
+
+/// A fiber's thread: wait for the baton, run the entry, and hand the
+/// baton on for good.
+fn fiber_main(m: &mut Machine<'static>, id: usize, entry: u64, arg: u64) {
+    let baton = m.sched.baton.clone();
+    wait_for(&baton, id, (m as *mut Machine<'static>).cast());
+    m.restore(id);
+    let result = if m.sched.stopping {
+        Err(Raise::Stop)
+    } else {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.call_addr_c(entry, &[arg])))
+            .unwrap_or_else(|_| Err(Raise::Error(Error::Fault("the interpreter panicked in a fiber".into()))))
+    };
+    let end = match result {
+        Ok(_) => None,
+        Err(Raise::Stop) => {
+            give(&baton, 0, (m as *mut Machine<'static>).cast());
+            return;
+        }
+        Err(Raise::Exit(s)) => Some(End::Exit(s)),
+        Err(Raise::Error(e)) => Some(End::Error(e)),
+        Err(Raise::Failure(_)) => Some(End::Error(Error::Fault("a failure left a fiber's entry".into()))),
+    };
+    m.sched.fibers[id].done = true;
+    m.sched.fibers[id].parked = None;
+    if let Some(w) = m.sched.fibers[id].waiter.take() {
+        m.make_ready(w);
+    }
+    m.save(id);
+    if let Some(end) = end {
+        m.sched.end = Some(end);
+        give(&baton, 0, (m as *mut Machine<'static>).cast());
+        return;
+    }
+    loop {
+        m.wake_due();
+        if let Some(n) = m.pop_ready() {
+            m.sched.cur = n;
+            give(&baton, n, (m as *mut Machine<'static>).cast());
+            return;
+        }
+        if let Some(t) = m.next_due() {
+            let now = m.now();
+            m.sched.skip += t.saturating_sub(now);
+            continue;
+        }
+        let _ = m.deadlock::<()>();
+        m.sched.end = Some(End::Exit(FAILURE_STATUS));
+        give(&baton, 0, (m as *mut Machine<'static>).cast());
+        return;
+    }
+}

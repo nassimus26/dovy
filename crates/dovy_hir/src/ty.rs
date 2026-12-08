@@ -55,6 +55,42 @@ impl IntTy {
 pub enum FloatTy {
     F32,
     F64,
+    /// IEEE 754 half precision.
+    F16,
+    /// bfloat16: `f32`'s exponent with 7 fraction bits.
+    BF16,
+}
+
+impl FloatTy {
+    /// `x` rounded to this type, as a double.
+    pub fn round(self, x: f64) -> f64 {
+        match self {
+            FloatTy::F64 => x,
+            FloatTy::F32 => x as f32 as f64,
+            FloatTy::F16 => f64::from(crate::half::widen(crate::half::round(x, false), false)),
+            FloatTy::BF16 => f64::from(crate::half::widen(crate::half::round(x, true), true)),
+        }
+    }
+
+    /// Whether `x` is finite but too large for this type.
+    pub fn overflows(self, x: f64) -> bool {
+        x.is_finite() && self.round(x).is_infinite()
+    }
+
+    /// The shortest text that reads back as `x`, a value of this type.
+    pub fn show(self, x: f64) -> String {
+        match self {
+            FloatTy::F64 => x.to_string(),
+            FloatTy::F32 => (x as f32).to_string(),
+            FloatTy::F16 => crate::half::shortest(crate::half::round(x, false), false).to_string(),
+            FloatTy::BF16 => crate::half::shortest(crate::half::round(x, true), true).to_string(),
+        }
+    }
+
+    /// Whether this is a half-precision type.
+    pub fn is_half(self) -> bool {
+        matches!(self, FloatTy::F16 | FloatTy::BF16)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -113,6 +149,8 @@ impl Ty {
             "u64" => Ty::Int(IntTy::U64),
             "Float" | "f64" => Ty::FLOAT,
             "f32" => Ty::Float(FloatTy::F32),
+            "f16" => Ty::Float(FloatTy::F16),
+            "bf16" => Ty::Float(FloatTy::BF16),
             _ => return None,
         })
     }
@@ -142,6 +180,8 @@ impl fmt::Display for TyDisplay<'_> {
             Ty::Int(IntTy::U64) => "u64",
             Ty::Float(FloatTy::F64) => "f64",
             Ty::Float(FloatTy::F32) => "f32",
+            Ty::Float(FloatTy::F16) => "f16",
+            Ty::Float(FloatTy::BF16) => "bf16",
             Ty::Adt(id) => return f.write_str(&self.adt_names[id.0 as usize]),
             Ty::Nullable(_) | Ty::App(_) | Ty::Param(_) | Ty::Dyn(_) | Ty::Fn(_) => "{compound}",
             Ty::Null => "Null",

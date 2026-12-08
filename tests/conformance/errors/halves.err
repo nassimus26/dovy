@@ -1,0 +1,32 @@
+error: this number is too large for `f16`
+ --> halves.dovy:7:18
+  |
+7 | const BIG: f16 = 70000.0
+  |                  ^^^^^^^
+error: this number is too large for `bf16`
+ --> halves.dovy:8:20
+  |
+8 | const HUGE: bf16 = 1.0e39
+  |                    ^^^^^^
+error: expected `f32`, found `f16`
+  --> halves.dovy:12:18
+   |
+12 |     let b: f32 = a
+   |                  ^
+   |
+help: convert it: `f32(...)`
+error: expected `bf16`, found `f16`
+  --> halves.dovy:13:19
+   |
+13 |     let c: bf16 = a
+   |                   ^
+   |
+help: convert it: `bf16(...)`
+error: `+` cannot combine `f32` and `bf16`
+  --> halves.dovy:15:11
+   |
+15 |     print(b + c + d)
+   |           ^^^^^
+   |
+help: numbers are never converted implicitly; convert one, as in `bf16(x)` or `f32(x)`
+error: could not compile `halves`: 5 errors

@@ -25,6 +25,9 @@ pub struct Manifest {
     /// `[profile.dev] deps = "release"` (chapter 21.8): dev builds compile
     /// dependencies and the standard library with the release backend.
     pub release_deps: bool,
+    /// `[profile.release] size-budget = "600 KB"` (chapter 23.7): a
+    /// release build larger than this many bytes fails.
+    pub size_budget: Option<u64>,
 }
 
 /// A C library: `png = { system = "libpng", header = "png.h" }`.
@@ -319,12 +322,25 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
             }
         }
     };
+    let mut size_budget = None;
     let release_deps = match table.get("profile") {
         None => false,
         Some(t) => {
             let t = t.as_table().ok_or("[profile] must be a table, like `[profile.dev]`")?;
-            if let Some(k) = t.keys().find(|k| *k != "dev") {
-                return Err(format!("[profile.{k}]: unknown profile; the profiles are `dev`"));
+            if let Some(k) = t.keys().find(|k| *k != "dev" && *k != "release") {
+                return Err(format!("[profile.{k}]: unknown profile; the profiles are `dev` and `release`"));
+            }
+            if let Some(r) = t.get("release") {
+                let r = r.as_table().ok_or("[profile.release] must be a table")?;
+                if let Some(k) = r.keys().find(|k| *k != "size-budget") {
+                    return Err(format!("[profile.release]: unknown key `{k}`; [profile.release] takes `size-budget`"));
+                }
+                if let Some(v) = r.get("size-budget") {
+                    let text = v.as_str().ok_or("[profile.release] size-budget is a size, like \"600 KB\"")?;
+                    size_budget = Some(parse_size(text).ok_or_else(|| {
+                        format!("[profile.release] size-budget = {text:?}: write a size like \"600 KB\" or \"2 MB\"")
+                    })?);
+                }
             }
             match t.get("dev") {
                 None => false,
@@ -357,7 +373,23 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         lib_type,
         migrated,
         release_deps,
+        size_budget,
     })
+}
+
+/// `"600 KB"`, `"2 MB"`, `"512 B"`: bytes, with KB and MB of 1024.
+pub fn parse_size(text: &str) -> Option<u64> {
+    let t = text.trim();
+    let split = t.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(t.len());
+    let (n, unit) = t.split_at(split);
+    let n: f64 = n.parse().ok()?;
+    let scale = match unit.trim().to_ascii_uppercase().as_str() {
+        "B" | "" => 1.0,
+        "KB" | "K" | "KIB" => 1024.0,
+        "MB" | "M" | "MIB" => 1024.0 * 1024.0,
+        _ => return None,
+    };
+    (n >= 0.0).then(|| (n * scale) as u64)
 }
 
 /// One entry of `[c-dependencies]`.
@@ -546,6 +578,9 @@ mod tests {
         assert!(!m("").unwrap().release_deps);
         assert!(m("[profile.dev]\ndeps = \"fast\"").unwrap_err().contains("deps"));
         assert!(m("[profile.dev]\nopt = 3").unwrap_err().contains("unknown key"));
+        assert_eq!(m("[profile.release]\nsize-budget = \"600 KB\"").unwrap().size_budget, Some(600 * 1024));
+        assert_eq!(m("[profile.release]\nsize-budget = \"1.5 MB\"").unwrap().size_budget, Some(1572864));
+        assert!(m("[profile.release]\nsize-budget = \"big\"").unwrap_err().contains("size-budget"));
     }
 
     #[test]

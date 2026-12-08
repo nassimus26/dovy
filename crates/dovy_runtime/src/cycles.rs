@@ -135,7 +135,7 @@ pub(crate) unsafe fn adopt(from: *mut State) {
     from.roots = Blocks::new();
     from.found = Blocks::new();
     if st.roots.len >= THRESHOLD && !st.collecting {
-        collect();
+        collect_if_linked();
     }
 }
 
@@ -210,9 +210,34 @@ pub(crate) fn candidate(b: *mut u8) {
             let st = state();
             st.roots.push(b);
             if st.roots.len >= THRESHOLD && !st.collecting {
-                collect();
+                collect_if_linked();
             }
         }
+    }
+}
+
+/// The collector, once a program with a type that can be part of a cycle
+/// asked for it: otherwise nothing names [`collect`], and the linker
+/// leaves it out (chapter 23.7).
+static COLLECT: core::sync::atomic::AtomicPtr<()> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+
+/// Link the cycle collector: called first by the entry point of a program
+/// that needs it, and by a C library's set-up.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_use_cycles() {
+    // Opaque to the optimizer: seeing the one value ever stored, it would
+    // call `collect` directly, and link it into every program.
+    let f = core::hint::black_box(collect as fn() as *mut ());
+    COLLECT.store(f, core::sync::atomic::Ordering::Release);
+}
+
+/// Run the collector, if the program linked it.
+pub(crate) fn collect_if_linked() {
+    let f = COLLECT.load(core::sync::atomic::Ordering::Acquire);
+    if !f.is_null() {
+        // SAFETY: only `dovy_rt_use_cycles` stores here, a `fn()`.
+        let f: fn() = unsafe { core::mem::transmute(f) };
+        f();
     }
 }
 

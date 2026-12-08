@@ -18,6 +18,7 @@
 mod cycles;
 mod ffi;
 mod fiber;
+mod half;
 mod io;
 mod sys;
 mod unwind;
@@ -40,7 +41,7 @@ pub extern "C" fn dovy_rt_main(argc: c_int, argv: *const *const c_char, entry: e
     fiber::release_onces();
     // Cycles still alive at the end are freed, so that the leak check sees
     // only real leaks.
-    cycles::collect();
+    cycles::collect_if_linked();
     check_leaks();
     EXIT_STATUS.load(Ordering::Relaxed) as c_int
 }

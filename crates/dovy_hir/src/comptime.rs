@@ -676,7 +676,7 @@ impl<'h> Interp<'h> {
                 _ => V::Int(*v, IntTy::I64),
             },
             Lit::Float(v) => match ty {
-                Ty::Float(FloatTy::F32) => V::Float(*v as f32 as f64, FloatTy::F32),
+                Ty::Float(f) => V::Float(f.round(*v), f),
                 _ => V::Float(*v, FloatTy::F64),
             },
             Lit::Bool(b) => V::Bool(*b),
@@ -953,7 +953,7 @@ impl<'h> Interp<'h> {
                     Ge => return Ok(V::Bool(x >= y)),
                     _ => return self.fail(span, "this operator on floats"),
                 };
-                Ok(V::Float(if t == FloatTy::F32 { r as f32 as f64 } else { r }, t))
+                Ok(V::Float(t.round(r), t))
             }
             (V::Str(x), V::Str(y)) => match op {
                 Add => Ok(V::Str(format!("{x}{y}").into())),
@@ -1140,7 +1140,7 @@ fn wrap(v: i128, t: IntTy) -> i128 {
 fn convert(v: V, to: Ty) -> Option<V> {
     match (v, to) {
         (V::Int(x, _), Ty::Int(t)) => fit(x, t),
-        (V::Int(x, _), Ty::Float(f)) => Some(V::Float(if f == FloatTy::F32 { x as f32 as f64 } else { x as f64 }, f)),
+        (V::Int(x, _), Ty::Float(f)) => Some(V::Float(f.round(x as f64), f)),
         (V::Float(x, _), Ty::Int(t)) => {
             if x.is_nan() || x.fract() != 0.0 || x < t.min() as f64 || x > t.max() as f64 {
                 return None;
@@ -1148,15 +1148,10 @@ fn convert(v: V, to: Ty) -> Option<V> {
             fit(x as i128, t)
         }
         (V::Float(x, _), Ty::Float(f)) => {
-            if f == FloatTy::F32 {
-                let y = x as f32;
-                if y.is_infinite() && x.is_finite() {
-                    return None;
-                }
-                Some(V::Float(y as f64, f))
-            } else {
-                Some(V::Float(x, f))
+            if f.overflows(x) {
+                return None;
             }
+            Some(V::Float(f.round(x), f))
         }
         _ => None,
     }
@@ -1256,8 +1251,7 @@ pub fn show(v: &V) -> String {
         V::Unit => "()".into(),
         V::Bool(b) => b.to_string(),
         V::Int(i, _) => i.to_string(),
-        V::Float(f, FloatTy::F32) => (*f as f32).to_string(),
-        V::Float(f, FloatTy::F64) => f.to_string(),
+        V::Float(f, t) => t.show(*f),
         V::Char(c) => c.to_string(),
         V::Str(s) => s.to_string(),
         V::Null => "null".into(),

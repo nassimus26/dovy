@@ -12,8 +12,10 @@ mod diag;
 mod fmt;
 mod link;
 mod project;
+mod size;
 mod targets;
 mod test;
+mod timings;
 
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
@@ -90,6 +92,15 @@ enum Command {
     /// Print the MIR of a program.
     #[command(hide = true)]
     Mir { path: Option<PathBuf> },
+    /// Run a program in the reference MIR interpreter (chapter 21.8),
+    /// which checks every memory access. Arguments after `--` go to the
+    /// program.
+    #[command(hide = true)]
+    Interpret {
+        path: Option<PathBuf>,
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -122,6 +133,14 @@ struct BuildArgs {
     /// optimizes with that profile.
     #[arg(long, value_name = "record|PATH")]
     pgo: Option<String>,
+    /// List what the binary contains, by package, by runtime component and
+    /// by function, with what made each one reachable (chapter 23.7).
+    #[arg(long)]
+    size_report: bool,
+    /// Say how long each phase of the build took: loading, checking,
+    /// lowering to MIR, code generation and linking.
+    #[arg(long)]
+    timings: bool,
 }
 
 /// What code generation does beyond the build mode.
@@ -191,6 +210,7 @@ fn command(cli: Cli) -> ExitCode {
         Command::Vendor => done(deps::vendor(cli.offline)),
         Command::Cache { action: CacheAction::Clean } => done(deps::cache_clean()),
         Command::Parse { file } => parse_tree(&file),
+        Command::Interpret { path, args } => interpret(path.as_deref(), &args),
         Command::Mir { path } => frontend(path.as_deref(), &std::env::temp_dir()).map(|(_, program)| {
             print!("{program}");
             ExitCode::SUCCESS
@@ -234,7 +254,7 @@ impl From<String> for Failure {
 const PRELUDE_NAME: &str = "<prelude>";
 
 fn frontend(path: Option<&Path>, single_out: &Path) -> Result<(project::Unit, dovy_mir::Program), Failure> {
-    let unit = project::load(path, targets::host_triple(), single_out, &deps_options())?;
+    let unit = timings::time("load", || project::load(path, targets::host_triple(), single_out, &deps_options()))?;
     let program = check_and_lower(&unit, None)?;
     Ok((unit, program))
 }
@@ -254,7 +274,9 @@ fn check_and_lower(
     let packages: Vec<&str> = unit.files.iter().map(|f| f.package.as_str()).collect();
 
     // Syntax errors come back with the type errors, in source order.
-    let (hir, diags) = dovy_hir::check_view(&parses, &packages, &unit.file_scope, &unit.scopes, tests, unit.library);
+    let (hir, diags) = timings::time("check", || {
+        dovy_hir::check_view(&parses, &packages, &unit.file_scope, &unit.scopes, tests, unit.library)
+    });
     if diags.is_empty() {
         for d in hir.warnings.iter().filter(|d| !unit.files.get(d.file).is_some_and(|f| f.generated)) {
             eprint!(
@@ -281,7 +303,7 @@ fn check_and_lower(
             .chain([dovy_mir::SourceFile { display: PRELUDE_NAME.into(), path: PRELUDE_NAME.into() }])
             .collect();
         // Native targets are 64-bit; WebAssembly (4-byte pointers) arrives in Phase 4.
-        let program = dovy_mir::lower::lower(&hir, &[unit.name.as_str()], 8, files, &locate);
+        let program = timings::time("lower", || dovy_mir::lower::lower(&hir, &[unit.name.as_str()], 8, files, &locate));
         if std::env::var_os("DOVY_DUMP_MIR").is_some() {
             eprintln!("{program}");
         }
@@ -370,6 +392,9 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
             .into());
         }
     }
+    if args.timings {
+        timings::enable();
+    }
     let single_out = if for_run {
         std::env::temp_dir().join("dovy-run")
     } else {
@@ -391,7 +416,7 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
             )
             .into());
         }
-        let (object, runtime) = emit_object(&unit, &program, args.release, &extra)?;
+        let (object, runtime) = timings::time("codegen", || emit_object(&unit, &program, args.release, &extra))?;
         if let Some(path) = &extra.explain {
             eprintln!("explain: {}", path.display());
         }
@@ -401,8 +426,25 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     }
     let exe = args.output.clone().unwrap_or(unit.executable.clone());
     emit(&unit, &program, &exe, args.release, &extra)?;
+    eprint!("{}", timings::report(&unit.name));
     if let Some(path) = &extra.explain {
         eprintln!("explain: {}", path.display());
+    }
+    if args.size_report || (args.release && unit.size_budget.is_some()) {
+        let packages: Vec<String> = unit.files.iter().map(|f| f.package.clone()).collect();
+        let (report, size) = size::report(&exe, &program, &unit.name, &packages)?;
+        if args.size_report {
+            print!("{report}");
+        }
+        if let Some(budget) = unit.size_budget.filter(|_| args.release)
+            && size > budget
+        {
+            return Err(format!(
+                "`{}` is {} bytes, over its size budget of {budget} bytes ([profile.release] size-budget); `dovy build --release --size-report` shows what it holds",
+                unit.name, size
+            )
+            .into());
+        }
     }
     if let dovy_codegen::Profile::Record(dir) = &extra.profile {
         eprintln!(
@@ -478,13 +520,15 @@ fn emit(
     release: bool,
     extra: &Extra,
 ) -> Result<(), Failure> {
-    let (obj_path, runtime) = emit_object(unit, program, release, extra)?;
+    let (obj_path, runtime) = timings::time("codegen", || emit_object(unit, program, release, extra))?;
     if let Some(dir) = exe.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
     let recording = matches!(extra.profile, dovy_codegen::Profile::Record(_));
-    link::link(&obj_path, &runtime, exe, targets::host_triple(), &unit.c_libs.link, recording)
-        .map_err(|e| format!("{}{}", e.trim_end(), unit.c_libs.hints(None)))?;
+    timings::time("link", || {
+        link::link(&obj_path, &runtime, exe, targets::host_triple(), &unit.c_libs.link, recording)
+    })
+    .map_err(|e| format!("{}{}", e.trim_end(), unit.c_libs.hints(None)))?;
     Ok(())
 }
 
@@ -612,6 +656,26 @@ fn run(exe: &Path, args: &[String]) -> Result<ExitCode, Failure> {
         Some(code) => ExitCode::from(code as u8),
         None => ExitCode::from(1),
     })
+}
+
+/// `dovy interpret`: run the program's MIR, unoptimized, in the
+/// reference interpreter.
+fn interpret(path: Option<&Path>, args: &[String]) -> Result<ExitCode, Failure> {
+    use std::io::Write;
+    let (unit, program) = frontend(path, &std::env::temp_dir())?;
+    let mut all = vec![unit.name.clone()];
+    all.extend(args.iter().cloned());
+    let options = dovy_interp::Options {
+        args: &all,
+        stdin: dovy_interp::Input::Process,
+        steps: u64::MAX,
+        check_leaks: std::env::var_os("DOVY_CHECK_LEAKS").is_some(),
+        schedule_seed: std::env::var("DOVY_SCHEDULE_SEED").ok().and_then(|s| s.parse().ok()),
+    };
+    let outcome = dovy_interp::run(&program, &options).map_err(|e| format!("interpreter: {e}"))?;
+    let _ = std::io::stdout().write_all(&outcome.stdout);
+    let _ = std::io::stderr().write_all(&outcome.stderr);
+    Ok(ExitCode::from(outcome.status as u8))
 }
 
 fn parse_tree(file: &Path) -> Result<ExitCode, Failure> {

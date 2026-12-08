@@ -1,0 +1,1770 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The reference MIR interpreter (chapter 21.8): what a program means,
+//! computed directly from its MIR, with nothing of either code generator.
+//! Differential tests run programs here and compiled, and every
+//! difference is a bug in one of them.
+//!
+//! It is strict where machine code is not. Memory is a set of blocks (each
+//! heap allocation, each local of each call, each constant), and an
+//! address names a block and an offset in it: reading outside a block, or
+//! from one that was freed, stops the program with a fault, as does any
+//! other undefined step, where a compiled program would go on with
+//! whatever it read. The runtime library is modelled here too, from its
+//! specification: reference counts with the same bits, the cycle
+//! collector's trial deletion, failures and their stack traces, strings
+//! and lists. What it does not model yet (fibers, C calls, the clock) it
+//! reports as unsupported rather than guessing.
+
+mod fibers;
+
+use std::collections::HashMap;
+
+use dovy_mir::{
+    Abi, Base, BinOp, Callee, Const, FuncId, Function, Loc, MTy, Num, Operand, Place, Program, RuntimeFn, Rvalue,
+    Statement, Stmt, Terminator, TrapKind, UnOp,
+};
+
+/// What running a program gave.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Outcome {
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub status: i32,
+}
+
+/// Why the interpreter could not give an outcome.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    /// The program uses something the interpreter does not model yet.
+    Unsupported(String),
+    /// The program did something undefined: a bug in the compiler that
+    /// produced its MIR.
+    Fault(String),
+    /// It ran longer than its step limit.
+    TooLong,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Unsupported(what) => write!(f, "not supported by the interpreter yet: {what}"),
+            Error::Fault(what) => write!(f, "undefined behaviour in the MIR: {what}"),
+            Error::TooLong => write!(f, "the program ran past the interpreter's step limit"),
+        }
+    }
+}
+
+/// How the program is run.
+pub struct Options<'a> {
+    pub args: &'a [String],
+    /// The standard input: these bytes, or the process's own, read only
+    /// when the program reads a line.
+    pub stdin: Input<'a>,
+    /// Statements to run at most.
+    pub steps: u64,
+    /// Fail a program that ends with blocks not freed (`DOVY_CHECK_LEAKS`).
+    pub check_leaks: bool,
+    /// Without a seed, fibers run in a fixed order; with one, the
+    /// scheduler picks among the ready fibers, and preempts, at random,
+    /// the same way for the same seed.
+    pub schedule_seed: Option<u64>,
+}
+
+/// Where `readLine()` reads from.
+#[derive(Clone, Copy)]
+pub enum Input<'a> {
+    Bytes(&'a [u8]),
+    Process,
+}
+
+/// Run `program` from its `fun main`.
+///
+/// A call in the program is a call here, so the interpreter runs on a
+/// thread of its own with a stack deep enough for the recursion compiled
+/// code allows.
+pub fn run(program: &Program, options: &Options<'_>) -> Result<Outcome, Error> {
+    std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .name("dovy-interp".into())
+            .stack_size(STACK_BYTES)
+            .spawn_scoped(s, || run_here(program, options))
+            .map_err(|e| Error::Unsupported(format!("a thread for the interpreter: {e}")))?
+            .join()
+            .unwrap_or_else(|_| Err(Error::Fault("the interpreter panicked".into())))
+    })
+}
+
+/// The interpreter thread's stack: reserved, and touched only as deep as
+/// the program goes.
+const STACK_BYTES: usize = 1 << 30;
+
+fn run_here(program: &Program, options: &Options<'_>) -> Result<Outcome, Error> {
+    let mut m = Machine::new(program, options)?;
+    let result = run_main(&mut m, options);
+    // Every fiber's thread uses the machine: none may outlive it.
+    m.stop_fibers();
+    result.map(|()| std::mem::take(&mut m.out))
+}
+
+fn run_main(m: &mut Machine<'_>, options: &Options<'_>) -> Result<(), Error> {
+    let program = m.p;
+    let entry = program.entry.ok_or_else(|| Error::Unsupported("a program without `fun main`".into()))?;
+    let result = m.call(entry, &[], None);
+    match result {
+        Ok(_) => {}
+        Err(Raise::Failure(f)) => {
+            let text = m.failure_text_all(f)?;
+            m.out.stderr.extend_from_slice(&text);
+            m.out.status = FAILURE_STATUS;
+            return Ok(());
+        }
+        Err(Raise::Exit(status)) => {
+            m.out.status = status;
+            return Ok(());
+        }
+        Err(Raise::Error(e)) => return Err(e),
+        Err(Raise::Stop) => return Err(Error::Fault("the main fiber was stopped".into())),
+    }
+    // As the runtime's `dovy_rt_main`: the `lazy let` values, then the
+    // cycles still alive, then the leak check.
+    let finish = (|| -> Result<(), Raise> {
+        m.release_onces()?;
+        m.collect()?;
+        Ok(())
+    })();
+    match finish {
+        Ok(()) => {}
+        Err(Raise::Exit(status)) => {
+            m.out.status = status;
+            return Ok(());
+        }
+        Err(Raise::Failure(f)) => {
+            let text = m.failure_text_all(f)?;
+            m.out.stderr.extend_from_slice(&text);
+            m.out.status = FAILURE_STATUS;
+            return Ok(());
+        }
+        Err(Raise::Error(e)) => return Err(e),
+        Err(Raise::Stop) => return Err(Error::Fault("the main fiber was stopped".into())),
+    }
+    if options.check_leaks && m.live > 0 {
+        m.out.stderr.extend_from_slice(format!("leak check: {} block(s) not freed\n", m.live).as_bytes());
+        m.out.status = FAILURE_STATUS;
+        return Ok(());
+    }
+    m.out.status = m.exit_status as i32;
+    Ok(())
+}
+
+const FAILURE_STATUS: i32 = 70;
+const PRELUDE: &str = "<prelude>";
+const MAX_FRAMES: usize = 64;
+const THRESHOLD: usize = 10_000;
+
+// The count word of a block, as the runtime lays it out.
+const STRONG: u64 = 0xFFFF_FFFF;
+const WEAK_ONE: u64 = 1 << 32;
+const WEAK: u64 = 0x07FF_FFFF << 32;
+const ATOMIC: u64 = 1 << 59;
+const COLOR_SHIFT: u32 = 60;
+const COLOR: u64 = 3 << COLOR_SHIFT;
+const BUFFERED: u64 = 1 << 62;
+const IMMORTAL: u64 = 1 << 63;
+const BLACK: u64 = 0;
+const GRAY: u64 = 1;
+const WHITE: u64 = 2;
+const PURPLE: u64 = 3;
+
+/// Block ids from here on name functions: their addresses can be stored
+/// and called, but not read.
+const FUNC_BLOCKS: u64 = 0xF000_0000;
+/// The visitor the runtime passes to trace functions.
+const VISITOR: u64 = 0xEFFF_FFFF;
+
+/// How a call or statement ended early.
+enum Raise {
+    /// A Dovy failure, a counted block.
+    Failure(u64),
+    /// The program exits with this status.
+    Exit(i32),
+    Error(Error),
+    /// The program ended while this fiber waited: unwind its thread.
+    Stop,
+}
+
+impl From<Error> for Raise {
+    fn from(e: Error) -> Raise {
+        Raise::Error(e)
+    }
+}
+
+fn fault<T>(what: impl Into<String>) -> Result<T, Raise> {
+    Err(Raise::Error(Error::Fault(what.into())))
+}
+
+fn unsupported<T>(what: impl Into<String>) -> Result<T, Raise> {
+    Err(Raise::Error(Error::Unsupported(what.into())))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Heap,
+    Frame,
+    Static,
+}
+
+struct Block {
+    bytes: Vec<u8>,
+    kind: Kind,
+}
+
+/// A call in progress, for stack traces.
+struct Frame {
+    func: FuncId,
+    at: Loc,
+}
+
+struct Machine<'p> {
+    p: &'p Program,
+    /// Block `i` has address `i << 32`; block 0 is never used, so null is
+    /// no block.
+    blocks: Vec<Option<Block>>,
+    data: Vec<u64>,
+    vtables: Vec<u64>,
+    type_infos: Vec<u64>,
+    globals: Vec<u64>,
+    /// Blocks allocated and not freed.
+    live: usize,
+    out: Outcome,
+    stdin: Vec<u8>,
+    stdin_at: usize,
+    /// Read the process's standard input as the program asks.
+    stdin_process: bool,
+    args: Vec<String>,
+    exit_status: i64,
+    steps: u64,
+    limit: u64,
+    stack: Vec<Frame>,
+    /// The cycle collector's candidate roots, and what a trace found.
+    roots: Vec<u64>,
+    collecting: bool,
+    found: Vec<u64>,
+    /// The `lazy let` cells used, to release their values at the end.
+    onces: Vec<u64>,
+    /// The text of each live failure block, by address.
+    failure_texts: HashMap<u64, Vec<u8>>,
+    /// Blocks whose last reference went, destroyed as a work list.
+    dying: Vec<u64>,
+    dying_busy: bool,
+    sched: fibers::Sched,
+}
+
+fn addr(block: u64, offset: u64) -> u64 {
+    (block << 32) | offset
+}
+
+fn mask(v: u64, ty: MTy) -> u64 {
+    match ty {
+        MTy::I8 => v & 0xFF,
+        MTy::I16 => v & 0xFFFF,
+        MTy::I32 | MTy::F32 => v & 0xFFFF_FFFF,
+        _ => v,
+    }
+}
+
+impl<'p> Machine<'p> {
+    fn new(p: &'p Program, options: &Options<'_>) -> Result<Machine<'p>, Error> {
+        if p.ptr_bytes != 8 {
+            return Err(Error::Unsupported("targets with 4-byte pointers".into()));
+        }
+        let mut m = Machine {
+            p,
+            blocks: vec![None],
+            data: Vec::new(),
+            vtables: Vec::new(),
+            type_infos: Vec::new(),
+            globals: Vec::new(),
+            live: 0,
+            out: Outcome::default(),
+            stdin: match options.stdin {
+                Input::Bytes(b) => b.to_vec(),
+                Input::Process => Vec::new(),
+            },
+            stdin_at: 0,
+            stdin_process: matches!(options.stdin, Input::Process),
+            args: options.args.to_vec(),
+            exit_status: 0,
+            steps: 0,
+            limit: options.steps,
+            stack: Vec::new(),
+            roots: Vec::new(),
+            collecting: false,
+            found: Vec::new(),
+            onces: Vec::new(),
+            failure_texts: HashMap::new(),
+            dying: Vec::new(),
+            dying_busy: false,
+            sched: fibers::Sched::new(options.schedule_seed),
+        };
+        for bytes in &p.data {
+            let a = m.block(bytes.len().max(1), Kind::Static);
+            m.bytes_mut(a, bytes.len()).map_err(err)?.copy_from_slice(bytes);
+            m.data.push(a);
+        }
+        for _ in 0..p.globals {
+            let a = m.block(dovy_mir::GLOBAL_BYTES as usize, Kind::Static);
+            m.globals.push(a);
+        }
+        // Method tables and type information hold one another's addresses:
+        // make the blocks first, then fill them.
+        let word = 8usize;
+        for vt in &p.vtables {
+            let a = m.block(word * (dovy_mir::VTABLE_HEADER_WORDS as usize + vt.funcs.len()), Kind::Static);
+            m.vtables.push(a);
+        }
+        for info in &p.type_infos {
+            let a = m.block(word * (dovy_mir::TYPE_INFO_WORDS as usize + info.methods.len()), Kind::Static);
+            m.type_infos.push(a);
+        }
+        for (i, vt) in p.vtables.iter().enumerate() {
+            let a = m.vtables[i];
+            m.store(a, MTy::I64, vt.type_id).map_err(err)?;
+            m.store(a + 8, MTy::I64, u64::from(vt.obj_offset)).map_err(err)?;
+            for (k, f) in vt.funcs.iter().enumerate() {
+                let at = a + 8 * (dovy_mir::VTABLE_HEADER_WORDS as u64 + k as u64);
+                m.store(at, MTy::Ptr, func_addr(*f)).map_err(err)?;
+            }
+        }
+        for (i, info) in p.type_infos.iter().enumerate() {
+            let a = m.type_infos[i];
+            let f = |x: Option<FuncId>| x.map_or(0, func_addr);
+            m.store(a, MTy::Ptr, f(info.drop)).map_err(err)?;
+            m.store(a + 8, MTy::Ptr, f(info.trace)).map_err(err)?;
+            m.store(a + 16, MTy::I64, u64::from(info.cyclic)).map_err(err)?;
+            m.store(a + 24, MTy::Ptr, f(info.close)).map_err(err)?;
+            let parent = info.parent.map_or(0, |t| m.type_infos[t.0 as usize]);
+            m.store(a + 32, MTy::Ptr, parent).map_err(err)?;
+            for (k, e) in info.methods.iter().enumerate() {
+                let v = match e {
+                    dovy_mir::TableEntry::Func(f) => func_addr(*f),
+                    dovy_mir::TableEntry::VTable(v) => m.vtables[v.0 as usize],
+                };
+                let at = a + 8 * (dovy_mir::TYPE_INFO_WORDS as u64 + k as u64);
+                m.store(at, MTy::Ptr, v).map_err(err)?;
+            }
+        }
+        Ok(m)
+    }
+
+    // ------------------------------------------------------------ memory
+
+    fn block(&mut self, size: usize, kind: Kind) -> u64 {
+        let id = self.blocks.len() as u64;
+        self.blocks.push(Some(Block { bytes: vec![0; size], kind }));
+        if kind == Kind::Heap {
+            self.live += 1;
+        }
+        addr(id, 0)
+    }
+
+    fn free(&mut self, a: u64) -> Result<(), Raise> {
+        let id = (a >> 32) as usize;
+        match self.blocks.get_mut(id) {
+            Some(slot @ Some(_)) if a & 0xFFFF_FFFF == 0 => {
+                if slot.as_ref().is_some_and(|b| b.kind == Kind::Heap) {
+                    self.live -= 1;
+                }
+                *slot = None;
+                Ok(())
+            }
+            _ => fault(format!("freeing {a:#x}, which is not a live block")),
+        }
+    }
+
+    fn bytes(&self, a: u64, n: usize) -> Result<&[u8], Raise> {
+        let (id, off) = ((a >> 32) as usize, (a & 0xFFFF_FFFF) as usize);
+        match self.blocks.get(id) {
+            Some(Some(b)) if off + n <= b.bytes.len() => Ok(&b.bytes[off..off + n]),
+            Some(Some(b)) => {
+                fault(format!("reading {n} bytes at {a:#x}, past the end of a block of {}", b.bytes.len()))
+            }
+            _ if a == 0 => fault("reading through a null pointer"),
+            _ => fault(format!("reading {a:#x}, which is not in a live block")),
+        }
+    }
+
+    fn bytes_mut(&mut self, a: u64, n: usize) -> Result<&mut [u8], Raise> {
+        let (id, off) = ((a >> 32) as usize, (a & 0xFFFF_FFFF) as usize);
+        let len = match self.blocks.get(id) {
+            Some(Some(b)) => b.bytes.len(),
+            _ if a == 0 => return fault("writing through a null pointer"),
+            _ => return fault(format!("writing {a:#x}, which is not in a live block")),
+        };
+        if off + n > len {
+            return fault(format!("writing {n} bytes at {a:#x}, past the end of a block of {len}"));
+        }
+        match self.blocks.get_mut(id) {
+            Some(Some(b)) => Ok(&mut b.bytes[off..off + n]),
+            _ => unreachable!(),
+        }
+    }
+
+    fn load(&self, a: u64, ty: MTy) -> Result<u64, Raise> {
+        let n = size_of(ty);
+        let b = self.bytes(a, n)?;
+        let mut buf = [0u8; 8];
+        buf[..n].copy_from_slice(b);
+        Ok(u64::from_le_bytes(buf))
+    }
+
+    fn store(&mut self, a: u64, ty: MTy, v: u64) -> Result<(), Raise> {
+        let n = size_of(ty);
+        let bytes = v.to_le_bytes();
+        self.bytes_mut(a, n)?.copy_from_slice(&bytes[..n]);
+        Ok(())
+    }
+
+    fn copy(&mut self, dst: u64, src: u64, n: usize) -> Result<(), Raise> {
+        let buf = self.bytes(src, n)?.to_vec();
+        self.bytes_mut(dst, n)?.copy_from_slice(&buf);
+        Ok(())
+    }
+
+    /// A string's bytes: `s` is the address of a `(pointer, length)` pair.
+    fn str_bytes(&self, s: u64) -> Result<Vec<u8>, Raise> {
+        let ptr = self.load(s, MTy::Ptr)?;
+        let len = self.load(s + 8, MTy::I64)? as usize;
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        Ok(self.bytes(ptr, len)?.to_vec())
+    }
+
+    /// A new string in a counted block, written to `out`.
+    fn new_str(&mut self, out: u64, text: &[u8]) -> Result<(), Raise> {
+        if text.is_empty() {
+            self.store(out, MTy::Ptr, 0)?;
+            self.store(out + 8, MTy::I64, 0)?;
+            return Ok(());
+        }
+        let block = self.block(16 + text.len(), Kind::Heap);
+        self.store(block, MTy::I64, 1 | ATOMIC)?;
+        self.bytes_mut(block + 16, text.len())?.copy_from_slice(text);
+        self.store(out, MTy::Ptr, block + 16)?;
+        self.store(out + 8, MTy::I64, text.len() as u64)?;
+        Ok(())
+    }
+
+    // ------------------------------------------------- reference counting
+
+    fn count(&self, b: u64) -> Result<u64, Raise> {
+        self.load(b, MTy::I64)
+    }
+
+    fn set_count(&mut self, b: u64, c: u64) -> Result<(), Raise> {
+        self.store(b, MTy::I64, c)
+    }
+
+    fn info(&self, b: u64) -> Result<u64, Raise> {
+        self.load(b + 8, MTy::Ptr)
+    }
+
+    fn retain(&mut self, b: u64) -> Result<(), Raise> {
+        if b == 0 {
+            return Ok(());
+        }
+        let c = self.count(b)?;
+        if c & IMMORTAL != 0 {
+            return Ok(());
+        }
+        if c & STRONG == 0 {
+            self.out.stderr.extend_from_slice(
+                b"failure: an object being destroyed was stored: its `close()` kept a reference to `self`\n",
+            );
+            return Err(Raise::Exit(FAILURE_STATUS));
+        }
+        let c = if c & ATOMIC != 0 { c + 1 } else { (c & !COLOR) + 1 };
+        self.set_count(b, c)
+    }
+
+    fn release(&mut self, b: u64) -> Result<(), Raise> {
+        if b == 0 {
+            return Ok(());
+        }
+        let c = self.count(b)?;
+        if c & IMMORTAL != 0 {
+            return Ok(());
+        }
+        if c & STRONG == 0 {
+            return fault(format!("releasing {b:#x}, whose count is already zero"));
+        }
+        let last = c & STRONG == 1;
+        let mut n = c - 1;
+        if last {
+            n += WEAK_ONE;
+        }
+        self.set_count(b, n)?;
+        if last {
+            self.destroy(b)
+        } else if c & ATOMIC == 0 {
+            let info = self.info(b)?;
+            if info != 0 && self.load(info + 16, MTy::I64)? & 1 != 0 {
+                self.candidate(b)?;
+            }
+            Ok(())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Destroy a block whose last strong reference went: close, release
+    /// its contents, then give up the weak reference that kept it. Done
+    /// depth first as a work list, like the runtime's.
+    fn destroy(&mut self, b: u64) -> Result<(), Raise> {
+        self.dying.push(b);
+        if self.dying_busy {
+            return Ok(());
+        }
+        self.dying_busy = true;
+        let result = (|| {
+            while let Some(b) = self.dying.pop() {
+                self.destroy_one(b)?;
+            }
+            Ok(())
+        })();
+        self.dying_busy = false;
+        result
+    }
+
+    fn destroy_one(&mut self, b: u64) -> Result<(), Raise> {
+        let info = self.info(b)?;
+        if info != 0 {
+            let close = self.load(info + 24, MTy::Ptr)?;
+            if close != 0 {
+                self.call_addr_c(close, &[b])?;
+            }
+            let drop = self.load(info, MTy::Ptr)?;
+            if drop != 0 {
+                let from = self.dying.len();
+                self.call_addr_c(drop, &[b])?;
+                // Fields were released last to first; the list pops its
+                // last entry first: restore declaration order reversed.
+                self.dying[from..].reverse();
+            }
+        }
+        self.weak_release(b)
+    }
+
+    fn weak_retain(&mut self, b: u64) -> Result<(), Raise> {
+        if b == 0 {
+            return Ok(());
+        }
+        let c = self.count(b)?;
+        if c & IMMORTAL != 0 {
+            return Ok(());
+        }
+        self.set_count(b, c + WEAK_ONE)
+    }
+
+    fn weak_release(&mut self, b: u64) -> Result<(), Raise> {
+        if b == 0 {
+            return Ok(());
+        }
+        let c = self.count(b)?;
+        if c & IMMORTAL != 0 {
+            return Ok(());
+        }
+        let n = c - WEAK_ONE;
+        self.set_count(b, n)?;
+        if n & (STRONG | WEAK) == 0 {
+            if self.failure_texts.contains_key(&b) {
+                self.failure_texts.remove(&b);
+            }
+            self.free(b)?;
+        }
+        Ok(())
+    }
+
+    fn color(&self, b: u64) -> Result<u64, Raise> {
+        Ok((self.count(b)? & COLOR) >> COLOR_SHIFT)
+    }
+
+    fn set_color(&mut self, b: u64, c: u64) -> Result<(), Raise> {
+        let n = (self.count(b)? & !COLOR) | (c << COLOR_SHIFT);
+        self.set_count(b, n)
+    }
+
+    fn strong(&self, b: u64) -> Result<u64, Raise> {
+        Ok(self.count(b)? & STRONG)
+    }
+
+    fn adjust(&mut self, b: u64, d: i64) -> Result<(), Raise> {
+        let n = self.count(b)?.wrapping_add_signed(d);
+        self.set_count(b, n)
+    }
+
+    fn candidate(&mut self, b: u64) -> Result<(), Raise> {
+        if self.collecting && self.color(b)? == WHITE {
+            return Ok(());
+        }
+        self.set_color(b, PURPLE)?;
+        let c = self.count(b)?;
+        if c & BUFFERED == 0 {
+            self.set_count(b, c | BUFFERED)?;
+            self.weak_retain(b)?;
+            self.roots.push(b);
+            if self.roots.len() >= THRESHOLD && !self.collecting {
+                self.collect()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The blocks `b` references, as its trace function lists them.
+    fn children(&mut self, b: u64) -> Result<Vec<u64>, Raise> {
+        let info = self.info(b)?;
+        if info == 0 {
+            return Ok(Vec::new());
+        }
+        let trace = self.load(info + 8, MTy::Ptr)?;
+        if trace == 0 {
+            return Ok(Vec::new());
+        }
+        let start = self.found.len();
+        self.call_addr_c(trace, &[b, addr(VISITOR, 0)])?;
+        Ok(self.found.split_off(start))
+    }
+
+    fn visit(&mut self, b: u64) -> Result<(), Raise> {
+        if b != 0 && self.count(b)? & (IMMORTAL | ATOMIC) == 0 {
+            self.found.push(b);
+        }
+        Ok(())
+    }
+
+    /// The runtime's synchronous trial deletion, step for step.
+    fn collect(&mut self) -> Result<(), Raise> {
+        if self.collecting || self.roots.is_empty() {
+            return Ok(());
+        }
+        self.collecting = true;
+        let mut roots = std::mem::take(&mut self.roots);
+        let mut candidates = Vec::new();
+        while let Some(b) = roots.pop() {
+            if self.color(b)? == PURPLE && self.strong(b)? > 0 {
+                candidates.push(b);
+            } else {
+                let c = self.count(b)?;
+                self.set_count(b, c & !BUFFERED)?;
+                self.weak_release(b)?;
+            }
+        }
+        for &c in &candidates {
+            self.mark_gray(c)?;
+        }
+        for &c in &candidates {
+            self.scan(c)?;
+        }
+        for &c in &candidates {
+            let n = self.count(c)? & !BUFFERED;
+            self.set_count(c, n)?;
+        }
+        let mut white = Vec::new();
+        for &c in &candidates {
+            self.collect_white(c, &mut white)?;
+        }
+        self.free_white(&white)?;
+        for &c in &candidates {
+            self.weak_release(c)?;
+        }
+        self.collecting = false;
+        if self.roots.len() >= THRESHOLD {
+            self.collect()?;
+        }
+        Ok(())
+    }
+
+    fn mark_gray(&mut self, root: u64) -> Result<(), Raise> {
+        let mut stack = vec![root];
+        while let Some(b) = stack.pop() {
+            if self.color(b)? == GRAY {
+                continue;
+            }
+            self.set_color(b, GRAY)?;
+            let kids = self.children(b)?;
+            for &k in &kids {
+                self.adjust(k, -1)?;
+            }
+            stack.extend(kids);
+        }
+        Ok(())
+    }
+
+    fn scan(&mut self, root: u64) -> Result<(), Raise> {
+        let mut stack = vec![root];
+        while let Some(b) = stack.pop() {
+            if self.color(b)? != GRAY {
+                continue;
+            }
+            if self.strong(b)? > 0 {
+                self.scan_black(b)?;
+            } else {
+                self.set_color(b, WHITE)?;
+                let kids = self.children(b)?;
+                stack.extend(kids);
+            }
+        }
+        Ok(())
+    }
+
+    fn scan_black(&mut self, root: u64) -> Result<(), Raise> {
+        self.set_color(root, BLACK)?;
+        let mut stack = vec![root];
+        while let Some(b) = stack.pop() {
+            let mut kids = self.children(b)?;
+            while let Some(c) = kids.pop() {
+                self.adjust(c, 1)?;
+                if self.color(c)? != BLACK {
+                    self.set_color(c, BLACK)?;
+                    stack.push(c);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn collect_white(&mut self, root: u64, white: &mut Vec<u64>) -> Result<(), Raise> {
+        let mut stack = vec![root];
+        while let Some(b) = stack.pop() {
+            if self.color(b)? != WHITE || self.count(b)? & BUFFERED != 0 {
+                continue;
+            }
+            self.set_color(b, BLACK)?;
+            white.push(b);
+            let kids = self.children(b)?;
+            stack.extend(kids);
+        }
+        Ok(())
+    }
+
+    fn free_white(&mut self, white: &[u64]) -> Result<(), Raise> {
+        for &b in white {
+            self.set_color(b, WHITE)?;
+            let mut kids = self.children(b)?;
+            while let Some(c) = kids.pop() {
+                self.adjust(c, 1)?;
+            }
+        }
+        for &b in white {
+            self.adjust(b, 1)?;
+        }
+        for &b in white {
+            let info = self.info(b)?;
+            if info != 0 {
+                let close = self.load(info + 24, MTy::Ptr)?;
+                if close != 0 {
+                    self.call_addr_c(close, &[b])?;
+                }
+            }
+        }
+        for &b in white {
+            let info = self.info(b)?;
+            if info != 0 {
+                let drop = self.load(info, MTy::Ptr)?;
+                if drop != 0 {
+                    self.call_addr_c(drop, &[b])?;
+                }
+            }
+            self.store(b + 8, MTy::Ptr, 0)?;
+        }
+        for &b in white {
+            self.set_color(b, BLACK)?;
+            self.release(b)?;
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ calls
+
+    /// Call a function of the C convention through its address, as the
+    /// runtime does: drop, trace and close functions, and the visitor.
+    fn call_addr_c(&mut self, f: u64, args: &[u64]) -> Result<Option<u64>, Raise> {
+        if f >> 32 == VISITOR {
+            self.visit(args[0])?;
+            return Ok(None);
+        }
+        let id = self.func_of(f)?;
+        self.call(id, args, None)
+    }
+
+    fn func_of(&self, f: u64) -> Result<FuncId, Raise> {
+        let block = f >> 32;
+        if f & 0xFFFF_FFFF != 0 || block < FUNC_BLOCKS || (block - FUNC_BLOCKS) as usize >= self.p.functions.len() {
+            return fault(format!("calling {f:#x}, which is not the address of a function"));
+        }
+        Ok(FuncId((block - FUNC_BLOCKS) as u32))
+    }
+
+    /// Run function `id` with `args` (scalars, and addresses of aggregate
+    /// arguments). `sret` is where an aggregate result goes.
+    fn call(&mut self, id: FuncId, args: &[u64], sret: Option<u64>) -> Result<Option<u64>, Raise> {
+        let f: &'p Function = &self.p.functions[id.0 as usize];
+        if self.stack.len() > 100_000 {
+            return unsupported("recursion deeper than 100000 calls");
+        }
+        let mut locals = Vec::with_capacity(f.locals.len());
+        for ty in &f.locals {
+            let n = self.p.size_of(*ty).max(1) as usize;
+            locals.push(self.block(n, Kind::Frame));
+        }
+        let agg_ret = f.ret.is_some_and(MTy::is_agg) && f.abi == Abi::Dovy;
+        let (sret, args) = if agg_ret {
+            match (sret, args.split_first()) {
+                (Some(s), _) => (Some(s), args),
+                (None, Some((s, rest))) => (Some(*s), rest),
+                (None, None) => return fault(format!("`{}` needs the address of its result", f.name)),
+            }
+        } else {
+            (None, args)
+        };
+        if args.len() != f.params.len() {
+            return fault(format!("`{}` takes {} arguments, given {}", f.name, f.params.len(), args.len()));
+        }
+        for (p, v) in f.params.iter().zip(args) {
+            let ty = f.locals[p.0 as usize];
+            let at = locals[p.0 as usize];
+            if ty.is_agg() {
+                self.copy(at, *v, self.p.size_of(ty) as usize)?;
+            } else {
+                self.store(at, ty, mask(*v, ty))?;
+            }
+        }
+        self.stack.push(Frame { func: id, at: f.loc });
+        let result = self.body(f, &locals, sret);
+        self.stack.pop();
+        for l in locals {
+            self.free(l)?;
+        }
+        match result {
+            Err(Raise::Failure(fail)) if f.abi == Abi::C => {
+                // A failure that leaves a function the runtime called
+                // ends the program, as `dovy_rt_uncaught` does.
+                let text = self.failure_text_all(fail).map_err(Raise::Error)?;
+                self.out.stderr.extend_from_slice(&text);
+                Err(Raise::Exit(FAILURE_STATUS))
+            }
+            other => other,
+        }
+    }
+
+    fn body(&mut self, f: &'p Function, locals: &[u64], sret: Option<u64>) -> Result<Option<u64>, Raise> {
+        let mut block = 0usize;
+        loop {
+            let b = &f.blocks[block];
+            let mut next = None;
+            for s in &b.stmts {
+                self.steps += 1;
+                if self.steps > self.limit {
+                    return Err(Raise::Error(Error::TooLong));
+                }
+                if let Some(top) = self.stack.last_mut() {
+                    top.at = s.loc;
+                }
+                match self.stmt(f, locals, s) {
+                    Ok(()) => {}
+                    Err(Raise::Failure(fail)) => match s.unwind {
+                        Some(h) => {
+                            self.handle(f, locals, fail)?;
+                            next = Some(h.0 as usize);
+                            break;
+                        }
+                        None => return Err(Raise::Failure(fail)),
+                    },
+                    Err(other) => return Err(other),
+                }
+            }
+            if let Some(n) = next {
+                block = n;
+                continue;
+            }
+            if let Some(top) = self.stack.last_mut() {
+                top.at = b.term_loc;
+            }
+            let raised = match &b.term {
+                Terminator::Goto(t) => {
+                    block = t.0 as usize;
+                    continue;
+                }
+                Terminator::Branch { cond, then, els } => {
+                    let c = self.operand(f, locals, cond)?;
+                    block = if c & 0xFF != 0 { then.0 as usize } else { els.0 as usize };
+                    continue;
+                }
+                Terminator::Return => {
+                    return match (f.ret, f.ret_local) {
+                        (Some(ty), Some(r)) if ty.is_agg() => {
+                            let dst = sret.ok_or_else(|| {
+                                Raise::Error(Error::Unsupported(format!(
+                                    "`{}` returns an aggregate to C in registers",
+                                    f.name
+                                )))
+                            })?;
+                            self.copy(dst, locals[r.0 as usize], self.p.size_of(ty) as usize)?;
+                            Ok(None)
+                        }
+                        (Some(ty), Some(r)) => Ok(Some(self.load(locals[r.0 as usize], ty)?)),
+                        _ => Ok(None),
+                    };
+                }
+                Terminator::Fail { message, site } => {
+                    let m = self.operand(f, locals, message)?;
+                    let text = self.str_bytes(m)?;
+                    let site = self.p.data[site.0 as usize].clone();
+                    self.new_failure(&text, Some(&site))?
+                }
+                Terminator::Trap { kind, site } => {
+                    let site = self.p.data[site.0 as usize].clone();
+                    self.new_failure(trap_message(*kind), Some(&site))?
+                }
+                Terminator::Unreachable => return fault(format!("`{}` reached an unreachable block", f.name)),
+            };
+            match b.unwind {
+                Some(h) => {
+                    self.handle(f, locals, raised)?;
+                    block = h.0 as usize;
+                }
+                None => return Err(Raise::Failure(raised)),
+            }
+        }
+    }
+
+    /// A handler finds the failure in the function's `exn` local.
+    fn handle(&mut self, f: &Function, locals: &[u64], failure: u64) -> Result<(), Raise> {
+        let exn =
+            f.exn.ok_or_else(|| Raise::Error(Error::Fault(format!("`{}` has a handler but no `exn`", f.name))))?;
+        self.store(locals[exn.0 as usize], MTy::Ptr, failure)
+    }
+
+    fn place_addr(&self, locals: &[u64], p: &Place) -> Result<u64, Raise> {
+        let base = match p.base {
+            Base::Local(l) => locals[l.0 as usize],
+            Base::Deref(l) => self.load(locals[l.0 as usize], MTy::Ptr)?,
+        };
+        Ok(base.wrapping_add(u64::from(p.offset)))
+    }
+
+    fn operand(&mut self, _f: &Function, locals: &[u64], o: &Operand) -> Result<u64, Raise> {
+        Ok(match o {
+            Operand::Copy(p) => {
+                let a = self.place_addr(locals, p)?;
+                self.load(a, p.ty)?
+            }
+            Operand::Addr(p) => self.place_addr(locals, p)?,
+            Operand::Const(c) => match *c {
+                Const::Int(v, ty) => mask(v as u64, ty),
+                Const::F32(x) => u64::from(x.to_bits()),
+                Const::F64(x) => x.to_bits(),
+                Const::Data(d) => self.data[d.0 as usize],
+                Const::DataAt(d, off) => self.data[d.0 as usize] + u64::from(off),
+                Const::VTable(v) => self.vtables[v.0 as usize],
+                Const::FuncAddr(g) => func_addr(g),
+                Const::ForeignAddr(_) => return unsupported("C functions"),
+                Const::TypeInfo(t) => self.type_infos[t.0 as usize],
+                Const::Global(i) => self.globals[i as usize],
+            },
+        })
+    }
+
+    fn stmt(&mut self, f: &'p Function, locals: &[u64], s: &Statement) -> Result<(), Raise> {
+        match &s.kind {
+            Stmt::Assign(place, rv) => {
+                let v = self.rvalue(f, locals, rv)?;
+                let a = self.place_addr(locals, place)?;
+                self.store(a, place.ty, mask(v, place.ty))
+            }
+            Stmt::Copy { dst, src } => {
+                let (d, s) = (self.place_addr(locals, dst)?, self.place_addr(locals, src)?);
+                self.copy(d, s, self.p.size_of(dst.ty) as usize)
+            }
+            Stmt::Call { dest, callee, args } => {
+                let mut values = Vec::with_capacity(args.len());
+                for a in args {
+                    values.push(self.operand(f, locals, a)?);
+                }
+                let dest_addr = match dest {
+                    Some(d) => Some((self.place_addr(locals, d)?, d.ty)),
+                    None => None,
+                };
+                let result = match callee {
+                    Callee::Func(g) => {
+                        let sret = dest_addr.filter(|(_, ty)| ty.is_agg()).map(|(a, _)| a);
+                        self.call(*g, &values, sret)?
+                    }
+                    Callee::Indirect(p) | Callee::IndirectC(p) => {
+                        let a = self.place_addr(locals, p)?;
+                        let target = self.load(a, MTy::Ptr)?;
+                        if target >> 32 == VISITOR {
+                            self.visit(values[0])?;
+                            None
+                        } else {
+                            let g = self.func_of(target)?;
+                            let sret = dest_addr.filter(|(_, ty)| ty.is_agg()).map(|(a, _)| a);
+                            self.call(g, &values, sret)?
+                        }
+                    }
+                    Callee::Runtime(r) => self.runtime(*r, &values)?,
+                    Callee::Foreign(_) | Callee::ForeignPtr(..) => return unsupported("C functions"),
+                };
+                if let (Some((a, ty)), Some(v)) = (dest_addr, result)
+                    && !ty.is_agg()
+                {
+                    self.store(a, ty, mask(v, ty))?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn rvalue(&mut self, f: &Function, locals: &[u64], rv: &Rvalue) -> Result<u64, Raise> {
+        match rv {
+            Rvalue::Use(o) => self.operand(f, locals, o),
+            Rvalue::Bin(op, num, a, b, site) => {
+                let (a, b) = (self.operand(f, locals, a)?, self.operand(f, locals, b)?);
+                match binary(*op, *num, a, b) {
+                    Ok(v) => Ok(v),
+                    Err(kind) => {
+                        let site = self.p.data[site.0 as usize].clone();
+                        Err(Raise::Failure(self.new_failure(trap_message(kind), Some(&site))?))
+                    }
+                }
+            }
+            Rvalue::Un(op, num, a, site) => {
+                let a = self.operand(f, locals, a)?;
+                match (op, num) {
+                    (_, Num::Half { .. }) => unreachable!("halves are written out in lowering"),
+                    (UnOp::Neg, Num::Float { bits: 32 }) => Ok(u64::from((-f32::from_bits(a as u32)).to_bits())),
+                    (UnOp::Neg, Num::Float { .. }) => Ok((-f64::from_bits(a)).to_bits()),
+                    (UnOp::Neg, Num::Int { bits, signed }) => {
+                        let x = sext(a, *bits);
+                        if *signed && x == int_min(*bits) {
+                            let site = self.p.data[site.0 as usize].clone();
+                            return Err(Raise::Failure(
+                                self.new_failure(trap_message(TrapKind::Overflow), Some(&site))?,
+                            ));
+                        }
+                        Ok(trunc(x.wrapping_neg() as u64, *bits))
+                    }
+                    (UnOp::Not, n) => Ok(trunc(!a, bits_of(*n))),
+                }
+            }
+            Rvalue::Cast { from, to, value, site } => {
+                let v = self.operand(f, locals, value)?;
+                match cast(*from, *to, v) {
+                    Some(r) => Ok(r),
+                    None => {
+                        let site = self.p.data[site.0 as usize].clone();
+                        Err(Raise::Failure(self.new_failure(trap_message(TrapKind::LossyConversion), Some(&site))?))
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------- failures
+
+    /// A failure block: `failure: message`, a line break, and the stack
+    /// trace from the current calls, as the runtime writes it.
+    fn new_failure(&mut self, message: &[u8], site: Option<&[u8]>) -> Result<u64, Raise> {
+        let mut text = b"failure: ".to_vec();
+        text.extend_from_slice(message);
+        text.push(b'\n');
+        if let Some(site) = site {
+            self.trace(site, &mut text);
+        }
+        self.failure(text, message.len())
+    }
+
+    fn failure(&mut self, text: Vec<u8>, message_len: usize) -> Result<u64, Raise> {
+        // The layout of the runtime's `Failure`: header, text pointer,
+        // length, message length, cancellation. The text lives outside the
+        // counted heap, here beside the block.
+        let b = self.block(48, Kind::Heap);
+        self.store(b, MTy::I64, 1 | ATOMIC)?;
+        self.store(b + 8, MTy::Ptr, 0)?;
+        self.store(b + 24, MTy::I64, text.len() as u64)?;
+        self.store(b + 32, MTy::I64, message_len as u64)?;
+        self.failure_texts.insert(b, text);
+        Ok(b)
+    }
+
+    fn failure_text_all(&self, f: u64) -> Result<Vec<u8>, Error> {
+        self.failure_texts.get(&f).cloned().ok_or_else(|| Error::Fault(format!("{f:#x} is not a failure")))
+    }
+
+    fn trace(&self, site: &[u8], out: &mut Vec<u8>) {
+        let mut frames: Vec<(String, Option<(String, u32)>)> = Vec::new();
+        let mut more = false;
+        for (i, fr) in self.stack.iter().rev().enumerate() {
+            if frames.len() >= MAX_FRAMES {
+                more = true;
+                break;
+            }
+            // Glue the runtime calls has no name, so traces leave it out.
+            let func = &self.p.functions[fr.func.0 as usize];
+            let name = if func.abi == Abi::C { String::new() } else { func.name.clone() };
+            if i == 0 {
+                frames.push((name, None));
+            } else {
+                let file = self.p.files.get(fr.at.file as usize).map_or(String::new(), |f| f.display.clone());
+                frames.push((name, Some((file, fr.at.line))));
+            }
+        }
+        let in_prelude = |f: &(String, Option<(String, u32)>)| match &f.1 {
+            None => site.starts_with(PRELUDE.as_bytes()),
+            Some((file, _)) => file == PRELUDE,
+        };
+        let mut shown: Vec<&(String, Option<(String, u32)>)> =
+            frames.iter().filter(|f| !in_prelude(f) && !f.0.is_empty()).collect();
+        if shown.is_empty() && !frames.is_empty() {
+            shown.push(&frames[0]);
+        }
+        let width = shown.iter().map(|f| f.0.len()).max().unwrap_or(0);
+        for (name, at) in shown {
+            out.extend_from_slice(b"  at ");
+            out.extend_from_slice(name.as_bytes());
+            out.extend(std::iter::repeat_n(b' ', width + 2 - name.len()));
+            match at {
+                None => out.extend_from_slice(site),
+                Some((file, line)) => out.extend_from_slice(format!("{file}:{line}").as_bytes()),
+            }
+            out.push(b'\n');
+        }
+        if more {
+            out.extend_from_slice(b"  ... more frames\n");
+        }
+    }
+
+    fn body_of_failure(&self, f: u64) -> Result<Vec<u8>, Raise> {
+        let text = self.failure_text_all(f).map_err(Raise::Error)?;
+        Ok(text.strip_prefix(b"failure: ".as_slice()).unwrap_or(&text).to_vec())
+    }
+
+    // ----------------------------------------------------------- runtime
+
+    fn runtime(&mut self, r: RuntimeFn, a: &[u64]) -> Result<Option<u64>, Raise> {
+        use RuntimeFn as R;
+        let arg = |i: usize| -> Result<u64, Raise> {
+            a.get(i).copied().ok_or_else(|| Raise::Error(Error::Fault(format!("{r:?} without argument {i}"))))
+        };
+        Ok(match r {
+            R::Print => {
+                let mut t = self.str_bytes(arg(0)?)?;
+                t.push(b'\n');
+                self.out.stdout.extend_from_slice(&t);
+                None
+            }
+            R::PrintError => {
+                let mut t = self.str_bytes(arg(0)?)?;
+                t.push(b'\n');
+                self.out.stderr.extend_from_slice(&t);
+                None
+            }
+            R::Concat => {
+                let mut t = self.str_bytes(arg(1)?)?;
+                t.extend(self.str_bytes(arg(2)?)?);
+                self.new_str(arg(0)?, &t)?;
+                None
+            }
+            R::FmtI64 => self.fmt(arg(0)?, (arg(1)? as i64).to_string())?,
+            R::FmtU64 => self.fmt(arg(0)?, arg(1)?.to_string())?,
+            R::FmtHex => self.fmt(arg(0)?, format!("{:x}", arg(1)?))?,
+            R::FmtF64 => self.fmt(arg(0)?, f64::from_bits(arg(1)?).to_string())?,
+            R::FmtF32 => self.fmt(arg(0)?, f32::from_bits(arg(1)? as u32).to_string())?,
+            R::FmtF16 | R::FmtBf16 => {
+                let brain = matches!(r, R::FmtBf16);
+                self.fmt(arg(0)?, dovy_hir::half::shortest(arg(1)? as u16, brain).to_string())?
+            }
+            R::F16ToF32 | R::Bf16ToF32 => {
+                Some(u64::from(dovy_hir::half::widen(arg(0)? as u16, matches!(r, R::Bf16ToF32)).to_bits()))
+            }
+            R::F32ToF16 | R::F32ToBf16 => Some(u64::from(dovy_hir::half::round(
+                f64::from(f32::from_bits(arg(0)? as u32)),
+                matches!(r, R::F32ToBf16),
+            ))),
+            R::F64ToF16 | R::F64ToBf16 => {
+                Some(u64::from(dovy_hir::half::round(f64::from_bits(arg(0)?), matches!(r, R::F64ToBf16))))
+            }
+            R::FmtBool => self.fmt(arg(0)?, (arg(1)? & 0xFF != 0).to_string())?,
+            R::FmtChar => {
+                let c = char::from_u32(arg(1)? as u32).unwrap_or(char::REPLACEMENT_CHARACTER);
+                self.fmt(arg(0)?, c.to_string())?
+            }
+            R::StrEq => Some(u64::from(self.str_bytes(arg(0)?)? == self.str_bytes(arg(1)?)?)),
+            R::StrCmp => Some(match self.str_bytes(arg(0)?)?.cmp(&self.str_bytes(arg(1)?)?) {
+                std::cmp::Ordering::Less => u64::from(u32::MAX),
+                std::cmp::Ordering::Equal => 0,
+                std::cmp::Ordering::Greater => 1,
+            }),
+            R::StrCount => Some(self.str_bytes(arg(0)?)?.iter().filter(|b| (**b as i8) >= -0x40).count() as u64),
+            R::Alloc => Some(self.block(arg(0)?.max(1) as usize, Kind::Heap)),
+            R::RemF64 => Some((f64::from_bits(arg(0)?) % f64::from_bits(arg(1)?)).to_bits()),
+            R::RemF32 => Some(u64::from((f32::from_bits(arg(0)? as u32) % f32::from_bits(arg(1)? as u32)).to_bits())),
+            R::Retain => {
+                self.retain(arg(0)?)?;
+                None
+            }
+            R::Release => {
+                self.release(arg(0)?)?;
+                None
+            }
+            R::RetainStr => {
+                let p = arg(0)?;
+                if p != 0 {
+                    self.retain(p - 16)?;
+                }
+                None
+            }
+            R::ReleaseStr => {
+                let p = arg(0)?;
+                if p != 0 {
+                    self.release(p - 16)?;
+                }
+                None
+            }
+            R::RetainDyn | R::ReleaseDyn => {
+                let (data, table) = (arg(0)?, arg(1)?);
+                if table != 0 {
+                    let off = self.load(table + 8, MTy::I64)?;
+                    if r == R::RetainDyn {
+                        self.retain(data - off)?;
+                    } else {
+                        self.release(data - off)?;
+                    }
+                }
+                None
+            }
+            R::ListReserve => {
+                self.list_reserve(arg(0)?, arg(1)?, arg(2)?, arg(3)?, arg(4)?)?;
+                None
+            }
+            R::HashMix => Some(hash_mix(arg(0)?, arg(1)?)),
+            R::HashStr => {
+                let bytes = self.str_bytes(arg(0)?)?;
+                let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+                for b in &bytes {
+                    h = (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
+                }
+                Some(hash_mix(h, bytes.len() as u64))
+            }
+            R::HashF64 => {
+                let x = f64::from_bits(arg(0)?);
+                Some(if x == 0.0 { 0 } else { x.to_bits() })
+            }
+            R::WeakRetain => {
+                self.weak_retain(arg(0)?)?;
+                None
+            }
+            R::WeakRelease => {
+                self.weak_release(arg(0)?)?;
+                None
+            }
+            R::WeakLoad => {
+                let b = arg(0)?;
+                if b == 0 || self.strong(b)? == 0 {
+                    Some(0)
+                } else {
+                    self.retain(b)?;
+                    Some(b)
+                }
+            }
+            R::IsA => {
+                let (obj, target) = (arg(0)?, arg(1)?);
+                let mut yes = 0;
+                if obj != 0 {
+                    let mut info = self.info(obj)?;
+                    while info != 0 {
+                        if info == target {
+                            yes = 1;
+                            break;
+                        }
+                        info = self.load(info + 32, MTy::Ptr)?;
+                    }
+                }
+                Some(yes)
+            }
+            R::Rethrow => return Err(Raise::Failure(arg(0)?)),
+            R::FailureText => {
+                let (f, part, out) = (arg(0)?, arg(1)?, arg(2)?);
+                let text = self.failure_text_all(f).map_err(Raise::Error)?;
+                let start = 9usize;
+                let end = start + self.load(f + 32, MTy::I64)? as usize;
+                let bytes = if part == 0 { &text[start..end] } else { &text[(end + 1).min(text.len())..] };
+                let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes).to_vec();
+                self.new_str(out, &bytes)?;
+                None
+            }
+            R::CloseFailed => {
+                let f = arg(0)?;
+                let body = self.body_of_failure(f)?;
+                self.out.stderr.extend_from_slice(b"failure in close(), and the cleanup goes on: ");
+                self.out.stderr.extend_from_slice(&body);
+                self.release(f)?;
+                None
+            }
+            R::Suppress => {
+                let (first, second) = (arg(0)?, arg(1)?);
+                let body = self.body_of_failure(second)?;
+                if let Some(t) = self.failure_texts.get_mut(&first) {
+                    t.extend_from_slice(b"suppressed: failure in close(): ");
+                    t.extend_from_slice(&body);
+                    let n = t.len() as u64;
+                    self.store(first + 24, MTy::I64, n)?;
+                }
+                self.release(second)?;
+                None
+            }
+            R::ArgCount => Some(self.args.len() as u64),
+            R::ArgAt => {
+                let (out, i) = (arg(0)?, arg(1)? as usize);
+                let text = self.args.get(i).map(|s| s.as_bytes().to_vec()).unwrap_or_default();
+                self.new_str(out, &text)?;
+                None
+            }
+            R::SetExitStatus => {
+                self.exit_status = arg(0)? as i64;
+                None
+            }
+            R::ReadLine => {
+                let out = arg(0)?;
+                if self.stdin_process && !self.stdin[self.stdin_at..].contains(&b'\n') {
+                    use std::io::BufRead;
+                    let mut line = Vec::new();
+                    let n = std::io::stdin().lock().read_until(b'\n', &mut line).unwrap_or(0);
+                    if n == 0 {
+                        self.stdin_process = false;
+                    }
+                    self.stdin.extend_from_slice(&line);
+                }
+                if self.stdin_at >= self.stdin.len() {
+                    return Ok(Some(0));
+                }
+                let rest = &self.stdin[self.stdin_at..];
+                let end = rest.iter().position(|&b| b == b'\n');
+                let mut line = &rest[..end.unwrap_or(rest.len())];
+                self.stdin_at += end.map_or(rest.len(), |e| e + 1);
+                if let Some(l) = line.strip_suffix(b"\r") {
+                    line = l;
+                }
+                let text = String::from_utf8_lossy(line).into_owned().into_bytes();
+                self.new_str(out, &text)?;
+                Some(1)
+            }
+            R::Poll => {
+                self.poll()?;
+                None
+            }
+            // The interpreter always has its collector.
+            R::UseCycles => None,
+            R::FiberStart => Some(self.fiber_start(arg(0)?, arg(1)?)?),
+            R::FiberWait => {
+                self.fiber_wait(arg(0)?, true)?;
+                None
+            }
+            R::FiberJoin => {
+                self.fiber_join(arg(0)?)?;
+                None
+            }
+            R::Sleep => {
+                self.sleep(arg(0)? as i64)?;
+                None
+            }
+            R::MonitorEnter => {
+                self.monitor_enter(arg(0)?)?;
+                None
+            }
+            R::MonitorExit => {
+                self.monitor_exit(arg(0)?)?;
+                None
+            }
+            R::MonitorWait => {
+                self.monitor_wait(arg(0)?)?;
+                None
+            }
+            R::MonitorEnterPair => {
+                let (a, b) = (arg(0)?, arg(1)?);
+                let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                self.monitor_enter(lo)?;
+                if hi != lo {
+                    self.monitor_enter(hi)?;
+                }
+                None
+            }
+            R::MonitorExitPair => {
+                let (a, b) = (arg(0)?, arg(1)?);
+                let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                if hi != lo {
+                    self.monitor_exit(hi)?;
+                }
+                self.monitor_exit(lo)?;
+                None
+            }
+            R::CheckCancelled => {
+                self.check_cancelled()?;
+                None
+            }
+            R::TaskCancel => {
+                self.task_cancel(arg(0)?, arg(1)?)?;
+                None
+            }
+            R::TimeoutArm => Some(self.timeout_arm(arg(0)? as i64)),
+            R::TimeoutDisarm => {
+                self.timeout_disarm(arg(0)?);
+                None
+            }
+            R::IsTimeout => Some(u64::from(self.load(arg(0)? + 40, MTy::I64)? == arg(1)?)),
+            R::Now => Some(self.now()),
+            R::TaskFailure => {
+                let slot = arg(0)?;
+                let word = self.load(slot, MTy::I64)?;
+                let f = word & !1;
+                if f != 0 {
+                    self.store(slot, MTy::I64, word | 1)?;
+                    self.retain(f)?;
+                }
+                Some(f)
+            }
+            R::TaskDropFailure => {
+                let slot = arg(0)?;
+                let word = self.load(slot, MTy::I64)?;
+                let f = word & !1;
+                if f != 0 {
+                    let cancelled = self.load(f + 40, MTy::I64)? == fibers::CANCELLED;
+                    if word & 1 == 0 && !cancelled {
+                        let text = self.failure_text_all(f).map_err(Raise::Error)?;
+                        self.out.stderr.extend_from_slice(&text);
+                        return Err(Raise::Exit(FAILURE_STATUS));
+                    }
+                    self.release(f)?;
+                }
+                None
+            }
+            R::OnceBegin => Some(u64::from(self.once_begin(arg(0)?, arg(1)?)?)),
+            R::OnceDone => {
+                let (cell, v) = (arg(0)?, arg(1)?);
+                self.store(cell, MTy::I64, 2)?;
+                self.store(cell + 8, MTy::Ptr, v)?;
+                self.once_finish(cell);
+                None
+            }
+            R::OnceFail => {
+                let (cell, v) = (arg(0)?, arg(1)?);
+                self.store(cell, MTy::I64, 3)?;
+                self.store(cell + 8, MTy::Ptr, v)?;
+                self.once_finish(cell);
+                None
+            }
+            R::OnceFailed => Some(u64::from(self.load(arg(0)?, MTy::I64)? == 3)),
+            R::OnceFailure => {
+                let f = self.load(arg(0)? + 8, MTy::Ptr)?;
+                self.retain(f)?;
+                Some(f)
+            }
+            R::OnceValue => Some(self.load(arg(0)? + 8, MTy::Ptr)?),
+            other => return unsupported(format!("the runtime function `{}`", other.symbol())),
+        })
+    }
+
+    fn fmt(&mut self, out: u64, text: String) -> Result<Option<u64>, Raise> {
+        self.new_str(out, text.as_bytes())?;
+        Ok(None)
+    }
+
+    fn list_reserve(&mut self, slot: u64, size: u64, extra: u64, retain: u64, info: u64) -> Result<(), Raise> {
+        const HEAD: u64 = 32;
+        let atomic = if size >> 63 != 0 { ATOMIC } else { 0 };
+        let size = size & (u64::MAX >> 1);
+        let old = self.load(slot, MTy::Ptr)?;
+        if old == 0 {
+            if extra > 0 {
+                let new = self.new_list(size, extra.max(4), info, atomic)?;
+                self.store(slot, MTy::Ptr, new)?;
+            }
+            return Ok(());
+        }
+        let len = self.load(old + 16, MTy::I64)?;
+        let cap = self.load(old + 24, MTy::I64)?;
+        let need = len + extra;
+        let unique = self.count(old)? & (STRONG | WEAK | IMMORTAL | BUFFERED) == 1;
+        if unique && need <= cap {
+            return Ok(());
+        }
+        let cap = if need > cap { need.max(cap + cap / 2).max(4) } else { cap };
+        if unique {
+            // A reallocation: a new block, the old one gone.
+            let new = self.block((HEAD + cap * size) as usize, Kind::Heap);
+            let keep = ((HEAD + len * size) as usize).min(self.block_len(old));
+            self.copy(new, old, keep)?;
+            self.store(new + 24, MTy::I64, cap)?;
+            self.free(old)?;
+            self.store(slot, MTy::Ptr, new)?;
+            return Ok(());
+        }
+        let old_info = self.info(old)?;
+        let new = self.new_list(size, cap, if old_info == 0 { info } else { old_info }, atomic)?;
+        self.copy(new + HEAD, old + HEAD, (len * size) as usize)?;
+        self.store(new + 16, MTy::I64, len)?;
+        if retain != 0 {
+            self.call_addr_c(retain, &[new])?;
+        }
+        self.release(old)?;
+        self.store(slot, MTy::Ptr, new)?;
+        Ok(())
+    }
+
+    fn block_len(&self, a: u64) -> usize {
+        self.blocks.get((a >> 32) as usize).and_then(|b| b.as_ref()).map_or(0, |b| b.bytes.len())
+    }
+
+    fn new_list(&mut self, size: u64, cap: u64, info: u64, atomic: u64) -> Result<u64, Raise> {
+        let b = self.block((32 + cap * size) as usize, Kind::Heap);
+        self.store(b, MTy::I64, 1 | atomic)?;
+        self.store(b + 8, MTy::Ptr, info)?;
+        self.store(b + 16, MTy::I64, 0)?;
+        self.store(b + 24, MTy::I64, cap)?;
+        Ok(b)
+    }
+
+    /// Give up the values of the `lazy let`s, as the runtime does at the
+    /// end.
+    fn release_onces(&mut self) -> Result<(), Raise> {
+        for cell in std::mem::take(&mut self.onces) {
+            let state = self.load(cell, MTy::I64)?;
+            if state >= 2 {
+                let v = self.load(cell + 8, MTy::Ptr)?;
+                self.store(cell, MTy::I64, 0)?;
+                self.release(v)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn err(r: Raise) -> Error {
+    match r {
+        Raise::Error(e) => e,
+        Raise::Failure(_) | Raise::Exit(_) | Raise::Stop => Error::Fault("a failure while setting up memory".into()),
+    }
+}
+
+fn func_addr(f: FuncId) -> u64 {
+    addr(FUNC_BLOCKS + u64::from(f.0), 0)
+}
+
+fn size_of(ty: MTy) -> usize {
+    match ty {
+        MTy::I8 => 1,
+        MTy::I16 => 2,
+        MTy::I32 | MTy::F32 => 4,
+        MTy::I64 | MTy::F64 | MTy::Ptr => 8,
+        MTy::Agg(_) => 8,
+    }
+}
+
+fn hash_mix(h: u64, x: u64) -> u64 {
+    let v = (h ^ x.rotate_left(23)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    v ^ (v >> 29)
+}
+
+fn trap_message(kind: TrapKind) -> &'static [u8] {
+    match kind {
+        TrapKind::Overflow => b"integer overflow",
+        TrapKind::DivideByZero => b"division by zero",
+        TrapKind::ShiftOutOfRange => b"shift amount out of range",
+        TrapKind::LossyConversion => b"the number does not fit in the type it is converted to",
+        TrapKind::NegativeExponent => b"negative exponent in an integer power",
+        TrapKind::Requirement => b"requirement failed",
+        TrapKind::Assertion => b"assertion failed",
+        TrapKind::IndexOutOfRange => b"index out of range",
+    }
+}
+
+fn bits_of(n: Num) -> u8 {
+    match n {
+        Num::Half { .. } => 16,
+        Num::Int { bits, .. } | Num::Float { bits } => bits,
+    }
+}
+
+/// The low `bits` of `v`, sign-extended.
+fn sext(v: u64, bits: u8) -> i64 {
+    if bits >= 64 { v as i64 } else { ((v << (64 - bits)) as i64) >> (64 - bits) }
+}
+
+fn trunc(v: u64, bits: u8) -> u64 {
+    if bits >= 64 { v } else { v & ((1u64 << bits) - 1) }
+}
+
+fn int_min(bits: u8) -> i64 {
+    if bits >= 64 { i64::MIN } else { -(1i64 << (bits - 1)) }
+}
+
+fn int_range(bits: u8, signed: bool) -> (i128, i128) {
+    if signed { (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1) } else { (0, (1i128 << bits) - 1) }
+}
+
+/// An arithmetic operation, or the check it fails.
+fn binary(op: BinOp, num: Num, a: u64, b: u64) -> Result<u64, TrapKind> {
+    match num {
+        Num::Half { .. } => unreachable!("halves are written out in lowering"),
+        Num::Float { bits: 32 } => {
+            let (x, y) = (f32::from_bits(a as u32), f32::from_bits(b as u32));
+            Ok(match op {
+                BinOp::Add => u64::from((x + y).to_bits()),
+                BinOp::Sub => u64::from((x - y).to_bits()),
+                BinOp::Mul => u64::from((x * y).to_bits()),
+                BinOp::Div => u64::from((x / y).to_bits()),
+                BinOp::Eq => u64::from(x == y),
+                BinOp::Ne => u64::from(x != y),
+                BinOp::Lt => u64::from(x < y),
+                BinOp::Le => u64::from(x <= y),
+                BinOp::Gt => u64::from(x > y),
+                BinOp::Ge => u64::from(x >= y),
+                _ => 0,
+            })
+        }
+        Num::Float { .. } => {
+            let (x, y) = (f64::from_bits(a), f64::from_bits(b));
+            Ok(match op {
+                BinOp::Add => (x + y).to_bits(),
+                BinOp::Sub => (x - y).to_bits(),
+                BinOp::Mul => (x * y).to_bits(),
+                BinOp::Div => (x / y).to_bits(),
+                BinOp::Eq => u64::from(x == y),
+                BinOp::Ne => u64::from(x != y),
+                BinOp::Lt => u64::from(x < y),
+                BinOp::Le => u64::from(x <= y),
+                BinOp::Gt => u64::from(x > y),
+                BinOp::Ge => u64::from(x >= y),
+                _ => 0,
+            })
+        }
+        Num::Int { bits, signed } => {
+            let (x, y) = if signed {
+                (sext(a, bits) as i128, sext(b, bits) as i128)
+            } else {
+                (trunc(a, bits) as i128, trunc(b, bits) as i128)
+            };
+            let (lo, hi) = int_range(bits, signed);
+            let fits = |v: i128| if v < lo || v > hi { Err(TrapKind::Overflow) } else { Ok(trunc(v as u64, bits)) };
+            match op {
+                BinOp::Add => fits(x + y),
+                BinOp::Sub => fits(x - y),
+                BinOp::Mul => fits(x * y),
+                BinOp::Div | BinOp::Rem => {
+                    if y == 0 {
+                        return Err(TrapKind::DivideByZero);
+                    }
+                    if op == BinOp::Div {
+                        fits(if signed { x / y } else { (x as u128 / y as u128) as i128 })
+                    } else if signed && y == -1 {
+                        Ok(0)
+                    } else {
+                        Ok(trunc((x % y) as u64, bits))
+                    }
+                }
+                BinOp::Shl | BinOp::Shr => {
+                    let amount = trunc(b, bits);
+                    if amount >= u64::from(bits) {
+                        return Err(TrapKind::ShiftOutOfRange);
+                    }
+                    Ok(match (op, signed) {
+                        (BinOp::Shl, _) => trunc(a << amount, bits),
+                        (_, true) => trunc((sext(a, bits) >> amount) as u64, bits),
+                        (_, false) => trunc(a, bits) >> amount,
+                    })
+                }
+                BinOp::And => Ok(trunc(a & b, bits)),
+                BinOp::Or => Ok(trunc(a | b, bits)),
+                BinOp::Xor => Ok(trunc(a ^ b, bits)),
+                BinOp::Eq => Ok(u64::from(x == y)),
+                BinOp::Ne => Ok(u64::from(x != y)),
+                BinOp::Lt => Ok(u64::from(x < y)),
+                BinOp::Le => Ok(u64::from(x <= y)),
+                BinOp::Gt => Ok(u64::from(x > y)),
+                BinOp::Ge => Ok(u64::from(x >= y)),
+            }
+        }
+    }
+}
+
+/// A numeric conversion, or `None` when it fails.
+fn cast(from: Num, to: Num, v: u64) -> Option<u64> {
+    match (from, to) {
+        (Num::Half { .. }, _) | (_, Num::Half { .. }) => unreachable!("halves are written out in lowering"),
+        (Num::Int { bits: fb, signed: fs }, Num::Int { bits: tb, signed: ts }) => {
+            let x = if fs { sext(v, fb) as i128 } else { trunc(v, fb) as i128 };
+            let (lo, hi) = int_range(tb, ts);
+            (lo..=hi).contains(&x).then(|| trunc(x as u64, tb))
+        }
+        (Num::Int { bits, signed }, Num::Float { bits: tb }) => {
+            let x = if signed { sext(v, bits) as f64 } else { trunc(v, bits) as f64 };
+            // `u64` and `i64` convert to `f32` directly, not through `f64`.
+            Some(if tb == 32 {
+                let f = if signed { sext(v, bits) as f32 } else { trunc(v, bits) as f32 };
+                u64::from(f.to_bits())
+            } else {
+                x.to_bits()
+            })
+        }
+        (Num::Float { bits: fb }, Num::Int { bits, signed }) => {
+            let x = if fb == 32 { f64::from(f32::from_bits(v as u32)) } else { f64::from_bits(v) };
+            if x.is_nan() || x.trunc() != x {
+                return None;
+            }
+            let (lo, hi) = if signed {
+                (-(2f64.powi(bits as i32 - 1)), 2f64.powi(bits as i32 - 1))
+            } else {
+                (0.0, 2f64.powi(bits as i32))
+            };
+            if x < lo || x >= hi {
+                return None;
+            }
+            Some(if signed { trunc(x as i64 as u64, bits) } else { trunc(x as u64, bits) })
+        }
+        (Num::Float { bits: 32 }, Num::Float { .. }) => Some(f64::from(f32::from_bits(v as u32)).to_bits()),
+        (Num::Float { .. }, Num::Float { .. }) => {
+            let x = f64::from_bits(v);
+            let r = x as f32;
+            if r.is_infinite() && x.is_finite() {
+                return None;
+            }
+            Some(u64::from(r.to_bits()))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arithmetic_checks_as_compiled_code_does() {
+        let i8s = Num::Int { bits: 8, signed: true };
+        assert_eq!(binary(BinOp::Add, i8s, 127, 1), Err(TrapKind::Overflow));
+        assert_eq!(binary(BinOp::Add, i8s, 0xFF, 1), Ok(0));
+        assert_eq!(binary(BinOp::Div, i8s, 0x80, 0xFF), Err(TrapKind::Overflow));
+        assert_eq!(binary(BinOp::Rem, i8s, 0x80, 0xFF), Ok(0));
+        assert_eq!(binary(BinOp::Shl, i8s, 1, 8), Err(TrapKind::ShiftOutOfRange));
+        let u64s = Num::Int { bits: 64, signed: false };
+        assert_eq!(binary(BinOp::Sub, u64s, 0, 1), Err(TrapKind::Overflow));
+        assert_eq!(binary(BinOp::Lt, Num::Int { bits: 64, signed: true }, (-1i64) as u64, 0), Ok(1));
+        assert_eq!(cast(Num::Int { bits: 64, signed: true }, Num::Int { bits: 8, signed: false }, 256), None);
+        assert_eq!(cast(Num::Float { bits: 64 }, Num::Int { bits: 64, signed: true }, 2.5f64.to_bits()), None);
+        assert_eq!(
+            cast(Num::Float { bits: 64 }, Num::Int { bits: 64, signed: true }, (-3.0f64).to_bits()),
+            Some((-3i64) as u64)
+        );
+    }
+}

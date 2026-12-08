@@ -90,6 +90,22 @@ fn single_file() {
     assert_eq!(stdout(&run), "from a file\n");
 }
 
+/// `--timings` names each phase of the build, with its share (chapter
+/// 21.3), on the standard error, leaving the program's output alone.
+#[test]
+fn timings_name_each_phase() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("t.dovy"), "fun main() = print(\"timed\")\n").unwrap();
+    let run = dovy(tmp.path(), &["run", "--timings", "t.dovy"]);
+    assert!(run.status.success(), "{}", stderr(&run));
+    assert_eq!(stdout(&run), "timed\n");
+    let err = stderr(&run);
+    assert!(err.contains("Timings of `t`:"), "{err}");
+    for phase in ["load", "check", "lower", "codegen", "link", "total"] {
+        assert!(err.lines().any(|l| l.trim_start().starts_with(phase) && l.ends_with('%')), "{phase}: {err}");
+    }
+}
+
 #[test]
 fn errors_point_at_the_source() {
     let tmp = tempfile::tempdir().unwrap();

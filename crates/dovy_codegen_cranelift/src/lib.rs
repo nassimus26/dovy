@@ -1389,6 +1389,7 @@ impl<'c, 'b> FnGen<'c, 'b> {
             Rvalue::Un(op, num, a, site) => {
                 let a = self.operand(a);
                 match (op, num) {
+                    (_, Num::Half { .. }) => unreachable!("halves are written out in lowering"),
                     (UnOp::Neg, Num::Float { .. }) => self.b.ins().fneg(a),
                     (UnOp::Neg, Num::Int { bits, signed }) => {
                         if *signed {
@@ -1410,6 +1411,7 @@ impl<'c, 'b> FnGen<'c, 'b> {
 
     fn binary(&mut self, op: BinOp, num: Num, a: Value, b: Value, site: Site) -> Result<Value, Error> {
         Ok(match num {
+            Num::Half { .. } => unreachable!("halves are written out in lowering"),
             Num::Float { .. } => match op {
                 BinOp::Add => self.b.ins().fadd(a, b),
                 BinOp::Sub => self.b.ins().fsub(a, b),
@@ -1504,6 +1506,7 @@ impl<'c, 'b> FnGen<'c, 'b> {
         let to_ty = self.cx.cl(to.mty());
         let lossy = TrapKind::LossyConversion;
         Ok(match (from, to) {
+            (Num::Half { .. }, _) | (_, Num::Half { .. }) => unreachable!("halves are written out in lowering"),
             (Num::Int { bits: fb, signed: fs }, Num::Int { bits: tb, signed: ts }) => {
                 let wide = match (fb < 64, fs) {
                     (false, _) => v,

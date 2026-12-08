@@ -1,0 +1,98 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! What a program reaches from its entry points: functions, runtime
+//! functions and type information. The size report (chapter 23.7) says
+//! why each part is there from it, and [`crate::opt::components`] leaves
+//! out the runtime components nothing reaches.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use crate::{Callee, Const, FuncId, Operand, Program, Rvalue, Stmt, TypeInfoId};
+
+/// The reachability of the program's functions, from its entry points:
+/// for each one reached, the function that first reached it.
+pub struct Reach {
+    pub parent: HashMap<FuncId, Option<FuncId>>,
+    /// The first function to call each runtime symbol.
+    pub runtime: HashMap<&'static str, FuncId>,
+    /// The type information the reached code names: the types of the
+    /// blocks it can make.
+    pub type_infos: HashSet<TypeInfoId>,
+}
+
+pub fn reach(program: &Program) -> Reach {
+    let mut parent: HashMap<FuncId, Option<FuncId>> = HashMap::new();
+    let mut runtime = HashMap::new();
+    let mut type_infos = HashSet::new();
+    let mut queue = VecDeque::new();
+    let roots = program.entry.into_iter().chain(program.exports.iter().map(|e| e.func));
+    for r in roots {
+        if parent.insert(r, None).is_none() {
+            queue.push_back(r);
+        }
+    }
+    while let Some(f) = queue.pop_front() {
+        let mut found: Vec<FuncId> = Vec::new();
+        let mut operand = |o: &Operand, found: &mut Vec<FuncId>| {
+            if let Operand::Const(c) = o {
+                match c {
+                    Const::FuncAddr(g) => found.push(*g),
+                    Const::VTable(v) => found.extend(program.vtables[v.0 as usize].funcs.iter().copied()),
+                    Const::TypeInfo(t) => {
+                        type_infos.insert(*t);
+                        let info = &program.type_infos[t.0 as usize];
+                        found.extend([info.drop, info.trace, info.close].into_iter().flatten());
+                        for e in &info.methods {
+                            match e {
+                                crate::TableEntry::Func(g) => found.push(*g),
+                                crate::TableEntry::VTable(v) => {
+                                    found.extend(program.vtables[v.0 as usize].funcs.iter().copied())
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        };
+        for block in &program.functions[f.0 as usize].blocks {
+            for s in &block.stmts {
+                match &s.kind {
+                    Stmt::Assign(_, rv) => match rv {
+                        Rvalue::Use(o) | Rvalue::Un(_, _, o, _) | Rvalue::Cast { value: o, .. } => {
+                            operand(o, &mut found)
+                        }
+                        Rvalue::Bin(_, _, a, b, _) => {
+                            operand(a, &mut found);
+                            operand(b, &mut found);
+                        }
+                    },
+                    Stmt::Copy { .. } => {}
+                    Stmt::Call { callee, args, .. } => {
+                        match callee {
+                            Callee::Func(g) => found.push(*g),
+                            Callee::Runtime(r) => {
+                                runtime.entry(r.symbol()).or_insert(f);
+                            }
+                            _ => {}
+                        }
+                        for a in args {
+                            operand(a, &mut found);
+                        }
+                    }
+                }
+            }
+            if let crate::Terminator::Branch { cond, .. } = &block.term {
+                operand(cond, &mut found);
+            }
+        }
+        for g in found {
+            if let std::collections::hash_map::Entry::Vacant(e) = parent.entry(g) {
+                e.insert(Some(f));
+                queue.push_back(g);
+            }
+        }
+    }
+    Reach { parent, runtime, type_infos }
+}

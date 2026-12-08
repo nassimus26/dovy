@@ -1,0 +1,16 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Half-precision literals must fit, and conversions between float types
+// are written out (25.9).
+
+const BIG: f16 = 70000.0
+const HUGE: bf16 = 1.0e39
+
+fun main() {
+    let a: f16 = 1.5
+    let b: f32 = a
+    let c: bf16 = a
+    let d: f16 = 65504.0
+    print(b + c + d)
+}
