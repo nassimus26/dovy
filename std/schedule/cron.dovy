@@ -1,0 +1,244 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Cron expressions (chapter 24.7): the five fields of Unix cron, minute,
+// hour, day of the month, month and day of the week, each `*`, a number,
+// a range `a-b`, a step `*/n`, `a-b/n` or `a/n`, or a list of these
+// separated by commas. Months and days may be named (`JAN`, `MON`), Sunday
+// is 0 or 7, and `@yearly`, `@monthly`, `@weekly`, `@daily` and `@hourly`
+// stand for their usual expressions. When both the day of the month and
+// the day of the week are restricted, a day matching either one matches,
+// as in Vixie cron.
+
+import time.{Date, Time, DateTime, TimeZone, Instant, Ambiguous}
+
+// Why a cron expression was refused.
+pub value CronError(pub expression: String, pub reason: String) : Error {
+    pub get message: String = "bad cron expression `$expression`: $reason"
+
+    pub fun show(): String = message
+}
+
+// A parsed cron expression: the allowed values of each field as bits.
+pub value Cron(
+    pub expression: String,
+    internal minutes: u64,
+    internal hours: u64,
+    internal days: u64,
+    internal months: u64,
+    internal weekdays: u64,
+    internal anyDay: Bool,
+    internal anyWeekday: Bool,
+) {
+    // The expression, or why it is not one.
+    pub static fun parse(expression: String): Result<Cron, CronError> {
+        let text = match expression.trim() {
+            "@yearly" | "@annually" -> "0 0 1 1 *"
+            "@monthly" -> "0 0 1 * *"
+            "@weekly" -> "0 0 * * 0"
+            "@daily" | "@midnight" -> "0 0 * * *"
+            "@hourly" -> "0 * * * *"
+            other -> other
+        }
+        let fields = text.split(" ").filter { not it.isEmpty }
+        if fields.count != 5 {
+            return Err(CronError(expression, "it needs five fields, minute hour day month weekday, not ${fields.count}"))
+        }
+        let minutes = field(expression, fields[0], 0, 59, "minute", false)?
+        let hours = field(expression, fields[1], 0, 23, "hour", false)?
+        let days = field(expression, fields[2], 1, 31, "day", false)?
+        let months = field(expression, fields[3], 1, 12, "month", false)?
+        var weekdays = field(expression, fields[4], 0, 7, "weekday", true)?
+        // Sunday is both 0 and 7.
+        if weekdays & (u64(1) << u64(7)) != u64(0) {
+            weekdays = weekdays | u64(1)
+        }
+        return Ok(Cron(
+            expression,
+            minutes,
+            hours,
+            days,
+            months,
+            weekdays,
+            fields[2] == "*" or fields[2] == "?",
+            fields[4] == "*" or fields[4] == "?",
+        ))
+    }
+
+    // Whether the minute of `at` matches.
+    pub fun matches(at: DateTime): Bool =
+        has(minutes, at.time.minute) and has(hours, at.time.hour) and has(months, at.date.month) and dayMatches(at.date)
+
+    // The first minute after `after` that matches, or null when none does
+    // in the next eight years (as for the 30th of February).
+    pub fun next(after: DateTime): DateTime? {
+        var date = after.date
+        var hour = after.time.hour
+        var minute = after.time.minute + 1
+        if minute == 60 {
+            minute = 0
+            hour += 1
+        }
+        if hour == 24 {
+            hour = 0
+            date = date.plusDays(1)
+        }
+        let last = after.date.year + 8
+        while date.year <= last {
+            if not has(months, date.month) {
+                date = firstOfNextMonth(date)
+                hour = 0
+                minute = 0
+                continue
+            }
+            if not dayMatches(date) {
+                date = date.plusDays(1)
+                hour = 0
+                minute = 0
+                continue
+            }
+            let h = nextIn(hours, hour, 23)
+            if h == null {
+                date = date.plusDays(1)
+                hour = 0
+                minute = 0
+                continue
+            }
+            let hv = h
+            if hv != hour {
+                hour = hv
+                minute = 0
+            }
+            let m = nextIn(minutes, minute, 59)
+            if m == null {
+                hour += 1
+                minute = 0
+                if hour == 24 {
+                    date = date.plusDays(1)
+                    hour = 0
+                }
+                continue
+            }
+            return DateTime(date, Time(hour, m))
+        }
+        return null
+    }
+
+    // The first instant after `after` whose local time in `zone` matches.
+    // A local time skipped by a change of offset is moved forward by the
+    // length of the gap, as `TimeZone.resolve` does; one that happens
+    // twice runs the first time.
+    pub fun nextInstant(after: Instant, zone: TimeZone): Instant? {
+        var local = after.inZone(zone).dateTime
+        // Enough to step over an hour repeated when clocks go back.
+        for _ in 0..<200 {
+            let candidate = next(local) ?? return null
+            let at = zone.resolve(candidate, Ambiguous.Earlier)
+            if at > after {
+                return at
+            }
+            local = candidate
+        }
+        return null
+    }
+
+    pub fun show(): String = expression
+
+    fun dayMatches(date: Date): Bool {
+        let weekday = (__tag(date.dayOfWeek) + 1) % 7
+        let byDay = has(days, date.day)
+        let byWeekday = has(weekdays, weekday)
+        if anyDay and anyWeekday {
+            return true
+        }
+        if anyDay {
+            return byWeekday
+        }
+        if anyWeekday {
+            return byDay
+        }
+        return byDay or byWeekday
+    }
+}
+
+// The values of one field as bits, from `low` to `high`.
+fun field(expression: String, text: String, low: Int, high: Int, what: String, weekday: Bool): Result<u64, CronError> {
+    var bits = u64(0)
+    for part in text.split(",") {
+        var step = 1
+        var range = part
+        let slash = part.__find("/", 0)
+        if slash >= 0 {
+            let s = slash
+            let stepText = part.__slice(s + 1, part.byteCount)
+            step = stepText.toInt() ?? return Err(CronError(expression, "`$stepText` is not a step in the $what field"))
+            if step < 1 {
+                return Err(CronError(expression, "a step must be at least 1 in the $what field"))
+            }
+            range = part.__slice(0, s)
+        }
+        var from = low
+        var to = high
+        if range == "*" or range == "?" {
+            from = low
+            to = high
+        } else {
+            let d = range.__find("-", 0)
+            if d > 0 {
+                from = value(expression, range.__slice(0, d), what, weekday)?
+                to = value(expression, range.__slice(d + 1, range.byteCount), what, weekday)?
+            } else {
+                from = value(expression, range, what, weekday)?
+                to = if slash >= 0 { high } else { from }
+            }
+        }
+        if from < low or to > high or from > to {
+            return Err(CronError(expression, "`$part` is outside $low-$high in the $what field"))
+        }
+        var v = from
+        while v <= to {
+            bits = bits | (u64(1) << u64(v))
+            v += step
+        }
+    }
+    return Ok(bits)
+}
+
+// A number, or a month or day name.
+fun value(expression: String, text: String, what: String, weekday: Bool): Result<Int, CronError> {
+    let n = text.toInt()
+    if n != null {
+        return Ok(n)
+    }
+    let names = if weekday {
+        ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"]
+    } else {
+        ["", "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+    }
+    let upper = text.upper()
+    if what == "weekday" or what == "month" {
+        for i in 0..<names.count {
+            if names[i] == upper and not upper.isEmpty {
+                return Ok(i)
+            }
+        }
+    }
+    return Err(CronError(expression, "`$text` is not a value of the $what field"))
+}
+
+fun has(bits: u64, v: Int): Bool = bits & (u64(1) << u64(v)) != u64(0)
+
+// The first value from `from` to `high` whose bit is set.
+fun nextIn(bits: u64, from: Int, high: Int): Int? {
+    var v = from
+    while v <= high {
+        if has(bits, v) {
+            return v
+        }
+        v += 1
+    }
+    return null
+}
+
+fun firstOfNextMonth(date: Date): Date =
+    if date.month == 12 { Date(date.year + 1, 1, 1) } else { Date(date.year, date.month + 1, 1) }

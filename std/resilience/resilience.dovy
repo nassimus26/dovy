@@ -1,0 +1,341 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `resilience` package (chapter 24.7): retrying with back-off, time
+// limits, circuit breakers, rate limiters and bulkheads, as functions and
+// objects to use inside a body. Each object is safe to share between
+// fibers: its state is a `shared class` touched only briefly, and the
+// guarded call itself always runs outside any lock.
+
+// Why a guarded call did not run, or did not finish.
+pub enum ResilienceErrorKind { TimedOut, CircuitOpen, RateLimited, BulkheadFull }
+
+// The error of a call stopped by one of this package's guards. Each kind
+// is transient: the same call may succeed later.
+pub value ResilienceError(pub kind: ResilienceErrorKind, pub detail: String = "") : Error {
+    pub get message: String {
+        let what = match kind {
+            ResilienceErrorKind.TimedOut -> "timed out"
+            ResilienceErrorKind.CircuitOpen -> "circuit open"
+            ResilienceErrorKind.RateLimited -> "rate limited"
+            ResilienceErrorKind.BulkheadFull -> "bulkhead full"
+        }
+        return if detail.isEmpty { what } else { "$what: $detail" }
+    }
+
+    override get isTransient: Bool = true
+
+    pub fun show(): String = message
+}
+
+// The wait before retry number `attempt` (from 1): `delay` multiplied by
+// `backoff` once per earlier retry, never more than `maxDelay`.
+pub fun backoffDelay(attempt: Int, delay: Duration, backoff: f64, maxDelay: Duration): Duration {
+    var nanos = f64(delay.nanos)
+    let limit = f64(maxDelay.nanos)
+    var i = 1
+    while i < attempt and nanos < limit {
+        nanos *= backoff
+        i += 1
+    }
+    if nanos >= limit {
+        return maxDelay
+    }
+    return Duration(Int(nanos))
+}
+
+// Runs `body` until it succeeds, at most `times` times in all. Only an
+// error that reports `isTransient` (or that `retryOn` accepts, when given)
+// is retried; any other is returned at once, as is the last one. Before
+// retry n it waits `delay * backoff^(n-1)`, capped at `maxDelay`.
+//
+// A retry repeats the call, so `body` must be idempotent: a time-out does
+// not mean the first attempt did nothing. Calls that change state
+// elsewhere pass an idempotency key.
+pub fun retry<T, E: Error>(
+    times: Int = 3,
+    delay: Duration = 200ms,
+    backoff: f64 = 2.0,
+    maxDelay: Duration = 30s,
+    retryOn: ((E) -> Bool)? = null,
+    body: () -> Result<T, E>,
+): Result<T, E> {
+    require(times >= 1, "retry needs at least one attempt, not $times")
+    var attempt = 1
+    while true {
+        let result = body()
+        let error = match result {
+            Ok(_) -> return result
+            Err(e) -> e
+        }
+        let wanted = retryOn ?? { e -> e.isTransient }
+        if attempt >= times or not wanted(error) {
+            return result
+        }
+        sleep(backoffDelay(attempt, delay, backoff, maxDelay))
+        attempt += 1
+    }
+}
+
+// Runs `body`, cancelling it once `limit` has passed; then the result is
+// `Err(TimedOut)`. The prelude's `timeout` gives null instead.
+pub fun withTimeout<T>(limit: Duration, body: () -> Result<T>): Result<T> {
+    let result = timeout(limit) { body() }
+    return result ?? Err(ResilienceError(ResilienceErrorKind.TimedOut, "after $limit"))
+}
+
+// The state of a circuit breaker.
+pub enum CircuitState { Closed, Open, HalfOpen }
+
+// The counts behind a `CircuitBreaker`, under its lock.
+shared class BreakerState(threshold: Int, resetNanos: Int) {
+    var state = CircuitState.Closed
+    var consecutive = 0
+    var openedAt = 0
+    // Whether the one trial call of the half-open state is running.
+    var trial = false
+    var rejected = 0
+
+    // The state, moving from open to half-open once `reset` has passed.
+    fun current(now: Int): CircuitState {
+        if state == CircuitState.Open and now - openedAt >= resetNanos {
+            state = CircuitState.HalfOpen
+            trial = false
+        }
+        return state
+    }
+
+    internal fun look(): CircuitState = current(__monotonicNanos())
+
+    // Whether a call may go ahead now; a half-open breaker lets one
+    // trial call through at a time.
+    internal fun admit(): Bool {
+        match current(__monotonicNanos()) {
+            CircuitState.Closed -> return true
+            CircuitState.HalfOpen -> {
+                if not trial {
+                    trial = true
+                    return true
+                }
+            }
+            CircuitState.Open -> {}
+        }
+        rejected += 1
+        return false
+    }
+
+    internal fun succeeded() {
+        consecutive = 0
+        trial = false
+        state = CircuitState.Closed
+    }
+
+    internal fun failed() {
+        consecutive += 1
+        trial = false
+        if state == CircuitState.HalfOpen or consecutive >= threshold {
+            state = CircuitState.Open
+            openedAt = __monotonicNanos()
+        }
+    }
+
+    internal fun rejections(): Int = rejected
+
+    internal fun force(to: CircuitState) {
+        state = to
+        consecutive = 0
+        trial = false
+        openedAt = __monotonicNanos()
+    }
+}
+
+// A call admitted by a breaker: if it ends by a failure or cancellation
+// rather than a result, it counts as an error.
+class BreakerCall(state: BreakerState) : Closeable {
+    var settled = false
+
+    internal fun settle(ok: Bool) {
+        settled = true
+        if ok {
+            state.succeeded()
+        } else {
+            state.failed()
+        }
+    }
+
+    pub fun close() {
+        if not settled {
+            state.failed()
+        }
+    }
+}
+
+// After `failures` consecutive errors, a circuit breaker opens: calls
+// return `Err(CircuitOpen)` without running until `reset` has passed.
+// Then it is half-open: one trial call runs, and its success closes the
+// breaker while its error opens it again for another `reset`.
+pub shared class CircuitBreaker(pub failures: Int = 5, pub reset: Duration = 30s) {
+    let counts = BreakerState(failures, reset.nanos)
+
+    // Runs `body` unless the breaker is open.
+    pub fun call<T>(body: () -> Result<T>): Result<T> {
+        if not counts.admit() {
+            return Err(ResilienceError(ResilienceErrorKind.CircuitOpen, "after $failures failures"))
+        }
+        use admitted = BreakerCall(counts)
+        let result = body()
+        admitted.settle(match result {
+            Ok(_) -> true
+            Err(_) -> false
+        })
+        return result
+    }
+
+    pub get state: CircuitState = counts.look()
+
+    // How many calls it has refused.
+    pub get rejected: Int = counts.rejections()
+
+    // Opens the breaker by hand, as after `failures` errors.
+    pub fun trip() {
+        counts.force(CircuitState.Open)
+    }
+
+    // Closes the breaker by hand and forgets the errors so far.
+    pub fun closeCircuit() {
+        counts.force(CircuitState.Closed)
+    }
+}
+
+// A token bucket holding up to `permits` tokens and refilled at `permits`
+// per `per`. Tokens are counted in units of 1/`permits` nanosecond so
+// that the refill is exact.
+shared class Bucket(permits: Int, perNanos: Int) {
+    var scaled = permits * perNanos
+    var last = __monotonicNanos()
+
+    fun refill() {
+        let now = __monotonicNanos()
+        let elapsed = now - last
+        last = now
+        let room = permits * perNanos - scaled
+        if room <= 0 {
+            return
+        }
+        // Past one period the bucket is full anyway; this also keeps the
+        // product from overflowing.
+        if elapsed >= perNanos {
+            scaled = permits * perNanos
+        } else {
+            scaled += if elapsed * permits > room { room } else { elapsed * permits }
+        }
+    }
+
+    // Takes a token if there is one; else how long until there is, in
+    // nanoseconds.
+    internal fun take(): Int {
+        refill()
+        if scaled >= perNanos {
+            scaled -= perNanos
+            return 0
+        }
+        return (perNanos - scaled + permits - 1) / permits
+    }
+
+    internal fun tokens(): Int {
+        refill()
+        return scaled / perNanos
+    }
+}
+
+// Lets at most `permits` calls through per `per`, in bursts of up to
+// `permits`, refilling smoothly. `call` returns `Err(RateLimited)` past the
+// limit, or waits for a permit when `wait` is set.
+pub shared class RateLimiter(pub permits: Int, pub per: Duration = 1s, pub wait: Bool = false) {
+    let bucket = Bucket(permits, per.nanos)
+
+    // Takes a permit if one is free now.
+    pub fun tryAcquire(): Bool = bucket.take() == 0
+
+    // Waits for a permit; only this fiber waits.
+    pub fun acquire() {
+        while true {
+            let left = bucket.take()
+            if left == 0 {
+                return
+            }
+            sleep(Duration(left))
+        }
+    }
+
+    // The permits free now.
+    pub get available: Int = bucket.tokens()
+
+    // Runs `body` with a permit.
+    pub fun call<T>(body: () -> Result<T>): Result<T> {
+        if wait {
+            acquire()
+        } else if not tryAcquire() {
+            return Err(ResilienceError(ResilienceErrorKind.RateLimited, "$permits per $per"))
+        }
+        return body()
+    }
+}
+
+// The places of a `Bulkhead`, under its lock.
+shared class Places(most: Int, queue: Int) {
+    var active = 0
+    var waiting = 0
+
+    internal fun enter(): Bool {
+        if active < most {
+            active += 1
+            return true
+        }
+        if waiting >= queue {
+            return false
+        }
+        waiting += 1
+        waitUntil { active < most }
+        waiting -= 1
+        active += 1
+        return true
+    }
+
+    internal fun leave() {
+        active -= 1
+    }
+
+    internal fun busy(): Int = active
+
+    internal fun queued(): Int = waiting
+}
+
+// A place taken in a bulkhead, given back when the call ends however it
+// ends.
+class Place(places: Places) : Closeable {
+    pub fun close() {
+        places.leave()
+    }
+}
+
+// Runs at most `maxConcurrent` calls at once; up to `maxWaiting` more wait
+// for a place, and a call beyond those returns `Err(BulkheadFull)` at
+// once. It keeps one slow dependency from taking every fiber.
+pub shared class Bulkhead(pub maxConcurrent: Int, pub maxWaiting: Int = 0) {
+    let places = Places(maxConcurrent, maxWaiting)
+
+    pub fun call<T>(body: () -> Result<T>): Result<T> {
+        if not places.enter() {
+            return Err(ResilienceError(ResilienceErrorKind.BulkheadFull, "$maxConcurrent running"))
+        }
+        use _place = Place(places)
+        return body()
+    }
+
+    // The calls running now.
+    pub get active: Int = places.busy()
+
+    // The calls waiting for a place.
+    pub get waiting: Int = places.queued()
+}

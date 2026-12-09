@@ -1,0 +1,131 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `resilience` package (chapter 24.7): retries of transient errors
+// with back-off, time limits, a circuit breaker opening, half-opening and
+// closing, a rate limiter refusing and waiting, and a bulkhead running
+// two calls, queueing one and refusing the next. A trailing lambda goes to
+// the last parameter after named arguments and defaults (chapter 3).
+
+import resilience
+import resilience.{ResilienceError, ResilienceErrorKind, CircuitBreaker, RateLimiter, Bulkhead}
+
+value Flaky(pub transient: Bool) : Error {
+    pub get message: String = if transient { "flaky" } else { "broken" }
+    override get isTransient: Bool = transient
+}
+
+fun kindOf(r: Result<Int>): String = match r {
+    Ok(v) -> "ok $v"
+    Err(e) -> e.message
+}
+
+fun main() {
+    // Retry: transient errors are retried, others are not.
+    var calls = 0
+    let r1: Result<Int, Flaky> = resilience.retry(times = 4, delay = 1ms) {
+        calls += 1
+        if calls < 3 { Err(Flaky(true)) } else { Ok(calls) }
+    }
+    print("$r1 after $calls calls")
+    calls = 0
+    let r2: Result<Int, Flaky> = resilience.retry(times = 4, delay = 1ms) {
+        calls += 1
+        Err(Flaky(false))
+    }
+    print("$r2 after $calls calls")
+    calls = 0
+    let r3: Result<Int, Flaky> = resilience.retry(times = 3, delay = 1ms) {
+        calls += 1
+        Err(Flaky(true))
+    }
+    print("$r3 after $calls calls")
+    calls = 0
+    let r4: Result<Int, Flaky> = resilience.retry(times = 5, delay = 1ms, retryOn = { e -> not e.isTransient }) {
+        calls += 1
+        if calls < 2 { Err(Flaky(false)) } else { Ok(7) }
+    }
+    print("$r4 after $calls calls")
+    // A trailing lambda after a positional argument, with defaults between.
+    calls = 0
+    let r5: Result<Int, Flaky> = resilience.retry(2) {
+        calls += 1
+        Err(Flaky(true))
+    }
+    print("$r5 after $calls calls")
+    print(resilience.backoffDelay(1, 200ms, 2.0, 1s))
+    print(resilience.backoffDelay(3, 200ms, 2.0, 1s))
+    print(resilience.backoffDelay(10, 200ms, 2.0, 1s))
+
+    // Time limits.
+    print(kindOf(resilience.withTimeout(20ms) {
+        sleep(10s)
+        Ok(1)
+    }))
+    print(kindOf(resilience.withTimeout(5s) { Ok(2) }))
+
+    // A circuit breaker.
+    let breaker = CircuitBreaker(failures = 3, reset = 30ms)
+    for i in 0..<3 {
+        let r: Result<Int> = breaker.call { Err(Flaky(true)) }
+    }
+    print(breaker.state)
+    print(kindOf(breaker.call { Ok(1) }))
+    print("rejected ${breaker.rejected}")
+    sleep(40ms)
+    print(breaker.state)
+    print(kindOf(breaker.call { Ok(5) }))
+    print(breaker.state)
+    breaker.trip()
+    print(kindOf(breaker.call { Ok(6) }))
+    breaker.closeCircuit()
+    print(kindOf(breaker.call { Ok(7) }))
+
+    // A rate limiter: a burst of 3 in an hour, then refused.
+    let limiter = RateLimiter(permits = 3, per = 1h)
+    var outcomes: List<String> = []
+    for i in 0..<5 {
+        outcomes.add(kindOf(limiter.call { Ok(i) }))
+    }
+    print(outcomes)
+    print(limiter.available)
+    let waiting = RateLimiter(permits = 2, per = 20ms, wait = true)
+    var got = 0
+    for i in 0..<6 {
+        let r: Result<Int> = waiting.call { Ok(i) }
+        if r.ok() != null {
+            got += 1
+        }
+    }
+    print("waited for $got")
+
+    // A bulkhead: two run, one waits, the rest are refused.
+    let bulkhead = Bulkhead(maxConcurrent = 2, maxWaiting = 1)
+    let gate = Channel<Int>(capacity = 2)
+    var tasks: List<Task<String>> = []
+    for i in 0..<2 {
+        tasks.add(async {
+            kindOf(bulkhead.call {
+                gate.receive()
+                Ok(i)
+            })
+        })
+    }
+    while bulkhead.active < 2 {
+        sleep(1ms)
+    }
+    tasks.add(async { kindOf(bulkhead.call { Ok(9) }) })
+    while bulkhead.waiting < 1 {
+        sleep(1ms)
+    }
+    print(kindOf(bulkhead.call { Ok(10) }))
+    gate.send(0)
+    gate.send(0)
+    var results: List<String> = []
+    for t in tasks {
+        results.add(await t)
+    }
+    print(results)
+    print("${bulkhead.active} ${bulkhead.waiting}")
+    print(ResilienceError(ResilienceErrorKind.TimedOut).isTransient)
+}

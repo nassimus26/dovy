@@ -589,6 +589,8 @@ fun charge(payment: Payment): Result<Receipt> = gateway.charge(payment, idempote
 
 Each annotation is also a function in the `resilience`, `cache` and `schedule` modules, for use inside a body: `retry(times = 3) { gateway.charge(p) }`.
 
+**Status:** the `resilience` package is written in Dovy under `std/resilience/`: `retry`, `withTimeout` (the function form of `@Timeout`), `CircuitBreaker`, `RateLimiter` and `Bulkhead`, each safe to share between fibers, with `ResilienceError` for the calls they stop (`run/resilience.dovy`). The `schedule` package has `Cron` and a `Scheduler` that runs `every`, `after` and `cron` jobs on fibers until they are done or stopped, skipping overlapped runs (`run/schedule.dovy`), and the `cache` package has `Cache` with a size bound and a time to live, `getOrLoad`, `getOrTry` and `memoize` (`run/cache.dovy`). The annotations themselves wait for `target.wrap` (13.6).
+
 ## 24.8 Observability
 
 | Annotation | Effect |

@@ -246,7 +246,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 24.4 Dependency injection | run/inject.dovy, errors/inject.dovy |
 | 24.5 HTTP endpoints and clients | none |
 | 24.6 Databases | none |
-| 24.7 Caching, scheduling and resilience | none |
+| 24.7 Caching, scheduling and resilience | run/cache.dovy, run/resilience.dovy, run/schedule.dovy |
 | 24.8 Observability | none |
 | 24.9 Events | none |
 | 24.10 Testing these features | none |
@@ -304,4 +304,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 29.13 Performance requirements | none |
 | 29.14 What is deliberately not done | none |
 
-65 of 297 sections named; 63 programs name no section.
+66 of 297 sections named; 63 programs name no section.
