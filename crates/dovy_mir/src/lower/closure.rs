@@ -256,6 +256,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             optimize: l.hir.has_builtin(hir::Annotated::Func(owner), "Optimize"),
             inline: crate::Inline::Default,
             hot: false,
+            fields: Default::default(),
         };
         let mut f = FnLower {
             l,

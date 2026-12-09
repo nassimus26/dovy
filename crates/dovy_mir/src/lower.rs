@@ -1236,6 +1236,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             optimize: l.hir.has_builtin(hir::Annotated::Func(id), "Optimize"),
             inline: l.inline_hint(id),
             hot: l.hir.has_builtin(hir::Annotated::Func(id), "Hot"),
+            fields: Default::default(),
         };
         let mut f = FnLower {
             l,
@@ -2097,6 +2098,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
                         let t = self.temp(MTy::Ptr);
                         self.assign(t, Rvalue::Use(ptr));
                         let Base::Local(tl) = t.base else { unreachable!() };
+                        if let Some(f) = self.l.hir.adt(adt).fields.get(index) {
+                            self.func.fields.insert(tl, !f.mutable);
+                        }
                         Some(Place { base: Base::Deref(tl), offset: OBJECT_HEADER + off, ty: mty })
                     }
                 }

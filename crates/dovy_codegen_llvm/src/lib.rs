@@ -236,6 +236,10 @@ struct Module<'p> {
     unlikely: usize,
     /// Branch weights for a fast path almost always taken.
     likely: usize,
+    /// Access tags of class fields for alias analysis: a `let` field and a
+    /// `var` field are never the same memory (MIR `Function::fields`).
+    fixed_field: usize,
+    var_field: usize,
     /// In a mixed build: which functions this part holds, and whether it is
     /// the first part, which defines the shared data.
     part: Option<(Vec<bool>, bool)>,
@@ -258,6 +262,8 @@ impl<'p> Module<'p> {
             locs: HashMap::new(),
             unlikely: 0,
             likely: 0,
+            fixed_field: 0,
+            var_field: 0,
             part: options.part.as_ref().map(|p| (p.functions.clone(), p.index == 0)),
         };
         m.no_file = m.md("!DIFile(filename: \"<generated>\", directory: \"\")".into());
@@ -273,6 +279,11 @@ impl<'p> Module<'p> {
         m.sub_ty = m.md("!DISubroutineType(types: !{})".into());
         m.unlikely = m.md("!{!\"branch_weights\", i32 1, i32 2000}".into());
         m.likely = m.md("!{!\"branch_weights\", i32 2000, i32 1}".into());
+        let root = m.md("!{!\"dovy fields\"}".into());
+        let fixed = m.md(format!("!{{!\"let field\", !{root}, i64 0}}"));
+        let var = m.md(format!("!{{!\"var field\", !{root}, i64 0}}"));
+        m.fixed_field = m.md(format!("!{{!{fixed}, !{fixed}, i64 0}}"));
+        m.var_field = m.md(format!("!{{!{var}, !{var}, i64 0}}"));
         m
     }
 
@@ -1038,7 +1049,8 @@ impl<'m, 'p> FnGen<'m, 'p> {
         let at = self.addr(p);
         let t = ty(p.ty);
         let align = Self::align(p);
-        V::new(self.ins(format!("load {t}, ptr {at}{align}")), t)
+        let tag = self.tbaa(p);
+        V::new(self.ins(format!("load {t}, ptr {at}{align}{tag}")), t)
     }
 
     fn store(&mut self, p: Place, v: V) {
@@ -1046,7 +1058,20 @@ impl<'m, 'p> FnGen<'m, 'p> {
         let v = self.coerce(v, t);
         let at = self.addr(p);
         let align = Self::align(p);
-        self.emit(format!("store {t} {}, ptr {at}{align}", v.text));
+        let tag = self.tbaa(p);
+        self.emit(format!("store {t} {}, ptr {at}{align}{tag}", v.text));
+    }
+
+    /// The alias tag of an access to a class field: `let` and `var` fields
+    /// never overlap, so a store to one does not make LLVM reload the
+    /// other. Every other access carries no tag and may alias anything.
+    fn tbaa(&self, p: Place) -> String {
+        let Base::Deref(l) = p.base else { return String::new() };
+        match self.func.fields.get(&l) {
+            Some(true) => format!(", !tbaa !{}", self.m.fixed_field),
+            Some(false) => format!(", !tbaa !{}", self.m.var_field),
+            None => String::new(),
+        }
     }
 
     /// The alignment a load or store of `p` states: none for a scalar local
