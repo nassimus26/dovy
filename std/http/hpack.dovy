@@ -1,0 +1,381 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// HPACK (RFC 7541, chapter 17.5): the header compression of HTTP/2. The
+// decoder keeps the dynamic table the peer fills and reads Huffman-coded
+// strings; the encoder writes literals that the peer does not index, so
+// it keeps no state.
+
+// The static table: entry `i + 1` is `STATIC_NAMES[i]: STATIC_VALUES[i]`.
+const STATIC_NAMES: List<String> = [
+    ":authority", ":method", ":method", ":path", ":path", ":scheme",
+    ":scheme", ":status", ":status", ":status", ":status", ":status",
+    ":status", ":status", "accept-charset", "accept-encoding", "accept-language", "accept-ranges",
+    "accept", "access-control-allow-origin", "age", "allow", "authorization", "cache-control",
+    "content-disposition", "content-encoding", "content-language", "content-length", "content-location", "content-range",
+    "content-type", "cookie", "date", "etag", "expect", "expires",
+    "from", "host", "if-match", "if-modified-since", "if-none-match", "if-range",
+    "if-unmodified-since", "last-modified", "link", "location", "max-forwards", "proxy-authenticate",
+    "proxy-authorization", "range", "referer", "refresh", "retry-after", "server",
+    "set-cookie", "strict-transport-security", "transfer-encoding", "user-agent", "vary", "via",
+    "www-authenticate",
+]
+
+const STATIC_VALUES: List<String> = [
+    "", "GET", "POST", "/", "/index.html", "http",
+    "https", "200", "204", "206", "304", "400",
+    "404", "500", "", "gzip, deflate", "", "",
+    "", "", "", "", "", "",
+    "", "", "", "", "", "",
+    "", "", "", "", "", "",
+    "", "", "", "", "", "",
+    "", "", "", "", "", "",
+    "", "", "", "", "", "",
+    "", "", "", "", "", "",
+    "",
+]
+
+// The Huffman code of each byte, and of the end of the string (256),
+// with its length in bits.
+const HUFFMAN_CODES: List<Int> = [
+    8184, 8388568, 268435426, 268435427, 268435428, 268435429, 268435430, 268435431,
+    268435432, 16777194, 1073741820, 268435433, 268435434, 1073741821, 268435435, 268435436,
+    268435437, 268435438, 268435439, 268435440, 268435441, 268435442, 1073741822, 268435443,
+    268435444, 268435445, 268435446, 268435447, 268435448, 268435449, 268435450, 268435451,
+    20, 1016, 1017, 4090, 8185, 21, 248, 2042,
+    1018, 1019, 249, 2043, 250, 22, 23, 24,
+    0, 1, 2, 25, 26, 27, 28, 29,
+    30, 31, 92, 251, 32764, 32, 4091, 1020,
+    8186, 33, 93, 94, 95, 96, 97, 98,
+    99, 100, 101, 102, 103, 104, 105, 106,
+    107, 108, 109, 110, 111, 112, 113, 114,
+    252, 115, 253, 8187, 524272, 8188, 16380, 34,
+    32765, 3, 35, 4, 36, 5, 37, 38,
+    39, 6, 116, 117, 40, 41, 42, 7,
+    43, 118, 44, 8, 9, 45, 119, 120,
+    121, 122, 123, 32766, 2044, 16381, 8189, 268435452,
+    1048550, 4194258, 1048551, 1048552, 4194259, 4194260, 4194261, 8388569,
+    4194262, 8388570, 8388571, 8388572, 8388573, 8388574, 16777195, 8388575,
+    16777196, 16777197, 4194263, 8388576, 16777198, 8388577, 8388578, 8388579,
+    8388580, 2097116, 4194264, 8388581, 4194265, 8388582, 8388583, 16777199,
+    4194266, 2097117, 1048553, 4194267, 4194268, 8388584, 8388585, 2097118,
+    8388586, 4194269, 4194270, 16777200, 2097119, 4194271, 8388587, 8388588,
+    2097120, 2097121, 4194272, 2097122, 8388589, 4194273, 8388590, 8388591,
+    1048554, 4194274, 4194275, 4194276, 8388592, 4194277, 4194278, 8388593,
+    67108832, 67108833, 1048555, 524273, 4194279, 8388594, 4194280, 33554412,
+    67108834, 67108835, 67108836, 134217694, 134217695, 67108837, 16777201, 33554413,
+    524274, 2097123, 67108838, 134217696, 134217697, 67108839, 134217698, 16777202,
+    2097124, 2097125, 67108840, 67108841, 268435453, 134217699, 134217700, 134217701,
+    1048556, 16777203, 1048557, 2097126, 4194281, 2097127, 2097128, 8388595,
+    4194282, 4194283, 33554414, 33554415, 16777204, 16777205, 67108842, 8388596,
+    67108843, 134217702, 67108844, 67108845, 134217703, 134217704, 134217705, 134217706,
+    134217707, 268435454, 134217708, 134217709, 134217710, 134217711, 134217712, 67108846,
+    1073741823,
+]
+
+const HUFFMAN_LENGTHS: List<Int> = [
+    13, 23, 28, 28, 28, 28, 28, 28, 28, 24, 30, 28, 28, 30, 28, 28, 28, 28, 28, 28, 28, 28, 30, 28,
+    28, 28, 28, 28, 28, 28, 28, 28, 6, 10, 10, 12, 13, 6, 8, 11, 10, 10, 8, 11, 8, 6, 6, 6,
+    5, 5, 5, 6, 6, 6, 6, 6, 6, 6, 7, 8, 15, 6, 12, 10, 13, 6, 7, 7, 7, 7, 7, 7,
+    7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 8, 7, 8, 13, 19, 13, 14, 6,
+    15, 5, 6, 5, 6, 5, 6, 6, 6, 5, 7, 7, 6, 6, 6, 5, 6, 7, 6, 5, 5, 6, 7, 7,
+    7, 7, 7, 15, 11, 14, 13, 28, 20, 22, 20, 20, 22, 22, 22, 23, 22, 23, 23, 23, 23, 23, 24, 23,
+    24, 24, 22, 23, 24, 23, 23, 23, 23, 21, 22, 23, 22, 23, 23, 24, 22, 21, 20, 22, 22, 23, 23, 21,
+    23, 22, 22, 24, 21, 22, 23, 23, 21, 21, 22, 21, 23, 22, 23, 23, 20, 22, 22, 22, 23, 22, 22, 23,
+    26, 26, 20, 19, 22, 23, 22, 25, 26, 26, 26, 27, 27, 26, 24, 25, 19, 21, 26, 27, 27, 26, 27, 24,
+    21, 21, 26, 26, 28, 27, 27, 27, 20, 24, 20, 21, 22, 21, 21, 23, 22, 22, 25, 25, 24, 24, 26, 23,
+    26, 27, 26, 26, 27, 27, 27, 27, 27, 28, 27, 27, 27, 27, 27, 26, 30,
+]
+
+// The decoding tree: node `n` has children `tree[2n]` (bit 0) and
+// `tree[2n + 1]` (bit 1); a child below 0 is the symbol `-child - 1`, and
+// 0 is no child.
+lazy let huffmanTree: List<Int> = buildTree()
+
+fun buildTree(): List<Int> {
+    var tree = List<Int>()
+    tree.add(0)
+    tree.add(0)
+    for symbol in 0..<257 {
+        let code = HUFFMAN_CODES[symbol]
+        let length = HUFFMAN_LENGTHS[symbol]
+        var node = 0
+        for i in 0..<length {
+            let bit = (code >> (length - 1 - i)) & 1
+            let slot = node * 2 + bit
+            if i == length - 1 {
+                tree[slot] = -symbol - 1
+            } else {
+                if tree[slot] == 0 {
+                    tree[slot] = tree.count / 2
+                    tree.add(0)
+                    tree.add(0)
+                }
+                node = tree[slot]
+            }
+        }
+    }
+    return tree
+}
+
+// Decode a Huffman-coded string; null if it is not valid (RFC 7541 5.2).
+pub fun huffmanDecode(data: Bytes): Bytes? {
+    let tree = huffmanTree
+    var out = List<u8>()
+    var node = 0
+    // Bits since the last symbol, all of them ones so far.
+    var pad = 0
+    var ones = true
+    for i in 0..<data.count {
+        let byte = Int(data[i])
+        for k in 0..<8 {
+            let bit = (byte >> (7 - k)) & 1
+            let next = tree[node * 2 + bit]
+            if next < 0 {
+                let symbol = -next - 1
+                if symbol == 256 {
+                    return null
+                }
+                out.add(u8(symbol))
+                node = 0
+                pad = 0
+                ones = true
+            } else if next == 0 {
+                return null
+            } else {
+                node = next
+                pad += 1
+                ones = ones and bit == 1
+            }
+        }
+    }
+    // What is left must be a prefix of the end-of-string code: fewer than
+    // eight ones.
+    if pad > 7 or not ones {
+        return null
+    }
+    return Bytes(out)
+}
+
+// Huffman-code `data`.
+pub fun huffmanEncode(data: Bytes): Bytes {
+    var out = List<u8>()
+    var acc = 0
+    var bits = 0
+    for i in 0..<data.count {
+        let s = Int(data[i])
+        acc = (acc << HUFFMAN_LENGTHS[s]) | HUFFMAN_CODES[s]
+        bits += HUFFMAN_LENGTHS[s]
+        while bits >= 8 {
+            bits -= 8
+            out.add(u8((acc >> bits) & 255))
+        }
+        acc = acc & ((1 << bits) - 1)
+    }
+    if bits > 0 {
+        out.add(u8(((acc << (8 - bits)) | ((1 << (8 - bits)) - 1)) & 255))
+    }
+    return Bytes(out)
+}
+
+// A failure to decode a header block: a connection error of HTTP/2.
+pub value HpackError(pub message: String)
+
+// Reads header blocks, keeping the dynamic table between them. It belongs
+// to the connection that reads them.
+pub class HpackDecoder(pub var maxSize: Int = 4096) {
+    // Newest first.
+    var table = List<Header>()
+    var size = 0
+    // The most the peer may set the table to.
+    pub var limit: Int = 4096
+
+    // The headers of one block.
+    pub fun decode(block: Bytes): Result<List<Header>, HpackError> {
+        var out = List<Header>()
+        var at = 0
+        var started = false
+        while at < block.count {
+            let b = Int(block[at])
+            if b & 0x80 != 0 {
+                let (index, next) = integer(block, at, 7)?
+                at = next
+                out.add(entry(index)?)
+            } else if b & 0x40 != 0 {
+                let (index, next) = integer(block, at, 6)?
+                let (h, after) = literal(block, next, index)?
+                at = after
+                insert(h)
+                out.add(h)
+            } else if b & 0x20 != 0 {
+                if started {
+                    return Err(HpackError("a table size update after a header"))
+                }
+                let (n, next) = integer(block, at, 5)?
+                if n > limit {
+                    return Err(HpackError("a table size of $n, above $limit"))
+                }
+                at = next
+                maxSize = n
+                evict()
+                continue
+            } else {
+                let (index, next) = integer(block, at, 4)?
+                let (h, after) = literal(block, next, index)?
+                at = after
+                out.add(h)
+            }
+            started = true
+        }
+        return Ok(out)
+    }
+
+    internal fun entry(index: Int): Result<Header, HpackError> {
+        if index >= 1 and index <= 61 {
+            return Ok(Header(STATIC_NAMES[index - 1], STATIC_VALUES[index - 1]))
+        }
+        let d = index - 62
+        if d >= 0 and d < table.count {
+            return Ok(table[d])
+        }
+        return Err(HpackError("the index $index"))
+    }
+
+    internal fun literal(block: Bytes, at: Int, index: Int): Result<(Header, Int), HpackError> {
+        var pos = at
+        var name = ""
+        if index == 0 {
+            let (n, next) = text(block, pos)?
+            name = n
+            pos = next
+        } else {
+            name = (entry(index)?).name
+        }
+        let (value, after) = text(block, pos)?
+        return Ok((Header(name, value), after))
+    }
+
+    internal fun text(block: Bytes, at: Int): Result<(String, Int), HpackError> {
+        if at >= block.count {
+            return Err(HpackError("a block that ends before a string"))
+        }
+        let huffman = Int(block[at]) & 0x80 != 0
+        let (n, start) = integer(block, at, 7)?
+        if start + n > block.count {
+            return Err(HpackError("a string past the end of the block"))
+        }
+        let raw = block.slice(start, start + n)
+        let bytes = if huffman { huffmanDecode(raw) ?? return Err(HpackError("a string that is not valid Huffman code")) } else { raw }
+        let s = bytes.decodeUtf8() ?? return Err(HpackError("a header that is not UTF-8"))
+        return Ok((s, start + n))
+    }
+
+    internal fun insert(h: Header) {
+        let cost = h.name.byteCount + h.value.byteCount + 32
+        if cost > maxSize {
+            table.clear()
+            size = 0
+            return
+        }
+        table.insert(0, h)
+        size += cost
+        evict()
+    }
+
+    internal fun evict() {
+        while size > maxSize and table.count > 0 {
+            let last = table.removeLast()
+            if last != null {
+                size -= last.name.byteCount + last.value.byteCount + 32
+            }
+        }
+    }
+}
+
+// An integer with an `n`-bit prefix at `at`, and where it ends.
+pub fun integer(block: Bytes, at: Int, n: Int): Result<(Int, Int), HpackError> {
+    if at >= block.count {
+        return Err(HpackError("a block that ends inside an integer"))
+    }
+    let mask = (1 << n) - 1
+    var v = Int(block[at]) & mask
+    var pos = at + 1
+    if v < mask {
+        return Ok((v, pos))
+    }
+    var shift = 0
+    while true {
+        if pos >= block.count or shift > 28 {
+            return Err(HpackError("an integer that does not end"))
+        }
+        let b = Int(block[pos])
+        pos += 1
+        v += (b & 127) << shift
+        shift += 7
+        if b & 128 == 0 {
+            break
+        }
+    }
+    return Ok((v, pos))
+}
+
+// Write `v` with an `n`-bit prefix whose other bits are `high`.
+pub fun putInteger(out: ByteBuffer, v: Int, n: Int, high: Int) {
+    let mask = (1 << n) - 1
+    if v < mask {
+        out.add(u8(high | v))
+        return
+    }
+    out.add(u8(high | mask))
+    var rest = v - mask
+    while rest >= 128 {
+        out.add(u8((rest & 127) | 128))
+        rest = rest >> 7
+    }
+    out.add(u8(rest))
+}
+
+// A string, Huffman-coded when that is shorter.
+fun putText(out: ByteBuffer, s: String) {
+    let raw = s.bytes()
+    let coded = huffmanEncode(raw)
+    if coded.count < raw.count {
+        putInteger(out, coded.count, 7, 0x80)
+        out.addBytes(coded)
+    } else {
+        putInteger(out, raw.count, 7, 0)
+        out.addBytes(raw)
+    }
+}
+
+// A header block: names in lower case, each header indexed when the
+// static table has it whole, else a literal the peer does not index.
+pub fun encodeHeaders(headers: List<Header>): Bytes {
+    var out = ByteBuffer()
+    for h in headers {
+        let name = h.name.lower()
+        var nameIndex = 0
+        var whole = 0
+        for i in 0..<61 {
+            if STATIC_NAMES[i] == name {
+                if nameIndex == 0 {
+                    nameIndex = i + 1
+                }
+                if STATIC_VALUES[i] == h.value {
+                    whole = i + 1
+                    break
+                }
+            }
+        }
+        if whole > 0 {
+            putInteger(out, whole, 7, 0x80)
+        } else {
+            putInteger(out, nameIndex, 4, 0)
+            if nameIndex == 0 {
+                putText(out, name)
+            }
+            putText(out, h.value)
+        }
+    }
+    return out.toBytes()
+}

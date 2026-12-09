@@ -33,6 +33,8 @@ const FILES: &[(&str, &str, &str)] = &[
     ("config", "config/config.dovy", include_str!("../../../std/config/config.dovy")),
     ("csv", "csv/csv.dovy", include_str!("../../../std/csv/csv.dovy")),
     ("fs", "fs/fs.dovy", include_str!("../../../std/fs/fs.dovy")),
+    ("http", "http/h2.dovy", include_str!("../../../std/http/h2.dovy")),
+    ("http", "http/hpack.dovy", include_str!("../../../std/http/hpack.dovy")),
     ("http", "http/message.dovy", include_str!("../../../std/http/message.dovy")),
     ("http", "http/server.dovy", include_str!("../../../std/http/server.dovy")),
     ("http", "http/websocket.dovy", include_str!("../../../std/http/websocket.dovy")),
