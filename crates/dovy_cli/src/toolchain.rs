@@ -204,9 +204,27 @@ impl Toolchain {
             flags.push("-static".into());
             if self.has_builtins() {
                 flags.push("-rtlib=compiler-rt".into());
+            } else if let Some(dir) = self.host_libgcc_dir() {
+                // Without LLVM's builtins clang asks for GCC's support
+                // library, `libgcc` and `libgcc_eh`, which the musl sysroot
+                // does not have: the host GCC's static ones serve, as they
+                // do for `musl-gcc`.
+                flags.push(format!("-L{}", dir.display()));
             }
         }
         flags
+    }
+
+    /// The directory of the host GCC's static support libraries, when the
+    /// target has the host's architecture and GCC has `libgcc_eh.a`.
+    fn host_libgcc_dir(&self) -> Option<PathBuf> {
+        let arch = self.triple.split('-').next()?;
+        if !cfg!(target_os = "linux") || arch != std::env::consts::ARCH {
+            return None;
+        }
+        let out = Command::new("gcc").arg("-print-libgcc-file-name").output().ok()?;
+        let dir = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()).parent()?.to_path_buf();
+        dir.join("libgcc_eh.a").is_file().then_some(dir)
     }
 
     /// Whether clang has LLVM's builtins library for the target.
