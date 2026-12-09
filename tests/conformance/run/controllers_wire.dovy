@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A controller served straight from `wire` (chapter 24.5): a controller is
+// a shared component, so `wire<TodoApi>()` builds it with what it needs,
+// and `serve` takes it as it takes a router.
+
+import http
+import http.{Server, HttpError}
+import web
+
+@Component
+shared class Greeter() {
+    pub fun greet(name: String): String = "hello $name"
+}
+
+@Controller("/api")
+shared class TodoApi(greeter: Greeter) {
+    @Get("/hello/{name}")
+    fun hello(name: String): String = greeter.greet(name)
+
+    @Get("/count")
+    fun count(@Query upTo: Int = 3): List<Int> {
+        var out: List<Int> = []
+        for i in 1..<upTo + 1 {
+            out.add(i)
+        }
+        return out
+    }
+}
+
+fun main(): Result<Unit, HttpError> {
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
+    let base = "http://127.0.0.1:${server.port}"
+    let serving = async { server.serve(wire<TodoApi>(), connections = 3) }
+    let a = http.get("$base/api/hello/ada")?
+    print("${a.status} ${a.bodyText()?}")
+    let b = http.get("$base/api/count?upTo=4")?
+    print("${b.status} ${b.bodyText()?}")
+    let c = http.get("$base/api/nothing")?
+    print("${c.status}")
+    (await serving)?
+    return Ok(())
+}

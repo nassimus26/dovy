@@ -30,6 +30,8 @@ mod inject;
 mod packages;
 mod reflect;
 mod repo;
+mod tx;
+pub mod schema;
 pub mod testing;
 pub mod ty;
 pub mod uses;
@@ -1514,6 +1516,11 @@ pub enum Stmt {
 /// Declarations every package sees, such as the `Error` trait. The
 /// package checker adds it after the package's own files.
 pub const PRELUDE: &str = concat!(include_str!("prelude.dovy"), "\n", include_str!("unicode.dovy"));
+
+/// Every `@Repository` of `files`, with each method and the SQL it runs.
+pub fn repository_queries(files: &[Parse]) -> Vec<(String, Vec<(String, Vec<String>)>)> {
+    repo::queries(files)
+}
 
 /// Check a package. Its files are followed by the prelude, which has the
 /// index `files.len()` in spans.

@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What relations refuse at compile time (chapter 24.6): @Load paths that
+// name no relation, a relation of the wrong type or by a missing key, and
+// a relation read from a parameter not marked @Loaded.
+
+import sql
+import sql.{Crud, Rel}
+
+@Table("authors")
+value Author(@Id id: Int, name: String, @HasMany(by = "authorId") books: Rel<List<Book>> = Rel())
+
+@Table("books")
+value Book(@Id id: Int, authorId: Int, title: String)
+
+@Repository
+trait AuthorRepo : Crud<Author, Int> {
+    @Load("books.pages")
+    fun findByName(name: String): Result<List<Author>>
+
+    @Load("reviews")
+    fun findById(id: Int): Result<Author?>
+}
+
+@Table("shelves")
+value Shelf(@Id id: Int, @HasMany(by = "shelfId") books: Rel<Book> = Rel())
+
+@Repository
+trait ShelfRepo : Crud<Shelf, Int> {
+}
+
+@Table("stores")
+value Store(@Id id: Int, @HasMany(by = "storeId") books: Rel<List<Book>> = Rel())
+
+@Repository
+trait StoreRepo : Crud<Store, Int> {
+}
+
+fun count(a: Author): Int = a.books.value.count
+
+fun main() {
+}

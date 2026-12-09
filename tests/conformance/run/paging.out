@@ -1,0 +1,17 @@
+[1, 2, 3] of 7, 3 pages, more: true
+[7] more: false
+[4:40, 3:30, 7:25, 2:20]
+[item7, item6, item5, item4, item3, item2, item1]
+Err(`Product` has no field `colour` to sort by)
+slice 0: [1, 2]
+slice 1: [4, 5]
+slice 2: [7]
+[20, 25] of 4
+[4, 3, 7, 2, 6, 1, 5]
+stream 4 40
+stream 7 25
+stream 2 20
+stream 1 10
+stream 5 5
+[item1, item2, item3, item4, item5, item6, item7]
+4

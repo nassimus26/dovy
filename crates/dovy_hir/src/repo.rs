@@ -21,11 +21,62 @@ struct Field {
     ty: String,
     id: bool,
     generated: bool,
+    version: bool,
+}
+
+/// A relation of a row type: `@HasMany`, `@HasOne` or `@BelongsTo`.
+#[derive(Clone)]
+struct Relation {
+    field: String,
+    kind: &'static str,
+    by: String,
+    /// The type the relation holds, as written: `Rel<List<Order>>`.
+    ty: String,
+}
+
+impl Relation {
+    /// The related row type: `Order` for `Rel<List<Order>>`.
+    fn target(&self) -> String {
+        let t = self.ty.trim();
+        let t = t.strip_prefix("Rel<").and_then(|t| t.strip_suffix('>')).unwrap_or(t).trim();
+        let t = t.strip_prefix("List<").and_then(|t| t.strip_suffix('>')).unwrap_or(t);
+        t.trim_end_matches('?').trim().to_string()
+    }
 }
 
 struct RowType {
     table: Option<String>,
+    /// The columns: every field but the relations.
     fields: Vec<Field>,
+    rels: Vec<Relation>,
+    /// Every field's name, in order, for the constructor.
+    order: Vec<String>,
+}
+
+impl RowType {
+    fn id(&self) -> Option<&Field> {
+        self.fields.iter().find(|f| f.id)
+    }
+}
+
+/// The string given to an annotation for `name`, or its first string when
+/// `name` is not written.
+fn arg_named(a: &SyntaxNode, name: &str) -> Option<String> {
+    let list = a.children().find(|n| n.kind() == ARG_LIST)?;
+    for arg in list.children().filter(|n| n.kind() == ARG) {
+        let named = arg.children().find(|n| n.kind() == NAME).map(|n| n.text().to_string());
+        if named.as_deref() == Some(name) || named.is_none() {
+            if let Some(lit) = arg.descendants().find(|n| n.kind() == STRING_LIT) {
+                return Some(lit.text().to_string().trim_matches('"').to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Every string given to an annotation, in order.
+fn arg_strings(a: &SyntaxNode) -> Vec<String> {
+    a.descendants().filter(|n| n.kind() == STRING_LIT).map(|l| l.text().to_string().trim_matches('"').to_string()).collect()
 }
 
 fn name_of(node: &SyntaxNode) -> Option<String> {
@@ -42,16 +93,26 @@ fn row_type(files: &[Parse], name: &str) -> Option<RowType> {
             }
             let table = annotation_named(&decl, "Table").and_then(|a| annotation_string(&a));
             let mut fields = Vec::new();
+            let mut rels = Vec::new();
+            let mut order = Vec::new();
             let header = decl.children().find(|n| n.kind() == HEADER);
             for f in header.iter().flat_map(|h| h.children()).filter(|n| matches!(n.kind(), FIELD | PARAM)) {
                 let Some(fname) = name_of(&f) else { continue };
+                order.push(fname.clone());
                 let ty = f.children().find(is_type).map(|t| t.text().to_string()).unwrap_or_default();
+                let rel = ["HasMany", "HasOne", "BelongsTo"].into_iter().find_map(|k| annotation_named(&f, k).map(|a| (k, a)));
+                if let Some((kind, a)) = rel {
+                    let by = arg_named(&a, "by").unwrap_or_default();
+                    rels.push(Relation { field: fname, kind, by, ty });
+                    continue;
+                }
                 let id = annotation_named(&f, "Id");
                 let generated =
                     id.as_ref().is_some_and(|a| a.text().to_string().replace(' ', "").contains("generated=true"));
-                fields.push(Field { name: fname, ty, id: id.is_some(), generated });
+                let version = annotation_named(&f, "Version").is_some();
+                fields.push(Field { name: fname, ty, id: id.is_some(), generated, version });
             }
-            return Some(RowType { table, fields });
+            return Some(RowType { table, fields, rels, order });
         }
     }
     None
@@ -126,6 +187,9 @@ fn result_ok(text: &str) -> Option<String> {
 /// What a method's result asks for.
 enum Shape {
     List(String),
+    Slice(String),
+    PageOf(String),
+    Stream(String),
     Optional(String),
     One(String),
     Int,
@@ -137,6 +201,12 @@ fn shape(ok: &str) -> Shape {
     let ok = ok.trim();
     if let Some(e) = ok.strip_prefix("List<").and_then(|s| s.strip_suffix('>')) {
         return Shape::List(e.trim().to_string());
+    }
+    let bare = ok.strip_prefix("sql.").unwrap_or(ok);
+    for (name, make) in [("Slice<", Shape::Slice as fn(String) -> Shape), ("PageOf<", Shape::PageOf), ("RowStream<", Shape::Stream)] {
+        if let Some(e) = bare.strip_prefix(name).and_then(|s| s.strip_suffix('>')) {
+            return make(e.trim().to_string());
+        }
     }
     if let Some(e) = ok.strip_suffix('?') {
         return Shape::Optional(e.trim().to_string());
@@ -155,6 +225,8 @@ fn run(shape: &Shape, sql: &str, params: &[String], first: bool, select: bool) -
     let params = format!("[{}]", params.join(", "));
     match shape {
         Shape::List(e) => format!("return Ok(sql.list<{e}>(db, \"{sql}\", {params})?)"),
+        Shape::Stream(e) => format!("return sql.stream<{e}>(db, \"{sql}\", {params})"),
+        Shape::Slice(_) | Shape::PageOf(_) => "fail(\"not generated\")".to_string(),
         Shape::Optional(e) => format!("return Ok(sql.one<{e}>(db, \"{sql}\", {params}, {first})?)"),
         Shape::One(e) => format!("return Ok(sql.exactlyOne<{e}>(db, \"{sql}\", {params})?)"),
         Shape::Int if select => format!("return Ok(sql.number(db, \"{sql}\", {params})?)"),
@@ -165,6 +237,7 @@ fn run(shape: &Shape, sql: &str, params: &[String], first: bool, select: bool) -
 }
 
 /// A parameter of a method: its name and type, as written.
+#[derive(Clone)]
 struct Param {
     name: String,
     ty: String,
@@ -214,6 +287,8 @@ const OPERATORS: [&str; 24] = [
 /// The SQL and parameters derived from a method's name.
 struct Derived {
     sql: String,
+    /// The count of the rows it reads, for `PageOf`.
+    count: String,
     params: Vec<String>,
     first: bool,
     verb: &'static str,
@@ -256,8 +331,9 @@ fn derive(
     params: &[Param],
     columns: &str,
 ) -> Result<Derived, String> {
-    let verbs: [(&str, &'static str); 8] = [
+    let verbs: [(&str, &'static str); 9] = [
         ("find", "find"),
+        ("stream", "stream"),
         ("get", "get"),
         ("read", "find"),
         ("query", "find"),
@@ -294,10 +370,14 @@ fn derive(
         Some(i) => (&rest[..i], &rest[i + "OrderBy".len()..]),
         None => (rest, ""),
     };
+    // Words between the verb and `By` name what is read, and are not
+    // part of the query: `getWithOrdersById`.
     let conds = if let Some(c) = conds.strip_prefix("By") {
         c
     } else if conds == "All" || conds.is_empty() {
         ""
+    } else if let Some(i) = conds.find("By").filter(|i| conds[..*i].chars().next().is_some_and(char::is_uppercase)) {
+        &conds[i + 2..]
     } else {
         return Err(format!("`{name}`: expected `By` and the fields to look for, after `{prefix}`"));
     };
@@ -472,7 +552,8 @@ fn derive(
             if distinct { "distinct " } else { "" }
         ),
     };
-    Ok(Derived { sql, params: bound, first, verb })
+    let count = format!("select count(*) from {table}{filter}");
+    Ok(Derived { sql, count, params: bound, first, verb })
 }
 
 /// `:name` parameters of an `@Query` turned into `?`, with the names in
@@ -512,7 +593,7 @@ fn named_params(sql: &str) -> (String, Vec<String>, usize) {
 /// a trait.
 fn crud_signatures(row: &str, key: &str) -> String {
     format!(
-        "trait Inherited {{\n    fun find(id: {key}): Result<{row}?>\n    fun get(id: {key}): Result<{row}>\n    fun all(): Result<List<{row}>>\n    fun insert(x: {row}): Result<{row}>\n    fun update(x: {row}): Result<Unit>\n    fun save(x: {row}): Result<{row}>\n    fun delete(id: {key}): Result<Bool>\n    fun count(): Result<Int>\n    fun exists(id: {key}): Result<Bool>\n    fun insertAll(xs: List<{row}>): Result<List<{row}>>\n    fun deleteAll(ids: List<{key}>): Result<Int>\n}}\n"
+        "trait Inherited {{\n    fun find(id: {key}): Result<{row}?>\n    fun get(id: {key}): Result<{row}>\n    fun all(): Result<List<{row}>>\n    fun insert(x: {row}): Result<{row}>\n    fun update(x: {row}): Result<Unit>\n    fun save(x: {row}): Result<{row}>\n    fun delete(id: {key}): Result<Bool>\n    fun count(): Result<Int>\n    fun exists(id: {key}): Result<Bool>\n    fun insertAll(xs: List<{row}>): Result<List<{row}>>\n    fun deleteAll(ids: List<{key}>): Result<Int>\n    fun load(x: {row}, path: String): Result<{row}>\n}}\n"
     )
 }
 
@@ -524,7 +605,7 @@ fn parent_of(decl: &SyntaxNode) -> Option<(bool, String, String)> {
         let Some(path) = parent.descendants().find(|n| n.kind() == PATH) else { continue };
         let last = path.children().filter(|n| n.kind() == NAME_REF).last().map(|n| n.text().to_string());
         let kind = match last.as_deref() {
-            Some("Crud") => true,
+            Some("Crud") | Some("Paging") => true,
             Some("Repository") => false,
             _ => continue,
         };
@@ -538,6 +619,11 @@ fn parent_of(decl: &SyntaxNode) -> Option<(bool, String, String)> {
         }
     }
     found
+}
+
+/// Whether a repository trait extends `Paging`.
+fn is_paging(decl: &SyntaxNode) -> bool {
+    decl.children().filter(|n| n.kind() == PARENTS).flat_map(|p| p.descendants()).any(|n| n.kind() == NAME_REF && n.text() == "Paging")
 }
 
 /// What the `@Repository` traits of a file are given: a class each, and
@@ -560,7 +646,11 @@ pub(crate) fn repository_classes(parse: &Parse, files: &[Parse], errors: &mut Ve
         let Some(name) = name_of(&decl) else { continue };
         match parent_of(&decl) {
             Some((true, row, key)) if row_type(files, &row).is_some() => {
-                inherited.push((name.clone(), crud_signatures(&row, &key)))
+                let mut sigs = crud_signatures(&row, &key);
+                if is_paging(&decl) {
+                    sigs = sigs.replacen("}\n", &format!("    fun page(page: sql.Page): Result<sql.PageOf<{row}>>\n    fun pageSorted(page: sql.Page, sort: sql.Sort): Result<sql.PageOf<{row}>>\n    fun allSorted(sort: sql.Sort): Result<List<{row}>>\n}}\n"), 1);
+                }
+                inherited.push((name.clone(), sigs))
             }
             Some((true, _, _)) => inherited.push((name.clone(), "trait Inherited {\n}\n".to_string())),
             Some((false, _, _)) => inherited.push((name.clone(), "trait Inherited {\n}\n".to_string())),
@@ -598,9 +688,73 @@ fn repository(
     let cols = columns.join(", ");
     let id = rt.fields.iter().position(|f| f.id);
     let mut methods: Vec<String> = Vec::new();
+    check_relations(&row, &rt, files)?;
+    // With migrations, the row type is checked against its table.
+    let schema = match crate::schema::current() {
+        Some(Ok(s)) => Some(s),
+        Some(Err(m)) => return Err(format!("its schema cannot be read: {m}")),
+        None => None,
+    };
+    if let Some(s) = &schema {
+        let Some(t) = s.table(&table) else {
+            let known: Vec<&str> = s.tables.iter().map(|t| t.name.as_str()).collect();
+            return Err(match crate::check::closest(&table, known.iter().copied()) {
+                Some(c) => format!("`{row}` is mapped to the table `{table}`, which no migration creates; did you mean `{c}`?"),
+                None => format!("`{row}` is mapped to the table `{table}`, which no migration creates"),
+            });
+        };
+        for f in &rt.fields {
+            if !t.columns.iter().any(|c| c.eq_ignore_ascii_case(&f.name)) {
+                return Err(format!(
+                    "`{row}` has a field `{}`, which the table `{table}` has not (its columns, from {}: {})",
+                    f.name,
+                    t.from,
+                    t.columns.join(", ")
+                ));
+            }
+        }
+    }
+    let mut loaders = Loaders::default();
     if crud {
         let k = id.ok_or_else(|| format!("`Crud` needs the key of `{row}`: mark one field `@Id`"))?;
         methods.push(crud_methods(&row, &key, &table, &rt.fields, k));
+        if is_paging(decl) {
+            let idc = &rt.fields[k].name;
+            methods.push(format!(
+                r#"    pub fun page(page: sql.Page): Result<sql.PageOf<{row}>> {{
+        return Ok(sql.pageOf<{row}>(db, "select {cols} from {table} order by {idc}", "select count(*) from {table}", [], page)?)
+    }}
+
+    pub fun pageSorted(page: sql.Page, sort: sql.Sort): Result<sql.PageOf<{row}>> {{
+        let text = sql.sorted<{row}>("select {cols} from {table} order by {idc}", sort)?
+        return Ok(sql.pageOf<{row}>(db, text, "select count(*) from {table}", [], page)?)
+    }}
+
+    pub fun allSorted(sort: sql.Sort): Result<List<{row}>> {{
+        let text = sql.sorted<{row}>("select {cols} from {table} order by {idc}", sort)?
+        return Ok(sql.list<{row}>(db, text, [])?)
+    }}
+"#
+            ));
+        }
+        // `load(x, path)`: each relation, and each of theirs.
+        let mut arms = String::new();
+        let mut paths: Vec<String> = Vec::new();
+        for r in &rt.rels {
+            paths.push(r.field.clone());
+            if let Some(t) = row_type(files, &r.target()) {
+                paths.extend(t.rels.iter().map(|r2| format!("{}.{}", r.field, r2.field)));
+            }
+        }
+        for path in paths {
+            let f = loaders.node(&row, &[path.clone()], files)?;
+            arms.push_str(&format!(
+                "        if path == \"{path}\" {{\n            let all = {f}([x])?\n            return Ok(all[0])\n        }}\n"
+            ));
+        }
+        methods.push(format!(
+            "    pub fun load(x: {row}, path: String): Result<{row}> {{\n{arms}        return Err(sql.DbError(sql.DbErrorKind.Mapping, \"`{row}` has no relation `$path`\"))\n    }}\n"
+        ));
     }
     let body = decl.children().find(|n| n.kind() == BODY);
     // A method in error gets a body that is never run, so that the class
@@ -624,11 +778,17 @@ fn repository(
                 continue;
             }};
         }
-        let Some(ok) = result_ok(&ret) else {
-            fail!((at, format!("`{fname}` returns a `Result`, since a query can fail")));
+        let streamed = matches!(shape(&ret), Shape::Stream(_));
+        let ok = match result_ok(&ret) {
+            Some(ok) => ok,
+            None if streamed => ret.clone(),
+            None => fail!((at, format!("`{fname}` returns a `Result`, since a query can fail"))),
         };
         let sh = shape(&ok);
         let made = if let Some(q) = annotation_named(&fun, "Query") {
+            if matches!(sh, Shape::Slice(_) | Shape::PageOf(_)) {
+                fail!((at, format!("`{fname}`: an `@Query` method pages with `limit` and `offset` in its SQL")));
+            }
             let Some(sql) = annotation_string(&q) else {
                 fail!((at, format!("`{fname}`: `@Query` is given its SQL")));
             };
@@ -656,11 +816,18 @@ fn repository(
                 }
                 b
             };
+            if let Some(s) = &schema {
+                for m in crate::schema::check_query(&unescape(&sql), s) {
+                    errors.push((at, format!("`{fname}`: {m}")));
+                }
+            }
             let select = sql.trim_start().to_lowercase().starts_with("select");
             run(&sh, &unescape(&sql), &bound, false, select)
         } else {
             let proj = match &sh {
-                Shape::List(e) | Shape::Optional(e) | Shape::One(e) if *e != row => {
+                Shape::List(e) | Shape::Optional(e) | Shape::One(e) | Shape::Slice(e) | Shape::PageOf(e) | Shape::Stream(e)
+                    if *e != row =>
+                {
                     let Some(p) = row_type(files, e) else {
                         fail!((at, format!("`{fname}`: `{e}` is not a value or class of this program")));
                     };
@@ -681,15 +848,22 @@ fn repository(
                 }
                 _ => cols.clone(),
             };
-            match derive(&fname, &row, &table, &rt.fields, &ps, &proj) {
+            // A trailing `sort: Sort`, and before it a `page: Page`, are
+            // not conditions.
+            let typed = |p: &Param, n: &str| p.ty.trim() == n || p.ty.trim() == format!("sql.{n}");
+            let mut qps = ps.clone();
+            let sort = if qps.last().is_some_and(|p| typed(p, "Sort")) { qps.pop() } else { None };
+            let page = if qps.last().is_some_and(|p| typed(p, "Page")) { qps.pop() } else { None };
+            match derive(&fname, &row, &table, &rt.fields, &qps, &proj) {
                 Ok(d) => {
                     let fits = matches!(
                         (d.verb, &sh),
                         ("count", Shape::Int)
                             | ("exists", Shape::Bool)
                             | ("delete", Shape::Int | Shape::Unit)
-                            | ("find", Shape::List(_) | Shape::Optional(_))
+                            | ("find", Shape::List(_) | Shape::Optional(_) | Shape::Slice(_) | Shape::PageOf(_))
                             | ("get", Shape::One(_) | Shape::List(_))
+                            | ("stream", Shape::Stream(_))
                     );
                     if !fits {
                         let want = match d.verb {
@@ -697,19 +871,79 @@ fn repository(
                             "exists" => "`Result<Bool>`",
                             "delete" => "`Result<Int>` or `Result<Unit>`",
                             "get" => &format!("`Result<{row}>`"),
+                            "stream" => &format!("`sql.RowStream<{row}>`"),
                             _ => &format!("`Result<{row}?>` or `Result<List<{row}>>`"),
                         };
                         fail!((at, format!("`{fname}`: a `{}` query returns {want}, not `{ret}`", d.verb)));
                     }
-                    run(&sh, &d.sql, &d.params, d.first, !matches!(d.verb, "delete"))
+                    let paged = matches!(sh, Shape::Slice(_) | Shape::PageOf(_));
+                    if paged != page.is_some() {
+                        fail!((
+                            at,
+                            if paged {
+                                format!("`{fname}`: a `Slice` or `PageOf` is read with a trailing `page: Page` parameter")
+                            } else {
+                                format!("`{fname}`: a `Page` parameter is for a result of `Slice<{row}>` or `PageOf<{row}>`")
+                            }
+                        ));
+                    }
+                    if paged && d.first {
+                        fail!((at, format!("`{fname}`: a page is not also limited by `First` or `Top`")));
+                    }
+                    if sort.is_some() && !matches!(sh, Shape::List(_) | Shape::Slice(_) | Shape::PageOf(_)) {
+                        fail!((at, format!("`{fname}`: a `Sort` parameter is for a list or a page of rows")));
+                    }
+                    let elem = match &sh {
+                        Shape::List(e) | Shape::Slice(e) | Shape::PageOf(e) => e.clone(),
+                        _ => row.clone(),
+                    };
+                    let params = format!("[{}]", d.params.join(", "));
+                    let text = match &sort {
+                        Some(s) => format!("let text = sql.sorted<{row}>(\"{}\", {})?\n        ", literal(&d.sql), s.name),
+                        None => format!("let text = \"{}\"\n        ", literal(&d.sql)),
+                    };
+                    let pg = page.as_ref().map(|p| p.name.clone()).unwrap_or_default();
+                    match &sh {
+                        Shape::Slice(_) => format!("{text}return Ok(sql.slice<{elem}>(db, text, {params}, {pg})?)"),
+                        Shape::PageOf(_) => format!(
+                            "{text}return Ok(sql.pageOf<{elem}>(db, text, \"{}\", {params}, {pg})?)",
+                            literal(&d.count)
+                        ),
+                        Shape::List(_) if sort.is_some() => format!("{text}return Ok(sql.list<{elem}>(db, text, {params})?)"),
+                        _ => run(&sh, &d.sql, &d.params, d.first, !matches!(d.verb, "delete")),
+                    }
                 }
                 Err(message) => {
                     fail!((at, message));
                 }
             }
         };
+        let made = match annotation_named(&fun, "Load") {
+            Some(a) => {
+                let paths = arg_strings(&a);
+                let loader = match loaders.node(&row, &paths, files) {
+                    Ok(f) => f,
+                    Err(m) => fail!((at, format!("`{fname}`: {m}"))),
+                };
+                let Some(expr) = made.strip_prefix("return Ok(").and_then(|m| m.strip_suffix(')')) else {
+                    fail!((at, format!("`{fname}`: `@Load` is for a query that returns `{row}` rows")));
+                };
+                match &sh {
+                    Shape::List(e) if *e == row => format!("let found = {expr}\n        return Ok({loader}(found)?)"),
+                    Shape::Optional(e) if *e == row => format!(
+                        "let found = {expr}\n        if found == null {{\n            return Ok(null)\n        }}\n        let one: {row} = found\n        let all = {loader}([one])?\n        return Ok(all[0])"
+                    ),
+                    Shape::One(e) if *e == row => {
+                        format!("let one = {expr}\n        let all = {loader}([one])?\n        return Ok(all[0])")
+                    }
+                    _ => fail!((at, format!("`{fname}`: `@Load` is for a query that returns `{row}` rows"))),
+                }
+            }
+            None => made,
+        };
         methods.push(format!("{sig} {{\n        {made}\n    }}\n"));
     }
+    methods.extend(loaders.functions);
     Ok(format!(
         "\n// Generated for `@Repository` on `{name}` (chapter 24.6).\npub class {name}Impl(pub db: sql.Database) : {name} {{\n{}}}\n",
         methods.join("\n")
@@ -727,6 +961,27 @@ fn crud_methods(row: &str, key: &str, table: &str, fields: &[Field], k: usize) -
     let all_vals: Vec<String> = (0..fields.len()).map(|i| format!("v[{i}]")).collect();
     let sets: Vec<String> = other_cols.iter().map(|c| format!("{c} = ?")).collect();
     let by_id = format!("select {all} from {table} where {id} = ?");
+    let version = fields.iter().position(|f| f.version);
+    let update = match version {
+        // `@Version`: the update needs the version read, and bumps it.
+        Some(vk) => {
+            let vals: Vec<String> = others
+                .iter()
+                .map(|i| if *i == vk { format!("sql.SqlValue.Integer(x.{} + 1)", fields[vk].name) } else { format!("v[{i}]") })
+                .collect();
+            format!(
+                "let v = sql.values(x)\n        let n = sql.changed(db, \"update {table} set {} where {id} = ? and {ver} = ?\", [{}, v[{k}], v[{vk}]])?\n        if n == 0 {{\n            if sql.exists(db, \"select {id} from {table} where {id} = ?\", [v[{k}]])? {{\n                return Err(sql.DbError(sql.DbErrorKind.Conflict, \"the row of `{table}` with the key ${{v[{k}].show()}} was changed since it was read\"))\n            }}\n            return Err(sql.DbError(sql.DbErrorKind.NotFound, \"no row of `{table}` has the key ${{v[{k}].show()}}\"))\n        }}\n        return Ok(())",
+                sets.join(", "),
+                vals.join(", "),
+                ver = fields[vk].name
+            )
+        }
+        None => format!(
+            "let v = sql.values(x)\n        let n = sql.changed(db, \"update {table} set {} where {id} = ?\", [{}v[{k}]])?\n        if n == 0 {{\n            return Err(sql.DbError(sql.DbErrorKind.NotFound, \"no row of `{table}` has the key ${{v[{k}].show()}}\"))\n        }}\n        return Ok(())",
+            sets.join(", "),
+            other_vals.iter().map(|v| format!("{v}, ")).collect::<String>()
+        ),
+    };
     let insert = if fields[k].generated {
         format!(
             "let v = sql.values(x)\n        let key = sql.inserted(db, \"insert into {table} ({}) values ({})\", [{}])?\n        return Ok(sql.exactlyOne<{row}>(db, \"{by_id}\", [sql.SqlValue.Integer(key)])?)",
@@ -759,12 +1014,7 @@ fn crud_methods(row: &str, key: &str, table: &str, fields: &[Field], k: usize) -
     }}
 
     pub fun update(x: {row}): Result<Unit> {{
-        let v = sql.values(x)
-        let n = sql.changed(db, "update {table} set {sets} where {id} = ?", [{others}v[{k}]])?
-        if n == 0 {{
-            return Err(sql.DbError(sql.DbErrorKind.NotFound, "no row of `{table}` has the key ${{v[{k}].show()}}"))
-        }}
-        return Ok(())
+        {update}
     }}
 
     pub fun save(x: {row}): Result<{row}> {{
@@ -800,7 +1050,241 @@ fn crud_methods(row: &str, key: &str, table: &str, fields: &[Field], k: usize) -
         return Ok(sql.changed(db, "delete from {table} where {id} in (?)", [sql.toValue(ids)])?)
     }}
 "#,
-        sets = sets.join(", "),
-        others = other_vals.iter().map(|v| format!("{v}, ")).collect::<String>(),
     )
+}
+
+/// Check the relations of a row type: the related type has a table, the
+/// field's type fits the kind, and the key named by `by` is a field of the
+/// side that holds it.
+fn check_relations(row: &str, rt: &RowType, files: &[Parse]) -> Result<(), String> {
+    for r in &rt.rels {
+        let target = r.target();
+        let t = row_type(files, &target)
+            .ok_or_else(|| format!("the relation `{}` of `{row}` holds `{target}`, which is not a value or class of this program", r.field))?;
+        if t.table.is_none() {
+            return Err(format!("the relation `{}` of `{row}` holds `{target}`, which has no `@Table`", r.field));
+        }
+        let ty = r.ty.replace(' ', "");
+        let (want, side, side_name) = match r.kind {
+            "HasMany" => (format!("Rel<List<{target}>>"), &t, target.as_str()),
+            "HasOne" => (format!("Rel<{target}?>"), &t, target.as_str()),
+            _ => (format!("Rel<{target}>"), rt, row),
+        };
+        if ty != want {
+            return Err(format!("the relation `{}` of `{row}` is `@{}`, so its type is `{want}`, not `{}`", r.field, r.kind, r.ty));
+        }
+        if r.by.is_empty() {
+            return Err(format!("the relation `{}` of `{row}` names its key: `@{}(by = \"...\")`", r.field, r.kind));
+        }
+        if !side.fields.iter().any(|f| f.name == r.by) {
+            return Err(format!("the relation `{}` of `{row}` is by `{}`, which is not a field of `{side_name}`", r.field, r.by));
+        }
+        let keyed = if r.kind == "BelongsTo" { (&t, target.as_str()) } else { (rt, row) };
+        if keyed.0.id().is_none() {
+            return Err(format!("the relation `{}` of `{row}` needs the key of `{}`: mark one field `@Id`", r.field, keyed.1));
+        }
+    }
+    Ok(())
+}
+
+/// The functions that load relations, written once each: one per node of
+/// the paths asked for, and one per relation it loads.
+#[derive(Default)]
+struct Loaders {
+    functions: Vec<String>,
+    names: std::collections::HashMap<String, String>,
+}
+
+impl Loaders {
+    /// The function loading `paths` (`orders.lines`, `profile`) on a list
+    /// of `row`s.
+    fn node(&mut self, row: &str, paths: &[String], files: &[Parse]) -> Result<String, String> {
+        let mut firsts: Vec<(String, Vec<String>)> = Vec::new();
+        for p in paths {
+            let (head, rest) = match p.split_once('.') {
+                Some((h, r)) => (h.to_string(), Some(r.to_string())),
+                None => (p.clone(), None),
+            };
+            match firsts.iter_mut().find(|(h, _)| *h == head) {
+                Some((_, subs)) => subs.extend(rest),
+                None => firsts.push((head, rest.into_iter().collect())),
+            }
+        }
+        let key = format!("{row}:{}", firsts.iter().map(|(h, s)| format!("{h}({})", s.join(","))).collect::<Vec<_>>().join(";"));
+        if let Some(n) = self.names.get(&key) {
+            return Ok(n.clone());
+        }
+        let rt = row_type(files, row).ok_or_else(|| format!("`{row}` is not a value or class of this program"))?;
+        let mut calls = String::new();
+        for (head, subs) in &firsts {
+            let Some(r) = rt.rels.iter().find(|r| r.field == *head) else {
+                let known: Vec<String> = rt.rels.iter().map(|r| format!("`{}`", r.field)).collect();
+                return Err(if known.is_empty() {
+                    format!("`{row}` has no relation `{head}`")
+                } else {
+                    format!("`{row}` has no relation `{head}`; its relations are {}", known.join(", "))
+                });
+            };
+            let f = self.relation(row, &rt, r, subs, files)?;
+            calls.push_str(&format!("        out = {f}(out)?\n"));
+        }
+        let name = format!("__load{}", self.functions.len());
+        self.names.insert(key, name.clone());
+        self.functions.push(format!(
+            "    fun {name}(xs: List<{row}>): Result<List<{row}>> {{\n        var out = xs\n{calls}        return Ok(out)\n    }}\n"
+        ));
+        Ok(name)
+    }
+
+    fn relation(&mut self, row: &str, rt: &RowType, r: &Relation, subs: &[String], files: &[Parse]) -> Result<String, String> {
+        let target = r.target();
+        let t = row_type(files, &target).ok_or_else(|| format!("`{target}` is not a value or class of this program"))?;
+        let table = t.table.clone().unwrap_or_default();
+        let cols = t.fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>().join(", ");
+        let deeper = if subs.is_empty() { None } else { Some(self.node(&target, subs, files)?) };
+        let (key_of_row, column, key_of_found) = match r.kind {
+            "BelongsTo" => {
+                let tid = t.id().map(|f| f.name.clone()).unwrap_or_default();
+                (r.by.clone(), tid.clone(), tid)
+            }
+            _ => {
+                let id = rt.id().map(|f| f.name.clone()).unwrap_or_default();
+                (id, r.by.clone(), r.by.clone())
+            }
+        };
+        let (init, add, value) = match r.kind {
+            "HasMany" => (format!("var mine: List<{target}> = []"), "mine.add(c)", "mine".to_string()),
+            "HasOne" => (format!("var mine: {target}? = null"), "mine = c", "mine".to_string()),
+            _ => (format!("var mine: {target}? = null"), "mine = c", "one".to_string()),
+        };
+        let found_check = if r.kind == "BelongsTo" {
+            format!(
+                "            let one = mine ?? return Err(sql.DbError(sql.DbErrorKind.NotFound, \"no row of `{table}` for the `{}` of a `{row}`\"))\n",
+                r.field
+            )
+        } else {
+            String::new()
+        };
+        let args: Vec<String> = rt
+            .order
+            .iter()
+            .map(|f| if *f == r.field { format!("{f} = sql.loaded({value})") } else { format!("{f} = x.{f}") })
+            .collect();
+        let deeper = deeper.map(|d| format!("        found = {d}(found)?\n")).unwrap_or_default();
+        let name = format!("__load{}", self.functions.len());
+        self.functions.push(format!(
+            r#"    fun {name}(xs: List<{row}>): Result<List<{row}>> {{
+        if xs.count == 0 {{
+            return Ok(xs)
+        }}
+        var keys: List<sql.SqlValue> = []
+        for x in xs {{
+            keys.add(sql.toValue(x.{key_of_row}))
+        }}
+        var found = sql.list<{target}>(db, "select {cols} from {table} where {column} in (?)", [sql.SqlValue.Many(keys)])?
+{deeper}        var out: List<{row}> = []
+        for x in xs {{
+            {init}
+            for c in found {{
+                if c.{key_of_found} == x.{key_of_row} {{
+                    {add}
+                }}
+            }}
+{found_check}            out.add({row}({args}))
+        }}
+        return Ok(out)
+    }}
+"#,
+            args = args.join(", ")
+        ));
+        Ok(name)
+    }
+}
+
+/// `@Loaded` (24.6): a function that reads a relation of a parameter,
+/// `c.orders.value`, says so on the parameter, so that what it needs loaded
+/// shows in its signature.
+pub(crate) fn loaded_checks(files: &[Parse]) -> Vec<(usize, TextRange, String)> {
+    let mut rels: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for parse in files {
+        for decl in parse.tree().decls().filter(|d| matches!(d.kind(), VALUE_DECL | CLASS_DECL)) {
+            let Some(name) = name_of(&decl) else { continue };
+            if let Some(rt) = row_type(std::slice::from_ref(parse), &name) {
+                if !rt.rels.is_empty() {
+                    rels.insert(name, rt.rels.iter().map(|r| r.field.clone()).collect());
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if rels.is_empty() {
+        return out;
+    }
+    for (file, parse) in files.iter().enumerate() {
+        for fun in parse.syntax().descendants().filter(|n| n.kind() == FUN_DECL) {
+            let Some(body) = fun.children().find(|n| n.kind() == FUN_BODY) else { continue };
+            let text = body.text().to_string();
+            let list = fun.children().filter(|n| n.kind() == PARAM_LIST).flat_map(|l| l.children());
+            for p in list.filter(|n| n.kind() == PARAM) {
+                let Some(pname) = p.children().find(|n| n.kind() == NAME) else { continue };
+                let ty = p.children().find(is_type).map(|t| t.text().to_string()).unwrap_or_default();
+                let Some(fields) = rels.get(ty.trim_end_matches('?').trim()) else { continue };
+                let asked: Vec<String> = annotation_named(&p, "Loaded").map(|a| arg_strings(&a)).unwrap_or_default();
+                let pn = pname.text().to_string();
+                for f in fields {
+                    let read = format!("{pn}.{f}.value");
+                    let covered = asked.iter().any(|a| a == f || a.starts_with(&format!("{f}.")));
+                    if text.contains(&read) && !covered {
+                        out.push((
+                            file,
+                            pname.text_range(),
+                            format!("`{f}` is read from `{pn}`, which does not ask for it: mark the parameter `@Loaded(\"{f}\")`"),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Every `@Repository` of `files`, with each method of its generated
+/// class and the SQL that method runs (`dovy db queries`).
+pub(crate) fn queries(files: &[Parse]) -> Vec<(String, Vec<(String, Vec<String>)>)> {
+    let mut out = Vec::new();
+    for parse in files {
+        let mut errors = Vec::new();
+        let generated = repository_classes(parse, files, &mut errors);
+        for class in generated.classes.split("\npub class ").skip(1) {
+            let name = class.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or_default();
+            let name = name.strip_suffix("Impl").unwrap_or(name).to_string();
+            let mut methods = Vec::new();
+            for m in class.split("\n    pub fun ").skip(1) {
+                let mname = m.split('(').next().unwrap_or_default().to_string();
+                let mut sql = Vec::new();
+                let mut rest = m;
+                while let Some(i) = rest.find('"') {
+                    let after = &rest[i + 1..];
+                    let bytes = after.as_bytes();
+                    let mut end = 0;
+                    while end < bytes.len() && bytes[end] != b'"' {
+                        end += if bytes[end] == b'\\' { 2 } else { 1 };
+                    }
+                    let end = end.min(after.len());
+                    let lit = &after[..end];
+                    let lower = lit.trim_start().to_lowercase();
+                    let text = unescape(lit);
+                    if ["select ", "insert ", "update ", "delete "].iter().any(|k| lower.starts_with(k)) && !sql.contains(&text) {
+                        sql.push(text);
+                    }
+                    rest = &after[(end + 1).min(after.len())..];
+                }
+                if !sql.is_empty() {
+                    methods.push((mname, sql));
+                }
+            }
+            out.push((name, methods));
+        }
+    }
+    out
 }

@@ -1,0 +1,70 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Paging (chapter 24.6): Paging with page, pageSorted and allSorted, a
+// derived query read as a Slice and a PageOf, a Sort checked against the
+// row type when it runs, and streams read in batches.
+
+import sql
+import sql.{Migration, Page, Paging, Slice, PageOf, Sort, RowStream}
+
+@Table("products")
+value Product(@Id id: Int, name: String, price: Int, active: Bool)
+
+value Named(id: Int, name: String)
+
+@Repository
+trait ProductRepo : Paging<Product, Int> {
+    fun findByActiveTrue(page: Page): Result<Slice<Product>>
+
+    fun findByPriceGreaterThan(price: Int, page: Page, sort: Sort): Result<PageOf<Product>>
+
+    fun findByNameStartingWith(prefix: String, sort: Sort): Result<List<Product>>
+
+    fun streamByActiveTrueOrderByPriceDesc(): RowStream<Product>
+
+    fun streamAllOrderById(): RowStream<Named>
+
+    @Query("select id, name, price, active from products where price < ? order by id")
+    fun cheap(limit: Int): RowStream<Product>
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table products (id integer primary key, name text, price integer, active boolean)")])?
+    let repo: any ProductRepo = ProductRepoImpl(db)
+    for i in 1..<8 {
+        repo.insert(Product(i, "item$i", i * 10 % 45, i % 3 != 0))?
+    }
+    let p0 = repo.page(Page(0, 3))?
+    print("${p0.items.map { it.id }} of ${p0.total}, ${p0.pages} pages, more: ${p0.hasNext}")
+    let p2 = repo.page(Page(2, 3))?
+    print("${p2.items.map { it.id }} more: ${p2.hasNext}")
+    let s = repo.pageSorted(Page.first(4), Sort.by("price").desc().thenBy("id"))?
+    print(s.items.map { "${it.id}:${it.price}" })
+    print((repo.allSorted(Sort.by("name").desc())?).map { it.name })
+    print(repo.allSorted(Sort.by("colour")))
+    var slice = repo.findByActiveTrue(Page(0, 2))?
+    while true {
+        print("slice ${slice.page.number}: ${slice.items.map { it.id }}")
+        if not slice.hasNext {
+            break
+        }
+        slice = repo.findByActiveTrue(slice.page.next)?
+    }
+    let big = repo.findByPriceGreaterThan(15, Page(0, 2), Sort.by("price"))?
+    print("${big.items.map { it.price }} of ${big.total}")
+    print((repo.findByNameStartingWith("item", Sort.by("price").desc())?).map { it.id })
+    let st = repo.streamByActiveTrueOrderByPriceDesc()
+    while true {
+        let x = st.next()?
+        if x == null {
+            break
+        }
+        let p: Product = x
+        print("stream ${p.id} ${p.price}")
+    }
+    print((repo.streamAllOrderById().collect()?).map { it.name })
+    print((repo.cheap(25).collect()?).count)
+    return Ok(())
+}

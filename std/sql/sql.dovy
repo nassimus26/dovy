@@ -45,6 +45,8 @@ pub enum DbErrorKind {
     NotFound
     // A query for one row found more.
     NotUnique
+    // An update found its row changed since it was read (`@Version`).
+    Conflict
     // A column that cannot be read as the field's type.
     Mapping
     // The driver failed: the connection, the file, the server.
@@ -91,8 +93,15 @@ pub value Migration(pub name: String, pub text: String)
 // A database over a driver.
 pub class Database(driver: any Driver) {
     var depth = 0
+    // Inside a read-only transaction.
+    var reading = false
 
-    pub fun execute(text: String, params: List<SqlValue> = []): Result<Exec, DbError> = driver.execute(text, params)
+    pub fun execute(text: String, params: List<SqlValue> = []): Result<Exec, DbError> {
+        if reading {
+            return Err(DbError(DbErrorKind.Driver, "a write in a read-only transaction: ${text.trim()}"))
+        }
+        return driver.execute(text, params)
+    }
 
     pub fun query(text: String, params: List<SqlValue> = []): Result<Rows, DbError> = driver.query(text, params)
 
@@ -110,6 +119,60 @@ pub class Database(driver: any Driver) {
             Ok(_) -> driver.execute("commit", [])?
             Err(_) -> driver.execute("rollback", [])?
         }
+        return out
+    }
+
+    // Whether a transaction is open.
+    pub get inTransaction: Bool = depth > 0
+
+    // Run `body` as `@Transactional` asks (24.6): joining the transaction
+    // open, in a savepoint of it, or in one of its own, as `propagation`
+    // says; with `readOnly`, a write inside it is an error.
+    pub fun run<R>(propagation: Propagation, readOnly: Bool, body: () -> Result<R>): Result<R> {
+        match propagation {
+            Propagation.Mandatory -> {
+                if depth == 0 {
+                    return Err(DbError(DbErrorKind.Driver, "a `Mandatory` transactional method was called outside a transaction"))
+                }
+                return body()
+            }
+            Propagation.Never -> {
+                if depth > 0 {
+                    return Err(DbError(DbErrorKind.Driver, "a `Never` transactional method was called inside a transaction"))
+                }
+                return body()
+            }
+            Propagation.Supports -> return body()
+            Propagation.NotSupported -> return body()
+            Propagation.Nested -> {
+                if depth == 0 {
+                    return guarded(readOnly, body)
+                }
+                let point = "dovy_sp$depth"
+                driver.execute("savepoint $point", [])?
+                depth += 1
+                let out = body()
+                depth -= 1
+                match out {
+                    Ok(_) -> driver.execute("release savepoint $point", [])?
+                    Err(_) -> driver.execute("rollback to savepoint $point", [])?
+                }
+                return out
+            }
+            else -> {
+                if depth > 0 {
+                    return body()
+                }
+                return guarded(readOnly, body)
+            }
+        }
+    }
+
+    fun guarded<R>(readOnly: Bool, body: () -> Result<R>): Result<R> {
+        let before = reading
+        reading = readOnly
+        let out = transaction(body)
+        reading = before
         return out
     }
 
@@ -298,22 +361,58 @@ fun mismatch(v: SqlValue, column: String, wanted: String): DbError =
     DbError(DbErrorKind.Mapping, "`$column`: expected $wanted, found ${v.show()}")
 
 // The fields of `x` as SQL values, in their order.
+// A relation is not a column: it is left out.
 pub fun values<T>(x: T): List<SqlValue> {
     var out: List<SqlValue> = []
     comptime for f in T.fields {
-        out.add(toValue(x.get(f)))
+        let c = column(x.get(f))
+        if c != null {
+            out.add(c)
+        }
     }
     return out
 }
 
-// Row `i` of `rows` as a `T`, each field read from the column of its name.
+fun column<F>(v: F): SqlValue? {
+    comptime if F.name == "Rel" {
+        return null
+    } else {
+        return toValue(v)
+    }
+}
+
+// Row `i` of `rows` as a `T`, each field read from the column of its
+// name, and each relation not loaded.
 pub fun decodeRow<T>(rows: Rows, i: Int): Result<T, DbError> {
     let row = rows.rows[i]
-    return Ok(T.construct { f ->
-        let at = rows.column(f.name) ?? return Err(DbError(DbErrorKind.Mapping, "no column `${f.name}` for `${T.name}`"))
-        fromValue(row[at], f.name)?
-    })
+    return Ok(T.construct { f -> cell(rows, row, f.name)? })
 }
+
+fun cell<F>(rows: Rows, row: List<SqlValue>, name: String): Result<F, DbError> {
+    comptime if F.name == "Rel" {
+        return Ok(F.construct())
+    } else {
+        let at = rows.column(name) ?? return Err(DbError(DbErrorKind.Mapping, "no column `$name`"))
+        return fromValue(row[at], name)
+    }
+}
+
+// ------------------------------------------------------------ relations
+
+// A relation of a row (24.6): the related rows once a query with `@Load`
+// or `load` has read them. Reading one not loaded fails, naming it; a
+// relation is never read behind the program's back.
+pub value Rel<T>(items: List<T> = []) {
+    pub get isLoaded: Bool = items.count > 0
+
+    // The related rows; reading them before they are loaded fails.
+    pub get value: T {
+        require(items.count > 0, "a relation was read before it was loaded: add `@Load` to the query that read its row, or call `load`")
+        return items[0]
+    }
+}
+
+pub fun loaded<T>(value: T): Rel<T> = Rel([value])
 
 // Every row as a `T`.
 pub fun decodeAll<T>(rows: Rows): Result<List<T>, DbError> {
@@ -364,6 +463,165 @@ pub trait Crud<T, K> {
     fun insertAll(xs: List<T>): Result<List<T>>
 
     fun deleteAll(ids: List<K>): Result<Int>
+
+    // `x` with the relation at `path` loaded, as `@Load` does.
+    fun load(x: T, path: String): Result<T>
+}
+
+// A `Crud` repository that also reads its rows a page at a time, and
+// sorted as asked at run time.
+pub trait Paging<T, K> {
+    fun page(page: Page): Result<PageOf<T>>
+
+    fun pageSorted(page: Page, sort: Sort): Result<PageOf<T>>
+
+    fun allSorted(sort: Sort): Result<List<T>>
+}
+
+// ------------------------------------------------------------ paging
+
+// Which rows to read: page `number`, counted from 0, of `size` rows.
+pub value Page(pub number: Int, pub size: Int) {
+    pub get offset: Int = number * size
+
+    pub get next: Page = Page(number + 1, size)
+
+    pub static fun first(size: Int): Page = Page(0, size)
+}
+
+// The rows of a page, and whether more follow.
+pub value Slice<T>(pub items: List<T>, pub page: Page, pub hasNext: Bool)
+
+// The rows of a page, with the number of rows of every page.
+pub value PageOf<T>(pub items: List<T>, pub page: Page, pub total: Int) {
+    pub get pages: Int = if page.size <= 0 { 0 } else { (total + page.size - 1) / page.size }
+
+    pub get hasNext: Bool = page.offset + items.count < total
+}
+
+pub value SortOrder(pub field: String, pub descending: Bool)
+
+// An order given at run time: fields of the row type, checked against
+// it when the query runs.
+pub value Sort(pub orders: List<SortOrder>) {
+    pub static fun by(field: String): Sort = Sort([SortOrder(field, false)])
+
+    pub static fun none(): Sort = Sort([])
+
+    // The last field descending.
+    pub fun desc(): Sort {
+        if orders.count == 0 {
+            return self
+        }
+        var out = orders.take(orders.count - 1)
+        out.add(SortOrder(orders[orders.count - 1].field, true))
+        return Sort(out)
+    }
+
+    // Then by `field`.
+    pub fun thenBy(field: String): Sort {
+        var out = orders.map { it }
+        out.add(SortOrder(field, false))
+        return Sort(out)
+    }
+}
+
+// `text` ordered by `sort` first, each field checked against `T`'s.
+pub fun sorted<T>(text: String, sort: Sort): Result<String, DbError> {
+    if sort.orders.count == 0 {
+        return Ok(text)
+    }
+    var names: List<String> = []
+    comptime for f in T.fields {
+        names.add(f.name)
+    }
+    var parts: List<String> = []
+    for o in sort.orders {
+        if not names.contains(o.field) {
+            return Err(DbError(DbErrorKind.Mapping, "`${T.name}` has no field `${o.field}` to sort by"))
+        }
+        parts.add(if o.descending { "${o.field} desc" } else { o.field })
+    }
+    let order = parts.join(", ")
+    // The generated SQL is lowercase ASCII where these words are.
+    let limit = text.lower().indexOf(" limit ")
+    var head = text
+    var tail = ""
+    if limit != null {
+        head = text.slice(StrIndex(0), limit)
+        tail = text.slice(limit)
+    }
+    let at = head.lower().indexOf(" order by ")
+    if at == null {
+        return Ok("$head order by $order$tail")
+    }
+    return Ok("${head.slice(StrIndex(0), at)} order by $order, ${head.slice(StrIndex(at.byte + 10))}$tail")
+}
+
+// The rows of `page`, reading one more to know whether more follow.
+pub fun slice<T>(db: Database, text: String, params: List<SqlValue>, page: Page): Result<Slice<T>, DbError> {
+    let rows: List<T> = list(db, "$text limit ${page.size + 1} offset ${page.offset}", params)?
+    if rows.count > page.size {
+        return Ok(Slice(rows.take(page.size), page, true))
+    }
+    return Ok(Slice(rows, page, false))
+}
+
+// The rows of `page`, and the count `countText` gives.
+pub fun pageOf<T>(db: Database, text: String, countText: String, params: List<SqlValue>, page: Page): Result<PageOf<T>, DbError> {
+    let rows: List<T> = list(db, "$text limit ${page.size} offset ${page.offset}", params)?
+    let total = number(db, countText, params)?
+    return Ok(PageOf(rows, page, total))
+}
+
+// ------------------------------------------------------------ streams
+
+// Rows read as they are consumed (24.6), `batch` at a time: `next`
+// gives the next row, null at the end, or the database's error.
+pub class RowStream<T>(fetch: (Int, Int) -> Result<List<T>, DbError>, batch: Int = 100) {
+    var buffered: List<T> = []
+    var at = 0
+    var read = 0
+    var done = false
+
+    pub fun next(): Result<T?, DbError> {
+        if at >= buffered.count {
+            if done {
+                return Ok(null)
+            }
+            buffered = fetch(batch, read)?
+            read += buffered.count
+            at = 0
+            if buffered.count < batch {
+                done = true
+            }
+            if buffered.count == 0 {
+                return Ok(null)
+            }
+        }
+        let x = buffered[at]
+        at += 1
+        return Ok(x)
+    }
+
+    // Every row left, read in batches.
+    pub fun collect(): Result<List<T>, DbError> {
+        var out: List<T> = []
+        while true {
+            let x = next()?
+            if x == null {
+                break
+            }
+            let y: T = x
+            out.add(y)
+        }
+        return Ok(out)
+    }
+}
+
+pub fun stream<T>(db: Database, text: String, params: List<SqlValue>): RowStream<T> {
+    let fetch: (Int, Int) -> Result<List<T>, DbError> = { limit, offset -> list<T>(db, "$text limit $limit offset $offset", params) }
+    return RowStream(fetch)
 }
 
 // At most one row: null for none, `Err(NotUnique)` for more unless

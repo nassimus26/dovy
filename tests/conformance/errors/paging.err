@@ -1,0 +1,31 @@
+error: `findByName`: a `Slice` or `PageOf` is read with a trailing `page: Page` parameter
+  --> paging.dovy:17:9
+   |
+17 |     fun findByName(name: String): Result<Slice<Product>>
+   |         ^^^^^^^^^^
+error: `findByPrice`: a `Page` parameter is for a result of `Slice<Product>` or `PageOf<Product>`
+  --> paging.dovy:19:9
+   |
+19 |     fun findByPrice(price: Int, page: Page): Result<List<Product>>
+   |         ^^^^^^^^^^^
+error: `findTop3ByPrice`: a page is not also limited by `First` or `Top`
+  --> paging.dovy:21:9
+   |
+21 |     fun findTop3ByPrice(price: Int, page: Page): Result<PageOf<Product>>
+   |         ^^^^^^^^^^^^^^^
+error: `findOneByName`: a `Sort` parameter is for a list or a page of rows
+  --> paging.dovy:23:9
+   |
+23 |     fun findOneByName(name: String, sort: Sort): Result<Product?>
+   |         ^^^^^^^^^^^^^
+error: `streamByPrice`: a `stream` query returns `sql.RowStream<Product>`, not `Result<List<Product>>`
+  --> paging.dovy:25:9
+   |
+25 |     fun streamByPrice(price: Int): Result<List<Product>>
+   |         ^^^^^^^^^^^^^
+error: `everything`: an `@Query` method pages with `limit` and `offset` in its SQL
+  --> paging.dovy:28:9
+   |
+28 |     fun everything(page: Page): Result<Slice<Product>>
+   |         ^^^^^^^^^^
+error: could not compile `paging`: 6 errors

@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What paging, sorting and streams refuse at compile time (chapter 24.6):
+// a page result without a `Page`, a `Page` without a page result, a page
+// also limited by `Top`, a `Sort` on a single row, a stream of the wrong
+// type, and an `@Query` asked for a page.
+
+import sql
+import sql.{Crud, Page, Slice, PageOf, Sort, RowStream}
+
+@Table("products")
+value Product(@Id id: Int, name: String, price: Int)
+
+@Repository
+trait ProductRepo : Crud<Product, Int> {
+    fun findByName(name: String): Result<Slice<Product>>
+
+    fun findByPrice(price: Int, page: Page): Result<List<Product>>
+
+    fun findTop3ByPrice(price: Int, page: Page): Result<PageOf<Product>>
+
+    fun findOneByName(name: String, sort: Sort): Result<Product?>
+
+    fun streamByPrice(price: Int): Result<List<Product>>
+
+    @Query("select id, name, price from products")
+    fun everything(page: Page): Result<Slice<Product>>
+}
+
+fun main() {
+}

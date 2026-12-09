@@ -1674,6 +1674,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     }
     crate::foreign::collect(&mut cx);
     crate::web::controllers(&mut cx);
+    crate::tx::transactional(&mut cx);
     crate::inject::wire(&mut cx, files);
     crate::reflect::detect(&mut cx);
     cx

@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// @Transactional (chapter 24.6): committed on Ok, rolled back on Err,
+// joined when called inside one, a savepoint for Nested, writes refused
+// when readOnly, and Mandatory outside a transaction.
+
+import sql
+import sql.{Migration, DbError, DbErrorKind}
+
+class Bank(db: sql.Database) {
+    @Transactional
+    pub fun transfer(from: Int, to: Int, amount: Int): Result<Unit> {
+        db.execute("update accounts set balance = balance - ? where id = ?", [sql.toValue(amount), sql.toValue(from)])?
+        let left = sql.number(db, "select balance from accounts where id = ?", [sql.toValue(from)])?
+        if left < 0 {
+            return Err(DbError(DbErrorKind.Constraint, "not enough money"))
+        }
+        db.execute("update accounts set balance = balance + ? where id = ?", [sql.toValue(amount), sql.toValue(to)])?
+        return Ok(())
+    }
+
+    @Transactional
+    pub fun both(a: Int, b: Int): Result<Unit> {
+        transfer(1, 2, a)?
+        let r = bonus(b)
+        print("bonus: $r")
+        return Ok(())
+    }
+
+    @Transactional(propagation = Propagation.Nested)
+    pub fun bonus(n: Int): Result<Unit> {
+        db.execute("update accounts set balance = balance + ? where id = 2", [sql.toValue(n)])?
+        if n > 100 {
+            return Err(DbError(DbErrorKind.Constraint, "bonus too big"))
+        }
+        return Ok(())
+    }
+
+    @Transactional(readOnly = true)
+    pub fun sneaky(): Result<Unit> {
+        db.execute("update accounts set balance = 0", [])?
+        return Ok(())
+    }
+
+    @Transactional(propagation = Propagation.Mandatory)
+    pub fun inside(): Result<Int> = Ok(1)
+
+    pub fun balances(): Result<List<Int>> {
+        var out: List<Int> = []
+        for i in [1, 2] {
+            out.add(sql.number(db, "select balance from accounts where id = ?", [sql.toValue(i)])?)
+        }
+        return Ok(out)
+    }
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table accounts (id integer primary key, balance integer); insert into accounts (id, balance) values (1, 100), (2, 0)")])?
+    let bank = Bank(db)
+    print(bank.transfer(1, 2, 30))
+    print(bank.balances()?)
+    print(bank.transfer(1, 2, 500))
+    print(bank.balances()?)
+    print(bank.both(10, 500))
+    print(bank.balances()?)
+    print(bank.both(10, 5))
+    print(bank.balances()?)
+    print(bank.sneaky())
+    print(bank.inside())
+    print(db.inTransaction)
+    return Ok(())
+}
