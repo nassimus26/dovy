@@ -83,7 +83,7 @@ pub fn run() -> Result<(), String> {
 }
 
 /// Read one message: `Content-Length` headers, a blank line, the body.
-fn read_message(input: &mut impl BufRead) -> Result<Option<Vec<u8>>, String> {
+pub(crate) fn read_message(input: &mut impl BufRead) -> Result<Option<Vec<u8>>, String> {
     let mut length = None;
     loop {
         let mut line = String::new();
@@ -106,7 +106,7 @@ fn read_message(input: &mut impl BufRead) -> Result<Option<Vec<u8>>, String> {
     Ok(Some(body))
 }
 
-fn frame(body: &[u8]) -> Vec<u8> {
+pub(crate) fn frame(body: &[u8]) -> Vec<u8> {
     let mut out = format!("Content-Length: {}\r\n\r\n", body.len()).into_bytes();
     out.extend_from_slice(body);
     out

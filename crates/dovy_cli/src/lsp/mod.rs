@@ -1,0 +1,1121 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! `dovy lsp`: the Language Server Protocol for editors (chapter 18.5).
+//!
+//! The server reads JSON-RPC messages framed by `Content-Length` on
+//! standard input and answers on standard output. Each project the editor
+//! opens a file of is loaded as `dovy check` loads it, and checked by one
+//! incremental session (chapter 21.3) with the editor's unsaved texts in
+//! place of the files': an edit re-checks only the bodies it affects, and
+//! the server never disagrees with a build.
+//!
+//! Messages are handled in the order they come. The ones waiting when the
+//! server is done with one are taken together: a burst of edits costs one
+//! check, and every request is answered from the check of the texts the
+//! editor had sent before it.
+
+mod analysis;
+mod lines;
+
+use std::collections::{HashMap, HashSet};
+use std::io::{BufReader, Write};
+use std::path::{Path, PathBuf};
+
+use dovy_syntax::{SyntaxKind, TextRange, TextSize};
+use serde_json::{Value, json};
+
+use analysis::{Analysis, Member, Target};
+use lines::{Encoding, LineIndex};
+
+/// The token types of semantic highlighting, in the legend's order.
+pub(crate) mod semantic {
+    pub const TYPES: &[&str] = &[
+        "namespace",
+        "type",
+        "class",
+        "enum",
+        "interface",
+        "struct",
+        "typeParameter",
+        "parameter",
+        "variable",
+        "property",
+        "enumMember",
+        "function",
+        "method",
+        "keyword",
+        "comment",
+        "string",
+        "number",
+        "operator",
+    ];
+    pub const CLASS: u32 = 2;
+    pub const ENUM: u32 = 3;
+    pub const INTERFACE: u32 = 4;
+    pub const STRUCT: u32 = 5;
+    pub const PARAMETER: u32 = 7;
+    pub const VARIABLE: u32 = 8;
+    pub const PROPERTY: u32 = 9;
+    pub const ENUM_MEMBER: u32 = 10;
+    pub const FUNCTION: u32 = 11;
+    pub const METHOD: u32 = 12;
+    pub const KEYWORD: u32 = 13;
+    pub const COMMENT: u32 = 14;
+    pub const STRING: u32 = 15;
+    pub const NUMBER: u32 = 16;
+    pub const MODIFIERS: &[&str] = &["declaration"];
+}
+
+/// JSON-RPC error codes.
+const METHOD_NOT_FOUND: i64 = -32601;
+const INVALID_PARAMS: i64 = -32602;
+const INVALID_REQUEST: i64 = -32600;
+const REQUEST_FAILED: i64 = -32803;
+
+/// Serve the protocol on standard input and output until the editor says
+/// `exit`. Whether it said `shutdown` first.
+pub fn run() -> Result<bool, String> {
+    let (tx, rx) = std::sync::mpsc::channel::<Value>();
+    std::thread::spawn(move || {
+        let mut input = BufReader::new(std::io::stdin().lock());
+        while let Ok(Some(body)) = crate::dap::read_message(&mut input) {
+            let message = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            if tx.send(message).is_err() {
+                break;
+            }
+        }
+    });
+    let mut server = Server::new(Box::new(std::io::stdout()));
+    while let Ok(first) = rx.recv() {
+        let mut batch = vec![first];
+        batch.extend(rx.try_iter());
+        for message in batch {
+            if let Some(clean) = server.handle(message) {
+                return Ok(clean);
+            }
+        }
+        server.refresh();
+    }
+    // The editor closed the stream without `exit`.
+    Ok(server.shut_down)
+}
+
+/// An open document.
+struct Doc {
+    text: String,
+    version: i64,
+}
+
+/// A project, or a single file outside any, and its incremental session.
+struct Project {
+    /// The project's directory, or the single file.
+    key: PathBuf,
+    single: bool,
+    unit: crate::project::Unit,
+    /// The canonical path of each of the unit's files on disk.
+    paths: Vec<Option<PathBuf>>,
+    /// The standard-library modules the files imported when loaded.
+    imports: Vec<String>,
+    session: dovy_hir::incremental::Session,
+    analysis: Option<Analysis>,
+    dirty: bool,
+    /// The documents given diagnostics last time.
+    published: HashSet<String>,
+}
+
+pub struct Server {
+    out: Box<dyn Write + Send>,
+    enc: Encoding,
+    docs: HashMap<PathBuf, Doc>,
+    /// The URI each document was opened under.
+    uris: HashMap<PathBuf, String>,
+    projects: Vec<Project>,
+    /// Open documents no project holds (outside `src/`, or whose project
+    /// does not load): checked for syntax only.
+    loose: HashMap<PathBuf, Option<String>>,
+    loose_dirty: HashSet<PathBuf>,
+    shut_down: bool,
+    initialized: bool,
+}
+
+impl Server {
+    pub fn new(out: Box<dyn Write + Send>) -> Server {
+        Server {
+            out,
+            enc: Encoding::Utf16,
+            docs: HashMap::new(),
+            uris: HashMap::new(),
+            projects: Vec::new(),
+            loose: HashMap::new(),
+            loose_dirty: HashSet::new(),
+            shut_down: false,
+            initialized: false,
+        }
+    }
+
+    fn send(&mut self, message: Value) {
+        let body = serde_json::to_vec(&message).unwrap();
+        let _ = self.out.write_all(&crate::dap::frame(&body)).and_then(|()| self.out.flush());
+    }
+
+    fn notify(&mut self, method: &str, params: Value) {
+        self.send(json!({ "jsonrpc": "2.0", "method": method, "params": params }));
+    }
+
+    fn log(&mut self, message: &str) {
+        self.notify("window/logMessage", json!({ "type": 3, "message": message }));
+    }
+
+    /// Handle one message; `Some` when the server is to stop, with whether
+    /// it was shut down first.
+    pub fn handle(&mut self, message: Value) -> Option<bool> {
+        let method = message["method"].as_str().unwrap_or("").to_string();
+        let id = message.get("id").cloned();
+        let params = message.get("params").cloned().unwrap_or(Value::Null);
+        let Some(id) = id else {
+            // A notification.
+            if method == "exit" {
+                return Some(self.shut_down);
+            }
+            self.notification(&method, &params);
+            return None;
+        };
+        if method.is_empty() {
+            // A response to a request of ours; we send none that need one.
+            return None;
+        }
+        let reply = if !self.initialized && method != "initialize" {
+            Err((-32002, "the server is not initialized".to_string()))
+        } else if self.shut_down {
+            Err((INVALID_REQUEST, "the server is shut down".to_string()))
+        } else {
+            self.request(&method, &params)
+        };
+        let message = match reply {
+            Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+            Err((code, msg)) => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": msg } }),
+        };
+        self.send(message);
+        None
+    }
+
+    fn notification(&mut self, method: &str, params: &Value) {
+        match method {
+            "textDocument/didOpen" => {
+                let doc = &params["textDocument"];
+                let Some(uri) = doc["uri"].as_str() else { return };
+                let Some(path) = uri_to_path(uri) else { return };
+                let key = canonical(&path);
+                let text = doc["text"].as_str().unwrap_or("").to_string();
+                let version = doc["version"].as_i64().unwrap_or(0);
+                self.docs.insert(key.clone(), Doc { text, version });
+                self.uris.insert(key.clone(), uri.to_string());
+                self.attach(&key);
+            }
+            "textDocument/didChange" => {
+                let Some(key) = doc_key(params) else { return };
+                let Some(doc) = self.docs.get_mut(&key) else { return };
+                for change in params["contentChanges"].as_array().into_iter().flatten() {
+                    let text = change["text"].as_str().unwrap_or("");
+                    match change.get("range") {
+                        Some(range) if !range.is_null() => {
+                            let ix = LineIndex::new(&doc.text);
+                            let (start, end) = (
+                                offset_of(&ix, &doc.text, &range["start"], self.enc),
+                                offset_of(&ix, &doc.text, &range["end"], self.enc),
+                            );
+                            let (start, end) = (start.min(end), end.max(start));
+                            doc.text.replace_range(start..end, text);
+                        }
+                        _ => doc.text = text.to_string(),
+                    }
+                }
+                doc.version = params["textDocument"]["version"].as_i64().unwrap_or(doc.version);
+                self.touch(&key);
+            }
+            "textDocument/didSave" => {
+                let Some(key) = doc_key(params) else { return };
+                // What is saved is what the unit reads from disk.
+                if let Some(text) = self.docs.get(&key).map(|d| d.text.clone()) {
+                    for p in &mut self.projects {
+                        if let Some(i) = p.paths.iter().position(|x| x.as_ref() == Some(&key)) {
+                            p.unit.files[i].text = text.clone();
+                        }
+                    }
+                }
+            }
+            "textDocument/didClose" => {
+                let Some(key) = doc_key(params) else { return };
+                self.docs.remove(&key);
+                if self.loose.remove(&key).is_some()
+                    && let Some(uri) = self.uris.get(&key).cloned()
+                {
+                    self.notify("textDocument/publishDiagnostics", json!({ "uri": uri, "diagnostics": [] }));
+                }
+                // The project reads the file from disk again.
+                let disk = std::fs::read_to_string(&key).ok();
+                for p in &mut self.projects {
+                    if let Some(i) = p.paths.iter().position(|x| x.as_ref() == Some(&key)) {
+                        if let Some(text) = &disk {
+                            p.unit.files[i].text = text.clone();
+                        }
+                        p.dirty = true;
+                    }
+                }
+            }
+            "workspace/didChangeWatchedFiles" => {
+                // Files came or went: load the projects again.
+                for p in &mut self.projects {
+                    p.analysis = None;
+                }
+                let keys: Vec<PathBuf> = self.projects.iter().map(|p| p.key.clone()).collect();
+                for key in keys {
+                    self.reload(&key);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn request(&mut self, method: &str, params: &Value) -> Result<Value, (i64, String)> {
+        match method {
+            "initialize" => {
+                self.initialized = true;
+                let offered = &params["capabilities"]["general"]["positionEncodings"];
+                let utf8 = offered.as_array().is_some_and(|a| a.iter().any(|e| e == "utf-8"));
+                self.enc = if utf8 { Encoding::Utf8 } else { Encoding::Utf16 };
+                Ok(json!({
+                    "capabilities": {
+                        "positionEncoding": if utf8 { "utf-8" } else { "utf-16" },
+                        "textDocumentSync": { "openClose": true, "change": 2, "save": { "includeText": false } },
+                        "hoverProvider": true,
+                        "definitionProvider": true,
+                        "typeDefinitionProvider": true,
+                        "implementationProvider": true,
+                        "inlayHintProvider": true,
+                        "referencesProvider": true,
+                        "documentHighlightProvider": true,
+                        "documentSymbolProvider": true,
+                        "workspaceSymbolProvider": true,
+                        "renameProvider": { "prepareProvider": true },
+                        "documentFormattingProvider": true,
+                        "completionProvider": { "triggerCharacters": ["."] },
+                        "signatureHelpProvider": { "triggerCharacters": ["(", ","], "retriggerCharacters": [","] },
+                        "semanticTokensProvider": {
+                            "legend": { "tokenTypes": semantic::TYPES, "tokenModifiers": semantic::MODIFIERS },
+                            "full": true,
+                        },
+                    },
+                    "serverInfo": { "name": "dovy", "version": env!("CARGO_PKG_VERSION") },
+                }))
+            }
+            "shutdown" => {
+                self.shut_down = true;
+                Ok(Value::Null)
+            }
+            "textDocument/hover" => self.hover(params),
+            "textDocument/definition" => self.definition(params, false),
+            "textDocument/typeDefinition" => self.definition(params, true),
+            "textDocument/references" => self.references(params),
+            "textDocument/implementation" => self.implementation(params),
+            "textDocument/inlayHint" => self.inlay_hints(params),
+            "textDocument/documentHighlight" => self.highlights(params),
+            "textDocument/documentSymbol" => self.document_symbols(params),
+            "workspace/symbol" => self.workspace_symbols(params),
+            "textDocument/prepareRename" => self.prepare_rename(params),
+            "textDocument/rename" => self.rename(params),
+            "textDocument/formatting" => self.format(params),
+            "textDocument/completion" => self.completion(params),
+            "textDocument/signatureHelp" => self.signature_help(params),
+            "textDocument/semanticTokens/full" => self.semantic_tokens(params),
+            _ => Err((METHOD_NOT_FOUND, format!("`{method}` is not supported"))),
+        }
+    }
+
+    // ------------------------------------------------------------ projects
+
+    /// Find or load the project of an opened document.
+    fn attach(&mut self, key: &Path) {
+        if let Some(p) = self.projects.iter_mut().find(|p| p.paths.iter().any(|x| x.as_deref() == Some(key))) {
+            p.dirty = true;
+            return;
+        }
+        let root = key.parent().and_then(|d| crate::project::find_root(d).ok()).map(|r| canonical(&r));
+        let project_key = root.clone().unwrap_or_else(|| key.to_path_buf());
+        // A file new to a loaded project: load the project again.
+        if self.projects.iter().any(|p| p.key == project_key) {
+            self.reload(&project_key);
+        } else {
+            match load(&project_key, root.is_none()) {
+                Ok(p) => self.projects.push(p),
+                Err(e) => {
+                    self.loose.insert(key.to_path_buf(), Some(e));
+                    self.loose_dirty.insert(key.to_path_buf());
+                    return;
+                }
+            }
+        }
+        if !self.projects.iter().any(|p| p.paths.iter().any(|x| x.as_deref() == Some(key))) {
+            self.loose.insert(key.to_path_buf(), None);
+            self.loose_dirty.insert(key.to_path_buf());
+        }
+    }
+
+    fn reload(&mut self, project_key: &Path) {
+        let Some(i) = self.projects.iter().position(|p| p.key == project_key) else { return };
+        let single = self.projects[i].single;
+        match load(project_key, single) {
+            Ok(mut fresh) => {
+                let old = &mut self.projects[i];
+                fresh.session = std::mem::take(&mut old.session);
+                fresh.published = std::mem::take(&mut old.published);
+                *old = fresh;
+            }
+            Err(e) => self.log(&format!("dovy: cannot load {}: {e}", project_key.display())),
+        }
+    }
+
+    /// A document changed.
+    fn touch(&mut self, key: &Path) {
+        for p in &mut self.projects {
+            if p.paths.iter().any(|x| x.as_deref() == Some(key)) {
+                p.dirty = true;
+            }
+        }
+        if self.loose.contains_key(key) {
+            self.loose_dirty.insert(key.to_path_buf());
+        }
+    }
+
+    /// Check the projects whose files changed, and publish what changed in
+    /// the diagnostics.
+    pub fn refresh(&mut self) {
+        for i in 0..self.projects.len() {
+            if self.projects[i].dirty || self.projects[i].analysis.is_none() {
+                self.check(i);
+            }
+        }
+        let loose: Vec<PathBuf> = self.loose_dirty.drain().collect();
+        for key in loose {
+            let Some(error) = self.loose.get(&key).cloned() else { continue };
+            let (Some(doc), Some(uri)) = (self.docs.get(&key), self.uris.get(&key).cloned()) else { continue };
+            let ix = LineIndex::new(&doc.text);
+            let mut diags: Vec<Value> = dovy_syntax::parse(&doc.text)
+                .errors()
+                .iter()
+                .map(|e| diagnostic(&ix, &doc.text, e.range, &e.message, None, 1, self.enc))
+                .collect();
+            if let Some(e) = error {
+                diags.insert(0, diagnostic(&ix, &doc.text, TextRange::empty(0.into()), &e, None, 2, self.enc));
+            }
+            self.notify("textDocument/publishDiagnostics", json!({ "uri": uri, "diagnostics": diags }));
+        }
+    }
+
+    /// The texts of project `i`'s files, with the editor's in place of
+    /// the saved ones.
+    fn texts(&self, i: usize) -> Vec<String> {
+        let p = &self.projects[i];
+        p.unit
+            .files
+            .iter()
+            .zip(&p.paths)
+            .map(|(f, path)| match path.as_ref().and_then(|k| self.docs.get(k)) {
+                Some(doc) => doc.text.clone(),
+                None => f.text.clone(),
+            })
+            .collect()
+    }
+
+    fn check(&mut self, i: usize) {
+        let mut texts = self.texts(i);
+        // A new import may bring standard-library packages in.
+        let imports = imported(&self.projects[i].unit, &texts);
+        if imports != self.projects[i].imports {
+            let key = self.projects[i].key.clone();
+            self.reload(&key);
+            texts = self.texts(i);
+        }
+        let p = &mut self.projects[i];
+        let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let packages: Vec<&str> = p.unit.files.iter().map(|f| f.package.as_str()).collect();
+        let scripts: Vec<bool> = p.unit.files.iter().map(|f| f.script).collect();
+        p.session.set_packages(&packages);
+        p.session.set_projects(&p.unit.file_scope, &p.unit.scopes);
+        p.session.set_scripts(&scripts);
+        p.session.library = p.unit.library;
+        let (hir, diags) = p.session.check(&refs);
+        let parses = p.session.parses();
+        let mut files = Vec::new();
+        for (k, (f, text)) in p.unit.files.iter().zip(texts).enumerate() {
+            files.push(analysis::File {
+                path: p.paths[k].clone(),
+                display: f.display.clone(),
+                lines: LineIndex::new(&text),
+                text,
+                parse: parses[k].clone(),
+                user: !f.generated,
+            });
+        }
+        files.push(analysis::File {
+            path: None,
+            display: crate::PRELUDE_NAME.to_string(),
+            text: dovy_hir::PRELUDE.to_string(),
+            lines: LineIndex::new(dovy_hir::PRELUDE),
+            parse: parses.last().cloned().unwrap_or_else(|| dovy_syntax::parse(dovy_hir::PRELUDE)),
+            user: false,
+        });
+        let analysis = Analysis::new(files, hir, diags);
+        p.dirty = false;
+
+        // Diagnostics, by document: every file of the program, open or not.
+        let mut by_file: Vec<Vec<Value>> = vec![Vec::new(); analysis.files.len()];
+        let shown = |d: &dovy_hir::Diagnostic| analysis.files.get(d.file).is_some_and(|f| f.user && f.path.is_some());
+        for (d, severity) in analysis.diags.iter().map(|d| (d, 1)).chain(analysis.hir.warnings.iter().map(|d| (d, 2))) {
+            if shown(d) {
+                let f = &analysis.files[d.file];
+                by_file[d.file].push(diagnostic(
+                    &f.lines,
+                    &f.text,
+                    d.range,
+                    &d.message,
+                    d.help.as_deref(),
+                    severity,
+                    self.enc,
+                ));
+            }
+        }
+        let mut now = HashSet::new();
+        let mut messages = Vec::new();
+        for (k, diags) in by_file.into_iter().enumerate() {
+            let Some(path) = &analysis.files[k].path else { continue };
+            let uri = self.uris.get(path).cloned().unwrap_or_else(|| path_to_uri(path));
+            // Open documents hear after every check, the others when what
+            // they had changes.
+            if diags.is_empty() && !p.published.contains(&uri) && !self.docs.contains_key(path) {
+                continue;
+            }
+            if !diags.is_empty() {
+                now.insert(uri.clone());
+            }
+            let version = self.docs.get(path).map(|d| d.version);
+            messages.push(json!({ "uri": uri, "version": version, "diagnostics": diags }));
+        }
+        p.published = now;
+        p.analysis = Some(analysis);
+        for m in messages {
+            self.notify("textDocument/publishDiagnostics", m);
+        }
+    }
+
+    // ------------------------------------------------------------ requests
+
+    /// The analysis, file and byte offset a request's position names.
+    fn locate(&mut self, params: &Value) -> Result<(usize, usize, usize), (i64, String)> {
+        let key = doc_key(params).ok_or((INVALID_PARAMS, "no document".to_string()))?;
+        self.refresh();
+        let (pi, fi) = self
+            .projects
+            .iter()
+            .enumerate()
+            .find_map(|(i, p)| p.paths.iter().position(|x| x.as_ref() == Some(&key)).map(|f| (i, f)))
+            .ok_or((REQUEST_FAILED, "this document is not part of a project that loads".to_string()))?;
+        let a = self.projects[pi].analysis.as_ref().ok_or((REQUEST_FAILED, "not checked".to_string()))?;
+        let f = &a.files[fi];
+        let pos = &params["position"];
+        let offset = if pos.is_null() { 0 } else { offset_of(&f.lines, &f.text, pos, self.enc) };
+        Ok((pi, fi, offset))
+    }
+
+    fn analysis(&self, pi: usize) -> &Analysis {
+        self.projects[pi].analysis.as_ref().unwrap()
+    }
+
+    fn range_json(&self, a: &Analysis, file: usize, range: TextRange) -> Value {
+        let f = &a.files[file];
+        let (sl, sc) = f.lines.position(&f.text, range.start().into(), self.enc);
+        let (el, ec) = f.lines.position(&f.text, range.end().into(), self.enc);
+        json!({ "start": { "line": sl, "character": sc }, "end": { "line": el, "character": ec } })
+    }
+
+    fn location(&self, a: &Analysis, file: usize, range: TextRange) -> Option<Value> {
+        let uri = self.file_uri(a, file)?;
+        Some(json!({ "uri": uri, "range": self.range_json(a, file, range) }))
+    }
+
+    /// The URI of a file of the analysis. The standard library and the
+    /// prelude are written out once, read-only, so the editor can show them.
+    fn file_uri(&self, a: &Analysis, file: usize) -> Option<String> {
+        let f = &a.files[file];
+        if let Some(path) = &f.path {
+            return Some(self.uris.get(path).cloned().unwrap_or_else(|| path_to_uri(path)));
+        }
+        let dir = std::env::temp_dir().join("dovy-lsp-sources").join(env!("CARGO_PKG_VERSION"));
+        let rel = f.display.strip_prefix("<std>/").map(|r| format!("std/{r}")).unwrap_or_else(|| "prelude.dovy".into());
+        let path = dir.join(rel);
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(f.text.as_str()) {
+            std::fs::create_dir_all(path.parent()?).ok()?;
+            std::fs::write(&path, &f.text).ok()?;
+        }
+        Some(path_to_uri(&path))
+    }
+
+    fn hover(&mut self, params: &Value) -> Result<Value, (i64, String)> {
+        let (pi, fi, offset) = self.locate(params)?;
+        let a = self.analysis(pi);
+        let (code, range, docs) = match a.occ_at(fi, offset) {
+            Some(o) => {
+                let docs = a.def_of(o.target).and_then(|(f, r)| a.docs(f, r));
+                (a.describe(o.target), o.range, docs)
+            }
+            None => match a.expr_at(fi, offset) {
+                Some((range, ty)) => (a.hir.show(ty), range, None),
+                None => return Ok(Value::Null),
+            },
+        };
+        let mut value = format!("```dovy\n{code}\n```");
+        if let Some(d) = docs {
+            value.push_str("\n\n");
+            value.push_str(&d);
+        }
+        Ok(json!({ "contents": { "kind": "markdown", "value": value }, "range": self.range_json(a, fi, range) }))
+    }
+
+    fn definition(&mut self, params: &Value, type_def: bool) -> Result<Value, (i64, String)> {
+        let (pi, fi, offset) = self.locate(params)?;
+        let a = self.analysis(pi);
+        let target = match a.occ_at(fi, offset) {
+            Some(o) if !type_def => Some(o.target),
+            found => {
+                let ty = match found.map(|o| o.target) {
+                    Some(Target::Local(f, l)) => a.hir.func(f).body.as_ref().map(|b| b.local(l).ty),
+                    Some(Target::Field(adt, i)) => Some(a.hir.adt(adt).fields[i].ty),
+                    Some(Target::Func(f)) => Some(a.hir.func(f).ret),
+                    Some(t @ (Target::Adt(_) | Target::Trait(_))) => return self.target_location(pi, t),
+                    _ => a.expr_at(fi, offset).map(|(_, t)| t),
+                };
+                ty.and_then(|t| {
+                    let t = a.hir.inner(t).unwrap_or(t);
+                    a.hir
+                        .adt_of(t)
+                        .map(|(adt, _)| Target::Adt(adt))
+                        .or_else(|| a.hir.dyn_of(t).map(|d| Target::Trait(d.trait_)))
+                })
+            }
+        };
+        match target {
+            Some(t) => self.target_location(pi, t),
+            None => Ok(Value::Null),
+        }
+    }
+
+    fn target_location(&self, pi: usize, t: Target) -> Result<Value, (i64, String)> {
+        let a = self.analysis(pi);
+        Ok(a.def_of(t).and_then(|(f, r)| self.location(a, f, r)).unwrap_or(Value::Null))
+    }
+
+    /// The target at a request's position, and the analysis.
+    fn target_at(&mut self, params: &Value) -> Result<Option<(usize, usize, Target)>, (i64, String)> {
+        let (pi, fi, offset) = self.locate(params)?;
+        Ok(self.analysis(pi).occ_at(fi, offset).map(|o| (pi, fi, o.target)))
+    }
+
+    fn implementation(&mut self, params: &Value) -> Result<Value, (i64, String)> {
+        let Some((pi, _, target)) = self.target_at(params)? else { return Ok(json!([])) };
+        let a = self.analysis(pi);
+        let found: Vec<Value> = a
+            .implementations(target)
+            .into_iter()
+            .filter_map(|t| a.def_of(t))
+            .filter_map(|(f, r)| self.location(a, f, r))
+            .collect();
+        Ok(Value::Array(found))
+    }
+
+    fn inlay_hints(&mut self, params: &Value) -> Result<Value, (i64, String)> {
+        let (pi, fi, _) = self.locate(params)?;
+        let a = self.analysis(pi);
+        let f = &a.files[fi];
+        let r = &params["range"];
+        let range = if r.is_null() {
+            TextRange::up_to(TextSize::from(f.text.len() as u32))
+        } else {
+            let start = offset_of(&f.lines, &f.text, &r["start"], self.enc);
+            let end = offset_of(&f.lines, &f.text, &r["end"], self.enc).max(start);
+            TextRange::new(TextSize::from(start as u32), TextSize::from(end as u32))
+        };
+        let hints: Vec<Value> = a
+            .inlay_hints(fi, range)
+            .into_iter()
+            .map(|(at, label, ty)| {
+                let (line, character) = f.lines.position(&f.text, at.into(), self.enc);
+                json!({
+                    "position": { "line": line, "character": character },
+                    "label": label,
+                    "kind": if ty { 1 } else { 2 },
+                    "paddingRight": !ty,
+                })
+            })
+            .collect();
+        Ok(Value::Array(hints))
+    }
+
+    fn references(&mut self, params: &Value) -> Result<Value, (i64, String)> {
+        let Some((pi, _, target)) = self.target_at(params)? else { return Ok(json!([])) };
+        let declaration = params["context"]["includeDeclaration"].as_bool().unwrap_or(true);
+        let a = self.analysis(pi);
+        let found: Vec<Value> = a
+            .references(target)
+            .filter(|o| declaration || !o.def)
+            .filter_map(|o| self.location(a, o.file, o.range))
+            .collect();
+        Ok(Value::Array(found))
+    }
+
+    fn highlights(&mut self, params: &Value) -> Result<Value, (i64, String)> {
+        let Some((pi, fi, target)) = self.target_at(params)? else { return Ok(json!([])) };
+        let a = self.analysis(pi);
+        let found: Vec<Value> = a
+            .references(target)
+            .filter(|o| o.file == fi)
+            .map(|o| json!({ "range": self.range_json(a, fi, o.range), "kind": if o.def { 3 } else { 2 } }))
+            .collect();
+        Ok(Value::Array(found))
+    }
+
+    fn prepare_rename(&mut self, params: &Value) -> Result<Value, (i64, String)> {
+        let (pi, fi, offset) = self.locate(params)?;
+        let a = self.analysis(pi);
+        match a.occ_at(fi, offset) {
+            Some(o) if self.renamable(a, o.target) => {
+                Ok(json!({ "range": self.range_json(a, fi, o.range), "placeholder": a.text(fi, o.range) }))
+            }
+            _ => Ok(Value::Null),
+        }
+    }
+
+    /// Whether `target` is declared in the program, not in the library.
+    fn renamable(&self, a: &Analysis, target: Target) -> bool {
+        a.def_of(target).is_some_and(|(f, _)| a.files[f].user && a.files[f].path.is_some())
+    }
+
+    fn rename(&mut self, params: &Value) -> Result<Value, (i64, String)> {
+        let new = params["newName"].as_str().unwrap_or("").to_string();
+        let valid = new.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_')
+            && new.chars().all(|c| c.is_alphanumeric() || c == '_')
+            && SyntaxKind::from_keyword(&new).is_none();
+        if !valid {
+            return Err((REQUEST_FAILED, format!("`{new}` is not a name")));
+        }
+        let Some((pi, _, target)) = self.target_at(params)? else {
+            return Err((REQUEST_FAILED, "there is no name here to rename".into()));
+        };
+        let a = self.analysis(pi);
+        if !self.renamable(a, target) {
+            return Err((REQUEST_FAILED, "this is declared by the standard library, which cannot be renamed".into()));
+        }
+        let mut changes: HashMap<String, Vec<Value>> = HashMap::new();
+        for o in a.references(target) {
+            let Some(uri) = self.file_uri(a, o.file) else { continue };
+            changes
+                .entry(uri)
+                .or_default()
+                .push(json!({ "range": self.range_json(a, o.file, o.range), "newText": new }));
+        }
+        Ok(json!({ "changes": changes }))
+    }
+
+    fn format(&mut self, params: &Value) -> Result<Value, (i64, String)> {
+        let key = doc_key(params).ok_or((INVALID_PARAMS, "no document".to_string()))?;
+        let Some(doc) = self.docs.get(&key) else { return Ok(Value::Null) };
+        let script = self
+            .projects
+            .iter()
+            .any(|p| p.paths.iter().zip(&p.unit.files).any(|(x, f)| x.as_ref() == Some(&key) && f.script));
+        let formatted = if script {
+            dovy_syntax::format::format_snippet(&doc.text)
+        } else {
+            dovy_syntax::format::format(&doc.text)
+        };
+        let Ok(out) = formatted else { return Ok(Value::Null) };
+        if out == doc.text {
+            return Ok(json!([]));
+        }
+        let ix = LineIndex::new(&doc.text);
+        let (el, ec) = ix.position(&doc.text, doc.text.len(), self.enc);
+        Ok(json!([{
+            "range": { "start": { "line": 0, "character": 0 }, "end": { "line": el, "character": ec } },
+            "newText": out,
+        }]))
+    }
+
+    fn document_symbols(&mut self, params: &Value) -> Result<Value, (i64, String)> {
+        let key = doc_key(params).ok_or((INVALID_PARAMS, "no document".to_string()))?;
+        let Some(doc) = self.docs.get(&key) else { return Ok(json!([])) };
+        let parse = dovy_syntax::parse(&doc.text);
+        let decls = analysis::collect_decls(&parse.syntax());
+        let ix = LineIndex::new(&doc.text);
+        let range = |r: TextRange| {
+            let (sl, sc) = ix.position(&doc.text, r.start().into(), self.enc);
+            let (el, ec) = ix.position(&doc.text, r.end().into(), self.enc);
+            json!({ "start": { "line": sl, "character": sc }, "end": { "line": el, "character": ec } })
+        };
+        // Members go under their declaration.
+        let mut nodes: Vec<Value> = decls
+            .iter()
+            .map(|d| {
+                json!({
+                    "name": d.name,
+                    "kind": symbol_kind(d.kind, d.parent.map(|p| decls[p].kind)),
+                    "range": range(d.range),
+                    "selectionRange": range(d.name_range),
+                    "children": [],
+                })
+            })
+            .collect();
+        for i in (0..decls.len()).rev() {
+            if let Some(p) = decls[i].parent {
+                let child = nodes[i].take();
+                nodes[p]["children"].as_array_mut().unwrap().insert(0, child);
+            }
+        }
+        let top: Vec<Value> =
+            nodes.into_iter().zip(&decls).filter(|(_, d)| d.parent.is_none()).map(|(n, _)| n).collect();
+        Ok(Value::Array(top))
+    }
+
+    fn workspace_symbols(&mut self, params: &Value) -> Result<Value, (i64, String)> {
+        self.refresh();
+        let query = params["query"].as_str().unwrap_or("").to_lowercase();
+        let mut out = Vec::new();
+        for p in &self.projects {
+            let Some(a) = &p.analysis else { continue };
+            for (fi, decls) in a.decls.iter().enumerate() {
+                if !a.files[fi].user {
+                    continue;
+                }
+                for d in decls {
+                    if d.name.to_lowercase().contains(&query)
+                        && let Some(location) = self.location(a, fi, d.name_range)
+                    {
+                        let kind = symbol_kind(d.kind, d.parent.map(|p| decls[p].kind));
+                        let container = d.parent.map(|p| decls[p].name.clone());
+                        out.push(
+                            json!({ "name": d.name, "kind": kind, "location": location, "containerName": container }),
+                        );
+                    }
+                }
+            }
+        }
+        Ok(Value::Array(out))
+    }
+
+    fn completion(&mut self, params: &Value) -> Result<Value, (i64, String)> {
+        let (pi, fi, offset) = self.locate(params)?;
+        let a = self.analysis(pi);
+        let text = &a.files[fi].text;
+        // The name being typed, and what comes before it.
+        let start = text[..offset].rfind(|c: char| !(c.is_alphanumeric() || c == '_')).map_or(0, |i| i + 1);
+        let before = text[..start].trim_end_matches([' ', '\t']);
+        let items = if let Some(receiver) = before.strip_suffix('.') {
+            let receiver = receiver.strip_suffix('?').unwrap_or(receiver);
+            let ty = a.receiver_type(fi, receiver.len()).or_else(|| {
+                // In code that does not check yet: a local by its name.
+                let name_start = receiver.rfind(|c: char| !(c.is_alphanumeric() || c == '_')).map_or(0, |i| i + 1);
+                let name = &receiver[name_start..];
+                let f = a.func_at(fi, offset)?;
+                let body = a.hir.func(f).body.as_ref()?;
+                body.locals.iter().rev().find(|l| l.name == name).map(|l| l.ty)
+            });
+            ty.map(|t| a.members(t)).unwrap_or_default()
+        } else {
+            let mut names = a.names_at(fi, offset);
+            names.extend(KEYWORDS.iter().map(|k| (k.to_string(), Member::Keyword, String::new())));
+            names
+        };
+        let items: Vec<Value> = items
+            .into_iter()
+            .map(|(label, kind, detail)| {
+                let kind = match kind {
+                    Member::Field => 5,
+                    Member::Method => 2,
+                    Member::Local => 6,
+                    Member::Function => 3,
+                    Member::Type => 7,
+                    Member::Trait => 8,
+                    Member::Keyword => 14,
+                };
+                json!({ "label": label, "kind": kind, "detail": detail })
+            })
+            .collect();
+        Ok(json!({ "isIncomplete": false, "items": items }))
+    }
+
+    fn signature_help(&mut self, params: &Value) -> Result<Value, (i64, String)> {
+        let (pi, fi, offset) = self.locate(params)?;
+        let a = self.analysis(pi);
+        let root = a.files[fi].parse.syntax();
+        let at = TextSize::from(offset as u32);
+        let Some(token) = root.token_at_offset(at).left_biased() else { return Ok(Value::Null) };
+        // The innermost call whose argument list holds the cursor.
+        let call = token.parent_ancestors().find_map(|n| {
+            if n.kind() != SyntaxKind::CALL_EXPR {
+                return None;
+            }
+            let args = n.children().find(|c| c.kind() == SyntaxKind::ARG_LIST)?;
+            let r = args.text_range();
+            let closed = args.last_token().is_some_and(|t| t.kind() == SyntaxKind::R_PAREN);
+            (r.start() < at && (at < r.end() || (!closed && at <= r.end()))).then_some((n, args))
+        });
+        let Some((call, args)) = call else { return Ok(Value::Null) };
+        let callee_name = call.first_child().and_then(|c| {
+            c.descendants_with_tokens()
+                .filter_map(|e| e.into_token())
+                .filter(|t| t.kind() == SyntaxKind::IDENT)
+                .last()
+                .map(|t| t.text_range())
+        });
+        let Some(func) = a.callee(fi, call.text_range(), callee_name) else { return Ok(Value::Null) };
+        let active = args
+            .children_with_tokens()
+            .filter_map(|e| e.into_token())
+            .filter(|t| t.kind() == SyntaxKind::COMMA && t.text_range().end() <= at)
+            .count();
+        let labels = a.param_labels(func);
+        let signature = a.signature(func);
+        let parameters: Vec<Value> = labels.iter().map(|l| json!({ "label": l })).collect();
+        let docs = a.def_of(Target::Func(func)).and_then(|(f, r)| a.docs(f, r));
+        let mut sig = json!({ "label": signature, "parameters": parameters, "activeParameter": active });
+        if let Some(d) = docs {
+            sig["documentation"] = json!({ "kind": "markdown", "value": d });
+        }
+        Ok(json!({ "signatures": [sig], "activeSignature": 0, "activeParameter": active }))
+    }
+
+    fn semantic_tokens(&mut self, params: &Value) -> Result<Value, (i64, String)> {
+        let (pi, fi, _) = self.locate(params)?;
+        let a = self.analysis(pi);
+        let f = &a.files[fi];
+        let occs: HashMap<TextRange, (u32, bool)> =
+            a.occs.iter().filter(|o| o.file == fi).map(|o| (o.range, (a.token_kind(o.target), o.def))).collect();
+        let mut data: Vec<u32> = Vec::new();
+        let (mut last_line, mut last_col) = (0u32, 0u32);
+        for t in f.parse.syntax().descendants_with_tokens().filter_map(|e| e.into_token()) {
+            let kind = t.kind();
+            let r = t.text_range();
+            let (ty, modifiers) = if let Some(&(ty, def)) = occs.get(&r) {
+                (ty, u32::from(def))
+            } else if kind.is_keyword()
+                || (kind.is_contextual_keyword()
+                    && t.parent().is_some_and(|p| p.kind() != SyntaxKind::NAME_REF && p.kind() != SyntaxKind::NAME))
+            {
+                (semantic::KEYWORD, 0)
+            } else {
+                match kind {
+                    SyntaxKind::COMMENT | SyntaxKind::DOC_COMMENT => (semantic::COMMENT, 0),
+                    SyntaxKind::STR_OPEN
+                    | SyntaxKind::STR_TEXT
+                    | SyntaxKind::STR_CLOSE
+                    | SyntaxKind::RAW_STRING
+                    | SyntaxKind::CHAR => (semantic::STRING, 0),
+                    SyntaxKind::INT_NUMBER | SyntaxKind::FLOAT_NUMBER | SyntaxKind::DURATION => (semantic::NUMBER, 0),
+                    _ => continue,
+                }
+            };
+            // A token over several lines is sent line by line.
+            let mut start: usize = r.start().into();
+            let end: usize = r.end().into();
+            while start < end {
+                let line_end = f.text[start..end].find('\n').map_or(end, |i| start + i);
+                if line_end > start {
+                    let (line, col) = f.lines.position(&f.text, start, self.enc);
+                    let len = lines::width(&f.text[start..line_end], self.enc);
+                    let delta_col = if line == last_line { col - last_col } else { col };
+                    data.extend([line - last_line, delta_col, len, ty, modifiers]);
+                    (last_line, last_col) = (line, col);
+                }
+                start = line_end + 1;
+            }
+        }
+        Ok(json!({ "data": data }))
+    }
+}
+
+const KEYWORDS: &[&str] = &[
+    "fun", "let", "var", "if", "else", "match", "for", "in", "while", "return", "break", "continue", "value", "class",
+    "enum", "trait", "import", "pub", "true", "false", "null", "self", "async", "await", "is", "as", "use",
+];
+
+/// Load a project, or a single file.
+fn load(key: &Path, single: bool) -> Result<Project, String> {
+    let unit =
+        crate::project::load(Some(key), crate::targets::host_triple(), &std::env::temp_dir(), &crate::deps_options())?;
+    let paths: Vec<Option<PathBuf>> =
+        unit.files.iter().map(|f| (!f.display.starts_with('<')).then(|| canonical(&f.path))).collect();
+    let texts: Vec<String> = unit.files.iter().map(|f| f.text.clone()).collect();
+    let imports = imported(&unit, &texts);
+    Ok(Project {
+        key: key.to_path_buf(),
+        single,
+        unit,
+        paths,
+        imports,
+        session: dovy_hir::incremental::Session::new(),
+        analysis: None,
+        dirty: true,
+        published: HashSet::new(),
+    })
+}
+
+/// The packages the program's files import (the standard library's come
+/// with them).
+fn imported(unit: &crate::project::Unit, texts: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = unit
+        .files
+        .iter()
+        .zip(texts)
+        .filter(|(f, _)| !f.display.starts_with('<'))
+        .flat_map(|(_, t)| {
+            t.lines().filter_map(|l| {
+                let l = l.trim_start();
+                let l = l.strip_prefix("pub ").map_or(l, str::trim_start);
+                let rest = l.strip_prefix("import ")?.trim_start();
+                let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(rest.len());
+                Some(rest[..end].to_string())
+            })
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn diagnostic(
+    ix: &LineIndex,
+    text: &str,
+    range: TextRange,
+    message: &str,
+    help: Option<&str>,
+    severity: u32,
+    enc: Encoding,
+) -> Value {
+    let (sl, sc) = ix.position(text, range.start().into(), enc);
+    let (el, ec) = ix.position(text, range.end().into(), enc);
+    let message = match help {
+        Some(h) => format!("{message}\nhelp: {h}"),
+        None => message.to_string(),
+    };
+    json!({
+        "range": { "start": { "line": sl, "character": sc }, "end": { "line": el, "character": ec } },
+        "severity": severity,
+        "source": "dovy",
+        "message": message,
+    })
+}
+
+/// The protocol's `SymbolKind` of a declaration.
+fn symbol_kind(kind: SyntaxKind, parent: Option<SyntaxKind>) -> u32 {
+    use SyntaxKind::*;
+    match kind {
+        FUN_DECL if parent.is_some() => 6,
+        FUN_DECL => 12,
+        CLASS_DECL => 5,
+        VALUE_DECL => 23,
+        ENUM_DECL => 10,
+        TRAIT_DECL => 11,
+        FIELD | BODY_FIELD | VARIANT_FIELD => 8,
+        PROPERTY => 7,
+        VARIANT => 22,
+        CONST_DECL => 14,
+        LET_DECL => 13,
+        TYPE_ALIAS => 26,
+        EXTEND_DECL => 3,
+        _ => 13,
+    }
+}
+
+fn doc_key(params: &Value) -> Option<PathBuf> {
+    uri_to_path(params["textDocument"]["uri"].as_str()?).map(|p| canonical(&p))
+}
+
+fn offset_of(ix: &LineIndex, text: &str, pos: &Value, enc: Encoding) -> usize {
+    let line = pos["line"].as_u64().unwrap_or(0) as u32;
+    let col = pos["character"].as_u64().unwrap_or(0) as u32;
+    ix.offset(text, line, col, enc)
+}
+
+/// A path the same file always has, whatever links led to it.
+fn canonical(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// The path of a `file:` URI.
+pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    // `file://host/path` names another machine; only local files are read.
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    let bytes = rest.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(b) = u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?, 16)
+        {
+            out.push(b);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    let path = String::from_utf8(out).ok()?;
+    // `/C:/Users/...` on Windows.
+    if cfg!(windows) {
+        let trimmed = path.strip_prefix('/').unwrap_or(&path);
+        if trimmed.as_bytes().get(1) == Some(&b':') {
+            return Some(PathBuf::from(trimmed.replace('/', "\\")));
+        }
+    }
+    Some(PathBuf::from(path))
+}
+
+/// The `file:` URI of a path.
+pub fn path_to_uri(path: &Path) -> String {
+    let s = path.to_string_lossy().replace('\\', "/");
+    let mut out = String::from("file://");
+    if !s.starts_with('/') {
+        out.push('/');
+    }
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"/-_.~:".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uris_round_trip() {
+        let p = Path::new("/home/me/my project/src/é.dovy");
+        let uri = path_to_uri(p);
+        assert_eq!(uri, "file:///home/me/my%20project/src/%C3%A9.dovy");
+        assert_eq!(uri_to_path(&uri).unwrap(), p);
+        assert_eq!(uri_to_path("file:///a/b%2Bc.dovy").unwrap(), Path::new("/a/b+c.dovy"));
+        assert!(uri_to_path("untitled:Untitled-1").is_none());
+    }
+
+    #[test]
+    fn short_names() {
+        assert_eq!(analysis::short("Point.sum"), "sum");
+        assert_eq!(analysis::short("List<a.B>.second"), "second");
+        assert_eq!(analysis::short("main"), "main");
+    }
+}

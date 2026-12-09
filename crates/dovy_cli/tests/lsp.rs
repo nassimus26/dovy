@@ -1,0 +1,359 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! `dovy lsp` driven over standard input and output as an editor drives
+//! it: scripted JSON-RPC messages, and the answers checked (chapter 18.5).
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+const MAIN: &str = r#"/// A point on the plane.
+value Point(x: Int, y: Int) {
+    pub fun sum(): Int { x + y }
+}
+
+enum Shape {
+    Circle(radius: f64)
+    Square(Int)
+}
+
+fun add(a: Int, b: Int): Int {
+    let c = a + b
+    return c
+}
+
+fun area(s: Shape): f64 {
+    match s {
+        Shape.Circle(r) -> r * r * 3.0
+        Shape.Square(n) -> f64(n * n)
+    }
+}
+
+fun main() {
+    let p = Point(1, 2)
+    let total = add(p.x, p.sum())
+    print(total)
+    print(area(Shape.Square(3)))
+}
+"#;
+
+struct Client {
+    input: std::process::ChildStdin,
+    messages: mpsc::Receiver<Value>,
+    child: std::process::Child,
+    id: i64,
+    /// Notifications seen while waiting for responses.
+    notes: Vec<Value>,
+}
+
+impl Client {
+    fn start(dir: &Path) -> Client {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .arg("lsp")
+            .current_dir(dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("dovy lsp starts");
+        let input = child.stdin.take().unwrap();
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        let (tx, messages) = mpsc::channel();
+        std::thread::spawn(move || {
+            loop {
+                let mut length = None;
+                loop {
+                    let mut line = String::new();
+                    if out.read_line(&mut line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let line = line.trim_end();
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some(v) = line.strip_prefix("Content-Length:") {
+                        length = v.trim().parse::<usize>().ok();
+                    }
+                }
+                let mut body = vec![0; length.expect("a Content-Length header")];
+                out.read_exact(&mut body).unwrap();
+                if tx.send(serde_json::from_slice::<Value>(&body).expect("JSON")).is_err() {
+                    return;
+                }
+            }
+        });
+        Client { input, messages, child, id: 0, notes: Vec::new() }
+    }
+
+    fn write(&mut self, message: Value) {
+        let body = serde_json::to_vec(&message).unwrap();
+        write!(self.input, "Content-Length: {}\r\n\r\n", body.len()).unwrap();
+        self.input.write_all(&body).unwrap();
+        self.input.flush().unwrap();
+    }
+
+    fn next(&mut self) -> Value {
+        self.messages.recv_timeout(Duration::from_secs(30)).expect("an answer within 30 seconds")
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        self.id += 1;
+        let id = self.id;
+        self.write(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        loop {
+            let m = self.next();
+            if m["id"] == id {
+                assert!(m.get("error").is_none(), "{method} failed: {m}");
+                return m["result"].clone();
+            }
+            self.notes.push(m);
+        }
+    }
+
+    fn notify(&mut self, method: &str, params: Value) {
+        self.write(json!({ "jsonrpc": "2.0", "method": method, "params": params }));
+    }
+
+    /// The next diagnostics published for `uri`.
+    fn diagnostics(&mut self, uri: &str) -> Vec<Value> {
+        let published = |m: &Value| m["method"] == "textDocument/publishDiagnostics" && m["params"]["uri"] == uri;
+        if let Some(i) = self.notes.iter().position(published) {
+            return self.notes.remove(i)["params"]["diagnostics"].as_array().unwrap().clone();
+        }
+        loop {
+            let m = self.next();
+            if published(&m) {
+                return m["params"]["diagnostics"].as_array().unwrap().clone();
+            }
+            self.notes.push(m);
+        }
+    }
+}
+
+fn uri(path: &Path) -> String {
+    format!("file://{}", path.display())
+}
+
+fn pos(line: u32, character: u32) -> Value {
+    json!({ "line": line, "character": character })
+}
+
+/// The position of the `nth` occurrence of `needle` in `text`, plus `skip`
+/// characters.
+fn at(text: &str, needle: &str, nth: usize, skip: u32) -> Value {
+    let offset = text.match_indices(needle).nth(nth).expect("the needle is there").0;
+    let line = text[..offset].matches('\n').count() as u32;
+    let col = text[..offset].rsplit('\n').next().unwrap().chars().map(char::len_utf16).sum::<usize>() as u32;
+    pos(line, col + skip)
+}
+
+fn project() -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    std::fs::write(root.join("dovy.toml"), "[package]\nname = \"geo\"\nversion = \"0.1.0\"\nedition = \"2027\"\n")
+        .unwrap();
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::write(root.join("src/main.dovy"), MAIN).unwrap();
+    (dir, root)
+}
+
+fn initialize(c: &mut Client, root: &Path) {
+    let init = c.request("initialize", json!({ "processId": null, "rootUri": uri(root), "capabilities": {} }));
+    assert_eq!(init["capabilities"]["positionEncoding"], "utf-16");
+    assert_eq!(init["capabilities"]["hoverProvider"], true);
+    c.notify("initialized", json!({}));
+}
+
+#[test]
+fn language_server_answers_an_editor() {
+    let (_dir, root) = project();
+    let main = root.join("src/main.dovy");
+    let doc = uri(&main);
+    let mut c = Client::start(&root);
+    initialize(&mut c, &root);
+    c.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": doc, "languageId": "dovy", "version": 1, "text": MAIN } }),
+    );
+    assert_eq!(c.diagnostics(&doc), Vec::<Value>::new(), "the program checks");
+    let td = json!({ "uri": doc });
+
+    // Hover: an item's signature with its documentation, a local's type.
+    let h = c.request("textDocument/hover", json!({ "textDocument": td, "position": at(MAIN, "add(p.x", 0, 1) }));
+    let shown = h["contents"]["value"].as_str().unwrap();
+    assert!(shown.contains("fun add(a: Int, b: Int): Int"), "{shown}");
+    let h = c.request("textDocument/hover", json!({ "textDocument": td, "position": at(MAIN, "Point(1", 0, 0) }));
+    let shown = h["contents"]["value"].as_str().unwrap();
+    assert!(shown.contains("value Point(x: Int, y: Int)") && shown.contains("A point on the plane."), "{shown}");
+    let h = c.request("textDocument/hover", json!({ "textDocument": td, "position": at(MAIN, "total)", 0, 2) }));
+    assert!(h["contents"]["value"].as_str().unwrap().contains("let total: Int"), "{h}");
+    let h = c.request("textDocument/hover", json!({ "textDocument": td, "position": at(MAIN, "p.x", 0, 2) }));
+    assert!(h["contents"]["value"].as_str().unwrap().contains("Point.x: Int"), "{h}");
+
+    // Definition: of a function, a local, a field, a variant, a type.
+    let d = c.request("textDocument/definition", json!({ "textDocument": td, "position": at(MAIN, "add(p.x", 0, 0) }));
+    assert_eq!(d["uri"], doc);
+    assert_eq!(d["range"]["start"], at(MAIN, "add(a", 0, 0));
+    let d = c.request("textDocument/definition", json!({ "textDocument": td, "position": at(MAIN, "total)", 0, 0) }));
+    assert_eq!(d["range"]["start"], at(MAIN, "total =", 0, 0));
+    let d = c.request("textDocument/definition", json!({ "textDocument": td, "position": at(MAIN, "p.x", 0, 2) }));
+    assert_eq!(d["range"]["start"], at(MAIN, "x: Int", 0, 0));
+    let d = c.request("textDocument/definition", json!({ "textDocument": td, "position": at(MAIN, "Square(3", 0, 0) }));
+    assert_eq!(d["range"]["start"], at(MAIN, "Square(Int", 0, 0));
+    let d = c.request("textDocument/definition", json!({ "textDocument": td, "position": at(MAIN, "s: Shape", 0, 3) }));
+    assert_eq!(d["range"]["start"], at(MAIN, "Shape {", 0, 0));
+    // A parameter and a pattern's binding.
+    let d = c.request("textDocument/definition", json!({ "textDocument": td, "position": at(MAIN, "a + b", 0, 0) }));
+    assert_eq!(d["range"]["start"], at(MAIN, "a: Int", 0, 0));
+    let d = c.request("textDocument/definition", json!({ "textDocument": td, "position": at(MAIN, "r * r", 0, 0) }));
+    assert_eq!(d["range"]["start"], at(MAIN, "r)", 0, 0));
+
+    // References, with and without the declaration.
+    let r = c.request(
+        "textDocument/references",
+        json!({ "textDocument": td, "position": at(MAIN, "add(a", 0, 0), "context": { "includeDeclaration": true } }),
+    );
+    assert_eq!(r.as_array().unwrap().len(), 2, "{r}");
+    let r = c.request(
+        "textDocument/references",
+        json!({ "textDocument": td, "position": at(MAIN, "Point(x", 0, 0), "context": { "includeDeclaration": false } }),
+    );
+    assert_eq!(r.as_array().unwrap().len(), 1, "{r}");
+
+    // Rename a local: its binding and its uses.
+    let e = c.request(
+        "textDocument/rename",
+        json!({ "textDocument": td, "position": at(MAIN, "c = a", 0, 0), "newName": "sum" }),
+    );
+    let edits = e["changes"][&doc].as_array().unwrap();
+    assert_eq!(edits.len(), 2, "{e}");
+    assert!(edits.iter().all(|x| x["newText"] == "sum"));
+
+    // Document symbols: the types with their members, the functions.
+    let s = c.request("textDocument/documentSymbol", json!({ "textDocument": td }));
+    let names: Vec<&str> = s.as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Point", "Shape", "add", "area", "main"]);
+    let point: Vec<&str> = s[0]["children"].as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap()).collect();
+    assert_eq!(point, ["x", "y", "sum"]);
+
+    // Signature help inside a call's arguments.
+    let sig =
+        c.request("textDocument/signatureHelp", json!({ "textDocument": td, "position": at(MAIN, "p.sum())", 0, 0) }));
+    assert_eq!(sig["signatures"][0]["label"], "fun add(a: Int, b: Int): Int");
+    assert_eq!(sig["activeParameter"], 1);
+
+    // Inlay hints: inferred types of bindings, names of positional arguments.
+    let hints = c.request(
+        "textDocument/inlayHint",
+        json!({ "textDocument": td, "range": { "start": pos(0, 0), "end": pos(40, 0) } }),
+    );
+    let labels: Vec<(Value, &str)> =
+        hints.as_array().unwrap().iter().map(|h| (h["position"].clone(), h["label"].as_str().unwrap())).collect();
+    assert!(labels.contains(&(at(MAIN, " = add(p.x", 0, 0), ": Int")), "{labels:?}");
+    assert!(labels.contains(&(at(MAIN, "p.sum())", 0, 0), "b:")), "{labels:?}");
+    assert!(labels.contains(&(at(MAIN, "p.x, p.sum", 0, 0), "a:")), "{labels:?}");
+
+    // Implementations of a trait and of its member.
+    let named =
+        "trait Named {\n    fun name(): String\n}\n\nvalue Dog(n: String) : Named {\n    fun name(): String { n }\n}\n";
+    let with_trait = format!("{MAIN}\n{named}");
+    c.notify(
+        "textDocument/didChange",
+        json!({ "textDocument": { "uri": doc, "version": 2 }, "contentChanges": [{ "text": with_trait }] }),
+    );
+    assert_eq!(c.diagnostics(&doc), Vec::<Value>::new());
+    let i = c.request(
+        "textDocument/implementation",
+        json!({ "textDocument": td, "position": at(&with_trait, "Named {", 0, 0) }),
+    );
+    assert_eq!(i[0]["range"]["start"], at(&with_trait, "Dog(", 0, 0), "{i}");
+    let i = c.request(
+        "textDocument/implementation",
+        json!({ "textDocument": td, "position": at(&with_trait, "name(): String\n}", 0, 0) }),
+    );
+    assert_eq!(i[0]["range"]["start"], at(&with_trait, "name(): String { n", 0, 0), "{i}");
+
+    // Semantic tokens cover the program.
+    let tokens = c.request("textDocument/semanticTokens/full", json!({ "textDocument": td }));
+    assert!(tokens["data"].as_array().unwrap().len() > 50 * 5 / 5);
+
+    // An edit that breaks the program, then completion in it.
+    let broken = MAIN.replace("    print(total)\n", "    print(total)\n    let q: String = p.\n");
+    c.notify(
+        "textDocument/didChange",
+        json!({ "textDocument": { "uri": doc, "version": 3 }, "contentChanges": [{ "text": broken }] }),
+    );
+    let diags = c.diagnostics(&doc);
+    assert!(!diags.is_empty(), "the edit is reported");
+    let line = broken[..broken.find("p.\n").unwrap()].matches('\n').count() as u32;
+    let items = c.request("textDocument/completion", json!({ "textDocument": td, "position": pos(line, 22) }));
+    let labels: Vec<&str> = items["items"].as_array().unwrap().iter().map(|x| x["label"].as_str().unwrap()).collect();
+    for want in ["x", "y", "sum"] {
+        assert!(labels.contains(&want), "{want} in {labels:?}");
+    }
+    // Names in scope.
+    let items = c.request("textDocument/completion", json!({ "textDocument": td, "position": pos(line, 4) }));
+    let labels: Vec<&str> = items["items"].as_array().unwrap().iter().map(|x| x["label"].as_str().unwrap()).collect();
+    for want in ["p", "total", "add", "Point", "Shape"] {
+        assert!(labels.contains(&want), "{want} in {labels:?}");
+    }
+
+    // An incremental edit puts it back: the diagnostics clear.
+    let start = pos(line, 0);
+    let end = pos(line + 1, 0);
+    c.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": doc, "version": 4 },
+            "contentChanges": [{ "range": { "start": start, "end": end }, "text": "" }],
+        }),
+    );
+    assert_eq!(c.diagnostics(&doc), Vec::<Value>::new());
+
+    // Formatting through `dovy fmt`'s formatter.
+    let messy = MAIN.replace("    let c = a + b\n", "    let c   =   a+b\n");
+    c.notify(
+        "textDocument/didChange",
+        json!({ "textDocument": { "uri": doc, "version": 5 }, "contentChanges": [{ "text": messy }] }),
+    );
+    let f = c.request(
+        "textDocument/formatting",
+        json!({ "textDocument": td, "options": { "tabSize": 4, "insertSpaces": true } }),
+    );
+    assert_eq!(f[0]["newText"], MAIN);
+
+    assert_eq!(c.request("shutdown", Value::Null), Value::Null);
+    c.notify("exit", Value::Null);
+    let status = c.child.wait().unwrap();
+    assert!(status.success());
+}
+
+#[test]
+fn errors_point_at_their_utf16_columns() {
+    let (_dir, root) = project();
+    let main = root.join("src/main.dovy");
+    let doc = uri(&main);
+    let mut c = Client::start(&root);
+    initialize(&mut c, &root);
+    let text = "fun main() {\n    let n: Int = \"é𝄞\".count\n    print(n)\n}\n";
+    c.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": doc, "languageId": "dovy", "version": 1, "text": text } }),
+    );
+    let diags = c.diagnostics(&doc);
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    // `count` comes after a surrogate pair: its column counts it as two
+    // UTF-16 units, as editors do, not as one character or four bytes.
+    let expect = at(text, "count", 0, 0);
+    assert_eq!(expect, pos(1, 23));
+    assert_eq!(diags[0]["range"]["start"], expect, "{diags:?}");
+    assert_eq!(diags[0]["severity"], 1);
+    c.request("shutdown", Value::Null);
+    c.notify("exit", Value::Null);
+    assert!(c.child.wait().unwrap().success());
+}

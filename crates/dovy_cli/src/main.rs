@@ -12,6 +12,7 @@ mod deps;
 mod diag;
 mod fmt;
 mod link;
+mod lsp;
 mod project;
 mod size;
 mod stdlib;
@@ -67,6 +68,8 @@ enum Command {
     Test(test::TestArgs),
     /// Serve the Debug Adapter Protocol on standard input and output, for editors.
     Dap,
+    /// Serve the Language Server Protocol on standard input and output, for editors.
+    Lsp,
     /// Add a dependency: `dovy add github.com/acme/orm@0.9`.
     Add(deps::AddArgs),
     /// Remove a dependency.
@@ -215,6 +218,9 @@ fn command(cli: Cli) -> ExitCode {
         Command::Fmt(args) => fmt::run(&args),
         Command::Test(args) => test::run(&args, cli.offline),
         Command::Dap => dap::run().map(|()| ExitCode::SUCCESS).map_err(Failure::from),
+        Command::Lsp => {
+            lsp::run().map(|clean| if clean { ExitCode::SUCCESS } else { ExitCode::from(1) }).map_err(Failure::from)
+        }
         Command::Add(args) => done(deps::add(&args, cli.offline)),
         Command::Remove { name } => done(deps::remove(&name, cli.offline)),
         Command::Update { names } => done(deps::update(&names, cli.offline)),
@@ -475,6 +481,7 @@ fn watch(path: Option<&Path>) -> Result<ExitCode, Failure> {
             let packages: Vec<&str> = unit.files.iter().map(|f| f.package.as_str()).collect();
             session.set_packages(&packages);
             session.set_projects(&unit.file_scope, &unit.scopes);
+            session.set_scripts(&unit.files.iter().map(|f| f.script).collect::<Vec<_>>());
             session.library = unit.library;
             let (_, diags) = session.check(&refs);
             let took = start.elapsed();

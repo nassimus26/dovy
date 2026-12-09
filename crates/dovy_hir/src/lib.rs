@@ -1137,6 +1137,10 @@ pub struct LocalDef {
     pub boxed: bool,
     /// An `inout` parameter: it refers to the caller's storage.
     pub inout: bool,
+    /// Where the program names it when it is bound (a `let`, a pattern, a
+    /// lambda's parameter), in the function's file: for the language
+    /// server. Parameters of functions and loop variables have none here.
+    pub def: Option<TextRange>,
 }
 
 #[derive(Debug, Clone)]
