@@ -547,3 +547,79 @@ fn completion_fits_the_place() {
     c.notify("exit", Value::Null);
     assert!(c.child.wait().unwrap().success());
 }
+
+const HIERARCHY: &str = r#"trait Shape {
+    fun area(): f64
+}
+
+open class Base(pub n: Int)
+
+class Derived(m: Int) : Base(m)
+
+value Sq(s: f64) : Shape {
+    pub fun area(): f64 { s * s }
+}
+
+fun helper(x: Int): Int {
+    x * 2
+}
+
+fun twice(x: Int): Int {
+    helper(helper(x))
+}
+
+fun main() {
+    print(twice(1))
+    print(Derived(2).n)
+    print(Sq(2.0).area())
+}
+"#;
+
+#[test]
+fn call_and_type_hierarchies() {
+    let (_dir, root) = project();
+    let main = root.join("src/main.dovy");
+    let doc = uri(&main);
+    let mut c = Client::start(&root);
+    initialize(&mut c, &root);
+    c.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": doc, "languageId": "dovy", "version": 1, "text": HIERARCHY } }),
+    );
+    assert_eq!(c.diagnostics(&doc), Vec::<Value>::new());
+    let td = json!({ "uri": doc });
+
+    let items = c.request(
+        "textDocument/prepareCallHierarchy",
+        json!({ "textDocument": td, "position": at(HIERARCHY, "twice(x", 0, 0) }),
+    );
+    let twice = items[0].clone();
+    assert_eq!(twice["name"], "twice");
+    let incoming = c.request("callHierarchy/incomingCalls", json!({ "item": twice }));
+    assert_eq!(incoming[0]["from"]["name"], "main", "{incoming}");
+    let outgoing = c.request("callHierarchy/outgoingCalls", json!({ "item": twice }));
+    assert_eq!(outgoing.as_array().unwrap().len(), 1, "{outgoing}");
+    assert_eq!(outgoing[0]["to"]["name"], "helper");
+    assert_eq!(outgoing[0]["fromRanges"].as_array().unwrap().len(), 2);
+
+    let items = c.request(
+        "textDocument/prepareTypeHierarchy",
+        json!({ "textDocument": td, "position": at(HIERARCHY, "Base(pub", 0, 0) }),
+    );
+    let base = items[0].clone();
+    let subs = c.request("typeHierarchy/subtypes", json!({ "item": base }));
+    assert_eq!(subs[0]["name"], "Derived", "{subs}");
+    let derived = subs[0].clone();
+    let supers = c.request("typeHierarchy/supertypes", json!({ "item": derived }));
+    assert!(supers.as_array().unwrap().iter().any(|t| t["name"] == "Base"), "{supers}");
+    let items = c.request(
+        "textDocument/prepareTypeHierarchy",
+        json!({ "textDocument": td, "position": at(HIERARCHY, "Shape {", 0, 0) }),
+    );
+    let subs = c.request("typeHierarchy/subtypes", json!({ "item": items[0] }));
+    assert_eq!(subs[0]["name"], "Sq", "{subs}");
+
+    c.request("shutdown", Value::Null);
+    c.notify("exit", Value::Null);
+    assert!(c.child.wait().unwrap().success());
+}

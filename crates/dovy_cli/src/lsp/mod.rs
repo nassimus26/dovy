@@ -298,6 +298,8 @@ impl Server {
                         "typeDefinitionProvider": true,
                         "implementationProvider": true,
                         "inlayHintProvider": true,
+                        "callHierarchyProvider": true,
+                        "typeHierarchyProvider": true,
                         "codeActionProvider": {
                             "codeActionKinds": ["quickfix", "refactor.extract", "refactor.inline", "refactor.rewrite"],
                         },
@@ -328,6 +330,12 @@ impl Server {
             "textDocument/implementation" => self.implementation(params),
             "textDocument/inlayHint" => self.inlay_hints(params),
             "textDocument/codeAction" => self.code_actions(params),
+            "textDocument/prepareCallHierarchy" => self.prepare_hierarchy(params, false),
+            "textDocument/prepareTypeHierarchy" => self.prepare_hierarchy(params, true),
+            "callHierarchy/incomingCalls" => self.calls(params, true),
+            "callHierarchy/outgoingCalls" => self.calls(params, false),
+            "typeHierarchy/supertypes" => self.types(params, true),
+            "typeHierarchy/subtypes" => self.types(params, false),
             "textDocument/documentHighlight" => self.highlights(params),
             "textDocument/documentSymbol" => self.document_symbols(params),
             "workspace/symbol" => self.workspace_symbols(params),
@@ -620,6 +628,106 @@ impl Server {
     fn target_at(&mut self, params: &Value) -> Result<Option<(usize, usize, Target)>, (i64, String)> {
         let (pi, fi, offset) = self.locate(params)?;
         Ok(self.analysis(pi).occ_at(fi, offset).map(|o| (pi, fi, o.target)))
+    }
+
+    /// A call or type hierarchy item for `target`.
+    fn hierarchy_item(&self, a: &Analysis, target: Target) -> Option<Value> {
+        let (file, name) = a.def_of(target)?;
+        let decl = a.decl_node(file, name).map_or(name, |d| d.text_range());
+        let (label, kind) = match target {
+            Target::Func(f) => {
+                let def = a.hir.func(f);
+                let kind = if matches!(def.kind, dovy_hir::FuncKind::Free) { 12 } else { 6 };
+                (def.name.clone(), kind)
+            }
+            Target::Adt(adt) => {
+                let kind = match a.hir.adt(adt).kind {
+                    dovy_hir::AdtKind::Class => 5,
+                    dovy_hir::AdtKind::Value => 23,
+                    dovy_hir::AdtKind::Enum => 10,
+                };
+                (analysis::short(&a.hir.adt(adt).name).to_string(), kind)
+            }
+            Target::Trait(t) => (analysis::short(&a.hir.trait_def(t).name).to_string(), 11),
+            _ => return None,
+        };
+        Some(json!({
+            "name": label,
+            "kind": kind,
+            "detail": a.describe(target),
+            "uri": self.file_uri(a, file)?,
+            "range": self.range_json(a, file, decl),
+            "selectionRange": self.range_json(a, file, name),
+        }))
+    }
+
+    fn prepare_hierarchy(&mut self, params: &Value, types: bool) -> Result<Value, (i64, String)> {
+        let Some((pi, _, target)) = self.target_at(params)? else { return Ok(Value::Null) };
+        let a = self.analysis(pi);
+        let target = match target {
+            Target::Func(f) if !types => match a.hir.func(f).kind {
+                dovy_hir::FuncKind::Ctor { adt } => Target::Adt(adt),
+                _ => target,
+            },
+            Target::Adt(_) | Target::Trait(_) if types => target,
+            Target::Adt(adt) if !types => {
+                let ctor = a.hir.adt(adt).ctor;
+                if a.hir.funcs.get(ctor.0 as usize).is_some_and(|c| c.kind == dovy_hir::FuncKind::Ctor { adt }) {
+                    Target::Func(ctor)
+                } else {
+                    return Ok(Value::Null);
+                }
+            }
+            _ => return Ok(Value::Null),
+        };
+        Ok(self.hierarchy_item(a, target).map_or(Value::Null, |i| json!([i])))
+    }
+
+    /// The target an item from `prepare_hierarchy` names, found again in
+    /// the latest check.
+    fn item_target(&mut self, params: &Value) -> Result<Option<(usize, Target)>, (i64, String)> {
+        let item = &params["item"];
+        let at = json!({ "textDocument": { "uri": item["uri"] }, "position": item["selectionRange"]["start"] });
+        Ok(self.target_at(&at).ok().flatten().map(|(pi, _, t)| (pi, t)))
+    }
+
+    fn calls(&mut self, params: &Value, incoming: bool) -> Result<Value, (i64, String)> {
+        let Some((pi, target)) = self.item_target(params)? else { return Ok(json!([])) };
+        let a = self.analysis(pi);
+        let f = match target {
+            Target::Func(f) => f,
+            Target::Adt(adt) => a.hir.adt(adt).ctor,
+            _ => return Ok(json!([])),
+        };
+        let found = if incoming { a.calls_to(f) } else { a.calls_from(f) };
+        // Grouped by the other function, in order of first appearance.
+        let mut groups: Vec<(dovy_hir::FuncId, usize, Vec<TextRange>)> = Vec::new();
+        for (g, file, range) in found {
+            match groups.iter_mut().find(|x| x.0 == g) {
+                Some(x) => x.2.push(range),
+                None => groups.push((g, file, vec![range])),
+            }
+        }
+        let out: Vec<Value> = groups
+            .into_iter()
+            .filter_map(|(g, file, ranges)| {
+                let item = self.hierarchy_item(a, Target::Func(g))?;
+                let ranges: Vec<Value> = ranges.iter().map(|r| self.range_json(a, file, *r)).collect();
+                Some(if incoming {
+                    json!({ "from": item, "fromRanges": ranges })
+                } else {
+                    json!({ "to": item, "fromRanges": ranges })
+                })
+            })
+            .collect();
+        Ok(Value::Array(out))
+    }
+
+    fn types(&mut self, params: &Value, up: bool) -> Result<Value, (i64, String)> {
+        let Some((pi, target)) = self.item_target(params)? else { return Ok(json!([])) };
+        let a = self.analysis(pi);
+        let found = if up { a.supertypes(target) } else { a.subtypes(target) };
+        Ok(Value::Array(found.into_iter().filter_map(|t| self.hierarchy_item(a, t)).collect()))
     }
 
     fn implementation(&mut self, params: &Value) -> Result<Value, (i64, String)> {
