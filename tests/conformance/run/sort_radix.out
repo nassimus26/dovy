@@ -1,0 +1,5 @@
+sorted: true, same as comparison sort: true
+first -9223372036854775808, last 9223372036854775807, count 5003
+by key sorted and stable: true, first key -25, last key 24
+sortBy matches sortedBy: true
+all equal: true

@@ -9,6 +9,8 @@
 
 **Write it like Python. Run it like C. Ship it as one file.**
 
+*Readable or fast? Stop choosing: Dovy gives you both.*
+
 Dovy is a statically typed, compiled language for code that has to be quick to write *and* fast to run: AI and numeric work, web services, and the systems underneath them. One language, from the first script to the production cluster.
 
 - **Concise as a script.** Types are inferred, there is no boilerplate, no lifetimes to annotate and no garbage-collector pauses.

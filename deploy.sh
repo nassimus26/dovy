@@ -47,6 +47,9 @@ if [ -z "$latest" ]; then
     exit 1
 fi
 cp "$latest" "$stage/data/bench.json"
+# The web server must be able to read every file: files kept private in
+# the checkout (mode 600) would be uploaded unreadable.
+chmod -R u=rwX,go=rX "$stage"
 echo "Staged the site in $stage (results: $latest)"
 
 if [ "${1:-}" = "--dry-run" ]; then

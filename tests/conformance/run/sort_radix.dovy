@@ -1,0 +1,62 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Sorting at least 256 Ints takes the radix path (17.3): the result must
+// equal the comparison sort's, including negative numbers, the extremes
+// and stability for equal keys.
+
+value Item(id: Int, key: Int)
+
+fun isSorted(xs: List<Int>): Bool {
+    var i = 1
+    while i < xs.count {
+        if xs[i - 1] > xs[i] {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+fun main() {
+    var x = 7
+    var numbers: List<Int> = []
+    var items: List<Item> = []
+    for i in 0..<5000 {
+        x = x * 48271 % 2147483647
+        let v = if i % 3 == 0 { -x * 1000003 } else { x }
+        numbers.add(v)
+        items.add(Item(i, x % 50 - 25))
+    }
+    numbers.add(9223372036854775807)
+    numbers.add(-9223372036854775807 - 1)
+    numbers.add(0)
+    let fast = numbers.sorted()
+    let slow = numbers.sortedWith { a, b -> a.compare(b) }
+    print("sorted: ${isSorted(fast)}, same as comparison sort: ${fast == slow}")
+    print("first ${fast[0]}, last ${fast[fast.count - 1]}, count ${fast.count}")
+
+    let byKey = items.sortedBy { it.key }
+    var stable = true
+    var i = 1
+    while i < byKey.count {
+        let a = byKey[i - 1]
+        let b = byKey[i]
+        if a.key > b.key or (a.key == b.key and a.id > b.id) {
+            stable = false
+        }
+        i += 1
+    }
+    print("by key sorted and stable: $stable, first key ${byKey[0].key}, last key ${byKey[byKey.count - 1].key}")
+
+    var inPlace = items
+    inPlace.sortBy { it.key }
+    print("sortBy matches sortedBy: ${inPlace == byKey}")
+
+    let same: List<Int> = List()
+    var all = same
+    for _ in 0..<300 {
+        all.add(42)
+    }
+    print("all equal: ${all.sorted() == all}")
+}
