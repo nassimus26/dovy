@@ -108,12 +108,13 @@ A type is **shareable** if using it from two fibers at once cannot cause a data 
 | Values, enums, tuples and collections of shareable types | Yes. They are copied or moved, so nothing is shared |
 | An instance of a `shared class` | Yes |
 | An instance of a plain `class`, and anything containing one | No. It belongs to the fiber that created it |
-| A function or lambda | Only if everything it captures is shareable |
+| A function or lambda | Only if everything it captures is shareable. A value of a function type is shareable when its type is written `shared (A) -> R`: a lambda written where one is expected may capture only shareable values and no `var` |
 
 What the compiler checks:
 
 - An `async` block, `spawn` and `parMap` may capture only shareable values.
 - `Channel<T>` requires `T` to be shareable.
+- A lambda given where a `shared (A) -> R` is expected captures only shareable values and no `var`. A `shared` function can be used where a plain one is expected, not the reverse. This is how a value that holds functions, such as a router's handlers, is shared between fibers.
 - A top-level `lazy let` and a `static lazy let` must be shareable ([3.2](03-bindings-and-functions.md#32-constants-and-top-level-bindings)).
 - Generic code states the requirement as a bound: `fun broadcast<T: Share>(item: T)`.
 - What crosses machines must also be **transferable**, a stricter property derived the same way: data that means the same on another machine, never an object with identity or a lock ([29.3](29-distributed-execution.md#293-what-may-cross-machines)).

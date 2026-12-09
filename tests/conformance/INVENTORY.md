@@ -109,7 +109,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 11.2 `async` and `await` | none |
 | 11.3 Structured concurrency | none |
 | 11.4 Cancellation and timeouts | run/cancellation.dovy |
-| 11.5 What may cross fibers | none |
+| 11.5 What may cross fibers | run/http_server.dovy |
 | 11.6 `shared class` | run/channels.dovy, run/locked.dovy, errors/locks.dovy |
 | 11.7 Channels | run/channels.dovy, run/select.dovy |
 | 11.8 Classic shared-memory concurrency | run/deadlock.dovy |
@@ -172,7 +172,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 17.2 Modules | run/fs_files.dovy, run/fs_open_files.dovy, run/net_sockets.dovy |
 | 17.3 Collections | run/list_helpers.dovy, run/sort_radix.dovy |
 | 17.4 Strings | run/regex.dovy, run/regex_runtime_pattern.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_parse.dovy, run/unicode_text.dovy, errors/regex_literal.dovy |
-| 17.5 A web service | none |
+| 17.5 A web service | run/http_server.dovy |
 | 17.6 Time | run/time_calendar.dovy, run/time_format.dovy, run/time_zones.dovy, errors/time_literals.dovy |
 | 17.7 Logging and observability | none |
 | 17.8 What is written in Dovy, and what is bound | none |
@@ -304,4 +304,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 29.13 Performance requirements | none |
 | 29.14 What is deliberately not done | none |
 
-58 of 297 sections named; 63 programs name no section.
+60 of 297 sections named; 63 programs name no section.

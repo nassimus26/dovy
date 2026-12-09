@@ -1,0 +1,16 @@
+200 hello Dovy team #1
+200 application/json {"id": 42}
+201 ping
+405 GET
+200 a/b/c.txt
+404 not found
+200 0 14
+HTTP/1.1 200 OK | {"id": 7} | HTTP/1.1 201 Created | Connection: close | abcdefg
+hits: 2
+http://example.com:8080/a/b?x=1 example.com 8080 /a/b x=1
+https://[::1]/
+not supported: the scheme `ftp`
+Unsupported
+a%20b%2F%C3%BC
+a b/ü c
+Status 418

@@ -147,6 +147,8 @@ fun main(): Result<Unit> {
 - Query parameters are always bound, never interpolated. `db.query("... $id")` with an interpolated string is a compile error.
 - `req.json<T>()` parses and validates in one step, using the `Json` implementation derived at compile time.
 
+*Status (`http`): HTTP/1.1 is written in Dovy over the `net` sockets. `Router` matches methods and paths with `{name}` and `{name...}` segments, answers `HEAD` from `GET` routes, 404 and 405 with `Allow`; its handlers are `shared (Request) -> Response`, so routes are shared by every fiber that serves. `Server(host, port, workers).bind()` gives a `Listening` whose `serve(router, connections)` accepts on one fiber and serves each connection on one of `workers` fibers, with keep-alive, `Content-Length` and chunked bodies, a body limit and 400, 413 and 505 for bad requests. The client, `http.send`, `get`, `post` and `postText`, opens a connection per request and reads lengths, chunks or the rest of the stream. `Request` has `header`, `param`, `queryParam` and `bodyText`; `Response` has `text`, `html`, `json` from JSON text, `bytes`, `empty`, `notFound`, `badRequest` and `redirect`; `Url.parse`, `percentEncode` and `percentDecode`. Tested by `run/http_server.dovy` in every build. Not yet: TLS and `https`, HTTP/2 and HTTP/3, WebSocket and server-sent events, `req.json<T>()` and `Response.json(value)` (they wait for `Json` derivation), middleware with `.use`, handlers returning `Result`, timeouts and connection pools in the client, and `sql`.*
+
 The same service written with declarative routes, dependency injection, configuration and checked queries is in [chapter 24](24-conveniences.md#245-http-endpoints-and-clients).
 
 ## 17.6 Time

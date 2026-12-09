@@ -1,0 +1,90 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// HTTP/1.1 (chapter 17.5): a router with path parameters, a server serving
+// connections on fibers of its own with keep-alive, the client, chunked
+// bodies, and route handlers as `shared` functions that capture a shared
+// class (chapter 11.5).
+
+import http.{Server, Router, Response, Url, HttpError}
+import http
+import net.{TcpStream, NetError}
+
+shared class Counter {
+    var hits = 0
+
+    pub fun hit(): Int {
+        hits += 1
+        return hits
+    }
+}
+
+fun routes(counter: Counter): Router = Router()
+    .get("/hello") { req -> Response.text("hello ${req.queryParam("name") ?? "world"} #${counter.hit()}") }
+    .get("/todos/{id}") { req -> Response.json("{\"id\": ${req.param("id") ?? "?"}}") }
+    .get("/files/{path...}") { req -> Response.text(req.param("path") ?? "") }
+    .post("/echo") { req -> Response.bytes(req.body, "application/octet-stream", 201) }
+    .get("/gone") { req -> Response.empty() }
+
+// Two requests on one connection, the second with a chunked body.
+fun raw(port: Int): Result<String, NetError> {
+    let conn = TcpStream.connect("127.0.0.1", port)?
+    conn.writeText("GET /todos/7 HTTP/1.1\r\nHost: x\r\n\r\n")?
+    conn.writeText("POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")?
+    conn.writeText("3\r\nabc\r\n4;ext=1\r\ndefg\r\n0\r\n\r\n")?
+    let text = conn.readText()?
+    conn.close()
+    var found: List<String> = []
+    for part in ["HTTP/1.1 200 OK", "{\"id\": 7}", "HTTP/1.1 201 Created", "Connection: close", "abcdefg"] {
+        if text.contains(part) {
+            found.add(part)
+        }
+    }
+    return Ok(found.join(" | "))
+}
+
+fun main(): Result<Unit, HttpError> {
+    let counter = Counter()
+    let server = Server(host = "127.0.0.1", port = 0, workers = 4).bind()?
+    let port = server.port
+    let router = routes(counter)
+    let serving = async { server.serve(router, connections = 8) }
+    let base = "http://127.0.0.1:$port"
+
+    let a = http.get("$base/hello?name=Dovy%20team")?
+    print("${a.status} ${a.bodyText()?}")
+    let b = http.get("$base/todos/42")?
+    print("${b.status} ${b.header("content-type") ?? ""} ${b.bodyText()?}")
+    let c = http.postText("$base/echo", "ping")?
+    print("${c.status} ${c.bodyText()?}")
+    let d = http.send("DELETE", "$base/hello")?
+    print("${d.status} ${d.header("Allow") ?? ""}")
+    let e = http.get("$base/files/a/b/c.txt")?
+    print("${e.status} ${e.bodyText()?}")
+    let f = http.get("$base/nowhere")?
+    print("${f.status} ${f.bodyText()?}")
+    let g = http.send("HEAD", "$base/hello")?
+    print("${g.status} ${g.body.count} ${g.header("Content-Length") ?? ""}")
+    match raw(port) {
+        Ok(s) -> print(s)
+        Err(err) -> print("raw: ${err.message}")
+    }
+    (await serving)?
+    print("hits: ${counter.hit() - 1}")
+
+    let u = Url.parse("http://example.com:8080/a/b?x=1#frag")?
+    print("$u ${u.host} ${u.port} ${u.path} ${u.query}")
+    print(Url.parse("https://[::1]/")?)
+    match Url.parse("ftp://x") {
+        Ok(_) -> print("unexpected")
+        Err(err) -> print(err.message)
+    }
+    match http.get("https://example.com/") {
+        Ok(_) -> print("unexpected")
+        Err(err) -> print(err.kind)
+    }
+    print(http.percentEncode("a b/ü"))
+    print(http.percentDecode("a%20b%2F%C3%BC+c"))
+    print(http.reason(418))
+    return Ok(Unit)
+}

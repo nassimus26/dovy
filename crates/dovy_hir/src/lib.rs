@@ -415,17 +415,42 @@ impl TyTable {
 
     /// A function type.
     pub fn fn_(&mut self, params: Vec<Ty>, ret: Ty) -> Ty {
-        Ty::Fn(self.intern(TyData::Fn(params, ret)))
+        Ty::Fn(self.intern(TyData::Fn(params, ret, false)))
+    }
+
+    /// A function type, `shared (A) -> R` when `shared`: its values capture
+    /// only what is safe to share between fibers (chapter 11.5).
+    pub fn fn_shared(&mut self, params: Vec<Ty>, ret: Ty, shared: bool) -> Ty {
+        Ty::Fn(self.intern(TyData::Fn(params, ret, shared)))
     }
 
     /// The parameters and result of a function type.
     pub fn fn_of(&self, ty: Ty) -> Option<(&[Ty], Ty)> {
         match ty {
             Ty::Fn(id) => match &self.types[id.0 as usize] {
-                TyData::Fn(params, ret) => Some((params, *ret)),
+                TyData::Fn(params, ret, _) => Some((params, *ret)),
                 _ => None,
             },
             _ => None,
+        }
+    }
+
+    /// Whether `ty` is a `shared` function type.
+    pub fn fn_is_shared(&self, ty: Ty) -> bool {
+        match ty {
+            Ty::Fn(id) => matches!(&self.types[id.0 as usize], TyData::Fn(_, _, true)),
+            _ => false,
+        }
+    }
+
+    /// The same function type, shared or not.
+    pub fn fn_with_shared(&mut self, ty: Ty, shared: bool) -> Ty {
+        match self.fn_of(ty) {
+            Some((params, ret)) => {
+                let params = params.to_vec();
+                self.fn_shared(params, ret, shared)
+            }
+            None => ty,
         }
     }
 
@@ -452,11 +477,12 @@ impl TyTable {
                 self.dyn_(TraitRef { trait_: tr.trait_, args })
             }
             Ty::Fn(_) => {
+                let shared = self.fn_is_shared(ty);
                 let (params, ret) = self.fn_of(ty).unwrap();
                 let (params, ret) = (params.to_vec(), ret);
                 let params = params.into_iter().map(|p| self.subst(p, subst)).collect();
                 let ret = self.subst(ret, subst);
-                self.fn_(params, ret)
+                self.fn_shared(params, ret, shared)
             }
             _ => ty,
         }
@@ -483,7 +509,8 @@ pub enum TyData {
     Nullable(Ty),
     App(AdtId, Vec<Ty>),
     Dyn(TraitRef),
-    Fn(Vec<Ty>, Ty),
+    /// Parameters, result, and whether it is `shared`.
+    Fn(Vec<Ty>, Ty, bool),
 }
 
 #[derive(Debug, Clone)]
@@ -579,7 +606,8 @@ impl Hir {
                 let inner = tys.inner(ty).unwrap();
                 self.shareable_in(tys, inner, seen)
             }
-            Ty::Dyn(_) | Ty::Fn(_) => false,
+            Ty::Dyn(_) => false,
+            Ty::Fn(_) => tys.fn_is_shared(ty),
             Ty::Adt(_) | Ty::App(_) => {
                 if seen.contains(&ty) {
                     return true;
@@ -663,6 +691,18 @@ impl Hir {
         self.tys.fn_of(ty)
     }
 
+    pub fn fn_shared(&mut self, params: Vec<Ty>, ret: Ty, shared: bool) -> Ty {
+        self.tys.fn_shared(params, ret, shared)
+    }
+
+    pub fn fn_is_shared(&self, ty: Ty) -> bool {
+        self.tys.fn_is_shared(ty)
+    }
+
+    pub fn fn_with_shared(&mut self, ty: Ty, shared: bool) -> Ty {
+        self.tys.fn_with_shared(ty, shared)
+    }
+
     /// `T` and `E` of `Result<T, E>`.
     pub fn result_of(&self, ty: Ty) -> Option<(Ty, Ty)> {
         self.result_of_in(&self.tys, ty)
@@ -740,7 +780,8 @@ impl Hir {
             Ty::Fn(_) => {
                 let (params, ret) = tys.fn_of(ty).unwrap();
                 let params: Vec<String> = params.iter().map(|p| self.show_with(tys, *p)).collect();
-                format!("({}) -> {}", params.join(", "), self.show_with(tys, ret))
+                let shared = if tys.fn_is_shared(ty) { "shared " } else { "" };
+                format!("{shared}({}) -> {}", params.join(", "), self.show_with(tys, ret))
             }
             Ty::App(_) if tys.adt_of(ty).is_some_and(|(a, _)| Some(a) == self.cfn) => {
                 let (_, args) = tys.adt_of(ty).unwrap();

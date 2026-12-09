@@ -47,6 +47,18 @@ fn type_atom(p: &mut Parser<'_>) -> Option<CompletedMarker> {
             }
             FUN_TYPE
         }
+        // `shared (A) -> R`: a function whose captures can be shared
+        // between fibers (11.5).
+        IDENT if p.at_contextual(SHARED_KW) && p.nth_at(1, L_PAREN) => {
+            p.bump_remap(SHARED_KW);
+            delimited(p, L_PAREN, R_PAREN, "a type", TYPE_FIRST, type_);
+            if p.eat(ARROW) {
+                type_(p);
+            } else {
+                p.error("expected `->` and the result: `shared` applies to a function type");
+            }
+            FUN_TYPE
+        }
         L_PAREN => {
             delimited(p, L_PAREN, R_PAREN, "a type", TYPE_FIRST, type_);
             if p.eat(ARROW) {

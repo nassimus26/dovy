@@ -14,7 +14,14 @@ fun wait() {
     waitUntil { true }
 }
 
+fun keep(f: shared () -> Int): Int = f()
+
+fun plain(f: () -> Int): shared () -> Int = f
+
 fun main() {
     let p = Plain()
     let t = async { p.n }
+    var count = 0
+    keep { p.n }
+    keep { count }
 }

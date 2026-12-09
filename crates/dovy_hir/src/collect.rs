@@ -643,7 +643,8 @@ impl Cx {
                 if params.contains(&Ty::Error) || ret == Ty::Error {
                     return Ty::Error;
                 }
-                let f = self.hir.fn_(params, ret);
+                let shared = node.children_with_tokens().any(|t| t.kind() == SHARED_KW);
+                let f = self.hir.fn_shared(params, ret, shared);
                 match node.children().find(|n| n.kind() == ANNOTATION) {
                     Some(a) => self.convention(file, &a, f),
                     None => f,

@@ -865,6 +865,7 @@ impl<'a> BodyCk<'a> {
     fn lambda(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
         let range = node.text_range();
         let want = expect.hint().map(|t| self.cx.hir.inner(t).unwrap_or(t));
+        let shared = want.is_some_and(|t| self.cx.hir.fn_is_shared(t));
         let want = want.and_then(|t| self.cx.hir.fn_of(t).map(|(p, r)| (p.to_vec(), r)));
         let open = self.open_inf.take();
         let unknown = |hir: &crate::Hir, t: Ty| open.as_ref().is_some_and(|inf| inf.open(hir, t));
@@ -954,9 +955,39 @@ impl<'a> BodyCk<'a> {
         if !ok || ptys.contains(&Ty::Error) {
             return self.error_expr(range);
         }
-        let ty = self.cx.hir.fn_(ptys, ret);
+        if shared {
+            self.check_shared_captures(&frame.captures, range);
+        }
+        let ty = self.cx.hir.fn_shared(ptys, ret, shared);
         let end = self.body.locals.len() as u32;
         self.alloc(ExprKind::Lambda { params, body, captures: frame.captures, locals: (start, end) }, ty, range)
+    }
+
+    /// A lambda of a `shared` function type may capture only what is safe
+    /// to share between fibers, and no `var` (chapter 11.5).
+    fn check_shared_captures(&mut self, captures: &[LocalId], range: TextRange) {
+        let found: Vec<(String, Ty, bool)> = captures
+            .iter()
+            .map(|c| &self.body.locals[c.0 as usize])
+            .filter(|l| l.boxed || !self.cx.hir.shareable(l.ty))
+            .map(|l| (l.name.clone(), l.ty, l.boxed))
+            .collect();
+        for (v, ty, boxed) in found {
+            if boxed {
+                self.error_help(
+                    range,
+                    format!("a `shared` function cannot capture the `var` `{v}`"),
+                    "copy it to a `let`, or keep it in a `shared class`",
+                );
+            } else {
+                let shown = self.show(ty);
+                self.error_help(
+                    range,
+                    format!("a `shared` function can capture only what is safe to share between fibers, and `{v}` is a `{shown}`"),
+                    "make the class a `shared class`, or pass what it needs as a parameter",
+                );
+            }
+        }
     }
 
     /// `waitUntil { condition }`: inside a method of a `shared class`,
@@ -1483,6 +1514,29 @@ impl<'a> BodyCk<'a> {
     fn coerce(&mut self, e: ExprId, want: Ty) {
         let got = self.ty(e);
         let target = self.strip(want);
+        // A `shared` function where a plain one is expected; a named
+        // function, which captures nothing, where a `shared` one is.
+        if let (Ty::Fn(_), Ty::Fn(_)) = (got, target)
+            && got != target
+            && self.cx.hir.fn_with_shared(got, false) == self.cx.hir.fn_with_shared(target, false)
+        {
+            let to_shared = self.cx.hir.fn_is_shared(target);
+            if !to_shared || matches!(self.kind(e), ExprKind::Lambda { captures, .. } if captures.is_empty()) {
+                self.body.exprs[e.0 as usize].ty = target;
+                if want != target {
+                    self.lift(e, want);
+                }
+                return;
+            }
+            let (g, w) = (self.show(got), self.show(target));
+            let range = self.range(e);
+            self.error_help(
+                range,
+                format!("expected `{w}`, found `{g}`"),
+                "a function value is `shared` when it is written as a lambda where a `shared` function is expected",
+            );
+            return;
+        }
         // Any static value is a `dyn` (chapter 2.15).
         if self.cx.hir.is_dyn(target)
             && got != target

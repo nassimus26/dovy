@@ -1,0 +1,538 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// HTTP/1.1 over TCP (chapter 17.5): reading and writing messages, a router,
+// a server that runs each connection on a fiber of its own, and a client.
+
+import net.{TcpStream, TcpListener, NetError}
+
+// The largest request line or header line, and the most header lines.
+const MAX_LINE: Int = 16384
+const MAX_HEADERS: Int = 200
+
+// Reads one connection's messages, keeping what it read past the last.
+// It belongs to the fiber that made it.
+internal class Wire(stream: TcpStream, limit: Int) {
+    var pending = List<u8>()
+    var at = 0
+    var ended = false
+
+    // Read more from the stream; false at its end.
+    internal fun fill(): Result<Bool, HttpError> {
+        if ended {
+            return Ok(false)
+        }
+        if at > 65536 and at * 2 > pending.count {
+            pending = pending.drop(at)
+            at = 0
+        }
+        let chunk = match stream.read() {
+            Ok(b) -> b
+            Err(e) -> {
+                return Err(netFailure(e))
+            }
+        }
+        if chunk.isEmpty {
+            ended = true
+            return Ok(false)
+        }
+        pending.addAll(chunk.toList())
+        return Ok(true)
+    }
+
+    // The next line without its line ending; null at the end of the stream.
+    internal fun line(): Result<String?, HttpError> {
+        var from = at
+        while true {
+            var i = from
+            while i < pending.count {
+                if pending[i] == u8(0x0A) {
+                    let end = if i > at and pending[i - 1] == u8(0x0D) { i - 1 } else { i }
+                    var raw = List<u8>()
+                    var j = at
+                    while j < end {
+                        raw.add(pending[j])
+                        j += 1
+                    }
+                    at = i + 1
+                    let text = raw.decodeUtf8()
+                    if text == null {
+                        return Err(HttpError(HttpErrorKind.Malformed, "a header line is not UTF-8"))
+                    }
+                    return Ok(text)
+                }
+                i += 1
+            }
+            if pending.count - at > MAX_LINE {
+                return Err(HttpError(HttpErrorKind.TooLarge, "a line of more than $MAX_LINE bytes"))
+            }
+            from = pending.count
+            if not fill()? {
+                if at == pending.count {
+                    return Ok(null)
+                }
+                return Err(HttpError(HttpErrorKind.Malformed, "the stream ended inside a line"))
+            }
+        }
+        return Ok(null)
+    }
+
+    // Exactly `n` bytes.
+    internal fun take(n: Int): Result<Bytes, HttpError> {
+        if n > limit {
+            return Err(HttpError(HttpErrorKind.TooLarge, "a body of $n bytes"))
+        }
+        while pending.count - at < n {
+            if not fill()? {
+                return Err(HttpError(HttpErrorKind.Malformed, "the stream ended inside a body"))
+            }
+        }
+        var out = List<u8>()
+        out.reserve(n)
+        var j = at
+        while j < at + n {
+            out.add(pending[j])
+            j += 1
+        }
+        at += n
+        return Ok(Bytes(out))
+    }
+
+    // Everything to the end of the stream.
+    internal fun rest(): Result<Bytes, HttpError> {
+        while fill()? {
+            if pending.count - at > limit {
+                return Err(HttpError(HttpErrorKind.TooLarge, "a body of more than $limit bytes"))
+            }
+        }
+        return take(pending.count - at)
+    }
+
+    // Header lines up to the blank line.
+    internal fun headers(): Result<Headers, HttpError> {
+        var out: List<Header> = []
+        while true {
+            let line = self.line()?
+            if line == null {
+                return Err(HttpError(HttpErrorKind.Malformed, "the stream ended inside the headers"))
+            }
+            if line == "" {
+                break
+            }
+            if out.count >= MAX_HEADERS {
+                return Err(HttpError(HttpErrorKind.TooLarge, "more than $MAX_HEADERS headers"))
+            }
+            let colon = line.__find(":", 0)
+            if colon <= 0 {
+                return Err(HttpError(HttpErrorKind.Malformed, "the header line `$line`"))
+            }
+            out.add(Header(line.__slice(0, colon), line.__slice(colon + 1, line.byteCount).trim()))
+        }
+        return Ok(Headers(out))
+    }
+
+    // A body as the headers frame it: chunked, a length, or none.
+    internal fun body(headers: Headers, toEnd: Bool): Result<Bytes, HttpError> {
+        let coding = headers.get("Transfer-Encoding")
+        if coding != null and coding.lower().contains("chunked") {
+            return chunked()
+        }
+        let length = headers.get("Content-Length")
+        if length != null {
+            let n = length.trim().toInt()
+            if n == null or n < 0 {
+                return Err(HttpError(HttpErrorKind.Malformed, "the Content-Length `$length`"))
+            }
+            return take(n)
+        }
+        return if toEnd { rest() } else { Ok(Bytes.empty()) }
+    }
+
+    internal fun chunked(): Result<Bytes, HttpError> {
+        var out = List<u8>()
+        while true {
+            let line = self.line()?
+            if line == null {
+                return Err(HttpError(HttpErrorKind.Malformed, "the stream ended inside a chunked body"))
+            }
+            let semi = line.__find(";", 0)
+            let size = parseHex(if semi < 0 { line.trim() } else { line.__slice(0, semi).trim() })
+            if size < 0 {
+                return Err(HttpError(HttpErrorKind.Malformed, "the chunk size `$line`"))
+            }
+            if size == 0 {
+                // Trailers, ignored, up to the blank line.
+                headers()?
+                break
+            }
+            if out.count + size > limit {
+                return Err(HttpError(HttpErrorKind.TooLarge, "a body of more than $limit bytes"))
+            }
+            out.addAll((take(size)?).toList())
+            let end = self.line()?
+            if (end ?? "x") != "" {
+                return Err(HttpError(HttpErrorKind.Malformed, "no line ending after a chunk"))
+            }
+        }
+        return Ok(Bytes(out))
+    }
+}
+
+internal fun parseHex(text: String): Int {
+    if text == "" or text.byteCount > 15 {
+        return -1
+    }
+    var n = 0
+    var i = 0
+    while i < text.byteCount {
+        let d = hexValue(text.__byte(i))
+        if d < 0 {
+            return -1
+        }
+        n = n * 16 + d
+        i += 1
+    }
+    return n
+}
+
+// Read one request; null when the peer closed the connection between
+// requests.
+internal fun readRequest(wire: Wire): Result<Request?, HttpError> {
+    var line = wire.line()?
+    // A blank line before a request is allowed and skipped.
+    while (line ?? "x") == "" {
+        line = wire.line()?
+    }
+    let first = line
+    if first == null {
+        return Ok(null)
+    }
+    let parts = first.split(" ")
+    if parts.count != 3 {
+        return Err(HttpError(HttpErrorKind.Malformed, "the request line `$first`"))
+    }
+    let version = parts[2]
+    if version != "HTTP/1.1" and version != "HTTP/1.0" {
+        return Err(HttpError(HttpErrorKind.Unsupported, "the version `$version`"))
+    }
+    let headers = wire.headers()?
+    let body = wire.body(headers, false)?
+    let target = parts[1]
+    let q = target.__find("?", 0)
+    let path = if q < 0 { target } else { target.__slice(0, q) }
+    let query = if q < 0 { "" } else { target.__slice(q + 1, target.byteCount) }
+    return Ok(Request(parts[0], percentDecode(path), query, headers, body, Map(), version))
+}
+
+// The bytes of a response, with its length.
+internal fun encodeResponse(response: Response, keepAlive: Bool, head: Bool): Bytes {
+    var out = ByteBuffer(response.body.count + 256)
+    out.addText("HTTP/1.1 ${response.status} ${reason(response.status)}\r\n")
+    for h in response.headers.entries {
+        if not sameName(h.name, "Content-Length") and not sameName(h.name, "Connection") {
+            out.addText("${h.name}: ${h.value}\r\n")
+        }
+    }
+    let bodiless = response.status == 204 or response.status == 304 or response.status < 200
+    if not bodiless {
+        out.addText("Content-Length: ${response.body.count}\r\n")
+    }
+    if not keepAlive {
+        out.addText("Connection: close\r\n")
+    }
+    out.addText("\r\n")
+    if not head and not bodiless {
+        out.addBytes(response.body)
+    }
+    return out.toBytes()
+}
+
+// The bytes of a request.
+internal fun encodeRequest(method: String, url: Url, headers: Headers, body: Bytes): Bytes {
+    var out = ByteBuffer(body.count + 256)
+    out.addText("$method ${url.target} HTTP/1.1\r\n")
+    let standard = (url.scheme == "http" and url.port == 80) or (url.scheme == "https" and url.port == 443)
+    if not headers.contains("Host") {
+        out.addText(if standard { "Host: ${url.host}\r\n" } else { "Host: ${url.host}:${url.port}\r\n" })
+    }
+    for h in headers.entries {
+        if not sameName(h.name, "Content-Length") and not sameName(h.name, "Connection") {
+            out.addText("${h.name}: ${h.value}\r\n")
+        }
+    }
+    if body.count > 0 or method == "POST" or method == "PUT" or method == "PATCH" {
+        out.addText("Content-Length: ${body.count}\r\n")
+    }
+    out.addText("Connection: close\r\n\r\n")
+    out.addBytes(body)
+    return out.toBytes()
+}
+
+// A route: a method, a pattern of segments such as `/todos/{id}`, and its
+// handler.
+pub value Route(pub method: String, pub pattern: String, internal segments: List<String>, internal handler: shared (Request) -> Response)
+
+// Requests sent to handlers by method and path. A pattern's `{name}`
+// segment matches any one segment and `{name...}` the rest of the path;
+// what they matched is in `request.params`.
+pub value Router(internal routes: List<Route> = []) {
+    // This router and one more route.
+    pub fun route(method: String, pattern: String, handler: shared (Request) -> Response): Router {
+        var out = routes
+        out.add(Route(method, pattern, segmentsOf(pattern), handler))
+        return Router(out)
+    }
+
+    pub fun get(pattern: String, handler: shared (Request) -> Response): Router = route("GET", pattern, handler)
+
+    pub fun post(pattern: String, handler: shared (Request) -> Response): Router = route("POST", pattern, handler)
+
+    pub fun put(pattern: String, handler: shared (Request) -> Response): Router = route("PUT", pattern, handler)
+
+    pub fun delete(pattern: String, handler: shared (Request) -> Response): Router = route("DELETE", pattern, handler)
+
+    pub fun patch(pattern: String, handler: shared (Request) -> Response): Router = route("PATCH", pattern, handler)
+
+    // The response to `request`: its route's, 405 when only the method is
+    // wrong, else 404. `HEAD` is answered by the `GET` route.
+    pub fun handle(request: Request): Response {
+        let path = segmentsOf(request.path)
+        var allowed: List<String> = []
+        for r in routes {
+            let params = matchSegments(r.segments, path)
+            if params != null {
+                let wanted = if request.method == "HEAD" { "GET" } else { request.method }
+                if r.method == wanted or r.method == "*" {
+                    return r.handler(request.withParams(params))
+                }
+                allowed.add(r.method)
+            }
+        }
+        if allowed.isEmpty {
+            return Response.notFound()
+        }
+        return Response.text("method not allowed", 405).withHeader("Allow", allowed.join(", "))
+    }
+}
+
+internal fun segmentsOf(path: String): List<String> {
+    var out: List<String> = []
+    for s in path.split("/") {
+        if s != "" {
+            out.add(s)
+        }
+    }
+    return out
+}
+
+// The parameters a pattern's segments bind in `path`, or null if it does
+// not match.
+internal fun matchSegments(pattern: List<String>, path: List<String>): Map<String, String>? {
+    var params = Map<String, String>()
+    var i = 0
+    while i < pattern.count {
+        let p = pattern[i]
+        let named = p.startsWith("{") and p.endsWith("}")
+        if named and p.endsWith("...}") {
+            let name = p.__slice(1, p.byteCount - 4)
+            var rest: List<String> = []
+            var j = i
+            while j < path.count {
+                rest.add(path[j])
+                j += 1
+            }
+            params.set(name, rest.join("/"))
+            return params
+        }
+        if i >= path.count {
+            return null
+        }
+        if named {
+            params.set(p.__slice(1, p.byteCount - 1), path[i])
+        } else if p != path[i] {
+            return null
+        }
+        i += 1
+    }
+    return if i == path.count { params } else { null }
+}
+
+// An HTTP/1.1 server: it accepts connections on one fiber and serves each
+// on one of `workers` fibers, keeping connections alive between requests.
+pub value Server(
+    pub host: String = "0.0.0.0",
+    pub port: Int = 8080,
+    pub workers: Int = 64,
+    pub maxBody: Int = 16777216
+) {
+    // Listen on the address, ready for `serve`; port 0 picks a free one.
+    pub fun bind(): Result<Listening, HttpError> {
+        let listener = match TcpListener.bind(host, port) {
+            Ok(l) -> l
+            Err(e) -> {
+                return Err(netFailure(e))
+            }
+        }
+        return Ok(Listening(listener, workers, maxBody))
+    }
+
+    // Listen and serve `router` until the program ends.
+    pub fun serve(router: Router): Result<Unit, HttpError> {
+        let listening = bind()?
+        return listening.serve(router)
+    }
+}
+
+// A server bound to its address.
+pub shared class Listening(internal listener: TcpListener, internal workers: Int, internal maxBody: Int) : Closeable {
+    // The port it listens on.
+    pub get port: Int = (listener.localAddress().ok()?.port) ?? 0
+
+    // Serve `router`: every connection when `connections` is null, else
+    // that many, then return once they are done.
+    pub fun serve(router: Router, connections: Int? = null): Result<Unit, HttpError> {
+        let queue = Channel<TcpStream>(capacity = workers)
+        let limit = maxBody
+        var tasks: List<Task<Unit>> = []
+        for w in 0..<workers {
+            tasks.add(async {
+                while true {
+                    let conn = queue.receive()
+                    if conn == null {
+                        break
+                    }
+                    serveConnection(conn, router, limit)
+                }
+            })
+        }
+        var accepted = 0
+        var failure: HttpError? = null
+        let most = connections ?? -1
+        while most < 0 or accepted < most {
+            match listener.accept() {
+                Ok(conn) -> {
+                    queue.send(conn)
+                    accepted += 1
+                }
+                Err(e) -> {
+                    failure = netFailure(e)
+                    break
+                }
+            }
+        }
+        queue.close()
+        for t in tasks {
+            await t
+        }
+        let f = failure
+        if f != null {
+            return Err(f)
+        }
+        return Ok(Unit)
+    }
+
+    pub fun close() {
+        listener.close()
+    }
+}
+
+// Serve one connection's requests until either side closes it.
+internal fun serveConnection(conn: TcpStream, router: Router, limit: Int) {
+    let wire = Wire(conn, limit)
+    while true {
+        let request = match readRequest(wire) {
+            Ok(r) -> r
+            Err(e) -> {
+                let status = match e.kind {
+                    HttpErrorKind.TooLarge -> 413
+                    HttpErrorKind.Unsupported -> 505
+                    HttpErrorKind.Malformed -> 400
+                    _ -> 0
+                }
+                if status > 0 {
+                    _ = conn.write(encodeResponse(Response.text(e.message, status), false, false))
+                }
+                break
+            }
+        }
+        if request == null {
+            break
+        }
+        let connection = (request.header("Connection") ?? "").lower()
+        let keepAlive = if request.version == "HTTP/1.0" { connection == "keep-alive" } else { connection != "close" }
+        let response = router.handle(request)
+        match conn.write(encodeResponse(response, keepAlive, request.method == "HEAD")) {
+            Ok(_) -> {}
+            Err(_) -> {
+                break
+            }
+        }
+        if not keepAlive {
+            break
+        }
+    }
+    conn.close()
+}
+
+// Send a request and read the whole response. Each call opens a connection
+// of its own; `https` waits for TLS.
+pub fun send(
+    method: String,
+    url: String,
+    body: Bytes = Bytes.empty(),
+    headers: Headers = Headers(),
+    maxBody: Int = 268435456
+): Result<Response, HttpError> {
+    let u = Url.parse(url)?
+    if u.scheme == "https" {
+        return Err(HttpError(HttpErrorKind.Unsupported, "https before TLS is in the standard library"))
+    }
+    let host = if u.host.startsWith("[") { u.host.__slice(1, u.host.byteCount - 1) } else { u.host }
+    let conn = match TcpStream.connect(host, u.port) {
+        Ok(c) -> c
+        Err(e) -> {
+            return Err(netFailure(e))
+        }
+    }
+    match conn.write(encodeRequest(method, u, headers, body)) {
+        Ok(_) -> {}
+        Err(e) -> {
+            conn.close()
+            return Err(netFailure(e))
+        }
+    }
+    let wire = Wire(conn, maxBody)
+    let result = readResponse(wire, method == "HEAD")
+    conn.close()
+    return result
+}
+
+internal fun readResponse(wire: Wire, head: Bool): Result<Response, HttpError> {
+    var status = 100
+    var headers = Headers()
+    // Interim 1xx responses come before the final one.
+    while status >= 100 and status < 200 {
+        let line = wire.line()?
+        if line == null {
+            return Err(HttpError(HttpErrorKind.Malformed, "the connection closed before a response"))
+        }
+        let parts = line.split(" ")
+        let code = if parts.count >= 2 { parts[1].toInt() } else { null }
+        if not line.startsWith("HTTP/1.") or code == null {
+            return Err(HttpError(HttpErrorKind.Malformed, "the status line `$line`"))
+        }
+        status = code
+        headers = wire.headers()?
+    }
+    let bodiless = head or status == 204 or status == 304
+    let body = if bodiless { Bytes.empty() } else { wire.body(headers, true)? }
+    return Ok(Response(status, headers, body))
+}
+
+pub fun get(url: String, headers: Headers = Headers()): Result<Response, HttpError> = send("GET", url, Bytes.empty(), headers)
+
+pub fun post(url: String, body: Bytes, contentType: String = "application/octet-stream"): Result<Response, HttpError> =
+    send("POST", url, body, Headers().with("Content-Type", contentType))
+
+pub fun postText(url: String, text: String, contentType: String = "text/plain; charset=utf-8"): Result<Response, HttpError> =
+    send("POST", url, text.bytes(), Headers().with("Content-Type", contentType))
