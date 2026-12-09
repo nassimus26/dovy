@@ -214,15 +214,48 @@ pub(crate) fn read(program: &Program, bytes: &[u8]) -> Result<Info, Error> {
     }
     lines.sort_by_key(|l| l.0);
 
-    // The functions, with their rows.
+    // The functions, with their rows. Mach-O symbols have no size: a
+    // function ends where the next one of its section starts. Assembler
+    // temporaries (`ltmp0`, which recent Apple assemblers put at the start
+    // of each section, and other `l`/`L` labels) are not functions and do
+    // not end one.
+    let temporary = |n: &str| macho && (n.starts_with('l') || n.starts_with('L'));
+    let starts: Vec<(Option<object::SectionIndex>, u64)> = file
+        .symbols()
+        .filter(|s| s.is_definition() && s.name().is_ok_and(|n| !temporary(n)))
+        .map(|s| (s.section_index(), s.address()))
+        .collect();
+    let size_of = |s: &object::Symbol<'_, '_>| -> u64 {
+        if !macho || s.size() != 0 {
+            return s.size();
+        }
+        let section = s.section_index();
+        let next = starts
+            .iter()
+            .filter(|(i, a)| *i == section && *a > s.address())
+            .map(|(_, a)| *a)
+            .min()
+            .or_else(|| {
+                let sec = file.section_by_index(section?).ok()?;
+                Some(sec.address() + sec.size())
+            });
+        next.map_or(0, |n| n - s.address())
+    };
     let mut codes = Vec::new();
     for s in file.symbols() {
-        if s.kind() != object::SymbolKind::Text || !s.is_definition() || s.size() == 0 {
+        if s.kind() != object::SymbolKind::Text || !s.is_definition() {
             continue;
         }
         let Ok(name) = s.name() else { continue };
+        if temporary(name) {
+            continue;
+        }
+        let size = size_of(&s);
+        if size == 0 {
+            continue;
+        }
         let name = if macho { name.strip_prefix('_').unwrap_or(name) } else { name };
-        let (start, end) = (s.address(), s.address() + s.size());
+        let (start, end) = (s.address(), s.address() + size);
         // Where the row or the inlined frame changes.
         let mut points: Vec<u64> = lines.iter().map(|l| l.0).filter(|a| *a >= start && *a < end).collect();
         for r in &ranges {
@@ -249,7 +282,7 @@ pub(crate) fn read(program: &Program, bytes: &[u8]) -> Result<Info, Error> {
                 rows.push(row);
             }
         }
-        codes.push(Code { symbol: name.to_string(), size: s.size(), rows });
+        codes.push(Code { symbol: name.to_string(), size, rows });
     }
     Ok(Info { codes, inlined })
 }
