@@ -107,13 +107,13 @@ with no program is a gap of the suite (chapter 25.10).
 | 10.13 Objects and other machines | none |
 | 11.1 Fibers | run/preemption.dovy, run/read_line.dovy, run/threads.dovy |
 | 11.2 `async` and `await` | none |
-| 11.3 Structured concurrency | none |
+| 11.3 Structured concurrency | run/scopes.dovy |
 | 11.4 Cancellation and timeouts | run/cancellation.dovy |
 | 11.5 What may cross fibers | run/http_server.dovy |
 | 11.6 `shared class` | run/channels.dovy, run/locked.dovy, errors/locks.dovy |
 | 11.7 Channels | run/channels.dovy, run/select.dovy |
 | 11.8 Classic shared-memory concurrency | run/deadlock.dovy |
-| 11.9 Context values | none |
+| 11.9 Context values | run/scopes.dovy |
 | 11.10 Parallelism | none |
 | 11.11 Blocking the thread | none |
 | 11.12 Supervision | none |
@@ -246,12 +246,8 @@ with no program is a gap of the suite (chapter 25.10).
 | 24.2 Serialization | run/csv.dovy, run/json.dovy, run/toml.dovy, run/xml.dovy, run/yaml.dovy |
 | 24.3 Configuration | run/config.dovy |
 | 24.4 Dependency injection | run/inject.dovy, errors/inject.dovy |
-| 24.5 HTTP endpoints and clients | run/controllers.dovy, run/controllers_wire.dovy, run/http_clients.dovy, errors/controllers.dovy |
-| 24.6 Databases | run/paging.dovy, run/relations.dovy, run/repositories.dovy, run/sql.dovy, run/transactional.dovy, errors/paging.dovy, errors/relations.dovy, errors/repositories.dovy, errors/transactional.dovy |
-| 24.7 Caching, scheduling and resilience | run/cache.dovy, run/resilience.dovy, run/schedule.dovy |
-| 24.8 Observability | run/observability.dovy |
-| 24.5 HTTP endpoints and clients | none |
-| 24.6 Databases | none |
+| 24.5 HTTP endpoints and clients | run/controllers.dovy, run/http_clients.dovy, errors/controllers.dovy |
+| 24.6 Databases | run/repositories.dovy, run/sql.dovy, errors/repositories.dovy |
 | 24.7 Caching, scheduling and resilience | run/cache.dovy, run/resilience.dovy, run/schedule.dovy, run/wrapping.dovy |
 | 24.8 Observability | run/observability.dovy, run/wrapping.dovy |
 | 24.9 Events | run/events.dovy |
@@ -313,3 +309,4 @@ with no program is a gap of the suite (chapter 25.10).
 71 of 299 sections named; 63 programs name no section.
 71 of 297 sections named; 63 programs name no section.
 70 of 297 sections named; 63 programs name no section.
+74 of 297 sections named; 63 programs name no section.

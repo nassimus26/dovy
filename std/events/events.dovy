@@ -3,7 +3,8 @@
 
 // The `events` package (chapter 24.9): typed events inside one process.
 // A `Topic<T>` carries the events of one type; handlers subscribe to it,
-// and `publish` runs each handler on its own fiber.
+// and `publish` runs each handler on its own fiber of the current task
+// scope and returns at once, while `publishAndWait` waits for them.
 //
 //     let placed = Topic<OrderPlaced>()
 //     placed.subscribe { e -> mailer.confirm(e.orderId) }
@@ -76,12 +77,19 @@ pub shared class Topic<T>() {
     // Handlers that failed so far.
     pub get failed: Int = handlers.failures()
 
-    // Runs every handler on its own fiber with `event` and returns when
-    // they have all finished. A failing handler does not stop the others
-    // and is counted in `failed`; the result is how many failed.
-    pub fun publish(event: T): Int {
-        let outcome = deliver(event)
-        return outcome.1
+    // Runs every handler on its own fiber with `event`, in the current
+    // task scope (`TaskScope.current`), and returns at once. A failing
+    // handler does not stop the others and is counted in `failed`.
+    pub fun publish(event: T) {
+        let all = handlers.all()
+        let tally = handlers
+        let scope = TaskScope.current
+        for (_, h) in all {
+            scope.spawn {
+                let failed = catchFailure { h(event) }.ok() == null
+                tally.tally(1, if failed { 1 } else { 0 })
+            }
+        }
     }
 
     // As `publish`, but gives the first handler failure as an error.

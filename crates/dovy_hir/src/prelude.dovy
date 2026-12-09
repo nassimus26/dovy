@@ -1814,6 +1814,267 @@ pub fun catchFailure<T>(body: () -> T): Result<T, Failure> {
     return Err(failure)
 }
 
+// Context values (chapter 11.9). Each fiber has a chain of frames, the
+// innermost first; a new fiber starts with its creator's chain, so a value
+// set around the code that starts a task is seen by the task, however long
+// it runs. A frame names its key and holds the number under which the key
+// keeps the value; when the last fiber holding the frame lets it go, the
+// key forgets the value.
+shared class ContextFrame(key: Int, id: Int, parent: ContextFrame?, forget: shared () -> Unit) : Closeable {
+    internal fun keyId(): Int = key
+    internal fun frameId(): Int = id
+    internal fun outer(): ContextFrame? = parent
+
+    pub fun close() {
+        forget()
+    }
+}
+
+fun __contextGet(): ContextFrame? = intrinsic()
+
+fun __contextSwap(frame: ContextFrame?): ContextFrame? = intrinsic()
+
+// Numbers for keys and frames, unique in the program.
+shared class ContextIds() {
+    var last = 0
+
+    internal fun next(): Int {
+        last = last + 1
+        return last
+    }
+}
+
+lazy let __contextIds: ContextIds = ContextIds()
+
+// The values of one key, by frame.
+shared class ContextValues<T>() {
+    var values: Map<Int, T> = [:]
+
+    internal fun put(frame: Int, value: T) {
+        values[frame] = value
+    }
+
+    internal fun find(frame: Int): T? = values[frame]
+
+    internal fun forget(frame: Int) {
+        let _ = values.remove(frame)
+    }
+}
+
+// Puts the fiber's frames back as they were when it closes.
+class ContextRestore(saved: ContextFrame?) : Closeable {
+    pub fun close() {
+        let _ = __contextSwap(saved)
+    }
+}
+
+// A context value: set for a block with `with`, read with `get` anywhere
+// below it, in the fiber and in every task started there, which replaces
+// thread-local variables. A key has identity, so it is a `lazy let`:
+// `lazy let requestId = ContextKey<String>()`.
+pub shared class ContextKey<T>() {
+    let id: Int = __contextIds.next()
+    let store: ContextValues<T> = ContextValues<T>()
+
+    // Runs `body` with this key set to `value`; an inner `with` of the same
+    // key hides it until it ends.
+    pub fun with<R>(value: T, body: () -> R): R {
+        let frame = __contextIds.next()
+        store.put(frame, value)
+        let values = store
+        let top = ContextFrame(id, frame, __contextGet(), { values.forget(frame) })
+        use _restore = ContextRestore(__contextSwap(top))
+        return body()
+    }
+
+    // The value of the innermost `with` around the caller, or null.
+    pub fun get(): T? {
+        var cur = __contextGet()
+        while true {
+            let f = cur ?? return null
+            if f.keyId() == id {
+                return store.find(f.frameId())
+            }
+            cur = f.outer()
+        }
+    }
+}
+
+fun __cancelTask<T>(task: Task<T>): Unit = intrinsic()
+
+// What a scope's tasks are doing, under the scope's lock.
+shared class ScopeTasks() {
+    var tasks: Map<Int, Task<Unit>> = [:]
+    var finished: List<Int> = []
+    var last = 0
+    var closed = false
+    var failures = 0
+    var lastFailure = ""
+
+    internal fun open(): Int {
+        if closed {
+            fail("the task scope is closed: no task can start in it")
+        }
+        last = last + 1
+        return last
+    }
+
+    internal fun add(id: Int, task: Task<Unit>) {
+        tasks[id] = task
+    }
+
+    internal fun finish(id: Int, failure: String?) {
+        finished.add(id)
+        let f = failure ?? return
+        failures = failures + 1
+        lastFailure = f
+    }
+
+    // The tasks that have finished, to let go of outside the lock.
+    internal fun takeFinished(): List<Task<Unit>> {
+        var out: List<Task<Unit>> = []
+        var early: List<Int> = []
+        for id in finished {
+            let t = tasks.remove(id)
+            if t != null {
+                out.add(t)
+            } else {
+                // Finished before its task was added: let go of it later.
+                early.add(id)
+            }
+        }
+        finished = early
+        return out
+    }
+
+    internal fun takeAll(close: Bool): List<Task<Unit>> {
+        if close {
+            closed = true
+        }
+        var out: List<Task<Unit>> = []
+        for t in tasks.values {
+            out.add(t)
+        }
+        tasks = [:]
+        finished = []
+        return out
+    }
+
+    internal fun running(): Int {
+        var n = 0
+        for id in tasks.keys {
+            if not finished.contains(id) {
+                n += 1
+            }
+        }
+        return n
+    }
+    internal fun failed(): Int = failures
+    internal fun lastError(): String = lastFailure
+}
+
+// Marks a scope's task finished however its body ends.
+class ScopeTaskEnd(tasks: ScopeTasks, id: Int) : Closeable {
+    internal var failure: String? = null
+
+    pub fun close() {
+        tasks.finish(id, failure)
+    }
+}
+
+// The owner of long-lived background work (chapter 11.3): `spawn` starts a
+// task that outlives the block starting it and belongs to the scope
+// instead. Closing the scope cancels its tasks and waits for them. A task
+// that fails is counted and its failure written to the standard error;
+// the others go on. The program's root scope, `TaskScope.root`, lives as
+// long as `main`.
+pub shared class TaskScope() : Closeable {
+    let state: ScopeTasks = ScopeTasks()
+
+    // Starts `body` on a fiber of its own, owned by this scope; the
+    // context values around the call are seen by it.
+    pub fun spawn(body: shared () -> Unit) {
+        let id = state.open()
+        let tasks = state
+        let task = async {
+            use end = ScopeTaskEnd(tasks, id)
+            let failure = runCaught { body() }
+            if failure != null {
+                let message = failure.message
+                if message != "cancelled" {
+                    __printError("a task of a scope failed: $message")
+                    end.failure = message
+                }
+            }
+        }
+        state.add(id, task)
+        // Tasks that ended are let go of here, outside the lock.
+        let _ = state.takeFinished()
+    }
+
+    // Runs `body` once, after `delay`, in a task of this scope.
+    pub fun after(delay: Duration, body: shared () -> Unit) {
+        spawn {
+            sleep(delay)
+            body()
+        }
+    }
+
+    // Runs `body` every `interval`, in a task of this scope, until the
+    // scope closes.
+    pub fun every(interval: Duration, body: shared () -> Unit) {
+        spawn {
+            while true {
+                sleep(interval)
+                body()
+            }
+        }
+    }
+
+    // Runs `body` with this scope as `TaskScope.current`, so work it starts
+    // with `TaskScope.current.spawn` belongs to this scope.
+    pub fun within<R>(body: () -> R): R = __currentScope.with(self, body)
+
+    // Waits until every task started so far has finished, without
+    // cancelling any.
+    pub fun join() {
+        for t in state.takeAll(false) {
+            await t
+        }
+    }
+
+    // How many tasks are running.
+    pub get active: Int = state.running()
+
+    // How many tasks failed, and the last failure's message.
+    pub get failed: Int = state.failed()
+    pub get lastFailure: String = state.lastError()
+
+    // Cancels every task, and waits for them to finish; no task can start
+    // in the scope afterwards.
+    pub fun close() {
+        let tasks = state.takeAll(true)
+        for t in tasks {
+            __cancelTask(t)
+        }
+        for t in tasks {
+            await t
+        }
+    }
+
+    // The program's root scope: closed, cancelling what still runs, when
+    // `main` returns.
+    pub static get root: TaskScope = __rootScope
+
+    // The scope of the innermost `within` around the caller, else the
+    // root scope.
+    pub static get current: TaskScope = __currentScope.get() ?? __rootScope
+}
+
+lazy let __rootScope: TaskScope = TaskScope()
+
+lazy let __currentScope: ContextKey<TaskScope> = ContextKey<TaskScope>()
+
 // Fails with `cancelled` if the current fiber is cancelled. Parking
 // (sleeping, awaiting, waiting on a channel) checks this already; long
 // computations call it between steps (chapter 11.4).

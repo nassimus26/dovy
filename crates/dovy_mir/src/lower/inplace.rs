@@ -107,8 +107,9 @@ impl FnLower<'_, '_> {
         let index = self.expr(index);
         let index = self.op(index, MTy::I64);
         let index = self.compute(MTy::I64, crate::Rvalue::Use(index));
+        // `replace` takes the value: taking it here as well counted a
+        // local's reference twice.
         let v = self.expr(value);
-        let v = self.take(v, elem);
         self.check_index_against(n, index);
         if let Some(p) = self.elem_place(block, index, elem) {
             self.replace(p, v, elem);

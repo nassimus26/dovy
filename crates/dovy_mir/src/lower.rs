@@ -60,6 +60,7 @@ pub fn lower(
         adts: HashMap::new(),
         nullables: HashMap::new(),
         funcs: HashMap::new(),
+        boxed_funcs: HashMap::new(),
         queue: VecDeque::new(),
         locate,
         dyn_layout: None,
@@ -128,7 +129,8 @@ pub fn lower(
     while let Some(work) = l.queue.pop_front() {
         let id = FuncId(l.program.functions.len() as u32);
         let mut func = match work {
-            Work::Hir(f, targs) => FnLower::lower(&mut l, f, &targs, package),
+            Work::Hir(f, targs) => FnLower::lower(&mut l, f, &targs, package, false),
+            Work::Boxed(f, targs) => FnLower::lower(&mut l, f, &targs, package, true),
             Work::Drop(ty) => l.drop_glue(ty, id, package),
             Work::RetainElems(ty) => l.retain_elems_glue(ty, id, package),
             Work::Trace(ty) => l.trace_glue(ty, id, package),
@@ -200,6 +202,9 @@ struct AdtLayout {
 /// A function to make, in the order of the ids given out.
 enum Work {
     Hir(hir::FuncId, Vec<Ty>),
+    /// A method of a scalar type (a number, `Bool`, `Char`) as a trait
+    /// object's table calls it: its receiver by the address of the box.
+    Boxed(hir::FuncId, Vec<Ty>),
     /// What releases the contents of a heap block holding this type.
     Drop(Ty),
     /// What retains the elements of a copied block of this list type.
@@ -242,6 +247,8 @@ struct Lower<'a> {
     nullables: HashMap<Ty, (LayoutId, u32)>,
     /// The function made for each function and list of type arguments.
     funcs: HashMap<(hir::FuncId, Vec<Ty>), FuncId>,
+    /// The [`Work::Boxed`] versions of methods.
+    boxed_funcs: HashMap<(hir::FuncId, Vec<Ty>), FuncId>,
     /// Functions given an id and not made yet, in the order of their ids.
     queue: VecDeque<Work>,
     next_func: u32,
@@ -573,11 +580,27 @@ impl<'a> Lower<'a> {
         let type_id = *self.type_ids.entry(concrete).or_insert(next);
         let members: Vec<hir::FuncId> = self.hir.trait_def(tr.trait_).members.iter().map(|m| m.func).collect();
         let mut funcs = Vec::new();
+        // A scalar is boxed, and its methods take it by value: the table
+        // has versions that read it from the box.
+        let scalar = !self.by_ref(concrete) && self.mty(concrete).is_some_and(|m| !m.is_agg());
         for m in members {
             let mut targs = tr.args.clone();
             targs.push(concrete);
             let (f, t) = self.resolve(m, targs);
-            funcs.push(self.func_id(f, t));
+            if scalar {
+                let key = (f, t);
+                let id = match self.boxed_funcs.get(&key) {
+                    Some(id) => *id,
+                    None => {
+                        let id = self.new_func(Work::Boxed(key.0, key.1.clone()));
+                        self.boxed_funcs.insert(key, id);
+                        id
+                    }
+                };
+                funcs.push(id);
+            } else {
+                funcs.push(self.func_id(f, t));
+            }
         }
         let id = VTableId(self.program.vtables.len() as u32);
         let obj_offset = if self.by_ref(concrete) { 0 } else { OBJECT_HEADER };
@@ -1183,7 +1206,7 @@ impl<'a> Lower<'a> {
 }
 
 impl<'l, 'a> FnLower<'l, 'a> {
-    fn lower(l: &'l mut Lower<'a>, id: hir::FuncId, targs: &[Ty], package: &[&str]) -> Function {
+    fn lower(l: &'l mut Lower<'a>, id: hir::FuncId, targs: &[Ty], package: &[&str], boxed: bool) -> Function {
         let def: &'a hir::FuncDef = l.hir.func(id);
         let body = def.body.as_ref().expect("checked functions have bodies");
         let self_by_ref = matches!(def.kind, FuncKind::Method { adt, mutates: true } if l.hir.adt(adt).kind.is_value());
@@ -1216,7 +1239,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 users.push((id, targs.to_vec()));
                 users.len() - 1
             });
-            if k == 0 { symbol } else { format!("{symbol}${k}") }
+            let symbol = if k == 0 { symbol } else { format!("{symbol}${k}") };
+            if boxed { format!("{symbol}$boxed") } else { symbol }
         };
         let func = Function {
             name,
@@ -1278,6 +1302,14 @@ impl<'l, 'a> FnLower<'l, 'a> {
             f.func.ret_local = Some(r);
             f.func.ret_refs = f.l.refs_of(f.ret_ty);
             f.note_refs(r, f.ret_ty);
+        }
+        if boxed && let Some(&recv) = f.func.params.first() {
+            // The receiver is read from the box whose address is given.
+            let mty = f.func.locals[recv.0 as usize];
+            let addr = f.new_local(MTy::Ptr);
+            f.func.params[0] = addr;
+            let from = Place { base: Base::Deref(addr), offset: 0, ty: mty };
+            f.assign(Place::local(recv, mty), Rvalue::Use(Operand::Copy(from)));
         }
         if let Some(&init) = f.l.hir.lazy_lets.get(&id) {
             f.lazy_getter(init);

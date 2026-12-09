@@ -84,6 +84,8 @@ shared class Mailer(scope: TaskScope) {
 
 A `TaskScope` is closed like any `Closeable`; closing it cancels and awaits its tasks. The program's root scope lives as long as `main`.
 
+**Status:** `TaskScope` is in the prelude (`run/scopes.dovy`): `spawn`, `after` and `every` start tasks the scope owns, `join` waits for them, `close` cancels and awaits them, `active`, `failed` and `lastFailure` say how they are doing, and a failing task's message goes to the standard error without stopping the others. `TaskScope.root` lives as long as `main`, and `TaskScope.current` is the scope of the innermost `within`, else the root. The check that a `Task` is not stored or returned is not written yet.
+
 ## 11.4 Cancellation and timeouts
 
 ```kotlin dovy
@@ -366,6 +368,8 @@ log("request ${requestId.get() ?? "none"}")
 ```
 
 A context value is visible to the code inside `with` and to every task started there. It replaces thread-local variables, and is how deadlines, request identifiers and transactions travel without being passed through every call.
+
+**Status:** `ContextKey<T>` is in the prelude with `with` and `get` (`run/scopes.dovy`). Each fiber holds a chain of frames, and a new fiber starts with its creator's, so a value reaches every task started inside `with`, however long it runs; a key forgets a value when the last fiber holding its frame lets it go. The `log` package's `withFields` and the `trace` package's current span are context values. Not yet: deadlines and transactions carried this way.
 
 ## 11.10 Parallelism
 

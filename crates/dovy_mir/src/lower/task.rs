@@ -131,7 +131,7 @@ impl FnLower<'_, '_> {
     }
 
     /// `await task`: the task's result once its fiber has finished,
-    /// borrowed from the task.
+    /// copied from the task.
     pub(super) fn await_task(&mut self, task: ExprId, ty: Ty) -> Val {
         let v = self.expr(task);
         let p = self.op(v, MTy::Ptr);
@@ -156,8 +156,19 @@ impl FnLower<'_, '_> {
         let args = vec![Operand::Copy(failure)];
         self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Rethrow), args });
         self.term_to(Terminator::Unreachable, ok);
+        // The result is copied out: the task may be a local whose scope
+        // ends, releasing it, before the value is used (a block's tail).
         match self.l.mty(ty) {
-            Some(m) => at(Place { base: Base::Deref(tl), offset: TASK_RESULT, ty: m }),
+            Some(m) => {
+                let v = at(Place { base: Base::Deref(tl), offset: TASK_RESULT, ty: m });
+                if self.l.managed(ty) {
+                    self.pin(v, ty)
+                } else {
+                    let copy = self.temp(m);
+                    self.store(copy, v);
+                    at(copy)
+                }
+            }
             None => Val::None,
         }
     }

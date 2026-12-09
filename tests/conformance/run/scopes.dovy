@@ -1,0 +1,131 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Task scopes and context values (chapters 11.3 and 11.9): context values
+// set with `with`, hidden by an inner `with` and seen by tasks; a task
+// that outlives the block starting it, owned by a scope that joins or
+// closes; a scheduler started in the background; log fields and spans
+// that follow the work into other fibers. Also a trait object holding a
+// number, and a sorted copy of built strings.
+
+import log
+import log.{field}
+import trace
+import schedule
+import sync.{Counter, CopyOnWriteList}
+
+lazy let requestId = ContextKey<String>()
+lazy let depth = ContextKey<Int>()
+
+fun shown(): String = "${requestId.get() ?? "none"} ${depth.get() ?? 0}"
+
+// Starts work that goes on after this function returns.
+fun start(scope: TaskScope, done: Counter) {
+    requestId.with("bg") {
+        scope.spawn {
+            sleep(20ms)
+            print("spawned sees ${requestId.get() ?? "none"}")
+            done.add(1)
+        }
+    }
+}
+
+fun main() {
+    print(shown())
+    requestId.with("req-1") {
+        print(shown())
+        depth.with(2) {
+            print(shown())
+            requestId.with("req-inner") {
+                print(shown())
+            }
+            print(shown())
+            let t = async { shown() }
+            print("task: ${await t}")
+        }
+        print(shown())
+    }
+    print(shown())
+
+    // Background work outlives the block that starts it.
+    let scope = TaskScope()
+    let done = Counter()
+    start(scope, done)
+    print("start returned, done = ${done.sum()}")
+    scope.join()
+    print("joined, done = ${done.sum()}")
+
+    // A failure is counted; closing cancels what still runs.
+    scope.spawn { fail("boom") }
+    scope.every(5ms) { done.add(1) }
+    scope.after(1h) { print("never") }
+    sleep(30ms)
+    print("active ${scope.active}")
+    scope.close()
+    print("failed ${scope.failed}: ${scope.lastFailure}")
+    print("active after close ${scope.active}")
+    print(done.sum() > 2)
+
+    // `TaskScope.current` follows `within`.
+    let inner = TaskScope()
+    inner.within {
+        TaskScope.current.spawn { print("in the inner scope") }
+    }
+    inner.join()
+
+    // A scheduler running in the background until stopped.
+    let ticks = Counter()
+    var jobs = schedule.Scheduler()
+    jobs.every(2ms) { ticks.add(1) }
+    let background = TaskScope()
+    jobs.start(background)
+    var waited = 0
+    while ticks.sum() < 3 and waited < 5000 {
+        sleep(1ms)
+        waited += 1
+    }
+    jobs.stop()
+    background.join()
+    print("scheduler ticked: ${ticks.sum() >= 3}")
+
+    // Log fields and spans follow the work into tasks.
+    let lines = CopyOnWriteList<String>()
+    log.setSink { r -> lines.add("${r.message} ${r.fields.map { "${it.name}=${it.value}" }}") }
+    log.withFields([field("request", "r-7")]) {
+        log.info("outer")
+        log.withFields([field("user", 3)]) {
+            let t = async { log.info("in a task", [field("step", 1)]) }
+            await t
+        }
+    }
+    log.info("after")
+    log.setSink(null)
+    for l in lines.snapshot() {
+        print(l)
+    }
+    trace.reset()
+    trace.span("request") { s ->
+        let t = async {
+            trace.span("query") { q -> 1 }
+        }
+        await t
+    }
+    let spans = trace.recent()
+    let request = spans[1]
+    let query = spans[0]
+    print("${query.name} under ${request.name}: ${query.parentId == request.spanId and query.traceId == request.traceId}")
+    print("outside a span: ${trace.currentTraceparent() == null}")
+
+    // A trait object holding a number or a character shows it.
+    let things: List<any Show> = [42, 2.5, true, 'x', "text"]
+    for x in things {
+        print(x.show())
+    }
+
+    // Sorting a list of built strings.
+    var names: List<String> = []
+    for i in 0..<20 {
+        names.add("item ${19 - i}")
+    }
+    print(names.sorted().take(3))
+}

@@ -1010,6 +1010,11 @@ pub enum RuntimeFn {
     Fs,
     /// `() -> status` of the fiber's last `Fs`: 0, or a failure.
     FsStatus,
+    /// `() -> frame`: the fiber's context values (chapter 11.9), retained.
+    ContextGet,
+    /// `(frame) -> frame`: make the frame (borrowed) the fiber's context
+    /// values; the one it had, owned by the caller.
+    ContextSwap,
     /// `(object, info) -> I8`: whether the class instance is of the class
     /// whose type information is `info`, or of a subclass (chapter 2.16).
     IsA,
@@ -1134,6 +1139,8 @@ impl RuntimeFn {
             RuntimeFn::PrintError => "dovy_rt_print_error",
             RuntimeFn::Fs => "dovy_rt_fs",
             RuntimeFn::FsStatus => "dovy_rt_fs_status",
+            RuntimeFn::ContextGet => "dovy_rt_context_get",
+            RuntimeFn::ContextSwap => "dovy_rt_context_swap",
             RuntimeFn::IsA => "dovy_rt_is_a",
             RuntimeFn::OnceBegin => "dovy_rt_once_begin",
             RuntimeFn::OnceDone => "dovy_rt_once_done",
@@ -1215,6 +1222,8 @@ impl RuntimeFn {
             RuntimeFn::PrintError => (&[Ptr], None),
             RuntimeFn::Fs => (&[Ptr, I64, Ptr, Ptr], None),
             RuntimeFn::FsStatus => (&[], Some(I64)),
+            RuntimeFn::ContextGet => (&[], Some(Ptr)),
+            RuntimeFn::ContextSwap => (&[Ptr], Some(Ptr)),
             RuntimeFn::IsA => (&[Ptr, Ptr], Some(I8)),
             RuntimeFn::OnceBegin => (&[Ptr, Ptr], Some(I8)),
             RuntimeFn::OnceDone | RuntimeFn::OnceFail => (&[Ptr, Ptr], None),

@@ -59,6 +59,8 @@ pub(crate) struct Fiber {
     dying: Vec<u64>,
     dying_busy: bool,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// Its context values (chapter 11.9): a counted frame, or 0.
+    pub context: u64,
 }
 
 #[derive(Default)]
@@ -338,7 +340,9 @@ impl Machine<'_> {
 
     pub(crate) fn fiber_start(&mut self, entry: u64, arg: u64) -> Result<u64, Raise> {
         let id = self.sched.fibers.len();
-        self.sched.fibers.push(Fiber::default());
+        let context = self.sched.fibers[self.sched.cur].context;
+        self.retain(context)?;
+        self.sched.fibers.push(Fiber { context, ..Fiber::default() });
         let shared = Shared((self as *mut Machine<'_>).cast::<Machine<'static>>());
         let thread = std::thread::Builder::new()
             .name(format!("dovy-fiber-{id}"))
@@ -606,8 +610,12 @@ fn fiber_main(m: &mut Machine<'static>, id: usize, entry: u64, arg: u64) {
     let result = if m.sched.stopping {
         Err(Raise::Stop)
     } else {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.call_addr_c(entry, &[arg])))
-            .unwrap_or_else(|_| Err(Raise::Error(Error::Fault("the interpreter panicked in a fiber".into()))))
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            m.call_addr_c(entry, &[arg])?;
+            let context = std::mem::take(&mut m.sched.fibers[id].context);
+            m.release(context)
+        }))
+        .unwrap_or_else(|_| Err(Raise::Error(Error::Fault("the interpreter panicked in a fiber".into()))))
     };
     let end = match result {
         Ok(_) => None,

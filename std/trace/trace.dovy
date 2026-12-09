@@ -158,16 +158,37 @@ pub class Span(pub name: String, pub traceId: String, pub parentId: String) : Cl
     }
 }
 
+// The span a fiber is in, as its context value (chapter 11.9), so spans
+// opened below it, in this fiber or in tasks started there, are its
+// children.
+value SpanContext(traceId: String, spanId: String)
+
+lazy let currentSpan: ContextKey<SpanContext> = ContextKey<SpanContext>()
+
 // Runs `body` in `s`, ending it however the body ends.
 fun run<T>(s: Span, body: (Span) -> T): T {
     use active = s
-    let result = body(active)
+    let result = currentSpan.with(SpanContext(active.traceId, active.spanId)) { body(active) }
     active.end(true, "")
     return result
 }
 
-// A span around `body`, the root of a new trace.
-pub fun span<T>(name: String, body: (Span) -> T): T = run(Span(name, tracer.newId(32), ""), body)
+// A span around `body`: a child of the span the caller is in, in this
+// fiber or the one that started it, else the root of a new trace.
+pub fun span<T>(name: String, body: (Span) -> T): T {
+    let parent = currentSpan.get()
+    if parent != null {
+        return run(Span(name, parent.traceId, parent.spanId), body)
+    }
+    return run(Span(name, tracer.newId(32), ""), body)
+}
+
+// The `traceparent` header of the span the caller is in, to send with an
+// outgoing request; null outside any span.
+pub fun currentTraceparent(): String? {
+    let c = currentSpan.get() ?? return null
+    return "00-${c.traceId}-${c.spanId}-01"
+}
 
 // A span around `body` continuing the trace of a `traceparent` header,
 // or starting a new one when the header is missing or malformed.
