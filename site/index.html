@@ -15,6 +15,12 @@
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
 <link rel="stylesheet" href="style.css">
+<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+</script>
 </head>
 <body>
 <header class="top">
@@ -30,6 +36,7 @@
       <a href="#status">Status</a>
       <a href="#start">Get started</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a class="bmc" href="https://buymeacoffee.com/mknassim" aria-label="Buy me a coffee"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h13v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5V8Z" fill="currentColor"/><path d="M17 9.5h1.5a2.5 2.5 0 0 1 0 5H17" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 2.5c-.8 1 .8 1.8 0 3M11.5 2.5c-.8 1 .8 1.8 0 3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M3 20.5h15" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Buy me a coffee</span></a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
     </div>
   </nav>
@@ -41,6 +48,7 @@
       <div>
         <p class="eyebrow">A compiled language for AI, mathematics and the web</p>
         <h1>Write it like Python.<br>Run it like C.<br><span class="grad">Ship it as one file.</span></h1>
+        <p class="punch">Readable or fast? Stop choosing: Dovy gives you both.</p>
         <p class="lead">Dovy is statically typed and compiled ahead of time to machine code. Types are inferred, there is no garbage collector pausing your program, no borrow checker to fight, and every change to the compiler is benchmarked against C.</p>
         <div class="cta">
           <a class="btn primary" href="#start">Get started</a>
@@ -241,14 +249,15 @@ dovy run                      # Hello, Dovy</code></pre>
   </div>
   <div class="wrap foot-grid">
     <div>
-      <img class="foot-icon" src="img/dovy-app-icon.svg" alt="" width="48" height="48">
+      <img class="foot-icon" src="img/dovy-icon-128.png" alt="Dovy" width="64" height="64">
       <p>Copyright © 2026 Nassim MOUALEK.</p>
       <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>. Programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="https://github.com/nassimus26/dovy/blob/main/CONTRIBUTING.md">Contributing</a>
-      <a href="https://buymeacoffee.com/mknassim">Buy me a coffee</a>
+      <a class="bmc" href="https://buymeacoffee.com/mknassim"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h13v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5V8Z" fill="currentColor"/><path d="M17 9.5h1.5a2.5 2.5 0 0 1 0 5H17" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 2.5c-.8 1 .8 1.8 0 3M11.5 2.5c-.8 1 .8 1.8 0 3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M3 20.5h15" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Buy me a coffee</span></a>
     </div>
   </div>
 </footer>

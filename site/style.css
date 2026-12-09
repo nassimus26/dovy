@@ -220,3 +220,14 @@ table.data thead th { color: var(--ink-2); font-weight: 600; }
 .hero-grid > *, .two > * { min-width: 0; }
 .theme { font: inherit; font-size: .9rem; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px; cursor: pointer; }
 .theme:focus-visible { outline: 2px solid var(--cyan-deep); outline-offset: 2px; }
+.punch { font-size: 1.25rem; font-weight: 650; margin: -4px 0 18px; color: var(--ink); }
+.bmc { display: inline-flex; align-items: center; gap: 7px; padding: 6px 14px; border-radius: 999px; background: #ffdd00; color: #1a1300 !important; font-weight: 700; font-size: .9rem; box-shadow: 0 2px 0 #c9a800; white-space: nowrap; align-self: flex-start; }
+.bmc:hover { text-decoration: none; background: #ffe633; }
+.bmc svg { width: 18px; height: 18px; }
+@media (max-width: 760px) { .links .bmc span { display: none; } }
+.code-card { position: relative; }
+.copy { position: absolute; top: 8px; right: 10px; font: 600 .75rem var(--font); display: inline-flex; align-items: center; gap: 5px; color: #c9d3f5; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.16); border-radius: 7px; padding: 4px 9px; cursor: pointer; }
+.copy:hover { background: rgba(255,255,255,.16); }
+.copy:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+.copy svg { width: 14px; height: 14px; }
+.code-card.small pre { padding-right: 84px; }

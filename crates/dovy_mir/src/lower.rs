@@ -1314,6 +1314,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     f.simd_intrinsic(&def.name, Some(adt) == f.l.hir.mask)
                 }
                 FuncKind::Free if def.name == "__hex" => f.hex_intrinsic(),
+                FuncKind::Free if def.name == "__sameType" => f.same_type_intrinsic(),
+                FuncKind::Free if def.name == "__as" => f.as_intrinsic(),
                 FuncKind::Free | FuncKind::Extension { .. }
                     if matches!(
                         def.name.as_str(),
@@ -2984,6 +2986,33 @@ impl<'l, 'a> FnLower<'l, 'a> {
     }
 
     /// `x.sqrt()` on a float.
+    /// The prelude's `__sameType<A, B>()`: whether the two type arguments
+    /// of this instance are one type, a constant of the instance. A generic
+    /// function uses it to take a faster path for one type (sorting `Int`s
+    /// by radix); the other path is dead code in each instance.
+    fn same_type_intrinsic(&mut self) {
+        let same = self.targs.len() == 2 && self.targs[0] == self.targs[1];
+        if let Some(ret) = self.func.ret_local {
+            let v = self.int(i64::from(same), MTy::I8);
+            self.assign(Place::local(ret, MTy::I8), Rvalue::Use(v));
+        }
+        self.term(Terminator::Return);
+    }
+
+    /// The prelude's `__as<A, B>(x)`: `x` as a `B`, which it is when
+    /// `__sameType<A, B>()` holds; only ever reached on that path.
+    fn as_intrinsic(&mut self) {
+        let p = self.body.params[0];
+        let ty = self.local_tys[p.0 as usize];
+        if let (Some(l), Some(r)) = (self.locals[p.0 as usize], self.func.ret_local) {
+            let m = self.func.locals[l.0 as usize];
+            let v = self.take(rc::at(Place::local(l, m)), ty);
+            let rm = self.func.locals[r.0 as usize];
+            self.store(Place::local(r, rm), v);
+        }
+        self.term(Terminator::Return);
+    }
+
     fn sqrt_intrinsic(&mut self) {
         let l = self.locals[self.body.params[0].0 as usize].expect("a float");
         let ty = self.local_tys[self.body.params[0].0 as usize];

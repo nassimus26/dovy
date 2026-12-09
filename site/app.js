@@ -44,6 +44,34 @@ function highlight(el) {
 
 document.querySelectorAll("pre code").forEach(highlight);
 
+// A copy button on every code block.
+const COPY_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
+document.querySelectorAll(".code-card").forEach((card) => {
+  const code = card.querySelector("pre code");
+  if (!code) return;
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "copy";
+  b.setAttribute("aria-label", "Copy the code");
+  b.innerHTML = COPY_ICON + "<span>Copy</span>";
+  b.addEventListener("click", async () => {
+    const text = code.textContent;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const area = document.createElement("textarea");
+      area.value = text;
+      document.body.appendChild(area);
+      area.select();
+      document.execCommand("copy");
+      area.remove();
+    }
+    b.querySelector("span").textContent = "Copied";
+    setTimeout(() => { b.querySelector("span").textContent = "Copy"; }, 1500);
+  });
+  card.appendChild(b);
+});
+
 // ------------------------------------------------------------ theme
 
 const themeButton = document.getElementById("theme");
