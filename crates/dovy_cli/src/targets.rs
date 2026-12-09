@@ -65,6 +65,23 @@ pub fn current_parsed() -> Triple {
     Triple::from_str(current()).unwrap_or_else(|_| Triple::host())
 }
 
+/// The host's runtime with the `crypto` package's operations and AWS-LC
+/// linked in, for programs that use `crypto` or `tls`.
+static CRYPTO_RUNTIME: &[u8] = include_bytes!(env!("DOVY_RUNTIME_CRYPTO_LIB"));
+
+/// The runtime for `triple` with cryptography (chapter 17.8), if this `dovy`
+/// carries one.
+pub fn crypto_runtime(triple: &str) -> Result<&'static [u8], String> {
+    if triple != host_triple() || CRYPTO_RUNTIME.is_empty() {
+        return Err(format!(
+            "the `crypto` and `tls` packages are available when building for the machine dovy runs on, \
+             not yet for {}",
+            name_of(triple)
+        ));
+    }
+    Ok(CRYPTO_RUNTIME)
+}
+
 /// The runtime library for `triple`, if this `dovy` carries one.
 pub fn runtime(triple: &str) -> Result<&'static [u8], String> {
     RUNTIMES.iter().find(|(t, _)| *t == triple).map(|(_, bytes)| *bytes).ok_or_else(|| {

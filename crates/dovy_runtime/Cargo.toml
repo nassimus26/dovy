@@ -20,6 +20,11 @@ bench = false
 # for each target and embeds the result.
 [workspace]
 
+[features]
+# AWS-LC's primitives for the `crypto` and `tls` packages; the `dovy` tool
+# links this build, and `libcrypto`, only into programs that use them.
+crypto = []
+
 [profile.dev]
 panic = "abort"
 

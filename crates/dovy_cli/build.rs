@@ -45,15 +45,74 @@ fn main() {
     }
     table.push_str("]\n");
     std::fs::write(out.join("runtimes.rs"), table).unwrap();
+    crypto_runtime(&cargo, &runtime, &out, &target);
     components(&runtime.join("src"), &out);
     println!("cargo:rustc-env=DOVY_HOST_TARGET={target}");
 }
 
+/// The host's runtime with the `crypto` package's operations, and AWS-LC's
+/// `libcrypto` in the same archive, for programs that use `crypto` or
+/// `tls` (chapter 17.8). Other targets do not have it yet.
+fn crypto_runtime(cargo: &str, runtime: &std::path::Path, out: &std::path::Path, target: &str) {
+    let lib = build_runtime_with(cargo, runtime, &out.join("runtime-crypto"), target, &["--features", "crypto"]);
+    let combined = out.join("libdovy_runtime_crypto.a");
+    let crypto = std::env::var("DEP_AWS_LC_0_47_0_LIBCRYPTO_PATH").ok().map(PathBuf::from).filter(|p| p.is_file());
+    println!("cargo:rerun-if-env-changed=DEP_AWS_LC_0_47_0_LIBCRYPTO_PATH");
+    let merged = crypto.is_some_and(|crypto| merge_archives(&lib, &crypto, &combined, &out.join("crypto-objects")));
+    if merged {
+        println!("cargo:rustc-env=DOVY_RUNTIME_CRYPTO_LIB={}", combined.display());
+    } else {
+        // No AWS-LC for this host: programs using `crypto` are refused.
+        std::fs::write(&combined, b"").unwrap();
+        println!("cargo:rustc-env=DOVY_RUNTIME_CRYPTO_LIB={}", combined.display());
+    }
+}
+
+/// `first`'s members then `second`'s in `out`, with the system's `ar`.
+fn merge_archives(
+    first: &std::path::Path,
+    second: &std::path::Path,
+    out: &std::path::Path,
+    scratch: &std::path::Path,
+) -> bool {
+    if cfg!(windows) {
+        return false;
+    }
+    let _ = std::fs::remove_dir_all(scratch);
+    std::fs::create_dir_all(scratch).unwrap();
+    std::fs::copy(first, out).unwrap();
+    let ok = Command::new("ar").arg("x").arg(second).current_dir(scratch).status().is_ok_and(|s| s.success());
+    if !ok {
+        return false;
+    }
+    let mut objects: Vec<PathBuf> = std::fs::read_dir(scratch)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "o"))
+        .collect();
+    objects.sort();
+    let ok = Command::new("ar").arg("rs").arg(out).args(&objects).status().is_ok_and(|s| s.success());
+    let _ = std::fs::remove_dir_all(scratch);
+    ok
+}
+
 /// Build the runtime for one target: the path of its static library.
 fn build_runtime(cargo: &str, runtime: &std::path::Path, target_dir: &std::path::Path, target: &str) -> PathBuf {
+    build_runtime_with(cargo, runtime, target_dir, target, &[])
+}
+
+fn build_runtime_with(
+    cargo: &str,
+    runtime: &std::path::Path,
+    target_dir: &std::path::Path,
+    target: &str,
+    extra: &[&str],
+) -> PathBuf {
     let status = Command::new(cargo)
         .arg("build")
         .arg("--release")
+        .args(extra)
         .arg("--manifest-path")
         .arg(runtime.join("Cargo.toml"))
         .arg("--target")

@@ -227,11 +227,14 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
         len: 0,
         cap: 0,
         status: 0,
-        binary: flags & BINARY != 0 || crate::net::binary(op),
+        binary: flags & BINARY != 0 || crate::net::binary(op) || crate::crypto::owns(op),
         direct: flags & DIRECT != 0,
     };
     if a.contains(&0) || (matches!(op, RENAME) && b.contains(&0)) {
         job.status = INVALID_DATA * 10000;
+    } else if crate::crypto::owns(op) {
+        // Computation, without waiting: on this fiber.
+        crate::crypto::run(&mut job);
     } else if op >= crate::net::FIRST && !crate::net::blocks(op) {
         // Sockets wait in the scheduler, on this fiber.
         crate::net::run(&mut job);
