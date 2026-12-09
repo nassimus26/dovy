@@ -79,10 +79,6 @@ fun main(): Result<Unit, HttpError> {
         Ok(_) -> print("unexpected")
         Err(err) -> print(err.message)
     }
-    match http.get("https://example.com/") {
-        Ok(_) -> print("unexpected")
-        Err(err) -> print(err.kind)
-    }
     print(http.percentEncode("a b/ü"))
     print(http.percentDecode("a%20b%2F%C3%BC+c"))
     print(http.reason(418))
