@@ -1,0 +1,31 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Client timeouts (chapter 17.5): `timeout` covers the whole exchange, so
+// a slow handler ends the call with `TimedOut`, and a fast one is answered.
+
+import http.{Server, Router, Response, HttpError, HttpErrorKind}
+import http
+
+fun main(): Result<Unit, HttpError> {
+    let router = Router()
+        .get("/fast") { req -> Response.text("fast") }
+        .get("/slow") { req ->
+            sleep(400ms)
+            Response.text("slow")
+        }
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
+    let port = server.port
+    let serving = async { server.serve(router, connections = 3) }
+    let base = "http://127.0.0.1:$port"
+    let fast = http.get("$base/fast", timeout = 2s)?
+    print("${fast.status} ${fast.bodyText()?}")
+    match http.get("$base/slow", timeout = 50ms) {
+        Ok(r) -> print("unexpected ${r.status}")
+        Err(e) -> print("slow: ${e.kind == HttpErrorKind.TimedOut}")
+    }
+    let late = http.get("$base/slow")?
+    print("${late.status} ${late.bodyText()?}")
+    (await serving)?
+    return Ok(Unit)
+}
