@@ -50,6 +50,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("log", "log/log.dovy", include_str!("../../../std/log/log.dovy")),
     ("metrics", "metrics/metrics.dovy", include_str!("../../../std/metrics/metrics.dovy")),
     ("trace", "trace/trace.dovy", include_str!("../../../std/trace/trace.dovy")),
+    ("python", "python/python.dovy", include_str!("../../../std/python/python.dovy")),
     ("resilience", "resilience/resilience.dovy", include_str!("../../../std/resilience/resilience.dovy")),
     ("schedule", "schedule/cron.dovy", include_str!("../../../std/schedule/cron.dovy")),
     ("schedule", "schedule/scheduler.dovy", include_str!("../../../std/schedule/scheduler.dovy")),
@@ -85,6 +86,10 @@ fn imported(text: &str) -> Vec<&str> {
             let l = l.strip_prefix("pub ").map_or(l, str::trim_start);
             let rest = l.strip_prefix("import ")?.trim_start();
             let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(rest.len());
+            // `import py "module"` needs the `python` package (chapter 15.3).
+            if &rest[..end] == "py" && rest[end..].trim_start().starts_with('"') {
+                return Some("python");
+            }
             Some(&rest[..end])
         })
         .collect()

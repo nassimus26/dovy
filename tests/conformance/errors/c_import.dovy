@@ -4,7 +4,7 @@
 // What `import c` refuses (chapter 15.2).
 
 import c "stdlib.h"
-import py "numpy" as np
+import rust "serde" as serde
 import cobol "ledger"
 
 fun main() {

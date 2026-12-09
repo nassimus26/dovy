@@ -14,6 +14,7 @@ mod fmt;
 mod link;
 mod lsp;
 mod project;
+mod python;
 mod size;
 mod stdlib;
 mod targets;
@@ -571,7 +572,8 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
             eprintln!("explain: {}", path.display());
         }
         let out = args.output.clone().unwrap_or(unit.out_dir.clone());
-        return Ok(clib::build(&object, &runtime, &unit.name, &program, &unit.files, &out, &unit.c_libs.link)
+        let libs = link_libs(&unit)?;
+        return Ok(clib::build(&object, &runtime, &unit.name, &program, &unit.files, &out, &libs)
             .map_err(|e| format!("{}{}", e.trim_end(), unit.c_libs.hints(None)))?);
     }
     let exe = args.output.clone().unwrap_or(unit.executable.clone());
@@ -662,6 +664,16 @@ fn release_paths(unit: &mut project::Unit) {
     }
 }
 
+/// The libraries to link: the unit's C libraries, and the Python
+/// interpreter when the program uses it (chapter 15.3).
+fn link_libs(unit: &project::Unit) -> Result<Vec<String>, Failure> {
+    let mut libs = unit.c_libs.link.clone();
+    if python::used(unit) {
+        libs.extend(python::link_flags()?);
+    }
+    Ok(libs)
+}
+
 /// Generate code for `program` and link it into `exe`.
 fn emit(
     unit: &project::Unit,
@@ -675,7 +687,8 @@ fn emit(
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
     let recording = matches!(extra.profile, dovy_codegen::Profile::Record(_));
-    timings::time("link", || link::link(&obj_path, &runtime, exe, targets::current(), &unit.c_libs.link, recording))
+    let libs = link_libs(unit)?;
+    timings::time("link", || link::link(&obj_path, &runtime, exe, targets::current(), &libs, recording))
         .map_err(|e| format!("{}{}", e.trim_end(), unit.c_libs.hints(None)))?;
     Ok(())
 }

@@ -1,8 +1,8 @@
-error: importing from Python is not compiled yet
+error: importing from Rust is not compiled yet
  --> c_import.dovy:7:1
   |
-7 | import py "numpy" as np
-  | ^^^^^^^^^^^^^^^^^^^^^^^
+7 | import rust "serde" as serde
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
 help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
 error: Dovy does not import from `cobol`

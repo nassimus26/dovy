@@ -3328,6 +3328,9 @@ impl<'a> BodyCk<'a> {
         if let Some((adt, v)) = self.expected_variant(expect, &name) {
             return self.variant_value(adt, v, range, expect);
         }
+        if let Some(e) = self.python_module(&name, range) {
+            return e;
+        }
         // `Unit` names the type and its one value, as `()` does.
         if name == "Unit" && self.cx.lookup(self.file, &name).is_none() {
             return self.alloc(ExprKind::Lit(Lit::Unit), Ty::Unit, range);
