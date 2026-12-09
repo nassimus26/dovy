@@ -29,6 +29,7 @@ Three consequences shape the rest of the specification:
 | GPU | Matrix products, convolutions, attention | At least 95% of the vendor library (cuBLAS, cuDNN, Metal Performance Shaders, rocBLAS) |
 | GPU | Kernels written with `@Kernel` | Within 1.15x of the same kernel hand-written in CUDA C++ or Metal Shading Language |
 | Training | Step time on the reference models of 27.9 | At least equal to the leading eager frameworks on the same GPU; lower host overhead per step |
+| Training | Peak memory of a training step on the reference models of 27.9, same batch size and precision | At most 70% of the leading eager frameworks without checkpointing; the largest batch that fits on the same device at least 1.4x theirs |
 | Inference | Latency of the reference models, batch 1, CPU and GPU | Lower than the leading frameworks' eager mode; at least equal to their compiled mode |
 | Web | Plaintext, JSON, single query, multiple queries, fortunes, updates | Within 10% of the fastest framework in C, C++ or Rust on every test; at least 3x the throughput of managed stacks |
 | Web | p99 latency at 75% of peak load | At most the reference; at most a third of managed stacks |
@@ -172,7 +173,14 @@ b -= rate * db
 - **Reusable pullbacks.** `vjp(f)(x)` returns the value and a pullback. The pullback keeps what the backward pass needs and can be called several times with different cotangents without running the forward pass again, which gives per-task gradients over shared layers from one forward pass (gradient surgery, GradNorm). `jacobian(losses, wrt = ...)` gives the gradient of each of several outputs at once, batched into one backward pass where the compiler can.
 - **What it differentiates.** Scalars, `Simd`, value types made of differentiable fields, and tensors on any device; through `if`, `match`, loops, recursion and calls to other differentiable functions.
 - **Custom derivatives.** `@Derivative(of = f)` supplies a derivative by hand, for numerical stability or to call a fused vendor kernel.
-- **Memory.** Checkpointing is chosen by the compiler for long loops, and `@Checkpoint` forces it for a call.
+- **Memory.** Because the backward pass is compiled, not recorded on a tape, the compiler knows the whole training step and plans its memory ahead of time:
+  - **Only what the backward pass reads is kept.** Each forward value is kept only if some derivative needs it, and freed at its last use in the backward pass; values a derivative can recompute cheaply (activations of element-wise operations, normalization statistics) are recomputed instead of stored.
+  - **Checkpointing under a budget.** Given a memory budget for the step (`@MemoryBudget`, or the `memory` package's budget of 17.10), the compiler picks which activations to store and which to recompute so the step fits, minimizing the added compute; `@Checkpoint` forces it for a call.
+  - **One plan for the step.** Tensors whose lifetimes do not overlap share storage, from an arena laid out once per input shape, so a step allocates nothing and memory does not fragment.
+  - **In place where it is safe.** An update is done in place when the compiler can prove no one else holds the tensor (reference count 1, 10.3), in the forward pass, the backward pass and the optimizer.
+  - **The optimizer inside the backward pass.** A parameter's update is applied as soon as its gradient is complete, and the gradient freed, so the gradients of the whole model never exist at once.
+  - **No gradient that is not used.** Gradients are computed only for the values asked for: frozen parameters and inputs cost nothing in the backward pass.
+  - **Fused backward kernels.** The derivative of a fused chain of operations is itself fused, so intermediate gradients stay in registers instead of memory.
 - **Training library.** The `ml` package provides layers, losses, optimizers, data loading on fibers, mixed precision, distributed data parallelism over NCCL, and model files in safetensors and ONNX.
 
 ## 27.9 Benchmark gates
@@ -230,7 +238,7 @@ Every release, including each eight-week release of [chapter 26](26-evolution.md
 
 Every gate passes on this run. The numeric and SIMD suites are at their limit, and this machine's noise is several percent, so a dedicated gate machine is what will settle them. Not yet in place: the rest of each suite, the managed-stack comparisons inside the gate (a separate cross-language comparison is in `bench/results/2026-12-09-languages-linux-x64.md`), compile-time and binary-size budgets, the dedicated machines and runs on every merge. This table is replaced, not extended, at each measurement; the earlier measurements and the changes that produced them are in `bench/results/HISTORY.md`.
 
-Targets come into force with the phase that builds what they measure ([roadmap](roadmap.md)): scalar, numeric, SIMD, startup, memory, concurrency, data and web targets from Phase 2; CPU tensors from Phase 6; GPU, training and inference from Phase 7, and all of them at 1.0.
+Targets come into force with the phase that builds what they measure ([roadmap](roadmap.md)): scalar, numeric, SIMD, startup, memory, concurrency, data and web targets from Phase 2; CPU tensors, CUDA and Metal, training and inference from Phase 5, and every GPU backend at 1.0.
 
 ## 27.10 Web and I/O
 
