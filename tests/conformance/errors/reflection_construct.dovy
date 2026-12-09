@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What `T.construct`, `field.default`, `annotation<A>()` and
+// `compileError` refuse (chapter 13.5).
+
+enum Color {
+    Red
+}
+
+value Pair(pub a: Int, pub b: Int = 2)
+
+fun make<T>(): T = T.construct { f -> 0 }
+
+fun both<T>(): T = T.construct(1) { f -> 0 }
+
+fun defaults<T>(): Int {
+    var n = 0
+    comptime for f in T.fields {
+        n += f.default
+    }
+    n
+}
+
+fun marked<T>(): Bool {
+    var any = false
+    comptime for f in T.fields {
+        any = f.annotation<Pair>() != null
+    }
+    any
+}
+
+fun only<T>(): String {
+    comptime if T.kind == Value {
+        return "value"
+    } else {
+        compileError("`only` takes a value, and `${T.name}` is not one")
+    }
+}
+
+fun main() {
+    let c: Color = make()
+    let p: Pair = both()
+    defaults<Pair>()
+    marked<Pair>()
+    only<Int>()
+}

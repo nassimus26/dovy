@@ -373,10 +373,20 @@ fn derive(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated) {
             }
             continue;
         }
+        // A data format: the format's package reads and writes any type
+        // by reflection, and deriving it lets it see every field.
+        if found.is_none() && matches!(tname.as_str(), "Json" | "Toml" | "Yaml" | "Csv" | "Xml" | "Config") {
+            if cx.hir.derive_formats.iter().any(|(a, n)| *a == adt && *n == tname) {
+                cx.error(file, arange, format!("`{tname}` is listed twice"), None);
+            } else {
+                cx.hir.derive_formats.push((adt, tname));
+            }
+            continue;
+        }
         let Some(Item::Trait(t)) = found else {
             match found {
                 Some(_) => cx.error(file, arange, format!("`{tname}` is not a trait"), None),
-                None if matches!(tname.as_str(), "Json" | "Binary" | "Row" | "Args" | "Reflect") => {
+                None if matches!(tname.as_str(), "Binary" | "Row" | "Args" | "Reflect") => {
                     cx.not_yet(file, arange, &format!("`@Derive({tname})`"))
                 }
                 None => cx.error(file, arange, format!("there is no trait `{tname}`"), None),

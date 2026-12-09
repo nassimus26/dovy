@@ -1,0 +1,506 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// XML (chapter 24.2): `parse` reads a document into `XmlElement`s, and
+// `decode<T>` and `encode` read and write a type by compile-time
+// reflection, with `@Name`, `@Skip` and `@Naming`:
+// - The root element is named after the type, unless `root` is given.
+// - A field is a child element of its name, whose text is the value; a
+//   scalar may also be read from an attribute of that name.
+// - A list is an element of the field's name holding one `<item>` per
+//   element; a nested value or class is an element holding its fields.
+// - A null field is left out, and a missing one reads as null or its
+//   default.
+// Not read: DTDs and namespaces as such (a prefix is part of the name).
+
+import json.{DecodeError}
+
+// An element: its name, its attributes in order, and its content, the
+// child elements and the text between them.
+pub class XmlElement(pub name: String, pub attributes: List<(String, String)> = [], pub children: List<XmlElement> = [], pub text: String = "") {
+    // The first child element named `name`, or null.
+    pub fun child(name: String): XmlElement? {
+        for c in children {
+            if c.name == name {
+                return c
+            }
+        }
+        return null
+    }
+
+    // The attribute `name`, or null.
+    pub fun attribute(name: String): String? {
+        for (k, v) in attributes {
+            if k == name {
+                return v
+            }
+        }
+        return null
+    }
+
+    pub fun show(): String {
+        let out = StringBuilder()
+        writeElement(self, out, false, 0)
+        return out.build()
+    }
+}
+
+pub fun parse(text: String): Result<XmlElement, DecodeError> {
+    let r = Reader(text)
+    r.misc()?
+    if not r.at("<") {
+        return Err(r.fail("expected the root element"))
+    }
+    let root = r.element()?
+    r.misc()?
+    if r.i < r.bytes.count {
+        return Err(r.fail("unexpected text after the root element"))
+    }
+    return Ok(root)
+}
+
+pub fun decode<T>(text: String): Result<T, DecodeError> {
+    let root = parse(text)?
+    let out: T = fromElement(root, "/${root.name}")?
+    return Ok(out)
+}
+
+pub fun encode<T>(x: T, root: String = "", pretty: Bool = false): String {
+    let out = StringBuilder()
+    let e = toElement(x, if root == "" { rootName<T>() } else { root })
+    if e != null {
+        writeElement(e, out, pretty, 0)
+    }
+    return out.build()
+}
+
+fun rootName<T>(): String = T.name
+
+internal class Reader(text: String) {
+    internal let bytes: Bytes = text.bytes()
+    internal var i: Int = 0
+
+    internal fun fail(reason: String): DecodeError {
+        var line = 1
+        var k = 0
+        while k < i and k < bytes.count {
+            if bytes[k] == u8(10) {
+                line += 1
+            }
+            k += 1
+        }
+        return DecodeError("", "line $line: $reason")
+    }
+
+    internal fun at(s: String): Bool {
+        let b = s.bytes()
+        var k = 0
+        while k < b.count {
+            if i + k >= bytes.count or bytes[i + k] != b[k] {
+                return false
+            }
+            k += 1
+        }
+        return true
+    }
+
+    fun skipSpace() {
+        while i < bytes.count and (bytes[i] == u8(32) or bytes[i] == u8(9) or bytes[i] == u8(10) or bytes[i] == u8(13)) {
+            i += 1
+        }
+    }
+
+    fun skipPast(end: String): Result<Unit, DecodeError> {
+        while i < bytes.count {
+            if at(end) {
+                i += end.byteCount
+                return Ok(())
+            }
+            i += 1
+        }
+        return Err(fail("expected `$end`"))
+    }
+
+    // Space, comments, processing instructions and a doctype.
+    internal fun misc(): Result<Unit, DecodeError> {
+        while true {
+            skipSpace()
+            if at("<?") {
+                skipPast("?>")?
+            } else if at("<!--") {
+                skipPast("-->")?
+            } else if at("<!DOCTYPE") {
+                skipPast(">")?
+            } else {
+                return Ok(())
+            }
+        }
+        return Ok(())
+    }
+
+    fun name(): Result<String, DecodeError> {
+        let start = i
+        while i < bytes.count {
+            let b = Int(bytes[i])
+            let ok = (b >= 97 and b <= 122) or (b >= 65 and b <= 90) or (b >= 48 and b <= 57) or b == 95 or b == 45 or b == 46 or b == 58 or b >= 128
+            if not ok {
+                break
+            }
+            i += 1
+        }
+        if i == start {
+            return Err(fail("expected a name"))
+        }
+        return Ok(bytes.slice(start, i).decodeUtf8() ?? "")
+    }
+
+    // Text up to `stop`, with its entities replaced.
+    fun chars(stop: u8): Result<String, DecodeError> {
+        let out = ByteBuffer()
+        while i < bytes.count and bytes[i] != stop and not (stop == u8(60) and at("<")) {
+            if bytes[i] == u8(38) {
+                i += 1
+                let start = i
+                while i < bytes.count and bytes[i] != u8(59) {
+                    i += 1
+                }
+                if i >= bytes.count {
+                    return Err(fail("an entity is not closed with `;`"))
+                }
+                let entity = bytes.slice(start, i).decodeUtf8() ?? ""
+                i += 1
+                let replaced = if entity == "lt" {
+                    "<"
+                } else if entity == "gt" {
+                    ">"
+                } else if entity == "amp" {
+                    "&"
+                } else if entity == "quot" {
+                    "\""
+                } else if entity == "apos" {
+                    "'"
+                } else if entity.startsWith("#x") {
+                    "${Char(hex(entity.drop(2)) ?? return Err(fail("bad character reference `&$entity;`")))}"
+                } else if entity.startsWith("#") {
+                    "${Char(entity.drop(1).toInt() ?? return Err(fail("bad character reference `&$entity;`")))}"
+                } else {
+                    return Err(fail("unknown entity `&$entity;`"))
+                }
+                out.addText(replaced)
+            } else {
+                out.add(bytes[i])
+                i += 1
+            }
+        }
+        return Ok(out.toBytes().decodeUtf8() ?? "")
+    }
+
+    internal fun element(): Result<XmlElement, DecodeError> {
+        i += 1
+        let tag = name()?
+        var attributes: List<(String, String)> = []
+        while true {
+            skipSpace()
+            if at("/>") {
+                i += 2
+                return Ok(XmlElement(tag, attributes))
+            }
+            if at(">") {
+                i += 1
+                break
+            }
+            let key = name()?
+            skipSpace()
+            if not at("=") {
+                return Err(fail("expected `=` after the attribute `$key`"))
+            }
+            i += 1
+            skipSpace()
+            if not (at("\"") or at("'")) {
+                return Err(fail("an attribute's value is in quotes"))
+            }
+            let q = bytes[i]
+            i += 1
+            let v = chars(q)?
+            if i >= bytes.count {
+                return Err(fail("an attribute's value is not closed"))
+            }
+            i += 1
+            attributes.add((key, v))
+        }
+        var children: List<XmlElement> = []
+        let text = StringBuilder()
+        while true {
+            if i >= bytes.count {
+                return Err(fail("the element `$tag` is not closed"))
+            }
+            if at("</") {
+                i += 2
+                let closing = name()?
+                if closing != tag {
+                    return Err(fail("`</$closing>` closes `<$tag>`"))
+                }
+                skipSpace()
+                if not at(">") {
+                    return Err(fail("expected `>`"))
+                }
+                i += 1
+                let t = if children.count > 0 { text.build().trim() } else { text.build() }
+                return Ok(XmlElement(tag, attributes, children, t))
+            } else if at("<!--") {
+                skipPast("-->")?
+            } else if at("<![CDATA[") {
+                i += 9
+                let start = i
+                skipPast("]]>")?
+                text.append(bytes.slice(start, i - 3).decodeUtf8() ?? "")
+            } else if at("<?") {
+                skipPast("?>")?
+            } else if at("<") {
+                children.add(element()?)
+            } else {
+                text.append(chars(u8(60))?)
+            }
+        }
+        return Err(fail("unreachable"))
+    }
+}
+
+fun hex(s: String): Int? {
+    var v = 0
+    for c in s.chars() {
+        let h = Int(c)
+        let d = if h >= 48 and h <= 57 { h - 48 } else if h >= 97 and h <= 102 { h - 87 } else if h >= 65 and h <= 70 { h - 55 } else { return null }
+        v = v * 16 + d
+    }
+    return v
+}
+
+fun escape(s: String, attribute: Bool): String {
+    let out = StringBuilder()
+    for c in s.chars() {
+        if c == '<' {
+            out.append("&lt;")
+        } else if c == '>' {
+            out.append("&gt;")
+        } else if c == '&' {
+            out.append("&amp;")
+        } else if c == '"' and attribute {
+            out.append("&quot;")
+        } else {
+            out.appendChar(c)
+        }
+    }
+    return out.build()
+}
+
+fun indentTo(out: StringBuilder, pretty: Bool, depth: Int) {
+    if pretty {
+        var k = 0
+        while k < depth {
+            out.append("  ")
+            k += 1
+        }
+    }
+}
+
+fun writeElement(e: XmlElement, out: StringBuilder, pretty: Bool, depth: Int) {
+    indentTo(out, pretty, depth)
+    out.append("<${e.name}")
+    for (k, v) in e.attributes {
+        out.append(" $k=\"${escape(v, true)}\"")
+    }
+    if e.children.count == 0 and e.text == "" {
+        out.append("/>")
+    } else if e.children.count == 0 {
+        out.append(">${escape(e.text, false)}</${e.name}>")
+    } else {
+        out.append(">")
+        if pretty {
+            out.append("\n")
+        }
+        for c in e.children {
+            writeElement(c, out, pretty, depth + 1)
+        }
+        indentTo(out, pretty, depth)
+        if e.text != "" {
+            out.append(escape(e.text, false))
+        }
+        out.append("</${e.name}>")
+    }
+    if pretty {
+        out.append("\n")
+    }
+}
+
+fun fieldName<T>(name: String): String {
+    comptime if T.annotation<Naming>() != null {
+        return renamed(name, T.annotation<Naming>()?.style ?? NamingStyle.Camel)
+    } else {
+        return name
+    }
+}
+
+fun renamed(name: String, style: NamingStyle): String {
+    if style == NamingStyle.Camel {
+        return name
+    }
+    let out = StringBuilder()
+    var first = true
+    for c in name.chars() {
+        if style == NamingStyle.Pascal {
+            out.appendChar(if first { c.upper() } else { c })
+        } else {
+            if c >= 'A' and c <= 'Z' and not first {
+                out.appendChar(if style == NamingStyle.Kebab { '-' } else { '_' })
+            }
+            out.appendChar(if style == NamingStyle.ScreamingSnake { c.upper() } else { c.lower() })
+        }
+        first = false
+    }
+    return out.build()
+}
+
+// `x` as an element named `name`; null for a null value.
+fun toElement<T>(x: T, name: String): XmlElement? {
+    comptime if T.kind == Nullable {
+        if x == null {
+            return null
+        }
+        let inner: T.inner = x
+        return toElement(inner, name)
+    } else if T.kind == Enum {
+        return XmlElement(name, text = x.name)
+    } else if T.kind == Primitive {
+        return XmlElement(name, text = "$x")
+    } else if T.name == "List" or T.name == "Set" {
+        var items: List<XmlElement> = []
+        for item in x {
+            let e = toElement(item, "item")
+            if e != null {
+                items.add(e)
+            }
+        }
+        return XmlElement(name, children = items)
+    } else if T.kind == Value and T.fields.count == 1 {
+        comptime for f in T.fields {
+            return toElement(x.get(f), name)
+        }
+        return null
+    } else if T.kind == Value or T.kind == Class {
+        var children: List<XmlElement> = []
+        comptime for f in T.fields {
+            comptime if f.annotation<Skip>() == null {
+                let e = toElement(x.get(f), fieldName<T>(f.annotation<Name>()?.name ?? f.name))
+                if e != null {
+                    children.add(e)
+                }
+            }
+        }
+        return XmlElement(name, children = children)
+    } else {
+        compileError("XML does not write a `${T.name}`")
+    }
+}
+
+fun scalarFrom<T>(text: String, path: String): Result<T, DecodeError> {
+    comptime if T.name == "String" {
+        return Ok(text)
+    } else if T.name == "Int" {
+        return Ok(text.trim().toInt() ?? return Err(DecodeError(path, "`$text` is not a whole number")))
+    } else if T.name == "f64" {
+        return Ok(text.trim().toFloat() ?? return Err(DecodeError(path, "`$text` is not a number")))
+    } else if T.name == "Bool" {
+        let t = text.trim()
+        if t == "true" {
+            return Ok(true)
+        }
+        if t == "false" {
+            return Ok(false)
+        }
+        return Err(DecodeError(path, "`$text` is not `true` or `false`"))
+    } else if T.name == "Char" {
+        let cs = text.chars().toList()
+        if cs.count != 1 {
+            return Err(DecodeError(path, "expected one character"))
+        }
+        return Ok(cs[0])
+    } else if T.kind == Enum {
+        comptime for variant in T.variants {
+            comptime if not variant.hasFields {
+                if text.trim() == variant.name {
+                    return Ok(variant.value)
+                }
+            }
+        }
+        return Err(DecodeError(path, "`$text` is not a `${T.name}`"))
+    } else {
+        compileError("XML does not read a `${T.name}` from text")
+    }
+}
+
+// A `T` from the element `e`.
+fun fromElement<T>(e: XmlElement, path: String): Result<T, DecodeError> {
+    comptime if T.kind == Nullable {
+        let inner: T.inner = fromElement(e, path)?
+        return Ok(inner)
+    } else if T.kind == Primitive or T.kind == Enum {
+        return scalarFrom(e.text, path)
+    } else if T.name == "List" {
+        var out: T = []
+        var k = 0
+        for c in e.children {
+            out.add(fromElement(c, "$path/${c.name}[$k]")?)
+            k += 1
+        }
+        return Ok(out)
+    } else if T.name == "Set" {
+        var out: T = Set()
+        for c in e.children {
+            out.add(fromElement(c, "$path/${c.name}")?)
+        }
+        return Ok(out)
+    } else if T.kind == Value and T.fields.count == 1 {
+        return Ok(T.construct { f -> fromElement(e, path)? })
+    } else if T.kind == Value or T.kind == Class {
+        return Ok(T.construct { f ->
+            comptime if f.annotation<Skip>() != null {
+                f.default
+            } else {
+                let key = fieldName<T>(f.annotation<Name>()?.name ?? f.name)
+                let c = e.child(key)
+                let attr = e.attribute(key)
+                if c != null {
+                    fromElement(c, "$path/$key")?
+                } else if attr != null {
+                    fromAttribute<f.type>(attr, "$path/@$key")?
+                } else {
+                    comptime if f.hasDefault {
+                        f.default
+                    } else {
+                        comptime if f.type.kind == Nullable {
+                            null
+                        } else {
+                            return Err(DecodeError("$path/$key", "missing"))
+                        }
+                    }
+                }
+            }
+        })
+    } else {
+        compileError("XML does not read a `${T.name}`")
+    }
+}
+
+fun fromAttribute<T>(text: String, path: String): Result<T, DecodeError> {
+    comptime if T.kind == Nullable {
+        let inner: T.inner = fromAttribute(text, path)?
+        return Ok(inner)
+    } else if T.kind == Value and T.fields.count == 1 {
+        return Ok(T.construct { f -> fromAttribute(text, path)? })
+    } else if T.kind == Primitive or T.kind == Enum {
+        return scalarFrom(text, path)
+    } else {
+        return Err(DecodeError(path, "an attribute does not hold a `${T.name}`"))
+    }
+}

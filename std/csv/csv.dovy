@@ -1,0 +1,276 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// CSV (chapter 24.2, RFC 4180): `parse` reads the rows as text, and
+// `decode<T>` and `encode` read and write a list of a value or class
+// type, one row per element, with a header row naming the fields as
+// `@Name` and `@Naming` say. A cell is a number, a `Bool`, a `String`, a
+// `Char`, an enum without fields, a one-field value of one of those, or
+// a nullable of one, which is empty when null.
+
+import json.{DecodeError}
+
+// The rows, each a list of cells; quotes and doubled quotes are read as
+// RFC 4180 has them, and a line end inside quotes is part of the cell.
+pub fun parse(text: String, separator: Char = ','): Result<List<List<String>>, DecodeError> {
+    let bytes = text.bytes()
+    let sep = u8(Int(separator))
+    var rows: List<List<String>> = []
+    var row: List<String> = []
+    var cell = ByteBuffer()
+    var i = 0
+    var line = 1
+    var quoted = false
+    var started = false
+    while i < bytes.count {
+        let b = bytes[i]
+        if quoted {
+            if b == u8(34) {
+                if i + 1 < bytes.count and bytes[i + 1] == u8(34) {
+                    cell.add(b)
+                    i += 1
+                } else {
+                    quoted = false
+                }
+            } else {
+                if b == u8(10) {
+                    line += 1
+                }
+                cell.add(b)
+            }
+        } else if b == u8(34) and cell.count == 0 {
+            quoted = true
+            started = true
+        } else if b == sep {
+            row.add(cell.toBytes().decodeUtf8() ?? "")
+            cell = ByteBuffer()
+            started = true
+        } else if b == u8(10) or b == u8(13) {
+            if b == u8(13) and i + 1 < bytes.count and bytes[i + 1] == u8(10) {
+                i += 1
+            }
+            if started or cell.count > 0 or row.count > 0 {
+                row.add(cell.toBytes().decodeUtf8() ?? "")
+                rows.add(row)
+            }
+            row = []
+            cell = ByteBuffer()
+            started = false
+            line += 1
+        } else {
+            cell.add(b)
+            started = true
+        }
+        i += 1
+    }
+    if quoted {
+        return Err(DecodeError("", "line $line: a quoted cell is not closed"))
+    }
+    if started or cell.count > 0 or row.count > 0 {
+        row.add(cell.toBytes().decodeUtf8() ?? "")
+        rows.add(row)
+    }
+    return Ok(rows)
+}
+
+// The text of the rows, quoting the cells that need it.
+pub fun write(rows: List<List<String>>, separator: Char = ','): String {
+    let out = StringBuilder()
+    for row in rows {
+        var k = 0
+        for cell in row {
+            if k > 0 {
+                out.appendChar(separator)
+            }
+            out.append(quote(cell, separator))
+            k += 1
+        }
+        out.append("\r\n")
+    }
+    return out.build()
+}
+
+fun quote(cell: String, separator: Char): String {
+    var needs = false
+    for c in cell.chars() {
+        if c == separator or c == '"' or c == '\n' or c == '\r' {
+            needs = true
+        }
+    }
+    if not needs {
+        return cell
+    }
+    return "\"" + cell.replace("\"", "\"\"") + "\""
+}
+
+// The elements of the list, one row each, after a header row.
+pub fun encode<T>(rows: List<T>, separator: Char = ','): String {
+    var out: List<List<String>> = [header<T>()]
+    for r in rows {
+        out.add(cells(r))
+    }
+    return write(out, separator)
+}
+
+// The rows of a document with a header row, as `T`s. Columns the type
+// does not have are ignored; a missing column takes the field's default,
+// or null.
+pub fun decode<T>(text: String, separator: Char = ','): Result<List<T>, DecodeError> {
+    let rows = parse(text, separator)?
+    var out: List<T> = []
+    if rows.count == 0 {
+        return Ok(out)
+    }
+    let names = rows[0]
+    var k = 1
+    while k < rows.count {
+        let item: T = record(names, rows[k], k + 1)?
+        out.add(item)
+        k += 1
+    }
+    return Ok(out)
+}
+
+fun header<T>(): List<String> {
+    var names: List<String> = []
+    comptime for f in T.fields {
+        comptime if f.annotation<Skip>() == null {
+            names.add(columnName<T>(f.annotation<Name>()?.name ?? f.name))
+        }
+    }
+    return names
+}
+
+fun cells<T>(x: T): List<String> {
+    var out: List<String> = []
+    comptime for f in T.fields {
+        comptime if f.annotation<Skip>() == null {
+            out.add(cellText(x.get(f)))
+        }
+    }
+    return out
+}
+
+fun columnName<T>(name: String): String {
+    comptime if T.annotation<Naming>() != null {
+        return renamed(name, T.annotation<Naming>()?.style ?? NamingStyle.Camel)
+    } else {
+        return name
+    }
+}
+
+fun renamed(name: String, style: NamingStyle): String {
+    if style == NamingStyle.Camel {
+        return name
+    }
+    let out = StringBuilder()
+    var first = true
+    for c in name.chars() {
+        if style == NamingStyle.Pascal {
+            out.appendChar(if first { c.upper() } else { c })
+        } else {
+            if c >= 'A' and c <= 'Z' and not first {
+                out.appendChar(if style == NamingStyle.Kebab { '-' } else { '_' })
+            }
+            out.appendChar(if style == NamingStyle.ScreamingSnake { c.upper() } else { c.lower() })
+        }
+        first = false
+    }
+    return out.build()
+}
+
+fun cellText<T>(x: T): String {
+    comptime if T.kind == Nullable {
+        if x == null {
+            return ""
+        }
+        let inner: T.inner = x
+        return cellText(inner)
+    } else if T.kind == Enum {
+        return x.name
+    } else if T.kind == Value and T.fields.count == 1 {
+        comptime for f in T.fields {
+            return cellText(x.get(f))
+        }
+        return ""
+    } else if T.kind == Primitive {
+        return "$x"
+    } else {
+        compileError("a CSV cell does not hold a `${T.name}`")
+    }
+}
+
+fun cell<T>(text: String, path: String): Result<T, DecodeError> {
+    comptime if T.kind == Nullable {
+        if text == "" {
+            return Ok(null)
+        }
+        let inner: T.inner = cell(text, path)?
+        return Ok(inner)
+    } else if T.kind == Enum {
+        comptime for variant in T.variants {
+            comptime if not variant.hasFields {
+                if text == variant.name {
+                    return Ok(variant.value)
+                }
+            }
+        }
+        return Err(DecodeError(path, "`$text` is not a `${T.name}`"))
+    } else if T.kind == Value and T.fields.count == 1 {
+        return Ok(T.construct { f -> cell(text, path)? })
+    } else if T.name == "String" {
+        return Ok(text)
+    } else if T.name == "Int" {
+        return Ok(text.trim().toInt() ?? return Err(DecodeError(path, "`$text` is not a whole number")))
+    } else if T.name == "f64" {
+        return Ok(text.trim().toFloat() ?? return Err(DecodeError(path, "`$text` is not a number")))
+    } else if T.name == "Bool" {
+        if text == "true" {
+            return Ok(true)
+        }
+        if text == "false" {
+            return Ok(false)
+        }
+        return Err(DecodeError(path, "`$text` is not `true` or `false`"))
+    } else if T.name == "Char" {
+        let cs = text.chars().toList()
+        if cs.count != 1 {
+            return Err(DecodeError(path, "expected one character"))
+        }
+        return Ok(cs[0])
+    } else {
+        compileError("a CSV cell does not hold a `${T.name}`")
+    }
+}
+
+fun record<T>(names: List<String>, row: List<String>, line: Int): Result<T, DecodeError> {
+    return Ok(T.construct { f ->
+        comptime if f.annotation<Skip>() != null {
+            f.default
+        } else {
+            let column = columnName<T>(f.annotation<Name>()?.name ?? f.name)
+            let path = "line $line, `$column`"
+            var at = -1
+            var k = 0
+            for n in names {
+                if n == column and at < 0 {
+                    at = k
+                }
+                k += 1
+            }
+            if at < 0 or at >= row.count {
+                comptime if f.hasDefault {
+                    f.default
+                } else {
+                    comptime if f.type.kind == Nullable {
+                        null
+                    } else {
+                        return Err(DecodeError(path, "missing"))
+                    }
+                }
+            } else {
+                cell(row[at], path)?
+            }
+        }
+    })
+}

@@ -1,0 +1,89 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Making values by reflection (chapter 13.5): `T.construct`, the types a
+// reflective function names (`T.inner`, `f.type`), defaults, variants and
+// annotations.
+
+annotation Label(text: String) on Field
+
+value Point(pub x: Int, @Label("why") pub note: String, pub tag: String? = null) {
+    init {
+        require(x >= 0, "x must not be negative")
+    }
+}
+
+value Box<T>(pub item: T, pub count: Int = 1)
+
+enum Level {
+    Low
+    High
+}
+
+// A value for any type, built from its parts.
+fun sample<T>(): T {
+    comptime if T.kind == Nullable {
+        let inner: T.inner = sample()
+        return inner
+    } else if T.name == "Int" {
+        return 7
+    } else if T.name == "String" {
+        return "s"
+    } else if T.kind == Enum {
+        comptime for v in T.variants {
+            comptime if v.name == "High" {
+                return v.value
+            }
+        }
+        fail("no High")
+    } else {
+        return T.construct { f -> sample() }
+    }
+}
+
+// Each field from text, in order; the defaults where the text runs out.
+fun fromTexts<T>(texts: List<String>): Result<T, String> {
+    var i = 0
+    return Ok(T.construct { f ->
+        i += 1
+        if i > texts.count {
+            comptime if f.hasDefault {
+                f.default
+            } else {
+                return Err("`${f.name}` is missing")
+            }
+        } else {
+            let t = texts[i - 1]
+            comptime if f.type.name == "Int" {
+                t.toInt() ?? return Err("`${f.name}`: `$t` is not a number")
+            } else {
+                t
+            }
+        }
+    })
+}
+
+fun pair<T>(a: Int, b: Int): T = T.construct(a, b)
+
+fun describe<T>(): String {
+    var out = ""
+    comptime for f in T.fields {
+        let one = sample<f.type>()
+        out = out + "${f.name}=$one (${f.annotation<Label>()?.text ?? "-"}) "
+    }
+    out
+}
+
+fun main() {
+    print(sample<Point>())
+    print(sample<Box<Level?>>())
+    print(fromTexts<Box<Int>>(["3", "4"]))
+    print(fromTexts<Box<Int>>(["3"]))
+    print(fromTexts<Box<Int>>(["x"]))
+    print(fromTexts<Box<Int>>([]))
+    print(pair<Box<Int>>(5, 6))
+    print(describe<Point>())
+    print(Level.High == sample<Level>())
+    // The constructor runs, with its checks.
+    print(fromTexts<Point>(["-1", "n"]))
+}

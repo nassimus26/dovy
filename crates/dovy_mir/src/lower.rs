@@ -2248,8 +2248,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
         for &d in defaults {
             let thunk = def.params[d].default.expect("checked: the parameter has a default");
             let pty = self.l.tys.subst(def.params[d].ty, &callee_subst);
-            // A default has the type parameters of its function.
-            let ttargs = targs[..self.l.hir.func(thunk).generics.len()].to_vec();
+            // A default has the type parameters of its function. Called
+            // from an expansion of a reflective function (chapter 13.5),
+            // which has none, its type does not depend on them.
+            let n = self.l.hir.func(thunk).generics.len();
+            let ttargs: Vec<Ty> = (0..n).map(|i| targs.get(i).copied().unwrap_or(Ty::Unit)).collect();
             let v = self.call(thunk, ttargs, None, &[], &[], pty);
             by_param[d] = Some(v);
         }

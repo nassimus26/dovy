@@ -1,0 +1,819 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// JSON (chapter 24.2). `parse` reads any document into a `JsonValue`.
+// `encode` and `decode` write and read any type by compile-time
+// reflection (chapter 13.5): each type gets straight-line code made for
+// it, which reads the annotations of chapter 24.2 (`@Name`, `@Skip`,
+// `@Naming`, `@Strict`).
+//
+// What each type is in JSON:
+// - Numbers, `Bool` and `String` as themselves, a `Char` as a string.
+// - `T?` as `null` or the `T`; `List<T>` and `Set<T>` as arrays,
+//   `Map<String, V>` as an object.
+// - A value or a class as an object of its fields, in order; a value with
+//   one field as that field, so `OrderId(7)` is `7`.
+// - An enum without fields as its variant's name.
+// - A `JsonValue` as itself.
+
+// A JSON document of any shape.
+pub enum JsonValue {
+    Null
+    Bool(value: Bool)
+    // A number written without fraction or exponent that fits an `Int`.
+    Integer(value: Int)
+    Number(value: f64)
+    Str(value: String)
+    Array(items: List<JsonValue>)
+    // The members in the order they were written.
+    Object(members: List<JsonMember>)
+
+    // The member `key` of an object, or null.
+    pub fun get(key: String): JsonValue? {
+        match self {
+            JsonValue.Object(members) -> {
+                for m in members {
+                    if m.key == key {
+                        return m.value
+                    }
+                }
+                return null
+            }
+            else -> return null
+        }
+    }
+
+    // The element `index` of an array, or null.
+    pub fun at(index: Int): JsonValue? {
+        match self {
+            JsonValue.Array(items) -> {
+                if index >= 0 and index < items.count {
+                    return items[index]
+                }
+                return null
+            }
+            else -> return null
+        }
+    }
+
+    pub get isNull: Bool = match self {
+        JsonValue.Null -> true
+        else -> false
+    }
+
+    // The text, on one line.
+    pub fun show(): String {
+        let out = StringBuilder()
+        writeTree(self, out, false, 0)
+        return out.build()
+    }
+
+    // The text, indented by two spaces at each level.
+    pub fun pretty(): String {
+        let out = StringBuilder()
+        writeTree(self, out, true, 0)
+        return out.build()
+    }
+}
+
+pub value JsonMember(pub key: String, pub value: JsonValue)
+
+// Why a document could not be read: where, as a path such as
+// `$.lines[2].qty`, and what was wrong.
+pub value DecodeError(pub path: String, pub reason: String) : Error {
+    pub get message: String = if path == "" { reason } else { "$path: $reason" }
+
+    pub fun show(): String = message
+}
+
+// ------------------------------------------------------------- reading
+
+// Read a document of any shape.
+pub fun parse(text: String): Result<JsonValue, DecodeError> {
+    let p = Parser(text)
+    p.skipSpace()
+    let v = p.value(0)?
+    p.skipSpace()
+    if p.i < p.bytes.count {
+        return Err(p.fail("unexpected text after the document"))
+    }
+    return Ok(v)
+}
+
+// Read a document into a `T`, checking its shape against the type.
+pub fun decode<T>(text: String): Result<T, DecodeError> {
+    let tree = parse(text)?
+    let out: T = fromJson<T>(tree)?
+    return Ok(out)
+}
+
+// Read a `T` from a document already parsed.
+pub fun fromJson<T>(v: JsonValue): Result<T, DecodeError> = read(v, "\$")
+
+internal class Parser(text: String) {
+    internal let bytes: Bytes = text.bytes()
+    internal var i: Int = 0
+
+    internal fun fail(reason: String): DecodeError {
+        var line = 1
+        var column = 1
+        var k = 0
+        while k < i and k < bytes.count {
+            if bytes[k] == u8(10) {
+                line += 1
+                column = 1
+            } else if bytes[k] < u8(0x80) or bytes[k] >= u8(0xC0) {
+                column += 1
+            }
+            k += 1
+        }
+        return DecodeError("", "line $line, column $column: $reason")
+    }
+
+    internal fun skipSpace() {
+        while i < bytes.count {
+            let b = bytes[i]
+            if b == u8(32) or b == u8(10) or b == u8(13) or b == u8(9) {
+                i += 1
+            } else {
+                return
+            }
+        }
+    }
+
+    internal fun word(w: String, v: JsonValue): Result<JsonValue, DecodeError> {
+        let wb = w.bytes()
+        var k = 0
+        while k < wb.count {
+            if i + k >= bytes.count or bytes[i + k] != wb[k] {
+                return Err(fail("expected `$w`"))
+            }
+            k += 1
+        }
+        i += wb.count
+        return Ok(v)
+    }
+
+    internal fun value(depth: Int): Result<JsonValue, DecodeError> {
+        if depth > 512 {
+            return Err(fail("the document is nested more than 512 levels deep"))
+        }
+        if i >= bytes.count {
+            return Err(fail("the document ends where a value is expected"))
+        }
+        let b = bytes[i]
+        if b == u8(123) {
+            return object(depth)
+        }
+        if b == u8(91) {
+            return array(depth)
+        }
+        if b == u8(34) {
+            return Ok(JsonValue.Str(string()?))
+        }
+        if b == u8(116) {
+            return word("true", JsonValue.Bool(true))
+        }
+        if b == u8(102) {
+            return word("false", JsonValue.Bool(false))
+        }
+        if b == u8(110) {
+            return word("null", JsonValue.Null)
+        }
+        if b == u8(45) or (b >= u8(48) and b <= u8(57)) {
+            return number()
+        }
+        return Err(fail("expected a value"))
+    }
+
+    internal fun object(depth: Int): Result<JsonValue, DecodeError> {
+        i += 1
+        var members: List<JsonMember> = []
+        skipSpace()
+        if i < bytes.count and bytes[i] == u8(125) {
+            i += 1
+            return Ok(JsonValue.Object(members))
+        }
+        while true {
+            skipSpace()
+            if i >= bytes.count or bytes[i] != u8(34) {
+                return Err(fail("expected a member name in quotes"))
+            }
+            let key = string()?
+            skipSpace()
+            if i >= bytes.count or bytes[i] != u8(58) {
+                return Err(fail("expected `:` after the member name"))
+            }
+            i += 1
+            skipSpace()
+            let v = value(depth + 1)?
+            members.add(JsonMember(key, v))
+            skipSpace()
+            if i < bytes.count and bytes[i] == u8(44) {
+                i += 1
+            } else if i < bytes.count and bytes[i] == u8(125) {
+                i += 1
+                return Ok(JsonValue.Object(members))
+            } else {
+                return Err(fail("expected `,` or `}` in an object"))
+            }
+        }
+        return Err(fail("unreachable"))
+    }
+
+    internal fun array(depth: Int): Result<JsonValue, DecodeError> {
+        i += 1
+        var items: List<JsonValue> = []
+        skipSpace()
+        if i < bytes.count and bytes[i] == u8(93) {
+            i += 1
+            return Ok(JsonValue.Array(items))
+        }
+        while true {
+            skipSpace()
+            items.add(value(depth + 1)?)
+            skipSpace()
+            if i < bytes.count and bytes[i] == u8(44) {
+                i += 1
+            } else if i < bytes.count and bytes[i] == u8(93) {
+                i += 1
+                return Ok(JsonValue.Array(items))
+            } else {
+                return Err(fail("expected `,` or `]` in an array"))
+            }
+        }
+        return Err(fail("unreachable"))
+    }
+
+    internal fun hex4(): Result<Int, DecodeError> {
+        var v = 0
+        var k = 0
+        while k < 4 {
+            if i >= bytes.count {
+                return Err(fail("the escape `\\u` needs four hexadecimal digits"))
+            }
+            let c = Int(bytes[i])
+            let d = if c >= 48 and c <= 57 {
+                c - 48
+            } else if c >= 97 and c <= 102 {
+                c - 87
+            } else if c >= 65 and c <= 70 {
+                c - 55
+            } else {
+                return Err(fail("the escape `\\u` needs four hexadecimal digits"))
+            }
+            v = v * 16 + d
+            i += 1
+            k += 1
+        }
+        return Ok(v)
+    }
+
+    internal fun string(): Result<String, DecodeError> {
+        i += 1
+        let out = StringBuilder()
+        var run = i
+        while i < bytes.count {
+            let b = bytes[i]
+            if b == u8(34) {
+                out.append(text.slice(StrIndex(run), StrIndex(i)))
+                i += 1
+                return Ok(out.build())
+            }
+            if b < u8(32) {
+                return Err(fail("a control character must be escaped in a string"))
+            }
+            if b == u8(92) {
+                out.append(text.slice(StrIndex(run), StrIndex(i)))
+                i += 1
+                if i >= bytes.count {
+                    break
+                }
+                let e = bytes[i]
+                i += 1
+                if e == u8(34) {
+                    out.append("\"")
+                } else if e == u8(92) {
+                    out.append("\\")
+                } else if e == u8(47) {
+                    out.append("/")
+                } else if e == u8(98) {
+                    out.appendChar(Char(8))
+                } else if e == u8(102) {
+                    out.appendChar(Char(12))
+                } else if e == u8(110) {
+                    out.append("\n")
+                } else if e == u8(114) {
+                    out.append("\r")
+                } else if e == u8(116) {
+                    out.append("\t")
+                } else if e == u8(117) {
+                    var c = hex4()?
+                    // A surrogate pair is one character.
+                    if c >= 0xD800 and c < 0xDC00 {
+                        if i + 1 < bytes.count and bytes[i] == u8(92) and bytes[i + 1] == u8(117) {
+                            i += 2
+                            let low = hex4()?
+                            if low < 0xDC00 or low >= 0xE000 {
+                                return Err(fail("a high surrogate must be followed by a low one"))
+                            }
+                            c = 0x10000 + (c - 0xD800) * 0x400 + (low - 0xDC00)
+                        } else {
+                            return Err(fail("a high surrogate must be followed by a low one"))
+                        }
+                    } else if c >= 0xDC00 and c < 0xE000 {
+                        return Err(fail("a low surrogate without a high one"))
+                    }
+                    out.appendChar(Char(c))
+                } else {
+                    return Err(fail("unknown escape in a string"))
+                }
+                run = i
+            } else {
+                i += 1
+            }
+        }
+        return Err(fail("the string is not closed"))
+    }
+
+    internal fun number(): Result<JsonValue, DecodeError> {
+        let start = i
+        if bytes[i] == u8(45) {
+            i += 1
+        }
+        let digits = i
+        while i < bytes.count and bytes[i] >= u8(48) and bytes[i] <= u8(57) {
+            i += 1
+        }
+        if i == digits {
+            return Err(fail("expected a digit"))
+        }
+        if i - digits > 1 and bytes[digits] == u8(48) {
+            return Err(fail("a number does not start with 0"))
+        }
+        var whole = true
+        if i < bytes.count and bytes[i] == u8(46) {
+            whole = false
+            i += 1
+            let f = i
+            while i < bytes.count and bytes[i] >= u8(48) and bytes[i] <= u8(57) {
+                i += 1
+            }
+            if i == f {
+                return Err(fail("expected a digit after the decimal point"))
+            }
+        }
+        if i < bytes.count and (bytes[i] == u8(101) or bytes[i] == u8(69)) {
+            whole = false
+            i += 1
+            if i < bytes.count and (bytes[i] == u8(43) or bytes[i] == u8(45)) {
+                i += 1
+            }
+            let e = i
+            while i < bytes.count and bytes[i] >= u8(48) and bytes[i] <= u8(57) {
+                i += 1
+            }
+            if i == e {
+                return Err(fail("expected a digit in the exponent"))
+            }
+        }
+        let written = text.slice(StrIndex(start), StrIndex(i))
+        if whole {
+            let n = written.toInt()
+            if n != null {
+                return Ok(JsonValue.Integer(n))
+            }
+        }
+        let x = written.toFloat()
+        if x == null {
+            return Err(fail("not a number"))
+        }
+        return Ok(JsonValue.Number(x))
+    }
+}
+
+// What a JSON value is, for messages.
+fun kindOf(v: JsonValue): String = match v {
+    JsonValue.Null -> "null"
+    JsonValue.Bool(_) -> "a boolean"
+    JsonValue.Integer(_) -> "a number"
+    JsonValue.Number(_) -> "a number"
+    JsonValue.Str(_) -> "a string"
+    JsonValue.Array(_) -> "an array"
+    JsonValue.Object(_) -> "an object"
+}
+
+fun wrong(v: JsonValue, path: String, wanted: String): DecodeError = DecodeError(path, "expected $wanted, found ${kindOf(v)}")
+
+fun readInt(v: JsonValue, path: String, low: Int, high: Int): Result<Int, DecodeError> {
+    let n = match v {
+        JsonValue.Integer(n) -> n
+        JsonValue.Number(x) -> {
+            if x < -9.2e18 or x > 9.2e18 or f64(Int(x)) != x {
+                return Err(wrong(v, path, "a whole number"))
+            }
+            Int(x)
+        }
+        else -> return Err(wrong(v, path, "a whole number"))
+    }
+    if n < low or n > high {
+        return Err(DecodeError(path, "$n is out of range: from $low to $high"))
+    }
+    return Ok(n)
+}
+
+fun readFloat(v: JsonValue, path: String): Result<f64, DecodeError> = match v {
+    JsonValue.Integer(n) -> Ok(f64(n))
+    JsonValue.Number(x) -> Ok(x)
+    else -> Err(wrong(v, path, "a number"))
+}
+
+fun readString(v: JsonValue, path: String): Result<String, DecodeError> = match v {
+    JsonValue.Str(s) -> Ok(s)
+    else -> Err(wrong(v, path, "a string"))
+}
+
+// The members of an object, or the elements of an array.
+fun membersOf(v: JsonValue, path: String): Result<List<JsonMember>, DecodeError> = match v {
+    JsonValue.Object(members) -> Ok(members)
+    else -> Err(wrong(v, path, "an object"))
+}
+
+fun itemsOf(v: JsonValue, path: String): Result<List<JsonValue>, DecodeError> = match v {
+    JsonValue.Array(items) -> Ok(items)
+    else -> Err(wrong(v, path, "an array"))
+}
+
+fun memberPath(path: String, key: String): String = "$path.$key"
+
+fun lookup(members: List<JsonMember>, key: String): JsonValue? {
+    for m in members {
+        if m.key == key {
+            return m.value
+        }
+    }
+    return null
+}
+
+fun read<T>(v: JsonValue, path: String): Result<T, DecodeError> {
+    comptime if T.name == "JsonValue" {
+        return Ok(v)
+    } else if T.kind == Nullable {
+        if v.isNull {
+            return Ok(null)
+        }
+        let inner: T.inner = read(v, path)?
+        return Ok(inner)
+    } else if T.kind == Primitive {
+        comptime if T.name == "Int" or T.name == "i64" {
+            return Ok(readInt(v, path, -9223372036854775807 - 1, 9223372036854775807)?)
+        } else if T.name == "i32" {
+            return Ok(i32(readInt(v, path, -2147483648, 2147483647)?))
+        } else if T.name == "i16" {
+            return Ok(i16(readInt(v, path, -32768, 32767)?))
+        } else if T.name == "i8" {
+            return Ok(i8(readInt(v, path, -128, 127)?))
+        } else if T.name == "u32" {
+            return Ok(u32(readInt(v, path, 0, 4294967295)?))
+        } else if T.name == "u16" {
+            return Ok(u16(readInt(v, path, 0, 65535)?))
+        } else if T.name == "u8" {
+            return Ok(u8(readInt(v, path, 0, 255)?))
+        } else if T.name == "f64" {
+            return Ok(readFloat(v, path)?)
+        } else if T.name == "f32" {
+            return Ok(f32(readFloat(v, path)?))
+        } else if T.name == "Bool" {
+            return match v {
+                JsonValue.Bool(b) -> Ok(b)
+                else -> Err(wrong(v, path, "a boolean"))
+            }
+        } else if T.name == "String" {
+            return readString(v, path)
+        } else if T.name == "Char" {
+            let s = readString(v, path)?
+            let cs = s.chars().toList()
+            if cs.count != 1 {
+                return Err(DecodeError(path, "expected one character"))
+            }
+            return Ok(cs[0])
+        } else {
+            compileError("JSON does not read a `${T.name}`")
+        }
+    } else if T.name == "List" {
+        let items = itemsOf(v, path)?
+        var out: T = []
+        var k = 0
+        for item in items {
+            out.add(read(item, "$path[$k]")?)
+            k += 1
+        }
+        return Ok(out)
+    } else if T.name == "Set" {
+        let items = itemsOf(v, path)?
+        var out: T = Set()
+        var k = 0
+        for item in items {
+            out.add(read(item, "$path[$k]")?)
+            k += 1
+        }
+        return Ok(out)
+    } else if T.name == "Map" {
+        let members = membersOf(v, path)?
+        var out: T = Map()
+        for m in members {
+            out.set(m.key, read(m.value, memberPath(path, m.key))?)
+        }
+        return Ok(out)
+    } else if T.kind == Enum {
+        let name = readString(v, path)?
+        comptime for variant in T.variants {
+            comptime if not variant.hasFields {
+                if name == variant.name {
+                    return Ok(variant.value)
+                }
+            }
+        }
+        return Err(DecodeError(path, "`$name` is not a `${T.name}`"))
+    } else if T.kind == Value or T.kind == Class {
+        var count = 0
+        comptime for f in T.fields {
+            count += 1
+        }
+        // A value of one field is written as that field.
+        comptime if T.kind == Value and T.fields.count == 1 {
+            return Ok(T.construct { f -> read(v, path)? })
+        }
+        let members = membersOf(v, path)?
+        comptime if T.annotation<Strict>() != null {
+            for m in members {
+                var known = false
+                comptime for f in T.fields {
+                    comptime if f.annotation<Skip>() == null {
+                        if m.key == fieldName<T>(f.annotation<Name>()?.name ?? f.name) {
+                            known = true
+                        }
+                    }
+                }
+                if not known {
+                    return Err(DecodeError(memberPath(path, m.key), "`${T.name}` has no such field"))
+                }
+            }
+        }
+        return Ok(T.construct { f ->
+            comptime if f.annotation<Skip>() != null {
+                f.default
+            } else {
+                let key = fieldName<T>(f.annotation<Name>()?.name ?? f.name)
+                let m = lookup(members, key)
+                if m == null {
+                    comptime if f.hasDefault {
+                        f.default
+                    } else {
+                        comptime if f.type.kind == Nullable {
+                            null
+                        } else {
+                            return Err(DecodeError(memberPath(path, key), "missing"))
+                        }
+                    }
+                } else {
+                    read(m, memberPath(path, key))?
+                }
+            }
+        })
+    } else {
+        compileError("JSON does not read a `${T.name}`")
+    }
+}
+
+// ------------------------------------------------------------- writing
+
+// The text of `x`; with `pretty`, indented by two spaces at each level.
+pub fun encode<T>(x: T, pretty: Bool = false): String {
+    let out = StringBuilder()
+    write(x, out, pretty, 0)
+    return out.build()
+}
+
+// `x` as a tree, to change before writing it.
+pub fun toJson<T>(x: T): JsonValue = parse(encode(x)).ok() ?? JsonValue.Null
+
+// The name of a field in the format, as `@Naming` on `T` asks.
+fun fieldName<T>(name: String): String {
+    comptime if T.annotation<Naming>() != null {
+        return rename(name, T.annotation<Naming>()?.style ?? NamingStyle.Camel)
+    }
+    return name
+}
+
+fun rename(name: String, style: NamingStyle): String {
+    if style == NamingStyle.Camel {
+        return name
+    }
+    let out = StringBuilder()
+    var first = true
+    for c in name.chars() {
+        if style == NamingStyle.Pascal {
+            out.appendChar(if first { c.upper() } else { c })
+        } else {
+            let sep = if style == NamingStyle.Kebab { '-' } else { '_' }
+            if c >= 'A' and c <= 'Z' and not first {
+                out.appendChar(sep)
+            }
+            out.appendChar(if style == NamingStyle.ScreamingSnake { c.upper() } else { c.lower() })
+        }
+        first = false
+    }
+    return out.build()
+}
+
+fun newline(out: StringBuilder, pretty: Bool, depth: Int) {
+    if pretty {
+        out.append("\n")
+        var k = 0
+        while k < depth {
+            out.append("  ")
+            k += 1
+        }
+    }
+}
+
+fun quote(s: String, out: StringBuilder) {
+    out.append("\"")
+    for c in s.chars() {
+        let n = Int(c)
+        if c == '"' {
+            out.append("\\\"")
+        } else if c == '\\' {
+            out.append("\\\\")
+        } else if n == 10 {
+            out.append("\\n")
+        } else if n == 13 {
+            out.append("\\r")
+        } else if n == 9 {
+            out.append("\\t")
+        } else if n < 32 {
+            let h = "0123456789abcdef".chars().toList()
+            out.append("\\u00")
+            out.appendChar(h[n / 16])
+            out.appendChar(h[n % 16])
+        } else {
+            out.appendChar(c)
+        }
+    }
+    out.append("\"")
+}
+
+fun writeFloat(x: f64, out: StringBuilder) {
+    if x != x or x == 1.0 / 0.0 or x == -1.0 / 0.0 {
+        out.append("null")
+    } else {
+        out.append("$x")
+    }
+}
+
+fun writeTree(v: JsonValue, out: StringBuilder, pretty: Bool, depth: Int) {
+    match v {
+        JsonValue.Null -> out.append("null")
+        JsonValue.Bool(b) -> out.append(if b { "true" } else { "false" })
+        JsonValue.Integer(n) -> out.append("$n")
+        JsonValue.Number(x) -> writeFloat(x, out)
+        JsonValue.Str(s) -> quote(s, out)
+        JsonValue.Array(items) -> {
+            out.append("[")
+            var k = 0
+            for item in items {
+                if k > 0 {
+                    out.append(",")
+                }
+                newline(out, pretty, depth + 1)
+                writeTree(item, out, pretty, depth + 1)
+                k += 1
+            }
+            if k > 0 {
+                newline(out, pretty, depth)
+            }
+            out.append("]")
+        }
+        JsonValue.Object(members) -> {
+            out.append("{")
+            var k = 0
+            for m in members {
+                if k > 0 {
+                    out.append(",")
+                }
+                newline(out, pretty, depth + 1)
+                quote(m.key, out)
+                out.append(if pretty { ": " } else { ":" })
+                writeTree(m.value, out, pretty, depth + 1)
+                k += 1
+            }
+            if k > 0 {
+                newline(out, pretty, depth)
+            }
+            out.append("}")
+        }
+    }
+}
+
+fun write<T>(x: T, out: StringBuilder, pretty: Bool, depth: Int) {
+    comptime if T.name == "JsonValue" {
+        writeTree(x, out, pretty, depth)
+        return
+    } else if T.kind == Nullable {
+        if x == null {
+            out.append("null")
+        } else {
+            let inner: T.inner = x
+            write(inner, out, pretty, depth)
+        }
+        return
+    } else if T.kind == Primitive {
+        comptime if T.name == "String" {
+            quote(x, out)
+        } else {
+            comptime if T.name == "Char" {
+                quote("$x", out)
+            } else {
+                comptime if T.name == "f64" {
+                    writeFloat(x, out)
+                } else {
+                    comptime if T.name == "f32" {
+                        writeFloat(f64(x), out)
+                    } else {
+                        out.append("$x")
+                    }
+                }
+            }
+        }
+        return
+    } else if T.name == "Set" {
+        write(x.elements, out, pretty, depth)
+        return
+    } else if T.name == "List" {
+        out.append("[")
+        var k = 0
+        for item in x {
+            if k > 0 {
+                out.append(",")
+            }
+            newline(out, pretty, depth + 1)
+            write(item, out, pretty, depth + 1)
+            k += 1
+        }
+        if k > 0 {
+            newline(out, pretty, depth)
+        }
+        out.append("]")
+        return
+    } else if T.name == "Map" {
+        out.append("{")
+        var k = 0
+        for (key, value) in x.entries {
+            if k > 0 {
+                out.append(",")
+            }
+            newline(out, pretty, depth + 1)
+            quote("$key", out)
+            out.append(if pretty { ": " } else { ":" })
+            write(value, out, pretty, depth + 1)
+            k += 1
+        }
+        if k > 0 {
+            newline(out, pretty, depth)
+        }
+        out.append("}")
+        return
+    } else if T.kind == Enum {
+        quote(x.name, out)
+        return
+    } else if T.kind == Value or T.kind == Class {
+        comptime if T.kind == Value and T.fields.count == 1 {
+            comptime for f in T.fields {
+                write(x.get(f), out, pretty, depth)
+            }
+            return
+        }
+        out.append("{")
+        var k = 0
+        comptime for f in T.fields {
+            comptime if f.annotation<Skip>() == null {
+                if k > 0 {
+                    out.append(",")
+                }
+                newline(out, pretty, depth + 1)
+                quote(fieldName<T>(f.annotation<Name>()?.name ?? f.name), out)
+                out.append(if pretty { ": " } else { ":" })
+                write(x.get(f), out, pretty, depth + 1)
+                k += 1
+            }
+        }
+        if k > 0 {
+            newline(out, pretty, depth)
+        }
+        out.append("}")
+        return
+    } else {
+        compileError("JSON does not write a `${T.name}`")
+    }
+}

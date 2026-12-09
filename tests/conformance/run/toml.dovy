@@ -1,0 +1,51 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// TOML (chapter 24.2): read into the tree JSON uses, so a type reads and
+// writes the same way in both; tables, arrays of tables, dotted and quoted
+// keys, literal and multi-line strings, and the errors of a document.
+
+import toml
+
+value Pool(pub maxSize: Int = 20, pub idle: String = "5min")
+
+value Server(pub host: String, pub port: Int, pub tags: List<String>)
+
+value App(pub name: String, pub debug: Bool, pub ratio: f64, pub pool: Pool, pub servers: List<Server>, pub note: String? = null)
+
+fun main() {
+    let text = """
+# An application
+name = "shop"   # trailing comment
+debug = true
+ratio = 0.75
+'quoted key' = 1_000
+hex = 0xff
+when = 1979-05-27T07:32:00Z
+lines = '''
+raw \n text'''
+
+[pool]
+maxSize = 50
+
+[[servers]]
+host = "a.example"
+port = 8080
+tags = ["x", "y",]
+
+[[servers]]
+host = "bé"
+port = 8081
+tags = []
+"""
+    let tree = toml.parse(text)
+    print(tree)
+    let app = toml.decode<App>(text)
+    print(app)
+    let back = toml.encode(app.ok() ?? return)
+    print(back)
+    print(toml.decode<App>(back))
+    print(toml.parse("a = 1\na = 2"))
+    print(toml.parse("[t]\n[t]"))
+    print(toml.parse("a = \"open"))
+}

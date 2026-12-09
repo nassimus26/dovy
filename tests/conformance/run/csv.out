@@ -1,0 +1,10 @@
+item_name,price,kind,sku,stock,fresh
+"apple, red",1.5,Fruit,11,3,true
+"say ""hi""",2,Tool,12,,false
+
+Ok([Item(itemName=apple, red, price=1.5, kind=Fruit, sku=Sku(code=11), stock=3, fresh=true), Item(itemName=say "hi", price=2, kind=Tool, sku=Sku(code=12), stock=null, fresh=false)])
+Ok([[a, b], [x
+y, "], [1, ]])
+Err(line 2, `price`: `x` is not a number)
+Ok([Item(itemName=pear, price=0.5, kind=Fruit, sku=Sku(code=1), stock=null, fresh=true)])
+Err(line 1: a quoted cell is not closed)

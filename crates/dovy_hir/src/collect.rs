@@ -192,6 +192,10 @@ pub(crate) struct Cx {
     /// While a body the compiler wrote is checked: it sees the prelude's
     /// private helpers, such as `__programArgs`.
     pub in_generated_body: bool,
+    /// The variables of the `comptime for` loops being unrolled that a
+    /// type can name (chapter 13.5): each with the type it stands for, and
+    /// whether it is a field (named as `f.type`) or a type (named as `a`).
+    pub meta_types: Vec<(String, Ty, bool)>,
     /// Each `__test_K`, which only the runner names.
     pub test_items: HashMap<String, Item>,
     /// Declarations with annotations, read by `annotations::resolve`.
@@ -419,6 +423,48 @@ impl Cx {
         id
     }
 
+    /// A type named through reflection in an expansion (chapter 13.5):
+    /// `T.inner`, `f.type` for a field `f` of `comptime for`, or `a` for a
+    /// type of `T.typeArgs`.
+    fn meta_type(&mut self, names: &[SyntaxNode]) -> Option<Ty> {
+        if self.meta_types.is_empty() && self.reflect.bindings.is_empty() {
+            return None;
+        }
+        let first = names.first()?.text().to_string();
+        let meta = self.meta_types.iter().rev().find(|(n, _, _)| *n == first).cloned();
+        let base = match (meta, names.get(1).map(|n| n.text().to_string())) {
+            (Some((_, t, true)), Some(second)) if second == "type" => t,
+            (Some((_, t, false)), _) => t,
+            (Some(_), _) => return None,
+            (None, _) => {
+                let p = self.scope.iter().rev().find(|p| self.hir.params[p.0 as usize].name == first)?;
+                let t = self.reflect.bindings.iter().find(|(q, _)| q == p).map(|(_, t)| *t)?;
+                if names.len() == 1 {
+                    return None;
+                }
+                t
+            }
+        };
+        let mut t = base;
+        let skip = if names.len() > 1 && names[1].text() == "type" { 2 } else { 1 };
+        for n in names.iter().skip(skip) {
+            if n.text() != "inner" {
+                return None;
+            }
+            t = match self.hir.inner(t) {
+                Some(i) => i,
+                None => {
+                    let (adt, args) = self.hir.adt_of(t)?;
+                    if Some(adt) != self.hir.list {
+                        return None;
+                    }
+                    *args.first()?
+                }
+            };
+        }
+        Some(t)
+    }
+
     /// Resolve a written type. `self_adt` is what `Self` means.
     pub fn resolve_type(&mut self, file: usize, node: &SyntaxNode, self_adt: Option<AdtId>) -> Ty {
         match node.kind() {
@@ -429,6 +475,11 @@ impl Cx {
                     .map(|p| p.children().filter(|n| n.kind() == NAME_REF).collect())
                     .unwrap_or_default();
                 let targs = type_args(node);
+                if targs.is_none()
+                    && let Some(t) = self.meta_type(&names)
+                {
+                    return t;
+                }
                 let qualifier = match names.len() {
                     1 => None,
                     2 => match self.pkgs.alias(file, &names[0].text().to_string()) {
@@ -1241,6 +1292,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         tests: layout.tests.cloned(),
         in_test_body: false,
         in_generated_body: false,
+        meta_types: Vec::new(),
         test_items: HashMap::new(),
         pending_annotations: Vec::new(),
         adt_spans: HashMap::new(),
