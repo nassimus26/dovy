@@ -5,6 +5,50 @@
 // a server that runs each connection on a fiber of its own, and a client.
 
 import net.{TcpStream, TcpListener, NetError}
+import tls.{TlsStream, TlsConfig, TlsServerConfig, TlsError}
+
+internal fun tlsFailure(e: TlsError): HttpError = HttpError(HttpErrorKind.Network, e.message)
+
+// A connection, in the clear or over TLS. It belongs to the fiber that
+// made it.
+internal class Connection(tcp: TcpStream, secure: TlsStream? = null) {
+    internal fun read(): Result<Bytes, HttpError> {
+        let t = secure
+        if t != null {
+            return match t.read() {
+                Ok(b) -> Ok(b)
+                Err(e) -> Err(tlsFailure(e))
+            }
+        }
+        return match tcp.read() {
+            Ok(b) -> Ok(b)
+            Err(e) -> Err(netFailure(e))
+        }
+    }
+
+    internal fun write(data: Bytes): Result<Unit, HttpError> {
+        let t = secure
+        if t != null {
+            return match t.write(data) {
+                Ok(_) -> Ok(Unit)
+                Err(e) -> Err(tlsFailure(e))
+            }
+        }
+        return match tcp.write(data) {
+            Ok(_) -> Ok(Unit)
+            Err(e) -> Err(netFailure(e))
+        }
+    }
+
+    internal fun close() {
+        let t = secure
+        if t != null {
+            t.close()
+        } else {
+            tcp.close()
+        }
+    }
+}
 
 // The largest request line or header line, and the most header lines.
 const MAX_LINE: Int = 16384
@@ -12,7 +56,7 @@ const MAX_HEADERS: Int = 200
 
 // Reads one connection's messages, keeping what it read past the last.
 // It belongs to the fiber that made it.
-internal class Wire(stream: TcpStream, limit: Int) {
+internal class Wire(stream: Connection, limit: Int) {
     var pending = List<u8>()
     var at = 0
     var ended = false
@@ -26,12 +70,7 @@ internal class Wire(stream: TcpStream, limit: Int) {
             pending = pending.drop(at)
             at = 0
         }
-        let chunk = match stream.read() {
-            Ok(b) -> b
-            Err(e) -> {
-                return Err(netFailure(e))
-            }
-        }
+        let chunk = stream.read()?
         if chunk.isEmpty {
             ended = true
             return Ok(false)
@@ -363,7 +402,9 @@ pub value Server(
     pub host: String = "0.0.0.0",
     pub port: Int = 8080,
     pub workers: Int = 64,
-    pub maxBody: Int = 16777216
+    pub maxBody: Int = 16777216,
+    // Serve HTTPS with this chain and key.
+    pub tls: TlsServerConfig? = null
 ) {
     // Listen on the address, ready for `serve`; port 0 picks a free one.
     pub fun bind(): Result<Listening, HttpError> {
@@ -373,7 +414,7 @@ pub value Server(
                 return Err(netFailure(e))
             }
         }
-        return Ok(Listening(listener, workers, maxBody))
+        return Ok(Listening(listener, workers, maxBody, tls))
     }
 
     // Listen and serve `router` until the program ends.
@@ -384,7 +425,7 @@ pub value Server(
 }
 
 // A server bound to its address.
-pub shared class Listening(internal listener: TcpListener, internal workers: Int, internal maxBody: Int) : Closeable {
+pub shared class Listening(internal listener: TcpListener, internal workers: Int, internal maxBody: Int, internal tls: TlsServerConfig? = null) : Closeable {
     // The port it listens on.
     pub get port: Int = (listener.localAddress().ok()?.port) ?? 0
 
@@ -393,6 +434,7 @@ pub shared class Listening(internal listener: TcpListener, internal workers: Int
     pub fun serve(router: Router, connections: Int? = null): Result<Unit, HttpError> {
         let queue = Channel<TcpStream>(capacity = workers)
         let limit = maxBody
+        let secure = tls
         var tasks: List<Task<Unit>> = []
         for w in 0..<workers {
             tasks.add(async {
@@ -401,7 +443,7 @@ pub shared class Listening(internal listener: TcpListener, internal workers: Int
                     if conn == null {
                         break
                     }
-                    serveConnection(conn, router, limit)
+                    serveConnection(conn, router, limit, secure)
                 }
             })
         }
@@ -437,7 +479,19 @@ pub shared class Listening(internal listener: TcpListener, internal workers: Int
 }
 
 // Serve one connection's requests until either side closes it.
-internal fun serveConnection(conn: TcpStream, router: Router, limit: Int) {
+internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure: TlsServerConfig?) {
+    var tlsStream: TlsStream? = null
+    if secure != null {
+        match TlsStream.accept(tcp, secure) {
+            Ok(t) -> {
+                tlsStream = t
+            }
+            Err(_) -> {
+                return
+            }
+        }
+    }
+    let conn = Connection(tcp, tlsStream)
     let wire = Wire(conn, limit)
     while true {
         let request = match readRequest(wire) {
@@ -475,30 +529,41 @@ internal fun serveConnection(conn: TcpStream, router: Router, limit: Int) {
 }
 
 // Send a request and read the whole response. Each call opens a connection
-// of its own; `https` waits for TLS.
+// of its own; `https` checks the server's certificate as `tls` says.
 pub fun send(
     method: String,
     url: String,
     body: Bytes = Bytes.empty(),
     headers: Headers = Headers(),
-    maxBody: Int = 268435456
+    maxBody: Int = 268435456,
+    tls: TlsConfig = TlsConfig()
 ): Result<Response, HttpError> {
     let u = Url.parse(url)?
-    if u.scheme == "https" {
-        return Err(HttpError(HttpErrorKind.Unsupported, "https before TLS is in the standard library"))
-    }
     let host = if u.host.startsWith("[") { u.host.__slice(1, u.host.byteCount - 1) } else { u.host }
-    let conn = match TcpStream.connect(host, u.port) {
+    let tcp = match TcpStream.connect(host, u.port) {
         Ok(c) -> c
         Err(e) -> {
             return Err(netFailure(e))
         }
     }
+    var secure: TlsStream? = null
+    if u.scheme == "https" {
+        let config = TlsConfig(tls.roots, ["http/1.1"], tls.verify)
+        match TlsStream.over(tcp, host, config) {
+            Ok(t) -> {
+                secure = t
+            }
+            Err(e) -> {
+                return Err(tlsFailure(e))
+            }
+        }
+    }
+    let conn = Connection(tcp, secure)
     match conn.write(encodeRequest(method, u, headers, body)) {
         Ok(_) -> {}
         Err(e) -> {
             conn.close()
-            return Err(netFailure(e))
+            return Err(e)
         }
     }
     let wire = Wire(conn, maxBody)
@@ -529,7 +594,8 @@ internal fun readResponse(wire: Wire, head: Bool): Result<Response, HttpError> {
     return Ok(Response(status, headers, body))
 }
 
-pub fun get(url: String, headers: Headers = Headers()): Result<Response, HttpError> = send("GET", url, Bytes.empty(), headers)
+pub fun get(url: String, headers: Headers = Headers(), tls: TlsConfig = TlsConfig()): Result<Response, HttpError> =
+    send("GET", url, Bytes.empty(), headers, tls = tls)
 
 pub fun post(url: String, body: Bytes, contentType: String = "application/octet-stream"): Result<Response, HttpError> =
     send("POST", url, body, Headers().with("Content-Type", contentType))

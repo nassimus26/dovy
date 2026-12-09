@@ -10,7 +10,6 @@ hits: 2
 http://example.com:8080/a/b?x=1 example.com 8080 /a/b x=1
 https://[::1]/
 not supported: the scheme `ftp`
-Unsupported
 a%20b%2F%C3%BC
 a b/ü c
 Status 418
