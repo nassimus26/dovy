@@ -1,0 +1,152 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The special-purpose collections of the `collections` package (chapter
+// 28.3): `RecencyMap` as an LRU cache, `EnumMap` and `EnumSet` in variant
+// order, `IdentityMap` and `IdentitySet` by `===`, `RangeSet` merging and
+// splitting ranges, `RangeMap`, `Trie` with prefixes over UTF-8 keys, and
+// the sketches, whose answers are checked against their guarantees since
+// their hashes change from run to run.
+
+import collections.*
+
+enum Color { Red, Green, Blue, Black }
+
+class Node(pub name: String)
+
+@Derive(Eq, Hash)
+class Point(pub x: Int)
+
+fun main() {
+    var evicted: List<String> = []
+    var cache = RecencyMap<String, Int>(capacity = 3)
+    cache["a"] = 1
+    cache["b"] = 2
+    cache["c"] = 3
+    print(cache)
+    print(cache.get("a"))
+    print(cache)
+    print(cache.peek("b"))
+    cache["d"] = 4
+    print(cache)
+    print("${cache.eldest} ${cache.youngest} ${cache.count}")
+    print(cache.remove("c"))
+    print(cache)
+    print(cache.getOrPut("e") { 5 })
+    print(cache.keys)
+
+    var em = EnumMap<Color, String>()
+    em[Color.Blue] = "sky"
+    em[Color.Red] = "rose"
+    print(em)
+    print("${em[Color.Red]} ${em[Color.Green]} ${em.count}")
+    em.remove(Color.Red)
+    em[Color.Black] = "ink"
+    print(em)
+    for (c, s) in em {
+        print("$c=$s")
+    }
+    var es = EnumSet.of([Color.Blue, Color.Red])
+    print(es)
+    print("${es.contains(Color.Red)} ${es.contains(Color.Green)} ${es.count}")
+    print(es.complement(Color.all))
+    es.remove(Color.Red)
+    print(es.union(EnumSet.of([Color.Green])))
+
+    let n1 = Node("one")
+    let n2 = Node("one")
+    var im = IdentityMap<Node, Int>()
+    im[n1] = 1
+    im[n2] = 2
+    print("${im.count} ${im[n1]} ${im[n2]}")
+    im.remove(n1)
+    print("${im.count} ${im[n1]} ${im[n2]}")
+    let p1 = Point(1)
+    let p2 = Point(1)
+    var ids = IdentitySet<Point>()
+    ids.add(p1)
+    print("${ids.add(p2)} ${ids.add(p1)} ${ids.count} ${p1 == p2}")
+
+    var rs = RangeSet<Int>()
+    rs.add(1, 5)
+    rs.add(10, 20)
+    rs.add(5, 7)
+    print(rs)
+    rs.add(6, 11)
+    print(rs)
+    rs.remove(3, 4)
+    print(rs)
+    print("${rs.contains(3)} ${rs.contains(4)} ${rs.contains(19)} ${rs.contains(20)} ${rs.rangeContaining(15)}")
+    print(rs.complement(0, 25))
+    print(rs.encloses(5, 15))
+    var rm = RangeMap<Int, String>()
+    rm.put(0, 10, "low")
+    rm.put(10, 20, "mid")
+    rm.put(5, 15, "new")
+    print(rm)
+    print("${rm[3]} ${rm[7]} ${rm[17]} ${rm[25]}")
+    rm.remove(0, 2)
+    print(rm)
+
+    var t = Trie<Int>()
+    t["tea"] = 1
+    t["ten"] = 2
+    t["to"] = 3
+    t["inn"] = 4
+    t["in"] = 5
+    t["tea"] = 6
+    t["été"] = 7
+    t["étoile"] = 8
+    print(t)
+    print("${t["te"]} ${t["ten"]} ${t.count} ${t.containsKey("in")}")
+    print(t.withPrefix("te"))
+    print(t.withPrefix("t"))
+    print(t.withPrefix("é"))
+    print(t.withPrefix("x"))
+    print(t.longestPrefixOf("inner"))
+    print(t.longestPrefixOf("tx"))
+    print(t.remove("in"))
+    print(t.remove("tea"))
+    print(t)
+    print(t.keys)
+
+    var bloom = BloomFilter<String>.create(1000, 0.01)
+    for i in 0..<1000 {
+        bloom.add("item$i")
+    }
+    var missing = 0
+    for i in 0..<1000 {
+        if not bloom.mightContain("item$i") {
+            missing += 1
+        }
+    }
+    var wrong = 0
+    for i in 0..<10000 {
+        if bloom.mightContain("other$i") {
+            wrong += 1
+        }
+    }
+    print("$missing ${wrong < 300} ${bloom.bitCount} ${bloom.hashCount}")
+    var cms = CountMinSketch<Int>.create(0.01, 0.99)
+    for i in 0..<5000 {
+        cms.add(i % 100)
+    }
+    var under = 0
+    var maxOver = 0
+    for i in 0..<100 {
+        let e = cms.estimate(i)
+        if e < 50 {
+            under += 1
+        }
+        if e - 50 > maxOver {
+            maxOver = e - 50
+        }
+    }
+    print("$under ${maxOver <= 100} ${cms.total}")
+    var hll = HyperLogLog<Int>.create()
+    for i in 0..<50000 {
+        hll.add(i % 20000)
+    }
+    let est = hll.estimate
+    print("${est > 19000 and est < 21000}")
+}

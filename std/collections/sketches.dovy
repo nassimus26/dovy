@@ -1,0 +1,323 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Probabilistic summaries (chapter 28.3), sized from the error wanted:
+// `BloomFilter` answers whether an element may have been added (never a
+// false no), `CountMinSketch` estimates how often each element was added
+// (never below the true count), and `HyperLogLog` estimates how many
+// distinct elements were added. Each costs a few hashes an element and a
+// fixed amount of memory, whatever the number of elements. They answer
+// questions and cannot be iterated.
+//
+// The hashes come from the element's `hash()`, which is keyed per
+// process: a summary is for one run of a program, and two summaries are
+// merged only within it.
+
+// A set that may answer yes for an element never added, at about the
+// rate it was made for, and never answers no for one that was.
+pub value BloomFilter<T: Hash>(bits: List<u64> = [], size: Int = 64, hashes: Int = 1, added: Int = 0) {
+    // A filter for about `expected` elements that answers yes wrongly for
+    // a fraction `falsePositiveRate` of the others.
+    pub static fun create(expected: Int, falsePositiveRate: f64 = 0.01): BloomFilter<T> {
+        require(expected > 0, "a Bloom filter needs a positive expected count, not $expected")
+        require(falsePositiveRate > 0.0 and falsePositiveRate < 1.0, "a false positive rate is between 0 and 1")
+        let ln2 = naturalLog(2.0)
+        let m = ceilOf(-f64(expected) * naturalLog(falsePositiveRate) / (ln2 * ln2))
+        let size = if m < 64 { 64 } else { m }
+        var k = roundOf(f64(size) / f64(expected) * ln2)
+        if k < 1 {
+            k = 1
+        }
+        return BloomFilter(filled(u64(0), (size + 63) / 64), size, k, 0)
+    }
+
+    // The number of bits.
+    pub get bitCount: Int = size
+
+    // The number of hashes an element.
+    pub get hashCount: Int = hashes
+
+    // How many times `add` was called.
+    pub get insertions: Int = added
+
+    pub mut fun add(element: T) {
+        let h = hashPair(element)
+        let a = h.0 % size
+        let b = h.1 % size
+        for i in 0..<hashes {
+            let bit = (a + i * b) % size
+            bits[bit / 64] = bits[bit / 64] | (u64(1) << u64(bit % 64))
+        }
+        added += 1
+    }
+
+    // False when `element` was never added; true when it probably was.
+    pub fun mightContain(element: T): Bool {
+        let h = hashPair(element)
+        let a = h.0 % size
+        let b = h.1 % size
+        for i in 0..<hashes {
+            let bit = (a + i * b) % size
+            if (bits[bit / 64] >> u64(bit % 64)) & u64(1) == u64(0) {
+                return false
+            }
+        }
+        return true
+    }
+
+    // The rate of wrong yes answers to expect now, from the bits set.
+    pub get expectedFalsePositiveRate: f64 {
+        var set = 0
+        for w in bits {
+            set += onesIn(w)
+        }
+        let fraction = f64(set) / f64(size)
+        var p = 1.0
+        for _ in 0..<hashes {
+            p = p * fraction
+        }
+        return p
+    }
+
+    // A filter holding the elements of both. Fails unless both were made
+    // with the same size.
+    pub fun union(other: BloomFilter<T>): BloomFilter<T> {
+        require(size == other.size and hashes == other.hashes, "only Bloom filters of the same size merge")
+        var out: List<u64> = []
+        for i in 0..<bits.count {
+            out.add(bits[i] | other.bits[i])
+        }
+        return BloomFilter(out, size, hashes, added + other.added)
+    }
+
+    pub fun show(): String = "BloomFilter(bits=$size, hashes=$hashes, insertions=$added)"
+}
+
+// Counts of elements, estimated: `estimate(x)` is never below the number
+// of times `x` was added, and is above it by at most `epsilon` times the
+// total, with probability `confidence`.
+pub value CountMinSketch<T: Hash>(table: List<Int> = [], width: Int = 1, depth: Int = 1, sum: Int = 0) {
+    pub static fun create(epsilon: f64 = 0.001, confidence: f64 = 0.99): CountMinSketch<T> {
+        require(epsilon > 0.0 and epsilon < 1.0, "epsilon is between 0 and 1")
+        require(confidence > 0.0 and confidence < 1.0, "confidence is between 0 and 1")
+        let w = ceilOf(2.718281828459045 / epsilon)
+        var d = ceilOf(-naturalLog(1.0 - confidence))
+        if d < 1 {
+            d = 1
+        }
+        return CountMinSketch(filled(0, w * d), w, d, 0)
+    }
+
+    // The number of additions, counted with their `n`.
+    pub get total: Int = sum
+
+    // Counts `n` more of `element`.
+    pub mut fun add(element: T, n: Int = 1) {
+        require(n >= 0, "cannot add $n of an element")
+        let h = hashPair(element)
+        let a = h.0 % width
+        let b = h.1 % width
+        for row in 0..<depth {
+            let at = row * width + (a + row * b) % width
+            table[at] = table[at] + n
+        }
+        sum += n
+    }
+
+    // How many times `element` was added, estimated from above.
+    pub fun estimate(element: T): Int {
+        let h = hashPair(element)
+        let a = h.0 % width
+        let b = h.1 % width
+        var best = -1
+        for row in 0..<depth {
+            let c = table[row * width + (a + row * b) % width]
+            if best < 0 or c < best {
+                best = c
+            }
+        }
+        return best
+    }
+
+    // A sketch counting the elements of both. Fails unless both were made
+    // with the same size.
+    pub fun merge(other: CountMinSketch<T>): CountMinSketch<T> {
+        require(width == other.width and depth == other.depth, "only sketches of the same size merge")
+        var out: List<Int> = []
+        for i in 0..<table.count {
+            out.add(table[i] + other.table[i])
+        }
+        return CountMinSketch(out, width, depth, sum + other.sum)
+    }
+
+    pub fun show(): String = "CountMinSketch(width=$width, depth=$depth, total=$sum)"
+}
+
+// The number of distinct elements added, estimated within about
+// 1.04 / sqrt(2^precision): 0.8% with the default precision of 14, in
+// 16 KiB.
+pub value HyperLogLog<T: Hash>(registers: List<u8> = [], precision: Int = 14) {
+    pub static fun create(precision: Int = 14): HyperLogLog<T> {
+        require(precision >= 4 and precision <= 18, "the precision of a HyperLogLog is from 4 to 18, not $precision")
+        return HyperLogLog(filled(u8(0), 1 << precision), precision)
+    }
+
+    pub mut fun add(element: T) {
+        if registers.isEmpty {
+            registers = filled(u8(0), 1 << precision)
+        }
+        let h = mixed(bitsOf(element.hash()))
+        let index = Int(h >> u64(64 - precision))
+        let rest = h << u64(precision)
+        var rank = 1
+        while rank <= 64 - precision and (rest >> u64(64 - rank)) & u64(1) == u64(0) {
+            rank += 1
+        }
+        if u8(rank) > registers[index] {
+            registers[index] = u8(rank)
+        }
+    }
+
+    // The number of distinct elements added, estimated.
+    pub get estimate: Int {
+        if registers.isEmpty {
+            return 0
+        }
+        let m = f64(registers.count)
+        var sum = 0.0
+        var zeros = 0
+        for r in registers {
+            sum += powerOfHalf(Int(r))
+            if r == u8(0) {
+                zeros += 1
+            }
+        }
+        let alpha = 0.7213 / (1.0 + 1.079 / m)
+        let raw = alpha * m * m / sum
+        if raw <= 2.5 * m and zeros > 0 {
+            return roundOf(m * naturalLog(m / f64(zeros)))
+        }
+        return roundOf(raw)
+    }
+
+    // An estimator of the elements of both. Fails unless both have the
+    // same precision.
+    pub fun merge(other: HyperLogLog<T>): HyperLogLog<T> {
+        require(precision == other.precision, "only HyperLogLogs of the same precision merge")
+        if registers.isEmpty {
+            return other
+        }
+        if other.registers.isEmpty {
+            return self
+        }
+        var out: List<u8> = []
+        for i in 0..<registers.count {
+            out.add(if registers[i] > other.registers[i] { registers[i] } else { other.registers[i] })
+        }
+        return HyperLogLog(out, precision)
+    }
+
+    pub fun show(): String = "HyperLogLog(precision=$precision, estimate=$estimate)"
+}
+
+// Two hashes of `element` for double hashing, each non-negative.
+fun hashPair<T: Hash>(element: T): (Int, Int) {
+    let h = mixed(bitsOf(element.hash()))
+    let g = mixed(h ^ u64(0x5bd1e9955bd1e995))
+    return (Int(h >> u64(1)), Int(g >> u64(1)) | 1)
+}
+
+// The 64 bits of `h` as an unsigned number.
+internal fun bitsOf(h: Int): u64 {
+    if h >= 0 {
+        return u64(h)
+    }
+    return u64(h + 9223372036854775807 + 1) | (u64(1) << u64(63))
+}
+
+// The bits of `x` spread over the word (xorshift, three rounds).
+internal fun mixed(x: u64): u64 {
+    var h = x ^ u64(0x9e3779b97f4a7c15)
+    for _ in 0..<3 {
+        h = h ^ (h << u64(13))
+        h = h ^ (h >> u64(7))
+        h = h ^ (h << u64(17))
+    }
+    return h
+}
+
+// The natural logarithm of `x` > 0: `x` brought into [1, 2) by halving or
+// doubling, then the series of 2 atanh((x - 1) / (x + 1)).
+internal fun naturalLog(x: f64): f64 {
+    require(x > 0.0, "the logarithm of $x")
+    let ln2 = 0.6931471805599453
+    var y = x
+    var k = 0
+    while y >= 2.0 {
+        y = y / 2.0
+        k += 1
+    }
+    while y < 1.0 {
+        y = y * 2.0
+        k -= 1
+    }
+    let z = (y - 1.0) / (y + 1.0)
+    let z2 = z * z
+    var term = z
+    var sum = 0.0
+    var n = 1
+    while n < 60 {
+        sum += term / f64(n)
+        term = term * z2
+        n += 2
+    }
+    return 2.0 * sum + f64(k) * ln2
+}
+
+// The largest integer at most `x`, for `x` within the range of `Int`.
+internal fun floorOf(x: f64): Int {
+    var lo = -1
+    while f64(lo) > x {
+        lo = lo * 2
+    }
+    var hi = 1
+    while f64(hi) <= x {
+        hi = hi * 2
+    }
+    // f64(lo) <= x < f64(hi)
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2
+        if f64(mid) <= x {
+            lo = mid
+        } else {
+            hi = mid
+        }
+    }
+    return lo
+}
+
+internal fun ceilOf(x: f64): Int {
+    let f = floorOf(x)
+    return if f64(f) == x { f } else { f + 1 }
+}
+
+internal fun roundOf(x: f64): Int = floorOf(x + 0.5)
+
+// `n` copies of `x`.
+fun filled<T>(x: T, n: Int): List<T> {
+    var out: List<T> = []
+    out.reserve(n)
+    for _ in 0..<n {
+        out.add(x)
+    }
+    return out
+}
+
+// 2 to the power `-r`.
+fun powerOfHalf(r: Int): f64 {
+    var p = 1.0
+    for _ in 0..<r {
+        p = p / 2.0
+    }
+    return p
+}

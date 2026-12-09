@@ -1,0 +1,105 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The sorted collections of the `collections` package (chapter 28.3):
+// `SortedMap` with its navigation, ranks, positions and ranges, which are
+// snapshots; a tree kept balanced and right through many insertions and
+// removals; `SortedSet` by the element's order, by a key and by a given
+// order; `SortedMultiSet` and `SortedMultiMap`.
+
+import collections.*
+
+value Job(pub name: String, pub priority: Int)
+
+fun main() {
+    var m = SortedMap<Int, String>()
+    for k in [50, 20, 80, 10, 30, 70, 90, 60, 40] {
+        m[k] = "v$k"
+    }
+    print(m)
+    print("${m.count} ${m[30]} ${m[35]} ${m.first} ${m.last}")
+    print("${m.floor(35)} ${m.ceiling(35)} ${m.lower(30)} ${m.higher(30)} ${m.floor(5)}")
+    print("${m.rank(30)} ${m.rank(35)} ${m.entryAt(4)}")
+    print(m.range(25, 65))
+    print(m.headMap(30))
+    print(m.tailMap(70))
+    print(m.descending())
+    print(m.remove(50))
+    print(m.remove(55))
+    print(m)
+    print(m.pollFirst())
+    print(m.pollLast())
+    print(m)
+    print(m.removeRange(30, 61))
+    print(m)
+    for (k, v) in m {
+        print("$k -> $v")
+    }
+
+    // Many keys, removed in another order: the tree stays balanced and right.
+    var big = SortedMap<Int, Int>()
+    var x = 7
+    for i in 0..<2000 {
+        x = (x * 31 + 17) % 10007
+        big[x] = i
+    }
+    var removed = 0
+    var y = 3
+    for i in 0..<3000 {
+        y = (y * 17 + 5) % 10007
+        if big.remove(y) != null {
+            removed += 1
+        }
+    }
+    let keys = big.keys
+    var sorted = true
+    for i in 1..<keys.count {
+        if keys[i - 1] >= keys[i] {
+            sorted = false
+        }
+    }
+    print("${big.count + removed} $sorted ${keys.count == big.count}")
+    var ranks = true
+    for i in 0..<keys.count {
+        if big.rank(keys[i]) != i or big.entryAt(i).0 != keys[i] {
+            ranks = false
+        }
+    }
+    print(ranks)
+
+    var s = SortedSet.of(["pear", "apple", "fig", "kiwi", "apple"])
+    print(s)
+    print("${s.count} ${s.first} ${s.last} ${s[1]} ${s.ceiling("b")} ${s.lower("fig")}")
+    print(s.descending())
+    print(s.headSet("kiwi"))
+    let snap = s
+    s.remove("fig")
+    s.add("date")
+    print(snap)
+    print(s)
+    var byLength = SortedSet<String>.by { it.byteCount }
+    byLength.addAll(["ccc", "a", "bb", "dd"])
+    print(byLength)
+    var desc = SortedSet<Int>.withOrder { a, b -> b - a }
+    desc.addAll([3, 1, 2])
+    print(desc)
+    var jobs = SortedMap<Job, Int>.by { it.priority }
+    jobs[Job("b", 2)] = 1
+    jobs[Job("a", 1)] = 2
+    print(jobs.firstKey?.name)
+
+    var ms = SortedMultiSet.of([3, 1, 3, 2, 3])
+    print(ms)
+    print("${ms.size} ${ms.count(3)} ${ms.first} ${ms.toList()}")
+    print(ms.pollLast())
+    print(ms)
+
+    var mm = SortedMultiMap<String, Int>()
+    mm.put("b", 1)
+    mm.put("a", 2)
+    mm.put("b", 3)
+    print(mm)
+    print("${mm.count} ${mm["b"]} ${mm.entries}")
+    print(mm.removeWhere("b") { it == 1 })
+    print(mm)
+}

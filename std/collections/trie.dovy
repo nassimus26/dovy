@@ -1,0 +1,362 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `Trie<V>` (chapter 28.3): a map from `String` keys to values, as a
+// compressed radix tree over the keys' UTF-8 bytes. Lookups cost the
+// key's length whatever the number of keys; iteration is in key order
+// (byte order, which is the order of code points); `withPrefix(p)` gives
+// the keys that start with `p`, and `longestPrefixOf(text)` the longest
+// key that starts `text`.
+//
+// Nodes live in parallel lists: the bytes on the edge from the parent,
+// the children sorted by their first byte, and the position of the
+// node's value, if it has one, in `vals`. A removed value's place is
+// filled with the last value, so the lists never hold a removed one.
+
+pub value Trie<V>(
+    label: List<String> = [""],
+    kids: List<List<Int>> = [[]],
+    parent: List<Int> = [-1],
+    valueAt: List<Int> = [-1],
+    vals: List<V> = [],
+    owner: List<Int> = [],
+    free: List<Int> = [],
+) {
+    // A trie of the pairs of `entries`.
+    pub static fun of(entries: List<(String, V)>): Trie<V> {
+        var t = Trie<V>()
+        for (k, v) in entries {
+            t[k] = v
+        }
+        return t
+    }
+
+    pub get count: Int = vals.count
+
+    pub get isEmpty: Bool = vals.count == 0
+
+    // `trie[key]`: the value for `key`, or null.
+    pub fun get(key: String): V? {
+        let n = locate(key)
+        if n < 0 or valueAt[n] < 0 {
+            return null
+        }
+        return vals[valueAt[n]]
+    }
+
+    pub fun containsKey(key: String): Bool {
+        let n = locate(key)
+        return n >= 0 and valueAt[n] >= 0
+    }
+
+    // `trie[key] = value`.
+    pub mut fun set(key: String, value: V) {
+        put(key, value)
+    }
+
+    // Puts `value` under `key` and returns the value it replaces, or null.
+    pub mut fun put(key: String, value: V): V? {
+        var n = 0
+        var pos = 0
+        let len = key.byteCount
+        while pos < len {
+            let c = childStarting(n, key.__byte(pos))
+            if c < 0 {
+                let leaf = newNode(key.__slice(pos, len), n)
+                addKid(n, leaf)
+                n = leaf
+                pos = len
+                break
+            }
+            let edge = label[c]
+            let common = commonPrefix(edge, key, pos)
+            if common == edge.byteCount {
+                n = c
+                pos += common
+            } else {
+                // Split the edge: a node for the shared bytes, above `c`.
+                let mid = newNode(edge.__slice(0, common), n)
+                replaceKid(n, c, mid)
+                label[c] = edge.__slice(common, edge.byteCount)
+                parent[c] = mid
+                addKid(mid, c)
+                n = mid
+                pos += common
+            }
+        }
+        let at = valueAt[n]
+        if at >= 0 {
+            let old = vals[at]
+            vals[at] = value
+            return old
+        }
+        valueAt[n] = vals.count
+        vals.add(value)
+        owner.add(n)
+        return null
+    }
+
+    // Removes `key` and returns its value, or null.
+    pub mut fun remove(key: String): V? {
+        let n = locate(key)
+        if n < 0 or valueAt[n] < 0 {
+            return null
+        }
+        let at = valueAt[n]
+        let value = vals[at]
+        valueAt[n] = -1
+        let last = vals.count - 1
+        if at != last {
+            vals[at] = vals[last]
+            owner[at] = owner[last]
+            valueAt[owner[at]] = at
+        }
+        vals.removeLast()
+        owner.removeLast()
+        prune(n)
+        return value
+    }
+
+    pub mut fun clear() {
+        label = [""]
+        kids = [[]]
+        parent = [-1]
+        valueAt = [-1]
+        vals = []
+        owner = []
+        free = []
+    }
+
+    // The longest key that `text` starts with, or null.
+    pub fun longestPrefixOf(text: String): String? {
+        var n = 0
+        var pos = 0
+        var best = if valueAt[0] >= 0 { 0 } else { -1 }
+        let len = text.byteCount
+        while pos < len {
+            let c = childStarting(n, text.__byte(pos))
+            if c < 0 {
+                break
+            }
+            let edge = label[c]
+            if commonPrefix(edge, text, pos) < edge.byteCount {
+                break
+            }
+            n = c
+            pos += edge.byteCount
+            if valueAt[n] >= 0 {
+                best = pos
+            }
+        }
+        return if best < 0 { null } else { text.__slice(0, best) }
+    }
+
+    // The keys that start with `prefix`, with their values: a trie of
+    // its own.
+    pub fun withPrefix(prefix: String): Trie<V> {
+        var out = Trie<V>()
+        var n = 0
+        var pos = 0
+        let len = prefix.byteCount
+        while pos < len {
+            let c = childStarting(n, prefix.__byte(pos))
+            if c < 0 {
+                return out
+            }
+            let edge = label[c]
+            let common = commonPrefix(edge, prefix, pos)
+            if common < edge.byteCount and pos + common < len {
+                return out
+            }
+            n = c
+            pos += edge.byteCount
+        }
+        // `pos` may pass the end of `prefix` inside the last edge.
+        var base = prefix
+        if pos > len {
+            base = prefix + label[n].__slice(label[n].byteCount - (pos - len), label[n].byteCount)
+        }
+        var found: List<(String, V)> = []
+        walk(n, base, &found)
+        for (k, v) in found {
+            out[k] = v
+        }
+        return out
+    }
+
+    // The keys in order.
+    pub get keys: List<String> = entries.map { it.0 }
+
+    // The values in the order of their keys.
+    pub get values: List<V> = entries.map { it.1 }
+
+    // The entries in key order.
+    pub get entries: List<(String, V)> {
+        var out: List<(String, V)> = []
+        out.reserve(vals.count)
+        walk(0, "", &out)
+        return out
+    }
+
+    // `for (k, v) in trie` goes over the entries in key order.
+    pub fun iterator(): ListCursor<(String, V)> = ListCursor(entries, 0)
+
+    // `[a: 1, ab: 2]`, in key order; `[:]` when empty.
+    pub fun show(): String {
+        if vals.count == 0 {
+            return "[:]"
+        }
+        let out = StringBuilder()
+        out.append("[")
+        var first = true
+        for (k, v) in entries {
+            if not first {
+                out.append(", ")
+            }
+            first = false
+            out.append("$k: $v")
+        }
+        out.append("]")
+        return out.build()
+    }
+
+    // The node whose path spells `key` exactly, or -1.
+    fun locate(key: String): Int {
+        var n = 0
+        var pos = 0
+        let len = key.byteCount
+        while pos < len {
+            let c = childStarting(n, key.__byte(pos))
+            if c < 0 {
+                return -1
+            }
+            let edge = label[c]
+            if commonPrefix(edge, key, pos) < edge.byteCount {
+                return -1
+            }
+            n = c
+            pos += edge.byteCount
+        }
+        return n
+    }
+
+    // The child of `n` whose edge starts with `byte`, or -1: a binary
+    // search, the children being sorted.
+    fun childStarting(n: Int, byte: Int): Int {
+        let ks = kids[n]
+        var lo = 0
+        var hi = ks.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            let b = label[ks[mid]].__byte(0)
+            if b == byte {
+                return ks[mid]
+            }
+            if b < byte {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return -1
+    }
+
+    // How many bytes `edge` shares with `key` from `pos`.
+    fun commonPrefix(edge: String, key: String, pos: Int): Int {
+        var i = 0
+        let n = edge.byteCount
+        let rest = key.byteCount - pos
+        while i < n and i < rest and edge.__byte(i) == key.__byte(pos + i) {
+            i += 1
+        }
+        return i
+    }
+
+    // Adds the entries under `n`, whose path spells `path`, in key order.
+    fun walk(n: Int, path: String, out: inout List<(String, V)>) {
+        if valueAt[n] >= 0 {
+            out.add((path, vals[valueAt[n]]))
+        }
+        for c in kids[n] {
+            walk(c, path + label[c], &out)
+        }
+    }
+
+    mut fun newNode(edge: String, up: Int): Int {
+        let reused = free.removeLast()
+        if reused != null {
+            label[reused] = edge
+            parent[reused] = up
+            valueAt[reused] = -1
+            kids[reused] = []
+            return reused
+        }
+        label.add(edge)
+        kids.add([])
+        parent.add(up)
+        valueAt.add(-1)
+        return label.count - 1
+    }
+
+    // Adds `child` to the children of `n`, in order of first byte.
+    mut fun addKid(n: Int, child: Int) {
+        var ks = kids[n]
+        kids[n] = []
+        let b = label[child].__byte(0)
+        var i = 0
+        while i < ks.count and label[ks[i]].__byte(0) < b {
+            i += 1
+        }
+        ks.insert(i, child)
+        kids[n] = ks
+    }
+
+    mut fun replaceKid(n: Int, old: Int, new: Int) {
+        var ks = kids[n]
+        kids[n] = []
+        for i in 0..<ks.count {
+            if ks[i] == old {
+                ks[i] = new
+            }
+        }
+        kids[n] = ks
+    }
+
+    mut fun dropKid(n: Int, child: Int) {
+        var ks = kids[n]
+        kids[n] = []
+        ks.removeWhere { it == child }
+        kids[n] = ks
+    }
+
+    mut fun release(n: Int) {
+        label[n] = ""
+        kids[n] = []
+        parent[n] = -1
+        free.add(n)
+    }
+
+    // Removes `n` if it has no value and no children, and joins a node
+    // with no value to its only child, going up while that changes
+    // something. The root stays.
+    mut fun prune(start: Int) {
+        var n = start
+        while n > 0 and valueAt[n] < 0 {
+            let up = parent[n]
+            if kids[n].count == 0 {
+                dropKid(up, n)
+                release(n)
+                n = up
+            } else if kids[n].count == 1 {
+                let c = kids[n][0]
+                label[c] = label[n] + label[c]
+                parent[c] = up
+                replaceKid(up, n, c)
+                release(n)
+                return
+            } else {
+                return
+            }
+        }
+    }
+}

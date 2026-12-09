@@ -1,0 +1,250 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `RangeSet<K>` and `RangeMap<K, V>` (chapter 28.3): disjoint ranges of
+// an ordered type, kept in a `SortedMap` from each range's start to its
+// end. A range is given by its two ends and holds the keys from `start`
+// up to, not including, `end`, so that ranges of integers, of times and
+// of text all meet without gaps: `[1, 5)` and `[5, 9)` touch.
+
+// A set of keys made of ranges. Ranges that overlap or touch are merged
+// when added, and removing a range splits the one around it.
+pub value RangeSet<K>(map: SortedMap<K, K> = SortedMap()) {
+    // A set of the ranges of `ranges`, each `(start, end)`.
+    pub static fun of(ranges: List<(K, K)>): RangeSet<K> {
+        var s = RangeSet<K>()
+        for (a, b) in ranges {
+            s.add(a, b)
+        }
+        return s
+    }
+
+    // The number of disjoint ranges.
+    pub get count: Int = map.count
+
+    pub get isEmpty: Bool = map.isEmpty
+
+    // Whether `key` is in one of the ranges.
+    pub fun contains(key: K): Bool {
+        let f = map.floor(key) ?? return false
+        return map.cmp(key, f.1) < 0
+    }
+
+    // The range that holds `key`, or null.
+    pub fun rangeContaining(key: K): (K, K)? {
+        let f = map.floor(key) ?? return null
+        return if map.cmp(key, f.1) < 0 { f } else { null }
+    }
+
+    // Whether one range holds all of `start..<end`.
+    pub fun encloses(start: K, end: K): Bool {
+        let f = map.floor(start) ?? return false
+        return map.cmp(end, f.1) <= 0
+    }
+
+    // Whether some key of `start..<end` is in the set.
+    pub fun intersects(start: K, end: K): Bool {
+        let f = map.lower(end) ?? return false
+        return map.cmp(start, f.1) < 0
+    }
+
+    // Adds the keys `start..<end`, merging the ranges it overlaps or
+    // touches. An empty range adds nothing.
+    pub mut fun add(start: K, end: K) {
+        if map.cmp(start, end) >= 0 {
+            return
+        }
+        var a = start
+        var b = end
+        let before = map.floor(start)
+        if before != null and map.cmp(before.1, start) >= 0 {
+            a = before.0
+            if map.cmp(before.1, b) > 0 {
+                b = before.1
+            }
+            map.remove(before.0)
+        }
+        while true {
+            let next = map.ceiling(a) ?? break
+            if map.cmp(next.0, b) > 0 {
+                break
+            }
+            if map.cmp(next.1, b) > 0 {
+                b = next.1
+            }
+            map.remove(next.0)
+        }
+        map[a] = b
+    }
+
+    // Removes the keys `start..<end`, splitting a range that goes past
+    // either end.
+    pub mut fun remove(start: K, end: K) {
+        if map.cmp(start, end) >= 0 {
+            return
+        }
+        let before = map.lower(start)
+        if before != null and map.cmp(before.1, start) > 0 {
+            map[before.0] = start
+            if map.cmp(before.1, end) > 0 {
+                map[end] = before.1
+            }
+        }
+        while true {
+            let next = map.ceiling(start) ?? break
+            if map.cmp(next.0, end) >= 0 {
+                break
+            }
+            map.remove(next.0)
+            if map.cmp(next.1, end) > 0 {
+                map[end] = next.1
+            }
+        }
+    }
+
+    pub mut fun addAll(other: RangeSet<K>) {
+        for (a, b) in other.ranges {
+            add(a, b)
+        }
+    }
+
+    pub mut fun clear() {
+        map.clear()
+    }
+
+    // The smallest range holding every range, or null when empty.
+    pub get span: (K, K)? {
+        let first = map.first ?? return null
+        let last = map.last ?? return null
+        return (first.0, last.1)
+    }
+
+    // The ranges in ascending order, each `(start, end)`.
+    pub get ranges: List<(K, K)> = map.entries
+
+    // The ranges between `start` and `end` that are not in the set.
+    pub fun complement(start: K, end: K): RangeSet<K> {
+        var out = RangeSet<K>()
+        out.add(start, end)
+        for (a, b) in map.entries {
+            out.remove(a, b)
+        }
+        return out
+    }
+
+    // `for (start, end) in set` goes over the ranges in ascending order.
+    pub fun iterator(): ListCursor<(K, K)> = ListCursor(map.entries, 0)
+
+    // `[[1, 5), [7, 9)]`.
+    pub fun show(): String {
+        let out = StringBuilder()
+        out.append("[")
+        var first = true
+        for (a, b) in map.entries {
+            if not first {
+                out.append(", ")
+            }
+            first = false
+            out.append("[$a, $b)")
+        }
+        out.append("]")
+        return out.build()
+    }
+}
+
+// A map from disjoint ranges of keys to values. Putting a range replaces
+// whatever the map held for its keys, splitting the ranges it cuts.
+pub value RangeMap<K, V>(map: SortedMap<K, (K, V)> = SortedMap()) {
+    // The number of disjoint ranges.
+    pub get count: Int = map.count
+
+    pub get isEmpty: Bool = map.isEmpty
+
+    // The value for `key`, or null.
+    pub fun get(key: K): V? {
+        let f = map.floor(key) ?? return null
+        return if map.cmp(key, f.1.0) < 0 { f.1.1 } else { null }
+    }
+
+    // The range that holds `key` with its value, or null.
+    pub fun entryContaining(key: K): (K, K, V)? {
+        let f = map.floor(key) ?? return null
+        return if map.cmp(key, f.1.0) < 0 { (f.0, f.1.0, f.1.1) } else { null }
+    }
+
+    pub fun containsKey(key: K): Bool = entryContaining(key) != null
+
+    // Maps every key of `start..<end` to `value`. An empty range puts
+    // nothing.
+    pub mut fun put(start: K, end: K, value: V) {
+        if map.cmp(start, end) >= 0 {
+            return
+        }
+        remove(start, end)
+        map[start] = (end, value)
+    }
+
+    // Removes the keys `start..<end`, splitting a range that goes past
+    // either end; each part keeps its value.
+    pub mut fun remove(start: K, end: K) {
+        if map.cmp(start, end) >= 0 {
+            return
+        }
+        let before = map.lower(start)
+        if before != null and map.cmp(before.1.0, start) > 0 {
+            map[before.0] = (start, before.1.1)
+            if map.cmp(before.1.0, end) > 0 {
+                map[end] = before.1
+            }
+        }
+        while true {
+            let next = map.ceiling(start) ?? break
+            if map.cmp(next.0, end) >= 0 {
+                break
+            }
+            map.remove(next.0)
+            if map.cmp(next.1.0, end) > 0 {
+                map[end] = next.1
+            }
+        }
+    }
+
+    pub mut fun clear() {
+        map.clear()
+    }
+
+    // The smallest range holding every range, or null when empty.
+    pub get span: (K, K)? {
+        let first = map.first ?? return null
+        let last = map.last ?? return null
+        return (first.0, last.1.0)
+    }
+
+    // The ranges with their values, ascending: `(start, end, value)`.
+    pub get entries: List<(K, K, V)> {
+        var out: List<(K, K, V)> = []
+        for (a, e) in map.entries {
+            out.add((a, e.0, e.1))
+        }
+        return out
+    }
+
+    // `for (start, end, value) in map` goes over the ranges, ascending.
+    pub fun iterator(): ListCursor<(K, K, V)> = ListCursor(entries, 0)
+
+    // `[[1, 5): a, [7, 9): b]`.
+    pub fun show(): String {
+        let out = StringBuilder()
+        out.append("[")
+        var first = true
+        for (a, e) in map.entries {
+            if not first {
+                out.append(", ")
+            }
+            first = false
+            out.append("[$a, ${e.0}): ${e.1}")
+        }
+        out.append("]")
+        return out.build()
+    }
+}
