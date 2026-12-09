@@ -484,6 +484,23 @@ impl Analysis {
         best
     }
 
+    /// The type of the expression written exactly at `range`, the
+    /// outermost when several share it.
+    pub fn expr_with_range(&self, file: usize, range: TextRange) -> Option<Ty> {
+        let mut found = None;
+        for f in self.hir.funcs.iter().filter(|f| f.span.file == file) {
+            let Some(body) = &f.body else { continue };
+            for e in &body.exprs {
+                if e.span.file == file && e.span.range == range && !matches!(e.ty, Ty::Error) {
+                    // Wrappers (a lift to `T?`, a boxing) come after what
+                    // they wrap: keep the first, as written.
+                    found.get_or_insert(e.ty);
+                }
+            }
+        }
+        found
+    }
+
     /// The function whose declaration holds `offset`, innermost first.
     pub fn func_at(&self, file: usize, offset: usize) -> Option<FuncId> {
         let root = self.files[file].parse.syntax();
