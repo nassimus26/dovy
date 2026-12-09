@@ -1,0 +1,9 @@
+aGVsbG8=
+Text(welcome to lobby)
+Text(echo: hi)
+binary 70000 true
+closed with 1000
+Text(welcome to vault)
+Text(echo: hi)
+binary 70000 true
+closed with 1000

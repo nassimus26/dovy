@@ -1,0 +1,22 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Obsolete algorithms (chapter 17.8), for protocols and data that still
+// name them, never for new security: SHA-1, which the WebSocket handshake
+// uses as a checksum.
+
+// The SHA-1 digest of `data`.
+pub fun sha1(data: Bytes): Bytes {
+    var packed = List<u8>()
+    let n = data.count
+    packed.add(u8((n >> 24) & 255))
+    packed.add(u8((n >> 16) & 255))
+    packed.add(u8((n >> 8) & 255))
+    packed.add(u8(n & 255))
+    packed.addAll(data.toList())
+    let out = __fs(60, "sha1", __string(packed))
+    if __fsStatus() != 0 {
+        fail("sha1 is not available")
+    }
+    return out.bytes()
+}

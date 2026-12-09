@@ -1,0 +1,238 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// WebSocket (RFC 6455, chapter 17.5): the upgrade from HTTP/1.1, framing,
+// masking, fragmented messages, ping and pong, and the closing handshake,
+// in the clear (`ws`) or over TLS (`wss`).
+
+import crypto
+import crypto.legacy
+import tls.{TlsStream, TlsConfig}
+import net.{TcpStream}
+
+// A message: text or binary.
+pub enum WsMessage {
+    Text(String)
+    Binary(Bytes)
+}
+
+const GUID: String = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+// `Sec-WebSocket-Accept` for a key.
+internal fun acceptKey(key: String): String = base64Encode(legacy.sha1("$key$GUID".bytes()))
+
+// Standard base64 with padding.
+pub fun base64Encode(data: Bytes): String {
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    var out = List<u8>()
+    var i = 0
+    while i < data.count {
+        let b0 = Int(data[i])
+        let b1 = if i + 1 < data.count { Int(data[i + 1]) } else { 0 }
+        let b2 = if i + 2 < data.count { Int(data[i + 2]) } else { 0 }
+        out.add(u8(alphabet.__byte(b0 >> 2)))
+        out.add(u8(alphabet.__byte(((b0 & 3) << 4) | (b1 >> 4))))
+        out.add(u8(if i + 1 < data.count { alphabet.__byte(((b1 & 15) << 2) | (b2 >> 6)) } else { 0x3D }))
+        out.add(u8(if i + 2 < data.count { alphabet.__byte(b2 & 63) } else { 0x3D }))
+        i += 3
+    }
+    return __string(out)
+}
+
+// One end of a WebSocket. It belongs to the fiber that runs it; the server
+// gives it to a route's handler, and `WebSocket.connect` opens one.
+pub class WebSocket(internal conn: Connection, internal wire: Wire, internal client: Bool, pub request: Request) : Closeable {
+    var closeSent = false
+    var closeReceived = false
+    // The code the peer closed with, once it has.
+    pub var closeCode: Int? = null
+
+    // Open a WebSocket to a `ws://` or `wss://` URL.
+    pub static fun connect(url: String, tls: TlsConfig = TlsConfig(), maxMessage: Int = 16777216): Result<WebSocket, HttpError> {
+        let secure = url.startsWith("wss://")
+        if not secure and not url.startsWith("ws://") {
+            return Err(HttpError(HttpErrorKind.Unsupported, "a WebSocket URL starts with ws:// or wss://"))
+        }
+        let u = Url.parse(if secure { "https://${url.__slice(6, url.byteCount)}" } else { "http://${url.__slice(5, url.byteCount)}" })?
+        let host = if u.host.startsWith("[") { u.host.__slice(1, u.host.byteCount - 1) } else { u.host }
+        let tcp = match TcpStream.connect(host, u.port) {
+            Ok(c) -> c
+            Err(e) -> {
+                return Err(netFailure(e))
+            }
+        }
+        var stream: TlsStream? = null
+        if secure {
+            match TlsStream.over(tcp, host, TlsConfig(tls.roots, ["http/1.1"], tls.verify)) {
+                Ok(t) -> {
+                    stream = t
+                }
+                Err(e) -> {
+                    return Err(tlsFailure(e))
+                }
+            }
+        }
+        let conn = Connection(tcp, stream)
+        let key = base64Encode(crypto.random(16))
+        let standard = (not secure and u.port == 80) or (secure and u.port == 443)
+        let hostHeader = if standard { u.host } else { "${u.host}:${u.port}" }
+        let hello = "GET ${u.target} HTTP/1.1\r\nHost: $hostHeader\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        conn.write(hello.bytes())?
+        let wire = Wire(conn, maxMessage)
+        let line = wire.line()? ?? ""
+        let headers = wire.headers()?
+        let parts = line.split(" ")
+        if parts.count < 2 or parts[1] != "101" {
+            conn.close()
+            return Err(HttpError(HttpErrorKind.Malformed, "the server refused the upgrade: `$line`"))
+        }
+        if (headers.get("Sec-WebSocket-Accept") ?? "") != acceptKey(key) {
+            conn.close()
+            return Err(HttpError(HttpErrorKind.Malformed, "the server's accept key does not match"))
+        }
+        return Ok(WebSocket(conn, wire, true, Request("GET", u.path, u.query, headers)))
+    }
+
+    pub fun send(text: String): Result<Unit, HttpError> = frame(1, text.bytes())
+
+    pub fun sendBytes(data: Bytes): Result<Unit, HttpError> = frame(2, data)
+
+    pub fun ping(data: Bytes = Bytes.empty()): Result<Unit, HttpError> = frame(9, data)
+
+    // Write one frame; a client masks it.
+    internal fun frame(opcode: Int, payload: Bytes): Result<Unit, HttpError> {
+        if closeSent {
+            return Err(HttpError(HttpErrorKind.Network, "the WebSocket is closed"))
+        }
+        var out = ByteBuffer(payload.count + 14)
+        out.add(u8(0x80 | opcode))
+        let maskBit = if client { 0x80 } else { 0 }
+        let n = payload.count
+        if n < 126 {
+            out.add(u8(maskBit | n))
+        } else if n < 65536 {
+            out.add(u8(maskBit | 126))
+            out.add(u8(n >> 8))
+            out.add(u8(n & 255))
+        } else {
+            out.add(u8(maskBit | 127))
+            for i in 0..<8 {
+                out.add(u8((n >> (8 * (7 - i))) & 255))
+            }
+        }
+        if client {
+            let mask = crypto.random(4)
+            out.addBytes(mask)
+            for i in 0..<n {
+                out.add(u8(Int(payload[i]) ^ Int(mask[i % 4])))
+            }
+        } else {
+            out.addBytes(payload)
+        }
+        if opcode == 8 {
+            closeSent = true
+        }
+        return conn.write(out.toBytes())
+    }
+
+    // The next message; null once the socket is closed. Pings are answered
+    // and pongs dropped along the way.
+    pub fun receive(): Result<WsMessage?, HttpError> {
+        var parts = List<u8>()
+        var kind = 0
+        while not closeReceived {
+            let head = wire.take(2)?
+            let fin = Int(head[0]) & 0x80 != 0
+            let opcode = Int(head[0]) & 15
+            let masked = Int(head[1]) & 0x80 != 0
+            var n = Int(head[1]) & 127
+            if n == 126 {
+                let ext = wire.take(2)?
+                n = Int(ext[0]) * 256 + Int(ext[1])
+            } else if n == 127 {
+                let ext = wire.take(8)?
+                n = 0
+                for i in 0..<8 {
+                    n = n * 256 + Int(ext[i])
+                }
+            }
+            if masked == client {
+                return Err(HttpError(HttpErrorKind.Malformed, if client { "a masked frame from the server" } else { "an unmasked frame from the client" }))
+            }
+            let mask = if masked { wire.take(4)? } else { Bytes.empty() }
+            if parts.count + n > wire.limit {
+                return Err(HttpError(HttpErrorKind.TooLarge, "a message of more than ${wire.limit} bytes"))
+            }
+            var payload = (wire.take(n)?).toList()
+            if masked {
+                for i in 0..<n {
+                    payload[i] = u8(Int(payload[i]) ^ Int(mask[i % 4]))
+                }
+            }
+            if opcode >= 8 {
+                if not fin or n > 125 {
+                    return Err(HttpError(HttpErrorKind.Malformed, "a fragmented or long control frame"))
+                }
+                if opcode == 8 {
+                    closeReceived = true
+                    closeCode = if n >= 2 { Int(payload[0]) * 256 + Int(payload[1]) } else { 1005 }
+                    if not closeSent {
+                        _ = frame(8, Bytes(payload.take(2)))
+                    }
+                    conn.close()
+                    return Ok(null)
+                }
+                if opcode == 9 {
+                    frame(10, Bytes(payload))?
+                }
+                continue
+            }
+            if opcode == 0 {
+                if kind == 0 {
+                    return Err(HttpError(HttpErrorKind.Malformed, "a continuation with no message"))
+                }
+            } else if kind != 0 {
+                return Err(HttpError(HttpErrorKind.Malformed, "a new message inside a fragmented one"))
+            } else {
+                kind = opcode
+            }
+            parts.addAll(payload)
+            if fin {
+                if kind == 1 {
+                    let text = parts.decodeUtf8() ?? return Err(HttpError(HttpErrorKind.Malformed, "a text message that is not UTF-8"))
+                    return Ok(WsMessage.Text(text))
+                }
+                if kind == 2 {
+                    return Ok(WsMessage.Binary(Bytes(parts)))
+                }
+                return Err(HttpError(HttpErrorKind.Malformed, "the opcode $kind"))
+            }
+        }
+        return Ok(null)
+    }
+
+    // Start the closing handshake with `code` and wait for the peer's
+    // answer, dropping what it still sends.
+    pub fun closeWith(code: Int) {
+        if not closeSent {
+            _ = frame(8, Bytes.of([u8(code >> 8), u8(code & 255)]))
+        }
+        while not closeReceived {
+            match receive() {
+                Ok(m) -> {
+                    if m == null {
+                        break
+                    }
+                }
+                Err(_) -> {
+                    break
+                }
+            }
+        }
+        conn.close()
+    }
+
+    pub fun close() {
+        closeWith(1000)
+    }
+}

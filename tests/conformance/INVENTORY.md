@@ -172,7 +172,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 17.2 Modules | run/fs_files.dovy, run/fs_open_files.dovy, run/net_sockets.dovy |
 | 17.3 Collections | run/list_helpers.dovy, run/sort_radix.dovy |
 | 17.4 Strings | run/regex.dovy, run/regex_runtime_pattern.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_parse.dovy, run/unicode_text.dovy, errors/regex_literal.dovy |
-| 17.5 A web service | run/http_server.dovy, run/https.dovy |
+| 17.5 A web service | run/http_server.dovy, run/https.dovy, run/websocket.dovy |
 | 17.6 Time | run/time_calendar.dovy, run/time_format.dovy, run/time_zones.dovy, errors/time_literals.dovy |
 | 17.7 Logging and observability | none |
 | 17.8 What is written in Dovy, and what is bound | run/crypto.dovy, run/https.dovy, run/tls.dovy |
