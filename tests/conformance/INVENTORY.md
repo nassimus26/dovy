@@ -14,7 +14,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 1.6 Operators and punctuation | none |
 | 1.7 Statement termination | none |
 | 2.1 Overview | none |
-| 2.2 Primitive types | run/char_conversions.dovy |
+| 2.2 Primitive types | run/bigint.dovy, run/char_conversions.dovy, run/decimal.dovy |
 | 2.3 Strings | run/string_api.dovy, run/string_builder.dovy, run/string_slice_boundary.dovy, run/unicode_text.dovy |
 | 2.4 Value types *(Locked)* | none |
 | 2.5 Classes *(Locked)* | none |

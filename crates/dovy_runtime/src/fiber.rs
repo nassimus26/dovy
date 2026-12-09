@@ -172,7 +172,6 @@ static mut COUNT: usize = 0;
 static mut STARTED: usize = 1;
 /// The lock over the scheduler's state.
 static mut LOCK: *mut u8 = null_mut();
-static mut TLS: usize = 0;
 /// Workers not waiting for work.
 static mut RUNNING: usize = 1;
 /// Fibers asleep on any worker.
@@ -213,7 +212,7 @@ const IO_MAX: usize = 64;
 pub fn init() {
     make_workers();
     // SAFETY: one thread so far.
-    unsafe { sys::tls_set(TLS, WORKERS.cast()) };
+    unsafe { sys::worker_set(WORKERS.cast()) };
     INIT.store(2, Ordering::Release);
 }
 
@@ -356,7 +355,6 @@ fn make_workers() {
         LOCK = sys::lock_new();
         IO_COND = sys::cond_new();
         TICK_COND = sys::cond_new();
-        TLS = sys::tls_new();
         FOREIGN = sys::tls_new();
     }
 }
@@ -388,8 +386,7 @@ pub(crate) fn pool() -> *mut crate::pool::Pool {
 
 /// The worker this thread is.
 pub fn worker() -> *mut Worker {
-    // SAFETY: `TLS` is set by `init`, before anything calls this.
-    unsafe { sys::tls_get(TLS).cast() }
+    sys::worker_get().cast()
 }
 
 /// Take `LOCK`. It is held for a few hundred instructions at most, so a
@@ -599,8 +596,8 @@ fn steal(w: *mut Worker) -> bool {
             // runs within microseconds, sharing data with the fiber that
             // woke it: fibers are taken only from a carrier whose oldest
             // ready fiber has waited longer than that.
-            let worth = (*other).ready_len > 0
-                && now.saturating_sub((*(*other).ready_head).ready_at) > STEAL_AFTER_NANOS;
+            let worth =
+                (*other).ready_len > 0 && now.saturating_sub((*(*other).ready_head).ready_at) > STEAL_AFTER_NANOS;
             if other != w && worth && (victim.is_null() || (*other).ready_len > (*victim).ready_len) {
                 victim = other;
             }
@@ -845,7 +842,6 @@ fn spin(w: *mut Worker) {
                 if !core::ptr::read_volatile(&raw const (*w).ready_head).is_null() {
                     break 'spin;
                 }
-
             }
             core::hint::spin_loop();
         }
@@ -913,11 +909,7 @@ extern "C" fn idle_main(_: *mut u8) {
 
 /// A thread of the pool: it waits for fibers placed on it.
 fn worker_main(w: *mut u8) {
-    sys::tls_set(
-        // SAFETY: `TLS` is set by `init`.
-        unsafe { TLS },
-        w,
-    );
+    sys::worker_set(w);
     // Its own fiber is never made ready, so this never returns.
     park();
 }

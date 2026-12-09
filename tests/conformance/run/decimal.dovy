@@ -1,0 +1,30 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Decimal: exact sums and products, quotients to 34 digits, rounding modes
+// and formatting (chapters 2.2 and 14).
+
+import math.{Decimal, Rounding}
+
+fun main() {
+    let a = Decimal.parse("19.99") ?? return
+    let b = Decimal.parse("0.01") ?? return
+    print(a + b)
+    print(a * 3)
+    print((Decimal.parse("0.1") ?? a) + (Decimal.parse("0.2") ?? a))
+    print(Decimal.of(1) / Decimal.of(3))
+    print(Decimal.of(2) / Decimal.of(3))
+    print(Decimal.of(10) / Decimal.of(4))
+    print(Decimal.parse("1.50") == Decimal.parse("1.5"))
+    print(Decimal.parse("2.5")?.round(0))
+    print(Decimal.parse("3.5")?.round(0))
+    print(Decimal.parse("-2.5")?.round(0, Rounding.HalfUp))
+    print(Decimal.parse("2.345")?.format(2))
+    print(Decimal.parse("7")?.format(2))
+    print(Decimal.parse("1e-3"))
+    print(Decimal.parse("12e2"))
+    print(Decimal.parse("-0.000"))
+    print(Decimal.parse("1.") )
+    print(a > b)
+    print(Decimal.of(1) / Decimal.of(8))
+}

@@ -85,6 +85,7 @@ pub fn lower(
         traces: HashMap::new(),
         infos: HashMap::new(),
         cyclic: HashMap::new(),
+        symbols: HashMap::new(),
     };
     for (id, def) in hir.adts.iter().enumerate() {
         if def.generics.is_empty() {
@@ -267,6 +268,10 @@ struct Lower<'a> {
     infos: HashMap<Ty, Option<crate::TypeInfoId>>,
     /// Whether each class can be part of a cycle.
     cyclic: HashMap<Ty, bool>,
+    /// The functions given each symbol so far: methods of one name in
+    /// several `extend` blocks of a package, such as `add` for two
+    /// operator traits on `Int`, get a numbered suffix.
+    symbols: HashMap<String, Vec<(hir::FuncId, Vec<Ty>)>>,
     locate: &'a dyn Fn(hir::Span) -> Loc,
     /// The layout of a trait type: the data's address, then the method
     /// table's.
@@ -1204,6 +1209,14 @@ impl<'l, 'a> FnLower<'l, 'a> {
             let name = format!("{}<{}>", def.name, shown.join(", "));
             let plain: String = shown.join("_").chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
             (name, mangle(package, &format!("{base}$${plain}")))
+        };
+        let symbol = {
+            let users = l.symbols.entry(symbol.clone()).or_default();
+            let k = users.iter().position(|(f, t)| *f == id && t.as_slice() == targs).unwrap_or_else(|| {
+                users.push((id, targs.to_vec()));
+                users.len() - 1
+            });
+            if k == 0 { symbol } else { format!("{symbol}${k}") }
         };
         let func = Function {
             name,

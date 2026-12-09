@@ -2643,7 +2643,7 @@ mod tests {
             // Its bindings and the standard packages it imports are added
             // by the `dovy` command, which the conformance suite runs,
             // verifier included.
-            if src.contains("\nimport c ") || src.contains("\nimport time.") {
+            if src.contains("\nimport c ") || src.contains("\nimport time.") || src.contains("import math.") {
                 continue;
             }
             let p = lower(&src);

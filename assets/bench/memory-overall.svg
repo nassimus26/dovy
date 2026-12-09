@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="360" viewBox="0 0 760 360" role="img" aria-label="Peak memory relative to Dovy (geometric mean)"><style>
+text{font-family:system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;fill:#191919}
+.sub,.tick,.note{fill:#666666}
+.title{font-size:15px;font-weight:600}
+.sub{font-size:12px}
+.tick{font-size:11px;font-variant-numeric:tabular-nums}
+.label{font-size:12px}
+.value{font-size:11px;font-variant-numeric:tabular-nums}
+.group{font-size:12px;font-weight:600}
+.surface{fill:#ffffff;stroke:rgba(11,11,11,0.10)}
+.grid{stroke:#e7e7e7;stroke-width:1}
+.base{stroke:#191919;stroke-width:1.5}
+.dovy{fill:#191919;font-weight:600}
+.s-C{fill:#257de0}.s-Rust{fill:#f47230}.s-Go{fill:#00b894}.s-Java{fill:#f2a600}.s-JavaScript{fill:#ee7fac}.s-PHP{fill:#008a17}.s-Python{fill:#6a4ce2}
+@media (prefers-color-scheme: dark){
+text{fill:#efefef}
+.sub,.tick,.note{fill:#9c9c9c}
+.surface{fill:#191919;stroke:rgba(255,255,255,0.10)}
+.grid{stroke:#303030}
+.base{stroke:#efefef}
+.dovy{fill:#efefef}
+.s-C{fill:#338ced}.s-Rust{fill:#e76624}.s-Go{fill:#00a888}.s-Java{fill:#d28e05}.s-JavaScript{fill:#e24d8b}.s-PHP{fill:#0aac23}.s-Python{fill:#9887ef}
+}
+</style><rect class="surface" x="0.5" y="0.5" width="759" height="359" rx="8"/><text class="title" x="20" y="30">Peak memory relative to Dovy (geometric mean)</text><text class="sub" x="20" y="50">Resident memory of one run of each of the 10 programs. Log scale.</text><text class="sub" x="20" y="66">2026-12-09, Linux x86_64, Intel(R) Xeon(R) Processor @ 2.10GHz, 4 cores</text><text class="tick" x="230.0" y="324" text-anchor="middle">1×</text><line class="grid" x1="345.0" y1="90" x2="345.0" y2="308"/><text class="tick" x="345.0" y="324" text-anchor="middle">2×</text><line class="grid" x1="460.0" y1="90" x2="460.0" y2="308"/><text class="tick" x="460.0" y="324" text-anchor="middle">4×</text><line class="grid" x1="575.0" y1="90" x2="575.0" y2="308"/><text class="tick" x="575.0" y="324" text-anchor="middle">8×</text><line class="grid" x1="690.0" y1="90" x2="690.0" y2="308"/><text class="tick" x="690.0" y="324" text-anchor="middle">16×</text><text class="tick" x="224.0" y="340" text-anchor="end">← less memory than Dovy</text><text class="tick" x="236.0" y="340">more memory than Dovy →</text><text class="dovy" x="230.0" y="84" text-anchor="middle" font-size="11">Dovy = 1×</text><text class="label" x="20" y="111.0">Rust</text><text class="sub" x="100" y="111.0">rustc 1.100.1</text><path class="s-Rust" d="M230.0,100.0H232.2Q234.5,100.0 234.5,102.2V111.8Q234.5,114.0 232.2,114.0H230.0Z"/><text class="value" x="240.5" y="111.0">1.03×</text><text class="label" x="20" y="141.0">C</text><text class="sub" x="100" y="141.0">clang 23.1.7</text><path class="s-C" d="M230.0,130.0H232.5Q234.9,130.0 234.9,132.5V141.5Q234.9,144.0 232.5,144.0H230.0Z"/><text class="value" x="240.9" y="141.0">1.03×</text><text class="label" x="20" y="171.0">Go</text><text class="sub" x="100" y="171.0">go 1.27.5</text><path class="s-Go" d="M230.0,160.0H260.8Q264.8,160.0 264.8,164.0V170.0Q264.8,174.0 260.8,174.0H230.0Z"/><text class="value" x="270.8" y="171.0">1.23×</text><text class="label" x="20" y="201.0">Python</text><text class="sub" x="100" y="201.0">CPython 3.15.2</text><path class="s-Python" d="M230.0,190.0H450.8Q454.8,190.0 454.8,194.0V200.0Q454.8,204.0 450.8,204.0H230.0Z"/><text class="value" x="460.8" y="201.0">3.88×</text><text class="label" x="20" y="231.0">PHP</text><text class="sub" x="100" y="231.0">PHP 8.6.0</text><path class="s-PHP" d="M230.0,220.0H520.5Q524.5,220.0 524.5,224.0V230.0Q524.5,234.0 520.5,234.0H230.0Z"/><text class="value" x="530.5" y="231.0">5.90×</text><text class="label" x="20" y="261.0">Java</text><text class="sub" x="100" y="261.0">OpenJDK 27.0.1.1</text><path class="s-Java" d="M230.0,250.0H556.2Q560.2,250.0 560.2,254.0V260.0Q560.2,264.0 556.2,264.0H230.0Z"/><text class="value" x="566.2" y="261.0">7.32×</text><text class="label" x="20" y="291.0">JavaScript</text><text class="sub" x="100" y="291.0">Node.js 26.14.0</text><path class="s-JavaScript" d="M230.0,280.0H579.5Q583.5,280.0 583.5,284.0V290.0Q583.5,294.0 579.5,294.0H230.0Z"/><text class="value" x="589.5" y="291.0">8.42×</text><line class="base" x1="230.0" y1="90" x2="230.0" y2="308"/></svg>

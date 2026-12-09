@@ -32,19 +32,59 @@ import tomllib
 ROOT = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(ROOT)
 
-# How each language is built and run: (file, label, build, run). `build`
+# Each tool can be pointed at a specific install with an environment
+# variable (BENCH_CLANG=/opt/clang-23/bin/clang, ...); the default is the
+# one on PATH. Results only mean something against the latest release of
+# each language, so the report names the exact version that ran.
+def tool(name, default):
+    return os.environ.get("BENCH_" + name.upper(), default)
+
+
+CLANG, RUSTC, GO, JAVAC, JAVA, NODE, PHP, PYTHON = (
+    tool("clang", "clang"), tool("rustc", "rustc"), tool("go", "go"), tool("javac", "javac"),
+    tool("java", "java"), tool("node", "node"), tool("php", "php"), tool("python", "python3"))
+
+# How each language is built and run: (file, name, build, run). `build`
 # and `run` are lists in which {src}, {dir} and {out} are replaced; a build
 # of None means the source runs as it is.
 LANGUAGES = [
     ("main.dovy", "Dovy", None, None),  # built by `dovy build --release`, below
-    ("reference.c", "C (clang -O3)", ["clang", "-O3", "-ffp-contract=off", "{src}", "-o", "{out}", "-lm"], ["{out}"]),
-    ("main.rs", "Rust (rustc -O)", ["rustc", "-C", "opt-level=3", "-C", "codegen-units=1", "-C", "panic=abort", "{src}", "-o", "{out}"], ["{out}"]),
-    ("main.go", "Go", ["go", "build", "-o", "{out}", "{src}"], ["{out}"]),
-    ("Main.java", "Java (OpenJDK)", ["javac", "-d", "{dir}", "{src}"], ["java", "-cp", "{dir}", "Main"]),
-    ("main.js", "JavaScript (Node)", None, ["node", "{src}"]),
-    ("main.php", "PHP", None, ["php", "{src}"]),
-    ("main.py", "Python (CPython)", None, ["python3", "{src}"]),
+    ("reference.c", "C", [CLANG, "-O3", "-ffp-contract=off", "{src}", "-o", "{out}", "-lm"], ["{out}"]),
+    ("main.rs", "Rust", [RUSTC, "-C", "opt-level=3", "-C", "codegen-units=1", "-C", "panic=abort", "{src}", "-o", "{out}"], ["{out}"]),
+    ("main.go", "Go", [GO, "build", "-o", "{out}", "{src}"], ["{out}"]),
+    ("Main.java", "Java", [JAVAC, "-d", "{dir}", "{src}"], [JAVA, "-cp", "{dir}", "Main"]),
+    ("main.js", "JavaScript", None, [NODE, "{src}"]),
+    ("main.php", "PHP", None, [PHP, "-d", "memory_limit=-1", "{src}"]),
+    ("main.py", "Python", None, [PYTHON, "{src}"]),
 ]
+
+# Settings that change what a runtime does must not leak in from the
+# environment (a JVM picks up _JAVA_OPTIONS, for one).
+for var in ("_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "GOFLAGS", "RUSTFLAGS", "NODE_OPTIONS", "PYTHONOPTIMIZE"):
+    os.environ.pop(var, None)
+
+
+def first_line(cmd, pattern):
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return "?"
+    m = re.search(pattern, p.stdout + p.stderr)
+    return m.group(1) if m else "?"
+
+
+def versions(dovy):
+    """The exact version of every toolchain, and how each is built."""
+    return {
+        "Dovy": (first_line([dovy, "--version"], r"dovy ([\w.\-]+)"), "dovy build --release"),
+        "C": ("clang " + first_line([CLANG, "--version"], r"clang version ([\d.]+)"), "-O3 -ffp-contract=off"),
+        "Rust": ("rustc " + first_line([RUSTC, "--version"], r"rustc ([\d.]+)"), "-C opt-level=3 -C codegen-units=1 -C panic=abort"),
+        "Go": ("go " + first_line([GO, "version"], r"go version go([\d.]+)"), "go build"),
+        "Java": ("OpenJDK " + first_line([JAVA, "-version"], r'version "([\d.]+)'), "javac, HotSpot C2 JIT"),
+        "JavaScript": ("Node.js " + first_line([NODE, "--version"], r"v([\d.]+)"), "V8 JIT"),
+        "PHP": ("PHP " + first_line([PHP, "-v"], r"PHP ([\d.]+)"), "php CLI, no JIT, no memory limit"),
+        "Python": ("CPython " + first_line([PYTHON, "-V"], r"Python ([\d.]+)"), "python3"),
+    }
 
 
 def numbers(text):
@@ -140,6 +180,10 @@ def main():
     ap.add_argument("--runs", type=int, default=5)
     ap.add_argument("--only", default="")
     ap.add_argument("--out", default="")
+    ap.add_argument("--json", default="", help="also write the results as JSON, for bench/chart.py")
+    ap.add_argument("--render", default="", help="only write the report of an earlier run's JSON")
+    ap.add_argument("--merge", default="",
+                    help="a JSON of an earlier run: its benchmarks not run now are kept, and the report covers all")
     ap.add_argument("--dovy", default=os.path.join(REPO, "target", "release", "dovy"))
     args = ap.parse_args()
 
@@ -147,6 +191,20 @@ def main():
         manifest = tomllib.load(f)
     only = {s for s in args.only.split(",") if s}
     runs = 1 if args.quick else args.runs
+    if args.render:
+        import json
+        old = json.load(open(args.render))
+        VERSIONS.clear()
+        VERSIONS.update({k: (v["version"], v["build"]) for k, v in old["versions"].items()})
+        rows = [(b["name"], b["size"], [(r["language"], r["seconds"], r["mib"], r["note"]) for r in b["results"]])
+                for b in old["benchmarks"]]
+        report = render(rows, {}, old["runs"], old.get("date"), old.get("machine"))
+        if args.out:
+            with open(args.out, "w") as f:
+                f.write(report)
+        print(report)
+        return
+    VERSIONS.update(versions(args.dovy))
     work = os.path.join(REPO, "target", "bench-compare")
     os.makedirs(work, exist_ok=True)
 
@@ -167,9 +225,9 @@ def main():
             src = os.path.join(src_dir, file)
             if not os.path.exists(src):
                 continue
-            tool = (build or run or ["dovy"])[0]
-            if file != "main.dovy" and shutil.which(tool) is None:
-                skipped[label] = f"`{tool}` not found"
+            exe = (build or run or ["dovy"])[0]
+            if file != "main.dovy" and shutil.which(exe) is None:
+                skipped[label] = f"`{exe}` not found"
                 continue
             sub = {"{src}": src, "{dir}": out_dir, "{out}": os.path.join(out_dir, file.replace(".", "_"))}
             fill = lambda cmd: [sub.get(a, a) for a in cmd]
@@ -206,30 +264,71 @@ def main():
             print(f"{name}: {label}: {results[-1][1] if results else ''}", file=sys.stderr)
         rows.append((name, size, results))
 
+    if args.merge:
+        import json
+        old = json.load(open(args.merge))
+        fresh = {name for name, _, _ in rows}
+        kept = [(b["name"], b["size"], [(r["language"], r["seconds"], r["mib"], r["note"]) for r in b["results"]])
+                for b in old["benchmarks"] if b["name"] not in fresh]
+        order = [b["name"] for b in old["benchmarks"]]
+        rows = sorted(kept + rows, key=lambda r: order.index(r[0]) if r[0] in order else len(order))
     report = render(rows, skipped, runs)
     if args.out:
         with open(args.out, "w") as f:
             f.write(report)
     print(report)
+    if args.json:
+        import json
+        data = {"date": str(datetime.date.today()), "machine": machine_name(), "runs": runs,
+                "versions": {k: {"version": v, "build": b} for k, (v, b) in VERSIONS.items()},
+                "benchmarks": [{"name": n, "size": s, "results": [
+                    {"language": l, "seconds": t, "mib": m, "note": note} for l, t, m, note in res]}
+                    for n, s, res in rows]}
+        with open(args.json, "w") as f:
+            json.dump(data, f, indent=1)
 
 
-def render(rows, skipped, runs):
-    machine = f"{platform.system()} {platform.machine()}, {os.cpu_count()} cores"
+def machine_name():
+    cpu = "?"
+    try:
+        for line in open("/proc/cpuinfo"):
+            if line.startswith("model name"):
+                cpu = line.split(":", 1)[1].strip()
+                break
+    except OSError:
+        cpu = platform.processor() or "?"
+    return f"{platform.system()} {platform.machine()}, {cpu}, {os.cpu_count()} cores"
+
+
+VERSIONS = {}
+
+
+def render(rows, skipped, runs, date=None, machine=None):
+    machine = machine or machine_name()
+    date = date or datetime.date.today()
     lines = [
         f"# Benchmarks across languages",
         "",
-        f"Measured on {datetime.date.today()} ({machine}), best of {runs} runs after a warm-up run,"
+        f"Measured on {date} ({machine}), best of {runs} runs after a warm-up run,"
         " wall time including start-up. Each program does the same work in each language and every"
         " language printed the same results as Dovy. Peak memory is the resident set of one run."
         " Generated by `bench/compare.py`; the programs are in `bench/`.",
         "",
-    ]
+        "Toolchains (each the latest stable release on the day of the run):",
+        "",
+    ] + [f"- {k}: {v} ({b})" for k, (v, b) in VERSIONS.items()] + [""]
     labels = []
     for _, _, results in rows:
         for label, *_ in results:
             if label not in labels:
                 labels.append(label)
-    lines.append("| Benchmark | " + " | ".join(labels) + " |")
+    head = lambda l: f"{l} ({VERSIONS[l][0]})" if l in VERSIONS and l != "Dovy" else l
+    # Programs written in only one other language (C) are shown apart:
+    # a mean over them and over the others together would compare unlike
+    # sets.
+    alone = [r for r in rows if len(r[2]) < 4]
+    rows = [r for r in rows if len(r[2]) >= 4]
+    lines.append("| Benchmark | " + " | ".join(map(head, labels)) + " |")
     lines.append("|---|" + "---|" * len(labels))
     ratios = {l: [] for l in labels}
     for name, size, results in rows:
@@ -257,7 +356,15 @@ def render(rows, skipped, runs):
         )
         + " |"
     )
-    lines += ["", "A figure above 1.00x means that language took longer than Dovy.", "", "Peak memory (MiB):", ""]
+    lines += ["", "A figure above 1.00x means that language took longer than Dovy."]
+    if alone:
+        lines += ["", "Programs measured against C only:", "", "| Benchmark | Dovy | " + head("C") + " |", "|---|---|---|"]
+        for name, size, results in alone:
+            by = {r[0]: r for r in results}
+            d, c = by.get("Dovy"), by.get("C")
+            if d and c and d[1] and c[1]:
+                lines.append(f"| {name} ({size}) | {d[1]:.3f} s | {c[1]:.3f} s ({c[1] / d[1]:.2f}x) |")
+    lines += ["", "Peak memory (MiB):", ""]
     lines.append("| Benchmark | " + " | ".join(labels) + " |")
     lines.append("|---|" + "---|" * len(labels))
     for name, size, results in rows:

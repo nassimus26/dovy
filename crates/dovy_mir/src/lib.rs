@@ -103,6 +103,11 @@ pub const OBJECT_HEADER: u32 = 16;
 
 /// The offsets in a list's block of its length and of its first element.
 pub const LIST_LEN: u32 = 16;
+/// The bits of a block's count that say whether anything but one strong
+/// reference holds it (strong and weak counts, buffered for the cycle
+/// collector, immortal), as the runtime reads them: masked, a list block
+/// is its user's alone when they equal 1.
+pub const LIST_UNIQUE_MASK: u64 = 0xFFFF_FFFF | (0x07FF_FFFF << 32) | (1 << 62) | (1 << 63);
 pub const LIST_ELEMS: u32 = 32;
 
 /// A source file of the program.

@@ -1,0 +1,202 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `Decimal` (chapters 2.2 and 14): exact decimal numbers, for money. A
+// value is `coefficient * 10^-scale`, held without trailing zeros, so
+// `==` compares numbers: `1.50 == 1.5`. Sums, differences and products
+// are exact; a quotient keeps 34 significant digits, the precision of
+// IEEE 754 decimal128, rounded half to even.
+
+// How a result that has too many digits is rounded.
+pub enum Rounding { HalfEven, HalfUp, HalfDown, Up, Down, Ceiling, Floor }
+
+pub value Decimal(internal coefficient: BigInt, internal scale: Int)
+    : Add, Sub, Mul, Div, Neg, Ord, Add<Int, Decimal>, Sub<Int, Decimal>, Mul<Int, Decimal> {
+    pub static fun of(n: Int): Decimal = Decimal.make(BigInt.of(n), 0)
+
+    // `Decimal.parse("-12.50")`, `"1e-3"`, with `_` between digits; null for
+    // anything else.
+    pub static fun parse(text: String): Decimal? {
+        var t = text
+        var exponent = 0
+        let e = t.indexOf("e") ?? t.indexOf("E")
+        if e != null {
+            exponent = t.slice(StrIndex(e.byte + 1)).toInt() ?? return null
+            t = t.slice(StrIndex(0), e)
+        }
+        var scale = 0
+        let point = t.indexOf(".")
+        if point != null {
+            let fraction = t.slice(StrIndex(point.byte + 1))
+            if fraction.isEmpty or fraction.startsWith("_") or fraction.startsWith("-") or fraction.startsWith("+") {
+                return null
+            }
+            scale = fraction.replace("_", "").byteCount
+            t = t.slice(StrIndex(0), point) + fraction
+        }
+        let c = BigInt.parse(t) ?? return null
+        return Decimal.make(c, scale - exponent)
+    }
+
+    // Trailing zeros removed, and a negative scale made zero.
+    internal static fun make(c: BigInt, s: Int): Decimal {
+        var coefficient = c
+        var scale = s
+        if coefficient.isZero {
+            return Decimal(coefficient, 0)
+        }
+        let ten = BigInt.of(10)
+        while scale < 0 {
+            coefficient = coefficient * ten
+            scale += 1
+        }
+        while scale > 0 {
+            let (q, r) = coefficient.divRem(ten)
+            if not r.isZero {
+                break
+            }
+            coefficient = q
+            scale -= 1
+        }
+        return Decimal(coefficient, scale)
+    }
+
+    pub get isZero: Bool = coefficient.isZero
+
+    pub get isNegative: Bool = coefficient.isNegative
+
+    pub fun abs(): Decimal = Decimal(coefficient.abs(), scale)
+
+    // The digits after the point, as held (no trailing zeros).
+    pub get fractionDigits: Int = scale
+
+    fun add(other: Decimal): Decimal {
+        let s = if scale > other.scale { scale } else { other.scale }
+        return Decimal.make(aligned(s) + other.aligned(s), s)
+    }
+
+    fun sub(other: Decimal): Decimal = add(-other)
+
+    fun neg(): Decimal = Decimal(-coefficient, scale)
+
+    fun mul(other: Decimal): Decimal = Decimal.make(coefficient * other.coefficient, scale + other.scale)
+
+    // 34 significant digits, rounded half to even; dividing by zero fails.
+    fun div(other: Decimal): Decimal = divide(other, 34, Rounding.HalfEven)
+
+    fun add(other: Int): Decimal = add(Decimal.of(other))
+
+    fun sub(other: Int): Decimal = add(Decimal.of(-other))
+
+    fun mul(other: Int): Decimal = mul(Decimal.of(other))
+
+    override fun compare(other: Decimal): Int {
+        let s = if scale > other.scale { scale } else { other.scale }
+        return aligned(s).compare(other.aligned(s))
+    }
+
+    // The coefficient at scale `s`, which is at least `scale`.
+    internal fun aligned(s: Int): BigInt = coefficient * BigInt.of(10).pow(s - scale)
+
+    // `self / other` with `digits` significant digits.
+    pub fun divide(other: Decimal, digits: Int, rounding: Rounding = Rounding.HalfEven): Decimal {
+        require(not other.isZero, "division of a Decimal by zero")
+        require(digits > 0, "a division keeps at least one digit, not $digits")
+        if isZero {
+            return self
+        }
+        // Enough extra digits in the dividend for `digits` in the quotient.
+        let extra = digits + other.coefficient.show().byteCount + 1
+        let n = coefficient * BigInt.of(10).pow(extra)
+        let (q, r) = n.divRem(other.coefficient)
+        let quotient = Decimal.make(q, scale + extra - other.scale)
+        let exact = r.isZero
+        return quotient.toDigits(digits, rounding, exact)
+    }
+
+    // Rounded to `digits` after the point: `price.round(2)`.
+    pub fun round(digits: Int, rounding: Rounding = Rounding.HalfEven): Decimal {
+        if scale <= digits {
+            return self
+        }
+        return Decimal.make(decimalRound(coefficient, scale - digits, rounding, true), digits)
+    }
+
+    // Rounded to `digits` significant digits; `exact` is false when the
+    // value is itself already short of a remainder.
+    internal fun toDigits(digits: Int, rounding: Rounding, exact: Bool): Decimal {
+        let have = coefficient.abs().show().byteCount
+        if have <= digits and exact {
+            return self
+        }
+        let drop = if have > digits { have - digits } else { 0 }
+        if drop == 0 {
+            // Inexact but short: the lost remainder is below half a unit
+            // only if the next digit is 0, which `divide` makes sure of by
+            // taking extra digits; round the last kept digit as is.
+            return self
+        }
+        return Decimal.make(decimalRound(coefficient, drop, rounding, exact), scale - drop)
+    }
+
+    // Plain decimal notation: `-12.5`, `0.001`, `1000`.
+    pub fun show(): String {
+        let digits = coefficient.abs().show()
+        let sign = if coefficient.isNegative { "-" } else { "" }
+        if scale == 0 {
+            return "$sign$digits"
+        }
+        let padded = digits.padStart(scale + 1, '0')
+        let cut = padded.byteCount - scale
+        return "$sign${padded.__slice(0, cut)}.${padded.__slice(cut, padded.byteCount)}"
+    }
+
+    // With exactly `digits` after the point, rounded half to even:
+    // `Decimal.parse("2.5")!.format(2)` is `"2.50"`.
+    pub fun format(digits: Int): String {
+        let r = round(digits)
+        let text = r.show()
+        if digits <= 0 {
+            return text
+        }
+        let point = text.indexOf(".")
+        let have = if point == null { 0 } else { text.byteCount - point.byte - 1 }
+        let base = if point == null { "$text." } else { text }
+        return base + "0".repeat(digits - have)
+    }
+}
+
+// `2 * price`.
+extend Int : Add<Decimal, Decimal>, Sub<Decimal, Decimal>, Mul<Decimal, Decimal> {
+    fun add(d: Decimal): Decimal = Decimal.of(self) + d
+
+    fun sub(d: Decimal): Decimal = Decimal.of(self) - d
+
+    fun mul(d: Decimal): Decimal = Decimal.of(self) * d
+}
+
+// `c` with its last `drop` digits removed and the rest rounded; `exact` is
+// false when a remainder below the dropped digits was already lost.
+internal fun decimalRound(c: BigInt, drop: Int, rounding: Rounding, exact: Bool): BigInt {
+    let unit = BigInt.of(10).pow(drop)
+    let (q, r) = c.divRem(unit)
+    if r.isZero and exact {
+        return q
+    }
+    // Compare twice the remainder with the unit: below, at or above half.
+    let twice = r.abs() * 2
+    let half = if twice < unit { -1 } else if twice > unit { 1 } else if exact { 0 } else { 1 }
+    let away = match rounding {
+        Rounding.Up -> true
+        Rounding.Down -> false
+        Rounding.Ceiling -> not c.isNegative
+        Rounding.Floor -> c.isNegative
+        Rounding.HalfUp -> half >= 0
+        Rounding.HalfDown -> half > 0
+        Rounding.HalfEven -> half > 0 or (half == 0 and (q % BigInt.of(2)).sign != 0)
+    }
+    if not away {
+        return q
+    }
+    return if c.isNegative { q - 1 } else { q + 1 }
+}

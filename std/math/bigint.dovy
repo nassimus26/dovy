@@ -1,0 +1,362 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `BigInt` (chapters 2.2 and 14): integers of any size, exact, as a value.
+// The magnitude is held in limbs of base 10^9, least significant first,
+// with no zero limb at the top; zero has no limbs and no sign.
+
+pub value BigInt(internal negative: Bool, internal limbs: List<Int>)
+    : Add, Sub, Mul, Div, Rem, Neg, Ord, Add<Int, BigInt>, Sub<Int, BigInt>, Mul<Int, BigInt> {
+    // `BigInt.of(42)`.
+    pub static fun of(n: Int): BigInt {
+        if n == 0 {
+            return BigInt(false, List())
+        }
+        var limbs = List<Int>()
+        // The magnitude without negating the smallest `Int`.
+        var rest = n
+        while rest != 0 {
+            let r = rest % 1000000000
+            limbs.add(if r < 0 { -r } else { r })
+            rest = rest / 1000000000
+        }
+        return BigInt(n < 0, limbs)
+    }
+
+    // The integer written in decimal, with an optional sign and `_`
+    // between digits; null for anything else.
+    pub static fun parse(text: String): BigInt? {
+        var digits = text.replace("_", "")
+        if text.contains("__") or text.startsWith("_") or text.endsWith("_") {
+            return null
+        }
+        var negative = false
+        if digits.startsWith("-") or digits.startsWith("+") {
+            negative = digits.startsWith("-")
+            digits = digits.drop(1)
+        }
+        if digits.isEmpty {
+            return null
+        }
+        var limbs = List<Int>()
+        var end = digits.byteCount
+        while end > 0 {
+            let start = if end > 9 { end - 9 } else { 0 }
+            var limb = 0
+            var i = start
+            while i < end {
+                let b = digits.__byte(i)
+                if b < 0x30 or b > 0x39 {
+                    return null
+                }
+                limb = limb * 10 + (b - 0x30)
+                i += 1
+            }
+            limbs.add(limb)
+            end = start
+        }
+        return BigInt.make(negative, limbs)
+    }
+
+    // `BigInt(sign, limbs)` with the top zero limbs dropped and zero made
+    // positive.
+    internal static fun make(negative: Bool, limbs: List<Int>): BigInt {
+        var l = limbs
+        while l.count > 0 and l[l.count - 1] == 0 {
+            l.removeLast()
+        }
+        return BigInt(negative and l.count > 0, l)
+    }
+
+    pub get isZero: Bool = limbs.isEmpty
+
+    pub get isNegative: Bool = negative
+
+    // -1, 0 or 1.
+    pub get sign: Int = if limbs.isEmpty { 0 } else if negative { -1 } else { 1 }
+
+    pub fun abs(): BigInt = BigInt(false, limbs)
+
+    // The value as an `Int`, or null when it does not fit.
+    pub fun toInt(): Int? {
+        if limbs.count > 3 {
+            return null
+        }
+        // Accumulated negatively, so the smallest `Int` fits.
+        var v = 0
+        var i = limbs.count - 1
+        while i >= 0 {
+            if v < (-9223372036854775807 - 1 + limbs[i]) / 1000000000 {
+                return null
+            }
+            v = v * 1000000000 - limbs[i]
+            i -= 1
+        }
+        if negative {
+            return v
+        }
+        return if v == -9223372036854775807 - 1 { null } else { -v }
+    }
+
+    // The nearest `f64`.
+    pub fun toFloat(): f64 = show().toFloat() ?? 0.0
+
+    fun add(other: BigInt): BigInt {
+        if negative == other.negative {
+            return BigInt(negative, bigAddMagnitudes(limbs, other.limbs))
+        }
+        let c = bigCompareMagnitudes(limbs, other.limbs)
+        if c == 0 {
+            return BigInt(false, List())
+        }
+        return if c > 0 {
+            BigInt.make(negative, bigSubMagnitudes(limbs, other.limbs))
+        } else {
+            BigInt.make(other.negative, bigSubMagnitudes(other.limbs, limbs))
+        }
+    }
+
+    fun sub(other: BigInt): BigInt = add(-other)
+
+    fun neg(): BigInt = BigInt(not negative and limbs.count > 0, limbs)
+
+    fun mul(other: BigInt): BigInt {
+        if limbs.isEmpty or other.limbs.isEmpty {
+            return BigInt(false, List())
+        }
+        return BigInt.make(negative != other.negative, bigMulMagnitudes(limbs, other.limbs))
+    }
+
+    // Division rounds toward zero, as on `Int`; dividing by zero fails.
+    fun div(other: BigInt): BigInt {
+        let (q, _) = divRem(other)
+        return q
+    }
+
+    // The remainder has the sign of the dividend, as on `Int`.
+    fun rem(other: BigInt): BigInt {
+        let (_, r) = divRem(other)
+        return r
+    }
+
+    fun add(other: Int): BigInt = add(BigInt.of(other))
+
+    fun sub(other: Int): BigInt = add(BigInt.of(other).neg())
+
+    fun mul(other: Int): BigInt = mul(BigInt.of(other))
+
+    override fun compare(other: BigInt): Int {
+        if negative != other.negative {
+            return if negative { -1 } else { 1 }
+        }
+        let c = bigCompareMagnitudes(limbs, other.limbs)
+        return if negative { -c } else { c }
+    }
+
+    // The quotient rounded toward zero, and the remainder.
+    pub fun divRem(divisor: BigInt): (BigInt, BigInt) {
+        require(not divisor.limbs.isEmpty, "division of a BigInt by zero")
+        if bigCompareMagnitudes(limbs, divisor.limbs) < 0 {
+            return (BigInt(false, List()), self)
+        }
+        let (q, r) = bigDivMagnitudes(limbs, divisor.limbs)
+        return (BigInt.make(negative != divisor.negative, q), BigInt.make(negative, r))
+    }
+
+    // `self` to the power `exponent`, which must not be negative.
+    pub fun pow(exponent: Int): BigInt {
+        require(exponent >= 0, "a BigInt power takes an exponent that is not negative, not $exponent")
+        var result = BigInt.of(1)
+        var base = self
+        var e = exponent
+        while e > 0 {
+            if e % 2 == 1 {
+                result = result * base
+            }
+            e = e / 2
+            if e > 0 {
+                base = base * base
+            }
+        }
+        return result
+    }
+
+    // The greatest common divisor, never negative.
+    pub fun gcd(other: BigInt): BigInt {
+        var a = abs()
+        var b = other.abs()
+        while not b.isZero {
+            let r = a % b
+            a = b
+            b = r
+        }
+        return a
+    }
+
+    // Decimal digits, with `-` when negative.
+    pub fun show(): String {
+        if limbs.isEmpty {
+            return "0"
+        }
+        let out = StringBuilder(limbs.count * 9 + 1)
+        if negative {
+            out.append("-")
+        }
+        out.append("${limbs[limbs.count - 1]}")
+        var i = limbs.count - 2
+        while i >= 0 {
+            out.append("${limbs[i]}".padStart(9, '0'))
+            i -= 1
+        }
+        return out.build()
+    }
+}
+
+// `2 * big`, `1 + big`.
+extend Int : Add<BigInt, BigInt>, Sub<BigInt, BigInt>, Mul<BigInt, BigInt> {
+    fun add(b: BigInt): BigInt = BigInt.of(self) + b
+
+    fun sub(b: BigInt): BigInt = BigInt.of(self) - b
+
+    fun mul(b: BigInt): BigInt = BigInt.of(self) * b
+}
+
+// -1, 0 or 1 as `a` is below, equal to or above `b` in magnitude.
+internal fun bigCompareMagnitudes(a: List<Int>, b: List<Int>): Int {
+    if a.count != b.count {
+        return if a.count < b.count { -1 } else { 1 }
+    }
+    var i = a.count - 1
+    while i >= 0 {
+        if a[i] != b[i] {
+            return if a[i] < b[i] { -1 } else { 1 }
+        }
+        i -= 1
+    }
+    return 0
+}
+
+internal fun bigAddMagnitudes(a: List<Int>, b: List<Int>): List<Int> {
+    var out = List<Int>()
+    var carry = 0
+    var i = 0
+    while i < a.count or i < b.count or carry > 0 {
+        var s = carry
+        if i < a.count {
+            s += a[i]
+        }
+        if i < b.count {
+            s += b[i]
+        }
+        out.add(s % 1000000000)
+        carry = s / 1000000000
+        i += 1
+    }
+    return out
+}
+
+// `a - b`, where `a` is at least `b`.
+internal fun bigSubMagnitudes(a: List<Int>, b: List<Int>): List<Int> {
+    var out = List<Int>()
+    var borrow = 0
+    var i = 0
+    while i < a.count {
+        var d = a[i] - borrow
+        if i < b.count {
+            d -= b[i]
+        }
+        borrow = if d < 0 { 1 } else { 0 }
+        out.add(if d < 0 { d + 1000000000 } else { d })
+        i += 1
+    }
+    return out
+}
+
+// Schoolbook multiplication; each partial product stays below 10^18.
+internal fun bigMulMagnitudes(a: List<Int>, b: List<Int>): List<Int> {
+    var out = List<Int>()
+    var k = 0
+    while k < a.count + b.count {
+        out.add(0)
+        k += 1
+    }
+    var i = 0
+    while i < a.count {
+        var carry = 0
+        var j = 0
+        while j < b.count {
+            let t = out[i + j] + a[i] * b[j] + carry
+            out[i + j] = t % 1000000000
+            carry = t / 1000000000
+            j += 1
+        }
+        var at = i + b.count
+        while carry > 0 {
+            let t = out[at] + carry
+            out[at] = t % 1000000000
+            carry = t / 1000000000
+            at += 1
+        }
+        i += 1
+    }
+    return out
+}
+
+// The magnitude times a small number below 10^9.
+internal fun bigMulSmall(a: List<Int>, m: Int): List<Int> {
+    var out = List<Int>()
+    var carry = 0
+    for limb in a {
+        let t = limb * m + carry
+        out.add(t % 1000000000)
+        carry = t / 1000000000
+    }
+    if carry > 0 {
+        out.add(carry)
+    }
+    return out
+}
+
+// Long division: each quotient limb is found by bisection on the leading
+// limbs, then corrected, so no step overflows an `Int`.
+internal fun bigDivMagnitudes(a: List<Int>, b: List<Int>): (List<Int>, List<Int>) {
+    var quotient = List<Int>()
+    var k = 0
+    while k < a.count {
+        quotient.add(0)
+        k += 1
+    }
+    var rest = List<Int>()
+    var i = a.count - 1
+    while i >= 0 {
+        // rest = rest * 10^9 + a[i]
+        rest.insert(0, a[i])
+        while rest.count > 0 and rest[rest.count - 1] == 0 {
+            rest.removeLast()
+        }
+        var lo = 0
+        var hi = 999999999
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if bigCompareMagnitudes(trimmed(bigMulSmall(b, mid)), rest) <= 0 {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        if lo > 0 {
+            rest = trimmed(bigSubMagnitudes(rest, trimmed(bigMulSmall(b, lo))))
+        }
+        quotient[i] = lo
+        i -= 1
+    }
+    return (quotient, rest)
+}
+
+internal fun trimmed(l: List<Int>): List<Int> {
+    var out = l
+    while out.count > 0 and out[out.count - 1] == 0 {
+        out.removeLast()
+    }
+    return out
+}

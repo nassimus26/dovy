@@ -7,3 +7,7 @@
 .DS_Store
 /.idea/
 .dovy-build/
+
+# Deployment settings of the website (deploy.sh): never committed.
+.deploy.env
+__pycache__/

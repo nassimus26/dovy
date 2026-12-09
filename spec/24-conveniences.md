@@ -303,6 +303,63 @@ trait TodoRepo : Crud<Todo, Int> {
 - A method without `@Query` whose name reads as a query gets its SQL from its name and signature (below).
 - Every query can be read before it runs: written in `@Query`, derived from a name, or built from relations (below), and shown by the tools. Nothing is loaded lazily and nothing is written without a call that says so.
 
+### Repository kinds
+
+Repositories form one family, as in Spring Data, with a base every store shares and a kind for each data model. A repository trait extends the kind that matches where its type lives, and gets that store's operations on top of the shared ones:
+
+| Trait | Package | For | Adds |
+|---|---|---|---|
+| `Repository<T, K>` | `data` | any store | nothing: a marker that allows derived queries and `@Query` |
+| `Crud<T, K>` | `data` | any store | `find(id)`, `get(id)`, `all()`, `insert`, `update`, `save`, `delete`, `count()`, `exists(id)`, and their list forms (`insertAll`, `saveAll`, `deleteAll(ids)`) |
+| `Paging<T, K>` | `data` | any store | `all(page)`, `all(sort)`, `all(page, sort)` |
+| `SqlRepository<T, K>` | `sql` | tables, `@Table` | everything above, plus `upsert`, `lock(id, mode)` (`for update`, `for share`, `skip locked`), batched writes, `refresh`, relations and typed queries (below), and `@Query` in SQL |
+| `DocumentRepository<T, K>` | `docs` | collections, `@Collection` | `patch(id, changes)` for partial updates (`set`, `unset`, `increment`, `push`, `pull` on paths), `findByExample`, typed aggregation pipelines, text search, and `@Query` as a document filter checked against `T` |
+| `KeyValueRepository<T, K>` | `kv` | key spaces, `@KeySpace` | `put`, `putIfAbsent`, `compareAndSet`, `expire(id, ttl)`, `scan(prefix)`, and derived queries on the key and declared secondary indexes only |
+| `VectorRepository<T, K>` | `vector` | `@Vector(dims, metric)` fields | `nearest(v, k, filter)` and the `Near` operator in names, `findTop10ByEmbeddingNear(v)`, with the distance in the result when asked for |
+| `GraphRepository<T, K>` | `graph` | `@Node` and `@Edge` types | `neighbors(id, edge, direction)`, `paths(from, to, edges, maxDepth)`, and `@Query` as a graph pattern checked against the node and edge types |
+| `TimeSeriesRepository<T, K>` | `timeseries` | `@Series` types | `append`, `range(from, until)`, `aggregate(window, by)` with downsampling, `latest`, and retention from `@Series(retention = 90.days)` |
+
+```kotlin dovy
+@Derive(Row)
+@Collection("articles")
+value Article(@Id id: String, title: String, tags: List<String>, author: Author, views: Int)
+
+@Repository
+trait ArticleRepo : DocumentRepository<Article, String> {
+    fun findByTagsContaining(tag: String): Result<List<Article>>
+    fun findByAuthorNameOrderByViewsDesc(name: String): Result<List<Article>>
+}
+
+@Derive(Row)
+@Table("places")
+value Place(@Id id: Int, name: String, @Vector(dims = 384, metric = Cosine) embedding: List<f32>, location: geo.Point)
+
+@Repository
+trait PlaceRepo : SqlRepository<Place, Int>, VectorRepository<Place, Int> {
+    fun findTop5ByEmbeddingNear(query: List<f32>): Result<List<Place>>
+    fun findByLocationWithin(center: geo.Point, radius: Distance): Result<List<Place>>
+}
+
+fun popular(articles: ArticleRepo, id: String): Result<Unit> {
+    articles.patch(id, Changes<Article>().increment { it.views })?
+    return Ok(())
+}
+```
+
+- **The type says where it lives.** `@Table`, `@Collection`, `@KeySpace`, `@Node`, `@Edge` and `@Series` place a type in a data model, and a repository's kind must match it: a `DocumentRepository` of a `@Table` type is a compile error. A type can carry a vector or geographic field in any model that supports one, so one repository may extend a model's kind and `VectorRepository` together, as `PlaceRepo` does.
+- **One name parser, each store's operators.** Derived names are parsed once by `data` into a query that names no store; each kind translates it to its own language and declares the operators it can run. On top of the operators above, documents add paths into nested values and lists (`findByTagsContaining`, `findByAuthorName`), vectors add `Near`, geography adds `Near`, `Within` and `Intersects` on `geo` fields in any model that indexes them, and time series add `Since` and `InLast`. A name the store cannot run is a compile error that names the store and the part: *`findByTitleLike`: a key-value store has no `Like`; declare a secondary index on `title` with `@Indexed`, or use a document collection*.
+- **The same results everywhere.** The result types, `NotFound` and `NotUnique`, projections, `Page`, `Sort`, streams, `@Transactional` and the tools (`dovy db queries`, hover) behave alike in every kind. Code written against `Crud<T, K>` runs unchanged on any store; code that needs a store's own operations names its kind, so the dependency shows in the signature.
+- **One database, several models.** Dovy's own database (Phase 3) holds every model in one transaction, so repositories of different kinds over it join the same `@Transactional` transaction: an order row, its document and its embedding commit together. Over separate stores, a transaction spans one store, and a call that would span two is a compile error when it is visible, as for `readOnly` below.
+- **One trait for Dovy's database.** Over a multi-model database, listing kinds by hand is noise, so the database's package offers `dovydb.Repository<T, K>`: the compiler reads the type's annotations and fields and gives the repository the operations of every model the type uses. A `@Table` type with a `@Vector` field and a `geo.Point` gets the SQL operations, `nearest` and the geographic operators; a `@Collection` type gets the document ones. Each type still has its own repository, since a repository is the access path to one aggregate; what it can do follows the type, and changing the type (adding an embedding) adds the operations without touching the trait. The specific kinds remain for other stores, and for code that wants its signature to say exactly which operations it depends on.
+
+```kotlin dovy
+@Repository
+trait PlaceStore : dovydb.Repository<Place, Int> {
+    fun findTop5ByEmbeddingNearAndNameContaining(query: List<f32>, part: String): Result<List<Place>>
+}
+```
+- **Open to other stores.** A store is supported by implementing `data.Store` and the kind's trait for its driver; a third-party package (Cassandra, Elasticsearch, Redis) adds its own kind the same way, reusing `data`'s name parser, results and checks.
+
 ### Queries from method names
 
 A method of a `@Repository` trait with no `@Query` is a query when its name reads as one. The compiler parses the name against the fields of the row type, writes the SQL for the project's dialect, and checks it against the schema like any other query (above).
@@ -381,7 +438,7 @@ Parameters bind by position to the operators that take them. A parameter may als
 
 **Seeing the SQL.** The derived SQL is part of the program's interface, not hidden: hovering the method in the editor shows it (18.5), `dovy db queries` lists every repository method with its SQL and the plan's indexes when a database is reachable, and `@Query` can always replace a derived method without changing its callers. Derived queries are written at compile time and prepared once per connection, so they cost the same as a written `@Query`.
 
-Status: design; it arrives with repositories in Phase 2, step 6.
+Status: design; it arrives with repositories in Phase 2, step 6. The relational kind and `data`'s shared traits come in that step; the document, key-value, vector, graph and time-series kinds come with the data-model modules of Dovy's database in Phase 3, each over that database first and over other stores through `data.Store`.
 
 ### Relations and object mapping
 

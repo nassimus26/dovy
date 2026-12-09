@@ -687,3 +687,86 @@ mod imp {
 }
 
 pub use imp::*;
+
+/// The worker of the current thread, kept in a thread-local slot of the
+/// executable's static TLS block on x86-64 Linux: two instructions to
+/// read, where `pthread_getspecific` is a call into libc. Every lock, every
+/// allocation and every destruction looks it up, so it is on every hot
+/// path. Zero (null) on a thread that never set it, as the key-based slot
+/// of other systems is.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod worker_slot {
+    core::arch::global_asm!(
+        ".section .tbss,\"awT\",@nobits",
+        ".p2align 3",
+        ".globl dovy_rt_worker_slot",
+        ".hidden dovy_rt_worker_slot",
+        ".type dovy_rt_worker_slot, @object",
+        ".size dovy_rt_worker_slot, 8",
+        "dovy_rt_worker_slot:",
+        ".zero 8",
+        ".text",
+    );
+
+    #[inline(always)]
+    pub fn get() -> *mut u8 {
+        let v: *mut u8;
+        // SAFETY: reads this thread's slot, at the offset the linker gives
+        // it in the static TLS block (initial-exec, so it is also valid in
+        // a shared library). Not `pure`: a fiber may resume on another
+        // thread, so two reads must not be merged.
+        unsafe {
+            core::arch::asm!(
+                "mov {v}, qword ptr [rip + dovy_rt_worker_slot@GOTTPOFF]",
+                "mov {v}, qword ptr fs:[{v}]",
+                v = out(reg) v,
+                options(nostack, readonly, preserves_flags),
+            );
+        }
+        v
+    }
+
+    pub fn set(w: *mut u8) {
+        // SAFETY: as in `get`; writes this thread's slot only.
+        unsafe {
+            core::arch::asm!(
+                "mov {o}, qword ptr [rip + dovy_rt_worker_slot@GOTTPOFF]",
+                "mov qword ptr fs:[{o}], {w}",
+                o = out(reg) _,
+                w = in(reg) w,
+                options(nostack, preserves_flags),
+            );
+        }
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+mod worker_slot {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    static KEY: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+    fn key() -> usize {
+        let k = KEY.load(Ordering::Acquire);
+        if k != usize::MAX {
+            return k;
+        }
+        // Made by `set`, which `init` calls on the main thread before any
+        // other thread exists.
+        let k = super::tls_new();
+        KEY.store(k, Ordering::Release);
+        k
+    }
+
+    #[inline(always)]
+    pub fn get() -> *mut u8 {
+        let k = KEY.load(Ordering::Acquire);
+        if k == usize::MAX { core::ptr::null_mut() } else { super::tls_get(k) }
+    }
+
+    pub fn set(w: *mut u8) {
+        super::tls_set(key(), w)
+    }
+}
+
+pub use worker_slot::{get as worker_get, set as worker_set};
