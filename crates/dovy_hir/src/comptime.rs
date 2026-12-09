@@ -1781,6 +1781,7 @@ impl<'h> Materialize<'h> {
             is_self: false,
             boxed: false,
             inout: false,
+            def: None,
         });
         let mut stmts = vec![Stmt::Let { local: tmp, init: Some(make) }];
         // The entries as `(key, value)` pairs, and their live flags, which

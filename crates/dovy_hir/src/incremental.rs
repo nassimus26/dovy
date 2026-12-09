@@ -139,6 +139,8 @@ pub struct Session {
     scopes: Vec<crate::ProjectScope>,
     /// Checking a C library (chapter 15.2), which has no `fun main`.
     pub library: bool,
+    /// The files that may be scripts (chapter 18.7), parsed as snippets.
+    scripts: Vec<bool>,
 }
 
 impl Session {
@@ -159,6 +161,17 @@ impl Session {
         self.scopes = scopes.to_vec();
     }
 
+    /// Say which files may be scripts (chapter 18.7): a single file
+    /// outside any project, whose statements at the top are the program.
+    pub fn set_scripts(&mut self, scripts: &[bool]) {
+        self.scripts = scripts.to_vec();
+    }
+
+    /// The parse of each file of the last check, the prelude's last.
+    pub fn parses(&self) -> Vec<Parse> {
+        self.parses.iter().map(|(_, p)| p.clone()).chain(self.prelude.clone()).collect()
+    }
+
     fn package_list(&self, files: usize) -> Vec<&str> {
         (0..=files).map(|i| self.packages.get(i).map_or("", String::as_str)).collect()
     }
@@ -171,9 +184,10 @@ impl Session {
         let mut remap = false;
         self.parses.truncate(files.len());
         for (i, text) in files.iter().enumerate() {
-            let h = hash(text);
+            let script = self.scripts.get(i).copied().unwrap_or(false);
+            let h = hash(&(text, script));
             if self.parses.get(i).is_none_or(|(old, _)| *old != h) {
-                let p = dovy_syntax::parse(text);
+                let p = if script { dovy_syntax::parse_snippet(text) } else { dovy_syntax::parse(text) };
                 stats.parsed += 1;
                 if i < self.parses.len() {
                     self.parses[i] = (h, p);
@@ -728,6 +742,9 @@ pub(crate) fn shift(body: &mut Body, diags: &mut [Diagnostic], delta: i64) {
     }
     for p in &mut body.pats {
         p.span.range = mv(p.span.range);
+    }
+    for l in &mut body.locals {
+        l.def = l.def.map(mv);
     }
     for d in diags {
         d.range = mv(d.range);

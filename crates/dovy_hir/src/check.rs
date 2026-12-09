@@ -928,7 +928,9 @@ impl<'a> BodyCk<'a> {
                         }
                     },
                 };
-                params.push(self.add_local(name.0, ty, false, false));
+                let l = self.add_local(name.0, ty, false, false);
+                self.body.locals[l.0 as usize].def = Some(name.1);
+                params.push(l);
             }
         }
         let want_ret = want.as_ref().and_then(|(_, r)| *r);
@@ -1184,7 +1186,15 @@ impl<'a> BodyCk<'a> {
 
     fn add_local(&mut self, name: String, ty: Ty, mutable: bool, is_self: bool) -> LocalId {
         let id = LocalId(self.body.locals.len() as u32);
-        self.body.locals.push(LocalDef { name: name.clone(), ty, mutable, is_self, boxed: false, inout: false });
+        self.body.locals.push(LocalDef {
+            name: name.clone(),
+            ty,
+            mutable,
+            is_self,
+            boxed: false,
+            inout: false,
+            def: None,
+        });
         if !is_self {
             self.scopes.add(name, id);
         }
@@ -1201,6 +1211,7 @@ impl<'a> BodyCk<'a> {
             is_self: false,
             boxed: false,
             inout: false,
+            def: None,
         });
         id
     }
@@ -1989,6 +2000,7 @@ impl<'a> BodyCk<'a> {
             self.error_help(range, format!("`{name}` is already declared in this block"), "give it another name");
         }
         let local = self.add_local(name, ty, false, false);
+        self.body.locals[local.0 as usize].def = Some(range);
         let func = self.cx.hir.trait_def(closeable).members[0].func;
         let span = self.span(range);
         let recv = self.alloc(ExprKind::Local(local), ty, span.range);
@@ -2055,6 +2067,7 @@ impl<'a> BodyCk<'a> {
             );
         }
         let local = self.add_local(name, ty, mutable, false);
+        self.body.locals[local.0 as usize].def = Some(range);
         Some(Stmt::Let { local, init: Some(init) })
     }
 

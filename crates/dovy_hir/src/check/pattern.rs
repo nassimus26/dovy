@@ -521,6 +521,7 @@ impl BodyCk<'_> {
                     is_self: false,
                     boxed: false,
                     inout: false,
+                    def: Some(range),
                 });
                 id
             }
@@ -572,6 +573,7 @@ impl BodyCk<'_> {
                     is_self: false,
                     boxed: false,
                     inout: false,
+                    def: None,
                 });
                 whole = Some(l);
                 binds.rests.push((r, l, before.len(), after.len()));
