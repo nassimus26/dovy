@@ -58,7 +58,7 @@ Native builds for every major operating system, and the WebAssembly build, are r
 - **Linux** binaries are fully static with musl, or link glibc dynamically for compatibility with native libraries. A static binary runs in an empty container image.
 - **macOS and Windows** binaries link only the system libraries.
 - **iOS and Android** are library targets: Dovy code is built as a native library with a generated Swift or Kotlin interface, so application logic can be shared with a mobile app.
-- **Embedded** targets build programs for microcontrollers with no operating system ([23.8](#238-embedded-and-freestanding-programs)): `thumbv6m-none` (Cortex-M0/M0+), `thumbv7em-none` (Cortex-M4/M7, with or without an FPU), `thumbv8m-none` (Cortex-M33), `riscv32imc-none` and `riscv32imac-none` (ESP32-C3/C6, GD32V and other RISC-V parts). They enter tier 3 in Phase 6, and `thumbv7em-none` and `riscv32imac-none` move to tier 2 once their test boards run in continuous integration. Embedded Linux boards use the ordinary `linux-arm64-musl`, `linux-armv7-musl` and `linux-riscv64` targets.
+- **Embedded** targets build programs for microcontrollers with no operating system ([23.8](#238-embedded-and-freestanding-programs)): `thumbv6m-none` (Cortex-M0/M0+), `thumbv7em-none` (Cortex-M4/M7, with or without an FPU), `thumbv8m-none` (Cortex-M33), `riscv32imc-none` and `riscv32imac-none` (ESP32-C3/C6, GD32V and other RISC-V parts). They enter tier 3 in Phase 7, and `thumbv7em-none` and `riscv32imac-none` move to tier 2 once their test boards run in continuous integration. Embedded Linux boards use the ordinary `linux-arm64-musl`, `linux-armv7-musl` and `linux-riscv64` targets.
 - **Object formats**: Mach-O, ELF and PE/COFF, with DWARF or PDB debug information; ELF, raw binary and Intel HEX images for embedded targets.
 
 ## 23.3 Kinds of output
@@ -223,7 +223,7 @@ A package states what it needs, `runtime = ["hosted"]` or `["embedded", "hosted"
 
 **Size.** Everything in [23.7](#a-program-ships-only-what-it-uses) applies, with `--opt size` the default for embedded release builds. Target: a blinking-LED program under 4 KB of flash and 1 KB of RAM on Cortex-M0+; an embedded program with the executor, a timer and a serial log under 16 KB.
 
-- Status: not yet implemented. The runtime components of 23.7 are built with the release builds of Phase 2 step 1; the `embedded` and `freestanding` profiles, the embedded targets, flashing and on-board tests are a Phase 6 item of the [roadmap](roadmap.md). Until then, the design constraint holds: nothing in the core language may depend on the runtime.
+- Status: not yet implemented. The runtime components of 23.7 are built with the release builds of Phase 2 step 1; the `embedded` and `freestanding` profiles, the embedded targets, flashing and on-board tests are a Phase 7 item of the [roadmap](roadmap.md). Until then, the design constraint holds: nothing in the core language may depend on the runtime.
 
 ## 23.9 Libraries, dynamic linking and plugins
 
