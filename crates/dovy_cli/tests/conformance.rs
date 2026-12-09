@@ -125,7 +125,14 @@ fn mixed_builds_run_as_specified() {
 
 fn run_suite(mode: Mode) {
     let release = mode == Mode::Release;
-    let env: &[(&str, &str)] = if mode == Mode::Mixed { &[("DOVY_MIXED", "deps")] } else { &[] };
+    // Mixed builds run beside the others: their programs are built in a
+    // directory of their own, so two builds of one program never share
+    // the files `dovy run` writes.
+    let mixed_tmp = std::env::temp_dir().join("dovy-mixed");
+    std::fs::create_dir_all(&mixed_tmp).expect("a temporary directory");
+    let mixed_tmp = mixed_tmp.to_string_lossy().into_owned();
+    let mixed: [(&str, &str); 2] = [("DOVY_MIXED", "deps"), ("TMPDIR", &mixed_tmp)];
+    let env: &[(&str, &str)] = if mode == Mode::Mixed { &mixed } else { &[] };
     let dir = suite().join("run");
     let mut failures = Vec::new();
     let all = programs(&dir);
