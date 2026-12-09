@@ -17,6 +17,7 @@
 
 mod actions;
 mod analysis;
+mod completion;
 mod lines;
 
 use std::collections::{HashMap, HashSet};
@@ -853,30 +854,12 @@ impl Server {
     fn completion(&mut self, params: &Value) -> Result<Value, (i64, String)> {
         let (pi, fi, offset) = self.locate(params)?;
         let a = self.analysis(pi);
-        let text = &a.files[fi].text;
-        // The name being typed, and what comes before it.
-        let start = text[..offset].rfind(|c: char| !(c.is_alphanumeric() || c == '_')).map_or(0, |i| i + 1);
-        let before = text[..start].trim_end_matches([' ', '\t']);
-        let items = if let Some(receiver) = before.strip_suffix('.') {
-            let receiver = receiver.strip_suffix('?').unwrap_or(receiver);
-            let ty = a.receiver_type(fi, receiver.len()).or_else(|| {
-                // In code that does not check yet: a local by its name.
-                let name_start = receiver.rfind(|c: char| !(c.is_alphanumeric() || c == '_')).map_or(0, |i| i + 1);
-                let name = &receiver[name_start..];
-                let f = a.func_at(fi, offset)?;
-                let body = a.hir.func(f).body.as_ref()?;
-                body.locals.iter().rev().find(|l| l.name == name).map(|l| l.ty)
-            });
-            ty.map(|t| a.members(t)).unwrap_or_default()
-        } else {
-            let mut names = a.names_at(fi, offset);
-            names.extend(KEYWORDS.iter().map(|k| (k.to_string(), Member::Keyword, String::new())));
-            names
-        };
-        let items: Vec<Value> = items
+        let mut seen = HashSet::new();
+        let items: Vec<Value> = completion::complete(a, fi, offset)
             .into_iter()
-            .map(|(label, kind, detail)| {
-                let kind = match kind {
+            .filter(|i| seen.insert(i.label.clone()))
+            .map(|i| {
+                let kind = match i.kind {
                     Member::Field => 5,
                     Member::Method => 2,
                     Member::Local => 6,
@@ -884,8 +867,14 @@ impl Server {
                     Member::Type => 7,
                     Member::Trait => 8,
                     Member::Keyword => 14,
+                    Member::Module => 9,
+                    Member::Variant => 20,
                 };
-                json!({ "label": label, "kind": kind, "detail": detail })
+                let mut v = json!({ "label": i.label, "kind": kind, "detail": i.detail });
+                if let Some(text) = i.insert {
+                    v["insertText"] = json!(text);
+                }
+                v
             })
             .collect();
         Ok(json!({ "isIncomplete": false, "items": items }))
@@ -894,28 +883,8 @@ impl Server {
     fn signature_help(&mut self, params: &Value) -> Result<Value, (i64, String)> {
         let (pi, fi, offset) = self.locate(params)?;
         let a = self.analysis(pi);
-        let root = a.files[fi].parse.syntax();
         let at = TextSize::from(offset as u32);
-        let Some(token) = root.token_at_offset(at).left_biased() else { return Ok(Value::Null) };
-        // The innermost call whose argument list holds the cursor.
-        let call = token.parent_ancestors().find_map(|n| {
-            if n.kind() != SyntaxKind::CALL_EXPR {
-                return None;
-            }
-            let args = n.children().find(|c| c.kind() == SyntaxKind::ARG_LIST)?;
-            let r = args.text_range();
-            let closed = args.last_token().is_some_and(|t| t.kind() == SyntaxKind::R_PAREN);
-            (r.start() < at && (at < r.end() || (!closed && at <= r.end()))).then_some((n, args))
-        });
-        let Some((call, args)) = call else { return Ok(Value::Null) };
-        let callee_name = call.first_child().and_then(|c| {
-            c.descendants_with_tokens()
-                .filter_map(|e| e.into_token())
-                .filter(|t| t.kind() == SyntaxKind::IDENT)
-                .last()
-                .map(|t| t.text_range())
-        });
-        let Some(func) = a.callee(fi, call.text_range(), callee_name) else { return Ok(Value::Null) };
+        let Some((_, args, func)) = completion::call_at(a, fi, offset) else { return Ok(Value::Null) };
         let active = args
             .children_with_tokens()
             .filter_map(|e| e.into_token())
@@ -980,11 +949,6 @@ impl Server {
         Ok(json!({ "data": data }))
     }
 }
-
-const KEYWORDS: &[&str] = &[
-    "fun", "let", "var", "if", "else", "match", "for", "in", "while", "return", "break", "continue", "value", "class",
-    "enum", "trait", "import", "pub", "true", "false", "null", "self", "async", "await", "is", "as", "use",
-];
 
 /// Load a project, or a single file.
 fn load(key: &Path, single: bool) -> Result<Project, String> {

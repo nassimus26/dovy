@@ -29,7 +29,7 @@ const FILES: &[(&str, &str, &str)] = &[
 ];
 
 /// The top-level modules of the standard library.
-fn modules() -> BTreeSet<&'static str> {
+pub(crate) fn modules() -> BTreeSet<&'static str> {
     FILES.iter().map(|(p, _, _)| p.split('.').next().unwrap_or(p)).collect()
 }
 
