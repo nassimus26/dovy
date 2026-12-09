@@ -1,0 +1,36 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Server-sent events (chapter 17.5): a route streams named, multi-line
+// and identified events with a comment between them, and the client reads
+// them back until the stream ends.
+
+import http.{Server, Router, EventSource, HttpError}
+
+fun main(): Result<Unit, HttpError> {
+    let router = Router()
+        .events("/ticks/{from}") { sink ->
+            let from = (sink.request.param("from") ?? "0").toInt() ?? 0
+            for i in from..<from + 3 {
+                _ = sink.send("tick $i", id = "$i")
+            }
+            _ = sink.comment("still here")
+            _ = sink.send("first line\nsecond line", event = "note")
+            _ = sink.retry(1500ms)
+        }
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
+    let port = server.port
+    let serving = async { server.serve(router, connections = 1) }
+    let source = EventSource.open("http://127.0.0.1:$port/ticks/7")?
+    while true {
+        let e = source.next()?
+        if e == null {
+            break
+        }
+        print("${e.event} [${e.id ?? "-"}]: ${e.data.replace("\n", " | ")}")
+    }
+    print("last id ${source.lastId ?? "none"}")
+    source.close()
+    (await serving)?
+    return Ok(Unit)
+}
