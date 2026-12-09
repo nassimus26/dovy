@@ -763,25 +763,33 @@ impl Analysis {
             out.reverse();
         }
         let package = hir.file_packages.get(file).cloned().unwrap_or_default();
-        let visible = |span_file: usize| {
-            span_file == hir.prelude_file || hir.file_packages.get(span_file).is_some_and(|p| *p == package)
+        // The prelude's own helpers are not `pub`, and not offered.
+        let visible_at = |span_file: usize, name: TextRange| {
+            if span_file == hir.prelude_file {
+                return self.is_pub(span_file, name);
+            }
+            hir.file_packages.get(span_file).is_some_and(|p| *p == package)
         };
         for (i, f) in hir.funcs.iter().enumerate() {
-            if f.kind == FuncKind::Free && visible(f.span.file) && written(&f.name) && !f.name.contains('.') {
+            if f.kind == FuncKind::Free
+                && visible_at(f.span.file, f.span.range)
+                && written(&f.name)
+                && !f.name.contains('.')
+            {
                 out.push((f.name.clone(), Member::Function, self.signature(FuncId(i as u32))));
             }
         }
         for (i, a) in hir.adts.iter().enumerate() {
-            if let Some((f, _)) = self.adt_decls[i]
-                && visible(f)
+            if let Some((f, d)) = self.adt_decls[i]
+                && visible_at(f, self.decls[f][d].name_range)
                 && written(&a.name)
             {
                 out.push((short(&a.name).to_string(), Member::Type, self.describe(Target::Adt(AdtId(i as u32)))));
             }
         }
         for (i, t) in hir.traits.iter().enumerate() {
-            if let Some((f, _)) = self.trait_decls[i]
-                && visible(f)
+            if let Some((f, d)) = self.trait_decls[i]
+                && visible_at(f, self.decls[f][d].name_range)
                 && written(&t.name)
             {
                 out.push((short(&t.name).to_string(), Member::Trait, self.describe(Target::Trait(TraitId(i as u32)))));
@@ -790,6 +798,22 @@ impl Analysis {
         let mut seen = std::collections::HashSet::new();
         out.retain(|(n, _, _)| seen.insert(n.clone()));
         out
+    }
+
+    /// Whether the declaration named at `name` is `pub`.
+    pub fn is_pub(&self, file: usize, name: TextRange) -> bool {
+        let root = self.files[file].parse.syntax();
+        if name.end() > root.text_range().end() {
+            return false;
+        }
+        let Some(t) = root.token_at_offset(name.start()).right_biased() else { return false };
+        let Some(decl) =
+            t.parent_ancestors().find(|n| n.children().any(|c| c.kind() == NAME && c.text_range() == name))
+        else {
+            return false;
+        };
+        decl.descendants().any(|n| n.kind() == VISIBILITY && n.text().to_string().starts_with("pub"))
+            && !decl.descendants().any(|n| n.kind() == VISIBILITY && n.text().to_string().contains('('))
     }
 
     /// The type of the expression that ends at `offset` (the receiver
@@ -985,6 +1009,8 @@ pub enum Member {
     Type,
     Trait,
     Keyword,
+    Module,
+    Variant,
 }
 
 /// The declarations of a file: types, traits, functions, and their

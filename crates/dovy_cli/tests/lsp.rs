@@ -474,3 +474,76 @@ fn lints_and_code_actions() {
     c.notify("exit", Value::Null);
     assert!(c.child.wait().unwrap().success());
 }
+
+const COMPLETING: &str = r#"import math.{BigInt}
+
+enum Color {
+    Red
+    Green
+    Blue
+}
+
+fun paint(c: Color, times: Int = 1, loud: Bool = false): String {
+    match c {
+        Color.Red -> "red"
+
+    }
+}
+
+@Deprecated()
+fun old() {}
+
+fun main() {
+    print(paint(Color.Red, ))
+    print(Color.)
+}
+"#;
+
+fn labels(c: &mut Client, doc: &str, at: Value) -> Vec<String> {
+    let r = c.request("textDocument/completion", json!({ "textDocument": { "uri": doc }, "position": at }));
+    r["items"].as_array().unwrap().iter().map(|i| i["label"].as_str().unwrap().to_string()).collect()
+}
+
+#[test]
+fn completion_fits_the_place() {
+    let (_dir, root) = project();
+    let main = root.join("src/main.dovy");
+    let doc = uri(&main);
+    let mut c = Client::start(&root);
+    initialize(&mut c, &root);
+    c.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": doc, "languageId": "dovy", "version": 1, "text": COMPLETING } }),
+    );
+    c.diagnostics(&doc);
+    let has = |l: &[String], want: &[&str]| {
+        for w in want {
+            assert!(l.iter().any(|x| x == w), "{w} in {l:?}");
+        }
+    };
+    // Packages, then a package's declarations.
+    let l = labels(&mut c, &doc, pos(0, 7));
+    has(&l, &["math", "time", "fs"]);
+    let l = labels(&mut c, &doc, pos(0, 13));
+    has(&l, &["BigInt", "Decimal"]);
+    // The arms a `match` is missing.
+    let l = labels(&mut c, &doc, pos(11, 8));
+    has(&l, &["Color.Green", "Color.Blue", "else"]);
+    assert!(!l.iter().any(|x| x == "Color.Red"), "{l:?}");
+    // Named arguments not given yet.
+    let l = labels(&mut c, &doc, at(COMPLETING, ", ))", 0, 2));
+    has(&l, &["times =", "loud ="]);
+    assert!(!l.iter().any(|x| x == "c ="), "{l:?}");
+    // A type's variants after its name.
+    let l = labels(&mut c, &doc, at(COMPLETING, "Color.)", 0, 6));
+    has(&l, &["Red", "Green", "Blue"]);
+    // Annotations, and their arguments.
+    let l = labels(&mut c, &doc, pos(15, 1));
+    has(&l, &["Deprecated", "Suppress", "Data"]);
+    let l = labels(&mut c, &doc, pos(15, 12));
+    has(&l, &["message ="]);
+
+    c.request("shutdown", Value::Null);
+    c.notify("exit", Value::Null);
+    assert!(c.child.wait().unwrap().success());
+}
