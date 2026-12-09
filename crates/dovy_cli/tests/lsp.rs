@@ -357,3 +357,120 @@ fn errors_point_at_their_utf16_columns() {
     c.notify("exit", Value::Null);
     assert!(c.child.wait().unwrap().success());
 }
+
+const FIXABLE: &str = r#"import math.{BigInt}
+
+enum Color {
+    Red
+    Green
+    Blue
+}
+
+class Box(size: Int)
+
+fun name(c: Color): String {
+    match c {
+        Color.Red -> "red"
+    }
+}
+
+fun main() {
+    let unused = 3
+    let b = Box(2)
+    pritn(name(Color.Green))
+    print(b.size + 1)
+}
+"#;
+
+/// The actions offered at a position, by title, with their edits.
+fn actions(c: &mut Client, doc: &str, start: Value, end: Value) -> Vec<(String, Vec<(Value, String)>)> {
+    let r = c.request(
+        "textDocument/codeAction",
+        json!({ "textDocument": { "uri": doc }, "range": { "start": start, "end": end }, "context": { "diagnostics": [] } }),
+    );
+    r.as_array()
+        .unwrap()
+        .iter()
+        .map(|a| {
+            let edits = a["edit"]["changes"][doc]
+                .as_array()
+                .map(|e| e.iter().map(|x| (x["range"].clone(), x["newText"].as_str().unwrap().to_string())).collect())
+                .unwrap_or_default();
+            (a["title"].as_str().unwrap().to_string(), edits)
+        })
+        .collect()
+}
+
+fn find<'a>(list: &'a [(String, Vec<(Value, String)>)], title: &str) -> &'a Vec<(Value, String)> {
+    &list.iter().find(|(t, _)| t == title).unwrap_or_else(|| panic!("`{title}` among {list:?}")).1
+}
+
+#[test]
+fn lints_and_code_actions() {
+    let (_dir, root) = project();
+    let main = root.join("src/main.dovy");
+    let doc = uri(&main);
+    let mut c = Client::start(&root);
+    initialize(&mut c, &root);
+    c.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": doc, "languageId": "dovy", "version": 1, "text": FIXABLE } }),
+    );
+    let diags = c.diagnostics(&doc);
+    let messages: Vec<&str> = diags.iter().map(|d| d["message"].as_str().unwrap()).collect();
+    let has = |part: &str| messages.iter().any(|m| m.contains(part));
+    assert!(has("cannot find `pritn`"), "{messages:?}");
+    assert!(has("does not handle every case"), "{messages:?}");
+    assert!(has("`BigInt` is imported but never used"), "{messages:?}");
+    assert!(has("`unused` is never used"), "{messages:?}");
+    assert!(has("`Box` could be a `value`"), "{messages:?}");
+    assert!(has("`size` is private to `Box`"), "{messages:?}");
+    let unused = diags.iter().find(|d| d["code"] == "unused-binding").unwrap();
+    assert_eq!(unused["tags"], json!([1]));
+
+    let a = actions(&mut c, &doc, at(FIXABLE, "pritn", 0, 1), at(FIXABLE, "pritn", 0, 1));
+    assert_eq!(find(&a, "Change to `print`")[0].1, "print");
+    let a = actions(&mut c, &doc, at(FIXABLE, "c {", 0, 0), at(FIXABLE, "c {", 0, 0));
+    assert_eq!(
+        find(&a, "Add the missing arms")[0].1,
+        "        Color.Green -> fail(\"not handled yet\")\n        Color.Blue -> fail(\"not handled yet\")\n"
+    );
+    let a = actions(&mut c, &doc, at(FIXABLE, "BigInt", 0, 0), at(FIXABLE, "BigInt", 0, 0));
+    let remove = find(&a, "Remove the import");
+    assert_eq!(remove[0].0["start"], pos(0, 0));
+    assert_eq!(remove[0].0["end"], pos(1, 0));
+    let a = actions(&mut c, &doc, at(FIXABLE, "unused", 0, 0), at(FIXABLE, "unused", 0, 0));
+    assert_eq!(find(&a, "Rename to `_unused`")[0].1, "_unused");
+    let a = actions(&mut c, &doc, at(FIXABLE, "Box(size", 0, 0), at(FIXABLE, "Box(size", 0, 0));
+    assert_eq!(
+        find(&a, "Make it a `value`")[0],
+        (json!({ "start": pos(8, 0), "end": pos(8, 5) }), "value".to_string())
+    );
+
+    let a = actions(&mut c, &doc, at(FIXABLE, "size + 1", 0, 0), at(FIXABLE, "size + 1", 0, 0));
+    assert_eq!(find(&a, "Make it `pub`")[0], (json!({ "start": pos(8, 10), "end": pos(8, 10) }), "pub ".to_string()));
+
+    // Refactorings: write the inferred type, extract, inline.
+    let a = actions(&mut c, &doc, at(FIXABLE, "b = Box", 0, 0), at(FIXABLE, "b = Box", 0, 0));
+    assert_eq!(find(&a, "Write the type `Box`")[0].1, ": Box");
+    let inline = find(&a, "Inline `b`");
+    assert_eq!(inline.len(), 2, "{inline:?}");
+    assert_eq!(inline[0].1, "Box(2)");
+    let a = actions(&mut c, &doc, at(FIXABLE, "b.size + 1", 0, 0), at(FIXABLE, "b.size + 1", 0, 10));
+    let extract = find(&a, "Extract into a variable");
+    assert_eq!(extract[0].1, "    let extracted = b.size + 1\n");
+    assert_eq!(extract[1].1, "extracted");
+
+    // `@Suppress` silences a lint.
+    let quiet = FIXABLE.replace("class Box", "@Suppress(\"class-could-be-value\")\nclass Box");
+    c.notify(
+        "textDocument/didChange",
+        json!({ "textDocument": { "uri": doc, "version": 2 }, "contentChanges": [{ "text": quiet }] }),
+    );
+    let diags = c.diagnostics(&doc);
+    assert!(!diags.iter().any(|d| d["code"] == "class-could-be-value"), "{diags:?}");
+
+    c.request("shutdown", Value::Null);
+    c.notify("exit", Value::Null);
+    assert!(c.child.wait().unwrap().success());
+}

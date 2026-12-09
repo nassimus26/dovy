@@ -15,6 +15,7 @@
 //! check, and every request is answered from the check of the texts the
 //! editor had sent before it.
 
+mod actions;
 mod analysis;
 mod lines;
 
@@ -119,6 +120,8 @@ struct Project {
     imports: Vec<String>,
     session: dovy_hir::incremental::Session,
     analysis: Option<Analysis>,
+    /// The analysis's problems: the checker's and the lints.
+    problems: Vec<actions::Problem>,
     dirty: bool,
     /// The documents given diagnostics last time.
     published: HashSet<String>,
@@ -294,6 +297,9 @@ impl Server {
                         "typeDefinitionProvider": true,
                         "implementationProvider": true,
                         "inlayHintProvider": true,
+                        "codeActionProvider": {
+                            "codeActionKinds": ["quickfix", "refactor.extract", "refactor.inline", "refactor.rewrite"],
+                        },
                         "referencesProvider": true,
                         "documentHighlightProvider": true,
                         "documentSymbolProvider": true,
@@ -320,6 +326,7 @@ impl Server {
             "textDocument/references" => self.references(params),
             "textDocument/implementation" => self.implementation(params),
             "textDocument/inlayHint" => self.inlay_hints(params),
+            "textDocument/codeAction" => self.code_actions(params),
             "textDocument/documentHighlight" => self.highlights(params),
             "textDocument/documentSymbol" => self.document_symbols(params),
             "workspace/symbol" => self.workspace_symbols(params),
@@ -433,8 +440,8 @@ impl Server {
         // A new import may bring standard-library packages in.
         let imports = imported(&self.projects[i].unit, &texts);
         if imports != self.projects[i].imports {
-            let key = self.projects[i].key.clone();
-            self.reload(&key);
+            restd(&mut self.projects[i], &texts);
+            self.projects[i].imports = imports;
             texts = self.texts(i);
         }
         let p = &mut self.projects[i];
@@ -470,20 +477,12 @@ impl Server {
         p.dirty = false;
 
         // Diagnostics, by document: every file of the program, open or not.
+        let problems = actions::problems(&analysis);
         let mut by_file: Vec<Vec<Value>> = vec![Vec::new(); analysis.files.len()];
-        let shown = |d: &dovy_hir::Diagnostic| analysis.files.get(d.file).is_some_and(|f| f.user && f.path.is_some());
-        for (d, severity) in analysis.diags.iter().map(|d| (d, 1)).chain(analysis.hir.warnings.iter().map(|d| (d, 2))) {
-            if shown(d) {
-                let f = &analysis.files[d.file];
-                by_file[d.file].push(diagnostic(
-                    &f.lines,
-                    &f.text,
-                    d.range,
-                    &d.message,
-                    d.help.as_deref(),
-                    severity,
-                    self.enc,
-                ));
+        for pr in &problems {
+            let f = &analysis.files[pr.file];
+            if f.path.is_some() {
+                by_file[pr.file].push(problem_json(f, pr, self.enc));
             }
         }
         let mut now = HashSet::new();
@@ -504,6 +503,7 @@ impl Server {
         }
         p.published = now;
         p.analysis = Some(analysis);
+        p.problems = problems;
         for m in messages {
             self.notify("textDocument/publishDiagnostics", m);
         }
@@ -631,6 +631,45 @@ impl Server {
             .filter_map(|(f, r)| self.location(a, f, r))
             .collect();
         Ok(Value::Array(found))
+    }
+
+    fn code_actions(&mut self, params: &Value) -> Result<Value, (i64, String)> {
+        let (pi, fi, _) = self.locate(params)?;
+        let a = self.analysis(pi);
+        let f = &a.files[fi];
+        let r = &params["range"];
+        let start = offset_of(&f.lines, &f.text, &r["start"], self.enc);
+        let end = offset_of(&f.lines, &f.text, &r["end"], self.enc).max(start);
+        let range = TextRange::new(TextSize::from(start as u32), TextSize::from(end as u32));
+        let only: Vec<&str> = params["context"]["only"]
+            .as_array()
+            .map(|o| o.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let problems = &self.projects[pi].problems;
+        let mut out = Vec::new();
+        for action in actions::actions(a, problems, fi, range) {
+            if !only.is_empty() && !only.iter().any(|k| action.kind == *k || action.kind.starts_with(&format!("{k}.")))
+            {
+                continue;
+            }
+            let mut changes: HashMap<String, Vec<Value>> = HashMap::new();
+            for (file, range, text) in &action.edits {
+                let Some(uri) = self.file_uri(a, *file) else { continue };
+                changes
+                    .entry(uri)
+                    .or_default()
+                    .push(json!({ "range": self.range_json(a, *file, *range), "newText": text }));
+            }
+            let mut v = json!({ "title": action.title, "kind": action.kind, "edit": { "changes": changes } });
+            if let Some(i) = action.problem {
+                v["diagnostics"] = json!([problem_json(&a.files[problems[i].file], &problems[i], self.enc)]);
+            }
+            if action.preferred {
+                v["isPreferred"] = json!(true);
+            }
+            out.push(v);
+        }
+        Ok(Value::Array(out))
     }
 
     fn inlay_hints(&mut self, params: &Value) -> Result<Value, (i64, String)> {
@@ -963,9 +1002,32 @@ fn load(key: &Path, single: bool) -> Result<Project, String> {
         imports,
         session: dovy_hir::incremental::Session::new(),
         analysis: None,
+        problems: Vec::new(),
         dirty: true,
         published: HashSet::new(),
     })
+}
+
+/// Choose the standard library's packages again, from the imports of
+/// the texts the editor has (`dovy` adds those a program imports).
+fn restd(p: &mut Project, texts: &[String]) {
+    let unit = &mut p.unit;
+    let own = unit.files.iter().take_while(|f| !f.display.starts_with("<std>/")).count();
+    unit.files.truncate(own);
+    unit.file_scope.truncate(own.min(unit.file_scope.len()));
+    unit.scopes.retain(|s| s.prefix != "std");
+    for s in &mut unit.scopes {
+        s.deps.retain(|(_, v)| !v.starts_with("std."));
+    }
+    let saved: Vec<String> = unit.files.iter().map(|f| f.text.clone()).collect();
+    for (f, t) in unit.files.iter_mut().zip(texts) {
+        f.text = t.clone();
+    }
+    crate::stdlib::add(unit);
+    for (f, t) in unit.files.iter_mut().zip(saved) {
+        f.text = t;
+    }
+    p.paths = unit.files.iter().map(|f| (!f.display.starts_with('<')).then(|| canonical(&f.path))).collect();
 }
 
 /// The packages the program's files import (the standard library's come
@@ -1012,6 +1074,17 @@ fn diagnostic(
         "source": "dovy",
         "message": message,
     })
+}
+
+fn problem_json(f: &analysis::File, p: &actions::Problem, enc: Encoding) -> Value {
+    let mut v = diagnostic(&f.lines, &f.text, p.range, &p.message, p.help.as_deref(), p.severity, enc);
+    if let Some(code) = p.code {
+        v["code"] = json!(code);
+    }
+    if p.unnecessary {
+        v["tags"] = json!([1]);
+    }
+    v
 }
 
 /// The protocol's `SymbolKind` of a declaration.
