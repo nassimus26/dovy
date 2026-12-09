@@ -133,7 +133,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 13.2 Built-in annotations | none |
 | 13.3 Declaring an annotation | none |
 | 13.4 Compile-time evaluation | run/comptime.dovy, errors/comptime.dovy |
-| 13.5 Reflection | run/reflection.dovy, errors/reflection.dovy |
+| 13.5 Reflection | run/json.dovy, run/reflection.dovy, run/reflection_construct.dovy, errors/reflection.dovy, errors/reflection_construct.dovy |
 | 13.6 Annotations that act | none |
 | 13.7 `@Derive` | none |
 | 13.8 Migration mapping | none |
@@ -241,7 +241,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 23.9 Libraries, dynamic linking and plugins | none |
 | 23.10 Clusters | none |
 | 24.1 Validation | none |
-| 24.2 Serialization | none |
+| 24.2 Serialization | run/csv.dovy, run/json.dovy, run/toml.dovy, run/xml.dovy, run/yaml.dovy |
 | 24.3 Configuration | none |
 | 24.4 Dependency injection | none |
 | 24.5 HTTP endpoints and clients | none |

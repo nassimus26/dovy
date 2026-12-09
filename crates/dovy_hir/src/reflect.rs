@@ -74,9 +74,9 @@ impl Reflect {
 /// Find the generic functions that reflect on their type parameters, and
 /// those that pass their type parameters on to them.
 pub(crate) fn detect(cx: &mut Cx) {
-    let mut candidates: Vec<(FuncId, SyntaxNode, Vec<String>)> = Vec::new();
+    let mut candidates: Vec<(FuncId, SyntaxNode, Vec<String>, usize)> = Vec::new();
     for (i, source) in cx.sources.iter().enumerate() {
-        let Source::Fun { node, .. } = source else { continue };
+        let Source::Fun { node, file } = source else { continue };
         let Some(list) = node.children().find(|n| n.kind() == TYPE_PARAMS) else { continue };
         let names: Vec<String> = list
             .children()
@@ -87,11 +87,11 @@ pub(crate) fn detect(cx: &mut Cx) {
             .filter_map(|tp| tp.children().find(|n| n.kind() == NAME).map(|n| n.text().to_string()))
             .collect();
         if !names.is_empty() {
-            candidates.push((FuncId(i as u32), node.clone(), names));
+            candidates.push((FuncId(i as u32), node.clone(), names, *file));
         }
     }
     let mut found: HashSet<FuncId> = HashSet::new();
-    for (f, node, names) in &candidates {
+    for (f, node, names, _) in &candidates {
         if reflects(node, names) {
             found.insert(*f);
         }
@@ -101,8 +101,8 @@ pub(crate) fn detect(cx: &mut Cx) {
     loop {
         let names: HashSet<String> = found.iter().map(|f| short(&cx.hir.funcs[f.0 as usize].name)).collect();
         let before = found.len();
-        for (f, node, _) in &candidates {
-            if !found.contains(f) && calls_any(node, &names) {
+        for (f, node, _, file) in &candidates {
+            if !found.contains(f) && calls_any(cx, *file, node, &names) {
                 found.insert(*f);
             }
         }
@@ -152,14 +152,24 @@ fn reflects(decl: &SyntaxNode, params: &[String]) -> bool {
     })
 }
 
-fn calls_any(decl: &SyntaxNode, names: &HashSet<String>) -> bool {
+fn calls_any(cx: &Cx, file: usize, decl: &SyntaxNode, names: &HashSet<String>) -> bool {
     // A value converted to `dyn` goes through the prelude's `__toDyn`.
     if names.contains("__toDyn") && decl.descendants().any(|n| n.kind() == DYN_TYPE) {
         return true;
     }
     decl.descendants().filter(|n| n.kind() == CALL_EXPR).any(|c| {
-        c.children()
-            .next()
-            .is_some_and(|callee| callee.kind() == PATH_EXPR && names.contains(&callee.text().to_string()))
+        c.children().next().is_some_and(|callee| match callee.kind() {
+            PATH_EXPR => names.contains(&callee.text().to_string()),
+            // `json.fromJson<T>(v)`: a function of another package.
+            FIELD_EXPR => {
+                let name = callee.children().find(|n| n.kind() == NAME_REF).map(|n| n.text().to_string());
+                let base = callee.children().next().filter(|b| b.kind() == PATH_EXPR).map(|b| b.text().to_string());
+                match (name, base) {
+                    (Some(n), Some(b)) => names.contains(&n) && cx.pkgs.alias(file, &b).is_some(),
+                    _ => false,
+                }
+            }
+            _ => false,
+        })
     })
 }

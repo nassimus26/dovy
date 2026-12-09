@@ -1,0 +1,28 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// CSV (chapter 24.2): rows as text, and lists of a type with a header
+// row, cells quoted as RFC 4180 has them.
+
+import csv
+
+enum Kind {
+    Fruit
+    Tool
+}
+
+value Sku(code: Int)
+
+@Naming(Snake)
+value Item(pub itemName: String, pub price: f64, pub kind: Kind, pub sku: Sku, pub stock: Int? = null, pub fresh: Bool = true)
+
+fun main() {
+    let items = [Item("apple, red", 1.5, Kind.Fruit, Sku(11), 3), Item("say \"hi\"", 2.0, Kind.Tool, Sku(12), fresh = false)]
+    let text = csv.encode(items)
+    print(text.replace("\r", ""))
+    print(csv.decode<Item>(text))
+    print(csv.parse("a,b\r\n\"x\ny\",\"\"\"\"\n\n1,"))
+    print(csv.decode<Item>("item_name,price,kind,sku\npear,x,Fruit,1"))
+    print(csv.decode<Item>("item_name;price;kind;sku\npear;0.5;Fruit;1", separator = ';'))
+    print(csv.parse("\"open"))
+}

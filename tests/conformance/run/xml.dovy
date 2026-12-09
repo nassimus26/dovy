@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// XML (chapter 24.2): a type written as elements and read back, from
+// elements or attributes, entities, CDATA, comments, and the errors of a
+// document. Whitespace between elements is dropped, which trims text
+// that is only spaces.
+
+import xml
+
+enum Kind {
+    Book
+    Pen
+}
+
+value Sku(code: Int)
+
+value Item(pub title: String, pub kind: Kind, pub sku: Sku, pub price: f64, pub tags: List<String> = [], pub note: String? = null)
+
+@Naming(Kebab)
+value Order(pub orderId: Int, pub items: List<Item>, pub paid: Bool)
+
+fun main() {
+    let order = Order(7, [Item("Dune & co <1>", Kind.Book, Sku(11), 9.5, ["sf"]), Item("Ink", Kind.Pen, Sku(12), 2.0)], true)
+    let text = xml.encode(order)
+    print(text)
+    print(xml.encode(order, root = "order", pretty = true))
+    print(xml.decode<Order>(text))
+    let doc = """<?xml version="1.0"?>
+<!-- a comment -->
+<Order order-id="3">
+  <items>
+    <item><title><![CDATA[a <b>]]></title><kind>Pen</kind><sku>5</sku><price>1</price></item>
+  </items>
+  <paid>false</paid>
+</Order>"""
+    print(xml.decode<Order>(doc))
+    let e = xml.parse("<a x='1' y=\"&lt;&#65;&#x42;\"><b/>text</a>")
+    print(e)
+    print(e.ok()?.attribute("y"))
+    print(xml.parse("<a><b></a>"))
+    print(xml.decode<Order>("<Order><items/></Order>"))
+    print("[${"  \n ".trim()}]")
+}

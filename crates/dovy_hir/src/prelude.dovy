@@ -2133,6 +2133,30 @@ pub annotation Hidden on Field
 // The only fields used by derived `Eq` and `Hash`.
 pub annotation Key on Field
 
+// Serialization (chapter 24.2): what every data format reads.
+// The field's name in the format.
+pub annotation Name(name: String) on Field
+
+// Neither written nor read; the field must have a default.
+pub annotation Skip on Field
+
+// How every field of the type is named in the format.
+pub annotation Naming(style: NamingStyle) on Type
+
+pub enum NamingStyle {
+    Snake
+    Kebab
+    Camel
+    Pascal
+    ScreamingSnake
+}
+
+// Unknown members of the input are an error; by default they are ignored.
+pub annotation Strict on Type
+
+// A variant of the enum written as an object with this member naming it.
+pub annotation Tagged(field: String) on Type
+
 // Guide inlining; mark as rarely called.
 pub annotation Inline on Function
 pub annotation NoInline on Function
@@ -3194,7 +3218,10 @@ pub class StringBuilder(capacity: Int = 0) {
         if bytes.count == 0 and capacity > 0 {
             bytes.reserve(capacity)
         }
-        bytes.__appendString(text)
+        // Nothing to add: an empty list has no storage to write into yet.
+        if text.byteCount > 0 {
+            bytes.__appendString(text)
+        }
         return self
     }
 
@@ -3384,7 +3411,10 @@ extend String {
     }
 
     // Without whitespace at either end, at the start, or at the end.
-    pub fun trim(): String = __slice(__spaceEnd(self), __spaceStart(self))
+    pub fun trim(): String {
+        let start = __spaceEnd(self)
+        return if start == byteCount { "" } else { __slice(start, __spaceStart(self)) }
+    }
 
     pub fun trimStart(): String = __slice(__spaceEnd(self), byteCount)
 

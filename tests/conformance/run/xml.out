@@ -1,0 +1,31 @@
+<Order><order-id>7</order-id><items><item><title>Dune &amp; co &lt;1&gt;</title><kind>Book</kind><sku>11</sku><price>9.5</price><tags><item>sf</item></tags></item><item><title>Ink</title><kind>Pen</kind><sku>12</sku><price>2</price><tags/></item></items><paid>true</paid></Order>
+<order>
+  <order-id>7</order-id>
+  <items>
+    <item>
+      <title>Dune &amp; co &lt;1&gt;</title>
+      <kind>Book</kind>
+      <sku>11</sku>
+      <price>9.5</price>
+      <tags>
+        <item>sf</item>
+      </tags>
+    </item>
+    <item>
+      <title>Ink</title>
+      <kind>Pen</kind>
+      <sku>12</sku>
+      <price>2</price>
+      <tags/>
+    </item>
+  </items>
+  <paid>true</paid>
+</order>
+
+Ok(Order(orderId=7, items=[Item(title=Dune & co <1>, kind=Book, sku=Sku(code=11), price=9.5, tags=[sf], note=null), Item(title=Ink, kind=Pen, sku=Sku(code=12), price=2, tags=[], note=null)], paid=true))
+Ok(Order(orderId=3, items=[Item(title=a <b>, kind=Pen, sku=Sku(code=5), price=1, tags=[], note=null)], paid=false))
+Ok(<a x="1" y="&lt;AB"><b/>text</a>)
+<AB
+Err(line 1: `</a>` closes `<b>`)
+Err(/Order/order-id: missing)
+[]

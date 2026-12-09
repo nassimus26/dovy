@@ -1,0 +1,24 @@
+Ok({"name":"shop","debug":true,"ratio":0.75,"quoted key":1000,"hex":255,"when":"1979-05-27T07:32:00Z","lines":"raw \n text","pool":{"maxSize":50},"servers":[{"host":"a.example","port":8080,"tags":["x","y"]},{"host":"bé","port":8081,"tags":[]}]})
+Ok(App(name=shop, debug=true, ratio=0.75, pool=Pool(maxSize=50, idle=5min), servers=[Server(host=a.example, port=8080, tags=[x, y]), Server(host=bé, port=8081, tags=[])], note=null))
+name = "shop"
+debug = true
+ratio = 0.75
+
+[pool]
+maxSize = 50
+idle = "5min"
+
+[[servers]]
+host = "a.example"
+port = 8080
+tags = ["x", "y"]
+
+[[servers]]
+host = "bé"
+port = 8081
+tags = []
+
+Ok(App(name=shop, debug=true, ratio=0.75, pool=Pool(maxSize=50, idle=5min), servers=[Server(host=a.example, port=8080, tags=[x, y]), Server(host=bé, port=8081, tags=[])], note=null))
+Err(line 2: the key `a` is given twice)
+Err(line 2: the table `t` is defined twice)
+Err(line 1: the string is not closed)

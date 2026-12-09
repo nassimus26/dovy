@@ -21,6 +21,8 @@ pub(super) enum Meta {
     Type(Ty),
     /// A field of `owner`, from `T.fields`.
     Field { owner: Ty, adt: AdtId, index: usize },
+    /// A variant of the enum `owner`, from `T.variants`.
+    Variant { owner: Ty, adt: AdtId, index: usize },
 }
 
 impl BodyCk<'_> {
@@ -114,7 +116,9 @@ impl BodyCk<'_> {
     }
 
     fn reflection_sees(&self, site: Site, adt: AdtId, name: &str) -> bool {
-        if site.adt == Some(adt) || (site.test && self.cx.pkgs.same_project(self.file, self.cx.adt_pkg[adt.0 as usize]))
+        // A type that derives a format asked for every field to be read
+        // (chapter 13.5).
+        if site.adt == Some(adt) || self.cx.hir.derive_formats.iter().any(|(a, _)| *a == adt) || (site.test && self.cx.pkgs.same_project(self.file, self.cx.adt_pkg[adt.0 as usize]))
         {
             return true;
         }
@@ -123,6 +127,98 @@ impl BodyCk<'_> {
             Some(Vis::Internal) => self.cx.adt_pkg[adt.0 as usize] == site.pkg,
             Some(_) => false,
         }
+    }
+
+    /// The default of a field, from the constructor's parameter of its
+    /// name: the function computing it and its type arguments.
+    fn field_default(&mut self, owner: Ty, adt: AdtId, index: usize) -> Option<(FuncId, Vec<Ty>)> {
+        let def = &self.cx.hir.adts[adt.0 as usize];
+        let name = &def.fields[index].name;
+        let ctor = &self.cx.hir.funcs[def.ctor.0 as usize];
+        let thunk = ctor.params.iter().find(|p| &p.name == name)?.default?;
+        let n = self.cx.hir.funcs[thunk.0 as usize].generics.len();
+        let args: Vec<Ty> = self.cx.hir.adt_of(owner).map(|(_, a)| a.to_vec()).unwrap_or_default();
+        Some((thunk, (0..n).map(|i| args.get(i).copied().unwrap_or(Ty::Unit)).collect()))
+    }
+
+    /// What `x.annotation<A>()` reads: the declaration it is on, and the
+    /// annotation's id; `None` when `call` is not such a call.
+    fn annotation_call(&mut self, call: &SyntaxNode) -> Option<(crate::Annotated, crate::AnnId, TextRange)> {
+        if call.kind() != CALL_EXPR {
+            return None;
+        }
+        let callee = call.children().next()?;
+        if callee.kind() != FIELD_EXPR || child(&callee, NAME_REF)?.text() != "annotation" {
+            return None;
+        }
+        let meta = self.meta_of(&callee.children().next()?)?;
+        let owner = match meta {
+            Meta::Type(t) => crate::Annotated::Adt(self.cx.hir.adt_of(t)?.0),
+            Meta::Field { adt, index, .. } => crate::Annotated::Field(adt, index),
+            Meta::Variant { adt, index, .. } => crate::Annotated::Variant(adt, index),
+        };
+        let range = call.text_range();
+        let name = child(call, TYPE_ARGS)
+            .and_then(|ta| ta.children().find(|n| n.kind() == PATH_TYPE))
+            .map(|n| n.text().to_string());
+        let Some(name) = name else {
+            self.error_help(range, "`annotation` needs the annotation", "write it as a type argument: `field.annotation<Name>()`");
+            return Some((owner, crate::AnnId(u32::MAX), range));
+        };
+        match self.cx.lookup(self.file, &name) {
+            Some(Item::Annotation(id)) => Some((owner, id, range)),
+            _ => {
+                self.error(range, format!("`{name}` is not an annotation"));
+                Some((owner, crate::AnnId(u32::MAX), range))
+            }
+        }
+    }
+
+    /// `x.annotation<A>()?.param` and `x.annotation<A>().param`: the
+    /// argument the annotation was given, or its default, as a nullable;
+    /// null when the declaration does not have it. `None` when `node` is
+    /// not such an access.
+    pub(super) fn reflect_annotation_member(&mut self, node: &SyntaxNode) -> Option<ExprId> {
+        let base = node.children().next()?;
+        let (owner, ann, _) = self.annotation_call(&base)?;
+        let range = node.text_range();
+        if ann.0 == u32::MAX {
+            return Some(self.error_expr(range));
+        }
+        let name_node = child(node, NAME_REF)?;
+        let pname = name_node.text().to_string();
+        let def = self.cx.hir.annotation_defs[ann.0 as usize].clone();
+        let Some(k) = def.params.iter().position(|p| p.name == pname) else {
+            self.error(name_node.text_range(), format!("the annotation `{}` has no `{pname}`", def.name));
+            return Some(self.error_expr(range));
+        };
+        let ty = def.params[k].ty;
+        let nullable = self.cx.hir.nullable(ty);
+        let found = self.cx.hir.annotations.iter().find(|u| u.owner == owner && u.ann == ann).map(|u| u.args.get(k).copied());
+        Some(match found {
+            Some(Some(c)) => {
+                let v = self.alloc(ExprKind::Call { func: c, receiver: None, args: vec![], defaults: vec![], targs: vec![] }, ty, range);
+                self.alloc(ExprKind::Lift(v), nullable, range)
+            }
+            _ => self.alloc(ExprKind::Lit(Lit::Null), nullable, range),
+        })
+    }
+
+    /// `x.annotation<A>()` alone: a `Unit?`, null when the declaration
+    /// does not have it, so `!= null` asks whether it does.
+    fn reflect_annotation(&mut self, call: &SyntaxNode) -> Option<ExprId> {
+        let (owner, ann, range) = self.annotation_call(call)?;
+        if ann.0 == u32::MAX {
+            return Some(self.error_expr(range));
+        }
+        let nullable = self.cx.hir.nullable(Ty::Unit);
+        let present = self.cx.hir.annotations.iter().any(|u| u.owner == owner && u.ann == ann);
+        Some(if present {
+            let unit = self.alloc(ExprKind::Lit(Lit::Unit), Ty::Unit, range);
+            self.alloc(ExprKind::Lift(unit), nullable, range)
+        } else {
+            self.alloc(ExprKind::Lit(Lit::Null), nullable, range)
+        })
     }
 
     /// `T.fields` and the like, which `comptime for` goes over.
@@ -135,6 +231,14 @@ impl BodyCk<'_> {
         let Meta::Type(t) = self.meta_of(&base)? else { return None };
         match name.as_str() {
             "fields" => Some(self.reflected_fields(t)),
+            "variants" => {
+                let Some((adt, _)) = self.cx.hir.adt_of(t) else { return Some(Vec::new()) };
+                let def = &self.cx.hir.adts[adt.0 as usize];
+                if def.kind != AdtKind::Enum {
+                    return Some(Vec::new());
+                }
+                Some((0..def.variants.len()).map(|index| Meta::Variant { owner: t, adt, index }).collect())
+            }
             "typeArgs" => Some(
                 self.cx
                     .hir
@@ -156,6 +260,12 @@ impl BodyCk<'_> {
         let base = node.children().next()?;
         let name_node = child(node, NAME_REF)?;
         let name = name_node.text().to_string();
+        // `T.fields.count` and the like: how many there are.
+        if name == "count"
+            && let Some(list) = self.meta_list(&base)
+        {
+            return Some(self.alloc(ExprKind::Lit(Lit::Int(list.len() as i128)), Ty::INT, range));
+        }
         let meta = self.meta_of(&base)?;
         if self.meta_of(node).is_some() || self.meta_list(node).is_some() {
             return Some(self.meta_as_value(node, range));
@@ -179,8 +289,52 @@ impl BodyCk<'_> {
                 let var = def.kind == AdtKind::Class && def.fields[index].mutable;
                 self.alloc(ExprKind::Lit(Lit::Bool(var)), Ty::Bool, range)
             }
-            (Meta::Type(_), "constructor" | "variants" | "methods" | "traits" | "supertype")
-            | (Meta::Field { .. }, "visibility" | "default" | "annotations") => {
+            (Meta::Field { owner, adt, index }, "hasDefault") => {
+                let has = self.field_default(owner, adt, index).is_some();
+                self.alloc(ExprKind::Lit(Lit::Bool(has)), Ty::Bool, range)
+            }
+            (Meta::Field { owner, adt, index }, "default") => match self.field_default(owner, adt, index) {
+                Some((thunk, targs)) => {
+                    let ty = self.reflected_field_ty(owner, adt, index);
+                    let call = ExprKind::Call { func: thunk, receiver: None, args: vec![], defaults: vec![], targs };
+                    self.alloc(call, ty, range)
+                }
+                None => {
+                    let n = self.cx.hir.adts[adt.0 as usize].fields[index].name.clone();
+                    self.error_help(
+                        range,
+                        format!("the field `{n}` has no default"),
+                        "ask first with `comptime if field.hasDefault`",
+                    );
+                    self.error_expr(range)
+                }
+            },
+            (Meta::Variant { adt, index, .. }, "name") => {
+                let n = self.cx.hir.adts[adt.0 as usize].variants[index].name.clone();
+                self.alloc(ExprKind::Lit(Lit::Str(n)), Ty::Str, range)
+            }
+            (Meta::Variant { adt, index, .. }, "hasFields") => {
+                let has = !self.cx.hir.adts[adt.0 as usize].variants[index].fields.is_empty();
+                self.alloc(ExprKind::Lit(Lit::Bool(has)), Ty::Bool, range)
+            }
+            (Meta::Variant { owner, adt, index }, "value") => {
+                if !self.cx.hir.adts[adt.0 as usize].variants[index].fields.is_empty() {
+                    let n = self.cx.hir.adts[adt.0 as usize].variants[index].name.clone();
+                    self.not_yet(range, &format!("the value of the variant `{n}`, which has fields"));
+                    return Some(self.error_expr(range));
+                }
+                self.alloc(ExprKind::Variant { adt, variant: index, fields: Vec::new() }, owner, range)
+            }
+            (Meta::Variant { .. }, _) => {
+                self.error_help(
+                    name_node.text_range(),
+                    format!("a variant has no `{name}` at compile time"),
+                    "a variant gives `name`, `hasFields` and, without fields, `value`",
+                );
+                self.error_expr(range)
+            }
+            (Meta::Type(_), "constructor" | "methods" | "traits" | "supertype")
+            | (Meta::Field { .. }, "visibility" | "annotations") => {
                 self.not_yet(name_node.text_range(), &format!("reflection's `{name}`"));
                 self.error_expr(range)
             }
@@ -189,7 +343,7 @@ impl BodyCk<'_> {
                 self.error_help(
                     name_node.text_range(),
                     format!("a type has no `{name}` at compile time (here `{shown}`)"),
-                    "a type gives `name`, `qualifiedName`, `kind`, `fields`, `typeArgs` and `inner`",
+                    "a type gives `name`, `qualifiedName`, `kind`, `fields`, `variants`, `typeArgs` and `inner`",
                 );
                 self.error_expr(range)
             }
@@ -197,7 +351,7 @@ impl BodyCk<'_> {
                 self.error_help(
                     name_node.text_range(),
                     format!("a field has no `{name}` at compile time"),
-                    "a field gives `name`, `type` and `isVar`; read its value with `x.get(field)`",
+                    "a field gives `name`, `type`, `isVar`, `hasDefault` and `default`; read its value with `x.get(field)`",
                 );
                 self.error_expr(range)
             }
@@ -274,7 +428,8 @@ impl BodyCk<'_> {
                     let yes = self.implements(t, &tr);
                     self.alloc(ExprKind::Lit(Lit::Bool(yes)), Ty::Bool, range)
                 }
-                (_, "annotation" | "construct") | (Meta::Field { .. }, "call") => {
+                (_, "annotation") => return self.reflect_annotation(call),
+                (Meta::Field { .. }, "call") => {
                     self.not_yet(name_node.text_range(), &format!("reflection's `{name}`"));
                     self.error_expr(range)
                 }
@@ -312,6 +467,99 @@ impl BodyCk<'_> {
         }
         let ty = self.reflected_field_ty(owner, adt, index);
         Some(self.alloc(ExprKind::Field { base: recv, index }, ty, range))
+    }
+
+    /// `T.construct(args...)`, a typed call of `T`'s constructor, and
+    /// `T.construct { field -> value }`, which gives each parameter of the
+    /// constructor the value of the block for its field: the block is
+    /// unrolled like `comptime for`, so `?` and `return` in it leave the
+    /// function, and each value is checked against its field's type.
+    /// Either way the constructor runs, with its `init` blocks and guards.
+    /// `None` when the call is not one of them.
+    pub(super) fn reflect_construct(
+        &mut self,
+        callee: &SyntaxNode,
+        args: &[ast::Arg],
+        trailing: Option<&SyntaxNode>,
+        range: TextRange,
+        expect: Expect,
+    ) -> Option<ExprId> {
+        let name_node = child(callee, NAME_REF)?;
+        if name_node.text() != "construct" {
+            return None;
+        }
+        let base = callee.children().next()?;
+        let Meta::Type(t) = self.meta_of(&base)? else { return None };
+        self.explicit_targs = None;
+        let Some((adt, targs)) = self.cx.hir.adt_of(t).map(|(a, x)| (a, x.to_vec())) else {
+            let shown = self.show(t);
+            self.error(range, format!("`{shown}` has no constructor to call"));
+            return Some(self.error_expr(range));
+        };
+        let def = self.cx.hir.adts[adt.0 as usize].clone();
+        if def.kind == AdtKind::Enum || self.cx.hir.tuple_arity(t).is_some() {
+            let shown = self.show(t);
+            self.error_help(range, format!("`{shown}` has no constructor to call"), "`construct` makes a value or a class");
+            return Some(self.error_expr(range));
+        }
+        if self.cx.read_only.contains(&adt) && self.reflect_site().adt != Some(adt) {
+            self.error_help(
+                range,
+                format!("`{}` is `pub(read)`, so only `{}` itself can make one", def.name, def.name),
+                "use one of its static functions",
+            );
+            return Some(self.error_expr(range));
+        }
+        let Some(lambda) = trailing else {
+            // The arguments as written, as in a call of the type's name.
+            if !targs.is_empty() {
+                self.explicit_targs = Some((targs, name_node.text_range()));
+            }
+            let e = self.finish_call(def.ctor, None, args, range, expect);
+            self.explicit_targs = None;
+            return Some(e);
+        };
+        if !args.is_empty() {
+            self.error_help(
+                range,
+                "`construct` takes either the arguments or a block for each field, not both",
+                "write `T.construct { field -> value }`",
+            );
+            return Some(self.error_expr(range));
+        }
+        let written: Vec<SyntaxNode> = child(lambda, LAMBDA_PARAMS)
+            .map(|ps| ps.children().filter(|n| n.kind() == LAMBDA_PARAM).collect())
+            .unwrap_or_default();
+        let var = match written.as_slice() {
+            [p] => p.text().to_string(),
+            _ => {
+                self.error_help(
+                    lambda.text_range(),
+                    "the block of `construct` names the field it gives a value for",
+                    "write `T.construct { field -> value }`",
+                );
+                return Some(self.error_expr(range));
+            }
+        };
+        let subst = self.cx.hir.adt_subst(t);
+        let params = self.cx.hir.funcs[def.ctor.0 as usize].params.clone();
+        let mut call_args = Vec::new();
+        for (k, p) in params.iter().enumerate() {
+            let Some(index) = def.fields.iter().position(|f| f.name == p.name) else {
+                self.not_yet(range, "`construct` on a type whose constructor takes a parameter that is not a field");
+                return Some(self.error_expr(range));
+            };
+            let ty = self.cx.hir.subst(p.ty, &subst);
+            let m = Meta::Field { owner: t, adt, index };
+            self.metas.push((var.clone(), m));
+            self.cx.meta_types.push((var.clone(), ty, true));
+            let e = self.block(lambda, Expect::Ty(ty));
+            self.cx.meta_types.pop();
+            self.metas.pop();
+            call_args.push((k, e));
+        }
+        let call = ExprKind::Call { func: def.ctor, receiver: None, args: call_args, defaults: Vec::new(), targs };
+        Some(self.alloc(call, t, range))
     }
 
     fn named_trait(&mut self, call: &SyntaxNode, range: TextRange) -> Option<TraitRef> {
@@ -355,7 +603,7 @@ impl BodyCk<'_> {
             self.error_help(
                 list.text_range(),
                 "`comptime for` goes over what reflection lists",
-                "use `T.fields` or `T.typeArgs` of a type parameter; a list known only at run time needs a plain `for`",
+                "use `T.fields`, `T.variants` or `T.typeArgs` of a type parameter; a list known only at run time needs a plain `for`",
             );
             return self.error_expr(range);
         };
@@ -363,7 +611,15 @@ impl BodyCk<'_> {
         self.unrolled.push(self.loops.len());
         for m in items {
             self.metas.push((name.clone(), m));
+            let named = match m {
+                Meta::Type(t) => (name.clone(), t, false),
+                Meta::Field { owner, adt, index } => (name.clone(), self.reflected_field_ty(owner, adt, index), true),
+                // A variant names no type.
+                Meta::Variant { .. } => (name.clone(), Ty::Error, true),
+            };
+            self.cx.meta_types.push(named);
             let e = self.block(body, Expect::Discard);
+            self.cx.meta_types.pop();
             self.metas.pop();
             stmts.push(Stmt::Expr(e));
         }
@@ -512,7 +768,8 @@ impl BodyCk<'_> {
         if let Some(&x) = self.cx.reflect.made.get(&key) {
             return Some(self.report_failed(x, &fname, targs, range));
         }
-        if def.params.iter().any(|p| p.default.is_some()) {
+        // A default that depends on the types would differ per expansion.
+        if def.params.iter().any(|p| p.default.is_some() && self.cx.hir.has_params(p.ty)) {
             self.not_yet(range, "a default argument in a function that reflects on its types");
             return Some(None);
         }

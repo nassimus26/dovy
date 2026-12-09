@@ -1,0 +1,4 @@
+failure: x must not be negative
+  at Point             reflection_construct.dovy:12
+  at fromTexts<Point>  reflection_construct.dovy:47
+  at main              reflection_construct.dovy:88

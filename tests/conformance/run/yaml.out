@@ -1,0 +1,36 @@
+Ok({"name":"shop","debug":true,"ratio":0.75,"pool":{"maxSize":50},"servers":[{"host":"a.example","port":8080,"tags":["x","y z"]},{"host":"b's","port":8081,"tags":["one","two"]}],"motd":"Hello\n  indented\n\nafter blank\n","extra":{"a":1,"b":[true,null]}})
+Ok(App(name=shop, debug=true, ratio=0.75, pool=Pool(maxSize=50, idle=5min), servers=[Server(host=a.example, port=8080, tags=[x, y z]), Server(host=b's, port=8081, tags=[one, two])], note=null, motd=Hello
+  indented
+
+after blank
+))
+name: shop
+debug: true
+ratio: 0.75
+pool:
+  maxSize: 50
+  idle: 5min
+servers:
+  -
+    host: a.example
+    port: 8080
+    tags:
+      - x
+      - y z
+  -
+    host: "b's"
+    port: 8081
+    tags:
+      - one
+      - two
+note: null
+motd: "Hello\n  indented\n\nafter blank\n"
+
+Ok(App(name=shop, debug=true, ratio=0.75, pool=Pool(maxSize=50, idle=5min), servers=[Server(host=a.example, port=8080, tags=[x, y z]), Server(host=b's, port=8081, tags=[one, two])], note=null, motd=Hello
+  indented
+
+after blank
+))
+Err(line 2: the key `a` is given twice)
+Err(line 1: expected `,` or `]`)
+Ok("plain")

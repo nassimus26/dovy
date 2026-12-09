@@ -1,0 +1,9 @@
+Point(x=7, note=s, tag=s)
+Box(item=High, count=7)
+Ok(Box(item=3, count=4))
+Ok(Box(item=3, count=1))
+Err(`item`: `x` is not a number)
+Err(`item` is missing)
+Box(item=5, count=6)
+x=7 (-) note=s (why) tag=s (-) 
+true

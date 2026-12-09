@@ -2935,7 +2935,7 @@ impl<'a> BodyCk<'a> {
                 _ => self.index(node, expect),
             },
             MATCH_EXPR => self.match_expr(node, expect),
-            TRY_EXPR => self.try_expr(node),
+            TRY_EXPR => self.try_expr(node, expect),
             FIELD_EXPR => self.field(node, expect),
             ASYNC_EXPR => self.async_expr(node, expect),
             SELECT_EXPR => self.select_expr(node, expect),
@@ -4108,10 +4108,23 @@ impl<'a> BodyCk<'a> {
     }
 
     /// Postfix `?` (chapter 9.4).
-    fn try_expr(&mut self, node: &SyntaxNode) -> ExprId {
+    fn try_expr(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
         let range = node.text_range();
         let Some(inner) = node.children().next() else { return self.error_expr(range) };
-        let value = self.expr(&inner, Expect::Infer);
+        // The value wanted, inside the function's own kind of result:
+        // what infers the result type of a generic call, as in
+        // `out.add(read(item)?)`.
+        let hint = match (expect.hint(), self.ret) {
+            (Some(want), Some(ret)) if want != Ty::Error && want != Ty::Unit => {
+                match (self.cx.hir.result_of(ret), self.cx.hir.result) {
+                    (Some((_, err)), Some(result)) => Expect::Hint(self.cx.hir.app(result, vec![want, err])),
+                    _ if matches!(ret, Ty::Nullable(_)) => Expect::Hint(self.cx.hir.nullable(want)),
+                    _ => Expect::Infer,
+                }
+            }
+            _ => Expect::Infer,
+        };
+        let value = self.expr(&inner, hint);
         let vt = self.ty(value);
         if matches!(vt, Ty::Error | Ty::Never) {
             return self.error_expr(range);
@@ -4249,6 +4262,11 @@ impl<'a> BodyCk<'a> {
         let Some(callee) = call.callee() else { return self.error_expr(range) };
         let trailing = call.trailing_lambda();
         let args: Vec<ast::Arg> = call.arg_list().map(|l| l.args().collect()).unwrap_or_default();
+        if callee.kind() == FIELD_EXPR
+            && let Some(e) = self.reflect_construct(&callee, &args, trailing.as_ref(), range, expect)
+        {
+            return e;
+        }
         if callee.kind() == FIELD_EXPR
             && trailing.is_none()
             && let Some(e) = self.reflect_call(&callee, node, &args, range)
@@ -5567,6 +5585,39 @@ impl<'a> BodyCk<'a> {
             }
         };
         match name {
+            // `compileError("...")` in a branch that `comptime if` takes
+            // (chapter 13.4): an error where the code is checked, which an
+            // expansion reports at its call.
+            "compileError" => {
+                if !arity(self, 1, 1) {
+                    return self.error_expr(range);
+                }
+                let e = self.expr(&exprs[0], Expect::Ty(Ty::Str));
+                let text = match self.kind(e).clone() {
+                    ExprKind::Lit(Lit::Str(t)) => Some(t),
+                    ExprKind::Interp(parts) => parts
+                        .iter()
+                        .map(|p| match p {
+                            InterpPart::Text(t) => Some(t.clone()),
+                            InterpPart::Expr(x) => match self.kind(*x) {
+                                ExprKind::Lit(Lit::Str(t)) => Some(t.clone()),
+                                _ => None,
+                            },
+                        })
+                        .collect::<Option<Vec<String>>>()
+                        .map(|v| v.concat()),
+                    _ => None,
+                };
+                match text {
+                    Some(t) => self.error(range, t),
+                    None => self.error_help(
+                        range,
+                        "`compileError` takes text the compiler knows",
+                        "write a string, with reflection such as `${T.name}` inside",
+                    ),
+                }
+                self.error_expr(range)
+            }
             "print" => {
                 if !arity(self, 1, 1) {
                     return self.error_expr(range);
@@ -5723,6 +5774,11 @@ impl<'a> BodyCk<'a> {
             return self.super_member(&base, &name, name_range, None, range, expect);
         }
         if let Some(e) = self.reflect_member(node) {
+            return e;
+        }
+        if base.kind() == CALL_EXPR
+            && let Some(e) = self.reflect_annotation_member(node)
+        {
             return e;
         }
         if let Some(pkg) = self.package_base(&base) {

@@ -1,0 +1,43 @@
+{"id":7,"customer":42,"lines":[{"product_name":"pen \"blue\"","unit_price":1.5,"qty":2},{"product_name":"ink\n","unit_price":3.25,"qty":1}],"status":"Shipped","note":null,"tags":{"rush":1},"secret":"s3"}
+Ok(Order(id=OrderId(id=7), customerId=42, lines=[Line(productName=pen "blue", unitPrice=1.5, qty=2), Line(productName=ink
+, unitPrice=3.25, qty=1)], status=Shipped, note=null, cachedTotal=0, tags=[rush: 1], secret=s3))
+s3
+{
+  "product_name": "pen \"blue\"",
+  "unit_price": 1.5,
+  "qty": 2
+}
+Ok(Order(id=OrderId(id=1), customerId=2, lines=[], status=Open, note=null, cachedTotal=0, tags=[:], secret=))
+Err($.customer: missing)
+Err($.lines[0].unit_price: expected a number, found a string)
+Err($.status: `Lost` is not a `Status`)
+Err($.qty: 3000000000 is out of range: from -2147483648 to 2147483647)
+{"max-size":10,"initial":"é","ratio":null,"flags":[]}
+3 z 0.5 1
+Err($.extra: `Settings` has no such field)
+Ok([1, null, 3])
+Ok([a: [true], b: []])
+[null,0.5,-2]
+"tab\tquote\" é 😀"
+Ok({"a":[1,25,"xé😀"],"b":{"c":null},"d":true})
+"xé😀"
+true
+null
+{
+  "a": [
+    1,
+    25,
+    "xé😀"
+  ],
+  "b": {
+    "c": null
+  },
+  "d": true
+}
+3
+line 1, column 7: the document ends where a value is expected
+line 1, column 6: expected `:` after the member name
+line 1, column 4: unknown escape in a string
+line 1, column 3: a number does not start with 0
+line 1, column 5: unexpected text after the document
+line 1, column 8: a high surrogate must be followed by a low one

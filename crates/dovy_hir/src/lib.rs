@@ -310,6 +310,11 @@ pub struct Hir {
     pub annotations: Vec<AnnotationUse>,
     /// The traits each type asks for with `@Derive` (chapter 13.7).
     pub derives: Vec<Derived>,
+    /// The data formats each type derives with `@Derive(Json)` and the
+    /// like (chapter 24.2): generic code in the format's package reads and
+    /// writes it, and reflection there sees every field, as the author
+    /// asked (chapter 13.5).
+    pub derive_formats: Vec<(AdtId, String)>,
     /// The Dovy text of each member and type the compiler wrote for a
     /// type's annotations (`@Data`, `@Derive`, `@Builder`, enum members),
     /// in the order written, for the editor to show (chapter 18.5).

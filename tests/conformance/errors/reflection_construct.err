@@ -1,0 +1,67 @@
+error: `Color` has no constructor to call
+  --> reflection_construct.dovy:13:20
+   |
+13 | fun make<T>(): T = T.construct { f -> 0 }
+   |                    ^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: `construct` makes a value or a class
+error: `construct` takes either the arguments or a block for each field, not both
+  --> reflection_construct.dovy:15:20
+   |
+15 | fun both<T>(): T = T.construct(1) { f -> 0 }
+   |                    ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: write `T.construct { field -> value }`
+error: the field `a` has no default
+  --> reflection_construct.dovy:20:14
+   |
+20 |         n += f.default
+   |              ^^^^^^^^^
+   |
+help: ask first with `comptime if field.hasDefault`
+error: `Pair` is not an annotation
+  --> reflection_construct.dovy:28:15
+   |
+28 |         any = f.annotation<Pair>() != null
+   |               ^^^^^^^^^^^^^^^^^^^^
+error: `only` takes a value, and `Int` is not one
+  --> reflection_construct.dovy:37:9
+   |
+37 |         compileError("`only` takes a value, and `${T.name}` is not one")
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+error: `make` does not compile for `Color`
+  --> reflection_construct.dovy:42:20
+   |
+42 |     let c: Color = make()
+   |                    ^^^^^^
+   |
+help: its body, expanded for these types, has the errors reported with it
+error: `both` does not compile for `Pair`
+  --> reflection_construct.dovy:43:19
+   |
+43 |     let p: Pair = both()
+   |                   ^^^^^^
+   |
+help: its body, expanded for these types, has the errors reported with it
+error: `defaults` does not compile for `Pair`
+  --> reflection_construct.dovy:44:5
+   |
+44 |     defaults<Pair>()
+   |     ^^^^^^^^^^^^^^^^
+   |
+help: its body, expanded for these types, has the errors reported with it
+error: `marked` does not compile for `Pair`
+  --> reflection_construct.dovy:45:5
+   |
+45 |     marked<Pair>()
+   |     ^^^^^^^^^^^^^^
+   |
+help: its body, expanded for these types, has the errors reported with it
+error: `only` does not compile for `Int`
+  --> reflection_construct.dovy:46:5
+   |
+46 |     only<Int>()
+   |     ^^^^^^^^^^^
+   |
+help: its body, expanded for these types, has the errors reported with it
+error: could not compile `reflection_construct`: 10 errors

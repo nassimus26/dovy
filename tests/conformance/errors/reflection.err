@@ -18,7 +18,7 @@ error: a type has no `size` at compile time (here `Int`)
 17 | fun unknown<T>(x: T): Int = T.size
    |                               ^^^^
    |
-help: a type gives `name`, `qualifiedName`, `kind`, `fields`, `typeArgs` and `inner`
+help: a type gives `name`, `qualifiedName`, `kind`, `fields`, `variants`, `typeArgs` and `inner`
 error: `inferred` reflects on its types, so its result type must be written
   --> reflection.dovy:19:5
    |
@@ -46,7 +46,7 @@ error: `comptime for` goes over what reflection lists
 34 |     comptime for x in xs { }
    |                       ^^
    |
-help: use `T.fields` or `T.typeArgs` of a type parameter; a list known only at run time needs a plain `for`
+help: use `T.fields`, `T.variants` or `T.typeArgs` of a type parameter; a list known only at run time needs a plain `for`
 error: `leak` does not compile for `Secret`
   --> reflection.dovy:38:5
    |

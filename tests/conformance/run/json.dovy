@@ -1,0 +1,90 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// JSON (chapter 24.2): any type written and read by compile-time
+// reflection, with the annotations every format reads, and documents of
+// any shape as `JsonValue`.
+
+import json
+import json.{JsonValue}
+
+enum Status {
+    Open
+    Shipped
+}
+
+// One field: written as that field.
+value OrderId(id: Int)
+
+@Naming(Snake)
+value Line(pub productName: String, pub unitPrice: f64, pub qty: i32 = 1)
+
+@Derive(Json)
+value Order(
+    pub id: OrderId,
+    @Name("customer") pub customerId: Int,
+    pub lines: List<Line>,
+    pub status: Status,
+    pub note: String? = null,
+    @Skip pub cachedTotal: Int = 0,
+    pub tags: Map<String, Int> = Map(),
+    secret: String = "",
+) {
+    pub get code: String = secret
+}
+
+@Strict
+@Naming(Kebab)
+class Settings(pub maxSize: Int, pub initial: Char, pub ratio: f64?, pub flags: Set<String>)
+
+fun main() {
+    let order = Order(
+        OrderId(7),
+        42,
+        [Line("pen \"blue\"", 1.5, 2), Line("ink\n", 3.25)],
+        Status.Shipped,
+        tags = ["rush": 1],
+        secret = "s3",
+    )
+    let text = json.encode(order)
+    print(text)
+    let back = json.decode<Order>(text)
+    print(back)
+    print(back.ok()?.code ?? "none")
+    print(json.encode(order.lines[0], pretty = true))
+
+    // Defaults, nulls, and what is missing or wrong, with its path.
+    print(json.decode<Order>("{\"id\": 1, \"customer\": 2, \"lines\": [], \"status\": \"Open\"}"))
+    print(json.decode<Order>("{\"id\": 1, \"lines\": [], \"status\": \"Open\"}"))
+    print(json.decode<Order>("{\"id\": 1, \"customer\": 2, \"lines\": [{\"product_name\": \"x\", \"unit_price\": \"cheap\"}], \"status\": \"Open\"}"))
+    print(json.decode<Order>("{\"id\": 1, \"customer\": 2, \"lines\": [], \"status\": \"Lost\"}"))
+    print(json.decode<Line>("{\"product_name\": \"x\", \"unit_price\": 1, \"qty\": 3000000000}"))
+
+    let settings = Settings(10, 'é', null, Set())
+    print(json.encode(settings))
+    let s = json.decode<Settings>("{\"max-size\": 3, \"initial\": \"z\", \"ratio\": 0.5, \"flags\": [\"a\", \"a\"]}")
+    print("${s.ok()?.maxSize} ${s.ok()?.initial} ${s.ok()?.ratio} ${s.ok()?.flags?.count}")
+    print(json.decode<Settings>("{\"max-size\": 3, \"initial\": \"z\", \"ratio\": null, \"flags\": [], \"extra\": 1}"))
+
+    // Collections and primitives on their own.
+    print(json.decode<List<Int?>>("[1, null, 3]"))
+    print(json.decode<Map<String, List<Bool>>>("{\"a\": [true], \"b\": []}"))
+    print(json.encode([1.0 / 0.0, 0.5, -2.0]))
+    print(json.encode("tab\tquote\" é \u{1F600}"))
+
+    // Documents of any shape.
+    let doc = json.parse("{\"a\": [1, 2.5e1, \"x\\u00e9\\ud83d\\ude00\"], \"b\": {\"c\": null}, \"d\": true}")
+    print(doc)
+    let tree = doc.ok() ?? JsonValue.Null
+    print(tree.get("a")?.at(2))
+    print(tree.get("b")?.get("c")?.isNull)
+    print(tree.get("zz"))
+    print(tree.pretty())
+    print(json.toJson(OrderId(3)))
+    for bad in ["[1, 2,", "{\"a\" 1}", "\"\\q\"", "01", "[1] x", "\"\\ud800\""] {
+        match json.parse(bad) {
+            Ok(v) -> print("parsed $v")
+            Err(e) -> print(e.message)
+        }
+    }
+}
