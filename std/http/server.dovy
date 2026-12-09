@@ -690,7 +690,9 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
 
 // Send a request and read the whole response. Each call opens a connection
 // of its own; `https` checks the server's certificate as `tls` says, and
-// speaks HTTP/2 when the server picks it and `http2` allows it.
+// speaks HTTP/2 when the server picks it and `http2` allows it. With a
+// `timeout`, the whole exchange, from connecting to the last byte of the
+// body, is cancelled once it has passed and the result is `TimedOut`.
 pub fun send(
     method: String,
     url: String,
@@ -698,7 +700,37 @@ pub fun send(
     headers: Headers = Headers(),
     maxBody: Int = 268435456,
     tls: TlsConfig = TlsConfig(),
-    http2: Bool = true
+    http2: Bool = true,
+    timeout: Duration? = null
+): Result<Response, HttpError> {
+    if timeout == null {
+        return exchange(method, url, body, headers, maxBody, tls, http2)
+    }
+    return within(timeout, method, url, body, headers, maxBody, tls, http2)
+}
+
+internal fun within(
+    limit: Duration,
+    method: String,
+    url: String,
+    body: Bytes,
+    headers: Headers,
+    maxBody: Int,
+    tls: TlsConfig,
+    http2: Bool
+): Result<Response, HttpError> {
+    let done = timeout(limit) { exchange(method, url, body, headers, maxBody, tls, http2) }
+    return done ?? Err(HttpError(HttpErrorKind.TimedOut, "no response to $method $url within $limit"))
+}
+
+internal fun exchange(
+    method: String,
+    url: String,
+    body: Bytes,
+    headers: Headers,
+    maxBody: Int,
+    tls: TlsConfig,
+    http2: Bool
 ): Result<Response, HttpError> {
     let u = Url.parse(url)?
     let host = if u.host.startsWith("[") { u.host.__slice(1, u.host.byteCount - 1) } else { u.host }
@@ -766,8 +798,8 @@ internal fun readResponse(wire: Wire, head: Bool): Result<Response, HttpError> {
     return Ok(Response(status, headers, body))
 }
 
-pub fun get(url: String, headers: Headers = Headers(), tls: TlsConfig = TlsConfig()): Result<Response, HttpError> =
-    send("GET", url, Bytes.empty(), headers, tls = tls)
+pub fun get(url: String, headers: Headers = Headers(), tls: TlsConfig = TlsConfig(), timeout: Duration? = null): Result<Response, HttpError> =
+    send("GET", url, Bytes.empty(), headers, tls = tls, timeout = timeout)
 
 pub fun post(url: String, body: Bytes, contentType: String = "application/octet-stream"): Result<Response, HttpError> =
     send("POST", url, body, Headers().with("Content-Type", contentType))
