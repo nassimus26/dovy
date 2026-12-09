@@ -281,7 +281,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 28.1 Principles | none |
 | 28.2 Traits | none |
 | 28.3 The collections | run/bytes.dovy, run/collections_keyed.dovy, run/collections_queues.dovy, run/collections_sorted.dovy, run/collections_special.dovy, run/lists.dovy, run/map_update.dovy, run/maps.dovy |
-| 28.4 Thread-safe collections | none |
+| 28.4 Thread-safe collections | run/sync_collections.dovy |
 | 28.5 Pipelines on collections | run/fuse.dovy |
 | 28.6 Sequences: lazy, pull-based streams | none |
 | 28.7 Concurrent stages | none |
@@ -304,4 +304,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 29.13 Performance requirements | none |
 | 29.14 What is deliberately not done | none |
 
-57 of 297 sections named; 63 programs name no section.
+58 of 297 sections named; 63 programs name no section.

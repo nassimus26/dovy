@@ -1,0 +1,577 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The thread-safe collections (chapter 28.4): shared objects that any
+// number of fibers change at once, each operation atomic. Iteration and
+// `snapshot()` give a plain collection as it was at one instant, so they
+// never fail and never hold writers back.
+//
+// For now each is a `shared class` around the plain collection of 28.3,
+// so every operation holds the object's lock for its few steps: fibers
+// that meet it park rather than spin, and readers wait for a writer in
+// progress. The lock-free structures of 28.4 replace these bodies without
+// changing the API once the runtime has atomics.
+
+import collections.{Deque, ListCursor, SortedTree, SortedMap}
+
+// A hash map for many fibers: `get`, `put`, `remove` and the compound
+// operations on one key are atomic.
+pub shared class ConcurrentMap<K: Hash, V>() {
+    var map: Map<K, V> = Map()
+
+    pub get count: Int = map.count
+
+    pub get isEmpty: Bool = map.isEmpty
+
+    // `map[key]`: the value for `key`, or null.
+    pub fun get(key: K): V? = map[key]
+
+    pub fun getOrDefault(key: K, default: V): V = map[key] ?? default
+
+    pub fun containsKey(key: K): Bool = map.containsKey(key)
+
+    // `map[key] = value`.
+    pub fun set(key: K, value: V) {
+        map[key] = value
+    }
+
+    // Puts `value` under `key` and returns the value it replaces, or null.
+    pub fun put(key: K, value: V): V? {
+        let old = map[key]
+        map[key] = value
+        return old
+    }
+
+    // Puts `value` only when `key` is absent, and returns the value that
+    // was there, or null when it put it.
+    pub fun putIfAbsent(key: K, value: V): V? {
+        let old = map[key]
+        if old == null {
+            map[key] = value
+        }
+        return old
+    }
+
+    // The value for `key`; when absent, `make()` is called once and its
+    // result stored and returned. Atomic: two fibers asking for the same
+    // key get the same value.
+    pub fun getOrPut(key: K, make: () -> V): V {
+        let found = map[key]
+        if found != null {
+            return found
+        }
+        let value = make()
+        map[key] = value
+        return value
+    }
+
+    // Replaces the value of `key` with `change(old)`, or puts
+    // `change(null)` when absent; a null result removes the key. Returns
+    // the new value.
+    pub fun compute(key: K, change: (V?) -> V?): V? {
+        let next = change(map[key])
+        if next == null {
+            map.remove(key)
+        } else {
+            map[key] = next
+        }
+        return next
+    }
+
+    // Puts `value` when `key` is absent, and otherwise `combine(old,
+    // value)`. Returns the value stored.
+    pub fun merge(key: K, value: V, combine: (V, V) -> V): V {
+        let old = map[key]
+        let next = if old == null { value } else { combine(old, value) }
+        map[key] = next
+        return next
+    }
+
+    // Replaces the value of `key` only when it has one; returns the old
+    // value, or null.
+    pub fun replace(key: K, value: V): V? {
+        let old = map[key] ?? return null
+        map[key] = value
+        return old
+    }
+
+    // Removes `key` and returns its value, or null: of two fibers
+    // removing the same key, one gets the value.
+    pub fun remove(key: K): V? = map.remove(key)
+
+    // Removes the entries `remove` accepts and returns how many; each
+    // removal is atomic, not the whole.
+    pub fun removeIf(remove: (K, V) -> Bool): Int {
+        var gone: List<K> = []
+        for (k, v) in map {
+            if remove(k, v) {
+                gone.add(k)
+            }
+        }
+        for k in gone {
+            map.remove(k)
+        }
+        return gone.count
+    }
+
+    pub fun putAll(entries: Map<K, V>) {
+        for (k, v) in entries {
+            map[k] = v
+        }
+    }
+
+    pub fun clear() {
+        map.clear()
+    }
+
+    // The entries as a plain map, at one instant.
+    pub fun snapshot(): Map<K, V> = map
+
+    pub get keys: List<K> = map.keys
+
+    pub get values: List<V> = map.values
+
+    pub get entries: List<(K, V)> = map.entries
+
+    // `for (k, v) in map` goes over a snapshot.
+    pub fun iterator(): ListCursor<(K, V)> = ListCursor(map.entries, 0)
+
+    pub fun show(): String = map.show()
+}
+
+// A hash set for many fibers.
+pub shared class ConcurrentSet<T: Hash>() {
+    var set: Set<T> = Set()
+
+    pub get count: Int = set.count
+
+    pub get isEmpty: Bool = set.isEmpty
+
+    pub fun contains(element: T): Bool = set.contains(element)
+
+    // Adds `element`; false when it was already there: of two fibers
+    // adding the same element, one gets true.
+    pub fun add(element: T): Bool = set.add(element)
+
+    pub fun remove(element: T): Bool = set.remove(element)
+
+    pub fun clear() {
+        set.clear()
+    }
+
+    pub fun snapshot(): Set<T> = set
+
+    pub fun iterator(): ListCursor<T> = ListCursor(set.elements, 0)
+
+    pub fun show(): String = set.show()
+}
+
+// A list that many fibers read without waiting, each reading a snapshot,
+// and that writers replace whole. For lists read far more often than
+// changed, such as listeners.
+pub shared class CopyOnWriteList<T>() {
+    var list: List<T> = []
+
+    pub get count: Int = list.count
+
+    pub get isEmpty: Bool = list.isEmpty
+
+    // `list[index]`. Fails when the index is out of range.
+    pub fun get(index: Int): T = list[index]
+
+    // `list[index] = element`.
+    pub fun set(index: Int, element: T) {
+        var copy = list
+        copy[index] = element
+        list = copy
+    }
+
+    pub fun add(element: T) {
+        var copy = list
+        copy.add(element)
+        list = copy
+    }
+
+    pub fun addAll(elements: List<T>) {
+        var copy = list
+        copy.addAll(elements)
+        list = copy
+    }
+
+    pub fun removeAt(index: Int): T {
+        var copy = list
+        let removed = copy.removeAt(index)
+        list = copy
+        return removed
+    }
+
+    // Removes the elements `remove` accepts and returns how many.
+    pub fun removeWhere(remove: (T) -> Bool): Int {
+        var copy = list
+        let before = copy.count
+        copy.removeWhere(remove)
+        list = copy
+        return before - copy.count
+    }
+
+    pub fun clear() {
+        list = []
+    }
+
+    // The elements at one instant.
+    pub fun snapshot(): List<T> = list
+
+    // `for x in list` goes over a snapshot.
+    pub fun iterator(): ListCursor<T> = ListCursor(list, 0)
+
+    pub fun show(): String = list.show()
+}
+
+// A set that many fibers read without waiting; writers replace it whole.
+pub shared class CopyOnWriteSet<T: Hash>() {
+    var set: Set<T> = Set()
+
+    pub get count: Int = set.count
+
+    pub get isEmpty: Bool = set.isEmpty
+
+    pub fun contains(element: T): Bool = set.contains(element)
+
+    pub fun add(element: T): Bool {
+        if set.contains(element) {
+            return false
+        }
+        var copy = set
+        copy.add(element)
+        set = copy
+        return true
+    }
+
+    pub fun remove(element: T): Bool {
+        if not set.contains(element) {
+            return false
+        }
+        var copy = set
+        copy.remove(element)
+        set = copy
+        return true
+    }
+
+    pub fun clear() {
+        set = Set()
+    }
+
+    pub fun snapshot(): Set<T> = set
+
+    pub fun iterator(): ListCursor<T> = ListCursor(set.elements, 0)
+
+    pub fun show(): String = set.show()
+}
+
+// A sorted map for many fibers, ordered by the key type's `Ord`, with
+// the navigation of `SortedMap`.
+pub shared class ConcurrentSortedMap<K, V>() {
+    var tree: SortedTree<K, V> = SortedTree()
+
+    pub get count: Int = tree.count
+
+    pub get isEmpty: Bool = tree.isEmpty
+
+    pub fun get(key: K): V? = tree.get(natural(), key)
+
+    pub fun containsKey(key: K): Bool = tree.containsKey(natural(), key)
+
+    pub fun set(key: K, value: V) {
+        tree.put(natural(), key, value)
+    }
+
+    // Puts `value` under `key` and returns the value it replaces, or null.
+    pub fun put(key: K, value: V): V? = tree.put(natural(), key, value)
+
+    // Puts `value` only when `key` is absent; returns the value that was
+    // there, or null when it put it.
+    pub fun putIfAbsent(key: K, value: V): V? {
+        let old = tree.get(natural(), key)
+        if old == null {
+            tree.put(natural(), key, value)
+        }
+        return old
+    }
+
+    // The value for `key`, made with `make` and stored when absent.
+    pub fun getOrPut(key: K, make: () -> V): V {
+        let found = tree.get(natural(), key)
+        if found != null {
+            return found
+        }
+        let value = make()
+        tree.put(natural(), key, value)
+        return value
+    }
+
+    pub fun remove(key: K): V? = tree.remove(natural(), key)
+
+    pub get first: (K, V)? = tree.first
+
+    pub get last: (K, V)? = tree.last
+
+    pub fun floor(key: K): (K, V)? = tree.floor(natural(), key)
+
+    pub fun ceiling(key: K): (K, V)? = tree.ceiling(natural(), key)
+
+    pub fun lower(key: K): (K, V)? = tree.lower(natural(), key)
+
+    pub fun higher(key: K): (K, V)? = tree.higher(natural(), key)
+
+    // Removes the smallest entry and returns it, or null: of two fibers
+    // polling, each gets a different entry.
+    pub fun pollFirst(): (K, V)? = tree.pollFirst(natural())
+
+    pub fun pollLast(): (K, V)? = tree.pollLast(natural())
+
+    pub fun clear() {
+        tree = SortedTree()
+    }
+
+    // The entries as a plain sorted map, at one instant.
+    pub fun snapshot(): SortedMap<K, V> = SortedMap(tree = tree)
+
+    // The entries with keys from `start` up to, not including, `end`.
+    pub fun range(start: K, end: K): SortedMap<K, V> = SortedMap(tree = tree.range(natural(), start, end))
+
+    pub get entries: List<(K, V)> = tree.entries
+
+    // `for (k, v) in map` goes over a snapshot, in key order.
+    pub fun iterator(): ListCursor<(K, V)> = ListCursor(tree.entries, 0)
+
+    pub fun show(): String = tree.show()
+
+    fun natural(): (K, K) -> Int = { a, b -> __compare(a, b) }
+}
+
+// A sorted set for many fibers, ordered by the element type's `Ord`.
+pub shared class ConcurrentSortedSet<T>() {
+    var tree: SortedTree<T, Bool> = SortedTree()
+
+    pub get count: Int = tree.count
+
+    pub get isEmpty: Bool = tree.isEmpty
+
+    pub fun contains(element: T): Bool = tree.containsKey(natural(), element)
+
+    // Adds `element`; false when it was already there.
+    pub fun add(element: T): Bool = tree.put(natural(), element, true) == null
+
+    pub fun remove(element: T): Bool = tree.remove(natural(), element) != null
+
+    pub get first: T? = tree.firstKey
+
+    pub get last: T? = tree.lastKey
+
+    pub fun floor(x: T): T? = tree.floorKey(natural(), x)
+
+    pub fun ceiling(x: T): T? = tree.ceilingKey(natural(), x)
+
+    pub fun pollFirst(): T? = tree.pollFirst(natural())?.0
+
+    pub fun pollLast(): T? = tree.pollLast(natural())?.0
+
+    pub fun clear() {
+        tree = SortedTree()
+    }
+
+    // The elements in order, at one instant.
+    pub fun snapshot(): List<T> = tree.keys
+
+    pub fun iterator(): ListCursor<T> = ListCursor(tree.keys, 0)
+
+    pub fun show(): String = tree.keys.show()
+
+    fun natural(): (T, T) -> Int = { a, b -> __compare(a, b) }
+}
+
+// A first-in, first-out queue for many producers and consumers. With a
+// `capacity`, `push` returns false when full. It never parks: `pop`
+// returns null when empty (`Channel` is the queue that waits).
+pub shared class ConcurrentQueue<T>(capacity: Int = 0) {
+    var items: Deque<T> = Deque()
+
+    pub get count: Int = items.count
+
+    pub get isEmpty: Bool = items.isEmpty
+
+    // Adds `element` at the back; false when the queue is bounded and
+    // full.
+    pub fun push(element: T): Bool {
+        if capacity > 0 and items.count >= capacity {
+            return false
+        }
+        items.addLast(element)
+        return true
+    }
+
+    // Removes the front element and returns it, or null when empty.
+    pub fun pop(): T? = items.removeFirst()
+
+    // The front element, or null when empty.
+    pub fun peek(): T? = items.first
+
+    pub fun clear() {
+        items.clear()
+    }
+
+    pub fun snapshot(): List<T> = items.toList()
+
+    pub fun show(): String = items.show()
+}
+
+// A bounded queue for one producer and one consumer.
+pub shared class SpscQueue<T>(capacity: Int) {
+    var items: Deque<T> = Deque()
+
+    pub get count: Int = items.count
+
+    pub get isEmpty: Bool = items.isEmpty
+
+    // Adds `element`; false when full.
+    pub fun push(element: T): Bool {
+        if items.count >= capacity {
+            return false
+        }
+        items.addLast(element)
+        return true
+    }
+
+    pub fun pop(): T? = items.removeFirst()
+
+    pub fun peek(): T? = items.first
+
+    pub fun show(): String = items.show()
+}
+
+// A double-ended queue for many fibers.
+pub shared class ConcurrentDeque<T>() {
+    var items: Deque<T> = Deque()
+
+    pub get count: Int = items.count
+
+    pub get isEmpty: Bool = items.isEmpty
+
+    pub get first: T? = items.first
+
+    pub get last: T? = items.last
+
+    pub fun addFirst(element: T) {
+        items.addFirst(element)
+    }
+
+    pub fun addLast(element: T) {
+        items.addLast(element)
+    }
+
+    pub fun removeFirst(): T? = items.removeFirst()
+
+    pub fun removeLast(): T? = items.removeLast()
+
+    pub fun clear() {
+        items.clear()
+    }
+
+    pub fun snapshot(): List<T> = items.toList()
+
+    pub fun iterator(): ListCursor<T> = ListCursor(items.toList(), 0)
+
+    pub fun show(): String = items.show()
+}
+
+// The deque of a work-stealing scheduler: its owner pushes and pops at
+// the bottom, last in first out, and other fibers steal from the top,
+// first in first out.
+pub shared class WorkStealingDeque<T>() {
+    var items: Deque<T> = Deque()
+
+    pub get count: Int = items.count
+
+    pub get isEmpty: Bool = items.isEmpty
+
+    // The owner adds at the bottom.
+    pub fun push(element: T) {
+        items.addLast(element)
+    }
+
+    // The owner takes from the bottom: the newest element.
+    pub fun pop(): T? = items.removeLast()
+
+    // Another fiber takes from the top: the oldest element.
+    pub fun steal(): T? = items.removeFirst()
+
+    pub fun show(): String = items.show()
+}
+
+// A priority queue for many fibers, smallest first by the element type's
+// `Ord`.
+pub shared class ConcurrentPriorityQueue<T>() {
+    var heap: List<T> = []
+
+    pub get count: Int = heap.count
+
+    pub get isEmpty: Bool = heap.isEmpty
+
+    // The first element, or null when empty.
+    pub fun peek(): T? = heap.first
+
+    pub fun push(element: T) {
+        heap.add(element)
+        var i = heap.count - 1
+        while i > 0 {
+            let up = (i - 1) / 2
+            if __compare(heap[i], heap[up]) >= 0 {
+                break
+            }
+            let t = heap[i]
+            heap[i] = heap[up]
+            heap[up] = t
+            i = up
+        }
+    }
+
+    // Removes the first element and returns it, or null when empty.
+    pub fun pop(): T? {
+        if heap.isEmpty {
+            return null
+        }
+        let first = heap[0]
+        let last = heap.removeLast() ?? return first
+        if heap.isEmpty {
+            return first
+        }
+        heap[0] = last
+        var i = 0
+        let n = heap.count
+        while true {
+            let l = 2 * i + 1
+            if l >= n {
+                break
+            }
+            var m = l
+            if l + 1 < n and __compare(heap[l + 1], heap[l]) < 0 {
+                m = l + 1
+            }
+            if __compare(heap[m], heap[i]) >= 0 {
+                break
+            }
+            let t = heap[i]
+            heap[i] = heap[m]
+            heap[m] = t
+            i = m
+        }
+        return first
+    }
+
+    pub fun clear() {
+        heap = []
+    }
+
+    // The elements in no particular order.
+    pub fun snapshot(): List<T> = heap
+}

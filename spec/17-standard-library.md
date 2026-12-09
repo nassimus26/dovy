@@ -71,6 +71,8 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 
 How each type is built, the cost of every operation, fusion of pipelines and the streaming API are specified in [chapter 28](28-collections-and-streams.md).
 
+**Status:** `List`, `Map` and `Set` are in the prelude; the other collections of 28.3 are in the `collections` package and the thread-safe ones and atomics in the `sync` package, both written in Dovy under `std/`. What each has, and what is still to come, is in the status of [28.3](28-collections-and-streams.md#283-the-collections) and [28.4](28-collections-and-streams.md#284-thread-safe-collections).
+
 Common operations, available on every `Iterable`:
 
 | Group | Methods |

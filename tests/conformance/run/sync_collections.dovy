@@ -1,0 +1,88 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The thread-safe collections and atomics of the `sync` package (chapter
+// 28.4), changed by eight fibers at once with no lock around them: no
+// update is lost, compound operations on one key are atomic, and each
+// type's own operations. Only the main fiber prints.
+
+import sync.*
+
+fun main() {
+    let map = ConcurrentMap<String, Int>()
+    let set = ConcurrentSet<Int>()
+    let counter = Counter()
+    let total = Atomic<Int>(0)
+    let queue = ConcurrentQueue<Int>()
+    let sorted = ConcurrentSortedMap<Int, String>()
+    let listeners = CopyOnWriteList<String>()
+    var tasks: List<Task<Unit>> = []
+    for w in 0..<8 {
+        tasks.add(async {
+            for i in 0..<1000 {
+                map.merge("k${i % 10}", 1) { a, b -> a + b }
+                set.add(i)
+                counter.increment()
+                total.add(i)
+                queue.push(i)
+                sorted[i % 50] = "v${i % 50}"
+            }
+            listeners.add("worker")
+        })
+    }
+    for t in tasks {
+        await t
+    }
+    print(map["k3"])
+    print(map.count)
+    print(set.count)
+    print(counter.sum())
+    print(total.load())
+    print(queue.count)
+    var popped = 0
+    while true {
+        queue.pop() ?? break
+        popped += 1
+    }
+    print(popped)
+    print("${sorted.count} ${sorted.first} ${sorted.floor(-1)} ${sorted.ceiling(25)}")
+    print(sorted.pollFirst())
+    print(listeners.count)
+    print(map.getOrPut("new") { 42 })
+    print(map.putIfAbsent("new", 7))
+    print(map.compute("new") { v -> (v ?? 0) + 1 })
+    print(map.compute("new") { v -> null })
+    print(map.containsKey("new"))
+    print(total.compareAndSet(4000, 1))
+    print(total.compareAndSet(3996000, 1))
+    print(total.swap(5))
+    print(total.max(9))
+    let flags = AtomicArray<Bool>(3, false)
+    flags.store(1, true)
+    print(flags.snapshot())
+    let bounded = ConcurrentQueue<String>(capacity = 1)
+    print("${bounded.push("a")} ${bounded.push("b")} ${bounded.pop()} ${bounded.pop()}")
+    let steal = WorkStealingDeque<Int>()
+    steal.push(1)
+    steal.push(2)
+    steal.push(3)
+    print("${steal.pop()} ${steal.steal()}")
+    let pq = ConcurrentPriorityQueue<Int>()
+    for x in [5, 1, 4] {
+        pq.push(x)
+    }
+    print("${pq.pop()} ${pq.peek()}")
+    let ss = ConcurrentSortedSet<String>()
+    ss.add("b")
+    ss.add("a")
+    print("${ss.first} ${ss.add("a")} $ss")
+    let cow = CopyOnWriteSet<Int>()
+    cow.add(1)
+    print("${cow.add(1)} ${cow.contains(1)}")
+    let dq = ConcurrentDeque<Int>()
+    dq.addFirst(1)
+    dq.addLast(2)
+    print("${dq.removeLast()} ${dq.first}")
+    let spsc = SpscQueue<Int>(2)
+    print("${spsc.push(1)} ${spsc.push(2)} ${spsc.push(3)} ${spsc.pop()}")
+}
