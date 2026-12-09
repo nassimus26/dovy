@@ -804,7 +804,12 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 fn run(exe: &Path, args: &[String]) -> Result<ExitCode, Failure> {
-    let status = std::process::Command::new(exe)
+    let mut command = std::process::Command::new(exe);
+    // `dovy run` runs in the `dev` profile unless one is chosen (24.3).
+    if std::env::var_os("DOVY_PROFILE").is_none() {
+        command.env("DOVY_PROFILE", "dev");
+    }
+    let status = command
         .args(args)
         .status()
         .map_err(|e| format!("cannot run {}: {e}", exe.display()))?;

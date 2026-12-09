@@ -193,12 +193,14 @@ impl BodyCk<'_> {
             return Some(self.error_expr(range));
         };
         let ty = def.params[k].ty;
-        let nullable = self.cx.hir.nullable(ty);
+        // A nullable parameter stays as it is: `T?`, not `T??`.
+        let already = matches!(ty, Ty::Nullable(_));
+        let nullable = if already { ty } else { self.cx.hir.nullable(ty) };
         let found = self.cx.hir.annotations.iter().find(|u| u.owner == owner && u.ann == ann).map(|u| u.args.get(k).copied());
         Some(match found {
             Some(Some(c)) => {
                 let v = self.alloc(ExprKind::Call { func: c, receiver: None, args: vec![], defaults: vec![], targs: vec![] }, ty, range);
-                self.alloc(ExprKind::Lift(v), nullable, range)
+                if already { v } else { self.alloc(ExprKind::Lift(v), nullable, range) }
             }
             _ => self.alloc(ExprKind::Lit(Lit::Null), nullable, range),
         })

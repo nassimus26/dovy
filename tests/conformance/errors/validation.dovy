@@ -1,0 +1,17 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the constraints of chapter 24.1 refuse: a range that is not
+// inclusive with both ends, and a constraint on a type it does not fit.
+
+import validation
+
+value Open(@Range(1..<3) pub a: Int)
+
+value Half(@Length(3..) pub s: String)
+
+value Wrong(@Length(max = 2) pub n: Int, @Email pub e: Int)
+
+fun main() {
+    print(validation.validate(Wrong(1, 2)))
+}

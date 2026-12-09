@@ -1522,6 +1522,9 @@ fun __programArgs(): List<String> {
     return out
 }
 
+// The command line after the program's name, for the `config` package.
+pub fun __arguments(): List<String> = __programArgs()
+
 fun __argCount(): Int = intrinsic()
 
 fun __argAt(index: Int): String = intrinsic()
@@ -2156,6 +2159,25 @@ pub annotation Strict on Type
 
 // A variant of the enum written as an object with this member naming it.
 pub annotation Tagged(field: String) on Type
+
+// Constraints on fields (24.1), checked by the `validation` package and
+// by the decoders. `@Range(13..130)` and `@Length(3..30)` give both
+// bounds; `min = ` or `max = ` gives one. Bounds are inclusive.
+pub annotation Range(min: Int? = null, max: Int? = null) on Field
+
+pub annotation Length(min: Int? = null, max: Int? = null) on Field
+
+pub annotation NotBlank on Field
+
+// The whole string matches the regular expression.
+pub annotation Pattern(regex: String) on Field
+
+pub annotation Email on Field
+
+pub annotation Url on Field
+
+// The prefix of a configuration type's environment variables (24.3).
+pub annotation Prefix(name: String) on Type
 
 // Guide inlining; mark as rarely called.
 pub annotation Inline on Function

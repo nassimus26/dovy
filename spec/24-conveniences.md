@@ -51,6 +51,8 @@ value SignUp(
 - **Time-relative constraints are checked when the value is made or written, not kept.** `@Past` and `@Future` compare with the clock in context at that moment; a booking that was in the future when it was validated stays valid as a value after its date passes. To re-check, call `x.validate()`, which every constrained type has and which returns `Result<Unit, ValidationErrors>`.
 - A rule that a whole program relies on deserves a type: `value Email(@Email raw: String)` is validated once, and every function that takes an `Email` can trust it.
 
+- Status: the constraints `@Range`, `@Length`, `@NotBlank`, `@Pattern`, `@Email` and `@Url` are declared in the prelude, and the `validation` package checks them: `validation.validate(x)` returns `Result<Unit, ValidationErrors>` with every violation and its path, looking inside nested values, classes, nullable values and lists, and `validation.violations(x)` lists them. The decoders of `json`, `toml`, `yaml`, `csv` and `xml` validate what they read. `@Range` takes `Int` bounds, also for floating-point fields. Not yet: constraints checked by the constructor and by assignment, `T.checked(...)`, `check(..., field = )` in `init`, copy-in, copy-out for `inout`, the compile-time checks of constant arguments and of `@Pattern`'s expression, `@Past` and `@Future`, and bounds on `Decimal` and `Duration`.
+
 ## 24.2 Serialization
 
 `@Derive(Json)`, `Toml`, `Yaml`, `Csv`, `Xml`, `Binary`, `Row` ([24.6](#246-databases)), `Args` ([chapter 17](17-standard-library.md)) and `Config` ([24.3](#243-configuration)) all read the same field annotations, so a type is described once for every format.
@@ -124,6 +126,7 @@ let config = Config.load<AppConfig>()?
 - Values are validated as in 24.1. Every problem is reported together, at startup, with the source of each value.
 - `Config.explain<AppConfig>()` prints every setting, its value and where it came from. `@Hidden` values are masked there and in `show()`.
 - A configuration type is an ordinary value, so tests build one directly.
+- Status: the `config` package implements this as `config.load<T>()` and `config.explain<T>()`, spelled with the package's name until compile-time reflection works in static methods; `config.Sources` chooses the directory, file name, profile and prefix, and gives tests their own environment and options. `@Prefix` is declared in the prelude, `dovy run` sets `DOVY_PROFILE=dev` when it is not set, and a value given as an environment variable or option is read as the kind of its setting (a list as JSON or as comma-separated parts). Not yet: `@Derive(Config)` doing more than letting reflection see the type, the package name as the default prefix (it is `APP`), and `Duration` settings.
 
 ## 24.4 Dependency injection
 

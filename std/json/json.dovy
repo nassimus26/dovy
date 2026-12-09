@@ -16,6 +16,8 @@
 // - An enum without fields as its variant's name.
 // - A `JsonValue` as itself.
 
+import validation
+
 // A JSON document of any shape.
 pub enum JsonValue {
     Null
@@ -107,8 +109,17 @@ pub fun decode<T>(text: String): Result<T, DecodeError> {
     return Ok(out)
 }
 
-// Read a `T` from a document already parsed.
-pub fun fromJson<T>(v: JsonValue): Result<T, DecodeError> = read(v, "\$")
+// Read a `T` from a document already parsed, and check the constraints
+// of 24.1 on it unless `check` is false.
+pub fun fromJson<T>(v: JsonValue, check: Bool = true): Result<T, DecodeError> {
+    let out: T = read(v, "\$")?
+    let found = if check { validation.violations(out) } else { [] }
+    if found.count > 0 {
+        let (path, reason) = validation.located(found, "\$")
+        return Err(DecodeError(path, reason))
+    }
+    return Ok(out)
+}
 
 internal class Parser(text: String) {
     internal let bytes: Bytes = text.bytes()
@@ -540,9 +551,26 @@ fun read<T>(v: JsonValue, path: String): Result<T, DecodeError> {
         comptime for f in T.fields {
             count += 1
         }
-        // A value of one field is written as that field.
+        // A value of one field is written as that field; an object with
+        // that field's name is read as the value's fields, as configuration
+        // files write them.
         comptime if T.kind == Value and T.fields.count == 1 {
-            return Ok(T.construct { f -> read(v, path)? })
+            var named = false
+            let isObject = match v {
+                JsonValue.Object(_) -> true
+                else -> false
+            }
+            comptime for f in T.fields {
+                // A field that is itself written as an object needs its name.
+                comptime if f.type.kind == Value or f.type.kind == Class or f.type.name == "Map" or f.type.name == "JsonValue" {
+                    named = v.get(fieldName<T>(f.annotation<Name>()?.name ?? f.name)) != null
+                } else {
+                    named = isObject
+                }
+            }
+            if not named {
+                return Ok(T.construct { f -> read(v, path)? })
+            }
         }
         let members = membersOf(v, path)?
         comptime if T.annotation<Strict>() != null {
@@ -599,14 +627,15 @@ pub fun encode<T>(x: T, pretty: Bool = false): String {
 pub fun toJson<T>(x: T): JsonValue = parse(encode(x)).ok() ?? JsonValue.Null
 
 // The name of a field in the format, as `@Naming` on `T` asks.
-fun fieldName<T>(name: String): String {
+pub fun fieldName<T>(name: String): String {
     comptime if T.annotation<Naming>() != null {
         return rename(name, T.annotation<Naming>()?.style ?? NamingStyle.Camel)
     }
     return name
 }
 
-fun rename(name: String, style: NamingStyle): String {
+// `name`, written in camel case, in the style `style`.
+pub fun rename(name: String, style: NamingStyle): String {
     if style == NamingStyle.Camel {
         return name
     }

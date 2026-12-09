@@ -9,6 +9,7 @@
 // a nullable of one, which is empty when null.
 
 import json.{DecodeError}
+import validation
 
 // The rows, each a list of cells; quotes and doubled quotes are read as
 // RFC 4180 has them, and a line end inside quotes is part of the cell.
@@ -114,7 +115,7 @@ pub fun encode<T>(rows: List<T>, separator: Char = ','): String {
 
 // The rows of a document with a header row, as `T`s. Columns the type
 // does not have are ignored; a missing column takes the field's default,
-// or null.
+// or null. Each row is checked against the constraints of 24.1.
 pub fun decode<T>(text: String, separator: Char = ','): Result<List<T>, DecodeError> {
     let rows = parse(text, separator)?
     var out: List<T> = []
@@ -125,6 +126,11 @@ pub fun decode<T>(text: String, separator: Char = ','): Result<List<T>, DecodeEr
     var k = 1
     while k < rows.count {
         let item: T = record(names, rows[k], k + 1)?
+        let found = validation.violations(item)
+        if found.count > 0 {
+            let (path, reason) = validation.located(found, "")
+            return Err(DecodeError(if path == "" { "line ${k + 1}" } else { "line ${k + 1}, `$path`" }, reason))
+        }
         out.add(item)
         k += 1
     }

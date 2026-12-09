@@ -1,0 +1,41 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Configuration (chapter 24.3): defaults, the files of the profile, a
+// .env file, environment variables and options, each overriding the one
+// before; explain, and every problem reported with its source.
+
+import config
+import config.{Sources}
+import fs
+
+value PoolConfig(@Range(1..500) pub maxSize: Int = 20, pub idle: String = "5min")
+
+@Prefix("SHOP")
+value AppConfig(
+    pub port: Int = 8080,
+    @Name("database_url") pub db: String,
+    @Hidden pub apiKey: String = "",
+    pub debug: Bool = false,
+    pub hosts: List<String> = [],
+    pub pool: PoolConfig = PoolConfig(),
+)
+
+fun main() {
+    let dir = fs.join("/tmp", "dovy-config-${__wallNanos()}")
+    let _ = fs.createDir(dir)
+    let _ = fs.writeText("$dir/app.toml", "port = 9000\ndatabase_url = \"postgres://base\"\n\n[pool]\nmaxSize = 30\n")
+    let _ = fs.writeText("$dir/app.dev.toml", "[pool]\nidle = \"1min\"\n")
+    let _ = fs.writeText("$dir/.env", "# local\nSHOP_API_KEY=\"s3cret\"\nexport SHOP_DEBUG=yes\n")
+    let env = ["SHOP_PORT": "9100", "SHOP_DEBUG": "off"]
+    let base = Sources(dir = dir, profile = "dev", env = env, args = ["--pool.max-size", "40", "--hosts=a, b", "--debug"], dotEnv = "$dir/.env")
+    print(config.load<AppConfig>(base))
+    print((config.explain<AppConfig>(base).ok() ?? "").replace(dir, "<dir>"))
+    print(config.load<AppConfig>(Sources(dir = dir, profile = "prod", env = ["SHOP_POOL_MAX_SIZE": "900", "SHOP_PORT": "x"], args = ["--nope", "1"])))
+    print(config.load<AppConfig>(Sources(dir = dir, profile = "prod", env = ["SHOP_POOL_MAX_SIZE": "900"], args = [])))
+    print(config.load<AppConfig>(Sources(dir = "missing", env = [:], args = [])))
+    let _ = fs.remove("$dir/app.toml")
+    let _ = fs.remove("$dir/app.dev.toml")
+    let _ = fs.remove("$dir/.env")
+    let _ = fs.removeDir(dir)
+}
