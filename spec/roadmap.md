@@ -42,7 +42,7 @@ Status of `main` on 2026-12-09, read from the compiler's code, its conformance t
 
 **How the percentages are weighted.** Each phase counts in proportion to its share of the work, in the units of the first estimates (Phase 0: 1, Phase 1: 12, Phase 2: 8.7, Phase 3: 0.8, Phase 4: 16.5, Phase 5: 5, Phase 6: 22.5, Phase 7: 14.5; 81 in all; Phase 3 was split out of Phase 2 with the weight of its steps). Inside a phase, each step carries the weight shown, which is its share of the phase's effort. A step counts only when it is done: work in progress counts as 0 until it is on `main` with its conformance tests passing, so the figures never run ahead of the code.
 
-**Overall: about 16%** (13 of 81 units of work). Counting the steps in progress by the share of each that is done, about 22% (18.0 of 81).
+**Overall: about 16%** (13 of 81 units of work). Counting the steps in progress by the share of each that is done, about 23% (18.3 of 81).
 
 ### Phase 0. Foundation: 100%
 
@@ -81,13 +81,13 @@ Status of `main` on 2026-12-09, read from the compiler's code, its conformance t
 | ⬜ | 8. Python interop | 7% |
 | ⬜ | 9. First-party packages in this repository, outside the core: database drivers for PostgreSQL and MySQL/MariaDB written in Dovy over their wire protocols (TLS, authentication, prepared statements, pipelining, pooling, `LISTEN`/`NOTIFY`, binary formats), SQLite through C interop, each implementing the `sql.Driver` trait of 24.6; a Kafka client wrapping librdkafka through C interop (producer with idempotence and transactions, consumer groups, admin), with fibers instead of callbacks; workspace groups and `dovy build --group`, and `build.sh`, which builds the compiler (`core`) and any group (12.6) | 12% |
 
-### Phase 3. Tools and plugins: 0% (step 1 about 95% done; about 57% of the phase counting work in progress by its share done)
+### Phase 3. Tools and plugins: 0% (step 1 about 95% done, step 2 about 85% done, step 3 about 90% done; about 92% of the phase counting work in progress by its share done)
 
 | | Step | Weight |
 |---|---|---|
 | 🔄 | 1. Language server. Done: `dovy lsp` over stdio, answering from the incremental check of each project with the editor's unsaved text: diagnostics as you type, hover, definition, type definition, implementations, references and highlights, rename, completion of members and names in scope, signature help, document and workspace symbols, formatting, inlay hints and semantic tokens, with UTF-16 or UTF-8 positions; quick fixes and code actions from the checker's help and the lints; lints as you type with `@Suppress`; completion of imports, named arguments, missing `match` arms and annotation arguments; call and type hierarchies; refactorings to write an inferred type, extract and inline a variable and extract a function; test code and files under `tests/` checked as `dovy test` does; files created, changed or deleted on disk. About 85% of this step is done; left: change signature, inline function, the generated-code view of `@Derive`, the migration-source view, and the lints that need whole-program analysis | 60% |
-| ⬜ | 2. The IntelliJ platform plugin for Android Studio and IntelliJ IDEA: highlighting, the language server, build, run, test and debug configurations (18.5) | 30% |
-| ⬜ | 3. The VS Code extension: highlighting, the language server, the debug adapter, and tasks to build, run and test (18.5) | 10% |
+| 🔄 | 2. The IntelliJ platform plugin for Android Studio and IntelliJ IDEA: highlighting, the language server, build, run, test and debug configurations (18.5). Done: `editors/intellij`, built with the Gradle IntelliJ Platform plugin against Android Studio 2026.1 and compatible by the plugin verifier; the `.dovy` file type and icon, highlighting from the TextMate grammar shared with VS Code, brace matching, commenting; `dovy lsp` through the platform's LSP client; run configurations for `run`, `build`, `test` and `check` from context and from gutter icons on `main` and each `test`, errors linked to their lines; debugging through `dovy dap` with a DAP client of the plugin's own (breakpoints with conditions, stepping, threads, variables, evaluation); a settings page for `dovy` and `lldb-dap`; tests in a headless IDE and against `dovy dap`. About 85% of this step is done; left: the lexer generated from chapter 22, test results as a tree, the new-project wizard, dependencies as libraries, toolchain download, fibers as threads, publishing | 30% |
+| 🔄 | 3. The VS Code extension: highlighting, the language server, the debug adapter, and tasks to build, run and test (18.5). Done: `editors/vscode`, packaged as a `.vsix`; the shared TextMate grammar (checked through VS Code's TextMate engine) and language configuration; `dovy lsp` through `vscode-languageclient`; the `dovy` debug type over `dovy dap`; tasks for build, run, test and check with a problem matcher; `editors/test/lsp-roundtrip.mjs`, which drives `dovy lsp` as an editor does. About 90% of this step is done; left: a test inside a running VS Code, and publishing to the Marketplace and Open VSX | 10% |
 
 ### Phase 4. Database proof of concept: 0%
 

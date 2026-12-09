@@ -1,0 +1,269 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Dovy",
+  "scopeName": "source.dovy",
+  "fileTypes": ["dovy"],
+  "patterns": [
+    { "include": "#shebang" },
+    { "include": "#comments" },
+    { "include": "#annotations" },
+    { "include": "#strings" },
+    { "include": "#chars" },
+    { "include": "#numbers" },
+    { "include": "#declarations" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#calls" },
+    { "include": "#operators" },
+    { "include": "#punctuation" }
+  ],
+  "repository": {
+    "shebang": {
+      "match": "\\A#!.*$",
+      "name": "comment.line.shebang.dovy"
+    },
+    "comments": {
+      "patterns": [
+        {
+          "begin": "///",
+          "end": "$",
+          "name": "comment.line.documentation.dovy",
+          "patterns": [{ "match": "`[^`]*`", "name": "markup.inline.raw.dovy" }]
+        },
+        {
+          "begin": "//!",
+          "end": "$",
+          "name": "comment.line.documentation.dovy"
+        },
+        {
+          "begin": "//",
+          "end": "$",
+          "name": "comment.line.double-slash.dovy"
+        },
+        { "include": "#block-comment" }
+      ]
+    },
+    "block-comment": {
+      "begin": "/\\*",
+      "end": "\\*/",
+      "name": "comment.block.dovy",
+      "patterns": [{ "include": "#block-comment" }]
+    },
+    "annotations": {
+      "match": "@[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*",
+      "name": "storage.type.annotation.dovy"
+    },
+    "strings": {
+      "patterns": [
+        {
+          "begin": "r\"\"\"",
+          "end": "\"\"\"",
+          "name": "string.quoted.triple.raw.dovy"
+        },
+        {
+          "begin": "r\"",
+          "end": "\"",
+          "name": "string.quoted.double.raw.dovy"
+        },
+        {
+          "begin": "\"\"\"",
+          "end": "\"\"\"",
+          "name": "string.quoted.triple.dovy",
+          "patterns": [{ "include": "#string-content" }]
+        },
+        {
+          "begin": "\"",
+          "end": "\"",
+          "name": "string.quoted.double.dovy",
+          "patterns": [{ "include": "#string-content" }]
+        }
+      ]
+    },
+    "string-content": {
+      "patterns": [
+        { "match": "\\\\(?:[nrt\\\\\"'$0]|u\\{[0-9A-Fa-f]{1,6}\\})", "name": "constant.character.escape.dovy" },
+        { "match": "\\\\.", "name": "invalid.illegal.escape.dovy" },
+        {
+          "begin": "\\$\\{",
+          "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.dovy" } },
+          "end": "\\}",
+          "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.dovy" } },
+          "name": "meta.interpolation.dovy",
+          "contentName": "source.dovy",
+          "patterns": [{ "include": "#interpolated" }]
+        },
+        {
+          "match": "(\\$)([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "punctuation.section.interpolation.dovy" },
+            "2": { "name": "variable.other.interpolated.dovy" }
+          }
+        }
+      ]
+    },
+    "interpolated": {
+      "patterns": [
+        {
+          "begin": "\\{",
+          "end": "\\}",
+          "patterns": [{ "include": "#interpolated" }]
+        },
+        { "include": "#strings" },
+        { "include": "#chars" },
+        { "include": "#numbers" },
+        { "include": "#keywords" },
+        { "include": "#types" },
+        { "include": "#calls" },
+        { "include": "#operators" }
+      ]
+    },
+    "chars": {
+      "match": "'(?:\\\\(?:[nrt\\\\\"'$0]|u\\{[0-9A-Fa-f]{1,6}\\})|[^'\\\\])'",
+      "name": "constant.character.dovy"
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "match": "\\b[0-9][0-9_]*(?:ns|us|ms|s|min|h|d)\\b",
+          "name": "constant.numeric.duration.dovy"
+        },
+        {
+          "match": "\\b0x[0-9A-Fa-f_]+(?:[iu](?:8|16|32|64))?\\b",
+          "name": "constant.numeric.hex.dovy"
+        },
+        {
+          "match": "\\b0b[01_]+(?:[iu](?:8|16|32|64))?\\b",
+          "name": "constant.numeric.binary.dovy"
+        },
+        {
+          "match": "\\b0o[0-7_]+(?:[iu](?:8|16|32|64))?\\b",
+          "name": "constant.numeric.octal.dovy"
+        },
+        {
+          "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*(?:[eE][+-]?[0-9_]+)?(?:f16|bf16|f32|f64)?\\b",
+          "name": "constant.numeric.float.dovy"
+        },
+        {
+          "match": "\\b[0-9][0-9_]*[eE][+-]?[0-9_]+(?:f16|bf16|f32|f64)?\\b",
+          "name": "constant.numeric.float.dovy"
+        },
+        {
+          "match": "\\b[0-9][0-9_]*(?:[iu](?:8|16|32|64)|f16|bf16|f32|f64)?\\b",
+          "name": "constant.numeric.integer.dovy"
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(fun)\\s+(?:(<[^>]*>)\\s*)?(?:([A-Z][A-Za-z0-9_]*(?:<[^>]*>)?)\\.)?([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.function.dovy" },
+            "3": { "name": "entity.name.type.dovy" },
+            "4": { "name": "entity.name.function.dovy" }
+          }
+        },
+        {
+          "match": "\\b(class|value|enum|trait|annotation|type|extend)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.type.dovy" },
+            "2": { "name": "entity.name.type.dovy" }
+          }
+        },
+        {
+          "match": "\\b(test|bench)\\s+(?=\")",
+          "captures": { "1": { "name": "keyword.declaration.test.dovy" } }
+        },
+        {
+          "match": "\\b(import)\\s+([A-Za-z_][A-Za-z0-9_.]*)",
+          "captures": {
+            "1": { "name": "keyword.control.import.dovy" },
+            "2": { "name": "entity.name.namespace.dovy" }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "match": "\\b(if|else|then|for|while|match|return|break|continue|in|select|after|where)\\b",
+          "name": "keyword.control.dovy"
+        },
+        {
+          "match": "\\b(async|await|seq|blocking)\\b",
+          "name": "keyword.control.async.dovy"
+        },
+        {
+          "match": "\\b(import|use)\\b",
+          "name": "keyword.control.import.dovy"
+        },
+        {
+          "match": "\\b(and|or|not|is|as)\\b",
+          "name": "keyword.operator.word.dovy"
+        },
+        {
+          "match": "\\b(fun|class|enum|trait|extend|let|var|const|init)\\b",
+          "name": "keyword.declaration.dovy"
+        },
+        {
+          "match": "\\b(pub|internal|protected|override|static|unsafe|inout|mut|weak|shared|open|lazy|comptime|dyn|some|any|out|by|on|get|set|field|read)\\b(?!\\s*[:=(])",
+          "name": "storage.modifier.dovy"
+        },
+        {
+          "match": "\\b(assert)\\b",
+          "name": "keyword.other.assert.dovy"
+        },
+        {
+          "match": "\\b(true|false)\\b",
+          "name": "constant.language.boolean.dovy"
+        },
+        {
+          "match": "\\bnull\\b",
+          "name": "constant.language.null.dovy"
+        },
+        {
+          "match": "\\b(self|Self|super|it)\\b",
+          "name": "variable.language.dovy"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "match": "\\b(Int|UInt|Float|Bool|Char|String|Unit|Never|Byte|Bytes|Duration|i8|i16|i32|i64|u8|u16|u32|u64|f16|bf16|f32|f64|isize|usize)\\b",
+          "name": "support.type.primitive.dovy"
+        },
+        {
+          "match": "\\b[A-Z][A-Z0-9_]+\\b",
+          "name": "variable.other.constant.dovy"
+        },
+        {
+          "match": "\\b[A-Z][A-Za-z0-9_]*\\b",
+          "name": "entity.name.type.dovy"
+        }
+      ]
+    },
+    "calls": {
+      "match": "\\b(?!(?:if|while|for|match|return|else|then|in|and|or|not|fun|assert|await|select)\\b)([a-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+      "captures": { "1": { "name": "entity.name.function.call.dovy" } }
+    },
+    "operators": {
+      "patterns": [
+        { "match": "->|=>", "name": "keyword.operator.arrow.dovy" },
+        { "match": "\\?\\.|\\?:|!!|\\?", "name": "keyword.operator.null.dovy" },
+        { "match": "\\.\\.<|\\.\\.\\.|\\.\\.", "name": "keyword.operator.range.dovy" },
+        { "match": "==|!=|<=|>=|<|>", "name": "keyword.operator.comparison.dovy" },
+        { "match": "\\+=|-=|\\*=|/=|%=|=", "name": "keyword.operator.assignment.dovy" },
+        { "match": "\\*\\*|\\+|-|\\*|/|%|&|\\||\\^|~|<<|>>|@", "name": "keyword.operator.arithmetic.dovy" }
+      ]
+    },
+    "punctuation": {
+      "patterns": [
+        { "match": ",", "name": "punctuation.separator.comma.dovy" },
+        { "match": ":", "name": "punctuation.separator.colon.dovy" },
+        { "match": "\\.", "name": "punctuation.accessor.dovy" },
+        { "match": ";", "name": "punctuation.terminator.dovy" }
+      ]
+    }
+  }
+}

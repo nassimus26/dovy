@@ -1,0 +1,8 @@
+node_modules/
+out/
+*.vsix
+# Copied from editors/grammar, editors/icons and assets/logo by scripts/sync-grammar.mjs
+syntaxes/dovy.tmLanguage.json
+language-configuration.json
+images/
+LICENSE

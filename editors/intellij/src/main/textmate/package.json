@@ -1,0 +1,23 @@
+{
+  "name": "dovy",
+  "displayName": "Dovy",
+  "description": "The TextMate bundle of the Dovy plugin, built from editors/grammar",
+  "version": "0.1.0",
+  "contributes": {
+    "languages": [
+      {
+        "id": "dovy",
+        "aliases": ["Dovy", "dovy"],
+        "extensions": [".dovy"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "dovy",
+        "scopeName": "source.dovy",
+        "path": "./syntaxes/dovy.tmLanguage.json"
+      }
+    ]
+  }
+}
