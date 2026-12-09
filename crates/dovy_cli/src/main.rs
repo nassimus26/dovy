@@ -548,11 +548,7 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     if args.timings {
         timings::enable();
     }
-    let single_out = if for_run {
-        run_dir()
-    } else {
-        std::env::current_dir().map_err(|e| e.to_string())?
-    };
+    let single_out = if for_run { run_dir() } else { std::env::current_dir().map_err(|e| e.to_string())? };
     dovy_hir::foreign::set_vector_bytes(vector_bytes(targets::current(), args.cpu.as_deref()));
     let (mut unit, program) = frontend(args.path.as_deref(), &single_out)?;
     if args.release {

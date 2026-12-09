@@ -169,12 +169,12 @@ pub fn build(migrations: &[(String, String)]) -> Result<Schema, String> {
                             }
                             _ => {}
                         }
-                        if start && depth == 1 {
-                            if let Tok::Word(c) = t {
-                                if !matches!(c.as_str(), "primary" | "unique" | "foreign" | "constraint" | "check") {
-                                    columns.push(c.clone());
-                                }
-                            }
+                        if start
+                            && depth == 1
+                            && let Tok::Word(c) = t
+                            && !matches!(c.as_str(), "primary" | "unique" | "foreign" | "constraint" | "check")
+                        {
+                            columns.push(c.clone());
                         }
                         start = false;
                     }
@@ -219,16 +219,86 @@ pub fn build(migrations: &[(String, String)]) -> Result<Schema, String> {
 }
 
 const KEYWORDS: &[&str] = &[
-    "select", "from", "where", "and", "or", "not", "in", "is", "null", "like", "between", "order", "by", "asc", "desc",
-    "limit", "offset", "group", "having", "as", "on", "join", "left", "right", "inner", "outer", "cross", "full",
-    "insert", "into", "values", "update", "set", "delete", "distinct", "true", "false", "exists", "case", "when",
-    "then", "else", "end", "union", "all", "returning", "default", "escape", "collate", "nocase", "using", "natural",
-    "ilike", "glob", "nulls", "first", "last", "any", "some", "with", "recursive", "conflict", "do", "nothing",
-    "replace", "ignore", "abort", "fail", "rollback", "except", "intersect", "cast", "integer", "text", "real",
+    "select",
+    "from",
+    "where",
+    "and",
+    "or",
+    "not",
+    "in",
+    "is",
+    "null",
+    "like",
+    "between",
+    "order",
+    "by",
+    "asc",
+    "desc",
+    "limit",
+    "offset",
+    "group",
+    "having",
+    "as",
+    "on",
+    "join",
+    "left",
+    "right",
+    "inner",
+    "outer",
+    "cross",
+    "full",
+    "insert",
+    "into",
+    "values",
+    "update",
+    "set",
+    "delete",
+    "distinct",
+    "true",
+    "false",
+    "exists",
+    "case",
+    "when",
+    "then",
+    "else",
+    "end",
+    "union",
+    "all",
+    "returning",
+    "default",
+    "escape",
+    "collate",
+    "nocase",
+    "using",
+    "natural",
+    "ilike",
+    "glob",
+    "nulls",
+    "first",
+    "last",
+    "any",
+    "some",
+    "with",
+    "recursive",
+    "conflict",
+    "do",
+    "nothing",
+    "replace",
+    "ignore",
+    "abort",
+    "fail",
+    "rollback",
+    "except",
+    "intersect",
+    "cast",
+    "integer",
+    "text",
+    "real",
 ];
 
 /// The tables and columns `sql` names that `schema` has not, each as a
 /// message.
+#[allow(clippy::while_let_loop, clippy::needless_range_loop)]
 pub fn check_query(sql: &str, schema: &Schema) -> Vec<String> {
     let mut problems = Vec::new();
     for st in statements(tokens(sql)) {
@@ -241,11 +311,11 @@ pub fn check_query(sql: &str, schema: &Schema) -> Vec<String> {
             let names_table = matches!(w, "from" | "join" | "into" | "update")
                 && !(w == "from" && word(st.get(i.wrapping_sub(1))) == Some("distinct"));
             if !names_table {
-                if w == "as" {
-                    if let Some(a) = word(st.get(i + 1)) {
-                        names.push(a.to_string());
-                        skip[i + 1] = true;
-                    }
+                if w == "as"
+                    && let Some(a) = word(st.get(i + 1))
+                {
+                    names.push(a.to_string());
+                    skip[i + 1] = true;
                 }
                 continue;
             }
@@ -264,12 +334,12 @@ pub fn check_query(sql: &str, schema: &Schema) -> Vec<String> {
                         if word(st.get(k)) == Some("as") {
                             k += 1;
                         }
-                        if let Some(a) = word(st.get(k)).filter(|a| !KEYWORDS.contains(a)) {
-                            if st.get(k + 1) != Some(&Tok::Punct('(')) {
-                                tables.push((a.to_string(), table));
-                                skip[k] = true;
-                                j = k;
-                            }
+                        if let Some(a) = word(st.get(k)).filter(|a| !KEYWORDS.contains(a))
+                            && st.get(k + 1) != Some(&Tok::Punct('('))
+                        {
+                            tables.push((a.to_string(), table));
+                            skip[k] = true;
+                            j = k;
                         }
                     }
                     None => {
@@ -301,12 +371,11 @@ pub fn check_query(sql: &str, schema: &Schema) -> Vec<String> {
             }
             // `t.column`.
             if st.get(i + 1) == Some(&Tok::Punct('.')) {
-                if let Some(c) = word(st.get(i + 2)) {
-                    if let Some((_, t)) = tables.iter().find(|(n, _)| n == w) {
-                        if !t.columns.iter().any(|x| x == c) {
-                            problems.push(missing(c, t));
-                        }
-                    }
+                if let Some(c) = word(st.get(i + 2))
+                    && let Some((_, t)) = tables.iter().find(|(n, _)| n == w)
+                    && !t.columns.iter().any(|x| x == c)
+                {
+                    problems.push(missing(c, t));
                 }
                 continue;
             }
@@ -325,6 +394,11 @@ pub fn check_query(sql: &str, schema: &Schema) -> Vec<String> {
 fn missing(c: &str, t: &Table) -> String {
     match crate::check::closest(c, t.columns.iter().map(String::as_str)) {
         Some(n) => format!("the table `{}` has no column `{c}`; did you mean `{n}`?", t.name),
-        None => format!("the table `{}` has no column `{c}` (its columns, from {}: {})", t.name, t.from, t.columns.join(", ")),
+        None => format!(
+            "the table `{}` has no column `{c}` (its columns, from {}: {})",
+            t.name,
+            t.from,
+            t.columns.join(", ")
+        ),
     }
 }

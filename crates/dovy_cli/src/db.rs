@@ -79,8 +79,7 @@ fn new(root: &Path, name: &str) -> Result<(), String> {
         .unwrap_or(0)
         + 1;
     let file = dir.join(format!("{next:04}_{clean}.sql"));
-    std::fs::write(&file, format!("-- {name}\n"))
-        .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    std::fs::write(&file, format!("-- {name}\n")).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
     println!("created migrations/{}", file.file_name().unwrap().to_string_lossy());
     Ok(())
 }

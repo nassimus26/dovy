@@ -76,7 +76,9 @@ fn wrap(cx: &mut Cx, id: AdtId, name: &str, f: crate::FuncId) -> Result<(), Stri
     let propagation = arg("propagation").unwrap_or_else(|| "Propagation.Required".into());
     let read_only = arg("readOnly").unwrap_or_else(|| "false".into());
     if propagation.ends_with("RequiresNew") {
-        return Err("`RequiresNew` needs a connection of its own, which this driver does not have yet; use `Nested`".into());
+        return Err(
+            "`RequiresNew` needs a connection of its own, which this driver does not have yet; use `Nested`".into()
+        );
     }
     let ret = cx.hir.show(func.ret);
     let params: Vec<String> = func.params.iter().map(|p| format!("{}: {}", p.name, cx.hir.show(p.ty))).collect();

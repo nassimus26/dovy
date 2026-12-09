@@ -124,16 +124,25 @@ fn db_commands_manage_migrations_and_show_queries() {
     let new = dovy(root, &["db", "new", "Add due date"]);
     assert!(new.status.success(), "{}", stderr(&new));
     assert_eq!(stdout(&new), "created migrations/0003_add_due_date.sql\n");
-    std::fs::write(root.join("migrations/0003_add_due_date.sql"), "alter table todos add column due integer;\n").unwrap();
+    std::fs::write(root.join("migrations/0003_add_due_date.sql"), "alter table todos add column due integer;\n")
+        .unwrap();
     let status = stdout(&dovy(root, &["db", "status"]));
-    assert!(status.contains(" applied  migrations/0002_add_done.sql\n pending  migrations/0003_add_due_date.sql\n"), "{status}");
+    assert!(
+        status.contains(" applied  migrations/0002_add_done.sql\n pending  migrations/0003_add_due_date.sql\n"),
+        "{status}"
+    );
     assert!(status.ends_with("table todos (id, title, done, due)\n"), "{status}");
 
     // An applied migration that changed is refused.
-    std::fs::write(root.join("migrations/0001_create_todos.sql"), "create table todos (id integer primary key);\n").unwrap();
+    std::fs::write(root.join("migrations/0001_create_todos.sql"), "create table todos (id integer primary key);\n")
+        .unwrap();
     let migrate = dovy(root, &["db", "migrate"]);
     assert!(!migrate.status.success());
-    assert!(stderr(&migrate).contains("migrations/0001_create_todos.sql changed after it was applied"), "{}", stderr(&migrate));
+    assert!(
+        stderr(&migrate).contains("migrations/0001_create_todos.sql changed after it was applied"),
+        "{}",
+        stderr(&migrate)
+    );
     std::fs::write(root.join("migrations/0001_create_todos.sql"), PROJECT[1].1).unwrap();
 
     let queries = dovy(root, &["db", "queries"]);

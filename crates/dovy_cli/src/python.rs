@@ -36,10 +36,7 @@ pub fn link_flags() -> Result<Vec<String>, String> {
         )
     })?;
     if !out.status.success() {
-        return Err(format!(
-            "`{tool} --ldflags --embed` failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+        return Err(format!("`{tool} --ldflags --embed` failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
     let text = String::from_utf8_lossy(&out.stdout);
     let mut flags = Vec::new();
