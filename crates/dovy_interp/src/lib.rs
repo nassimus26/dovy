@@ -1475,8 +1475,8 @@ impl<'p> Machine<'p> {
                 self.monitor_exit(arg(0)?)?;
                 None
             }
-            R::MonitorWait => {
-                self.monitor_wait(arg(0)?)?;
+            R::MonitorWait | R::MonitorRewait => {
+                self.monitor_wait(arg(0)?, matches!(r, R::MonitorRewait))?;
                 None
             }
             R::MonitorEnterPair => {

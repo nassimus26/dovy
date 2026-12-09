@@ -505,7 +505,7 @@ impl Machine<'_> {
         Ok(())
     }
 
-    pub(crate) fn monitor_wait(&mut self, obj: u64) -> Result<(), Raise> {
+    pub(crate) fn monitor_wait(&mut self, obj: u64, again: bool) -> Result<(), Raise> {
         self.fail_if_cancelled()?;
         let me = self.sched.cur;
         let m = self.sched.monitors.entry(obj).or_default();
@@ -513,6 +513,13 @@ impl Machine<'_> {
             return fault(format!("`waitUntil` on {obj:#x} without its lock"));
         }
         self.sched.fibers[me].depth = m.depth;
+        // The fibers already waiting check their conditions again, as
+        // when a method returns: this one may have changed the object,
+        // unless it only checked its condition again.
+        if !again {
+            let waiting = std::mem::take(&mut m.waiting);
+            m.queue.extend(waiting);
+        }
         m.waiting.push(me);
         self.sched.fibers[me].parked = Some(Park::Condition(obj));
         self.hand_over(obj);

@@ -960,6 +960,9 @@ pub enum RuntimeFn {
     MonitorEnter,
     MonitorExit,
     MonitorWait,
+    /// `waitUntil` parking again after its condition was checked once
+    /// more: the object has not changed, so no other waiter is woken.
+    MonitorRewait,
     /// `(a, b)`: take the locks of two instances in the order of their
     /// addresses, or give them back in reverse (`locked(a, b)`, 11.6).
     MonitorEnterPair,
@@ -1110,6 +1113,7 @@ impl RuntimeFn {
             RuntimeFn::MonitorEnter => "dovy_rt_monitor_enter",
             RuntimeFn::MonitorExit => "dovy_rt_monitor_exit",
             RuntimeFn::MonitorWait => "dovy_rt_monitor_wait",
+            RuntimeFn::MonitorRewait => "dovy_rt_monitor_rewait",
             RuntimeFn::MonitorEnterPair => "dovy_rt_monitor_enter_pair",
             RuntimeFn::MonitorExitPair => "dovy_rt_monitor_exit_pair",
             RuntimeFn::Rethrow => "dovy_rt_rethrow",
@@ -1190,7 +1194,9 @@ impl RuntimeFn {
             RuntimeFn::FiberStart => (&[Ptr, Ptr], Some(Ptr)),
             RuntimeFn::FiberWait | RuntimeFn::FiberJoin => (&[Ptr], None),
             RuntimeFn::Sleep => (&[I64], None),
-            RuntimeFn::MonitorEnter | RuntimeFn::MonitorExit | RuntimeFn::MonitorWait => (&[Ptr], None),
+            RuntimeFn::MonitorEnter | RuntimeFn::MonitorExit | RuntimeFn::MonitorWait | RuntimeFn::MonitorRewait => {
+                (&[Ptr], None)
+            }
             RuntimeFn::MonitorEnterPair | RuntimeFn::MonitorExitPair => (&[Ptr, Ptr], None),
             RuntimeFn::Rethrow | RuntimeFn::TaskDropFailure | RuntimeFn::CloseFailed => (&[Ptr], None),
             RuntimeFn::Suppress => (&[Ptr, Ptr], None),
@@ -1228,6 +1234,7 @@ impl RuntimeFn {
                 | RuntimeFn::Sleep
                 | RuntimeFn::FiberWait
                 | RuntimeFn::MonitorWait
+                | RuntimeFn::MonitorRewait
                 | RuntimeFn::CheckCancelled
         )
     }

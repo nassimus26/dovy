@@ -308,7 +308,7 @@ shared class BoundedQueue<T: Share>(capacity: Int) {
 }
 ```
 
-Inside a `shared class`, `waitUntil { condition }` releases the object's lock, parks, and resumes with the lock held once the condition is true. The runtime re-checks waiting conditions whenever another method of the object returns, so there is no `notify` to forget. `Condition` with explicit `wait`, `signal` and `signalAll` is available for use with a `Lock`.
+Inside a `shared class`, `waitUntil { condition }` releases the object's lock, parks, and resumes with the lock held once the condition is true. The runtime re-checks waiting conditions whenever another method of the object returns, and when a method that may have changed the object starts to wait, as an unbuffered `send` does once its item is in place, so there is no `notify` to forget. A wait that follows a condition only checked again wakes no one, so two waiters cannot wake each other forever. `Condition` with explicit `wait`, `signal` and `signalAll` is available for use with a `Lock`.
 
 ### Concurrent collections
 

@@ -47,4 +47,12 @@ fun main() {
     sleep(5ms)
     print(rendezvous.receive() ?? "none")
     print(await pinger)
+
+    // The receiver parks first; the unbuffered send wakes it, then waits
+    // for it to take the item.
+    let gate = Channel<Int>()
+    let taker = async { gate.receive() }
+    sleep(5ms)
+    gate.send(7)
+    print("taken ${(await taker) ?? 0}")
 }
