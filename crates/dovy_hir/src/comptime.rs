@@ -1453,7 +1453,7 @@ fn time_literals(cx: &crate::collect::Cx) -> LiteralSites {
     let hir = &cx.hir;
     let mut out = Vec::new();
     let Some(time) = cx.pkgs.names.iter().position(|n| n == "std.time") else { return out };
-    let in_time = |f: &crate::FuncDef| cx.pkgs.file_pkg.get(f.span.file as usize) == Some(&time);
+    let in_time = |f: &crate::FuncDef| cx.pkgs.file_pkg.get(f.span.file) == Some(&time);
     let find = |name: &str| {
         (0..hir.funcs.len())
             .map(|i| FuncId(i as u32))
@@ -1468,11 +1468,10 @@ fn time_literals(cx: &crate::collect::Cx) -> LiteralSites {
         .enumerate()
         .find(|(i, a)| a.name == "TimeZone" && cx.adt_pkg.get(*i) == Some(&time))
         .map(|(_, a)| a.ctor);
-    let std_file = |f: &crate::FuncDef| {
-        cx.pkgs.file_pkg.get(f.span.file as usize).is_some_and(|p| cx.pkgs.names[*p].starts_with("std."))
-    };
+    let std_file =
+        |f: &crate::FuncDef| cx.pkgs.file_pkg.get(f.span.file).is_some_and(|p| cx.pkgs.names[*p].starts_with("std."));
     for def in &hir.funcs {
-        if def.span.file as usize == hir.prelude_file || std_file(def) {
+        if def.span.file == hir.prelude_file || std_file(def) {
             continue;
         }
         let Some(body) = &def.body else { continue };
