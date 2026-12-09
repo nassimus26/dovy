@@ -1,0 +1,338 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// HTTP messages (chapter 17.5): headers, requests and responses, and URLs.
+// The protocol is written in Dovy over the `net` package's sockets.
+
+import net.{NetError}
+
+// What went wrong: a malformed message or URL, a limit passed, or the
+// connection's failure.
+pub enum HttpErrorKind { Malformed, TooLarge, Unsupported, Network, TimedOut }
+
+pub value HttpError(pub kind: HttpErrorKind, pub detail: String, pub network: NetError? = null) : Error {
+    pub get message: String = match kind {
+        HttpErrorKind.Malformed -> "malformed HTTP: $detail"
+        HttpErrorKind.TooLarge -> "too large: $detail"
+        HttpErrorKind.Unsupported -> "not supported: $detail"
+        HttpErrorKind.Network -> detail
+        HttpErrorKind.TimedOut -> "timed out: $detail"
+    }
+
+    override get cause: any Error? {
+        let n = network
+        return if n == null { null } else { n }
+    }
+}
+
+internal fun netFailure(e: NetError): HttpError = HttpError(HttpErrorKind.Network, e.message, e)
+
+// One header line.
+pub value Header(pub name: String, pub value: String)
+
+// A message's headers, in order; names compare without regard to case.
+pub value Headers(pub entries: List<Header> = []) {
+    // The first value of `name`, or null.
+    pub fun get(name: String): String? {
+        for h in entries {
+            if sameName(h.name, name) {
+                return h.value
+            }
+        }
+        return null
+    }
+
+    // Every value of `name`, in order.
+    pub fun all(name: String): List<String> {
+        var out: List<String> = []
+        for h in entries {
+            if sameName(h.name, name) {
+                out.add(h.value)
+            }
+        }
+        return out
+    }
+
+    pub fun contains(name: String): Bool = get(name) != null
+
+    // These headers and one more.
+    pub fun with(name: String, value: String): Headers {
+        var out = entries
+        out.add(Header(name, value))
+        return Headers(out)
+    }
+
+    // These headers with `name` set to `value` alone.
+    pub fun set(name: String, value: String): Headers {
+        var out: List<Header> = []
+        for h in entries {
+            if not sameName(h.name, name) {
+                out.add(h)
+            }
+        }
+        out.add(Header(name, value))
+        return Headers(out)
+    }
+
+    // These headers without `name`.
+    pub fun without(name: String): Headers {
+        var out: List<Header> = []
+        for h in entries {
+            if not sameName(h.name, name) {
+                out.add(h)
+            }
+        }
+        return Headers(out)
+    }
+
+    pub get count: Int = entries.count
+}
+
+// ASCII case-insensitive equality, as header names and schemes compare.
+internal fun sameName(a: String, b: String): Bool {
+    if a.byteCount != b.byteCount {
+        return false
+    }
+    var i = 0
+    while i < a.byteCount {
+        if lowerByte(a.__byte(i)) != lowerByte(b.__byte(i)) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+internal fun lowerByte(b: Int): Int = if b >= 0x41 and b <= 0x5A { b + 32 } else { b }
+
+// A request: its method, path and query, headers and body; `params` holds
+// the parts of the path a route named, such as `id` in `/todos/{id}`.
+pub value Request(
+    pub method: String,
+    pub path: String,
+    pub query: String = "",
+    pub headers: Headers = Headers(),
+    pub body: Bytes = Bytes.empty(),
+    pub params: Map<String, String> = Map(),
+    pub version: String = "HTTP/1.1"
+) {
+    // A header's first value, or null.
+    pub fun header(name: String): String? = headers.get(name)
+
+    // A part of the path the route named, or null.
+    pub fun param(name: String): String? = params.get(name)
+
+    // A query parameter's first value, decoded, or null.
+    pub fun queryParam(name: String): String? {
+        for pair in query.split("&") {
+            let eq = pair.__find("=", 0)
+            let key = if eq < 0 { pair } else { pair.__slice(0, eq) }
+            if percentDecode(key) == name {
+                return if eq < 0 { "" } else { percentDecode(pair.__slice(eq + 1, pair.byteCount)) }
+            }
+        }
+        return null
+    }
+
+    // The body as UTF-8 text.
+    pub fun bodyText(): Result<String, HttpError> {
+        let t = body.decodeUtf8()
+        if t == null {
+            return Err(HttpError(HttpErrorKind.Malformed, "the body is not UTF-8"))
+        }
+        return Ok(t)
+    }
+
+    // The same request with `params` set.
+    internal fun withParams(found: Map<String, String>): Request =
+        Request(method, path, query, headers, body, found, version)
+}
+
+// A response: its status, headers and body.
+pub value Response(pub status: Int = 200, pub headers: Headers = Headers(), pub body: Bytes = Bytes.empty()) {
+    pub static fun text(text: String, status: Int = 200): Response =
+        Response(status, Headers().with("Content-Type", "text/plain; charset=utf-8"), text.bytes())
+
+    pub static fun html(html: String, status: Int = 200): Response =
+        Response(status, Headers().with("Content-Type", "text/html; charset=utf-8"), html.bytes())
+
+    // A body already written as JSON text.
+    pub static fun json(json: String, status: Int = 200): Response =
+        Response(status, Headers().with("Content-Type", "application/json"), json.bytes())
+
+    pub static fun bytes(body: Bytes, contentType: String = "application/octet-stream", status: Int = 200): Response =
+        Response(status, Headers().with("Content-Type", contentType), body)
+
+    pub static fun empty(status: Int = 204): Response = Response(status)
+
+    pub static fun notFound(message: String = "not found"): Response = Response.text(message, 404)
+
+    pub static fun badRequest(message: String = "bad request"): Response = Response.text(message, 400)
+
+    pub static fun redirect(location: String, status: Int = 302): Response =
+        Response(status, Headers().with("Location", location))
+
+    // The same response with one more header.
+    pub fun withHeader(name: String, value: String): Response = Response(status, headers.with(name, value), body)
+
+    pub fun header(name: String): String? = headers.get(name)
+
+    // The body as UTF-8 text.
+    pub fun bodyText(): Result<String, HttpError> {
+        let t = body.decodeUtf8()
+        if t == null {
+            return Err(HttpError(HttpErrorKind.Malformed, "the body is not UTF-8"))
+        }
+        return Ok(t)
+    }
+
+    pub get isSuccess: Bool = status >= 200 and status < 300
+}
+
+// The reason phrase of a status code.
+pub fun reason(status: Int): String = match status {
+    100 -> "Continue"
+    101 -> "Switching Protocols"
+    200 -> "OK"
+    201 -> "Created"
+    202 -> "Accepted"
+    204 -> "No Content"
+    206 -> "Partial Content"
+    301 -> "Moved Permanently"
+    302 -> "Found"
+    303 -> "See Other"
+    304 -> "Not Modified"
+    307 -> "Temporary Redirect"
+    308 -> "Permanent Redirect"
+    400 -> "Bad Request"
+    401 -> "Unauthorized"
+    403 -> "Forbidden"
+    404 -> "Not Found"
+    405 -> "Method Not Allowed"
+    408 -> "Request Timeout"
+    409 -> "Conflict"
+    411 -> "Length Required"
+    413 -> "Content Too Large"
+    414 -> "URI Too Long"
+    415 -> "Unsupported Media Type"
+    422 -> "Unprocessable Content"
+    429 -> "Too Many Requests"
+    431 -> "Request Header Fields Too Large"
+    500 -> "Internal Server Error"
+    501 -> "Not Implemented"
+    502 -> "Bad Gateway"
+    503 -> "Service Unavailable"
+    504 -> "Gateway Timeout"
+    505 -> "HTTP Version Not Supported"
+    _ -> "Status $status"
+}
+
+// A URL of the `http` scheme: `http://host:port/path?query`.
+pub value Url(pub scheme: String, pub host: String, pub port: Int, pub path: String = "/", pub query: String = "") {
+    // The URL in `text`, or the reason it is not one.
+    pub static fun parse(text: String): Result<Url, HttpError> {
+        let colon = text.__find("://", 0)
+        if colon <= 0 {
+            return Err(HttpError(HttpErrorKind.Malformed, "no scheme in the URL `$text`"))
+        }
+        let scheme = text.__slice(0, colon).lower()
+        if scheme != "http" and scheme != "https" {
+            return Err(HttpError(HttpErrorKind.Unsupported, "the scheme `$scheme`"))
+        }
+        let rest = text.__slice(colon + 3, text.byteCount)
+        var end = rest.byteCount
+        for stop in ["/", "?", "#"] {
+            let at = rest.__find(stop, 0)
+            if at >= 0 and at < end {
+                end = at
+            }
+        }
+        let authority = rest.__slice(0, end)
+        var tail = rest.__slice(end, rest.byteCount)
+        let hash = tail.__find("#", 0)
+        if hash >= 0 {
+            tail = tail.__slice(0, hash)
+        }
+        let q = tail.__find("?", 0)
+        let path = if q < 0 { tail } else { tail.__slice(0, q) }
+        let query = if q < 0 { "" } else { tail.__slice(q + 1, tail.byteCount) }
+        var host = authority
+        var port = if scheme == "https" { 443 } else { 80 }
+        let at = authority.__find("@", 0)
+        if at >= 0 {
+            host = authority.__slice(at + 1, authority.byteCount)
+        }
+        let close = host.__find("]", 0)
+        let portColon = host.__find(":", if close >= 0 { close } else { 0 })
+        if portColon >= 0 and (close < 0 or portColon > close) {
+            let p = host.__slice(portColon + 1, host.byteCount).toInt()
+            if p == null or p < 0 or p > 65535 {
+                return Err(HttpError(HttpErrorKind.Malformed, "the port in `$text`"))
+            }
+            port = p
+            host = host.__slice(0, portColon)
+        }
+        if host == "" {
+            return Err(HttpError(HttpErrorKind.Malformed, "no host in `$text`"))
+        }
+        return Ok(Url(scheme, host, port, if path == "" { "/" } else { path }, query))
+    }
+
+    // The path and query, as a request line names them.
+    pub get target: String = if query == "" { path } else { "$path?$query" }
+
+    pub fun show(): String {
+        let standard = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
+        let p = if standard { "" } else { ":$port" }
+        return "$scheme://$host$p$target"
+    }
+}
+
+// `%41` as `A` and `+` as a space; a malformed escape is kept as it is.
+pub fun percentDecode(text: String): String {
+    if text.__find("%", 0) < 0 and text.__find("+", 0) < 0 {
+        return text
+    }
+    var out = List<u8>()
+    var i = 0
+    let n = text.byteCount
+    while i < n {
+        let b = text.__byte(i)
+        if b == 0x25 and i + 2 < n + 0 and i + 2 <= n - 1 {
+            let high = hexValue(text.__byte(i + 1))
+            let low = hexValue(text.__byte(i + 2))
+            if high >= 0 and low >= 0 {
+                out.add(u8(high * 16 + low))
+                i += 3
+                continue
+            }
+        }
+        out.add(u8(if b == 0x2B { 0x20 } else { b }))
+        i += 1
+    }
+    return out.decodeUtf8() ?? text
+}
+
+// Every byte but the unreserved ones of RFC 3986 as `%XX`.
+pub fun percentEncode(text: String): String {
+    let digits = "0123456789ABCDEF"
+    var out = List<u8>()
+    var i = 0
+    while i < text.byteCount {
+        let b = text.__byte(i)
+        let plain = (b >= 0x41 and b <= 0x5A) or (b >= 0x61 and b <= 0x7A) or (b >= 0x30 and b <= 0x39) or
+            b == 0x2D or b == 0x2E or b == 0x5F or b == 0x7E
+        if plain {
+            out.add(u8(b))
+        } else {
+            out.add(u8(0x25))
+            out.add(u8(digits.__byte(b >> 4)))
+            out.add(u8(digits.__byte(b & 15)))
+        }
+        i += 1
+    }
+    return __string(out)
+}
+
+internal fun hexValue(c: Int): Int =
+    if c >= 0x30 and c <= 0x39 { c - 0x30 } else if c >= 0x61 and c <= 0x66 { c - 0x57 } else if c >= 0x41 and c <= 0x46 { c - 0x37 } else { -1 }

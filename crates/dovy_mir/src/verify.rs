@@ -2680,6 +2680,7 @@ mod tests {
                 || src.contains("\nimport sync")
                 || src.contains("\nimport memory")
                 || src.contains("\nimport net")
+                || src.contains("\nimport http")
             {
                 continue;
             }

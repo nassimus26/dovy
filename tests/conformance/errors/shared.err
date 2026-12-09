@@ -24,11 +24,32 @@ error: `waitUntil` waits inside a method of a `shared class`, whose methods wake
    |     ^^^^^^^^^^^^^^^^^^
    |
 help: use a `Channel`, or move this into a method of a `shared class`
-error: an `async` block can use only what is safe to share between fibers, and `p` is a `Plain`
-  --> shared.dovy:19:13
+error: expected `shared () -> Int`, found `() -> Int`
+  --> shared.dovy:19:45
    |
-19 |     let t = async { p.n }
+19 | fun plain(f: () -> Int): shared () -> Int = f
+   |                                             ^
+   |
+help: a function value is `shared` when it is written as a lambda where a `shared` function is expected
+error: an `async` block can use only what is safe to share between fibers, and `p` is a `Plain`
+  --> shared.dovy:23:13
+   |
+23 |     let t = async { p.n }
    |             ^^^^^^^^^^^^^
    |
 help: make the class a `shared class`, or give the task a value with what it needs
-error: could not compile `shared`: 5 errors
+error: a `shared` function can capture only what is safe to share between fibers, and `p` is a `Plain`
+  --> shared.dovy:25:10
+   |
+25 |     keep { p.n }
+   |          ^^^^^^^
+   |
+help: make the class a `shared class`, or pass what it needs as a parameter
+error: a `shared` function cannot capture the `var` `count`
+  --> shared.dovy:26:10
+   |
+26 |     keep { count }
+   |          ^^^^^^^^^
+   |
+help: copy it to a `let`, or keep it in a `shared class`
+error: could not compile `shared`: 8 errors
