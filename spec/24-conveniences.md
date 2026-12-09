@@ -620,6 +620,8 @@ events.publish(OrderPlaced(order.id, order.total))
 - `publish` runs each handler on its own fiber in the current scope and returns at once. `publishAndWait` returns when every handler has finished, with the first error if any failed.
 - Events stay inside the process. Messaging between services uses a broker client from the standard library or a package.
 
+**Status:** the `events` package has `Topic<T>` with `subscribe`, `publish` and `publishAndWait`, each handler on its own fiber (`run/events.dovy`). `@On` waits for compile-time registries (13.6), and `publish` waits for its handlers until `TaskScope.spawn` exists.
+
 ## 24.10 Testing these features
 
 - `TestClient(wire<TodoApi>(with = [...]))` sends requests to controllers in process, with no network, and returns typed responses ([chapter 19](19-testing.md)).
