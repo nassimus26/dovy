@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+package dev.dovy.intellij
+
+import com.intellij.execution.configurations.GeneralCommandLine
+import com.intellij.ide.plugins.PluginManagerCore
+import com.intellij.openapi.extensions.PluginId
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.platform.lsp.api.LspClient
+import com.intellij.platform.lsp.api.LspIntegrationProvider
+import com.intellij.platform.lsp.api.ProjectWideLspClientDescriptor
+import com.intellij.platform.lsp.api.lsWidget.LspClientWidgetItem
+import org.jetbrains.plugins.textmate.api.TextMateBundleProvider
+
+/** Starts `dovy lsp` for a project when a `.dovy` file opens. */
+class DovyLspServerSupportProvider : LspIntegrationProvider {
+    override fun fileOpened(project: Project, file: VirtualFile, clientStarter: LspIntegrationProvider.LspClientStarter) {
+        if (file.isDovy() && DovySettings.getInstance().languageServer) {
+            clientStarter.ensureClientStarted(DovyLspServerDescriptor(project))
+        }
+    }
+
+    override fun createWidgetItem(lspClient: LspClient, currentFile: VirtualFile?): LspClientWidgetItem =
+        LspClientWidgetItem(lspClient, currentFile, DovyIcons.FILE, DovySettingsConfigurable::class.java)
+}
+
+class DovyLspServerDescriptor(project: Project) : ProjectWideLspClientDescriptor(project, "Dovy") {
+    override fun isSupportedFile(file: VirtualFile): Boolean = file.isDovy()
+
+    override fun createCommandLine(): GeneralCommandLine =
+        GeneralCommandLine(DovySettings.dovyExecutable(), "lsp")
+            .withParentEnvironmentType(GeneralCommandLine.ParentEnvironmentType.CONSOLE)
+            .withCharset(Charsets.UTF_8)
+            .apply { project.basePath?.let { withWorkingDirectory(java.nio.file.Path.of(it)) } }
+
+    override fun getLanguageId(file: VirtualFile): String = "dovy"
+}
+
+/**
+ * The TextMate bundle built from editors/grammar, shipped in the plugin's
+ * directory. The Dovy file type's highlighter is TextMate's, which finds
+ * this bundle by the file's extension.
+ */
+class DovyTextMateBundleProvider : TextMateBundleProvider {
+    override fun getBundles(): List<TextMateBundleProvider.PluginBundle> {
+        val plugin = PluginManagerCore.getPlugin(PluginId.getId("dev.dovy")) ?: return emptyList()
+        val bundle = plugin.pluginPath.resolve("textmate").resolve("dovy")
+        return if (java.nio.file.Files.isDirectory(bundle)) {
+            listOf(TextMateBundleProvider.PluginBundle("Dovy", bundle))
+        } else {
+            emptyList()
+        }
+    }
+}

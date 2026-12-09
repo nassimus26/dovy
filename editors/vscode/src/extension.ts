@@ -1,0 +1,257 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The Dovy extension for VS Code (chapter 18.5). It holds no compiler:
+// the language server is `dovy lsp`, the debugger `dovy dap`, and the
+// tasks call `dovy build`, `dovy run` and `dovy test`.
+
+import * as path from "node:path";
+import * as vscode from "vscode";
+import {
+  LanguageClient,
+  LanguageClientOptions,
+  ServerOptions,
+  TransportKind,
+} from "vscode-languageclient/node";
+
+let client: LanguageClient | undefined;
+let output: vscode.LogOutputChannel;
+
+export async function activate(context: vscode.ExtensionContext): Promise<void> {
+  output = vscode.window.createOutputChannel("Dovy", { log: true });
+  context.subscriptions.push(output);
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand("dovy.restartServer", async () => {
+      await stopServer();
+      await startServer(context);
+    }),
+    vscode.commands.registerCommand("dovy.runFile", (uri?: vscode.Uri) => runFile(uri)),
+    vscode.commands.registerCommand("dovy.debugFile", (uri?: vscode.Uri) => debugFile(uri)),
+    vscode.debug.registerDebugAdapterDescriptorFactory("dovy", new DovyDebugAdapterFactory()),
+    vscode.debug.registerDebugConfigurationProvider("dovy", new DovyDebugConfigurationProvider()),
+    vscode.tasks.registerTaskProvider("dovy", new DovyTaskProvider()),
+    vscode.workspace.onDidChangeConfiguration(async (e) => {
+      if (e.affectsConfiguration("dovy.path") || e.affectsConfiguration("dovy.server")) {
+        await stopServer();
+        await startServer(context);
+      }
+    }),
+  );
+
+  await startServer(context);
+}
+
+export async function deactivate(): Promise<void> {
+  await stopServer();
+}
+
+/** The `dovy` binary: the `dovy.path` setting, else `dovy` on the PATH. */
+export function dovyPath(): string {
+  const configured = vscode.workspace.getConfiguration("dovy").get<string>("path", "").trim();
+  if (configured.length === 0) {
+    return "dovy";
+  }
+  if (configured.startsWith("~/") || configured === "~") {
+    return path.join(process.env.HOME ?? process.env.USERPROFILE ?? "", configured.slice(1));
+  }
+  return configured;
+}
+
+function extraEnv(): Record<string, string> {
+  return vscode.workspace.getConfiguration("dovy").get<Record<string, string>>("server.extraEnv", {});
+}
+
+async function startServer(context: vscode.ExtensionContext): Promise<void> {
+  if (!vscode.workspace.getConfiguration("dovy").get<boolean>("server.enable", true)) {
+    return;
+  }
+  const command = dovyPath();
+  const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  const serverOptions: ServerOptions = {
+    command,
+    args: ["lsp"],
+    transport: TransportKind.stdio,
+    options: { cwd, env: { ...process.env, ...extraEnv() } },
+  };
+  const clientOptions: LanguageClientOptions = {
+    documentSelector: [
+      { scheme: "file", language: "dovy" },
+      { scheme: "untitled", language: "dovy" },
+    ],
+    synchronize: {
+      fileEvents: [
+        vscode.workspace.createFileSystemWatcher("**/*.dovy"),
+        vscode.workspace.createFileSystemWatcher("**/dovy.toml"),
+      ],
+    },
+    outputChannel: output,
+  };
+  client = new LanguageClient("dovy", "Dovy Language Server", serverOptions, clientOptions);
+  try {
+    await client.start();
+  } catch (e) {
+    client = undefined;
+    const choice = await vscode.window.showErrorMessage(
+      `Could not start the Dovy language server with \`${command} lsp\`: ${e}. Set \`dovy.path\` to the dovy binary.`,
+      "Open Settings",
+    );
+    if (choice === "Open Settings") {
+      await vscode.commands.executeCommand("workbench.action.openSettings", "dovy.path");
+    }
+  }
+}
+
+async function stopServer(): Promise<void> {
+  const c = client;
+  client = undefined;
+  if (c !== undefined) {
+    try {
+      await c.stop();
+    } catch {
+      // The server may already be gone.
+    }
+  }
+}
+
+function currentDovyFile(uri?: vscode.Uri): vscode.Uri | undefined {
+  const target = uri ?? vscode.window.activeTextEditor?.document.uri;
+  if (target === undefined || !target.fsPath.endsWith(".dovy")) {
+    void vscode.window.showWarningMessage("Open a .dovy file first.");
+    return undefined;
+  }
+  return target;
+}
+
+async function runFile(uri?: vscode.Uri): Promise<void> {
+  const file = currentDovyFile(uri);
+  if (file === undefined) {
+    return;
+  }
+  await vscode.workspace.save(file);
+  const folder = vscode.workspace.getWorkspaceFolder(file);
+  const task = makeTask(
+    { type: "dovy", command: "run", args: [file.fsPath], cwd: path.dirname(file.fsPath) },
+    folder ?? vscode.TaskScope.Workspace,
+  );
+  await vscode.tasks.executeTask(task);
+}
+
+async function debugFile(uri?: vscode.Uri): Promise<void> {
+  const file = currentDovyFile(uri);
+  if (file === undefined) {
+    return;
+  }
+  await vscode.workspace.save(file);
+  await vscode.debug.startDebugging(vscode.workspace.getWorkspaceFolder(file), {
+    type: "dovy",
+    request: "launch",
+    name: `Debug ${path.basename(file.fsPath)}`,
+    program: file.fsPath,
+    cwd: path.dirname(file.fsPath),
+  });
+}
+
+/** `dovy dap` stands in front of lldb-dap and builds the program it launches. */
+class DovyDebugAdapterFactory implements vscode.DebugAdapterDescriptorFactory {
+  createDebugAdapterDescriptor(session: vscode.DebugSession): vscode.ProviderResult<vscode.DebugAdapterDescriptor> {
+    const cwd = session.configuration.cwd ?? session.workspaceFolder?.uri.fsPath;
+    return new vscode.DebugAdapterExecutable(dovyPath(), ["dap"], { cwd, env: extraEnv() });
+  }
+}
+
+class DovyDebugConfigurationProvider implements vscode.DebugConfigurationProvider {
+  provideDebugConfigurations(folder: vscode.WorkspaceFolder | undefined): vscode.DebugConfiguration[] {
+    return [
+      {
+        type: "dovy",
+        request: "launch",
+        name: "Debug Dovy project",
+        program: folder?.uri.fsPath ?? "${workspaceFolder}",
+        cwd: folder?.uri.fsPath ?? "${workspaceFolder}",
+      },
+    ];
+  }
+
+  /** F5 with no launch.json debugs the file in the editor. */
+  resolveDebugConfiguration(
+    folder: vscode.WorkspaceFolder | undefined,
+    config: vscode.DebugConfiguration,
+  ): vscode.ProviderResult<vscode.DebugConfiguration> {
+    if (!config.type && !config.request && !config.name) {
+      const editor = vscode.window.activeTextEditor;
+      if (editor?.document.languageId !== "dovy") {
+        return undefined;
+      }
+      config.type = "dovy";
+      config.request = "launch";
+      config.name = "Debug current Dovy file";
+      config.program = editor.document.uri.fsPath;
+      config.cwd = path.dirname(editor.document.uri.fsPath);
+    }
+    if (config.cwd === undefined) {
+      config.cwd = folder?.uri.fsPath;
+    }
+    return config;
+  }
+}
+
+interface DovyTaskDefinition extends vscode.TaskDefinition {
+  command: string;
+  args?: string[];
+  cwd?: string;
+}
+
+function makeTask(def: DovyTaskDefinition, scope: vscode.WorkspaceFolder | vscode.TaskScope): vscode.Task {
+  const args = [def.command, ...(def.args ?? [])];
+  const cwd = def.cwd ?? (typeof scope === "object" ? scope.uri.fsPath : undefined);
+  const execution = new vscode.ProcessExecution(dovyPath(), args, { cwd, env: extraEnv() });
+  const task = new vscode.Task(def, scope, args.join(" "), "dovy", execution, ["$dovy"]);
+  if (def.command === "build" || def.command === "check") {
+    task.group = vscode.TaskGroup.Build;
+  } else if (def.command === "test") {
+    task.group = vscode.TaskGroup.Test;
+  }
+  task.presentationOptions = { reveal: vscode.TaskRevealKind.Always, clear: true };
+  return task;
+}
+
+/** Build, run, test and check for each workspace folder that holds a `dovy.toml`. */
+class DovyTaskProvider implements vscode.TaskProvider {
+  async provideTasks(): Promise<vscode.Task[]> {
+    const tasks: vscode.Task[] = [];
+    for (const folder of vscode.workspace.workspaceFolders ?? []) {
+      const manifests = await vscode.workspace.findFiles(
+        new vscode.RelativePattern(folder, "**/dovy.toml"),
+        "**/{node_modules,target,vendor,.git}/**",
+        20,
+      );
+      for (const manifest of manifests) {
+        const dir = path.dirname(manifest.fsPath);
+        const rel = path.relative(folder.uri.fsPath, dir);
+        for (const command of ["build", "run", "test", "check"]) {
+          const def: DovyTaskDefinition = { type: "dovy", command, args: [], cwd: dir };
+          const task = makeTask(def, folder);
+          if (rel.length > 0) {
+            task.name = `${command} (${rel})`;
+          } else {
+            task.name = command;
+          }
+          tasks.push(task);
+        }
+      }
+    }
+    return tasks;
+  }
+
+  resolveTask(task: vscode.Task): vscode.Task | undefined {
+    const def = task.definition as DovyTaskDefinition;
+    if (typeof def.command !== "string") {
+      return undefined;
+    }
+    const scope = task.scope ?? vscode.TaskScope.Workspace;
+    const resolved = makeTask(def, scope);
+    resolved.name = task.name;
+    return resolved;
+  }
+}

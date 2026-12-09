@@ -1,0 +1,262 @@
+{
+  "name": "dovy",
+  "displayName": "Dovy",
+  "description": "Dovy language support: highlighting, the dovy language server, debugging through dovy dap, and tasks to build, run and test.",
+  "version": "0.1.0",
+  "publisher": "dovy",
+  "license": "MIT OR Apache-2.0",
+  "icon": "images/icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nassimus26/dovy"
+  },
+  "engines": {
+    "vscode": "^1.91.0"
+  },
+  "categories": ["Programming Languages", "Debuggers", "Linters", "Formatters"],
+  "keywords": ["dovy", "language server", "lsp", "dap"],
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "workspaceContains:**/dovy.toml",
+    "onDebugResolve:dovy",
+    "onDebugDynamicConfigurations:dovy"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "dovy",
+        "aliases": ["Dovy", "dovy"],
+        "extensions": [".dovy"],
+        "firstLine": "^#!.*\\bdovy\\b",
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./images/file-icon.svg",
+          "dark": "./images/file-icon.svg"
+        }
+      },
+      {
+        "id": "toml",
+        "filenames": ["dovy.toml"]
+      }
+    ],
+    "grammars": [
+      {
+        "language": "dovy",
+        "scopeName": "source.dovy",
+        "path": "./syntaxes/dovy.tmLanguage.json"
+      },
+      {
+        "scopeName": "markdown.dovy.codeblock",
+        "path": "./syntaxes/dovy.markdown.json",
+        "injectTo": ["text.html.markdown"],
+        "embeddedLanguages": {
+          "meta.embedded.block.dovy": "dovy"
+        }
+      }
+    ],
+    "configuration": {
+      "title": "Dovy",
+      "properties": {
+        "dovy.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "Path to the `dovy` binary. Empty means `dovy` on the `PATH`."
+        },
+        "dovy.server.enable": {
+          "type": "boolean",
+          "default": true,
+          "description": "Start the Dovy language server (dovy lsp)."
+        },
+        "dovy.server.extraEnv": {
+          "type": "object",
+          "default": {},
+          "additionalProperties": { "type": "string" },
+          "description": "Environment variables for dovy lsp and dovy dap."
+        },
+        "dovy.trace.server": {
+          "type": "string",
+          "enum": ["off", "messages", "verbose"],
+          "default": "off",
+          "description": "Trace the messages between VS Code and the Dovy language server."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "dovy.restartServer",
+        "title": "Restart Language Server",
+        "category": "Dovy"
+      },
+      {
+        "command": "dovy.runFile",
+        "title": "Run Current File",
+        "category": "Dovy",
+        "icon": "$(play)"
+      },
+      {
+        "command": "dovy.debugFile",
+        "title": "Debug Current File",
+        "category": "Dovy",
+        "icon": "$(debug-alt)"
+      }
+    ],
+    "menus": {
+      "editor/title/run": [
+        {
+          "command": "dovy.runFile",
+          "when": "resourceLangId == dovy",
+          "group": "navigation@0"
+        },
+        {
+          "command": "dovy.debugFile",
+          "when": "resourceLangId == dovy",
+          "group": "navigation@1"
+        }
+      ],
+      "commandPalette": [
+        { "command": "dovy.runFile", "when": "editorLangId == dovy" },
+        { "command": "dovy.debugFile", "when": "editorLangId == dovy" }
+      ]
+    },
+    "breakpoints": [
+      { "language": "dovy" }
+    ],
+    "debuggers": [
+      {
+        "type": "dovy",
+        "label": "Dovy",
+        "languages": ["dovy"],
+        "configurationAttributes": {
+          "launch": {
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "A .dovy file, a project directory, or an executable already built. Empty means the project in cwd.",
+                "default": "${file}"
+              },
+              "cwd": {
+                "type": "string",
+                "description": "The working directory.",
+                "default": "${workspaceFolder}"
+              },
+              "args": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Arguments for the program.",
+                "default": []
+              },
+              "env": {
+                "type": "object",
+                "additionalProperties": { "type": "string" },
+                "description": "Environment variables for the program.",
+                "default": {}
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "description": "Stop at the program's entry point.",
+                "default": false
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "dovy",
+            "request": "launch",
+            "name": "Debug Dovy project",
+            "program": "${workspaceFolder}",
+            "cwd": "${workspaceFolder}"
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "Dovy: Debug current file",
+            "description": "Build the current .dovy file and debug it",
+            "body": {
+              "type": "dovy",
+              "request": "launch",
+              "name": "Debug current Dovy file",
+              "program": "^\"\\${file}\"",
+              "cwd": "^\"\\${fileDirname}\""
+            }
+          },
+          {
+            "label": "Dovy: Debug project",
+            "description": "Build the project in the workspace and debug it",
+            "body": {
+              "type": "dovy",
+              "request": "launch",
+              "name": "Debug Dovy project",
+              "program": "^\"\\${workspaceFolder}\"",
+              "cwd": "^\"\\${workspaceFolder}\""
+            }
+          }
+        ]
+      }
+    ],
+    "taskDefinitions": [
+      {
+        "type": "dovy",
+        "required": ["command"],
+        "properties": {
+          "command": {
+            "type": "string",
+            "enum": ["build", "run", "test", "check", "fmt"],
+            "description": "The dovy subcommand."
+          },
+          "args": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "More arguments, such as a path, --release or a test filter."
+          },
+          "cwd": {
+            "type": "string",
+            "description": "Where to run it; the workspace folder by default."
+          }
+        }
+      }
+    ],
+    "problemMatchers": [
+      {
+        "name": "dovy",
+        "owner": "dovy",
+        "source": "dovy",
+        "fileLocation": ["autoDetect", "${cwd}"],
+        "pattern": [
+          {
+            "regexp": "^(error|warning)(?:\\[[^\\]]*\\])?: (.*)$",
+            "severity": 1,
+            "message": 2
+          },
+          {
+            "regexp": "^\\s*--> (.*):(\\d+):(\\d+)$",
+            "file": 1,
+            "line": 2,
+            "column": 3
+          }
+        ]
+      }
+    ]
+  },
+  "scripts": {
+    "sync": "node scripts/sync-grammar.mjs",
+    "compile": "npm run sync && tsc -p . --noEmit && esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --outfile=out/extension.js --sourcemap --minify",
+    "watch": "esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --outfile=out/extension.js --sourcemap --watch",
+    "test": "npm run compile && node scripts/test-grammar.mjs && node ../test/lsp-roundtrip.mjs",
+    "package": "npm run compile && vsce package --no-dependencies -o dovy.vsix",
+    "vscode:prepublish": "npm run compile"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^12.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "~1.91.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.0",
+    "vscode-oniguruma": "^2.0.1",
+    "vscode-textmate": "^9.4.1"
+  }
+}

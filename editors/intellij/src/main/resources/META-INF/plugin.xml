@@ -1,0 +1,53 @@
+<idea-plugin>
+    <id>dev.dovy</id>
+    <name>Dovy</name>
+    <vendor url="https://github.com/nassimus26/dovy">Dovy</vendor>
+    <description><![CDATA[
+    Support for the <a href="https://github.com/nassimus26/dovy">Dovy</a> programming language in Android Studio
+    and IntelliJ IDEA. The plugin holds no compiler: every answer comes from the <code>dovy</code> binary, so the
+    IDE and a build never disagree.
+    <ul>
+      <li>Highlighting of <code>.dovy</code> files from the TextMate grammar shared with the VS Code extension,
+          brace matching and commenting.</li>
+      <li>The language server <code>dovy lsp</code> through the platform's LSP client: errors and lints as you type
+          with quick fixes, completion, hover, navigation, references, rename, formatting, inlay hints and semantic
+          highlighting.</li>
+      <li>Run configurations for <code>dovy run</code>, <code>dovy build</code>, <code>dovy test</code> and
+          <code>dovy check</code>, with gutter icons on <code>main</code> and on each <code>test</code>, and errors
+          linked to their lines.</li>
+      <li>Debugging through <code>dovy dap</code>: line breakpoints with conditions, stepping, threads, variables
+          and evaluation.</li>
+      <li>Settings &gt; Languages &amp; Frameworks &gt; Dovy for the path to <code>dovy</code>.</li>
+    </ul>
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.modules.lsp</depends>
+    <depends>org.jetbrains.plugins.textmate</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <fileType name="Dovy" implementationClass="dev.dovy.intellij.DovyFileType" fieldName="INSTANCE"
+                  language="Dovy" extensions="dovy"/>
+        <lang.parserDefinition language="Dovy" implementationClass="dev.dovy.intellij.DovyParserDefinition"/>
+        <lang.syntaxHighlighterFactory language="Dovy"
+                implementationClass="org.jetbrains.plugins.textmate.language.syntax.highlighting.TextMateSyntaxHighlighterFactory"/>
+        <editorHighlighterProvider filetype="Dovy"
+                implementationClass="org.jetbrains.plugins.textmate.language.syntax.highlighting.TextMateEditorHighlighterProvider"/>
+        <braceMatcher filetype="Dovy" implementationClass="org.jetbrains.plugins.textmate.editor.TextMateBraceMatcher"/>
+        <lang.commenter language="Dovy" implementationClass="dev.dovy.intellij.DovyCommenter"/>
+        <textmate.bundleProvider implementation="dev.dovy.intellij.DovyTextMateBundleProvider"/>
+
+        <platform.lsp.integrationProvider implementation="dev.dovy.intellij.DovyLspServerSupportProvider"/>
+
+        <applicationService serviceImplementation="dev.dovy.intellij.DovySettings"/>
+        <applicationConfigurable parentId="language" instance="dev.dovy.intellij.DovySettingsConfigurable"
+                                 id="dev.dovy.settings" displayName="Dovy"/>
+
+        <configurationType implementation="dev.dovy.intellij.run.DovyConfigurationType"/>
+        <runConfigurationProducer implementation="dev.dovy.intellij.run.DovyRunConfigurationProducer"/>
+        <runLineMarkerContributor language="Dovy" implementationClass="dev.dovy.intellij.run.DovyRunLineMarkerContributor"/>
+
+        <programRunner implementation="dev.dovy.intellij.debug.DovyDebugRunner"/>
+        <xdebugger.breakpointType implementation="dev.dovy.intellij.debug.DovyLineBreakpointType"/>
+    </extensions>
+</idea-plugin>
