@@ -73,7 +73,15 @@ impl Session {
 
 /// What the debugger saw, for a failure on a machine at hand only in CI.
 fn diagnose() -> String {
-    let run = std::env::temp_dir().join("dovy-run");
+    // The adapter builds in a directory of its own process: the newest one.
+    let runs = std::env::temp_dir().join("dovy-run");
+    let run = std::fs::read_dir(&runs)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().join("prog").exists())
+        .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())
+        .map_or(runs, |e| e.path());
     let exe = run.join("prog");
     let obj = run.join(".dovy-build").join("prog.o");
     let mut out = String::new();
