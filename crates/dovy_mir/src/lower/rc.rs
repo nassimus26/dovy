@@ -755,6 +755,9 @@ impl FnLower<'_, '_> {
         self.open_temps();
         let v = f(self);
         if let Some(r) = result {
+            // A branch that is `null`, typed `Null`, has no value of its
+            // own: it stores the null of the result's type.
+            let v = if matches!(v, Val::None) && matches!(ty, Ty::Nullable(_)) { self.null_of(ty) } else { v };
             let v = self.take(v, ty);
             self.store(r, v);
         }

@@ -217,6 +217,9 @@ pub(crate) struct Cx {
     /// `extend Type : Trait { ... }` blocks of declared types, joined to the
     /// type once its own members are known (4.7).
     pub trait_extends: Vec<(usize, SyntaxNode, AdtId)>,
+    /// The members a `@Repository` trait gets from the `Crud` it extends
+    /// (24.6), by file and trait name.
+    pub inherited: crate::web::Inherited,
     /// Operator traits implemented for built-in types in `extend` blocks,
     /// `extend f64 : Mul<V, V>` (4.9): the receiver, the trait, the method,
     /// and the block's type parameters.
@@ -1267,8 +1270,9 @@ pub(crate) struct AdtSyntax {
 /// The first pass, interning types in `tys` (kept across incremental
 /// checks, so that a type keeps its id).
 pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: crate::TyTable) -> Cx {
-    // `@HttpClient` traits get a generated class (chapter 24.5).
-    let augmented = crate::web::with_clients(files);
+    // `@HttpClient` and `@Repository` traits get a generated class
+    // (chapters 24.5 and 24.6).
+    let (augmented, generated_errors, inherited) = crate::web::with_generated(files);
     let files: &[Parse] = augmented.as_deref().unwrap_or(files);
     let mut cx = Cx {
         hir: Hir { tys, ..Hir::default() },
@@ -1308,7 +1312,11 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         trait_extends: Vec::new(),
         primitive_impls: Vec::new(),
         builtin_extends: Vec::new(),
+        inherited,
     };
+    for (file, range, message) in generated_errors {
+        cx.error(file, range, message, None);
+    }
     for (file, parse) in prelude_first(files) {
         for e in parse.errors() {
             cx.error(file, e.range, e.message.clone(), None);
@@ -3120,16 +3128,35 @@ fn trait_members(cx: &mut Cx, id: TraitId, file: usize, node: &SyntaxNode) {
     if let Some(h) = child(node, HEADER) {
         cx.not_yet(file, h.text_range(), "a trait with fields");
     }
-    if let Some(p) = child(node, PARENTS) {
-        cx.not_yet(file, p.text_range(), "a trait that extends other traits");
-    }
+    // A repository's parent gives its members, written out (24.6).
+    let from_parent: Vec<SyntaxNode> = match cx.inherited.get(&(file, tname.clone())) {
+        Some(p) => {
+            // The parent is read here, so the import naming it is used.
+            let names: Vec<String> = child(node, PARENTS)
+                .map(|ps| ps.descendants().filter(|n| n.kind() == NAME_REF).map(|n| n.text().to_string()).collect())
+                .unwrap_or_default();
+            for (i, imp) in cx.pkgs.imports[file].iter().enumerate() {
+                if names.contains(&imp.bind) {
+                    cx.pkgs.used.borrow_mut().insert((file, i));
+                }
+            }
+            p.tree().decls().flat_map(|d| child(&d, BODY)).flat_map(|b| b.children().collect::<Vec<_>>()).collect()
+        }
+        None => {
+            if let Some(p) = child(node, PARENTS) {
+                cx.not_yet(file, p.text_range(), "a trait that extends other traits");
+            }
+            Vec::new()
+        }
+    };
     let t = &cx.hir.traits[id.0 as usize];
     cx.scope = t.generics.clone();
     cx.scope.push(t.self_param);
     where_bounds(cx, file, node);
     let mut members: Vec<TraitMember> = Vec::new();
-    if let Some(body) = child(node, BODY) {
-        for m in body.children() {
+    let own: Vec<SyntaxNode> = child(node, BODY).map(|b| b.children().collect()).unwrap_or_default();
+    {
+        for m in from_parent.into_iter().chain(own) {
             let index = members.len();
             let kind = FuncKind::Trait { trait_: id, index };
             match m.kind() {

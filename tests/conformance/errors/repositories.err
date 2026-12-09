@@ -1,0 +1,66 @@
+error: `findByCdoe`: `Product` has no field `cdoe`; did you mean `code`?
+  --> repositories.dovy:22:9
+   |
+22 |     fun findByCdoe(code: String): Result<Product?>
+   |         ^^^^^^^^^^
+error: `findByCreatedAtAfterAndPriceBetween`: `Between` on `price` needs a parameter, and there are 2 only
+  --> repositories.dovy:23:9
+   |
+23 |     fun findByCreatedAtAfterAndPriceBetween(t: Int, lo: f64): Result<List<Product>>
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+error: `findByName`: the parameter `name` has the type `Int`, and `=` on `name` takes a `String`
+  --> repositories.dovy:24:9
+   |
+24 |     fun findByName(name: Int): Result<List<Product>>
+   |         ^^^^^^^^^^
+error: `countByActiveTrue`: a `count` query returns `Result<Int>`, not `Result<List<Product>>`
+  --> repositories.dovy:25:9
+   |
+25 |     fun countByActiveTrue(): Result<List<Product>>
+   |         ^^^^^^^^^^^^^^^^^
+error: `findByNameIn`: the parameter `names` of `In` has the type `List<String>`, not `String`
+  --> repositories.dovy:26:9
+   |
+26 |     fun findByNameIn(names: String): Result<List<Product>>
+   |         ^^^^^^^^^^^^
+error: `findByCodeTrue`: `True` is for a `Bool` field, and `code` is a `String`
+  --> repositories.dovy:27:9
+   |
+27 |     fun findByCodeTrue(): Result<List<Product>>
+   |         ^^^^^^^^^^^^^^
+error: `findByCode`: the projection `Summary` has a field `label`, which `Product` has not
+  --> repositories.dovy:28:9
+   |
+28 |     fun findByCode(code: String): Result<List<Summary>>
+   |         ^^^^^^^^^^
+error: `archive` is not a query: a method without `@Query` is named for one, as in `findByTitle`; give it `@Query` or rename it
+  --> repositories.dovy:29:9
+   |
+29 |     fun archive(id: Int): Result<Unit>
+   |         ^^^^^^^
+error: `findAllByCode` returns a `Result`, since a query can fail
+  --> repositories.dovy:30:9
+   |
+30 |     fun findAllByCode(code: String): Product
+   |         ^^^^^^^^^^^^^
+error: `byCode`: its query has 2 `?` for 1 parameter(s)
+  --> repositories.dovy:33:9
+   |
+33 |     fun byCode(code: String): Result<List<Product>>
+   |         ^^^^^^
+error: `byCode2`: its query names `:code`, which is not one of its parameters
+  --> repositories.dovy:36:9
+   |
+36 |     fun byCode2(kode: String): Result<List<Product>>
+   |         ^^^^^^^
+error: the repository `Bad`: its row type `NoTable` has no `@Table("name")`
+  --> repositories.dovy:40:7
+   |
+40 | trait Bad : sql.Repository<NoTable, Int> {
+   |       ^^^
+error: the repository `Worse`: its row type `Missing` is not a value or class of this program
+  --> repositories.dovy:44:7
+   |
+44 | trait Worse : Crud<Missing, Int> {
+   |       ^^^^^
+error: could not compile `repositories`: 13 errors

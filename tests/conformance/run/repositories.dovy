@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Repositories (chapter 24.6): a @Repository trait over Crud gets a
+// generated class: the Crud operations with a key the database assigns,
+// @Query methods with positional and named parameters, and queries
+// derived from method names, with projections, limits, orders, IgnoreCase,
+// Containing, In, Between, IsNull, True, counts, exists and deletes.
+
+import sql
+import sql.{Crud, Migration}
+
+enum Priority {
+    Low
+    High
+}
+
+@Table("todos")
+value Todo(@Id(generated = true) pub id: Int, pub title: String, pub done: Bool = false, pub priority: Priority = Priority.Low, pub due: String? = null)
+
+value TodoTitle(pub id: Int, pub title: String)
+
+@Repository
+trait TodoRepo : Crud<Todo, Int> {
+    @Query("select * from todos where done = ? order by id desc limit ?")
+    fun byStatus(done: Bool, limit: Int): Result<List<Todo>>
+
+    @Query("update todos set done = true where id = :id")
+    fun complete(id: Int): Result<Unit>
+
+    fun findByTitle(title: String): Result<Todo?>
+    fun getByTitle(title: String): Result<Todo>
+    fun findByDoneFalseOrderByTitleDesc(): Result<List<Todo>>
+    fun findByTitleContainingIgnoreCase(part: String): Result<List<TodoTitle>>
+    fun findTop2ByPriorityOrderByIdDesc(priority: Priority): Result<List<Todo>>
+    fun findFirstByDoneTrueOrderById(): Result<Todo?>
+    fun findByIdBetweenAndDueIsNull(lo: Int, hi: Int): Result<List<Todo>>
+    fun findByIdIn(ids: List<Int>): Result<List<Todo>>
+    fun countByDone(done: Bool): Result<Int>
+    fun existsByTitleStartingWith(prefix: String): Result<Bool>
+    fun deleteByDoneTrue(): Result<Int>
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table todos (id integer primary key, title text not null, done boolean not null default false, priority text not null, due text)")])?
+    let repo: any TodoRepo = TodoRepoImpl(db)
+    let a = repo.insert(Todo(0, "Buy milk"))?
+    print(a)
+    repo.insertAll([Todo(0, "Write 100% of the spec", priority = Priority.High), Todo(0, "walk", due = "today"), Todo(0, "Call mum", true)])?
+    print(repo.count()?)
+    print(repo.find(2)?)
+    print(repo.find(9)?)
+    print(repo.get(9))
+    print((repo.all()?).map { it.title })
+    repo.update(Todo(3, "Walk the dog", due = "today"))?
+    print(repo.update(Todo(30, "nobody")))
+    print(repo.save(Todo(0, "saved new"))?)
+    repo.complete(1)?
+    print((repo.byStatus(true, 5)?).map { it.id })
+    print(repo.findByTitle("walk")?)
+    print((repo.findByTitle("Walk the dog")?)?.id)
+    print(repo.getByTitle("nope"))
+    print((repo.findByDoneFalseOrderByTitleDesc()?).map { it.title })
+    print(repo.findByTitleContainingIgnoreCase("100%")?)
+    print((repo.findByTitleContainingIgnoreCase("L")?).map { it.id })
+    print((repo.findTop2ByPriorityOrderByIdDesc(Priority.Low)?).map { it.id })
+    print((repo.findFirstByDoneTrueOrderById()?)?.title)
+    print((repo.findByIdBetweenAndDueIsNull(2, 4)?).map { it.id })
+    print((repo.findByIdIn([1, 3, 7])?).map { it.id })
+    print(repo.countByDone(true)?)
+    print(repo.existsByTitleStartingWith("Wal")?)
+    print(repo.existsByTitleStartingWith("wal_")?)
+    print(repo.deleteByDoneTrue()?)
+    print(repo.delete(2)?)
+    print(repo.delete(2)?)
+    print(repo.exists(3)?)
+    print(repo.deleteAll([3, 5])?)
+    print(repo.count()?)
+    return Ok(())
+}

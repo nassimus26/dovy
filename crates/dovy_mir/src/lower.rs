@@ -2580,7 +2580,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         self.own(Val::Mem(t), ty)
     }
 
-    fn null_of(&mut self, ty: Ty) -> Val {
+    pub(super) fn null_of(&mut self, ty: Ty) -> Val {
         if self.l.niche(ty) {
             return Val::Op(self.int(0, MTy::Ptr));
         }

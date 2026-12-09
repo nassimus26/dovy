@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// SQL (chapter 24.6): the database held in memory behind the `sql` driver
+// trait, migrations applied once each and in order, parameters, `where`,
+// `order by`, `limit`, `count(*)`, `like`, `in` with a list, `between`,
+// updates and deletes, constraints, and a transaction rolled back on `Err`.
+
+import sql
+import sql.{SqlValue, Migration}
+
+fun show(r: Result<sql.Rows, sql.DbError>) {
+    match r {
+        Ok(rows) -> {
+            print("${rows.columns.join(",")} (${rows.count})")
+            for row in rows.rows {
+                print(row.map { it.show() }.join(" | "))
+            }
+        }
+        Err(e) -> print("error: ${e.show()}")
+    }
+}
+
+fun main(): Result<Unit, sql.DbError> {
+    let db = sql.memory()
+    let applied = db.apply([
+        Migration("0002_add_due.sql", "alter table todos add column due text; insert into todos (title) values ('later')"),
+        Migration("0001_create.sql", "create table todos (id integer primary key, title text not null, done boolean default false);"),
+    ])?
+    print(applied)
+    print(db.apply([Migration("0001_create.sql", "")])?)
+    db.execute("insert into todos (title, done) values (?, ?), ('it''s', true)", [SqlValue.Text("milk"), SqlValue.Boolean(false)])?
+    show(db.query("select * from todos"))
+    show(db.query("select id, title from todos where done = ? or title like '%LAT%' order by id desc limit 2", [SqlValue.Boolean(true)]))
+    show(db.query("select count(*) from todos where id in (?)", [SqlValue.Many([SqlValue.Integer(1), SqlValue.Integer(3)])]))
+    show(db.query("select title || '!' as t, id * 2 as d from todos where due is null and id between 2 and 3"))
+    let u = db.execute("update todos set done = not done where id <> 1")?
+    print(u.rows)
+    show(db.query("select * from todos"))
+    show(db.query("select id, done from todos order by id desc"))
+    show(db.query("select id, done from todos order by done"))
+    show(db.query("select id, done from todos order by done, id desc"))
+    let d = db.execute("delete from todos where title = 'later'")?
+    print(d.rows)
+    show(db.query("select nothing from todos"))
+    show(db.query("select * from todos where"))
+    print(db.execute("insert into todos (id, title) values (2, 'dup')"))
+    print(db.execute("insert into todos (title) values (null)"))
+    let r: Result<Unit> = db.transaction {
+        db.execute("insert into todos (title) values ('kept?')")?
+        Err(sql.DbError(sql.DbErrorKind.Driver, "abort"))
+    }
+    print(r)
+    show(db.query("select count(*) as n from todos"))
+    return Ok(())
+}

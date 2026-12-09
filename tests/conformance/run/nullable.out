@@ -19,3 +19,5 @@ none = null
 big 14
 4
 1
+Circle(radius=2)
+null
