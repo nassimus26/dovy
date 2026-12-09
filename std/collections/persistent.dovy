@@ -1,0 +1,474 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The persistent collections (chapter 28.3): `PersistentList`,
+// `PersistentMap` and `PersistentSet`, for many versions of a large
+// collection that each change a little. A change copies only the path to
+// what it changes, O(log32 n) nodes, and shares the rest with the
+// version before, so keeping every version costs memory in proportion to
+// the changes, not to the size.
+//
+// Their nodes are immutable objects shared between versions. A change
+// builds new nodes on the path and leaves the old ones to the versions
+// that hold them.
+
+// A tree node of a `PersistentList`: inner nodes have `kids`, leaves have
+// up to 32 `items`.
+shared class VectorNode<T>(internal kids: List<VectorNode<T>>, internal items: List<T>)
+
+// A list as a 32-way tree of its elements with the last up to 32 kept
+// apart, so that adding at the end is O(1) amortized and reading,
+// changing and removing at the end are O(log32 n).
+pub value PersistentList<T>(size: Int = 0, shift: Int = 5, root: VectorNode<T>? = null, tail: List<T> = []) {
+    // A list of the elements of `list`.
+    pub static fun of(list: List<T>): PersistentList<T> {
+        var p = PersistentList<T>()
+        for e in list {
+            p.add(e)
+        }
+        return p
+    }
+
+    pub get count: Int = size
+
+    pub get isEmpty: Bool = size == 0
+
+    pub get first: T? = if size == 0 { null } else { get(0) }
+
+    pub get last: T? = if size == 0 { null } else { get(size - 1) }
+
+    // `list[index]`. Fails when the index is out of range.
+    pub fun get(index: Int): T {
+        require(index >= 0 and index < size, "index $index is out of range for a list of $size")
+        let offset = tailOffset()
+        if index >= offset {
+            return tail[index - offset]
+        }
+        var node = root ?? fail("a persistent list lost its tree")
+        var level = shift
+        while level > 0 {
+            node = node.kids[(index >> level) & 31]
+            level -= 5
+        }
+        return node.items[index & 31]
+    }
+
+    // `list[index] = element`: a new version sharing all but one path.
+    pub mut fun set(index: Int, element: T) {
+        require(index >= 0 and index < size, "index $index is out of range for a list of $size")
+        let offset = tailOffset()
+        if index >= offset {
+            var t = tail
+            tail = []
+            t[index - offset] = element
+            tail = t
+            return
+        }
+        let r = root ?? fail("a persistent list lost its tree")
+        root = setIn(r, shift, index, element)
+    }
+
+    // Adds at the end, in amortized constant time.
+    pub mut fun add(element: T) {
+        if tail.count < 32 {
+            var t = tail
+            tail = []
+            t.add(element)
+            tail = t
+            size += 1
+            return
+        }
+        let leaf = VectorNode<T>([], tail)
+        let r = root
+        if r == null {
+            root = VectorNode([leaf], [])
+            shift = 5
+        } else if (size >> 5) > (1 << shift) {
+            // The tree is full: a new root above it.
+            root = VectorNode([r, pathTo(shift, leaf)], [])
+            shift += 5
+        } else {
+            root = pushLeaf(r, shift, leaf)
+        }
+        tail = [element]
+        size += 1
+    }
+
+    pub mut fun addAll(elements: List<T>) {
+        for e in elements {
+            add(e)
+        }
+    }
+
+    // Removes the last element and returns it, or null when empty.
+    pub mut fun removeLast(): T? {
+        if size == 0 {
+            return null
+        }
+        let removed = get(size - 1)
+        if tail.count > 1 or size == 1 {
+            var t = tail
+            tail = []
+            t.removeLast()
+            tail = t
+            size -= 1
+            if size == 0 {
+                root = null
+                shift = 5
+            }
+            return removed
+        }
+        // The tail empties: the last leaf of the tree becomes the tail.
+        let r = root ?? fail("a persistent list lost its tree")
+        let newTail = leafFor(size - 2)
+        var newRoot = popLeaf(r, shift, size - 2)
+        var newShift = shift
+        let nr = newRoot
+        if nr != null and newShift > 5 and nr.kids.count == 1 {
+            newRoot = nr.kids[0]
+            newShift -= 5
+        }
+        root = newRoot
+        shift = newShift
+        tail = newTail
+        size -= 1
+        return removed
+    }
+
+    pub mut fun clear() {
+        size = 0
+        shift = 5
+        root = null
+        tail = []
+    }
+
+    // The elements in a plain list.
+    pub fun toList(): List<T> {
+        var out: List<T> = []
+        out.reserve(size)
+        for i in 0..<size {
+            out.add(get(i))
+        }
+        return out
+    }
+
+    // `for x in list` goes over the elements in order.
+    pub fun iterator(): PersistentListCursor<T> = PersistentListCursor(self, 0)
+
+    // `[1, 2, 3]`.
+    pub fun show(): String = toList().show()
+
+    fun tailOffset(): Int = if size < 32 { 0 } else { ((size - 1) >> 5) << 5 }
+
+    // The leaf holding the element at `index`, which is in the tree.
+    fun leafFor(index: Int): List<T> {
+        var node = root ?? fail("a persistent list lost its tree")
+        var level = shift
+        while level > 0 {
+            node = node.kids[(index >> level) & 31]
+            level -= 5
+        }
+        return node.items
+    }
+
+    fun setIn(node: VectorNode<T>, level: Int, index: Int, element: T): VectorNode<T> {
+        if level == 0 {
+            var items = node.items
+            items[index & 31] = element
+            return VectorNode([], items)
+        }
+        let at = (index >> level) & 31
+        var kids = node.kids
+        kids[at] = setIn(node.kids[at], level - 5, index, element)
+        return VectorNode(kids, [])
+    }
+
+    // A chain of nodes from `level` down to `leaf`.
+    fun pathTo(level: Int, leaf: VectorNode<T>): VectorNode<T> {
+        if level == 0 {
+            return leaf
+        }
+        return VectorNode([pathTo(level - 5, leaf)], [])
+    }
+
+    // `node` with `leaf` added as the leaf for the elements from
+    // `size - 32`, the old tail.
+    fun pushLeaf(node: VectorNode<T>, level: Int, leaf: VectorNode<T>): VectorNode<T> {
+        let at = ((size - 1) >> level) & 31
+        var kids = node.kids
+        if level == 5 {
+            kids.add(leaf)
+        } else if at < kids.count {
+            kids[at] = pushLeaf(kids[at], level - 5, leaf)
+        } else {
+            kids.add(pathTo(level - 5, leaf))
+        }
+        return VectorNode(kids, [])
+    }
+
+    // `node` without the leaf holding `index`, its last; null when that
+    // leaves it empty.
+    fun popLeaf(node: VectorNode<T>, level: Int, index: Int): VectorNode<T>? {
+        let at = (index >> level) & 31
+        var kids = node.kids
+        if level > 5 {
+            let child = popLeaf(kids[at], level - 5, index)
+            if child == null {
+                kids.removeLast()
+            } else {
+                kids[at] = child
+            }
+        } else {
+            kids.removeLast()
+        }
+        if kids.isEmpty {
+            return null
+        }
+        return VectorNode(kids, [])
+    }
+}
+
+// The elements of a persistent list, in order.
+pub value PersistentListCursor<T>(list: PersistentList<T>, at: Int) {
+    pub mut fun next(): T? {
+        if at >= list.count {
+            return null
+        }
+        at += 1
+        return list[at - 1]
+    }
+}
+
+// A node of a `PersistentMap`: entries kept here, at the positions
+// `dataMap` marks, and children at the positions `nodeMap` marks, five
+// bits of the hash a level. At the bottom, where the hash runs out, a
+// node holds colliding entries in a plain list.
+shared class HashNode<K, V>(
+    internal dataMap: Int,
+    internal nodeMap: Int,
+    internal entries: List<(K, V)>,
+    internal kids: List<HashNode<K, V>>,
+)
+
+// A hash map as a compressed hash array mapped trie: lookups, puts and
+// removals cost O(log32 n) and share all but one path with the version
+// before. Iteration order is unspecified.
+pub value PersistentMap<K: Hash, V>(root: HashNode<K, V> = HashNode(0, 0, [], []), size: Int = 0) {
+    pub static fun of(entries: List<(K, V)>): PersistentMap<K, V> {
+        var m = PersistentMap<K, V>()
+        for (k, v) in entries {
+            m[k] = v
+        }
+        return m
+    }
+
+    pub get count: Int = size
+
+    pub get isEmpty: Bool = size == 0
+
+    // `map[key]`: the value for `key`, or null.
+    pub fun get(key: K): V? {
+        var node = root
+        let h = key.hash()
+        var shift = 0
+        while true {
+            if shift >= 64 {
+                for e in node.entries {
+                    if e.0 == key {
+                        return e.1
+                    }
+                }
+                return null
+            }
+            let bit = 1 << ((h >> shift) & 31)
+            if node.dataMap & bit != 0 {
+                let e = node.entries[below(node.dataMap, bit)]
+                return if e.0 == key { e.1 } else { null }
+            }
+            if node.nodeMap & bit == 0 {
+                return null
+            }
+            node = node.kids[below(node.nodeMap, bit)]
+            shift += 5
+        }
+    }
+
+    pub fun containsKey(key: K): Bool = get(key) != null
+
+    // `map[key] = value`.
+    pub mut fun set(key: K, value: V) {
+        put(key, value)
+    }
+
+    // Puts `value` under `key` and returns the value it replaces, or null.
+    pub mut fun put(key: K, value: V): V? {
+        let old = get(key)
+        root = putIn(root, key, key.hash(), value, 0)
+        if old == null {
+            size += 1
+        }
+        return old
+    }
+
+    // Removes `key` and returns its value, or null.
+    pub mut fun remove(key: K): V? {
+        let old = get(key) ?? return null
+        root = removeIn(root, key, key.hash(), 0)
+        size -= 1
+        return old
+    }
+
+    pub mut fun clear() {
+        root = HashNode(0, 0, [], [])
+        size = 0
+    }
+
+    // The entries, in no particular order.
+    pub get entries: List<(K, V)> {
+        var out: List<(K, V)> = []
+        out.reserve(size)
+        collect(root, &out)
+        return out
+    }
+
+    pub get keys: List<K> = entries.map { it.0 }
+
+    pub get values: List<V> = entries.map { it.1 }
+
+    // `for (k, v) in map` goes over the entries in no particular order.
+    pub fun iterator(): ListCursor<(K, V)> = ListCursor(entries, 0)
+
+    pub fun show(): String {
+        if size == 0 {
+            return "[:]"
+        }
+        let out = StringBuilder()
+        out.append("[")
+        var first = true
+        for (k, v) in entries {
+            if not first {
+                out.append(", ")
+            }
+            first = false
+            out.append("$k: $v")
+        }
+        out.append("]")
+        return out.build()
+    }
+
+    fun collect(node: HashNode<K, V>, out: inout List<(K, V)>) {
+        out.addAll(node.entries)
+        for k in node.kids {
+            collect(k, &out)
+        }
+    }
+
+    fun putIn(node: HashNode<K, V>, key: K, h: Int, value: V, shift: Int): HashNode<K, V> {
+        if shift >= 64 {
+            var entries = node.entries
+            for i in 0..<entries.count {
+                if entries[i].0 == key {
+                    entries[i] = (key, value)
+                    return HashNode(0, 0, entries, [])
+                }
+            }
+            entries.add((key, value))
+            return HashNode(0, 0, entries, [])
+        }
+        let bit = 1 << ((h >> shift) & 31)
+        if node.dataMap & bit != 0 {
+            let at = below(node.dataMap, bit)
+            let e = node.entries[at]
+            var entries = node.entries
+            if e.0 == key {
+                entries[at] = (key, value)
+                return HashNode(node.dataMap, node.nodeMap, entries, node.kids)
+            }
+            // Two keys in one place: both go one level down.
+            entries.removeAt(at)
+            var sub = HashNode<K, V>(0, 0, [], [])
+            sub = putIn(sub, e.0, e.0.hash(), e.1, shift + 5)
+            sub = putIn(sub, key, h, value, shift + 5)
+            var kids = node.kids
+            kids.insert(below(node.nodeMap, bit), sub)
+            return HashNode(node.dataMap ^ bit, node.nodeMap | bit, entries, kids)
+        }
+        if node.nodeMap & bit != 0 {
+            let at = below(node.nodeMap, bit)
+            var kids = node.kids
+            kids[at] = putIn(kids[at], key, h, value, shift + 5)
+            return HashNode(node.dataMap, node.nodeMap, node.entries, kids)
+        }
+        var entries = node.entries
+        entries.insert(below(node.dataMap, bit), (key, value))
+        return HashNode(node.dataMap | bit, node.nodeMap, entries, node.kids)
+    }
+
+    fun removeIn(node: HashNode<K, V>, key: K, h: Int, shift: Int): HashNode<K, V> {
+        if shift >= 64 {
+            var entries = node.entries
+            entries.removeWhere { it.0 == key }
+            return HashNode(0, 0, entries, [])
+        }
+        let bit = 1 << ((h >> shift) & 31)
+        if node.dataMap & bit != 0 {
+            var entries = node.entries
+            entries.removeAt(below(node.dataMap, bit))
+            return HashNode(node.dataMap ^ bit, node.nodeMap, entries, node.kids)
+        }
+        let at = below(node.nodeMap, bit)
+        let child = removeIn(node.kids[at], key, h, shift + 5)
+        var kids = node.kids
+        // A child left with one entry and no children is pulled up.
+        if child.kids.isEmpty and child.entries.count == 1 and shift + 5 < 64 {
+            kids.removeAt(at)
+            var entries = node.entries
+            entries.insert(below(node.dataMap, bit), child.entries[0])
+            return HashNode(node.dataMap | bit, node.nodeMap ^ bit, entries, kids)
+        }
+        if child.kids.isEmpty and child.entries.isEmpty {
+            kids.removeAt(at)
+            return HashNode(node.dataMap, node.nodeMap ^ bit, node.entries, kids)
+        }
+        kids[at] = child
+        return HashNode(node.dataMap, node.nodeMap, node.entries, kids)
+    }
+}
+
+// How many bits of `map` are set below `bit`: the position in a node of
+// what `bit` marks.
+fun below(map: Int, bit: Int): Int = onesIn(u64(map & (bit - 1)))
+
+// A hash set sharing structure between versions, as `PersistentMap`.
+pub value PersistentSet<T: Hash>(map: PersistentMap<T, Bool> = PersistentMap()) {
+    pub static fun of(list: List<T>): PersistentSet<T> {
+        var s = PersistentSet<T>()
+        for e in list {
+            s.add(e)
+        }
+        return s
+    }
+
+    pub get count: Int = map.count
+
+    pub get isEmpty: Bool = map.isEmpty
+
+    pub fun contains(element: T): Bool = map.containsKey(element)
+
+    // Adds `element`; false when it was already there.
+    pub mut fun add(element: T): Bool = map.put(element, true) == null
+
+    // Removes `element`; false when it was not there.
+    pub mut fun remove(element: T): Bool = map.remove(element) != null
+
+    pub mut fun clear() {
+        map.clear()
+    }
+
+    // The elements, in no particular order.
+    pub get elements: List<T> = map.keys
+
+    pub fun iterator(): ListCursor<T> = ListCursor(map.keys, 0)
+
+    pub fun show(): String = map.keys.show()
+}

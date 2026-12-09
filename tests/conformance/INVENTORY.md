@@ -280,7 +280,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 27.11 What is written where | none |
 | 28.1 Principles | none |
 | 28.2 Traits | none |
-| 28.3 The collections | run/bytes.dovy, run/collections_keyed.dovy, run/collections_queues.dovy, run/collections_sorted.dovy, run/collections_special.dovy, run/lists.dovy, run/map_update.dovy, run/maps.dovy |
+| 28.3 The collections | run/bytes.dovy, run/collections_keyed.dovy, run/collections_persistent.dovy, run/collections_queues.dovy, run/collections_sorted.dovy, run/collections_special.dovy, run/lists.dovy, run/map_update.dovy, run/maps.dovy |
 | 28.4 Thread-safe collections | run/sync_collections.dovy |
 | 28.5 Pipelines on collections | run/fuse.dovy |
 | 28.6 Sequences: lazy, pull-based streams | none |
