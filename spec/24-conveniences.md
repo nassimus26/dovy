@@ -45,7 +45,10 @@ value SignUp(
 - **Two ways to build, one set of rules.** A direct constructor call treats a broken constraint as a bug: it fails like `require`. `SignUp.checked(...)`, generated for every type with constraints, takes the same arguments and returns `Result<SignUp, ValidationErrors>` with every violation, not only the first.
 - **Decoders validate.** `json.decode<SignUp>(text)`, an HTTP body, a configuration file and command-line arguments all go through `checked`. The caller gets one `Err` that lists each violation with its path, such as `tags[3]: length must be at most 5`.
 - A constructor call whose arguments are all constants is checked at compile time.
-- **Constraints hold for the value's whole life.** Assigning a constrained field runs its constraint, like a field guard ([4.4](04-type-members.md#44-properties)), and fails like `require` when it is broken; an `inout` argument is checked when the call returns. A field used by an `init` rule cannot be assigned on its own: it changes through `copy(...)`, which runs every constraint and rule once on the new value. So `signUp.age = 200` fails, `signUp.password = "x"` does not compile, and `signUp.copy(username = u, password = p)` checks both together.
+- **Structural constraints hold for the value's whole life.** `@Range`, `@Length`, `@NotBlank`, `@Pattern`, `@Email`, `@Url` and `init` rules depend only on the value, so they can be kept true: assigning a constrained field runs its constraint, like a field guard ([4.4](04-type-members.md#44-properties)), and fails like `require`, before the field changes, so the old value stays.
+- **`inout` is copy-in, copy-out for a constrained type.** The callee works on its own copy of the argument; when it returns normally, the copy is validated and only then written back to the caller's storage. If the validation fails, or the callee fails, is cancelled or returns through `?`, the caller's storage keeps the value it had before the call. The caller can never observe an invalid value, and neither can anything else, because the `inout` argument is exclusive for the call ([3.4](03-bindings-and-functions.md#inout-parameters)). Inside the callee, the copy may be invalid between two writes; it is checked once, at the end. A type without constraints is passed by reference as before, and the optimizer passes a constrained one by reference too when it proves every path validates before returning.
+- **Rules over several fields.** A field named by an `init` rule cannot be assigned on its own anywhere, including through a helper, an alias or `inout`: the compiler finds the fields a rule reads by following the rule's calls, and a rule that calls something it cannot follow (a function value, `any Trait`) makes every field of the type participate. Such fields change through `copy(...)`, which runs every constraint and rule once on the new value. So `signUp.age = 200` fails, `signUp.password = "x"` does not compile, and `signUp.copy(username = u, password = p)` checks both together.
+- **Time-relative constraints are checked when the value is made or written, not kept.** `@Past` and `@Future` compare with the clock in context at that moment; a booking that was in the future when it was validated stays valid as a value after its date passes. To re-check, call `x.validate()`, which every constrained type has and which returns `Result<Unit, ValidationErrors>`.
 - A rule that a whole program relies on deserves a type: `value Email(@Email raw: String)` is validated once, and every function that takes an `Email` can trust it.
 
 ## 24.2 Serialization
@@ -320,7 +323,7 @@ trait ProductRepo : Crud<Product, Int> {
     fun findByPriceBetweenOrderByPriceDesc(lo: Decimal, hi: Decimal): Result<List<Product>>
     fun findTop10ByCategoryOrderByCreatedAtDesc(category: String): Result<List<Product>>
     fun findByNameContainingIgnoreCase(part: String, page: Page): Result<Slice<Product>>
-    fun streamByActiveTrue(): Stream<Result<Product>>
+    fun streamByActiveTrue(): Seq<Product, DbError>
     fun countByStockLessThan(n: Int): Result<Int>
     fun existsByCode(code: String): Result<Bool>
     fun deleteByActiveFalseAndCreatedAtBefore(time: Instant): Result<Int>
@@ -367,7 +370,7 @@ Parameters bind by position to the operators that take them. A parameter may als
 | `Result<T?>` | `find`, `read`, `query`, `findOne`: at most one row; two or more is `Err(NotUnique)`, never a silent first row. `findFirst` takes the first by the order given and never fails for more |
 | `Result<T>` | `get`: exactly one row; none is `Err(NotFound)`, two or more `Err(NotUnique)` |
 | `Result<List<T>>`, `Result<Set<T>>` | every matching row, limited by `TopN`/`FirstN` |
-| `Stream<Result<T>>` | `stream`: rows read as they are consumed, inside the caller's transaction or a read-only one of its own |
+| `Seq<T, DbError>` | `stream`: rows read as they are consumed, inside the caller's transaction or a read-only one of its own; the one stream type of [28.6](28-collections-and-streams.md#286-sequences-lazy-pull-based-streams), with the database error in its type |
 | `Result<Slice<T>>`, `Result<PageOf<T>>` | with a trailing `page: Page` parameter: `Slice` knows whether more follow, `PageOf` also runs the count |
 | `Result<Int>` | `count`, and `delete`, which returns the number of rows removed |
 | `Result<Bool>` | `exists` |

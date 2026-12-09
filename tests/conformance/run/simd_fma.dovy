@@ -1,0 +1,24 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `fma` rounds once (27.5): 0.1 * 10 - 1 is 0 when the product is rounded
+// first, and the error of 0.1 when it is not. The same bits in every build
+// mode and on every target.
+
+fun main() {
+    let x: Simd<f64, 4> = Simd.splat(0.1)
+    let ten: Simd<f64, 4> = Simd.splat(10.0)
+    let minus: Simd<f64, 4> = Simd.splat(-1.0)
+    print(x.fma(ten, minus).sum())
+    print((x * ten + minus).sum())
+    let y: Simd<f32, 8> = Simd.splat(0.1)
+    let t: Simd<f32, 8> = Simd.splat(10.0)
+    let m: Simd<f32, 8> = Simd.splat(-1.0)
+    print(y.fma(t, m).reduceMax())
+    print((y * t + m).reduceMax())
+    let odd: Simd<f64, 2> = Simd.splat(0.1)
+    print(odd.fma(Simd.splat(10.0), Simd.splat(-1.0)).product())
+    // Integer lanes are exact either way, and checked.
+    let i: Simd<Int, 2> = Simd.splat(3)
+    print(i.fma(i, i).sum())
+}

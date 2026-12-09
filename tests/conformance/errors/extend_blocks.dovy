@@ -1,0 +1,41 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What an `extend` block may hold today (4.7, 4.9): methods, properties and
+// trait implementations.
+
+value Point(x: Int, y: Int)
+
+extend Point {
+    fun sum(): Int = x + y
+
+    fun sum(): Int = x
+}
+
+trait Area {
+    fun area(): f64
+}
+
+extend Point : Area {
+    fun perimeter(): f64 = 0.0
+}
+
+extend Int : Area {
+    fun area(): f64 = 0.0
+}
+
+extend Point {
+    static fun origin(): Point = Point(0, 0)
+}
+
+extend Unknown {
+    fun f(): Int = 1
+}
+
+fun main() {
+    print([1.0].mean())
+}
+
+extend List<Int> {
+    fun mean(): f64 = 0.0
+}

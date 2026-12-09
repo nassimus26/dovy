@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A loop that sums a list of `Int` runs by vectorized blocks, and still
+// fails at the element where the running sum overflows, and only there
+// (14.5, 27.3).
+
+fun total(xs: List<Int>): Int {
+    var sum = 0
+    for x in xs {
+        sum += x
+    }
+    sum
+}
+
+fun main() {
+    var near: List<Int> = []
+    for i in 0..<3001 {
+        near.add(if i % 2 == 0 { 9223372036854775807 } else { -9223372036854775807 })
+    }
+    var sum = 0
+    for x in near {
+        sum += x
+    }
+    print(sum)
+    var neg: List<Int> = [-9223372036854775807, -1]
+    var t = 0
+    for x in neg {
+        t += x
+    }
+    print(t)
+    var xs: List<Int> = []
+    for i in 0..<5000 {
+        xs.add(i * 7 - 9000)
+    }
+    print(total(xs))
+    print(total([]))
+    var big: List<Int> = [9223372036854775807, 1, -1]
+    for i in 0..<3000 {
+        big.add(if i % 2 == 0 { 9223372036854775807 } else { -9223372036854775807 })
+    }
+    var s = -5
+    for x in [9223372036854775807, -9223372036854775807, 5] {
+        s = s + x
+    }
+    print(s)
+    print(total(big))
+}

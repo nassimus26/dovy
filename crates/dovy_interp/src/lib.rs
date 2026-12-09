@@ -1053,6 +1053,17 @@ impl<'p> Machine<'p> {
                 let (a, b) = (self.operand(f, locals, a)?, self.operand(f, locals, b)?);
                 Ok(a.wrapping_add(b.wrapping_mul(u64::from(*k))))
             }
+            Rvalue::Fma(num, a, b, c) => {
+                let (a, b, c) = (self.operand(f, locals, a)?, self.operand(f, locals, b)?, self.operand(f, locals, c)?);
+                Ok(match num {
+                    Num::Float { bits: 32 } => {
+                        let x = |v: u64| f32::from_bits(v as u32);
+                        u64::from(x(a).mul_add(x(b), x(c)).to_bits())
+                    }
+                    Num::Float { .. } => f64::from_bits(a).mul_add(f64::from_bits(b), f64::from_bits(c)).to_bits(),
+                    _ => unreachable!("fma on floats only"),
+                })
+            }
             Rvalue::Un(op, num, a, site) => {
                 let a = self.operand(f, locals, a)?;
                 match (op, num) {
@@ -1222,6 +1233,46 @@ impl<'p> Machine<'p> {
                 std::cmp::Ordering::Equal => 0,
                 std::cmp::Ordering::Greater => 1,
             }),
+            R::StrSlice => {
+                let t = self.str_bytes(arg(1)?)?;
+                let (a, b) = (arg(2)? as usize, arg(3)? as usize);
+                if a > b || b > t.len() {
+                    return fault(format!("slice {a}..{b} of a string of {} bytes", t.len()));
+                }
+                self.new_str(arg(0)?, &t[a..b])?;
+                None
+            }
+            R::StrFind => {
+                let (hay, needle) = (self.str_bytes(arg(0)?)?, self.str_bytes(arg(1)?)?);
+                let from = (arg(2)? as i64).max(0) as usize;
+                let found = if from > hay.len() {
+                    None
+                } else if needle.is_empty() {
+                    Some(from)
+                } else {
+                    hay[from..].windows(needle.len()).position(|w| w == needle).map(|k| k + from)
+                };
+                Some(found.map_or(u64::MAX, |k| k as u64))
+            }
+            R::StrToFloat => {
+                let t = self.str_bytes(arg(0)?)?;
+                let v = std::str::from_utf8(&t).ok().and_then(|t| t.parse::<f64>().ok());
+                Some(v.unwrap_or(f64::NAN).to_bits())
+            }
+            R::StrFromBytes => {
+                let n = arg(2)? as usize;
+                let t = if n == 0 { Vec::new() } else { self.bytes(arg(1)?, n)?.to_vec() };
+                self.new_str(arg(0)?, &t)?;
+                None
+            }
+            R::CopyBytes => {
+                let n = arg(2)? as usize;
+                if n > 0 {
+                    let t = self.bytes(arg(1)?, n)?.to_vec();
+                    self.bytes_mut(arg(0)?, n)?.copy_from_slice(&t);
+                }
+                None
+            }
             R::StrCount => Some(self.str_bytes(arg(0)?)?.iter().filter(|b| (**b as i8) >= -0x40).count() as u64),
             R::Alloc => Some(self.block(arg(0)?.max(1) as usize, Kind::Heap)),
             R::RemF64 => Some((f64::from_bits(arg(0)?) % f64::from_bits(arg(1)?)).to_bits()),
@@ -1442,6 +1493,9 @@ impl<'p> Machine<'p> {
             }
             R::IsTimeout => Some(u64::from(self.load(arg(0)? + 40, MTy::I64)? == arg(1)?)),
             R::Now => Some(self.now()),
+            // The reference interpreter runs on virtual time: the wall
+            // clock starts at 2026-01-01T00:00:00Z and follows it.
+            R::WallNow => Some(self.now().saturating_add(1_767_225_600_000_000_000)),
             R::TaskFailure => {
                 let slot = arg(0)?;
                 let word = self.load(slot, MTy::I64)?;
@@ -1706,6 +1760,7 @@ fn binary(op: BinOp, num: Num, a: u64, b: u64) -> Result<u64, TrapKind> {
                 BinOp::And => Ok(trunc(a & b, bits)),
                 BinOp::Or => Ok(trunc(a | b, bits)),
                 BinOp::Xor => Ok(trunc(a ^ b, bits)),
+                BinOp::AddWrap => Ok(trunc(a.wrapping_add(b), bits)),
                 BinOp::Eq => Ok(u64::from(x == y)),
                 BinOp::Ne => Ok(u64::from(x != y)),
                 BinOp::Lt => Ok(u64::from(x < y)),

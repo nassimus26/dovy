@@ -389,7 +389,7 @@ pub fn parse_size(text: &str) -> Option<u64> {
         "MB" | "M" | "MIB" => 1024.0 * 1024.0,
         _ => return None,
     };
-    (n >= 0.0).then(|| (n * scale) as u64)
+    (n >= 0.0).then_some((n * scale) as u64)
 }
 
 /// One entry of `[c-dependencies]`.

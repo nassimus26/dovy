@@ -1,0 +1,33 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Clamping a list of `f32` in place, written as in 27.5: `lanes` gives
+// full vectors and a masked tail, `storePartial` writes them back. The
+// runner writes the length into `SIZE`.
+
+const SIZE: Int = 1000
+
+fun clampAll(xs: inout List<f32>, lo: f32, hi: f32) {
+    for (i, v) in xs.lanes(Simd<f32, 8>.splat(0.0)).indexed() {
+        xs.storePartial(i, v.max(Simd.splat(lo)).min(Simd.splat(hi)))
+    }
+}
+
+fun main() {
+    var xs: List<f32> = []
+    for i in 0..<SIZE {
+        xs.add(f32(i % 23) - 11.0)
+    }
+    var total = 0.0
+    for k in 0..<200 {
+        let bound = f32(10 - k % 10)
+        clampAll(&xs, -bound, bound)
+        total += f64(xs[k % SIZE])
+    }
+    var sum = 0.0
+    for x in xs {
+        sum += f64(x)
+    }
+    print(total)
+    print(sum)
+}

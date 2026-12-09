@@ -68,8 +68,8 @@ There is one constructor per type. Other ways of building an instance are static
 
 ```kotlin dovy
 value Point(x: f64, y: f64) {
-    pub static fun origin() = Point(0, 0)
-    pub static fun polar(radius: f64, angle: f64) = Point(radius * cos(angle), radius * sin(angle))
+    pub static fun origin(): Point = Point(0, 0)
+    pub static fun polar(radius: f64, angle: f64): Point = Point(radius * cos(angle), radius * sin(angle))
 }
 
 let p = Point.polar(1, PI / 2)
@@ -104,7 +104,7 @@ class Account(id: Int, var balance: Money) {
 }
 
 value Vec(x: f64, y: f64) {
-    pub fun dot(other: Vec) = x * other.x + y * other.y
+    pub fun dot(other: Vec): f64 = x * other.x + y * other.y
 
     pub mut fun normalize() {
         let len = sqrt(dot(self))
@@ -122,12 +122,12 @@ value Vec(x: f64, y: f64) {
 
 ```kotlin dovy
 value Rect(width: f64, height: f64) {
-    pub get area = width * height
-    pub get isSquare = width == height
+    pub get area: f64 = width * height
+    pub get isSquare: Bool = width == height
 }
 
 class Thermostat(pub var celsius: f64) {
-    pub get fahrenheit = celsius * 9 / 5 + 32
+    pub get fahrenheit: f64 = celsius * 9 / 5 + 32
     set fahrenheit(f) {
         celsius = (f - 32) * 5 / 9
     }
@@ -216,6 +216,15 @@ extend List<Int> {
 `extend` adds methods, properties, static members and trait implementations to an existing type, including types from other packages and built-in types. It cannot add fields and cannot see private members.
 
 To keep behaviour predictable, a trait can be implemented for a type only in the package that declares the trait, the package that declares the type, or a package that declares one of the trait's type arguments. The last case is what lets a matrix library write `extend f64 : Mul<Matrix, Matrix>`, so that `2.0 * m` works.
+
+**Where an implementation may be written is not enough on its own.** Two packages can each be allowed to write the same implementation: a geometry package and a units package that both write `extend Vector : Mul<Meters>`. So the rule has two parts.
+
+- **Permission**, above, checked in the package that writes the implementation.
+- **Overlap**, checked over the whole build. Two implementations overlap when one type and one list of trait arguments (all but `Out`) satisfy both, after substituting each one's type parameters and bounds: `extend<T: Num> List<T> : Show` and `extend List<Int> : Show` overlap, `List<Int>` and `List<String>` do not. Overlapping implementations are a compile error, `overlapping-implementations`, which names both packages. A blanket implementation (`extend<T: Hash> T : Fingerprint`) may only be written in the trait's own package, so two packages cannot both write one. `Out` is not part of an implementation's identity: two implementations that differ only in `Out` overlap.
+
+**Several implementations of one operator trait** with different right operands are allowed, `Mul<Vector>` and `Mul<f64>` on one type, and do not break the rule that names are not overloaded ([3.5](03-bindings-and-functions.md#35-overloading)): an operator is dispatched on the static types of both operands, picking the one implementation whose arguments match exactly. Calling such a member by name needs the trait: `Mul<f64>.mul(v, 2.0)` or `v.mul<f64>(2.0)`; `v.mul(2.0)` alone is ambiguous and an error with both forms as fixes.
+
+**Status:** several implementations of one operator trait are implemented when they are listed in the type's own declaration, `value V(..) : Mul, Mul<f64, V>`, each with its own method (`run/operator_overloads.dovy`); the operator picks the one whose right operand matches exactly, a number literal taking the one number type offered. Calling such a method by name is an error that points to the operator; `Mul<f64>.mul(v, 2.0)` and `v.mul<f64>(2.0)` are not compiled yet. `extend` blocks compile methods and properties, on any type, built-in types and instantiations such as `List<Int>` included, and with type parameters, `extend<T> List<T>`: each is an extension of the type, so a member of the same name wins (`run/extend_blocks.dovy`). Traits implemented in an `extend` block are compiled on declared types, generic ones included (`extend<T> Box<T> : Area`), with the trait's defaults and as `any Trait`; on built-in types, the prelude's operator traits, so a scalar on the left is written `extend f64 : Mul<V, V>` and `2.0 * v` works, a number literal on the left of a `Simd` taking its lane type (`run/extend_traits.dovy`). Not yet: other traits on built-in types, methods beside the operator in such a block, and static members.
 
 ## 4.8 Generated members
 

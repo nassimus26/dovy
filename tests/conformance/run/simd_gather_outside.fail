@@ -1,0 +1,2 @@
+failure: index out of range
+  at main  simd_gather_outside.dovy:9

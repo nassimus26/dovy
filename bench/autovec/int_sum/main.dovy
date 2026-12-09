@@ -1,0 +1,28 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The sum of a list of `Int`, written as a plain loop (14.5). Every
+// addition is checked for overflow, and the loop must still vectorize.
+// The runner writes the length into `SIZE`.
+
+const SIZE: Int = 1000
+
+fun total(xs: List<Int>): Int {
+    var sum = 0
+    for x in xs {
+        sum += x
+    }
+    sum
+}
+
+fun main() {
+    var xs: List<Int> = []
+    for i in 0..<SIZE {
+        xs.add(i % 1000 - 500)
+    }
+    var all = 0
+    for k in 0..<500 {
+        all += total(xs) + k
+    }
+    print(all)
+}

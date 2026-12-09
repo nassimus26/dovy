@@ -208,6 +208,15 @@ pub(crate) struct Cx {
     /// expanded for each type they are called with, their expansions, and
     /// the type arguments of the expansion being checked.
     pub reflect: crate::reflect::Reflect,
+    /// `extend Type : Trait { ... }` blocks of declared types, joined to the
+    /// type once its own members are known (4.7).
+    pub trait_extends: Vec<(usize, SyntaxNode, AdtId)>,
+    /// Operator traits implemented for built-in types in `extend` blocks,
+    /// `extend f64 : Mul<V, V>` (4.9): the receiver, the trait, the method,
+    /// and the block's type parameters.
+    pub primitive_impls: Vec<(Ty, crate::TraitRef, FuncId, Vec<ParamId>)>,
+    /// Their blocks, read once the traits' members are known.
+    pub builtin_extends: Vec<(usize, SyntaxNode, Ty, Vec<ParamId>)>,
 }
 
 /// An extension function or property, and where it can be seen from.
@@ -513,7 +522,10 @@ impl Cx {
                             );
                             return Ty::Error;
                         }
-                        let mut args: Vec<Ty> = given.iter().map(|t| self.resolve_targ(file, t, self_adt)).collect();
+                        let mut args: Vec<Ty> = match self.auto_lanes(file, id, &given, self_adt) {
+                            Some(args) => args,
+                            None => given.iter().map(|t| self.resolve_targ(file, t, self_adt)).collect(),
+                        };
                         if args.contains(&Ty::Error)
                             || !self.kinds_match(file, &name, &generics, &given, &args)
                             || !self.lanes_fit(file, id, &given, &args)
@@ -976,6 +988,49 @@ impl Cx {
 
     /// The lanes of a `Simd<T, N>` or `Mask<N>`: `T` a number and `N` a
     /// power of two up to 64 (chapter 27.5).
+    /// `Simd<T, auto>`: as many lanes of `T` as the target's widest
+    /// efficient vector holds (27.5).
+    pub(crate) fn auto_lanes(
+        &mut self,
+        file: usize,
+        id: AdtId,
+        given: &[SyntaxNode],
+        self_adt: Option<AdtId>,
+    ) -> Option<Vec<Ty>> {
+        let [lane, n] = given else { return None };
+        if self.prelude_item("Simd") != Some(Item::Adt(id))
+            || n.kind() != PATH_TYPE
+            || n.text().to_string().trim() != "auto"
+        {
+            return None;
+        }
+        if self.scope.iter().any(|p| self.hir.params[p.0 as usize].name == "auto") {
+            return None;
+        }
+        let t = self.resolve_targ(file, lane, self_adt);
+        let bytes = match t {
+            Ty::Int(i) => i.bits() / 8,
+            Ty::Float(crate::FloatTy::F64) => 8,
+            Ty::Float(crate::FloatTy::F32) => 4,
+            Ty::Float(_) => 2,
+            Ty::Error => return Some(vec![Ty::Error, Ty::Error]),
+            _ => {
+                // Reported as a lane type that is not a number, or:
+                if let Ty::Param(_) = t {
+                    self.error(
+                        file,
+                        n.text_range(),
+                        "`auto` needs the lane type, and it is a type parameter here".to_string(),
+                        Some("give the width: `Simd<T, N>` with `N: Int`".into()),
+                    );
+                    return Some(vec![t, Ty::Error]);
+                }
+                return Some(vec![t, Ty::Size(1)]);
+            }
+        };
+        Some(vec![t, Ty::Size((crate::foreign::vector_bytes() / bytes).max(1))])
+    }
+
     fn lanes_fit(&mut self, file: usize, id: AdtId, nodes: &[SyntaxNode], args: &[Ty]) -> bool {
         // Before the prelude's ids are recorded, while it is collected.
         let simd = self.prelude_item("Simd") == Some(Item::Adt(id));
@@ -1191,6 +1246,9 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         builders: Vec::new(),
         synthetic: HashMap::new(),
         reflect: Default::default(),
+        trait_extends: Vec::new(),
+        primitive_impls: Vec::new(),
+        builtin_extends: Vec::new(),
     };
     for (file, parse) in prelude_first(files) {
         for e in parse.errors() {
@@ -1340,6 +1398,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                     cx.insert_item(file, name, Item::Const(id));
                 }
                 ANNOTATION_DECL => annotations::declare(&mut cx, file, &decl),
+                EXTEND_DECL => extend_block(&mut cx, file, &decl),
                 PROPERTY => {
                     let Some((name, range)) = name_of(&decl) else { continue };
                     // The parser reports a top-level property without a receiver.
@@ -1402,6 +1461,12 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                 cx.hir.funcs[f].span.range = at;
             }
         }
+    }
+    for (file, decl, adt) in std::mem::take(&mut cx.trait_extends) {
+        extend_with_traits(&mut cx, file, &decl, adt);
+    }
+    for (file, decl, recv, own) in std::mem::take(&mut cx.builtin_extends) {
+        extend_builtin(&mut cx, file, &decl, recv, own);
     }
     crate::inherit::finish(&mut cx, &adts);
     resolve_bounds(&mut cx);
@@ -2129,6 +2194,234 @@ fn check_closeable(cx: &mut Cx, closeable: TraitId) {
 }
 
 /// The signature of a `fun` declaration. Its body is checked later.
+/// `extend Type { ... }` (4.7): each method and property is an extension
+/// of `Type`, with the block's type parameters, as if written
+/// `fun Type.name()`.
+fn extend_block(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
+    let Some(tnode) = decl.children().find(|n| is_type_node(n.kind())) else { return };
+    if let Some(parents) = child(decl, PARENTS) {
+        // A trait for a declared type: joined to it with its members.
+        let own = type_params(cx, file, decl);
+        let outer = std::mem::replace(&mut cx.scope, own.clone());
+        let named = cx.resolve_type(file, &tnode, None);
+        cx.scope = outer;
+        if let Some((adt, args)) = cx.hir.adt_of(named) {
+            let args = args.to_vec();
+            let generics = cx.hir.adts[adt.0 as usize].generics.clone();
+            // `extend<T> Box<T> : Show`: the type's own parameters, in order.
+            let same = args.len() == generics.len()
+                && args.iter().zip(&own).all(|(a, p)| *a == Ty::Param(*p))
+                && own.len() == generics.len()
+                && own
+                    .iter()
+                    .zip(&generics)
+                    .all(|(p, q)| cx.hir.params[p.0 as usize].name == cx.hir.params[q.0 as usize].name);
+            if same {
+                cx.trait_extends.push((file, decl.clone(), adt));
+                return;
+            }
+            cx.not_yet(file, parents.text_range(), "a trait implemented for one instantiation of a generic type");
+            return;
+        }
+        if named != Ty::Error {
+            cx.builtin_extends.push((file, decl.clone(), named, own));
+        }
+        return;
+    }
+    let own = type_params(cx, file, decl);
+    let outer = std::mem::replace(&mut cx.scope, own);
+    where_bounds(cx, file, decl);
+    let recv = cx.resolve_type(file, &tnode, None);
+    let shown = cx.show(recv);
+    if recv != Ty::Error
+        && let Some(body) = child(decl, BODY)
+    {
+        for m in body.children() {
+            match m.kind() {
+                FUN_DECL => {
+                    let Some((name, range)) = name_of(&m) else { continue };
+                    if let Some(t) = modifiers(&m).into_iter().find(|t| t.kind() != PUB_KW && t.kind() != INTERNAL_KW) {
+                        cx.not_yet(file, t.text_range(), &format!("`{}` in an `extend` block", t.text()));
+                        continue;
+                    }
+                    let kind = FuncKind::Extension { recv, getter: false };
+                    let scope = cx.scope.clone();
+                    if let Some(id) = fun_signature(cx, file, &m, format!("{shown}.{name}"), kind, None, false) {
+                        annotations::note(cx, file, &m, Annotated::Func(id), Target::Function);
+                        add_extension(cx, file, &m, name, range, id);
+                    }
+                    cx.scope = scope;
+                }
+                PROPERTY => {
+                    let Some((name, range)) = name_of(&m) else { continue };
+                    let kind = FuncKind::Extension { recv, getter: true };
+                    let scope = cx.scope.clone();
+                    let id = property_signature(cx, file, &m, &shown, kind, None, false);
+                    cx.scope = scope;
+                    annotations::note(cx, file, &m, Annotated::Func(id), Target::Property);
+                    add_extension(cx, file, &m, name, range, id);
+                }
+                ERROR => {}
+                k => cx.not_yet(file, m.text_range(), &format!("{} in an `extend` block", describe(k))),
+            }
+        }
+    }
+    cx.scope = outer;
+}
+
+/// `extend f64 : Mul<V, V> { fun mul(v: V): V = ... }`: an operator trait
+/// for a built-in type, so that `2.0 * v` works (4.9). Its method is an
+/// extension of the type, picked by the operator only.
+fn extend_builtin(cx: &mut Cx, file: usize, decl: &SyntaxNode, recv: Ty, own: Vec<ParamId>) {
+    let Some(parents) = child(decl, PARENTS) else { return };
+    let outer = std::mem::replace(&mut cx.scope, own.clone());
+    where_bounds(cx, file, decl);
+    let shown = cx.show(recv);
+    let methods: Vec<SyntaxNode> =
+        child(decl, BODY).map(|b| b.children().filter(|m| m.kind() == FUN_DECL).collect()).unwrap_or_default();
+    let mut reported = false;
+    for parent in parents.children().filter(|n| n.kind() == PARENT) {
+        let Some(tnode) = parent.children().find(|n| is_type_node(n.kind())) else { continue };
+        let Some(tr) = cx.resolve_trait_ref(file, &tnode, None) else { continue };
+        let def = &cx.hir.traits[tr.trait_.0 as usize];
+        let tname = def.name.clone();
+        let operator = def.members.len() == 1
+            && OPERATOR_METHODS.contains(&def.members[0].name.as_str())
+            && cx.prelude_item(&tname) == Some(Item::Trait(tr.trait_));
+        if !operator {
+            cx.not_yet(file, tnode.text_range(), &format!("`{tname}` implemented for a built-in type"));
+            reported = true;
+            continue;
+        }
+        let mname = def.members[0].name.clone();
+        let Some(m) = methods.iter().find(|m| name_of(m).is_some_and(|(n, _)| n == mname)) else {
+            cx.error(
+                file,
+                tnode.text_range(),
+                format!("`{shown}` does not implement the member `{mname}` that `{tname}` requires"),
+                None,
+            );
+            continue;
+        };
+        let kind = FuncKind::Extension { recv, getter: false };
+        if let Some(f) = fun_signature(cx, file, m, format!("{shown}.{mname}"), kind, None, false) {
+            annotations::note(cx, file, m, Annotated::Func(f), Target::Function);
+            cx.primitive_impls.push((recv, tr, f, own.clone()));
+        }
+        cx.scope = own.clone();
+    }
+    for m in methods.iter().filter(|_| !reported) {
+        let used = name_of(m).is_some_and(|(n, _)| OPERATOR_METHODS.contains(&n.as_str()));
+        if !used {
+            cx.not_yet(file, m.text_range(), "a method beside the operator in an `extend` block of a built-in type");
+        }
+    }
+    cx.scope = outer;
+}
+
+/// `extend Type : Trait { ... }` on a declared type: its methods become
+/// members of the type, and each trait an implementation of it, as if
+/// written in the type's declaration (4.7).
+fn extend_with_traits(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: AdtId) {
+    let adt_name = cx.hir.adts[id.0 as usize].name.clone();
+    let kind = cx.hir.adts[id.0 as usize].kind;
+    cx.scope = cx.hir.adts[id.0 as usize].generics.clone();
+    let mut names: HashMap<String, Member> = HashMap::new();
+    if let Some(body) = child(decl, BODY) {
+        for m in body.children() {
+            match m.kind() {
+                FUN_DECL => {
+                    let Some((mname, mrange)) = name_of(&m) else { continue };
+                    let mut mutates = false;
+                    let mut ok = true;
+                    for t in modifiers(&m) {
+                        match t.kind() {
+                            PUB_KW | INTERNAL_KW => {}
+                            MUT_KW if kind.is_value() => mutates = true,
+                            _ => {
+                                cx.not_yet(file, t.text_range(), &format!("`{}` in an `extend` block", t.text()));
+                                ok = false;
+                            }
+                        }
+                    }
+                    if !ok {
+                        continue;
+                    }
+                    if names.contains_key(&mname) || cx.members[id.0 as usize].contains_key(&mname) {
+                        cx.error(file, mrange, format!("`{mname}` is declared twice in `{adt_name}`"), None);
+                        continue;
+                    }
+                    let fkind = FuncKind::Method { adt: id, mutates };
+                    if let Some(f) = fun_signature(cx, file, &m, format!("{adt_name}.{mname}"), fkind, Some(id), false)
+                    {
+                        annotations::note(cx, file, &m, Annotated::Func(f), Target::Function);
+                        names.insert(mname, Member::Method(f));
+                    }
+                    cx.scope = cx.hir.adts[id.0 as usize].generics.clone();
+                }
+                ERROR => {}
+                k => cx.not_yet(file, m.text_range(), &format!("{} in an `extend` block with a trait", describe(k))),
+            }
+        }
+    }
+    let parents = child(decl, PARENTS).expect("a trait");
+    let mut impls = Vec::new();
+    for parent in parents.children().filter(|n| n.kind() == PARENT) {
+        let Some(tnode) = parent.children().find(|n| is_type_node(n.kind())) else { continue };
+        let Some(tr) = cx.resolve_trait_ref(file, &tnode, Some(id)) else { continue };
+        let tname = cx.hir.traits[tr.trait_.0 as usize].name.clone();
+        if cx.hir.adts[id.0 as usize].impls.iter().chain(&impls).any(|i: &Impl| i.trait_ref.trait_ == tr.trait_) {
+            cx.error(file, tnode.text_range(), format!("`{adt_name}` implements `{tname}` already"), None);
+            continue;
+        }
+        let members: Vec<(String, FuncId, bool, bool)> = cx.hir.traits[tr.trait_.0 as usize]
+            .members
+            .iter()
+            .map(|m| (m.name.clone(), m.func, m.required, m.getter))
+            .collect();
+        let mut funcs = Vec::new();
+        let mut missing = Vec::new();
+        for (mname, mfunc, required, getter) in members {
+            match names.get(&mname).copied() {
+                Some(Member::Method(f)) if !getter => {
+                    if cx.ret_state[f.0 as usize] == RetState::Infer
+                        && cx.ret_state[mfunc.0 as usize] == RetState::Known
+                    {
+                        let self_ty = cx.hir.self_ty(id);
+                        let s = cx.hir.impl_subst(self_ty, &tr, mfunc, f);
+                        let ret = cx.hir.funcs[mfunc.0 as usize].ret;
+                        cx.hir.funcs[f.0 as usize].ret = cx.hir.subst(ret, &s);
+                        cx.ret_state[f.0 as usize] = RetState::Known;
+                    }
+                    funcs.push(f);
+                }
+                _ if required => {
+                    missing.push(mname);
+                    funcs.push(mfunc);
+                }
+                _ => {
+                    names.entry(mname).or_insert(if getter { Member::Getter(mfunc) } else { Member::Method(mfunc) });
+                    funcs.push(mfunc);
+                }
+            }
+        }
+        if !missing.is_empty() {
+            let list = missing.iter().map(|m| format!("`{m}`")).collect::<Vec<_>>().join(", ");
+            let s = if missing.len() == 1 { "" } else { "s" };
+            cx.error(
+                file,
+                tnode.text_range(),
+                format!("`{adt_name}` does not implement the member{s} {list} that `{tname}` requires"),
+                None,
+            );
+        }
+        impls.push(Impl { trait_ref: tr, funcs });
+    }
+    cx.members[id.0 as usize].extend(names);
+    cx.hir.adts[id.0 as usize].impls.extend(impls);
+    cx.scope.clear();
+}
+
 fn fun_signature(
     cx: &mut Cx,
     file: usize,
@@ -2362,6 +2655,8 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
     let mut opened: HashMap<String, TextRange> = HashMap::new();
     let mut params = Vec::new();
     let mut names: HashMap<String, Member> = HashMap::new();
+    // Second operator methods, for further implementations of their trait.
+    let mut overloads: Vec<(String, FuncId, TextRange)> = Vec::new();
     // Restricted members: a value's header fields take its visibility.
     let mut vis: HashMap<String, Vis> = HashMap::new();
     let restrict = |vis: &mut HashMap<String, Vis>, name: &str, n: &SyntaxNode| {
@@ -2501,6 +2796,24 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                             }
                         }
                     }
+                    // A second `mul` (or other operator method) may implement
+                    // another `Mul<Rhs>` of the type (4.7); which one is
+                    // settled with the implementations.
+                    if ok
+                        && !is_static
+                        && OPERATOR_METHODS.contains(&mname.as_str())
+                        && matches!(names.get(&mname), Some(Member::Method(_)))
+                    {
+                        let k = overloads.iter().filter(|(n, _, _)| *n == mname).count() + 1;
+                        let full = format!("{adt_name}.{mname}${k}");
+                        let fkind = FuncKind::Method { adt: id, mutates };
+                        if let Some(fid) = fun_signature(cx, file, &m, full, fkind, Some(id), false) {
+                            annotations::note(cx, file, &m, Annotated::Func(fid), Target::Function);
+                            overloads.push((mname, fid, mrange));
+                            methods.push(fid);
+                        }
+                        continue;
+                    }
                     if !ok || is_taken(cx, file, &names, &mname, mrange, &adt_name) {
                         continue;
                     }
@@ -2607,7 +2920,20 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
     for n in &replaced {
         vis.remove(n);
     }
-    let impls = adt_impls(cx, id, file, node, &mut names, &overrides, &replaced);
+    let impls = adt_impls(cx, id, file, node, &mut names, &overrides, &replaced, &mut overloads);
+    // A second operator method that no implementation took.
+    for (n, _, range) in overloads {
+        let mut tr = n.clone();
+        tr[..1].make_ascii_uppercase();
+        cx.error(
+            file,
+            range,
+            format!("`{n}` is declared twice in `{adt_name}`"),
+            Some(format!(
+                "two `{n}` methods implement `{tr}` for two right operands, both listed: `: {tr}, {tr}<f64>`"
+            )),
+        );
+    }
     // Implementing a trait member keeps the trait's visibility.
     for i in &impls {
         for m in &cx.hir.traits[i.trait_ref.trait_.0 as usize].members {
@@ -2963,6 +3289,7 @@ fn adt_impls(
     names: &mut HashMap<String, Member>,
     overrides: &HashMap<String, TextRange>,
     replaced_inherited: &[String],
+    overloads: &mut Vec<(String, FuncId, TextRange)>,
 ) -> Vec<Impl> {
     let inherited = crate::inherit::inherited_impls(cx, id, names);
     let Some(parents) = child(node, PARENTS) else {
@@ -3015,10 +3342,18 @@ fn adt_impls(
         let Some(tnode) = parent.children().find(|n| is_type_node(n.kind())) else { continue };
         let Some(tr) = cx.resolve_trait_ref(file, &tnode, Some(id)) else { continue };
         let tname = cx.hir.traits[tr.trait_.0 as usize].name.clone();
-        if impls.iter().any(|i| i.trait_ref.trait_ == tr.trait_) {
+        // An operator trait may be implemented again with another right
+        // operand (4.7); `Out` is not part of an implementation's identity.
+        let operator = cx.hir.traits[tr.trait_.0 as usize].members.len() == 1
+            && OPERATOR_METHODS.contains(&cx.hir.traits[tr.trait_.0 as usize].members[0].name.as_str())
+            && cx.prelude_item(&tname) == Some(Item::Trait(tr.trait_));
+        let same =
+            |i: &Impl| i.trait_ref.trait_ == tr.trait_ && (!operator || i.trait_ref.args.first() == tr.args.first());
+        if impls.iter().any(same) {
             cx.error(file, tnode.text_range(), format!("`{tname}` is listed twice"), None);
             continue;
         }
+        let again = impls.iter().any(|i| i.trait_ref.trait_ == tr.trait_);
         if inherited.iter().any(|i| i.trait_ref.trait_ == tr.trait_) {
             cx.error(
                 file,
@@ -3037,6 +3372,35 @@ fn adt_impls(
         let mut missing = Vec::new();
         for (mname, mfunc, required, getter) in members {
             let what = if getter { "property" } else { "method" };
+            // Several implementations of one operator trait: each takes the
+            // method whose operand is its right operand.
+            let rhs = tr.args.first().copied();
+            let takes = |cx: &Cx, f: FuncId| cx.hir.funcs[f.0 as usize].params.first().map(|p| p.ty) == rhs;
+            if operator && !getter {
+                let first = match own.get(&mname) {
+                    Some(Member::Method(f)) if takes(cx, *f) => Some(*f),
+                    _ => None,
+                };
+                let chosen = first.or_else(|| {
+                    let at = overloads.iter().position(|(n, f, _)| *n == mname && takes(cx, *f))?;
+                    Some(overloads.remove(at).1)
+                });
+                if let Some(f) = chosen {
+                    funcs.push(f);
+                    continue;
+                }
+                if again {
+                    let shown = rhs.map(|t| cx.show(t)).unwrap_or_default();
+                    cx.error(
+                        file,
+                        tnode.text_range(),
+                        format!("`{adt_name}` has no `{mname}` taking `{shown}` for this `{tname}`"),
+                        Some(format!("add `fun {mname}(other: {shown})`")),
+                    );
+                    funcs.push(mfunc);
+                    continue;
+                }
+            }
             let imp = match own.get(&mname).copied() {
                 Some(Member::Method(f)) if !getter => Some(f),
                 Some(Member::Getter(f)) if getter => Some(f),
@@ -3138,6 +3502,11 @@ fn adt_impls(
     all.extend(impls);
     all
 }
+
+/// The methods of the prelude's operator traits, which a type may
+/// implement several times with different right operands (4.7).
+pub(crate) const OPERATOR_METHODS: &[&str] =
+    &["add", "sub", "mul", "div", "rem", "pow", "bitAnd", "bitOr", "bitXor", "shl", "shr"];
 
 fn implements_member(cx: &Cx, imp: &Impl, name: &str) -> bool {
     cx.hir.traits[imp.trait_ref.trait_.0 as usize].members.iter().any(|m| m.name == name)

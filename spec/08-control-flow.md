@@ -108,7 +108,7 @@ for user in users { ... }
 for i in 0..<count { ... }
 for (i, user) in users.indexed() { ... }
 for (key, value) in map { ... }
-for line in file.lines() { ... }
+for line in file.lines()? { ... }        // an I/O error leaves the function
 
 while queue.isNotEmpty {
     process(queue.removeFirst())

@@ -1,0 +1,23 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `&`, `|`, `^`, `~`, `<<` and `>>` on integer lanes, lane by lane
+// (27.5). A shift moves every lane by the same count, which must be
+// below the lane's width.
+
+fun main() {
+    let a: Simd<Int, 4> = Simd.of([1, 2, 12, -8])
+    let b: Simd<Int, 4> = Simd.splat(6)
+    print(a & b)
+    print(a | b)
+    print(a ^ b)
+    print(~a)
+    print(a << 2)
+    print(a >> 1)
+    let c: Simd<u8, 8> = Simd.splat(0xF0)
+    let d: Simd<u8, 8> = Simd.splat(0x3C)
+    print((c & d) | (c >> 4))
+    let n: Simd<i32, 4> = Simd.of([1, -1, 1000, 0])
+    print((n << 3).sum())
+    print(a << 64)
+}

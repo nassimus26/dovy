@@ -1,0 +1,51 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// dispatch: SIZE shapes of three kinds behind one trait, their areas
+// summed ten times through calls the compiler cannot resolve statically.
+
+const SIZE: Int = 1000
+
+trait Shape {
+    fun area(): f64
+}
+
+class Circle(let r: f64) : Shape {
+    fun area(): f64 = 3.141592653589793 * r * r
+}
+
+class Square(let side: f64) : Shape {
+    fun area(): f64 = side * side
+}
+
+class Rect(let w: f64, let h: f64) : Shape {
+    fun area(): f64 = w * h
+}
+
+fun total(shapes: List<any Shape>): f64 {
+    var sum = 0.0
+    for s in shapes {
+        sum += s.area()
+    }
+    return sum
+}
+
+fun main() {
+    var x = 1
+    var shapes: List<any Shape> = []
+    for _ in 0..<SIZE {
+        x = x * 48271 % 2147483647
+        let size = f64(x % 100) / 10.0
+        let shape: any Shape = match x % 3 {
+            0 -> Circle(size)
+            1 -> Square(size)
+            _ -> Rect(size, size / 2.0)
+        }
+        shapes.add(shape)
+    }
+    var sum = 0.0
+    for _ in 0..<10 {
+        sum += total(shapes)
+    }
+    print(sum)
+}

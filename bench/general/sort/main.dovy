@@ -1,0 +1,28 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// sort: SIZE records sorted by a key with the standard library's stable
+// sort, then a list of integers sorted. Records, lambdas as keys and
+// comparisons.
+
+const SIZE: Int = 1000
+
+value Record(id: Int, score: Int)
+
+fun main() {
+    var x = 1
+    var records: List<Record> = []
+    var numbers: List<Int> = []
+    for i in 0..<SIZE {
+        x = x * 48271 % 2147483647
+        records.add(Record(i, x % 1000))
+        numbers.add(x)
+    }
+    let byScore = records.sortedBy { it.score }
+    var check = 0
+    for i in 0..<byScore.count {
+        check = (check * 31 + byScore[i].id) % 1000000007
+    }
+    let sorted = numbers.sorted()
+    print("$check ${sorted[0]} ${sorted[SIZE / 2]} ${sorted[SIZE - 1]}")
+}

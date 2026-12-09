@@ -63,6 +63,10 @@ pub struct Options {
     /// Where a backend may keep compiled functions between builds
     /// (`object(instance)`, chapter 21.3); nothing is kept when `None`.
     pub cache: Option<std::path::PathBuf>,
+    /// The instruction-set baseline of `--cpu` (chapter 23.4): `native`, a
+    /// named level such as `x86-64-v3` or `armv9`, or a processor's name.
+    /// The target's own baseline when `None`. Only the LLVM backend uses it.
+    pub cpu: Option<String>,
 }
 
 /// What a release build does with execution profiles.
@@ -87,6 +91,7 @@ impl Options {
             explain: None,
             profile: Profile::None,
             cache: None,
+            cpu: None,
         }
     }
 

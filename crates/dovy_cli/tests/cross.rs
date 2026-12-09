@@ -249,7 +249,7 @@ fn c_libraries_build_for_other_targets() {
     for t in targets() {
         let Some(o) = build(&app, &home, &t, &[]) else { continue };
         assert!(o.status.success(), "{}: {}", t.name, stderr(&o));
-        assert!(stderr(&o).contains(&format!("Building C library adder (cmake")), "{}", stderr(&o));
+        assert!(stderr(&o).contains(&"Building C library adder (cmake".to_string()), "{}", stderr(&o));
         assert!(stderr(&o).contains(&format!(", for {})", t.name)), "{}", stderr(&o));
         // `long` has 32 bits on Windows and 64 elsewhere.
         let sizes = if t.name.starts_with("windows") { 12 } else { 16 };

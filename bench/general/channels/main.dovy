@@ -1,0 +1,41 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// channels: SIZE integers pass through four concurrent stages, each
+// adding one, over bounded channels of 64, to a consumer that sums them.
+// Message passing, scheduling and back-pressure.
+
+const SIZE: Int = 1000
+
+fun stage(input: Channel<Int>, output: Channel<Int>) {
+    for v in input {
+        output.send(v + 1)
+    }
+    output.close()
+}
+
+fun main() {
+    // Tasks belong to the block that starts them (11.3): the stages are
+    // started in `main`'s own block, not in a loop body that would wait
+    // for each.
+    let c0 = Channel<Int>(capacity = 64)
+    let c1 = Channel<Int>(capacity = 64)
+    let c2 = Channel<Int>(capacity = 64)
+    let c3 = Channel<Int>(capacity = 64)
+    let c4 = Channel<Int>(capacity = 64)
+    async { stage(c0, c1) }
+    async { stage(c1, c2) }
+    async { stage(c2, c3) }
+    async { stage(c3, c4) }
+    async {
+        for i in 0..<SIZE {
+            c0.send(i)
+        }
+        c0.close()
+    }
+    var sum = 0
+    for v in c4 {
+        sum += v
+    }
+    print(sum)
+}

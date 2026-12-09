@@ -1,0 +1,2 @@
+failure: dotAccumulate takes 4 bytes for each lane: 8 lanes, not 4
+  at main  simd_dot_width.dovy:9

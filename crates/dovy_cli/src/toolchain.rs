@@ -296,11 +296,7 @@ impl Toolchain {
         let Some(clang) = &self.clang else { return Ok(None) };
         let flags: Vec<String> = self.target_flags().iter().map(|f| format!("'{f}'")).collect();
         let arch = self.triple.split('-').next().unwrap_or("");
-        let family = match arch {
-            "aarch64" => "aarch64",
-            "x86_64" => "x86_64",
-            a => a,
-        };
+        let family = arch;
         let link: Vec<String> = self.link_flags().iter().map(|f| format!("'{f}'")).collect();
         let link = link.join(", ");
         let text = format!(

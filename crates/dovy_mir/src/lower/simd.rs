@@ -66,6 +66,17 @@ impl FnLower<'_, '_> {
         Val::Mem(out)
     }
 
+    /// The shift count `bits`, an `Int`, as a value of the lane type
+    /// `elem`: converted, with the check that it fits, for narrower lanes.
+    fn narrow_shift(&mut self, bits: Place, elem: Ty, site: crate::Site) -> Val {
+        let num = self.l.num(elem);
+        if num.mty() == MTy::I64 {
+            return at(bits);
+        }
+        let from = Num::Int { bits: 64, signed: true };
+        Val::Op(self.compute(num.mty(), Rvalue::Cast { from, to: num, value: Operand::Copy(bits), site }))
+    }
+
     fn param_place(&self, i: usize) -> Place {
         let l: LocalId = self.locals[self.body.params[i].0 as usize].expect("a parameter");
         Place::local(l, self.func.locals[l.0 as usize])
@@ -106,8 +117,26 @@ impl FnLower<'_, '_> {
         let elem = lanes.elem;
         let arith = self.arith_vec_of(lanes);
         let num = self.l.num(elem);
+        // `v * k` with a scalar `k` (the methods named `mul$1`, ...): every
+        // lane with `k`, as `v * Simd.splat(k)`.
+        let scalar = name.contains('$');
+        let name = name.split('$').next().unwrap_or(name);
         let bin = |f: &mut Self, op: hir::BinOp| {
             let (a, b) = (f.param_place(0), f.param_place(1));
+            let b = if scalar {
+                let wide = f.temp(f.func.ret.unwrap());
+                match f.vec_of(lanes) {
+                    Some(v) => f.assign(wide.field(0, v), Rvalue::Splat(Operand::Copy(b))),
+                    None => {
+                        for i in 0..lanes.n {
+                            f.store(lanes.at(wide, i), at(b));
+                        }
+                    }
+                }
+                wide
+            } else {
+                b
+            };
             let mir = match op {
                 hir::BinOp::Add => Some(BinOp::Add),
                 hir::BinOp::Sub => Some(BinOp::Sub),
@@ -135,6 +164,46 @@ impl FnLower<'_, '_> {
                 self.build(|_, i| at(lanes.at(src, i)))
             }
             "load" | "loadPartial" => self.load(name == "loadPartial", lanes),
+            "gather" => {
+                let list = Operand::Copy(self.param_place(0));
+                let indices = self.param_place(1);
+                let len = self.list_len(list);
+                let unsigned = Num::Int { bits: 64, signed: false };
+                let isize = self.l.program.size_of(MTy::I64);
+                // Every index is checked before any lane is read.
+                for i in 0..lanes.n {
+                    let index = Operand::Copy(indices.field(i * isize, MTy::I64));
+                    let ok = self.compute(MTy::I8, Rvalue::Bin(BinOp::Lt, unsigned, index, len, site));
+                    self.trap_unless(ok);
+                }
+                self.build(|f, i| {
+                    let index = Operand::Copy(indices.field(i * isize, MTy::I64));
+                    match f.elem_place(list, index, elem) {
+                        Some(p) => at(p),
+                        None => Val::None,
+                    }
+                })
+            }
+            "shuffle" => {
+                let (me, order) = (self.param_place(0), self.param_place(1));
+                let isize = self.l.program.size_of(MTy::I64);
+                for i in 0..lanes.n {
+                    self.lane_bound(Operand::Copy(order.field(i * isize, MTy::I64)), lanes.n);
+                }
+                self.build(|f, i| f.lane_at(Operand::Addr(me), Operand::Copy(order.field(i * isize, MTy::I64)), lanes))
+            }
+            "convert" => {
+                let me = self.param_place(0);
+                let to_elem = self.lanes_of(self.ret_ty).elem;
+                let to = self.l.num(to_elem);
+                self.build(|f, i| {
+                    let x = Operand::Copy(lanes.at(me, i));
+                    if to == num {
+                        return Val::Op(x);
+                    }
+                    Val::Op(f.compute(to.mty(), Rvalue::Cast { from: num, to, value: x, site }))
+                })
+            }
             "get" => {
                 let me = self.param_place(0);
                 let index = Operand::Copy(self.param_place(1));
@@ -147,6 +216,35 @@ impl FnLower<'_, '_> {
             "mul" => bin(self, hir::BinOp::Mul),
             "div" => bin(self, hir::BinOp::Div),
             "rem" => bin(self, hir::BinOp::Rem),
+            "bitAnd" | "bitOr" | "bitXor" => {
+                let (op, mir) = match name {
+                    "bitAnd" => (hir::BinOp::BitAnd, BinOp::And),
+                    "bitOr" => (hir::BinOp::BitOr, BinOp::Or),
+                    _ => (hir::BinOp::BitXor, BinOp::Xor),
+                };
+                if let (Some(v), Num::Int { .. }) = (self.vec_of(lanes), num) {
+                    let (a, b) = (self.param_place(0), self.param_place(1));
+                    return self.vec_bin(v, mir, num, a, b, site);
+                }
+                bin(self, op)
+            }
+            "bitNot" => {
+                let a = self.param_place(0);
+                self.build(|f, i| {
+                    let o = f.op(at(lanes.at(a, i)), num.mty());
+                    Val::Op(f.compute(num.mty(), Rvalue::Un(UnOp::Not, num, o, site)))
+                })
+            }
+            "shl" | "shr" => {
+                let op = if name == "shl" { hir::BinOp::Shl } else { hir::BinOp::Shr };
+                let (a, bits) = (self.param_place(0), self.param_place(1));
+                // The count is an `Int`; a narrower lane shifts by it as
+                // a value of its own type, after the check that it fits.
+                self.build(|f, i| {
+                    let n = f.narrow_shift(bits, elem, site);
+                    f.binary(site, op, elem, at(lanes.at(a, i)), n)
+                })
+            }
             "neg" => {
                 let a = self.param_place(0);
                 if let Some(v) = arith {
@@ -161,17 +259,19 @@ impl FnLower<'_, '_> {
             }
             "fma" => {
                 let (a, b, c) = (self.param_place(0), self.param_place(1), self.param_place(2));
+                // Fused, rounded once (27.5). Integer lanes are exact
+                // either way, and checked for overflow.
                 if let Some(v) = arith {
-                    let Val::Mem(out) = self.vec_bin(v, BinOp::Mul, num, a, b, site) else { unreachable!() };
-                    let sum = Rvalue::Bin(
-                        BinOp::Add,
-                        num,
-                        Operand::Copy(out.field(0, v)),
-                        Operand::Copy(c.field(0, v)),
-                        site,
-                    );
-                    self.assign(out.field(0, v), sum);
+                    let out = self.temp(self.func.ret.unwrap());
+                    let [a, b, c] = [a, b, c].map(|p| Operand::Copy(p.field(0, v)));
+                    self.assign(out.field(0, v), Rvalue::Fma(num, a, b, c));
                     return Val::Mem(out);
+                }
+                if let Num::Float { .. } = num {
+                    return self.build(|f, i| {
+                        let [a, b, c] = [a, b, c].map(|p| f.op(at(lanes.at(p, i)), num.mty()));
+                        Val::Op(f.compute(num.mty(), Rvalue::Fma(num, a, b, c)))
+                    });
                 }
                 self.build(|f, i| {
                     let p = f.binary(site, hir::BinOp::Mul, elem, at(lanes.at(a, i)), at(lanes.at(b, i)));
@@ -264,20 +364,11 @@ impl FnLower<'_, '_> {
     fn load(&mut self, partial: bool, lanes: Lanes) -> Val {
         let list = Operand::Copy(self.param_place(0));
         let start = Operand::Copy(self.param_place(1));
-        let len = self.list_len(list.clone());
+        let len = self.list_len(list);
         let site = self.l.program.add_data(Vec::new());
         let signed = Num::Int { bits: 64, signed: true };
-        // `0 <= start` and `start + N <= count`, without overflow:
-        // `start <= count - N` where `count >= N`.
-        let zero = self.int(0, MTy::I64);
-        let n = self.int(i64::from(lanes.n), MTy::I64);
-        let ok0 = self.compute(MTy::I8, Rvalue::Bin(BinOp::Ge, signed, start.clone(), zero, site));
-        let ok1 = self.compute(MTy::I8, Rvalue::Bin(BinOp::Ge, signed, len.clone(), n, site));
-        let room = self.compute(MTy::I64, Rvalue::Bin(BinOp::Sub, signed, len.clone(), n, site));
-        let ok2 = self.compute(MTy::I8, Rvalue::Bin(BinOp::Le, signed, start.clone(), room, site));
         let byte = Num::Int { bits: 8, signed: false };
-        let ok = self.compute(MTy::I8, Rvalue::Bin(BinOp::And, byte, ok0, ok1, site));
-        let ok = self.compute(MTy::I8, Rvalue::Bin(BinOp::And, byte, ok, ok2, site));
+        let ok = self.lanes_inside(len, start, lanes.n);
         let out = self.temp(self.func.ret.unwrap());
         if !partial {
             self.trap_unless(ok);
@@ -293,27 +384,113 @@ impl FnLower<'_, '_> {
         };
         let (whole, part) = (self.new_block(), self.new_block());
         self.term_to(Terminator::Branch { cond: ok, then: whole, els: part }, whole);
-        self.load_whole(res, lanes, list.clone(), start.clone());
+        self.load_whole(res, lanes, list, start);
         self.term_to(Terminator::Return, part);
         self.zero(out);
         for i in 0..lanes.n {
             // `0 <= start + i < count`, computed so it cannot overflow:
             // `-i <= start < count - i`.
             let k = self.int(-i64::from(i), MTy::I64);
-            let lo = self.compute(MTy::I8, Rvalue::Bin(BinOp::Ge, signed, start.clone(), k, site));
+            let lo = self.compute(MTy::I8, Rvalue::Bin(BinOp::Ge, signed, start, k, site));
             let ki = self.int(i64::from(i), MTy::I64);
-            let hi_bound = self.compute(MTy::I64, Rvalue::Bin(BinOp::Sub, signed, len.clone(), ki.clone(), site));
-            let hi = self.compute(MTy::I8, Rvalue::Bin(BinOp::Lt, signed, start.clone(), hi_bound, site));
+            let hi_bound = self.compute(MTy::I64, Rvalue::Bin(BinOp::Sub, signed, len, ki, site));
+            let hi = self.compute(MTy::I8, Rvalue::Bin(BinOp::Lt, signed, start, hi_bound, site));
             let inside = self.compute(MTy::I8, Rvalue::Bin(BinOp::And, byte, lo, hi, site));
             let (yes, next) = (self.new_block(), self.new_block());
             self.term_to(Terminator::Branch { cond: inside, then: yes, els: next }, yes);
-            let index = self.compute(MTy::I64, Rvalue::Bin(BinOp::Add, signed, start.clone(), ki, site));
-            if let Some(p) = self.elem_place(list.clone(), index, lanes.elem) {
+            let index = self.compute(MTy::I64, Rvalue::Bin(BinOp::Add, signed, start, ki, site));
+            if let Some(p) = self.elem_place(list, index, lanes.elem) {
                 self.store(lanes.at(out, i), at(p));
             }
             self.term_to(Terminator::Goto(next), next);
         }
         Val::Mem(out)
+    }
+
+    /// Whether elements `start..start + n` are all inside a list of `len`:
+    /// `0 <= start` and `start <= len - n` where `len >= n`, so nothing
+    /// overflows.
+    fn lanes_inside(&mut self, len: Operand, start: Operand, n: u32) -> Operand {
+        let site = self.l.program.add_data(Vec::new());
+        let signed = Num::Int { bits: 64, signed: true };
+        let byte = Num::Int { bits: 8, signed: false };
+        let zero = self.int(0, MTy::I64);
+        let n = self.int(i64::from(n), MTy::I64);
+        let ok0 = self.compute(MTy::I8, Rvalue::Bin(BinOp::Ge, signed, start, zero, site));
+        let ok1 = self.compute(MTy::I8, Rvalue::Bin(BinOp::Ge, signed, len, n, site));
+        let room = self.compute(MTy::I64, Rvalue::Bin(BinOp::Sub, signed, len, n, site));
+        let ok2 = self.compute(MTy::I8, Rvalue::Bin(BinOp::Le, signed, start, room, site));
+        let ok = self.compute(MTy::I8, Rvalue::Bin(BinOp::And, byte, ok0, ok1, site));
+        self.compute(MTy::I8, Rvalue::Bin(BinOp::And, byte, ok, ok2, site))
+    }
+
+    /// `list.store(start, v)` and `list.storePartial(start, v)`, as
+    /// [`Self::load`]: one check of the whole range, the list made unique
+    /// once, and one vector store when every lane is inside; lane by lane,
+    /// skipping the lanes outside, only for a partial store that needs it.
+    /// `list` gives the list's block, read again after it is made unique.
+    pub(super) fn simd_store(
+        &mut self,
+        partial: bool,
+        slot: Operand,
+        lt: Ty,
+        v: (Place, Ty),
+        list: &dyn Fn(&Self) -> Operand,
+        start: Operand,
+    ) {
+        let lanes = self.lanes_of(v.1);
+        let v = v.0;
+        let len = self.list_len(list(self));
+        let ok = self.lanes_inside(len, start, lanes.n);
+        let zero = self.int(0, MTy::Ptr);
+        if !partial {
+            self.trap_unless(ok);
+            self.reserve_op(slot, lt, zero);
+            self.store_whole(list(self), start, v, lanes);
+            return;
+        }
+        let (whole, part, done) = (self.new_block(), self.new_block(), self.new_block());
+        self.term_to(Terminator::Branch { cond: ok, then: whole, els: part }, whole);
+        self.reserve_op(slot, lt, zero);
+        self.store_whole(list(self), start, v, lanes);
+        self.term_to(Terminator::Goto(done), part);
+        self.reserve_op(slot, lt, zero);
+        let site = self.l.program.add_data(Vec::new());
+        let signed = Num::Int { bits: 64, signed: true };
+        let byte = Num::Int { bits: 8, signed: false };
+        for i in 0..lanes.n {
+            // `0 <= start + i < count`, as in `load`.
+            let k = self.int(-i64::from(i), MTy::I64);
+            let lo = self.compute(MTy::I8, Rvalue::Bin(BinOp::Ge, signed, start, k, site));
+            let ki = self.int(i64::from(i), MTy::I64);
+            let hi_bound = self.compute(MTy::I64, Rvalue::Bin(BinOp::Sub, signed, len, ki, site));
+            let hi = self.compute(MTy::I8, Rvalue::Bin(BinOp::Lt, signed, start, hi_bound, site));
+            let inside = self.compute(MTy::I8, Rvalue::Bin(BinOp::And, byte, lo, hi, site));
+            let (yes, next) = (self.new_block(), self.new_block());
+            self.term_to(Terminator::Branch { cond: inside, then: yes, els: next }, yes);
+            let index = self.compute(MTy::I64, Rvalue::Bin(BinOp::Add, signed, start, ki, site));
+            if let Some(p) = self.elem_place(list(self), index, lanes.elem) {
+                self.store(p, at(lanes.at(v, i)));
+            }
+            self.term_to(Terminator::Goto(next), next);
+        }
+        self.term_to(Terminator::Goto(done), done);
+    }
+
+    /// Elements `start..start + N` of `list` from the lanes of `v`, all of
+    /// them inside the list, which is unique.
+    fn store_whole(&mut self, list: Operand, start: Operand, v: Place, lanes: Lanes) {
+        let vec = self.vec_of(lanes);
+        if let Some(first) = self.elem_place(list, start, lanes.elem) {
+            if let Some(vec) = vec {
+                self.assign(Place { ty: vec, ..first }, Rvalue::Use(Operand::Copy(v.field(0, vec))));
+                return;
+            }
+            for i in 0..lanes.n {
+                let p = Place { offset: first.offset + i * lanes.size, ..first };
+                self.store(p, at(lanes.at(v, i)));
+            }
+        }
     }
 
     /// Lanes `0..N` of `out` from elements `start..start + N` of `list`,

@@ -1,0 +1,20 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `Simd<T, auto>` fills the target's widest efficient vector, and a
+// static member takes the type's arguments written out (27.5). The lane
+// counts depend on the target and `--cpu`; the results here do not.
+
+fun main() {
+    var acc = Simd<f32, auto>.splat(0.0)
+    let xs: List<f32> = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
+    for v in xs.lanes(acc) {
+        acc = acc + v
+    }
+    print(acc.sum())
+    let d = Simd<f64, auto>.splat(1.5)
+    print(d.sum() / f64(d.count))
+    let b: Simd<i8, auto> = Simd.splat(1)
+    print(b.count >= 16)
+    print(Simd<Int, 2>.splat(3).sum())
+}

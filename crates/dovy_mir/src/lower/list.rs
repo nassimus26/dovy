@@ -49,12 +49,16 @@ impl FnLower<'_, '_> {
     /// started. The loop holds a reference to the block, so a change to
     /// the list inside the loop copies it.
     pub(super) fn for_each(&mut self, var: hir::LocalId, list: ExprId, body: ExprId) {
+        if self.int_sum_loop(var, list, body) {
+            return;
+        }
         let lt = self.ty(list);
         let elem = self.l.list_elem(lt).unwrap();
         // A list parameter the function never reassigns needs no
         // reference of the loop's own: the caller's keeps the block, and
         // a change inside the loop copies it rather than changing it.
         let stable = self.stable_list(list);
+        let restore = self.begin_in_place(&[body], &[list]);
         let v = self.expr(list);
         let snap = self.temp(MTy::Ptr);
         if stable {
@@ -85,6 +89,7 @@ impl FnLower<'_, '_> {
         let one = self.int(1, MTy::I64);
         self.assign(i, Rvalue::Bin(BinOp::Add, num, Operand::Copy(i), one, site));
         self.term_to(Terminator::Goto(cond), exit);
+        self.end_in_place(restore);
     }
 
     /// The body of a `List` member declared `= intrinsic()`.
@@ -122,6 +127,36 @@ impl FnLower<'_, '_> {
                     None => Val::None,
                 }
             }
+            // `bytes.__appendString(s)` on a `List<u8>`: the string's bytes,
+            // with one reservation and one copy (`StringBuilder`, 17.4).
+            "__appendString" => {
+                let s = param(self, 0);
+                let (sptr, slen) = self.str_parts(s);
+                self.reserve_op(slot, lt, slen);
+                let p = current(self);
+                let block = self.ptr_local(p);
+                let len = Place { base: Base::Deref(block), offset: LIST_LEN, ty: MTy::I64 };
+                let old = self.compute(MTy::I64, Rvalue::Use(Operand::Copy(len)));
+                let list = Operand::Copy(Place::local(block, MTy::Ptr));
+                if let Some(dst) = self.elem_place(list, old, elem) {
+                    self.push(Stmt::Call {
+                        dest: None,
+                        callee: Callee::Runtime(RuntimeFn::CopyBytes),
+                        args: vec![Operand::Addr(dst), sptr, slen],
+                    });
+                }
+                let site = self.l.program.add_data(Vec::new());
+                self.assign(len, Rvalue::Bin(BinOp::Add, Num::Int { bits: 64, signed: false }, old, slen, site));
+                Val::None
+            }
+            "store" | "storePartial" => {
+                let start = Operand::Copy(param(self, 0));
+                let v = param(self, 1);
+                let hir_param = self.body.params.iter().filter(|p| !self.body.local(**p).is_self).nth(1).copied();
+                let vty = self.local_tys[hir_param.expect("a vector parameter").0 as usize];
+                self.simd_store(name.ends_with("Partial"), slot, lt, (v, vty), &current, start);
+                Val::None
+            }
             "set" => {
                 let index = Operand::Copy(param(self, 0));
                 let p = current(self);
@@ -132,6 +167,48 @@ impl FnLower<'_, '_> {
                     let value = at(param(self, 1));
                     self.replace(place, value, elem);
                 }
+                Val::None
+            }
+            "appendCopies" => {
+                // `n` copies of an element that holds no reference: one
+                // reservation, then plain stores.
+                assert!(!self.l.managed(elem), "appendCopies is only for elements without references");
+                let element = Operand::Copy(param(self, 0));
+                let n = Operand::Copy(param(self, 1));
+                let site = self.l.program.add_data(Vec::new());
+                let num = Num::Int { bits: 64, signed: true };
+                let zero = self.int(0, MTy::I64);
+                let positive = self.compute(MTy::I8, Rvalue::Bin(BinOp::Gt, num, n, zero, site));
+                let (go, done) = (self.new_block(), self.new_block());
+                self.term_to(Terminator::Branch { cond: positive, then: go, els: done }, go);
+                self.reserve_op(slot, lt, n);
+                let p = current(self);
+                let block = self.ptr_local(p);
+                let len = Place { base: Base::Deref(block), offset: LIST_LEN, ty: MTy::I64 };
+                let start = self.compute(MTy::I64, Rvalue::Use(Operand::Copy(len)));
+                let end = self.compute(MTy::I64, Rvalue::Bin(BinOp::Add, num, start, n, site));
+                let i = self.temp(MTy::I64);
+                self.assign(i, Rvalue::Use(start));
+                let (head, body) = (self.new_block(), self.new_block());
+                self.term_to(Terminator::Goto(head), head);
+                let more = self.compute(MTy::I8, Rvalue::Bin(BinOp::Lt, num, Operand::Copy(i), end, site));
+                let exit = self.new_block();
+                self.term_to(Terminator::Branch { cond: more, then: body, els: exit }, body);
+                if let Some(place) =
+                    self.elem_place(Operand::Copy(Place::local(block, MTy::Ptr)), Operand::Copy(i), elem)
+                {
+                    self.assign(place, Rvalue::Use(element));
+                }
+                let one = self.int(1, MTy::I64);
+                self.assign(i, Rvalue::Bin(BinOp::Add, num, Operand::Copy(i), one, site));
+                self.term_to(Terminator::Goto(head), exit);
+                self.assign(len, Rvalue::Use(end));
+                self.term_to(Terminator::Goto(done), done);
+                Val::None
+            }
+            "reserveExtra" => {
+                let extra = Operand::Copy(param(self, 0));
+                self.reserve_op(slot, lt, extra);
                 Val::None
             }
             "add" => {
@@ -237,7 +314,7 @@ impl FnLower<'_, '_> {
         let site = self.l.program.add_data(Vec::new());
         let num = Num::Int { bits: 64, signed: true };
         let (low, good, bad) = (self.new_block(), self.new_block(), self.new_block());
-        let positive = self.compute(MTy::I8, Rvalue::Bin(BinOp::Ge, num, index.clone(), self.int(0, MTy::I64), site));
+        let positive = self.compute(MTy::I8, Rvalue::Bin(BinOp::Ge, num, index, self.int(0, MTy::I64), site));
         self.term_to(Terminator::Branch { cond: positive, then: low, els: bad }, low);
         let ok = self.compute(MTy::I8, Rvalue::Bin(BinOp::Lt, num, index, n, site));
         self.term_to(Terminator::Branch { cond: ok, then: good, els: bad }, bad);
@@ -265,6 +342,13 @@ impl FnLower<'_, '_> {
     /// Make the list at the address `slot` unique, with room for `extra`
     /// more elements.
     fn reserve(&mut self, slot: Operand, lt: Ty, extra: i64) {
+        let extra = self.int(extra, MTy::Ptr);
+        self.reserve_op(slot, lt, extra);
+    }
+
+    /// Make the list at `slot` its block's only user, with room for
+    /// `extra` more elements (an operand, not below 0).
+    pub(super) fn reserve_op(&mut self, slot: Operand, lt: Ty, extra: Operand) {
         let elem = self.l.list_elem(lt).unwrap();
         let size = self.l.mty(elem).map_or(0, |m| self.l.program.size_of(m));
         let addr_of = |f: &mut Self, id: Option<crate::FuncId>| match id {
@@ -280,11 +364,11 @@ impl FnLower<'_, '_> {
         // The top bit of the size: the list may go to other threads.
         let top = 1i64.wrapping_shl(self.l.program.ptr_bytes * 8 - 1);
         let size = if self.l.hir.shareable_with(&mut self.l.tys, lt) { i64::from(size) | top } else { i64::from(size) };
-        let args = vec![slot, self.int(size, MTy::Ptr), self.int(extra, MTy::Ptr), retain, info];
+        let args = vec![slot, self.int(size, MTy::Ptr), extra, retain, info];
         self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::ListReserve), args });
     }
 
-    fn bump_len(&mut self, len: Place, n: Operand, by: i64) {
+    pub(super) fn bump_len(&mut self, len: Place, n: Operand, by: i64) {
         let site = self.l.program.add_data(Vec::new());
         let k = self.int(by, MTy::I64);
         self.assign(len, Rvalue::Bin(BinOp::Add, Num::Int { bits: 64, signed: false }, n, k, site));

@@ -1,0 +1,2 @@
+failure: slice 0..<2 is not on character boundaries of a 6-byte string
+  at main  string_slice_boundary.dovy:9

@@ -1,0 +1,29 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Gathers, scatters, shuffles, lane conversions and quantized dot products
+// of `Simd` (27.5).
+
+fun main() {
+    let xs = [10.0, 20.0, 30.0, 40.0, 50.0]
+    let idx: Simd<Int, 4> = Simd.of([4, 0, 2, 2])
+    let g: Simd<f64, 4> = Simd.gather(xs, idx)
+    print(g)
+    print(g.shuffle([3, 2, 1, 0]))
+    var ys = [0, 0, 0, 0, 0]
+    let v: Simd<Int, 4> = Simd.of([1, 2, 3, 4])
+    let to: Simd<Int, 4> = Simd.of([4, 3, 1, 1])
+    ys.scatter(to, v)
+    print(ys)
+    print(v.convert<f64>() * 0.5)
+    let f: Simd<f32, 4> = Simd.of([1.0, 2.5, 3.0, -4.0])
+    print(f.convert<f64>())
+    print(Simd<f64, 4>.of([1.0, 2.0, 3.0, 4.0]).convert<Int>())
+    print(v.convert<u8>())
+    let h: Simd<f16, 4> = f.convert<f16>()
+    print(h)
+    let acc: Simd<i32, 2> = Simd.splat(1)
+    let a: Simd<i8, 8> = Simd.of([1, 2, 3, 4, -1, -2, -3, -4])
+    let b: Simd<i8, 8> = Simd.splat(2)
+    print(acc.dotAccumulate(a, b))
+}

@@ -1,0 +1,33 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Full case mapping and folding, normalization forms and grapheme clusters
+// from the Unicode tables (2.3, 17.4).
+
+fun main() {
+    print(unicodeVersion())
+    print("Straße ὈΔΥΣΣΕΎΣ ﬁ ŉ ǰ".upper())
+    print("ΟΔΟΣ ΣΑΣ. Σ İ".lower())
+    print("Ǆemal".lower() + " " + "ǆemal".upper())
+    print("STRASSE".equalsIgnoringCase("straße"))
+    print("ﬀ Ꭰ".caseFolded())
+    print("${'ß'.upper()} ${'ǅ'.lower()} ${'ω'.upper()}")
+    let decomposed = "e\u{301}\u{323}"
+    print(decomposed.normalized() == "\u{1EB9}\u{301}")
+    print(decomposed.normalized(NormalForm.NFD).charCount())
+    print("\u{1EB9}\u{301}".normalized(NormalForm.NFD) == "e\u{323}\u{301}")
+    print("한국어".normalized(NormalForm.NFD).charCount())
+    print("\u{1100}\u{1161}\u{11A8}".normalized() == "각")
+    print("ｈｅｌｌｏ ① ¼ ﬁ".normalized(NormalForm.NFKC))
+    print("Å".normalized(NormalForm.NFKD).charCount())
+    print("plain ascii".normalized())
+    // One cluster each: jamo, a Devanagari conjunct, a family joined by
+    // ZWJ, a flag, CR LF, a letter with two marks.
+    for text in ["\u{1100}\u{1161}\u{11A8}", "\u{915}\u{94D}\u{937}\u{93F}", "👨\u{200D}👩\u{200D}👧", "🇫🇷", "\r\n", "e\u{301}\u{323}"] {
+        print(text.graphemeCount())
+    }
+    print("🇫🇷🇩🇪🇮".graphemeCount())
+    print("a\u{200D}b".graphemeCount())
+    print("ab\u{915}\u{94D}c".graphemeCount())
+    print("👨\u{200D}👩\u{200D}👧!".reversed() == "!👨\u{200D}👩\u{200D}👧")
+}

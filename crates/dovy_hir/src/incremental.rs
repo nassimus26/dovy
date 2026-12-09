@@ -395,7 +395,7 @@ struct Head {
 const IMPLICIT: &[&str] = &[
     "compare", "get", "set", "iterator", "next", "hasNext", "contains", "show", "hash", "equals", "close", "invoke",
     "builder", "default", "fromRaw", "parse", "count", "add", "sub", "mul", "div", "rem", "pow", "neg", "bitAnd",
-    "bitOr", "bitXor", "bitNot", "shl", "shr",
+    "bitOr", "bitXor", "bitNot", "shl", "shr", "lt", "le", "gt", "ge",
 ];
 
 /// A function whose callers all name it: one declared at the top of a

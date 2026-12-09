@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Searching, slicing, splitting, trimming, case, padding and grapheme
+// clusters on strings (chapters 2.3 and 17.4).
+
+fun main() {
+    let s = "  Héllo, wörld 👍🏽!  "
+    print("[${s.trim()}] [${s.trimStart()}] [${s.trimEnd()}]")
+    print("${s.isBlank} ${"  \t\n".isBlank} ${"".isEmpty}")
+    print(s.upper())
+    print("ÀÉÎ ΑΒΓ ДЖ Ÿ".lower())
+    print("straße ÿ".upper())
+    print("a,,b".split(","))
+    print("x\r\ny\nz\n".lines())
+    print("no newline".lines())
+    print(s.indexOf("wörld"))
+    print(s.indexOf("missing"))
+    print("abcabc".lastIndexOf("bc"))
+    print("${s.contains("👍")} ${"hello".startsWith("he")} ${"hello".endsWith("lo")} ${"hello".endsWith("hello!")}")
+    print("${"héllo".take(2)} ${"héllo".drop(2)} ${"héllo".dropLast(1)} ${"héllo".takeLast(3)} [${"hi".take(9)}]")
+    print("a-b-c".replace("-", "--"))
+    print("${"7".padStart(3, '0')} ${"ab".padEnd(4, '.')}| ${"long".padStart(2)}")
+    print("ab".repeat(3) + "[" + "x".repeat(0) + "]")
+    let accented = "e\u{301}a👍🏽🇫🇷"
+    print(accented.reversed())
+    print("${accented.graphemeCount()} graphemes, ${accented.charCount()} chars, ${accented.byteCount} bytes")
+    print(accented.graphemes())
+    print("ÉCOLE".equalsIgnoringCase("école"))
+    let kv = "key=value"
+    let eq = kv.indexOf("=") ?? return
+    print("${kv.slice(kv.startIndex, eq)} ${kv.slice(StrIndex(eq.byte + 1))} ${eq < kv.endIndex}")
+    for c in "añ€".chars() {
+        print("$c ${Int(c)}")
+    }
+    var bytes = 0
+    for b in "añ".bytes() {
+        bytes += Int(b)
+    }
+    print(bytes)
+    print("añ".chars().toList())
+    print("${'a'.upper()} ${'Ä'.lower()} ${' '.isWhitespace} ${'5'.isDigit} ${'x'.isDigit}")
+}

@@ -11,6 +11,7 @@ use crate::collect::{Item, Member};
 
 impl BodyCk<'_> {
     /// Replace `e`, a `got`, by its conversion to `dyn`.
+    #[allow(clippy::wrong_self_convention)]
     pub(super) fn to_dyn(&mut self, e: ExprId, got: Ty, target: Ty) {
         let range = self.range(e);
         let span = self.body.exprs[e.0 as usize].span;

@@ -139,6 +139,17 @@ impl<'h> Interp<'h> {
         }
     }
 
+    /// The result of calling `f` with `args`.
+    pub fn eval_call(&mut self, f: FuncId, args: Vec<V>) -> Result<V, Failure> {
+        self.steps = 0;
+        let span = self.hir.funcs[f.0 as usize].span;
+        match self.call(f, args, Vec::new(), span) {
+            Ok((v, _, _)) => Ok(v),
+            Err(Flow::Fail(e)) => Err(e),
+            Err(_) => Err(Failure { message: "control left the evaluation".into(), span }),
+        }
+    }
+
     /// The value of expression `e` of function `f`, run in a fresh frame
     /// of `f`: a `comptime` block, which reads no local of its function.
     pub fn eval_in(&mut self, f: FuncId, e: ExprId) -> Result<V, Failure> {
@@ -188,6 +199,10 @@ impl<'h> Interp<'h> {
             return self.fail(at, format!("calls nest more than {DEPTH_LIMIT} deep at compile time"));
         }
         let def = &self.hir.funcs[f.0 as usize];
+        // `List()`: a list is held as one at compile time, like `[]`.
+        if matches!(def.kind, FuncKind::Ctor { adt } if Some(adt) == self.hir.list) {
+            return Ok((V::List(Rc::new(Vec::new())), Vec::new(), f));
+        }
         let Some(body) = def.body.as_ref() else {
             let name = def.name.clone();
             return self.fail(at, format!("`{name}` has no body to run at compile time"));
@@ -348,7 +363,19 @@ impl<'h> Interp<'h> {
                     Rc::make_mut(list).push(arg1.unwrap_or(V::Unit));
                     V::Unit
                 }
+                "reserveExtra" => V::Unit,
+                "appendCopies" => {
+                    let n = arg2.as_ref().map_or(0, index).max(0) as usize;
+                    let v = arg1.unwrap_or(V::Unit);
+                    Rc::make_mut(list).extend(std::iter::repeat_n(v, n));
+                    V::Unit
+                }
                 "removeLast" => Rc::make_mut(list).pop().unwrap_or(V::Null),
+                "__appendString" => {
+                    let Some(V::Str(s)) = arg1 else { return self.fail(at, "appending something else than text") };
+                    Rc::make_mut(list).extend(s.bytes().map(|b| V::Int(i128::from(b), IntTy::U8)));
+                    V::Unit
+                }
                 "clear" => {
                     Rc::make_mut(list).clear();
                     V::Unit
@@ -357,9 +384,12 @@ impl<'h> Interp<'h> {
             };
             return Ok((result, args));
         }
+        if let Some(v) = self.text_intrinsic(name, &args, at)? {
+            return Ok((v, args));
+        }
         let _ = f;
         let why = match short {
-            "sleep" | "nowNanos" | "armTimeout" | "disarmTimeout" | "isTimeout" | "checkCancelled" => {
+            "sleep" | "nowNanos" | "__wallNanos" | "armTimeout" | "disarmTimeout" | "isTimeout" | "checkCancelled" => {
                 "it depends on the clock or on fibers"
             }
             "readLine" => "it reads input",
@@ -368,6 +398,54 @@ impl<'h> Interp<'h> {
             _ => "it is built into the runtime",
         };
         self.fail(at, format!("`{name}` cannot run at compile time: {why}"))
+    }
+
+    /// The byte operations on strings the prelude's text functions are
+    /// written over (`lower/string.rs` compiles them).
+    fn text_intrinsic(&self, name: &str, args: &[V], at: Span) -> R<Option<V>> {
+        let int = |v: Option<&V>| if let Some(V::Int(i, _)) = v { *i } else { -1 };
+        let text = |v: Option<&V>| if let Some(V::Str(s)) = v { Some(s.clone()) } else { None };
+        Ok(Some(match name {
+            "String.__byte" => {
+                let s = text(args.first()).unwrap_or_default();
+                match usize::try_from(int(args.get(1))).ok().and_then(|i| s.as_bytes().get(i)) {
+                    Some(b) => V::Int(i128::from(*b), IntTy::I64),
+                    None => return self.fail(at, "index out of range"),
+                }
+            }
+            "String.__slice" => {
+                let s = text(args.first()).unwrap_or_default();
+                let (a, b) = (int(args.get(1)), int(args.get(2)));
+                if a < 0 || a > b || b as usize > s.len() {
+                    return self.fail(at, "index out of range");
+                }
+                V::Str(String::from_utf8_lossy(&s.as_bytes()[a as usize..b as usize]).as_ref().into())
+            }
+            "String.__find" => {
+                let (s, needle) = (text(args.first()).unwrap_or_default(), text(args.get(1)).unwrap_or_default());
+                let from = int(args.get(2)).max(0) as usize;
+                let found = if from > s.len() {
+                    None
+                } else if needle.is_empty() {
+                    Some(from)
+                } else {
+                    s.as_bytes()[from..].windows(needle.len()).position(|w| w == needle.as_bytes()).map(|k| k + from)
+                };
+                V::Int(found.map_or(-1, |k| k as i128), IntTy::I64)
+            }
+            "__string" => {
+                let Some(V::List(l)) = args.first() else {
+                    return self.fail(at, "text from something else than bytes");
+                };
+                let bytes: Vec<u8> = l.iter().map(|v| int(Some(v)) as u8).collect();
+                V::Str(String::from_utf8_lossy(&bytes).as_ref().into())
+            }
+            "__parseFloat" => {
+                let s = text(args.first()).unwrap_or_default();
+                V::Float(s.parse::<f64>().unwrap_or(f64::NAN), crate::FloatTy::F64)
+            }
+            _ => return Ok(None),
+        }))
     }
 
     // ------------------------------------------------------------ bodies
@@ -1169,6 +1247,9 @@ fn convert(v: V, to: Ty) -> Option<V> {
             }
             Some(V::Float(f.round(x), f))
         }
+        // A `Char` is a Unicode scalar value (chapter 2.2).
+        (V::Int(x, _), Ty::Char) => u32::try_from(x).ok().and_then(char::from_u32).map(V::Char),
+        (V::Char(c), Ty::Int(t)) => fit(i128::from(u32::from(c)), t),
         _ => None,
     }
 }
@@ -1304,7 +1385,8 @@ pub(crate) fn evaluate_consts(cx: &mut crate::collect::Cx, diags: &mut Vec<crate
             body.map(|b| b.comptime.clone()).unwrap_or_default().into_iter().map(move |e| (f, e))
         })
         .collect();
-    if consts.is_empty() && blocks.is_empty() {
+    let regexes = regex_literals(&cx.hir);
+    if consts.is_empty() && blocks.is_empty() && regexes.is_empty() {
         return;
     }
     // The interpreter recurses with the program: give it a deep stack.
@@ -1313,7 +1395,11 @@ pub(crate) fn evaluate_consts(cx: &mut crate::collect::Cx, diags: &mut Vec<crate
         std::thread::Builder::new()
             .name("dovy-comptime".into())
             .stack_size(STACK_SIZE)
-            .spawn_scoped(s, move || evaluate(hir, consts, blocks))
+            .spawn_scoped(s, move || {
+                let mut found = check_regexes(hir, regexes);
+                found.extend(evaluate(hir, consts, blocks));
+                found
+            })
             .expect("the compile-time interpreter's thread starts")
             .join()
     });
@@ -1321,6 +1407,65 @@ pub(crate) fn evaluate_consts(cx: &mut crate::collect::Cx, diags: &mut Vec<crate
         Ok(found) => diags.extend(found),
         Err(panic) => std::panic::resume_unwind(panic),
     }
+}
+
+/// `Regex(pattern)` with a literal pattern, outside the prelude: the
+/// pattern and where it is written (chapter 17.4).
+fn regex_literals(hir: &Hir) -> Vec<(Span, String)> {
+    let Some(ctor) = hir
+        .adts
+        .iter()
+        .find(|a| a.name == "Regex" && hir.funcs[a.ctor.0 as usize].span.file == hir.prelude_file)
+        .map(|a| a.ctor)
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for def in &hir.funcs {
+        if def.span.file == hir.prelude_file {
+            continue;
+        }
+        let Some(body) = &def.body else { continue };
+        for e in &body.exprs {
+            if let ExprKind::Call { func, args, .. } = &e.kind
+                && *func == ctor
+                && let Some((_, arg)) = args.iter().find(|(i, _)| *i == 0)
+                && let ExprKind::Lit(Lit::Str(text)) = &body.exprs[arg.0 as usize].kind
+            {
+                out.push((body.exprs[arg.0 as usize].span, text.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// Each literal pattern checked by running the prelude's `Regex.problem`.
+fn check_regexes(hir: &mut Hir, sites: Vec<(Span, String)>) -> Vec<crate::Diagnostic> {
+    let Some(problem) = (0..hir.funcs.len()).map(|i| FuncId(i as u32)).find(|f| {
+        let d = &hir.funcs[f.0 as usize];
+        d.name == "Regex.problem" && d.span.file == hir.prelude_file
+    }) else {
+        return Vec::new();
+    };
+    let mut diags = Vec::new();
+    let mut it = Interp::new(hir, Box::new(|_| false));
+    for (span, pattern) in sites {
+        let why = match it.eval_call(problem, vec![V::Str(pattern.as_str().into())]) {
+            Ok(V::Str(why)) => why.to_string(),
+            Ok(_) => continue,
+            Err(e) => format!("the compiler could not check it: {}", e.message),
+        };
+        diags.push(crate::Diagnostic {
+            file: span.file,
+            range: span.range,
+            message: format!("this is not a valid regular expression: {why}"),
+            help: Some(
+                "patterns use the RE2 syntax (chapter 17.4); write `\\` before a character to match it as itself"
+                    .into(),
+            ),
+        });
+    }
+    diags
 }
 
 /// Compute `consts` and `blocks`, writing each value back into the
@@ -1543,14 +1688,17 @@ impl<'h> Materialize<'h> {
             inout: false,
         });
         let mut stmts = vec![Stmt::Let { local: tmp, init: Some(make) }];
-        let (V::List(keys), V::List(vals), V::List(live)) = (&a.fields[0], &a.fields[1], &a.fields[2]) else {
+        // The entries as `(key, value)` pairs, and their live flags, which
+        // are empty while no entry was removed.
+        let (V::List(pairs), V::List(live)) = (&a.fields[0], &a.fields[1]) else {
             return Err("a map with an unexpected layout".into());
         };
-        for ((k, v), l) in keys.iter().zip(vals.iter()).zip(live.iter()) {
-            if !truth(l) {
+        for (i, pair) in pairs.iter().enumerate() {
+            if live.get(i).is_some_and(|l| !truth(l)) {
                 continue;
             }
-            let (k, v) = (self.expr(k, kt)?, self.expr(v, vt)?);
+            let V::Val(pair) = pair else { return Err("a map with an unexpected layout".into()) };
+            let (k, v) = (self.expr(&pair.fields[0], kt)?, self.expr(&pair.fields[1], vt)?);
             let recv = self.alloc(ExprKind::Local(tmp), ty);
             let call = ExprKind::Call {
                 func: set,

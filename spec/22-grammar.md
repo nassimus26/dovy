@@ -20,7 +20,7 @@ Path          = Ident { "." Ident } ;
 
 TopDecl       = { Annotation } [ Visibility ]
                 ( FunDecl | ValueDecl | ClassDecl | TraitDecl | EnumDecl | ExtendDecl
-                | ConstDecl | LetDecl | TypeAlias | AnnotationDecl | TestDecl | BenchDecl
+                | ConstDecl | LetDecl | TypeAlias | AnnotationDecl | FactDecl | TestDecl | BenchDecl
                 | Property ) ;     (* at the top level, only an extension property: get String.isBlank = ... *)
 Annotation    = "@" Path [ "(" [ Args ] ")" ] ;
 Visibility    = "pub" [ "(" "read" ")" ] | "internal" | "protected" ;
@@ -38,6 +38,7 @@ EnumDecl      = "enum" Ident [ TypeParams ] [ Parents ] "{" { Variant Sep } { Me
 ExtendDecl    = "extend" [ TypeParams ] Type [ Parents ] [ Where ] Body ;
 TypeAlias     = "type" Ident [ TypeParams ] "=" Type ;
 AnnotationDecl= "annotation" Ident [ Header ] [ "on" Ident { "," Ident } ] [ Body ] ;
+FactDecl      = "fact" Ident [ Header ] "on" Type ;          (* 13.6; `fact` is a soft keyword *)
 
 Header        = "(" [ Field { "," Field } [ "," ] ] ")" ;
 Field         = { Annotation } [ Visibility ] [ "var" ] Ident ":" Type [ "=" Expr ] ;

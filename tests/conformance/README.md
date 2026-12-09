@@ -12,6 +12,12 @@ Every backend and every target must pass all of them (chapter 21).
 - `errors/NAME.dovy` must not compile. `dovy check` must report exactly
   the diagnostics in `errors/NAME.err`.
 
+Each program names the sections of the specification it tests in its
+leading comment, in parentheses or after "chapter": `INVENTORY.md`,
+regenerated with `DOVY_BLESS=1`, lists every section with its programs.
+Set `DOVY_CONFORMANCE=required` to make a missing clang fail the release
+and mixed runs instead of skipping them.
+
 Run the suite with `cargo test --test conformance`. After an intended
 change, regenerate the expected files with `DOVY_BLESS=1 cargo test --test
 conformance` and review the difference.

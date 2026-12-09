@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Chains of map, filter and fold give the results of running each stage
+// in turn, whether the compiler fuses them into one loop or not (28.5): a
+// chain whose lambdas print runs stage by stage, in the order written.
+
+fun main() {
+    let xs = [3, 1, 4, 1, 5, 9, 2, 6]
+    var k = 10
+    let a = xs.map { it * 2 }.fold(0) { s, v -> s + v }
+    let b = xs.filter { it > 2 }.map { x ->
+        let y = x * x
+        y + 1
+    }.fold(1) { s, v -> if v > 10 { s + v } else { s } }
+    let c = xs.map { it + k }.filter { it % 2 == 0 }.fold(0) { s, v -> s * 31 + v }
+    let empty: List<Int> = []
+    let d = empty.map { it + 1 }.fold(42) { s, v -> s + v }
+    print("$a $b $c $d")
+    let traced = [1, 2].map { x ->
+        print("map $x")
+        x + 1
+    }.fold(0) { s, v ->
+        print("fold $v")
+        s + v
+    }
+    print(traced)
+    print(xs.map { it * 2 }.sum())
+    print(xs.filter { it % 2 == 0 }.sumOf { it * it })
+    print(xs.map { it + 1 }.countWhere { it > 3 })
+    xs.filter { it > 4 }.map { it * 10 }.forEach { print(it) }
+    let fs = [1.5, 2.5, 3.0]
+    print(fs.map { it * 2.0 }.sum())
+    var total = 0
+    xs.map { it * 3 }.forEach { total += it }
+    print(total)
+    print(xs.map { it * 2 }.filter { it > 4 })
+    var none = xs.filter { it > 100 }.map { it + 1 }
+    none.add(7)
+    print(none)
+    let f = xs.map { 10 / (it - 1) }.fold(0) { s, v -> s + v }
+    print(f)
+}

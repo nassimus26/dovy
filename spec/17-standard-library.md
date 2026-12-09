@@ -97,6 +97,12 @@ In-place operations on a `var` collection: `add`, `addAll`, `insert`, `remove`, 
 
 `Regex` literals are checked at compile time: `Regex(r"\d{4}-\d{2}")` with an invalid pattern is a build error.
 
+- **Syntax and time.** Patterns use the RE2 syntax: literals, `.`, classes `[a-z]`, `[^...]` and `[[:alpha:]]`, `\d`, `\w`, `\s` and their negations (ASCII, as in RE2), `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}` (at most 1000) and their lazy forms with `?`, groups `(...)`, `(?:...)`, `(?<name>...)` and `(?P<name>...)`, `|`, the anchors `^`, `$`, `\A`, `\z`, `\b` and `\B`, the flags `(?i)`, `(?m)` and `(?s)`, alone or as `(?i:...)`, and the escapes `\t`, `\n`, `\x41` and `\u{1F600}`. There are no back-references or look-around, so matching takes time linear in the text for every pattern: no input can make a match run away.
+- **Matching.** A match is the leftmost one, and among those the one the pattern prefers: alternatives in order, greedy repetitions as long as they can be. `regex.matches(text)` asks for the whole text; `find`, `findAll`, `containsMatchIn`, `replace` (with `$1`, `${name}` and `$$` in the replacement) and `split` search. A `RegexMatch` gives its `start` and `end` as `StrIndex`, its `value`, and each group by number or name, null for a group that took no part. On `String`, `s.matches(regex)` and `s.find(regex)` (a `StrIndex`) read the same.
+- **Patterns made at run time.** `Regex.parse(text)` is a `Result<Regex, RegexError>`. `Regex(text)` with text that is not a literal is checked the first time it is used, and a pattern that is not valid fails there.
+
+**Status:** implemented in Dovy in the prelude, a parser, a compiler to instructions and a Pike VM, in every build and the reference interpreter (`run/regex.dovy`, `run/regex_runtime_pattern.dovy`). A literal pattern is checked by running the prelude's own parser at compile time (`errors/regex_literal.dovy`). Match positions agree with a backtracking engine on every pattern of the test set; a group inside a repetition whose body can match nothing may report the last non-empty iteration where a backtracking engine reports an empty one. Not yet: Unicode classes (`\p{L}`), and a literal prefix scan and a DFA for speed.
+
 ## 17.5 A web service
 
 ```kotlin dovy
@@ -159,6 +165,8 @@ The same service written with declarative routes, dependency injection, configur
 - The current time comes from the `Clock` in context ([chapter 11](11-concurrency.md#119-context-values)), so tests replace it with `test.clock`.
 
 **The implementation is Dovy's own**, written in Dovy, not a binding to a platform library. Only the current time and the monotonic clock come from the operating system. This gives the same results on every target, WebAssembly included, with no dependency on what the machine has installed. The IANA time-zone database is embedded in the binary by default, compressed and including only the zones a program can reach when they are known at compile time. `[time] tzdata = "system"` in `dovy.toml` uses the operating system's copy instead. The embedded copy is updated with each release of the `dovy` tool.
+
+**Status:** `Duration` is in the prelude, for `250ms` and `sleep`, with its operators (`+`, `-`, unary `-`, `* Int` on either side, `/ Int`, ordering), its parts and ISO 8601 text (`PT1H30M0.25S`). The `time` package is written in Dovy under `std/time/` and compiled into `dovy`; a program that imports it gets it with no dependency to declare. It has `Instant` (`now()`, `parse` and `iso()` with `Z` or an offset, `- Instant` giving a `Duration`, `± Duration`), `Date` (validity, epoch days, day of week and of year, leap years, `+ Period` keeping the day inside the month, `daysUntil`, ISO text and parsing with extended years), `Time` (fractions to the nanosecond, `plus` around the clock), `DateTime` (`± Duration`, `plus(Period)`, `atUtc()`) and `Period`, tested by `run/time_calendar.dovy` in every build and the reference interpreter. Not yet: `ZonedDateTime`, `TimeZone` and the embedded database, `format` patterns and locales, `Duration.parse`, and the `Clock` in context ([25.10](25-semantics.md#2510-conformance-suite) lists the last).
 
 ## 17.7 Logging and observability
 

@@ -116,8 +116,8 @@ A trait is both an interface and an abstract class: it may also carry fields.
 
 ```kotlin dovy
 value Rect(width: f64, height: f64) {
-    pub get area = width * height                  // members are private unless marked
-    pub static fun square(side: f64) = Rect(side, side)
+    pub get area: f64 = width * height             // members are private unless marked
+    pub static fun square(side: f64): Rect = Rect(side, side)
 }
 
 fun String.shout() = upper() + "!"

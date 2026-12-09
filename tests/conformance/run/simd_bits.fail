@@ -1,0 +1,2 @@
+failure: shift amount out of range
+  at main  simd_bits.dovy:22

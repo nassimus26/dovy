@@ -1,0 +1,122 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The standard library's packages (chapter 17.2), written in Dovy under
+//! `std/` and compiled into `dovy`.
+//!
+//! A program gets the packages it imports, and those they import, as a
+//! project of their own whose packages are named `std.<module>`. Every
+//! project reaches them by the module's name, `import time.{Date}`, unless
+//! it has a package or a dependency of that name, which comes first.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+use crate::project::{File, Unit};
+
+/// Every file of the standard library: its package under `std`, and its
+/// path under `std/`.
+const FILES: &[(&str, &str, &str)] = &[
+    ("time", "time/instant.dovy", include_str!("../../../std/time/instant.dovy")),
+    ("time", "time/date.dovy", include_str!("../../../std/time/date.dovy")),
+];
+
+/// The top-level modules of the standard library.
+fn modules() -> BTreeSet<&'static str> {
+    FILES.iter().map(|(p, _, _)| p.split('.').next().unwrap_or(p)).collect()
+}
+
+/// The first segment of each package `text` imports: `time` for
+/// `import time.{Date}`.
+fn imported(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter_map(|l| {
+            let l = l.trim_start();
+            let l = l.strip_prefix("pub ").map_or(l, str::trim_start);
+            let rest = l.strip_prefix("import ")?.trim_start();
+            let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(rest.len());
+            Some(&rest[..end])
+        })
+        .collect()
+}
+
+/// Add to `unit` the standard library's packages its files import.
+pub fn add(unit: &mut Unit) {
+    // A package of the program's own, or a dependency, of a module's
+    // name hides that module.
+    let mine = |m: &str| {
+        unit.files.iter().any(|f| f.package == m || f.package.starts_with(&format!("{m}.")))
+            || unit.scopes.iter().any(|s| s.deps.iter().any(|(d, _)| d == m))
+    };
+    let all: BTreeSet<&str> = modules().into_iter().filter(|m| !mine(m)).collect();
+    let mut wanted: BTreeSet<&str> = BTreeSet::new();
+    let mut queue: Vec<&str> =
+        unit.files.iter().flat_map(|f| imported(&f.text)).filter_map(|m| all.get(m).copied()).collect();
+    while let Some(m) = queue.pop() {
+        if !wanted.insert(m) {
+            continue;
+        }
+        for (pkg, _, text) in FILES {
+            if pkg.split('.').next() == Some(m) {
+                queue.extend(imported(text).into_iter().filter(|m| all.contains(m)));
+            }
+        }
+    }
+    if wanted.is_empty() {
+        return;
+    }
+    let deps: Vec<(String, String)> = wanted.iter().map(|m| (m.to_string(), format!("std.{m}"))).collect();
+    // A single file has no projects yet: it becomes the first.
+    if unit.scopes.is_empty() {
+        unit.scopes.push(dovy_hir::ProjectScope { prefix: String::new(), deps: Vec::new(), migrated: false });
+        unit.file_scope = vec![0; unit.files.len()];
+    }
+    for scope in &mut unit.scopes {
+        for (k, v) in &deps {
+            if !scope.deps.iter().any(|(d, _)| d == k) {
+                scope.deps.push((k.clone(), v.clone()));
+            }
+        }
+    }
+    let std_scope = unit.scopes.len();
+    unit.scopes.push(dovy_hir::ProjectScope { prefix: "std".into(), deps, migrated: false });
+    for (pkg, path, text) in FILES {
+        if !pkg.split('.').next().is_some_and(|m| wanted.contains(m)) {
+            continue;
+        }
+        unit.files.push(File {
+            display: format!("<std>/{path}"),
+            path: PathBuf::from(format!("<std>/{path}")),
+            text: (*text).to_string(),
+            package: format!("std.{pkg}"),
+            generated: true,
+            script: false,
+        });
+        unit.file_scope.push(std_scope);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Every file under `std/` is compiled in.
+    #[test]
+    fn every_file_is_listed() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+        let mut found = Vec::new();
+        let mut dirs = vec![root.clone()];
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(&d).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.extension().is_some_and(|x| x == "dovy") {
+                    found.push(p.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+        found.sort();
+        let mut listed: Vec<String> = super::FILES.iter().map(|(_, p, _)| p.to_string()).collect();
+        listed.sort();
+        assert_eq!(found, listed);
+    }
+}

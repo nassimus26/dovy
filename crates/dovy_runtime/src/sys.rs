@@ -204,6 +204,14 @@ mod imp {
         ts.sec as u64 * 1_000_000_000 + ts.nsec as u64
     }
 
+    /// Nanoseconds since 1970-01-01 UTC on the system's clock.
+    pub fn wall_now() -> i64 {
+        let mut ts = Timespec { sec: 0, nsec: 0 };
+        // SAFETY: `ts` is writable.
+        unsafe { clock_gettime(CLOCK_REALTIME, &mut ts) };
+        (ts.sec as i64).saturating_mul(1_000_000_000).saturating_add(ts.nsec as i64)
+    }
+
     // Threads, locks and thread-local data, for the scheduler.
 
     #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -221,6 +229,7 @@ mod imp {
         fn pthread_detach(t: usize) -> c_int;
         fn pthread_mutex_init(m: *mut c_void, attr: *const c_void) -> c_int;
         fn pthread_mutex_lock(m: *mut c_void) -> c_int;
+        fn pthread_mutex_trylock(m: *mut c_void) -> c_int;
         fn pthread_mutex_unlock(m: *mut c_void) -> c_int;
         fn pthread_cond_init(c: *mut c_void, attr: *const c_void) -> c_int;
         fn pthread_cond_wait(c: *mut c_void, m: *mut c_void) -> c_int;
@@ -257,6 +266,15 @@ mod imp {
     pub unsafe fn lock(m: *mut u8) {
         // SAFETY: guaranteed by the caller.
         unsafe { pthread_mutex_lock(m.cast()) };
+    }
+
+    /// Take `m` if it is free; whether it was.
+    ///
+    /// # Safety
+    /// `m` must come from `lock_new`.
+    pub unsafe fn try_lock(m: *mut u8) -> bool {
+        // SAFETY: guaranteed by the caller.
+        unsafe { pthread_mutex_trylock(m.cast()) == 0 }
     }
 
     /// # Safety
@@ -494,6 +512,7 @@ mod imp {
         fn VirtualProtect(addr: *mut c_void, size: usize, protect: u32, old: *mut u32) -> i32;
         fn QueryPerformanceCounter(count: *mut i64) -> i32;
         fn QueryPerformanceFrequency(freq: *mut i64) -> i32;
+        fn GetSystemTimePreciseAsFileTime(time: *mut u64);
     }
 
     const MEM_COMMIT_RESERVE: u32 = 0x3000;
@@ -532,9 +551,19 @@ mod imp {
         (c as u128 * 1_000_000_000 / f.max(1) as u128) as u64
     }
 
+    /// Nanoseconds since 1970-01-01 UTC on the system's clock.
+    pub fn wall_now() -> i64 {
+        let mut t = 0u64;
+        // SAFETY: `t` is writable; this never fails.
+        unsafe { GetSystemTimePreciseAsFileTime(&mut t) };
+        // 100-nanosecond intervals since 1601-01-01.
+        (t as i64 - 116_444_736_000_000_000).saturating_mul(100)
+    }
+
     // Threads, locks and thread-local data, for the scheduler.
 
     unsafe extern "system" {
+        fn TryAcquireSRWLockExclusive(lock: *mut c_void) -> u8;
         fn AcquireSRWLockExclusive(lock: *mut c_void);
         fn ReleaseSRWLockExclusive(lock: *mut c_void);
         fn SleepConditionVariableSRW(cv: *mut c_void, lock: *mut c_void, ms: u32, flags: u32) -> i32;
@@ -577,6 +606,15 @@ mod imp {
     pub unsafe fn lock(m: *mut u8) {
         // SAFETY: guaranteed by the caller.
         unsafe { AcquireSRWLockExclusive(m.cast()) };
+    }
+
+    /// Take `m` if it is free; whether it was.
+    ///
+    /// # Safety
+    /// `m` must come from `lock_new`.
+    pub unsafe fn try_lock(m: *mut u8) -> bool {
+        // SAFETY: guaranteed by the caller.
+        unsafe { TryAcquireSRWLockExclusive(m.cast()) != 0 }
     }
 
     /// # Safety

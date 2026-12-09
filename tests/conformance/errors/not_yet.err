@@ -1,8 +1,8 @@
-error: an `extend` block is not compiled yet
- --> not_yet.dovy:4:1
+error: variance on a type parameter is not compiled yet
+ --> not_yet.dovy:4:11
   |
-4 | extend Int { fun twice() = self * 2 }
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+4 | value Box<out T>(v: T)
+  |           ^^^^^
   |
 help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
 error: could not compile `not_yet`: 1 error

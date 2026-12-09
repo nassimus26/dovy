@@ -14,6 +14,7 @@ mod fmt;
 mod link;
 mod project;
 mod size;
+mod stdlib;
 mod targets;
 mod test;
 mod timings;
@@ -97,12 +98,12 @@ enum Command {
     /// Print the MIR of a program.
     #[command(hide = true)]
     Mir { path: Option<PathBuf> },
-    /// Run a program in the reference MIR interpreter (chapter 21.8),
-    /// which checks every memory access. Arguments after `--` go to the
-    /// program.
     /// Run the benchmark gates of chapter 27.9 from `bench/manifest.toml`.
     #[command(hide = true)]
     BenchGate(bench::GateArgs),
+    /// Run a program in the reference MIR interpreter (chapter 21.8),
+    /// which checks every memory access. Arguments after `--` go to the
+    /// program.
     #[command(hide = true)]
     Interpret {
         path: Option<PathBuf>,
@@ -130,6 +131,11 @@ struct BuildArgs {
     /// Where to write the executable.
     #[arg(short, long)]
     output: Option<PathBuf>,
+    /// The instruction-set baseline of release code (chapter 23.4):
+    /// `native` for this machine, a level such as `x86-64-v3` or `armv9`,
+    /// or a processor such as `znver4` or `apple-m1`.
+    #[arg(long)]
+    cpu: Option<String>,
     /// Write what the optimizer did, by source line, beside the build
     /// (`<name>.explain.txt`): inlining, vectorization and unrolling, and
     /// why they did not happen (chapter 27.3).
@@ -157,6 +163,7 @@ pub(crate) struct Extra {
     /// Where to write the `--explain` report.
     explain: Option<PathBuf>,
     profile: dovy_codegen::Profile,
+    cpu: Option<String>,
 }
 
 /// The stack of the thread that compiles. The parser bounds how deeply a
@@ -271,6 +278,108 @@ fn select_target(triple: &str) -> Result<(), Failure> {
     toolchain::current()?;
     dovy_hir::foreign::set_long_is_32(triple.contains("windows"));
     Ok(())
+}
+
+/// The bytes of `Simd<T, auto>` (27.5) on `target` with `--cpu`: 32 where
+/// the processor has AVX2, 16 for SSE and NEON. AVX-512 machines get 32
+/// too, as compilers prefer there.
+fn vector_bytes(target: &str, cpu: Option<&str>) -> u32 {
+    if !target.contains("x64") && !target.contains("x86_64") {
+        return 16;
+    }
+    // 64-byte vectors where AVX-512 runs at full speed: AMD's Zen 4 and
+    // later, Intel's from Sapphire Rapids (with AVX-512 FP16), and
+    // `x86-64-v4`, which asks for AVX-512 by name.
+    const AVX512: &[&str] = &[
+        "x86-64-v4",
+        "znver4",
+        "znver5",
+        "sapphirerapids",
+        "emeraldrapids",
+        "graniterapids",
+        "graniterapids-d",
+        "diamondrapids",
+    ];
+    let avx512 = match cpu {
+        None => false,
+        Some("native") => native_avx512(),
+        Some(c) => AVX512.contains(&c),
+    };
+    if avx512 {
+        return 64;
+    }
+    let avx2 = match cpu {
+        None => false,
+        Some("native") => native_avx2(),
+        Some(c) => {
+            const AVX2: &[&str] = &[
+                "x86-64-v3",
+                "x86-64-v4",
+                "haswell",
+                "core-avx2",
+                "broadwell",
+                "skylake",
+                "skylake-avx512",
+                "skx",
+                "cascadelake",
+                "cooperlake",
+                "cannonlake",
+                "icelake-client",
+                "icelake-server",
+                "rocketlake",
+                "tigerlake",
+                "sapphirerapids",
+                "alderlake",
+                "raptorlake",
+                "meteorlake",
+                "arrowlake",
+                "arrowlake-s",
+                "lunarlake",
+                "pantherlake",
+                "graniterapids",
+                "graniterapids-d",
+                "emeraldrapids",
+                "sierraforest",
+                "grandridge",
+                "clearwaterforest",
+                "gracemont",
+                "bdver4",
+                "znver1",
+                "znver2",
+                "znver3",
+                "znver4",
+                "znver5",
+            ];
+            AVX2.contains(&c)
+        }
+    };
+    if avx2 { 32 } else { 16 }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn native_avx2() -> bool {
+    std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn native_avx2() -> bool {
+    false
+}
+
+/// AVX-512 on a processor that keeps its clock with it: AMD's, or Intel's
+/// with AVX-512 FP16 (Sapphire Rapids and later).
+#[cfg(target_arch = "x86_64")]
+fn native_avx512() -> bool {
+    if !(std::arch::is_x86_feature_detected!("avx512f") && std::arch::is_x86_feature_detected!("avx512bw")) {
+        return false;
+    }
+    let amd = std::fs::read_to_string("/proc/cpuinfo").is_ok_and(|s| s.contains("AuthenticAMD"));
+    amd || std::arch::is_x86_feature_detected!("avx512fp16")
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn native_avx512() -> bool {
+    false
 }
 
 /// Parse and lower: everything before code generation.
@@ -426,11 +535,19 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     } else {
         std::env::current_dir().map_err(|e| e.to_string())?
     };
+    dovy_hir::foreign::set_vector_bytes(vector_bytes(targets::current(), args.cpu.as_deref()));
     let (mut unit, program) = frontend(args.path.as_deref(), &single_out)?;
     if args.release {
         release_paths(&mut unit);
     }
-    let extra = Extra { explain: args.explain.then(|| explain_path(&unit)), profile: profile(args, &unit)? };
+    if args.cpu.as_deref() == Some("native") && targets::cross() {
+        return Err("`--cpu native` is this machine's processor; name one for another target".to_string().into());
+    }
+    let extra = Extra {
+        explain: args.explain.then(|| explain_path(&unit)),
+        profile: profile(args, &unit)?,
+        cpu: args.cpu.clone(),
+    };
     if unit.library {
         if matches!(extra.profile, dovy_codegen::Profile::Record(_)) {
             return Err("`--pgo record` records a program's runs; a C library has none of its own".to_string().into());
@@ -603,6 +720,7 @@ fn emit_object(
         llvm.opt = dovy_codegen::OptLevel::Release;
         llvm.part = Some(dovy_codegen::Part { index: 1, count: 2, functions: fast });
         llvm.explain = explain.map(Path::to_path_buf);
+        llvm.cpu = extra.cpu.clone();
         let second =
             dovy_codegen_llvm::Llvm.compile(program, &llvm).map_err(|e| format!("code generation failed: {e}"))?;
         let (a, b) =
@@ -616,6 +734,7 @@ fn emit_object(
             options.cache = None;
             options.explain = explain.map(Path::to_path_buf);
             options.profile = extra.profile.clone();
+            options.cpu = extra.cpu.clone();
             &dovy_codegen_llvm::Llvm
         } else {
             if let Some(path) = explain {

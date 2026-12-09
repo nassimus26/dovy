@@ -1327,6 +1327,21 @@ impl<'m, 'p> FnGen<'m, 'p> {
         let ps: Vec<&str> = params.iter().map(|t| ty(*t)).collect();
         let r = ret.map(ty);
         self.m.runtime(rt.symbol(), &ps, r, false);
+        if rt == RuntimeFn::HashMix {
+            // `dovy_rt_hash_mix`, inline: it runs once per hashed field,
+            // in every map lookup.
+            let (h, x) = (&vals[0].text, &vals[1].text);
+            let rot = self.ins(format!("call i64 @llvm.fshl.i64(i64 {x}, i64 {x}, i64 23)"));
+            let a = self.ins(format!("xor i64 {h}, {rot}"));
+            let v = self.ins(format!("mul i64 {a}, -7046029254386353131"));
+            let s = self.ins(format!("lshr i64 {v}, 29"));
+            let out = self.ins(format!("xor i64 {v}, {s}"));
+            self.m.declare("@llvm.fshl.i64", "declare i64 @llvm.fshl.i64(i64, i64, i64)".to_string());
+            if let Some(d) = dest {
+                self.store(d, V::new(out, "i64"));
+            }
+            return;
+        }
         if let Some(helper) = self.m.counting(rt).or_else(|| self.m.reserving(rt)) {
             self.emit(format!("call void {helper}({})", text.join(", ")));
             return;
@@ -1505,6 +1520,17 @@ impl<'m, 'p> FnGen<'m, 'p> {
                 let v = self.coerce(v, ty(from.mty()));
                 self.cast(*from, *to, &v.text, *site)
             }
+            Rvalue::Fma(num, a, b, c) => {
+                let t = ty(num.mty());
+                let f = if num.mty() == MTy::F32 { "f32" } else { "f64" };
+                let name = format!("@llvm.fma.{f}");
+                self.m.declare(&name, format!("declare {t} {name}({t}, {t}, {t})"));
+                let [a, b, c] = [a, b, c].map(|o| {
+                    let v = self.operand(o);
+                    self.coerce(v, t).text
+                });
+                V::new(self.ins(format!("call {t} {name}({t} {a}, {t} {b}, {t} {c})")), t)
+            }
         }
     }
 
@@ -1548,6 +1574,13 @@ impl<'m, 'p> FnGen<'m, 'p> {
                     }
                     UnOp::Not => unreachable!("`not` on a vector of floats"),
                 }
+            }
+            Rvalue::Fma(_, a, b, c) => {
+                let f = if bits == 32 { "f32" } else { "f64" };
+                let name = format!("@llvm.fma.v{n}{f}");
+                self.m.declare(&name, format!("declare {vt} {name}({vt}, {vt}, {vt})"));
+                let [a, b, c] = [a, b, c].map(|o| self.operand(o).text);
+                V::new(self.ins(format!("call {vt} {name}({vt} {a}, {vt} {b}, {vt} {c})")), vt)
             }
             other => unreachable!("{other:?} as a vector"),
         }
@@ -1599,9 +1632,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
                         let of = self.ins(format!("icmp {flag}{cc} {t} {x}, {bound}"));
                         self.check(&of, TrapKind::Overflow, site);
                     }
-                    let r = if c >= 0 {
-                        format!("add {wrap} {t} {x}, {c}")
-                    } else if signed {
+                    let r = if c >= 0 || signed {
                         format!("add {wrap} {t} {x}, {c}")
                     } else {
                         format!("sub {wrap} {t} {x}, {}", -c)
@@ -1655,6 +1686,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
                 BinOp::And => V::new(self.ins(format!("and {t} {a}, {b}")), t),
                 BinOp::Or => V::new(self.ins(format!("or {t} {a}, {b}")), t),
                 BinOp::Xor => V::new(self.ins(format!("xor {t} {a}, {b}")), t),
+                BinOp::AddWrap => V::new(self.ins(format!("add {t} {a}, {b}")), t),
                 cmp => {
                     let cc = match (cmp, signed) {
                         (BinOp::Eq, _) => "eq",

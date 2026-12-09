@@ -12,7 +12,10 @@ fun dot(a: List<f32>, b: List<f32>): f32 {
     while i < a.count {
         let x: Simd<f32, 8> = Simd.loadPartial(a, i)
         let y: Simd<f32, 8> = Simd.loadPartial(b, i)
-        acc = x.fma(y, acc)
+        // A multiply then an add, as the references compute it: `fma`
+        // rounds once, which costs a library call per lane on targets
+        // without a fused instruction (27.5).
+        acc = x * y + acc
         i += 8
     }
     return acc.sum()

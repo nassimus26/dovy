@@ -1,0 +1,59 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `m[k] = ... m[k] ...` finds the entry once (27.4), with the meaning of
+// a read then a write (28.3), and a method that reads `self` while one of
+// its lists is written gives the same result as one that does not.
+
+value Box(xs: List<Int> = []) {
+    fun double(a: Int): Int = a * 2
+
+    pub mut fun put(i: Int) {
+        xs[i] = double(xs.count)
+    }
+
+    pub mut fun grow(n: Int) {
+        for _ in 0..<n {
+            xs.add(0)
+        }
+    }
+
+    pub fun total(): Int = xs.sum()
+}
+
+fun main() {
+    var m: Map<String, Int> = Map()
+    let words = ["a", "b", "a", "c", "a", "b"]
+    for w in words {
+        m[w] = (m[w] ?? 0) + 1
+    }
+    let k = "a"
+    m[k] = m [ k ] ?? 7
+    m["z"] = (m["z"] ?? 10) * 2
+    print(m)
+    var lists: Map<Int, List<Int>> = Map()
+    for i in 0..<6 {
+        let j = i % 2
+        lists[j] = lists[j] ?? [i]
+    }
+    print(lists)
+    var counts: Map<Int, Int> = Map()
+    for i in 0..<1000 {
+        let key = i * 7919 % 101
+        counts[key] = (counts[key] ?? 0) + i
+    }
+    var sum = 0
+    for i in 0..<101 {
+        sum += (counts[i] ?? 0) * i
+    }
+    print("${counts.count} $sum")
+    let copy = counts
+    counts[3] = (counts[3] ?? 0) + 1
+    print("${copy[3]} ${counts[3]}")
+    var b = Box()
+    b.grow(1000)
+    for i in 0..<1000 {
+        b.put(i)
+    }
+    print(b.total())
+}

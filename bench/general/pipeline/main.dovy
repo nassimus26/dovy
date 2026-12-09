@@ -1,0 +1,22 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// pipeline: map, filter and fold with lambdas over SIZE integers, ten
+// times, each lambda capturing the round number.
+
+const SIZE: Int = 1000
+
+fun main() {
+    var x = 1
+    var xs: List<Int> = []
+    for _ in 0..<SIZE {
+        x = x * 48271 % 2147483647
+        xs.add(x % 100000)
+    }
+    var result = 0
+    for round in 1..10 {
+        let r = xs.map { it * round + 1 }.filter { it % 2 == 0 }.map { it / 2 }.fold(0) { a, b -> (a + b) % 1000000007 }
+        result = (result + r) % 1000000007
+    }
+    print(result)
+}

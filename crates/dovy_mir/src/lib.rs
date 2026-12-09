@@ -681,6 +681,10 @@ pub enum Operand {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinOp {
     Add,
+    /// Integer addition that wraps around instead of failing: only for
+    /// code the compiler writes and has proven, such as a vectorized sum
+    /// whose block cannot overflow (14.5).
+    AddWrap,
     Sub,
     Mul,
     Div,
@@ -743,6 +747,9 @@ pub enum Rvalue {
     Offset(Operand, Operand, u32),
     /// A vector of the destination's type with every lane the scalar.
     Splat(Operand),
+    /// `a * b + c` with one rounding (IEEE 754 fusedMultiplyAdd), on
+    /// `f32` or `f64` scalars or vectors. It cannot fail.
+    Fma(Num, Operand, Operand, Operand),
     /// A numeric conversion that fails if an integer result cannot hold the
     /// value. A float result is the nearest one; it fails only if the value
     /// is too large for it.
@@ -886,6 +893,20 @@ pub enum RuntimeFn {
     StrCmp,
     /// `(s: *String) -> i64`: the number of characters.
     StrCount,
+    /// `(out: *String, s: *String, start, end)`: a new string of bytes
+    /// `start..end` of `s`, which the caller checked.
+    StrSlice,
+    /// `(s: *String, needle: *String, from) -> i64`: the first byte
+    /// position at or after `from` where `needle` starts, or -1.
+    StrFind,
+    /// `(out: *String, bytes: pointer, count)`: a new string of those
+    /// bytes, which the caller checked are UTF-8.
+    StrFromBytes,
+    /// `(s: *String) -> f64`: the nearest `f64` to a float literal the
+    /// caller checked, without `_`.
+    StrToFloat,
+    /// `(to: pointer, from: pointer, count)`: copy bytes that do not overlap.
+    CopyBytes,
     /// `(size, align) -> pointer`
     Alloc,
     /// `(a: f64, b: f64) -> f64`: the remainder, with the sign of `a`.
@@ -955,6 +976,9 @@ pub enum RuntimeFn {
     IsTimeout,
     /// `() -> nanos` on a clock that only goes forward.
     Now,
+    /// `() -> nanos` since 1970-01-01 UTC, from the system's clock, which
+    /// can be set back (chapter 17.6).
+    WallNow,
     /// `(out: *String) -> Bool`: the next line of the standard input, or
     /// 0 at its end.
     ReadLine,
@@ -1041,6 +1065,11 @@ impl RuntimeFn {
             RuntimeFn::StrEq => "dovy_rt_str_eq",
             RuntimeFn::StrCmp => "dovy_rt_str_cmp",
             RuntimeFn::StrCount => "dovy_rt_str_count",
+            RuntimeFn::StrSlice => "dovy_rt_str_slice",
+            RuntimeFn::StrFind => "dovy_rt_str_find",
+            RuntimeFn::StrToFloat => "dovy_rt_str_to_f64",
+            RuntimeFn::StrFromBytes => "dovy_rt_str_from_bytes",
+            RuntimeFn::CopyBytes => "dovy_rt_copy_bytes",
             RuntimeFn::Alloc => "dovy_rt_alloc",
             RuntimeFn::RemF64 => "dovy_rt_rem_f64",
             RuntimeFn::RemF32 => "dovy_rt_rem_f32",
@@ -1077,6 +1106,7 @@ impl RuntimeFn {
             RuntimeFn::TimeoutDisarm => "dovy_rt_timeout_disarm",
             RuntimeFn::IsTimeout => "dovy_rt_is_timeout",
             RuntimeFn::Now => "dovy_rt_now",
+            RuntimeFn::WallNow => "dovy_rt_wall_now",
             RuntimeFn::ReadLine => "dovy_rt_read_line",
             RuntimeFn::ArgCount => "dovy_rt_arg_count",
             RuntimeFn::ArgAt => "dovy_rt_arg_at",
@@ -1122,6 +1152,11 @@ impl RuntimeFn {
             RuntimeFn::StrEq => (&[Ptr, Ptr], Some(I8)),
             RuntimeFn::StrCmp => (&[Ptr, Ptr], Some(I32)),
             RuntimeFn::StrCount => (&[Ptr], Some(I64)),
+            RuntimeFn::StrSlice => (&[Ptr, Ptr, I64, I64], None),
+            RuntimeFn::StrFind => (&[Ptr, Ptr, I64], Some(I64)),
+            RuntimeFn::StrToFloat => (&[Ptr], Some(F64)),
+            RuntimeFn::StrFromBytes => (&[Ptr, Ptr, I64], None),
+            RuntimeFn::CopyBytes => (&[Ptr, Ptr, I64], None),
             RuntimeFn::Alloc => (&[Ptr, Ptr], Some(Ptr)),
             RuntimeFn::RemF64 => (&[F64, F64], Some(F64)),
             RuntimeFn::RemF32 => (&[F32, F32], Some(F32)),
@@ -1148,7 +1183,7 @@ impl RuntimeFn {
             RuntimeFn::TimeoutArm => (&[I64], Some(I64)),
             RuntimeFn::TimeoutDisarm => (&[I64], None),
             RuntimeFn::IsTimeout => (&[Ptr, I64], Some(I8)),
-            RuntimeFn::Now => (&[], Some(I64)),
+            RuntimeFn::Now | RuntimeFn::WallNow => (&[], Some(I64)),
             RuntimeFn::ReadLine => (&[Ptr], Some(I8)),
             RuntimeFn::ArgCount => (&[], Some(I64)),
             RuntimeFn::ArgAt => (&[Ptr, I64], None),
@@ -1263,6 +1298,7 @@ impl fmt::Display for Program {
                                 Rvalue::Un(op, n, a, _) => format!("{op:?}.{n:?}({a})"),
                                 Rvalue::Offset(a, b, k) => format!("offset({a}, {b} * {k})"),
                                 Rvalue::Splat(a) => format!("splat({a})"),
+                                Rvalue::Fma(n, a, b, c) => format!("fma.{n:?}({a}, {b}, {c})"),
                                 Rvalue::Cast { from, to, value, .. } => format!("cast {from:?} -> {to:?} ({value})"),
                             };
                             writeln!(f, "    {p} = {rv}")?;

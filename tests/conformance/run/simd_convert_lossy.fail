@@ -1,0 +1,2 @@
+failure: the number does not fit in the type it is converted to
+  at main  simd_convert_lossy.dovy:9

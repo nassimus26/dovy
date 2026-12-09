@@ -1,0 +1,22 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// One operator trait implemented twice, with different right operands
+// (4.7): the right operand's type picks the implementation.
+
+value V(a: f64, b: f64) : Add, Mul, Mul<f64, V> {
+    pub fun add(other: V): V = V(a + other.a, b + other.b)
+
+    pub fun mul(other: V): V = V(a * other.a, b * other.b)
+
+    pub fun mul(k: f64): V = V(a * k, b * k)
+}
+
+fun main() {
+    let v = V(1.0, 2.0)
+    print(v * 3.0)
+    print(v * v)
+    print(v * 2.0 + v)
+    let k = 4.0
+    print(v * k)
+}

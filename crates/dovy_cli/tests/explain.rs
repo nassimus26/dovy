@@ -258,10 +258,110 @@ fun main() {
         .find(|p| p.is_file())
         .expect("the module is kept");
     let ir = std::fs::read_to_string(module).unwrap();
-    for op in ["fmul <4 x double>", "fadd <4 x double>", "load <4 x double>", "shufflevector <4 x double>"] {
+    for op in ["@llvm.fma.v4f64(<4 x double>", "load <4 x double>", "shufflevector <4 x double>"] {
         assert!(ir.contains(op), "{op}");
     }
     let run = Command::new(dir.join("release/vec")).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&run.stdout), "62\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `--cpu` sets the instruction-set baseline of release code (23.4): a
+/// fused `fma` is one instruction on `x86-64-v3`, and a call of the C
+/// library's `fma` on the x86-64 baseline, with the same result.
+#[test]
+fn cpu_selects_the_instruction_set() {
+    if dovy_codegen_llvm::find_clang().is_err() || !cfg!(target_arch = "x86_64") {
+        eprintln!("skipped: needs clang 15 or later on x64");
+        return;
+    }
+    let dir = scratch("cpu");
+    let program = "fun dot(a: List<f32>, b: List<f32>): f32 {
+    var acc: Simd<f32, 8> = Simd.splat(0.0)
+    var i = 0
+    while i < a.count {
+        let x: Simd<f32, 8> = Simd.loadPartial(a, i)
+        let y: Simd<f32, 8> = Simd.loadPartial(b, i)
+        acc = x.fma(y, acc)
+        i += 8
+    }
+    return acc.sum()
+}
+
+fun main() {
+    var a: List<f32> = []
+    for i in 0..<20 {
+        a.add(f32(i) * 0.1)
+    }
+    print(dot(a, a))
+}
+";
+    std::fs::write(dir.join("fma.dovy"), program).unwrap();
+    let mut outputs = Vec::new();
+    for (cpu, fused) in [(None, false), (Some("x86-64-v3"), true)] {
+        let tmp = dir.join(format!("tmp-{}", cpu.unwrap_or("base")));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut args = vec!["build", "--release", "fma.dovy"];
+        if let Some(c) = cpu {
+            args.extend(["--cpu", c]);
+        }
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(&args)
+            .current_dir(&dir)
+            .env("NO_COLOR", "1")
+            .env("DOVY_KEEP_LLVM", "1")
+            .env("TMPDIR", &tmp)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let asm = std::fs::read_dir(&tmp)
+            .unwrap()
+            .map(|e| e.unwrap().path().join("module.s"))
+            .find(|p| p.is_file())
+            .expect("the assembly is kept");
+        let asm = std::fs::read_to_string(asm).unwrap();
+        assert_eq!(asm.contains("vfmadd"), fused, "{cpu:?}");
+        let run = Command::new(dir.join("release/fma")).output().unwrap();
+        outputs.push(String::from_utf8_lossy(&run.stdout).into_owned());
+    }
+    assert_eq!(outputs[0], outputs[1]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `Simd<T, auto>` fills 16 bytes on the x86-64 baseline, 32 with AVX2 and
+/// 64 where AVX-512 runs at full speed (27.5), in every build mode.
+#[test]
+fn auto_lanes_follow_the_cpu() {
+    if !cfg!(target_arch = "x86_64") {
+        eprintln!("skipped: x64 only");
+        return;
+    }
+    let dir = scratch("auto-lanes");
+    let program = "fun main() {
+    print(Simd<f32, auto>.splat(0.0).count)
+    print(Simd<f64, auto>.splat(0.0).count)
+}
+";
+    std::fs::write(dir.join("w.dovy"), program).unwrap();
+    for (cpu, want) in [
+        (None, "4\n2\n"),
+        (Some("x86-64-v3"), "8\n4\n"),
+        (Some("skylake-avx512"), "8\n4\n"),
+        (Some("znver4"), "16\n8\n"),
+        (Some("x86-64-v4"), "16\n8\n"),
+    ] {
+        let mut args = vec!["run", "w.dovy"];
+        if let Some(c) = cpu {
+            args.extend(["--cpu", c]);
+        }
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(&args)
+            .current_dir(&dir)
+            .env("NO_COLOR", "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{cpu:?}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

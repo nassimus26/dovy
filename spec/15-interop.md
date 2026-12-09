@@ -180,17 +180,19 @@ Objects handed to foreign code must be shareable or pinned for the duration of t
 
 ### Views of the same memory
 
-A `List<T>` of values, an `Array` and a `Tensor` are copy-on-write buffers with a count ([10.4](10-memory.md)). Sharing one with foreign code without a copy follows four rules, and a case that satisfies none of them copies:
+A `List<T>` of values and a `Tensor` are copy-on-write buffers with a count ([10.4](10-memory.md)). An `Array<T, N>` is not: it is stored inline, in its variable ([2.8](02-types.md#28-arrays)), so to be shared with foreign code it is first copied into a counted buffer (its *promotion*), which costs one copy of `N` elements, made at the call and counted by the profiler; the rules below then apply to that buffer, and an `inout` array is copied back into the variable when the call returns. Sharing a buffer with foreign code without a copy follows four rules, and a case that satisfies none of them copies:
 
 | Case | Rule |
 |---|---|
 | Dovy passes a collection | The foreign side gets a **read-only view** and holds one count on the buffer for as long as it keeps the view, during the call or after it. It is one more holder of a snapshot: a later mutation in Dovy finds the buffer shared and copies first, so the view never changes and never dangles |
-| Dovy passes a collection as `inout` | The buffer is made unique, and the foreign side gets a **writable view for the duration of the call**. If the foreign side still holds the view when the call returns, the Dovy binding takes a private copy at that point, so a later foreign write cannot be seen from Dovy. The copy is counted by the profiler and reported by a lint when it is seen in tests |
+| Dovy passes a collection as `inout` | The buffer is made unique, and the foreign side gets a **writable view for the duration of the call**. When the call returns, the binding asks the protocol whether the foreign side released the view (the buffer protocol's release call, DLPack's deleter). If it did, Dovy keeps the buffer. If it did not, the buffer is **given to the foreign side** and Dovy continues with a copy made at the return: the foreign side may go on writing its buffer, but no longer the one Dovy reads, and Dovy never reads memory a foreign writer may be changing. A retained writable view is reported by a lint when seen in tests and counted by the profiler. A protocol that cannot say whether the view was released (C, a raw pointer) is passed a copy unless the call is in an `unsafe` block, whose author then answers for it ([15.2](#152-c)) |
 | Foreign code returns a buffer | It stays a foreign handle (`np.NDArray<T>`, `dyn`) that forwards every access. Converting it with `as` to `List<T>`, `Array` or `Tensor` is without a copy only when the buffer is read-only, or when Dovy holds the only reference to its owner and so takes it over; otherwise the conversion copies. A Dovy collection is therefore never backed by memory that foreign code can still write |
 | A device operation outlives the call | A GPU operation holds a count on every buffer it reads or writes until it completes. Reading its result waits for it, and a failure on the device is the `Err` of that read ([27.7](27-performance.md#277-gpu-programming)) |
 
 - Read-only is enforced where the protocol can express it: the buffer protocol's read-only flag, the read-only flag of DLPack 1.0. A consumer that only speaks an older DLPack gets a copy unless the call is `inout`.
 - Another fiber that holds the same collection holds its own count, so none of the above changes what it sees.
+- **Read-only means no foreign writer at all.** A view passed read-only is created from a buffer Dovy owns alone or shares only with other Dovy holders; a buffer that came from foreign code and may still have a foreign writer is copied before it is passed read-only to anyone, so two foreign holders of one storage can never disagree on whether it is writable.
+- A device that fails while Dovy waits to read a result fails that read with an `Err`; the buffers it held are released when the device reports the failure, not before, so a host copy never reads memory a device is still writing.
 - C has no such protocol. A pointer passed to C is valid for the call only, and keeping it longer is the `unsafe` block's responsibility ([15.2](#152-c)).
 
 ---

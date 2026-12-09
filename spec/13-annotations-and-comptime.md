@@ -89,6 +89,7 @@ const BUILD = BuildInfo(version = env("VERSION") ?? "dev")
 - The limits are 100 million evaluation steps for one constant or block and 1,000 nested calls. Integer overflow, division by zero and an index out of range stop evaluation with the same message as at run time, as an error at the place they happened, naming the constant or block being computed. A constant that fails is reported once, not again at each constant that reads it.
 - A `comptime` block sees constants, functions and its own variables, but no variable of the function around it: those exist only when the program runs.
 - The value of a constant, an annotation argument or a `comptime` block must be data: numbers, characters, booleans, text, lists, maps, values, enums and nullable forms of them. A class instance has an identity and a function has code, so neither can be computed ahead of the program; both are errors at the declaration.
+- **Code is a compile-time value of its own kind, never data.** Inside an annotation's `apply`, `quote { ... }` has type `Code<T>`, where `T` is the type of the quoted expression, checked when the quote is written against the names in scope there. A `Code` value can only be returned to the compiler by `implement`, `wrap` or a generated member; it cannot be stored in a constant or reach the running program. Inside a quote, `$x` splices a compile-time value as a literal or a `Code` value as an expression.
 
 ## 13.5 Reflection
 
@@ -224,7 +225,18 @@ annotation Rpc(service: String) on Trait {
 }
 ```
 
+**Generated code.** A quoted body is checked twice: once as written, with each spliced `Code` at its declared type, and again where it is inserted, as if written there. Names are hygienic: a local introduced inside a quote never captures or shadows a name of the code around it, and a name the quote uses refers to what it meant where the quote was written, not at the insertion point. Errors in generated code point at the quote, with a note naming the annotation and the declaration it applied to. Annotations run in source order of their declarations, each annotation once per target, and an annotation cannot see the members another adds in the same pass: what one generates is visible to the next pass only, and a cycle between passes is an error.
+
 **Facts.** A fact is a compile-time tag on a value's type, declared by a library: `fact Loaded(path: String) on Row`. A function's result can state the facts it gives (`target.gives(Loaded("orders"))`), a parameter can require them (`@Requires(Loaded("orders"))`, or a library's own shorthand such as `@Loaded("orders")`), and a member can be declared to need one. The compiler carries facts with the value through `let`, `if`, `match`, collections and `copy`, the way it carries a narrowed nullable type, and reading a member whose fact is missing is a compile error whose text the library writes. Facts cost nothing at run time: they exist only in the compiler, and they are shown in messages and the editor as `Customer[orders]`.
+
+The rules for facts:
+
+- **A fact belongs to the static type of an expression**, written `T[f1, f2]`; `T[f1]` is a subtype of `T`, and `T[f1, f2]` of `T[f1]`. A function's parameter and result types can name facts; nothing else can.
+- **Introduction.** Only a function the fact's declaring package marks with `gives(...)` introduces a fact, and the package is trusted for it, as a library is trusted for its `unsafe` code. A library generating such a function must establish what the fact promises in the code it generates (for `Loaded("orders")`, that the relation was read). Whether a package's facts are trustworthy is a review question like any `unsafe`; `dovy audit` lists every fact a build trusts and who gives it.
+- **Joins.** Where two branches meet (`if`, `match`, `?:`) the result keeps the facts both have. A collection's element type keeps the facts every element has: a list of loaded and unloaded rows is `List<Row>`.
+- **Copies.** `copy(...)` keeps the facts that do not depend on the replaced fields. Each fact declares what it depends on (`fact Loaded(path: String) on Row depends path`): `copy(orders = xs)` keeps `Loaded("orders")` only if `xs` itself has the facts the relation needs, otherwise it drops it.
+- **Invalidation.** Assigning a field that a fact depends on drops the fact from that variable from then on. A `var` of type `T[f]` cannot receive a `T` without the fact.
+- **Generics.** A bound may require facts: `fun total<R: Row[Loaded("orders")]>(r: R)`. Type arguments carry their facts.
 
 Wrapping replaces the function with one that calls the original:
 

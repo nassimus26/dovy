@@ -1,0 +1,3 @@
+failure: integer overflow
+  at total  int_sum_blocks.dovy:11
+  at main   int_sum_blocks.dovy:47

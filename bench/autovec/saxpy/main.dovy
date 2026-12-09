@@ -1,0 +1,31 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `y = a * x + y` over lists of `f32`, written as a plain loop (14.5): the
+// compiler vectorizes it. The runner writes the length into `SIZE`.
+
+const SIZE: Int = 1000
+
+fun saxpy(a: f32, x: List<f32>, y: inout List<f32>) {
+    require(x.count == y.count)
+    for i in 0..<x.count {
+        y[i] = a * x[i] + y[i]
+    }
+}
+
+fun main() {
+    var x: List<f32> = []
+    var y: List<f32> = []
+    for i in 0..<SIZE {
+        x.add(f32(i % 13) * 0.25)
+        y.add(f32(i % 7))
+    }
+    for k in 0..<200 {
+        saxpy(if k % 2 == 0 { 0.5 } else { -0.5 }, x, &y)
+    }
+    var sum = 0.0
+    for v in y {
+        sum += f64(v)
+    }
+    print(sum)
+}

@@ -1002,7 +1002,7 @@ fn release_into_list(func: &mut Function) {
         for s in &mut block.stmts {
             if let Stmt::Call { callee: Callee::Runtime(rt @ RuntimeFn::Release), args, .. } = &mut s.kind {
                 *rt = RuntimeFn::ReleaseInto;
-                args.push(list.clone());
+                args.push(list);
             }
         }
     }

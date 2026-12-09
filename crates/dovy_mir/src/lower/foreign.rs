@@ -183,7 +183,7 @@ impl Lower<'_> {
             .map(|(i, a)| {
                 let ty = locals[params[i].0 as usize];
                 let ty = if ty.is_agg() { MTy::Ptr } else { ty };
-                at(Stmt::Assign(pack.field(i as u32 * SLOT, ty), Rvalue::Use(a.clone())), None)
+                at(Stmt::Assign(pack.field(i as u32 * SLOT, ty), Rvalue::Use(*a)), None)
             })
             .collect();
         if let Some(d) = dest.filter(|d| d.ty.is_agg()) {

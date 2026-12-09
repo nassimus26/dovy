@@ -36,7 +36,7 @@ value Complex(re: f64, im: f64) : Add, Sub, Mul, Div, Neg {
     fun add(o: Complex) = Complex(re + o.re, im + o.im)
     fun mul(o: Complex) = Complex(re * o.re - im * o.im, re * o.im + im * o.re)
     // ...
-    pub get abs = sqrt(re ** 2 + im ** 2)
+    pub get abs: f64 = sqrt(re ** 2 + im ** 2)
 }
 
 let z = (a + b) * c / -d
@@ -114,6 +114,8 @@ fun dot(a: List<f64>, b: List<f64>): f64 {
 ```
 
 In a release build this compiles to a vectorized loop over two contiguous buffers, with the bounds checks removed by the `require`. A `List<Point>` or `List<Complex>` is equally flat. There is no boxing and no interpreter, so there is no reason to vectorize by hand.
+
+**Status:** the benchmark suite has an `autovec` suite of plain loops against the same loops in C (27.2). A loop that uses a list variable only through `get`, `set` and `count` makes the list unique and reads its count once, before the loop, so each `y[i] = ...` is a checked store and `saxpy` (`y[i] = a * x[i] + y[i]`) runs at 1.02x its C reference, down from 3.4x (`run/list_in_place.dovy`). A loop whose whole body is `sum += x` over a list of `Int` keeps its overflow check exact and still vectorizes: it runs by blocks of 2^12 elements, each summed with wrapping additions while checking that every element is below 2^50 in size; when they are and the sum before the block is below 2^62, no running sum can overflow, and otherwise the block runs again with checked additions and fails at the same element (`run/int_sum_blocks.dovy`). `int-sum` went from 1.61x to 1.15x; the rest is the cost of that check against a C loop that has none. Other reductions (products, `Int` sums written with an index or through `sum()`, other integer widths) still add one checked step at a time.
 
 `list.parallel().map { ... }` and `parMap` spread a computation over all cores with the safety rules of [chapter 11](11-concurrency.md).
 

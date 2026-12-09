@@ -1,0 +1,39 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `extend Type { ... }` adds methods and properties to a type declared
+// anywhere, built-in types and instantiations of generic types included
+// (4.7). They are extensions: a member of the type of the same name wins.
+
+value Point(x: Int, y: Int)
+
+extend Point {
+    fun sum(): Int = x + y
+
+    fun scaled(k: Int): Point = Point(x * k, y * k)
+
+    get norm1: Int = x + y
+}
+
+extend List<Int> {
+    fun mean(): f64 = if isEmpty { 0.0 } else { f64(sum()) / f64(count) }
+}
+
+extend<T> List<T> {
+    fun second(): T? = if count > 1 { get(1) } else { null }
+}
+
+extend f64 {
+    fun twice(): f64 = self * 2.0
+}
+
+fun main() {
+    let p = Point(1, 2)
+    print(p.sum())
+    print(p.scaled(3))
+    print(p.norm1)
+    print([1, 2, 3, 4].mean())
+    print(["a", "b"].second())
+    print([1].second())
+    print(1.5.twice())
+}

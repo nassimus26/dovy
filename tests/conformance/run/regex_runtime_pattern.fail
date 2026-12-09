@@ -1,0 +1,2 @@
+failure: invalid regular expression `(ab`: a group that is not closed at byte 3
+  at main  regex_runtime_pattern.dovy:15

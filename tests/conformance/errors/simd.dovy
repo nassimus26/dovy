@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // The lanes of a `Simd` are numbers, and there is a power of two of
-// them, up to 64 (27.5).
+// them, up to 64; the bitwise operators and shifts need integer lanes
+// (27.5).
 
 fun main() {
     let a: Simd<String, 4> = Simd.splat("x")
@@ -12,4 +13,13 @@ fun main() {
     let e: Simd<f32, 4> = Simd.of([1.0, 2.0])
     let f: Simd<f32, 4> = Simd.splat(1.0)
     let g: Simd<f32, 8> = f
+    let h = f & f
+    let i = f << 1
+    let j = ~f
+}
+
+fun generic<T>(x: Simd<T, auto>) {}
+
+fun wrongCount() {
+    let k = Simd<f32>.splat(1.0)
 }
