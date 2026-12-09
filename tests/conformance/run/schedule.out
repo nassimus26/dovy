@@ -18,4 +18,5 @@ once: 1 runs, 0 failures, last error:
 flaky: 3 runs, 2 failures, last error: odd run
 slow: 2 runs, 0 failures, last error: , overlapping runs skipped: true
 4 1 3
+[ERROR schedule: job failed job=flaky error="odd run", ERROR schedule: job failed job=flaky error="odd run"]
 5 0 true

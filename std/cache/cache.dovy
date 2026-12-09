@@ -32,6 +32,8 @@ shared class Store<K: Hash, V>(capacity: Int, ttlNanos: Int) {
     var misses = 0
     var evictions = 0
     var expirations = 0
+    // The keys some fiber is loading now.
+    var loading: Set<K> = Set()
 
     internal fun get(key: K): V? {
         let e = map.get(key)
@@ -67,6 +69,22 @@ shared class Store<K: Hash, V>(capacity: Int, ttlNanos: Int) {
     }
 
     internal fun lifetime(): Int = ttlNanos
+
+    // Whether the caller is to load `key`: true when no fiber is loading
+    // it, after marking it as loading; otherwise waits for that load to
+    // end and gives false.
+    internal fun claim(key: K): Bool {
+        if not loading.contains(key) {
+            loading.add(key)
+            return true
+        }
+        waitUntil { not loading.contains(key) }
+        return false
+    }
+
+    internal fun release(key: K) {
+        loading.remove(key)
+    }
 
     internal fun remove(key: K): Bool = map.remove(key) != null
 
@@ -104,6 +122,13 @@ shared class Store<K: Hash, V>(capacity: Int, ttlNanos: Int) {
     }
 }
 
+// A load in progress, ended however the load ends.
+class Loading<K: Hash, V>(store: Store<K, V>, key: K) : Closeable {
+    pub fun close() {
+        store.release(key)
+    }
+}
+
 // A cache of up to `size` entries (0 for no limit) that each expire `ttl`
 // after they were put (null for never). Safe to share between fibers.
 pub shared class Cache<K: Hash, V>(pub size: Int = 0, pub ttl: Duration? = null) {
@@ -131,30 +156,45 @@ pub shared class Cache<K: Hash, V>(pub size: Int = 0, pub ttl: Duration? = null)
     }
 
     // The value for `key`, loading and keeping it when missing. `load`
-    // runs outside the cache's lock, so two fibers missing the same key
-    // at once may both load it; the last one put is kept.
+    // runs outside the cache's lock, and once per key at a time: a fiber
+    // missing a key another fiber is loading waits for that load.
     pub fun getOrLoad(key: K, load: () -> V): V {
-        let found = store.get(key)
-        if found != null {
-            return found
+        var found = store.get(key)
+        while true {
+            let hit = found
+            if hit != null {
+                return hit
+            }
+            if store.claim(key) {
+                use _loading = Loading(store, key)
+                let v = load()
+                store.put(key, v, store.lifetime())
+                return v
+            }
+            found = store.peek(key)
         }
-        let v = load()
-        store.put(key, v, store.lifetime())
-        return v
     }
 
-    // As `getOrLoad` for a load that may fail: only an `Ok` is kept.
+    // As `getOrLoad` for a load that may fail: only an `Ok` is kept, and
+    // a fiber that waited for a failed load tries its own.
     pub fun getOrTry<E>(key: K, load: () -> Result<V, E>): Result<V, E> {
-        let found = store.get(key)
-        if found != null {
-            return Ok(found)
+        var found = store.get(key)
+        while true {
+            let hit = found
+            if hit != null {
+                return Ok(hit)
+            }
+            if store.claim(key) {
+                use _loading = Loading(store, key)
+                let result = load()
+                match result {
+                    Ok(v) -> store.put(key, v, store.lifetime())
+                    Err(_) -> {}
+                }
+                return result
+            }
+            found = store.peek(key)
         }
-        let result = load()
-        match result {
-            Ok(v) -> store.put(key, v, store.lifetime())
-            Err(_) -> {}
-        }
-        return result
     }
 
     // Removes `key`; whether it was there.
