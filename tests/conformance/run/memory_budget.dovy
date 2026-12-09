@@ -1,0 +1,61 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Memory budgets (chapters 10.10 and 17.10): reservations that fail past
+// the limit, nested budgets charged together, leases given back by
+// `close`, by `use` and when their last reference goes away, and buffers
+// paid for by a budget.
+
+import memory.{Budget, BudgetError}
+
+
+fun holdWhile(query: Budget): Result<Unit, BudgetError> {
+    use b = query.reserve(500)?
+    print("${query.parent?.usedBytes} ${query.parent?.available}")
+    return Ok(Unit)
+}
+
+fun main(): Result<Unit, BudgetError> {
+    let process = Budget(1000, "process")
+    let cache = process.child(600, "cache")
+    let query = process.child(600, "query")
+
+    let a = cache.reserve(400)?
+    print(cache)
+    print(process)
+    match query.reserve(700) {
+        Ok(_) -> print("unexpected")
+        Err(e) -> print(e.message)
+    }
+    match query.reserve(650) {
+        Ok(_) -> print("unexpected")
+        Err(e) -> print("${e.budget} ${e.isTransient}")
+    }
+    // The child had room; the parent did not, and nothing stays charged.
+    print("${query.usedBytes} ${process.usedBytes} ${query.refusals}")
+
+    holdWhile(query)?
+    print(process.usedBytes)
+
+    a.resize(200)?
+    print("${cache.usedBytes} ${process.usedBytes} peak ${process.peakBytes}")
+    match a.resize(900) {
+        Ok(_) -> print("unexpected")
+        Err(e) -> print("${e.budget} kept ${a.bytes}")
+    }
+    a.close()
+    a.close()
+    print(process.usedBytes)
+
+    // A lease no one holds gives its memory back.
+    for i in 0..<5 {
+        let l = cache.reserve(300)?
+    }
+    print(cache.usedBytes)
+
+    let buf = cache.buffer(64)?
+    print("${buf.bytes.count} ${buf.bytes[63]} ${cache.usedBytes}")
+    buf.close()
+    print(cache.usedBytes)
+    return Ok(Unit)
+}

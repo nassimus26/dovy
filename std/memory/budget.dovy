@@ -1,0 +1,157 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Memory budgets (chapters 10.10 and 17.10): a limit on the memory one part
+// of a program holds, such as a cache or a query. Memory is charged by
+// reserving it, which fails rather than grow past the limit; a `Lease`
+// gives it back when it is closed or its last reference goes away. Budgets
+// nest: a child's reservations are charged to every budget above it.
+
+// A reservation refused: the budget, what was asked, its limit and what it
+// held then.
+pub value BudgetError(pub budget: String, pub requested: Int, pub limit: Int, pub used: Int) : Error {
+    pub get message: String = "budget $budget: $requested bytes asked with $used of $limit in use"
+
+    // Memory may come back as other reservations end.
+    override get isTransient: Bool = true
+}
+
+// What a budget holds, behind its own lock: taking and giving back never
+// hold two budgets' locks at once.
+shared class Meter(limit: Int, name: String) {
+    var used = 0
+    var peak = 0
+    var refused = 0
+
+    // Take `bytes`, or the error if it would pass the limit.
+    internal fun take(bytes: Int): BudgetError? {
+        if used + bytes > limit {
+            refused += 1
+            return BudgetError(name, bytes, limit, used)
+        }
+        used += bytes
+        if used > peak {
+            peak = used
+        }
+        return null
+    }
+
+    internal fun give(bytes: Int) {
+        used -= bytes
+    }
+
+    internal get usedBytes: Int = used
+
+    internal get peakBytes: Int = peak
+
+    internal get refusals: Int = refused
+}
+
+// A limit in bytes on what is reserved through it and its children. It may
+// be used from any fiber.
+pub shared class Budget(pub limit: Int, pub name: String = "budget", pub parent: Budget? = null) {
+    let meter = Meter(limit, name)
+
+    // A budget inside this one: what it reserves counts here too.
+    pub fun child(limit: Int, name: String = "budget"): Budget = Budget(limit, name, self)
+
+    // Reserve `bytes` here and in every budget above, or none of them.
+    pub fun reserve(bytes: Int): Result<Lease, BudgetError> {
+        require(bytes >= 0, "a reservation of $bytes bytes")
+        var taken: List<Budget> = []
+        var at: Budget? = self
+        while true {
+            let here = at
+            if here == null {
+                break
+            }
+            let problem = here.meter.take(bytes)
+            if problem != null {
+                for b in taken {
+                    b.meter.give(bytes)
+                }
+                return Err(problem)
+            }
+            taken.add(here)
+            at = here.parent
+        }
+        return Ok(Lease(self, bytes))
+    }
+
+    // Give back `bytes` reserved through this budget.
+    internal fun release(bytes: Int) {
+        var at: Budget? = self
+        while true {
+            let here = at
+            if here == null {
+                break
+            }
+            here.meter.give(bytes)
+            at = here.parent
+        }
+    }
+
+    // A zeroed buffer of `size` bytes charged to the budget while its lease
+    // is held.
+    pub fun buffer(size: Int): Result<BudgetBuffer, BudgetError> {
+        let lease = reserve(size)?
+        return Ok(BudgetBuffer(Bytes.zeros(size), lease))
+    }
+
+    pub get usedBytes: Int = meter.usedBytes
+
+    pub get peakBytes: Int = meter.peakBytes
+
+    pub get available: Int {
+        let used = meter.usedBytes
+        return if used < limit { limit - used } else { 0 }
+    }
+
+    // How many reservations it refused.
+    pub get refusals: Int = meter.refusals
+
+    // `cache: 1200 of 4096 bytes (peak 2048)`.
+    pub fun show(): String = "$name: ${meter.usedBytes} of $limit bytes (peak ${meter.peakBytes})"
+}
+
+// Memory reserved from a budget, given back once: by `close()`, at the end
+// of `use`, or when its last reference goes away.
+pub class Lease(pub budget: Budget, pub var bytes: Int) : Closeable {
+    var held = true
+
+    // Grow or shrink the reservation to `bytes`; on failure it keeps what
+    // it had.
+    pub fun resize(newBytes: Int): Result<Unit, BudgetError> {
+        if not held {
+            fail("resizing a released lease")
+        }
+        if newBytes > bytes {
+            let more = budget.reserve(newBytes - bytes)?
+            more.forget()
+        } else {
+            budget.release(bytes - newBytes)
+        }
+        bytes = newBytes
+        return Ok(Unit)
+    }
+
+    // Keep the memory charged but stop tracking it here.
+    internal fun forget() {
+        held = false
+    }
+
+    fun close() {
+        if held {
+            held = false
+            budget.release(bytes)
+        }
+    }
+}
+
+// A buffer and the lease that pays for it.
+pub class BudgetBuffer(pub bytes: Bytes, pub lease: Lease) : Closeable {
+    fun close() {
+        lease.close()
+    }
+}
+

@@ -1,0 +1,13 @@
+cache: 400 of 600 bytes (peak 400)
+process: 400 of 1000 bytes (peak 400)
+budget query: 700 bytes asked with 0 of 600 in use
+query true
+0 400 2
+900 100
+400
+200 200 peak 900
+cache kept 200
+0
+0
+64 0 64
+0
