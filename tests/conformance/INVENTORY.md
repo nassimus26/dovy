@@ -178,6 +178,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 17.8 What is written in Dovy, and what is bound | run/crypto.dovy, run/https.dovy, run/tls.dovy |
 | 17.9 Stability | none |
 | 17.10 Files, bytes and memory for systems software | run/bytes.dovy, run/fs_open_files.dovy, run/memory_budget.dovy |
+| 17.11 Reading what is not trusted | none |
 | 18.1 The `dovy` command | none |
 | 18.2 Diagnostics | none |
 | 18.3 Formatter | none |
@@ -189,6 +190,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 18.9 Profiling | none |
 | 18.10 Build cache | none |
 | 18.11 Supply-chain safety | none |
+| 18.12 Bill of materials and provenance | none |
 | 19.1 Tests | none |
 | 19.2 Test access: every member, whatever its visibility | none |
 | 19.3 Assertions | none |
@@ -304,4 +306,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 29.13 Performance requirements | none |
 | 29.14 What is deliberately not done | none |
 
-71 of 297 sections named; 63 programs name no section.
+71 of 299 sections named; 63 programs name no section.

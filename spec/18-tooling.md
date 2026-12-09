@@ -33,6 +33,7 @@ One tool for everything is **Locked**. The details are **Locked** as well.
 | `dovy release` | Check the public API and create the version tag; publishing to a registry is added when one exists |
 | `dovy migrate` | Translate a Java, Python, PHP or Rust project; [chapter 16](16-migration.md) |
 | `dovy bind` | Generate bindings for a C, C++ or Rust library; [chapter 15](15-interop.md) |
+| `dovy sbom` / `sign` / `verify` | Print the bill of materials of a binary; sign an output with its bill of materials and provenance, and check them (18.12) |
 | `dovy blame` | Show the original source line of a migrated declaration; [16.8](16-migration.md#168-source-maps) |
 | `dovy profile` | Run under the CPU, memory, lock or task profiler, or attach to a running program; [20.9](20-debugging.md#209-profiling) |
 | `dovy debug core <file>` | Open a core file with fibers and readable values; [20.7](20-debugging.md#207-post-mortem) |
@@ -176,6 +177,17 @@ Compilation results are cached by content hash, per function where possible. The
 - `dovy.lock` records the commit and a content checksum for every dependency; a mismatch, or a version tag moved to another commit, fails the build.
 - Compile-time code cannot reach the network or the file system outside the project ([chapter 13](13-annotations-and-comptime.md)), so building a dependency cannot run arbitrary actions.
 - `dovy audit` reports dependencies with known vulnerabilities, and uses of `unsafe` and foreign code in the dependency tree.
+
+## 18.12 Bill of materials and provenance
+
+The compiler knows every input of a build, so it writes them down.
+
+- **A bill of materials with every release build.** `dovy build --release` writes `<output>.sbom.json` next to the output, in CycloneDX; `--sbom spdx` writes SPDX instead, `--sbom none` writes nothing, and `--sbom` on a dev build writes one. It lists the compiler and its version, the runtime and the parts of it that were linked, every package with its source, commit and the checksum of `dovy.lock`, every C library with its version and the hash of what was linked, the target and the build options, and the licence of each. Only what is in the output is listed, as in `THIRD-PARTY-NOTICES.txt` ([26](26-evolution.md)).
+- **Cryptography is listed too.** The entry of `crypto` names the algorithms the program links, as `crypto.algorithms` identifiers, so a cryptographic bill of materials is the same file read differently.
+- **Reproducible.** The file holds no clock and no machine name unless `SOURCE_DATE_EPOCH` gives a date, so the same build gives the same file, and its hash can be published with the binary.
+- **Provenance.** `dovy build --provenance` writes `<output>.provenance.json`, an in-toto statement in the SLSA format: the hash of the output, the hashes of the sources and the lock file, the compiler, and the command.
+- **Signing.** `dovy sign <output> --key <file>` signs the output, its bill of materials and its provenance together, with ML-DSA-65 and Ed25519 side by side, and writes `<output>.sig`. `dovy verify <output> --key <file>` checks all three. A key held by a signing service or a hardware token is used through `--key-command`.
+- **In the binary.** `[build] embed-sbom = true` stores the compressed bill of materials in a section of the executable that is never loaded, and `dovy sbom <binary>` prints it.
 
 ---
 
