@@ -302,7 +302,10 @@ fn table(
         match code {
             Some(c) => {
                 let _ = writeln!(out, "\t.quad\t{}", quoted(&c.symbol, darwin));
-                for v in [c.size as usize, *name_off, *name_len, first_row, c.rows.len(), 0, 0, 0] {
+                // A part LLVM split off as cold (`f.cold.1`) runs in a frame
+                // of its own, called from its function: traces fold the two.
+                let cold = usize::from(c.symbol.contains(".cold."));
+                for v in [c.size as usize, *name_off, *name_len, first_row, c.rows.len(), cold, 0, 0] {
                     let _ = writeln!(out, "\t.long\t{v}");
                 }
                 first_row += c.rows.len();

@@ -1025,6 +1025,13 @@ mod trace {
             None
         }
 
+        /// Whether entry `f` is code LLVM split off its function as cold
+        /// (`f.cold.1`): it runs in a frame of its own, called from that
+        /// function, at the place it stands for.
+        fn is_cold(self, f: usize) -> bool {
+            self.u32_at(HEADER + f * FUNCTION + 28) != 0
+        }
+
         /// An inlined frame: its function, where its caller called it (file
         /// and line), and its caller's inlined frame (0: the function itself).
         fn inlined(self, k: usize) -> (usize, usize, usize, usize) {
@@ -1106,8 +1113,12 @@ mod trace {
         let first = first();
         let blank = Frame { table: first, function, at: None };
         let mut frames = Frames { list: [blank; MAX_FRAMES], count: 1, more: 0 };
+        // A frame in a cold part is followed by its function's frame at
+        // the same place: that one is left out.
+        let mut skip = false;
         if let Some((t, f, _, _, inline)) = lookup(pc) {
             frames.callers(t, f, inline);
+            skip = t.is_cold(f);
         }
         let mut fp = fp;
         // Compiled Dovy code keeps frame pointers: the caller's frame
@@ -1117,9 +1128,12 @@ mod trace {
             // the compiler laid out as described.
             let (next, ret) = unsafe { (*(fp as *const usize), *(fp as *const usize).add(1)) };
             let Some((t, f, file, line, inline)) = lookup(ret) else { break };
-            let innermost = if inline == 0 { f } else { t.inlined(inline).0 };
-            frames.push(Frame { table: t, function: innermost, at: Some((file, line)) });
-            frames.callers(t, f, inline);
+            if !skip {
+                let innermost = if inline == 0 { f } else { t.inlined(inline).0 };
+                frames.push(Frame { table: t, function: innermost, at: Some((file, line)) });
+                frames.callers(t, f, inline);
+            }
+            skip = t.is_cold(f);
             if next <= fp {
                 break;
             }
