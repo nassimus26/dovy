@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// HTTP/2 (chapter 17.5): a server over TLS picks `h2` and the client
+// speaks it; bodies larger than the initial flow-control window go both
+// ways, a header block larger than a frame is split, HEAD has no body,
+// and HPACK decodes the examples of RFC 7541.
+
+import http.{Server, Router, Response, HttpError, Headers, HpackDecoder, huffmanDecode}
+import http
+import tls.{TlsServerConfig, TlsConfig, TrustStore}
+import crypto.{SigningKey, SignatureAlgorithm}
+
+fun hex(text: String): Bytes = Bytes.fromHex(text) ?? Bytes.empty()
+
+// The test root and leaf of run/tls.dovy.
+const CA = "308201643082010aa00302010202144e56b323d5edd56de0cec785a066d867f7a0df3d300a06082a8648ce3d04030230173115301306035504030c0c446f767920546573742043413020170d3236313230393138333235365a180f32313236313131353138333235365a30173115301306035504030c0c446f767920546573742043413059301306072a8648ce3d020106082a8648ce3d03010703420004113458ab8865e1d063e75d4ad63a6b7660bd5aacb8f2073eedd0c66589b1752ade409b8f5d0dba91a6963bfd4ed01d123dbb262f25cad6d7055c18ce54c23043a3323030301d0603551d0e0416041451afc21db204322607f9320b3fa59bfb4e597486300f0603551d130101ff040530030101ff300a06082a8648ce3d0403020348003045022100ee0eff8108b8e87e661cdd77e8055482da7f855f76bb2e67ab626f0cc3ca99890220248fd9b1d17763153791515fa1f4d46eade13f615ae6620d4718b832f9833710"
+const LEAF = "308201653082010ba0030201020214547451ef44cc9faa338bcfd7d7e42c24aa547c91300a06082a8648ce3d04030230173115301306035504030c0c446f767920546573742043413020170d3236313230393138333235365a180f32313236313131353138333235365a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d030107034200044cc9c3b5f74c22fa01d429240199522dcfd4a04fc00c46d42bdec058ffe3b106870369166f23b11ece75836c2e1a8406ed100395e626a49767c0ea5130209321a336303430090603551d130402300030270603551d110420301e82096c6f63616c686f7374820b2a2e646f76792e7465737487047f000001300a06082a8648ce3d04030203480030450221008f133f73925d2caf94730249107e99878269392c3c40b235218e8dc005df5103022020f9608b8525f4b553c07a434ebac8fbc0fa0b9d4418d11d24095dc9c715eef5"
+const LEAF_KEY = "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b020101042081533b2526444487bb208372178aa458b9984c47fe576041cb23970f5d4f645ea144034200044cc9c3b5f74c22fa01d429240199522dcfd4a04fc00c46d42bdec058ffe3b106870369166f23b11ece75836c2e1a8406ed100395e626a49767c0ea5130209321"
+
+fun main(): Result<Unit, HttpError> {
+    print((huffmanDecode(hex("f1e3c2e5f23a6ba0ab90f4ff")) ?? Bytes.empty()).decodeUtf8() ?? "?")
+    let d = HpackDecoder()
+    for block in ["828684418cf1e3c2e5f23a6ba0ab90f4ff", "828684be5886a8eb10649cbf", "828785bf408825a849e95ba97d7f8925a849e95bb8e8b4bf"] {
+        match d.decode(hex(block)) {
+            Ok(hs) -> print(hs.map { "${it.name}: ${it.value}" }.join(", "))
+            Err(e) -> print(e.message)
+        }
+    }
+
+    let key = match SigningKey.fromDer(SignatureAlgorithm.EcdsaSha256, hex(LEAF_KEY)) {
+        Ok(k) -> k
+        Err(e) -> fail(e.message)
+    }
+    let roots = match TrustStore.of([hex(CA)]) {
+        Ok(r) -> r
+        Err(e) -> fail(e)
+    }
+    let router = Router()
+        .get("/hello/{name}") { req -> Response.text("hello ${req.param("name") ?? "?"} over ${req.version}") }
+        .post("/sum") { req ->
+            var total = 0
+            for i in 0..<req.body.count {
+                total += Int(req.body[i])
+            }
+            Response.text("${req.body.count} bytes, sum $total")
+        }
+        .get("/big") { req -> Response(200, Headers().with("X-Long", "v".repeat(20000)), Bytes.zeros(300000)) }
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2, tls = TlsServerConfig([hex(LEAF), hex(CA)], key)).bind()?
+    let port = server.port
+    let serving = async { server.serve(router, connections = 5) }
+    let base = "https://localhost:$port"
+    let trusted = TlsConfig(roots = roots)
+
+    let a = http.get("$base/hello/Dovy", tls = trusted)?
+    print("${a.status} ${a.bodyText()?}")
+    var big = ByteBuffer()
+    for i in 0..<200000 {
+        big.add(u8(i % 251))
+    }
+    let b = http.send("POST", "$base/sum", big.toBytes(), tls = trusted)?
+    print("${b.status} ${b.bodyText()?}")
+    let c = http.get("$base/big", tls = trusted)?
+    print("${c.status} ${c.body.count} bytes, a header of ${(c.header("x-long") ?? "").byteCount}")
+    let h = http.send("HEAD", "$base/big", tls = trusted)?
+    print("${h.status} ${h.body.count} bytes, length ${h.header("content-length") ?? "?"}")
+    let m = http.get("$base/missing", tls = trusted)?
+    print("${m.status}")
+    (await serving)?
+    return Ok(Unit)
+}

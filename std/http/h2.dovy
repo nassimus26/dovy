@@ -1,0 +1,555 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// HTTP/2 (RFC 9113, chapter 17.5): frames, streams, flow control and
+// HPACK, for the server (over TLS when the client picks `h2`, and in the
+// clear when it opens with the connection preface) and for the client
+// (over TLS). A connection belongs to one fiber: the server answers its
+// streams in the order they complete.
+
+internal const PREFACE: String = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+
+// Frame types.
+const DATA: Int = 0
+const HEADERS: Int = 1
+const PRIORITY: Int = 2
+const RST_STREAM: Int = 3
+const SETTINGS: Int = 4
+const PUSH_PROMISE: Int = 5
+const PING: Int = 6
+const GOAWAY: Int = 7
+const WINDOW_UPDATE: Int = 8
+const CONTINUATION: Int = 9
+
+// Flags.
+const END_STREAM: Int = 1
+const ACK: Int = 1
+const END_HEADERS: Int = 4
+const PADDED: Int = 8
+const PRIORITY_FLAG: Int = 0x20
+
+// Error codes.
+const NO_ERROR: Int = 0
+const PROTOCOL_ERROR: Int = 1
+const FLOW_CONTROL_ERROR: Int = 3
+const FRAME_SIZE_ERROR: Int = 6
+const COMPRESSION_ERROR: Int = 9
+
+const DEFAULT_WINDOW: Int = 65535
+const MAX_WINDOW: Int = 2147483647
+// The largest frame this side reads: the default of the protocol.
+const OWN_MAX_FRAME: Int = 16384
+
+// A connection error: its code and what went wrong.
+internal value H2Failure(code: Int, message: String)
+
+internal value Frame(kind: Int, flags: Int, stream: Int, payload: Bytes)
+
+// One stream: what arrived on it, and how much this side may still send.
+internal class H2Stream(internal var sendWindow: Int) {
+    internal var headers: List<Header> = []
+    internal var gotHeaders = false
+    internal var body = List<u8>()
+    internal var ended = false
+}
+
+internal fun frameBytes(kind: Int, flags: Int, stream: Int, payload: Bytes): Bytes {
+    var out = ByteBuffer(payload.count + 9)
+    let n = payload.count
+    out.add(u8((n >> 16) & 255))
+    out.add(u8((n >> 8) & 255))
+    out.add(u8(n & 255))
+    out.add(u8(kind))
+    out.add(u8(flags))
+    out.addU32(stream, true)
+    out.addBytes(payload)
+    return out.toBytes()
+}
+
+internal fun u31(b: Bytes, at: Int): Int = b.readU32(at, true) & 0x7FFFFFFF
+
+// Pseudo-headers and headers that only mean something on one HTTP/1.1
+// connection, which HTTP/2 does not carry.
+internal fun connectionSpecific(name: String): Bool {
+    let n = name.lower()
+    return n == "connection" or n == "keep-alive" or n == "proxy-connection" or n == "transfer-encoding" or n == "upgrade" or n == "host"
+}
+
+// One side of an HTTP/2 connection.
+internal class H2Conn(internal conn: Connection, internal wire: Wire, internal isServer: Bool, internal limit: Int) {
+    var decoder = HpackDecoder()
+    internal var streams = Map<Int, H2Stream>()
+    // Streams whose request (or response) is complete, in order.
+    internal var ready = List<Int>()
+    var sendWindow = DEFAULT_WINDOW
+    var peerInitialWindow = DEFAULT_WINDOW
+    var peerMaxFrame = 16384
+    internal var lastStream = 0
+    internal var goingAway = false
+    // A header block in progress: its stream, its bytes, and whether its
+    // HEADERS frame ended the stream.
+    var blockStream = 0
+    var block = List<u8>()
+    var blockEnds = false
+
+    internal fun send(kind: Int, flags: Int, stream: Int, payload: Bytes): Result<Unit, H2Failure> {
+        return match conn.write(frameBytes(kind, flags, stream, payload)) {
+            Ok(_) -> Ok(Unit)
+            Err(e) -> Err(H2Failure(-1, e.message))
+        }
+    }
+
+    // This side's settings: no push to a client, and the frame size.
+    internal fun sendSettings(): Result<Unit, H2Failure> {
+        var p = ByteBuffer()
+        if isServer {
+            p.addU16(3, true)
+            p.addU32(100, true)
+        } else {
+            p.addU16(2, true)
+            p.addU32(0, true)
+        }
+        return send(SETTINGS, 0, 0, p.toBytes())
+    }
+
+    // Close the connection with GOAWAY and `code`.
+    internal fun goAway(code: Int, message: String) {
+        var p = ByteBuffer()
+        p.addU32(lastStream, true)
+        p.addU32(code, true)
+        p.addText(message)
+        _ = send(GOAWAY, 0, 0, p.toBytes())
+    }
+
+    // The next frame; null at the end of the connection.
+    internal fun readFrame(): Result<Frame?, H2Failure> {
+        let more = match wire.atEnd() {
+            Ok(end) -> not end
+            Err(e) -> {
+                return Err(H2Failure(-1, e.message))
+            }
+        }
+        if not more {
+            return Ok(null)
+        }
+        let head = match wire.take(9) {
+            Ok(h) -> h
+            Err(e) -> {
+                return Err(H2Failure(-1, e.message))
+            }
+        }
+        let n = (Int(head[0]) << 16) | (Int(head[1]) << 8) | Int(head[2])
+        if n > OWN_MAX_FRAME {
+            return Err(H2Failure(FRAME_SIZE_ERROR, "a frame of $n bytes"))
+        }
+        let payload = match wire.take(n) {
+            Ok(p) -> p
+            Err(e) -> {
+                return Err(H2Failure(-1, e.message))
+            }
+        }
+        return Ok(Frame(Int(head[3]), Int(head[4]), u31(head, 5), payload))
+    }
+
+    // A frame's payload without its padding.
+    internal fun unpadded(f: Frame): Result<Bytes, H2Failure> {
+        if f.flags & PADDED == 0 {
+            return Ok(f.payload)
+        }
+        if f.payload.isEmpty {
+            return Err(H2Failure(PROTOCOL_ERROR, "a padded frame with no pad length"))
+        }
+        let pad = Int(f.payload[0])
+        if pad + 1 > f.payload.count {
+            return Err(H2Failure(PROTOCOL_ERROR, "more padding than payload"))
+        }
+        return Ok(f.payload.slice(1, f.payload.count - pad))
+    }
+
+    // Read and handle one frame; false at the end of the connection.
+    internal fun step(): Result<Bool, H2Failure> {
+        let f = readFrame()?
+        if f == null {
+            return Ok(false)
+        }
+        handle(f)?
+        return Ok(true)
+    }
+
+    internal fun handle(f: Frame): Result<Unit, H2Failure> {
+        if blockStream != 0 and f.kind != CONTINUATION {
+            return Err(H2Failure(PROTOCOL_ERROR, "a frame inside a header block"))
+        }
+        match f.kind {
+            0 -> onData(f)?
+            1 -> onHeaders(f)?
+            9 -> {
+                if f.stream != blockStream or blockStream == 0 {
+                    return Err(H2Failure(PROTOCOL_ERROR, "a CONTINUATION out of place"))
+                }
+                block.addAll(f.payload.toList())
+                if f.flags & END_HEADERS != 0 {
+                    finishBlock()?
+                }
+            }
+            3 -> {
+                if f.stream == 0 or f.payload.count != 4 {
+                    return Err(H2Failure(PROTOCOL_ERROR, "a malformed RST_STREAM"))
+                }
+                _ = streams.remove(f.stream)
+            }
+            4 -> onSettings(f)?
+            5 -> {
+                return Err(H2Failure(PROTOCOL_ERROR, "a PUSH_PROMISE, though push is off"))
+            }
+            6 -> {
+                if f.payload.count != 8 or f.stream != 0 {
+                    return Err(H2Failure(FRAME_SIZE_ERROR, "a malformed PING"))
+                }
+                if f.flags & ACK == 0 {
+                    send(PING, ACK, 0, f.payload)?
+                }
+            }
+            7 -> {
+                goingAway = true
+            }
+            8 -> {
+                if f.payload.count != 4 {
+                    return Err(H2Failure(FRAME_SIZE_ERROR, "a malformed WINDOW_UPDATE"))
+                }
+                let inc = u31(f.payload, 0)
+                if f.stream == 0 {
+                    if inc == 0 {
+                        return Err(H2Failure(PROTOCOL_ERROR, "a window update of 0"))
+                    }
+                    sendWindow += inc
+                    if sendWindow > MAX_WINDOW {
+                        return Err(H2Failure(FLOW_CONTROL_ERROR, "a connection window above 2^31 - 1"))
+                    }
+                } else {
+                    let s = streams.get(f.stream)
+                    if s != null {
+                        s.sendWindow += inc
+                    }
+                }
+            }
+            _ -> {}
+        }
+        return Ok(Unit)
+    }
+
+    internal fun onData(f: Frame): Result<Unit, H2Failure> {
+        let data = unpadded(f)?
+        let s = streams.get(f.stream)
+        if s == null or s.ended {
+            if f.stream == 0 or f.stream > lastStream {
+                return Err(H2Failure(PROTOCOL_ERROR, "DATA on stream ${f.stream}, which is not open"))
+            }
+        }
+        // The whole frame counts against the windows, padding included.
+        if f.payload.count > 0 {
+            var p = ByteBuffer()
+            p.addU32(f.payload.count, true)
+            send(WINDOW_UPDATE, 0, 0, p.toBytes())?
+            if s != null and f.flags & END_STREAM == 0 {
+                send(WINDOW_UPDATE, 0, f.stream, p.toBytes())?
+            }
+        }
+        if s == null or s.ended {
+            return Ok(Unit)
+        }
+        if s.body.count + data.count > limit {
+            return Err(H2Failure(PROTOCOL_ERROR, "a body of more than $limit bytes"))
+        }
+        s.body.addAll(data.toList())
+        if f.flags & END_STREAM != 0 {
+            s.ended = true
+            ready.add(f.stream)
+        }
+        return Ok(Unit)
+    }
+
+    internal fun onHeaders(f: Frame): Result<Unit, H2Failure> {
+        if f.stream == 0 {
+            return Err(H2Failure(PROTOCOL_ERROR, "HEADERS on stream 0"))
+        }
+        var payload = unpadded(f)?
+        if f.flags & PRIORITY_FLAG != 0 {
+            if payload.count < 5 {
+                return Err(H2Failure(FRAME_SIZE_ERROR, "a HEADERS frame too short for its priority"))
+            }
+            payload = payload.drop(5)
+        }
+        if streams.get(f.stream) == null {
+            if not isServer or f.stream % 2 == 0 or f.stream <= lastStream {
+                return Err(H2Failure(PROTOCOL_ERROR, "HEADERS that open stream ${f.stream}"))
+            }
+            lastStream = f.stream
+            streams.set(f.stream, H2Stream(peerInitialWindow))
+        }
+        blockStream = f.stream
+        block = payload.toList()
+        blockEnds = f.flags & END_STREAM != 0
+        if f.flags & END_HEADERS != 0 {
+            finishBlock()?
+        }
+        return Ok(Unit)
+    }
+
+    internal fun finishBlock(): Result<Unit, H2Failure> {
+        let id = blockStream
+        blockStream = 0
+        let headers = match decoder.decode(Bytes(block)) {
+            Ok(h) -> h
+            Err(e) -> {
+                return Err(H2Failure(COMPRESSION_ERROR, e.message))
+            }
+        }
+        block = List<u8>()
+        let s = streams.get(id)
+        if s == null {
+            return Ok(Unit)
+        }
+        if not s.gotHeaders {
+            // An informational response comes before the real one.
+            var informational = false
+            for h in headers {
+                if h.name == ":status" and h.value.startsWith("1") {
+                    informational = true
+                }
+            }
+            if informational {
+                return Ok(Unit)
+            }
+            s.headers = headers
+            s.gotHeaders = true
+        } else if not blockEnds {
+            return Err(H2Failure(PROTOCOL_ERROR, "trailers that do not end the stream"))
+        }
+        if blockEnds {
+            s.ended = true
+            ready.add(id)
+        }
+        return Ok(Unit)
+    }
+
+    internal fun onSettings(f: Frame): Result<Unit, H2Failure> {
+        if f.stream != 0 {
+            return Err(H2Failure(PROTOCOL_ERROR, "SETTINGS on a stream"))
+        }
+        if f.flags & ACK != 0 {
+            return Ok(Unit)
+        }
+        if f.payload.count % 6 != 0 {
+            return Err(H2Failure(FRAME_SIZE_ERROR, "SETTINGS of ${f.payload.count} bytes"))
+        }
+        var at = 0
+        while at < f.payload.count {
+            let id = f.payload.readU16(at, true)
+            let v = f.payload.readU32(at + 2, true)
+            at += 6
+            if id == 4 {
+                if v > MAX_WINDOW {
+                    return Err(H2Failure(FLOW_CONTROL_ERROR, "an initial window above 2^31 - 1"))
+                }
+                let delta = v - peerInitialWindow
+                peerInitialWindow = v
+                for (_, s) in streams.entries {
+                    s.sendWindow += delta
+                }
+            } else if id == 5 {
+                if v < 16384 or v > 16777215 {
+                    return Err(H2Failure(PROTOCOL_ERROR, "a frame size of $v"))
+                }
+                peerMaxFrame = v
+            }
+        }
+        return send(SETTINGS, ACK, 0, Bytes.empty())
+    }
+
+    // Send a header block, split into CONTINUATION frames to fit.
+    internal fun sendHeaders(stream: Int, headers: List<Header>, endStream: Bool): Result<Unit, H2Failure> {
+        let encoded = encodeHeaders(headers)
+        var at = 0
+        var first = true
+        while first or at < encoded.count {
+            let n = if encoded.count - at < peerMaxFrame { encoded.count - at } else { peerMaxFrame }
+            let last = at + n >= encoded.count
+            let flags = (if last { END_HEADERS } else { 0 }) | (if first and endStream { END_STREAM } else { 0 })
+            send(if first { HEADERS } else { CONTINUATION }, flags, stream, encoded.slice(at, at + n))?
+            at += n
+            first = false
+        }
+        return Ok(Unit)
+    }
+
+    // Send a body within the peer's windows, reading frames while they
+    // are closed; stops if the peer resets the stream.
+    internal fun sendBody(stream: Int, body: Bytes): Result<Unit, H2Failure> {
+        var at = 0
+        while at < body.count {
+            let s = streams.get(stream)
+            if s == null {
+                return Ok(Unit)
+            }
+            var n = body.count - at
+            if n > peerMaxFrame {
+                n = peerMaxFrame
+            }
+            if n > sendWindow {
+                n = sendWindow
+            }
+            if n > s.sendWindow {
+                n = s.sendWindow
+            }
+            if n <= 0 {
+                if not step()? {
+                    return Err(H2Failure(-1, "the connection ended while a body was sent"))
+                }
+                continue
+            }
+            let last = at + n >= body.count
+            send(DATA, if last { END_STREAM } else { 0 }, stream, body.slice(at, at + n))?
+            sendWindow -= n
+            s.sendWindow -= n
+            at += n
+        }
+        return Ok(Unit)
+    }
+
+    // Serve requests until the client goes away.
+    internal fun serve(router: Router) {
+        match serveAll(router) {
+            Ok(_) -> goAway(NO_ERROR, "")
+            Err(e) -> {
+                if e.code >= 0 {
+                    goAway(e.code, e.message)
+                }
+            }
+        }
+        conn.close()
+    }
+
+    internal fun serveAll(router: Router): Result<Unit, H2Failure> {
+        sendSettings()?
+        while true {
+            while ready.count > 0 {
+                let id = ready.removeAt(0)
+                respond(id, router)?
+            }
+            if goingAway and streams.isEmpty {
+                break
+            }
+            if not step()? {
+                break
+            }
+        }
+        return Ok(Unit)
+    }
+
+    internal fun respond(id: Int, router: Router): Result<Unit, H2Failure> {
+        let s = streams.get(id)
+        if s == null {
+            return Ok(Unit)
+        }
+        var method = ""
+        var target = ""
+        var authority = ""
+        var headers = Headers()
+        for h in s.headers {
+            if h.name == ":method" {
+                method = h.value
+            } else if h.name == ":path" {
+                target = h.value
+            } else if h.name == ":authority" {
+                authority = h.value
+            } else if not h.name.startsWith(":") {
+                headers = headers.with(h.name, h.value)
+            }
+        }
+        if method == "" or target == "" {
+            var p = ByteBuffer()
+            p.addU32(PROTOCOL_ERROR, true)
+            _ = streams.remove(id)
+            return send(RST_STREAM, 0, id, p.toBytes())
+        }
+        if authority != "" and headers.get("host") == null {
+            headers = headers.with("host", authority)
+        }
+        let q = target.__find("?", 0)
+        let path = if q < 0 { target } else { target.__slice(0, q) }
+        let query = if q < 0 { "" } else { target.__slice(q + 1, target.byteCount) }
+        let request = Request(method, percentDecode(path), query, headers, Bytes(s.body), Map(), "HTTP/2.0")
+        let response = router.handle(request)
+        var out = List<Header>()
+        out.add(Header(":status", "${response.status}"))
+        for h in response.headers.entries {
+            if not connectionSpecific(h.name) and not sameName(h.name, "Content-Length") {
+                out.add(Header(h.name.lower(), h.value))
+            }
+        }
+        let bodiless = response.status == 204 or response.status == 304
+        if not bodiless {
+            out.add(Header("content-length", "${response.body.count}"))
+        }
+        let empty = bodiless or method == "HEAD" or response.body.isEmpty
+        sendHeaders(id, out, empty)?
+        if not empty {
+            sendBody(id, response.body)?
+        }
+        _ = streams.remove(id)
+        return Ok(Unit)
+    }
+
+    // As a client: one request on stream 1, then its response.
+    internal fun request(method: String, u: Url, headers: Headers, body: Bytes): Result<Response, H2Failure> {
+        match conn.write(PREFACE.bytes()) {
+            Ok(_) -> {}
+            Err(e) -> {
+                return Err(H2Failure(-1, e.message))
+            }
+        }
+        sendSettings()?
+        var out = List<Header>()
+        out.add(Header(":method", method))
+        out.add(Header(":scheme", u.scheme))
+        let standard = (u.scheme == "https" and u.port == 443) or (u.scheme == "http" and u.port == 80)
+        out.add(Header(":authority", if standard { u.host } else { "${u.host}:${u.port}" }))
+        out.add(Header(":path", u.target))
+        for h in headers.entries {
+            if not connectionSpecific(h.name) and not sameName(h.name, "Content-Length") {
+                out.add(Header(h.name.lower(), h.value))
+            }
+        }
+        if not body.isEmpty {
+            out.add(Header("content-length", "${body.count}"))
+        }
+        lastStream = 1
+        let s = H2Stream(peerInitialWindow)
+        streams.set(1, s)
+        sendHeaders(1, out, body.isEmpty)?
+        if not body.isEmpty {
+            sendBody(1, body)?
+        }
+        while not s.ended {
+            if not step()? {
+                return Err(H2Failure(-1, "the connection ended before the response did"))
+            }
+            if streams.get(1) == null {
+                return Err(H2Failure(-1, "the server reset the stream"))
+            }
+        }
+        goAway(NO_ERROR, "")
+        conn.close()
+        var status = 0
+        var result = Headers()
+        for h in s.headers {
+            if h.name == ":status" {
+                status = h.value.toInt() ?? 0
+            } else if not h.name.startsWith(":") {
+                result = result.with(h.name, h.value)
+            }
+        }
+        return Ok(Response(status, result, Bytes(s.body)))
+    }
+}

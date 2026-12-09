@@ -137,6 +137,14 @@ internal class Wire(stream: Connection, internal limit: Int) {
         return Ok(Bytes(out))
     }
 
+    // Whether the stream has ended with nothing left to read.
+    internal fun atEnd(): Result<Bool, HttpError> {
+        if pending.count > at {
+            return Ok(false)
+        }
+        return Ok(not fill()?)
+    }
+
     // Everything to the end of the stream.
     internal fun rest(): Result<Bytes, HttpError> {
         while fill()? {
@@ -251,6 +259,14 @@ internal fun readRequest(wire: Wire): Result<Request?, HttpError> {
         return Err(HttpError(HttpErrorKind.Malformed, "the request line `$first`"))
     }
     let version = parts[2]
+    // The HTTP/2 connection preface: its blank line, `SM` and a blank
+    // line follow.
+    if first == "PRI * HTTP/2.0" {
+        if (wire.line()? ?? "x") != "" or (wire.line()? ?? "") != "SM" or (wire.line()? ?? "x") != "" {
+            return Err(HttpError(HttpErrorKind.Malformed, "a broken HTTP/2 preface"))
+        }
+        return Ok(Request("PRI", "*", "", Headers(), Bytes.empty(), Map(), version))
+    }
     if version != "HTTP/1.1" and version != "HTTP/1.0" {
         return Err(HttpError(HttpErrorKind.Unsupported, "the version `$version`"))
     }
@@ -447,7 +463,10 @@ pub value Server(
                 return Err(netFailure(e))
             }
         }
-        return Ok(Listening(listener, workers, maxBody, tls))
+        // Over TLS the server offers HTTP/2 unless the config says otherwise.
+        let secure = tls
+        let config = if secure != null and secure.alpn.isEmpty { TlsServerConfig(secure.chain, secure.key, ["h2", "http/1.1"]) } else { secure }
+        return Ok(Listening(listener, workers, maxBody, config))
     }
 
     // Listen and serve `router` until the program ends.
@@ -526,6 +545,19 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
     }
     let conn = Connection(tcp, tlsStream)
     let wire = Wire(conn, limit)
+    if (tlsStream?.alpn ?? "") == "h2" {
+        match wire.take(PREFACE.byteCount) {
+            Ok(p) -> {
+                if p == PREFACE.bytes() {
+                    H2Conn(conn, wire, true, limit).serve(router)
+                    return
+                }
+            }
+            Err(_) -> {}
+        }
+        conn.close()
+        return
+    }
     while true {
         let request = match readRequest(wire) {
             Ok(r) -> r
@@ -544,6 +576,10 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
         }
         if request == null {
             break
+        }
+        if request.version == "HTTP/2.0" {
+            H2Conn(conn, wire, true, limit).serve(router)
+            return
         }
         let connection = (request.header("Connection") ?? "").lower()
         let keepAlive = if request.version == "HTTP/1.0" { connection == "keep-alive" } else { connection != "close" }
@@ -579,14 +615,16 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
 }
 
 // Send a request and read the whole response. Each call opens a connection
-// of its own; `https` checks the server's certificate as `tls` says.
+// of its own; `https` checks the server's certificate as `tls` says, and
+// speaks HTTP/2 when the server picks it and `http2` allows it.
 pub fun send(
     method: String,
     url: String,
     body: Bytes = Bytes.empty(),
     headers: Headers = Headers(),
     maxBody: Int = 268435456,
-    tls: TlsConfig = TlsConfig()
+    tls: TlsConfig = TlsConfig(),
+    http2: Bool = true
 ): Result<Response, HttpError> {
     let u = Url.parse(url)?
     let host = if u.host.startsWith("[") { u.host.__slice(1, u.host.byteCount - 1) } else { u.host }
@@ -598,7 +636,7 @@ pub fun send(
     }
     var secure: TlsStream? = null
     if u.scheme == "https" {
-        let config = TlsConfig(tls.roots, ["http/1.1"], tls.verify)
+        let config = TlsConfig(tls.roots, if http2 { ["h2", "http/1.1"] } else { ["http/1.1"] }, tls.verify)
         match TlsStream.over(tcp, host, config) {
             Ok(t) -> {
                 secure = t
@@ -609,6 +647,16 @@ pub fun send(
         }
     }
     let conn = Connection(tcp, secure)
+    if (secure?.alpn ?? "") == "h2" {
+        let h2 = H2Conn(conn, Wire(conn, maxBody), false, maxBody)
+        return match h2.request(method, u, headers, body) {
+            Ok(r) -> Ok(r)
+            Err(e) -> {
+                conn.close()
+                Err(HttpError(HttpErrorKind.Network, "HTTP/2: ${e.message}"))
+            }
+        }
+    }
     match conn.write(encodeRequest(method, u, headers, body)) {
         Ok(_) -> {}
         Err(e) -> {
