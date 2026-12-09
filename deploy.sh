@@ -17,9 +17,9 @@
 #     DOVY_DEPLOY_DIR    remote folder served as the site (default: www)
 #     DOVY_DEPLOY_PORT   SFTP port (default: 22)
 #
-# The password is typed when asked. With lftp installed it can also come
-# from DOVY_DEPLOY_PASSWORD in the environment (never from a file in the
-# repository); lftp then also removes remote files the site no longer has.
+# The password comes from DOVY_DEPLOY_PASSWORD in the environment (never
+# from a file in the repository), or is typed when asked. With lftp
+# installed, remote files the site no longer has are also removed.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")" && pwd)"
@@ -61,6 +61,19 @@ fi
 dir="${DOVY_DEPLOY_DIR:-www}"
 port="${DOVY_DEPLOY_PORT:-22}"
 
+# With DOVY_DEPLOY_PASSWORD set, ssh (run by lftp or sftp) takes the
+# password from a throwaway askpass helper that reads it from the
+# environment (OpenSSH 8.4 or later), so nothing asks for it on the
+# terminal and it is never written to a file.
+if [ -n "${DOVY_DEPLOY_PASSWORD:-}" ]; then
+    askpass="$(mktemp "${TMPDIR:-/tmp}/dovy-askpass.XXXXXX")"
+    trap 'rm -f "$askpass"' EXIT
+    printf '#!/bin/sh\nprintf "%%s\\n" "$DOVY_DEPLOY_PASSWORD"\n' > "$askpass"
+    chmod 700 "$askpass"
+    export DOVY_DEPLOY_PASSWORD SSH_ASKPASS="$askpass" SSH_ASKPASS_REQUIRE=force
+    export DISPLAY="${DISPLAY:-:0}"
+fi
+
 if command -v lftp >/dev/null 2>&1; then
     auth=(-u "$DOVY_DEPLOY_USER")
     if [ -n "${DOVY_DEPLOY_PASSWORD:-}" ]; then
@@ -72,8 +85,8 @@ if command -v lftp >/dev/null 2>&1; then
         mirror --reverse --delete --verbose --exclude-glob .DS_Store '$stage' '$dir';
         bye"
 else
-    # OpenSSH sftp asks for the password on the terminal. It uploads and
-    # overwrites, but does not remove files the site no longer has.
+    # OpenSSH sftp uploads and overwrites, but does not remove files the
+    # site no longer has.
     sftp -P "$port" -o StrictHostKeyChecking=accept-new "$DOVY_DEPLOY_USER@$DOVY_DEPLOY_HOST" <<SFTP
 -mkdir $dir
 put -r $stage/* $dir/
