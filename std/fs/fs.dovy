@@ -1,0 +1,184 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Files and directories (chapter 17.2): whole-file reads and writes, and
+// the operations on paths. Each call parks only its fiber while the
+// system works. Streams, positional I/O and durability (17.10) come next.
+
+// What went wrong, whatever the operating system calls it.
+pub enum IoErrorKind {
+    NotFound, PermissionDenied, AlreadyExists, NotADirectory, IsADirectory,
+    DirectoryNotEmpty, InvalidData, Unsupported, Other
+}
+
+// A failed file operation: its kind, the path, and the system's error
+// number (0 when the failure is not the system's).
+pub value IoError(pub kind: IoErrorKind, pub path: String, pub code: Int = 0) : Error {
+    pub get message: String {
+        let what = match kind {
+            IoErrorKind.NotFound -> "no such file or directory"
+            IoErrorKind.PermissionDenied -> "permission denied"
+            IoErrorKind.AlreadyExists -> "already exists"
+            IoErrorKind.NotADirectory -> "not a directory"
+            IoErrorKind.IsADirectory -> "is a directory"
+            IoErrorKind.DirectoryNotEmpty -> "directory not empty"
+            IoErrorKind.InvalidData -> "not valid UTF-8 text"
+            IoErrorKind.Unsupported -> "not supported on this system"
+            IoErrorKind.Other -> "error $code"
+        }
+        return "$path: $what"
+    }
+}
+
+// What a path names: a file of a size in bytes, or a directory.
+pub value FileInfo(pub isDirectory: Bool, pub size: Int = 0)
+
+const READ: Int = 0
+const WRITE: Int = 1
+const APPEND: Int = 2
+const EXISTS: Int = 3
+const REMOVE: Int = 4
+const CREATE_DIR: Int = 5
+const LIST: Int = 6
+const RENAME: Int = 7
+const INFO: Int = 8
+const REMOVE_DIR: Int = 9
+
+fun failure(status: Int, path: String): IoError {
+    let kind = match status / 10000 {
+        1 -> IoErrorKind.NotFound
+        2 -> IoErrorKind.PermissionDenied
+        3 -> IoErrorKind.AlreadyExists
+        4 -> IoErrorKind.NotADirectory
+        5 -> IoErrorKind.IsADirectory
+        6 -> IoErrorKind.DirectoryNotEmpty
+        7 -> IoErrorKind.InvalidData
+        8 -> IoErrorKind.Unsupported
+        _ -> IoErrorKind.Other
+    }
+    return IoError(kind, path, status % 10000)
+}
+
+fun done(op: Int, path: String, other: String = ""): Result<Unit, IoError> {
+    __fs(op, path, other)
+    let status = __fsStatus()
+    if status != 0 {
+        return Err(failure(status, path))
+    }
+    return Ok(Unit)
+}
+
+// The whole file as text.
+pub fun readText(path: String): Result<String, IoError> {
+    let text = __fs(READ, path, "")
+    let status = __fsStatus()
+    if status != 0 {
+        return Err(failure(status, path))
+    }
+    return Ok(text)
+}
+
+// The file's lines, without their line endings.
+pub fun readLines(path: String): Result<List<String>, IoError> {
+    let text = readText(path)?
+    var lines: List<String> = []
+    for line in text.split("\n") {
+        lines.add(if line.endsWith("\r") { line.__slice(0, line.byteCount - 1) } else { line })
+    }
+    if lines.count > 0 and lines[lines.count - 1] == "" {
+        lines.removeLast()
+    }
+    return Ok(lines)
+}
+
+// Replace the file's contents with `text`, creating it if needed.
+pub fun writeText(path: String, text: String): Result<Unit, IoError> = done(WRITE, path, text)
+
+// Add `text` at the end of the file, creating it if needed.
+pub fun appendText(path: String, text: String): Result<Unit, IoError> = done(APPEND, path, text)
+
+// Whether something exists at the path.
+pub fun exists(path: String): Bool {
+    __fs(EXISTS, path, "")
+    return __fsStatus() == 0
+}
+
+// What the path names.
+pub fun info(path: String): Result<FileInfo, IoError> {
+    let text = __fs(INFO, path, "")
+    let status = __fsStatus()
+    if status != 0 {
+        return Err(failure(status, path))
+    }
+    if text == "d" {
+        return Ok(FileInfo(true))
+    }
+    return Ok(FileInfo(false, text.__slice(1, text.byteCount).toInt() ?? 0))
+}
+
+// Whether the path names a directory.
+pub fun isDirectory(path: String): Bool = info(path).ok()?.isDirectory ?? false
+
+// The file's size in bytes.
+pub fun size(path: String): Result<Int, IoError> {
+    let i = info(path)?
+    return Ok(i.size)
+}
+
+// Delete a file.
+pub fun remove(path: String): Result<Unit, IoError> = done(REMOVE, path)
+
+// Delete an empty directory.
+pub fun removeDir(path: String): Result<Unit, IoError> = done(REMOVE_DIR, path)
+
+// Move or rename a file or directory, replacing a file at `to`.
+pub fun rename(from: String, to: String): Result<Unit, IoError> = done(RENAME, from, to)
+
+// Make a directory; with `parents`, the missing ones above it too, and
+// an existing directory is no error.
+pub fun createDir(path: String, parents: Bool = false): Result<Unit, IoError> {
+    if not parents {
+        return done(CREATE_DIR, path)
+    }
+    var at = ""
+    for (i, part) in path.split("/").indexed() {
+        at = if i == 0 { part } else { "$at/$part" }
+        if part == "" or part == "." {
+            continue
+        }
+        match done(CREATE_DIR, at) {
+            Ok(_) -> {}
+            Err(e) -> if e.kind != IoErrorKind.AlreadyExists or not isDirectory(at) {
+                return Err(e)
+            }
+        }
+    }
+    return Ok(Unit)
+}
+
+// The names in a directory, sorted, without `.` and `..`.
+pub fun list(path: String): Result<List<String>, IoError> {
+    let text = __fs(LIST, path, "")
+    let status = __fsStatus()
+    if status != 0 {
+        return Err(failure(status, path))
+    }
+    var names: List<String> = []
+    for name in text.split("\u{0}") {
+        if name != "" {
+            names.add(name)
+        }
+    }
+    return Ok(names.sortedBy { it })
+}
+
+// Join path parts with `/`.
+pub fun join(first: String, second: String): String {
+    if first == "" {
+        return second
+    }
+    if first.endsWith("/") {
+        return "$first$second"
+    }
+    return "$first/$second"
+}

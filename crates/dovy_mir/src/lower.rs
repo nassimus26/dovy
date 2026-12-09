@@ -1292,6 +1292,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 FuncKind::Free if def.name == "runCaught" => f.run_caught_intrinsic(),
                 FuncKind::Free if def.name == "raise" => f.raise_intrinsic(),
                 FuncKind::Free if def.name == "readLine" => f.read_line_intrinsic(),
+                FuncKind::Free if def.name == "__fs" => f.fs_intrinsic(),
                 FuncKind::Free if matches!(def.name.as_str(), "__argAt" | "__printError") => {
                     f.string_intrinsic(&def.name)
                 }

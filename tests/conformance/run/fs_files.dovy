@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Whole-file reads and writes, directories and the failures of the `fs`
+// package (chapter 17.2).
+
+import fs
+import fs.{IoError, IoErrorKind}
+
+fun main(): Result<Unit, IoError> {
+    let root = fs.join("/tmp", "dovy-fs-${__wallNanos()}")
+    fs.createDir(fs.join(root, "a/b"), parents = true)?
+    print("${fs.isDirectory(root)} ${fs.isDirectory(fs.join(root, "a/b"))}")
+
+    let file = fs.join(root, "notes.txt")
+    print(fs.exists(file))
+    fs.writeText(file, "first\r\nsecond\n")?
+    fs.appendText(file, "third\n")?
+    let text = fs.readText(file)?
+    print(text.byteCount)
+    print(fs.readLines(file)?)
+    print("${fs.size(file)?} ${fs.exists(file)} ${fs.isDirectory(file)}")
+
+    fs.writeText(fs.join(root, "z.txt"), "")?
+    print(fs.list(root)?)
+    fs.rename(file, fs.join(root, "a/moved.txt"))?
+    print("${fs.exists(file)} ${fs.list(fs.join(root, "a"))?}")
+
+    match fs.readText(file) {
+        Ok(_) -> print("unexpected")
+        Err(e) -> print("${e.kind == IoErrorKind.NotFound} ${e.message.endsWith("notes.txt: no such file or directory")}")
+    }
+    match fs.removeDir(fs.join(root, "a")) {
+        Ok(_) -> print("unexpected")
+        Err(e) -> print(e.kind == IoErrorKind.DirectoryNotEmpty)
+    }
+    match fs.createDir(root) {
+        Ok(_) -> print("unexpected")
+        Err(e) -> print(e.kind == IoErrorKind.AlreadyExists)
+    }
+    match fs.readText(fs.join(root, "a")) {
+        Ok(_) -> print("unexpected")
+        Err(e) -> print(e.kind == IoErrorKind.IsADirectory)
+    }
+
+    fs.remove(fs.join(root, "a/moved.txt"))?
+    fs.remove(fs.join(root, "z.txt"))?
+    fs.removeDir(fs.join(root, "a/b"))?
+    fs.removeDir(fs.join(root, "a"))?
+    fs.removeDir(root)?
+    print(fs.exists(root))
+    return Ok(Unit)
+}

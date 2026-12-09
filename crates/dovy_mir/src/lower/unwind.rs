@@ -42,6 +42,7 @@ pub(super) fn runtime_intrinsic(name: &str) -> Option<RuntimeFn> {
         "__cRelease" => RuntimeFn::CRelease,
         "__argCount" => RuntimeFn::ArgCount,
         "__setExitStatus" => RuntimeFn::SetExitStatus,
+        "__fsStatus" => RuntimeFn::FsStatus,
         _ => return None,
     })
 }
@@ -152,6 +153,21 @@ impl FnLower<'_, '_> {
             let args = vec![Operand::Addr(Place::local(p, ty))];
             self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::PrintError), args });
         }
+        self.term(Terminator::Return);
+    }
+
+    /// The prelude's `__fs(op, a, b): String`: the runtime reads both
+    /// strings by address and writes the result.
+    pub(super) fn fs_intrinsic(&mut self) {
+        let param = |f: &Self, i: usize| {
+            let p = f.locals[f.body.params[i].0 as usize].expect("a parameter");
+            Place::local(p, f.func.locals[p.0 as usize])
+        };
+        let (op, a, b) = (param(self, 0), param(self, 1), param(self, 2));
+        let r = self.func.ret_local.expect("`__fs` gives a string");
+        let out = Place::local(r, self.func.locals[r.0 as usize]);
+        let args = vec![Operand::Addr(out), Operand::Copy(op), Operand::Addr(a), Operand::Addr(b)];
+        self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Fs), args });
         self.term(Terminator::Return);
     }
 

@@ -1767,6 +1767,14 @@ fun nowNanos(): Int = intrinsic()
 // package (17.6).
 pub fun __wallNanos(): Int = intrinsic()
 
+// A file operation for the `fs` package (17.2): `op` names it, `a` is a
+// path, `b` a second path or the text to write. The text result is
+// returned and the status kept for `__fsStatus`.
+pub fun __fs(op: Int, a: String, b: String): String = intrinsic()
+
+// The status of this fiber's last `__fs`: 0, or kind * 10000 + errno.
+pub fun __fsStatus(): Int = intrinsic()
+
 pub shared class Channel<T>(capacity: Int = 0) {
     var items: List<T> = []
     // Items before `head` have been received.

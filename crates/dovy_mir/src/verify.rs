@@ -1757,7 +1757,7 @@ impl<'a> Prover<'a> {
                 string_out(self, st, vals[0]);
             }
             R::FailureText => string_out(self, st, vals[2]),
-            R::FromC | R::ArgAt => string_out(self, st, vals[0]),
+            R::FromC | R::ArgAt | R::Fs => string_out(self, st, vals[0]),
             R::ReadLine => {
                 let d = dest.expect("`ReadLine` gives whether there was a line");
                 let (r, off) = self.resolve(st, d, pos, born)?;
@@ -2643,7 +2643,11 @@ mod tests {
             // Its bindings and the standard packages it imports are added
             // by the `dovy` command, which the conformance suite runs,
             // verifier included.
-            if src.contains("\nimport c ") || src.contains("\nimport time.") || src.contains("import math.") {
+            if src.contains("\nimport c ")
+                || src.contains("\nimport time.")
+                || src.contains("import math.")
+                || src.contains("\nimport fs")
+            {
                 continue;
             }
             let p = lower(&src);
