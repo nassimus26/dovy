@@ -603,6 +603,8 @@ Each annotation is also a function in the `resilience`, `cache` and `schedule` m
 - The message parameter of the logging functions is `lazy` ([chapter 3](03-bindings-and-functions.md#lazy-parameters)), so `log.debug("state: ${expensive()}")` costs nothing when debug logging is off.
 - `Server(metrics = true)` serves metrics at `/metrics` in the Prometheus format. Traces and metrics export through OpenTelemetry.
 
+**Status:** the `log`, `metrics` and `trace` packages are written in Dovy under `std/` (`run/observability.dovy`): loggers with levels from `DOVY_LOG`, fields, lazy messages and text or JSON lines; counters, gauges and histograms rendered in the Prometheus format, with `timed` and `counted`; spans with fields, children and `traceparent`. Not yet: the annotations, context fields (11.9 is not implemented), the diagnostics endpoint, `Server(metrics = true)` and OpenTelemetry export.
+
 ## 24.9 Events
 
 ```kotlin dovy

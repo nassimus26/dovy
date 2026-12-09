@@ -1,0 +1,108 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `log`, `metrics` and `trace` packages (chapters 17.7 and 24.8):
+// records at levels set per logger as `DOVY_LOG` sets them, lazy messages,
+// text and JSON lines; counters, gauges and histograms in the Prometheus
+// format; spans nested into one trace, a failed span, and a trace
+// continued from its `traceparent` header.
+
+import log
+import log.{Level, Format, Record, field}
+import metrics
+import trace
+import sync.{CopyOnWriteList}
+
+value Failed(pub why: String) : Error {
+    pub get message: String = why
+}
+
+fun expensive(calls: CopyOnWriteList<String>): String {
+    calls.add("computed")
+    return "expensive"
+}
+
+fun main() {
+    // Logging into a sink, at levels set as `DOVY_LOG` would.
+    let lines = CopyOnWriteList<String>()
+    log.setSink { r -> lines.add(log.formatRecord(r, withTime = false)) }
+    log.configure("warn,orders=debug,orders.db=error")
+    log.info("not shown")
+    log.warn("disk low", [field("free", 12), field("unit", "GB")])
+    let orders = log.logger("orders")
+    orders.debug("order placed", [field("orderId", 42), field("total", 9.5), field("note", "gift wrap")])
+    orders.trace("not shown")
+    let db = orders.child("db")
+    db.warn("not shown")
+    db.error("connection lost")
+    let calls = CopyOnWriteList<String>()
+    log.debug("state: ${expensive(calls)}")
+    print("lazy message computed ${calls.count} times")
+    let tagged = orders.with([field("requestId", "req-7")])
+    tagged.info("handled")
+    print("${log.levelOf("orders.api")} ${log.levelOf("ordersx")} ${log.enabled(Level.Debug, "orders")}")
+    log.setLevel(Level.Trace, "orders")
+    orders.trace("now shown")
+    for l in lines.snapshot() {
+        print(l)
+    }
+    print(log.formatRecord(Record(Level.Info, "api", "say \"hi\"\n", [field("path", "/a b")], 0), Format.Json))
+    print(log.formatRecord(Record(Level.Error, "", "at a fixed time", [], 1765275330123000000)))
+    log.reset()
+    print(log.levelOf())
+
+    // Metrics.
+    let requests = metrics.counter("http_requests_total", "Requests served.", [("method", "GET")])
+    requests.increment()
+    requests.add(2)
+    metrics.counter("http_requests_total", labels = [("method", "POST")]).increment()
+    print(metrics.counter("http_requests_total", labels = [("method", "GET")]).value)
+    let queue = metrics.gauge("queue_depth")
+    queue.set(5.0)
+    queue.decrement()
+    let latency = metrics.histogram("latency_seconds", "Time to answer.", buckets = [0.1, 0.5, 1.0])
+    for v in [0.05, 0.1, 0.3, 0.7, 2.0] {
+        latency.observe(v)
+    }
+    let answer = metrics.timed("work_seconds") { 6 * 7 }
+    let ok: Result<Int, Failed> = metrics.counted("calls") { Ok(1) }
+    let bad: Result<Int, Failed> = metrics.counted("calls") { Err(Failed("no")) }
+    print("$answer ${metrics.histogram("work_seconds").count}")
+    print(metrics.render().replace("work_seconds_sum ", "work_seconds_sum? ").split("\n").filter { not it.startsWith("work_seconds_sum?") }.join("\n"))
+
+    // Spans.
+    let names = CopyOnWriteList<String>()
+    trace.addExporter { r -> names.add(r.name) }
+    let total = trace.span("checkout") { s ->
+        s.set("orderId", 42)
+        let charged = s.span("charge") { c ->
+            c.set("amount", 9.5)
+            10
+        }
+        s.span("email") { e ->
+            e.fail("mailbox full")
+        }
+        charged + 1
+    }
+    print(total)
+    let caught: Result<Unit, Failure> = catchFailure {
+        trace.span<Unit>("crash") { s ->
+            fail("boom")
+        }
+    }
+    let spans = trace.recent()
+    for r in spans {
+        print(r)
+    }
+    print(names.snapshot())
+    let root = spans[2]
+    print("${spans[0].traceId == root.traceId} ${spans[0].parentId == root.spanId} ${root.parentId.isEmpty} ${root.traceId.byteCount} ${root.spanId.byteCount}")
+    print(spans[3].traceId != root.traceId)
+    let header = "00-${root.traceId}-${root.spanId}-01"
+    trace.continued(header, "remote") { s ->
+        print("${s.traceId == root.traceId} ${s.parentId == root.spanId}")
+    }
+    trace.continued("garbage", "fresh") { s ->
+        print(s.traceId != root.traceId)
+    }
+}

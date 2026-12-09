@@ -182,6 +182,8 @@ log.info("order placed", orderId = order.id, total = order.total)
 
 Logging is structured: a message plus named fields, written as text in development and JSON in production. Fields from the surrounding context ([chapter 11](11-concurrency.md#119-context-values)) are added automatically. `trace.span("name") { ... }` records timing and propagates across tasks and HTTP calls.
 
+**Status:** `log`, `metrics` and `trace` are written in Dovy; what they have is in the status of [24.8](24-conveniences.md#248-observability). Fields are passed as a list (`[field("orderId", order.id)]`) until named arguments can be collected, and context fields wait for context values (11.9).
+
 ## 17.8 What is written in Dovy, and what is bound
 
 A standard library that behaves the same on every target has to be mostly Dovy's own. Each area is one of three kinds:

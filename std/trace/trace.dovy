@@ -1,0 +1,199 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `trace` package (chapters 17.7 and 24.8): spans that record what a
+// piece of work did and how long it took, nested into traces.
+//
+//     trace.span("checkout") { s ->
+//         s.set("orderId", order.id)
+//         s.span("charge") { gateway.charge(p) }
+//     }
+//
+// A finished span goes to the exporters added with `addExporter` and to
+// a buffer of the latest spans (`recent`). A span ended by a failure is
+// recorded as failed. Spans reach another fiber or service by passing the
+// span, or its `traceparent` header (W3C Trace Context), which `continued`
+// picks up.
+
+// A finished span.
+pub value SpanRecord(
+    pub name: String,
+    pub traceId: String,
+    pub spanId: String,
+    // Empty for the root of a trace.
+    pub parentId: String,
+    // Nanoseconds since 1970 on the system's clock.
+    pub start: Int,
+    pub duration: Duration,
+    pub fields: List<(String, String)>,
+    pub ok: Bool,
+    pub error: String,
+) {
+    pub fun show(): String {
+        let status = if ok { "ok" } else { "failed: $error" }
+        let fs = fields.map { "${it.0}=${it.1}" }.join(" ")
+        return if fs.isEmpty { "$name $status" } else { "$name $status $fs" }
+    }
+}
+
+// Where spans go: identifiers, exporters and the latest spans.
+shared class Tracer() {
+    var nextId = 1
+    var exporters: List<shared (SpanRecord) -> Unit> = []
+    var latest: List<SpanRecord> = []
+    var keep = 1000
+    var seed = __wallNanos()
+
+    // A new identifier of `digits` hexadecimal digits (16 or 32).
+    internal fun newId(digits: Int): String {
+        let n = nextId
+        nextId += 1
+        // Mixed with the start time so two runs do not repeat their ids;
+        // xorshift, since shifts never overflow.
+        var x = u64(n) ^ (u64(seed) << u64(20)) ^ u64(0x5DEECE66D)
+        var text = ""
+        while text.byteCount < digits {
+            x = x ^ (x << u64(13))
+            x = x ^ (x >> u64(7))
+            x = x ^ (x << u64(17))
+            text = text + hex(x)
+        }
+        return text
+    }
+
+    internal fun record(r: SpanRecord): List<shared (SpanRecord) -> Unit> {
+        if keep > 0 {
+            latest.add(r)
+            if latest.count > keep {
+                latest = latest.drop(latest.count - keep)
+            }
+        }
+        return exporters
+    }
+
+    internal fun add(e: shared (SpanRecord) -> Unit) {
+        exporters.add(e)
+    }
+
+    internal fun recent(): List<SpanRecord> = latest
+
+    internal fun clear() {
+        latest = []
+        exporters = []
+    }
+
+    internal fun setKeep(n: Int) {
+        keep = n
+        if latest.count > n {
+            latest = latest.drop(latest.count - n)
+        }
+    }
+}
+
+// Sixteen hexadecimal digits.
+fun hex(x: u64): String {
+    let digits = "0123456789abcdef"
+    var out = ""
+    var v = x
+    for _ in 0..<16 {
+        let d = Int(v & u64(15))
+        out = digits.__slice(d, d + 1) + out
+        v = v >> u64(4)
+    }
+    return out
+}
+
+lazy let tracer: Tracer = Tracer()
+
+// A span being recorded. It belongs to the fiber running its body.
+pub class Span(pub name: String, pub traceId: String, pub parentId: String) : Closeable {
+    pub let spanId: String = tracer.newId(16)
+    let start = __wallNanos()
+    let started = __monotonicNanos()
+    var fields: List<(String, String)> = []
+    var failure = ""
+    var ended = false
+
+    // Records a field: `s.set("orderId", order.id)`.
+    pub fun set<T: Show>(key: String, value: T) {
+        fields.add((key, value.show()))
+    }
+
+    // Marks the span as failed, with why.
+    pub fun fail(why: String) {
+        failure = why
+    }
+
+    // A child span around `body`.
+    pub fun span<T>(name: String, body: (Span) -> T): T = run(Span(name, traceId, spanId), body)
+
+    // The W3C `traceparent` header that continues this trace elsewhere.
+    pub get traceparent: String = "00-$traceId-$spanId-01"
+
+    internal fun end(ok: Bool, why: String) {
+        if ended {
+            return
+        }
+        ended = true
+        let error = if not failure.isEmpty { failure } else { why }
+        let r = SpanRecord(
+            name,
+            traceId,
+            spanId,
+            parentId,
+            start,
+            Duration(__monotonicNanos() - started),
+            fields,
+            ok and failure.isEmpty,
+            error,
+        )
+        for e in tracer.record(r) {
+            e(r)
+        }
+    }
+
+    // Ended without `end`: the body failed or was cancelled.
+    pub fun close() {
+        end(false, "the body failed")
+    }
+}
+
+// Runs `body` in `s`, ending it however the body ends.
+fun run<T>(s: Span, body: (Span) -> T): T {
+    use active = s
+    let result = body(active)
+    active.end(true, "")
+    return result
+}
+
+// A span around `body`, the root of a new trace.
+pub fun span<T>(name: String, body: (Span) -> T): T = run(Span(name, tracer.newId(32), ""), body)
+
+// A span around `body` continuing the trace of a `traceparent` header,
+// or starting a new one when the header is missing or malformed.
+pub fun continued<T>(traceparent: String?, name: String, body: (Span) -> T): T {
+    let header = traceparent ?? ""
+    let parts = header.split("-")
+    if parts.count == 4 and parts[1].byteCount == 32 and parts[2].byteCount == 16 {
+        return run(Span(name, parts[1], parts[2]), body)
+    }
+    return span(name, body)
+}
+
+// Sends every finished span to `exporter`, as well as to the buffer.
+pub fun addExporter(exporter: shared (SpanRecord) -> Unit) {
+    tracer.add(exporter)
+}
+
+// The latest finished spans, oldest first.
+pub fun recent(): List<SpanRecord> = tracer.recent()
+
+// How many finished spans `recent` keeps; 0 keeps none.
+pub fun keepRecent(n: Int) {
+    tracer.setKeep(n)
+}
+
+// Forgets the finished spans and the exporters.
+pub fun reset() {
+    tracer.clear()
+}

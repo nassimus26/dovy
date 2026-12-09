@@ -1,0 +1,312 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `metrics` package (chapter 24.8): counters, gauges and histograms,
+// each safe to update from every fiber, kept in a registry that writes
+// them in the Prometheus text format.
+//
+//     let requests = metrics.counter("http_requests_total", labels = [("method", "GET")])
+//     requests.increment()
+//     metrics.timed("charge_seconds") { gateway.charge(p) }
+//     print(metrics.render())
+//
+// Asking the registry twice for the same name and labels gives the same
+// metric, so code can look a metric up where it uses it.
+
+// A count that only goes up.
+pub shared class Counter(pub name: String, pub help: String = "", pub labels: List<(String, String)> = []) {
+    var total = 0
+
+    pub fun increment() {
+        total += 1
+    }
+
+    pub fun add(n: Int) {
+        require(n >= 0, "a counter only goes up; add $n to a gauge instead")
+        total += n
+    }
+
+    pub get value: Int = total
+}
+
+// A value that goes up and down.
+pub shared class Gauge(pub name: String, pub help: String = "", pub labels: List<(String, String)> = []) {
+    var current = 0.0
+
+    pub fun set(v: f64) {
+        current = v
+    }
+
+    pub fun add(v: f64) {
+        current += v
+    }
+
+    pub fun increment() {
+        current += 1.0
+    }
+
+    pub fun decrement() {
+        current -= 1.0
+    }
+
+    pub get value: f64 = current
+}
+
+// The default bucket bounds of a histogram, in seconds: from 5 ms to 10 s.
+pub fun defaultBuckets(): List<f64> = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0]
+
+// Observations counted in buckets by upper bound, with their sum.
+pub shared class Histogram(
+    pub name: String,
+    pub help: String = "",
+    pub labels: List<(String, String)> = [],
+    pub buckets: List<f64> = defaultBuckets(),
+) {
+    var counts: List<Int> = zeros(buckets.count)
+    var total = 0
+    var sum = 0.0
+
+    pub fun observe(v: f64) {
+        var i = 0
+        while i < buckets.count and v > buckets[i] {
+            i += 1
+        }
+        if i < buckets.count {
+            counts[i] = counts[i] + 1
+        }
+        total += 1
+        sum += v
+    }
+
+    // Observes a duration in seconds.
+    pub fun record(d: Duration) {
+        observe(d.toSeconds())
+    }
+
+    pub get count: Int = total
+
+    pub get sumOfValues: f64 = sum
+
+    // The count of observations at or below each bound, in order.
+    pub get cumulative: List<Int> {
+        var out: List<Int> = []
+        var running = 0
+        for c in counts {
+            running += c
+            out.add(running)
+        }
+        return out
+    }
+}
+
+fun zeros(n: Int): List<Int> {
+    var out: List<Int> = []
+    for _ in 0..<n {
+        out.add(0)
+    }
+    return out
+}
+
+// The metrics of a program, by name and labels.
+pub shared class Registry() {
+    var counters: Map<String, Counter> = Map()
+    var gauges: Map<String, Gauge> = Map()
+    var histograms: Map<String, Histogram> = Map()
+    // The names in the order they were first registered, with their kind.
+    var order: List<(String, String)> = []
+
+    // The counter with this name and these labels, made on first use.
+    pub fun counter(name: String, help: String = "", labels: List<(String, String)> = []): Counter {
+        let key = keyOf(name, labels)
+        let found = counters.get(key)
+        if found != null {
+            return found
+        }
+        claim(name, "counter")
+        let c = Counter(name, help, labels)
+        counters[key] = c
+        order.add((key, "counter"))
+        return c
+    }
+
+    pub fun gauge(name: String, help: String = "", labels: List<(String, String)> = []): Gauge {
+        let key = keyOf(name, labels)
+        let found = gauges.get(key)
+        if found != null {
+            return found
+        }
+        claim(name, "gauge")
+        let g = Gauge(name, help, labels)
+        gauges[key] = g
+        order.add((key, "gauge"))
+        return g
+    }
+
+    pub fun histogram(name: String, help: String = "", labels: List<(String, String)> = [], buckets: List<f64> = defaultBuckets()): Histogram {
+        let key = keyOf(name, labels)
+        let found = histograms.get(key)
+        if found != null {
+            return found
+        }
+        claim(name, "histogram")
+        let h = Histogram(name, help, labels, buckets)
+        histograms[key] = h
+        order.add((key, "histogram"))
+        return h
+    }
+
+    // Fails when `name` is already a metric of another kind.
+    fun claim(name: String, kind: String) {
+        for (key, k) in order {
+            if k != kind and nameOf(key) == name {
+                fail("the metric `$name` is a $k, not a $kind")
+            }
+        }
+    }
+
+    // Every metric in the Prometheus text format, grouped by name in the
+    // order the names were first registered.
+    pub fun render(): String {
+        let out = StringBuilder()
+        var done: Set<String> = Set()
+        for (key, kind) in order {
+            let name = nameOf(key)
+            if done.contains(name) {
+                continue
+            }
+            done.add(name)
+            var helpText = ""
+            for (other, k) in order {
+                if k == kind and nameOf(other) == name {
+                    let h = helpOf(kind, other)
+                    if not h.isEmpty {
+                        helpText = h
+                    }
+                }
+            }
+            if not helpText.isEmpty {
+                out.append("# HELP $name ${escapeHelp(helpText)}\n")
+            }
+            out.append("# TYPE $name $kind\n")
+            for (other, k) in order {
+                if k != kind or nameOf(other) != name {
+                    continue
+                }
+                match kind {
+                    "counter" -> {
+                        let c = counters.get(other) ?? continue
+                        out.append("$name${labelText(c.labels, "")} ${c.value}\n")
+                    }
+                    "gauge" -> {
+                        let g = gauges.get(other) ?? continue
+                        out.append("$name${labelText(g.labels, "")} ${number(g.value)}\n")
+                    }
+                    _ -> {
+                        let h = histograms.get(other) ?? continue
+                        let cumulative = h.cumulative
+                        for i in 0..<h.buckets.count {
+                            out.append("${name}_bucket${labelText(h.labels, number(h.buckets[i]))} ${cumulative[i]}\n")
+                        }
+                        out.append("${name}_bucket${labelText(h.labels, "+Inf")} ${h.count}\n")
+                        out.append("${name}_sum${labelText(h.labels, "")} ${number(h.sumOfValues)}\n")
+                        out.append("${name}_count${labelText(h.labels, "")} ${h.count}\n")
+                    }
+                }
+            }
+        }
+        return out.build()
+    }
+
+    // The help text of the metric under `key`.
+    fun helpOf(kind: String, key: String): String = match kind {
+        "counter" -> counters.get(key)?.help ?? ""
+        "gauge" -> gauges.get(key)?.help ?? ""
+        _ -> histograms.get(key)?.help ?? ""
+    }
+
+    // Forgets every metric.
+    pub fun clear() {
+        counters = Map()
+        gauges = Map()
+        histograms = Map()
+        order = []
+    }
+}
+
+// A metric's key: its name, then its labels.
+fun keyOf(name: String, labels: List<(String, String)>): String {
+    if labels.isEmpty {
+        return name
+    }
+    return name + labelText(labels, "")
+}
+
+fun nameOf(key: String): String {
+    let brace = key.__find("{", 0)
+    return if brace < 0 { key } else { key.__slice(0, brace) }
+}
+
+// `{method="GET",le="0.5"}`, or nothing without labels.
+fun labelText(labels: List<(String, String)>, le: String): String {
+    if labels.isEmpty and le.isEmpty {
+        return ""
+    }
+    var parts: List<String> = []
+    for (k, v) in labels {
+        parts.add("$k=\"${escapeLabel(v)}\"")
+    }
+    if not le.isEmpty {
+        parts.add("le=\"$le\"")
+    }
+    return "{${parts.join(",")}}"
+}
+
+fun escapeLabel(text: String): String = text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
+
+fun escapeHelp(text: String): String = text.replace("\\", "\\\\").replace("\n", "\\n")
+
+// A number as Prometheus reads it: whole numbers without a fraction.
+fun number(v: f64): String {
+    let text = "$v"
+    return if text.endsWith(".0") { text.dropLast(2) } else { text }
+}
+
+// The registry of the program.
+lazy let registry: Registry = Registry()
+
+// The program's registry, for code that renders or clears it.
+pub fun global(): Registry = registry
+
+pub fun counter(name: String, help: String = "", labels: List<(String, String)> = []): Counter =
+    registry.counter(name, help, labels)
+
+pub fun gauge(name: String, help: String = "", labels: List<(String, String)> = []): Gauge = registry.gauge(name, help, labels)
+
+pub fun histogram(name: String, help: String = "", labels: List<(String, String)> = [], buckets: List<f64> = defaultBuckets()): Histogram =
+    registry.histogram(name, help, labels, buckets)
+
+// Runs `body` and records how long it took, in seconds, in the histogram
+// `name` of the program's registry: the function form of `@Timed`.
+pub fun timed<T>(name: String, body: () -> T): T {
+    let h = registry.histogram(name)
+    let start = __monotonicNanos()
+    let result = body()
+    h.record(Duration(__monotonicNanos() - start))
+    return result
+}
+
+// Runs `body` and counts the call in `name`, split by outcome with the
+// label `outcome` set to `ok` or `err`: the function form of `@Counted`.
+pub fun counted<T, E>(name: String, body: () -> Result<T, E>): Result<T, E> {
+    let result = body()
+    let outcome = match result {
+        Ok(_) -> "ok"
+        Err(_) -> "err"
+    }
+    registry.counter(name, labels = [("outcome", outcome)]).increment()
+    return result
+}
+
+// The text of the program's registry in the Prometheus format, for a
+// `/metrics` endpoint.
+pub fun render(): String = registry.render()
