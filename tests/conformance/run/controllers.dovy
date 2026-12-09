@@ -1,0 +1,66 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Controllers (chapter 24.5): routes from annotated methods, parameters
+// from the path, the query, a header and the JSON body, and results turned
+// into responses: JSON, text, 201, 204, 404, a 400 for a parameter that
+// cannot be read or a body that breaks a constraint, and an error status.
+
+import http.{Request, Response, Headers}
+import web
+import web.{Created, HttpStatus}
+
+value Todo(pub id: Int, pub title: String, pub done: Bool = false)
+
+value NewTodo(@Length(1..40) pub title: String)
+
+@Controller("/todos")
+shared class TodoApi(seed: String) {
+    @Get
+    fun list(@Query done: Bool? = null, @Query limit: Int = 50): List<Todo> {
+        var out: List<Todo> = []
+        for t in [Todo(1, "$seed a"), Todo(2, "$seed b", true)] {
+            if (done == null or t.done == done) and out.count < limit {
+                out.add(t)
+            }
+        }
+        return out
+    }
+
+    @Get("/{id}")
+    fun find(id: Int): Result<Todo?, HttpStatus> {
+        if id == 0 {
+            return Err(HttpStatus(418, "zero"))
+        }
+        return Ok(if id < 3 { Todo(id, "$seed found") } else { null })
+    }
+
+    @Post
+    fun add(@Body todo: NewTodo, @RequestHeader("x-user") user: String = "anon"): Created<Todo> = Created(Todo(9, "${todo.title} by $user"))
+
+    @Delete("/{id}")
+    fun remove(id: Int) {
+    }
+
+    @Get("/hello/{name}")
+    fun hello(name: String): String = "hello $name"
+}
+
+fun show(r: Response) {
+    print("${r.status} ${r.bodyText().ok() ?? ""}")
+}
+
+fun main() {
+    let router = TodoApi("t").router()
+    show(router.handle(Request("GET", "/todos")))
+    show(router.handle(Request("GET", "/todos", query = "done=true&limit=5")))
+    show(router.handle(Request("GET", "/todos", query = "limit=x")))
+    show(router.handle(Request("GET", "/todos/2")))
+    show(router.handle(Request("GET", "/todos/7")))
+    show(router.handle(Request("GET", "/todos/0")))
+    show(router.handle(Request("GET", "/todos/abc")))
+    show(router.handle(Request("POST", "/todos", body = "{\"title\":\"milk\"}".bytes())))
+    show(router.handle(Request("POST", "/todos", headers = Headers().with("x-user", "ada"), body = "{\"title\":\"\"}".bytes())))
+    show(router.handle(Request("DELETE", "/todos/4")))
+    show(router.handle(Request("GET", "/todos/hello/bob")))
+}

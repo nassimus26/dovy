@@ -1,0 +1,58 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Typed HTTP clients (chapter 24.5): a trait marked @HttpClient gets a
+// generated client class, here calling a controller served on a local port.
+
+import http.{Server, HttpError}
+import web
+import web.{Created, HttpStatus}
+
+value Todo(pub id: Int, pub title: String)
+
+value NewTodo(pub title: String)
+
+@Controller("/todos")
+shared class TodoApi() {
+    @Get("/{id}")
+    fun find(id: Int): Todo? = if id < 3 { Todo(id, "todo $id") } else { null }
+
+    @Get
+    fun search(@Query q: String, @Query limit: Int? = null): List<Todo> = [Todo(1, "$q ${limit ?? 0}")]
+
+    @Post
+    fun add(@Body todo: NewTodo): Created<Todo> = Created(Todo(5, todo.title))
+
+    @Delete("/{id}")
+    fun remove(id: Int): Result<Unit, HttpStatus> = if id == 1 { Ok(()) } else { Err(HttpStatus(409, "busy")) }
+}
+
+@HttpClient
+trait Todos {
+    @Get("/todos/{id}")
+    fun find(id: Int): Result<Todo?>
+
+    @Get("/todos")
+    fun search(@Query q: String, @Query limit: Int? = null): Result<List<Todo>>
+
+    @Post("/todos")
+    fun add(@Body todo: NewTodo): Result<Todo>
+
+    @Delete("/todos/{id}")
+    fun remove(id: Int): Result<Unit>
+}
+
+fun main(): Result<Unit, HttpError> {
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
+    let router = TodoApi().router()
+    let serving = async { server.serve(router, connections = 6) }
+    let client: any Todos = TodosClient("http://127.0.0.1:${server.port}")
+    print(client.find(2))
+    print(client.find(9))
+    print(client.search("a b&c", 3))
+    print(client.add(NewTodo("milk")))
+    print(client.remove(1))
+    print(client.remove(2))
+    let _ = await serving
+    return Ok(())
+}

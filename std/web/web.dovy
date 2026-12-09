@@ -1,0 +1,157 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Controllers (chapter 24.5): what the code generated for a `@Controller`
+// class calls. A class marked `@Controller("/todos")` gets a `router()`
+// method building an `http.Router` with a route for each method marked
+// `@Get`, `@Post`, `@Put`, `@Patch` or `@Delete`. Path parameters bind by
+// name; `@Query`, `@RequestHeader` and `@Body` bind the rest. A parameter that
+// cannot be read gets a 400 response before the method runs, a body is
+// decoded as JSON and validated (24.1), and the result becomes the
+// response:
+// - `Response` as it is, `Unit` as 204, `null` as 404, `Created(x)` as 201;
+// - a `String` as text, anything else as JSON;
+// - an `Err` as 500 with its message, or the status of an `HttpStatus`.
+//
+// Typed clients: a trait marked `@HttpClient` whose methods carry the same
+// route annotations gets a class `<Trait>Client(base, headers)` that
+// implements it with requests through `http.send`: path parameters are
+// put in the path, `@Query` ones in the query string, a `@Body` one is
+// sent as JSON, and the response is decoded as the method's result type.
+
+import http
+import json
+import validation
+pub import http.{Request, Response, Router, Headers, Header}
+
+// 201 Created, with the created value as the body.
+pub value Created<T>(pub value: T)
+
+// An error with the status it is answered with.
+pub value HttpStatus(pub status: Int, pub message: String) : Error
+
+// A path parameter, query parameter or header read as a `T`.
+pub fun param<T>(text: String?, name: String): Result<T, Response> {
+    comptime if T.kind == Nullable {
+        if text == null {
+            return Ok(null)
+        }
+        let inner: T.inner = param(text, name)?
+        return Ok(inner)
+    } else {
+        let t = text ?? return Err(Response.badRequest("missing `$name`"))
+        return scalar(t, name)
+    }
+}
+
+fun scalar<T>(text: String, name: String): Result<T, Response> {
+    comptime if T.name == "String" {
+        return Ok(text)
+    } else if T.name == "Int" {
+        return Ok(text.toInt() ?? return Err(Response.badRequest("`$name`: `$text` is not a whole number")))
+    } else if T.name == "f64" {
+        return Ok(text.toFloat() ?? return Err(Response.badRequest("`$name`: `$text` is not a number")))
+    } else if T.name == "Bool" {
+        if text == "true" {
+            return Ok(true)
+        }
+        if text == "false" {
+            return Ok(false)
+        }
+        return Err(Response.badRequest("`$name`: `$text` is not `true` or `false`"))
+    } else if T.kind == Enum {
+        comptime for variant in T.variants {
+            comptime if not variant.hasFields {
+                if text == variant.name {
+                    return Ok(variant.value)
+                }
+            }
+        }
+        return Err(Response.badRequest("`$name`: `$text` is not a `${T.name}`"))
+    } else if T.kind == Value and T.fields.count == 1 {
+        return Ok(T.construct { f -> scalar(text, name)? })
+    } else {
+        compileError("a parameter read from text is a number, `Bool`, `String` or an enum, not a `${T.name}`")
+    }
+}
+
+// The body as JSON, decoded and validated.
+pub fun body<T>(request: Request): Result<T, Response> {
+    let text = match request.bodyText() {
+        Ok(t) -> t
+        Err(e) -> return Err(Response.badRequest(e.message))
+    }
+    match json.decode<T>(text) {
+        Ok(v) -> return Ok(v)
+        Err(e) -> return Err(Response.badRequest(e.message))
+    }
+}
+
+// The response for a method's result.
+pub fun respond<T>(x: T): Response {
+    comptime if T.name == "Response" {
+        return x
+    } else if T.kind == Nullable {
+        if x == null {
+            return Response.notFound()
+        }
+        let inner: T.inner = x
+        return respond(inner)
+    } else if T.name == "Created" {
+        comptime for f in T.fields {
+            return Response.json(json.encode(x.get(f)), 201)
+        }
+        return Response.empty(201)
+    } else if T.name == "String" {
+        return Response.text(x)
+    } else {
+        return Response.json(json.encode(x))
+    }
+}
+
+// The response for an error: its status if it is an `HttpStatus`, else 500.
+pub fun failure<E>(e: E): Response {
+    comptime if E.name == "HttpStatus" {
+        return Response.text(e.message, e.status)
+    } else {
+        return Response.text("$e", 500)
+    }
+}
+
+// ------------------------------------------------------------- clients
+
+// `text` encoded for a path segment or a query value.
+pub fun segment(text: String): String = http.percentEncode(text)
+
+// The JSON body of a request.
+pub fun jsonBody<T>(x: T): Bytes = json.encode(x).bytes()
+
+// Send a request and read the response as a `T`: a status of 400 or more
+// is an `HttpStatus` error, and a 404 is `null` for a nullable `T`.
+pub fun call<T>(method: String, url: String, query: List<String>, body: Bytes, headers: Headers): Result<T, HttpStatus> {
+    let full = if query.count == 0 { url } else { "$url?${query.join("&")}" }
+    let hs = if body.count > 0 and not headers.contains("content-type") { headers.with("content-type", "application/json") } else { headers }
+    let r = match http.send(method, full, body, hs) {
+        Ok(r) -> r
+        Err(e) -> return Err(HttpStatus(0, e.message))
+    }
+    let text = r.bodyText().ok() ?? ""
+    comptime if T.kind == Nullable {
+        if r.status == 404 {
+            return Ok(null)
+        }
+    }
+    if r.status >= 400 {
+        return Err(HttpStatus(r.status, text))
+    }
+    comptime if T.name == "Unit" {
+        return Ok(())
+    } else if T.name == "String" {
+        return Ok(text)
+    } else {
+        match json.decode<T>(text) {
+            Ok(v) -> return Ok(v)
+            Err(e) -> return Err(HttpStatus(r.status, e.message))
+        }
+    }
+}

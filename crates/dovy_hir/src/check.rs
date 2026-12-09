@@ -3414,6 +3414,9 @@ impl<'a> BodyCk<'a> {
         }
         candidates.extend(self.cx.pkgs.visible_names(self.file));
         candidates.extend(BUILTINS.iter().map(|s| s.to_string()));
+        // An annotation is not a value, so it is not suggested for one.
+        let prelude = &self.cx.pkgs.items[self.cx.pkgs.prelude];
+        candidates.retain(|n| !matches!(prelude.get(n), Some(crate::collect::Item::Annotation(_))));
         let help = closest(name, candidates.iter().map(String::as_str)).map(|s| format!("did you mean `{s}`?"));
         self.cx.error(self.file, range, format!("cannot find `{name}`"), help);
     }

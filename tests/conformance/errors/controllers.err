@@ -1,0 +1,16 @@
+error: the controller `Plain`: a controller is a `shared class`, since every request's fiber uses it
+  --> controllers.dovy:11:7
+   |
+11 | class Plain() {
+   |       ^^^^^
+error: the controller `Twice`: `two` and `one` both answer `GET /b/{id}`
+  --> controllers.dovy:17:14
+   |
+17 | shared class Twice() {
+   |              ^^^^^
+error: the controller `Unbound`: the parameter `id` of `find` is not in the path `/c`; mark it `@Query`, `@RequestHeader` or `@Body`
+  --> controllers.dovy:26:14
+   |
+26 | shared class Unbound() {
+   |              ^^^^^^^
+error: could not compile `controllers`: 3 errors

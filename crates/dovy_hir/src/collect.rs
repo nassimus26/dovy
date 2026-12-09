@@ -1267,6 +1267,9 @@ pub(crate) struct AdtSyntax {
 /// The first pass, interning types in `tys` (kept across incremental
 /// checks, so that a type keeps its id).
 pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: crate::TyTable) -> Cx {
+    // `@HttpClient` traits get a generated class (chapter 24.5).
+    let augmented = crate::web::with_clients(files);
+    let files: &[Parse] = augmented.as_deref().unwrap_or(files);
     let mut cx = Cx {
         hir: Hir { tys, ..Hir::default() },
         incr: Default::default(),
@@ -1662,6 +1665,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         cx.hir.type_kind = Some(*id);
     }
     crate::foreign::collect(&mut cx);
+    crate::web::controllers(&mut cx);
     crate::inject::wire(&mut cx, files);
     crate::reflect::detect(&mut cx);
     cx

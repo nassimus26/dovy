@@ -32,6 +32,7 @@ mod reflect;
 pub mod testing;
 pub mod ty;
 pub mod uses;
+mod web;
 
 use dovy_syntax::Parse;
 pub use dovy_syntax::{TextRange, TextSize};
