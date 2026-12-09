@@ -666,6 +666,11 @@ struct Info {
     fresh: bool,
     /// The conditions for the owned references to exist.
     guard: Vec<(Av, Cond)>,
+    /// Other conditions, any of which also makes them exist: the variants
+    /// of an enum whose references share an offset under guards that do
+    /// not merge into one (`Result<String?, E>`: `Ok` with its flag set,
+    /// or `Err`).
+    alts: Vec<Vec<(Av, Cond)>>,
     /// Known to be a counted reference, by the type of where it was read.
     counted: bool,
     /// Object locks the frame holds on it.
@@ -686,6 +691,7 @@ impl Info {
             detached: false,
             fresh: false,
             guard: Vec::new(),
+            alts: Vec::new(),
             counted: false,
             locks: 0,
         }
@@ -709,8 +715,12 @@ impl From<GuardTest> for Cond {
     }
 }
 
-/// The guard of two variants' references at one place: either holds.
-fn either(a: &[(Av, Cond)], b: &[(Av, Cond)]) -> Vec<(Av, Cond)> {
+/// The guard of two variants' references at one place, either holding,
+/// when one guard says exactly that.
+fn either(a: &[(Av, Cond)], b: &[(Av, Cond)]) -> Option<Vec<(Av, Cond)>> {
+    if a.is_empty() || b.is_empty() {
+        return Some(Vec::new());
+    }
     if a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.0 == y.0) {
         let n = a.len();
         let same = n == 0 || a[..n - 1] == b[..n - 1];
@@ -723,11 +733,10 @@ fn either(a: &[(Av, Cond)], b: &[(Av, Cond)]) -> Vec<(Av, Cond)> {
             ks.sort();
             let mut out = a[..n - 1].to_vec();
             out.push((a[n - 1].0, Cond::In(ks)));
-            return out;
+            return Some(out);
         }
     }
-    // Otherwise the conditions both share.
-    a.iter().take_while(|x| b.contains(x)).cloned().collect()
+    if a == b { Some(a.to_vec()) } else { None }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -862,7 +871,9 @@ impl<'a> Prover<'a> {
                     .syms
                     .iter()
                     .enumerate()
-                    .map(|(i, x)| format!("s{i}:{:?} s{} w{} h{} g{:?}", x.origin, x.strong, x.weak, x.held, x.guard))
+                    .map(|(i, x)| {
+                        format!("s{i}:{:?} s{} w{} h{} g{:?}", x.origin, x.strong, x.weak, x.held, (&x.guard, &x.alts))
+                    })
                     .collect();
                 eprintln!(
                     "verify trace `{}`: {} states, at b{b}\n  {}\n  {}\n  {:?}",
@@ -1085,7 +1096,8 @@ impl<'a> Prover<'a> {
         if st.facts.get(&s).is_some_and(|f| f.eq == Some(0)) {
             return true;
         }
-        st.syms.get(&s).is_some_and(|i| i.guard.iter().any(|(v, t)| self.truth(st, *v, t) == Truth::False))
+        let fails = |g: &[(Av, Cond)]| g.iter().any(|(v, t)| self.truth(st, *v, t) == Truth::False);
+        st.syms.get(&s).is_some_and(|i| fails(&i.guard) && i.alts.iter().all(|g| fails(g)))
     }
 
     /// Learn `s == k` or `s != k`; false if the path is impossible.
@@ -1271,8 +1283,18 @@ impl<'a> Prover<'a> {
             if let Some(Av::Sym(prev)) = st.mem.get(&(r, off + slot.offset, MTy::Ptr)).copied()
                 && st.syms.get(&prev).is_some_and(|i| i.born == born && i.origin != Origin::Uninit)
             {
-                let merged = either(&st.syms[&prev].guard, &guard);
-                self.info(st, prev).guard = merged;
+                let info = self.info(st, prev);
+                match either(&info.guard, &guard) {
+                    Some(merged) => info.guard = merged,
+                    None => {
+                        if !info.alts.contains(&guard) {
+                            info.alts.push(guard);
+                        }
+                    }
+                }
+                if info.guard.is_empty() {
+                    info.alts.clear();
+                }
                 continue;
             }
             let s = self.new_sym(st, if heap { Origin::Heap } else { Origin::Owned }, born);
@@ -1771,7 +1793,9 @@ impl<'a> Prover<'a> {
                     }
                     self.make_owned(st, pr, poff, &refs, born);
                     if let Some(Av::Sym(s)) = self.get(st, pr, poff, MTy::Ptr) {
-                        self.info(st, s).guard = vec![(Av::Sym(flag), Cond::NonZero)];
+                        let info = self.info(st, s);
+                        info.guard = vec![(Av::Sym(flag), Cond::NonZero)];
+                        info.alts.clear();
                     }
                 }
                 return Ok(true);
@@ -1917,7 +1941,7 @@ impl<'a> Prover<'a> {
             if i.strong != 0 || i.weak != 0 || i.locks != 0 || i.held != 0 || i.held_weak != 0 {
                 keep.insert(*s);
             }
-            for (v, _) in &i.guard {
+            for (v, _) in i.guard.iter().chain(i.alts.iter().flatten()) {
                 note(v, &mut keep);
             }
         }
@@ -1989,7 +2013,7 @@ impl<'a> Prover<'a> {
         let mut live = roots.clone();
         for s in &roots {
             if let Some(i) = st.syms.get(s) {
-                for (v, _) in &i.guard {
+                for (v, _) in i.guard.iter().chain(i.alts.iter().flatten()) {
                     note(v, &mut live);
                 }
             }
@@ -2039,7 +2063,7 @@ impl<'a> Prover<'a> {
                 mem.push((Region::Obj(i as u32), o, t, v));
             }
             if let Some(info) = st.syms.get(&s) {
-                for (v, _) in &info.guard {
+                for (v, _) in info.guard.iter().chain(info.alts.iter().flatten()) {
                     rename(*v, &mut names, &mut order);
                 }
             }
@@ -2057,6 +2081,11 @@ impl<'a> Prover<'a> {
             // Where a symbol was made only names it in messages.
             info.born = (0, 0);
             info.guard = info.guard.iter().map(|(v, t)| (rename(*v, &mut names, &mut order), t.clone())).collect();
+            info.alts = info
+                .alts
+                .iter()
+                .map(|g| g.iter().map(|(v, t)| (rename(*v, &mut names, &mut order), t.clone())).collect())
+                .collect();
             syms.push(info);
         }
         let mut facts: Vec<(u32, Fact)> =

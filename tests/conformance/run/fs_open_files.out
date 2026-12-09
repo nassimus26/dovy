@@ -1,0 +1,22 @@
+23
+abandoned: 4 lines kept, [data.txt]
+1: one
+2: two
+3: été ☀
+4: last
+null
+true
+one
+two
+été ☀
+last
+
+[one, two, été ☀, last, more]
+true
+20
+0123
+89
+true
+20
+true
+false

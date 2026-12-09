@@ -1,14 +1,15 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Files and directories (chapter 17.2): whole-file reads and writes, and
-// the operations on paths. Each call parks only its fiber while the
-// system works. Streams, positional I/O and durability (17.10) come next.
+// Files and directories (chapter 17.2): whole-file reads and writes, the
+// operations on paths, and open files (`File`) read and written as text in
+// chunks, lines or at positions, with durability (17.10). Each call parks
+// only its fiber while the system works.
 
 // What went wrong, whatever the operating system calls it.
 pub enum IoErrorKind {
     NotFound, PermissionDenied, AlreadyExists, NotADirectory, IsADirectory,
-    DirectoryNotEmpty, InvalidData, Unsupported, Other
+    DirectoryNotEmpty, InvalidData, Unsupported, Other, Closed
 }
 
 // A failed file operation: its kind, the path, and the system's error
@@ -25,6 +26,7 @@ pub value IoError(pub kind: IoErrorKind, pub path: String, pub code: Int = 0) : 
             IoErrorKind.InvalidData -> "not valid UTF-8 text"
             IoErrorKind.Unsupported -> "not supported on this system"
             IoErrorKind.Other -> "error $code"
+            IoErrorKind.Closed -> "file already closed"
         }
         return "$path: $what"
     }
@@ -43,6 +45,19 @@ const LIST: Int = 6
 const RENAME: Int = 7
 const INFO: Int = 8
 const REMOVE_DIR: Int = 9
+const OPEN: Int = 10
+const CLOSE: Int = 11
+const READ_FD: Int = 12
+const WRITE_FD: Int = 13
+const READ_AT: Int = 14
+const WRITE_AT: Int = 15
+const SYNC: Int = 16
+const SYNC_DATA: Int = 17
+const SYNC_DIR: Int = 18
+const SIZE: Int = 19
+
+// How much `File.read` asks the system for at a time.
+const CHUNK: Int = 65536
 
 fun failure(status: Int, path: String): IoError {
     let kind = match status / 10000 {
@@ -67,6 +82,186 @@ fun done(op: Int, path: String, other: String = ""): Result<Unit, IoError> {
     }
     return Ok(Unit)
 }
+
+// Run `op` and give back its text, or the failure named after `path`.
+fun answer(op: Int, a: String, b: String, path: String): Result<String, IoError> {
+    let text = __fs(op, a, b)
+    let status = __fsStatus()
+    if status != 0 {
+        return Err(failure(status, path))
+    }
+    return Ok(text)
+}
+
+// An open file. Read it as text in chunks or lines, write text to it, read
+// and write at positions without moving its cursor, and wait for its data
+// to reach stable storage (17.10). `use` closes it.
+//
+// A file from `File.create` is written beside its target and put in place
+// only by `finish()` (9.7): closing it without `finish()` abandons it, so a
+// failed write never leaves a half-written file at the path.
+pub class File(internal var fd: Int, pub path: String, internal staging: String) : Closeable {
+    // Text read past the last line `readLine` gave.
+    var pending = ""
+    var atEnd = false
+    var finished = false
+
+    // Open an existing file for reading.
+    pub static fun open(path: String): Result<File, IoError> = File.opened(path, path, "r", "")
+
+    // Open a file for writing at its end, creating it if needed.
+    pub static fun append(path: String): Result<File, IoError> = File.opened(path, path, "a", "")
+
+    // Open a file for reading and writing at positions, creating it if
+    // needed and keeping what it holds.
+    pub static fun update(path: String): Result<File, IoError> = File.opened(path, path, "u", "")
+
+    // Start a new file that replaces `path` when `finish()` succeeds.
+    pub static fun create(path: String): Result<File, IoError> {
+        let staging = "$path.dovy-new-${__wallNanos()}"
+        return File.opened(staging, path, "x", staging)
+    }
+
+    internal static fun opened(at: String, path: String, mode: String, staging: String): Result<File, IoError> {
+        let fd = answer(OPEN, at, mode, path)?
+        return Ok(File(fd.toInt() ?? -1, path, staging))
+    }
+
+    fun call(op: Int, b: String = "", extra: String = ""): Result<String, IoError> {
+        if fd < 0 {
+            return Err(IoError(IoErrorKind.Closed, path))
+        }
+        let a = if extra == "" { "$fd" } else { "$fd $extra" }
+        return answer(op, a, b, path)
+    }
+
+    // Up to about `max` bytes of text from the cursor on, never cut inside a
+    // character; "" at the end of the file.
+    pub fun read(max: Int = CHUNK): Result<String, IoError> {
+        if pending != "" {
+            let text = pending
+            pending = ""
+            return Ok(text)
+        }
+        return call(READ_FD, "$max")
+    }
+
+    // Everything from the cursor to the end.
+    pub fun readAll(): Result<String, IoError> {
+        var text = pending
+        pending = ""
+        while true {
+            let chunk = call(READ_FD, "$CHUNK")?
+            if chunk == "" {
+                break
+            }
+            text = text + chunk
+        }
+        return Ok(text)
+    }
+
+    // The next line without its line ending, or null at the end.
+    pub fun readLine(): Result<String?, IoError> {
+        var from = 0
+        while true {
+            let at = pending.__find("\n", from)
+            if at >= 0 {
+                let end = if at > 0 and pending.__find("\r", at - 1) == at - 1 { at - 1 } else { at }
+                let line = pending.__slice(0, end)
+                pending = pending.__slice(at + 1, pending.byteCount)
+                return Ok(line)
+            }
+            if atEnd {
+                if pending == "" {
+                    return Ok(null)
+                }
+                let line = pending
+                pending = ""
+                return Ok(line)
+            }
+            from = pending.byteCount
+            let chunk = call(READ_FD, "$CHUNK")?
+            if chunk == "" {
+                atEnd = true
+            } else {
+                pending = pending + chunk
+            }
+        }
+        return Ok(null)
+    }
+
+    // Write `text` at the cursor.
+    pub fun write(text: String): Result<Unit, IoError> {
+        call(WRITE_FD, text)?
+        return Ok(Unit)
+    }
+
+    // Write `text` and a line ending.
+    pub fun writeLine(text: String = ""): Result<Unit, IoError> = write("$text\n")
+
+    // `count` bytes of text from `offset`, fewer at the end of the file,
+    // without moving the cursor; one read never cuts a character.
+    pub fun readAt(offset: Int, count: Int): Result<String, IoError> = call(READ_AT, "$offset $count")
+
+    // Write `text` at `offset` without moving the cursor.
+    pub fun writeAt(offset: Int, text: String): Result<Unit, IoError> {
+        call(WRITE_AT, text, "$offset")?
+        return Ok(Unit)
+    }
+
+    // The file's size in bytes.
+    pub fun size(): Result<Int, IoError> {
+        let text = call(SIZE)?
+        return Ok(text.toInt() ?? 0)
+    }
+
+    // Wait until the data and the metadata are on stable storage.
+    pub fun sync(): Result<Unit, IoError> {
+        call(SYNC)?
+        return Ok(Unit)
+    }
+
+    // Wait until the data is on stable storage.
+    pub fun syncData(): Result<Unit, IoError> {
+        call(SYNC_DATA)?
+        return Ok(Unit)
+    }
+
+    // Complete the file: one from `create` reaches stable storage and
+    // replaces its target; any other is closed, and a failure to close is
+    // reported. A second call does nothing; after `close()` it fails.
+    pub fun finish(): Result<Unit, IoError> {
+        if finished {
+            return Ok(Unit)
+        }
+        if staging != "" {
+            call(SYNC_DATA)?
+        }
+        let closing = call(CLOSE)
+        fd = -1
+        closing?
+        if staging != "" {
+            rename(staging, path)?
+        }
+        finished = true
+        return Ok(Unit)
+    }
+
+    // Release the file. One from `create` that was not finished is
+    // abandoned: its target is left as it was.
+    fun close() {
+        if fd >= 0 {
+            __fs(CLOSE, "$fd", "")
+            fd = -1
+        }
+        if staging != "" and not finished {
+            __fs(REMOVE, staging, "")
+        }
+    }
+}
+
+// Make a create, rename or delete in the directory durable.
+pub fun syncDir(path: String): Result<Unit, IoError> = done(SYNC_DIR, path)
 
 // The whole file as text.
 pub fun readText(path: String): Result<String, IoError> {

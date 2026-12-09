@@ -1,0 +1,97 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Open files of the `fs` package (chapters 9.7, 17.2 and 17.10): lines and
+// chunks, positional reads and writes, durability, and `File.create`,
+// which replaces its target only when `finish()` succeeds.
+
+import fs
+import fs.{File, IoError, IoErrorKind}
+
+fun writeAll(path: String, lines: List<String>, fail: Bool): Result<Unit, IoError> {
+    let out = File.create(path)?
+    for line in lines {
+        out.writeLine(line)?
+    }
+    if fail {
+        out.close()
+        return Err(IoError(IoErrorKind.Other, path))
+    }
+    out.finish()?
+    out.close()
+    return Ok(Unit)
+}
+
+fun main(): Result<Unit, IoError> {
+    let root = fs.join("/tmp", "dovy-files-${__wallNanos()}")
+    fs.createDir(root)?
+    let path = fs.join(root, "data.txt")
+
+    writeAll(path, ["one", "two", "été ☀", "last"], false)?
+    let written = fs.readText(path)?
+    print(written.byteCount)
+    match writeAll(path, ["broken"], true) {
+        Ok(_) -> print("unexpected")
+        Err(e) -> {
+            let kept = fs.readLines(path)?
+            print("abandoned: ${kept.count} lines kept, ${fs.list(root)?}")
+        }
+    }
+    fs.syncDir(root)?
+
+    use input = File.open(path)?
+    var n = 0
+    while true {
+        let line = input.readLine()?
+        if line == null {
+            break
+        }
+        n += 1
+        print("$n: $line")
+    }
+    print(input.readLine()?)
+
+    use again = File.open(path)?
+    var pieces: List<String> = []
+    while true {
+        let chunk = again.read(3)?
+        if chunk == "" {
+            break
+        }
+        pieces.add(chunk)
+    }
+    print(pieces.count > 4)
+    print(pieces.join(""))
+
+    use log = File.append(path)?
+    log.write("more\r\n")?
+    log.syncData()?
+    log.finish()?
+    print(fs.readLines(path)?)
+    match log.write("late") {
+        Ok(_) -> print("unexpected")
+        Err(e) -> print(e.message.endsWith("file already closed"))
+    }
+
+    use table = File.update(fs.join(root, "table.bin"))?
+    table.writeAt(10, "0123456789")?
+    table.writeAt(0, "head")?
+    print(table.size()?)
+    print(table.readAt(10, 4)?)
+    print(table.readAt(18, 10)?)
+    print(table.readAt(100, 10)? == "")
+    table.sync()?
+    let rest = table.readAll()?
+    print(rest.byteCount)
+
+    match File.open(fs.join(root, "missing.txt")) {
+        Ok(_) -> print("unexpected")
+        Err(e) -> print(e.kind == IoErrorKind.NotFound)
+    }
+    for name in fs.list(root)? {
+        fs.remove(fs.join(root, name))?
+    }
+    fs.removeDir(root)?
+    print(fs.exists(root))
+    return Ok(Unit)
+}

@@ -1902,6 +1902,131 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
             Err(e) => fail(e),
         },
         9 => done(std::fs::remove_dir(a)),
+        10 => {
+            let mut o = std::fs::OpenOptions::new();
+            match b.first() {
+                Some(b'r') => o.read(true),
+                Some(b'w') => o.write(true).create(true).truncate(true),
+                Some(b'a') => o.append(true).create(true),
+                Some(b'x') => o.write(true).create_new(true),
+                _ => o.read(true).write(true).create(true),
+            };
+            match o.open(a) {
+                Ok(f) => {
+                    let id = OPEN_FILES.with(|t| {
+                        let mut t = t.borrow_mut();
+                        t.1 += 1;
+                        let id = t.1;
+                        t.0.insert(id, f);
+                        id
+                    });
+                    (0, id.to_string().into_bytes())
+                }
+                Err(e) => fail(e),
+            }
+        }
+        18 => done(std::fs::File::open(a).and_then(|f| f.sync_all())),
+        11..=19 => {
+            use std::io::{Read, Seek, SeekFrom};
+            let mut nums = a.split(' ').map(|n| n.parse::<i64>().unwrap_or(-1));
+            let (fd, x) = (nums.next().unwrap_or(-1), nums.next().unwrap_or(-1));
+            let b_nums: Vec<i64> = b_text().split(' ').map(|n| n.parse().unwrap_or(-1)).collect();
+            OPEN_FILES.with(|t| {
+                let mut t = t.borrow_mut();
+                if op == 11 {
+                    return if t.0.remove(&fd).is_some() { (0, Vec::new()) } else { (9 * 10000 + 9, Vec::new()) };
+                }
+                let Some(f) = t.0.get_mut(&fd) else {
+                    return (9 * 10000 + 9, Vec::new());
+                };
+                // A read that would end inside a UTF-8 sequence completes it.
+                let read_more = |f: &mut std::fs::File, mut buf: Vec<u8>| -> std::io::Result<Vec<u8>> {
+                    loop {
+                        let mut more = 0;
+                        for k in 1..=buf.len().min(3) {
+                            let c = buf[buf.len() - k];
+                            if c & 0xC0 == 0x80 {
+                                continue;
+                            }
+                            let w = if c >= 0xF0 {
+                                4
+                            } else if c >= 0xE0 {
+                                3
+                            } else if c >= 0xC0 {
+                                2
+                            } else {
+                                1
+                            };
+                            more = w - k.min(w);
+                            break;
+                        }
+                        if more == 0 {
+                            return Ok(buf);
+                        }
+                        let mut extra = vec![0; more];
+                        let n = f.read(&mut extra)?;
+                        if n == 0 {
+                            return Ok(buf);
+                        }
+                        buf.extend_from_slice(&extra[..n]);
+                    }
+                };
+                let r: std::io::Result<Vec<u8>> = match op {
+                    12 => {
+                        let mut buf = vec![0; b_nums[0].clamp(0, 16 << 20) as usize];
+                        f.read(&mut buf).and_then(|n| {
+                            buf.truncate(n);
+                            if n == 0 { Ok(buf) } else { read_more(f, buf) }
+                        })
+                    }
+                    13 => f.write_all(b).map(|()| Vec::new()),
+                    14 => {
+                        let (off, count) = (b_nums[0], b_nums.get(1).copied().unwrap_or(0));
+                        let here = f.stream_position();
+                        let mut buf = vec![0; count.clamp(0, 16 << 20) as usize];
+                        let r = f.seek(SeekFrom::Start(off as u64)).and_then(|_| {
+                            let mut got = 0;
+                            while got < buf.len() {
+                                let n = f.read(&mut buf[got..])?;
+                                if n == 0 {
+                                    break;
+                                }
+                                got += n;
+                            }
+                            buf.truncate(got);
+                            read_more(f, buf)
+                        });
+                        if let Ok(h) = here {
+                            let _ = f.seek(SeekFrom::Start(h));
+                        }
+                        r
+                    }
+                    15 => {
+                        let here = f.stream_position();
+                        let r = f.seek(SeekFrom::Start(x as u64)).and_then(|_| f.write_all(b)).map(|()| Vec::new());
+                        if let Ok(h) = here {
+                            let _ = f.seek(SeekFrom::Start(h));
+                        }
+                        r
+                    }
+                    16 => f.sync_all().map(|()| Vec::new()),
+                    17 => f.sync_data().map(|()| Vec::new()),
+                    19 => f.metadata().map(|m| m.len().to_string().into_bytes()),
+                    _ => return (8 * 10000, Vec::new()),
+                };
+                match r {
+                    Ok(t) if std::str::from_utf8(&t).is_ok() => (0, t),
+                    Ok(_) => (7 * 10000, Vec::new()),
+                    Err(e) => fail(e),
+                }
+            })
+        }
         _ => (8 * 10000, Vec::new()),
     }
+}
+
+thread_local! {
+    /// The files a program opened with `fs.File`, by the number it holds.
+    static OPEN_FILES: std::cell::RefCell<(std::collections::HashMap<i64, std::fs::File>, i64)> =
+        std::cell::RefCell::new((std::collections::HashMap::new(), 2));
 }
