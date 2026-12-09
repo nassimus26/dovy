@@ -96,12 +96,19 @@ impl Lower<'_> {
 impl<'l, 'a> FnLower<'l, 'a> {
     /// A new heap block holding these slots, with a count of one.
     pub(super) fn alloc_env(&mut self, slots: &[Slot]) -> (Place, Vec<Option<(u32, MTy)>>) {
+        self.alloc_env_shared(slots, false)
+    }
+
+    /// As `alloc_env`; with `shared`, the block's counts change atomically
+    /// from the start, for the environment of a `shared` function that
+    /// fibers on other threads may hold (11.5).
+    pub(super) fn alloc_env_shared(&mut self, slots: &[Slot], shared: bool) -> (Place, Vec<Option<(u32, MTy)>>) {
         let (offsets, size, align) = self.l.env_layout(slots);
         let size = self.int(size as i64, MTy::Ptr);
         let align = self.int(align as i64, MTy::Ptr);
         let ptr = self.temp(MTy::Ptr);
         self.push(Stmt::Call { dest: Some(ptr), callee: Callee::Runtime(RuntimeFn::Alloc), args: vec![size, align] });
-        let one = self.int(1, MTy::I64);
+        let one = self.int(if shared { 1 | crate::ATOMIC } else { 1 }, MTy::I64);
         let Base::Local(pl) = ptr.base else { unreachable!() };
         let obj = Place { base: Base::Deref(pl), offset: 0, ty: MTy::I64 };
         self.assign(obj, Rvalue::Use(one));
@@ -148,7 +155,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let stored =
             slots.iter().any(|s| matches!(s, Slot::Cell) || matches!(s, Slot::Val(t) if self.l.mty(*t).is_some()));
         let env = if stored {
-            let (ptr, offsets) = self.alloc_env(&slots);
+            let shared = self.l.tys.fn_is_shared(ty);
+            let (ptr, offsets) = self.alloc_env_shared(&slots, shared);
             let Base::Local(pl) = ptr.base else { unreachable!() };
             for ((c, slot), off) in captures.iter().zip(&slots).zip(offsets) {
                 let Some((off, mty)) = off else { continue };

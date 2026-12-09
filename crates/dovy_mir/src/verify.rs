@@ -2684,6 +2684,7 @@ mod tests {
                 || src.contains("\nimport log")
                 || src.contains("\nimport metrics")
                 || src.contains("\nimport trace")
+                || src.contains("\nimport events")
                 || src.contains("\nimport memory")
                 || src.contains("\nimport net")
                 || src.contains("\nimport http")

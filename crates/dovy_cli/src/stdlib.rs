@@ -43,6 +43,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("math", "math/bigint.dovy", include_str!("../../../std/math/bigint.dovy")),
     ("math", "math/decimal.dovy", include_str!("../../../std/math/decimal.dovy")),
     ("cache", "cache/cache.dovy", include_str!("../../../std/cache/cache.dovy")),
+    ("events", "events/events.dovy", include_str!("../../../std/events/events.dovy")),
     ("log", "log/log.dovy", include_str!("../../../std/log/log.dovy")),
     ("metrics", "metrics/metrics.dovy", include_str!("../../../std/metrics/metrics.dovy")),
     ("trace", "trace/trace.dovy", include_str!("../../../std/trace/trace.dovy")),

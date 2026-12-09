@@ -1,0 +1,126 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `events` package (chapter 24.9): typed events inside one process.
+// A `Topic<T>` carries the events of one type; handlers subscribe to it,
+// and `publish` runs each handler on its own fiber.
+//
+//     let placed = Topic<OrderPlaced>()
+//     placed.subscribe { e -> mailer.confirm(e.orderId) }
+//     placed.publishAndWait(OrderPlaced(order.id, order.total))
+//
+// Events stay inside the process; messaging between services uses a
+// broker client.
+
+// The handlers of a topic, under its lock.
+shared class Handlers<T>() {
+    var next = 1
+    var list: List<(Int, shared (T) -> Unit)> = []
+    var delivered = 0
+    var failed = 0
+
+    internal fun add(h: shared (T) -> Unit): Int {
+        let id = next
+        next += 1
+        list.add((id, h))
+        return id
+    }
+
+    internal fun remove(id: Int): Bool {
+        let before = list.count
+        list.removeWhere { it.0 == id }
+        return list.count < before
+    }
+
+    internal fun all(): List<(Int, shared (T) -> Unit)> = list
+
+    internal fun count(): Int = list.count
+
+    internal fun tally(ran: Int, failures: Int) {
+        delivered += ran
+        failed += failures
+    }
+
+    internal fun deliveries(): Int = delivered
+
+    internal fun failures(): Int = failed
+
+    internal fun clear() {
+        list = []
+    }
+}
+
+// A subscription to a topic, to cancel it.
+pub value Subscription<T>(pub id: Int, topic: Topic<T>) {
+    // Stops the handler from receiving later events; false if it was
+    // already cancelled.
+    pub fun cancel(): Bool = topic.unsubscribe(id)
+}
+
+// The events of one type and the handlers listening for them. Safe to
+// share between fibers; handlers run outside its lock, so a handler may
+// publish too.
+pub shared class Topic<T>() {
+    let handlers = Handlers<T>()
+
+    // Runs `handler` for every event published from now on.
+    pub fun subscribe(handler: shared (T) -> Unit): Subscription<T> = Subscription(handlers.add(handler), self)
+
+    pub fun unsubscribe(id: Int): Bool = handlers.remove(id)
+
+    pub get subscribers: Int = handlers.count()
+
+    // Events handed to handlers so far, counted once per handler.
+    pub get delivered: Int = handlers.deliveries()
+
+    // Handlers that failed so far.
+    pub get failed: Int = handlers.failures()
+
+    // Runs every handler on its own fiber with `event` and returns when
+    // they have all finished. A failing handler does not stop the others
+    // and is counted in `failed`; the result is how many failed.
+    pub fun publish(event: T): Int {
+        let outcome = deliver(event)
+        return outcome.1
+    }
+
+    // As `publish`, but gives the first handler failure as an error.
+    pub fun publishAndWait(event: T): Result<Unit, Failure> {
+        let outcome = deliver(event)
+        let f = outcome.0 ?? return Ok(Unit)
+        return Err(f)
+    }
+
+    // The first failure, and how many handlers failed.
+    fun deliver(event: T): (Failure?, Int) {
+        let all = handlers.all()
+        var tasks: List<Task<Failure?>> = []
+        for (_, h) in all {
+            tasks.add(async {
+                let outcome = catchFailure { h(event) }
+                match outcome {
+                    Ok(_) -> null
+                    Err(f) -> f
+                }
+            })
+        }
+        var first: Failure? = null
+        var failures = 0
+        for t in tasks {
+            let f = await t
+            if f != null {
+                failures += 1
+                if first == null {
+                    first = f
+                }
+            }
+        }
+        handlers.tally(all.count, failures)
+        return (first, failures)
+    }
+
+    // Removes every handler.
+    pub fun clear() {
+        handlers.clear()
+    }
+}

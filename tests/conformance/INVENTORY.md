@@ -174,7 +174,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 17.4 Strings | run/regex.dovy, run/regex_runtime_pattern.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_parse.dovy, run/unicode_text.dovy, errors/regex_literal.dovy |
 | 17.5 A web service | run/http_server.dovy, run/https.dovy, run/websocket.dovy |
 | 17.6 Time | run/time_calendar.dovy, run/time_format.dovy, run/time_zones.dovy, errors/time_literals.dovy |
-| 17.7 Logging and observability | none |
+| 17.7 Logging and observability | run/observability.dovy |
 | 17.8 What is written in Dovy, and what is bound | run/crypto.dovy, run/https.dovy, run/tls.dovy |
 | 17.9 Stability | none |
 | 17.10 Files, bytes and memory for systems software | run/bytes.dovy, run/fs_open_files.dovy, run/memory_budget.dovy |
@@ -248,7 +248,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 24.6 Databases | none |
 | 24.7 Caching, scheduling and resilience | run/cache.dovy, run/resilience.dovy, run/schedule.dovy |
 | 24.8 Observability | run/observability.dovy |
-| 24.9 Events | none |
+| 24.9 Events | run/events.dovy |
 | 24.10 Testing these features | none |
 | 25.1 Normative sources | none |
 | 25.2 Names and scopes | none |
@@ -304,4 +304,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 29.13 Performance requirements | none |
 | 29.14 What is deliberately not done | none |
 
-67 of 297 sections named; 63 programs name no section.
+69 of 297 sections named; 63 programs name no section.
