@@ -141,6 +141,8 @@ pub struct Server {
     loose_dirty: HashSet<PathBuf>,
     shut_down: bool,
     initialized: bool,
+    /// The editor watches files for the server.
+    watch: bool,
 }
 
 impl Server {
@@ -155,6 +157,7 @@ impl Server {
             loose_dirty: HashSet::new(),
             shut_down: false,
             initialized: false,
+            watch: false,
         }
     }
 
@@ -268,14 +271,62 @@ impl Server {
                     }
                 }
             }
-            "workspace/didChangeWatchedFiles" => {
-                // Files came or went: load the projects again.
-                for p in &mut self.projects {
-                    p.analysis = None;
+            "initialized" => {
+                // Hear of `.dovy` files and manifests that come, go or
+                // change on disk, when the editor can say so.
+                if self.watch {
+                    let watchers = json!([{ "globPattern": "**/*.dovy" }, { "globPattern": "**/dovy.toml" }]);
+                    let registration = json!({
+                        "id": "dovy-files",
+                        "method": "workspace/didChangeWatchedFiles",
+                        "registerOptions": { "watchers": watchers },
+                    });
+                    self.send(json!({
+                        "jsonrpc": "2.0",
+                        "id": "register-watchers",
+                        "method": "client/registerCapability",
+                        "params": { "registrations": [registration] },
+                    }));
                 }
-                let keys: Vec<PathBuf> = self.projects.iter().map(|p| p.key.clone()).collect();
-                for key in keys {
+            }
+            "workspace/didChangeWatchedFiles" => {
+                let mut reload: Vec<PathBuf> = Vec::new();
+                for change in params["changes"].as_array().into_iter().flatten() {
+                    let Some(path) = change["uri"].as_str().and_then(uri_to_path) else { continue };
+                    let key = canonical(&path);
+                    let created_or_deleted = change["type"] != 2;
+                    let manifest = path.file_name().is_some_and(|n| n == "dovy.toml");
+                    for p in &mut self.projects {
+                        let inside = !p.single && path.starts_with(&p.key) || key.starts_with(&p.key);
+                        if !inside && p.key != key {
+                            continue;
+                        }
+                        if manifest || created_or_deleted {
+                            if !reload.contains(&p.key) {
+                                reload.push(p.key.clone());
+                            }
+                        } else if let Some(i) = p.paths.iter().position(|x| x.as_ref() == Some(&key))
+                            && !self.docs.contains_key(&key)
+                            && let Ok(text) = std::fs::read_to_string(&key)
+                        {
+                            // Saved by another program: read it again.
+                            p.unit.files[i].text = text;
+                            p.dirty = true;
+                        }
+                    }
+                }
+                for key in reload {
                     self.reload(&key);
+                }
+                // Open documents the projects now hold are no longer loose.
+                let held: Vec<PathBuf> = self
+                    .loose
+                    .keys()
+                    .filter(|k| self.projects.iter().any(|p| p.paths.iter().any(|x| x.as_ref() == Some(*k))))
+                    .cloned()
+                    .collect();
+                for k in held {
+                    self.loose.remove(&k);
                 }
             }
             _ => {}
@@ -286,6 +337,9 @@ impl Server {
         match method {
             "initialize" => {
                 self.initialized = true;
+                self.watch = params["capabilities"]["workspace"]["didChangeWatchedFiles"]["dynamicRegistration"]
+                    .as_bool()
+                    .unwrap_or(false);
                 let offered = &params["capabilities"]["general"]["positionEncodings"];
                 let utf8 = offered.as_array().is_some_and(|a| a.iter().any(|e| e == "utf-8"));
                 self.enc = if utf8 { Encoding::Utf8 } else { Encoding::Utf16 };
@@ -460,6 +514,22 @@ impl Server {
         p.session.set_packages(&packages);
         p.session.set_projects(&p.unit.file_scope, &p.unit.scopes);
         p.session.set_scripts(&scripts);
+        // A project is checked as `dovy test` sees it: test blocks and the
+        // files under `tests/` are checked too.
+        let view = p.unit.root.as_ref().filter(|_| !p.single).map(|root| {
+            let tests = root.join("tests");
+            let test_files = p
+                .unit
+                .files
+                .iter()
+                .map(|f| {
+                    f.path.file_stem().is_some_and(|s| s.to_string_lossy().ends_with("_test"))
+                        || f.path.starts_with(&tests)
+                })
+                .collect();
+            dovy_hir::testing::TestView { test_files, runner: None }
+        });
+        p.session.set_tests(view);
         p.session.library = p.unit.library;
         let (hir, diags) = p.session.check(&refs);
         let parses = p.session.parses();
@@ -1060,8 +1130,9 @@ impl Server {
 
 /// Load a project, or a single file.
 fn load(key: &Path, single: bool) -> Result<Project, String> {
-    let unit =
-        crate::project::load(Some(key), crate::targets::host_triple(), &std::env::temp_dir(), &crate::deps_options())?;
+    // With the test files and the dev-dependencies, as `dovy test` loads it.
+    let deps = crate::project::DepOptions { dev: !single, ..crate::deps_options() };
+    let unit = crate::project::load(Some(key), crate::targets::host_triple(), &std::env::temp_dir(), &deps)?;
     let paths: Vec<Option<PathBuf>> =
         unit.files.iter().map(|f| (!f.display.starts_with('<')).then(|| canonical(&f.path))).collect();
     let texts: Vec<String> = unit.files.iter().map(|f| f.text.clone()).collect();

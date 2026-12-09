@@ -141,6 +141,9 @@ pub struct Session {
     pub library: bool,
     /// The files that may be scripts (chapter 18.7), parsed as snippets.
     scripts: Vec<bool>,
+    /// Check the test view (chapter 19.2) instead of the program: test
+    /// blocks and test files are checked, as `dovy test` checks them.
+    tests: Option<crate::testing::TestView>,
 }
 
 impl Session {
@@ -165,6 +168,12 @@ impl Session {
     /// outside any project, whose statements at the top are the program.
     pub fn set_scripts(&mut self, scripts: &[bool]) {
         self.scripts = scripts.to_vec();
+    }
+
+    /// Check the test view from now on, with these files as test code;
+    /// `None` for the program.
+    pub fn set_tests(&mut self, tests: Option<crate::testing::TestView>) {
+        self.tests = tests;
     }
 
     /// The parse of each file of the last check, the prelude's last.
@@ -202,7 +211,8 @@ impl Session {
 
         let scopes: Vec<(&str, &Vec<(String, String)>)> =
             self.scopes.iter().map(|s| (s.prefix.as_str(), &s.deps)).collect();
-        let items = hash(&(items_fingerprint(&all), self.package_list(files.len()), &self.file_scope, scopes));
+        let view = self.tests.as_ref().map(|t| (&t.test_files, t.runner));
+        let items = hash(&(items_fingerprint(&all), self.package_list(files.len()), &self.file_scope, scopes, view));
         let split = split_items(&all);
         let shape = hash(&(split.shape, items_scope(self, files.len())));
         if self.items != Some(items) {
@@ -278,7 +288,7 @@ impl Session {
             packages: &pkgs,
             file_scope: &self.file_scope,
             scopes: &self.scopes,
-            tests: None,
+            tests: self.tests.as_ref(),
             library: self.library,
         };
         let (mut hir, mut diags, mut incr) = crate::check_parses(&all, &layout, tys, incr);
@@ -323,7 +333,7 @@ impl Session {
             packages: &pkgs,
             file_scope: &self.file_scope,
             scopes: &self.scopes,
-            tests: None,
+            tests: self.tests.as_ref(),
             library: self.library,
         };
         let (hir, diags, _) = crate::check_parses(&all, &layout, self.tys.clone(), Incr::default());

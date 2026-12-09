@@ -630,3 +630,64 @@ fn call_and_type_hierarchies() {
     c.notify("exit", Value::Null);
     assert!(c.child.wait().unwrap().success());
 }
+
+#[test]
+fn test_files_and_files_that_come_later() {
+    let (_dir, root) = project();
+    std::fs::create_dir(root.join("tests")).unwrap();
+    let test_text = "test \"adds\" {\n    assert add(1, 2) == 3\n}\n";
+    std::fs::write(root.join("tests/geo_test.dovy"), test_text).unwrap();
+    let test_doc = uri(&root.join("tests/geo_test.dovy"));
+    let main_doc = uri(&root.join("src/main.dovy"));
+    let mut c = Client::start(&root);
+    let init = c.request(
+        "initialize",
+        json!({
+            "processId": null,
+            "rootUri": uri(&root),
+            "capabilities": { "workspace": { "didChangeWatchedFiles": { "dynamicRegistration": true } } },
+        }),
+    );
+    assert!(init["capabilities"].is_object());
+    c.notify("initialized", json!({}));
+    let register = c.next();
+    assert_eq!(register["method"], "client/registerCapability", "{register}");
+    c.write(json!({ "jsonrpc": "2.0", "id": register["id"], "result": null }));
+
+    // A file under `tests/` is checked with the project, test blocks and all.
+    c.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": test_doc, "languageId": "dovy", "version": 1, "text": test_text } }),
+    );
+    assert_eq!(c.diagnostics(&test_doc), Vec::<Value>::new());
+    let broken = test_text.replace("add(1, 2)", "add(1, \"two\")");
+    c.notify(
+        "textDocument/didChange",
+        json!({ "textDocument": { "uri": test_doc, "version": 2 }, "contentChanges": [{ "text": broken }] }),
+    );
+    let diags = c.diagnostics(&test_doc);
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert_eq!(diags[0]["range"]["start"], at(&broken, "\"two\"", 0, 0));
+    let d = c.request(
+        "textDocument/definition",
+        json!({ "textDocument": { "uri": test_doc }, "position": at(&broken, "add(", 0, 0) }),
+    );
+    assert_eq!(d["uri"], main_doc);
+
+    // A file created on disk joins the project.
+    std::fs::write(root.join("src/extra.dovy"), "internal fun triple(x: Int): Int {\n    x * 3\n}\n").unwrap();
+    c.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({ "changes": [{ "uri": uri(&root.join("src/extra.dovy")), "type": 1 }] }),
+    );
+    let using = MAIN.replace("print(total)", "print(triple(total))");
+    c.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": main_doc, "languageId": "dovy", "version": 1, "text": using } }),
+    );
+    assert_eq!(c.diagnostics(&main_doc), Vec::<Value>::new());
+
+    c.request("shutdown", Value::Null);
+    c.notify("exit", Value::Null);
+    assert!(c.child.wait().unwrap().success());
+}
