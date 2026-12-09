@@ -21,7 +21,7 @@ shared class Counter {
 
 fun routes(counter: Counter): Router = Router()
     .get("/hello") { req -> Response.text("hello ${req.queryParam("name") ?? "world"} #${counter.hit()}") }
-    .get("/todos/{id}") { req -> Response.json("{\"id\": ${req.param("id") ?? "?"}}") }
+    .get("/todos/{id}") { req -> Response.jsonText("{\"id\": ${req.param("id") ?? "?"}}") }
     .get("/files/{path...}") { req -> Response.text(req.param("path") ?? "") }
     .post("/echo") { req -> Response.bytes(req.body, "application/octet-stream", 201) }
     .get("/gone") { req -> Response.empty() }

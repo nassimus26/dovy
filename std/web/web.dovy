@@ -99,13 +99,13 @@ pub fun respond<T>(x: T): Response {
         return respond(inner)
     } else if T.name == "Created" {
         comptime for f in T.fields {
-            return Response.json(json.encode(x.get(f)), 201)
+            return Response.jsonText(json.encode(x.get(f)), 201)
         }
         return Response.empty(201)
     } else if T.name == "String" {
         return Response.text(x)
     } else {
-        return Response.json(json.encode(x))
+        return Response.jsonText(json.encode(x))
     }
 }
 

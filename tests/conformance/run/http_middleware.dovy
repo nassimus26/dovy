@@ -1,0 +1,55 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Middleware and JSON bodies (chapter 17.5): `.use` wraps every request,
+// the last one added outermost; one answers without calling `next`; a
+// handler decodes its body with `req.json<T>()` and answers with
+// `Response.json(value)`.
+
+import http.{Server, Router, Response, Request, HttpError, Headers}
+import http
+
+@Derive(Json)
+value NewTodo(title: String, done: Bool = false)
+
+@Derive(Json)
+value Todo(id: Int, title: String, done: Bool)
+
+fun main(): Result<Unit, HttpError> {
+    let router = Router()
+        .post("/todos") { req ->
+            match req.json<NewTodo>() {
+                Ok(t) -> Response.json(Todo(7, t.title, t.done), 201)
+                Err(e) -> Response.badRequest("invalid body: `${e.path}` ${e.reason}")
+            }
+        }
+        .get("/hello") { req -> Response.text("hello ${req.header("X-User") ?? "nobody"}") }
+        .use { req, next ->
+            // Inner: names the user from a token.
+            let token = req.header("Authorization") ?? ""
+            let user = if token == "Bearer ada" { "ada" } else { "" }
+            next(Request(req.method, req.path, req.query, req.headers.with("X-User", user), req.body, req.params, req.version))
+        }
+        .use { req, next ->
+            // Outer: refuses requests without a token, and stamps responses.
+            if req.header("Authorization") == null and req.path != "/todos" {
+                Response.text("unauthorized", 401)
+            } else {
+                next(req).withHeader("X-Served-By", "dovy")
+            }
+        }
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
+    let port = server.port
+    let serving = async { server.serve(router, connections = 4) }
+    let base = "http://127.0.0.1:$port"
+    let a = http.get("$base/hello", Headers().with("Authorization", "Bearer ada"))?
+    print("${a.status} ${a.bodyText()?} [${a.header("X-Served-By") ?? "-"}]")
+    let b = http.get("$base/hello")?
+    print("${b.status} ${b.bodyText()?} [${b.header("X-Served-By") ?? "-"}]")
+    let c = http.send("POST", "$base/todos", "{\"title\": \"write docs\"}".bytes())?
+    print("${c.status} ${c.bodyText()?} ${c.header("Content-Type") ?? "?"}")
+    let d = http.send("POST", "$base/todos", "{\"done\": true}".bytes())?
+    print("${d.status} ${d.bodyText()?}")
+    (await serving)?
+    return Ok(Unit)
+}
