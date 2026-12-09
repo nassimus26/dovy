@@ -230,12 +230,8 @@ pub(crate) fn read(program: &Program, bytes: &[u8]) -> Result<Info, Error> {
             return s.size();
         }
         let section = s.section_index();
-        let next = starts
-            .iter()
-            .filter(|(i, a)| *i == section && *a > s.address())
-            .map(|(_, a)| *a)
-            .min()
-            .or_else(|| {
+        let next =
+            starts.iter().filter(|(i, a)| *i == section && *a > s.address()).map(|(_, a)| *a).min().or_else(|| {
                 let sec = file.section_by_index(section?).ok()?;
                 Some(sec.address() + sec.size())
             });
