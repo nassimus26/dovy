@@ -1,0 +1,58 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Bytes and ByteBuffer (chapters 17.10 and 28.3): a string's UTF-8 bytes,
+// hexadecimal text, slices, integers in either byte order, and whole
+// files and positional reads and writes of bytes in the `fs` package.
+
+import fs
+import fs.{File, IoError}
+
+fun main(): Result<Unit, IoError> {
+    let b = "añ".bytes()
+    print(b)
+    print(b.count)
+    for x in b {
+        print(x)
+    }
+    print(b.toList())
+    print(b.decodeUtf8() ?? "?")
+    let h = Bytes.fromHex("00ff10Ab") ?? Bytes.empty()
+    print(h.hex())
+    print(h[1])
+    print(h.slice(1, 3) == Bytes.of([255, 16]))
+    print("${h.take(2)} ${h.drop(3)} ${h.take(9).count} ${Bytes.empty().isEmpty}")
+    print(h + b)
+    print("${h.readU16(1)} ${h.readU16(1, bigEndian = true)} ${h.readI8(1)} ${h.readI32(0)} ${h.readU32(0)}")
+    print("${h.indexOf(16)} ${h.indexOf(7)} ${h.startsWith(Bytes.of([0]))} ${h.startsWith(b)}")
+    print(Bytes.fromHex("zz"))
+    print(Bytes.fromHex("abc"))
+
+    let buf = ByteBuffer(16)
+    buf.addU16(0x1234).addText("hi").addI64(-2, bigEndian = true).add(7)
+    buf.writeU16(0, 0xBEEF)
+    let built = buf.toBytes()
+    buf.set(0, 0)
+    print(built)
+    print("${built.readI64(4, bigEndian = true)} ${buf[0]} ${buf.count}")
+    var long = ByteBuffer()
+    for i in 0..<40 {
+        long.add(u8(i))
+    }
+    print(long.toBytes())
+
+    // Bytes that are not UTF-8 go through files unchanged.
+    let path = "/tmp/dovy-bytes-${__wallNanos()}.bin"
+    let data = Bytes.of([0, 0xC3, 0xFF, 10, 0x80, 13])
+    fs.writeBytes(path, data)?
+    print(fs.readBytes(path)? == data)
+    let f = File.update(path)?
+    f.writeBytesAt(2, Bytes.of([0xE2, 0x82]))?
+    print(f.readBytesAt(1, 3)?)
+    print(f.readBytes(4)?)
+    f.writeBytes(Bytes.of([1, 2]))?
+    f.close()
+    print(fs.readBytes(path)?)
+    fs.remove(path)?
+    return Ok(Unit)
+}

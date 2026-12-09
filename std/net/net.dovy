@@ -65,7 +65,7 @@ pub value SocketAddress(pub host: String, pub port: Int, pub isUnix: Bool = fals
 }
 
 // A datagram received by a `UdpSocket`, and who sent it.
-pub value Datagram(pub data: List<u8>, pub sender: SocketAddress)
+pub value Datagram(pub data: Bytes, pub sender: SocketAddress)
 
 const RESOLVE: Int = 40
 const CONNECT: Int = 41
@@ -230,13 +230,13 @@ pub shared class TcpStream(internal handle: Int, pub address: String) : Closeabl
 
     // Up to `max` bytes, as soon as some arrive; empty once the peer has
     // closed its side.
-    pub fun read(max: Int = CHUNK): Result<List<u8>, NetError> {
+    pub fun read(max: Int = CHUNK): Result<Bytes, NetError> {
         let data = call(READ, "$max")?
-        return Ok(data.bytes().toList())
+        return Ok(data.bytes())
     }
 
     // Everything until the peer closes its side.
-    pub fun readAll(): Result<List<u8>, NetError> {
+    pub fun readAll(): Result<Bytes, NetError> {
         var out: List<u8> = []
         while true {
             let chunk = call(READ, "$CHUNK")?
@@ -245,21 +245,21 @@ pub shared class TcpStream(internal handle: Int, pub address: String) : Closeabl
             }
             out.__appendString(chunk)
         }
-        return Ok(out)
+        return Ok(Bytes.of(out))
     }
 
     // Everything until the peer closes its side, as text.
     pub fun readText(): Result<String, NetError> {
         let data = readAll()?
-        return decoded(data, address)
+        return decoded(data.toList(), address)
     }
 
     // A reader of lines and text for one fiber.
     pub fun reader(): StreamReader = StreamReader(self)
 
     // Send all of `data`.
-    pub fun write(data: List<u8>): Result<Unit, NetError> {
-        call(WRITE, "", __string(data))?
+    pub fun write(data: Bytes): Result<Unit, NetError> {
+        call(WRITE, "", __string(data.toList()))?
         return Ok(Unit)
     }
 
@@ -357,10 +357,10 @@ pub class StreamReader(pub stream: TcpStream) {
     }
 
     // Up to `max` bytes: what is kept first, else from the stream.
-    pub fun read(max: Int = CHUNK): Result<List<u8>, NetError> {
+    pub fun read(max: Int = CHUNK): Result<Bytes, NetError> {
         if pending != "" {
             let n = if pending.byteCount < max { pending.byteCount } else { max }
-            let data = pending.__slice(0, n).bytes().toList()
+            let data = pending.__slice(0, n).bytes()
             pending = pending.__slice(n, pending.byteCount)
             return Ok(data)
         }
@@ -371,7 +371,8 @@ pub class StreamReader(pub stream: TcpStream) {
     pub fun readText(): Result<String, NetError> {
         var out = pending.bytes().toList()
         pending = ""
-        out.addAll(stream.readAll()?)
+        let rest = stream.readAll()?
+        out.addAll(rest.toList())
         return decoded(out, stream.address)
     }
 }
@@ -427,9 +428,9 @@ pub shared class UdpSocket(internal handle: Int, pub address: String) : Closeabl
     }
 
     // Send `data` as one datagram to `port` on `host`.
-    pub fun sendTo(data: List<u8>, host: String, port: Int): Result<Unit, NetError> {
+    pub fun sendTo(data: Bytes, host: String, port: Int): Result<Unit, NetError> {
         let to = targets(host, port)?
-        answer(SEND_TO, "$handle ${to[0]}", __string(data), shown(host, port))?
+        answer(SEND_TO, "$handle ${to[0]}", __string(data.toList()), shown(host, port))?
         return Ok(Unit)
     }
 
@@ -438,7 +439,7 @@ pub shared class UdpSocket(internal handle: Int, pub address: String) : Closeabl
         let text = answer(RECEIVE_FROM, "$handle $max", "", address)?
         let line = text.__find("\n", 0)
         let sender = addressOf(text.__slice(0, line))
-        return Ok(Datagram(text.__slice(line + 1, text.byteCount).bytes().toList(), sender))
+        return Ok(Datagram(text.__slice(line + 1, text.byteCount).bytes(), sender))
     }
 
     // The address it is bound to, with the port the system picked.

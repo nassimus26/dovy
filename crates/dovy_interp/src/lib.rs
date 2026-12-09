@@ -1405,7 +1405,7 @@ impl<'p> Machine<'p> {
             }
             R::Fs => {
                 let (out, op) = (arg(0)?, arg(1)? as i64);
-                if op >= 40 {
+                if (40..1000).contains(&op) {
                     return unsupported("sockets");
                 }
                 let a = String::from_utf8_lossy(&self.str_bytes(arg(2)?)?).into_owned();
@@ -1862,6 +1862,8 @@ mod tests {
 /// does it: its status (`kind * 10000 + errno`) and its text result.
 fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
     use std::io::{ErrorKind as K, Write};
+    // `BINARY` added to an operation reads bytes, not text.
+    let (op, binary) = (op % 1000, op >= 1000);
     let fail = |e: std::io::Error| {
         let kind = match e.kind() {
             K::NotFound => 1,
@@ -1878,7 +1880,7 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
     let done = |r: std::io::Result<()>| r.map_or_else(fail, |()| (0, Vec::new()));
     match op {
         0 => match std::fs::read(a) {
-            Ok(t) if std::str::from_utf8(&t).is_ok() => (0, t),
+            Ok(t) if binary || std::str::from_utf8(&t).is_ok() => (0, t),
             Ok(_) => (7 * 10000, Vec::new()),
             Err(e) => fail(e),
         },
@@ -1944,6 +1946,9 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
                 };
                 // A read that would end inside a UTF-8 sequence completes it.
                 let read_more = |f: &mut std::fs::File, mut buf: Vec<u8>| -> std::io::Result<Vec<u8>> {
+                    if binary {
+                        return Ok(buf);
+                    }
                     loop {
                         let mut more = 0;
                         for k in 1..=buf.len().min(3) {
@@ -2018,7 +2023,7 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
                     _ => return (8 * 10000, Vec::new()),
                 };
                 match r {
-                    Ok(t) if std::str::from_utf8(&t).is_ok() => (0, t),
+                    Ok(t) if binary || std::str::from_utf8(&t).is_ok() => (0, t),
                     Ok(_) => (7 * 10000, Vec::new()),
                     Err(e) => fail(e),
                 }

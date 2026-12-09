@@ -56,6 +56,9 @@ const SYNC_DATA: Int = 17
 const SYNC_DIR: Int = 18
 const SIZE: Int = 19
 
+// Added to a read, it gives bytes rather than text.
+const BINARY: Int = 1000
+
 // How much `File.read` asks the system for at a time.
 const CHUNK: Int = 65536
 
@@ -190,6 +193,31 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String)
         return Ok(null)
     }
 
+    // Up to `max` bytes from the cursor on; empty at the end of the file.
+    pub fun readBytes(max: Int = CHUNK): Result<Bytes, IoError> {
+        let data = call(READ_FD + BINARY, "$max")?
+        return Ok(data.bytes())
+    }
+
+    // `count` bytes from `offset`, fewer at the end of the file, without
+    // moving the cursor.
+    pub fun readBytesAt(offset: Int, count: Int): Result<Bytes, IoError> {
+        let data = call(READ_AT + BINARY, "$offset $count")?
+        return Ok(data.bytes())
+    }
+
+    // Write `bytes` at the cursor.
+    pub fun writeBytes(bytes: Bytes): Result<Unit, IoError> {
+        call(WRITE_FD, __string(bytes.toList()))?
+        return Ok(Unit)
+    }
+
+    // Write `bytes` at `offset` without moving the cursor.
+    pub fun writeBytesAt(offset: Int, bytes: Bytes): Result<Unit, IoError> {
+        call(WRITE_AT, __string(bytes.toList()), "$offset")?
+        return Ok(Unit)
+    }
+
     // Write `text` at the cursor.
     pub fun write(text: String): Result<Unit, IoError> {
         call(WRITE_FD, text)?
@@ -272,6 +300,19 @@ pub fun readText(path: String): Result<String, IoError> {
     }
     return Ok(text)
 }
+
+// The whole file as bytes.
+pub fun readBytes(path: String): Result<Bytes, IoError> {
+    let data = __fs(READ + BINARY, path, "")
+    let status = __fsStatus()
+    if status != 0 {
+        return Err(failure(status, path))
+    }
+    return Ok(data.bytes())
+}
+
+// Replace the file's contents with `bytes`, creating it if needed.
+pub fun writeBytes(path: String, bytes: Bytes): Result<Unit, IoError> = done(WRITE, path, __string(bytes.toList()))
 
 // The file's lines, without their line endings.
 pub fun readLines(path: String): Result<List<String>, IoError> {

@@ -49,6 +49,9 @@ const SIZE: i64 = 19;
 const READ_LINK: i64 = 20;
 const ENV: i64 = 21;
 
+/// Added to an operation, it reads bytes rather than text.
+const BINARY: i64 = 1000;
+
 /// `IoErrorKind` in the package, counted from 1.
 const NOT_FOUND: i64 = 1;
 const PERMISSION_DENIED: i64 = 2;
@@ -73,6 +76,8 @@ pub(crate) struct Job {
     pub(crate) len: usize,
     cap: usize,
     pub(crate) status: i64,
+    /// Bytes, not text: no UTF-8 sequence is completed or checked.
+    pub(crate) binary: bool,
 }
 
 impl Job {
@@ -87,6 +92,7 @@ impl Job {
             len: 0,
             cap: 0,
             status: 0,
+            binary: true,
         }
     }
 
@@ -202,8 +208,19 @@ fn c_copy(bytes: &[u8]) -> *mut u8 {
 pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *const Str) {
     // SAFETY: guaranteed by the caller.
     let (a, b) = unsafe { ((*a).bytes(), (*b).bytes()) };
-    let mut job =
-        Job { op, a: c_copy(a), b: c_copy(b), b_len: b.len(), out: core::ptr::null_mut(), len: 0, cap: 0, status: 0 };
+    // `BINARY` added to an operation reads bytes, not text.
+    let (op, binary) = (op % BINARY, op >= BINARY);
+    let mut job = Job {
+        op,
+        a: c_copy(a),
+        b: c_copy(b),
+        b_len: b.len(),
+        out: core::ptr::null_mut(),
+        len: 0,
+        cap: 0,
+        status: 0,
+        binary: binary || crate::net::binary(op),
+    };
     if a.contains(&0) || (matches!(op, RENAME) && b.contains(&0)) {
         job.status = INVALID_DATA * 10000;
     } else if op >= crate::net::FIRST && !crate::net::blocks(op) {
@@ -215,7 +232,7 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
     // SAFETY: `out` holds `len` bytes when not null.
     let bytes: &[u8] = if job.out.is_null() { &[] } else { unsafe { core::slice::from_raw_parts(job.out, job.len) } };
     // Bytes from a socket stay bytes: the package reads them with `__byte`.
-    if job.status == 0 && !crate::net::binary(op) && core::str::from_utf8(bytes).is_err() {
+    if job.status == 0 && !job.binary && core::str::from_utf8(bytes).is_err() {
         job.status = INVALID_DATA * 10000;
     }
     let s = if job.status == 0 {
@@ -582,7 +599,7 @@ mod imp {
                         if offset >= 0 {
                             offset += n as i64;
                         }
-                        if got == want || job.op == READ_FD {
+                        if !job.binary && (got == want || job.op == READ_FD) {
                             // Finish a UTF-8 sequence cut at the end.
                             let more = missing_tail(core::slice::from_raw_parts(job.out, got));
                             if more == 0 {
