@@ -91,6 +91,9 @@ enum Park {
     Wait(*mut Fiber),
     /// In `waitUntil` on this lock.
     Condition(*mut Monitor),
+    /// Waiting for a descriptor to be readable (`false`) or writable
+    /// (`true`), see [`wait_fd`].
+    Io(usize, bool),
 }
 
 /// The reason of a fiber cancelled by its scope (chapter 11.3).
@@ -185,6 +188,8 @@ static mut TIMERS: usize = 0;
 static mut NEXT_TIMER: u64 = 1;
 /// Blocking calls queued for, or running on, the I/O threads.
 static mut IO_PENDING: usize = 0;
+/// Fibers waiting for a descriptor (see [`wait_fd`]).
+static mut FD_WAITING: usize = 0;
 /// The queue of blocking calls, oldest first.
 static mut IO_HEAD: *mut Job = null_mut();
 static mut IO_TAIL: *mut Job = null_mut();
@@ -729,6 +734,16 @@ fn cancel_locked(f: *mut Fiber, reason: u64) {
                 (*target).waiter = null_mut();
                 make_ready(f);
             }
+            Park::Io(fd, write) => {
+                let slot = fd_slot(fd);
+                if write {
+                    (*slot).writer = null_mut();
+                } else {
+                    (*slot).reader = null_mut();
+                }
+                FD_WAITING -= 1;
+                make_ready(f);
+            }
             Park::Condition(m) => {
                 // Back to waiting for the lock: the fiber fails once it
                 // holds it again, so the method's cleanups run under it.
@@ -807,7 +822,7 @@ fn park_locked() {
                 continue;
             }
             RUNNING -= 1;
-            if RUNNING == 0 && SLEEPING == 0 && TIMERS == 0 && IO_PENDING == 0 && !LIBRARY {
+            if RUNNING == 0 && SLEEPING == 0 && TIMERS == 0 && IO_PENDING == 0 && FD_WAITING == 0 && !LIBRARY {
                 unlock();
                 crate::fail_plain(b"deadlock: every fiber is waiting, and nothing can wake one");
             }
@@ -1840,6 +1855,222 @@ fn io_main(_: *mut u8) {
             IO_PENDING -= 1;
             make_ready(fiber);
         }
+    }
+}
+
+// ------------------------------------------------------------ readiness
+//
+// Sockets are non-blocking. A fiber whose operation would block waits for
+// its descriptor here: one poller thread waits in the system's readiness
+// interface (kqueue or epoll, see `net::poll`) for every descriptor and
+// makes the waiting fibers ready, so a waiting fiber holds no thread.
+// Readiness is edge-triggered: an edge that comes while no fiber waits is
+// kept until one does, so that none is lost between an operation that
+// would block and the wait.
+
+/// What waits on a descriptor, and readiness that came with none waiting.
+/// `generation` counts the sockets the descriptor has been: the package
+/// holds a socket as its descriptor and generation, so a socket closed
+/// twice, or used after it was closed, is found closed rather than taken
+/// for the next socket the system gives the same descriptor.
+#[derive(Clone, Copy)]
+struct FdWait {
+    reader: *mut Fiber,
+    writer: *mut Fiber,
+    readable: bool,
+    writable: bool,
+    open: bool,
+    generation: u32,
+}
+
+const FD_IDLE: FdWait =
+    FdWait { reader: null_mut(), writer: null_mut(), readable: false, writable: false, open: false, generation: 0 };
+
+/// The states, by descriptor; grown as descriptors come.
+static mut FDS: *mut FdWait = null_mut();
+static mut FDS_LEN: usize = 0;
+/// The poller's handle, once started; -1 before.
+static mut POLLER: i64 = -1;
+
+/// The state of `fd`, the table grown to hold it. `LOCK` held.
+fn fd_slot(fd: usize) -> *mut FdWait {
+    // SAFETY: `LOCK` is held; the table is ours.
+    unsafe {
+        if fd >= FDS_LEN {
+            let len = (fd + 1).max(FDS_LEN * 2).max(64);
+            let table = crate::raw_alloc(len * core::mem::size_of::<FdWait>()).cast::<FdWait>();
+            for i in 0..len {
+                table.add(i).write(if i < FDS_LEN { *FDS.add(i) } else { FD_IDLE });
+            }
+            if !FDS.is_null() {
+                crate::raw_free(FDS.cast());
+            }
+            FDS = table;
+            FDS_LEN = len;
+        }
+        FDS.add(fd)
+    }
+}
+
+/// The descriptor and generation of a socket handle.
+fn split_handle(handle: i64) -> (usize, u32) {
+    ((handle & 0xFFFF_FFFF) as usize, (handle >> 32) as u32)
+}
+
+/// Start watching `fd`, a non-blocking descriptor just made: the handle
+/// the package keeps for it, or -1 if the system refuses.
+pub fn watch_fd(fd: usize) -> i64 {
+    lock();
+    // SAFETY: `LOCK` is held.
+    unsafe {
+        if POLLER < 0 {
+            let p = crate::net::poll::create();
+            if p < 0 || !sys::thread_spawn(poller_main, p as usize as *mut u8) {
+                unlock();
+                return -1;
+            }
+            POLLER = p;
+        }
+        let slot = fd_slot(fd);
+        let generation = (*slot).generation.wrapping_add(1) & 0x7FFF_FFFF;
+        *slot = FdWait { generation, open: true, ..FD_IDLE };
+        let ok = crate::net::poll::add(POLLER, fd);
+        unlock();
+        if ok { (i64::from(generation) << 32) | fd as i64 } else { -1 }
+    }
+}
+
+/// The descriptor of a socket handle, or `None` once it is closed.
+pub fn fd_of(handle: i64) -> Option<usize> {
+    if handle < 0 {
+        return None;
+    }
+    let (fd, generation) = split_handle(handle);
+    lock();
+    // SAFETY: `LOCK` is held.
+    let open = unsafe { fd < FDS_LEN && (*FDS.add(fd)).open && (*FDS.add(fd)).generation == generation };
+    unlock();
+    open.then_some(fd)
+}
+
+/// Stop watching the socket before its descriptor is closed: fibers still
+/// waiting on it wake, and find it closed. False if it was closed already.
+pub fn forget_fd(handle: i64) -> bool {
+    let (fd, generation) = split_handle(handle);
+    lock();
+    // SAFETY: `LOCK` is held.
+    unsafe {
+        let slot = fd_slot(fd);
+        if !(*slot).open || (*slot).generation != generation {
+            unlock();
+            return false;
+        }
+        for f in [(*slot).reader, (*slot).writer] {
+            if !f.is_null() {
+                (*f).parked = Park::None;
+                FD_WAITING -= 1;
+                make_ready(f);
+            }
+        }
+        *slot = FdWait { generation, ..FD_IDLE };
+    }
+    unlock();
+    true
+}
+
+/// How a wait for a descriptor ended.
+#[derive(PartialEq, Eq)]
+pub enum FdReady {
+    Ready,
+    /// The fiber was cancelled; it fails at its next check.
+    Cancelled,
+    /// Another fiber closed the socket meanwhile.
+    Closed,
+}
+
+/// Wait until `fd`, the socket `handle`, is readable, or writable when
+/// `write`.
+pub fn wait_fd(handle: i64, write: bool) -> FdReady {
+    let (fd, generation) = split_handle(handle);
+    let me = current();
+    lock();
+    // SAFETY: `LOCK` is held; `me` is running, in no queue.
+    unsafe {
+        if (*me).cancel != 0 {
+            unlock();
+            return FdReady::Cancelled;
+        }
+        let slot = fd_slot(fd);
+        if !(*slot).open || (*slot).generation != generation {
+            unlock();
+            return FdReady::Closed;
+        }
+        let ready = if write { &raw mut (*slot).writable } else { &raw mut (*slot).readable };
+        if *ready {
+            *ready = false;
+            unlock();
+            return FdReady::Ready;
+        }
+        if write {
+            (*slot).writer = me;
+        } else {
+            (*slot).reader = me;
+        }
+        (*me).parked = Park::Io(fd, write);
+        FD_WAITING += 1;
+    }
+    park_locked();
+    lock();
+    // SAFETY: `LOCK` is held.
+    let result = unsafe {
+        let slot = FDS.add(fd);
+        if (*me).cancel != 0 {
+            FdReady::Cancelled
+        } else if !(*slot).open || (*slot).generation != generation {
+            FdReady::Closed
+        } else {
+            FdReady::Ready
+        }
+    };
+    unlock();
+    result
+}
+
+/// The poller thread: it makes the fibers waiting on descriptors that
+/// became ready ready.
+fn poller_main(handle: *mut u8) {
+    let handle = handle as usize as i64;
+    let mut events = [(0usize, false, false); 64];
+    loop {
+        let n = crate::net::poll::wait(handle, &mut events);
+        lock();
+        // SAFETY: `LOCK` is held.
+        unsafe {
+            for &(fd, readable, writable) in &events[..n] {
+                if fd >= FDS_LEN {
+                    continue;
+                }
+                let slot = FDS.add(fd);
+                for (want, waiter, flag) in [
+                    (readable, &raw mut (*slot).reader, &raw mut (*slot).readable),
+                    (writable, &raw mut (*slot).writer, &raw mut (*slot).writable),
+                ] {
+                    if !want {
+                        continue;
+                    }
+                    let f = *waiter;
+                    if f.is_null() {
+                        *flag = true;
+                    } else {
+                        *waiter = null_mut();
+                        (*f).parked = Park::None;
+                        FD_WAITING -= 1;
+                        make_ready(f);
+                    }
+                }
+            }
+        }
+        unlock();
     }
 }
 

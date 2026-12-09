@@ -1,0 +1,150 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Sockets of the `net` package (chapter 17.2): a TCP server and its
+// clients in one program, each connection on its own fiber; lines and
+// bytes; a refused connection; a read stopped by `timeout`; UDP
+// datagrams; a Unix socket; and resolving `localhost`.
+
+import fs
+import net
+import net.{TcpListener, TcpStream, UdpSocket, NetError, NetErrorKind}
+
+// Answer each line with its upper-case form until the client closes.
+fun serve(conn: TcpStream): Result<Int, NetError> {
+    let input = conn.reader()
+    var lines = 0
+    while true {
+        let line = input.readLine()?
+        if line == null {
+            break
+        }
+        conn.writeLine(line.upper())?
+        lines += 1
+    }
+    conn.close()
+    return Ok(lines)
+}
+
+fun client(port: Int, name: String): Result<String, NetError> {
+    let conn = TcpStream.connect("127.0.0.1", port)?
+    let input = conn.reader()
+    conn.writeLine("hello from $name")?
+    let first = input.readLine()? ?? ""
+    conn.writeLine("bye")?
+    let second = input.readLine()? ?? ""
+    conn.close()
+    return Ok("$first / $second")
+}
+
+fun main(): Result<Unit, NetError> {
+    let server = TcpListener.bind("127.0.0.1", 0)?
+    let port = (server.localAddress()?).port
+    print("listening: ${port > 0}")
+
+    // Three clients at once; the server takes each on a fiber.
+    let accepted = async {
+        var tasks: List<Task<Result<Int, NetError>>> = []
+        for i in 1..3 {
+            let conn = server.accept()?
+            tasks.add(async { serve(conn) })
+        }
+        var total = 0
+        for t in tasks {
+            total += (await t)?
+        }
+        let r: Result<Int, NetError> = Ok(total)
+        r
+    }
+    let a = async { client(port, "a") }
+    let b = async { client(port, "b") }
+    let c = async { client(port, "c") }
+    print((await a)?)
+    print((await b)?)
+    print((await c)?)
+    print("lines served: ${(await accepted)?}")
+
+    // Bytes, and the end of the stream after `shutdownWrite`.
+    let echo = async {
+        let conn = server.accept()?
+        let data = conn.readAll()?
+        conn.write(data)?
+        conn.close()
+        let r: Result<Int, NetError> = Ok(data.count)
+        r
+    }
+    let conn = TcpStream.connect("localhost", port)?
+    let sent: List<u8> = [0, 1, 2, 255, 10, 13, 0]
+    conn.write(sent)?
+    conn.shutdownWrite()?
+    let back = conn.readAll()?
+    conn.close()
+    print("echoed ${(await echo)?} bytes, same: ${back == sent}")
+
+    // A read that waits too long is cancelled with its fiber.
+    let idle = async {
+        let quiet = server.accept()?
+        sleep(300ms)
+        quiet.close()
+        let r: Result<Unit, NetError> = Ok(Unit)
+        r
+    }
+    let waiting = TcpStream.connect("127.0.0.1", port)?
+    let r = timeout(50ms) { waiting.read() }
+    print("read timed out: ${r == null}")
+    waiting.close()
+    (await idle)?
+    server.close()
+
+    // Nobody listens any more.
+    match TcpStream.connect("127.0.0.1", port) {
+        Ok(_) -> print("unexpected connection")
+        Err(e) -> print("refused: ${e.kind == NetErrorKind.ConnectionRefused}, transient: ${e.isTransient}")
+    }
+    match server.accept() {
+        Ok(_) -> print("unexpected accept")
+        Err(e) -> print(e.kind)
+    }
+
+    // Datagrams.
+    let receiver = UdpSocket.bind("127.0.0.1")?
+    let sender = UdpSocket.bind("127.0.0.1")?
+    let rport = (receiver.localAddress()?).port
+    sender.sendTo("ping".bytes().toList(), "127.0.0.1", rport)?
+    let d = receiver.receive()?
+    print("${d.data.decodeUtf8() ?? "?"} from ${d.sender.host}, port matches: ${d.sender.port == (sender.localAddress()?).port}")
+    receiver.close()
+    sender.close()
+
+    // A Unix socket.
+    let path = "/tmp/dovy-net-${__wallNanos()}.sock"
+    let unix = TcpListener.bindUnix(path)?
+    let side = async {
+        let s = unix.accept()?
+        let line = s.reader().readLine()? ?? ""
+        s.writeLine("unix got $line")?
+        s.close()
+        let r: Result<Unit, NetError> = Ok(Unit)
+        r
+    }
+    let u = TcpStream.connectUnix(path)?
+    u.writeLine("hi")?
+    print(u.reader().readLine()? ?? "")
+    u.close()
+    (await side)?
+    unix.close()
+    _ = fs.remove(path)
+
+    // Names.
+    let local = net.resolve("localhost")?
+    print("localhost resolves: ${local.contains("127.0.0.1") or local.contains("::1")}")
+    match net.resolve("no-such-host.invalid") {
+        Ok(_) -> print("unexpected address")
+        Err(e) -> print(e.kind)
+    }
+    match TcpStream.connect("127.0.0.1", 70000) {
+        Ok(_) -> print("unexpected")
+        Err(e) -> print(e.message)
+    }
+    return Ok(Unit)
+}

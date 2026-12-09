@@ -1,0 +1,14 @@
+listening: true
+HELLO FROM A / BYE
+HELLO FROM B / BYE
+HELLO FROM C / BYE
+lines served: 6
+echoed 7 bytes, same: true
+read timed out: true
+refused: true, transient: true
+Closed
+ping from 127.0.0.1, port matches: true
+unix got hi
+localhost resolves: true
+HostNotFound
+127.0.0.1:70000: not a valid address

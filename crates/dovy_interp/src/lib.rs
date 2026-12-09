@@ -1405,6 +1405,9 @@ impl<'p> Machine<'p> {
             }
             R::Fs => {
                 let (out, op) = (arg(0)?, arg(1)? as i64);
+                if op >= 40 {
+                    return unsupported("sockets");
+                }
                 let a = String::from_utf8_lossy(&self.str_bytes(arg(2)?)?).into_owned();
                 let b = self.str_bytes(arg(3)?)?;
                 let (status, text) = fs_op(op, &a, &b);

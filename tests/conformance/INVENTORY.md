@@ -169,7 +169,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 16.12 The porting kit | none |
 | 16.13 What Dovy maintains | none |
 | 17.1 Principles | none |
-| 17.2 Modules | run/fs_files.dovy, run/fs_open_files.dovy |
+| 17.2 Modules | run/fs_files.dovy, run/fs_open_files.dovy, run/net_sockets.dovy |
 | 17.3 Collections | run/list_helpers.dovy, run/sort_radix.dovy |
 | 17.4 Strings | run/regex.dovy, run/regex_runtime_pattern.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_parse.dovy, run/unicode_text.dovy, errors/regex_literal.dovy |
 | 17.5 A web service | none |

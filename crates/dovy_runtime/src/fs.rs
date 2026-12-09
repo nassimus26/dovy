@@ -61,22 +61,44 @@ const UNSUPPORTED: i64 = 8;
 const OTHER: i64 = 9;
 
 /// The work an I/O thread does, and what it gives back.
-struct Job {
-    op: i64,
+pub(crate) struct Job {
+    pub(crate) op: i64,
     /// NUL-terminated copies, from `sys::alloc`.
-    a: *mut u8,
-    b: *mut u8,
+    pub(crate) a: *mut u8,
+    pub(crate) b: *mut u8,
     /// `b`'s bytes without the NUL.
-    b_len: usize,
+    pub(crate) b_len: usize,
     /// The text result in a growing `sys::alloc` buffer.
-    out: *mut u8,
-    len: usize,
+    pub(crate) out: *mut u8,
+    pub(crate) len: usize,
     cap: usize,
-    status: i64,
+    pub(crate) status: i64,
 }
 
 impl Job {
-    fn push_int(&mut self, v: i64) {
+    /// An empty job, for building text.
+    pub(crate) fn scratch() -> Job {
+        Job {
+            op: -1,
+            a: core::ptr::null_mut(),
+            b: core::ptr::null_mut(),
+            b_len: 0,
+            out: core::ptr::null_mut(),
+            len: 0,
+            cap: 0,
+            status: 0,
+        }
+    }
+
+    /// Free the result of a scratch job.
+    pub(crate) fn free(self) {
+        if !self.out.is_null() {
+            // SAFETY: from `sys::alloc`, no longer used.
+            unsafe { sys::dealloc(self.out) };
+        }
+    }
+
+    pub(crate) fn push_int(&mut self, v: i64) {
         let mut digits = [0u8; 20];
         let mut i = digits.len();
         let mut v = v.max(0) as u64;
@@ -92,7 +114,7 @@ impl Job {
     }
 
     /// Room for `n` bytes in all.
-    fn reserve(&mut self, n: usize) {
+    pub(crate) fn reserve(&mut self, n: usize) {
         if n > self.cap {
             self.cap = (self.cap * 2).max(n).max(64);
             // SAFETY: `out` is null or from `sys::alloc`.
@@ -101,7 +123,7 @@ impl Job {
         }
     }
 
-    fn push(&mut self, more: &[u8]) {
+    pub(crate) fn push(&mut self, more: &[u8]) {
         self.reserve(self.len + more.len());
         // SAFETY: the buffer has room for `more` past `len`.
         unsafe { core::ptr::copy_nonoverlapping(more.as_ptr(), self.out.add(self.len), more.len()) };
@@ -184,12 +206,16 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
         Job { op, a: c_copy(a), b: c_copy(b), b_len: b.len(), out: core::ptr::null_mut(), len: 0, cap: 0, status: 0 };
     if a.contains(&0) || (matches!(op, RENAME) && b.contains(&0)) {
         job.status = INVALID_DATA * 10000;
+    } else if op >= crate::net::FIRST && !crate::net::blocks(op) {
+        // Sockets wait in the scheduler, on this fiber.
+        crate::net::run(&mut job);
     } else {
         fiber::offload(run, (&raw mut job).cast());
     }
     // SAFETY: `out` holds `len` bytes when not null.
     let bytes: &[u8] = if job.out.is_null() { &[] } else { unsafe { core::slice::from_raw_parts(job.out, job.len) } };
-    if job.status == 0 && core::str::from_utf8(bytes).is_err() {
+    // Bytes from a socket stay bytes: the package reads them with `__byte`.
+    if job.status == 0 && !crate::net::binary(op) && core::str::from_utf8(bytes).is_err() {
         job.status = INVALID_DATA * 10000;
     }
     let s = if job.status == 0 {
@@ -218,7 +244,11 @@ pub extern "C" fn dovy_rt_fs_status() -> i64 {
 fn run(arg: *mut u8) {
     // SAFETY: `arg` is the parked fiber's job.
     let job = unsafe { &mut *arg.cast::<Job>() };
-    imp::run(job);
+    if job.op >= crate::net::FIRST {
+        crate::net::run(job);
+    } else {
+        imp::run(job);
+    }
 }
 
 #[cfg(unix)]
