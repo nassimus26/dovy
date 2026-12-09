@@ -1387,7 +1387,8 @@ pub(crate) fn evaluate_consts(cx: &mut crate::collect::Cx, diags: &mut Vec<crate
         })
         .collect();
     let regexes = regex_literals(&cx.hir);
-    if consts.is_empty() && blocks.is_empty() && regexes.is_empty() {
+    let times = time_literals(cx);
+    if consts.is_empty() && blocks.is_empty() && regexes.is_empty() && times.is_empty() {
         return;
     }
     // The interpreter recurses with the program: give it a deep stack.
@@ -1398,6 +1399,7 @@ pub(crate) fn evaluate_consts(cx: &mut crate::collect::Cx, diags: &mut Vec<crate
             .stack_size(STACK_SIZE)
             .spawn_scoped(s, move || {
                 let mut found = check_regexes(hir, regexes);
+                found.extend(check_time_literals(hir, times));
                 found.extend(evaluate(hir, consts, blocks));
                 found
             })
@@ -1438,6 +1440,99 @@ fn regex_literals(hir: &Hir) -> Vec<(Span, String)> {
         }
     }
     out
+}
+
+/// The literals the `time` package checks at compile time (chapter 17.6):
+/// zone names, in `TimeZone("Europe/Paris")` and every parameter named
+/// `zoneId`, and patterns, in every parameter named `pattern` of a method
+/// of `Date`, `Time`, `DateTime` or `ZonedDateTime`. Each site is the
+/// function that checks it, the literal's span and the arguments.
+type LiteralSites = Vec<(FuncId, Span, Vec<String>)>;
+
+fn time_literals(cx: &crate::collect::Cx) -> LiteralSites {
+    let hir = &cx.hir;
+    let mut out = Vec::new();
+    let Some(time) = cx.pkgs.names.iter().position(|n| n == "std.time") else { return out };
+    let in_time = |f: &crate::FuncDef| cx.pkgs.file_pkg.get(f.span.file as usize) == Some(&time);
+    let find = |name: &str| {
+        (0..hir.funcs.len())
+            .map(|i| FuncId(i as u32))
+            .find(|f| hir.funcs[f.0 as usize].name == name && in_time(&hir.funcs[f.0 as usize]))
+    };
+    let (Some(zone_problem), Some(pattern_problem)) = (find("TimeZone.problem"), find("patternProblem")) else {
+        return out;
+    };
+    let ctor = hir
+        .adts
+        .iter()
+        .enumerate()
+        .find(|(i, a)| a.name == "TimeZone" && cx.adt_pkg.get(*i) == Some(&time))
+        .map(|(_, a)| a.ctor);
+    let std_file = |f: &crate::FuncDef| {
+        cx.pkgs.file_pkg.get(f.span.file as usize).is_some_and(|p| cx.pkgs.names[*p].starts_with("std."))
+    };
+    for def in &hir.funcs {
+        if def.span.file as usize == hir.prelude_file || std_file(def) {
+            continue;
+        }
+        let Some(body) = &def.body else { continue };
+        for e in &body.exprs {
+            let ExprKind::Call { func, args, .. } = &e.kind else { continue };
+            let callee = &hir.funcs[func.0 as usize];
+            let is_ctor = Some(*func) == ctor;
+            if !is_ctor && !in_time(callee) {
+                continue;
+            }
+            let owner = callee.name.split('.').next().unwrap_or("");
+            for (i, arg) in args {
+                let ExprKind::Lit(Lit::Str(text)) = &body.exprs[arg.0 as usize].kind else { continue };
+                let span = body.exprs[arg.0 as usize].span;
+                let param = callee.params.get(*i).map(|p| p.name.as_str());
+                if (is_ctor && *i == 0) || param == Some("zoneId") {
+                    out.push((zone_problem, span, vec![text.clone()]));
+                } else if param == Some("pattern")
+                    && matches!(owner, "Date" | "Time" | "DateTime" | "ZonedDateTime")
+                    && !text.is_empty()
+                {
+                    out.push((pattern_problem, span, vec![text.clone(), owner.to_string()]));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Each literal checked by running its function, which gives why it is
+/// not valid or null.
+fn check_time_literals(hir: &mut Hir, sites: LiteralSites) -> Vec<crate::Diagnostic> {
+    let mut diags = Vec::new();
+    if sites.is_empty() {
+        return diags;
+    }
+    let zone_check = hir.funcs.iter().position(|f| f.name == "TimeZone.problem").map(|i| FuncId(i as u32));
+    let mut it = Interp::new(hir, Box::new(|_| false));
+    for (check, span, args) in sites {
+        let zone = Some(check) == zone_check;
+        let args = args.iter().map(|a| V::Str(a.as_str().into())).collect();
+        let why = match it.eval_call(check, args) {
+            Ok(V::Str(why)) => why.to_string(),
+            Ok(_) => continue,
+            Err(e) => format!("the compiler could not check it: {}", e.message),
+        };
+        let (message, help) = if zone {
+            (
+                format!("this is not a time zone: {why}"),
+                "write a name from the IANA database, such as `Europe/Paris`, or an offset such as `+05:30` (chapter 17.6)",
+            )
+        } else {
+            (
+                format!("this is not a valid pattern: {why}"),
+                "patterns use the letters of the Unicode CLDR, such as `dd MMM yyyy HH:mm`; write other text between single quotes (chapter 17.6)",
+            )
+        };
+        diags.push(crate::Diagnostic { file: span.file, range: span.range, message, help: Some(help.into()) });
+    }
+    diags
 }
 
 /// Each literal pattern checked by running the prelude's `Regex.problem`.

@@ -1,0 +1,78 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Time zones from the embedded IANA database, zoned dates and times, gaps
+// and overlaps resolved with `ambiguous`, exact and calendar arithmetic
+// (chapter 17.6).
+
+import time.{Instant, Date, Time, DateTime, Period, TimeZone, ZonedDateTime, Ambiguous}
+
+fun main() {
+    let paris = TimeZone("Europe/Paris")
+    let summer = Instant.parse("2026-07-01T12:00:00Z") ?? return
+    let winter = Instant.parse("2026-01-15T12:00:00Z") ?? return
+    print("${paris.offsetAt(summer)} ${paris.abbreviationAt(summer)} ${paris.isDaylightSaving(summer)}")
+    print("${paris.offsetAt(winter)} ${paris.abbreviationAt(winter)} ${paris.isDaylightSaving(winter)}")
+    print(summer.inZone(paris))
+    print(summer.atZone("America/New_York"))
+    print(summer.atZone("Asia/Kolkata"))
+    print(summer.atZone("Asia/Kathmandu"))
+    print(summer.atZone("Australia/Lord_Howe"))
+    // Southern hemisphere, and years past the last listed change.
+    print(Instant.parse("2050-01-15T00:00:00Z")?.atZone("Australia/Sydney"))
+    print(Instant.parse("2099-07-15T00:00:00Z")?.atZone("America/Santiago"))
+    // History: before standard time, and a zone that changed its offset.
+    print(Instant.parse("1890-01-01T00:00:00Z")?.atZone("Europe/Paris"))
+    print(Instant.parse("1995-06-01T00:00:00Z")?.atZone("Pacific/Kiritimati"))
+    print(Instant.parse("1994-12-30T00:00:00Z")?.atZone("Pacific/Kiritimati"))
+
+    // A gap: 02:30 does not exist in Paris on 29 March 2026.
+    let gap = DateTime(Date(2026, 3, 29), Time(2, 30))
+    print(gap.atZone("Europe/Paris"))
+    print(gap.atZone("Europe/Paris", ambiguous = Ambiguous.Later))
+    // An overlap: 02:30 happens twice on 25 October 2026.
+    let overlap = DateTime(Date(2026, 10, 25), Time(2, 30))
+    print(overlap.atZone("Europe/Paris"))
+    print(overlap.atZone("Europe/Paris", ambiguous = Ambiguous.Later))
+    print(overlap.atZone("Europe/Paris").toInstant() < overlap.atZone("Europe/Paris", ambiguous = Ambiguous.Later).toInstant())
+
+    // Exact time and calendar time differ across a change.
+    let evening = DateTime(Date(2026, 3, 28), Time(20, 0)).atZone("Europe/Paris")
+    print(evening + 24h)
+    print(evening.plus(Period(days = 1)))
+    print((evening.plus(Period(days = 1)) - evening).hours)
+    print(evening.withZone("Asia/Tokyo"))
+    print(evening.withZone("Asia/Tokyo") == evening)
+    print(evening.withZone("Asia/Tokyo").compare(evening))
+
+    // Transitions.
+    print(paris.nextTransition(summer))
+    print(paris.nextTransition(Instant.parse("2080-12-01T00:00:00Z") ?? return))
+    print(TimeZone("Asia/Tokyo").nextTransition(summer))
+    print("${TimeZone("Asia/Tokyo").isFixed} ${TimeZone("+05:30").isFixed} ${paris.isFixed}")
+
+    // Fixed offsets and UTC.
+    print(summer.atZone("+05:30"))
+    print(summer.atZone("-03"))
+    print(summer.atZone("UTC"))
+    print(summer.inZone(TimeZone.ofOffset(-(9h + 30min))))
+    print(TimeZone.utc().offsetAt(summer))
+
+    // Names that are not zones.
+    print(TimeZone.of("Mars/Olympus_Mons"))
+    print(TimeZone.of("Europe/Paris")?.id)
+    print(TimeZone.of("+19:00"))
+    print(TimeZone.problem("europe/paris"))
+    print(TimeZone.problem("Asia/Tokio"))
+    print(TimeZone.ids().contains("America/Argentina/Buenos_Aires"))
+
+    // ISO 8601 text with the zone's name.
+    print(ZonedDateTime.parse("2026-12-09T10:15:30+01:00[Europe/Paris]"))
+    print(ZonedDateTime.parse("2026-12-09T10:15:30+02:00[Europe/Paris]"))
+    print(ZonedDateTime.parse("2026-12-09T10:15:30[America/Chicago]"))
+    print(ZonedDateTime.parse("2026-12-09T09:15:30Z"))
+    print(ZonedDateTime.parse("2026-12-09T10:15:30.5-04:00"))
+    print(ZonedDateTime.parse("2026-12-09T10:15:30"))
+    let z = ZonedDateTime.parse("2026-07-04T09:00:00-04:00[America/New_York]") ?? return
+    print("${z.date} ${z.time} ${z.offset} ${z.abbreviation} ${z.isDaylightSaving} ${z.toInstant()}")
+}

@@ -1,0 +1,45 @@
+PT2H CEST true
+PT1H CET false
+2026-07-01T14:00:00+02:00[Europe/Paris]
+2026-07-01T08:00:00-04:00[America/New_York]
+2026-07-01T17:30:00+05:30[Asia/Kolkata]
+2026-07-01T17:45:00+05:45[Asia/Kathmandu]
+2026-07-01T22:30:00+10:30[Australia/Lord_Howe]
+2050-01-15T11:00:00+11:00[Australia/Sydney]
+2099-07-14T20:00:00-04:00[America/Santiago]
+1890-01-01T00:09:21+00:09:21[Europe/Paris]
+1995-06-01T14:00:00+14:00[Pacific/Kiritimati]
+1994-12-29T14:00:00-10:00[Pacific/Kiritimati]
+2026-03-29T03:30:00+02:00[Europe/Paris]
+2026-03-29T01:30:00+01:00[Europe/Paris]
+2026-10-25T02:30:00+02:00[Europe/Paris]
+2026-10-25T02:30:00+01:00[Europe/Paris]
+true
+2026-03-29T21:00:00+02:00[Europe/Paris]
+2026-03-29T20:00:00+02:00[Europe/Paris]
+23
+2026-03-29T04:00:00+09:00[Asia/Tokyo]
+false
+0
+2026-10-25T01:00:00Z
+2081-03-30T01:00:00Z
+null
+false true false
+2026-07-01T17:30:00+05:30
+2026-07-01T09:00:00-03:00
+2026-07-01T12:00:00Z
+2026-07-01T02:30:00-09:30
+PT0S
+null
+Europe/Paris
+null
+"europe/paris" is not in the IANA database 2026f; did you mean "Europe/Paris"?
+"Asia/Tokio" is not in the IANA database 2026f; did you mean "Asia/Tokyo"?
+true
+2026-12-09T10:15:30+01:00[Europe/Paris]
+null
+2026-12-09T10:15:30-06:00[America/Chicago]
+2026-12-09T09:15:30Z
+2026-12-09T10:15:30.5-04:00
+null
+2026-07-04 09:00:00 -PT4H EDT true 2026-07-04T13:00:00Z

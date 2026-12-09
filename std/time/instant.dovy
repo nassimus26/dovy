@@ -46,11 +46,14 @@ pub value Instant(pub nanos: Int) : Add<Duration, Instant>, Sub<Duration, Instan
     override fun compare(other: Instant): Int = nanos.compare(other.nanos)
 
     // The date and time in UTC.
-    pub fun toDateTime(): DateTime {
-        let day = floorDiv(nanos, 86400000000000)
-        let rest = nanos - day * 86400000000000
-        return DateTime(Date.ofEpochDay(day), Time.ofNanoOfDay(rest))
-    }
+    pub fun toDateTime(): DateTime = DateTime.ofUtcNanos(nanos)
+
+    // The date and time in `zone` at this instant.
+    pub fun inZone(zone: TimeZone): ZonedDateTime = ZonedDateTime.of(self, zone)
+
+    // `instant.atZone("Europe/Paris")`: a literal name is checked at
+    // compile time.
+    pub fun atZone(zoneId: String): ZonedDateTime = ZonedDateTime.of(self, TimeZone(zoneId))
 
     // The time since it, on the system's clock.
     pub fun elapsed(): Duration = Instant.now() - self
