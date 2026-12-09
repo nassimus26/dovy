@@ -1493,7 +1493,13 @@ pub shared class Channel<T>(capacity: Int = 0) {
         require(not closed, "send on a closed channel")
         items.add(item)
         sent += 1
-        ping()
+        // Written out, not a call of `ping`: a method called on `self`
+        // takes the lock again, which the send already holds.
+        if selectors.count > 0 {
+            for s in selectors {
+                s.ping()
+            }
+        }
         if capacity == 0 {
             let ticket = sent
             waitUntil { received >= ticket or closed }
@@ -1513,7 +1519,21 @@ pub shared class Channel<T>(capacity: Int = 0) {
 
     pub fun receive(): T? {
         waitUntil { items.count > head or closed }
-        return tryReceive()
+        // `tryReceive`, written out for the same reason as in `send`.
+        if items.count == head {
+            return null
+        }
+        let item = items[head]
+        head += 1
+        received += 1
+        if head == items.count {
+            items.clear()
+            head = 0
+        } else if head >= 32 and head * 2 >= items.count {
+            items = items.drop(head)
+            head = 0
+        }
+        return item
     }
 
     // The next item if one is waiting, without parking.
@@ -1524,7 +1544,11 @@ pub shared class Channel<T>(capacity: Int = 0) {
         let item = items[head]
         head += 1
         received += 1
-        if head >= 32 and head * 2 >= items.count {
+        if head == items.count {
+            // Empty: start again at the front, keeping the buffer.
+            items.clear()
+            head = 0
+        } else if head >= 32 and head * 2 >= items.count {
             items = items.drop(head)
             head = 0
         }
@@ -1557,7 +1581,24 @@ pub shared class Channel<T>(capacity: Int = 0) {
     // `for item in channel` receives until the channel is closed and empty.
     pub fun iterator(): Channel<T> = self
 
-    pub fun next(): T? = receive()
+    pub fun next(): T? {
+        waitUntil { items.count > head or closed }
+        // `receive`, written out for the same reason as in `send`.
+        if items.count == head {
+            return null
+        }
+        let item = items[head]
+        head += 1
+        received += 1
+        if head == items.count {
+            items.clear()
+            head = 0
+        } else if head >= 32 and head * 2 >= items.count {
+            items = items.drop(head)
+            head = 0
+        }
+        return item
+    }
 }
 
 // Runs `body` holding the locks of `a` and `b`, two instances of `shared

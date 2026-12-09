@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="360" viewBox="0 0 760 360" role="img" aria-label="Time relative to Dovy (geometric mean)"><style>
+text{font-family:system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;fill:#191919}
+.sub,.tick,.note{fill:#666666}
+.title{font-size:15px;font-weight:600}
+.sub{font-size:12px}
+.tick{font-size:11px;font-variant-numeric:tabular-nums}
+.label{font-size:12px}
+.value{font-size:11px;font-variant-numeric:tabular-nums}
+.group{font-size:12px;font-weight:600}
+.surface{fill:#ffffff;stroke:rgba(11,11,11,0.10)}
+.grid{stroke:#e7e7e7;stroke-width:1}
+.base{stroke:#191919;stroke-width:1.5}
+.dovy{fill:#191919;font-weight:600}
+.s-C{fill:#257de0}.s-Rust{fill:#f47230}.s-Go{fill:#00b894}.s-Java{fill:#f2a600}.s-JavaScript{fill:#ee7fac}.s-PHP{fill:#008a17}.s-Python{fill:#6a4ce2}
+@media (prefers-color-scheme: dark){
+text{fill:#efefef}
+.sub,.tick,.note{fill:#9c9c9c}
+.surface{fill:#191919;stroke:rgba(255,255,255,0.10)}
+.grid{stroke:#303030}
+.base{stroke:#efefef}
+.dovy{fill:#efefef}
+.s-C{fill:#338ced}.s-Rust{fill:#e76624}.s-Go{fill:#00a888}.s-Java{fill:#d28e05}.s-JavaScript{fill:#e24d8b}.s-PHP{fill:#0aac23}.s-Python{fill:#9887ef}
+}
+</style><rect class="surface" x="0.5" y="0.5" width="759" height="359" rx="8"/><text class="title" x="20" y="30">Time relative to Dovy (geometric mean)</text><text class="sub" x="20" y="50">10 programs, each doing the same work in every language. Log scale; shorter is closer to Dovy.</text><text class="sub" x="20" y="66">2026-12-09, Linux x86_64, Intel(R) Xeon(R) Processor @ 2.10GHz, 4 cores</text><text class="tick" x="230.0" y="324" text-anchor="middle">1×</text><line class="grid" x1="322.0" y1="90" x2="322.0" y2="308"/><text class="tick" x="322.0" y="324" text-anchor="middle">2×</text><line class="grid" x1="414.0" y1="90" x2="414.0" y2="308"/><text class="tick" x="414.0" y="324" text-anchor="middle">4×</text><line class="grid" x1="506.0" y1="90" x2="506.0" y2="308"/><text class="tick" x="506.0" y="324" text-anchor="middle">8×</text><line class="grid" x1="598.0" y1="90" x2="598.0" y2="308"/><text class="tick" x="598.0" y="324" text-anchor="middle">16×</text><line class="grid" x1="690.0" y1="90" x2="690.0" y2="308"/><text class="tick" x="690.0" y="324" text-anchor="middle">32×</text><text class="tick" x="224.0" y="340" text-anchor="end">← faster than Dovy</text><text class="tick" x="236.0" y="340">slower than Dovy →</text><text class="dovy" x="230.0" y="84" text-anchor="middle" font-size="11">Dovy = 1×</text><text class="label" x="20" y="111.0">Rust</text><text class="sub" x="100" y="111.0">rustc 1.100.1</text><path class="s-Rust" d="M230.0,100.0H231.0Q231.9,100.0 231.9,101.0V113.0Q231.9,114.0 231.0,114.0H230.0Z"/><text class="value" x="237.9" y="111.0">1.01×</text><text class="label" x="20" y="141.0">C</text><text class="sub" x="100" y="141.0">clang 23.1.7</text><path class="s-C" d="M230.0,130.0H234.4Q238.4,130.0 238.4,134.0V140.0Q238.4,144.0 234.4,144.0H230.0Z"/><text class="value" x="244.4" y="141.0">1.07×</text><text class="label" x="20" y="171.0">Go</text><text class="sub" x="100" y="171.0">go 1.27.5</text><path class="s-Go" d="M230.0,160.0H270.6Q274.6,160.0 274.6,164.0V170.0Q274.6,174.0 270.6,174.0H230.0Z"/><text class="value" x="280.6" y="171.0">1.40×</text><text class="label" x="20" y="201.0">Java</text><text class="sub" x="100" y="201.0">OpenJDK 27.0.1.1</text><path class="s-Java" d="M230.0,190.0H316.6Q320.6,190.0 320.6,194.0V200.0Q320.6,204.0 316.6,204.0H230.0Z"/><text class="value" x="326.6" y="201.0">1.98×</text><text class="label" x="20" y="231.0">JavaScript</text><text class="sub" x="100" y="231.0">Node.js 26.14.0</text><path class="s-JavaScript" d="M230.0,220.0H390.9Q394.9,220.0 394.9,224.0V230.0Q394.9,234.0 390.9,234.0H230.0Z"/><text class="value" x="400.9" y="231.0">3.47×</text><text class="label" x="20" y="261.0">PHP</text><text class="sub" x="100" y="261.0">PHP 8.6.0</text><path class="s-PHP" d="M230.0,250.0H544.6Q548.6,250.0 548.6,254.0V260.0Q548.6,264.0 544.6,264.0H230.0Z"/><text class="value" x="554.6" y="261.0">11.0×</text><text class="label" x="20" y="291.0">Python</text><text class="sub" x="100" y="291.0">CPython 3.15.2</text><path class="s-Python" d="M230.0,280.0H669.4Q673.4,280.0 673.4,284.0V290.0Q673.4,294.0 669.4,294.0H230.0Z"/><text class="value" x="679.4" y="291.0">28.2×</text><line class="base" x1="230.0" y1="90" x2="230.0" y2="308"/></svg>

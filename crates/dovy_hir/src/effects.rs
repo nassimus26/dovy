@@ -789,7 +789,7 @@ impl Walk<'_, '_> {
 }
 
 /// The expressions directly under `e`.
-fn children(body: &Body, e: ExprId) -> Vec<ExprId> {
+pub fn children(body: &Body, e: ExprId) -> Vec<ExprId> {
     let mut out = Vec::new();
     let stmt = |s: &Stmt, out: &mut Vec<ExprId>| match s {
         Stmt::Let { init, .. } => out.extend(init.iter().copied()),

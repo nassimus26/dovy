@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dovy: write it like Python, run it like C, ship it as one file</title>
+<meta name="description" content="Dovy is a statically typed, compiled language for AI, numeric work and web services: concise as a script, native speed, safe without ceremony, one binary for every target.">
+<meta property="og:title" content="Dovy programming language">
+<meta property="og:description" content="Write it like Python. Run it like C. Ship it as one file.">
+<meta property="og:image" content="img/dovy-app-icon-gradient-512.png">
+<link rel="icon" href="img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  // Dark by default; the reader's choice is remembered.
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="#top" aria-label="Dovy home">
+      <img class="logo logo-light" src="img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="#why">Why</a>
+      <a href="#language">Language</a>
+      <a href="#benchmarks">Benchmarks</a>
+      <a href="#status">Status</a>
+      <a href="#start">Get started</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+
+<main id="top">
+  <section class="hero">
+    <div class="wrap hero-grid">
+      <div>
+        <p class="eyebrow">A compiled language for AI, mathematics and the web</p>
+        <h1>Write it like Python.<br>Run it like C.<br><span class="grad">Ship it as one file.</span></h1>
+        <p class="lead">Dovy is statically typed and compiled ahead of time to machine code. Types are inferred, there is no garbage collector pausing your program, no borrow checker to fight, and every change to the compiler is benchmarked against C.</p>
+        <div class="cta">
+          <a class="btn primary" href="#start">Get started</a>
+          <a class="btn" href="#benchmarks">See the benchmarks</a>
+          <a class="btn ghost" href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Read the specification</a>
+        </div>
+        <p class="status-note">Status: specification Draft 0.3 and a working compiler for a growing part of the language. Phases 0 and 1 are done; Phase 2 (services) is under way.</p>
+      </div>
+      <div class="code-card">
+        <div class="code-head"><span></span><span></span><span></span><em>shapes.dovy</em></div>
+<pre><code class="dovy">enum Shape {
+    Circle(radius: f64)
+    Rect(width: f64, height: f64)
+}
+
+fun area(s: Shape): f64 = match s {   // exhaustive
+    Circle(r) -> 3.14159 * r * r
+    Rect(w, h) -> w * h
+}
+
+fun main() {
+    let shapes = [Shape.Circle(1.0), Shape.Rect(2.0, 3.0)]
+    let big = shapes.filter { area(it) > 5.0 }
+    print("${big.count} of ${shapes.count} shapes are big")
+
+    let total = async {                 // another fiber
+        shapes.fold(0.0) { acc, s -> acc + area(s) }
+    }
+    print("total area: ${await total}")
+}</code></pre>
+        <div class="code-out"><span class="prompt">$ dovy run</span>
+1 of 2 shapes are big
+total area: 9.14159</div>
+      </div>
+    </div>
+  </section>
+
+  <section id="why" class="band">
+    <div class="wrap">
+      <h2>Why another language?</h2>
+      <p class="section-lead">Because today a team has to choose which half of a good language it wants.</p>
+      <div class="cards four">
+        <article class="card"><h3>Easy languages are slow or heavy</h3><p>Interpreted languages are pleasant and slow. Virtual machines run fast once warm, but pay in start-up time, memory and collector pauses.</p></article>
+        <article class="card"><h3>Fast languages are hard</h3><p>Systems languages give native speed and predictable memory, but ask every developer to satisfy a borrow checker or manage memory by hand.</p></article>
+        <article class="card"><h3>Productivity lives in frameworks</h3><p>Validation, injection, serialization and routing come from reflection-heavy frameworks that slow start-up and push errors to run time.</p></article>
+        <article class="card"><h3>Nobody rewrites a working system</h3><p>A new language usually only reaches new projects. Dovy ships verified migration so existing code can move instead.</p></article>
+      </div>
+    </div>
+  </section>
+
+  <section id="language">
+    <div class="wrap">
+      <h2>What Dovy gives you</h2>
+      <p class="section-lead"><span class="pill done">Works today</span> <span class="pill wip">Being built</span> <span class="pill plan">Specified and planned</span></p>
+      <div class="cards three">
+        <article class="card"><span class="pill done">Works today</span><h3>Concise as a script</h3><p>Type inference, lambdas, enums with data, exhaustive <code>match</code>, null safety with <code>T?</code>, <code>?.</code> and <code>??</code>, and errors as values with <code>Result</code> and postfix <code>?</code>.</p></article>
+        <article class="card"><span class="pill done">Works today</span><h3>Native speed</h3><p>Cranelift for fast dev builds, LLVM for release builds, portable <code>Simd&lt;T, N&gt;</code>, fused collection pipelines and auto-vectorized loops.</p></article>
+        <article class="card"><span class="pill done">Works today</span><h3>Memory without pauses</h3><p>Reference counting optimized at compile time, a per-fiber cycle collector with no global pause, and no borrow checker in sight.</p></article>
+        <article class="card"><span class="pill done">Works today</span><h3>Fibers on every core</h3><p>Millions of lightweight fibers, <code>async</code>/<code>await</code>, channels, <code>select</code>, timeouts and <code>shared class</code>, with lock order checked at compile time. No function is ever coloured <code>async</code>.</p></article>
+        <article class="card"><span class="pill done">Works today</span><h3>One binary, any target</h3><p>Native builds for macOS, Linux and Windows on x64 and arm64, cross-compiled from any machine, shipping only the code the program uses.</p></article>
+        <article class="card"><span class="pill done">Works today</span><h3>C at full speed</h3><p><code>import c "header.h"</code> binds C libraries directly, with callbacks, structs by value, variadics and C libraries built from Git, vcpkg or Conan.</p></article>
+        <article class="card"><span class="pill wip">Being built</span><h3>Services in a few lines</h3><p>Configuration, validation, JSON, checked SQL, dependency injection, HTTP controllers, events and schedules, all resolved at compile time.</p></article>
+        <article class="card"><span class="pill plan">Planned</span><h3>AI without a second runtime</h3><p><code>Tensor</code> on CPU and GPU, <code>@Kernel</code> for CUDA, ROCm, Metal, Vulkan and WebGPU, and <code>@Differentiable</code> gradients at compile time.</p></article>
+        <article class="card"><span class="pill plan">Planned</span><h3>Bring your code</h3><p><code>dovy migrate</code> has a language model translate Java, Python, PHP or Rust projects, then keeps only what passes the project's own tests.</p></article>
+      </div>
+    </div>
+  </section>
+
+  <section id="benchmarks" class="band">
+    <div class="wrap">
+      <h2>Measured: the same programs in eight languages</h2>
+      <p class="section-lead">Ten programs, each written the same way in every language, cover numeric loops, allocation, vectors, hash maps, sorting, dynamic dispatch, collection pipelines and fibers passing messages over channels. Every program must print exactly the same results as Dovy, or the run fails. Losses are shown as they are.</p>
+
+      <div class="viz-root" id="viz">
+        <div class="controls" role="group" aria-label="Chart options">
+          <div class="seg" role="radiogroup" aria-label="Measure">
+            <button type="button" data-metric="seconds" aria-pressed="true">Time</button>
+            <button type="button" data-metric="mib" aria-pressed="false">Peak memory</button>
+          </div>
+          <div class="seg" role="radiogroup" aria-label="View">
+            <button type="button" data-view="overall" aria-pressed="true">Overall</button>
+            <button type="button" data-view="bench" aria-pressed="false">Per program</button>
+            <button type="button" data-view="table" aria-pressed="false">Table</button>
+          </div>
+          <div class="chips" id="chips" aria-label="Languages shown per program"></div>
+        </div>
+        <div class="chart-card">
+          <h3 id="chart-title">Time relative to Dovy</h3>
+          <p class="chart-sub" id="chart-sub"></p>
+          <div id="chart" class="chart"></div>
+          <div id="tip" class="tip" role="status" hidden></div>
+        </div>
+        <p class="meta" id="meta">Loading the latest results…</p>
+        <div class="versions" id="versions"></div>
+      </div>
+      <p class="fine">Programs, build commands and raw reports are in <a href="https://github.com/nassimus26/dovy/tree/main/bench">bench/</a> on GitHub; every run is generated by <code>bench/compare.py</code> and published unedited.</p>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap two taste">
+      <div>
+        <h2>A taste of where it is going</h2>
+        <p>A complete web service: configuration, storage, an HTTP API, events, a scheduled job, logging and metrics, in one file. Words starting with <code>@</code> are read by the compiler, which generates what they describe at build time. Nothing is looked up by reflection at run time.</p>
+        <ul class="ticks">
+          <li>Invalid input gets a 400 listing every violation, from <code>@Length</code> alone.</li>
+          <li>The SQL is checked against the schema at build time.</li>
+          <li>Routes, the dependency graph, events and the schedule are resolved by the compiler.</li>
+          <li>One executable that starts in milliseconds.</li>
+        </ul>
+        <p class="fine"><span class="pill wip">Being built</span> These conveniences arrive in Phase 2.</p>
+      </div>
+      <div class="code-card">
+        <div class="code-head"><span></span><span></span><span></span><em>todo.dovy</em></div>
+<pre><code class="dovy">@Derive(Json, Row)
+@Table("todos")
+value Todo(@Id id: Int, @Length(1..200) title: String, done: Bool)
+
+@Repository
+trait TodoRepo : Crud&lt;Todo, Int&gt; {
+    @Query("delete from todos where done")   // SQL checked
+    fun purgeDone(): Result&lt;Int&gt;
+}
+
+@Controller("/todos")
+@Component
+class TodoApi(repo: any TodoRepo) {
+    @Get fun list(): Result&lt;List&lt;Todo&gt;&gt; = repo.all()
+    @Get("/{id}") fun find(id: Int): Result&lt;Todo?&gt; = repo.find(id)
+
+    @Post @Timed
+    fun add(@Body todo: Todo): Result&lt;Created&lt;Todo&gt;&gt; {
+        let saved = repo.insert(todo)?
+        log.info("todo created", id = saved.id)
+        Ok(Created(saved))
+    }
+}
+
+@Every(1h) fun purge(repo: any TodoRepo) = repo.purgeDone()</code></pre>
+      </div>
+    </div>
+  </section>
+
+  <section id="status" class="band">
+    <div class="wrap">
+      <h2>Where it stands</h2>
+      <p class="section-lead">Estimates are calibrated on the measured pace. Work counts only once it is on <code>main</code> with its tests passing.</p>
+      <ol class="phases">
+        <li class="ph done"><div class="ph-head"><strong>0. Foundation</strong><span>Done</span></div><div class="bar"><i style="width:100%"></i></div><p>Native "hello world" on macOS, Linux and Windows.</p></li>
+        <li class="ph done"><div class="ph-head"><strong>1. Core language</strong><span>Done</span></div><div class="bar"><i style="width:100%"></i></div><p>The whole language compiles and runs natively, with a debugger.</p></li>
+        <li class="ph wip"><div class="ph-head"><strong>2. Services</strong><span>Under way</span></div><div class="bar"><i style="width:40%"></i></div><p>Release builds through LLVM, SIMD, the standard library, conveniences and a real web service at its performance targets.</p></li>
+        <li class="ph"><div class="ph-head"><strong>3. Database proof of concept</strong><span>Next</span></div><div class="bar"><i style="width:0"></i></div><p>A multi-model transactional database written in Dovy, on one node and on a cluster.</p></li>
+        <li class="ph"><div class="ph-head"><strong>4. Migration demo</strong><span></span></div><div class="bar"><i style="width:0"></i></div><p>A real Java service migrated, its tests passing, benchmarks published.</p></li>
+        <li class="ph"><div class="ph-head"><strong>5. Usable 0.x</strong><span></span></div><div class="bar"><i style="width:0"></i></div><p>WebAssembly, tensors, CUDA and Metal kernels, embedded targets, a package registry, migration from Python.</p></li>
+        <li class="ph"><div class="ph-head"><strong>6. 1.0</strong><span></span></div><div class="bar"><i style="width:0"></i></div><p>Autodiff and training, distributed pipelines, every GPU backend, a stable API and the full conformance suite.</p></li>
+      </ol>
+      <p class="fine">Details, risks and the checklist: <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">the roadmap</a>.</p>
+    </div>
+  </section>
+
+  <section id="start">
+    <div class="wrap two">
+      <div>
+        <h2>Get started</h2>
+        <p>There are no prebuilt releases yet. With Rust 1.97 or newer and your platform's C toolchain:</p>
+        <div class="code-card small">
+<pre><code class="sh">git clone https://github.com/nassimus26/dovy.git
+cd dovy &amp;&amp; cargo build
+export PATH="$PWD/target/debug:$PATH"
+
+dovy new hello &amp;&amp; cd hello
+dovy run                      # Hello, Dovy</code></pre>
+        </div>
+        <p><a href="https://github.com/nassimus26/dovy/blob/main/docs/01-getting-started.md">Getting started</a> covers building, checking, cross-platform targets and the debugger.</p>
+      </div>
+      <div>
+        <h2>Read more</h2>
+        <ul class="reading">
+          <li><a href="https://github.com/nassimus26/dovy/blob/main/spec/00-tour.md">A tour of Dovy</a><span>The language in fifteen minutes</span></li>
+          <li><a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">The specification</a><span>Every chapter, from lexical structure to distributed execution</span></li>
+          <li><a href="https://github.com/nassimus26/dovy/blob/main/docs/02-memory-model.md">Memory without a garbage collector</a><span>Reference counting, moves and cycles, compared with ownership</span></li>
+          <li><a href="https://github.com/nassimus26/dovy/blob/main/spec/27-performance.md">Performance goals and gates</a><span>The targets every release must meet</span></li>
+          <li><a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md">The decision log</a><span>Why the language is the way it is</span></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap sponsors">
+    <h2>Sponsors</h2>
+    <div class="sponsor-row">
+      <a href="https://pairhint.com" rel="noopener">PairHint.com</a>
+      <a href="https://castmypitch.com" rel="noopener">CastMyPitch.com</a>
+      <a href="https://nitroleaps.com" rel="noopener">NitroLeaps.com</a>
+    </div>
+  </div>
+  <div class="wrap foot-grid">
+    <div>
+      <img class="foot-icon" src="img/dovy-app-icon.svg" alt="" width="48" height="48">
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>. Programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/CONTRIBUTING.md">Contributing</a>
+      <a href="https://buymeacoffee.com/mknassim">Buy me a coffee</a>
+    </div>
+  </div>
+</footer>
+<script src="app.js" defer></script>
+</body>
+</html>

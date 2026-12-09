@@ -266,6 +266,24 @@ impl FnLower<'_, '_> {
     pub(super) fn wait_until(&mut self, me: ExprId, cond: ExprId) -> Val {
         let me = self.expr(me);
         let me = self.op(me, MTy::Ptr);
+        // A condition written in place, the usual case, is checked in
+        // place: no closure is made, so a `waitUntil` whose condition
+        // already holds (a send to a channel with room) allocates nothing.
+        if let dovy_hir::ExprKind::Lambda { params, body, .. } = &self.body.expr(cond).kind
+            && params.is_empty()
+            && !returns(self.body, *body)
+        {
+            let body = *body;
+            self.give_lambda_locals(cond);
+            let (head, wait, done) = (self.new_block(), self.new_block(), self.new_block());
+            self.term_to(Terminator::Goto(head), head);
+            let ok = self.expr(body);
+            let ok = self.op(ok, MTy::I8);
+            self.term_to(Terminator::Branch { cond: ok, then: done, els: wait }, wait);
+            self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::MonitorWait), args: vec![me] });
+            self.term_to(Terminator::Goto(head), done);
+            return Val::None;
+        }
         let f = self.expr(cond);
         let layout = self.l.fn_layout();
         let f = self.mem(f, MTy::Agg(layout));
@@ -280,4 +298,11 @@ impl FnLower<'_, '_> {
         self.term_to(Terminator::Goto(head), done);
         Val::None
     }
+}
+
+/// Whether `e` holds a `return`, which in a lambda's body leaves the
+/// lambda and so cannot be written into the enclosing function as it is.
+fn returns(body: &dovy_hir::Body, e: ExprId) -> bool {
+    matches!(body.expr(e).kind, dovy_hir::ExprKind::Return(_))
+        || dovy_hir::expr_children(body, e).into_iter().any(|c| returns(body, c))
 }

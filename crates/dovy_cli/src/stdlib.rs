@@ -17,6 +17,8 @@ use crate::project::{File, Unit};
 /// Every file of the standard library: its package under `std`, and its
 /// path under `std/`.
 const FILES: &[(&str, &str, &str)] = &[
+    ("math", "math/bigint.dovy", include_str!("../../../std/math/bigint.dovy")),
+    ("math", "math/decimal.dovy", include_str!("../../../std/math/decimal.dovy")),
     ("time", "time/instant.dovy", include_str!("../../../std/time/instant.dovy")),
     ("time", "time/date.dovy", include_str!("../../../std/time/date.dovy")),
 ];

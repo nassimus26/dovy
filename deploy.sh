@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+#
+# Publish the website in site/ to the web host over SFTP.
+#
+#     ./deploy.sh            stage the site and upload it
+#     ./deploy.sh --dry-run  only stage it into target/site (open it with
+#                            `python3 -m http.server -d target/site`)
+#
+# The host, the account and the password are never stored in this
+# repository. Put the host and account in `.deploy.env` at the root of the
+# checkout (ignored by git, see .deploy.env.example) or in the environment:
+#
+#     DOVY_DEPLOY_HOST   SFTP host
+#     DOVY_DEPLOY_USER   SFTP account
+#     DOVY_DEPLOY_DIR    remote folder served as the site (default: www)
+#     DOVY_DEPLOY_PORT   SFTP port (default: 22)
+#
+# The password is typed when asked. With lftp installed it can also come
+# from DOVY_DEPLOY_PASSWORD in the environment (never from a file in the
+# repository); lftp then also removes remote files the site no longer has.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")" && pwd)"
+cd "$root"
+
+if [ -f .deploy.env ]; then
+    # shellcheck disable=SC1091
+    . ./.deploy.env
+fi
+
+stage="$root/target/site"
+rm -rf "$stage"
+mkdir -p "$stage/img" "$stage/data"
+cp -R site/. "$stage/"
+for f in dovy-logo-light.svg dovy-logo-dark.svg dovy-app-icon.svg dovy-favicon.svg \
+         dovy-favicon-32.png dovy-app-icon-gradient-512.png; do
+    cp "assets/logo/$f" "$stage/img/"
+done
+latest=""
+for f in bench/results/*-languages-*.json; do
+    [ -e "$f" ] && latest="$f"   # the glob is sorted: the last is the newest
+done
+if [ -z "$latest" ]; then
+    echo "error: no bench/results/*-languages-*.json; run bench/compare.py --json first" >&2
+    exit 1
+fi
+cp "$latest" "$stage/data/bench.json"
+echo "Staged the site in $stage (results: $latest)"
+
+if [ "${1:-}" = "--dry-run" ]; then
+    exit 0
+fi
+
+: "${DOVY_DEPLOY_HOST:?set DOVY_DEPLOY_HOST in .deploy.env or the environment}"
+: "${DOVY_DEPLOY_USER:?set DOVY_DEPLOY_USER in .deploy.env or the environment}"
+dir="${DOVY_DEPLOY_DIR:-www}"
+port="${DOVY_DEPLOY_PORT:-22}"
+
+if command -v lftp >/dev/null 2>&1; then
+    auth=(-u "$DOVY_DEPLOY_USER")
+    if [ -n "${DOVY_DEPLOY_PASSWORD:-}" ]; then
+        export LFTP_PASSWORD="$DOVY_DEPLOY_PASSWORD"
+        auth=(--env-password -u "$DOVY_DEPLOY_USER")
+    fi
+    lftp "${auth[@]}" -p "$port" "sftp://$DOVY_DEPLOY_HOST" -e "
+        set sftp:auto-confirm yes;
+        mirror --reverse --delete --verbose --exclude-glob .DS_Store '$stage' '$dir';
+        bye"
+else
+    # OpenSSH sftp asks for the password on the terminal. It uploads and
+    # overwrites, but does not remove files the site no longer has.
+    sftp -P "$port" -o StrictHostKeyChecking=accept-new "$DOVY_DEPLOY_USER@$DOVY_DEPLOY_HOST" <<SFTP
+-mkdir $dir
+put -r $stage/* $dir/
+bye
+SFTP
+fi
+echo "Deployed to $dir on the host."

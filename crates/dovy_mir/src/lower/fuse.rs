@@ -324,7 +324,7 @@ impl FnLower<'_, '_> {
 
     /// Locals for the lambda's own variables, which its body, written into
     /// this function, uses.
-    fn give_lambda_locals(&mut self, f: ExprId) {
+    pub(super) fn give_lambda_locals(&mut self, f: ExprId) {
         let ExprKind::Lambda { locals: (start, end), .. } = self.body.expr(f).kind else { return };
         for i in start as usize..end as usize {
             if self.locals[i].is_none()

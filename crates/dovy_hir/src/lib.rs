@@ -34,6 +34,7 @@ pub mod uses;
 
 use dovy_syntax::Parse;
 pub use dovy_syntax::{TextRange, TextSize};
+pub use effects::children as expr_children;
 pub use ty::{AdtId, FloatTy, IntTy, ParamId, Ty, TyDisplay, TyId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

@@ -16,8 +16,8 @@ use dovy_hir::{ExprId, Ty};
 use super::rc::at;
 use super::{FnLower, Val};
 use crate::{
-    Base, BinOp, Callee, Const, LIST_ELEMS, LIST_LEN, LocalId, MTy, Num, Operand, Place, RuntimeFn, Rvalue, Stmt,
-    Terminator, TrapKind,
+    Base, BinOp, Callee, Const, LIST_ELEMS, LIST_LEN, LIST_UNIQUE_MASK, LocalId, MTy, Num, Operand, Place, RuntimeFn,
+    Rvalue, Stmt, Terminator, TrapKind,
 };
 
 impl FnLower<'_, '_> {
@@ -265,9 +265,40 @@ impl FnLower<'_, '_> {
             }
             "clear" => {
                 let p = current(self);
-                self.release(Val::Op(p), lt);
-                let null = self.int(0, MTy::Ptr);
-                self.assign(Place { base: Base::Deref(me), offset: 0, ty: MTy::Ptr }, Rvalue::Use(null));
+                // A list of plain values held by nothing else keeps its
+                // buffer: a queue emptied and filled again (a channel's)
+                // then allocates nothing.
+                if self.l.program.ptr_bytes == 8 && self.l.retain_elems_fn(lt).is_none() {
+                    let site = self.l.program.add_data(Vec::new());
+                    let u64n = Num::Int { bits: 64, signed: false };
+                    let lp = self.ptr_local(p);
+                    let (check, keep, drop, join) =
+                        (self.new_block(), self.new_block(), self.new_block(), self.new_block());
+                    let null = self.int(0, MTy::Ptr);
+                    let num = self.l.ptr_num();
+                    let set = self.compute(
+                        MTy::I8,
+                        Rvalue::Bin(BinOp::Ne, num, Operand::Copy(Place::local(lp, MTy::Ptr)), null, site),
+                    );
+                    self.term_to(Terminator::Branch { cond: set, then: check, els: join }, check);
+                    let count = Operand::Copy(Place { base: Base::Deref(lp), offset: 0, ty: MTy::I64 });
+                    let mask = self.int(LIST_UNIQUE_MASK as i64, MTy::I64);
+                    let masked = self.compute(MTy::I64, Rvalue::Bin(BinOp::And, u64n, count, mask, site));
+                    let one = self.int(1, MTy::I64);
+                    let alone = self.compute(MTy::I8, Rvalue::Bin(BinOp::Eq, u64n, masked, one, site));
+                    self.term_to(Terminator::Branch { cond: alone, then: keep, els: drop }, keep);
+                    let zero = self.int(0, MTy::I64);
+                    self.assign(Place { base: Base::Deref(lp), offset: LIST_LEN, ty: MTy::I64 }, Rvalue::Use(zero));
+                    self.term_to(Terminator::Goto(join), drop);
+                    self.release(Val::Op(Operand::Copy(Place::local(lp, MTy::Ptr))), lt);
+                    let null = self.int(0, MTy::Ptr);
+                    self.assign(Place { base: Base::Deref(me), offset: 0, ty: MTy::Ptr }, Rvalue::Use(null));
+                    self.term_to(Terminator::Goto(join), join);
+                } else {
+                    self.release(Val::Op(p), lt);
+                    let null = self.int(0, MTy::Ptr);
+                    self.assign(Place { base: Base::Deref(me), offset: 0, ty: MTy::Ptr }, Rvalue::Use(null));
+                }
                 Val::None
             }
             other => panic!("no intrinsic `{other}` on `List`"),
