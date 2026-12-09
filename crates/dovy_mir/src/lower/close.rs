@@ -102,6 +102,7 @@ impl Lower<'_> {
             optimize: false,
             inline: crate::Inline::Default,
             hot: false,
+            fields: Default::default(),
         }
     }
 }

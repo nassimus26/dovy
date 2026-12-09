@@ -566,6 +566,11 @@ pub struct Function {
     /// `@Hot`: what the optimizer leaves in its loops is a `perf-hot-loop`
     /// warning (chapter 27.4).
     pub hot: bool,
+    /// Pointer temporaries that address one class field, with whether the
+    /// field is `let`: such a field is written only while its instance is
+    /// built, so no write to a `var` field reaches it. The release backend
+    /// tells its alias analysis so (`!tbaa`); other backends ignore it.
+    pub fields: std::collections::BTreeMap<LocalId, bool>,
 }
 
 /// An inlining hint for the release backend.
