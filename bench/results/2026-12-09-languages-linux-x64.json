@@ -44,49 +44,49 @@
     {
      "language": "Dovy",
      "seconds": 0.33567490999848815,
-     "mib": 1.7421875,
+     "mib": 1.7,
      "note": ""
     },
     {
      "language": "C",
      "seconds": 0.2809051799995359,
-     "mib": 2.046875,
+     "mib": 1.9,
      "note": ""
     },
     {
      "language": "Rust",
      "seconds": 0.2672451849975914,
-     "mib": 2.10546875,
+     "mib": 2.1,
      "note": ""
     },
     {
      "language": "Go",
      "seconds": 0.49148085300112143,
-     "mib": 1.796875,
+     "mib": 1.9,
      "note": ""
     },
     {
      "language": "Java",
      "seconds": 0.4098697830013407,
-     "mib": 42.51953125,
+     "mib": 42.6,
      "note": ""
     },
     {
      "language": "JavaScript",
      "seconds": 0.4608135599992238,
-     "mib": 53.80078125,
+     "mib": 52.0,
      "note": ""
     },
     {
      "language": "PHP",
      "seconds": 12.115345024001726,
-     "mib": 29.74609375,
+     "mib": 29.8,
      "note": ""
     },
     {
      "language": "Python",
      "seconds": 22.76542696600154,
-     "mib": 9.73046875,
+     "mib": 9.9,
      "note": ""
     }
    ]
@@ -98,49 +98,49 @@
     {
      "language": "Dovy",
      "seconds": 0.6332920450004167,
-     "mib": 1.74609375,
+     "mib": 1.7,
      "note": ""
     },
     {
      "language": "C",
      "seconds": 0.5224836979978136,
-     "mib": 2.11328125,
+     "mib": 2.1,
      "note": ""
     },
     {
      "language": "Rust",
      "seconds": 0.554438699997263,
-     "mib": 2.19140625,
+     "mib": 2.1,
      "note": ""
     },
     {
      "language": "Go",
      "seconds": 0.534547836999991,
-     "mib": 1.859375,
+     "mib": 2.0,
      "note": ""
     },
     {
      "language": "Java",
      "seconds": 0.6059680590005883,
-     "mib": 42.04296875,
+     "mib": 41.8,
      "note": ""
     },
     {
      "language": "JavaScript",
      "seconds": 1.3384869210021861,
-     "mib": 53.859375,
+     "mib": 54.0,
      "note": ""
     },
     {
      "language": "PHP",
      "seconds": 20.124409836000268,
-     "mib": 30.03125,
+     "mib": 30.1,
      "note": ""
     },
     {
      "language": "Python",
      "seconds": 46.43426267799805,
-     "mib": 10.10546875,
+     "mib": 9.9,
      "note": ""
     }
    ]
@@ -152,49 +152,49 @@
     {
      "language": "Dovy",
      "seconds": 1.6256174170011946,
-     "mib": 33.7265625,
+     "mib": 33.7,
      "note": ""
     },
     {
      "language": "C",
      "seconds": 1.4039034939996782,
-     "mib": 34.1171875,
+     "mib": 34.1,
      "note": ""
     },
     {
      "language": "Rust",
      "seconds": 1.853598466997937,
-     "mib": 34.20703125,
+     "mib": 34.2,
      "note": ""
     },
     {
      "language": "Go",
      "seconds": 1.9245232230023248,
-     "mib": 36.265625,
+     "mib": 38.2,
      "note": ""
     },
     {
      "language": "Java",
      "seconds": 0.6855804660008289,
-     "mib": 421.09765625,
+     "mib": 415.7,
      "note": ""
     },
     {
      "language": "JavaScript",
      "seconds": 1.598411995000788,
-     "mib": 178.23828125,
+     "mib": 178.4,
      "note": ""
     },
     {
      "language": "PHP",
      "seconds": 12.042849292000028,
-     "mib": 122.296875,
+     "mib": 122.2,
      "note": ""
     },
     {
      "language": "Python",
      "seconds": 25.06203822200041,
-     "mib": 58.0234375,
+     "mib": 58.1,
      "note": ""
     }
    ]
@@ -206,49 +206,49 @@
     {
      "language": "Dovy",
      "seconds": 0.3242378409995581,
-     "mib": 32.24609375,
+     "mib": 32.2,
      "note": ""
     },
     {
      "language": "C",
      "seconds": 0.31553340899699833,
-     "mib": 32.546875,
+     "mib": 32.5,
      "note": ""
     },
     {
      "language": "Rust",
      "seconds": 0.32003830499888863,
-     "mib": 32.5390625,
+     "mib": 32.4,
      "note": ""
     },
     {
      "language": "Go",
      "seconds": 0.32364069200048107,
-     "mib": 33.08203125,
+     "mib": 33.0,
      "note": ""
     },
     {
      "language": "Java",
      "seconds": 0.5762816999995266,
-     "mib": 73.42578125,
+     "mib": 73.4,
      "note": ""
     },
     {
      "language": "JavaScript",
      "seconds": 0.6578237999965495,
-     "mib": 82.28125,
+     "mib": 83.2,
      "note": ""
     },
     {
      "language": "PHP",
      "seconds": 6.397548421002284,
-     "mib": 93.68359375,
+     "mib": 93.7,
      "note": ""
     },
     {
      "language": "Python",
      "seconds": 17.994082305998745,
-     "mib": 163.34765625,
+     "mib": 162.8,
      "note": ""
     }
    ]
@@ -260,49 +260,49 @@
     {
      "language": "Dovy",
      "seconds": 0.1434227270001429,
-     "mib": 16.99609375,
+     "mib": 17.0,
      "note": ""
     },
     {
      "language": "C",
      "seconds": 0.12890862499989453,
-     "mib": 17.30078125,
+     "mib": 17.3,
      "note": ""
     },
     {
      "language": "Rust",
      "seconds": 0.3095198490009352,
-     "mib": 17.2421875,
+     "mib": 17.1,
      "note": ""
     },
     {
      "language": "Go",
      "seconds": 0.3066035979973094,
-     "mib": 17.83203125,
+     "mib": 17.8,
      "note": ""
     },
     {
      "language": "Java",
      "seconds": 0.5539288809995924,
-     "mib": 57.1875,
+     "mib": 57.7,
      "note": ""
     },
     {
      "language": "JavaScript",
      "seconds": 4.905880307000189,
-     "mib": 70.0859375,
+     "mib": 69.6,
      "note": ""
     },
     {
      "language": "PHP",
      "seconds": 6.391395359001763,
-     "mib": 93.71484375,
+     "mib": 93.6,
      "note": ""
     },
     {
      "language": "Python",
      "seconds": 49.21125265400042,
-     "mib": 101.73828125,
+     "mib": 101.9,
      "note": ""
     }
    ]
@@ -332,49 +332,49 @@
     {
      "language": "Dovy",
      "seconds": 0.15225944000121672,
-     "mib": 37.76953125,
+     "mib": 37.8,
      "note": ""
     },
     {
      "language": "C",
      "seconds": 0.1594284049970156,
-     "mib": 53.69140625,
+     "mib": 53.7,
      "note": ""
     },
     {
      "language": "Rust",
      "seconds": 0.1601773679976759,
-     "mib": 27.58203125,
+     "mib": 27.5,
      "note": ""
     },
     {
      "language": "Go",
      "seconds": 0.2377676739997696,
-     "mib": 25.83203125,
+     "mib": 26.1,
      "note": ""
     },
     {
      "language": "Java",
      "seconds": 0.43044574099985766,
-     "mib": 125.90625,
+     "mib": 125.5,
      "note": ""
     },
     {
      "language": "JavaScript",
      "seconds": 0.43153185499977553,
-     "mib": 107.9765625,
+     "mib": 108.0,
      "note": ""
     },
     {
      "language": "PHP",
      "seconds": 0.25162872899818467,
-     "mib": 68.375,
+     "mib": 68.3,
      "note": ""
     },
     {
      "language": "Python",
      "seconds": 1.232150833002379,
-     "mib": 90.97265625,
+     "mib": 90.9,
      "note": ""
     }
    ]
@@ -386,49 +386,49 @@
     {
      "language": "Dovy",
      "seconds": 0.13961608899990097,
-     "mib": 55.1171875,
+     "mib": 62.7,
      "note": ""
     },
     {
      "language": "C",
      "seconds": 0.43732693300262326,
-     "mib": 39.80078125,
+     "mib": 39.8,
      "note": ""
     },
     {
      "language": "Rust",
      "seconds": 0.10614578000240726,
-     "mib": 55.3359375,
+     "mib": 55.4,
      "note": ""
     },
     {
      "language": "Go",
      "seconds": 0.6362970260015572,
-     "mib": 78.50390625,
+     "mib": 78.9,
      "note": ""
     },
     {
      "language": "Java",
      "seconds": 0.7814744450006401,
-     "mib": 133.0625,
+     "mib": 132.4,
      "note": ""
     },
     {
      "language": "JavaScript",
      "seconds": 1.080853481998929,
-     "mib": 247.2578125,
+     "mib": 246.1,
      "note": ""
     },
     {
      "language": "PHP",
      "seconds": 2.3273237430003064,
-     "mib": 218.5703125,
+     "mib": 218.5,
      "note": ""
     },
     {
      "language": "Python",
      "seconds": 1.7556155689999287,
-     "mib": 187.75,
+     "mib": 187.7,
      "note": ""
     }
    ]
@@ -440,49 +440,49 @@
     {
      "language": "Dovy",
      "seconds": 0.15059477699833224,
-     "mib": 55.24609375,
+     "mib": 55.2,
      "note": ""
     },
     {
      "language": "C",
      "seconds": 0.13623322700004792,
-     "mib": 40.17578125,
+     "mib": 40.1,
      "note": ""
     },
     {
      "language": "Rust",
      "seconds": 0.14778605999890715,
-     "mib": 47.79296875,
+     "mib": 47.7,
      "note": ""
     },
     {
      "language": "Go",
      "seconds": 0.2558161069973721,
-     "mib": 47.4765625,
+     "mib": 44.3,
      "note": ""
     },
     {
      "language": "Java",
      "seconds": 0.28909171700070146,
-     "mib": 78.8671875,
+     "mib": 79.0,
      "note": ""
     },
     {
      "language": "JavaScript",
      "seconds": 0.5193870830007654,
-     "mib": 203.18359375,
+     "mib": 203.0,
      "note": ""
     },
     {
      "language": "PHP",
      "seconds": 1.005514715998288,
-     "mib": 117.51171875,
+     "mib": 117.4,
      "note": ""
     },
     {
      "language": "Python",
      "seconds": 1.2377592760021798,
-     "mib": 104.234375,
+     "mib": 103.9,
      "note": ""
     }
    ]
@@ -494,49 +494,49 @@
     {
      "language": "Dovy",
      "seconds": 0.045450121997419046,
-     "mib": 9.3515625,
+     "mib": 9.3,
      "note": ""
     },
     {
      "language": "C",
      "seconds": 0.03742730399972061,
-     "mib": 9.64453125,
+     "mib": 9.7,
      "note": ""
     },
     {
      "language": "Rust",
      "seconds": 0.03944877100002486,
-     "mib": 9.58984375,
+     "mib": 9.5,
      "note": ""
     },
     {
      "language": "Go",
      "seconds": 0.14903129800222814,
-     "mib": 68.8359375,
+     "mib": 53.6,
      "note": ""
     },
     {
      "language": "Java",
      "seconds": 0.271110072000738,
-     "mib": 184.45703125,
+     "mib": 243.0,
      "note": ""
     },
     {
      "language": "JavaScript",
      "seconds": 0.6442725029992289,
-     "mib": 224.08203125,
+     "mib": 224.0,
      "note": ""
     },
     {
      "language": "PHP",
      "seconds": 1.090277095001511,
-     "mib": 115.9296875,
+     "mib": 116.2,
      "note": ""
     },
     {
      "language": "Python",
      "seconds": 1.3723732979997294,
-     "mib": 48.02734375,
+     "mib": 48.2,
      "note": ""
     }
    ]
@@ -548,49 +548,49 @@
     {
      "language": "Dovy",
      "seconds": 0.05834375300037209,
-     "mib": 1.87890625,
+     "mib": 1.8,
      "note": ""
     },
     {
      "language": "C",
      "seconds": 0.31440424600077677,
-     "mib": 2.22265625,
+     "mib": 2.2,
      "note": ""
     },
     {
      "language": "Rust",
      "seconds": 0.22579668199978187,
-     "mib": 2.40234375,
+     "mib": 2.4,
      "note": ""
     },
     {
      "language": "Go",
      "seconds": 0.06036907799716573,
-     "mib": 1.95703125,
+     "mib": 1.9,
      "note": ""
     },
     {
      "language": "Java",
      "seconds": 0.3269160549971275,
-     "mib": 64.765625,
+     "mib": 62.9,
      "note": ""
     },
     {
      "language": "JavaScript",
      "seconds": 0.4644498919988109,
-     "mib": 56.29296875,
+     "mib": 56.5,
      "note": ""
     },
     {
      "language": "PHP",
      "seconds": 0.1629149629989115,
-     "mib": 29.69140625,
+     "mib": 30.0,
      "note": ""
     },
     {
      "language": "Python",
      "seconds": 2.0407715999972424,
-     "mib": 10.7109375,
+     "mib": 10.8,
      "note": ""
     }
    ]
