@@ -1475,7 +1475,7 @@ pub unsafe extern "C" fn dovy_rt_monitor_exit(obj: *mut u8) {
 ///
 /// # Safety
 /// The current fiber must hold the lock of `obj`.
-pub unsafe extern "C" fn monitor_wait(obj: usize) -> *mut u8 {
+pub unsafe extern "C" fn monitor_wait(obj: usize, again: bool) -> *mut u8 {
     let c = cancelled();
     if !c.is_null() {
         return c;
@@ -1486,6 +1486,17 @@ pub unsafe extern "C" fn monitor_wait(obj: usize) -> *mut u8 {
     unsafe {
         let m = monitor(obj as *mut u8);
         let depth = (*m).depth;
+        // The method may have changed the object before waiting, as an
+        // unbuffered `send` does before it waits for the receiver: the
+        // fibers already waiting check their conditions again, as when a
+        // method returns. Not when this fiber only checked its condition
+        // again, which changed nothing.
+        while !again && !(*m).waiting.is_null() {
+            let f = (*m).waiting;
+            AtomicPtr::from_ptr(&raw mut (*m).waiting).store((*f).next, Ordering::SeqCst);
+            (*f).parked = Park::None;
+            append(&raw mut (*m).queue, f);
+        }
         append(&raw mut (*m).waiting, me);
         (*me).parked = Park::Condition(m);
         owner(m).store(null_mut(), Ordering::SeqCst);

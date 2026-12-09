@@ -263,7 +263,11 @@ impl FnLower<'_, '_> {
     }
 
     /// `waitUntil { condition }`: while the condition is false, give back
-    /// the lock and park until another method of the object returns.
+    /// the lock and park until another method of the object returns or
+    /// waits. The first wait wakes the fibers already waiting, since the
+    /// method may have changed the object; a wait after the condition was
+    /// only checked again does not, so two waiters do not wake each other
+    /// forever.
     pub(super) fn wait_until(&mut self, me: ExprId, cond: ExprId) -> Val {
         let me = self.expr(me);
         let me = self.op(me, MTy::Ptr);
@@ -276,28 +280,46 @@ impl FnLower<'_, '_> {
         {
             let body = *body;
             self.give_lambda_locals(cond);
+            let again = self.temp(MTy::I8);
+            let no = self.int(0, MTy::I8);
+            self.assign(again, Rvalue::Use(no));
             let (head, wait, done) = (self.new_block(), self.new_block(), self.new_block());
             self.term_to(Terminator::Goto(head), head);
             let ok = self.expr(body);
             let ok = self.op(ok, MTy::I8);
             self.term_to(Terminator::Branch { cond: ok, then: done, els: wait }, wait);
-            self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::MonitorWait), args: vec![me] });
-            self.term_to(Terminator::Goto(head), done);
+            self.park_in_wait(me, again, head, done);
             return Val::None;
         }
         let f = self.expr(cond);
         let layout = self.l.fn_layout();
         let f = self.mem(f, MTy::Agg(layout));
         let p = self.l.program.ptr_bytes;
+        let again = self.temp(MTy::I8);
+        let no = self.int(0, MTy::I8);
+        self.assign(again, Rvalue::Use(no));
         let (head, wait, done) = (self.new_block(), self.new_block(), self.new_block());
         self.term_to(Terminator::Goto(head), head);
         let ok = self.temp(MTy::I8);
         let args = vec![Operand::Copy(f.field(p, MTy::Ptr))];
         self.push(Stmt::Call { dest: Some(ok), callee: Callee::Indirect(f.field(0, MTy::Ptr)), args });
         self.term_to(Terminator::Branch { cond: Operand::Copy(ok), then: done, els: wait }, wait);
-        self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::MonitorWait), args: vec![me] });
-        self.term_to(Terminator::Goto(head), done);
+        self.park_in_wait(me, again, head, done);
         Val::None
+    }
+
+    /// The parking of a `waitUntil`, in the current block: `MonitorWait`
+    /// the first time, `MonitorRewait` after, then back to `head`; ends
+    /// in `done`.
+    fn park_in_wait(&mut self, me: Operand, again: Place, head: BlockId, done: BlockId) {
+        let (first, later) = (self.new_block(), self.new_block());
+        self.term_to(Terminator::Branch { cond: Operand::Copy(again), then: later, els: first }, first);
+        let yes = self.int(1, MTy::I8);
+        self.assign(again, Rvalue::Use(yes));
+        self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::MonitorWait), args: vec![me] });
+        self.term_to(Terminator::Goto(head), later);
+        self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::MonitorRewait), args: vec![me] });
+        self.term_to(Terminator::Goto(head), done);
     }
 }
 
