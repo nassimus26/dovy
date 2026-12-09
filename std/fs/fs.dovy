@@ -9,7 +9,7 @@
 // What went wrong, whatever the operating system calls it.
 pub enum IoErrorKind {
     NotFound, PermissionDenied, AlreadyExists, NotADirectory, IsADirectory,
-    DirectoryNotEmpty, InvalidData, Unsupported, Other, Closed
+    DirectoryNotEmpty, InvalidData, Unsupported, Other, Closed, Misaligned
 }
 
 // A failed file operation: its kind, the path, and the system's error
@@ -27,6 +27,7 @@ pub value IoError(pub kind: IoErrorKind, pub path: String, pub code: Int = 0) : 
             IoErrorKind.Unsupported -> "not supported on this system"
             IoErrorKind.Other -> "error $code"
             IoErrorKind.Closed -> "file already closed"
+            IoErrorKind.Misaligned -> "direct I/O needs offsets and counts in multiples of $DIRECT_ALIGNMENT bytes"
         }
         return "$path: $what"
     }
@@ -56,8 +57,13 @@ const SYNC_DATA: Int = 17
 const SYNC_DIR: Int = 18
 const SIZE: Int = 19
 
-// Added to a read, it gives bytes rather than text.
+// Added to an operation: bytes rather than text, and direct I/O.
 const BINARY: Int = 1000
+const DIRECT: Int = 2000
+const ALLOCATE: Int = 22
+
+// What offsets and counts of direct I/O are multiples of.
+pub const DIRECT_ALIGNMENT: Int = 4096
 
 // How much `File.read` asks the system for at a time.
 const CHUNK: Int = 65536
@@ -103,21 +109,23 @@ fun answer(op: Int, a: String, b: String, path: String): Result<String, IoError>
 // A file from `File.create` is written beside its target and put in place
 // only by `finish()` (9.7): closing it without `finish()` abandons it, so a
 // failed write never leaves a half-written file at the path.
-pub class File(internal var fd: Int, pub path: String, internal staging: String) : Closeable {
+pub class File(internal var fd: Int, pub path: String, internal staging: String, pub direct: Bool = false) : Closeable {
     // Text read past the last line `readLine` gave.
     var pending = ""
     var atEnd = false
     var finished = false
 
     // Open an existing file for reading.
-    pub static fun open(path: String): Result<File, IoError> = File.opened(path, path, "r", "")
+    pub static fun open(path: String, direct: Bool = false): Result<File, IoError> =
+        File.opened(path, path, if direct { "rd" } else { "r" }, "", direct)
 
     // Open a file for writing at its end, creating it if needed.
     pub static fun append(path: String): Result<File, IoError> = File.opened(path, path, "a", "")
 
     // Open a file for reading and writing at positions, creating it if
     // needed and keeping what it holds.
-    pub static fun update(path: String): Result<File, IoError> = File.opened(path, path, "u", "")
+    pub static fun update(path: String, direct: Bool = false): Result<File, IoError> =
+        File.opened(path, path, if direct { "ud" } else { "u" }, "", direct)
 
     // Start a new file that replaces `path` when `finish()` succeeds.
     pub static fun create(path: String): Result<File, IoError> {
@@ -125,9 +133,9 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String)
         return File.opened(staging, path, "x", staging)
     }
 
-    internal static fun opened(at: String, path: String, mode: String, staging: String): Result<File, IoError> {
+    internal static fun opened(at: String, path: String, mode: String, staging: String, direct: Bool = false): Result<File, IoError> {
         let fd = answer(OPEN, at, mode, path)?
-        return Ok(File(fd.toInt() ?? -1, path, staging))
+        return Ok(File(fd.toInt() ?? -1, path, staging, direct))
     }
 
     fun call(op: Int, b: String = "", extra: String = ""): Result<String, IoError> {
@@ -193,28 +201,54 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String)
         return Ok(null)
     }
 
+    // The flags of a transfer of bytes, checking the alignment direct I/O
+    // needs.
+    fun binary(offset: Int, count: Int): Result<Int, IoError> {
+        if not direct {
+            return Ok(BINARY)
+        }
+        if offset % DIRECT_ALIGNMENT != 0 or count % DIRECT_ALIGNMENT != 0 {
+            return Err(IoError(IoErrorKind.Misaligned, path))
+        }
+        return Ok(BINARY + DIRECT)
+    }
+
     // Up to `max` bytes from the cursor on; empty at the end of the file.
+    // On a direct file `max` is a multiple of `DIRECT_ALIGNMENT`.
     pub fun readBytes(max: Int = CHUNK): Result<Bytes, IoError> {
-        let data = call(READ_FD + BINARY, "$max")?
+        let flags = binary(0, max)?
+        let data = call(READ_FD + flags, "$max")?
         return Ok(data.bytes())
     }
 
     // `count` bytes from `offset`, fewer at the end of the file, without
-    // moving the cursor.
+    // moving the cursor. On a direct file both are multiples of
+    // `DIRECT_ALIGNMENT`.
     pub fun readBytesAt(offset: Int, count: Int): Result<Bytes, IoError> {
-        let data = call(READ_AT + BINARY, "$offset $count")?
+        let flags = binary(offset, count)?
+        let data = call(READ_AT + flags, "$offset $count")?
         return Ok(data.bytes())
     }
 
     // Write `bytes` at the cursor.
     pub fun writeBytes(bytes: Bytes): Result<Unit, IoError> {
-        call(WRITE_FD, __string(bytes.toList()))?
+        let flags = binary(0, bytes.count)?
+        call(WRITE_FD + flags, __string(bytes.toList()))?
         return Ok(Unit)
     }
 
     // Write `bytes` at `offset` without moving the cursor.
     pub fun writeBytesAt(offset: Int, bytes: Bytes): Result<Unit, IoError> {
-        call(WRITE_AT, __string(bytes.toList()), "$offset")?
+        let flags = binary(offset, bytes.count)?
+        call(WRITE_AT + flags, __string(bytes.toList()), "$offset")?
+        return Ok(Unit)
+    }
+
+    // Reserve space for the bytes `offset..<offset + length` ahead of
+    // writing them, growing the file to their end, so later writes there
+    // do not fail for lack of space.
+    pub fun allocate(offset: Int, length: Int): Result<Unit, IoError> {
+        call(ALLOCATE, "$length", "$offset")?
         return Ok(Unit)
     }
 

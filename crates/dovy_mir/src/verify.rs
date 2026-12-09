@@ -2677,6 +2677,8 @@ mod tests {
                 || src.contains("import math.")
                 || src.contains("\nimport fs")
                 || src.contains("\nimport collections")
+                || src.contains("\nimport memory")
+                || src.contains("\nimport net")
             {
                 continue;
             }

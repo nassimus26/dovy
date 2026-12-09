@@ -2891,6 +2891,13 @@ pub value Bytes(internal data: List<u8>) : Add {
     // No bytes.
     pub static fun empty(): Bytes = Bytes(List())
 
+    // `count` zero bytes.
+    pub static fun zeros(count: Int): Bytes {
+        var out = List<u8>()
+        out.appendCopies(u8(0), count)
+        return Bytes(out)
+    }
+
     // The bytes written as hexadecimal digits, two a byte, upper or lower
     // case; null if `text` is anything else.
     pub static fun fromHex(text: String): Bytes? {

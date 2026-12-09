@@ -48,9 +48,15 @@ const SIZE: i64 = 19;
 /// not found when unset): what `TimeZone.system()` reads.
 const READ_LINK: i64 = 20;
 const ENV: i64 = 21;
+/// Reserve space: `a` is the descriptor and the offset, `b` the length.
+const ALLOCATE: i64 = 22;
 
-/// Added to an operation, it reads bytes rather than text.
-const BINARY: i64 = 1000;
+/// Flags added to an operation, in thousands: bytes rather than text, and
+/// direct I/O, whose transfers go through a buffer aligned to
+/// [`DIRECT_ALIGN`] (the package checks the offsets and counts).
+const BINARY: i64 = 1;
+const DIRECT: i64 = 2;
+const DIRECT_ALIGN: usize = 4096;
 
 /// `IoErrorKind` in the package, counted from 1.
 const NOT_FOUND: i64 = 1;
@@ -78,6 +84,7 @@ pub(crate) struct Job {
     pub(crate) status: i64,
     /// Bytes, not text: no UTF-8 sequence is completed or checked.
     pub(crate) binary: bool,
+    direct: bool,
 }
 
 impl Job {
@@ -93,6 +100,7 @@ impl Job {
             cap: 0,
             status: 0,
             binary: true,
+            direct: false,
         }
     }
 
@@ -209,7 +217,7 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
     // SAFETY: guaranteed by the caller.
     let (a, b) = unsafe { ((*a).bytes(), (*b).bytes()) };
     // `BINARY` added to an operation reads bytes, not text.
-    let (op, binary) = (op % BINARY, op >= BINARY);
+    let (op, flags) = (op % 1000, op / 1000);
     let mut job = Job {
         op,
         a: c_copy(a),
@@ -219,7 +227,8 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
         len: 0,
         cap: 0,
         status: 0,
-        binary: binary || crate::net::binary(op),
+        binary: flags & BINARY != 0 || crate::net::binary(op),
+        direct: flags & DIRECT != 0,
     };
     if a.contains(&0) || (matches!(op, RENAME) && b.contains(&0)) {
         job.status = INVALID_DATA * 10000;
@@ -284,6 +293,9 @@ mod imp {
         fn pread(fd: c_int, buf: *mut c_void, count: usize, offset: i64) -> isize;
         fn pwrite(fd: c_int, buf: *const c_void, count: usize, offset: i64) -> isize;
         fn fsync(fd: c_int) -> c_int;
+        fn ftruncate(fd: c_int, length: i64) -> c_int;
+        #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+        fn posix_fallocate(fd: c_int, offset: i64, length: i64) -> c_int;
         #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "android"))]
         fn fdatasync(fd: c_int) -> c_int;
         #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -313,6 +325,10 @@ mod imp {
         pub const EXCL: i32 = 0o200;
         pub const CLOEXEC: i32 = 0o2000000;
         pub const ENOTEMPTY: i32 = 39;
+        #[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
+        pub const DIRECT: i32 = 0o200000;
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "arm")))]
+        pub const DIRECT: i32 = 0o40000;
         /// Where a `dirent`'s name starts.
         pub const NAME: usize = 19;
     }
@@ -327,12 +343,87 @@ mod imp {
         #[cfg(not(target_os = "freebsd"))]
         pub const CLOEXEC: i32 = 0x1000000;
         pub const ENOTEMPTY: i32 = 66;
+        /// `O_DIRECT` on FreeBSD; macOS uses `F_NOCACHE` after opening.
+        #[cfg(target_os = "freebsd")]
+        pub const DIRECT: i32 = 0x10000;
+        #[cfg(not(target_os = "freebsd"))]
+        pub const DIRECT: i32 = 0;
         #[cfg(target_os = "freebsd")]
         pub const NAME: usize = 24;
         #[cfg(not(target_os = "freebsd"))]
         pub const NAME: usize = 21;
     }
     const EINTR: i32 = 4;
+
+    /// A buffer of `n` bytes aligned for direct I/O: the block to free and
+    /// the aligned start.
+    fn aligned(n: usize) -> (*mut u8, *mut u8) {
+        let raw = sys::alloc(n + DIRECT_ALIGN);
+        (raw, ((raw as usize + DIRECT_ALIGN - 1) & !(DIRECT_ALIGN - 1)) as *mut u8)
+    }
+
+    /// Reserve the bytes `offset..offset + length` of the file, growing it
+    /// to their end; false with `errno` set if the system cannot.
+    unsafe fn allocate(fd: c_int, offset: i64, length: i64) -> bool {
+        if offset < 0 || length <= 0 {
+            return length == 0 && offset >= 0;
+        }
+        // SAFETY: `fd` is open.
+        unsafe {
+            #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+            {
+                let e = posix_fallocate(fd, offset, length);
+                if e != 0 {
+                    *errno_location() = e;
+                    return false;
+                }
+                true
+            }
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            {
+                // `F_PREALLOCATE` reserves past the end without growing the
+                // file; `ftruncate` then grows it.
+                let end = offset + length;
+                let size = lseek(fd, 0, 2);
+                if size < 0 {
+                    return false;
+                }
+                if end > size {
+                    // fstore_t: flags, position mode, offset, length, bytes
+                    // allocated. F_ALLOCATEALL, F_PEOFPOSMODE.
+                    #[repr(C)]
+                    struct FStore {
+                        flags: u32,
+                        posmode: i32,
+                        offset: i64,
+                        length: i64,
+                        allocated: i64,
+                    }
+                    let mut store = FStore { flags: 4 | 2, posmode: 3, offset: 0, length: end - size, allocated: 0 };
+                    if fcntl(fd, 42, &raw mut store) != 0 {
+                        // Not contiguous, then.
+                        store.flags = 4;
+                        if fcntl(fd, 42, &raw mut store) != 0 {
+                            return false;
+                        }
+                    }
+                    return ftruncate(fd, end) == 0;
+                }
+                true
+            }
+            #[cfg(not(any(
+                target_os = "linux",
+                target_os = "android",
+                target_os = "freebsd",
+                target_os = "macos",
+                target_os = "ios"
+            )))]
+            {
+                let size = lseek(fd, 0, 2);
+                size >= 0 && (offset + length <= size || ftruncate(fd, offset + length) == 0)
+            }
+        }
+    }
 
     /// Wait until the file's data, and its metadata unless `data_only`, are
     /// on stable storage. macOS's `fsync` stops at the drive's cache, so
@@ -518,10 +609,18 @@ mod imp {
                         b'x' => 1 | flags::CREAT | flags::EXCL,
                         _ => 2 | flags::CREAT,
                     };
+                    // A second letter `d`: direct I/O around the page cache.
+                    let direct = job.b.add(1).read() == b'd';
+                    let mode = if direct { mode | flags::DIRECT } else { mode };
                     let fd = open(a, mode | flags::CLOEXEC, 0o666 as core::ffi::c_uint);
                     if fd < 0 {
                         job.status = failed();
                         return;
+                    }
+                    #[cfg(any(target_os = "macos", target_os = "ios"))]
+                    if direct {
+                        // F_NOCACHE.
+                        fcntl(fd, 48, 1);
                     }
                     job.push_int(i64::from(fd));
                 }
@@ -580,6 +679,27 @@ mod imp {
                     let [p, q] = numbers::<2>(job.b);
                     let (mut offset, max) = if job.op == READ_FD { (-1, p) } else { (p, q) };
                     let mut want = max.clamp(0, 16 << 20) as usize;
+                    if job.direct {
+                        let (raw, buf) = aligned(want);
+                        let n = loop {
+                            let n = if offset < 0 {
+                                read(fd, buf.cast(), want)
+                            } else {
+                                pread(fd, buf.cast(), want, offset)
+                            };
+                            if n < 0 && errno() == EINTR {
+                                continue;
+                            }
+                            break n;
+                        };
+                        if n < 0 {
+                            job.status = failed();
+                        } else {
+                            job.push(core::slice::from_raw_parts(buf, n as usize));
+                        }
+                        sys::dealloc(raw);
+                        return;
+                    }
                     job.reserve(want + 3);
                     let mut got = 0;
                     while got < want {
@@ -611,9 +731,17 @@ mod imp {
                     job.len = got;
                 }
                 WRITE_FD | WRITE_AT => {
+                    // Direct I/O writes from an aligned copy.
+                    let (raw, from) = if job.direct {
+                        let (raw, buf) = aligned(job.b_len);
+                        core::ptr::copy_nonoverlapping(job.b, buf, job.b_len);
+                        (raw, buf)
+                    } else {
+                        (core::ptr::null_mut(), job.b)
+                    };
                     let mut at = 0;
                     while at < job.b_len {
-                        let p = job.b.add(at).cast();
+                        let p = from.add(at).cast();
                         let n = if job.op == WRITE_FD {
                             write(fd, p, job.b_len - at)
                         } else {
@@ -624,9 +752,18 @@ mod imp {
                                 continue;
                             }
                             job.status = failed();
-                            return;
+                            break;
                         }
                         at += n as usize;
+                    }
+                    if !raw.is_null() {
+                        sys::dealloc(raw);
+                    }
+                }
+                ALLOCATE => {
+                    let [length] = numbers::<1>(job.b);
+                    if !allocate(fd, x, length) {
+                        job.status = failed();
                     }
                 }
                 SYNC | SYNC_DATA => {

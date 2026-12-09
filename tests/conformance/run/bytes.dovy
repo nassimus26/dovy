@@ -54,5 +54,27 @@ fun main(): Result<Unit, IoError> {
     f.close()
     print(fs.readBytes(path)?)
     fs.remove(path)?
+
+    // Space reserved ahead, and direct I/O in aligned blocks.
+    let big = "/tmp/dovy-direct-${__wallNanos()}.bin"
+    let g = File.update(big)?
+    g.allocate(0, 3 * fs.DIRECT_ALIGNMENT)?
+    print(g.size()?)
+    g.close()
+    let d = File.update(big, direct = true)?
+    var block = ByteBuffer()
+    for i in 0..<fs.DIRECT_ALIGNMENT {
+        block.add(u8(i % 251))
+    }
+    d.writeBytesAt(fs.DIRECT_ALIGNMENT, block.toBytes())?
+    let back = d.readBytesAt(fs.DIRECT_ALIGNMENT, fs.DIRECT_ALIGNMENT)?
+    print("${back.count} ${back == block.toBytes()} ${back[300]}")
+    match d.readBytesAt(10, fs.DIRECT_ALIGNMENT) {
+        Ok(_) -> print("unexpected")
+        Err(e) -> print(e.kind)
+    }
+    d.close()
+    print(fs.size(big)?)
+    fs.remove(big)?
     return Ok(Unit)
 }

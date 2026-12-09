@@ -1862,8 +1862,9 @@ mod tests {
 /// does it: its status (`kind * 10000 + errno`) and its text result.
 fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
     use std::io::{ErrorKind as K, Write};
-    // `BINARY` added to an operation reads bytes, not text.
-    let (op, binary) = (op % 1000, op >= 1000);
+    // Flags added to an operation, in thousands: 1 reads bytes, not text;
+    // 2 is direct I/O, which the interpreter does through the page cache.
+    let (op, binary) = (op % 1000, (op / 1000) & 1 != 0);
     let fail = |e: std::io::Error| {
         let kind = match e.kind() {
             K::NotFound => 1,
@@ -1931,7 +1932,7 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
             }
         }
         18 => done(std::fs::File::open(a).and_then(|f| f.sync_all())),
-        11..=19 => {
+        11..=19 | 22 => {
             use std::io::{Read, Seek, SeekFrom};
             let mut nums = a.split(' ').map(|n| n.parse::<i64>().unwrap_or(-1));
             let (fd, x) = (nums.next().unwrap_or(-1), nums.next().unwrap_or(-1));
@@ -2020,6 +2021,12 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
                     16 => f.sync_all().map(|()| Vec::new()),
                     17 => f.sync_data().map(|()| Vec::new()),
                     19 => f.metadata().map(|m| m.len().to_string().into_bytes()),
+                    22 => {
+                        let end = (x + b_nums[0]).max(0) as u64;
+                        f.metadata()
+                            .and_then(|m| if m.len() < end { f.set_len(end) } else { Ok(()) })
+                            .map(|()| Vec::new())
+                    }
                     _ => return (8 * 10000, Vec::new()),
                 };
                 match r {
