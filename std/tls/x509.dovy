@@ -1,0 +1,423 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// X.509 certificates (chapter 17.8): DER read in Dovy, signatures checked
+// by the `crypto` package, chains built to a trusted root, and host names
+// matched against a certificate's subject alternative names.
+
+import crypto.{SignatureAlgorithm}
+import crypto
+import fs
+
+// A DER element: its tag, and where its contents are in the input.
+internal value Element(tag: Int, start: Int, end: Int, headerStart: Int)
+
+// Reads DER elements one after another from `data[at..<limit]`.
+internal class Der(data: Bytes, internal var at: Int, limit: Int) {
+    internal get done: Bool = at >= limit
+
+    // The next element, without its contents read.
+    internal fun next(): Element? {
+        if at + 2 > limit {
+            return null
+        }
+        let headerStart = at
+        let tag = Int(data[at])
+        var n = Int(data[at + 1])
+        var p = at + 2
+        if n >= 128 {
+            let count = n - 128
+            if count == 0 or count > 4 or p + count > limit {
+                return null
+            }
+            n = 0
+            for i in 0..<count {
+                n = n * 256 + Int(data[p + i])
+            }
+            p += count
+        }
+        if p + n > limit {
+            return null
+        }
+        at = p + n
+        return Element(tag, p, p + n, headerStart)
+    }
+
+    // The next element if it has `tag`, else null and nothing read.
+    internal fun expect(tag: Int): Element? {
+        let saved = at
+        let e = next()
+        if e == null or e.tag != tag {
+            at = saved
+            return null
+        }
+        return e
+    }
+
+    // A reader over an element's contents.
+    internal fun inside(e: Element): Der = Der(data, e.start, e.end)
+}
+
+internal fun bytesOf(data: Bytes, e: Element): Bytes = data.slice(e.start, e.end)
+
+internal fun wholeOf(data: Bytes, e: Element): Bytes = data.slice(e.headerStart, e.end)
+
+// An object identifier in dotted form.
+internal fun oidText(b: Bytes): String {
+    if b.isEmpty {
+        return ""
+    }
+    var parts: List<String> = []
+    let first = Int(b[0])
+    parts.add("${if first >= 80 { 2 } else { first / 40 }}")
+    parts.add("${if first >= 80 { first - 80 } else { first % 40 }}")
+    var v = 0
+    for i in 1..<b.count {
+        let c = Int(b[i])
+        v = v * 128 + (c & 127)
+        if c < 128 {
+            parts.add("$v")
+            v = 0
+        }
+    }
+    return parts.join(".")
+}
+
+// A parsed certificate. `subject` and `issuer` are the DER of the names,
+// compared byte for byte.
+pub value Certificate(
+    pub der: Bytes,
+    internal tbs: Bytes,
+    internal signatureOid: String,
+    internal signature: Bytes,
+    pub subject: Bytes,
+    pub issuer: Bytes,
+    pub notBefore: Int,
+    pub notAfter: Int,
+    pub publicKeyInfo: Bytes,
+    pub dnsNames: List<String>,
+    pub ipAddresses: List<Bytes>,
+    pub isCa: Bool,
+    pub commonName: String
+) {
+    // Read a certificate from its DER encoding.
+    pub static fun parse(der: Bytes): Result<Certificate, String> {
+        let top = Der(der, 0, der.count)
+        let cert = top.expect(0x30) ?? return Err("not a certificate")
+        let c = top.inside(cert)
+        let tbsE = c.expect(0x30) ?? return Err("no to-be-signed part")
+        let algE = c.expect(0x30) ?? return Err("no signature algorithm")
+        let sigE = c.expect(0x03) ?? return Err("no signature")
+        let alg = c.inside(algE)
+        let oidE = alg.expect(0x06) ?? return Err("no signature algorithm")
+        let sigBits = bytesOf(der, sigE)
+        if sigBits.isEmpty {
+            return Err("an empty signature")
+        }
+        let t = c.inside(tbsE)
+        // [0] version, then the serial number and the inner algorithm.
+        t.expect(0xA0)
+        t.expect(0x02) ?? return Err("no serial number")
+        t.expect(0x30) ?? return Err("no inner algorithm")
+        let issuerE = t.expect(0x30) ?? return Err("no issuer")
+        let validityE = t.expect(0x30) ?? return Err("no validity")
+        let subjectE = t.expect(0x30) ?? return Err("no subject")
+        let spkiE = t.expect(0x30) ?? return Err("no public key")
+        let v = t.inside(validityE)
+        let nb = v.next() ?? return Err("no start of validity")
+        let na = v.next() ?? return Err("no end of validity")
+        let notBefore = derTime(der, nb) ?? return Err("a malformed time")
+        let notAfter = derTime(der, na) ?? return Err("a malformed time")
+        var dns: List<String> = []
+        var ips: List<Bytes> = []
+        var ca = false
+        // Optional [1] and [2] unique identifiers, then [3] extensions.
+        t.expect(0x81)
+        t.expect(0x82)
+        let extsE = t.expect(0xA3)
+        if extsE != null {
+            let outer = t.inside(extsE)
+            let listE = outer.expect(0x30) ?? return Err("malformed extensions")
+            let list = outer.inside(listE)
+            while not list.done {
+                let extE = list.expect(0x30) ?? return Err("a malformed extension")
+                let ext = list.inside(extE)
+                let idE = ext.expect(0x06) ?? return Err("an extension without an identifier")
+                ext.expect(0x01)
+                let valueE = ext.expect(0x04) ?? return Err("an extension without a value")
+                let id = oidText(bytesOf(der, idE))
+                let inner = ext.inside(valueE)
+                if id == "2.5.29.17" {
+                    let namesE = inner.expect(0x30) ?? return Err("malformed alternative names")
+                    let names = inner.inside(namesE)
+                    while not names.done {
+                        let n = names.next() ?? return Err("a malformed alternative name")
+                        if n.tag == 0x82 {
+                            dns.add(bytesOf(der, n).decodeUtf8() ?? "")
+                        } else if n.tag == 0x87 {
+                            ips.add(bytesOf(der, n))
+                        }
+                    }
+                } else if id == "2.5.29.19" {
+                    let bcE = inner.expect(0x30)
+                    if bcE != null {
+                        let bc = inner.inside(bcE)
+                        let flag = bc.expect(0x01)
+                        if flag != null and flag.end > flag.start {
+                            ca = der[flag.start] != u8(0)
+                        }
+                    }
+                }
+            }
+        }
+        return Ok(Certificate(
+            der, wholeOf(der, tbsE), oidText(bytesOf(der, oidE)), sigBits.drop(1),
+            wholeOf(der, subjectE), wholeOf(der, issuerE), notBefore, notAfter,
+            wholeOf(der, spkiE), dns, ips, ca, nameOf(der, subjectE)
+        ))
+    }
+
+    // Whether `issuer`'s key signed this certificate.
+    pub fun signedBy(issuer: Certificate): Bool {
+        let alg = signatureAlgorithmOf(signatureOid) ?? return false
+        return crypto.verify(alg, issuer.publicKeyInfo, tbs, signature)
+    }
+
+    // Whether the certificate names `host`: a DNS name, with `*` for the
+    // whole leftmost label, or an IP address.
+    pub fun matches(host: String): Bool {
+        let wanted = host.lower()
+        let ip = ipBytes(wanted)
+        if ip != null {
+            return ipAddresses.contains(ip)
+        }
+        let names = if dnsNames.isEmpty { [commonName] } else { dnsNames }
+        for n in names {
+            let name = n.lower()
+            if name == wanted {
+                return true
+            }
+            if name.startsWith("*.") {
+                let dot = wanted.__find(".", 0)
+                if dot > 0 and wanted.__slice(dot, wanted.byteCount) == name.__slice(1, name.byteCount) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+}
+
+internal fun signatureAlgorithmOf(oid: String): SignatureAlgorithm? = match oid {
+    "1.2.840.113549.1.1.11" -> SignatureAlgorithm.RsaPkcs1Sha256
+    "1.2.840.113549.1.1.12" -> SignatureAlgorithm.RsaPkcs1Sha384
+    "1.2.840.113549.1.1.13" -> SignatureAlgorithm.RsaPkcs1Sha512
+    "1.2.840.10045.4.3.2" -> SignatureAlgorithm.EcdsaSha256
+    "1.2.840.10045.4.3.3" -> SignatureAlgorithm.EcdsaSha384
+    "1.2.840.10045.4.3.4" -> SignatureAlgorithm.EcdsaSha512
+    "1.3.101.112" -> SignatureAlgorithm.Ed25519
+    _ -> null
+}
+
+// The common name in a subject, or "".
+internal fun nameOf(der: Bytes, subjectE: Element): String {
+    let name = Der(der, subjectE.start, subjectE.end)
+    while not name.done {
+        let setE = name.next() ?? return ""
+        let set = name.inside(setE)
+        while not set.done {
+            let atvE = set.expect(0x30) ?? return ""
+            let atv = set.inside(atvE)
+            let idE = atv.expect(0x06) ?? return ""
+            let v = atv.next() ?? return ""
+            if oidText(bytesOf(der, idE)) == "2.5.4.3" {
+                return bytesOf(der, v).decodeUtf8() ?? ""
+            }
+        }
+    }
+    return ""
+}
+
+// The four bytes of a dotted IPv4 address, or null.
+internal fun ipBytes(text: String): Bytes? {
+    let parts = text.split(".")
+    if parts.count != 4 {
+        return null
+    }
+    var out = List<u8>()
+    for p in parts {
+        let n = p.toInt() ?? return null
+        if n < 0 or n > 255 {
+            return null
+        }
+        out.add(u8(n))
+    }
+    return Bytes(out)
+}
+
+// Seconds since 1970 of a UTCTime or GeneralizedTime.
+internal fun derTime(der: Bytes, e: Element): Int? {
+    let text = bytesOf(der, e).decodeUtf8() ?? return null
+    var s = text
+    if e.tag == 0x17 {
+        let yy = s.take(2).toInt() ?? return null
+        s = "${if yy >= 50 { 19 } else { 20 }}$s"
+    } else if e.tag != 0x18 {
+        return null
+    }
+    if s.byteCount < 15 {
+        return null
+    }
+    let y = s.__slice(0, 4).toInt() ?? return null
+    let mo = s.__slice(4, 6).toInt() ?? return null
+    let d = s.__slice(6, 8).toInt() ?? return null
+    let h = s.__slice(8, 10).toInt() ?? return null
+    let mi = s.__slice(10, 12).toInt() ?? return null
+    let sec = s.__slice(12, 14).toInt() ?? return null
+    return daysFromCivil(y, mo, d) * 86400 + h * 3600 + mi * 60 + sec
+}
+
+// Days from 1970-01-01 to a date of the proleptic Gregorian calendar.
+internal fun daysFromCivil(year: Int, month: Int, day: Int): Int {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = (if y >= 0 { y } else { y - 399 }) / 400
+    let yoe = y - era * 400
+    let mp = (month + 9) % 12
+    let doy = (153 * mp + 2) / 5 + day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    return era * 146097 + doe - 719468
+}
+
+// The certificates trusted as roots.
+pub value TrustStore(pub roots: List<Certificate>) {
+    // The operating system's roots, read from its bundle of PEM
+    // certificates; empty when none is found.
+    pub static fun system(): TrustStore {
+        for path in ["/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt"] {
+            match fs.readText(path) {
+                Ok(text) -> {
+                    return TrustStore.fromPem(text)
+                }
+                Err(_) -> {}
+            }
+        }
+        return TrustStore([])
+    }
+
+    // The certificates in PEM text; ones that do not parse are left out.
+    pub static fun fromPem(text: String): TrustStore {
+        var out: List<Certificate> = []
+        for der in pemBlocks(text, "CERTIFICATE") {
+            match Certificate.parse(der) {
+                Ok(c) -> out.add(c)
+                Err(_) -> {}
+            }
+        }
+        return TrustStore(out)
+    }
+
+    // A store of these DER certificates.
+    pub static fun of(ders: List<Bytes>): Result<TrustStore, String> {
+        var out: List<Certificate> = []
+        for der in ders {
+            out.add(Certificate.parse(der)?)
+        }
+        return Ok(TrustStore(out))
+    }
+
+    // Check that `chain`, leaf first, leads to one of the roots, that each
+    // certificate is valid at `now` (seconds since 1970) and that the leaf
+    // names `host`. The reason it does not, or null.
+    pub fun verify(chain: List<Certificate>, host: String, now: Int): String? {
+        if chain.isEmpty {
+            return "the server sent no certificate"
+        }
+        let leaf = chain[0]
+        if not leaf.matches(host) {
+            return "the certificate is not for `$host`"
+        }
+        for i in 0..<chain.count {
+            let c = chain[i]
+            if now < c.notBefore or now > c.notAfter {
+                return "a certificate of the chain is expired or not yet valid"
+            }
+            for r in roots {
+                if r.der == c.der or (r.subject == c.issuer and c.signedBy(r)) {
+                    if now < r.notBefore or now > r.notAfter {
+                        return "the root certificate is expired"
+                    }
+                    return null
+                }
+            }
+            if i + 1 < chain.count {
+                let next = chain[i + 1]
+                if next.subject != c.issuer or not next.isCa or not c.signedBy(next) {
+                    return "the chain is broken after its certificate ${i + 1}"
+                }
+            }
+        }
+        return "the certificate is not signed by a trusted root"
+    }
+}
+
+// The DER blocks of PEM text with the label given.
+pub fun pemBlocks(text: String, label: String): List<Bytes> {
+    let begin = "-----BEGIN $label-----"
+    let end = "-----END $label-----"
+    var out: List<Bytes> = []
+    var from = 0
+    while true {
+        let b = text.__find(begin, from)
+        if b < 0 {
+            break
+        }
+        let start = b + begin.byteCount
+        let e = text.__find(end, start)
+        if e < 0 {
+            break
+        }
+        let decoded = base64Decode(text.__slice(start, e))
+        if decoded != null {
+            out.add(decoded)
+        }
+        from = e + end.byteCount
+    }
+    return out
+}
+
+// Standard base64, ignoring white space; null if malformed.
+pub fun base64Decode(text: String): Bytes? {
+    var out = List<u8>()
+    var acc = 0
+    var bits = 0
+    var i = 0
+    while i < text.byteCount {
+        let c = text.__byte(i)
+        i += 1
+        let v = if c >= 0x41 and c <= 0x5A {
+            c - 0x41
+        } else if c >= 0x61 and c <= 0x7A {
+            c - 0x61 + 26
+        } else if c >= 0x30 and c <= 0x39 {
+            c - 0x30 + 52
+        } else if c == 0x2B {
+            62
+        } else if c == 0x2F {
+            63
+        } else if c == 0x3D or c == 0x20 or c == 0x0A or c == 0x0D or c == 0x09 {
+            -1
+        } else {
+            return null
+        }
+        if v < 0 {
+            continue
+        }
+        acc = (acc << 6) | v
+        bits += 6
+        if bits >= 8 {
+            bits -= 8
+            out.add(u8((acc >> bits) & 255))
+        }
+    }
+    return Bytes(out)
+}

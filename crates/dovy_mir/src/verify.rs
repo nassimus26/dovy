@@ -2682,6 +2682,7 @@ mod tests {
                 || src.contains("\nimport net")
                 || src.contains("\nimport http")
                 || src.contains("\nimport crypto")
+                || src.contains("\nimport tls")
             {
                 continue;
             }

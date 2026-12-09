@@ -12,6 +12,9 @@ fun main(): Result<Unit, IoError> {
     let b = "añ".bytes()
     print(b)
     print(b.count)
+    // The empty string's bytes, into a list that has no storage yet.
+    let none = "".bytes()
+    print("${none.count} ${none.isEmpty} ${none == Bytes.empty()}")
     for x in b {
         print(x)
     }
