@@ -74,6 +74,21 @@ if [ -n "${DOVY_DEPLOY_PASSWORD:-}" ]; then
     export DISPLAY="${DISPLAY:-:0}"
 fi
 
+# On macOS the password can also live in the login Keychain, stored once
+# with (it is typed at the prompt, never on the command line):
+#
+#     security add-generic-password -s dovy-deploy -a "$DOVY_DEPLOY_USER" -w
+#
+# so that deploys need no prompt.
+if [ -z "${DOVY_DEPLOY_PASSWORD:-}" ] && command -v security >/dev/null 2>&1; then
+    DOVY_DEPLOY_PASSWORD="$(security find-generic-password -s dovy-deploy \
+        -a "$DOVY_DEPLOY_USER" -w 2>/dev/null || true)"
+fi
+if [ -z "${DOVY_DEPLOY_PASSWORD:-}" ] && [ ! -t 0 ]; then
+    echo "error: no password in DOVY_DEPLOY_PASSWORD or the Keychain, and no terminal to ask on" >&2
+    exit 1
+fi
+
 if command -v lftp >/dev/null 2>&1; then
     auth=(-u "$DOVY_DEPLOY_USER")
     if [ -n "${DOVY_DEPLOY_PASSWORD:-}" ]; then
