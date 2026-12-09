@@ -710,6 +710,10 @@ impl<'a> BodyCk<'a> {
             for d in &mut ck.cx.diags[diags_before..] {
                 d.range = at;
             }
+            // Errors of the expansions it asked for, such as an
+            // annotation's wrap block (13.6), keep their places.
+            let held = std::mem::take(&mut ck.cx.held_diags);
+            ck.cx.diags.extend(held);
         }
         ck.body
     }
@@ -2094,6 +2098,14 @@ impl<'a> BodyCk<'a> {
     }
 
     fn local_decl(&mut self, node: &SyntaxNode) -> Option<Stmt> {
+        if let Some(t) = token(node, LAZY_KW) {
+            self.error_help(
+                t.text_range(),
+                "a `lazy let` is written at the top of a file, or at the start of an annotation's wrap block",
+                "compute it with `let`, or give a lambda: `let f = { -> compute() }`",
+            );
+            return None;
+        }
         let mutable = token(node, VAR_KW).is_some();
         let pat = node.children().next()?;
         let name = match pat.kind() {

@@ -2135,8 +2135,51 @@ fun __cMark(): Int = intrinsic()
 fun __cRelease(mark: Int): Unit = intrinsic()
 fun __hex(n: Int): String = intrinsic()
 
-// Leave the field out of the generated `show()`.
-pub annotation Hidden on Field
+// Leave the field out of the generated `show()`, and the parameter out of
+// what a wrapping annotation records (`call.argument`).
+pub annotation Hidden on Field, Parameter
+
+// What a wrapping annotation (chapter 13.6) knows of the function it
+// wraps, when the program runs: `target.name` inside `target.wrap { }`.
+pub value WrapTarget(pub name: String, pub qualifiedName: String, pub params: List<String>)
+
+// The call a wrapping annotation receives: its arguments as one value (a
+// tuple for several, `Unit` for none), and `proceed()` to call the function
+// it wraps, as many times as it needs.
+pub class WrappedCall<A, R>(
+    pub args: A,
+    names: List<String> = [],
+    shown: (() -> List<String?>)? = null,
+    body: () -> R,
+) {
+    pub fun proceed(): R = body()
+
+    // An argument by its parameter's name, shown; null for a `@Hidden`
+    // parameter, a name the function does not have, or arguments the
+    // annotation does not show.
+    pub fun argument(name: String): String? {
+        let s = shown
+        if s == null {
+            return null
+        }
+        let f: () -> List<String?> = s
+        let values = f()
+        var i = 0
+        while i < names.count {
+            if names[i] == name {
+                return values[i]
+            }
+            i = i + 1
+        }
+        null
+    }
+}
+
+// The entries a registering annotation added, in source order (chapter
+// 13.6): `comptime let jobs = Registry<Job>()`, read with `jobs.all()`.
+pub value Registry<E>(entries: List<E> = []) {
+    pub fun all(): List<E> = entries
+}
 
 // The only fields used by derived `Eq` and `Hash`.
 pub annotation Key on Field

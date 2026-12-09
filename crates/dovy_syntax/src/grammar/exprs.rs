@@ -92,6 +92,21 @@ pub(crate) fn stmt(p: &mut Parser<'_>) {
     }
     match p.current() {
         LET_KW | VAR_KW => local_decl(p),
+        // `lazy let` at the start of a wrap block (chapter 13.6): made once
+        // for each function the annotation wraps.
+        IDENT if p.at_contextual(LAZY_KW) && p.nth_at(1, LET_KW) => {
+            let m = p.start();
+            p.bump_remap(LAZY_KW);
+            p.bump(LET_KW);
+            pattern(p);
+            if p.eat(COLON) {
+                type_(p);
+            }
+            if p.eat(EQ) {
+                expr(p);
+            }
+            m.complete(p, LOCAL_DECL);
+        }
         FOR_KW => for_stmt(p, None),
         WHILE_KW => while_stmt(p, None),
         ASSERT_KW => {

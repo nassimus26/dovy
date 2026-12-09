@@ -192,6 +192,9 @@ pub(crate) struct Cx {
     /// While a body the compiler wrote is checked: it sees the prelude's
     /// private helpers, such as `__programArgs`.
     pub in_generated_body: bool,
+    /// Errors of expansions a generated body asked for: they keep their
+    /// own positions, rather than taking the generated body's.
+    pub held_diags: Vec<crate::Diagnostic>,
     /// The variables of the `comptime for` loops being unrolled that a
     /// type can name (chapter 13.5): each with the type it stands for, and
     /// whether it is a field (named as `f.type`) or a type (named as `a`).
@@ -226,6 +229,10 @@ pub(crate) struct Cx {
     pub primitive_impls: Vec<(Ty, crate::TraitRef, FuncId, Vec<ParamId>)>,
     /// Their blocks, read once the traits' members are known.
     pub builtin_extends: Vec<(usize, SyntaxNode, Ty, Vec<ParamId>)>,
+    /// Annotations whose `apply` wraps a function or registers it (13.6).
+    pub applies: Vec<crate::wrap::Apply>,
+    /// `comptime let` registries (13.6).
+    pub registries: Vec<crate::wrap::RegistryDecl>,
 }
 
 /// An extension function or property, and where it can be seen from.
@@ -1301,6 +1308,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         tests: layout.tests.cloned(),
         in_test_body: false,
         in_generated_body: false,
+        held_diags: Vec::new(),
         meta_types: Vec::new(),
         wires: Vec::new(),
         test_items: HashMap::new(),
@@ -1313,6 +1321,8 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         primitive_impls: Vec::new(),
         builtin_extends: Vec::new(),
         inherited,
+        applies: Vec::new(),
+        registries: Vec::new(),
     };
     for (file, range, message) in generated_errors {
         cx.error(file, range, message, None);
@@ -1480,6 +1490,9 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                     let id = property_signature(&mut cx, file, &decl, &owner, kind, None, false);
                     annotations::note(&mut cx, file, &decl, Annotated::Func(id), Target::Property);
                     add_extension(&mut cx, file, &decl, name, range, id);
+                }
+                LET_DECL if modifiers(&decl).iter().any(|t| t.text() == "comptime") => {
+                    crate::wrap::comptime_let(&mut cx, file, &decl)
                 }
                 LET_DECL if token(&decl, LET_KW).is_some() && !modifiers(&decl).iter().any(|t| t.kind() == LAZY_KW) => {
                     let n = decl.descendants().find(|n| n.kind() == NAME);
@@ -1676,6 +1689,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     crate::web::controllers(&mut cx);
     crate::tx::transactional(&mut cx);
     crate::inject::wire(&mut cx, files);
+    crate::wrap::generate(&mut cx);
     crate::reflect::detect(&mut cx);
     cx
 }
@@ -2070,7 +2084,7 @@ fn test_decl(cx: &mut Cx, file: usize, decl: &SyntaxNode, k: usize) {
 
 /// `lazy let name = init` (chapter 3.1): `name` is a getter that every
 /// use calls, and `name.init` the initializer it runs once.
-fn lazy_let(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
+pub(crate) fn lazy_let(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
     let pat = decl.children().find(|n| n.kind() == BIND_PAT);
     let Some((name, range)) = pat.as_ref().and_then(name_of) else {
         let range = decl

@@ -87,7 +87,7 @@ pub fun withTimeout<T>(limit: Duration, body: () -> Result<T>): Result<T> {
 // The state of a circuit breaker.
 pub enum CircuitState { Closed, Open, HalfOpen }
 
-// The counts behind a `CircuitBreaker`, under its lock.
+// The counts behind a `Breaker`, under its lock.
 shared class BreakerState(threshold: Int, resetNanos: Int) {
     var state = CircuitState.Closed
     var consecutive = 0
@@ -174,7 +174,7 @@ class BreakerCall(state: BreakerState) : Closeable {
 // return `Err(CircuitOpen)` without running until `reset` has passed.
 // Then it is half-open: one trial call runs, and its success closes the
 // breaker while its error opens it again for another `reset`.
-pub shared class CircuitBreaker(pub failures: Int = 5, pub reset: Duration = 30s) {
+pub shared class Breaker(pub failures: Int = 5, pub reset: Duration = 30s) {
     let counts = BreakerState(failures, reset.nanos)
 
     // Runs `body` unless the breaker is open.
@@ -338,4 +338,40 @@ pub shared class Bulkhead(pub maxConcurrent: Int, pub maxWaiting: Int = 0) {
 
     // The calls waiting for a place.
     pub get waiting: Int = places.queued()
+}
+
+// The annotation forms (chapter 24.7). Each wraps a function returning a
+// `Result`; `@Retry @Timeout @CircuitBreaker` written in that order retry
+// outermost, each attempt under the time limit, through the breaker.
+
+// Retries the function while its error reports `isTransient`, as `retry`.
+pub annotation Retry(times: Int = 3, delay: Duration = 200ms, backoff: f64 = 2.0, maxDelay: Duration = 30s) on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        retry(times = times, delay = delay, backoff = backoff, maxDelay = maxDelay) { call.proceed() }
+    }
+}
+
+// Cancels the call after `limit` and returns `Err(TimedOut)`, as
+// `withTimeout`.
+pub annotation Timeout(limit: Duration) on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        withTimeout(limit) { call.proceed() }
+    }
+}
+
+// A circuit `Breaker` of the function's own in front of each call.
+pub annotation CircuitBreaker(failures: Int = 5, reset: Duration = 30s) on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        lazy let breaker: Breaker = Breaker(failures, reset)
+        breaker.call { call.proceed() }
+    }
+}
+
+// A `RateLimiter` of the function's own: at most `permits` calls per
+// `per`, waiting for a permit when `wait`, else `Err(RateLimited)`.
+pub annotation RateLimit(permits: Int, per: Duration = 1s, wait: Bool = false) on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        lazy let limiter: RateLimiter = RateLimiter(permits, per, wait)
+        limiter.call { call.proceed() }
+    }
 }

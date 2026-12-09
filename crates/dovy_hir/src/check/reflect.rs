@@ -841,7 +841,11 @@ impl BodyCk<'_> {
                 kept.push(d);
             }
         }
-        self.cx.diags.extend(kept);
+        if self.cx.in_generated_body {
+            self.cx.held_diags.extend(kept);
+        } else {
+            self.cx.diags.extend(kept);
+        }
         Some(self.report_failed(id, &fname, targs, range))
     }
 

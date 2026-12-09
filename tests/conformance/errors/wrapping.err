@@ -1,0 +1,46 @@
+error: `+` is not defined for `Bool`
+  --> wrapping.dovy:15:9
+   |
+15 |         r + r
+   |         ^^^^^
+error: a `lazy let` of a wrap block names its type: `lazy let cache: Cache<target.argsType, target.returnType> = ...`
+  --> wrapping.dovy:21:9
+   |
+21 |         lazy let seen = 0
+   |         ^^^^^^^^^^^^^^^^^
+error: `@Doubled` does not compile for `Unit`, `Bool`
+  --> wrapping.dovy:29:1
+   |
+29 | @Doubled
+   | ^^^^^^^^
+   |
+help: its body, expanded for these types, has the errors reported with it
+error: `inferred` is wrapped by an annotation, so its result type is written
+  --> wrapping.dovy:32:1
+   |
+32 | @Doubled
+   | ^^^^^^^^
+   |
+help: write it after the parameters: `fun inferred(...): Type = ...`
+error: `@Retry` does not compile for `Unit`, `Int`
+  --> wrapping.dovy:35:1
+   |
+35 | @Retry
+   | ^^^^^^
+   |
+help: its body, expanded for these types, has the errors reported with it
+error: a `lazy let` is written at the top of a file, or at the start of an annotation's wrap block
+  --> wrapping.dovy:42:5
+   |
+42 |     lazy let x = 3
+   |     ^^^^
+   |
+help: compute it with `let`, or give a lambda: `let f = { -> compute() }`
+error: cannot tell which type `T` is in this call to `retry`
+   --> <std>/resilience/resilience.dovy:350:9
+    |
+350 |         retry(times = times, delay = delay, backoff = backoff, maxDelay = maxDelay) { call.proceed() }
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: give it: `retry<Type>(...)`, or write the type of the result
+error: could not compile `wrapping`: 7 errors

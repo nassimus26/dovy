@@ -175,6 +175,28 @@ pub shared class Cache<K: Hash, V>(pub size: Int = 0, pub ttl: Duration? = null)
         }
     }
 
+    // As `getOrLoad`, keeping the loaded value only when `keep` accepts
+    // it: `@Cached` keeps only the `Ok` results of a function returning a
+    // `Result`.
+    pub fun getOrLoadIf(key: K, keep: (V) -> Bool, load: () -> V): V {
+        var found = store.get(key)
+        while true {
+            let hit = found
+            if hit != null {
+                return hit
+            }
+            if store.claim(key) {
+                use _loading = Loading(store, key)
+                let v = load()
+                if keep(v) {
+                    store.put(key, v, store.lifetime())
+                }
+                return v
+            }
+            found = store.peek(key)
+        }
+    }
+
     // As `getOrLoad` for a load that may fail: only an `Ok` is kept, and
     // a fiber that waited for a failed load tries its own.
     pub fun getOrTry<E>(key: K, load: () -> Result<V, E>): Result<V, E> {
@@ -228,4 +250,19 @@ pub shared class Cache<K: Hash, V>(pub size: Int = 0, pub ttl: Duration? = null)
 pub fun memoize<K: Hash, V>(size: Int = 0, ttl: Duration? = null, f: shared (K) -> V): shared (K) -> V {
     let cache = Cache<K, V>(size, ttl)
     return { key -> cache.getOrLoad(key) { f(key) } }
+}
+
+// Keeps the results of a function per argument tuple, in a `Cache` of its
+// own with this size bound and time to live (chapter 24.7). The arguments
+// must implement `Hash`. Of a function returning a `Result`, only `Ok`
+// results are kept. Safe from every fiber, and each missing key is loaded
+// once at a time.
+pub annotation Cached(size: Int = 0, ttl: Duration? = null) on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        lazy let cache: Cache<target.argsType, target.returnType> = Cache(size = size, ttl = ttl)
+        comptime if target.returnType.name == "Result" {
+            return cache.getOrLoadIf(call.args, { r -> r.ok() != null }) { call.proceed() }
+        }
+        cache.getOrLoad(call.args) { call.proceed() }
+    }
 }
