@@ -1,0 +1,176 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `Deque<T>` (chapter 28.3): a double-ended queue, with adding and
+// removing at both ends in amortized constant time and indexing in
+// constant time. It is the stack and the queue of the library.
+//
+// It is held as two lists back to back: `front` holds the first elements
+// in reverse order, so that both ends are the ends of a list, and `back`
+// the rest in order. When one end runs out, the elements are split in
+// half between the two, which keeps every operation at both ends
+// amortized O(1) and never keeps a removed element alive.
+
+pub value Deque<T>(front: List<T> = [], back: List<T> = []) {
+    // A deque of the elements of `list`, in order.
+    pub static fun of(list: List<T>): Deque<T> = Deque(List(), list)
+
+    pub get count: Int = front.count + back.count
+
+    pub get isEmpty: Bool = front.count == 0 and back.count == 0
+
+    // The first element, or null when empty.
+    pub get first: T? {
+        if front.count > 0 {
+            return front[front.count - 1]
+        }
+        return back.first
+    }
+
+    // The last element, or null when empty.
+    pub get last: T? {
+        if back.count > 0 {
+            return back[back.count - 1]
+        }
+        return front.first
+    }
+
+    // `deque[index]`, from the front. Fails when the index is out of range.
+    pub fun get(index: Int): T {
+        require(index >= 0 and index < count, "index $index is out of range for a deque of $count")
+        if index < front.count {
+            return front[front.count - 1 - index]
+        }
+        return back[index - front.count]
+    }
+
+    // `deque[index] = element`.
+    pub mut fun set(index: Int, element: T) {
+        require(index >= 0 and index < count, "index $index is out of range for a deque of $count")
+        if index < front.count {
+            front[front.count - 1 - index] = element
+        } else {
+            back[index - front.count] = element
+        }
+    }
+
+    pub mut fun addFirst(element: T) {
+        front.add(element)
+    }
+
+    pub mut fun addLast(element: T) {
+        back.add(element)
+    }
+
+    // `add` is `addLast`, so that a deque is used like a list or a queue.
+    pub mut fun add(element: T) {
+        back.add(element)
+    }
+
+    // Removes the first element and returns it, or null when empty.
+    pub mut fun removeFirst(): T? {
+        if front.count == 0 {
+            if back.count == 0 {
+                return null
+            }
+            rebalance(true)
+        }
+        return front.removeLast()
+    }
+
+    // Removes the last element and returns it, or null when empty.
+    pub mut fun removeLast(): T? {
+        if back.count == 0 {
+            if front.count == 0 {
+                return null
+            }
+            rebalance(false)
+        }
+        return back.removeLast()
+    }
+
+    // The stack names: `push` adds at the front, `pop` removes from it,
+    // and `peek` reads it.
+    pub mut fun push(element: T) {
+        front.add(element)
+    }
+
+    pub mut fun pop(): T? = removeFirst()
+
+    pub fun peek(): T? = first
+
+    pub mut fun clear() {
+        front = []
+        back = []
+    }
+
+    // The elements from first to last, in a list.
+    pub fun toList(): List<T> {
+        var out: List<T> = []
+        out.reserve(count)
+        var i = front.count - 1
+        while i >= 0 {
+            out.add(front[i])
+            i -= 1
+        }
+        out.addAll(back)
+        return out
+    }
+
+    // `for x in deque` goes from first to last, over the deque as it was
+    // when the loop started.
+    pub fun iterator(): DequeCursor<T> = DequeCursor(front, back, front.count - 1, 0)
+
+    // `[1, 2, 3]`.
+    pub fun show(): String = toList().show()
+
+    // Splits the elements in half between the two lists, so that the end
+    // that ran out has elements again: the larger half when `toFront`,
+    // when `front` is the empty one.
+    mut fun rebalance(toFront: Bool) {
+        let all = toList()
+        let n = all.count
+        let split = if toFront { (n + 1) / 2 } else { n / 2 }
+        var f: List<T> = []
+        var b: List<T> = []
+        f.reserve(split)
+        b.reserve(n - split)
+        var i = split - 1
+        while i >= 0 {
+            f.add(all[i])
+            i -= 1
+        }
+        i = split
+        while i < n {
+            b.add(all[i])
+            i += 1
+        }
+        front = f
+        back = b
+    }
+}
+
+// `deque.contains(x)`.
+pub fun Deque<T>.contains<T: Eq>(element: T): Bool {
+    for e in self {
+        if e == element {
+            return true
+        }
+    }
+    return false
+}
+
+// The elements of a deque, first to last.
+pub value DequeCursor<T>(front: List<T>, back: List<T>, f: Int, b: Int) {
+    pub mut fun next(): T? {
+        if f >= 0 {
+            f -= 1
+            return front[f + 1]
+        }
+        if b < back.count {
+            b += 1
+            return back[b - 1]
+        }
+        return null
+    }
+}

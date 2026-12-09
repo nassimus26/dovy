@@ -1246,6 +1246,9 @@ pub enum Builtin {
     WaitUntil,
     /// The identity of an object, as text: its address in hexadecimal.
     Identity,
+    /// The address of an object as an `Int`, for the identity-keyed
+    /// collections of the standard library.
+    Address,
     /// The index of the variant an enum value holds, for a generated
     /// `compare` (chapter 4.8).
     Tag,

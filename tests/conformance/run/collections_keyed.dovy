@@ -1,0 +1,87 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The keyed collections of the `collections` package (chapter 28.3):
+// `MultiMap` with no key left empty, `MultiSet` counts, `BiMap` both ways
+// with an `inverse` snapshot and `forcePut`, and `Table` with its row and
+// column snapshots kept in step.
+
+import collections.*
+
+fun main() {
+    var m = MultiMap<String, Int>()
+    m.put("a", 1)
+    m.put("b", 2)
+    m.put("a", 3)
+    print(m)
+    print("${m.count} ${m.keyCount} ${m["a"]} ${m["z"]}")
+    print(m.removeWhere("a") { it == 1 })
+    print(m.removeWhere("b") { it == 2 })
+    print(m.containsEntry("a", 3))
+    print(m)
+    print(m.containsKey("b"))
+    m.putAll("c", [7, 8])
+    for (k, v) in m {
+        print("$k=$v")
+    }
+    print(m.removeAll("c"))
+    print(m.entries)
+    // Many values under few keys: each added in place.
+    var many = MultiMap<Int, Int>()
+    for i in 0..<30000 {
+        many.put(i % 3, i)
+    }
+    print("${many.count} ${many[1].count} ${many.keys}")
+
+    var ms = MultiSet.of(["x", "y", "x", "z", "x", "y"])
+    print(ms)
+    print("${ms.size} ${ms.distinctCount} ${ms.count("x")} ${ms.count("q")}")
+    ms.remove("x", 2)
+    ms.remove("z")
+    print(ms)
+    print(ms.mostCommon(1))
+    print(ms.toList())
+    print(ms.setCount("w", 4))
+    print(ms)
+
+    var bm = BiMap<String, Int>()
+    bm["one"] = 1
+    bm["two"] = 2
+    print(bm.getKey(2))
+    let inv = bm.inverse
+    print(inv[1])
+    bm.forcePut("uno", 1)
+    print(bm)
+    print(inv)
+    print(bm.putInverse(3, "three"))
+    print(bm.inverse)
+    print(bm.removeValue(2))
+    print(bm)
+    let taken = catchFailure { bm.put("eins", 1) }
+    match taken {
+        Ok(_) -> print("put")
+        Err(f) -> print(f.message)
+    }
+
+    var t = Table<String, Int, Float>()
+    t["a", 1] = 1.5
+    t["a", 2] = 2.5
+    t["b", 1] = 3.5
+    print(t)
+    print(t["a", 2])
+    print(t["c", 2])
+    print(t.row("a"))
+    print(t.column(1))
+    print(t.count)
+    t.remove("a", 1)
+    print(t.column(1))
+    t.setColumn(3, ["a": 9.0, "c": 8.0])
+    print(t)
+    print(t.rowKeys)
+    print(t.columnKeys)
+    for (r, c, v) in t {
+        print("$r $c $v")
+    }
+    print(t.removeRow("a"))
+    print(t)
+}

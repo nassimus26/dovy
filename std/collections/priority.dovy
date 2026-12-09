@@ -1,0 +1,144 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `PriorityQueue<T>` (chapter 28.3): a binary heap. `top` reads the first
+// element in constant time; `push` and `pop` cost O(log n). The first
+// element is the smallest by the element type's `Ord`, or by `order`
+// when one is given: `PriorityQueue<Job>(order = { a, b -> b.priority -
+// a.priority })` puts the highest priority first.
+
+pub value PriorityQueue<T>(order: ((T, T) -> Int)? = null, heap: List<T> = []) {
+    // A queue ordered by `key` of each element, smallest first.
+    pub static fun by<K>(key: (T) -> K): PriorityQueue<T> =
+        PriorityQueue(order = { a, b -> __compare(key(a), key(b)) })
+
+    // A queue of the elements of `list`, ordered by their type's `Ord`,
+    // built in O(n).
+    pub static fun of(list: List<T>): PriorityQueue<T> {
+        var q = PriorityQueue<T>(heap = list)
+        q.heapify()
+        return q
+    }
+
+    pub get count: Int = heap.count
+
+    pub get isEmpty: Bool = heap.count == 0
+
+    // The first element, or null when empty, without removing it.
+    pub get top: T? = heap.first
+
+    pub fun peek(): T? = heap.first
+
+    pub mut fun push(element: T) {
+        heap.add(element)
+        var i = heap.count - 1
+        while i > 0 {
+            let parent = (i - 1) / 2
+            if cmp(heap[i], heap[parent]) >= 0 {
+                break
+            }
+            swap(i, parent)
+            i = parent
+        }
+    }
+
+    pub mut fun add(element: T) {
+        push(element)
+    }
+
+    pub mut fun addAll(elements: List<T>) {
+        for e in elements {
+            push(e)
+        }
+    }
+
+    // Removes the first element and returns it, or null when empty.
+    pub mut fun pop(): T? {
+        if heap.count == 0 {
+            return null
+        }
+        let first = heap[0]
+        let last = heap.removeLast() ?? return first
+        if heap.count > 0 {
+            heap[0] = last
+            siftDown(0)
+        }
+        return first
+    }
+
+    pub mut fun clear() {
+        heap = []
+    }
+
+    // The elements in no particular order.
+    pub fun toList(): List<T> = heap
+
+    // The elements from first to last, in O(n log n).
+    pub fun toSortedList(): List<T> {
+        var copy = self
+        var out: List<T> = []
+        out.reserve(heap.count)
+        while true {
+            let e = copy.pop() ?? break
+            out.add(e)
+        }
+        return out
+    }
+
+    // `for x in queue` goes over the elements in no particular order.
+    pub fun iterator(): ListCursor<T> = ListCursor(heap, 0)
+
+    // The elements from first to last: `[1, 2, 3]`.
+    pub fun show(): String = toSortedList().show()
+
+    fun cmp(a: T, b: T): Int {
+        let o = order ?? return __compare(a, b)
+        return o(a, b)
+    }
+
+    mut fun swap(i: Int, j: Int) {
+        let t = heap[i]
+        heap[i] = heap[j]
+        heap[j] = t
+    }
+
+    mut fun siftDown(start: Int) {
+        var i = start
+        let n = heap.count
+        while true {
+            let l = 2 * i + 1
+            if l >= n {
+                break
+            }
+            var m = l
+            if l + 1 < n and cmp(heap[l + 1], heap[l]) < 0 {
+                m = l + 1
+            }
+            if cmp(heap[m], heap[i]) >= 0 {
+                break
+            }
+            swap(i, m)
+            i = m
+        }
+    }
+
+    internal mut fun heapify() {
+        var i = heap.count / 2 - 1
+        while i >= 0 {
+            siftDown(i)
+            i -= 1
+        }
+    }
+}
+
+// The elements of a list from `at`, for the collections that iterate over
+// one.
+pub value ListCursor<T>(items: List<T>, at: Int) {
+    pub mut fun next(): T? {
+        if at >= items.count {
+            return null
+        }
+        at += 1
+        return items[at - 1]
+    }
+}

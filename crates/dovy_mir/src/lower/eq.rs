@@ -258,6 +258,17 @@ impl FnLower<'_, '_> {
     pub(super) fn compare_intrinsic(&mut self) {
         let (i, _) = self.body.locals.iter().enumerate().find(|(_, l)| l.is_self).expect("`compare` is a method");
         let ty = self.local_tys[i];
+        // A type with no order, reached through the standard library's
+        // ordered collections, which compare any type they are given
+        // without an `order` of their own.
+        if !matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Char | Ty::Str | Ty::Bool) {
+            let shown = self.l.hir.show_with(&self.l.tys, ty);
+            let s = self
+                .str_lit(&format!("`{shown}` has no order: derive `Ord` for it, or give the collection an `order`"));
+            let site = self.l.program.add_data(Vec::new());
+            self.term(Terminator::Fail { message: Operand::Addr(s), site });
+            return;
+        }
         let place = |f: &mut Self, p: dovy_hir::LocalId| match f.locals[p.0 as usize] {
             Some(l) => at(Place::local(l, f.func.locals[l.0 as usize])),
             None => Val::None,
