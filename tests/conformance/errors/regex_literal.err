@@ -1,0 +1,29 @@
+error: this is not a valid regular expression: a group that is not closed at byte 6
+ --> regex_literal.dovy:9:22
+  |
+9 |     let open = Regex(r"(\d{4}")
+  |                      ^^^^^^^^^
+  |
+help: patterns use the RE2 syntax (chapter 17.4); write `\` before a character to match it as itself
+error: this is not a valid regular expression: a class range whose end is below its start at byte 4
+  --> regex_literal.dovy:10:23
+   |
+10 |     let range = Regex(r"[z-a]")
+   |                       ^^^^^^^^
+   |
+help: patterns use the RE2 syntax (chapter 17.4); write `\` before a character to match it as itself
+error: this is not a valid regular expression: an unknown escape `\q` at byte 1
+  --> regex_literal.dovy:11:24
+   |
+11 |     let escape = Regex(r"\q")
+   |                        ^^^^^
+   |
+help: patterns use the RE2 syntax (chapter 17.4); write `\` before a character to match it as itself
+error: this is not a valid regular expression: a repetition of a repetition at byte 3
+  --> regex_literal.dovy:12:23
+   |
+12 |     let twice = Regex(r"a**")
+   |                       ^^^^^^
+   |
+help: patterns use the RE2 syntax (chapter 17.4); write `\` before a character to match it as itself
+error: could not compile `regex_literal`: 4 errors

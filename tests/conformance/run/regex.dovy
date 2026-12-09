@@ -1,0 +1,37 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Regular expressions in the RE2 syntax, matched in linear time (17.4).
+
+fun main() {
+    let r = Regex(r"(\d{4})-(\d{2})-(?<day>\d{2})")
+    print(r.matches("2026-12-09"))
+    print(r.matches("2026-12-9"))
+    let m = r.find("on 2026-12-09 and 2027-01-02") ?? return
+    print(m)
+    print("${m.group(1)} ${m.group(2)} ${m.named("day")}")
+    print(r.findAll("on 2026-12-09 and 2027-01-02").map { it.value })
+    print(r.replace("on 2026-12-09.", "\${day}/\$2/\$1"))
+    print(Regex(r",\s*").split("a, b,c,   d"))
+    print(Regex(r"(?i)straSSe").containsMatchIn("Die STRASSE"))
+    print(Regex(r"a*?").find("aaa"))
+    print(Regex(r"a*").find("aaa"))
+    print(Regex(r"^\w+$").matches("héllo"))
+    print(Regex(r"[^a-z]+").find("abcDEF1ghi"))
+    print(Regex(r"\bcat\b").findAll("cat concat cat.").count)
+    print(Regex(r"(a|ab)(c|bcd)(d*)").find("abcd"))
+    print(Regex(r"x{2,3}").findAll("xxxxxxx").map { it.value })
+    print(Regex(r"[[:alpha:]]+").find("123abc456"))
+    print(Regex(r"(?m)^b").find("a\nb"))
+    print(Regex(r".").findAll("é👍").count)
+    print(Regex.problem(r"a(b"))
+    print(Regex.problem(r"a**"))
+    print(Regex.problem(r"[z-a]"))
+    print(Regex.problem(r"\q"))
+    print(Regex.problem(r"x{2,1}"))
+    print(Regex.problem(r"a{2"))
+    print(Regex.parse(r"(") is Result.Err)
+    print("2026-12-09".matches(Regex(r"\d+-\d+-\d+")))
+
+    print("a1b22c".find(Regex(r"\d")))
+}

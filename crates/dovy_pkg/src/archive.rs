@@ -50,7 +50,9 @@ pub fn unpack(url: &str, bytes: &[u8], dest: &Path) -> Result<(), String> {
     } else {
         return Err(format!("`{name}` is not an archive `dovy` unpacks: `.tar.gz`, `.tgz` or `.tar`"));
     };
-    let mut entries: Vec<(PathBuf, Vec<u8>, u32, tar::EntryType, Option<PathBuf>)> = Vec::new();
+    // Path, contents, mode, kind and link target.
+    type Entry = (PathBuf, Vec<u8>, u32, tar::EntryType, Option<PathBuf>);
+    let mut entries: Vec<Entry> = Vec::new();
     let mut archive = tar::Archive::new(reader);
     for entry in archive.entries().map_err(|e| format!("cannot read {name}: {e}"))? {
         let mut entry = entry.map_err(|e| format!("cannot read {name}: {e}"))?;

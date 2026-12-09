@@ -1,0 +1,16 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A pattern made while the program runs is checked when first used
+// (17.4): `Regex.parse` reports the problem, and using a bad one fails.
+
+fun main() {
+    let parts = ["(a", "b"]
+    let text = parts[0] + parts[1]
+    match Regex.parse(text) {
+        Result.Ok(r) -> print("valid ${r.pattern}")
+        Result.Err(e) -> print(e.message)
+    }
+    let bad = Regex(text)
+    print(bad.matches("ab"))
+}

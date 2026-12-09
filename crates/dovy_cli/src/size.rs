@@ -211,7 +211,7 @@ pub fn report(exe: &Path, program: &Program, program_name: &str, packages: &[Str
     );
     let _ = writeln!(out, "\nBy part:");
     let mut sorted: Vec<_> = parts.into_iter().collect();
-    sorted.sort_by(|a, b| b.1.0.cmp(&a.1.0));
+    sorted.sort_by_key(|p| std::cmp::Reverse(p.1.0));
     let width = sorted.iter().map(|p| p.0.chars().count()).max().unwrap_or(0);
     for (part, (size, n)) in &sorted {
         let _ = write!(out, "  {part:width$}  {:>9}  {n:>4} functions", kb(*size));

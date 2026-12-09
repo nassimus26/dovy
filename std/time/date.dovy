@@ -1,0 +1,261 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Calendar values without a zone (chapter 17.6), on the proleptic
+// Gregorian calendar of ISO 8601: `Date`, `Time`, `DateTime` and
+// `Period`.
+
+pub enum DayOfWeek { Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday }
+
+// A length on the calendar: adding `Period(months = 1)` to 31 January
+// gives the last day of February.
+pub value Period(pub years: Int = 0, pub months: Int = 0, pub days: Int = 0) : Add, Neg {
+    fun add(other: Period): Period = Period(years + other.years, months + other.months, days + other.days)
+
+    fun neg(): Period = Period(-years, -months, -days)
+
+    // ISO 8601: `P1Y2M10D`, `P0D`.
+    pub fun iso(): String {
+        if years == 0 and months == 0 and days == 0 {
+            return "P0D"
+        }
+        var out = "P"
+        if years != 0 {
+            out = "$out${years}Y"
+        }
+        if months != 0 {
+            out = "$out${months}M"
+        }
+        if days != 0 {
+            out = "$out${days}D"
+        }
+        return out
+    }
+
+    pub fun show(): String = iso()
+}
+
+pub fun leapYear(year: Int): Bool = (year % 4 == 0 and year % 100 != 0) or year % 400 == 0
+
+// How many days month `month` of `year` has.
+pub fun daysInMonth(year: Int, month: Int): Int = match month {
+    2 -> if leapYear(year) { 29 } else { 28 }
+    4 | 6 | 9 | 11 -> 30
+    else -> 31
+}
+
+// A day on the calendar. `Date(2026, 12, 9)`; a day that does not exist,
+// such as 30 February, fails when used.
+pub value Date(pub year: Int, pub month: Int, pub day: Int) : Add<Period, Date>, Sub<Period, Date>, Ord {
+    // The day `days` after 1970-01-01.
+    pub static fun ofEpochDay(days: Int): Date {
+        // Howard Hinnant's `civil_from_days`.
+        let z = days + 719468
+        let era = floorDiv(z, 146097)
+        let doe = z - era * 146097
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+        let mp = (5 * doy + 2) / 153
+        let d = doy - (153 * mp + 2) / 5 + 1
+        let m = if mp < 10 { mp + 3 } else { mp - 9 }
+        let y = yoe + era * 400 + (if m <= 2 { 1 } else { 0 })
+        return Date(y, m, d)
+    }
+
+    // `2026-12-09`, or null.
+    pub static fun parse(text: String): Date? {
+        let n = text.byteCount
+        var start = 0
+        var sign = 1
+        if n > 0 and (text.__byte(0) == 0x2D or text.__byte(0) == 0x2B) {
+            sign = if text.__byte(0) == 0x2D { -1 } else { 1 }
+            start = 1
+        }
+        if n - start < 10 or text.__byte(n - 3) != 0x2D or text.__byte(n - 6) != 0x2D {
+            return null
+        }
+        // Four digits, or more with a sign.
+        if start == 0 and n != 10 {
+            return null
+        }
+        let y = digitsAt(text, start, n - 6) ?? return null
+        let m = digitsAt(text, n - 5, n - 3) ?? return null
+        let d = digitsAt(text, n - 2, n) ?? return null
+        let date = Date(sign * y, m, d)
+        return if date.isValid { date } else { null }
+    }
+
+    // Whether the day exists.
+    pub get isValid: Bool = month >= 1 and month <= 12 and day >= 1 and day <= daysInMonth(year, month)
+
+    // Days since 1970-01-01; fails on a day that does not exist.
+    pub fun epochDay(): Int {
+        require(isValid, "there is no day $year-$month-$day")
+        // Howard Hinnant's `days_from_civil`.
+        let y = if month <= 2 { year - 1 } else { year }
+        let era = floorDiv(y, 400)
+        let yoe = y - era * 400
+        let mp = if month > 2 { month - 3 } else { month + 9 }
+        let doy = (153 * mp + 2) / 5 + day - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        return era * 146097 + doe - 719468
+    }
+
+    pub get dayOfWeek: DayOfWeek = match floorMod(epochDay() + 3, 7) {
+        0 -> DayOfWeek.Monday
+        1 -> DayOfWeek.Tuesday
+        2 -> DayOfWeek.Wednesday
+        3 -> DayOfWeek.Thursday
+        4 -> DayOfWeek.Friday
+        5 -> DayOfWeek.Saturday
+        else -> DayOfWeek.Sunday
+    }
+
+    // 1 for 1 January.
+    pub get dayOfYear: Int = epochDay() - Date(year, 1, 1).epochDay() + 1
+
+    pub get isLeapYear: Bool = leapYear(year)
+
+    pub fun plusDays(n: Int): Date = Date.ofEpochDay(epochDay() + n)
+
+    // Years and months first, keeping the day inside the month, then days.
+    fun add(p: Period): Date {
+        let months = year * 12 + (month - 1) + p.years * 12 + p.months
+        let y = floorDiv(months, 12)
+        let m = months - y * 12 + 1
+        let d = if day > daysInMonth(y, m) { daysInMonth(y, m) } else { day }
+        return Date(y, m, d).plusDays(p.days)
+    }
+
+    fun sub(p: Period): Date = add(-p)
+
+    override fun compare(other: Date): Int {
+        if year != other.year {
+            return year.compare(other.year)
+        }
+        if month != other.month {
+            return month.compare(other.month)
+        }
+        return day.compare(other.day)
+    }
+
+    // The days from this date to `other`, negative when `other` is before.
+    pub fun daysUntil(other: Date): Int = other.epochDay() - epochDay()
+
+    pub fun atTime(time: Time): DateTime = DateTime(self, time)
+
+    // ISO 8601: `2026-12-09`; years past 9999 or before 0 take a sign.
+    pub fun iso(): String {
+        let y = if year >= 0 and year <= 9999 {
+            padded(year, 4)
+        } else if year < 0 {
+            "-${padded(-year, 4)}"
+        } else {
+            "+$year"
+        }
+        return "$y-${padded(month, 2)}-${padded(day, 2)}"
+    }
+
+    pub fun show(): String = iso()
+}
+
+// A time of day. `Time(10, 15)`, `Time(10, 15, 30, nano = 500000000)`.
+pub value Time(pub hour: Int, pub minute: Int, pub second: Int = 0, pub nano: Int = 0) : Ord {
+    // The time `nanos` after midnight, which must be less than a day.
+    pub static fun ofNanoOfDay(nanos: Int): Time {
+        require(nanos >= 0 and nanos < 86400000000000, "$nanos ns is not inside a day")
+        let s = nanos / 1000000000
+        return Time(s / 3600, s / 60 % 60, s % 60, nanos % 1000000000)
+    }
+
+    // `10:15`, `10:15:30` or `10:15:30.123456789`, or null.
+    pub static fun parse(text: String): Time? {
+        let n = text.byteCount
+        if n < 5 or text.__byte(2) != 0x3A {
+            return null
+        }
+        let h = digitsAt(text, 0, 2) ?? return null
+        let m = digitsAt(text, 3, 5) ?? return null
+        var s = 0
+        var nano = 0
+        if n > 5 {
+            if n < 8 or text.__byte(5) != 0x3A {
+                return null
+            }
+            s = digitsAt(text, 6, 8) ?? return null
+            if n > 8 {
+                if text.__byte(8) != 0x2E or n == 9 or n > 18 {
+                    return null
+                }
+                let fraction = digitsAt(text, 9, n) ?? return null
+                var scale = 18 - n
+                nano = fraction
+                while scale > 0 {
+                    nano *= 10
+                    scale -= 1
+                }
+            }
+        }
+        let t = Time(h, m, s, nano)
+        return if t.isValid { t } else { null }
+    }
+
+    pub get isValid: Bool =
+        hour >= 0 and hour < 24 and minute >= 0 and minute < 60 and second >= 0 and second < 60 and nano >= 0 and
+            nano < 1000000000
+
+    pub fun nanoOfDay(): Int {
+        require(isValid, "there is no time $hour:$minute:$second.$nano")
+        return ((hour * 60 + minute) * 60 + second) * 1000000000 + nano
+    }
+
+    // The time `d` later, around the clock.
+    pub fun plus(d: Duration): Time = Time.ofNanoOfDay(floorMod(nanoOfDay() + d.nanos, 86400000000000))
+
+    override fun compare(other: Time): Int = nanoOfDay().compare(other.nanoOfDay())
+
+    // ISO 8601: `10:15:30`, with the fraction only when there is one.
+    pub fun iso(): String {
+        let base = "${padded(hour, 2)}:${padded(minute, 2)}:${padded(second, 2)}"
+        if nano == 0 {
+            return base
+        }
+        var digits = padded(nano, 9)
+        while digits.endsWith("0") {
+            digits = digits.dropLast(1)
+        }
+        return "$base.$digits"
+    }
+
+    pub fun show(): String = iso()
+}
+
+// A date and a time of day, with no zone.
+pub value DateTime(pub date: Date, pub time: Time) : Add<Duration, DateTime>, Sub<Duration, DateTime>,
+        Ord {
+    // `2026-12-09T10:15:30`, or null.
+    pub static fun parse(text: String): DateTime? {
+        let at = text.indexOf("T") ?? text.indexOf("t") ?? return null
+        let date = Date.parse(text.__slice(0, at.byte)) ?? return null
+        let time = Time.parse(text.__slice(at.byte + 1, text.byteCount)) ?? return null
+        return DateTime(date, time)
+    }
+
+    // The instant at which UTC shows this date and time.
+    pub fun atUtc(): Instant = Instant(date.epochDay() * 86400000000000 + time.nanoOfDay())
+
+    fun add(d: Duration): DateTime = (atUtc() + d).toDateTime()
+
+    fun sub(d: Duration): DateTime = (atUtc() - d).toDateTime()
+
+    pub fun plus(p: Period): DateTime = DateTime(date + p, time)
+
+    override fun compare(other: DateTime): Int {
+        let c = date.compare(other.date)
+        return if c != 0 { c } else { time.compare(other.time) }
+    }
+
+    pub fun iso(): String = "${date.iso()}T${time.iso()}"
+
+    pub fun show(): String = iso()
+}

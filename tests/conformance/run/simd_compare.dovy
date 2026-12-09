@@ -1,0 +1,19 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `<`, `<=`, `>` and `>=` on `Simd` compare lane by lane and give a
+// `Mask`, through the `Compare` trait (14, 27.5); on numbers and strings
+// they still give a `Bool`.
+
+fun main() {
+    let a: Simd<Int, 4> = Simd.of([1, 5, 3, 7])
+    let b: Simd<Int, 4> = Simd.splat(4)
+    let m = a < b
+    print(m.trueCount())
+    print((a >= b).select(a, b))
+    print((a <= b) & (a > Simd.splat(1)))
+    let f: Simd<f64, 2> = Simd.of([0.5, 2.5])
+    print((f > Simd.splat(1.0)).any())
+    print(3 < 4)
+    print("a" < "b")
+}

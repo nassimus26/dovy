@@ -30,6 +30,7 @@ mod packages;
 mod reflect;
 pub mod testing;
 pub mod ty;
+pub mod uses;
 
 use dovy_syntax::Parse;
 pub use dovy_syntax::{TextRange, TextSize};
@@ -1057,6 +1058,11 @@ pub struct Body {
     /// Calls through `super`: they run the implementation named, never a
     /// subclass's replacement (chapter 5.4).
     pub direct: Vec<ExprId>,
+    /// `for (i, v) in xs.lanes(like).indexed()` loops that write only their
+    /// own lanes, read from the list itself (27.5): the loop, the list's
+    /// variable, and the loop as written, which lowering takes instead
+    /// when a lambda captures the variable.
+    pub live_lanes: Vec<(ExprId, LocalId, ExprId)>,
 }
 
 impl Body {
@@ -1446,7 +1452,7 @@ pub enum Stmt {
 /// Check a package: every file of one directory.
 /// Declarations every package sees, such as the `Error` trait. The
 /// package checker adds it after the package's own files.
-pub const PRELUDE: &str = include_str!("prelude.dovy");
+pub const PRELUDE: &str = concat!(include_str!("prelude.dovy"), "\n", include_str!("unicode.dovy"));
 
 /// Check a package. Its files are followed by the prelude, which has the
 /// index `files.len()` in spans.

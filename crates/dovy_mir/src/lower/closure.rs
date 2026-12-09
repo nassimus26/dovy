@@ -191,8 +191,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let mut exprs = vec![callee];
         exprs.extend_from_slice(args);
         let mut vals = self.eval_args(&exprs, Some(false)).into_iter();
-        // The call holds the closure, which the call could replace.
-        let f = self.pin(vals.next().unwrap(), fty);
+        // The call holds the closure, which the call could replace; a
+        // `let` or a parameter that is never reassigned it cannot.
+        let f = vals.next().unwrap();
+        let f = if self.unchanging_local(callee) { f } else { self.pin(f, fty) };
         let layout = self.l.fn_layout();
         let fat = self.mem(f, MTy::Agg(layout));
         let p = self.l.program.ptr_bytes;
@@ -277,12 +279,14 @@ impl<'l, 'a> FnLower<'l, 'a> {
             params: params.clone(),
             cells: body.locals.iter().map(|x| x.boxed).collect(),
             borrowed: Vec::new(),
+            reading: false,
             cell_locals: HashSet::new(),
             handlers: std::collections::HashMap::new(),
             in_handler: false,
             uses: std::collections::HashMap::new(),
             forced_unwind: None,
             list_counts: std::collections::HashMap::new(),
+            in_place: Vec::new(),
         };
         let lambda_of = lambda_of_locals(body);
         f.make_locals(|i| lambda_of[i] == Some(e) || captures.contains(&hir::LocalId(i as u32)));

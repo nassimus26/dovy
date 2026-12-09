@@ -1,0 +1,28 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// hashmap: counts SIZE pseudo-random keys in a hash map, then looks up
+// every key of the range. Integer keys, inserts, updates and lookups.
+
+const SIZE: Int = 1000
+
+fun main() {
+    let range = SIZE / 2 + 1
+    var counts: Map<Int, Int> = Map()
+    var x = 1
+    for _ in 0..<SIZE {
+        x = x * 48271 % 2147483647
+        let k = x % range
+        counts[k] = (counts[k] ?? 0) + 1
+    }
+    var hits = 0
+    var total = 0
+    for k in 0..<range {
+        let c = counts[k]
+        if c != null {
+            hits += 1
+            total += c * k % 1000
+        }
+    }
+    print("${counts.count} $hits $total")
+}

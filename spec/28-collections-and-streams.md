@@ -6,7 +6,7 @@ Everything in this chapter is **Locked**. It defines how the standard collection
 
 ## 28.1 Principles
 
-- **Value semantics everywhere.** Every plain collection is a value with copy-on-write storage; the thread-safe collections of [28.4](#284-thread-safe-collections) are shared objects instead. `let` makes it immutable and `var` makes it mutable, so there is no separate read-only or mutable family of types. Passing a collection to a function or storing it is O(1); a copy happens only when a shared buffer is about to change, and the compiler skips the check when it can prove the buffer is unique.
+- **Value semantics everywhere.** Every plain collection is a value with copy-on-write storage; the thread-safe collections of [28.4](#284-thread-safe-collections) are shared objects instead. `let` makes it immutable and `var` makes it mutable, so there is no separate read-only or mutable family of types. Passing a collection to a function or storing it is O(1); a copy happens only when a shared buffer is about to change, and the compiler skips the check when it can prove the buffer is unique. Two types are exceptions, because their elements are stored inline rather than in a shared buffer: copying an `Array<T, N>` copies its `N` elements, and copying a `SmallList<T, N>` copies its inline elements while it has not spilled to the heap. Both are O(N) for a fixed, small `N`, which is the point of them; a function that should not copy one takes it as `inout` or receives a `List`.
 - **Flat storage.** Elements of value types are stored inline. A `List<Point>` is one contiguous buffer of points, with no per-element object and no boxing. Nullable value elements use spare bit patterns where the type has them.
 - **Safe iteration.** A `for` loop iterates the collection as it was when the loop started. Changing the collection inside the loop is allowed and never invalidates the iteration.
 - **Complexity is part of the contract.** The costs in 28.3 are guarantees. An implementation that is slower is a defect, and every method's documentation states its cost.
@@ -44,20 +44,22 @@ Costs are worst case unless marked amortized (am.) or average (avg.). *n* is the
 | `Bytes` | Reference-counted immutable byte slice; slicing shares the buffer | O(1) | Immutable; `ByteBuffer` builds one | Index |
 | `PersistentList<T>` | Relaxed radix-balanced tree, branching 32 | O(log₃₂ n) | Push, update, concatenate and split O(log₃₂ n) | Index |
 | `PersistentMap<K, V>`, `PersistentSet<T>` | Compressed hash array mapped trie | O(log₃₂ n) | O(log₃₂ n) | Unspecified |
-| `RecencyMap<K, V>` | As `Map`, with each entry also on an intrusive doubly linked recency list | O(1) avg.; a read moves the entry to the newest end | O(1) avg.; with `capacity = n`, inserting past `n` evicts the least recently used entry and calls `onEvict` | Least to most recently used |
+| `RecencyMap<K, V>` | As `Map`, with each entry also on an intrusive doubly linked recency list | `get` O(1) avg., and moves the entry to the newest end, so it is a `mut` method; `peek` O(1) avg., without moving it | O(1) avg.; with `capacity = n`, inserting past `n` evicts the least recently used entry and calls `onEvict` | Least to most recently used |
 | `EnumMap<E, V>`, `EnumSet<E>` | An array indexed by the variant's tag; a set is one or a few 64-bit words | O(1), no hashing | O(1) | Variant order |
 | `IdentityMap<K, V>`, `IdentitySet<T>` | As `Map`, hashing and comparing class instances by identity (`===`), not `Eq` | O(1) avg. | O(1) avg. | Insertion |
 | `WeakMap<K, V>` | As `IdentityMap`, holding its keys weakly ([10.5](10-memory.md#105-cycles)); an entry goes when its key is freed | O(1) avg. | O(1) avg.; dead entries are removed when the key's count reaches zero | Insertion |
-| `BiMap<K, V>` | Two `Map`s kept in step; `inverse` is a view with no copy | O(1) avg. both ways | O(1) avg.; putting a value already present is an error unless `forcePut` | Insertion |
+| `BiMap<K, V>` | Two `Map`s kept in step; `inverse` is a `BiMap<V, K>` snapshot made in O(1) | O(1) avg. both ways | O(1) avg.; putting a value already present is an error unless `forcePut` | Insertion |
 | `MultiSet<T>` | `Map<T, Int>` of counts, with the zero counts removed | `count(x)` O(1) avg. | `add(x, n)`, `remove(x, n)` O(1) avg. | Insertion of each distinct element |
 | `SortedMultiSet<T>`, `SortedMultiMap<K, V>` | B-tree of counts or of lists | O(log n) | O(log n) | Key order |
-| `Table<R, C, V>` | `Map<R, Map<C, V>>` with a column index kept in step | `[r, c]` O(1) avg.; `row(r)`, `column(c)` views O(1) | O(1) avg. | Insertion of rows, then of columns |
+| `Table<R, C, V>` | `Map<R, Map<C, V>>` with a column index kept in step | `[r, c]` O(1) avg.; `row(r)`, `column(c)` snapshots O(1) | O(1) avg. | Insertion of rows, then of columns |
 | `RangeMap<K, V>`, `RangeSet<K>` | B-tree of disjoint ranges, merged on insertion | `get(k)`, `contains(k)` O(log n) | O(log n + k) for the k ranges merged or split | Ascending |
 | `Trie<V>` | Compressed radix tree over the bytes of `String` keys | O(key length) | O(key length) | Key order; `withPrefix(p)` O(p + k) |
 | `BloomFilter<T>`, `CountMinSketch<T>`, `HyperLogLog<T>` | Bit arrays and counters sized from the wanted error rate | O(k hashes) | O(k hashes) | None: they answer questions, not iteration |
 
 - **Why `Map` keeps insertion order.** Iteration over a dense entry array is as fast as over a list, and insertion order makes output, tests and serialized documents reproducible whatever the hash seed. One map type serves every use, so there is no separate ordered and unordered map: `Map` and `Set` are what Java calls `LinkedHashMap` and `LinkedHashSet`, at the cost of a plain hash map. `RecencyMap` is the access-ordered `LinkedHashMap`, and with `capacity` it is an LRU cache with no subclass to write.
 - **Navigating sorted collections.** `SortedMap` and `SortedSet` have Java's `NavigableMap` operations: `first`, `last`, `floor`, `ceiling`, `lower`, `higher`, `pollFirst`, `pollLast`, the views `range(a..<b)`, `headMap(k)`, `tailMap(k)` and `descending()`, which share the tree and cost O(1) to make, and `rank(k)` and `[i]` by position in O(log n), since each B-tree node counts its elements. The order is `Ord` by default, or given: `SortedMap<String, V>(order = { a, b -> a.lowercase().compareTo(b.lowercase()) })`, or `SortedSet(by = { it.priority })`.
+- **Views are snapshots, never write-through.** Every operation this chapter calls a view, `inverse` of a `BiMap`, `row` and `column` of a `Table`, `range`, `headMap`, `tailMap` and `descending` of the sorted collections, `withPrefix` of a `Trie`, and `keys`, `values` and `entries` of a map, returns a value that shares the collection's storage, costs O(1) to make, and follows the rules of every other copy: changing the view changes only the view, and changing the collection afterwards does not change the view. While a view is alive, the first change to the collection pays for the sharing, O(n) for the hash-based types and O(log n) per change for the B-tree types, which copy only the path they change. To change a collection through the other side of a view, the collection has the method: `bimap.putInverse(v, k)`, `table.setColumn(c, values)`, `sorted.removeRange(a..<b)`.
+- **Reads that change.** A read that changes a collection's state is a `mut` method, so it is a compile error through `let` and through a parameter that is not `inout`: `RecencyMap.get`, which moves the entry, and `PriorityQueue.pop`. Each such type has a read that does not change it (`RecencyMap.peek`, `PriorityQueue.top`). A `RecencyMap` used as a cache shared by several parts of a program is kept as a field of one object, so that every `get` changes the one map in place and never copies a shared buffer.
 - **Read-only views are not needed.** A collection is a value: returning a field's list gives the caller a snapshot that copy-on-write makes free, and the caller's changes never reach the object. So there is no `Collections.unmodifiableList`, and no exception for writing to one. `pub(read)` on a field (chapter 6) lets others read it while only the type changes it.
 - **Caches bounded by memory.** `Cache<K, V>(maxBytes = 64.mb)` evicts the least recently used entries when its entries' sizes pass the bound, and gives memory back to a `memory.Budget` (17.10) under pressure; it is the use Java makes of `SoftReference`, with a size that can be planned.
 - **Hashing.** `Hash` is derived by `@Derive` or `@Data`. The default hasher is fast and keyed with a random seed per process, so maps resist hash-flooding attacks from untrusted keys. `Map(hasher = h)` accepts another `Hasher`.
@@ -99,18 +101,21 @@ Each operation states its progress guarantee in these exact terms:
 |---|---|
 | Wait-free | Every call finishes in a bounded number of its own steps, whatever other fibers do |
 | Lock-free | Some call always finishes; a call can retry only because another one succeeded. No lock is taken, so a fiber that is suspended or descheduled never holds others up |
-| Fine-grained locking | A short internal lock on a small part of the structure (one bin, one end). It is held for a constant number of steps, never by readers, and never across a call to user code except the function given to `getOrPut`, `compute` or `merge`, and then only for that one bin (below) |
+| Optimistic | No lock is taken and nothing is written; a read that overlaps a write retries. It finishes once no writer is active, so it depends on writers making progress: a writer suspended in the middle of a write holds readers up until it resumes (writers are short, never park and are preempted only at their end, which keeps this rare) |
+| Fine-grained locking | A short internal lock on a small part of the structure (one bin, one end). Its own algorithm holds it for a constant number of steps, never by readers, and never across a call to user code except the function given to `getOrPut`, `compute` or `merge`, and then only for that one bin (below) |
+
+**What the guarantees count.** The steps above are the algorithm's own steps. Three kinds of work are outside them and are bounded only by what they do: user code the collection calls (`hash`, `==`, `compare` of a key, and the lambdas of `getOrPut`, `compute` and `merge`), which may be slow or park; allocation, which may take a page from the system; and destruction, since removing the last reference to an element runs its drop and `close()` ([10.12](10-memory.md#1012-owners-the-cycle-collector-and-destruction)). The collections never call these while holding a lock other than the one bin's, and run destruction after the operation, outside any lock, on the calling fiber. A key type whose `hash` or `==` can park is a compile error for every concurrent collection (the parking proof of [11.6](11-concurrency.md#what-the-compiler-proves-about-object-locks) applied to them), so in practice only the `getOrPut` family's lambdas park.
 
 Rules that hold for the whole family:
 
 - **Linearizable.** Every single-element operation (`get`, `put`, `remove`, `push`, `pop`, `compareAndSet`) takes effect at one instant between its call and its return. Compound operations on one key (`getOrPut`, `putIfAbsent`, `replace(k, old, new)`, `compute`, `merge`) are atomic. Bulk operations (`putAll`, `clear`, `removeIf`) are not atomic as a whole; each element they touch is.
 - **Readers never wait.** Reading operations take no lock and are lock-free or wait-free, as the table says.
 - **Weakly consistent iteration.** Iterating never fails and never blocks writers. It sees every element present for the whole iteration exactly once and may or may not see changes made during it. For an exact picture, copy-on-write collections iterate a snapshot, and `snapshot()` on the others returns a plain collection.
-- **Safe memory reclamation.** Removed nodes are freed through epoch-based reclamation in the runtime, so a lock-free reader never touches freed memory and never pays for a reference count per step. Elements themselves are reference counted as everywhere else ([chapter 10](10-memory.md)).
+- **Safe memory reclamation.** Removed nodes are freed through epoch-based reclamation in the runtime, so a lock-free reader never touches freed memory and never pays for a reference count per step. Elements themselves are reference counted as everywhere else ([chapter 10](10-memory.md)). An epoch belongs to an operation, not to a fiber: it is entered when the operation starts and left before it returns, and never held across a park, so a fiber that parks or moves to another carrier holds back no reclamation; iteration re-enters an epoch for each element it reads. A reader preempted inside an operation holds back reclamation only until its next slice.
 - **Sharing.** Elements must be shareable between fibers ([chapter 11](11-concurrency.md)): values, immutable data or `shared class` instances. The compiler rejects anything else.
 - **Lambdas run once.** The function given to `getOrPut`, `compute` or `merge` runs at most once per call, while that key's bin is held. The bin lock is a fiber lock, not a spin lock: if the function parks, for I/O or a channel, only writers to that one bin park behind it; readers and every other bin go on. Using the same collection from inside the function fails, like a deadlock, rather than hanging. If the function fails or its fiber is cancelled, nothing is stored and the bin is released. Keep the function short: a slow one only delays writers of its bin, but `getOrPut` on a hot key serializes them.
 - **`count`** is exact when no change is in progress and otherwise a value the collection had at some instant during the call. It costs O(number of cores) on the striped counter.
-- **Every target.** On single-threaded WebAssembly the same types compile to their plain counterparts plus the same API; with WebAssembly threads they use its atomic instructions.
+- **Every target.** On single-threaded WebAssembly the same types compile to their plain counterparts plus the same API; with WebAssembly threads they use its atomic instructions. Single-threaded does not mean uninterrupted: fibers still interleave where one parks, so the plain counterpart keeps every operation free of parks between its start and its effect (the lambdas of the `getOrPut` family run before the bin is changed, and the bin is marked busy while they run), which makes each operation as atomic as on a multi-threaded target.
 
 ### The types
 
@@ -139,13 +144,15 @@ Rules that hold for the whole family:
 | `Atomic<T>` for a class reference or any immutable value | `load`, `store`, `swap`, `compareAndSet` (by identity for classes, by `Eq` for values), `update { }` | `load`: wait-free; the rest lock-free. A value wider than one machine word is published as a reference to an immutable copy |
 | `AtomicArray<T>` | The operations of `Atomic<T>` on each element | As `Atomic<T>` |
 | `Counter` | `add`, `increment`, `sum`, `reset` | `add`: wait-free, on a stripe per core; `sum`: O(number of cores) |
-| `SeqLock<T>` for a `value` type of fixed size | `read` (a copy), `write`, `update { }` | `read`: lock-free, never writes to shared memory; it copies the value and retries if a writer was active, so a torn copy is never returned. Writers take turns on one lock. For small, read-mostly state such as index page headers and routing tables |
+| `SeqLock<T>` for a `value` type of fixed size | `read` (a copy), `write`, `update { }` | `read`: optimistic (above), never writes to shared memory; it copies the value and retries if a writer was active, so a torn copy is never returned. Writers take turns on one lock and do not park or yield while writing. For small, read-mostly state such as index page headers and routing tables |
 
 `update { old -> new }` retries its function until its compare-and-swap succeeds, so the function must have no effects other than its result. Every operation is sequentially consistent by default. `load(order = Acquire)`, `store(v, order = Release)`, `Relaxed` and `AcqRel` are available where profiling shows that the default costs too much; the compiler checks that the order is valid for the operation.
 
 ## 28.5 Pipelines on collections
 
-Operations on a collection are eager: `orders.filter { it.paid }.map { it.total }` returns a `List`. They are also fused. In a release build, a chain of operations on a collection compiles to one loop with no intermediate collection, when its lambdas have no side effect that another stage could observe, which is the case for nearly every pipeline. A chain whose lambdas do perform such effects runs stage by stage, in the order written, and `--explain` ([27.4](27-performance.md#274-checks-that-cost-nothing-in-hot-loops)) lists it.
+Operations on a collection are eager: `orders.filter { it.paid }.map { it.total }` returns a `List`. They are also fused. In a release build, a chain of operations on a collection compiles to one loop with no intermediate collection, when its lambdas have no side effect that another stage could observe, which is the case for nearly every pipeline. A chain whose lambdas do perform such effects runs stage by stage, in the order written, and `--explain` ([27.4](27-performance.md#274-checks-that-cost-nothing-in-hot-loops)) lists it. A failure is not such an effect: when several elements would make a lambda fail, a fused chain reports the first one it meets, element by element, where stage by stage would report the first of the earliest stage. Either way the chain fails and no partial result is seen.
+
+**Status:** chains of `map` and `filter` ending in `fold`, `sum`, `sumOf`, `countWhere` or `forEach`, or in a `map` or `filter` that builds the result, are fused in every build mode, when each lambda is written in place, computes with names, literals, operators, `if` and `let` only, and every element and the accumulator hold no reference. The action of `forEach` is called, not written in, so it may do anything. The lambdas' bodies are written into one loop over the source list, with no list in between; a chain that builds a list reserves it once (`run/fuse.dovy`). The stream pipeline benchmark went from 3.6x to about 1.4x its C reference. Still to come: `any` and `all`, elements that hold references, lambdas that call functions without effects, and the `--explain` entry for a chain that was not fused.
 
 ```kotlin dovy
 let revenue = orders
@@ -163,7 +170,7 @@ Results are collected with `toList`, `toSet`, `toMap`, `groupBy`, `partition`, `
 `Seq<T>` is the single stream type for data produced on demand, whether it comes from memory, a computation, a file, a socket or a database. It is described in [chapter 8](08-control-flow.md#86-sequences-and-yield).
 
 - **Errors in the type.** `Seq<T, E = Never>`. A sequence that cannot fail is a `Seq<T>`, unchanged. A `seq` block or a stage lambda that uses `?` on a `Result<_, E>` makes the sequence a `Seq<T, E>`; errors of several stages convert into one type with `From`, as `?` does. Its iterator's `next()` returns `Result<T?, E>`. A failure ends the sequence after closing its sources.
-- **Consuming a fallible sequence.** Terminal operations return `Result<_, E>` when `E` is not `Never`: `s.toList()?`, `s.fold(0) { ... }?`, `s.writeTo(out)?`. Postfix `?` on a `Seq<T, E>` gives a `Seq<T>` that, on a failure, leaves the enclosing function with the `Err`, so a loop reads `for row in rows? { ... }`. Cancellation is not an error of the sequence: it unwinds the consumer's fiber ([chapter 11](11-concurrency.md)).
+- **Consuming a fallible sequence.** Terminal operations return `Result<_, E>` when `E` is not `Never`: `s.toList()?`, `s.fold(0) { ... }?`, `s.writeTo(out)?`. A `for` loop consumes one directly: `for row in rows? { ... }` leaves the function with the first `Err` ([9.4](09-errors.md#94-postfix-)). That is the only place `?` applies to a sequence: a `Seq<T, E>` is never turned into a `Seq<T>` that could fail later, somewhere else. Cancellation is not an error of the sequence: it unwinds the consumer's fiber ([chapter 11](11-concurrency.md)).
 - **Lazy.** `list.lazy()`, `seq { ... }`, ranges and I/O sources produce a `Seq`. Nothing runs until a terminal operation (`for`, `toList`, `fold`, `first`, `countAll`, `forEach`) pulls elements.
 - **Asynchronous with no second type.** A `Seq` may park on I/O. Because fibers have no function colouring ([chapter 11](11-concurrency.md)), the same `Seq`, `map` and `filter` serve in-memory data and network streams.
 - **Backpressure by construction.** A producer runs only when its consumer asks for the next element, so a slow consumer can never be flooded and no buffer grows without bound.
@@ -177,6 +184,19 @@ Results are collected with `toList`, `toSet`, `toMap`, `groupBy`, `partition`, `
 | Combining | `concat`, `interleave`, `zip`, `scan`, `distinctUntilChanged` |
 | Effects | `onEach`, `onEnd`, `onError` |
 
+**Signatures.** The error type is part of every operation, and stage errors join the upstream's with `From` into one type, `E2 = Join<E, F>`: `E` when `F` is `Never` or converts into `E`, `F` when `E` converts into `F`, otherwise a compile error that asks for a `mapError` or an `any Error` sequence. `?` inside an ordinary lambda keeps its meaning (it leaves the lambda, whose result is then a `Result`); the operations whose name starts with `try` are the ones that lift a `Result` into the sequence's error.
+
+| Operation | Signature on `Seq<T, E>` |
+|---|---|
+| iterator | `next(): Result<T?, E>`; `Seq<T>` (`E = Never`) offers `next(): T?` |
+| `map`, `filter`, `flatMap` | `map<U>(f: (T) -> U): Seq<U, E>`, `filter(p: (T) -> Bool): Seq<T, E>`, `flatMap<U, F>(f: (T) -> Seq<U, F>): Seq<U, Join<E, F>>` |
+| `tryMap`, `tryFilter` | `tryMap<U, F>(f: (T) -> Result<U, F>): Seq<U, Join<E, F>>`: an `Err` ends the sequence. A `map` whose lambda returns a `Result` keeps it as data: `Seq<Result<U, F>, E>` |
+| `zip` | `zip<U, F>(other: Seq<U, F>): Seq<(T, U), Join<E, F>>`, ending with the shorter |
+| `mapError` | `mapError<F>(f: (E) -> F): Seq<T, F>` |
+| terminals | `toList(): Result<List<T>, E>`, `fold<A>(a: A, f: (A, T) -> A): Result<A, E>`, `first(): Result<T?, E>`, `forEach(f): Result<Unit, E>`, `writeTo(w): Result<Unit, Join<E, IoError>>`; on a `Seq<T>` they return the value itself |
+
+A `seq` block's error type is the join of the errors its `?` meets. When a failure ends a sequence, the elements already delivered stay delivered: a consumer that read three items before a read error has those three and then the `Err`.
+
 ## 28.7 Concurrent stages
 
 Some pipelines need several fibers: calling a service for each element, reading while writing, or combining sources that produce at their own pace. These operators start their fibers inside the consumer's scope ([structured concurrency](11-concurrency.md)), connect them with bounded buffers so backpressure still holds, and cancel them when the consumer stops.
@@ -184,23 +204,25 @@ Some pipelines need several fibers: calling a service for each element, reading 
 ```kotlin dovy
 fun enrich(ids: Seq<Int>, api: CrmApi): Seq<Customer, CrmError> =
     ids.buffer(256)
-       .mapConcurrent(16) { api.customer(it)? }     // 16 requests in flight, results in input order
+       .tryMapConcurrent(16) { api.customer(it) }  // 16 requests in flight, results in input order
        .filter { it.active }
 ```
 
 | Operation | Meaning |
 |---|---|
 | `buffer(n)` | Run the upstream in its own fiber, up to `n` elements ahead |
-| `mapConcurrent(n) { }`, `mapUnordered(n) { }` | Apply a function with up to `n` calls in flight, keeping or relaxing order |
+| `mapConcurrent(n) { }`, `mapUnordered(n) { }`, and `try` forms | Apply a function with up to `n` calls in flight, keeping or relaxing order; `tryMapConcurrent` lifts the lambda's `Result` as `tryMap` does |
 | `merge(other, ...)` | Elements of several sequences as they arrive |
 | `combineLatest(other) { a, b -> }` | A new element whenever either source produces one |
 | `batch(size, maxWait)` | Lists of up to `size` elements, emitted early after `maxWait` |
 | `windowed(duration)` | Elements grouped by time |
 | `throttle(d)`, `debounce(d)`, `sample(d)` | Rate control over time |
-| `timeout(d)` | Fail with `Timeout` if no element arrives in time |
-| `retry(policy)` | Restart a failed source, with the policies of [chapter 24](24-conveniences.md#247-caching-scheduling-and-resilience) |
+| `timeout(d)` | `Seq<T, Join<E, Timeout>>`: fail with `Timeout` if no element arrives in time |
+| `Seq.retrying(policy) { makeSource() }` | Retry a source made by a factory, with the policies of [chapter 24](24-conveniences.md#247-caching-scheduling-and-resilience) |
 
-A failure in any stage cancels the other stages and reaches the consumer as an `Err` of the sequence's error type (28.6). `mapConcurrent(n) { f }` with `f` failing with `E` gives a `Seq<U, E>`; `retry(policy)` keeps the error type and gives up with the last error; `timeout(d)` adds `Timeout` to it.
+A failure in any stage cancels the other stages and reaches the consumer as an `Err` of the sequence's error type (28.6). `tryMapConcurrent(n) { f }` on a `Seq<T, E>` with `f` returning `Result<U, F>` gives a `Seq<U, Join<E, F>>`.
+
+**Retrying.** A `Seq` is single pass, so a retry needs a way to make the source again: `Seq.retrying(policy, resume = Restart) { makeSource() }` calls the factory for each attempt and gives up with the last error, with the same error type. `resume` says what happens to elements already delivered before a failure: `Restart` delivers the new attempt from its beginning, so they may come twice, and says so in its name; `SkipDelivered` drops as many elements as were delivered, for a source that replays in the same order; `Resume(token)` asks the factory to continue from a position the source supplies (a Kafka offset, a cursor). A source that cannot be made again (a socket accepted once) has no factory, so it cannot be retried, which the type shows.
 
 ## 28.8 Push-based streams: events, state and subscriptions
 
@@ -247,7 +269,7 @@ Every I/O source is a `Seq`, so files, sockets, HTTP bodies and query results us
 use input = fs.open("events.json.gz")?
 use output = fs.create("errors.csv")?
 
-input.chunks()                                    // Seq<Bytes>, no copies
+input.chunks()                                    // Seq<Bytes, IoError>, no copies
     .gunzip()
     .pipe(json.decodeEach<Event>)                 // elements of a top-level array, one at a time
     .filter { it.level == Error }
@@ -257,11 +279,11 @@ input.chunks()                                    // Seq<Bytes>, no copies
 
 | Source or sink | Stream form |
 |---|---|
-| `Reader`, `Writer` | `chunks(): Seq<Bytes>`, `lines(): Seq<String>`, `writeTo(writer)` |
+| `Reader`, `Writer` | `chunks(): Seq<Bytes, IoError>`, `lines(): Seq<String, IoError>`, `writeTo(writer): Result<Unit, Join<E, IoError>>` |
 | Codecs | `gunzip`, `gzip`, `zstd`, `decodeUtf8`, `encodeUtf8`; `Codec<A, B>` for your own, applied with `pipe` |
 | Formats | `json.decodeEach<T>`, `json.encodeEach<T>` (JSON lines or arrays), `csv.decode<T>`, `csv.encode<T>` |
 | HTTP | Request and response bodies as `Seq<Bytes>`; server-sent events from a `Seq<Event>`; WebSocket messages as a `Seq` plus `send` |
-| SQL | `query` results as `Seq<T>` read from a server-side cursor, one batch at a time |
+| SQL | `query` results as `Seq<T, DbError>` read from a server-side cursor, one batch at a time |
 | Messaging | Channels ([chapter 11](11-concurrency.md#117-channels)) are `Seq`s; queue and log clients in packages expose the same form |
 
 `pipe` applies any function from `Seq<A>` to `Seq<B>`, so codecs and user-defined stages compose like built-in operators.

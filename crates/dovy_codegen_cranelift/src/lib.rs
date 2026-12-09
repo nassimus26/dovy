@@ -353,7 +353,7 @@ fn define(
     let mut plane = cranelift_codegen::control::ControlPlane::default();
     match cache {
         Some(store) => {
-            let (_, hit) = ctx.compile_with_cache(&*isa, store, &mut plane).map_err(|e| format!("{:?}", e.inner))?;
+            let (_, hit) = ctx.compile_with_cache(isa, store, &mut plane).map_err(|e| format!("{:?}", e.inner))?;
             if hit {
                 store.hits += 1;
             } else {
@@ -361,7 +361,7 @@ fn define(
             }
         }
         None => {
-            ctx.compile(&*isa, &mut plane).map_err(|e| format!("{:?}", e.inner))?;
+            ctx.compile(isa, &mut plane).map_err(|e| format!("{:?}", e.inner))?;
         }
     }
     let code = ctx.compiled_code().expect("the function was just compiled");
@@ -704,6 +704,11 @@ fn addressed_locals(func: &Function) -> std::collections::HashSet<u32> {
                     Rvalue::Bin(_, _, a, b, _) | Rvalue::Offset(a, b, _) => {
                         see(a);
                         see(b);
+                    }
+                    Rvalue::Fma(_, a, b, c) => {
+                        see(a);
+                        see(b);
+                        see(c);
                     }
                 },
                 Stmt::Call { args, .. } => args.iter().for_each(&mut see),
@@ -1403,6 +1408,10 @@ impl<'c, 'b> FnGen<'c, 'b> {
                 let off = self.b.ins().imul_imm_u(b, i64::from(*k));
                 self.b.ins().iadd(a, off)
             }
+            Rvalue::Fma(_, a, b, c) => {
+                let (a, b, c) = (self.operand(a), self.operand(b), self.operand(c));
+                self.b.ins().fma(a, b, c)
+            }
             Rvalue::Un(op, num, a, site) => {
                 let a = self.operand(a);
                 match (op, num) {
@@ -1495,6 +1504,7 @@ impl<'c, 'b> FnGen<'c, 'b> {
                     BinOp::And => self.b.ins().band(a, b),
                     BinOp::Or => self.b.ins().bor(a, b),
                     BinOp::Xor => self.b.ins().bxor(a, b),
+                    BinOp::AddWrap => self.b.ins().iadd(a, b),
                     BinOp::Eq => self.b.ins().icmp(IntCC::Equal, a, b),
                     BinOp::Ne => self.b.ins().icmp(IntCC::NotEqual, a, b),
                     BinOp::Lt => {

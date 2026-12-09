@@ -1,0 +1,29 @@
+error: `V` has no `mul` taking `f64` for this `Mul`
+ --> operator_overloads.dovy:8:24
+  |
+8 | value V(a: f64) : Mul, Mul<f64, V> {
+  |                        ^^^^^^^^^^^
+  |
+help: add `fun mul(other: f64)`
+error: `add` is declared twice in `W`
+  --> operator_overloads.dovy:15:13
+   |
+15 |     pub fun add(k: f64): W = W(a + k)
+   |             ^^^
+   |
+help: two `add` methods implement `Add` for two right operands, both listed: `: Add, Add<f64>`
+error: `*` cannot combine `U` and `String`
+  --> operator_overloads.dovy:25:11
+   |
+25 |     print(U(1.0) * "x")
+   |           ^^^^^^^^^^^^
+   |
+help: `U` takes `U` or `f64` on the right
+error: `mul` has several implementations here, one for each right operand
+  --> operator_overloads.dovy:26:18
+   |
+26 |     print(U(1.0).mul(2.0))
+   |                  ^^^
+   |
+help: write the operator, `x * y`, whose right operand picks one
+error: could not compile `operator_overloads`: 4 errors

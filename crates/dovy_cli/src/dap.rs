@@ -167,6 +167,7 @@ fn build_for_debugging(path: Option<&Path>) -> Result<PathBuf, String> {
         release: false,
         target: None,
         output: None,
+        cpu: None,
         explain: false,
         pgo: None,
         size_report: false,

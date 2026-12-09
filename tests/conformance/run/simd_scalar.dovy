@@ -1,0 +1,21 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A scalar on the right of `+`, `-`, `*` and `/` applies to every lane
+// (27.5), through a second implementation of each operator trait (4.7).
+
+fun main() {
+    let v: Simd<f32, 4> = Simd.of([1.0, 2.0, 3.0, 4.0])
+    print(v * 2.0)
+    print(v + 1.0)
+    print(v - 0.5)
+    print(v / 2.0)
+    let k: f32 = 3.0
+    print(v * k + v)
+    let i: Simd<Int, 2> = Simd.of([5, 6])
+    print(i * 3 - 1)
+    print(v * v)
+    print(v + Simd.splat(1.0))
+    let big: Simd<Int, 2> = Simd.splat(9223372036854775807)
+    print(big + 1)
+}

@@ -1,0 +1,16 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Conversions between `Char` and integers (2.2): a `Char` is a Unicode
+// scalar value, so converting a surrogate or a number past U+10FFFF fails.
+
+fun main() {
+    let c = 'é'
+    print(Int(c))
+    print(u32(c))
+    print(Char(65))
+    print(Char(0x1F680))
+    print(Char(0x10FFFF) > Char(0xFFFF))
+    let n = 0xD800
+    print(Char(n))
+}

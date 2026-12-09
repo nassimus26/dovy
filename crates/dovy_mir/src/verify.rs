@@ -408,6 +408,24 @@ impl Contract<'_> {
                             self.err(bi, at, format!("{op:?} on a vector of {num:?}"));
                         }
                     }
+                    Rvalue::Fma(num, a, b, c) => {
+                        // On floats only, scalar or vector: it cannot fail.
+                        let want = match dst.ty {
+                            MTy::Vec(lane, _) => {
+                                self.expect(bi, at, "a lane", lane.mty(), num.mty());
+                                dst.ty
+                            }
+                            _ => num.mty(),
+                        };
+                        for (what, o) in [("the first operand", a), ("the second operand", b), ("the addend", c)] {
+                            let t = self.op_ty(bi, at, o);
+                            self.expect(bi, at, what, t, want);
+                        }
+                        self.expect(bi, at, "the result", dst.ty, want);
+                        if !matches!(num, Num::Float { .. }) {
+                            self.err(bi, at, format!("fma on {num:?}"));
+                        }
+                    }
                     Rvalue::Splat(o) => {
                         let t = self.op_ty(bi, at, o);
                         match dst.ty {
@@ -1852,6 +1870,12 @@ impl<'a> Prover<'a> {
                 self.operand(st, a, pos, born)?;
                 plain(self, st)
             }
+            Rvalue::Fma(_, a, b, c) => {
+                self.operand(st, a, pos, born)?;
+                self.operand(st, b, pos, born)?;
+                self.operand(st, c, pos, born)?;
+                plain(self, st)
+            }
             // An element of a block: any address, as for `Add` above.
             Rvalue::Offset(a, b, _) => {
                 self.operand(st, a, pos, born)?;
@@ -2070,6 +2094,11 @@ fn dead_after(func: &Function, live_in: &[HashSet<u32>]) -> Vec<Vec<Vec<u32>>> {
                     mentions(a);
                     mentions(c);
                 }
+                Stmt::Assign(_, Rvalue::Fma(_, a, b, c)) => {
+                    mentions(a);
+                    mentions(b);
+                    mentions(c);
+                }
                 Stmt::Call { args, .. } => args.iter().for_each(&mut mentions),
                 Stmt::Copy { .. } => {}
             }
@@ -2116,6 +2145,11 @@ fn dead_after(func: &Function, live_in: &[HashSet<u32>]) -> Vec<Vec<Vec<u32>>> {
                             | Rvalue::Cast { value: o, .. } => op(o, &mut last),
                             Rvalue::Bin(_, _, a, c, _) | Rvalue::Offset(a, c, _) => {
                                 op(a, &mut last);
+                                op(c, &mut last);
+                            }
+                            Rvalue::Fma(_, a, b, c) => {
+                                op(a, &mut last);
+                                op(b, &mut last);
                                 op(c, &mut last);
                             }
                         }
@@ -2191,8 +2225,7 @@ fn liveness(program: &Program, func: &Function) -> Vec<HashSet<u32>> {
             }
         };
         for s in &b.stmts {
-            let written: Option<&Place>;
-            match &s.kind {
+            let written: Option<&Place> = match &s.kind {
                 Stmt::Assign(dst, rv) => {
                     match rv {
                         Rvalue::Use(o) | Rvalue::Splat(o) | Rvalue::Un(_, _, o, _) | Rvalue::Cast { value: o, .. } => {
@@ -2202,12 +2235,17 @@ fn liveness(program: &Program, func: &Function) -> Vec<HashSet<u32>> {
                             use_op(a, &mut uses, &kills);
                             use_op(c, &mut uses, &kills);
                         }
+                        Rvalue::Fma(_, a, b, c) => {
+                            use_op(a, &mut uses, &kills);
+                            use_op(b, &mut uses, &kills);
+                            use_op(c, &mut uses, &kills);
+                        }
                     }
-                    written = Some(dst);
+                    Some(dst)
                 }
                 Stmt::Copy { dst, src } => {
                     use_op(&Operand::Copy(*src), &mut uses, &kills);
-                    written = Some(dst);
+                    Some(dst)
                 }
                 Stmt::Call { dest, callee, args } => {
                     for a in args {
@@ -2216,9 +2254,9 @@ fn liveness(program: &Program, func: &Function) -> Vec<HashSet<u32>> {
                     if let Some(p) = callee.place() {
                         use_op(&Operand::Copy(*p), &mut uses, &kills);
                     }
-                    written = dest.as_ref();
+                    dest.as_ref()
                 }
-            }
+            };
             if let Some(d) = written {
                 match whole(d) {
                     Some(l) => {
@@ -2362,7 +2400,7 @@ mod tests {
     /// A call that may fail while a variable and its moved copy are both
     /// alive: the handler must release each exactly once. Before the fix
     /// in `opt::moves`, the cancelled pair left a handler releasing both.
-    const MOVE_THEN_FAIL: &str = "class Box(pub var v: Int)\nvalue P(name: String, b: Box)\nfun mk(n: Int): Box {\n    let s = \"x$n\"\n    let p = P(s, Box(1))\n    return p.b\n}\nfun main() {\n    print(mk(2).v)\n}\n";
+    const MOVE_THEN_FAIL: &str = "class Box(pub var v: Int)\nvalue P(name: String, b: Box)\nfun mk(n: Int): Box {\n    var s = \"x$n\"\n    let p = P(s, Box(1))\n    return p.b\n}\nfun main() {\n    print(mk(2).v)\n}\n";
 
     #[test]
     fn failure_paths_after_a_move_are_proven() {
@@ -2602,9 +2640,10 @@ mod tests {
         assert!(!files.is_empty());
         for path in files {
             let src = std::fs::read_to_string(&path).unwrap();
-            // Its bindings are made by the `dovy` command, which the
-            // conformance suite runs, verifier included.
-            if src.contains("\nimport c ") {
+            // Its bindings and the standard packages it imports are added
+            // by the `dovy` command, which the conformance suite runs,
+            // verifier included.
+            if src.contains("\nimport c ") || src.contains("\nimport time.") {
                 continue;
             }
             let p = lower(&src);

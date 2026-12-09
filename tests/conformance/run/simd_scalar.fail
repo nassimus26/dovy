@@ -1,0 +1,2 @@
+failure: integer overflow
+  at main  simd_scalar.dovy:20

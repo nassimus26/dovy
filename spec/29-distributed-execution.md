@@ -11,7 +11,7 @@ Fibers already spread a program over every core of one machine. A cluster spread
 - **One program, many nodes.** A *node* is one running process of the program. Every node runs a native binary built from the same source; nodes may be on different operating systems and architectures. No code is shipped at run time and nothing is interpreted: a node asks another to run code that is already compiled into both ([29.8](#298-code-identity-and-rolling-upgrades)).
 - **Location-transparent communication, visible failure.** Sending on a channel, calling a method of a remote object and starting a task are written the same way whether the other end is local or remote. What changes is what can go wrong: a machine can disappear, so every operation that crosses a machine has a failure that the types show ([29.6](#296-failure)).
 - **Only data crosses machines.** A value sent to another node is copied in a canonical wire format. Objects with identity, locks and references to local memory never cross; the compiler checks it ([29.3](#293-what-may-cross-machines)).
-- **Locks stay local.** An object lock is held only on the node of its object, and the parking proof of 11.6 already forbids holding one across a remote call. No lock, and no deadlock through object locks, ever spans machines ([29.5](#295-remote-objects)).
+- **Locks stay local.** An object lock is held only on the node of its object, and the parking proof of 11.6 forbids holding one across a remote call, except in a method marked `@ParksLocked`. Outside such methods no deadlock through object locks ever spans machines ([29.5](#295-remote-objects)); inside them, the runtime's wait graph, which spans the cluster, reports one.
 - **Structured across machines.** A remote task belongs to the scope that started it, exactly as a local one does. When the scope ends, or its node dies, the remote work is cancelled: a cluster never keeps orphaned work running ([29.4](#294-remote-tasks)).
 - **Nothing to install.** The cluster runtime is part of the runtime library of [23.1](23-targets-and-execution.md#231-execution-model-no-virtual-machine). There is no broker, coordinator service or agent to run beside the program, and a program that never joins a cluster pays nothing for the feature.
 
@@ -105,8 +105,20 @@ scope.spawn(on = cluster.least(Load.Cpu)) {
 
 - `node.run { }` runs the block on `node` and returns its value as `Result<T, RemoteError>`. The calling fiber parks while it waits, so concurrency comes from the usual tools: `async`, `parMap`, `race`.
 - `scope.spawn(on = placement) { }` starts long-lived work on another node, owned by a local `TaskScope`, exactly as in [11.3](11-concurrency.md#113-structured-concurrency).
-- **Structure holds across machines.** A remote task belongs to the scope that started it. When the scope ends, fails or is cancelled, its remote tasks are cancelled and awaited like local ones, and the scope does not finish until they have.
-- **Leases.** A remote task holds a lease from its parent's node, renewed by the membership protocol. If the parent's node is lost, the lease runs out and the task is cancelled on its own node. No work outlives the node that owns it.
+- **Structure holds across machines.** A remote task belongs to the scope that started it. When the scope ends, fails or is cancelled, its remote tasks are cancelled and awaited like local ones, and the scope does not finish until each of them is *settled*, in the sense of the table below.
+- **Leases.** A remote task holds a lease from its parent's node, renewed by the membership protocol. If the parent's node is lost, the lease runs out and the task is cancelled on its own node. No work outlives the lease that owns it.
+
+**The life of a remote cancellation.** Across a partition the parent cannot see the child stop, so "cancelled and awaited" is a protocol with named states, not a promise:
+
+| State | Meaning | Settled? |
+|---|---|---|
+| requested | The parent sent the cancellation; no answer yet | No |
+| acknowledged | The child's node confirmed that the task stopped, with its outcome | Yes, with that outcome |
+| lease expired | No answer, but the lease the task ran under has run out on the parent's clock, plus the drift bound of 29.9. The child's node stops any task whose lease it cannot renew before that point, so the task is known to have stopped running | Yes, as `NodeLost`: whether its effects happened is unknown |
+| completion unknown | The child's node was lost before acknowledging and the lease has not yet run out | No: the scope waits for the lease |
+
+- A scope returns `NodeLost` for a task only in the *lease expired* state: it never reports a task as gone while that task could still be running. The wait is bounded by the lease time (`cluster.config.leaseTtl`, 10 s by default), and a scope that must answer sooner uses a deadline, which gives `TimedOut` and leaves the task in *completion unknown*, visible through `task.state`.
+- **Effects outside the cluster are fenced.** A task that ran under a lease carries its lease's fencing token (`lease.token`, increasing for each grant). A write to an external system that may outlive the lease passes that token, and a system that accepts it rejects any write carrying an older token than one it has seen. `sql` transactions, the `events` queues and `cluster.lock` take the token directly; for other systems, the token is a value the program passes on. A task with no fencing whose effect must not happen after cancellation is the case the lease cannot cover, and the documentation of `spawn(on =)` says so.
 - **Cancellation and deadlines travel.** Cancelling a remote task cancels it on its node with the semantics of [11.4](11-concurrency.md#114-cancellation-and-timeouts). A `Deadline` in the context goes with the task, and so does every context value whose type is transferable ([11.9](11-concurrency.md#119-context-values)): request identifiers and trace spans follow work from node to node without code.
 - **Failures.** A bug in a remote task, `fail(...)`, comes back as `RemoteError.Failed`, carrying the message and the remote stack trace. The caller decides: `?` passes it on as an error, and `.orFail()` turns it back into a failure of the calling fiber.
 - `parMap(on = placement)` and `race(on = ...)` are the distributed forms of the helpers of 11.2.
@@ -134,17 +146,24 @@ let remote = cluster.lookup<Inventory>("inventory")?    // on any node: Remote<I
 let ok = remote.reserve(sku, 2)?                        // Result<Bool, RemoteError>
 ```
 
-- `Remote<T>` exposes every `pub` method and property of `T` whose parameters and result are transferable. Each returns `Result<R, RemoteError>`, or `Result<R, E | RemoteError>` for a method that already returns `Result<R, E>`.
+- `Remote<T>` exposes every `pub` method and property of `T` whose parameters and result are transferable. Each returns `Result<R, RemoteError>`, or `Result<R, RemoteCallError<E>>` for a method that already returns `Result<R, E>`, which keeps the method's own error apart from what the network did (29.6).
 - **A call runs as a local call on the home node**, on a fiber there, holding the object's lock there for the duration of the method, as in [11.6](11-concurrency.md#116-shared-class). Calls from one caller fiber to one object arrive in the order they were made.
-- **Locks never span nodes.** A remote call parks, so a method that holds its object's lock cannot make one: the parking proof of 11.6 rejects it at compile time, with the remote call on the path it shows. The lock-order proof therefore never needs to reason about other machines, and no cycle of object locks can cross the network. `locked(a, b)` rejects a `Remote` argument.
+- **Locks never span nodes.** A remote call parks, so a method that holds its object's lock cannot make one: the parking proof of 11.6 rejects it at compile time, with the remote call on the path it shows. The lock-order proof therefore never needs to reason about other machines. The one exception is a `@ParksLocked` method, which may call a remote object under its lock; a cycle through such calls is found at run time by the cluster's wait graph, which fails the fiber that would close it with a `deadlock` failure listing the nodes. `locked(a, b)` rejects a `Remote` argument.
 - **Lifetime is local.** A published object lives as long as its home keeps it, through the scope that published it or a reference held there. A `Remote<T>` does not keep it alive: once the object is gone or unpublished, calls return `RemoteError.Gone`. There is no distributed reference counting and no distributed cycle collection to get wrong ([10.13](10-memory.md#1013-objects-and-other-machines)).
 - **Placement.** `cluster.publish(name, obj)` keeps the object where it was made. `cluster.host(name, on = placement) { Inventory() }` builds it on the chosen node, and with a `Supervisor` rebuilds it elsewhere when that node is lost.
 - **Sharded objects.** `cluster.sharded<K, T>(name) { key -> T(key) }` gives one object per key, placed by consistent hashing over the members, created on first use and moved when membership changes. `shards[key].method(...)` routes to the right node. This is the virtual-actor model of Orleans with Dovy's checked types.
-- **Custom placement.** `cluster.sharded(name, placement = p)` takes any implementation of the `Placement` trait instead of consistent hashing: `cluster.RangePlacement` partitions an ordered key space into ranges that split when they grow, merge when they shrink and move by load. A move hands the object over in two steps: calls are held briefly at the old home, then forwarded to the new one, so a caller never sees a call lost or applied twice by the move itself.
+- **Custom placement.** `cluster.sharded(name, placement = p)` takes any implementation of the `Placement` trait instead of consistent hashing: `cluster.RangePlacement` partitions an ordered key space into ranges that split when they grow, merge when they shrink and move by load.
+
+**Moving a shard.** A move is a protocol, and the guarantee "never lost or applied twice by the move itself" holds only because of these rules:
+
+- **The placement is agreed.** Which node owns which key is held in a `Replicated` placement table (29.9), not computed by each node from its own view of membership. Every owner has an *ownership epoch*, which increases with each move of that key range. A node serves a call only for a range it owns at the epoch the call names; a call for an older epoch is refused with a redirect, and the caller's routing cache retries once at the new home.
+- **The state travels as a snapshot.** A sharded type must be transferable or implement `Movable` (`snapshot(): Seq<Bytes, IoError>` and `restore`); a type that is neither cannot be sharded with moves, and the compiler says so at `cluster.sharded`.
+- **The steps.** (1) The old home stops starting new calls for the range and lets the running ones finish; (2) it streams the snapshot to the new home; (3) the placement table commits the new owner at epoch + 1; (4) held calls are forwarded. Until step 3 commits, the old home is the owner and may resume; after it, the old home refuses every call for the range, fenced by the epoch.
+- **Failures during a move.** If the old home is lost before step 3, the move is abandoned and the range is rebuilt by its `Supervisor` from its last durable state, if it has one, or lost with `Gone` if it has none, exactly as without a move. If the new home is lost after step 3, the range is lost from the new home, the same case. Calls that were in flight to the old home when it was lost return `NodeLost`, as any call does: the move adds no new outcome.
 
 ## 29.6 Failure
 
-Across machines, failure is normal and must be visible in the types. Everything in this chapter that crosses a machine returns a `Result` whose error is or includes `RemoteError`:
+Across machines, failure is normal and must be visible in the types. Everything in this chapter that crosses a machine returns a `Result` whose error is `RemoteError`, or `RemoteCallError<E>` when the remote method has an error `E` of its own:
 
 ```kotlin dovy
 enum RemoteError : Error {
@@ -154,14 +173,23 @@ enum RemoteError : Error {
     Gone                                       // the remote object no longer exists
     Incompatible(entry: String)                // the nodes' builds disagree on this entry point (29.8)
     Rejected(reason: String)                   // refused by `cluster.restrict` or by backpressure
-    Failed(message: String, trace: RemoteTrace)
+    Cancelled(reason: CancelReason)            // the remote side cancelled the work: lease expired, shutdown
+    Failed(message: String, trace: RemoteTrace) // a bug on the remote side: `fail`, `require`, a panic
 
-    get isTransient = match self {
+    get isTransient: Bool = match self {
         NodeLost(_) | Unreachable(_) | TimedOut -> true
         else                                    -> false
     }
 }
+
+enum RemoteCallError<E> : Error {
+    App(error: E)                              // the method ran and returned its own error
+    Remote(error: RemoteError)                 // the call did not complete as a call: transport, bug or cancellation
+}
 ```
+
+- **Four kinds, never mixed.** An application error is `App(e)`, and only the method itself can produce it. Transport failures are `NodeLost`, `Unreachable`, `TimedOut`, `Rejected`, `Gone` and `Incompatible`; a remote bug is `Failed`; cancellation from the other side is `Cancelled`. Cancelling the *calling* fiber is not an error at all: it is the local cancellation of [11.4](11-concurrency.md#114-cancellation-and-timeouts), and the remote call is cancelled with it.
+- **`?` and conversions.** `RemoteCallError<E>` implements `From<RemoteError>`, and `E2` gets an automatic conversion from `RemoteCallError<E>` when it implements both `From<E>` and `From<RemoteError>`, by the rule of [9.4](09-errors.md#94-postfix-). `call.app()` gives `Result<Result<R, E>, RemoteError>` for code that handles the network first and the method's error second.
 
 - **What a lost reply means.** If a node is lost during a call, the call returns `NodeLost`, and the caller cannot know whether the work was done. Remote calls are at most once: the runtime never retries one on its own.
 - **Retrying.** A method or a block that is safe to repeat says so with `@Idempotent`, and then the runtime retries it on a transient error, on another node if the placement allows it. `@Retry`, `@Timeout` and `@CircuitBreaker` of [24.7](24-conveniences.md#247-caching-scheduling-and-resilience) apply to remote calls unchanged, since they act on `isTransient`.
@@ -185,17 +213,23 @@ for order in incoming { orders.send(order) }
 
 - **Backpressure crosses the network.** Flow control is by credit: a sender gets credit for the free space in the receiving buffer, and `send` parks while it has none, exactly as on a full local channel. A slow consumer slows its producers on other machines, never a queue that grows without bound.
 - **Order.** Items from one sending fiber are received in the order sent. Items from several senders interleave.
-- **Loss closes.** If a node holding one end is lost, the channel closes. `receive` then gives null once the items already delivered are taken, and `channel.closedBy` tells why: `Normal`, `NodeLost(node)` or `Failed(error)`. A `send` on a closed channel fails as it does locally, and `trySend` returns false.
-- **Delivery.** An item received was sent once. An item in flight when a node is lost may be lost with it; work that must survive that uses acknowledgement, through a reply channel or a `Remote` call, or the durable queues of the `events` module.
+- **Loss is visible at the receive.** A channel with a remote end has a second receive form, `receiveResult(): Result<T?, RemoteError>`, and its `for` loop is `for order in orders? { }`, which ends normally on a normal close and passes `NodeLost` on as an error, as `?` does on a stream (28.6). Plain `receive()` and plain `for` stay available, and then the compiler requires the end of the loop or a null from `receive` to be followed by a check of `channel.closedBy` (`Normal`, `NodeLost(node)` or `Failed(error)`) in the same function, or reports `unchecked-remote-close`, so that a lost producer is never read as the end of the data. A `send` on a channel closed by loss returns `Err(NodeLost)` from `sendResult`, and fails as it does locally from `send`; `trySend` returns false.
+- **Ownership of the ends.** A channel created with `cluster.channel` is owned by the node that created it, which holds its buffer; the other nodes hold ends. When the owner is lost, the channel closes for everyone. When a node holding only ends is lost, the channel stays open for the others, and only the producers and consumers on that node are gone; `channel.ends` lists the live ones. A channel closes normally when its owner closes it, or when every sending end has closed if it was created with `closeWhen = AllSendersDone`.
+- **Several producers.** Each sending end has its own order and its own credit, so one slow or lost producer does not block the others; items from different producers interleave in arrival order.
+- **Delivery and acknowledgement.** An item received was sent once. An item in flight when a node is lost may be lost with it. `cluster.channel(name, delivery = Acknowledged)` keeps each item at the owner until the consumer's `ack(item)`, which redelivers it to another consumer if the first one's node is lost before acknowledging: at least once, so the consumer must be idempotent or deduplicate by an item key. Work that must survive the loss of the owner itself uses the durable queues of the `events` module.
 - `select` works over channels with remote ends, local ends and timers in one statement.
 
 ## 29.8 Code identity and rolling upgrades
 
 Dovy ships no bytecode and has no interpreter ([23.1](23-targets-and-execution.md#231-execution-model-no-virtual-machine)), so a node can only run code it already has. What travels is an identifier:
 
-- **Entry points.** Every block that may run on another node, every method reachable through `Remote<T>` and every transferable type gets a stable identifier, derived from its package, its path in the source and, for a lambda, its position in its function. Its *fingerprint* is a hash of its signature and its captured or field types.
-- **The cluster manifest.** The compiler writes these identifiers and fingerprints into the binary. When two nodes connect, they exchange manifests. A call whose entry point both builds share with the same fingerprint goes through; any other returns `Incompatible`. Two builds of the same source always agree, on every target and architecture.
-- **Rolling upgrades are checked before deployment.** `dovy cluster check old new` compares the manifests of two builds and lists every entry point and type that the two versions would not agree on, with the reason. Adding a field with a default, adding a method and adding an enum variant that the old build never receives are compatible; the report says which changes need a two-step rollout.
+Three things are kept apart: what an entry point *is* (its identity), which *version* of its shape a build has (its schema), and whether two versions *can talk* (compatibility).
+
+- **Identity.** Every block that may run on another node, every method reachable through `Remote<T>` and every transferable type gets a stable identifier. For a named function, method or type, it is its package and its path. A lambda that may run remotely has no name of its own, so its identity would change whenever the code around it moves; such a lambda must be given one, with `@Remote("indexer.v1")` or by being a named function, before it can be used with `node.run`, `spawn(on =)` or a distributed pipeline. A lambda without one is accepted only in programs that never mix builds (`[cluster] mixedBuilds = false`, the default for `dovy run` and tests), where its identity is its position and the build's own hash.
+- **Schema.** Each field of a transferable type and each enum variant has a stable *field id*. By default it is derived from its name; `@Id(4)` fixes it, so that a field can be renamed without changing its id. The *fingerprint* of an entry point is a hash of its parameter and result schemas. Ids are never reused: `dovy cluster check` keeps the retired ids of each type in `cluster-schema.lock`, which is committed with the code.
+- **Compatibility is directional.** On the wire, a value carries field ids. A receiver fills a field missing from the message with its declared default, and a field without a default makes the change incompatible. A receiver skips a field id it does not know, and keeps it in the value's `unknownFields` when the value is sent on unchanged, so a middle node on an older build does not lose data. A new enum variant is compatible only in the direction where the receiver knows it: the check reports, for each type and each direction, old to new and new to old, whether the two builds can exchange it. A receiver that gets an unknown variant anyway returns `Incompatible` for that call, never a wrong value.
+- **The cluster manifest.** The compiler writes identities, schemas and fingerprints into the binary. When two nodes connect, they exchange manifests, and each call is checked against the receiver's schema for that entry point in that direction. Two builds of the same source always agree, on every target and architecture.
+- **Rolling upgrades are checked before deployment.** `dovy cluster check old new` compares the manifests of two builds and reports every entry point and type the two would not agree on, with the reason and the direction. What it checks is the shapes: field ids, defaults, variants and signatures. It does not check that a method still means what it meant, which no compiler can know: a change of meaning behind an unchanged signature needs a new entry point, such as `reserveV2`. The report says which changes need a two-step rollout, and in which order.
 - **Different programs.** Two programs may form one cluster if they share a package that defines their remote interface. Only the entry points of that package are callable between them.
 
 ## 29.9 Agreement: leases, leaders and replicated state
@@ -229,6 +263,10 @@ let balance = ledger.read { it.balance(id) }?   // reads the agreed state
 - **Snapshots.** The state machine provides `snapshot()` and `restore(stream)`; a new or lagging replica receives a streamed snapshot, then the log after it.
 - **Membership changes** by joint consensus, adding and removing replicas one change at a time while the group keeps serving.
 - **Leader leases.** A leader that holds a lease serves linearizable reads without a round of consensus, under a stated bound on clock drift; reads from followers take a staleness bound instead.
+
+**The clock model.** Leases measure time on each node's monotonic clock, never on wall-clock time, so a clock step does not end or extend a lease. What they assume is a bound on *rate drift* between nodes: `cluster.config.maxDrift`, 500 parts per million by default. A lease holder treats its lease as ending early by that fraction, and a node that grants a lease treats it as ending late by the same fraction, so two holders never overlap while the bound holds. A node checks its rate against its peers on every heartbeat, and one whose drift exceeds half the bound stops holding leases and reports `clock-drift` until it is back in range. A process paused longer than its lease (a stop-the-world pause in a foreign runtime, a suspended virtual machine) finds the lease expired on its next check before it acts, which is why every lease use goes through the token and not a cached flag.
+
+**Effects and versions of a replicated state.** The update function of `Replicated<S, C>` is deterministic and has no effects. A command whose acceptance must cause an effect, such as sending an email when a payment is recorded, returns that effect as data: the update function's result may be `(S, List<Effect>)`, and the effects are carried out by the current leader after the command commits, each with its log index as idempotency key, so a new leader that redoes them after a failover can be deduplicated. The state and the command types are versioned like any transferable type (29.8); a replica on a new build replays the old log with the old command schema, and an update function that changes how an existing command behaves must keep the old behaviour for log entries before a stated index, `@Since(logIndex)`, or the group refuses mixed builds.
 
 `cluster.replicated` is the one-group form of the same machinery.
 
@@ -276,6 +314,8 @@ test "a reservation survives the loss of the home node" {
     assert net.run { totalReserved() } == Ok(expectedTotal)
 }
 ```
+
+- **What the simulation covers, and what it does not.** Inside `test.cluster`, every node is a set of fibers on one deterministic scheduler, and everything the runtime does for them is simulated: the network, the clocks (each node's monotonic clock drifts within `maxDrift` by the seeded source, so lease bugs show up), timers, `test.fs` disks and the cluster runtime itself. The run is exactly reproducible as long as the code under test reaches the outside world only through these. A call that leaves the simulation (a real socket, a real file, a foreign library with its own threads, the wall clock through a foreign call) is a compile error inside a `test.cluster` block unless it goes through a declared stub (`net.stub(sql.connect) { ... }`), and one reached only at run time, through reflection or a plugin, fails the test with `left-simulation` and the call's stack, never a silently unrepeatable run. Real threads inside foreign code and real hardware timing are outside the model; `test.cluster(real = true)` runs the same test over real processes and loopback sockets, with fault injection but without replay.
 
 ## 29.12 WebAssembly and other targets
 

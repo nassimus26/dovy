@@ -66,6 +66,19 @@ pub trait Shr<Rhs = Int, Out = Self> {
     fun shr(bits: Rhs): Out
 }
 
+// `<`, `<=`, `>` and `>=` for types compared element by element, whose
+// result is not a `Bool` (chapter 14): a `Simd` gives a `Mask`. A type
+// ordered as a whole implements `Ord` instead.
+pub trait Compare<Rhs = Self, Out = Bool> {
+    fun lt(other: Rhs): Out
+
+    fun le(other: Rhs): Out
+
+    fun gt(other: Rhs): Out
+
+    fun ge(other: Rhs): Out
+}
+
 // A resource with something to release (chapters 9.7 and 10.12): `use`
 // closes it when its block ends, and its last reference going away closes
 // it otherwise. `close()` runs at most once per object and cannot fail.
@@ -106,6 +119,19 @@ pub value List<T>() {
     // Adds at the end, in amortized constant time.
     pub mut fun add(element: T): Unit = intrinsic()
 
+    // Makes room for `extra` more elements, so that adding that many
+    // allocates at most once.
+    pub mut fun reserve(extra: Int) {
+        if extra > 0 {
+            reserveExtra(extra)
+        }
+    }
+
+    mut fun reserveExtra(extra: Int): Unit = intrinsic()
+
+    // `n` copies of `element`, which holds no reference, at the end.
+    internal mut fun appendCopies(element: T, n: Int): Unit = intrinsic()
+
     pub mut fun addAll(elements: List<T>) {
         for e in elements {
             add(e)
@@ -117,28 +143,38 @@ pub value List<T>() {
 
     pub mut fun clear(): Unit = intrinsic()
 
+    // The bytes of `s` added at the end, on a `List<u8>` (17.4).
+    pub mut fun __appendString(s: String): Unit = intrinsic()
+
     // Writes the lanes of `v` to the elements from `start` (27.5). Fails
     // unless all of them exist.
-    pub mut fun store<N: Int>(start: Int, v: Simd<T, N>) {
-        require(start >= 0 and start + N <= count, "lanes $start..<${start + N} are out of range for a list of $count")
+    pub mut fun store<N: Int>(start: Int, v: Simd<T, N>): Unit = intrinsic()
+
+    // Writes the lanes of `v` to the elements from `start` that exist,
+    // and nothing beyond the list.
+    pub mut fun storePartial<N: Int>(start: Int, v: Simd<T, N>): Unit = intrinsic()
+
+    // Writes lane `i` of `v` to element `indices.get(i)`, in lane order,
+    // so the last of two equal indices wins. Fails if an index is outside
+    // the list, before writing anything.
+    pub mut fun scatter<N: Int>(indices: Simd<Int, N>, v: Simd<T, N>) {
         var i = 0
         while i < N {
-            set(start + i, v.get(i))
+            let at = indices.get(i)
+            require(at >= 0 and at < count, "index $at is out of range for a list of $count")
+            i += 1
+        }
+        i = 0
+        while i < N {
+            set(indices.get(i), v.get(i))
             i += 1
         }
     }
 
-    // Writes the lanes of `v` to the elements from `start` that exist,
-    // and nothing beyond the list.
-    pub mut fun storePartial<N: Int>(start: Int, v: Simd<T, N>) {
-        var i = 0
-        while i < N and start + i < count {
-            if start + i >= 0 {
-                set(start + i, v.get(i))
-            }
-            i += 1
-        }
-    }
+    // The elements as vectors as wide as `like` (27.5): full vectors, then
+    // one tail whose lanes past the end are zero. Reads nothing beyond
+    // the list, which it sees as it was when the loop started.
+    pub fun lanes<N: Int>(like: Simd<T, N>): Lanes<T, N> = Lanes(self)
 
     pub mut fun insert(index: Int, element: T) {
         require(index >= 0 and index <= count, "index $index is out of range for a list of $count")
@@ -188,6 +224,7 @@ pub value List<T>() {
 
     pub fun map<R>(transform: (T) -> R): List<R> {
         var out: List<R> = []
+        out.reserve(count)
         for e in self {
             out.add(transform(e))
         }
@@ -353,6 +390,204 @@ pub value List<T>() {
         }
         return out
     }
+
+    // Sorts in place by `compare`, which is negative, zero or positive as
+    // its first argument comes before, with or after its second. Stable:
+    // equal elements keep their order (chapter 17.3).
+    pub mut fun sortWith(compare: (T, T) -> Int) {
+        let sorted = __mergeSort(self, compare)
+        var i = 0
+        while i < sorted.count {
+            set(i, sorted[i])
+            i += 1
+        }
+    }
+
+    // Sorts in place by a key, stable.
+    pub mut fun sortBy<K: Ord>(key: (T) -> K) {
+        sortWith { a, b -> key(a).compare(key(b)) }
+    }
+
+    // A sorted copy, by `compare`, stable.
+    pub fun sortedWith(compare: (T, T) -> Int): List<T> = __mergeSort(self, compare)
+
+    // A copy sorted by a key, stable.
+    pub fun sortedBy<K: Ord>(key: (T) -> K): List<T> = __mergeSort(self) { a, b -> key(a).compare(key(b)) }
+
+    // The sum of `selector` over the elements.
+    pub fun sumOf(selector: (T) -> Int): Int {
+        var total = 0
+        for item in self {
+            total += selector(item)
+        }
+        return total
+    }
+
+    // The element with the smallest key, the first of them; null when the
+    // list is empty.
+    pub fun minBy<K: Ord>(key: (T) -> K): T? {
+        if count == 0 {
+            return null
+        }
+        var best = get(0)
+        var bestKey = key(best)
+        var i = 1
+        while i < count {
+            let item = get(i)
+            let k = key(item)
+            if k.compare(bestKey) < 0 {
+                best = item
+                bestKey = k
+            }
+            i += 1
+        }
+        return best
+    }
+
+    // The element with the largest key, the first of them; null when the
+    // list is empty.
+    pub fun maxBy<K: Ord>(key: (T) -> K): T? {
+        if count == 0 {
+            return null
+        }
+        var best = get(0)
+        var bestKey = key(best)
+        var i = 1
+        while i < count {
+            let item = get(i)
+            let k = key(item)
+            if k.compare(bestKey) > 0 {
+                best = item
+                bestKey = k
+            }
+            i += 1
+        }
+        return best
+    }
+
+    // The elements shown and joined with `separator`.
+    pub fun join(separator: String = ", "): String {
+        var out = ""
+        var i = 0
+        while i < count {
+            if i > 0 {
+                out = out + separator
+            }
+            out = out + "${get(i)}"
+            i += 1
+        }
+        return out
+    }
+}
+
+// A stable merge sort: runs of 16 sorted by insertion, then merged in
+// passes of doubling width between two buffers.
+fun __mergeSort<T>(list: List<T>, compare: (T, T) -> Int): List<T> {
+    let n = list.count
+    var src = list
+    if n < 2 {
+        return src
+    }
+    let run = 16
+    var lo = 0
+    while lo < n {
+        let hi = if lo + run < n { lo + run } else { n }
+        var i = lo + 1
+        while i < hi {
+            let item = src[i]
+            var j = i - 1
+            while j >= lo and compare(src[j], item) > 0 {
+                src[j + 1] = src[j]
+                j -= 1
+            }
+            src[j + 1] = item
+            i += 1
+        }
+        lo = hi
+    }
+    var dst = src
+    var width = run
+    while width < n {
+        var start = 0
+        while start < n {
+            let mid = if start + width < n { start + width } else { n }
+            let end = if start + 2 * width < n { start + 2 * width } else { n }
+            var a = start
+            var b = mid
+            var k = start
+            while a < mid and b < end {
+                if compare(src[b], src[a]) < 0 {
+                    dst[k] = src[b]
+                    b += 1
+                } else {
+                    dst[k] = src[a]
+                    a += 1
+                }
+                k += 1
+            }
+            while a < mid {
+                dst[k] = src[a]
+                a += 1
+                k += 1
+            }
+            while b < end {
+                dst[k] = src[b]
+                b += 1
+                k += 1
+            }
+            start = end
+        }
+        let t = src
+        src = dst
+        dst = t
+        width *= 2
+    }
+    return src
+}
+
+// A sorted copy, in the order of `Ord` (chapter 25: floats by totalOrder).
+pub fun List<T>.sorted<T: Ord>(): List<T> = __mergeSort(self) { a, b -> a.compare(b) }
+
+// A copy sorted from the largest to the smallest.
+pub fun List<T>.sortedDescending<T: Ord>(): List<T> = __mergeSort(self) { a, b -> b.compare(a) }
+
+// The smallest element, the first of them; null when the list is empty.
+pub fun List<T>.min<T: Ord>(): T? = minBy { it }
+
+// The largest element, the first of them; null when the list is empty.
+pub fun List<T>.max<T: Ord>(): T? = maxBy { it }
+
+// Whether an element equals `element`.
+pub fun List<T>.contains<T: Eq>(element: T): Bool = any { it == element }
+
+// The position of the first element equal to `element`, or null.
+pub fun List<T>.indexOf<T: Eq>(element: T): Int? {
+    var i = 0
+    while i < count {
+        if get(i) == element {
+            return i
+        }
+        i += 1
+    }
+    return null
+}
+
+// The sum of the elements.
+pub fun List<Int>.sum(): Int {
+    var total = 0
+    for item in self {
+        total += item
+    }
+    return total
+}
+
+// The sum of the elements, added in order.
+pub fun List<f64>.sum(): f64 {
+    var total = 0.0
+    for item in self {
+        total += item
+    }
+    return total
 }
 
 // `==` and `!=` (chapter 2.14). Values, enums, strings, the other built-in
@@ -426,7 +661,7 @@ pub(read) value Array<T, N: Int>() {
 // A vector of `N` numbers of type `T`, worked on together (chapter 27.5):
 // `a + b` adds lane by lane. `N` is a power of two up to 64. Arithmetic
 // has the meaning it has on one number, overflow checks included.
-pub(read) value Simd<T, N: Int>() : Add, Sub, Mul, Div, Rem, Neg {
+pub(read) value Simd<T, N: Int>() : Add, Add<T, Simd<T, N>>, Sub, Sub<T, Simd<T, N>>, Mul, Mul<T, Simd<T, N>>, Div, Div<T, Simd<T, N>>, Rem, Neg, BitAnd, BitOr, BitXor, BitNot, Shl, Shr, Compare<Simd<T, N>, Mask<N>> {
     pub get count: Int = N
 
     // Every lane `value`.
@@ -442,8 +677,20 @@ pub(read) value Simd<T, N: Int>() : Add, Sub, Mul, Div, Rem, Neg {
     // lanes past its end are zero. Reads nothing beyond the list.
     pub static fun loadPartial(list: List<T>, start: Int): Simd<T, N> = intrinsic()
 
+    // Lane `i` from element `indices.get(i)` of `list`. Fails if an index
+    // is outside the list.
+    pub static fun gather(list: List<T>, indices: Simd<Int, N>): Simd<T, N> = intrinsic()
+
     // Lane `index`.
     pub fun get(index: Int): T = intrinsic()
+
+    // Lane `i` from lane `order[i]` of `self`. Fails if an index is not a
+    // lane.
+    pub fun shuffle(order: Array<Int, N>): Simd<T, N> = intrinsic()
+
+    // Every lane converted to `U`, as `U(x)` converts one number: fails
+    // if a lane loses its value.
+    pub fun convert<U>(): Simd<U, N> = intrinsic()
 
     pub fun add(other: Simd<T, N>): Simd<T, N> = intrinsic()
 
@@ -456,6 +703,31 @@ pub(read) value Simd<T, N: Int>() : Add, Sub, Mul, Div, Rem, Neg {
     pub fun rem(other: Simd<T, N>): Simd<T, N> = intrinsic()
 
     pub fun neg(): Simd<T, N> = intrinsic()
+
+    // `v + k`, `v - k`, `v * k` and `v / k` with a scalar `k`: every lane
+    // with `k`.
+    pub fun add(other: T): Simd<T, N> = intrinsic()
+
+    pub fun sub(other: T): Simd<T, N> = intrinsic()
+
+    pub fun mul(other: T): Simd<T, N> = intrinsic()
+
+    pub fun div(other: T): Simd<T, N> = intrinsic()
+
+    // `&`, `|`, `^`, `~`, `<<` and `>>`, lane by lane, on integer lanes
+    // only. A shift moves every lane by `bits`, which must be below the
+    // lane's width.
+    pub fun bitAnd(other: Simd<T, N>): Simd<T, N> = intrinsic()
+
+    pub fun bitOr(other: Simd<T, N>): Simd<T, N> = intrinsic()
+
+    pub fun bitXor(other: Simd<T, N>): Simd<T, N> = intrinsic()
+
+    pub fun bitNot(): Simd<T, N> = intrinsic()
+
+    pub fun shl(bits: Int): Simd<T, N> = intrinsic()
+
+    pub fun shr(bits: Int): Simd<T, N> = intrinsic()
 
     // `self * a + b`, lane by lane.
     pub fun fma(a: Simd<T, N>, b: Simd<T, N>): Simd<T, N> = intrinsic()
@@ -507,6 +779,108 @@ pub(read) value Simd<T, N: Int>() : Add, Sub, Mul, Div, Rem, Neg {
         }
         return "$out>"
     }
+}
+
+// The vectors of a list, from `list.lanes(like)` (27.5).
+pub class Lanes<T, N: Int>(list: List<T>) {
+    var at: Int = 0
+
+    pub fun iterator(): Lanes<T, N> = self
+
+    pub fun next(): Simd<T, N>? {
+        if at >= list.count {
+            return null
+        }
+        let v: Simd<T, N> = Simd.loadPartial(list, at)
+        at += N
+        return v
+    }
+
+    // Each vector with the index of its first element, for `list.store`.
+    pub fun indexed(): IndexedLanes<T, N> = IndexedLanes(list)
+
+    // The vectors of two lists side by side, as long as the shorter.
+    pub fun zip<U>(other: Lanes<U, N>): ZippedLanes<T, U, N> = ZippedLanes(list, other.list)
+}
+
+// `lanes.indexed()`: `(start, vector)` pairs.
+pub class IndexedLanes<T, N: Int>(list: List<T>) {
+    var at: Int = 0
+
+    pub fun iterator(): IndexedLanes<T, N> = self
+
+    pub fun next(): (Int, Simd<T, N>)? {
+        if at >= list.count {
+            return null
+        }
+        let v: Simd<T, N> = Simd.loadPartial(list, at)
+        let start = at
+        at += N
+        return (start, v)
+    }
+}
+
+// `a.lanes(w).zip(b.lanes(w))`: vectors of both lists, as long as the
+// shorter; the tail of each is zero past its end.
+pub class ZippedLanes<T, U, N: Int>(first: List<T>, second: List<U>) {
+    var at: Int = 0
+
+    pub fun iterator(): ZippedLanes<T, U, N> = self
+
+    pub fun next(): (Simd<T, N>, Simd<U, N>)? {
+        if at >= first.count or at >= second.count {
+            return null
+        }
+        let end = if first.count < second.count { first.count } else { second.count }
+        var mine: Simd<T, N> = Simd.loadPartial(first, at)
+        var theirs: Simd<U, N> = Simd.loadPartial(second, at)
+        if end - at < N {
+            // The shorter list ends here: the longer one's lanes past it
+            // are zero too.
+            let keep: Mask<N> = Mask.firstN(end - at)
+            let noT: List<T> = []
+            let noU: List<U> = []
+            mine = keep.select(mine, Simd.loadPartial(noT, 0))
+            theirs = keep.select(theirs, Simd.loadPartial(noU, 0))
+        }
+        at += N
+        return (mine, theirs)
+    }
+}
+
+// A scalar on the left of `+`, `-`, `*` and `/` with a `Simd`: `2.0 * v`
+// (27.5).
+// Quantized dot products (27.5): each 32-bit lane of `self` plus the
+// products of its four bytes of `a` and `b`, which have four lanes for
+// each of its lanes.
+extend<N: Int> Simd<i32, N> {
+    pub fun dotAccumulate<M: Int>(a: Simd<i8, M>, b: Simd<i8, M>): Simd<i32, N> {
+        require(M == 4 * N, "dotAccumulate takes 4 bytes for each lane: ${4 * N} lanes, not $M")
+        var out = toArray()
+        var lane = 0
+        while lane < N {
+            var k = 4 * lane
+            var sum = out[lane]
+            while k < 4 * lane + 4 {
+                sum += i32(a.get(k)) * i32(b.get(k))
+                k += 1
+            }
+            out[lane] = sum
+            lane += 1
+        }
+        Simd.of(out)
+    }
+}
+
+extend<T, N: Int> T : Add<Simd<T, N>, Simd<T, N>>, Sub<Simd<T, N>, Simd<T, N>>, Mul<Simd<T, N>, Simd<T, N>>,
+        Div<Simd<T, N>, Simd<T, N>> {
+    fun add(lanes: Simd<T, N>): Simd<T, N> = Simd.splat(self) + lanes
+
+    fun sub(lanes: Simd<T, N>): Simd<T, N> = Simd.splat(self) - lanes
+
+    fun mul(lanes: Simd<T, N>): Simd<T, N> = Simd.splat(self) * lanes
+
+    fun div(lanes: Simd<T, N>): Simd<T, N> = Simd.splat(self) / lanes
 }
 
 // Which lanes of a `Simd` with `N` lanes a condition holds for
@@ -562,8 +936,10 @@ pub(read) value Mask<N: Int>() : BitAnd, BitOr, BitXor, BitNot {
 // per slot, -1 when empty, -2 when its entry was removed, otherwise the
 // entry's position; its size is 0 or a power of two.
 pub value Map<K: Hash, V>(
-    entryKeys: List<K> = [],
-    entryValues: List<V> = [],
+    // Each key beside its value, so that a lookup that finds a key finds
+    // its value in the same cache line.
+    pairs: List<(K, V)> = [],
+    // Empty while no entry was ever removed: then every entry is live.
     entryLive: List<Bool> = [],
     slots: List<Int> = [],
     live: Int = 0,
@@ -580,9 +956,9 @@ pub value Map<K: Hash, V>(
         var out = "["
         var first = true
         var i = 0
-        while i < entryKeys.count {
-            if entryLive[i] {
-                let entry = "${entryKeys[i]}: ${entryValues[i]}"
+        while i < pairs.count {
+            if isLive(i) {
+                let entry = "${pairs[i].0}: ${pairs[i].1}"
                 out = if first { "$out$entry" } else { "$out, $entry" }
                 first = false
             }
@@ -594,12 +970,12 @@ pub value Map<K: Hash, V>(
     // `map[key]`: the value for `key`, or null.
     pub fun get(key: K): V? {
         let at = find(key)
-        return if at < 0 { null } else { entryValues[at] }
+        return if at < 0 { null } else { pairs[at].1 }
     }
 
     pub fun getOrDefault(key: K, default: V): V {
         let at = find(key)
-        return if at < 0 { default } else { entryValues[at] }
+        return if at < 0 { default } else { pairs[at].1 }
     }
 
     pub fun containsKey(key: K): Bool = find(key) >= 0
@@ -608,25 +984,65 @@ pub value Map<K: Hash, V>(
     pub mut fun set(key: K, value: V) {
         let at = find(key)
         if at >= 0 {
-            entryValues[at] = value
+            pairs[at] = (pairs[at].0, value)
             return
         }
         // Only NaN differs from itself: it could never be found again.
         if key != key {
             fail("NaN cannot be a key of a Map or Set")
         }
-        if (entryKeys.count + 1) * 4 > slots.count * 3 {
+        if (pairs.count + 1) * 4 > slots.count * 3 {
             rebuild()
         }
         let mask = slots.count - 1
-        var i = key.hash() & mask
+        let keyHash = key.hash()
+        var i = keyHash & mask
         while slots[i] >= 0 {
             i = (i + 1) & mask
         }
-        slots[i] = entryKeys.count
-        entryKeys.add(key)
-        entryValues.add(value)
-        entryLive.add(true)
+        slots[i] = mapSlot(keyHash, pairs.count)
+        pairs.add((key, value))
+        if entryLive.count > 0 {
+            entryLive.add(true)
+        }
+        live += 1
+    }
+
+    // `map[key] = change(map[key])` with one lookup: `change` receives
+    // the value for `key`, or null, and its result is stored. The
+    // compiler writes `map[k] = ... map[k] ...` as this call when nothing
+    // else in the expression mentions `map` (chapter 27.4).
+    pub mut fun update(key: K, change: (V?) -> V) {
+        if (pairs.count + 1) * 4 > slots.count * 3 {
+            rebuild()
+        }
+        let mask = slots.count - 1
+        let keyHash = key.hash()
+        let probeTag = (keyHash >> 32) & 2147483647
+        var i = keyHash & mask
+        while true {
+            let slotValue = slots[i]
+            if slotValue == -1 {
+                break
+            }
+            if slotValue >= 0 and slotValue >> 32 == probeTag {
+                let at = slotValue & 4294967295
+                if pairs[at].0 == key {
+                    pairs[at] = (pairs[at].0, change(pairs[at].1))
+                    return
+                }
+            }
+            i = (i + 1) & mask
+        }
+        let value = change(null)
+        if key != key {
+            fail("NaN cannot be a key of a Map or Set")
+        }
+        slots[i] = mapSlot(keyHash, pairs.count)
+        pairs.add((key, value))
+        if entryLive.count > 0 {
+            entryLive.add(true)
+        }
         live += 1
     }
 
@@ -638,22 +1054,24 @@ pub value Map<K: Hash, V>(
         }
         let mask = slots.count - 1
         var i = key.hash() & mask
-        while slots[i] != at {
+        while slots[i] < 0 or (slots[i] & 4294967295) != at {
             i = (i + 1) & mask
         }
         slots[i] = -2
+        if entryLive.count == 0 {
+            entryLive.appendCopies(true, pairs.count)
+        }
         entryLive[at] = false
         live -= 1
-        let removed = entryValues[at]
-        if live * 2 < entryKeys.count and entryKeys.count > 8 {
+        let removed = pairs[at].1
+        if live * 2 < pairs.count and pairs.count > 8 {
             rebuild()
         }
         return removed
     }
 
     pub mut fun clear() {
-        entryKeys = []
-        entryValues = []
+        pairs = []
         entryLive = []
         slots = []
         live = 0
@@ -662,9 +1080,9 @@ pub value Map<K: Hash, V>(
     // The keys, in insertion order.
     pub get keys: List<K> {
         var out: List<K> = []
-        for i in 0..<entryKeys.count {
-            if entryLive[i] {
-                out.add(entryKeys[i])
+        for i in 0..<pairs.count {
+            if isLive(i) {
+                out.add(pairs[i].0)
             }
         }
         return out
@@ -673,9 +1091,9 @@ pub value Map<K: Hash, V>(
     // The values, in the order of their keys.
     pub get values: List<V> {
         var out: List<V> = []
-        for i in 0..<entryKeys.count {
-            if entryLive[i] {
-                out.add(entryValues[i])
+        for i in 0..<pairs.count {
+            if isLive(i) {
+                out.add(pairs[i].1)
             }
         }
         return out
@@ -685,67 +1103,85 @@ pub value Map<K: Hash, V>(
     // map` goes over them.
     pub get entries: List<(K, V)> {
         var out: List<(K, V)> = []
-        for i in 0..<entryKeys.count {
-            if entryLive[i] {
-                out.add((entryKeys[i], entryValues[i]))
+        for i in 0..<pairs.count {
+            if isLive(i) {
+                out.add(pairs[i])
             }
         }
         return out
     }
 
-    // The position of the entry for `key`, or -1.
+    // The position of the entry for `key`, or -1. A slot holds -1 when
+    // empty, -2 when its entry was removed, and otherwise the entry's
+    // position in its low 32 bits and 31 bits of the key's hash above
+    // them, so that most slots of other keys are passed over without
+    // reading their key.
     fun find(key: K): Int {
         if slots.count == 0 {
             return -1
         }
         let mask = slots.count - 1
-        var i = key.hash() & mask
+        let keyHash = key.hash()
+        let probeTag = (keyHash >> 32) & 2147483647
+        var i = keyHash & mask
         while true {
-            let at = slots[i]
-            if at == -1 {
+            let slotValue = slots[i]
+            if slotValue == -1 {
                 return -1
             }
-            if at >= 0 and entryKeys[at] == key {
-                return at
+            if slotValue >= 0 and slotValue >> 32 == probeTag {
+                let at = slotValue & 4294967295
+                if pairs[at].0 == key {
+                    return at
+                }
             }
             i = (i + 1) & mask
         }
     }
 
+
     // Drops the removed entries and makes an index with room to grow.
     mut fun rebuild() {
-        var keys: List<K> = []
-        var values: List<V> = []
-        var flags: List<Bool> = []
-        for i in 0..<entryKeys.count {
-            if entryLive[i] {
-                keys.add(entryKeys[i])
-                values.add(entryValues[i])
-                flags.add(true)
-            }
+        if live < pairs.count {
+            compact()
         }
-        entryKeys = keys
-        entryValues = values
-        entryLive = flags
         var size = 8
         while size < (live + 1) * 2 {
             size *= 2
         }
         var table: List<Int> = []
-        for i in 0..<size {
-            table.add(-1)
-        }
+        table.appendCopies(-1, size)
         let mask = size - 1
-        for e in 0..<entryKeys.count {
-            var i = entryKeys[e].hash() & mask
+        for e in 0..<pairs.count {
+            let keyHash = pairs[e].0.hash()
+            var i = keyHash & mask
             while table[i] >= 0 {
                 i = (i + 1) & mask
             }
-            table[i] = e
+            table[i] = mapSlot(keyHash, e)
         }
         slots = table
     }
+
+    // Drops the removed entries.
+    mut fun compact() {
+        var kept: List<(K, V)> = []
+        kept.reserve(live)
+        for i in 0..<pairs.count {
+            if isLive(i) {
+                kept.add(pairs[i])
+            }
+        }
+        pairs = kept
+        entryLive = []
+    }
+
+    fun isLive(at: Int): Bool = entryLive.count == 0 or entryLive[at]
 }
+
+// What a slot of a `Map` holds for the entry at `at` whose key hashes to
+// `keyHash`.
+fun mapSlot(keyHash: Int, at: Int): Int = (((keyHash >> 32) & 2147483647) << 32) | at
 
 // A hash set that keeps insertion order (chapter 28.3).
 pub value Set<T: Hash>(map: Map<T, Bool> = Map()) {
@@ -863,7 +1299,88 @@ value Tuple8<A, B, C, D, E, F, G, H>(pub item0: A, pub item1: B, pub item2: C, p
     pub fun show(): String = "(${item0}, ${item1}, ${item2}, ${item3}, ${item4}, ${item5}, ${item6}, ${item7})"
 }
 // An exact length of time (chapter 17.6), written `250ms`, `5s`, `2min`.
-pub value Duration(pub nanos: Int)
+// An exact length of time, in nanoseconds (17.6): `250ms`, `2h + 30min`.
+pub value Duration(pub nanos: Int) : Add, Sub, Neg, Mul<Int, Duration>, Div<Int, Duration>, Ord {
+    fun add(other: Duration): Duration = Duration(nanos + other.nanos)
+
+    fun sub(other: Duration): Duration = Duration(nanos - other.nanos)
+
+    fun neg(): Duration = Duration(-nanos)
+
+    fun mul(times: Int): Duration = Duration(nanos * times)
+
+    fun div(parts: Int): Duration = Duration(nanos / parts)
+
+    override fun compare(other: Duration): Int = nanos.compare(other.nanos)
+
+    // The whole hours, minutes, seconds and milliseconds in it, rounded
+    // toward zero.
+    pub get hours: Int = nanos / 3600000000000
+
+    pub get minutes: Int = nanos / 60000000000
+
+    pub get seconds: Int = nanos / 1000000000
+
+    pub get millis: Int = nanos / 1000000
+
+    pub get micros: Int = nanos / 1000
+
+    // The length in seconds, as a float.
+    pub fun toSeconds(): f64 = f64(nanos) / 1000000000.0
+
+    // Whether it is shorter than nothing.
+    pub get isNegative: Bool = nanos < 0
+
+    pub fun abs(): Duration = if nanos < 0 { Duration(-nanos) } else { self }
+
+    pub fun show(): String = iso()
+
+    // ISO 8601: `PT1H30M`, `PT0.25S`, `-PT5S`, `PT0S`.
+    pub fun iso(): String {
+        if nanos == 0 {
+            return "PT0S"
+        }
+        let sign = if nanos < 0 { "-" } else { "" }
+        // The magnitude, without overflow for the smallest `Int`.
+        let n = if nanos < 0 { -(nanos + 1) } else { nanos }
+        let extra = if nanos < 0 { 1 } else { 0 }
+        let h = n / 3600000000000
+        let rest = n - h * 3600000000000
+        let m = rest / 60000000000
+        let ns = rest - m * 60000000000 + extra
+        var out = "${sign}PT"
+        if h > 0 {
+            out = "${out}${h}H"
+        }
+        if m > 0 {
+            out = "${out}${m}M"
+        }
+        if ns > 0 {
+            out = "${out}${__secondsText(ns)}S"
+        }
+        out
+    }
+}
+
+// `2 * 30s`.
+extend Int : Mul<Duration, Duration> {
+    fun mul(d: Duration): Duration = Duration(self * d.nanos)
+}
+
+// `12.5` for 12.5 seconds in nanoseconds: the fraction without trailing
+// zeros, and none when whole.
+fun __secondsText(ns: Int): String {
+    let whole = ns / 1000000000
+    let frac = ns % 1000000000
+    if frac == 0 {
+        return "$whole"
+    }
+    var digits = "$frac".padStart(9, '0')
+    while digits.endsWith("0") {
+        digits = digits.dropLast(1)
+    }
+    "$whole.$digits"
+}
 
 // Parks the current fiber for `duration`; other fibers run meanwhile.
 pub fun sleep(duration: Duration): Unit = intrinsic()
@@ -956,6 +1473,10 @@ pub shared class Selector() {
 
 // The time on a clock that only goes forward, in nanoseconds.
 fun nowNanos(): Int = intrinsic()
+
+// Nanoseconds since 1970-01-01 UTC on the system's clock, for the `time`
+// package (17.6).
+pub fun __wallNanos(): Int = intrinsic()
 
 pub shared class Channel<T>(capacity: Int = 0) {
     var items: List<T> = []
@@ -1435,4 +1956,2027 @@ fun __mapItem<K, V>(m: Map<K, V>, key: Dynamic): Dynamic? {
         return null
     }
     return __toDyn(v)
+}
+
+// ---------------------------------------------------------------------
+// Text (chapters 2.3 and 17.4). The compiler gives four operations on
+// bytes; everything else on strings is written here over them.
+
+// Byte `index` of the string, as an `Int`; fails outside it.
+pub fun String.__byte(index: Int): Int = intrinsic()
+
+// A copy of bytes `start..<end`; fails unless `0 <= start <= end <= byteCount`.
+pub fun String.__slice(start: Int, end: Int): String = intrinsic()
+
+// Where `needle` first starts at or after byte `from`, or -1.
+pub fun String.__find(needle: String, from: Int): Int = intrinsic()
+
+// A string of the bytes, which the caller has checked are UTF-8.
+pub fun __string(bytes: List<u8>): String = intrinsic()
+
+// The `f64` nearest to text the caller has checked is a Dovy float
+// literal without `_`.
+fun __parseFloat(text: String): f64 = intrinsic()
+
+// The normalization forms of UAX #15: canonical or compatible, composed
+// or decomposed.
+pub enum NormalForm { NFC, NFD, NFKC, NFKD }
+
+// A byte position in a string that is on a character boundary (2.3):
+// what searching returns and slicing takes.
+pub value StrIndex(pub byte: Int) : Ord {
+    override fun compare(other: StrIndex): Int = byte.compare(other.byte)
+
+    pub fun show(): String = "StrIndex($byte)"
+}
+
+// How many bytes the UTF-8 sequence starting with byte `b` has.
+fun __utf8Width(b: Int): Int = if b < 0x80 { 1 } else if b < 0xE0 { 2 } else if b < 0xF0 { 3 } else { 4 }
+
+// The scalar value of the character starting at byte `at`.
+fun __decodeAt(s: String, at: Int): Int {
+    let b = s.__byte(at)
+    if b < 0x80 {
+        return b
+    }
+    if b < 0xE0 {
+        return (b & 0x1F) << 6 | s.__byte(at + 1) & 0x3F
+    }
+    if b < 0xF0 {
+        return (b & 0x0F) << 12 | (s.__byte(at + 1) & 0x3F) << 6 | s.__byte(at + 2) & 0x3F
+    }
+    return (b & 0x07) << 18 | (s.__byte(at + 1) & 0x3F) << 12 | (s.__byte(at + 2) & 0x3F) << 6 |
+        s.__byte(at + 3) & 0x3F
+}
+
+// Where the character before byte `at` starts.
+fun __charBefore(s: String, at: Int): Int {
+    var i = at - 1
+    while i > 0 and s.__byte(i) & 0xC0 == 0x80 {
+        i -= 1
+    }
+    return i
+}
+
+// Whether byte `at` starts a character or ends the string.
+fun __onBoundary(s: String, at: Int): Bool =
+    at == 0 or at == s.byteCount or (at > 0 and at < s.byteCount and s.__byte(at) & 0xC0 != 0x80)
+
+// Whether `bytes` are well-formed UTF-8: no overlong forms, surrogates or
+// values past U+10FFFF.
+fun __validUtf8(bytes: List<u8>): Bool {
+    var i = 0
+    let n = bytes.count
+    while i < n {
+        let b = Int(bytes[i])
+        if b < 0x80 {
+            i += 1
+            continue
+        }
+        let width = if b >= 0xC2 and b < 0xE0 { 2 } else if b >= 0xE0 and b < 0xF0 { 3 } else if b >= 0xF0 and b < 0xF5 { 4 } else { 0 }
+        if width == 0 or i + width > n {
+            return false
+        }
+        var k = 1
+        while k < width {
+            if Int(bytes[i + k]) & 0xC0 != 0x80 {
+                return false
+            }
+            k += 1
+        }
+        let second = Int(bytes[i + 1])
+        if (b == 0xE0 and second < 0xA0) or (b == 0xED and second >= 0xA0) or (b == 0xF0 and second < 0x90) or
+            (b == 0xF4 and second >= 0x90) {
+            return false
+        }
+        i += width
+    }
+    return true
+}
+
+// Whitespace in the Unicode `White_Space` property.
+fun __isSpace(c: Int): Bool =
+    c == 0x20 or (c >= 0x09 and c <= 0x0D) or c == 0x85 or c == 0xA0 or c == 0x1680 or (c >= 0x2000 and c <= 0x200A) or
+        c == 0x2028 or c == 0x2029 or c == 0x202F or c == 0x205F or c == 0x3000
+
+// Reading the generated tables of `unicode.dovy`.
+
+// The number of four characters at `at` in a table.
+fun __ucdNumber(t: String, at: Int): Int =
+    ((t.__byte(at) * 52 + t.__byte(at + 1)) * 52 + t.__byte(at + 2)) * 52 + t.__byte(at + 3) - 5734600
+
+// The index of the last entry of `width` characters whose first number is
+// at most `key`, or -1.
+fun __ucdFind(t: String, width: Int, key: Int): Int {
+    var lo = 0
+    var hi = t.byteCount / width
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if __ucdNumber(t, mid * width) <= key {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    return lo - 1
+}
+
+// The value of the run that holds `c`, in a table of (start, value) runs.
+fun __ucdRun(t: String, c: Int): Int = __ucdNumber(t, __ucdFind(t, 8, c) * 8 + 4)
+
+// The index of the entry whose first number is `c`, or -1.
+fun __ucdExact(t: String, width: Int, c: Int): Int {
+    let i = __ucdFind(t, width, c)
+    return if i >= 0 and __ucdNumber(t, i * width) == c { i } else { -1 }
+}
+
+// `c` mapped by one of the one-to-one case tables.
+fun __caseOne(t: String, c: Int): Int {
+    let i = __ucdFind(t, 16, c)
+    if i < 0 {
+        return c
+    }
+    let start = __ucdNumber(t, i * 16)
+    let end = __ucdNumber(t, i * 16 + 4)
+    let stride = __ucdNumber(t, i * 16 + 8)
+    if c > end or (c - start) % stride != 0 {
+        return c
+    }
+    return c + __ucdNumber(t, i * 16 + 12) - 3000000
+}
+
+// `c` appended to `out` as the full mapping of a pair of case tables.
+fun __caseInto(out: StringBuilder, one: String, long: String, c: Int) {
+    if c >= 0xB5 {
+        let i = __ucdExact(long, 12, c)
+        if i >= 0 {
+            let pool = __ucdPool()
+            let start = __ucdNumber(long, i * 12 + 4)
+            var k = 0
+            while k < __ucdNumber(long, i * 12 + 8) {
+                out.appendChar(Char(__ucdNumber(pool, (start + k) * 4)))
+                k += 1
+            }
+            return
+        }
+    }
+    out.appendChar(Char(__caseOne(one, c)))
+}
+
+// Whether the full mapping changes `c`.
+fun __caseChanges(one: String, long: String, c: Int): Bool =
+    __caseOne(one, c) != c or (c >= 0xB5 and __ucdExact(long, 12, c) >= 0)
+
+// The text with each character's full case mapping (`which`: 0 upper,
+// 1 lower, 2 folded); no copy when nothing changes.
+fun __mapCase(s: String, which: Int): String {
+    let one = if which == 0 { __ucdUpper() } else if which == 1 { __ucdLower() } else { __ucdFold() }
+    let long = if which == 0 { __ucdUpperLong() } else if which == 1 { __ucdLowerLong() } else { __ucdFoldLong() }
+    var i = 0
+    while i < s.byteCount {
+        let c = __decodeAt(s, i)
+        if __caseChanges(one, long, c) {
+            break
+        }
+        i += __utf8Width(s.__byte(i))
+    }
+    if i == s.byteCount {
+        return s
+    }
+    let out = StringBuilder(s.byteCount + 8)
+    out.append(s.__slice(0, i))
+    while i < s.byteCount {
+        let c = __decodeAt(s, i)
+        if which == 1 and c == 0x3A3 and __finalSigma(s, i) {
+            out.appendChar(Char(0x3C2))
+        } else {
+            __caseInto(out, one, long, c)
+        }
+        i += __utf8Width(s.__byte(i))
+    }
+    return out.build()
+}
+
+// Whether the capital sigma at byte `at` ends a word (Final_Sigma): a cased
+// letter before it and none after it, skipping case-ignorable characters.
+fun __finalSigma(s: String, at: Int): Bool {
+    let t = __ucdCased()
+    var before = false
+    var i = at
+    while i > 0 {
+        i = __charBefore(s, i)
+        let bits = __ucdRun(t, __decodeAt(s, i))
+        if bits & 2 == 0 {
+            before = bits & 1 != 0
+            break
+        }
+    }
+    if not before {
+        return false
+    }
+    i = at + 2
+    while i < s.byteCount {
+        let bits = __ucdRun(t, __decodeAt(s, i))
+        if bits & 2 == 0 {
+            return bits & 1 == 0
+        }
+        i += __utf8Width(s.__byte(i))
+    }
+    return true
+}
+
+// The grapheme cluster break class of `c` (`tools/unicode/gen.py`): 0
+// other, 1 CR, 2 LF, 3 control, 4 extend, 5 ZWJ, 6 regional indicator, 7
+// prepend, 8 spacing mark, 9 to 13 Hangul L, V, T, LV, LVT, 14
+// pictographic.
+fun __graphemeClass(c: Int): Int {
+    if c < 0x7F {
+        return if c >= 0x20 { 0 } else if c == 0x0D { 1 } else if c == 0x0A { 2 } else { 3 }
+    }
+    return __ucdRun(__ucdGrapheme(), c)
+}
+
+// Where the grapheme cluster starting at byte `at` ends (UAX #29).
+fun __clusterEnd(s: String, at: Int): Int {
+    let n = s.byteCount
+    var c = __decodeAt(s, at)
+    var prev = __graphemeClass(c)
+    var i = at + __utf8Width(s.__byte(at))
+    // Regional indicators in a row; 1 after a pictograph and extends, 2
+    // after its joiner; 1 after an Indic consonant, 2 after its linker.
+    var flags = if prev == 6 { 1 } else { 0 }
+    var pict = if prev == 14 { 1 } else { 0 }
+    var conjunct = 0
+    if c >= 0x900 {
+        conjunct = if __ucdRun(__ucdConjunct(), c) == 1 { 1 } else { 0 }
+    }
+    while i < n {
+        c = __decodeAt(s, i)
+        let cl = __graphemeClass(c)
+        let incb = if c >= 0x900 and conjunct > 0 { __ucdRun(__ucdConjunct(), c) } else { 0 }
+        let joins = if prev == 1 {
+            cl == 2
+        } else if prev == 2 or prev == 3 or cl == 1 or cl == 2 or cl == 3 {
+            false
+        } else if prev == 9 {
+            cl == 9 or cl == 10 or cl == 12 or cl == 13
+        } else if (prev == 12 or prev == 10) and (cl == 10 or cl == 11) {
+            true
+        } else if (prev == 13 or prev == 11) and cl == 11 {
+            true
+        } else if cl == 4 or cl == 5 or cl == 8 or prev == 7 {
+            true
+        } else if conjunct == 2 and incb == 1 {
+            true
+        } else if prev == 5 and pict == 2 and cl == 14 {
+            true
+        } else {
+            prev == 6 and cl == 6 and flags % 2 == 1
+        }
+        if not joins {
+            break
+        }
+        flags = if cl == 6 { flags + 1 } else { 0 }
+        pict = if cl == 14 { 1 } else if cl == 4 and pict == 1 { 1 } else if cl == 5 and pict == 1 { 2 } else { 0 }
+        conjunct = if incb == 1 or (conjunct == 0 and c >= 0x900 and __ucdRun(__ucdConjunct(), c) == 1) {
+            1
+        } else if incb == 2 {
+            2
+        } else if incb == 3 {
+            conjunct
+        } else {
+            0
+        }
+        prev = cl
+        i += __utf8Width(s.__byte(i))
+    }
+    return i
+}
+
+// The canonical combining class of `c`.
+fun __combiningClass(c: Int): Int = if c < 0x300 { 0 } else { __ucdRun(__ucdCombining(), c) }
+
+// The full decomposition of `c` added to `out`; compatibility mappings too
+// when `compat`.
+fun __decomposeInto(out: inout List<Int>, c: Int, compat: Bool) {
+    if c < 0xA0 {
+        out.add(c)
+        return
+    }
+    // Hangul syllables decompose by arithmetic.
+    if c >= 0xAC00 and c <= 0xD7A3 {
+        let s = c - 0xAC00
+        out.add(0x1100 + s / 588)
+        out.add(0x1161 + s % 588 / 28)
+        if s % 28 != 0 {
+            out.add(0x11A7 + s % 28)
+        }
+        return
+    }
+    var t = __ucdCanonical()
+    var i = -1
+    if compat {
+        t = __ucdCompatible()
+        i = __ucdExact(t, 12, c)
+        if i < 0 {
+            t = __ucdCanonical()
+        }
+    }
+    if i < 0 {
+        i = __ucdExact(t, 12, c)
+    }
+    if i < 0 {
+        out.add(c)
+        return
+    }
+    let pool = __ucdPool()
+    let start = __ucdNumber(t, i * 12 + 4)
+    var k = 0
+    while k < __ucdNumber(t, i * 12 + 8) {
+        out.add(__ucdNumber(pool, (start + k) * 4))
+        k += 1
+    }
+}
+
+// The primary composite of `a` then `b`, or -1.
+fun __composePair(a: Int, b: Int): Int {
+    // Hangul: L + V, then LV + T.
+    if a >= 0x1100 and a < 0x1113 and b >= 0x1161 and b < 0x1176 {
+        return 0xAC00 + ((a - 0x1100) * 21 + (b - 0x1161)) * 28
+    }
+    if a >= 0xAC00 and a <= 0xD7A3 and (a - 0xAC00) % 28 == 0 and b > 0x11A7 and b < 0x11C3 {
+        return a + (b - 0x11A7)
+    }
+    let t = __ucdCompose()
+    var lo = 0
+    var hi = t.byteCount / 12
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let first = __ucdNumber(t, mid * 12)
+        let second = __ucdNumber(t, mid * 12 + 4)
+        if first < a or (first == a and second < b) {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    if lo < t.byteCount / 12 and __ucdNumber(t, lo * 12) == a and __ucdNumber(t, lo * 12 + 4) == b {
+        return __ucdNumber(t, lo * 12 + 8)
+    }
+    return -1
+}
+
+// `s` in a normalization form (UAX #15): decomposed, canonically ordered,
+// then composed for NFC and NFKC.
+fun __normalize(s: String, compose: Bool, compat: Bool): String {
+    var ascii = true
+    var i = 0
+    while i < s.byteCount {
+        if s.__byte(i) >= 0x80 {
+            ascii = false
+            break
+        }
+        i += 1
+    }
+    if ascii {
+        return s
+    }
+    var cps = List<Int>()
+    i = 0
+    while i < s.byteCount {
+        __decomposeInto(&cps, __decodeAt(s, i), compat)
+        i += __utf8Width(s.__byte(i))
+    }
+    // Canonical order: each run of non-starters sorted by class, stably.
+    var k = 1
+    while k < cps.count {
+        let cc = __combiningClass(cps[k])
+        if cc != 0 {
+            var j = k
+            while j > 0 and __combiningClass(cps[j - 1]) > cc {
+                let held = cps[j - 1]
+                cps[j - 1] = cps[j]
+                cps[j] = held
+                j -= 1
+            }
+        }
+        k += 1
+    }
+    if compose and cps.count > 1 {
+        // The last starter kept, and the class of the last character kept
+        // after it, -1 when there is none: a character between them
+        // whose class is 0 or not lower blocks the composition.
+        var starter = if __combiningClass(cps[0]) == 0 { 0 } else { -1 }
+        var lastClass = -1
+        var outCount = 1
+        k = 1
+        while k < cps.count {
+            let c = cps[k]
+            let cc = __combiningClass(c)
+            let composed = if starter >= 0 and (lastClass == -1 or (lastClass > 0 and lastClass < cc)) {
+                __composePair(cps[starter], c)
+            } else {
+                -1
+            }
+            if composed >= 0 {
+                cps[starter] = composed
+            } else {
+                if cc == 0 {
+                    starter = outCount
+                    lastClass = -1
+                } else {
+                    lastClass = cc
+                }
+                cps[outCount] = c
+                outCount += 1
+            }
+            k += 1
+        }
+        while cps.count > outCount {
+            cps.removeLast()
+        }
+    }
+    let out = StringBuilder(s.byteCount)
+    for c in cps {
+        out.appendChar(Char(c))
+    }
+    return out.build()
+}
+
+// `s.chars()`: the characters of a string, in order.
+pub class Chars(text: String) {
+    var at: Int = 0
+
+    pub fun iterator(): Chars = self
+
+    pub fun next(): Char? {
+        if at >= text.byteCount {
+            return null
+        }
+        let c = __decodeAt(text, at)
+        at += __utf8Width(text.__byte(at))
+        return Char(c)
+    }
+
+    // The rest of them, in a list.
+    pub fun toList(): List<Char> {
+        var out = List<Char>()
+        while true {
+            let c = next() ?? break
+            out.add(c)
+        }
+        return out
+    }
+}
+
+// `s.bytes()`: the UTF-8 bytes of a string, in order.
+pub class Bytes(text: String) {
+    var at: Int = 0
+
+    pub fun iterator(): Bytes = self
+
+    pub fun next(): u8? {
+        if at >= text.byteCount {
+            return null
+        }
+        let b = text.__byte(at)
+        at += 1
+        return u8(b)
+    }
+
+    pub fun toList(): List<u8> {
+        var out = List<u8>()
+        out.reserve(text.byteCount - at)
+        while at < text.byteCount {
+            out.add(u8(text.__byte(at)))
+            at += 1
+        }
+        return out
+    }
+}
+
+// Text made piece by piece in a loop (2.3): appends are amortized O(1),
+// and `build()` copies the bytes once.
+pub class StringBuilder(capacity: Int = 0) {
+    var bytes: List<u8> = List()
+
+    // How many bytes so far.
+    pub get byteCount: Int = bytes.count
+
+    pub fun append(text: String): StringBuilder {
+        if bytes.count == 0 and capacity > 0 {
+            bytes.reserve(capacity)
+        }
+        bytes.__appendString(text)
+        return self
+    }
+
+    pub fun appendChar(c: Char): StringBuilder {
+        let v = Int(c)
+        if v < 0x80 {
+            bytes.add(u8(v))
+        } else if v < 0x800 {
+            bytes.add(u8(0xC0 | v >> 6))
+            bytes.add(u8(0x80 | v & 0x3F))
+        } else if v < 0x10000 {
+            bytes.add(u8(0xE0 | v >> 12))
+            bytes.add(u8(0x80 | v >> 6 & 0x3F))
+            bytes.add(u8(0x80 | v & 0x3F))
+        } else {
+            bytes.add(u8(0xF0 | v >> 18))
+            bytes.add(u8(0x80 | v >> 12 & 0x3F))
+            bytes.add(u8(0x80 | v >> 6 & 0x3F))
+            bytes.add(u8(0x80 | v & 0x3F))
+        }
+        return self
+    }
+
+    // `"$value"` appended.
+    pub fun appendShown<T>(value: T): StringBuilder = append("$value")
+
+    pub fun clear() {
+        bytes.clear()
+    }
+
+    pub fun build(): String = __string(bytes)
+
+    pub fun show(): String = build()
+}
+
+// `bytes.decodeUtf8()`: the text, or null when the bytes are not
+// well-formed UTF-8.
+extend List<u8> {
+    pub fun decodeUtf8(): String? = if __validUtf8(self) { __string(self) } else { null }
+}
+
+extend String {
+    pub get isEmpty: Bool = byteCount == 0
+
+    // Whether it is empty or only whitespace.
+    pub get isBlank: Bool {
+        var i = 0
+        while i < byteCount {
+            if not __isSpace(__decodeAt(self, i)) {
+                return false
+            }
+            i += __utf8Width(__byte(i))
+        }
+        return true
+    }
+
+    // The positions of its start and end.
+    pub get startIndex: StrIndex = StrIndex(0)
+
+    pub get endIndex: StrIndex = StrIndex(byteCount)
+
+    pub fun chars(): Chars = Chars(self)
+
+    pub fun bytes(): Bytes = Bytes(self)
+
+    // The grapheme clusters: what a reader sees as one character each.
+    pub fun graphemes(): List<String> {
+        var out = List<String>()
+        var i = 0
+        while i < byteCount {
+            let end = __clusterEnd(self, i)
+            out.add(__slice(i, end))
+            i = end
+        }
+        return out
+    }
+
+    pub fun graphemeCount(): Int {
+        var n = 0
+        var i = 0
+        while i < byteCount {
+            i = __clusterEnd(self, i)
+            n += 1
+        }
+        return n
+    }
+
+    // Where `needle` first starts at or after `from`, or null.
+    pub fun indexOf(needle: String, from: StrIndex = StrIndex(0)): StrIndex? {
+        let at = __find(needle, from.byte)
+        return if at < 0 { null } else { StrIndex(at) }
+    }
+
+    // Where `needle` last starts, or null.
+    pub fun lastIndexOf(needle: String): StrIndex? {
+        var found = -1
+        var at = __find(needle, 0)
+        while at >= 0 {
+            found = at
+            at = __find(needle, at + 1)
+        }
+        return if found < 0 { null } else { StrIndex(found) }
+    }
+
+    pub fun contains(needle: String): Bool = __find(needle, 0) >= 0
+
+    pub fun startsWith(prefix: String): Bool = __sameBytes(self, 0, prefix)
+
+    pub fun endsWith(suffix: String): Bool =
+        suffix.byteCount <= byteCount and __sameBytes(self, byteCount - suffix.byteCount, suffix)
+
+    // The text from `from` up to, not including, `until`: `s[from..<until]`
+    // in 2.3. Fails unless both are on character boundaries, in order.
+    pub fun slice(from: StrIndex, until: StrIndex? = null): String {
+        let end = until?.byte ?? byteCount
+        require(__onBoundary(self, from.byte) and __onBoundary(self, end) and from.byte <= end,
+            "slice ${from.byte}..<$end is not on character boundaries of a ${byteCount}-byte string")
+        return __slice(from.byte, end)
+    }
+
+    // The first `n` characters (Unicode scalar values), or all of them.
+    pub fun take(n: Int): String = __slice(0, __charsEnd(self, 0, n))
+
+    // All but the first `n` characters.
+    pub fun drop(n: Int): String = __slice(__charsEnd(self, 0, n), byteCount)
+
+    // The last `n` characters, or all of them.
+    pub fun takeLast(n: Int): String = __slice(__charsBack(self, n), byteCount)
+
+    // All but the last `n` characters.
+    pub fun dropLast(n: Int): String = __slice(0, __charsBack(self, n))
+
+    // Text with every `old` replaced by `new`, left to right.
+    pub fun replace(old: String, new: String): String {
+        require(old.byteCount > 0, "replace needs text to look for")
+        var at = __find(old, 0)
+        if at < 0 {
+            return self
+        }
+        let out = StringBuilder(byteCount)
+        var done = 0
+        while at >= 0 {
+            out.append(__slice(done, at)).append(new)
+            done = at + old.byteCount
+            at = __find(old, done)
+        }
+        out.append(__slice(done, byteCount))
+        return out.build()
+    }
+
+    // The pieces between each `separator`: `"a,,b".split(",")` is
+    // `["a", "", "b"]`.
+    pub fun split(separator: String): List<String> {
+        require(separator.byteCount > 0, "split needs a separator that is not empty")
+        var out = List<String>()
+        var done = 0
+        var at = __find(separator, 0)
+        while at >= 0 {
+            out.add(__slice(done, at))
+            done = at + separator.byteCount
+            at = __find(separator, done)
+        }
+        out.add(__slice(done, byteCount))
+        return out
+    }
+
+    // The lines, without `\n` or `\r\n`; a final line ending adds no
+    // empty line.
+    pub fun lines(): List<String> {
+        var out = List<String>()
+        var done = 0
+        while done < byteCount {
+            var at = __find("\n", done)
+            let next = if at < 0 { byteCount } else { at + 1 }
+            if at < 0 {
+                at = byteCount
+            }
+            let end = if at > done and __byte(at - 1) == 0x0D { at - 1 } else { at }
+            out.add(__slice(done, end))
+            done = next
+        }
+        return out
+    }
+
+    // Without whitespace at either end, at the start, or at the end.
+    pub fun trim(): String = __slice(__spaceEnd(self), __spaceStart(self))
+
+    pub fun trimStart(): String = __slice(__spaceEnd(self), byteCount)
+
+    pub fun trimEnd(): String = __slice(0, __spaceStart(self))
+
+    // Full case mappings, never depending on the machine's locale: `ß`
+    // becomes `SS`, and a final `Σ` becomes `ς`.
+    pub fun upper(): String = __mapCase(self, 0)
+
+    pub fun lower(): String = __mapCase(self, 1)
+
+    // Unicode default case folding, for comparing without case.
+    pub fun caseFolded(): String = __mapCase(self, 2)
+
+    // Equal after full case folding: `"STRASSE"` and `"straße"` are.
+    pub fun equalsIgnoringCase(other: String): Bool = self == other or caseFolded() == other.caseFolded()
+
+    // The text in a normalization form (UAX #15), NFC unless told
+    // otherwise.
+    pub fun normalized(form: NormalForm = NormalForm.NFC): String = match form {
+        NormalForm.NFC -> __normalize(self, true, false)
+        NormalForm.NFD -> __normalize(self, false, false)
+        NormalForm.NFKC -> __normalize(self, true, true)
+        NormalForm.NFKD -> __normalize(self, false, true)
+    }
+
+    // Padded with `pad` at the start until it has `width` characters.
+    pub fun padStart(width: Int, pad: Char = ' '): String {
+        let missing = width - charCount()
+        if missing <= 0 {
+            return self
+        }
+        let out = StringBuilder(byteCount + missing)
+        var i = 0
+        while i < missing {
+            out.appendChar(pad)
+            i += 1
+        }
+        return out.append(self).build()
+    }
+
+    pub fun padEnd(width: Int, pad: Char = ' '): String {
+        let missing = width - charCount()
+        if missing <= 0 {
+            return self
+        }
+        let out = StringBuilder(byteCount + missing)
+        out.append(self)
+        var i = 0
+        while i < missing {
+            out.appendChar(pad)
+            i += 1
+        }
+        return out.build()
+    }
+
+    // `times` copies, one after another.
+    pub fun repeat(times: Int): String {
+        require(times >= 0, "repeat takes a count that is not negative, not $times")
+        let out = StringBuilder(byteCount * times)
+        var i = 0
+        while i < times {
+            out.append(self)
+            i += 1
+        }
+        return out.build()
+    }
+
+    // The grapheme clusters in reverse order, so accents stay on their
+    // letters.
+    pub fun reversed(): String {
+        let parts = graphemes()
+        let out = StringBuilder(byteCount)
+        var i = parts.count - 1
+        while i >= 0 {
+            out.append(parts[i])
+            i -= 1
+        }
+        return out.build()
+    }
+
+    // The `Int` written in Dovy literal syntax (2.2): an optional sign,
+    // then decimal, `0x`, `0o` or `0b` digits, with `_` only between
+    // digits. Null for anything else, or past the range of `Int`.
+    pub fun toInt(): Int? {
+        var i = 0
+        let negative = byteCount > 0 and __byte(0) == 0x2D
+        if byteCount > 0 and (__byte(0) == 0x2D or __byte(0) == 0x2B) {
+            i = 1
+        }
+        var base = 10
+        if i + 1 < byteCount and __byte(i) == 0x30 {
+            let p = __byte(i + 1) | 0x20
+            base = if p == 0x78 { 16 } else if p == 0x6F { 8 } else if p == 0x62 { 2 } else { 10 }
+            if base != 10 {
+                i += 2
+            }
+        }
+        // Accumulated as a negative number, so the smallest `Int` fits.
+        let smallest = -9223372036854775807 - 1
+        let limit = smallest / base
+        var value = 0
+        var digits = 0
+        var lastUnderscore = false
+        while i < byteCount {
+            let b = __byte(i)
+            i += 1
+            if b == 0x5F {
+                if digits == 0 or lastUnderscore {
+                    return null
+                }
+                lastUnderscore = true
+                continue
+            }
+            let d = __digit(b)
+            if d < 0 or d >= base {
+                return null
+            }
+            if value < limit or value * base < smallest + d {
+                return null
+            }
+            value = value * base - d
+            digits += 1
+            lastUnderscore = false
+        }
+        if digits == 0 or lastUnderscore {
+            return null
+        }
+        if negative {
+            return value
+        }
+        return if value == smallest { null } else { -value }
+    }
+
+    // The `f64` written in Dovy literal syntax: an optional sign, digits,
+    // an optional fraction and exponent, `_` only between digits; integer
+    // literals are accepted too. Rounds to nearest. Null for anything else.
+    pub fun toFloat(): f64? {
+        let out = StringBuilder(byteCount)
+        var i = 0
+        if byteCount > 0 and (__byte(0) == 0x2D or __byte(0) == 0x2B) {
+            out.append(__slice(0, 1))
+            i = 1
+        }
+        // 0: digits before the point, 1: after it, 2: in the exponent.
+        var part = 0
+        var digits = 0
+        var previousDigit = false
+        while i < byteCount {
+            let b = __byte(i)
+            i += 1
+            if b >= 0x30 and b <= 0x39 {
+                digits += 1
+                previousDigit = true
+                out.appendChar(Char(b))
+            } else if b == 0x5F {
+                if not previousDigit or i >= byteCount or __digit(__byte(i)) < 0 or __digit(__byte(i)) > 9 {
+                    return null
+                }
+            } else if b == 0x2E and part == 0 and previousDigit {
+                if i >= byteCount or __digit(__byte(i)) < 0 or __digit(__byte(i)) > 9 {
+                    return null
+                }
+                part = 1
+                previousDigit = false
+                out.appendChar('.')
+            } else if (b | 0x20) == 0x65 and part < 2 and previousDigit {
+                part = 2
+                previousDigit = false
+                out.appendChar('e')
+                if i < byteCount and (__byte(i) == 0x2D or __byte(i) == 0x2B) {
+                    out.appendChar(Char(__byte(i)))
+                    i += 1
+                }
+                if i >= byteCount {
+                    return null
+                }
+            } else {
+                return null
+            }
+        }
+        if digits == 0 or not previousDigit {
+            return null
+        }
+        return __parseFloat(out.build())
+    }
+}
+
+// The value of an ASCII digit or letter as a digit, or -1.
+fun __digit(b: Int): Int {
+    if b >= 0x30 and b <= 0x39 {
+        return b - 0x30
+    }
+    let l = b | 0x20
+    if l >= 0x61 and l <= 0x7A {
+        return l - 0x61 + 10
+    }
+    return -1
+}
+
+// Whether `s` has the bytes of `part` starting at byte `at`.
+fun __sameBytes(s: String, at: Int, part: String): Bool {
+    if at < 0 or at + part.byteCount > s.byteCount {
+        return false
+    }
+    var i = 0
+    while i < part.byteCount {
+        if s.__byte(at + i) != part.__byte(i) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+// The byte after `n` characters from byte `at`, or the end.
+fun __charsEnd(s: String, at: Int, n: Int): Int {
+    var i = at
+    var left = n
+    while left > 0 and i < s.byteCount {
+        i += __utf8Width(s.__byte(i))
+        left -= 1
+    }
+    return i
+}
+
+// The byte where the last `n` characters start, or 0.
+fun __charsBack(s: String, n: Int): Int {
+    var i = s.byteCount
+    var left = n
+    while left > 0 and i > 0 {
+        i = __charBefore(s, i)
+        left -= 1
+    }
+    return i
+}
+
+// The first byte that is not whitespace, or the end.
+fun __spaceEnd(s: String): Int {
+    var i = 0
+    while i < s.byteCount and __isSpace(__decodeAt(s, i)) {
+        i += __utf8Width(s.__byte(i))
+    }
+    return i
+}
+
+// The byte after the last character that is not whitespace, or 0.
+fun __spaceStart(s: String): Int {
+    var i = s.byteCount
+    while i > 0 {
+        let before = __charBefore(s, i)
+        if not __isSpace(__decodeAt(s, before)) {
+            break
+        }
+        i = before
+    }
+    return i
+}
+
+extend Char {
+    // Whether it is Unicode whitespace.
+    pub get isWhitespace: Bool = __isSpace(Int(self))
+
+    // An ASCII digit, 0 to 9.
+    pub get isDigit: Bool = self >= '0' and self <= '9'
+
+    // The simple, one-character case mappings.
+    pub fun upper(): Char = Char(__caseOne(__ucdUpper(), Int(self)))
+
+    pub fun lower(): Char = Char(__caseOne(__ucdLower(), Int(self)))
+}
+
+// ---------------------------------------------------------------------
+// Regular expressions (17.4): the RE2 syntax, matched by a Pike VM in time
+// linear in the text, whatever the pattern. A pattern written as a literal
+// is checked when the program is built.
+
+// A regular expression. Compiled on first use; a pattern that is not valid
+// fails there, unless it is a literal, which the compiler checks.
+pub class Regex(pub pattern: String) {
+    var code: __RegexCode? = null
+
+    // Why `pattern` is not a valid regular expression, or null if it is.
+    pub static fun problem(pattern: String): String? {
+        let p = __RegexParser(pattern)
+        p.parse()
+        return p.error
+    }
+
+    // The expression, or the reason it is not valid.
+    pub static fun parse(pattern: String): Result<Regex, RegexError> {
+        let p = __RegexParser(pattern)
+        let root = p.parse()
+        let problem = p.error
+        if problem != null {
+            return Result.Err(RegexError(pattern, problem))
+        }
+        let r = Regex(pattern)
+        r.code = __regexCompile(p, root)
+        return Result.Ok(r)
+    }
+
+    internal fun compiled(): __RegexCode {
+        let have = code
+        if have != null {
+            return have
+        }
+        let p = __RegexParser(pattern)
+        let root = p.parse()
+        let problem = p.error
+        if problem != null {
+            fail("invalid regular expression `$pattern`: $problem")
+        }
+        let made = __regexCompile(p, root)
+        code = made
+        return made
+    }
+
+    // Whether the whole of `text` matches.
+    pub fun matches(text: String): Bool = __RegexVM(compiled(), text).run(0, true, true) != null
+
+    // Whether a match occurs anywhere in `text`.
+    pub fun containsMatchIn(text: String): Bool = find(text) != null
+
+    // The first match at or after `from`, or null.
+    pub fun find(text: String, from: StrIndex = StrIndex(0)): RegexMatch? {
+        let c = compiled()
+        let slots = __RegexVM(c, text).run(from.byte, false, false) ?? return null
+        return RegexMatch(text, slots, c.names, c.nameGroups)
+    }
+
+    // Every match, left to right, without overlaps.
+    pub fun findAll(text: String): List<RegexMatch> {
+        let c = compiled()
+        var out = List<RegexMatch>()
+        var at = 0
+        while at <= text.byteCount {
+            let slots = __RegexVM(c, text).run(at, false, false) ?? break
+            out.add(RegexMatch(text, slots, c.names, c.nameGroups))
+            // An empty match moves on by one character.
+            at = if slots[1] > slots[0] {
+                slots[1]
+            } else if slots[1] < text.byteCount {
+                slots[1] + __utf8Width(text.__byte(slots[1]))
+            } else {
+                text.byteCount + 1
+            }
+        }
+        return out
+    }
+
+    // `text` with every match replaced: `$0` is the match, `$1` a group,
+    // `${name}` a named group and `$$` a dollar sign.
+    pub fun replace(text: String, replacement: String): String {
+        let all = findAll(text)
+        if all.isEmpty {
+            return text
+        }
+        let out = StringBuilder(text.byteCount)
+        var done = 0
+        for m in all {
+            out.append(text.__slice(done, m.start.byte))
+            m.expandInto(out, replacement)
+            done = m.end.byte
+        }
+        out.append(text.__slice(done, text.byteCount))
+        return out.build()
+    }
+
+    // The pieces between matches.
+    pub fun split(text: String): List<String> {
+        var out = List<String>()
+        var done = 0
+        for m in findAll(text) {
+            if m.end.byte == 0 or (m.start.byte == m.end.byte and m.start.byte >= text.byteCount) {
+                continue
+            }
+            out.add(text.__slice(done, m.start.byte))
+            done = m.end.byte
+        }
+        out.add(text.__slice(done, text.byteCount))
+        return out
+    }
+
+    pub fun show(): String = "Regex($pattern)"
+}
+
+// A pattern that is not a valid regular expression.
+pub value RegexError(pub pattern: String, pub reason: String) : Error {
+    pub get message: String = "invalid regular expression `$pattern`: $reason"
+}
+
+// One match: where it is, and what each group matched.
+pub class RegexMatch(text: String, slots: List<Int>, names: List<String>, nameGroups: List<Int>) {
+    pub get start: StrIndex = StrIndex(slots[0])
+
+    pub get end: StrIndex = StrIndex(slots[1])
+
+    // The text matched.
+    pub get value: String = text.__slice(slots[0], slots[1])
+
+    // How many groups the expression has, not counting the whole match.
+    pub get groupCount: Int = slots.count / 2 - 1
+
+    // What group `index` matched (0 is the whole match), or null if it took
+    // no part in the match.
+    pub fun group(index: Int): String? {
+        require(index >= 0 and index <= groupCount, "no group $index in an expression with $groupCount groups")
+        let from = slots[2 * index]
+        return if from < 0 { null } else { text.__slice(from, slots[2 * index + 1]) }
+    }
+
+    // What the group named `name` matched, or null if it took no part.
+    pub fun named(name: String): String? {
+        var i = 0
+        while i < names.count {
+            if names[i] == name {
+                return group(nameGroups[i])
+            }
+            i += 1
+        }
+        fail("no group named `$name`")
+    }
+
+    internal fun expandInto(out: StringBuilder, replacement: String) {
+        var i = 0
+        let n = replacement.byteCount
+        while i < n {
+            let b = replacement.__byte(i)
+            if b != 0x24 or i + 1 >= n {
+                let w = __utf8Width(b)
+                out.append(replacement.__slice(i, i + w))
+                i += w
+                continue
+            }
+            let next = replacement.__byte(i + 1)
+            if next == 0x24 {
+                out.append("\$")
+                i += 2
+            } else if next == 0x7B {
+                let close = replacement.__find("}", i + 2)
+                require(close > 0, "an unclosed `\${` in a replacement")
+                out.append(named(replacement.__slice(i + 2, close)) ?? "")
+                i = close + 1
+            } else if next >= 0x30 and next <= 0x39 {
+                var k = i + 1
+                var index = 0
+                while k < n and replacement.__byte(k) >= 0x30 and replacement.__byte(k) <= 0x39 {
+                    index = index * 10 + replacement.__byte(k) - 0x30
+                    k += 1
+                }
+                out.append(group(index) ?? "")
+                i = k
+            } else {
+                out.append("\$")
+                i += 1
+            }
+        }
+    }
+
+    pub fun show(): String = "RegexMatch(${slots[0]}..<${slots[1]}: $value)"
+}
+
+extend String {
+    // Whether the whole text matches `regex`.
+    pub fun matches(regex: Regex): Bool = regex.matches(self)
+
+    // Where the first match of `regex` starts, or null.
+    pub fun find(regex: Regex): StrIndex? = regex.find(self)?.start
+}
+
+// The syntax tree of a pattern, in parallel lists: node kind (0 empty, 1
+// character, 2 any, 3 class, 4 assertion, 5 group, 6 sequence, 7
+// alternatives, 8 repetition), its numbers and its children.
+class __RegexParser(source: String) {
+    internal var at: Int = 0
+    internal var error: String? = null
+    internal var kinds = List<Int>()
+    internal var first = List<Int>()
+    internal var second = List<Int>()
+    internal var third = List<Int>()
+    internal var kids = List<List<Int>>()
+    // Each class: sorted, disjoint ranges, low then high.
+    internal var classes = List<List<Int>>()
+    internal var groups: Int = 0
+    internal var names = List<String>()
+    internal var nameGroups = List<Int>()
+    internal var caseless: Bool = false
+    internal var multiline: Bool = false
+    internal var dotAll: Bool = false
+
+    internal fun node(kind: Int, a: Int, b: Int, c: Int, children: List<Int>): Int {
+        kinds.add(kind)
+        first.add(a)
+        second.add(b)
+        third.add(c)
+        kids.add(children)
+        return kinds.count - 1
+    }
+
+    internal fun problem(message: String): Int {
+        if error == null {
+            error = "$message at byte $at"
+        }
+        at = source.byteCount
+        return node(0, 0, 0, 0, List())
+    }
+
+    internal fun more(): Bool = at < source.byteCount and error == null
+
+    internal fun peek(): Int = __decodeAt(source, at)
+
+    internal fun take(): Int {
+        let c = __decodeAt(source, at)
+        at += __utf8Width(source.__byte(at))
+        return c
+    }
+
+    internal fun parse(): Int {
+        let root = alternatives()
+        if more() {
+            return problem("an unmatched `)`")
+        }
+        return root
+    }
+
+    internal fun alternatives(): Int {
+        var options = List<Int>()
+        options.add(sequence())
+        while more() and peek() == 0x7C {
+            at += 1
+            options.add(sequence())
+        }
+        return if options.count == 1 { options[0] } else { node(7, 0, 0, 0, options) }
+    }
+
+    internal fun sequence(): Int {
+        var items = List<Int>()
+        // Flags set by `(?i)` last to the end of the group.
+        let saved = (caseless, multiline, dotAll)
+        while more() and peek() != 0x7C and peek() != 0x29 {
+            items.add(repeated())
+        }
+        let c = peek0()
+        if c == 0x29 or c == 0x7C or c < 0 {
+            (caseless, multiline, dotAll) = saved
+        }
+        return if items.count == 1 { items[0] } else { node(6, 0, 0, 0, items) }
+    }
+
+    internal fun peek0(): Int = if at < source.byteCount { source.__byte(at) } else { -1 }
+
+    internal fun repeated(): Int {
+        var item = atom()
+        var quantified = false
+        while more() {
+            let c = peek()
+            var low = 0
+            var high = -1
+            if c == 0x2A {
+                at += 1
+            } else if c == 0x2B {
+                at += 1
+                low = 1
+            } else if c == 0x3F {
+                at += 1
+                high = 1
+            } else if c == 0x7B and __regexCount(source, at) >= 0 {
+                let start = at
+                at += 1
+                low = digits()
+                high = low
+                if peek0() == 0x2C {
+                    at += 1
+                    high = if peek0() == 0x7D { -1 } else { digits() }
+                }
+                at += 1
+                if low > 1000 or high > 1000 {
+                    at = start
+                    return problem("a repetition count over 1000")
+                }
+                if high >= 0 and high < low {
+                    at = start
+                    return problem("a repetition range `{$low,$high}` whose end is below its start")
+                }
+            } else {
+                break
+            }
+            if quantified {
+                return problem("a repetition of a repetition")
+            }
+            quantified = true
+            var greedy = 1
+            if peek0() == 0x3F {
+                at += 1
+                greedy = 0
+            }
+            var child = List<Int>()
+            child.add(item)
+            item = node(8, low, high, greedy, child)
+        }
+        return item
+    }
+
+    internal fun digits(): Int {
+        var n = 0
+        while peek0() >= 0x30 and peek0() <= 0x39 {
+            n = n * 10 + peek0() - 0x30
+            if n > 100000 {
+                n = 100000
+            }
+            at += 1
+        }
+        return n
+    }
+
+    internal fun atom(): Int {
+        let c = take()
+        if c == 0x28 {
+            return group()
+        }
+        if c == 0x5B {
+            return classNode(bracket())
+        }
+        if c == 0x2E {
+            return node(2, if dotAll { 1 } else { 0 }, 0, 0, List())
+        }
+        if c == 0x5E {
+            return node(4, if multiline { 6 } else { 0 }, 0, 0, List())
+        }
+        if c == 0x24 {
+            return node(4, if multiline { 7 } else { 1 }, 0, 0, List())
+        }
+        if c == 0x2A or c == 0x2B or c == 0x3F {
+            at -= 1
+            return problem("a repetition with nothing to repeat")
+        }
+        if c == 0x7B and __regexCount(source, at - 1) >= 0 {
+            at -= 1
+            return problem("a repetition with nothing to repeat")
+        }
+        if c == 0x5C {
+            return escape()
+        }
+        return literal(c)
+    }
+
+    internal fun literal(c: Int): Int {
+        if caseless {
+            var ranges = List<Int>()
+            for v in __caseVariants(c) {
+                ranges.add(v)
+                ranges.add(v)
+            }
+            if ranges.count > 2 {
+                return classNode(__regexNormalize(ranges))
+            }
+        }
+        return node(1, c, 0, 0, List())
+    }
+
+    internal fun classNode(ranges: List<Int>): Int {
+        classes.add(if caseless { __regexCaseless(ranges) } else { ranges })
+        return node(3, classes.count - 1, 0, 0, List())
+    }
+
+    internal fun group(): Int {
+        var capture = -1
+        var name = ""
+        if peek0() == 0x3F {
+            at += 1
+            let c = peek0()
+            if c == 0x3A {
+                at += 1
+            } else if c == 0x3C or (c == 0x50 and at + 1 < source.byteCount and source.__byte(at + 1) == 0x3C) {
+                at += if c == 0x50 { 2 } else { 1 }
+                let close = source.__find(">", at)
+                if close < 0 {
+                    return problem("a group name without `>`")
+                }
+                name = source.__slice(at, close)
+                if name.isEmpty or not __regexName(name) {
+                    return problem("an invalid group name `$name`")
+                }
+                for other in names {
+                    if other == name {
+                        return problem("a second group named `$name`")
+                    }
+                }
+                at = close + 1
+                groups += 1
+                capture = groups
+                names.add(name)
+                nameGroups.add(capture)
+            } else {
+                // Flags: `(?ims)`, `(?i-m)`, `(?i:...)`.
+                var on = true
+                var any = false
+                while more() and peek0() != 0x29 and peek0() != 0x3A {
+                    let f = take()
+                    if f == 0x2D and on {
+                        on = false
+                    } else if f == 0x69 {
+                        caseless = on
+                    } else if f == 0x6D {
+                        multiline = on
+                    } else if f == 0x73 {
+                        dotAll = on
+                    } else {
+                        at -= 1
+                        return problem("an unknown flag in a group")
+                    }
+                    any = true
+                }
+                if not any or not more() {
+                    return problem("a group that is not closed")
+                }
+                if take() == 0x29 {
+                    return node(0, 0, 0, 0, List())
+                }
+            }
+        } else {
+            groups += 1
+            capture = groups
+        }
+        let saved = (caseless, multiline, dotAll)
+        let inner = alternatives()
+        (caseless, multiline, dotAll) = saved
+        if not more() or peek0() != 0x29 {
+            return problem("a group that is not closed")
+        }
+        at += 1
+        if capture < 0 {
+            return inner
+        }
+        var child = List<Int>()
+        child.add(inner)
+        return node(5, capture, 0, 0, child)
+    }
+
+    // An escape outside a class.
+    internal fun escape(): Int {
+        if not more() {
+            return problem("a pattern that ends with `\\`")
+        }
+        let c = peek()
+        if c == 0x62 or c == 0x42 or c == 0x41 or c == 0x7A {
+            at += 1
+            return node(4, if c == 0x62 { 4 } else if c == 0x42 { 5 } else if c == 0x41 { 2 } else { 3 }, 0, 0, List())
+        }
+        let set = shorthand()
+        if set != null {
+            return classNode(set)
+        }
+        let v = escapedChar()
+        if v < 0 {
+            return node(0, 0, 0, 0, List())
+        }
+        return literal(v)
+    }
+
+    // `\d`, `\w`, `\s` and their negations, or null.
+    internal fun shorthand(): List<Int>? {
+        let c = peek()
+        var set: List<Int> = if c == 0x64 or c == 0x44 {
+            [0x30, 0x39]
+        } else if c == 0x77 or c == 0x57 {
+            [0x30, 0x39, 0x41, 0x5A, 0x5F, 0x5F, 0x61, 0x7A]
+        } else if c == 0x73 or c == 0x53 {
+            [0x09, 0x0A, 0x0C, 0x0D, 0x20, 0x20]
+        } else {
+            return null
+        }
+        at += 1
+        return if c == 0x44 or c == 0x57 or c == 0x53 { __regexComplement(set) } else { set }
+    }
+
+    // The character an escape stands for, after the `\`; -1 after a
+    // problem.
+    internal fun escapedChar(): Int {
+        let c = take()
+        if c == 0x74 {
+            return 0x09
+        }
+        if c == 0x6E {
+            return 0x0A
+        }
+        if c == 0x72 {
+            return 0x0D
+        }
+        if c == 0x66 {
+            return 0x0C
+        }
+        if c == 0x76 {
+            return 0x0B
+        }
+        if c == 0x61 {
+            return 0x07
+        }
+        if c == 0x78 or c == 0x75 {
+            var v = 0
+            if peek0() == 0x7B {
+                at += 1
+                let start = at
+                while more() and peek0() != 0x7D {
+                    let d = __digit(source.__byte(at))
+                    if d < 0 or d > 15 {
+                        problem("an invalid hexadecimal escape")
+                        return -1
+                    }
+                    v = v * 16 + d
+                    if v > 0x10FFFF {
+                        problem("an escape past U+10FFFF")
+                        return -1
+                    }
+                    at += 1
+                }
+                if not more() or at == start {
+                    problem("an invalid hexadecimal escape")
+                    return -1
+                }
+                at += 1
+            } else {
+                var k = 0
+                while k < 2 {
+                    let d = if more() { __digit(source.__byte(at)) } else { -1 }
+                    if d < 0 or d > 15 {
+                        problem("an invalid hexadecimal escape")
+                        return -1
+                    }
+                    v = v * 16 + d
+                    at += 1
+                    k += 1
+                }
+            }
+            if v >= 0xD800 and v <= 0xDFFF {
+                problem("an escape of a surrogate")
+                return -1
+            }
+            return v
+        }
+        if (c >= 0x30 and c <= 0x39) or (c >= 0x41 and c <= 0x5A) or (c >= 0x61 and c <= 0x7A) {
+            at -= 1
+            problem("an unknown escape `\\${Char(c)}`")
+            return -1
+        }
+        return c
+    }
+
+    // The ranges of a `[...]` class, after its `[`.
+    internal fun bracket(): List<Int> {
+        var ranges = List<Int>()
+        var negated = false
+        if peek0() == 0x5E {
+            at += 1
+            negated = true
+        }
+        var started = false
+        while true {
+            if not more() {
+                problem("a class without `]`")
+                return ranges
+            }
+            if peek0() == 0x5D and started {
+                at += 1
+                break
+            }
+            started = true
+            if peek0() == 0x5B and at + 1 < source.byteCount and source.__byte(at + 1) == 0x3A {
+                let close = source.__find(":]", at + 2)
+                if close > 0 {
+                    var name = source.__slice(at + 2, close)
+                    let inverse = name.startsWith("^")
+                    if inverse {
+                        name = name.drop(1)
+                    }
+                    let set = __posixClass(name)
+                    if set == null {
+                        problem("an unknown class `[:$name:]`")
+                        return ranges
+                    }
+                    ranges.addAll(if inverse { __regexComplement(set) } else { set })
+                    at = close + 2
+                    continue
+                }
+            }
+            var low = 0
+            if peek0() == 0x5C {
+                at += 1
+                if not more() {
+                    problem("a class without `]`")
+                    return ranges
+                }
+                let set = shorthand()
+                if set != null {
+                    ranges.addAll(set)
+                    continue
+                }
+                low = escapedChar()
+            } else {
+                low = take()
+            }
+            if low < 0 {
+                return ranges
+            }
+            var high = low
+            if peek0() == 0x2D and at + 1 < source.byteCount and source.__byte(at + 1) != 0x5D {
+                at += 1
+                if peek0() == 0x5C {
+                    at += 1
+                    high = escapedChar()
+                    if high < 0 {
+                        return ranges
+                    }
+                } else {
+                    high = take()
+                }
+                if high < low {
+                    problem("a class range whose end is below its start")
+                    return ranges
+                }
+            }
+            ranges.add(low)
+            ranges.add(high)
+        }
+        let merged = __regexNormalize(ranges)
+        return if negated { __regexComplement(merged) } else { merged }
+    }
+}
+
+// Whether `{` at byte `at` starts a repetition count, `{n}`, `{n,}` or
+// `{n,m}`: 0 if it does, -1 if it is a literal brace.
+fun __regexCount(s: String, at: Int): Int {
+    var i = at + 1
+    let n = s.byteCount
+    let start = i
+    while i < n and s.__byte(i) >= 0x30 and s.__byte(i) <= 0x39 {
+        i += 1
+    }
+    if i == start or i >= n {
+        return -1
+    }
+    if s.__byte(i) == 0x2C {
+        i += 1
+        while i < n and s.__byte(i) >= 0x30 and s.__byte(i) <= 0x39 {
+            i += 1
+        }
+    }
+    return if i < n and s.__byte(i) == 0x7D { 0 } else { -1 }
+}
+
+// Letters, digits and `_`, not starting with a digit.
+fun __regexName(name: String): Bool {
+    var i = 0
+    while i < name.byteCount {
+        let b = name.__byte(i)
+        let ok = (b >= 0x61 and b <= 0x7A) or (b >= 0x41 and b <= 0x5A) or b == 0x5F or (i > 0 and b >= 0x30 and b <= 0x39)
+        if not ok {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+// `c` and the characters equal to it without case.
+fun __caseVariants(c: Int): List<Int> {
+    var out = List<Int>()
+    out.add(c)
+    let upper = __caseOne(__ucdUpper(), c)
+    let lower = __caseOne(__ucdLower(), c)
+    for v in [upper, lower, __caseOne(__ucdFold(), c), __caseOne(__ucdUpper(), lower), __caseOne(__ucdLower(), upper)] {
+        var seen = false
+        for o in out {
+            if o == v {
+                seen = true
+            }
+        }
+        if not seen {
+            out.add(v)
+        }
+    }
+    return out
+}
+
+// Ranges sorted and merged where they overlap or touch.
+fun __regexNormalize(ranges: List<Int>): List<Int> {
+    var r = ranges
+    // Insertion sort of the pairs by their low end.
+    var i = 2
+    while i < r.count {
+        let low = r[i]
+        let high = r[i + 1]
+        var j = i
+        while j >= 2 and r[j - 2] > low {
+            r[j] = r[j - 2]
+            r[j + 1] = r[j - 1]
+            j -= 2
+        }
+        r[j] = low
+        r[j + 1] = high
+        i += 2
+    }
+    var out = List<Int>()
+    i = 0
+    while i < r.count {
+        if out.count > 0 and r[i] <= out[out.count - 1] + 1 {
+            if r[i + 1] > out[out.count - 1] {
+                out[out.count - 1] = r[i + 1]
+            }
+        } else {
+            out.add(r[i])
+            out.add(r[i + 1])
+        }
+        i += 2
+    }
+    return out
+}
+
+// Every character not in the sorted, merged `ranges`.
+fun __regexComplement(ranges: List<Int>): List<Int> {
+    var out = List<Int>()
+    var next = 0
+    var i = 0
+    while i < ranges.count {
+        if ranges[i] > next {
+            out.add(next)
+            out.add(ranges[i] - 1)
+        }
+        next = ranges[i + 1] + 1
+        i += 2
+    }
+    if next <= 0x10FFFF {
+        out.add(next)
+        out.add(0x10FFFF)
+    }
+    return out
+}
+
+// The ranges with every case variant of their characters added.
+fun __regexCaseless(ranges: List<Int>): List<Int> {
+    var out = ranges
+    var i = 0
+    var budget = 20000
+    while i < ranges.count and budget > 0 {
+        var c = ranges[i]
+        while c <= ranges[i + 1] and budget > 0 {
+            for v in __caseVariants(c) {
+                if v != c {
+                    out.add(v)
+                    out.add(v)
+                }
+            }
+            c += 1
+            budget -= 1
+        }
+        i += 2
+    }
+    return __regexNormalize(out)
+}
+
+// The ASCII classes of `[[:name:]]`, or null.
+fun __posixClass(name: String): List<Int>? = match name {
+    "alpha" -> [0x41, 0x5A, 0x61, 0x7A]
+    "digit" -> [0x30, 0x39]
+    "alnum" -> [0x30, 0x39, 0x41, 0x5A, 0x61, 0x7A]
+    "word" -> [0x30, 0x39, 0x41, 0x5A, 0x5F, 0x5F, 0x61, 0x7A]
+    "space" -> [0x09, 0x0D, 0x20, 0x20]
+    "blank" -> [0x09, 0x09, 0x20, 0x20]
+    "upper" -> [0x41, 0x5A]
+    "lower" -> [0x61, 0x7A]
+    "punct" -> [0x21, 0x2F, 0x3A, 0x40, 0x5B, 0x60, 0x7B, 0x7E]
+    "xdigit" -> [0x30, 0x39, 0x41, 0x46, 0x61, 0x66]
+    "cntrl" -> [0x00, 0x1F, 0x7F, 0x7F]
+    "print" -> [0x20, 0x7E]
+    "graph" -> [0x21, 0x7E]
+    "ascii" -> [0x00, 0x7F]
+    else -> null
+}
+
+// A compiled pattern: instructions (0 character, 1 any, 2 class, 3 split,
+// 4 jump, 5 save, 6 match, 7 assertion) with two numbers each.
+class __RegexCode(internal classes: List<List<Int>>, internal slots: Int, internal names: List<String>, internal nameGroups: List<Int>) {
+    internal var ops = List<Int>()
+    internal var first = List<Int>()
+    internal var second = List<Int>()
+
+    internal fun emit(op: Int, a: Int, b: Int): Int {
+        ops.add(op)
+        first.add(a)
+        second.add(b)
+        return ops.count - 1
+    }
+
+    // Whether `c` is in class `index`.
+    internal fun inClass(index: Int, c: Int): Bool {
+        let r = classes[index]
+        var lo = 0
+        var hi = r.count / 2
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if r[2 * mid + 1] < c {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return lo < r.count / 2 and r[2 * lo] <= c
+    }
+}
+
+// The instructions for a parsed pattern; the whole match is group 0.
+fun __regexCompile(p: __RegexParser, root: Int): __RegexCode {
+    let code = __RegexCode(p.classes, 2 * (p.groups + 1), p.names, p.nameGroups)
+    code.emit(5, 0, 0)
+    __regexEmit(p, code, root)
+    code.emit(5, 1, 0)
+    code.emit(6, 0, 0)
+    return code
+}
+
+fun __regexEmit(p: __RegexParser, code: __RegexCode, n: Int) {
+    let kind = p.kinds[n]
+    if code.ops.count > 200000 {
+        return
+    }
+    if kind == 1 {
+        code.emit(0, p.first[n], 0)
+    } else if kind == 2 {
+        code.emit(1, p.first[n], 0)
+    } else if kind == 3 {
+        code.emit(2, p.first[n], 0)
+    } else if kind == 4 {
+        code.emit(7, p.first[n], 0)
+    } else if kind == 5 {
+        code.emit(5, 2 * p.first[n], 0)
+        __regexEmit(p, code, p.kids[n][0])
+        code.emit(5, 2 * p.first[n] + 1, 0)
+    } else if kind == 6 {
+        for child in p.kids[n] {
+            __regexEmit(p, code, child)
+        }
+    } else if kind == 7 {
+        let options = p.kids[n]
+        var jumps = List<Int>()
+        var i = 0
+        while i < options.count - 1 {
+            let split = code.emit(3, 0, 0)
+            code.first[split] = code.ops.count
+            __regexEmit(p, code, options[i])
+            jumps.add(code.emit(4, 0, 0))
+            code.second[split] = code.ops.count
+            i += 1
+        }
+        __regexEmit(p, code, options[options.count - 1])
+        for j in jumps {
+            code.first[j] = code.ops.count
+        }
+    } else if kind == 8 {
+        let child = p.kids[n][0]
+        let low = p.first[n]
+        let high = p.second[n]
+        let greedy = p.third[n] == 1
+        var i = 0
+        while i < low {
+            __regexEmit(p, code, child)
+            i += 1
+        }
+        if high < 0 {
+            let split = code.emit(3, 0, 0)
+            __regexEmit(p, code, child)
+            code.emit(4, split, 0)
+            __regexBranch(code, split, split + 1, code.ops.count, greedy)
+        } else {
+            var exits = List<Int>()
+            while i < high {
+                let split = code.emit(3, 0, 0)
+                exits.add(split)
+                __regexEmit(p, code, child)
+                i += 1
+            }
+            for s in exits {
+                __regexBranch(code, s, s + 1, code.ops.count, greedy)
+            }
+        }
+    }
+}
+
+// A split that prefers `body` when greedy and `exit` otherwise.
+fun __regexBranch(code: __RegexCode, split: Int, body: Int, exit: Int, greedy: Bool) {
+    code.first[split] = if greedy { body } else { exit }
+    code.second[split] = if greedy { exit } else { body }
+}
+
+// The Pike VM: every thread advances one character at a time, in priority
+// order, so the leftmost match with the highest priority wins and the time
+// is linear in the text.
+class __RegexVM(code: __RegexCode, text: String) {
+    internal var pcs = List<Int>()
+    internal var caps = List<List<Int>>()
+    internal var nextPcs = List<Int>()
+    internal var nextCaps = List<List<Int>>()
+    internal var marks = List<Int>()
+    internal var generation: Int = 0
+
+    internal fun add(next: Bool, pc: Int, slots: List<Int>, pos: Int) {
+        if marks[pc] == generation {
+            return
+        }
+        marks[pc] = generation
+        let op = code.ops[pc]
+        if op == 4 {
+            add(next, code.first[pc], slots, pos)
+        } else if op == 3 {
+            add(next, code.first[pc], slots, pos)
+            add(next, code.second[pc], slots, pos)
+        } else if op == 5 {
+            var s = slots
+            s[code.first[pc]] = pos
+            add(next, pc + 1, s, pos)
+        } else if op == 7 {
+            if holds(code.first[pc], pos) {
+                add(next, pc + 1, slots, pos)
+            }
+        } else if next {
+            nextPcs.add(pc)
+            nextCaps.add(slots)
+        } else {
+            pcs.add(pc)
+            caps.add(slots)
+        }
+    }
+
+    internal fun wordAt(pos: Int): Bool {
+        if pos < 0 or pos >= text.byteCount {
+            return false
+        }
+        let b = text.__byte(pos)
+        return (b >= 0x30 and b <= 0x39) or (b >= 0x41 and b <= 0x5A) or b == 0x5F or (b >= 0x61 and b <= 0x7A)
+    }
+
+    internal fun holds(kind: Int, pos: Int): Bool {
+        let n = text.byteCount
+        return if kind == 0 or kind == 2 {
+            pos == 0
+        } else if kind == 1 or kind == 3 {
+            pos == n
+        } else if kind == 4 {
+            wordAt(pos - 1) != wordAt(pos)
+        } else if kind == 5 {
+            wordAt(pos - 1) == wordAt(pos)
+        } else if kind == 6 {
+            pos == 0 or text.__byte(pos - 1) == 0x0A
+        } else {
+            pos == n or text.__byte(pos) == 0x0A
+        }
+    }
+
+    // The slots of the first match starting at or after `start` (at
+    // `start` only when `anchored`; ending at the end when `full`).
+    internal fun run(start: Int, anchored: Bool, full: Bool): List<Int>? {
+        let n = text.byteCount
+        if start > n {
+            return null
+        }
+        var fresh = List<Int>()
+        var k = 0
+        while k < code.slots {
+            fresh.add(-1)
+            k += 1
+        }
+        k = 0
+        while k < code.ops.count {
+            marks.add(-1)
+            k += 1
+        }
+        var matched: List<Int>? = null
+        var pos = start
+        add(false, 0, fresh, pos)
+        while true {
+            if pcs.isEmpty and (matched != null or anchored) {
+                break
+            }
+            var c = -1
+            var w = 1
+            if pos < n {
+                c = __decodeAt(text, pos)
+                w = __utf8Width(text.__byte(pos))
+            }
+            generation += 1
+            nextPcs.clear()
+            nextCaps.clear()
+            var i = 0
+            while i < pcs.count {
+                let pc = pcs[i]
+                let op = code.ops[pc]
+                if op == 6 {
+                    if not full or pos == n {
+                        matched = caps[i]
+                        break
+                    }
+                } else if c >= 0 {
+                    let a = code.first[pc]
+                    if (op == 0 and c == a) or (op == 1 and (a == 1 or c != 0x0A)) or (op == 2 and code.inClass(a, c)) {
+                        add(true, pc + 1, caps[i], pos + w)
+                    }
+                }
+                i += 1
+            }
+            if pos >= n {
+                break
+            }
+            pos += w
+            let held = pcs
+            pcs = nextPcs
+            nextPcs = held
+            let heldCaps = caps
+            caps = nextCaps
+            nextCaps = heldCaps
+            if matched == null and not anchored {
+                add(false, 0, fresh, pos)
+            }
+        }
+        return matched
+    }
 }

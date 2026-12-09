@@ -130,7 +130,7 @@ shared class Counter {
         count += 1
     }
 
-    pub get value = count
+    pub get value: Int = count
 }
 
 let hits = Counter()
@@ -186,6 +186,16 @@ error: lock-order cycle: `Ledger` → `Account` → `Ledger`
 ```
 
 Two instances of the same class form a cycle with themselves (`a.transferTo(b)` taking `a`'s lock, then `b`'s). Code that needs both takes them together, `locked(a, b) { ... }`, which acquires them in a fixed order by identity, so no two fibers can take them in opposite orders.
+
+**Hidden calls count.** The call graph the proofs read includes every call the language makes for the program, not only those written: releasing the last reference to an object runs its `close()` and drop ([10.12](10-memory.md#1012-owners-the-cycle-collector-and-destruction)), so assigning a field, ending a scope or a last use under a lock is a call to the `close()` of every `Closeable` type the released value can hold; reading a `lazy let` may run its initializer or wait for another fiber running it; a failed constructor runs the cleanup of the fields already built; a block that started tasks joins them at its end; and annotation wrappers (`@Cached`, `@Transactional`) are calls of their own. The optimizer may move a release earlier only within the same lock region: it never moves one from outside a locked method to inside it, or across a lock taken or freed. A type whose `close()` the compiler cannot see (it comes through `any Closeable`, a plugin or a foreign callback) counts as parking and as taking an unknown lock.
+
+**Code the build cannot see.** The proofs are compositional: each function's summary (whether it may park, which classes' locks it may take, in what order) is part of its package's metadata, beside its signature, and a library built separately ships the summaries of its public functions. A change to a summary is a change to the library's interface, so `dovy release` treats a newly parking or newly locking public function as a breaking change ([12.4](12-modules-and-packages.md#124-dependencies-versions-and-resolution)). Where a call leads to code with no summary, it is treated as parking and as taking every lock:
+
+- a plugin's methods ([23.9](23-targets-and-execution.md#239-libraries-dynamic-linking-and-plugins)) carry the summaries declared in their plugin interface, which the loader checks against the plugin's own metadata and refuses on a mismatch; an interface that declares none is unknown;
+- a call made by reflection (`invoke` by name, [13.5](13-annotations-and-comptime.md#135-reflection)) is unknown;
+- a foreign function is unknown unless its binding is marked `@NoCallback` and not `@Blocking`; a Dovy function C calls back into runs with its own summary, and C code that called it while a Dovy lock was held is the case above.
+
+An unknown call is an error under an object lock, with the same message as a call that parks, unless the method is `@ParksLocked`. `@ParksLocked` waives the first proof for that method, and the second still holds for the locks the compiler sees, but not for what unknown code may take: so the claim of [29.4](29-distributed-execution.md) that no remote call is made under an object lock holds for every method except a `@ParksLocked` one, where a remote call is allowed and its deadlocks are left to the runtime check below.
 
 **What remains dynamic.** The proof covers object locks, the locks most code uses. A program can still wait forever on its own logic: a channel nobody sends on, a task that waits for its own awaiter, or explicit `Lock` objects taken in conflicting orders across `any` boundaries the compiler cannot see through. For those, the runtime keeps the graph of which fiber waits for which; a fiber whose wait would close a cycle fails with a `deadlock` failure that lists the fibers, what each waits for and their stacks, and a program whose every fiber waits fails the same way. The check runs only on the slow path of a wait.
 
@@ -255,7 +265,7 @@ shared class Inventory {
     let stock = RwLock<Map<Sku, Int>>([:])          // many readers or one writer
     let reserved = Atomic<Int>(0)
 
-    pub fun available(sku: Sku) = stock.read { it[sku] ?? 0 }
+    pub fun available(sku: Sku): Int = stock.read { it[sku] ?? 0 }
 
     pub fun restock(sku: Sku, n: Int) {
         stock.write { map -> map[sku] = (map[sku] ?? 0) + n }

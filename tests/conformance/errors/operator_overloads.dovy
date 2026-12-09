@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Two methods of one name implement one operator trait for two right
+// operands, both listed; anything else is declared twice, and calling
+// such a method by name is ambiguous (4.7).
+
+value V(a: f64) : Mul, Mul<f64, V> {
+    pub fun mul(other: V): V = V(a * other.a)
+}
+
+value W(a: f64) : Add {
+    pub fun add(other: W): W = W(a + other.a)
+
+    pub fun add(k: f64): W = W(a + k)
+}
+
+value U(a: f64) : Mul, Mul<f64, U> {
+    pub fun mul(other: U): U = U(a * other.a)
+
+    pub fun mul(k: f64): U = U(a * k)
+}
+
+fun main() {
+    print(U(1.0) * "x")
+    print(U(1.0).mul(2.0))
+}

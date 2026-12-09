@@ -97,7 +97,8 @@ fun loadUser(id: Int): Result<User> {
 - `?` on a `Result` inside a function returning `T?` is rejected, because it would discard the error silently. Write `r.ok()?`.
 - `?` on a `T?` inside a function returning `Result` is rejected. Write `a ?? return Err(...)`, which says what the error is.
 - "The function" is the innermost enclosing function or lambda, as for `return` ([8.4](08-control-flow.md#84-return)): inside a lambda, `?` leaves the lambda, whose result type must then be nullable or a `Result`. A `test` body and a `main` that returns `Result<Unit>` count as functions returning `Result`.
-- In a `seq` block, `?` on a `Result` ends the sequence with that error instead, and postfix `?` on a fallible `Seq<T, E>` gives a `Seq<T>` that leaves the function on its first error ([28.6](28-collections-and-streams.md#286-sequences-lazy-pull-based-streams)).
+- In a `seq` block, `?` on a `Result` ends the sequence with that error instead ([28.6](28-collections-and-streams.md#286-sequences-lazy-pull-based-streams)).
+- On a fallible sequence `rows: Seq<T, E>`, `?` is allowed in one place only: as the sequence of a `for` loop, `for row in rows? { ... }`. The loop pulls each element with `next()`, and an `Err` from it leaves the function there, at the loop, like `?` on any `Result`: the loop's own `use` bindings and locals are cleaned up as for a `return`, then the sequence's sources are closed. `rows?` anywhere else (stored, returned, passed to a function, captured) is a compile error, `fallible-seq-escapes`, with the fix: consume it with a terminal operation, which returns a `Result` (`rows.toList()?`), or keep it a `Seq<T, E>`. So `?` never leaves a function that has already returned, never runs on another fiber, and never adds a hidden return to a helper's stack. `break` out of such a loop closes the sources and is not an error.
 
 **What `?` cleans up.** Leaving early through `?` is an ordinary `return`, with the same cleanup at every point of a chain such as `a()?.b()?.c()?`:
 
@@ -198,6 +199,24 @@ fun copy(from: Path, to: Path): Result<Unit> {
 - `use` on a `Finish` calls `finish()` when the block ends normally: at its end, on `break` and `continue`, and on a `return` whose value is not an `Err`. If `finish()` fails, its error leaves the function as `?` would, and the bindings still pending are closed, not finished. So `use` of a `Finish` requires a function that returns `Result`; elsewhere, call `finish()` yourself and handle its result.
 - When the block is left by an `Err` (through `?` or `return`), a failure or cancellation, `use` calls only `close()`, which abandons the work: a transaction rolls back, and a file from `File.create` is never put in place, because it is written beside its target and renamed over it only by `finish()`. A failed copy never leaves a half-written file.
 - A `Finish` value released without `finish()` having been called is abandoned, never completed silently. A lint reports one that is not bound with `use` and not finished on every path.
+
+**The life of a `Finish`.** Every `Finish` object is in one of six states, kept by the runtime in the object, and each call moves it as the table says. `close()` keeps its rule of at most once.
+
+| State | `finish()` | `close()` | Reached by |
+|---|---|---|---|
+| `open` | runs it: `finishing`, then `finished` on `Ok` or `failed` on `Err` | abandons: `abandoned`, then `closed` | creation |
+| `finishing` | another fiber: parks until the first call ends and returns its result; the same fiber (re-entry from inside `finish()`): a bug failure | waits for `finish()` to end, then closes | a `finish()` under way |
+| `finished` | `Ok(Unit)`, doing nothing | releases: `closed` | `finish()` returned `Ok` |
+| `failed` | returns the same error again, doing nothing | abandons what is left: `closed` | `finish()` returned `Err` |
+| `abandoned` | `Err(Abandoned)` | does nothing | `close()` before any successful `finish()` |
+| `closed` | `Ok(Unit)` if it had finished, else `Err(Abandoned)` | does nothing | `close()` |
+
+- **Explicit and automatic.** An explicit `finish()` inside a `use` block that succeeded makes the automatic one at the end a no-op; then `close()` releases. So a `Finish` is finished at most once and closed exactly once, whoever asks.
+- **Aliases.** Two `use` bindings of one object (`use a = w; use b = w`) are one object with one state: the inner block's end finishes it, the outer finds it `finished` or `closed` and does nothing more. A lint reports the second `use`.
+- **Returning the resource.** `use` takes the object for the block: returning it, storing it, or passing it to a function that keeps it is a compile error (`use-escapes`). To hand a resource on, bind it with `let` and let the receiver `use` it.
+- **Several resources are not a transaction.** Each `Finish` completes on its own, in reverse order of the bindings. If the second `finish()` fails after the first one committed, the first stays committed, the rest are abandoned, and the function returns the second error. Atomic completion across resources is the job of a transaction that spans them ([24.6](24-conveniences.md#246-databases)).
+- **Which outcome wins.** When several things end a block at once, the function's result is decided in this order: (1) a bug failure or a cancellation goes on unwinding, and every `Err` met during cleanup is attached to it as suppressed; (2) otherwise an `Err` already being returned is kept, and a `finish()` is not even attempted (the resources are abandoned); (3) otherwise the first `finish()` that fails gives the result, and the value that would have been returned is released. `close()` cannot fail, so it never changes the outcome.
+- **Cancellation during `finish()`.** A `finish()` that has started runs to its end: cancellation is checked before it starts and after it returns, never inside, so a commit is never torn in half by a cancel; its result then follows rule (1) or (3).
 
 This replaces `finally`, try-with-resources, context managers and Go's `defer`.
 

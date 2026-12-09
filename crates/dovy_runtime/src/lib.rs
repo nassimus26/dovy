@@ -846,6 +846,94 @@ pub unsafe extern "C" fn dovy_rt_str_count(s: *const Str) -> i64 {
     bytes.iter().filter(|b| (**b as i8) >= -0x40).count() as i64
 }
 
+/// Bytes `start..end` of `s` as a new string; the caller checked that both
+/// are character boundaries inside it.
+///
+/// # Safety
+/// `s` must point to a valid string and `out` to writable memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_str_slice(out: *mut Str, s: *const Str, start: i64, end: i64) {
+    // SAFETY: guaranteed by the caller.
+    let bytes = unsafe { (*s).bytes() };
+    let part = &bytes[start as usize..end as usize];
+    let s = new_str(part.len(), |buf| buf.copy_from_slice(part));
+    // SAFETY: guaranteed by the caller.
+    unsafe { out.write(s) };
+}
+
+/// Where `needle` first starts in `s` at or after byte `from`, or -1.
+///
+/// # Safety
+/// Both must point to valid strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_str_find(s: *const Str, needle: *const Str, from: i64) -> i64 {
+    // SAFETY: guaranteed by the caller.
+    let (hay, needle) = unsafe { ((*s).bytes(), (*needle).bytes()) };
+    let from = from.max(0) as usize;
+    if from > hay.len() {
+        return -1;
+    }
+    if needle.is_empty() {
+        return from as i64;
+    }
+    let first = needle[0];
+    let last = hay.len().saturating_sub(needle.len());
+    let mut i = from;
+    while i <= last && hay.len() >= needle.len() {
+        match hay[i..=last].iter().position(|b| *b == first) {
+            None => return -1,
+            Some(k) => {
+                i += k;
+                if hay[i..i + needle.len()] == *needle {
+                    return i as i64;
+                }
+                i += 1;
+            }
+        }
+    }
+    -1
+}
+
+/// A new string of `count` bytes at `bytes`, which are UTF-8.
+///
+/// # Safety
+/// `bytes` must point to `count` readable bytes (or `count` be 0), and
+/// `out` to writable memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_str_from_bytes(out: *mut Str, bytes: *const u8, count: i64) {
+    let n = count.max(0) as usize;
+    let s = new_str(n, |buf| {
+        // SAFETY: guaranteed by the caller.
+        buf.copy_from_slice(unsafe { core::slice::from_raw_parts(bytes, n) })
+    });
+    // SAFETY: guaranteed by the caller.
+    unsafe { out.write(s) };
+}
+
+/// The nearest `f64` to the float literal in `s`, which the caller
+/// checked; NaN if it is not one.
+///
+/// # Safety
+/// `s` must point to a valid string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_str_to_f64(s: *const Str) -> f64 {
+    // SAFETY: guaranteed by the caller.
+    let bytes = unsafe { (*s).bytes() };
+    core::str::from_utf8(bytes).ok().and_then(|t| t.parse::<f64>().ok()).unwrap_or(f64::NAN)
+}
+
+/// Copy `count` bytes that do not overlap.
+///
+/// # Safety
+/// Both must point to `count` bytes, readable and writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_copy_bytes(to: *mut u8, from: *const u8, count: i64) {
+    if count > 0 {
+        // SAFETY: guaranteed by the caller.
+        unsafe { core::ptr::copy_nonoverlapping(from, to, count as usize) };
+    }
+}
+
 /// `a % b` on floats: the remainder of truncated division.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_rem_f64(a: f64, b: f64) -> f64 {

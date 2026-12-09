@@ -1,0 +1,3 @@
+# Lowering and the verifier pass whole states between helpers.
+too-many-arguments-threshold = 9
+type-complexity-threshold = 400

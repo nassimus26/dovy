@@ -50,6 +50,21 @@ pub(crate) fn find_clang_version() -> Result<(PathBuf, Option<u32>), Error> {
     }
 }
 
+/// The clang flag for `--cpu`: `-march` names x86 processors and levels
+/// and Arm architecture versions, `-mcpu` names Arm processors.
+fn cpu_flag(cpu: Option<&str>, triple: &Triple) -> Vec<String> {
+    let Some(cpu) = cpu else { return Vec::new() };
+    let arm = matches!(triple.architecture, target_lexicon::Architecture::Aarch64(_));
+    if !arm {
+        return vec![format!("-march={cpu}")];
+    }
+    match cpu.strip_prefix("armv") {
+        Some(v) if v.ends_with("-a") => vec![format!("-march=armv{v}")],
+        Some(v) => vec![format!("-march=armv{v}-a")],
+        None => vec![format!("-mcpu={cpu}")],
+    }
+}
+
 /// Optimize `ir`, add the trace table, and assemble: the object's bytes.
 pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) -> Result<Vec<u8>, Error> {
     let release = options.opt == dovy_codegen::OptLevel::Release;
@@ -73,8 +88,10 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
         std::fs::write(&ll, ir).map_err(|e| Error(format!("cannot write {}: {e}", ll.display())))?;
         let target = super::llvm_triple(triple);
         let record = dir.join("remarks.yaml");
+        let cpu = cpu_flag(options.cpu.as_deref(), triple);
         let mut optimize = Command::new(&clang);
         optimize.args(["-target", &target, "-x", "ir", "-S", if release { "-O3" } else { "-O1" }]);
+        optimize.args(&cpu);
         match &options.profile {
             dovy_codegen::Profile::None => {}
             dovy_codegen::Profile::Record(dir) => {
@@ -100,6 +117,7 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
             let w = run(optimize.arg("-emit-llvm").arg(&ll).arg("-o").arg(&optimized))?;
             run(Command::new(&clang)
                 .args(["-target", &target, "-x", "ir", "-S", if release { "-O3" } else { "-O1" }])
+                .args(&cpu)
                 .args(["-Xclang", "-disable-llvm-passes"])
                 .arg(&optimized)
                 .arg("-o")

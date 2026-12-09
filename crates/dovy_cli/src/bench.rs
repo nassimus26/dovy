@@ -339,9 +339,7 @@ pub fn mann_whitney(a: &[f64], b: &[f64]) -> f64 {
             j += 1;
         }
         let r = (i + j) as f64 / 2.0 + 1.0;
-        for k in i..=j {
-            ranks[k] = r;
-        }
+        ranks[i..=j].fill(r);
         let t = (j - i + 1) as f64;
         ties += t * t * t - t;
         i = j + 1;
@@ -430,7 +428,7 @@ fn report(
     let mut failed = !wrong.is_empty();
     println!("Benchmark gates (27.9) on {machine}{}", if gated { "" } else { ", not a gate machine: reported only" });
     println!();
-    println!("{:<16} {:<8} {:>10} {:>10} {:>7}  {}", "benchmark", "suite", "dovy s", "ref s", "ratio", "verdict");
+    println!("{:<16} {:<8} {:>10} {:>10} {:>7}  verdict", "benchmark", "suite", "dovy s", "ref s", "ratio");
     let mut by_suite: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
     for m in measured {
         let ratio = median(&m.dovy) / median(&m.reference);

@@ -6,6 +6,7 @@
 
 mod dynamic;
 mod infer;
+mod lanes;
 mod pattern;
 mod reflect;
 mod select;
@@ -503,9 +504,19 @@ struct BodyCk<'a> {
     arm_rests: Vec<(LocalId, LocalId, usize, usize)>,
     /// Type arguments written on the call being checked: `f<Int>(x)`.
     explicit_targs: Option<(Vec<Ty>, TextRange)>,
+    /// The right operand's type, which picks among several implementations
+    /// of one operator trait.
+    operator_rhs: Option<Ty>,
+    /// The type's arguments in `Type<A, B>.name(args)`, for a static member.
+    type_targs: Option<Vec<Ty>>,
     /// An argument after the written ones, for calls the checker makes:
     /// the value of `a[i] = v`.
     extra_arg: Option<SyntaxNode>,
+    /// `m[k] = ... m[k] ...` checked as `m.update(k) { ... }`: the value
+    /// expression, to be checked as the lambda, with the text of `m[k]`.
+    update_rhs: Option<(SyntaxNode, String)>,
+    /// Inside that lambda: the text of `m[k]` and the parameter it reads.
+    update_subst: Option<(String, LocalId)>,
     /// Statements a statement adds after itself: the bindings of a
     /// destructuring `let` and the assignments of `(a, b) = ...`.
     pending: Vec<Stmt>,
@@ -590,7 +601,11 @@ impl<'a> BodyCk<'a> {
             narrow: Vec::new(),
             arm_rests: Vec::new(),
             explicit_targs: None,
+            operator_rhs: None,
+            type_targs: None,
             extra_arg: None,
+            update_rhs: None,
+            update_subst: None,
             pending: Vec::new(),
             for_pat: None,
             c_varargs: false,
@@ -2078,6 +2093,15 @@ impl<'a> BodyCk<'a> {
             let base = kids.next()?;
             let args: Vec<ast::Arg> = kids.filter_map(ast::Arg::cast).collect();
             let recv = self.expr(&base, Expect::Infer);
+            if let Some(text) = self.single_lookup(recv, &lhs, &base, &args, &rhs) {
+                // One lookup instead of two (chapter 27.4).
+                self.extra_arg = Some(rhs.clone());
+                self.update_rhs = Some((rhs, text));
+                let call = self.index_call(recv, "update", &args, lhs.text_range(), Expect::Discard);
+                self.extra_arg = None;
+                self.update_rhs = None;
+                return Some(Stmt::Expr(call));
+            }
             self.extra_arg = Some(rhs);
             let call = self.index_call(recv, "set", &args, lhs.text_range(), Expect::Discard);
             self.extra_arg = None;
@@ -2357,7 +2381,14 @@ impl<'a> BodyCk<'a> {
         let yes = self.alloc(ExprKind::Lit(Lit::Bool(true)), Ty::Bool, range);
         let looped = self.alloc(ExprKind::While { cond: yes, body: step }, Ty::Unit, range);
         let stmts = vec![Stmt::Let { local: it, init: Some(iter) }];
-        self.alloc(ExprKind::Block { stmts, tail: Some(looped) }, Ty::Unit, range)
+        let written = self.alloc(ExprKind::Block { stmts, tail: Some(looped) }, Ty::Unit, range);
+        match self.live_lanes(source, var, elem, body, range) {
+            Some((live, list)) => {
+                self.body.live_lanes.push((live, list, written));
+                live
+            }
+            None => written,
+        }
     }
 
     /// `for x in array`: over a copy of the array taken when the loop
@@ -2685,7 +2716,97 @@ impl<'a> BodyCk<'a> {
         self.error_expr(range)
     }
 
+    /// Whether `m[k] = value` can be checked as `m.update(k) { old -> value }`,
+    /// reading the map once: `m` is a `Map` named by a plain name, `k` a
+    /// name or a literal, and `value` reads `m` only as `m[k]`, through
+    /// operators, names, literals and other indexing, so that nothing it
+    /// does can change `m` or see it half changed. Gives the text of `m[k]`.
+    fn single_lookup(
+        &mut self,
+        recv: ExprId,
+        lhs: &SyntaxNode,
+        base: &SyntaxNode,
+        args: &[ast::Arg],
+        rhs: &SyntaxNode,
+    ) -> Option<String> {
+        let map = self.cx.hir.map?;
+        let (adt, _) = self.cx.hir.adt_of(self.ty(recv))?;
+        if adt != map || base.kind() != PATH_EXPR || args.len() != 1 {
+            return None;
+        }
+        let name = base.text().to_string();
+        if !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+            return None;
+        }
+        let key = args[0].syntax().children().next()?;
+        if args[0].syntax().children().count() != 1 || !matches!(key.kind(), PATH_EXPR | LITERAL) {
+            return None;
+        }
+        let squeeze = |n: &SyntaxNode| n.text().to_string().split_whitespace().collect::<String>();
+        let text = squeeze(lhs);
+        let mut matched = 0;
+        let mut mentions = 0;
+        for n in rhs.descendants() {
+            if !matches!(
+                n.kind(),
+                LITERAL | PATH_EXPR | NAME_REF | PAREN_EXPR | BIN_EXPR | PREFIX_EXPR | INDEX_EXPR | ARG
+            ) {
+                return None;
+            }
+            if n.kind() == INDEX_EXPR && squeeze(&n) == text {
+                matched += 1;
+            }
+        }
+        for t in rhs.descendants_with_tokens().filter_map(|e| e.into_token()) {
+            if t.text() == name {
+                mentions += 1;
+            }
+        }
+        (matched > 0 && matched == mentions).then_some(text)
+    }
+
+    /// The lambda of `m.update(k) { old -> value }`, made from `value`,
+    /// with each `m[k]` in it read from the lambda's parameter.
+    fn update_lambda(&mut self, node: &SyntaxNode, text: String, expect: Expect) -> ExprId {
+        let range = node.text_range();
+        let want = expect.hint().map(|t| self.cx.hir.inner(t).unwrap_or(t));
+        let Some((params, ret)) = want.and_then(|t| self.cx.hir.fn_of(t).map(|(p, r)| (p.to_vec(), r))) else {
+            return self.expr(node, expect);
+        };
+        if params.len() != 1 {
+            return self.expr(node, expect);
+        }
+        let start = self.body.locals.len() as u32;
+        self.scopes.push();
+        let old = self.add_local(text.clone(), params[0], false, false);
+        let outer_ret = self.ret.replace(ret);
+        let outer_loops = std::mem::take(&mut self.loops);
+        self.lambdas.push(LambdaFrame { start, captures: Vec::new() });
+        let outer_subst = self.update_subst.replace((text, old));
+        let body = self.expr(node, Expect::Ty(ret));
+        self.update_subst = outer_subst;
+        let frame = self.lambdas.pop().unwrap();
+        self.loops = outer_loops;
+        self.ret = outer_ret;
+        self.scopes.pop();
+        let ty = self.cx.hir.fn_(params, ret);
+        let end = self.body.locals.len() as u32;
+        self.alloc(
+            ExprKind::Lambda { params: vec![old], body, captures: frame.captures, locals: (start, end) },
+            ty,
+            range,
+        )
+    }
+
     fn expr(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
+        if self.update_rhs.as_ref().is_some_and(|(n, _)| n == node) {
+            let (n, text) = self.update_rhs.take().unwrap();
+            let id = self.update_lambda(&n, text, expect);
+            if let Expect::Ty(want) = expect {
+                self.coerce(id, want);
+            }
+            return id;
+        }
         let id = self.expr_inner(node, expect);
         if let Expect::Ty(want) = expect {
             self.coerce(id, want);
@@ -2727,7 +2848,14 @@ impl<'a> BodyCk<'a> {
             LIST_EXPR => self.list_lit(node, expect),
             MAP_EXPR => self.map_lit(node, expect),
             TUPLE_EXPR => self.tuple_lit(node, expect),
-            INDEX_EXPR => self.index(node, expect),
+            INDEX_EXPR => match &self.update_subst {
+                Some((text, old)) if node.text().to_string().split_whitespace().collect::<String>() == *text => {
+                    let old = *old;
+                    let ty = self.body.locals[old.0 as usize].ty;
+                    self.alloc(ExprKind::Local(old), ty, range)
+                }
+                _ => self.index(node, expect),
+            },
             MATCH_EXPR => self.match_expr(node, expect),
             TRY_EXPR => self.try_expr(node),
             FIELD_EXPR => self.field(node, expect),
@@ -2931,6 +3059,62 @@ impl<'a> BodyCk<'a> {
         self.trait_operator(trait_name, method, ty)
     }
 
+    /// `2.0 * v`: an operator trait implemented for a built-in type in an
+    /// `extend` block (4.9), picked by the right operand's type.
+    fn builtin_operator(&mut self, kind: BinOp, l: ExprId, r: ExprId, range: TextRange) -> Option<ExprId> {
+        let (lt, rt) = (self.ty(l), self.ty(r));
+        if lt == rt || self.cx.primitive_impls.is_empty() {
+            return None;
+        }
+        let (trait_name, _) = operator_trait(kind)?;
+        let Some(crate::collect::Item::Trait(tid)) = self.cx.prelude_item(trait_name) else { return None };
+        let candidates: Vec<(Ty, crate::TraitRef, FuncId, Vec<ParamId>)> = self
+            .cx
+            .primitive_impls
+            .iter()
+            .filter(|(recv, tr, _, _)| tr.trait_ == tid && (*recv == lt || matches!(recv, Ty::Param(_))))
+            .cloned()
+            .collect();
+        let mut found = None;
+        for (recv, tr, f, generics) in candidates {
+            let Some(rhs) = tr.args.first().copied() else { continue };
+            let mut inf = Infer::new(&generics);
+            inf.unify(&self.cx.hir, recv, lt);
+            inf.unify(&self.cx.hir, rhs, rt);
+            if inf.unsolved().is_some()
+                || inf.apply(&mut self.cx.hir, rhs) != rt
+                || inf.apply(&mut self.cx.hir, recv) != lt
+            {
+                continue;
+            }
+            found = Some((inf, tr.args.last().copied().unwrap_or(Ty::Error), f));
+            break;
+        }
+        let (inf, out, func) = found?;
+        let out = inf.apply(&mut self.cx.hir, out);
+        let targs = inf.solution();
+        let call = ExprKind::Call { func, receiver: Some(l), args: vec![(0, r)], defaults: Vec::new(), targs };
+        Some(self.alloc(call, out, range))
+    }
+
+    /// The right operands of `ty`'s implementations of `kind`'s operator
+    /// trait, when it has more than one (4.7).
+    fn operator_choices(&mut self, kind: BinOp, ty: Ty) -> Vec<Ty> {
+        let Some((trait_name, _)) = operator_trait(kind) else { return Vec::new() };
+        let Some(crate::collect::Item::Trait(tid)) = self.cx.prelude_item(trait_name) else { return Vec::new() };
+        let Some((adt, targs)) = self.cx.hir.adt_of(ty) else { return Vec::new() };
+        let targs = targs.to_vec();
+        let subst: Vec<(ParamId, Ty)> =
+            self.cx.hir.adts[adt.0 as usize].generics.iter().copied().zip(targs.iter().copied()).collect();
+        let rhs: Vec<Ty> = self.cx.hir.adts[adt.0 as usize]
+            .impls
+            .iter()
+            .filter(|i| i.trait_ref.trait_ == tid)
+            .filter_map(|i| i.trait_ref.args.first().copied())
+            .collect();
+        rhs.into_iter().map(|t| self.cx.hir.subst(t, &subst)).collect()
+    }
+
     /// `ty`'s implementation of the operator trait `trait_name`, whose one
     /// method is `method`: as [`Self::operator_impl`].
     fn trait_operator(&mut self, trait_name: &str, method: &str, ty: Ty) -> Option<(FuncId, Ty, Ty, Vec<Ty>)> {
@@ -2948,6 +3132,13 @@ impl<'a> BodyCk<'a> {
             _ => {
                 let (adt, targs) = self.cx.hir.adt_of(ty)?;
                 let targs = targs.to_vec();
+                // `Simd` has the bitwise operators on integer lanes only.
+                if Some(adt) == self.cx.hir.simd
+                    && matches!(trait_name, "BitAnd" | "BitOr" | "BitXor" | "BitNot" | "Shl" | "Shr")
+                    && !matches!(targs.first(), Some(Ty::Int(_)))
+                {
+                    return None;
+                }
                 let imp = self.cx.hir.adts[adt.0 as usize].impls.iter().find(|i| i.trait_ref.trait_ == tid)?.clone();
                 let func = match self.cx.members[adt.0 as usize].get(method) {
                     Some(Member::Method(f)) => *f,
@@ -2956,6 +3147,24 @@ impl<'a> BodyCk<'a> {
                 let subst: Vec<(ParamId, Ty)> =
                     self.cx.hir.adts[adt.0 as usize].generics.iter().copied().zip(targs.iter().copied()).collect();
                 let args: Vec<Ty> = imp.trait_ref.args.iter().map(|a| self.cx.hir.subst(*a, &subst)).collect();
+                // Implemented again with other right operands (4.7): the one
+                // `rhs` matches exactly.
+                if let Some(rhs) = self.operator_rhs.take() {
+                    let at = self.cx.hir.trait_def(tid).members.iter().position(|m| m.name == method)?;
+                    let impls: Vec<crate::Impl> = self.cx.hir.adts[adt.0 as usize]
+                        .impls
+                        .iter()
+                        .filter(|i| i.trait_ref.trait_ == tid)
+                        .cloned()
+                        .collect();
+                    for i in impls {
+                        let args: Vec<Ty> = i.trait_ref.args.iter().map(|a| self.cx.hir.subst(*a, &subst)).collect();
+                        if args.first() == Some(&rhs) {
+                            return Some((i.funcs[at], rhs, last(&args), targs));
+                        }
+                    }
+                    return None;
+                }
                 Some((func, args.first().copied().unwrap_or(Ty::Error), last(&args), targs))
             }
         }
@@ -3349,7 +3558,13 @@ impl<'a> BodyCk<'a> {
             is_number_literal(lhs) && (!is_number_literal(rhs) || (!is_float_literal(lhs) && is_float_literal(rhs)));
         if rhs_first {
             let r = self.expr(rhs, hint);
-            let l = self.expr(lhs, Expect::Hint(self.ty(r)));
+            // `2.0 * lanes`: the literal takes the lane type (27.5).
+            let rt = self.ty(r);
+            let lane = match self.cx.hir.adt_of(rt) {
+                Some((adt, targs)) if Some(adt) == self.cx.hir.simd => targs.first().copied(),
+                _ => None,
+            };
+            let l = self.expr(lhs, Expect::Hint(lane.unwrap_or(rt)));
             (l, r)
         } else {
             let l = self.expr(lhs, hint);
@@ -3367,8 +3582,11 @@ impl<'a> BodyCk<'a> {
             (Ty::Never, t) | (t, Ty::Never) => t,
             _ => {
                 let (sa, sb) = (self.show(a), self.show(b));
+                let simd = self.cx.hir.adt_of(a).is_some_and(|(x, _)| Some(x) == self.cx.hir.simd);
                 let help = if a.is_numeric() && b.is_numeric() {
                     format!("numbers are never converted implicitly; convert one, as in `{sb}(x)` or `{sa}(x)`")
+                } else if simd && matches!(op, "<<" | ">>" | "&" | "|" | "^") {
+                    "the bitwise operators and shifts of `Simd` need integer lanes".to_string()
                 } else {
                     format!("`{op}` needs two operands of the same type")
                 };
@@ -3425,6 +3643,33 @@ impl<'a> BodyCk<'a> {
         // A type with an operator trait (2.14): `a + b` is `a.add(b)`.
         let (l, r) = if operator_trait(kind).is_some() && !is_number_literal(&lhs) {
             let l = self.expr(&lhs, expect.as_hint());
+            let choices = self.operator_choices(kind, self.ty(l));
+            if choices.len() > 1 {
+                // The right operand picks the implementation: a number
+                // literal takes the one number type offered.
+                let numeric: Vec<Ty> = choices.iter().copied().filter(|t| t.is_numeric()).collect();
+                let r = match numeric.as_slice() {
+                    [t] if is_number_literal(&rhs) => self.expr(&rhs, Expect::Ty(*t)),
+                    _ => self.expr(&rhs, Expect::Hint(self.ty(l))),
+                };
+                self.operator_rhs = Some(self.ty(r));
+                if let Some((func, _, out, targs)) = self.operator_impl(kind, self.ty(l)) {
+                    let call =
+                        ExprKind::Call { func, receiver: Some(l), args: vec![(0, r)], defaults: Vec::new(), targs };
+                    return self.alloc(call, out, range);
+                }
+                self.operator_rhs = None;
+                if self.ty(r) != Ty::Error {
+                    let (tl, tr) = (self.show(self.ty(l)), self.show(self.ty(r)));
+                    let offered: Vec<String> = choices.iter().map(|t| format!("`{}`", self.show(*t))).collect();
+                    self.error_help(
+                        range,
+                        format!("`{op_text}` cannot combine `{tl}` and `{tr}`"),
+                        format!("`{tl}` takes {} on the right", offered.join(" or ")),
+                    );
+                }
+                return self.error_expr(range);
+            }
             if let Some((func, rhs_ty, out, targs)) = self.operator_impl(kind, self.ty(l)) {
                 let r = self.expr(&rhs, Expect::Ty(rhs_ty));
                 let call = ExprKind::Call { func, receiver: Some(l), args: vec![(0, r)], defaults: Vec::new(), targs };
@@ -3462,6 +3707,9 @@ impl<'a> BodyCk<'a> {
             && self.cx.pkgs.pkg_of(self.file) != self.cx.pkgs.prelude
         {
             return self.dyn_binary(kind, &op_text, l, r, range);
+        }
+        if let Some(e) = self.builtin_operator(kind, l, r, range) {
+            return e;
         }
         if matches!(kind, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
             && let Some(e) = self.ordered_by_compare(kind, l, r, range)
@@ -3535,7 +3783,29 @@ impl<'a> BodyCk<'a> {
         }
         if !ok {
             let t = self.show(ty);
+            let simd = self.cx.hir.adt_of(ty).is_some_and(|(a, _)| Some(a) == self.cx.hir.simd);
             match operator_trait(op) {
+                Some(_) if simd && op.is_comparison() => {
+                    self.error(range, format!("`{text}` is not defined for `{t}`"))
+                }
+                Some(_) if op.is_comparison() => match ty {
+                    Ty::Adt(_) | Ty::App(_) => self.error_help(
+                        range,
+                        format!("`{text}` is not defined for `{t}`"),
+                        format!("implement `Ord` on `{t}`, with `fun compare(other: {t}): Int`"),
+                    ),
+                    Ty::Param(_) => self.error_help(
+                        range,
+                        format!("`{text}` is not defined for `{t}`"),
+                        format!("bound it with `Ord`: `<{t}: Ord>`"),
+                    ),
+                    _ => self.error(range, format!("`{text}` is not defined for `{t}`")),
+                },
+                Some(_) if simd => self.error_help(
+                    range,
+                    format!("`{text}` is not defined for `{t}`"),
+                    "the bitwise operators and shifts of `Simd` need integer lanes",
+                ),
                 Some((tr, method)) if matches!(ty, Ty::Adt(_) | Ty::App(_) | Ty::Param(_)) => {
                     let help = match ty {
                         Ty::Param(_) => format!("bound it with `{tr}`: `<{t}: {tr}>`"),
@@ -4116,6 +4386,12 @@ impl<'a> BodyCk<'a> {
         {
             return self.text_from_c(args, range);
         }
+        if base.kind() == GENERIC_EXPR
+            && let Some(inner) = base.children().next()
+            && let Some(adt) = self.static_base(&inner)
+        {
+            return self.generic_static_call(adt, &base, &name, name_range, args, range, expect);
+        }
         if let Some(adt) = self.static_base(&base) {
             let adt_name = self.cx.hir.adts[adt.0 as usize].name.clone();
             if base.kind() == PATH_EXPR {
@@ -4170,6 +4446,17 @@ impl<'a> BodyCk<'a> {
             return self.dyn_call(recv, &name, args, range);
         }
         if let Err(()) = self.no_extension_applies(recv, &name, name_range) {
+            return self.error_expr(range);
+        }
+        if let Some(kind) = operator_of_method(&name)
+            && self.operator_choices(kind, rt).len() > 1
+        {
+            let sym = operator_symbol(kind);
+            self.error_help(
+                name_range,
+                format!("`{name}` has several implementations here, one for each right operand"),
+                format!("write the operator, `x {sym} y`, whose right operand picks one"),
+            );
             return self.error_expr(range);
         }
         if let Some(f) = self.extension_for(recv, &name, name_range) {
@@ -4317,6 +4604,54 @@ impl<'a> BodyCk<'a> {
     }
 
     /// `base` names a type, as in `Point.origin()`.
+    /// `Type<A, B>.name(args)`: a static member of a generic type, with
+    /// the type's arguments given.
+    #[allow(clippy::too_many_arguments)]
+    fn generic_static_call(
+        &mut self,
+        adt: AdtId,
+        base: &SyntaxNode,
+        name: &str,
+        name_range: TextRange,
+        args: &[ast::Arg],
+        range: TextRange,
+        expect: Expect,
+    ) -> ExprId {
+        let adt_name = self.cx.hir.adts[adt.0 as usize].name.clone();
+        let given = crate::collect::type_args(base).unwrap_or_default();
+        let targs: Vec<Ty> = match self.cx.auto_lanes(self.file, adt, &given, self.self_adt) {
+            Some(t) => t,
+            None => given.iter().map(|t| self.cx.resolve_targ(self.file, t, self.self_adt)).collect(),
+        };
+        let want = self.cx.hir.adts[adt.0 as usize].generics.len();
+        let trange = child(base, TYPE_ARGS).map_or(base.text_range(), |t| t.text_range());
+        if targs.len() != want {
+            let s = if want == 1 { "" } else { "s" };
+            let verb = if targs.len() == 1 { "is" } else { "are" };
+            self.error(trange, format!("`{adt_name}` takes {want} type argument{s}, and {} {verb} given", targs.len()));
+            return self.error_expr(range);
+        }
+        match self.cx.members[adt.0 as usize].get(name).copied() {
+            Some(Member::Static(f)) => {
+                self.check_vis(adt, name, name_range);
+                self.type_targs = Some(targs);
+                self.finish_call(f, None, args, range, expect)
+            }
+            Some(_) => {
+                self.error_help(
+                    name_range,
+                    format!("`{name}` belongs to each `{adt_name}`, not to the type"),
+                    format!("call it on an instance: `x.{name}(...)`"),
+                );
+                self.error_expr(range)
+            }
+            None => {
+                self.unknown_member(adt, name, name_range);
+                self.error_expr(range)
+            }
+        }
+    }
+
     fn static_base(&self, base: &SyntaxNode) -> Option<AdtId> {
         if base.kind() == FIELD_EXPR {
             // `pkg.Type`, with `pkg` an imported package.
@@ -4575,6 +4910,12 @@ impl<'a> BodyCk<'a> {
                     self.error(trange, format!("`{pname}` of `{fname}` is {want}, and `{shown}` is {got}"));
                     continue;
                 }
+                inf.set(p, t);
+            }
+        }
+        if let (Some(targs), FuncKind::Static { adt }) = (self.type_targs.take(), kind) {
+            let outer = self.cx.hir.adts[adt.0 as usize].generics.clone();
+            for (p, t) in outer.into_iter().zip(targs) {
                 inf.set(p, t);
             }
         }
@@ -5192,16 +5533,29 @@ impl<'a> BodyCk<'a> {
                 if !arity(self, 1, 1) {
                     return self.error_expr(range);
                 }
-                if target == Ty::Char {
-                    self.not_yet(range, "`Char(...)`");
-                    return self.error_expr(range);
-                }
-                let e = if is_number_literal(&exprs[0]) {
+                let e = if is_number_literal(&exprs[0]) && target == Ty::Char {
+                    self.expr(&exprs[0], Expect::Hint(Ty::INT))
+                } else if is_number_literal(&exprs[0]) {
                     self.expr(&exprs[0], Expect::Hint(target))
                 } else {
                     self.expr(&exprs[0], Expect::Infer)
                 };
                 match self.ty(e) {
+                    // A `Char` and its code point (2.2): `Int('é')` is 233,
+                    // `Char(233)` is `'é'`, and `Char(n)` fails unless `n` is
+                    // a Unicode scalar value.
+                    Ty::Int(_) | Ty::Char if target == Ty::Char || matches!(target, Ty::Int(_)) => {
+                        self.alloc(ExprKind::Builtin(Builtin::Convert, vec![e]), target, range)
+                    }
+                    Ty::Float(_) | Ty::Char if target == Ty::Char || self.ty(e) == Ty::Char => {
+                        let t = self.show(self.ty(e));
+                        self.error_help(
+                            range,
+                            format!("`{name}` does not convert a `{t}`"),
+                            "a `Char` converts to and from integers, its code point: go through `Int`",
+                        );
+                        self.error_expr(range)
+                    }
                     Ty::Int(_) | Ty::Float(_) => {
                         self.alloc(ExprKind::Builtin(Builtin::Convert, vec![e]), target, range)
                     }
@@ -5540,6 +5894,41 @@ fn first_token(node: &SyntaxNode) -> Option<SyntaxToken> {
 
 /// A number written directly, possibly negated or in parentheses.
 /// The operator trait of a binary operator, and its method (2.14).
+/// The operator whose trait has the method `name`.
+fn operator_of_method(name: &str) -> Option<BinOp> {
+    [
+        BinOp::Add,
+        BinOp::Sub,
+        BinOp::Mul,
+        BinOp::Div,
+        BinOp::Rem,
+        BinOp::Pow,
+        BinOp::BitAnd,
+        BinOp::BitOr,
+        BinOp::BitXor,
+        BinOp::Shl,
+        BinOp::Shr,
+    ]
+    .into_iter()
+    .find(|k| operator_trait(*k).is_some_and(|(_, m)| m == name))
+}
+
+fn operator_symbol(kind: BinOp) -> &'static str {
+    match kind {
+        BinOp::Add => "+",
+        BinOp::Sub => "-",
+        BinOp::Mul => "*",
+        BinOp::Div => "/",
+        BinOp::Rem => "%",
+        BinOp::Pow => "**",
+        BinOp::BitAnd => "&",
+        BinOp::BitOr => "|",
+        BinOp::BitXor => "^",
+        BinOp::Shl => "<<",
+        _ => ">>",
+    }
+}
+
 fn operator_trait(kind: BinOp) -> Option<(&'static str, &'static str)> {
     Some(match kind {
         BinOp::Add => ("Add", "add"),
@@ -5553,6 +5942,10 @@ fn operator_trait(kind: BinOp) -> Option<(&'static str, &'static str)> {
         BinOp::BitXor => ("BitXor", "bitXor"),
         BinOp::Shl => ("Shl", "shl"),
         BinOp::Shr => ("Shr", "shr"),
+        BinOp::Lt => ("Compare", "lt"),
+        BinOp::Le => ("Compare", "le"),
+        BinOp::Gt => ("Compare", "gt"),
+        BinOp::Ge => ("Compare", "ge"),
         _ => return None,
     })
 }

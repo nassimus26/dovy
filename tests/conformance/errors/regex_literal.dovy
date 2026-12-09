@@ -1,0 +1,14 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A pattern written as a literal is checked when the program is built
+// (17.4).
+
+fun main() {
+    let date = Regex(r"\d{4}-\d{2}")
+    let open = Regex(r"(\d{4}")
+    let range = Regex(r"[z-a]")
+    let escape = Regex(r"\q")
+    let twice = Regex(r"a**")
+    print(date.matches("2026-12") and open.matches("x") and range.matches("y") and escape.matches("z") and twice.matches("a"))
+}

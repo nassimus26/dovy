@@ -1,0 +1,31 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `list.lanes(like)` gives full vectors, then one tail that is zero past
+// the end of the list; `zip` stops with the shorter list and `indexed`
+// gives where each vector starts (27.5).
+
+fun main() {
+    let a: List<f32> = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]
+    let b: List<f32> = [1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0, 3.0]
+    var acc: Simd<f32, 4> = Simd.splat(0.0)
+    for (x, y) in a.lanes(acc).zip(b.lanes(acc)) {
+        acc = x.fma(y, acc)
+    }
+    print(acc.sum())
+    var c = a
+    for (i, v) in a.lanes(acc).indexed() {
+        c.storePartial(i, v * v)
+    }
+    print(c)
+    var n = 0
+    for v in a.lanes(acc) {
+        n += 1
+        print(v)
+    }
+    let e: List<f32> = []
+    for v in e.lanes(acc) {
+        print(v)
+    }
+    print(n)
+}

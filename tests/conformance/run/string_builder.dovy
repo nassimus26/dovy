@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `StringBuilder` for text made in a loop, and UTF-8 bytes back to text
+// (2.3, 17.4).
+
+fun main() {
+    let sb = StringBuilder(capacity = 16)
+    var i = 0
+    while i < 5 {
+        sb.append("$i").appendChar(if i % 2 == 0 { 'é' } else { '🚀' })
+        i += 1
+    }
+    sb.appendShown(3.5).append("!")
+    print(sb.build())
+    print(sb.byteCount)
+    sb.clear()
+    print("[${sb.build()}]")
+    let good: List<u8> = [104, 195, 169, 240, 159, 154, 128]
+    print(good.decodeUtf8())
+    // An overlong form, a surrogate, a cut sequence, a lone continuation byte.
+    let bad: List<List<u8>> = [[0xC0, 0x80], [0xED, 0xA0, 0x80], [0xE2, 0x82], [0x80], [0xF4, 0x90, 0x80, 0x80]]
+    for b in bad {
+        print(b.decodeUtf8())
+    }
+    print("añ".bytes().toList())
+}

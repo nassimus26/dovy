@@ -85,11 +85,31 @@ enum Mode {
 /// as dev builds: the same output, status, failures and stack traces.
 #[test]
 fn release_builds_run_as_specified() {
-    if dovy_codegen_llvm::find_clang().is_err() {
-        eprintln!("skipped: release builds need clang 15 or later");
+    if !clang_available("release") {
         return;
     }
     run_suite(Mode::Release);
+}
+
+/// Whether the LLVM backend can run. Without clang the release and mixed
+/// suites are skipped, and say so; with `DOVY_CONFORMANCE=required` a
+/// missing clang fails them instead, so that a run claiming conformance
+/// has executed every build mode (chapter 25.10).
+fn clang_available(mode: &str) -> bool {
+    match dovy_codegen_llvm::find_clang() {
+        Ok(_) => true,
+        Err(e) if required() => {
+            panic!("{mode} builds are required by DOVY_CONFORMANCE=required, but clang is missing: {e}")
+        }
+        Err(_) => {
+            eprintln!("conformance ({mode}): SKIPPED, all programs: release builds need clang 15 or later");
+            false
+        }
+    }
+}
+
+fn required() -> bool {
+    std::env::var("DOVY_CONFORMANCE").is_ok_and(|v| v == "required")
 }
 
 /// Mixed builds call between code of both backends in both directions:
@@ -97,8 +117,7 @@ fn release_builds_run_as_specified() {
 /// through lambdas, method tables and the runtime's glue.
 #[test]
 fn mixed_builds_run_as_specified() {
-    if dovy_codegen_llvm::find_clang().is_err() {
-        eprintln!("skipped: mixed builds need clang 15 or later");
+    if !clang_available("mixed") {
         return;
     }
     run_suite(Mode::Mixed);
@@ -109,7 +128,17 @@ fn run_suite(mode: Mode) {
     let env: &[(&str, &str)] = if mode == Mode::Mixed { &[("DOVY_MIXED", "deps")] } else { &[] };
     let dir = suite().join("run");
     let mut failures = Vec::new();
-    for program in programs(&dir) {
+    let all = programs(&dir);
+    let label = match mode {
+        Mode::Dev => "dev",
+        Mode::Release => "release",
+        Mode::Mixed => "mixed",
+    };
+    eprintln!(
+        "conformance ({label}): {} programs executed, 0 skipped, each on the default carriers and on one",
+        all.len()
+    );
+    for program in all {
         let name = program.file_name().unwrap().to_str().unwrap();
         let input = std::fs::read(program.with_extension("in")).ok();
         // `name.args`: the program's command line, one argument a line.
@@ -170,7 +199,9 @@ fn run_suite(mode: Mode) {
 fn errors_are_reported_as_specified() {
     let dir = suite().join("errors");
     let mut failures = Vec::new();
-    for program in programs(&dir) {
+    let all = programs(&dir);
+    eprintln!("conformance (errors): {} programs checked, 0 skipped", all.len());
+    for program in all {
         let name = program.file_name().unwrap().to_str().unwrap();
         let out = dovy(&dir, &["check", name]);
         if out.status.success() {
@@ -180,4 +211,120 @@ fn errors_are_reported_as_specified() {
         failures.extend(expect(&program.with_extension("err"), &text(&out.stderr)));
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The sections of the specification that each program names in its
+/// leading comment, written in parentheses, `(9.4)`, or after `chapter`
+/// or `section`. A program that names a section the specification does
+/// not have fails. With `DOVY_BLESS`, the rule-to-test inventory,
+/// `tests/conformance/INVENTORY.md`, is written: every numbered section,
+/// with the programs that name it (chapter 25.10).
+#[test]
+fn programs_name_existing_sections() {
+    let spec = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec");
+    let mut sections: Vec<(String, String)> = Vec::new();
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&spec)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "md"))
+        .collect();
+    files.sort();
+    for file in files {
+        for line in std::fs::read_to_string(&file).unwrap().lines() {
+            let heading = line.trim_start_matches('#');
+            if heading.len() == line.len() || !heading.starts_with(' ') || line.len() - heading.len() > 4 {
+                continue;
+            }
+            let heading = heading.trim();
+            let number = heading.split(' ').next().unwrap();
+            if section_number(number) {
+                sections.push((number.to_string(), heading[number.len()..].trim().to_string()));
+            }
+        }
+    }
+    let known: std::collections::HashSet<&str> = sections.iter().map(|(n, _)| n.as_str()).collect();
+    let mut named: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    let mut failures = Vec::new();
+    let mut unnamed = 0;
+    for kind in ["run", "errors"] {
+        for program in programs(&suite().join(kind)) {
+            let refs = named_sections(&std::fs::read_to_string(&program).unwrap());
+            if refs.is_empty() {
+                unnamed += 1;
+            }
+            let name = format!("{kind}/{}", program.file_name().unwrap().to_str().unwrap());
+            for r in refs {
+                if !known.contains(r.as_str()) {
+                    failures.push(format!("{name} names section {r}, which the specification does not have"));
+                }
+                named.entry(r).or_default().push(name.clone());
+            }
+        }
+    }
+    let covered = sections.iter().filter(|(n, _)| named.contains_key(n)).count();
+    eprintln!(
+        "conformance inventory: {covered} of {} numbered sections are named by a program; {unnamed} programs name no section",
+        sections.len()
+    );
+    if bless() {
+        let mut out = String::from(
+            "# Conformance inventory\n\nGenerated by `DOVY_BLESS=1 cargo test --test conformance`: each numbered\nsection of the specification, with the programs that name it. A section\nwith no program is a gap of the suite (chapter 25.10).\n\n| Section | Programs |\n|---|---|\n",
+        );
+        for (number, title) in &sections {
+            let progs = named.get(number).map(|p| p.join(", ")).unwrap_or_else(|| "none".into());
+            out.push_str(&format!("| {number} {title} | {progs} |\n"));
+        }
+        out.push_str(&format!(
+            "\n{covered} of {} sections named; {unnamed} programs name no section.\n",
+            sections.len()
+        ));
+        std::fs::write(suite().join("INVENTORY.md"), out).unwrap();
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn section_number(s: &str) -> bool {
+    let mut parts = s.split('.');
+    let ok = |p: Option<&str>| p.is_some_and(|p| (1..=2).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()));
+    ok(parts.next()) && ok(parts.next()) && parts.next().is_none()
+}
+
+/// The section numbers named in a program's leading comment.
+fn named_sections(source: &str) -> std::collections::BTreeSet<String> {
+    let mut comment = String::new();
+    for line in source.lines().skip(2) {
+        match line.strip_prefix("//") {
+            Some(text) => {
+                comment.push_str(text);
+                comment.push(' ');
+            }
+            None if line.trim().is_empty() && comment.is_empty() => {}
+            None => break,
+        }
+    }
+    let mut places: Vec<&str> = Vec::new();
+    let mut rest = comment.as_str();
+    while let Some(open) = rest.find('(') {
+        let inner = &rest[open + 1..];
+        let close = inner.find(')').unwrap_or(inner.len());
+        places.push(&inner[..close]);
+        rest = &inner[close..];
+    }
+    for word in ["chapter ", "chapters ", "section ", "sections "] {
+        for (at, _) in comment.match_indices(word) {
+            let after = &comment[at + word.len()..];
+            let end = after.find(|c: char| !(c.is_ascii_digit() || " .,and".contains(c))).unwrap_or(after.len());
+            places.push(&after[..end]);
+        }
+    }
+    let mut out = std::collections::BTreeSet::new();
+    for place in places {
+        for token in place.split(|c: char| !(c.is_ascii_digit() || c == '.')) {
+            let token = token.trim_end_matches('.');
+            if section_number(token) {
+                out.insert(token.to_string());
+            }
+        }
+    }
+    out
 }

@@ -1,0 +1,37 @@
+error: `Point.sum` is declared twice in this package
+  --> extend_blocks.dovy:12:9
+   |
+12 |     fun sum(): Int = x
+   |         ^^^
+error: `Point` does not implement the member `area` that `Area` requires
+  --> extend_blocks.dovy:19:16
+   |
+19 | extend Point : Area {
+   |                ^^^^
+error: `Area` implemented for a built-in type is not compiled yet
+  --> extend_blocks.dovy:23:14
+   |
+23 | extend Int : Area {
+   |              ^^^^
+   |
+help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
+error: `static` in an `extend` block is not compiled yet
+  --> extend_blocks.dovy:28:5
+   |
+28 |     static fun origin(): Point = Point(0, 0)
+   |     ^^^^^^
+   |
+help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
+error: unknown type `Unknown`
+  --> extend_blocks.dovy:31:8
+   |
+31 | extend Unknown {
+   |        ^^^^^^^
+error: no extension `mean` applies to a `List<f64>`
+  --> extend_blocks.dovy:36:17
+   |
+36 |     print([1.0].mean())
+   |                 ^^^^
+   |
+help: the extensions of that name: `List<Int>.mean`
+error: could not compile `extend_blocks`: 6 errors

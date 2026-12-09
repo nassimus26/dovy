@@ -67,6 +67,11 @@ pub fn reach(program: &Program) -> Reach {
                             operand(a, &mut found);
                             operand(b, &mut found);
                         }
+                        Rvalue::Fma(_, a, b, c) => {
+                            operand(a, &mut found);
+                            operand(b, &mut found);
+                            operand(c, &mut found);
+                        }
                     },
                     Stmt::Copy { .. } => {}
                     Stmt::Call { callee, args, .. } => {

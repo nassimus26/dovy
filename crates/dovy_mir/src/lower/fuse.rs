@@ -1,0 +1,351 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Fused collection pipelines (chapter 28.5).
+//!
+//! `xs.map { .. }.filter { .. }.fold(init) { .. }` runs as one loop over
+//! `xs`, with the lambdas' bodies written into it, and builds no list in
+//! between. A chain is fused when every lambda is written in place and
+//! only computes: names, literals, operators, `if` and `let`, so that no
+//! stage can see in what order the others ran. Its elements and its
+//! accumulator hold no reference, so nothing in the loop is counted.
+
+use dovy_hir as hir;
+use dovy_hir::{ExprId, ExprKind, FuncKind, Ty};
+
+use super::{FnLower, Val};
+use crate::{BinOp, MTy, Num, Operand, Place, Rvalue, Terminator};
+
+/// How a fused chain ends.
+#[derive(Clone, Copy)]
+enum End {
+    Fold(ExprId, ExprId),
+    /// `sum()` of a list of numbers.
+    Sum,
+    SumOf(ExprId),
+    Count(ExprId),
+    /// `forEach(action)`: the action is called, not written in, so it may
+    /// do anything; the stages before it only compute.
+    ForEach(ExprId),
+    /// The chain ends in `map` or `filter`: one list, built as it goes.
+    Collect,
+}
+
+#[derive(Clone, Copy)]
+enum Stage {
+    Map(ExprId),
+    Filter(ExprId),
+}
+
+impl FnLower<'_, '_> {
+    /// The call `e` as one loop, when it ends a chain that can be fused.
+    pub(super) fn fused(&mut self, e: ExprId) -> Option<Val> {
+        let (name, recv, args) = self.list_call(e)?;
+        let end = match (name, args.as_slice()) {
+            ("fold", [init, op]) => End::Fold(*init, *op),
+            ("sum", []) => End::Sum,
+            ("sumOf", [f]) => End::SumOf(*f),
+            ("countWhere", [f]) => End::Count(*f),
+            ("forEach", [f]) => End::ForEach(*f),
+            ("map" | "filter", [_]) => End::Collect,
+            _ => return None,
+        };
+        let mut stages = Vec::new();
+        if let End::Collect = end {
+            // Collected, the outermost stage is a stage like the others.
+            let ExprKind::Call { receiver: Some(_), .. } = &self.body.expr(e).kind else { return None };
+            stages.push(match name {
+                "map" => Stage::Map(args[0]),
+                _ => Stage::Filter(args[0]),
+            });
+        }
+        let mut source = recv;
+        while let Some((name, r, a)) = self.list_call(source) {
+            match (name, a.as_slice()) {
+                ("map", [f]) => stages.push(Stage::Map(*f)),
+                ("filter", [f]) => stages.push(Stage::Filter(*f)),
+                _ => break,
+            }
+            source = r;
+        }
+        // One stage is one loop already.
+        if stages.is_empty() || (matches!(end, End::Collect) && stages.len() < 2) {
+            return None;
+        }
+        stages.reverse();
+        let lambdas: Vec<ExprId> = stages
+            .iter()
+            .map(|s| match s {
+                Stage::Map(f) | Stage::Filter(f) => *f,
+            })
+            .chain(match end {
+                End::Fold(_, f) | End::SumOf(f) | End::Count(f) => Some(f),
+                End::Sum | End::ForEach(_) | End::Collect => None,
+            })
+            .collect();
+        if !lambdas.iter().all(|&f| self.pure_lambda(f)) {
+            return None;
+        }
+        let plain = |f: &mut Self, t: Ty| !f.l.managed(t) && f.l.mty(t).is_some();
+        let elem = self.l.list_elem(self.ty(source))?;
+        let mut tys = vec![elem];
+        let mut stage_ty = elem;
+        for s in &stages {
+            if let Stage::Map(f) = s {
+                stage_ty = self.ty(self.lambda_body(*f));
+            }
+        }
+        match end {
+            End::Fold(init, _) => tys.extend([self.ty(init), self.ty(e)]),
+            End::Sum | End::SumOf(_) | End::Count(_) => tys.push(self.ty(e)),
+            // The action takes the last stage's element.
+            End::ForEach(_) | End::Collect => {}
+        }
+        for &f in &lambdas {
+            let ExprKind::Lambda { params, body, .. } = &self.body.expr(f).kind else { return None };
+            tys.extend(params.iter().map(|p| self.local_tys[p.0 as usize]));
+            tys.push(self.ty(*body));
+        }
+        if !tys.into_iter().all(|t| plain(self, t)) {
+            return None;
+        }
+        for &f in &lambdas {
+            self.give_lambda_locals(f);
+        }
+
+        let list = self.expr(source);
+        let list = self.op(list, MTy::Ptr);
+        let block = self.ptr_local(list);
+        let n = self.list_len(Operand::Copy(Place::local(block, MTy::Ptr)));
+        // The action of `forEach`, a closure made once.
+        let action = match end {
+            End::ForEach(f) => {
+                let v = self.expr(f);
+                Some(self.pin(v, self.ty(f)))
+            }
+            _ => None,
+        };
+        let acc_ty = match end {
+            End::ForEach(_) | End::Collect => Ty::INT,
+            _ => self.ty(e),
+        };
+        let acc_m = self.l.mty(acc_ty)?;
+        let acc = self.temp(acc_m);
+        let first = match end {
+            End::Fold(init, _) => {
+                let v = self.expr(init);
+                self.op(v, acc_m)
+            }
+            _ if acc_m == MTy::F64 => Operand::Const(crate::Const::F64(0.0)),
+            _ => self.int(0, acc_m),
+        };
+        self.assign(acc, Rvalue::Use(first));
+        // The list a collecting chain builds, with room for every element:
+        // nothing else holds it, so adding never reallocates.
+        let out = match end {
+            End::Collect => {
+                let slot = self.temp(MTy::Ptr);
+                let null = self.int(0, MTy::Ptr);
+                self.assign(slot, Rvalue::Use(null));
+                self.reserve_op(Operand::Addr(slot), self.ty(e), n);
+                // Owned from here, so that a failing stage releases it.
+                self.own(Val::Op(Operand::Copy(slot)), self.ty(e));
+                Some(slot)
+            }
+            _ => None,
+        };
+        let i = self.temp(MTy::I64);
+        let zero = self.int(0, MTy::I64);
+        self.assign(i, Rvalue::Use(zero));
+        let site = self.l.program.add_data(Vec::new());
+        let num = Num::Int { bits: 64, signed: true };
+        let (head, body, next, exit) = (self.new_block(), self.new_block(), self.new_block(), self.new_block());
+        self.term_to(Terminator::Goto(head), head);
+        let more = self.compute(MTy::I8, Rvalue::Bin(BinOp::Lt, num, Operand::Copy(i), n, site));
+        self.term_to(Terminator::Branch { cond: more, then: body, els: exit }, body);
+        self.poll();
+        let elem_m = self.l.mty(elem)?;
+        let place = self.elem_place(Operand::Copy(Place::local(block, MTy::Ptr)), Operand::Copy(i), elem)?;
+        let mut current = self.temp(elem_m);
+        self.assign(current, Rvalue::Use(Operand::Copy(place)));
+        for stage in stages {
+            match stage {
+                Stage::Map(f) => {
+                    let out = self.apply(f, &[current]);
+                    let m = self.l.mty(self.ty(self.lambda_body(f)))?;
+                    let t = self.temp(m);
+                    let out = self.op(out, m);
+                    self.assign(t, Rvalue::Use(out));
+                    current = t;
+                }
+                Stage::Filter(f) => {
+                    let keep = self.apply(f, &[current]);
+                    let keep = self.op(keep, MTy::I8);
+                    let go = self.new_block();
+                    self.term_to(Terminator::Branch { cond: keep, then: go, els: next }, go);
+                }
+            }
+        }
+        let value = match end {
+            End::Fold(_, op) => Some(self.apply(op, &[acc, current])),
+            End::Sum => Some(self.add_to(acc, acc_ty, Val::Op(Operand::Copy(current)))),
+            End::SumOf(f) => {
+                let v = self.apply(f, &[current]);
+                Some(self.add_to(acc, acc_ty, v))
+            }
+            End::Count(f) => {
+                let keep = self.apply(f, &[current]);
+                let keep = self.op(keep, MTy::I8);
+                let go = self.new_block();
+                self.term_to(Terminator::Branch { cond: keep, then: go, els: next }, go);
+                let one = Val::Op(self.int(1, MTy::I64));
+                Some(self.add_to(acc, acc_ty, one))
+            }
+            End::ForEach(f) => {
+                let action = action.expect("made above");
+                self.call_closure(action, self.ty(f), Val::Op(Operand::Copy(current)), stage_ty);
+                None
+            }
+            End::Collect => {
+                let slot = out.expect("made above");
+                let block = self.ptr_local(Operand::Copy(slot));
+                let len = Place { base: crate::Base::Deref(block), offset: crate::LIST_LEN, ty: MTy::I64 };
+                let at = self.compute(MTy::I64, Rvalue::Use(Operand::Copy(len)));
+                if let Some(place) = self.elem_place(Operand::Copy(Place::local(block, MTy::Ptr)), at, stage_ty) {
+                    self.assign(place, Rvalue::Use(Operand::Copy(current)));
+                }
+                self.bump_len(len, at, 1);
+                None
+            }
+        };
+        if let Some(v) = value {
+            let v = self.op(v, acc_m);
+            self.assign(acc, Rvalue::Use(v));
+        }
+        self.term_to(Terminator::Goto(next), next);
+        let one = self.int(1, MTy::I64);
+        self.assign(i, Rvalue::Bin(BinOp::Add, num, Operand::Copy(i), one, site));
+        self.term_to(Terminator::Goto(head), exit);
+        Some(match end {
+            End::ForEach(_) => Val::None,
+            End::Collect => Val::Op(Operand::Copy(out.expect("made above"))),
+            _ => Val::Op(Operand::Copy(acc)),
+        })
+    }
+
+    /// A call of the closure `f`, of type `fty`, with the one argument `v`
+    /// of type `ty`; what it returns is dropped.
+    fn call_closure(&mut self, f: Val, fty: Ty, v: Val, ty: Ty) {
+        let ret = self.l.tys.fn_of(fty).expect("a function type").1;
+        self.open_temps();
+        let layout = self.l.fn_layout();
+        let fat = self.mem(f, MTy::Agg(layout));
+        let p = self.l.program.ptr_bytes;
+        let mut operands = vec![Operand::Copy(fat.field(p, MTy::Ptr))];
+        if let Some(m) = self.l.mty(ty) {
+            operands.push(self.arg(v, m));
+        }
+        let dest = self.l.mty(ret).map(|t| self.temp(t));
+        self.push(crate::Stmt::Call { dest, callee: crate::Callee::Indirect(fat.field(0, MTy::Ptr)), args: operands });
+        let r = self.result_of(dest);
+        self.own(r, ret);
+        self.close_temps();
+    }
+
+    /// `acc + v`, checked as `+` is.
+    fn add_to(&mut self, acc: Place, ty: Ty, v: Val) -> Val {
+        let site = self.l.program.add_data(Vec::new());
+        self.binary(site, hir::BinOp::Add, ty, Val::Op(Operand::Copy(acc)), v)
+    }
+
+    /// `recv.name(args)` for a member of the prelude's `List`, with every
+    /// argument written and in order.
+    fn list_call(&self, e: ExprId) -> Option<(&'static str, ExprId, Vec<ExprId>)> {
+        let ExprKind::Call { func, receiver: Some(r), args, defaults, .. } = &self.body.expr(e).kind else {
+            return None;
+        };
+        let def = self.l.hir.func(*func);
+        let on_list = match def.kind {
+            FuncKind::Method { adt, .. } => Some(adt) == self.l.hir.list,
+            // `sum()`, on lists of numbers.
+            FuncKind::Extension { recv, .. } => {
+                matches!(self.l.tys.adt_of(recv), Some((a, _)) if Some(a) == self.l.hir.list)
+                    && self.l.list_elem(recv).is_some_and(|t| matches!(t, Ty::INT | Ty::FLOAT))
+            }
+            _ => false,
+        };
+        if !on_list || !defaults.is_empty() {
+            return None;
+        }
+        let short = def.name.rsplit('.').next().unwrap_or(&def.name);
+        let name =
+            ["map", "filter", "fold", "sum", "sumOf", "countWhere", "forEach"].into_iter().find(|n| short == *n)?;
+        let mut args = args.clone();
+        args.sort_by_key(|(i, _)| *i);
+        Some((name, *r, args.into_iter().map(|(_, a)| a).collect()))
+    }
+
+    fn lambda_body(&self, f: ExprId) -> ExprId {
+        match &self.body.expr(f).kind {
+            ExprKind::Lambda { body, .. } => *body,
+            _ => unreachable!("checked: a lambda"),
+        }
+    }
+
+    /// A lambda written in place whose body only computes.
+    fn pure_lambda(&self, f: ExprId) -> bool {
+        matches!(&self.body.expr(f).kind, ExprKind::Lambda { body, .. } if self.pure(*body))
+    }
+
+    fn pure(&self, e: ExprId) -> bool {
+        match &self.body.expr(e).kind {
+            ExprKind::Lit(_) | ExprKind::Local(_) => true,
+            ExprKind::Unary(_, a) | ExprKind::Lift(a) => self.pure(*a),
+            ExprKind::Binary(op, a, b) => {
+                // Division by zero fails; so do overflows, which every
+                // order of the stages meets at the same element.
+                let _ = op;
+                self.pure(*a) && self.pure(*b)
+            }
+            ExprKind::Logic(_, a, b) => self.pure(*a) && self.pure(*b),
+            ExprKind::If { cond, then, els } => {
+                self.pure(*cond) && self.pure(*then) && els.is_none_or(|x| self.pure(x))
+            }
+            ExprKind::Block { stmts, tail } => {
+                stmts.iter().all(|s| match s {
+                    hir::Stmt::Let { init: Some(i), .. } => self.pure(*i),
+                    hir::Stmt::Expr(x) => self.pure(*x),
+                    _ => false,
+                }) && tail.is_none_or(|t| self.pure(t))
+            }
+            _ => false,
+        }
+    }
+
+    /// Locals for the lambda's own variables, which its body, written into
+    /// this function, uses.
+    fn give_lambda_locals(&mut self, f: ExprId) {
+        let ExprKind::Lambda { locals: (start, end), .. } = self.body.expr(f).kind else { return };
+        for i in start as usize..end as usize {
+            if self.locals[i].is_none()
+                && let Some(m) = self.l.mty(self.local_tys[i])
+            {
+                self.locals[i] = Some(self.new_local(m));
+            }
+        }
+    }
+
+    /// The body of the lambda `f`, written here with its parameters set to
+    /// `values`.
+    fn apply(&mut self, f: ExprId, values: &[Place]) -> Val {
+        let ExprKind::Lambda { params, body, .. } = &self.body.expr(f).kind else { unreachable!("a lambda") };
+        let (params, body) = (params.clone(), *body);
+        for (p, v) in params.iter().zip(values) {
+            if let Some(l) = self.locals[p.0 as usize] {
+                let m = self.func.locals[l.0 as usize];
+                self.assign(Place::local(l, m), Rvalue::Use(Operand::Copy(*v)));
+            }
+        }
+        self.expr(body)
+    }
+}

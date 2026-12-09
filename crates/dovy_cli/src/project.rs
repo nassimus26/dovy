@@ -211,6 +211,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             size_budget: None,
         };
         crate::cimport::add_bindings(&mut unit)?;
+        crate::stdlib::add(&mut unit);
         return Ok(unit);
     }
     let root = find_root(&path)?;
@@ -274,6 +275,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         size_budget: graph.packages[0].manifest.size_budget,
     };
     crate::cimport::add_bindings(&mut unit)?;
+    crate::stdlib::add(&mut unit);
     Ok(unit)
 }
 

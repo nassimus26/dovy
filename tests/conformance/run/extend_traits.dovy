@@ -1,0 +1,58 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Traits implemented in `extend` blocks (4.9): on values, generic types and
+// built-in types, and `2.0 * lanes` on the left of a `Simd` (27.5).
+
+value Point(x: Int, y: Int)
+
+extend Point : Show {
+    fun show(): String = "($x, $y)"
+}
+
+value V(a: f64, b: f64)
+
+extend V : Add, Mul<f64, V> {
+    fun add(other: V): V = V(a + other.a, b + other.b)
+    fun mul(k: f64): V = V(a * k, b * k)
+}
+
+trait Area {
+    fun area(): f64
+    fun twice(): f64 = area() * 2.0
+}
+
+value Sq(s: f64)
+
+extend Sq : Area {
+    fun area(): f64 = s * s
+}
+
+value Box<T>(v: T)
+
+extend<T> Box<T> : Area {
+    fun area(): f64 = 1.0
+}
+
+fun total(xs: List<any Area>): f64 = xs.fold(0.0) { acc, x -> acc + x.area() }
+
+extend f64 : Mul<V, V> {
+    fun mul(v: V): V = v * self
+}
+
+fun main() {
+    print(Point(1, 2))
+    print("${Point(3, 4)}")
+    print(V(1.0, 2.0) + V(1.0, 1.0) * 2.0)
+    print(3.0 * V(1.0, 2.0))
+    print(Sq(3.0).twice())
+    print(Box("x").area())
+    print(total([Sq(2.0), Box(1)]))
+    let s: Simd<f32, 4> = Simd.of([1.0, 2.0, 4.0, 8.0])
+    print(2.0 * s)
+    print(1.0 - s)
+    print(8.0 / s)
+    print(1.0 + s * 2.0)
+    let i: Simd<Int, 2> = Simd.of([1, 2])
+    print(10 - i)
+}

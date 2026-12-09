@@ -42,6 +42,20 @@ pub fn set_long_is_32(yes: bool) {
     LONG_IS_32.store(yes, std::sync::atomic::Ordering::Relaxed);
 }
 
+static VECTOR_BYTES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(16);
+
+/// The width of the target's widest efficient vector registers, in
+/// bytes, which `Simd<T, auto>` fills (chapter 27.5): 16 for SSE and
+/// NEON, 32 with AVX2. It depends on the target and `--cpu` only, never on
+/// the backend, so dev and release builds compute alike.
+pub fn set_vector_bytes(bytes: u32) {
+    VECTOR_BYTES.store(bytes, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn vector_bytes() -> u32 {
+    VECTOR_BYTES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The Dovy type of the C type `c.name`, for the target.
 pub(crate) fn c_type(cx: &Cx, name: &str) -> Option<Ty> {
     let narrow = LONG_IS_32.load(std::sync::atomic::Ordering::Relaxed);
@@ -78,9 +92,10 @@ pub(crate) fn is_foreign_decl(decl: &SyntaxNode) -> bool {
 
 fn has_annotation(decl: &SyntaxNode, want: &str) -> bool {
     decl.children().filter(|n| n.kind() == ANNOTATION).any(|a| {
-        let text = a.text().to_string();
+        // Whitespace and line breaks inside the annotation do not count.
+        let text: String = a.text().to_string().split_whitespace().collect();
         let name = text.trim_start_matches('@');
-        name == want || name.strip_prefix(want).is_some_and(|r| r.starts_with(['(', ' ']))
+        name == want || name.strip_prefix(want).is_some_and(|r| r.starts_with('('))
     })
 }
 

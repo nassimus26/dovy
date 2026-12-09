@@ -1,0 +1,10 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A lane conversion that loses a value, and indices outside a list or a
+// vector, fail (27.5).
+
+fun main() {
+    let v: Simd<Int, 2> = Simd.of([1, 2])
+    print(v.shuffle([0, -1]))
+}

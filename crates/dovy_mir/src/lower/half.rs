@@ -16,7 +16,7 @@ const BITS: Num = Num::Int { bits: 16, signed: false };
 /// Whether `rv` computes on a half, and so needs [`FnLower::assign_half`].
 pub(super) fn on_half(rv: &Rvalue) -> bool {
     match rv {
-        Rvalue::Bin(_, n, ..) | Rvalue::Un(_, n, ..) => matches!(n, Num::Half { .. }),
+        Rvalue::Bin(_, n, ..) | Rvalue::Un(_, n, ..) | Rvalue::Fma(n, ..) => matches!(n, Num::Half { .. }),
         Rvalue::Cast { from, to, .. } => matches!(from, Num::Half { .. }) || matches!(to, Num::Half { .. }),
         Rvalue::Use(_) | Rvalue::Splat(_) | Rvalue::Offset(..) => false,
     }

@@ -35,6 +35,7 @@ Arithmetic rules:
 - Integer overflow fails in every build ([Q6](decisions.md#q6)). `a.wrappingAdd(b)`, `a.checkedAdd(b)` (returns `Int?`) and `a.saturatingAdd(b)` are explicit.
 - Integer `/` truncates toward zero and `%` takes the sign of the left operand, as in C. `floorDiv` and `mod` give floored division and a modulus with the sign of the right operand.
 - Integer division by zero fails. Float division follows IEEE 754.
+- `Char` converts to and from integer types by name: `Int(c)` is its scalar value, and `Char(n)` fails unless `n` is a Unicode scalar value, from 0 to 0x10FFFF outside the surrogates 0xD800 to 0xDFFF. Floats do not convert to or from `Char`.
 
 The standard library adds `BigInt` (unbounded integer) and `Decimal` (128-bit decimal, for money). Both are value types and support the arithmetic operators.
 
@@ -57,18 +58,20 @@ The standard library adds `BigInt` (unbounded integer) and `Decimal` (128-bit de
 - Ordering with `<` is by code point, which is also UTF-8 byte order, so it is fast and stable. `s.compare(other, locale)` is the locale-aware collation for text shown to people.
 - Case mapping, `upper()` and `lower()`, follows the Unicode default rules and never depends on the machine's locale; `upper(locale = tr)` is the explicit form. `reversed()` reverses grapheme clusters, so accents stay on their letters.
 
+**Status:** implemented in dev, release and mixed builds and the reference interpreter (`run/string_api.dovy`, `run/string_parse.dovy`, `run/string_builder.dovy`, `run/char_conversions.dovy`). The compiler provides four operations on bytes (read one, copy a range, search, make a string from checked bytes) and the prelude writes the rest of 17.4 in Dovy over them: the three measures, `chars()`, `bytes()`, `graphemes()`, `StrIndex` from `indexOf` and `lastIndexOf`, `contains`, `startsWith`, `endsWith`, `take`, `drop`, `takeLast`, `dropLast`, `split`, `lines`, `trim`, `trimStart`, `trimEnd`, `upper`, `lower` and `caseFolded` with the full mappings (`ß` to `SS`, the final `Σ` to `ς`), `equalsIgnoringCase` by full case folding, `normalized` in the four forms of UAX #15 (`NormalForm.NFC` by default), grapheme clusters by every rule of UAX #29 including Indic conjuncts and emoji sequences, `padStart`, `padEnd`, `repeat`, `reversed`, `replace`, `toInt`, `toFloat`, `StringBuilder` and `bytes.decodeUtf8()` on a `List<u8>` (`run/unicode_text.dovy`). The Unicode tables are generated into the prelude by `tools/unicode/gen.py`, now from Unicode 15.1 (`unicodeVersion()`), and agree with that version's reference on case mapping, folding and the four forms. Slicing is written `s.slice(from, until)` until the `Index` trait gives `s[start..<end]`. Not yet: `compare(locale)`, `upper(locale = ...)`, `toDecimal`, `matches` and `find` with a `Regex`, and `prefix`.
+
 ## 2.4 Value types *(Locked)*
 
 ```kotlin dovy
 value Point(x: f64, y: f64) {
-    pub get length = sqrt(x * x + y * y)
+    pub get length: f64 = sqrt(x * x + y * y)
 
     pub mut fun scale(k: f64) {
         x *= k
         y *= k
     }
 
-    pub static fun origin() = Point(0, 0)
+    pub static fun origin(): Point = Point(0, 0)
 }
 
 var p = Point(1, 2)
@@ -125,7 +128,7 @@ enum Shape {
     Rect(width: f64, height: f64)
     Empty
 
-    pub get area = match self {
+    pub get area: f64 = match self {
         Circle(r)  -> PI * r * r
         Rect(w, h) -> w * h
         Empty      -> 0.0

@@ -1,0 +1,10 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dotAccumulate` takes four bytes for each 32-bit lane (27.5).
+
+fun main() {
+    let acc: Simd<i32, 2> = Simd.splat(0)
+    let a: Simd<i8, 4> = Simd.splat(1)
+    print(acc.dotAccumulate(a, a))
+}

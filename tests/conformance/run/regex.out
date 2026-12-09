@@ -1,0 +1,27 @@
+true
+false
+RegexMatch(3..<13: 2026-12-09)
+2026 12 09
+[2026-12-09, 2027-01-02]
+on 09/12/2026.
+[a, b, c, d]
+true
+RegexMatch(0..<0: )
+RegexMatch(0..<3: aaa)
+false
+RegexMatch(3..<7: DEF1)
+2
+RegexMatch(0..<4: abcd)
+[xxx, xxx]
+RegexMatch(3..<6: abc)
+RegexMatch(2..<3: b)
+2
+a group that is not closed at byte 3
+a repetition of a repetition at byte 3
+a class range whose end is below its start at byte 4
+an unknown escape `\q` at byte 1
+a repetition range `{2,1}` whose end is below its start at byte 1
+null
+true
+true
+StrIndex(1)
