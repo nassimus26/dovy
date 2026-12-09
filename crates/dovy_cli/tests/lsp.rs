@@ -460,6 +460,13 @@ fn lints_and_code_actions() {
     let extract = find(&a, "Extract into a variable");
     assert_eq!(extract[0].1, "    let extracted = b.size + 1\n");
     assert_eq!(extract[1].1, "extracted");
+    let function = find(&a, "Extract into a function");
+    assert_eq!(function[0].1, "extracted(b)");
+    assert_eq!(function[1].1, "\n\nfun extracted(b: Box): Int {\n    b.size + 1\n}");
+    let a = actions(&mut c, &doc, at(FIXABLE, "let unused", 0, 0), at(FIXABLE, "= 3", 0, 3));
+    let function = find(&a, "Extract into a function");
+    assert_eq!(function[0].1, "extracted()");
+    assert_eq!(function[1].1, "\n\nfun extracted() {\n    let unused = 3\n}");
 
     // `@Suppress` silences a lint.
     let quiet = FIXABLE.replace("class Box", "@Suppress(\"class-could-be-value\")\nclass Box");

@@ -242,6 +242,7 @@ pub fn actions(a: &Analysis, problems: &[Problem], file: usize, range: TextRange
     out.extend(add_type(a, file, range));
     out.extend(extract_variable(a, file, range));
     out.extend(inline_variable(a, file, range));
+    out.extend(extract_function(a, file, range));
     out
 }
 
@@ -530,4 +531,134 @@ fn inline_variable(a: &Analysis, file: usize, range: TextRange) -> Option<Action
         edits,
         preferred: false,
     })
+}
+
+/// The selection (an expression, or whole statements of one block) moved
+/// into a function of its own, declared after the one it came from, with
+/// a parameter for each local it reads from outside.
+fn extract_function(a: &Analysis, file: usize, range: TextRange) -> Option<Action> {
+    if range.is_empty() {
+        return None;
+    }
+    let text = &a.files[file].text;
+    let range = trim(text, range);
+    let f = a.func_at(file, range.start().into())?;
+    let def = a.hir.func(f);
+    let body = def.body.as_ref()?;
+    let decl = a.decl_node(def.span.file, def.span.range)?;
+    if decl.kind() != FUN_DECL || !decl.text_range().contains_range(range) {
+        return None;
+    }
+    // An expression, or statements that start and end with the selection.
+    let expr_ty = a.expr_with_range(file, range);
+    if expr_ty.is_none() {
+        {
+            let node = node_at(a, file, range)?;
+            let block = node.ancestors().find(|n| n.kind() == BLOCK)?;
+            let inside: Vec<SyntaxNode> = block.children().filter(|c| range.contains_range(c.text_range())).collect();
+            let first = inside.first()?;
+            let last = inside.last()?;
+            if first.text_range().start() != range.start() || last.text_range().end() != range.end() {
+                return None;
+            }
+        }
+    }
+    if expr_ty.is_some_and(|t| matches!(t, Ty::Never)) {
+        return None;
+    }
+    // Leaving the function from inside the selection cannot move.
+    if body.exprs.iter().any(|e| {
+        range.contains_range(e.span.range)
+            && matches!(e.kind, ExprKind::Return(_) | ExprKind::Break | ExprKind::Continue)
+    }) {
+        return None;
+    }
+    let inside = |r: TextRange| range.contains_range(r);
+    let def_of_local = |l: dovy_hir::LocalId| a.def_of(Target::Local(f, l)).map(|(_, r)| r);
+    // The locals read inside and bound outside become parameters.
+    let mut params: Vec<dovy_hir::LocalId> = Vec::new();
+    for e in &body.exprs {
+        if let ExprKind::Local(l) = e.kind
+            && inside(e.span.range)
+            && !body.local(l).is_self
+            && !body.local(l).name.starts_with('<')
+            && def_of_local(l).is_none_or(|d| !inside(d))
+            && !params.contains(&l)
+        {
+            params.push(l);
+        }
+    }
+    for l in &params {
+        let local = body.local(*l);
+        if a.hir.has_params(local.ty) || local.ty == Ty::Error {
+            return None;
+        }
+    }
+    // A local assigned inside but bound outside would need `inout`; one
+    // bound inside and read after cannot leave.
+    for e in &body.exprs {
+        if let ExprKind::Block { stmts: block, .. } = &e.kind {
+            for st in block {
+                if let dovy_hir::Stmt::Assign { target, .. } | dovy_hir::Stmt::CompoundAssign { target, .. } = st
+                    && let ExprKind::Local(l) = body.expr(*target).kind
+                    && inside(body.expr(*target).span.range)
+                    && params.contains(&l)
+                {
+                    return None;
+                }
+            }
+        }
+        if let ExprKind::Local(l) = e.kind
+            && e.span.range.start() >= range.end()
+            && def_of_local(l).is_some_and(inside)
+        {
+            return None;
+        }
+    }
+    let taken: Vec<&str> = a.hir.funcs.iter().map(|g| short(&g.name)).collect();
+    let name = (1..)
+        .map(|i| if i == 1 { "extracted".to_string() } else { format!("extracted{i}") })
+        .find(|n| !taken.contains(&n.as_str()))?;
+    let decl_start: usize = decl.text_range().start().into();
+    let decl_line = text[..decl_start].rfind('\n').map_or(0, |i| i + 1);
+    let indent = &text[decl_line..decl_start];
+    let declared: Vec<String> =
+        params.iter().map(|l| format!("{}: {}", body.local(*l).name, a.hir.show(body.local(*l).ty))).collect();
+    let args: Vec<&str> = params.iter().map(|l| body.local(*l).name.as_str()).collect();
+    let call = format!("{name}({})", args.join(", "));
+    let selected = &text[std::ops::Range::<usize>::from(range)];
+    let (header_ret, inner) = match expr_ty {
+        Some(t) if t != Ty::Unit => (format!(": {}", a.hir.show(t)), format!("{indent}    {selected}\n")),
+        _ => {
+            // The statements, moved to the new function's indentation.
+            let start: usize = range.start().into();
+            let line = text[..start].rfind('\n').map_or(0, |i| i + 1);
+            let old = &text[line..start];
+            let lines: Vec<String> = text[line..usize::from(range.end())]
+                .lines()
+                .map(|l| {
+                    let rest = l.strip_prefix(old).unwrap_or(l.trim_start());
+                    if rest.is_empty() { String::new() } else { format!("{indent}    {rest}") }
+                })
+                .collect();
+            (String::new(), format!("{}\n", lines.join("\n")))
+        }
+    };
+    let new_fun = format!("\n\n{indent}fun {name}({}){header_ret} {{\n{inner}{indent}}}", declared.join(", "));
+    Some(Action {
+        title: "Extract into a function".into(),
+        kind: "refactor.extract",
+        problem: None,
+        edits: vec![(file, range, call), (file, TextRange::empty(decl.text_range().end()), new_fun)],
+        preferred: false,
+    })
+}
+
+/// `range` without the blanks at its ends.
+fn trim(text: &str, range: TextRange) -> TextRange {
+    let (s, e): (usize, usize) = (range.start().into(), range.end().into());
+    let piece = &text[s..e];
+    let start = s + (piece.len() - piece.trim_start().len());
+    let end = e - (piece.len() - piece.trim_end().len());
+    TextRange::new(TextSize::from(start as u32), TextSize::from(end.max(start) as u32))
 }
