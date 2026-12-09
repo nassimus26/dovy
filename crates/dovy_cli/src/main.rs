@@ -216,7 +216,9 @@ fn command(cli: Cli) -> ExitCode {
             ExitCode::SUCCESS
         }),
         Command::Run { build: args, args: program_args } => {
-            build(&args, true).and_then(|outputs| run(&outputs[0], &program_args))
+            let code = build(&args, true).and_then(|outputs| run(&outputs[0], &program_args));
+            let _ = std::fs::remove_dir_all(run_dir());
+            code
         }
         Command::Check { path, watch: true } => watch(path.as_deref()),
         Command::Check { path, watch: false } => {
@@ -547,7 +549,7 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
         timings::enable();
     }
     let single_out = if for_run {
-        std::env::temp_dir().join("dovy-run")
+        run_dir()
     } else {
         std::env::current_dir().map_err(|e| e.to_string())?
     };
@@ -778,12 +780,15 @@ fn emit_object(
         let object = backend.compile(program, &options).map_err(|e| format!("code generation failed: {e}"))?;
         write(&obj_path, &object)?;
     }
-    let runtime = unit.out_dir.join(if targets::msvc(target) { "dovy_runtime.lib" } else { "libdovy_runtime.a" });
-    // Programs using `crypto` or `tls` get the runtime with AWS-LC.
+    // Programs using `crypto` or `tls` get the runtime with AWS-LC, in a
+    // file of its own: programs built in the same directory may differ.
     let crypto = unit
         .files
         .iter()
         .any(|f| ["std.crypto", "std.tls"].iter().any(|p| f.package == *p || f.package.starts_with(&format!("{p}."))));
+    let flavour = if crypto { "dovy_runtime_crypto" } else { "dovy_runtime" };
+    let runtime =
+        unit.out_dir.join(if targets::msvc(target) { format!("{flavour}.lib") } else { format!("lib{flavour}.a") });
     let bytes = if crypto { targets::crypto_runtime(target)? } else { targets::runtime(target)? };
     write_if_changed(&runtime, bytes)?;
     Ok((obj_path, runtime))
@@ -813,15 +818,32 @@ fn optimized_functions(unit: &project::Unit, program: &dovy_mir::Program) -> Vec
         .collect()
 }
 
+/// Where `dovy run` builds a single file: a directory of this process, so
+/// that runs side by side (of one program in two modes, say) never write
+/// each other's objects. `dovy run` removes it when the program ends.
+pub(crate) fn run_dir() -> PathBuf {
+    std::env::temp_dir().join("dovy-run").join(std::process::id().to_string())
+}
+
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::write(path, bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
+/// Write `bytes` unless the file already holds them. The new file is
+/// written beside it and renamed over it, so a linker in another `dovy`
+/// reading the old one never sees half of the new one.
 fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if std::fs::read(path).is_ok_and(|old| old == bytes) {
         return Ok(());
     }
-    write(path, bytes)
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let tmp = path.with_file_name(name);
+    write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("cannot write {}: {e}", path.display())
+    })
 }
 
 fn run(exe: &Path, args: &[String]) -> Result<ExitCode, Failure> {
