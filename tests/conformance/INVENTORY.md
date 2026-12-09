@@ -101,7 +101,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 10.7 Safety guarantees | none |
 | 10.8 `unsafe` | run/c_calls.dovy, errors/c_calls.dovy |
 | 10.9 Controlling layout | run/c_enums.dovy, errors/enum_backing.dovy |
-| 10.10 Allocation | none |
+| 10.10 Allocation | run/memory_budget.dovy |
 | 10.11 Why safe code is memory safe without a borrow checker | none |
 | 10.12 Owners, the cycle collector and destruction | run/close_failure.dovy, run/destruction.dovy, run/dying_retain.dovy, errors/use.dovy |
 | 10.13 Objects and other machines | none |
@@ -177,7 +177,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 17.7 Logging and observability | none |
 | 17.8 What is written in Dovy, and what is bound | none |
 | 17.9 Stability | none |
-| 17.10 Files, bytes and memory for systems software | run/fs_open_files.dovy |
+| 17.10 Files, bytes and memory for systems software | run/bytes.dovy, run/fs_open_files.dovy, run/memory_budget.dovy |
 | 18.1 The `dovy` command | none |
 | 18.2 Diagnostics | none |
 | 18.3 Formatter | none |
@@ -280,7 +280,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 27.11 What is written where | none |
 | 28.1 Principles | none |
 | 28.2 Traits | none |
-| 28.3 The collections | run/collections_keyed.dovy, run/collections_queues.dovy, run/lists.dovy, run/map_update.dovy, run/maps.dovy |
+| 28.3 The collections | run/bytes.dovy, run/collections_keyed.dovy, run/collections_queues.dovy, run/lists.dovy, run/map_update.dovy, run/maps.dovy |
 | 28.4 Thread-safe collections | none |
 | 28.5 Pipelines on collections | run/fuse.dovy |
 | 28.6 Sequences: lazy, pull-based streams | none |
@@ -304,4 +304,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 29.13 Performance requirements | none |
 | 29.14 What is deliberately not done | none |
 
-56 of 297 sections named; 63 programs name no section.
+57 of 297 sections named; 63 programs name no section.
