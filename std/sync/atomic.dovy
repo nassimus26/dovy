@@ -1,0 +1,151 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Atomics (chapter 28.4): `Atomic<T>`, `AtomicArray<T>` and `Counter`.
+// Every operation takes effect at one instant, as if the fibers using it
+// took turns. For now each is a `shared class` whose operations hold its
+// lock for a few steps; the processor's atomic instructions replace the
+// bodies once the runtime exposes them, with the same API.
+
+// One value that many fibers read and change: `load`, `store`, `swap`,
+// `compareAndSet` and `update { }`, and arithmetic on integers.
+pub shared class Atomic<T>(initial: T) {
+    var current: T = initial
+
+    // The value now.
+    pub fun load(): T = current
+
+    pub fun store(value: T) {
+        current = value
+    }
+
+    // Stores `value` and returns the value it replaces.
+    pub fun swap(value: T): T {
+        let old = current
+        current = value
+        return old
+    }
+
+    // Replaces the value with `change(value)` and returns the new value.
+    // `change` must have no effect other than its result.
+    pub fun update(change: (T) -> T): T {
+        current = change(current)
+        return current
+    }
+
+    // As `update`, returning the value it replaced.
+    pub fun getAndUpdate(change: (T) -> T): T {
+        let old = current
+        current = change(current)
+        return old
+    }
+
+    // Stores `value` if `matches` accepts the value now, and says whether
+    // it did: what `compareAndSet` is built on.
+    internal fun storeIf(matches: (T) -> Bool, value: T): Bool {
+        if not matches(current) {
+            return false
+        }
+        current = value
+        return true
+    }
+
+    pub fun show(): String = "$current"
+}
+
+// Stores `value` if the value now is `expected` (`==` on values, `===`
+// on class instances), and says whether it did.
+pub fun Atomic<T>.compareAndSet<T: Eq>(expected: T, value: T): Bool = storeIf({ it == expected }, value)
+
+// Adds `n` and returns the new value.
+pub fun Atomic<Int>.add(n: Int): Int = update { it + n }
+
+// Subtracts `n` and returns the new value.
+pub fun Atomic<Int>.sub(n: Int): Int = update { it - n }
+
+pub fun Atomic<Int>.increment(): Int = update { it + 1 }
+
+pub fun Atomic<Int>.decrement(): Int = update { it - 1 }
+
+// Adds `n` and returns the value before.
+pub fun Atomic<Int>.getAndAdd(n: Int): Int = getAndUpdate { it + n }
+
+// Keeps the larger of the value and `n`; returns the new value.
+pub fun Atomic<Int>.max(n: Int): Int = update { if it > n { it } else { n } }
+
+// Keeps the smaller of the value and `n`; returns the new value.
+pub fun Atomic<Int>.min(n: Int): Int = update { if it < n { it } else { n } }
+
+// A fixed number of values, each changed atomically on its own.
+pub shared class AtomicArray<T>(size: Int, initial: T) {
+    var items: List<T> = []
+
+    pub get count: Int = size
+
+    pub fun load(index: Int): T {
+        fill()
+        return items[index]
+    }
+
+    pub fun store(index: Int, value: T) {
+        fill()
+        items[index] = value
+    }
+
+    // Stores `value` at `index` and returns the value it replaces.
+    pub fun swap(index: Int, value: T): T {
+        fill()
+        let old = items[index]
+        items[index] = value
+        return old
+    }
+
+    // Replaces the value at `index` with `change(value)` and returns it.
+    pub fun update(index: Int, change: (T) -> T): T {
+        fill()
+        let next = change(items[index])
+        items[index] = next
+        return next
+    }
+
+    // The values at one instant.
+    pub fun snapshot(): List<T> {
+        fill()
+        return items
+    }
+
+    fun fill() {
+        while items.count < size {
+            items.add(initial)
+        }
+    }
+}
+
+// A sum that many fibers add to: `add` is cheap, `sum` reads the total.
+pub shared class Counter() {
+    var total = 0
+
+    pub fun add(n: Int) {
+        total += n
+    }
+
+    pub fun increment() {
+        total += 1
+    }
+
+    pub fun decrement() {
+        total -= 1
+    }
+
+    // The sum of everything added since the last `reset`.
+    pub fun sum(): Int = total
+
+    // Sets the sum back to 0 and returns what it was.
+    pub fun reset(): Int {
+        let old = total
+        total = 0
+        return old
+    }
+
+    pub fun show(): String = "$total"
+}
