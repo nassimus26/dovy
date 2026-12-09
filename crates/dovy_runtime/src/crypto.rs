@@ -111,6 +111,7 @@ mod imp {
     type Pkey = c_void;
 
     aws_lc! {
+        fn EVP_sha1() -> *const Md;
         fn EVP_sha256() -> *const Md;
         fn EVP_sha384() -> *const Md;
         fn EVP_sha512() -> *const Md;
@@ -158,6 +159,8 @@ mod imp {
         // SAFETY: these give static tables.
         unsafe {
             Ok(match name {
+                // For `crypto.legacy` alone.
+                b"sha1" => EVP_sha1(),
                 b"sha256" => EVP_sha256(),
                 b"sha384" => EVP_sha384(),
                 b"sha512" => EVP_sha512(),

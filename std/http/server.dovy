@@ -56,7 +56,7 @@ const MAX_HEADERS: Int = 200
 
 // Reads one connection's messages, keeping what it read past the last.
 // It belongs to the fiber that made it.
-internal class Wire(stream: Connection, limit: Int) {
+internal class Wire(stream: Connection, internal limit: Int) {
     var pending = List<u8>()
     var at = 0
     var ended = false
@@ -309,7 +309,13 @@ internal fun encodeRequest(method: String, url: Url, headers: Headers, body: Byt
 
 // A route: a method, a pattern of segments such as `/todos/{id}`, and its
 // handler.
-pub value Route(pub method: String, pub pattern: String, internal segments: List<String>, internal handler: shared (Request) -> Response)
+pub value Route(
+    pub method: String,
+    pub pattern: String,
+    internal segments: List<String>,
+    internal handler: shared (Request) -> Response,
+    @Hidden internal socket: (shared (WebSocket) -> Unit)? = null
+)
 
 // Requests sent to handlers by method and path. A pattern's `{name}`
 // segment matches any one segment and `{name...}` the rest of the path;
@@ -331,6 +337,33 @@ pub value Router(internal routes: List<Route> = []) {
     pub fun delete(pattern: String, handler: shared (Request) -> Response): Router = route("DELETE", pattern, handler)
 
     pub fun patch(pattern: String, handler: shared (Request) -> Response): Router = route("PATCH", pattern, handler)
+
+    // A WebSocket endpoint: a `GET` that upgrades runs `handler` with the
+    // socket, on the connection's fiber, until it returns.
+    pub fun websocket(pattern: String, handler: shared (WebSocket) -> Unit): Router {
+        var out = routes
+        out.add(Route("GET", pattern, segmentsOf(pattern), { req -> Response.text("this endpoint takes a WebSocket upgrade", 426) }, handler))
+        return Router(out)
+    }
+
+    // The WebSocket handler for `request`, with its parameters, if it is an
+    // upgrade to a WebSocket route.
+    internal fun socketFor(request: Request): (shared (WebSocket) -> Unit, Map<String, String>)? {
+        if request.method != "GET" or (request.header("Upgrade") ?? "").lower() != "websocket" {
+            return null
+        }
+        let path = segmentsOf(request.path)
+        for r in routes {
+            let handler = r.socket
+            if handler != null {
+                let params = matchSegments(r.segments, path)
+                if params != null {
+                    return (handler, params)
+                }
+            }
+        }
+        return null
+    }
 
     // The response to `request`: its route's, 405 when only the method is
     // wrong, else 404. `HEAD` is answered by the `GET` route.
@@ -514,6 +547,23 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
         }
         let connection = (request.header("Connection") ?? "").lower()
         let keepAlive = if request.version == "HTTP/1.0" { connection == "keep-alive" } else { connection != "close" }
+        let upgrade = router.socketFor(request)
+        if upgrade != null {
+            let (handler, params) = upgrade
+            let key = request.header("Sec-WebSocket-Key") ?? ""
+            if key == "" or (request.header("Sec-WebSocket-Version") ?? "") != "13" {
+                _ = conn.write(encodeResponse(Response.badRequest("a WebSocket upgrade needs a key and version 13"), false, false))
+                break
+            }
+            let accept = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acceptKey(key)}\r\n\r\n"
+            match conn.write(accept.bytes()) {
+                Ok(_) -> {
+                    handler(WebSocket(conn, wire, false, request.withParams(params)))
+                }
+                Err(_) -> {}
+            }
+            break
+        }
         let response = router.handle(request)
         match conn.write(encodeResponse(response, keepAlive, request.method == "HEAD")) {
             Ok(_) -> {}
