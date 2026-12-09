@@ -74,7 +74,7 @@ fun main(): Result<Unit, NetError> {
         r
     }
     let conn = TcpStream.connect("localhost", port)?
-    let sent: List<u8> = [0, 1, 2, 255, 10, 13, 0]
+    let sent = Bytes.of([0, 1, 2, 255, 10, 13, 0])
     conn.write(sent)?
     conn.shutdownWrite()?
     let back = conn.readAll()?
@@ -110,7 +110,7 @@ fun main(): Result<Unit, NetError> {
     let receiver = UdpSocket.bind("127.0.0.1")?
     let sender = UdpSocket.bind("127.0.0.1")?
     let rport = (receiver.localAddress()?).port
-    sender.sendTo("ping".bytes().toList(), "127.0.0.1", rport)?
+    sender.sendTo("ping".bytes(), "127.0.0.1", rport)?
     let d = receiver.receive()?
     print("${d.data.decodeUtf8() ?? "?"} from ${d.sender.host}, port matches: ${d.sender.port == (sender.localAddress()?).port}")
     receiver.close()

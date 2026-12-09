@@ -2881,30 +2881,298 @@ pub class Chars(text: String) {
     }
 }
 
-// `s.bytes()`: the UTF-8 bytes of a string, in order.
-pub class Bytes(text: String) {
-    var at: Int = 0
+// An immutable sequence of bytes (chapters 17.10 and 28.3): what files,
+// sockets and binary formats read and write. `==` compares the bytes;
+// `ByteBuffer` builds one, and `s.bytes()` gives a string's UTF-8 bytes.
+pub value Bytes(internal data: List<u8>) : Add {
+    // The bytes of a list.
+    pub static fun of(bytes: List<u8>): Bytes = Bytes(bytes)
 
-    pub fun iterator(): Bytes = self
+    // No bytes.
+    pub static fun empty(): Bytes = Bytes(List())
 
-    pub fun next(): u8? {
-        if at >= text.byteCount {
+    // The bytes written as hexadecimal digits, two a byte, upper or lower
+    // case; null if `text` is anything else.
+    pub static fun fromHex(text: String): Bytes? {
+        let n = text.byteCount
+        if n % 2 != 0 {
             return null
         }
-        let b = text.__byte(at)
-        at += 1
-        return u8(b)
+        var out = List<u8>()
+        out.reserve(n / 2)
+        var i = 0
+        while i < n {
+            let high = __hexDigit(text.__byte(i))
+            let low = __hexDigit(text.__byte(i + 1))
+            if high < 0 or low < 0 {
+                return null
+            }
+            out.add(u8(high * 16 + low))
+            i += 2
+        }
+        return Bytes(out)
     }
 
-    pub fun toList(): List<u8> {
+    pub get count: Int = data.count
+
+    pub get isEmpty: Bool = data.count == 0
+
+    // Byte `index`; fails outside the bytes.
+    pub fun get(index: Int): u8 = data[index]
+
+    // Bytes `from..<until`; fails unless `0 <= from <= until <= count`.
+    pub fun slice(from: Int, until: Int): Bytes {
+        if from < 0 or from > until or until > data.count {
+            fail("slice $from..<$until of $count bytes")
+        }
+        if from == 0 and until == data.count {
+            return self
+        }
         var out = List<u8>()
-        out.reserve(text.byteCount - at)
-        while at < text.byteCount {
-            out.add(u8(text.__byte(at)))
+        out.reserve(until - from)
+        var i = from
+        while i < until {
+            out.add(data[i])
+            i += 1
+        }
+        return Bytes(out)
+    }
+
+    // The first `n` bytes, or all of them if there are fewer.
+    pub fun take(n: Int): Bytes = slice(0, if n < data.count { if n < 0 { 0 } else { n } } else { data.count })
+
+    // All but the first `n` bytes.
+    pub fun drop(n: Int): Bytes = slice(if n < data.count { if n < 0 { 0 } else { n } } else { data.count }, data.count)
+
+    // These bytes, then `other`'s: `a + b`.
+    pub fun add(other: Bytes): Bytes {
+        if data.count == 0 {
+            return other
+        }
+        var out = data
+        out.addAll(other.data)
+        return Bytes(out)
+    }
+
+    // Where `byte` first is at or after `from`, or null.
+    pub fun indexOf(byte: u8, from: Int = 0): Int? {
+        var i = if from < 0 { 0 } else { from }
+        while i < data.count {
+            if data[i] == byte {
+                return i
+            }
+            i += 1
+        }
+        return null
+    }
+
+    // Whether the bytes begin with `prefix`.
+    pub fun startsWith(prefix: Bytes): Bool {
+        if prefix.count > data.count {
+            return false
+        }
+        var i = 0
+        while i < prefix.count {
+            if data[i] != prefix.data[i] {
+                return false
+            }
+            i += 1
+        }
+        return true
+    }
+
+    pub fun toList(): List<u8> = data
+
+    pub fun iterator(): ByteIterator = ByteIterator(data)
+
+    // The text the bytes encode in UTF-8, or null if they are not UTF-8.
+    pub fun decodeUtf8(): String? = data.decodeUtf8()
+
+    // Two lower-case hexadecimal digits a byte.
+    pub fun hex(): String {
+        let digits = "0123456789abcdef"
+        var out = List<u8>()
+        out.reserve(data.count * 2)
+        for b in data {
+            let v = Int(b)
+            out.add(u8(digits.__byte(v >> 4)))
+            out.add(u8(digits.__byte(v & 15)))
+        }
+        return __string(out)
+    }
+
+    // `Bytes(0a1b2c)`, the first 32 bytes of longer ones.
+    pub fun show(): String {
+        if data.count <= 32 {
+            return "Bytes(${hex()})"
+        }
+        return "Bytes(${slice(0, 32).hex()}…, ${data.count} bytes)"
+    }
+
+    // The unsigned integer of `size` bytes at `at`, little-endian unless
+    // `bigEndian`; fails past the end.
+    fun unsigned(at: Int, size: Int, bigEndian: Bool): Int {
+        if at < 0 or at + size > data.count {
+            fail("$size bytes at $at of $count bytes")
+        }
+        var v = 0
+        var k = 0
+        while k < size {
+            let b = Int(data[if bigEndian { at + k } else { at + size - 1 - k }])
+            v = v << 8 | b
+            k += 1
+        }
+        return v
+    }
+
+    pub fun readU8(at: Int): Int = unsigned(at, 1, false)
+
+    pub fun readI8(at: Int): Int = __signed(unsigned(at, 1, false), 8)
+
+    pub fun readU16(at: Int, bigEndian: Bool = false): Int = unsigned(at, 2, bigEndian)
+
+    pub fun readI16(at: Int, bigEndian: Bool = false): Int = __signed(unsigned(at, 2, bigEndian), 16)
+
+    pub fun readU32(at: Int, bigEndian: Bool = false): Int = unsigned(at, 4, bigEndian)
+
+    pub fun readI32(at: Int, bigEndian: Bool = false): Int = __signed(unsigned(at, 4, bigEndian), 32)
+
+    // The 64-bit two's-complement integer at `at`.
+    pub fun readI64(at: Int, bigEndian: Bool = false): Int = unsigned(at, 8, bigEndian)
+}
+
+fun __hexDigit(c: Int): Int =
+    if c >= 0x30 and c <= 0x39 { c - 0x30 } else if c >= 0x61 and c <= 0x66 { c - 0x57 } else if c >= 0x41 and c <= 0x46 { c - 0x37 } else { -1 }
+
+// `v`, the low `bits` bits of a two's-complement number, as a signed number.
+fun __signed(v: Int, bits: Int): Int = if v >= 1 << (bits - 1) { v - (1 << bits) } else { v }
+
+// The bytes of a `Bytes`, in order.
+pub class ByteIterator(data: List<u8>) {
+    var at: Int = 0
+
+    pub fun iterator(): ByteIterator = self
+
+    pub fun next(): u8? {
+        if at >= data.count {
+            return null
+        }
+        let b = data[at]
+        at += 1
+        return b
+    }
+
+    // The bytes not taken yet.
+    pub fun toList(): List<u8> {
+        if at == 0 {
+            at = data.count
+            return data
+        }
+        var out = List<u8>()
+        while at < data.count {
+            out.add(data[at])
             at += 1
         }
         return out
     }
+}
+
+// Bytes built piece by piece (chapter 28.3): appends are amortized O(1),
+// integers are written little-endian unless `bigEndian`, and `toBytes()`
+// shares the bytes until either side changes.
+pub class ByteBuffer(capacity: Int = 0) {
+    var data: List<u8> = List()
+
+    pub get count: Int = data.count
+
+    // Byte `index`; fails outside the buffer.
+    pub fun get(index: Int): u8 = data[index]
+
+    // Replace byte `index`; fails outside the buffer.
+    pub fun set(index: Int, byte: u8) {
+        data.set(index, byte)
+    }
+
+    fun ready(extra: Int) {
+        if data.count == 0 and capacity > 0 {
+            data.reserve(capacity)
+        }
+        data.reserve(extra)
+    }
+
+    pub fun add(byte: u8): ByteBuffer {
+        ready(1)
+        data.add(byte)
+        return self
+    }
+
+    pub fun addBytes(bytes: Bytes): ByteBuffer {
+        ready(bytes.count)
+        data.addAll(bytes.data)
+        return self
+    }
+
+    pub fun addList(bytes: List<u8>): ByteBuffer {
+        ready(bytes.count)
+        data.addAll(bytes)
+        return self
+    }
+
+    // The UTF-8 bytes of `text`.
+    pub fun addText(text: String): ByteBuffer {
+        ready(text.byteCount)
+        data.__appendString(text)
+        return self
+    }
+
+    fun addInt(v: Int, size: Int, bigEndian: Bool): ByteBuffer {
+        ready(size)
+        var k = 0
+        while k < size {
+            let shift = if bigEndian { 8 * (size - 1 - k) } else { 8 * k }
+            data.add(u8((v >> shift) & 0xFF))
+            k += 1
+        }
+        return self
+    }
+
+    pub fun addU16(v: Int, bigEndian: Bool = false): ByteBuffer = addInt(v, 2, bigEndian)
+
+    pub fun addU32(v: Int, bigEndian: Bool = false): ByteBuffer = addInt(v, 4, bigEndian)
+
+    pub fun addI64(v: Int, bigEndian: Bool = false): ByteBuffer = addInt(v, 8, bigEndian)
+
+    // Write the low `size` bytes of `v` over the bytes at `at`.
+    fun writeInt(at: Int, v: Int, size: Int, bigEndian: Bool) {
+        if at < 0 or at + size > data.count {
+            fail("$size bytes at $at of ${data.count} bytes")
+        }
+        var k = 0
+        while k < size {
+            let shift = if bigEndian { 8 * (size - 1 - k) } else { 8 * k }
+            data.set(at + k, u8((v >> shift) & 0xFF))
+            k += 1
+        }
+    }
+
+    pub fun writeU16(at: Int, v: Int, bigEndian: Bool = false) {
+        writeInt(at, v, 2, bigEndian)
+    }
+
+    pub fun writeU32(at: Int, v: Int, bigEndian: Bool = false) {
+        writeInt(at, v, 4, bigEndian)
+    }
+
+    pub fun writeI64(at: Int, v: Int, bigEndian: Bool = false) {
+        writeInt(at, v, 8, bigEndian)
+    }
+
+    pub fun clear() {
+        data.clear()
+    }
+
+    // The bytes so far.
+    pub fun toBytes(): Bytes = Bytes(data)
 }
 
 // Text made piece by piece in a loop (2.3): appends are amortized O(1),
@@ -2983,7 +3251,11 @@ extend String {
 
     pub fun chars(): Chars = Chars(self)
 
-    pub fun bytes(): Bytes = Bytes(self)
+    pub fun bytes(): Bytes {
+        var out = List<u8>()
+        out.__appendString(self)
+        return Bytes(out)
+    }
 
     // The grapheme clusters: what a reader sees as one character each.
     pub fun graphemes(): List<String> {
