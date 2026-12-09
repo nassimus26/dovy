@@ -43,49 +43,49 @@
    "results": [
     {
      "language": "Dovy",
-     "seconds": 0.33563137900091533,
+     "seconds": 0.33567490999848815,
      "mib": 1.7421875,
      "note": ""
     },
     {
      "language": "C",
-     "seconds": 0.27795028099899355,
+     "seconds": 0.2809051799995359,
      "mib": 2.046875,
      "note": ""
     },
     {
      "language": "Rust",
-     "seconds": 0.2737664960004622,
+     "seconds": 0.2672451849975914,
      "mib": 2.10546875,
      "note": ""
     },
     {
      "language": "Go",
-     "seconds": 0.47508405199914705,
+     "seconds": 0.49148085300112143,
      "mib": 1.796875,
      "note": ""
     },
     {
      "language": "Java",
-     "seconds": 0.41917159799959336,
+     "seconds": 0.4098697830013407,
      "mib": 42.51953125,
      "note": ""
     },
     {
      "language": "JavaScript",
-     "seconds": 0.46321332300067297,
+     "seconds": 0.4608135599992238,
      "mib": 53.80078125,
      "note": ""
     },
     {
      "language": "PHP",
-     "seconds": 11.437567103001129,
+     "seconds": 12.115345024001726,
      "mib": 29.74609375,
      "note": ""
     },
     {
      "language": "Python",
-     "seconds": 23.793010815999878,
+     "seconds": 22.76542696600154,
      "mib": 9.73046875,
      "note": ""
     }
@@ -97,49 +97,49 @@
    "results": [
     {
      "language": "Dovy",
-     "seconds": 0.5831516510006622,
+     "seconds": 0.6332920450004167,
      "mib": 1.74609375,
      "note": ""
     },
     {
      "language": "C",
-     "seconds": 0.5156907900000078,
+     "seconds": 0.5224836979978136,
      "mib": 2.11328125,
      "note": ""
     },
     {
      "language": "Rust",
-     "seconds": 0.5198141479995684,
+     "seconds": 0.554438699997263,
      "mib": 2.19140625,
      "note": ""
     },
     {
      "language": "Go",
-     "seconds": 0.5176244790000055,
+     "seconds": 0.534547836999991,
      "mib": 1.859375,
      "note": ""
     },
     {
      "language": "Java",
-     "seconds": 0.5920587959990371,
+     "seconds": 0.6059680590005883,
      "mib": 42.04296875,
      "note": ""
     },
     {
      "language": "JavaScript",
-     "seconds": 0.9429010320000089,
+     "seconds": 1.3384869210021861,
      "mib": 53.859375,
      "note": ""
     },
     {
      "language": "PHP",
-     "seconds": 18.708088162000422,
+     "seconds": 20.124409836000268,
      "mib": 30.03125,
      "note": ""
     },
     {
      "language": "Python",
-     "seconds": 46.73122629699901,
+     "seconds": 46.43426267799805,
      "mib": 10.10546875,
      "note": ""
     }
@@ -151,49 +151,49 @@
    "results": [
     {
      "language": "Dovy",
-     "seconds": 1.5381441700010328,
+     "seconds": 1.6256174170011946,
      "mib": 33.7265625,
      "note": ""
     },
     {
      "language": "C",
-     "seconds": 1.4388051129990345,
+     "seconds": 1.4039034939996782,
      "mib": 34.1171875,
      "note": ""
     },
     {
      "language": "Rust",
-     "seconds": 1.8296308160006447,
+     "seconds": 1.853598466997937,
      "mib": 34.20703125,
      "note": ""
     },
     {
      "language": "Go",
-     "seconds": 1.7817588400012028,
+     "seconds": 1.9245232230023248,
      "mib": 36.265625,
      "note": ""
     },
     {
      "language": "Java",
-     "seconds": 0.6869641230005072,
+     "seconds": 0.6855804660008289,
      "mib": 421.09765625,
      "note": ""
     },
     {
      "language": "JavaScript",
-     "seconds": 1.497394453999732,
+     "seconds": 1.598411995000788,
      "mib": 178.23828125,
      "note": ""
     },
     {
      "language": "PHP",
-     "seconds": 12.523478291999709,
+     "seconds": 12.042849292000028,
      "mib": 122.296875,
      "note": ""
     },
     {
      "language": "Python",
-     "seconds": 24.84975244599991,
+     "seconds": 25.06203822200041,
      "mib": 58.0234375,
      "note": ""
     }
@@ -205,49 +205,49 @@
    "results": [
     {
      "language": "Dovy",
-     "seconds": 0.32814065999991726,
+     "seconds": 0.3242378409995581,
      "mib": 32.24609375,
      "note": ""
     },
     {
      "language": "C",
-     "seconds": 0.3226671080010419,
+     "seconds": 0.31553340899699833,
      "mib": 32.546875,
      "note": ""
     },
     {
      "language": "Rust",
-     "seconds": 0.32126398400032485,
+     "seconds": 0.32003830499888863,
      "mib": 32.5390625,
      "note": ""
     },
     {
      "language": "Go",
-     "seconds": 0.3106359079993126,
+     "seconds": 0.32364069200048107,
      "mib": 33.08203125,
      "note": ""
     },
     {
      "language": "Java",
-     "seconds": 0.5747440039995126,
+     "seconds": 0.5762816999995266,
      "mib": 73.42578125,
      "note": ""
     },
     {
      "language": "JavaScript",
-     "seconds": 0.6567894469990279,
+     "seconds": 0.6578237999965495,
      "mib": 82.28125,
      "note": ""
     },
     {
      "language": "PHP",
-     "seconds": 6.229836075001003,
+     "seconds": 6.397548421002284,
      "mib": 93.68359375,
      "note": ""
     },
     {
      "language": "Python",
-     "seconds": 15.760878570999921,
+     "seconds": 17.994082305998745,
      "mib": 163.34765625,
      "note": ""
     }
@@ -259,49 +259,49 @@
    "results": [
     {
      "language": "Dovy",
-     "seconds": 0.13039579999895068,
+     "seconds": 0.1434227270001429,
      "mib": 16.99609375,
      "note": ""
     },
     {
      "language": "C",
-     "seconds": 0.13520261200028472,
+     "seconds": 0.12890862499989453,
      "mib": 17.30078125,
      "note": ""
     },
     {
      "language": "Rust",
-     "seconds": 0.30338496399963333,
+     "seconds": 0.3095198490009352,
      "mib": 17.2421875,
      "note": ""
     },
     {
      "language": "Go",
-     "seconds": 0.3106824480000796,
+     "seconds": 0.3066035979973094,
      "mib": 17.83203125,
      "note": ""
     },
     {
      "language": "Java",
-     "seconds": 0.5601087239992921,
+     "seconds": 0.5539288809995924,
      "mib": 57.1875,
      "note": ""
     },
     {
      "language": "JavaScript",
-     "seconds": 5.034759320999001,
+     "seconds": 4.905880307000189,
      "mib": 70.0859375,
      "note": ""
     },
     {
      "language": "PHP",
-     "seconds": 5.940275535000183,
+     "seconds": 6.391395359001763,
      "mib": 93.71484375,
      "note": ""
     },
     {
      "language": "Python",
-     "seconds": 43.31235762899996,
+     "seconds": 49.21125265400042,
      "mib": 101.73828125,
      "note": ""
     }
@@ -313,13 +313,13 @@
    "results": [
     {
      "language": "Dovy",
-     "seconds": 0.11235263100024895,
+     "seconds": 0.11532834600075148,
      "mib": 9.37109375,
      "note": ""
     },
     {
      "language": "C",
-     "seconds": 0.1433408180000697,
+     "seconds": 0.14302968499760027,
      "mib": 9.64453125,
      "note": ""
     }
@@ -331,49 +331,49 @@
    "results": [
     {
      "language": "Dovy",
-     "seconds": 0.17099457899894333,
+     "seconds": 0.15225944000121672,
      "mib": 37.76953125,
      "note": ""
     },
     {
      "language": "C",
-     "seconds": 0.1513716370009206,
+     "seconds": 0.1594284049970156,
      "mib": 53.69140625,
      "note": ""
     },
     {
      "language": "Rust",
-     "seconds": 0.15369797599851154,
+     "seconds": 0.1601773679976759,
      "mib": 27.58203125,
      "note": ""
     },
     {
      "language": "Go",
-     "seconds": 0.22655527999995684,
+     "seconds": 0.2377676739997696,
      "mib": 25.83203125,
      "note": ""
     },
     {
      "language": "Java",
-     "seconds": 0.37797497900101007,
+     "seconds": 0.43044574099985766,
      "mib": 125.90625,
      "note": ""
     },
     {
      "language": "JavaScript",
-     "seconds": 0.39248502500049653,
+     "seconds": 0.43153185499977553,
      "mib": 107.9765625,
      "note": ""
     },
     {
      "language": "PHP",
-     "seconds": 0.2491966899997351,
+     "seconds": 0.25162872899818467,
      "mib": 68.375,
      "note": ""
     },
     {
      "language": "Python",
-     "seconds": 1.1919712059989251,
+     "seconds": 1.232150833002379,
      "mib": 90.97265625,
      "note": ""
     }
@@ -385,49 +385,49 @@
    "results": [
     {
      "language": "Dovy",
-     "seconds": 0.46931899700030044,
+     "seconds": 0.13961608899990097,
      "mib": 55.1171875,
      "note": ""
     },
     {
      "language": "C",
-     "seconds": 0.4056296380003914,
+     "seconds": 0.43732693300262326,
      "mib": 39.80078125,
      "note": ""
     },
     {
      "language": "Rust",
-     "seconds": 0.09813620099885156,
+     "seconds": 0.10614578000240726,
      "mib": 55.3359375,
      "note": ""
     },
     {
      "language": "Go",
-     "seconds": 0.6467411840003479,
+     "seconds": 0.6362970260015572,
      "mib": 78.50390625,
      "note": ""
     },
     {
      "language": "Java",
-     "seconds": 0.7976691200001369,
+     "seconds": 0.7814744450006401,
      "mib": 133.0625,
      "note": ""
     },
     {
      "language": "JavaScript",
-     "seconds": 1.0354144940010883,
+     "seconds": 1.080853481998929,
      "mib": 247.2578125,
      "note": ""
     },
     {
      "language": "PHP",
-     "seconds": 2.6084454890005873,
+     "seconds": 2.3273237430003064,
      "mib": 218.5703125,
      "note": ""
     },
     {
      "language": "Python",
-     "seconds": 1.8942553060005594,
+     "seconds": 1.7556155689999287,
      "mib": 187.75,
      "note": ""
     }
@@ -439,49 +439,49 @@
    "results": [
     {
      "language": "Dovy",
-     "seconds": 0.16011196799991012,
+     "seconds": 0.15059477699833224,
      "mib": 55.24609375,
      "note": ""
     },
     {
      "language": "C",
-     "seconds": 0.1343260920002649,
+     "seconds": 0.13623322700004792,
      "mib": 40.17578125,
      "note": ""
     },
     {
      "language": "Rust",
-     "seconds": 0.14647067300029448,
+     "seconds": 0.14778605999890715,
      "mib": 47.79296875,
      "note": ""
     },
     {
      "language": "Go",
-     "seconds": 0.2852255870002409,
+     "seconds": 0.2558161069973721,
      "mib": 47.4765625,
      "note": ""
     },
     {
      "language": "Java",
-     "seconds": 0.27582948700001,
+     "seconds": 0.28909171700070146,
      "mib": 78.8671875,
      "note": ""
     },
     {
      "language": "JavaScript",
-     "seconds": 0.5370569020014955,
+     "seconds": 0.5193870830007654,
      "mib": 203.18359375,
      "note": ""
     },
     {
      "language": "PHP",
-     "seconds": 1.0416287409989309,
+     "seconds": 1.005514715998288,
      "mib": 117.51171875,
      "note": ""
     },
     {
      "language": "Python",
-     "seconds": 1.2433543890001602,
+     "seconds": 1.2377592760021798,
      "mib": 104.234375,
      "note": ""
     }
@@ -493,49 +493,49 @@
    "results": [
     {
      "language": "Dovy",
-     "seconds": 0.046618454000054044,
+     "seconds": 0.045450121997419046,
      "mib": 9.3515625,
      "note": ""
     },
     {
      "language": "C",
-     "seconds": 0.03790677200049686,
+     "seconds": 0.03742730399972061,
      "mib": 9.64453125,
      "note": ""
     },
     {
      "language": "Rust",
-     "seconds": 0.03875442200114776,
+     "seconds": 0.03944877100002486,
      "mib": 9.58984375,
      "note": ""
     },
     {
      "language": "Go",
-     "seconds": 0.13305114100148785,
+     "seconds": 0.14903129800222814,
      "mib": 68.8359375,
      "note": ""
     },
     {
      "language": "Java",
-     "seconds": 0.2862438159991143,
+     "seconds": 0.271110072000738,
      "mib": 184.45703125,
      "note": ""
     },
     {
      "language": "JavaScript",
-     "seconds": 0.6551204009992944,
+     "seconds": 0.6442725029992289,
      "mib": 224.08203125,
      "note": ""
     },
     {
      "language": "PHP",
-     "seconds": 1.1789447130013286,
+     "seconds": 1.090277095001511,
      "mib": 115.9296875,
      "note": ""
     },
     {
      "language": "Python",
-     "seconds": 1.353842402000737,
+     "seconds": 1.3723732979997294,
      "mib": 48.02734375,
      "note": ""
     }
@@ -547,49 +547,49 @@
    "results": [
     {
      "language": "Dovy",
-     "seconds": 0.06305911899835337,
+     "seconds": 0.05834375300037209,
      "mib": 1.87890625,
      "note": ""
     },
     {
      "language": "C",
-     "seconds": 0.32478399599858676,
+     "seconds": 0.31440424600077677,
      "mib": 2.22265625,
      "note": ""
     },
     {
      "language": "Rust",
-     "seconds": 0.2588775000003807,
+     "seconds": 0.22579668199978187,
      "mib": 2.40234375,
      "note": ""
     },
     {
      "language": "Go",
-     "seconds": 0.05981085900020844,
+     "seconds": 0.06036907799716573,
      "mib": 1.95703125,
      "note": ""
     },
     {
      "language": "Java",
-     "seconds": 0.3435485840000183,
+     "seconds": 0.3269160549971275,
      "mib": 64.765625,
      "note": ""
     },
     {
      "language": "JavaScript",
-     "seconds": 0.39264964399990276,
+     "seconds": 0.4644498919988109,
      "mib": 56.29296875,
      "note": ""
     },
     {
      "language": "PHP",
-     "seconds": 0.16369710199978726,
+     "seconds": 0.1629149629989115,
      "mib": 29.69140625,
      "note": ""
     },
     {
      "language": "Python",
-     "seconds": 2.19575882800018,
+     "seconds": 2.0407715999972424,
      "mib": 10.7109375,
      "note": ""
     }
@@ -601,13 +601,13 @@
    "results": [
     {
      "language": "Dovy",
-     "seconds": 0.14237826300086454,
+     "seconds": 0.13870888499877765,
      "mib": 16.99609375,
      "note": ""
     },
     {
      "language": "C",
-     "seconds": 0.13786987800085626,
+     "seconds": 0.14162979499815265,
      "mib": 17.2890625,
      "note": ""
     }
@@ -619,13 +619,13 @@
    "results": [
     {
      "language": "Dovy",
-     "seconds": 0.36440236100133916,
+     "seconds": 0.3436531469997135,
      "mib": 16.9765625,
      "note": ""
     },
     {
      "language": "C",
-     "seconds": 0.30059256499953335,
+     "seconds": 0.29205267499855836,
      "mib": 17.28515625,
      "note": ""
     }
