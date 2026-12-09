@@ -5,10 +5,12 @@
 // once, and `cron` on a cron expression in a time zone. `run` gives each
 // job its own fiber and returns when every job is done or `stop` is
 // called. A run that would overlap the previous one of the same job is
-// skipped, and counted; a job that fails is counted and runs again at its
-// next time, as under a supervisor that always restarts.
+// skipped, counted and logged; a job that fails is counted, logged and
+// runs again at its next time, as under a supervisor that always restarts.
+// Both are logged under the logger `schedule`.
 
 import time.{Instant, TimeZone}
+import log.{Logger, field}
 
 // How a job is timed.
 enum Timing { Rate, Once, OnCron }
@@ -174,10 +176,14 @@ fun runJob(index: Int, job: Job, control: ScheduleControl, started: Int) {
             return
         }
         let failure = catchFailure { job.action() }
-        control.ran(index, match failure {
+        let message = match failure {
             Ok(_) -> null
             Err(f) -> f.message
-        })
+        }
+        if message != null {
+            Logger("schedule").error("job failed", [field("job", job.name), field("error", message)])
+        }
+        control.ran(index, message)
         done += 1
         if job.timing == Timing.Rate {
             next += job.interval.nanos
@@ -187,6 +193,7 @@ fun runJob(index: Int, job: Job, control: ScheduleControl, started: Int) {
                 // overlapped are skipped.
                 let missed = (now - next) / job.interval.nanos + 1
                 control.skip(index, missed)
+                Logger("schedule").warn("job overran its interval", [field("job", job.name), field("skipped", missed)])
                 next += missed * job.interval.nanos
             }
         }

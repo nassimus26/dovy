@@ -44,11 +44,11 @@ pub value Cron(
         if fields.count != 5 {
             return Err(CronError(expression, "it needs five fields, minute hour day month weekday, not ${fields.count}"))
         }
-        let minutes = field(expression, fields[0], 0, 59, "minute", false)?
-        let hours = field(expression, fields[1], 0, 23, "hour", false)?
-        let days = field(expression, fields[2], 1, 31, "day", false)?
-        let months = field(expression, fields[3], 1, 12, "month", false)?
-        var weekdays = field(expression, fields[4], 0, 7, "weekday", true)?
+        let minutes = cronField(expression, fields[0], 0, 59, "minute", false)?
+        let hours = cronField(expression, fields[1], 0, 23, "hour", false)?
+        let days = cronField(expression, fields[2], 1, 31, "day", false)?
+        let months = cronField(expression, fields[3], 1, 12, "month", false)?
+        var weekdays = cronField(expression, fields[4], 0, 7, "weekday", true)?
         // Sunday is both 0 and 7.
         if weekdays & (u64(1) << u64(7)) != u64(0) {
             weekdays = weekdays | u64(1)
@@ -162,7 +162,7 @@ pub value Cron(
 }
 
 // The values of one field as bits, from `low` to `high`.
-fun field(expression: String, text: String, low: Int, high: Int, what: String, weekday: Bool): Result<u64, CronError> {
+fun cronField(expression: String, text: String, low: Int, high: Int, what: String, weekday: Bool): Result<u64, CronError> {
     var bits = u64(0)
     for part in text.split(",") {
         var step = 1

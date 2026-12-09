@@ -5,11 +5,13 @@
 // steps, lists, names and the Vixie rule for days, their next times across
 // a change of offset, and jobs on fibers run at a fixed rate, once after a
 // delay and on a cron expression, with failures counted, overlapping runs
-// skipped and a stop from inside a job.
+// skipped, failures logged, and a stop from inside a job.
 
 import schedule.{Cron, Scheduler}
 import time.{DateTime, TimeZone, Instant}
-import sync.{Counter}
+import sync.{Counter, CopyOnWriteList}
+import log
+import log.{Level}
 
 fun nextOf(expression: String, from: String): String {
     let cron = match Cron.parse(expression) {
@@ -54,7 +56,13 @@ fun main() {
     let second = spring.nextInstant(first, paris) ?? fail("none")
     print("${first.inZone(paris).iso()} ${second.inZone(paris).iso()}")
 
-    // Jobs on fibers.
+    // Jobs on fibers, their failures logged under `schedule`.
+    let logged = CopyOnWriteList<String>()
+    log.setSink { r ->
+        if r.level == Level.Error {
+            logged.add(log.formatRecord(r, withTime = false))
+        }
+    }
     let ticks = Counter()
     let once = Counter()
     let failing = Counter()
@@ -80,6 +88,7 @@ fun main() {
         print("${r.name}: ${r.runs} runs, ${r.failures} failures, last error: ${r.lastError}$overlapped")
     }
     print("${ticks.sum()} ${once.sum()} ${failing.sum()}")
+    print(logged.snapshot())
 
     // Stopping from a job.
     var t = Scheduler()

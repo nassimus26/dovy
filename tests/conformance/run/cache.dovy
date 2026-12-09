@@ -3,7 +3,8 @@
 
 // The `cache` package (chapter 24.7): least recently used eviction past
 // a size, expiry after a time to live, loads kept only when they succeed,
-// statistics, one cache shared by eight fibers, and `memoize`.
+// statistics, one cache shared by eight fibers that load each key once,
+// and `memoize`.
 
 import cache
 import cache.{Cache}
@@ -81,7 +82,7 @@ fun main() {
     for t in tasks {
         sums.add(await t)
     }
-    print("$sums ${shared.count} ${computed.sum() >= 50}")
+    print("$sums ${shared.count} ${computed.sum()}")
 
     let slowSquare = cache.memoize(size = 10) { n: Int -> n * n }
     print("${slowSquare(7)} ${slowSquare(7)}")
