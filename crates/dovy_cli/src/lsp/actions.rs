@@ -256,7 +256,9 @@ fn inline_size(a: &Analysis, ty: Ty, depth: usize) -> usize {
                 fs.iter()
                     .map(|f| {
                         let t = match f.ty {
-                            Ty::Param(p) => def.generics.iter().position(|g| *g == p).and_then(|k| args.get(k).copied()),
+                            Ty::Param(p) => {
+                                def.generics.iter().position(|g| *g == p).and_then(|k| args.get(k).copied())
+                            }
                             t => Some(t),
                         };
                         t.map_or(8, |t| inline_size(a, t, depth + 1))
@@ -1025,10 +1027,7 @@ fn inline_function(a: &Analysis, file: usize, range: TextRange) -> Option<Action
     }
     for (k, p) in params.iter().enumerate() {
         if values[k].is_none() {
-            let default = p
-                .children_with_tokens()
-                .skip_while(|e| e.kind() != EQ)
-                .find_map(|e| e.into_node())?;
+            let default = p.children_with_tokens().skip_while(|e| e.kind() != EQ).find_map(|e| e.into_node())?;
             values[k] = Some((default.text().to_string(), is_operand(&default)));
         }
     }
@@ -1147,7 +1146,8 @@ fn change_signature(a: &Analysis, file: usize, range: TextRange) -> Vec<Action> 
         let mut edits: Vec<Edit> = vec![(file, without_item(&params, i), String::new())];
         for (cf, args) in &calls {
             let n = positional(args);
-            let at = if i < n { Some(i) } else { args.iter().position(|x| arg_name(x).as_deref() == Some(pname.as_str())) };
+            let at =
+                if i < n { Some(i) } else { args.iter().position(|x| arg_name(x).as_deref() == Some(pname.as_str())) };
             if let Some(k) = at {
                 edits.push((*cf, without_item(args, k), String::new()));
             }

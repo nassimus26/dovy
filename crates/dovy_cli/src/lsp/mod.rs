@@ -653,7 +653,9 @@ impl Server {
                 analysis::short(&a.hir.adt(adt).name),
                 code.iter().map(|c| c.trim_end()).collect::<Vec<_>>().join("\n\n")
             );
-            return Ok(json!({ "contents": { "kind": "markdown", "value": value }, "range": self.range_json(a, fi, range) }));
+            return Ok(
+                json!({ "contents": { "kind": "markdown", "value": value }, "range": self.range_json(a, fi, range) }),
+            );
         }
         let (code, range, docs) = match a.occ_at(fi, offset) {
             Some(o) => {

@@ -2179,6 +2179,23 @@ pub annotation Url on Field
 // The prefix of a configuration type's environment variables (24.3).
 pub annotation Prefix(name: String) on Type
 
+// Dependency injection (24.4): a type `wire<T>()` builds, under its own
+// type and the traits it implements, with its header parameters as its
+// dependencies.
+pub annotation Component(scope: Scope = Scope.Shared) on Type
+
+// One instance for every `wire` (`Shared`), or one for each dependent.
+pub enum Scope {
+    Shared
+    Each
+}
+
+// A function whose result `wire` uses for its type.
+pub annotation Provides on Function
+
+// The component given for a trait several implement.
+pub annotation Primary on Type
+
 // Guide inlining; mark as rarely called.
 pub annotation Inline on Function
 pub annotation NoInline on Function

@@ -1,0 +1,6 @@
+pool to postgres://main
+pool to replica
+order 7 from postgres://main / mail to ada from shop@example.org / replica / 3
+a counter
+a counter
+mail to bob from shop@example.org

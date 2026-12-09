@@ -118,7 +118,9 @@ impl BodyCk<'_> {
     fn reflection_sees(&self, site: Site, adt: AdtId, name: &str) -> bool {
         // A type that derives a format asked for every field to be read
         // (chapter 13.5).
-        if site.adt == Some(adt) || self.cx.hir.derive_formats.iter().any(|(a, _)| *a == adt) || (site.test && self.cx.pkgs.same_project(self.file, self.cx.adt_pkg[adt.0 as usize]))
+        if site.adt == Some(adt)
+            || self.cx.hir.derive_formats.iter().any(|(a, _)| *a == adt)
+            || (site.test && self.cx.pkgs.same_project(self.file, self.cx.adt_pkg[adt.0 as usize]))
         {
             return true;
         }
@@ -162,7 +164,11 @@ impl BodyCk<'_> {
             .and_then(|ta| ta.children().find(|n| n.kind() == PATH_TYPE))
             .map(|n| n.text().to_string());
         let Some(name) = name else {
-            self.error_help(range, "`annotation` needs the annotation", "write it as a type argument: `field.annotation<Name>()`");
+            self.error_help(
+                range,
+                "`annotation` needs the annotation",
+                "write it as a type argument: `field.annotation<Name>()`",
+            );
             return Some((owner, crate::AnnId(u32::MAX), range));
         };
         match self.cx.lookup(self.file, &name) {
@@ -196,10 +202,15 @@ impl BodyCk<'_> {
         // A nullable parameter stays as it is: `T?`, not `T??`.
         let already = matches!(ty, Ty::Nullable(_));
         let nullable = if already { ty } else { self.cx.hir.nullable(ty) };
-        let found = self.cx.hir.annotations.iter().find(|u| u.owner == owner && u.ann == ann).map(|u| u.args.get(k).copied());
+        let found =
+            self.cx.hir.annotations.iter().find(|u| u.owner == owner && u.ann == ann).map(|u| u.args.get(k).copied());
         Some(match found {
             Some(Some(c)) => {
-                let v = self.alloc(ExprKind::Call { func: c, receiver: None, args: vec![], defaults: vec![], targs: vec![] }, ty, range);
+                let v = self.alloc(
+                    ExprKind::Call { func: c, receiver: None, args: vec![], defaults: vec![], targs: vec![] },
+                    ty,
+                    range,
+                );
                 if already { v } else { self.alloc(ExprKind::Lift(v), nullable, range) }
             }
             _ => self.alloc(ExprKind::Lit(Lit::Null), nullable, range),
@@ -501,7 +512,11 @@ impl BodyCk<'_> {
         let def = self.cx.hir.adts[adt.0 as usize].clone();
         if def.kind == AdtKind::Enum || self.cx.hir.tuple_arity(t).is_some() {
             let shown = self.show(t);
-            self.error_help(range, format!("`{shown}` has no constructor to call"), "`construct` makes a value or a class");
+            self.error_help(
+                range,
+                format!("`{shown}` has no constructor to call"),
+                "`construct` makes a value or a class",
+            );
             return Some(self.error_expr(range));
         }
         if self.cx.read_only.contains(&adt) && self.reflect_site().adt != Some(adt) {

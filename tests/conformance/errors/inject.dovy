@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What `wire` refuses (chapter 24.4): a dependency nothing provides, a
+// trait two components implement with neither `@Primary`, a cycle, and
+// a call without the type to build.
+
+trait Mailer {
+    fun send(): String
+}
+
+class Pool(pub url: String)
+
+@Component
+class Repo(pool: Pool)
+
+@Component
+class Service(repo: Repo)
+
+@Component
+class Smtp() : Mailer {
+    pub fun send(): String = "smtp"
+}
+
+@Component
+class Console() : Mailer {
+    pub fun send(): String = "console"
+}
+
+@Component
+class Notifier(mailer: any Mailer)
+
+@Component
+class Chicken(egg: Egg)
+
+@Component
+class Egg(chicken: Chicken)
+
+fun main() {
+    let _ = wire<Service>()
+    let _ = wire<Notifier>()
+    let _ = wire<Chicken>()
+    let _ = wire()
+}
