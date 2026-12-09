@@ -199,7 +199,7 @@ class ReportJob(builder: Lazy<ReportBuilder>, exporters: List<any Exporter>)
 - **Choosing among several.** Where two components implement one trait, `@Primary` marks the one injected by default, and a parameter can name the other with `@Named("smtp")`; this complements one-field `value` types, which remain the recommended way for values such as pools.
 - **Seeing the graph.** `dovy inject graph` prints the graph of each profile, and the editor shows, on a parameter, which component it receives.
 
-Status: design; it arrives with dependency injection in Phase 2, step 5.
+Status: `@Component` (with `scope = Shared` or `Each`), `@Provides`, `@Primary` and `wire<T>()` are implemented: each `wire<T>()` becomes a generated function of plain constructor and provider calls in dependency order, returning `Result<T>` when a provider can fail; a component is bound under its type and every trait it implements, a parameter with a default that nothing provides keeps its default, `T?` is `null` when nothing provides `T`, and a missing binding, an ambiguous one and a cycle are compile errors with the chain of dependencies. The components and providers must be visible where `wire` is called. Not yet: `with = [...]`, profiles and conditions, the `Request` and `Fiber` scopes and `Provider<T>`, `@Init`, `@Destroy` and closing, `Lazy<T>`, `List<any T>` and `Map<String, any T>`, `@Named` and `@Order`, making a component a `shared class`, and `dovy inject graph`.
 
 ## 24.5 HTTP endpoints and clients
 

@@ -196,6 +196,8 @@ pub(crate) struct Cx {
     /// type can name (chapter 13.5): each with the type it stands for, and
     /// whether it is a field (named as `f.type`) or a type (named as `a`).
     pub meta_types: Vec<(String, Ty, bool)>,
+    /// The functions generated for `wire<T>()` (chapter 24.4).
+    pub wires: Vec<crate::inject::Wire>,
     /// Each `__test_K`, which only the runner names.
     pub test_items: HashMap<String, Item>,
     /// Declarations with annotations, read by `annotations::resolve`.
@@ -1293,6 +1295,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         in_test_body: false,
         in_generated_body: false,
         meta_types: Vec::new(),
+        wires: Vec::new(),
         test_items: HashMap::new(),
         pending_annotations: Vec::new(),
         adt_spans: HashMap::new(),
@@ -1659,6 +1662,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         cx.hir.type_kind = Some(*id);
     }
     crate::foreign::collect(&mut cx);
+    crate::inject::wire(&mut cx, files);
     crate::reflect::detect(&mut cx);
     cx
 }
@@ -2476,7 +2480,7 @@ fn extend_with_traits(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: AdtId) {
     cx.scope.clear();
 }
 
-fn fun_signature(
+pub(crate) fn fun_signature(
     cx: &mut Cx,
     file: usize,
     decl: &SyntaxNode,

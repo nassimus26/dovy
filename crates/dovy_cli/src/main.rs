@@ -809,10 +809,7 @@ fn run(exe: &Path, args: &[String]) -> Result<ExitCode, Failure> {
     if std::env::var_os("DOVY_PROFILE").is_none() {
         command.env("DOVY_PROFILE", "dev");
     }
-    let status = command
-        .args(args)
-        .status()
-        .map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
+    let status = command.args(args).status().map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
     Ok(match status.code() {
         Some(code) => ExitCode::from(code as u8),
         None => ExitCode::from(1),

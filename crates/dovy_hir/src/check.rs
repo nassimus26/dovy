@@ -4131,7 +4131,7 @@ impl<'a> BodyCk<'a> {
         }
         let in_fun = matches!(
             self.cx.sources[self.func.0 as usize],
-            Source::Fun { .. } | Source::Test { .. } | Source::Script { .. }
+            Source::Fun { .. } | Source::Test { .. } | Source::Script { .. } | Source::Generated { .. }
         );
         let ret = match self.ret {
             Some(r) if in_fun => r,
@@ -5588,6 +5588,30 @@ impl<'a> BodyCk<'a> {
             // `compileError("...")` in a branch that `comptime if` takes
             // (chapter 13.4): an error where the code is checked, which an
             // expansion reports at its call.
+            // `wire<T>()` (chapter 24.4): the function generated for it.
+            "wire" => {
+                let targs = self.explicit_targs.take();
+                let Some((tys, _)) = targs.filter(|(t, _)| t.len() == 1) else {
+                    self.error_help(range, "`wire` needs the type to build", "write it: `wire<Service>()`".to_string());
+                    return self.error_expr(range);
+                };
+                if !exprs.is_empty() {
+                    self.not_yet(range, "arguments to `wire` (`with = [...]`)");
+                    return self.error_expr(range);
+                }
+                let found = self.cx.wires.iter().find(|w| w.file == self.file && w.ty == tys[0]).map(|w| w.func);
+                match found {
+                    Some(Some(f)) => {
+                        let ret = self.cx.hir.funcs[f.0 as usize].ret;
+                        self.alloc(
+                            ExprKind::Call { func: f, receiver: None, args: vec![], defaults: vec![], targs: vec![] },
+                            ret,
+                            range,
+                        )
+                    }
+                    _ => self.error_expr(range),
+                }
+            }
             "compileError" => {
                 if !arity(self, 1, 1) {
                     return self.error_expr(range);

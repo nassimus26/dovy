@@ -26,6 +26,7 @@ pub mod half;
 pub mod incremental;
 mod inherit;
 mod init_cycles;
+mod inject;
 mod packages;
 mod reflect;
 pub mod testing;

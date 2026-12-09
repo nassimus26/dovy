@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Dependency injection (chapter 24.4): components bound under their traits,
+// providers, fallible wiring, shared and per-dependent scopes, and defaults
+// kept for parameters nothing provides.
+
+trait OrderRepo {
+    fun find(id: Int): String
+}
+
+trait Mailer {
+    fun send(to: String): String
+}
+
+value AppConfig(pub db: String, pub sender: String)
+
+class Pool(pub url: String) {
+    init {
+        print("pool to $url")
+    }
+}
+
+value ReadPool(pub pool: Pool)
+
+@Component
+class OrderService(repo: any OrderRepo, mailer: any Mailer, readPool: ReadPool, retries: Int = 3) {
+    pub fun handle(id: Int): String = "${repo.find(id)} / ${mailer.send("ada")} / ${readPool.pool.url} / $retries"
+}
+
+@Component
+class PgOrderRepo(pool: Pool) : OrderRepo {
+    pub fun find(id: Int): String = "order $id from ${pool.url}"
+}
+
+@Component
+class SmtpMailer(config: AppConfig) : Mailer {
+    pub fun send(to: String): String = "mail to $to from ${config.sender}"
+}
+
+@Component(scope = Each)
+class Counter() {
+    init {
+        print("a counter")
+    }
+}
+
+@Component
+class Report(a: Counter, b: Counter)
+
+value Failure(pub message: String) : Error
+
+@Provides
+fun pool(config: AppConfig): Result<Pool, Failure> {
+    if config.db == "" {
+        return Err(Failure("no database"))
+    }
+    return Ok(Pool(config.db))
+}
+
+@Provides
+fun readPool(): ReadPool = ReadPool(Pool("replica"))
+
+@Provides
+fun config(): AppConfig = AppConfig("postgres://main", "shop@example.org")
+
+fun main(): Result<Unit> {
+    let service = wire<OrderService>()?
+    print(service.handle(7))
+    let _ = wire<Report>()
+    let mailer = wire<SmtpMailer>()
+    print(mailer.send("bob"))
+    return Ok(())
+}

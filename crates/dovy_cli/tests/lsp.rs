@@ -760,13 +760,14 @@ fn deeper_lints_signatures_and_generated_code() {
     assert_eq!(removed[1].0, json!({ "start": at(DEEPER, ", 0))", 0, 0), "end": at(DEEPER, ", 0))", 0, 3) }));
 
     // What `@Data` produced, on hover and on request.
-    let hover = c.request("textDocument/hover", json!({ "textDocument": { "uri": doc }, "position": at(DEEPER, "Data", 0, 0) }));
+    let hover = c
+        .request("textDocument/hover", json!({ "textDocument": { "uri": doc }, "position": at(DEEPER, "Data", 0, 0) }));
     let text = hover["contents"]["value"].as_str().unwrap();
     assert!(text.starts_with("Generated for `User`"), "{text}");
     assert!(text.contains("fun show(): String"), "{text}");
     assert!(text.contains("fun hash(): Int"), "{text}");
-    let generated =
-        c.request("dovy/generatedCode", json!({ "textDocument": { "uri": doc }, "position": at(DEEPER, "User", 0, 0) }));
+    let generated = c
+        .request("dovy/generatedCode", json!({ "textDocument": { "uri": doc }, "position": at(DEEPER, "User", 0, 0) }));
     assert_eq!(generated["type"], "User");
     assert!(generated["code"].as_str().unwrap().contains("fun __eq(other: User): Bool"), "{generated}");
 

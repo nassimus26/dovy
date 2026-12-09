@@ -1,0 +1,281 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Dependency injection (chapter 24.4): each `wire<T>()` becomes a
+//! generated function that builds `T` and what it needs with plain
+//! constructor and provider calls, in dependency order. `@Component`
+//! types are bound under their own type and every trait they implement,
+//! `@Provides` functions under their result type (`Result<T>` makes the
+//! wiring fallible). A missing binding, an ambiguous one and a cycle are
+//! compile errors that show the chain of dependencies.
+
+use std::collections::HashMap;
+
+use dovy_syntax::{Parse, SyntaxKind::*, SyntaxNode, TextRange};
+
+use crate::collect::{Cx, Source};
+use crate::{AdtId, AdtKind, Annotated, FuncId, FuncKind, Ty};
+
+/// The bindings of the program.
+struct Graph {
+    /// `@Component` types: each with whether it is made for every
+    /// dependent (`scope = Each`) and whether it is `@Primary`.
+    components: Vec<(AdtId, bool, bool)>,
+    /// `@Provides` functions: each with the type it provides and whether
+    /// it returns a `Result`.
+    providers: Vec<(FuncId, Ty, bool)>,
+}
+
+/// The function generated for `wire<T>()` in a file.
+pub(crate) struct Wire {
+    pub file: usize,
+    pub ty: Ty,
+    /// None when the graph has an error, reported already.
+    pub func: Option<FuncId>,
+}
+
+pub(crate) fn wire(cx: &mut Cx, files: &[Parse]) {
+    let mut calls: Vec<(usize, SyntaxNode, TextRange)> = Vec::new();
+    for (file, parse) in files.iter().enumerate() {
+        for call in parse.syntax().descendants().filter(|n| n.kind() == CALL_EXPR) {
+            let Some(callee) = call.children().next() else { continue };
+            if callee.kind() != PATH_EXPR || callee.text() != "wire" {
+                continue;
+            }
+            let Some(targs) = crate::collect::type_args(&call) else { continue };
+            if targs.len() == 1 {
+                calls.push((file, targs[0].clone(), call.text_range()));
+            }
+        }
+    }
+    if calls.is_empty() {
+        return;
+    }
+    let graph = bindings(cx);
+    for (file, targ, range) in calls {
+        let ty = cx.resolve_type(file, &targ, None);
+        if ty == Ty::Error || cx.wires.iter().any(|w| w.file == file && w.ty == ty) {
+            continue;
+        }
+        let func = generate(cx, &graph, file, ty, range);
+        cx.wires.push(Wire { file, ty, func });
+    }
+}
+
+fn bindings(cx: &Cx) -> Graph {
+    let mut components = Vec::new();
+    for a in 0..cx.hir.adts.len() {
+        let id = AdtId(a as u32);
+        if let Some(u) = cx.hir.builtin_on(Annotated::Adt(id), "Component") {
+            let each = u.args.first().is_some_and(|f| matches!(&cx.sources[f.0 as usize], Source::Default { expr, .. } if expr.text().to_string().ends_with("Each")));
+            components.push((id, each, cx.hir.has_builtin(Annotated::Adt(id), "Primary")));
+        }
+    }
+    let mut providers = Vec::new();
+    for f in 0..cx.hir.funcs.len() {
+        let id = FuncId(f as u32);
+        if cx.hir.has_builtin(Annotated::Func(id), "Provides") {
+            let ret = cx.hir.funcs[f].ret;
+            match cx.hir.result_of(ret) {
+                Some((ok, _)) => providers.push((id, ok, true)),
+                None => providers.push((id, ret, false)),
+            }
+        }
+    }
+    Graph { components, providers }
+}
+
+struct Plan<'a> {
+    cx: &'a mut Cx,
+    graph: &'a Graph,
+    file: usize,
+    lines: Vec<String>,
+    made: HashMap<Ty, String>,
+    making: Vec<String>,
+    fallible: bool,
+}
+
+impl Plan<'_> {
+    fn show(&self, ty: Ty) -> String {
+        self.cx.hir.show(ty)
+    }
+
+    /// How the generated code names a declaration of package `pkg`.
+    fn qualify(&mut self, pkg: usize, name: &str) -> Result<String, String> {
+        if pkg == self.cx.pkgs.pkg_of(self.file) || pkg == self.cx.pkgs.prelude {
+            return Ok(name.to_string());
+        }
+        let alias = self.cx.pkgs.imports[self.file]
+            .iter()
+            .find(|i| i.kind == crate::packages::ImportKind::Package && i.pkg == pkg)
+            .map(|i| i.bind.clone());
+        match alias {
+            Some(a) => {
+                self.cx.pkgs.alias(self.file, &a);
+                Ok(format!("{a}.{name}"))
+            }
+            None => Err(format!("`{name}` is in a package this file does not import; import it to wire it here")),
+        }
+    }
+
+    fn chain(&self) -> String {
+        if self.making.is_empty() { String::new() } else { format!(", needed by {}", self.making.join(" → ")) }
+    }
+
+    /// The candidates for `want`: components of that type or implementing
+    /// that trait, and providers of it.
+    fn candidates(&self, want: Ty) -> (Vec<(AdtId, bool, bool)>, Vec<(FuncId, Ty, bool)>) {
+        let trait_ = self.cx.hir.dyn_of(want).map(|t| t.trait_);
+        let comps = self
+            .graph
+            .components
+            .iter()
+            .copied()
+            .filter(|(a, _, _)| match trait_ {
+                Some(t) => self.cx.hir.adts[a.0 as usize].impls.iter().any(|i| i.trait_ref.trait_ == t),
+                None => self.cx.hir.adt_of(want).is_some_and(|(b, args)| b == *a && args.is_empty()),
+            })
+            .collect();
+        let provs = self.graph.providers.iter().copied().filter(|(_, t, _)| *t == want).collect();
+        (comps, provs)
+    }
+
+    fn bound(&self, want: Ty) -> bool {
+        let inner = self.cx.hir.inner(want).filter(|_| matches!(want, Ty::Nullable(_))).unwrap_or(want);
+        let (c, p) = self.candidates(inner);
+        !c.is_empty() || !p.is_empty()
+    }
+
+    /// An expression of the generated code giving a `want`.
+    fn resolve(&mut self, want: Ty) -> Result<String, String> {
+        if let Ty::Nullable(_) = want {
+            let inner = self.cx.hir.inner(want).unwrap_or(want);
+            return if self.bound(inner) { self.resolve(inner) } else { Ok("null".into()) };
+        }
+        if let Some(v) = self.made.get(&want) {
+            return Ok(v.clone());
+        }
+        let (mut comps, provs) = self.candidates(want);
+        let shown = self.show(want);
+        if comps.len() + provs.len() > 1 {
+            let primary: Vec<_> = comps.iter().copied().filter(|c| c.2).collect();
+            if primary.len() == 1 && provs.is_empty() {
+                comps = primary;
+            } else {
+                let mut names: Vec<String> =
+                    comps.iter().map(|(a, _, _)| format!("`{}`", self.cx.hir.adts[a.0 as usize].name)).collect();
+                names.extend(provs.iter().map(|(f, _, _)| format!("`{}()`", self.cx.hir.funcs[f.0 as usize].name)));
+                return Err(format!(
+                    "{} provide `{shown}`{}; mark one `@Primary`, or give each its own one-field `value` type",
+                    names.join(" and "),
+                    self.chain()
+                ));
+            }
+        }
+        if let Some(&(f, _, fallible)) = provs.first() {
+            let def = self.cx.hir.funcs[f.0 as usize].clone();
+            if self.making.contains(&def.name) {
+                return Err(format!("`{}` needs itself: {} → {}", def.name, self.making.join(" → "), def.name));
+            }
+            self.making.push(format!("{}()", def.name));
+            let args = self.args(&def.params)?;
+            self.making.pop();
+            let pkg = self.cx.pkgs.pkg_of(def.span.file);
+            let name = self.qualify(pkg, &def.name)?;
+            self.fallible |= fallible;
+            let call = format!("{name}({args}){}", if fallible { "?" } else { "" });
+            return Ok(self.bind(want, call, false));
+        }
+        let Some(&(adt, each, _)) = comps.first() else {
+            return Err(format!(
+                "nothing provides `{shown}`{}; mark a type `@Component` or a function `@Provides`",
+                self.chain()
+            ));
+        };
+        let def = self.cx.hir.adts[adt.0 as usize].clone();
+        if def.kind == AdtKind::Enum || !def.generics.is_empty() {
+            return Err(format!(
+                "`{}` cannot be a component: it needs a constructor without type parameters",
+                def.name
+            ));
+        }
+        if self.making.contains(&def.name) {
+            return Err(format!(
+                "`{}` needs itself: {} → {}; `Lazy<T>`, which breaks a cycle, is not compiled yet",
+                def.name,
+                self.making.join(" → "),
+                def.name
+            ));
+        }
+        let own = self.cx.hir.app(adt, vec![]);
+        // A trait is given the component of its own type, shared.
+        if own != want {
+            let v = self.resolve(own)?;
+            return Ok(if each { v } else { self.bind(want, v, true) });
+        }
+        self.making.push(def.name.clone());
+        let ctor = self.cx.hir.funcs[def.ctor.0 as usize].clone();
+        let args = self.args(&ctor.params)?;
+        self.making.pop();
+        let pkg = self.cx.pkgs.pkg_of(ctor.span.file);
+        let name = self.qualify(pkg, &def.name)?;
+        let call = format!("{name}({args})");
+        Ok(if each { call } else { self.bind(want, call, false) })
+    }
+
+    /// The arguments for `params`: each bound one, by name; a parameter
+    /// with a default and no binding keeps its default.
+    fn args(&mut self, params: &[crate::Param]) -> Result<String, String> {
+        let mut out = Vec::new();
+        for p in params {
+            if p.default.is_some() && !self.bound(p.ty) {
+                continue;
+            }
+            let v = self.resolve(p.ty)?;
+            out.push(format!("{} = {v}", p.name));
+        }
+        Ok(out.join(", "))
+    }
+
+    fn bind(&mut self, ty: Ty, expr: String, alias: bool) -> String {
+        if alias {
+            self.made.insert(ty, expr.clone());
+            return expr;
+        }
+        let v = format!("v{}", self.lines.len());
+        self.lines.push(format!("    let {v} = {expr}"));
+        self.made.insert(ty, v.clone());
+        v
+    }
+}
+
+fn generate(cx: &mut Cx, graph: &Graph, file: usize, ty: Ty, range: TextRange) -> Option<FuncId> {
+    let shown = cx.hir.show(ty);
+    let n = cx.wires.len();
+    let mut plan =
+        Plan { cx, graph, file, lines: Vec::new(), made: HashMap::new(), making: Vec::new(), fallible: false };
+    let root = match plan.resolve(ty) {
+        Ok(v) => v,
+        Err(message) => {
+            cx.error(file, range, format!("`wire<{shown}>()` cannot build it: {message}"), None);
+            return None;
+        }
+    };
+    let (lines, fallible) = (plan.lines.join("\n"), plan.fallible);
+    let (ret, tail) =
+        if fallible { (format!("Result<{shown}>"), format!("Ok({root})")) } else { (shown.clone(), root) };
+    let text = format!("fun __wire{n}(): {ret} {{\n{lines}\n    return {tail}\n}}\n");
+    let parse = dovy_syntax::parse(&text);
+    if !parse.errors().is_empty() {
+        cx.not_yet(file, range, &format!("wiring `{shown}`, whose generated code is\n{text}"));
+        return None;
+    }
+    let node = parse.tree().decls().find(|d| d.kind() == FUN_DECL)?;
+    let f = crate::collect::fun_signature(cx, file, &node, format!("wire<{shown}>"), FuncKind::Free, None, false)?;
+    cx.sources[f.0 as usize] = Source::Generated { file, node: node.clone(), at: range };
+    cx.hir.funcs[f.0 as usize].span.range = range;
+    if let Some((adt, _)) = cx.hir.adt_of(ty) {
+        cx.hir.generated.push((adt, text));
+    }
+    Some(f)
+}

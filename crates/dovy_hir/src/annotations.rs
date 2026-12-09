@@ -266,10 +266,8 @@ fn read_use(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated, targe
                 continue;
             }
             // `@Length(3..30)`: an inclusive range fills `min` and `max`.
-            let bounds = (
-                def.params.iter().position(|p| p.name == "min"),
-                def.params.iter().position(|p| p.name == "max"),
-            );
+            let bounds =
+                (def.params.iter().position(|p| p.name == "min"), def.params.iter().position(|p| p.name == "max"));
             if a.name().is_none()
                 && !seen_named
                 && positional == 0
@@ -277,8 +275,7 @@ fn read_use(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated, targe
                 && let (Some(lo), Some(hi)) = bounds
             {
                 let ends: Vec<SyntaxNode> = expr.children().collect();
-                let inclusive =
-                    expr.children_with_tokens().filter_map(|e| e.into_token()).any(|t| t.kind() == DOT2);
+                let inclusive = expr.children_with_tokens().filter_map(|e| e.into_token()).any(|t| t.kind() == DOT2);
                 if ends.len() != 2 || !inclusive {
                     cx.error(
                         file,

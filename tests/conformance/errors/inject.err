@@ -1,0 +1,23 @@
+error: `wire<Service>()` cannot build it: nothing provides `Pool`, needed by Service → Repo; mark a type `@Component` or a function `@Provides`
+  --> inject.dovy:40:13
+   |
+40 |     let _ = wire<Service>()
+   |             ^^^^^^^^^^^^^^^
+error: `wire<Notifier>()` cannot build it: `Smtp` and `Console` provide `any Mailer`, needed by Notifier; mark one `@Primary`, or give each its own one-field `value` type
+  --> inject.dovy:41:13
+   |
+41 |     let _ = wire<Notifier>()
+   |             ^^^^^^^^^^^^^^^^
+error: `wire<Chicken>()` cannot build it: `Chicken` needs itself: Chicken → Egg → Chicken; `Lazy<T>`, which breaks a cycle, is not compiled yet
+  --> inject.dovy:42:13
+   |
+42 |     let _ = wire<Chicken>()
+   |             ^^^^^^^^^^^^^^^
+error: `wire` needs the type to build
+  --> inject.dovy:43:13
+   |
+43 |     let _ = wire()
+   |             ^^^^^^
+   |
+help: write it: `wire<Service>()`
+error: could not compile `inject`: 4 errors
