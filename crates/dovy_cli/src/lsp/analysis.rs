@@ -152,7 +152,7 @@ impl Analysis {
     }
 
     /// The function whose name is declared at `span`, by its declaration.
-    fn decl_node(&self, file: usize, name_range: TextRange) -> Option<SyntaxNode> {
+    pub fn decl_node(&self, file: usize, name_range: TextRange) -> Option<SyntaxNode> {
         let root = self.files[file].parse.syntax();
         if name_range.end() > root.text_range().end() {
             return None;
@@ -938,6 +938,69 @@ impl Analysis {
         }
         out.sort_by_key(|h| h.0);
         out.dedup_by_key(|h| (h.0, h.1.clone()));
+        out
+    }
+
+    /// The calls in the declaration of `f`: each function called, and
+    /// where.
+    pub fn calls_from(&self, f: FuncId) -> Vec<(FuncId, usize, TextRange)> {
+        let def = self.hir.func(f);
+        let Some(decl) = self.decl_node(def.span.file, def.span.range) else { return Vec::new() };
+        let r = decl.text_range();
+        self.occs
+            .iter()
+            .filter(|o| o.file == def.span.file && !o.def && r.contains_range(o.range))
+            .filter_map(|o| match o.target {
+                Target::Func(g) => Some((g, o.file, o.range)),
+                Target::Adt(a) => {
+                    let ctor = self.hir.adt(a).ctor;
+                    (self.hir.funcs.get(ctor.0 as usize)?.kind == FuncKind::Ctor { adt: a })
+                        .then_some((ctor, o.file, o.range))
+                }
+                _ => None,
+            })
+            // A name inside a nested function belongs to it.
+            .filter(|(_, file, range)| self.func_at(*file, range.start().into()) == Some(f))
+            .collect()
+    }
+
+    /// The functions that call `f`, and where.
+    pub fn calls_to(&self, f: FuncId) -> Vec<(FuncId, usize, TextRange)> {
+        let target = match self.hir.func(f).kind {
+            FuncKind::Ctor { adt } => Target::Adt(adt),
+            _ => Target::Func(f),
+        };
+        self.references(target)
+            .filter(|o| !o.def)
+            .filter_map(|o| self.func_at(o.file, o.range.start().into()).map(|caller| (caller, o.file, o.range)))
+            .collect()
+    }
+
+    /// The types `target` extends or implements.
+    pub fn supertypes(&self, target: Target) -> Vec<Target> {
+        let Target::Adt(a) = target else { return Vec::new() };
+        let def = self.hir.adt(a);
+        let mut out: Vec<Target> =
+            def.parent.and_then(|p| self.hir.adt_of(p)).map(|(p, _)| Target::Adt(p)).into_iter().collect();
+        out.extend(def.impls.iter().map(|i| Target::Trait(i.trait_ref.trait_)));
+        out.dedup();
+        out
+    }
+
+    /// The types that extend or implement `target`.
+    pub fn subtypes(&self, target: Target) -> Vec<Target> {
+        let hir = &self.hir;
+        let mut out = Vec::new();
+        for (i, def) in hir.adts.iter().enumerate() {
+            let fits = match target {
+                Target::Adt(a) => def.parent.and_then(|p| hir.adt_of(p)).is_some_and(|(p, _)| p == a),
+                Target::Trait(t) => def.impls.iter().any(|imp| imp.trait_ref.trait_ == t),
+                _ => false,
+            };
+            if fits {
+                out.push(Target::Adt(AdtId(i as u32)));
+            }
+        }
         out
     }
 
