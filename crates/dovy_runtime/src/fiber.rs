@@ -76,6 +76,8 @@ pub struct Fiber {
     pins: usize,
     /// When it was last made ready, on `sys::now`'s clock.
     ready_at: u64,
+    /// The status of its last file operation (see `fs`).
+    fs_status: i64,
 }
 
 /// Where a fiber is parked, as far as cancelling it is concerned.
@@ -161,6 +163,7 @@ const fn thread_fiber() -> Fiber {
         c_strings: null_mut(),
         pins: 0,
         ready_at: 0,
+        fs_status: 0,
     }
 }
 
@@ -1769,6 +1772,18 @@ struct Job {
 /// Run a blocking call, such as a read from the console or a file, on an
 /// I/O thread, parking the fiber meanwhile so that its worker runs other
 /// fibers (chapter 11.1). The call is not cancellable: it runs to its end.
+/// Keep the status of the current fiber's last file operation.
+pub fn set_fs_status(status: i64) {
+    // SAFETY: the current fiber is live and only it touches this field.
+    unsafe { (*current()).fs_status = status };
+}
+
+/// The status of the current fiber's last file operation.
+pub fn fs_status() -> i64 {
+    // SAFETY: as in `set_fs_status`.
+    unsafe { (*current()).fs_status }
+}
+
 pub fn offload(run: fn(*mut u8), arg: *mut u8) {
     let me = current();
     let mut job = Job { run, arg, fiber: me, next: null_mut() };

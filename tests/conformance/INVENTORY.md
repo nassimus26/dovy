@@ -169,8 +169,8 @@ with no program is a gap of the suite (chapter 25.10).
 | 16.12 The porting kit | none |
 | 16.13 What Dovy maintains | none |
 | 17.1 Principles | none |
-| 17.2 Modules | none |
-| 17.3 Collections | run/list_helpers.dovy |
+| 17.2 Modules | run/fs_files.dovy |
+| 17.3 Collections | run/list_helpers.dovy, run/sort_radix.dovy |
 | 17.4 Strings | run/regex.dovy, run/regex_runtime_pattern.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_parse.dovy, run/unicode_text.dovy, errors/regex_literal.dovy |
 | 17.5 A web service | none |
 | 17.6 Time | run/time_calendar.dovy |
@@ -304,4 +304,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 29.13 Performance requirements | none |
 | 29.14 What is deliberately not done | none |
 
-54 of 297 sections named; 63 programs name no section.
+55 of 297 sections named; 63 programs name no section.

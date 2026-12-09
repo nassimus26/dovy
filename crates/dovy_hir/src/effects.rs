@@ -370,7 +370,7 @@ impl Pass<'_> {
             ExprKind::Call { func: f, receiver, args, defaults, .. } => {
                 let name = &self.hir.funcs[f.0 as usize].name;
                 let prelude = self.hir.funcs[f.0 as usize].span.file == self.hir.prelude_file;
-                if prelude && matches!(name.as_str(), "sleep" | "readLine") {
+                if prelude && matches!(name.as_str(), "sleep" | "readLine" | "__fs") {
                     facts.parks.get_or_insert(Why::Here(format!("`{name}`")));
                 }
                 if Some(*f) == self.locked_fn {
@@ -697,7 +697,7 @@ impl Walk<'_, '_> {
                     }
                 }
                 let prelude = self.hir().funcs[f.0 as usize].span.file == self.hir().prelude_file;
-                if prelude && matches!(name.as_str(), "sleep" | "readLine") {
+                if prelude && matches!(name.as_str(), "sleep" | "readLine" | "__fs") {
                     self.park(held, span, format!("`{name}`"), None);
                 }
                 // A lambda given to a method that holds a lock runs under it.

@@ -1001,6 +1001,12 @@ pub enum RuntimeFn {
     SetExitStatus,
     /// `(text: *String)`: a line on the standard error.
     PrintError,
+    /// `(out: *String, op, a: *String, b: *String)`: a file operation of
+    /// the `fs` package, its text result in `out`; its status is kept for
+    /// the fiber (chapter 17.2).
+    Fs,
+    /// `() -> status` of the fiber's last `Fs`: 0, or a failure.
+    FsStatus,
     /// `(object, info) -> I8`: whether the class instance is of the class
     /// whose type information is `info`, or of a subclass (chapter 2.16).
     IsA,
@@ -1122,6 +1128,8 @@ impl RuntimeFn {
             RuntimeFn::ArgAt => "dovy_rt_arg_at",
             RuntimeFn::SetExitStatus => "dovy_rt_set_exit_status",
             RuntimeFn::PrintError => "dovy_rt_print_error",
+            RuntimeFn::Fs => "dovy_rt_fs",
+            RuntimeFn::FsStatus => "dovy_rt_fs_status",
             RuntimeFn::IsA => "dovy_rt_is_a",
             RuntimeFn::OnceBegin => "dovy_rt_once_begin",
             RuntimeFn::OnceDone => "dovy_rt_once_done",
@@ -1199,6 +1207,8 @@ impl RuntimeFn {
             RuntimeFn::ArgAt => (&[Ptr, I64], None),
             RuntimeFn::SetExitStatus => (&[I64], None),
             RuntimeFn::PrintError => (&[Ptr], None),
+            RuntimeFn::Fs => (&[Ptr, I64, Ptr, Ptr], None),
+            RuntimeFn::FsStatus => (&[], Some(I64)),
             RuntimeFn::IsA => (&[Ptr, Ptr], Some(I8)),
             RuntimeFn::OnceBegin => (&[Ptr, Ptr], Some(I8)),
             RuntimeFn::OnceDone | RuntimeFn::OnceFail => (&[Ptr, Ptr], None),

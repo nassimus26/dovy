@@ -244,6 +244,8 @@ struct Machine<'p> {
     stdin_process: bool,
     args: Vec<String>,
     exit_status: i64,
+    /// The status of the last file operation (`RuntimeFn::FsStatus`).
+    fs_status: i64,
     steps: u64,
     limit: u64,
     stack: Vec<Frame>,
@@ -296,6 +298,7 @@ impl<'p> Machine<'p> {
             stdin_process: matches!(options.stdin, Input::Process),
             args: options.args.to_vec(),
             exit_status: 0,
+            fs_status: 0,
             steps: 0,
             limit: options.steps,
             stack: Vec::new(),
@@ -1400,6 +1403,16 @@ impl<'p> Machine<'p> {
                 self.new_str(out, &text)?;
                 None
             }
+            R::Fs => {
+                let (out, op) = (arg(0)?, arg(1)? as i64);
+                let a = String::from_utf8_lossy(&self.str_bytes(arg(2)?)?).into_owned();
+                let b = self.str_bytes(arg(3)?)?;
+                let (status, text) = fs_op(op, &a, &b);
+                self.fs_status = status;
+                self.new_str(out, &text)?;
+                None
+            }
+            R::FsStatus => Some(self.fs_status as u64),
             R::SetExitStatus => {
                 self.exit_status = arg(0)? as i64;
                 None
@@ -1839,5 +1852,56 @@ mod tests {
             cast(Num::Float { bits: 64 }, Num::Int { bits: 64, signed: true }, (-3.0f64).to_bits()),
             Some((-3i64) as u64)
         );
+    }
+}
+
+/// A file operation of the `fs` package, as the runtime's `dovy_rt_fs`
+/// does it: its status (`kind * 10000 + errno`) and its text result.
+fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
+    use std::io::{ErrorKind as K, Write};
+    let fail = |e: std::io::Error| {
+        let kind = match e.kind() {
+            K::NotFound => 1,
+            K::PermissionDenied => 2,
+            K::AlreadyExists => 3,
+            K::NotADirectory => 4,
+            K::IsADirectory => 5,
+            K::DirectoryNotEmpty => 6,
+            _ => 9,
+        };
+        (kind * 10000 + i64::from(e.raw_os_error().unwrap_or(0)), Vec::new())
+    };
+    let b_text = || String::from_utf8_lossy(b).into_owned();
+    let done = |r: std::io::Result<()>| r.map_or_else(fail, |()| (0, Vec::new()));
+    match op {
+        0 => match std::fs::read(a) {
+            Ok(t) if std::str::from_utf8(&t).is_ok() => (0, t),
+            Ok(_) => (7 * 10000, Vec::new()),
+            Err(e) => fail(e),
+        },
+        1 => done(std::fs::write(a, b)),
+        2 => done(std::fs::OpenOptions::new().append(true).create(true).open(a).and_then(|mut f| f.write_all(b))),
+        3 => done(std::fs::metadata(a).map(|_| ())),
+        4 => done(std::fs::remove_file(a)),
+        5 => done(std::fs::create_dir(a)),
+        6 => match std::fs::read_dir(a) {
+            Ok(entries) => {
+                let mut out = Vec::new();
+                for e in entries.flatten() {
+                    out.extend_from_slice(e.file_name().to_string_lossy().as_bytes());
+                    out.push(0);
+                }
+                (0, out)
+            }
+            Err(e) => fail(e),
+        },
+        7 => done(std::fs::rename(a, b_text())),
+        8 => match std::fs::metadata(a) {
+            Ok(m) if m.is_dir() => (0, b"d".to_vec()),
+            Ok(m) => (0, format!("f{}", m.len()).into_bytes()),
+            Err(e) => fail(e),
+        },
+        9 => done(std::fs::remove_dir(a)),
+        _ => (8 * 10000, Vec::new()),
     }
 }

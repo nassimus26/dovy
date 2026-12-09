@@ -393,6 +393,7 @@ impl<'h> Interp<'h> {
                 "it depends on the clock or on fibers"
             }
             "readLine" => "it reads input",
+            "__fs" | "__fsStatus" => "it uses files",
             "runCaught" | "raise" | "message" | "trace" => "failures cannot be caught at compile time yet",
             "lockBoth" | "unlockBoth" => "it takes locks",
             _ => "it is built into the runtime",

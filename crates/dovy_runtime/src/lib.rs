@@ -19,6 +19,7 @@ mod blocks;
 mod cycles;
 mod ffi;
 mod fiber;
+mod fs;
 mod half;
 mod io;
 mod pool;
