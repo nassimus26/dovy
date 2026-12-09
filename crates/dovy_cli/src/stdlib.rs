@@ -39,6 +39,8 @@ const FILES: &[(&str, &str, &str)] = &[
     ("math", "math/decimal.dovy", include_str!("../../../std/math/decimal.dovy")),
     ("sync", "sync/atomic.dovy", include_str!("../../../std/sync/atomic.dovy")),
     ("sync", "sync/collections.dovy", include_str!("../../../std/sync/collections.dovy")),
+    ("tls", "tls/x509.dovy", include_str!("../../../std/tls/x509.dovy")),
+    ("tls", "tls/tls.dovy", include_str!("../../../std/tls/tls.dovy")),
     ("time", "time/instant.dovy", include_str!("../../../std/time/instant.dovy")),
     ("time", "time/date.dovy", include_str!("../../../std/time/date.dovy")),
     ("time", "time/zone.dovy", include_str!("../../../std/time/zone.dovy")),

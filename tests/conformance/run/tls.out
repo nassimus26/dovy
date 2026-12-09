@@ -1,0 +1,14 @@
+Dovy Test CA ca=true / localhost ca=false [localhost, *.dovy.test]
+signed by the root: true; self-signed root: true; root by leaf: false
+true true false true false
+valid true until true
+localhost: echo: hello over TLS (2 certificates, alpn http/1.1)
+served, alpn http/1.1
+127.0.0.1: echo: hello over TLS (2 certificates, alpn http/1.1)
+served, alpn http/1.1
+client: TLS certificate: the certificate is not signed by a trusted root
+server: TLS alert from the peer: bad_certificate
+client: TLS certificate: the certificate is not for `example.com`
+server: TLS alert from the peer: bad_certificate
+1 block, 0 parsed
+Dovy

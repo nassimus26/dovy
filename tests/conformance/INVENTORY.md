@@ -175,7 +175,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 17.5 A web service | run/http_server.dovy |
 | 17.6 Time | run/time_calendar.dovy, run/time_format.dovy, run/time_zones.dovy, errors/time_literals.dovy |
 | 17.7 Logging and observability | none |
-| 17.8 What is written in Dovy, and what is bound | run/crypto.dovy |
+| 17.8 What is written in Dovy, and what is bound | run/crypto.dovy, run/tls.dovy |
 | 17.9 Stability | none |
 | 17.10 Files, bytes and memory for systems software | run/bytes.dovy, run/fs_open_files.dovy, run/memory_budget.dovy |
 | 18.1 The `dovy` command | none |

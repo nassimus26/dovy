@@ -132,7 +132,13 @@ impl FnLower<'_, '_> {
             "__appendString" => {
                 let s = param(self, 0);
                 let (sptr, slen) = self.str_parts(s);
-                self.reserve_op(slot, lt, slen);
+                // One more than needed, so that an empty list gets storage
+                // even for an empty string, which it then dereferences.
+                let one = self.int(1, MTy::I64);
+                let site = self.l.program.add_data(Vec::new());
+                let room = self
+                    .compute(MTy::I64, Rvalue::Bin(BinOp::Add, Num::Int { bits: 64, signed: false }, slen, one, site));
+                self.reserve_op(slot, lt, room);
                 let p = current(self);
                 let block = self.ptr_local(p);
                 let len = Place { base: Base::Deref(block), offset: LIST_LEN, ty: MTy::I64 };

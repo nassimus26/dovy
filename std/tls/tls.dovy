@@ -1,0 +1,916 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// TLS 1.3 (RFC 8446, chapter 17.8): the protocol written in Dovy, every
+// cryptographic operation done by the `crypto` package. Clients check the
+// server's chain and name; servers present a chain and sign with its key.
+// The key exchange is X25519; the cipher suites are AES-128-GCM,
+// AES-256-GCM and ChaCha20-Poly1305.
+
+import crypto.{Hash, Aead, AeadKey, X25519Key, SigningKey, SignatureAlgorithm}
+import crypto
+import net.{TcpStream, NetError}
+
+pub enum TlsErrorKind {
+    // The peer broke the protocol, or sent what this side does not offer.
+    Protocol
+    // The server's certificate is not trusted for the name.
+    Certificate
+    // The connection failed or closed during the handshake.
+    Network
+    // The peer sent an alert.
+    Alert
+}
+
+pub value TlsError(pub kind: TlsErrorKind, pub detail: String) : Error {
+    pub get message: String = match kind {
+        TlsErrorKind.Protocol -> "TLS: $detail"
+        TlsErrorKind.Certificate -> "TLS certificate: $detail"
+        TlsErrorKind.Network -> "TLS connection: $detail"
+        TlsErrorKind.Alert -> "TLS alert from the peer: $detail"
+    }
+}
+
+internal fun protocol(detail: String): TlsError = TlsError(TlsErrorKind.Protocol, detail)
+
+internal fun network(e: NetError): TlsError = TlsError(TlsErrorKind.Network, e.message)
+
+// What a client checks and offers.
+pub value TlsConfig(
+    pub roots: TrustStore? = null,
+    pub alpn: List<String> = [],
+    // Off only for tests against a server with a certificate no root
+    // signed: the connection is then encrypted but not authenticated.
+    pub verify: Bool = true
+)
+
+// What a server presents: its chain, leaf first, as DER, and the leaf's key.
+pub value TlsServerConfig(pub chain: List<Bytes>, pub key: SigningKey, pub alpn: List<String> = [])
+
+// The roots used when a config names none, read once.
+lazy let systemRoots: TrustStore = TrustStore.system()
+
+// Record content types and handshake message types.
+const CHANGE_CIPHER_SPEC: Int = 20
+const ALERT: Int = 21
+const HANDSHAKE: Int = 22
+const APPLICATION_DATA: Int = 23
+
+const CLIENT_HELLO: Int = 1
+const SERVER_HELLO: Int = 2
+const NEW_SESSION_TICKET: Int = 4
+const ENCRYPTED_EXTENSIONS: Int = 8
+const CERTIFICATE: Int = 11
+const CERTIFICATE_VERIFY: Int = 15
+const FINISHED: Int = 20
+const KEY_UPDATE: Int = 24
+
+const MAX_RECORD: Int = 16384
+
+// A cipher suite: its code, AEAD and hash.
+internal value Suite(code: Int, aead: Aead, hash: Hash)
+
+internal fun suites(): List<Suite> = [
+    Suite(0x1301, Aead.Aes128Gcm, Hash.Sha256),
+    Suite(0x1303, Aead.ChaCha20Poly1305, Hash.Sha256),
+    Suite(0x1302, Aead.Aes256Gcm, Hash.Sha384)
+]
+
+// The signature schemes this side checks, by code.
+internal fun schemeOf(code: Int): SignatureAlgorithm? = match code {
+    0x0403 -> SignatureAlgorithm.EcdsaSha256
+    0x0503 -> SignatureAlgorithm.EcdsaSha384
+    0x0603 -> SignatureAlgorithm.EcdsaSha512
+    0x0804 -> SignatureAlgorithm.RsaPssSha256
+    0x0805 -> SignatureAlgorithm.RsaPssSha384
+    0x0806 -> SignatureAlgorithm.RsaPssSha512
+    0x0807 -> SignatureAlgorithm.Ed25519
+    _ -> null
+}
+
+internal fun codeOf(a: SignatureAlgorithm): Int = match a {
+    SignatureAlgorithm.EcdsaSha256 -> 0x0403
+    SignatureAlgorithm.EcdsaSha384 -> 0x0503
+    SignatureAlgorithm.EcdsaSha512 -> 0x0603
+    SignatureAlgorithm.RsaPssSha256 -> 0x0804
+    SignatureAlgorithm.RsaPssSha384 -> 0x0805
+    SignatureAlgorithm.RsaPssSha512 -> 0x0806
+    SignatureAlgorithm.Ed25519 -> 0x0807
+    _ -> 0x0804
+}
+
+// Bytes being written: big-endian integers and length-prefixed vectors.
+internal class Out {
+    var data = List<u8>()
+
+    internal fun put8(v: Int) {
+        data.add(u8(v & 255))
+    }
+
+    internal fun put16(v: Int) {
+        data.add(u8((v >> 8) & 255))
+        data.add(u8(v & 255))
+    }
+
+    internal fun put24(v: Int) {
+        data.add(u8((v >> 16) & 255))
+        data.add(u8((v >> 8) & 255))
+        data.add(u8(v & 255))
+    }
+
+    internal fun bytes(b: Bytes) {
+        data.addAll(b.toList())
+    }
+
+    internal fun vec8(b: Bytes) {
+        put8(b.count)
+        bytes(b)
+    }
+
+    internal fun vec16(b: Bytes) {
+        put16(b.count)
+        bytes(b)
+    }
+
+    internal fun vec24(b: Bytes) {
+        put24(b.count)
+        bytes(b)
+    }
+
+    internal fun done(): Bytes = Bytes(data)
+}
+
+// Bytes being read; reading past the end is a protocol error.
+internal class In(data: Bytes) {
+    internal var at = 0
+    internal var bad = false
+
+    internal get left: Int = data.count - at
+
+    internal fun get8(): Int {
+        if at + 1 > data.count {
+            bad = true
+            return 0
+        }
+        at += 1
+        return Int(data[at - 1])
+    }
+
+    internal fun get16(): Int = get8() * 256 + get8()
+
+    internal fun get24(): Int = get8() * 65536 + get16()
+
+    internal fun take(n: Int): Bytes {
+        if n < 0 or at + n > data.count {
+            bad = true
+            at = data.count
+            return Bytes.empty()
+        }
+        at += n
+        return data.slice(at - n, at)
+    }
+
+    internal fun vec8(): Bytes = take(get8())
+
+    internal fun vec16(): Bytes = take(get16())
+
+    internal fun vec24(): Bytes = take(get24())
+}
+
+// HKDF-Expand-Label of RFC 8446 7.1.
+internal fun expandLabel(hash: Hash, secret: Bytes, label: String, context: Bytes, length: Int): Bytes {
+    let info = Out()
+    info.put16(length)
+    info.vec8("tls13 $label".bytes())
+    info.vec8(context)
+    return match crypto.hkdfExpand(secret, info.done(), length, hash) {
+        Ok(b) -> b
+        Err(e) -> fail(e.message)
+    }
+}
+
+internal fun deriveSecret(hash: Hash, secret: Bytes, label: String, transcript: Bytes): Bytes =
+    expandLabel(hash, secret, label, crypto.digest(transcript, hash), hash.length)
+
+// One direction's record protection: key, IV and sequence number.
+internal class Protection(suite: Suite, secret: Bytes) {
+    internal let key = match AeadKey.from(suite.aead, expandLabel(suite.hash, secret, "key", Bytes.empty(), suite.aead.keyLength)) {
+        Ok(k) -> k
+        Err(e) -> fail(e.message)
+    }
+    internal let iv = expandLabel(suite.hash, secret, "iv", Bytes.empty(), 12)
+    var sequence = 0
+    internal var trafficSecret = secret
+
+    internal fun nonce(): Bytes {
+        var out = iv.toList()
+        for i in 0..<8 {
+            let b = (sequence >> (8 * i)) & 255
+            out[11 - i] = u8(Int(out[11 - i]) ^ b)
+        }
+        sequence += 1
+        return Bytes(out)
+    }
+}
+
+// A TLS connection over a TCP stream. It belongs to the fiber that made
+// it; `read` and `write` carry application data once the handshake is done.
+pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeable {
+    var incoming = List<u8>()
+    var inAt = 0
+    var tcpEnded = false
+    var reader: Protection? = null
+    var writer: Protection? = null
+    var suite: Suite? = null
+    // Handshake messages read but not yet taken.
+    var handshakeBuffer = List<u8>()
+    var transcript = List<u8>()
+    var closed = false
+    var peerClosed = false
+    var plain = List<u8>()
+    pub var alpn: String? = null
+    pub var peerCertificates: List<Certificate> = []
+
+    // Connect to `host` and complete the handshake.
+    pub static fun connect(host: String, port: Int, config: TlsConfig = TlsConfig()): Result<TlsStream, TlsError> {
+        let tcp = match TcpStream.connect(host, port) {
+            Ok(t) -> t
+            Err(e) -> {
+                return Err(network(e))
+            }
+        }
+        return TlsStream.over(tcp, host, config)
+    }
+
+    // Complete a client handshake over a connected stream; `serverName`
+    // is sent and checked against the certificate.
+    pub static fun over(tcp: TcpStream, serverName: String, config: TlsConfig = TlsConfig()): Result<TlsStream, TlsError> {
+        let s = TlsStream(tcp, false)
+        match s.clientHandshake(serverName, config) {
+            Ok(_) -> {}
+            Err(e) -> {
+                s.abort(e)
+                return Err(e)
+            }
+        }
+        return Ok(s)
+    }
+
+    // Complete a server handshake over an accepted stream.
+    pub static fun accept(tcp: TcpStream, config: TlsServerConfig): Result<TlsStream, TlsError> {
+        let s = TlsStream(tcp, true)
+        match s.serverHandshake(config) {
+            Ok(_) -> {}
+            Err(e) -> {
+                s.abort(e)
+                return Err(e)
+            }
+        }
+        return Ok(s)
+    }
+
+    // Send a fatal alert for `e` and close.
+    fun abort(e: TlsError) {
+        let description = match e.kind {
+            TlsErrorKind.Certificate -> 42
+            TlsErrorKind.Protocol -> 40
+            _ -> 0
+        }
+        if description > 0 {
+            let alert = Out()
+            alert.put8(2)
+            alert.put8(description)
+            _ = sendRecord(ALERT, alert.done())
+        }
+        closed = true
+        tcp.close()
+    }
+
+    // --- Records ---
+
+    fun fill(): Result<Bool, TlsError> {
+        if tcpEnded {
+            return Ok(false)
+        }
+        if inAt > 65536 and inAt * 2 > incoming.count {
+            incoming = incoming.drop(inAt)
+            inAt = 0
+        }
+        let chunk = match tcp.read() {
+            Ok(b) -> b
+            Err(e) -> {
+                return Err(network(e))
+            }
+        }
+        if chunk.isEmpty {
+            tcpEnded = true
+            return Ok(false)
+        }
+        incoming.addAll(chunk.toList())
+        return Ok(true)
+    }
+
+    // The next record's type and contents, decrypted; null at the end of
+    // the stream.
+    fun readRecord(): Result<(Int, Bytes)?, TlsError> {
+        while incoming.count - inAt < 5 {
+            if not fill()? {
+                if incoming.count == inAt {
+                    return Ok(null)
+                }
+                return Err(protocol("the connection closed inside a record"))
+            }
+        }
+        let kind = Int(incoming[inAt])
+        let length = Int(incoming[inAt + 3]) * 256 + Int(incoming[inAt + 4])
+        if length > MAX_RECORD + 256 {
+            return Err(protocol("a record of $length bytes"))
+        }
+        while incoming.count - inAt < 5 + length {
+            if not fill()? {
+                return Err(protocol("the connection closed inside a record"))
+            }
+        }
+        var header = List<u8>()
+        var body = List<u8>()
+        for i in 0..<5 {
+            header.add(incoming[inAt + i])
+        }
+        body.reserve(length)
+        for i in 0..<length {
+            body.add(incoming[inAt + 5 + i])
+        }
+        inAt += 5 + length
+        let r = reader
+        // A change_cipher_spec is never encrypted; a peer that fails before
+        // it has keys sends its alert in the clear.
+        if r == null or kind == CHANGE_CIPHER_SPEC or kind == ALERT {
+            return Ok((kind, Bytes(body)))
+        }
+        if kind != APPLICATION_DATA {
+            return Err(protocol("a record of type $kind after encryption started"))
+        }
+        let opened = match r.key.open(r.nonce(), Bytes(body), Bytes(header)) {
+            Ok(b) -> b
+            Err(_) -> {
+                return Err(protocol("a record that does not authenticate"))
+            }
+        }
+        // The inner type is the last byte that is not zero.
+        var end = opened.count
+        while end > 0 and opened[end - 1] == u8(0) {
+            end -= 1
+        }
+        if end == 0 {
+            return Err(protocol("a record with no content type"))
+        }
+        return Ok((Int(opened[end - 1]), opened.take(end - 1)))
+    }
+
+    fun sendRecord(kind: Int, data: Bytes): Result<Unit, TlsError> {
+        var at = 0
+        while at < data.count or (at == 0 and data.isEmpty) {
+            let n = if data.count - at < MAX_RECORD { data.count - at } else { MAX_RECORD }
+            let piece = data.slice(at, at + n)
+            at += n
+            let record = Out()
+            let w = if kind == CHANGE_CIPHER_SPEC { null } else { writer }
+            if w == null {
+                record.put8(kind)
+                record.put16(0x0303)
+                record.vec16(piece)
+            } else {
+                let inner = Out()
+                inner.bytes(piece)
+                inner.put8(kind)
+                let plaintext = inner.done()
+                let header = Out()
+                header.put8(APPLICATION_DATA)
+                header.put16(0x0303)
+                header.put16(plaintext.count + 16)
+                let h = header.done()
+                record.bytes(h)
+                record.bytes(w.key.sealWith(w.nonce(), plaintext, h))
+            }
+            match tcp.write(record.done()) {
+                Ok(_) -> {}
+                Err(e) -> {
+                    return Err(network(e))
+                }
+            }
+            if data.isEmpty {
+                break
+            }
+        }
+        return Ok(Unit)
+    }
+
+    // --- Handshake messages ---
+
+    // The next handshake message: its type and body. It joins the
+    // transcript.
+    fun readHandshake(): Result<(Int, Bytes), TlsError> {
+        while true {
+            if handshakeBuffer.count >= 4 {
+                let n = Int(handshakeBuffer[1]) * 65536 + Int(handshakeBuffer[2]) * 256 + Int(handshakeBuffer[3])
+                if handshakeBuffer.count >= 4 + n {
+                    let kind = Int(handshakeBuffer[0])
+                    var body = List<u8>()
+                    for i in 0..<n {
+                        body.add(handshakeBuffer[4 + i])
+                    }
+                    for i in 0..<(4 + n) {
+                        transcript.add(handshakeBuffer[i])
+                    }
+                    handshakeBuffer = handshakeBuffer.drop(4 + n)
+                    return Ok((kind, Bytes(body)))
+                }
+            }
+            let record = readRecord()? ?? return Err(protocol("the connection closed during the handshake"))
+            let (kind, data) = record
+            if kind == HANDSHAKE {
+                handshakeBuffer.addAll(data.toList())
+            } else if kind == ALERT {
+                return Err(alertError(data))
+            } else if kind != CHANGE_CIPHER_SPEC {
+                return Err(protocol("a record of type $kind during the handshake"))
+            }
+        }
+        return Err(protocol("unreachable"))
+    }
+
+    fun sendHandshake(kind: Int, body: Bytes): Result<Unit, TlsError> {
+        let m = Out()
+        m.put8(kind)
+        m.vec24(body)
+        let message = m.done()
+        transcript.addAll(message.toList())
+        return sendRecord(HANDSHAKE, message)
+    }
+
+    fun transcriptBytes(): Bytes = Bytes(transcript)
+
+    fun finishedData(hash: Hash, base: Bytes): Bytes {
+        let key = expandLabel(hash, base, "finished", Bytes.empty(), hash.length)
+        return crypto.hmac(key, crypto.digest(transcriptBytes(), hash), hash)
+    }
+
+    // --- Client ---
+
+    fun clientHandshake(serverName: String, config: TlsConfig): Result<Unit, TlsError> {
+        let share = X25519Key.generate()
+        let hello = Out()
+        hello.put16(0x0303)
+        hello.bytes(crypto.random(32))
+        hello.vec8(crypto.random(32))
+        let cs = Out()
+        for s in suites() {
+            cs.put16(s.code)
+        }
+        hello.vec16(cs.done())
+        hello.vec8(Bytes.of([u8(0)]))
+        let ext = Out()
+        if ipBytes(serverName) == null and not serverName.contains(":") {
+            let names = Out()
+            names.put8(0)
+            names.vec16(serverName.bytes())
+            let sni = Out()
+            sni.vec16(names.done())
+            extension(ext, 0, sni.done())
+        }
+        let groups = Out()
+        groups.put16(2)
+        groups.put16(0x001D)
+        extension(ext, 10, groups.done())
+        let schemes = Out()
+        let offered = [0x0403, 0x0503, 0x0603, 0x0804, 0x0805, 0x0806, 0x0807, 0x0401, 0x0501, 0x0601]
+        schemes.put16(offered.count * 2)
+        for c in offered {
+            schemes.put16(c)
+        }
+        extension(ext, 13, schemes.done())
+        if not config.alpn.isEmpty {
+            let protocols = Out()
+            for p in config.alpn {
+                protocols.vec8(p.bytes())
+            }
+            let a = Out()
+            a.vec16(protocols.done())
+            extension(ext, 16, a.done())
+        }
+        extension(ext, 43, Bytes.of([u8(2), u8(3), u8(4)]))
+        let ks = Out()
+        let entry = Out()
+        entry.put16(0x001D)
+        entry.vec16(share.publicKey)
+        ks.vec16(entry.done())
+        extension(ext, 51, ks.done())
+        hello.vec16(ext.done())
+        sendHandshake(CLIENT_HELLO, hello.done())?
+
+        // ServerHello.
+        let (kind, body) = readHandshake()?
+        if kind != SERVER_HELLO {
+            return Err(protocol("expected a ServerHello"))
+        }
+        let sh = In(body)
+        sh.get16()
+        let random = sh.take(32)
+        if random.hex() == "cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c" {
+            return Err(protocol("the server asked for another key exchange than X25519"))
+        }
+        sh.vec8()
+        let code = sh.get16()
+        sh.get8()
+        let found = suites().find { it.code == code } ?? return Err(protocol("the server chose cipher suite $code"))
+        suite = found
+        var version = 0
+        var peerShare = Bytes.empty()
+        let exts = In(sh.vec16())
+        while exts.left > 0 and not exts.bad {
+            let t = exts.get16()
+            let data = In(exts.vec16())
+            if t == 43 {
+                version = data.get16()
+            } else if t == 51 {
+                if data.get16() != 0x001D {
+                    return Err(protocol("the server chose a group other than X25519"))
+                }
+                peerShare = data.vec16()
+            }
+        }
+        if sh.bad or exts.bad {
+            return Err(protocol("a malformed ServerHello"))
+        }
+        if version != 0x0304 {
+            return Err(protocol("the server does not speak TLS 1.3"))
+        }
+        let shared = match share.agree(peerShare) {
+            Ok(s) -> s
+            Err(_) -> {
+                return Err(protocol("a malformed key share"))
+            }
+        }
+        let hash = found.hash
+        let zeros = Bytes.zeros(hash.length)
+        let early = crypto.hkdfExtract(zeros, zeros, hash)
+        let handshakeSecret = crypto.hkdfExtract(deriveSecret(hash, early, "derived", Bytes.empty()), shared, hash)
+        let clientHs = deriveSecret(hash, handshakeSecret, "c hs traffic", transcriptBytes())
+        let serverHs = deriveSecret(hash, handshakeSecret, "s hs traffic", transcriptBytes())
+        reader = Protection(found, serverHs)
+        writer = Protection(found, clientHs)
+
+        // EncryptedExtensions, Certificate, CertificateVerify, Finished.
+        let (k1, ee) = readHandshake()?
+        if k1 != ENCRYPTED_EXTENSIONS {
+            return Err(protocol("expected EncryptedExtensions"))
+        }
+        let eeIn = In(ee)
+        let eeExts = In(eeIn.vec16())
+        while eeExts.left > 0 and not eeExts.bad {
+            let t = eeExts.get16()
+            let data = In(eeExts.vec16())
+            if t == 16 {
+                let list = In(data.vec16())
+                alpn = list.vec8().decodeUtf8()
+            }
+        }
+        let (k2, certMsg) = readHandshake()?
+        if k2 != CERTIFICATE {
+            return Err(protocol("the server sent no certificate"))
+        }
+        let ci = In(certMsg)
+        ci.vec8()
+        let list = In(ci.vec24())
+        var chain: List<Certificate> = []
+        while list.left > 0 and not list.bad {
+            let der = list.vec24()
+            list.vec16()
+            match Certificate.parse(der) {
+                Ok(c) -> chain.add(c)
+                Err(e) -> {
+                    return Err(TlsError(TlsErrorKind.Certificate, e))
+                }
+            }
+        }
+        if list.bad or chain.isEmpty {
+            return Err(TlsError(TlsErrorKind.Certificate, "the server sent no certificate"))
+        }
+        peerCertificates = chain
+        if config.verify {
+            let roots = config.roots ?? systemRoots
+            let problem = roots.verify(chain, serverName, __wallNanos() / 1000000000)
+            if problem != null {
+                return Err(TlsError(TlsErrorKind.Certificate, problem))
+            }
+        }
+        let signedTranscript = crypto.digest(transcriptBytes(), hash)
+        let (k3, cv) = readHandshake()?
+        if k3 != CERTIFICATE_VERIFY {
+            return Err(protocol("expected CertificateVerify"))
+        }
+        let cvIn = In(cv)
+        let scheme = schemeOf(cvIn.get16()) ?? return Err(protocol("an unknown signature scheme"))
+        let signature = cvIn.vec16()
+        if not crypto.verify(scheme, chain[0].publicKeyInfo, verifyContent("server", signedTranscript), signature) {
+            return Err(TlsError(TlsErrorKind.Certificate, "the server's signature does not verify"))
+        }
+        let expected = finishedData(hash, serverHs)
+        let (k4, fin) = readHandshake()?
+        if k4 != FINISHED or not crypto.equal(fin, expected) {
+            return Err(protocol("the server's Finished does not verify"))
+        }
+        let master = crypto.hkdfExtract(deriveSecret(hash, handshakeSecret, "derived", Bytes.empty()), zeros, hash)
+        let clientAp = deriveSecret(hash, master, "c ap traffic", transcriptBytes())
+        let serverAp = deriveSecret(hash, master, "s ap traffic", transcriptBytes())
+
+        // A ChangeCipherSpec for middleboxes, then our Finished.
+        sendRecord(CHANGE_CIPHER_SPEC, Bytes.of([u8(1)]))?
+        sendHandshake(FINISHED, finishedData(hash, clientHs))?
+        writer = Protection(found, clientAp)
+        reader = Protection(found, serverAp)
+        return Ok(Unit)
+    }
+
+    // --- Server ---
+
+    fun serverHandshake(config: TlsServerConfig): Result<Unit, TlsError> {
+        let (kind, body) = readHandshake()?
+        if kind != CLIENT_HELLO {
+            return Err(protocol("expected a ClientHello"))
+        }
+        let ch = In(body)
+        ch.get16()
+        ch.take(32)
+        let sessionId = ch.vec8()
+        let offeredSuites = In(ch.vec16())
+        var chosen: Suite? = null
+        var codes: List<Int> = []
+        while offeredSuites.left > 0 and not offeredSuites.bad {
+            codes.add(offeredSuites.get16())
+        }
+        for s in suites() {
+            if chosen == null and codes.contains(s.code) {
+                chosen = s
+            }
+        }
+        ch.vec8()
+        var tls13 = false
+        var peerShare: Bytes? = null
+        var wantedAlpn: List<String> = []
+        let exts = In(ch.vec16())
+        while exts.left > 0 and not exts.bad {
+            let t = exts.get16()
+            let data = In(exts.vec16())
+            if t == 43 {
+                let versions = In(data.vec8())
+                while versions.left > 0 and not versions.bad {
+                    if versions.get16() == 0x0304 {
+                        tls13 = true
+                    }
+                }
+            } else if t == 51 {
+                let shares = In(data.vec16())
+                while shares.left > 0 and not shares.bad {
+                    let group = shares.get16()
+                    let key = shares.vec16()
+                    if group == 0x001D {
+                        peerShare = key
+                    }
+                }
+            } else if t == 16 {
+                let list = In(data.vec16())
+                while list.left > 0 and not list.bad {
+                    wantedAlpn.add(list.vec8().decodeUtf8() ?? "")
+                }
+            }
+        }
+        if ch.bad or exts.bad {
+            return Err(protocol("a malformed ClientHello"))
+        }
+        let found = chosen ?? return Err(protocol("no cipher suite in common"))
+        let theirs = peerShare ?? return Err(protocol("the client offered no X25519 key share"))
+        if not tls13 {
+            return Err(protocol("the client does not speak TLS 1.3"))
+        }
+        suite = found
+        let share = X25519Key.generate()
+        let shared = match share.agree(theirs) {
+            Ok(s) -> s
+            Err(_) -> {
+                return Err(protocol("a malformed key share"))
+            }
+        }
+        let hello = Out()
+        hello.put16(0x0303)
+        hello.bytes(crypto.random(32))
+        hello.vec8(sessionId)
+        hello.put16(found.code)
+        hello.put8(0)
+        let ext = Out()
+        extension(ext, 43, Bytes.of([u8(3), u8(4)]))
+        let ks = Out()
+        ks.put16(0x001D)
+        ks.vec16(share.publicKey)
+        extension(ext, 51, ks.done())
+        hello.vec16(ext.done())
+        sendHandshake(SERVER_HELLO, hello.done())?
+        sendRecord(CHANGE_CIPHER_SPEC, Bytes.of([u8(1)]))?
+
+        let hash = found.hash
+        let zeros = Bytes.zeros(hash.length)
+        let early = crypto.hkdfExtract(zeros, zeros, hash)
+        let handshakeSecret = crypto.hkdfExtract(deriveSecret(hash, early, "derived", Bytes.empty()), shared, hash)
+        let clientHs = deriveSecret(hash, handshakeSecret, "c hs traffic", transcriptBytes())
+        let serverHs = deriveSecret(hash, handshakeSecret, "s hs traffic", transcriptBytes())
+        writer = Protection(found, serverHs)
+        reader = Protection(found, clientHs)
+
+        let ee = Out()
+        for p in wantedAlpn {
+            if alpn == null and config.alpn.contains(p) {
+                alpn = p
+            }
+        }
+        let eeExts = Out()
+        let picked = alpn
+        if picked != null {
+            let one = Out()
+            one.vec8(picked.bytes())
+            let a = Out()
+            a.vec16(one.done())
+            extension(eeExts, 16, a.done())
+        }
+        ee.vec16(eeExts.done())
+        sendHandshake(ENCRYPTED_EXTENSIONS, ee.done())?
+
+        let cert = Out()
+        cert.put8(0)
+        let entries = Out()
+        for der in config.chain {
+            entries.vec24(der)
+            entries.put16(0)
+        }
+        cert.vec24(entries.done())
+        sendHandshake(CERTIFICATE, cert.done())?
+
+        let signed = verifyContent("server", crypto.digest(transcriptBytes(), hash))
+        let signature = match config.key.sign(signed) {
+            Ok(s) -> s
+            Err(e) -> {
+                return Err(protocol("signing failed: ${e.message}"))
+            }
+        }
+        let cv = Out()
+        cv.put16(codeOf(config.key.algorithm))
+        cv.vec16(signature)
+        sendHandshake(CERTIFICATE_VERIFY, cv.done())?
+        sendHandshake(FINISHED, finishedData(hash, serverHs))?
+
+        let master = crypto.hkdfExtract(deriveSecret(hash, handshakeSecret, "derived", Bytes.empty()), zeros, hash)
+        let clientAp = deriveSecret(hash, master, "c ap traffic", transcriptBytes())
+        let serverAp = deriveSecret(hash, master, "s ap traffic", transcriptBytes())
+        let expected = finishedData(hash, clientHs)
+        let (k, fin) = readHandshake()?
+        if k != FINISHED or not crypto.equal(fin, expected) {
+            return Err(protocol("the client's Finished does not verify"))
+        }
+        writer = Protection(found, serverAp)
+        reader = Protection(found, clientAp)
+        return Ok(Unit)
+    }
+
+    // --- Application data ---
+
+    // Up to `max` bytes; empty once the peer has closed.
+    pub fun read(max: Int = MAX_RECORD): Result<Bytes, TlsError> {
+        while plain.isEmpty and not peerClosed {
+            let record = readRecord()?
+            if record == null {
+                // A close without close_notify ends the data all the same.
+                peerClosed = true
+                break
+            }
+            let (kind, data) = record
+            if kind == APPLICATION_DATA {
+                plain.addAll(data.toList())
+            } else if kind == ALERT {
+                if data.count >= 2 and Int(data[1]) == 0 {
+                    peerClosed = true
+                } else {
+                    return Err(alertError(data))
+                }
+            } else if kind == HANDSHAKE {
+                handshakeBuffer.addAll(data.toList())
+                postHandshake()?
+            }
+        }
+        let n = if plain.count < max { plain.count } else { max }
+        let out = Bytes(plain.take(n))
+        plain = plain.drop(n)
+        return Ok(out)
+    }
+
+    // Messages after the handshake: session tickets, which are dropped, and
+    // key updates.
+    fun postHandshake() : Result<Unit, TlsError> {
+        while handshakeBuffer.count >= 4 {
+            let n = Int(handshakeBuffer[1]) * 65536 + Int(handshakeBuffer[2]) * 256 + Int(handshakeBuffer[3])
+            if handshakeBuffer.count < 4 + n {
+                break
+            }
+            let kind = Int(handshakeBuffer[0])
+            let request = if n >= 1 { Int(handshakeBuffer[4]) } else { 0 }
+            handshakeBuffer = handshakeBuffer.drop(4 + n)
+            if kind == KEY_UPDATE {
+                let s = suite ?? return Err(protocol("a key update before the handshake"))
+                let r = reader ?? return Err(protocol("a key update before the handshake"))
+                reader = Protection(s, expandLabel(s.hash, r.trafficSecret, "traffic upd", Bytes.empty(), s.hash.length))
+                if request == 1 {
+                    let w = writer ?? return Err(protocol("a key update before the handshake"))
+                    let m = Out()
+                    m.put8(KEY_UPDATE)
+                    m.vec24(Bytes.of([u8(0)]))
+                    sendRecord(HANDSHAKE, m.done())?
+                    writer = Protection(s, expandLabel(s.hash, w.trafficSecret, "traffic upd", Bytes.empty(), s.hash.length))
+                }
+            } else if kind != NEW_SESSION_TICKET {
+                return Err(protocol("handshake message $kind after the handshake"))
+            }
+        }
+        return Ok(Unit)
+    }
+
+    // Everything until the peer closes.
+    pub fun readAll(): Result<Bytes, TlsError> {
+        var out = List<u8>()
+        while true {
+            let chunk = read()?
+            if chunk.isEmpty {
+                break
+            }
+            out.addAll(chunk.toList())
+        }
+        return Ok(Bytes(out))
+    }
+
+    pub fun write(data: Bytes): Result<Unit, TlsError> {
+        if closed {
+            return Err(TlsError(TlsErrorKind.Network, "the connection is closed"))
+        }
+        return sendRecord(APPLICATION_DATA, data)
+    }
+
+    pub fun writeText(text: String): Result<Unit, TlsError> = write(text.bytes())
+
+    // Send close_notify and close the connection.
+    pub fun close() {
+        if closed {
+            return
+        }
+        closed = true
+        _ = sendRecord(ALERT, Bytes.of([u8(1), u8(0)]))
+        tcp.close()
+    }
+}
+
+internal fun extension(out: Out, kind: Int, data: Bytes) {
+    out.put16(kind)
+    out.vec16(data)
+}
+
+// What a CertificateVerify signs (RFC 8446 4.4.3).
+internal fun verifyContent(side: String, transcriptHash: Bytes): Bytes {
+    let out = Out()
+    for i in 0..<64 {
+        out.put8(0x20)
+    }
+    out.bytes("TLS 1.3, $side CertificateVerify".bytes())
+    out.put8(0)
+    out.bytes(transcriptHash)
+    return out.done()
+}
+
+internal fun alertError(data: Bytes): TlsError {
+    let description = if data.count >= 2 { Int(data[1]) } else { -1 }
+    let name = match description {
+        0 -> "close_notify"
+        10 -> "unexpected_message"
+        20 -> "bad_record_mac"
+        40 -> "handshake_failure"
+        42 -> "bad_certificate"
+        43 -> "unsupported_certificate"
+        45 -> "certificate_expired"
+        46 -> "certificate_unknown"
+        48 -> "unknown_ca"
+        50 -> "decode_error"
+        51 -> "decrypt_error"
+        70 -> "protocol_version"
+        80 -> "internal_error"
+        109 -> "missing_extension"
+        112 -> "unrecognized_name"
+        120 -> "no_application_protocol"
+        _ -> "alert $description"
+    }
+    return TlsError(TlsErrorKind.Alert, name)
+}
