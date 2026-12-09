@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The persistent collections of the `collections` package (chapter
+// 28.3): versions of a `PersistentList` through one, two and three levels
+// of its tree and back, and of a `PersistentMap` and `PersistentSet`,
+// each change leaving the earlier versions as they were.
+
+import collections.*
+
+fun main() {
+    var v = PersistentList<Int>()
+    for i in 0..<2000 {
+        v.add(i)
+    }
+    let old = v
+    v[5] = -5
+    v[1500] = -1500
+    print("${v.count} ${v[5]} ${old[5]} ${v[1500]} ${old[1500]} ${v[1999]}")
+    var ok = true
+    for i in 0..<2000 {
+        let want = if i == 5 { -5 } else if i == 1500 { -1500 } else { i }
+        if v[i] != want or old[i] != i {
+            ok = false
+        }
+    }
+    print(ok)
+    var shrink = v
+    var sum = 0
+    while true {
+        let x = shrink.removeLast() ?? break
+        sum += x
+    }
+    print("$sum ${shrink.count} ${v.count}")
+    for i in 0..<40 {
+        shrink.add(i * 2)
+    }
+    print("${shrink[39]} ${shrink.last}")
+    var each = 0
+    for x in old {
+        each += x
+    }
+    print(each)
+    print(PersistentList.of([1, 2, 3]))
+    // Grow past one, two and three levels, and back.
+    var deep = PersistentList<Int>()
+    for i in 0..<40000 {
+        deep.add(i)
+    }
+    var good = deep[33000] == 33000 and deep[1023] == 1023 and deep[1024] == 1024
+    for _ in 0..<39000 {
+        deep.removeLast()
+    }
+    good = good and deep.count == 1000 and deep[999] == 999
+    print(good)
+
+    var m = PersistentMap<String, Int>()
+    for i in 0..<3000 {
+        m["k$i"] = i
+    }
+    let before = m
+    m["k7"] = 70
+    m.remove("k8")
+    print("${m.count} ${before.count} ${m["k7"]} ${before["k7"]} ${m["k8"]} ${before["k8"]}")
+    var all = true
+    for i in 0..<3000 {
+        if (before["k$i"] ?? -1) != i {
+            all = false
+        }
+    }
+    for i in 0..<3000 {
+        m.remove("k$i")
+    }
+    print("$all ${m.count} ${m.isEmpty} ${before.count}")
+    var total = 0
+    for (k, x) in before {
+        total += x
+    }
+    print(total)
+    var s = PersistentSet.of([3, 1, 3, 2])
+    let s0 = s
+    s.add(9)
+    s.remove(1)
+    print("${s.count} ${s.contains(9)} ${s0.contains(9)} ${s.contains(1)} ${s0.contains(1)}")
+    print(PersistentMap.of([("a", 1)]))
+}
