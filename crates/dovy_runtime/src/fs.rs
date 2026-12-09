@@ -12,6 +12,12 @@
 //! `out`. The status, 0 or a failure, is kept for the fiber and read by
 //! `dovy_rt_fs_status`: `kind * 10000 + errno`, with the kinds of the
 //! package's `IoErrorKind` counted from 1.
+//!
+//! Open files (`fs.File`) are descriptors that the package keeps as an
+//! `Int` and passes back in decimal: `OPEN` returns one, the operations on
+//! it take it in `a`, and numbers they need (a count, an offset) follow
+//! it, separated by spaces. Text read from a file never ends inside a
+//! UTF-8 sequence: a read that would completes the sequence first.
 
 use crate::{Str, fiber, sys};
 
@@ -26,6 +32,18 @@ const LIST: i64 = 6;
 const RENAME: i64 = 7;
 const INFO: i64 = 8;
 const REMOVE_DIR: i64 = 9;
+/// Open files: `a` is the descriptor in decimal, except for `OPEN` and
+/// `SYNC_DIR`, which take a path.
+const OPEN: i64 = 10;
+const CLOSE: i64 = 11;
+const READ_FD: i64 = 12;
+const WRITE_FD: i64 = 13;
+const READ_AT: i64 = 14;
+const WRITE_AT: i64 = 15;
+const SYNC: i64 = 16;
+const SYNC_DATA: i64 = 17;
+const SYNC_DIR: i64 = 18;
+const SIZE: i64 = 19;
 
 /// `IoErrorKind` in the package, counted from 1.
 const NOT_FOUND: i64 = 1;
@@ -54,17 +72,89 @@ struct Job {
 }
 
 impl Job {
-    fn push(&mut self, more: &[u8]) {
-        if self.len + more.len() > self.cap {
-            self.cap = (self.cap * 2).max(self.len + more.len()).max(64);
+    fn push_int(&mut self, v: i64) {
+        let mut digits = [0u8; 20];
+        let mut i = digits.len();
+        let mut v = v.max(0) as u64;
+        loop {
+            i -= 1;
+            digits[i] = b'0' + (v % 10) as u8;
+            v /= 10;
+            if v == 0 {
+                break;
+            }
+        }
+        self.push(&digits[i..]);
+    }
+
+    /// Room for `n` bytes in all.
+    fn reserve(&mut self, n: usize) {
+        if n > self.cap {
+            self.cap = (self.cap * 2).max(n).max(64);
             // SAFETY: `out` is null or from `sys::alloc`.
             self.out =
                 unsafe { if self.out.is_null() { sys::alloc(self.cap) } else { sys::realloc(self.out, self.cap) } };
         }
+    }
+
+    fn push(&mut self, more: &[u8]) {
+        self.reserve(self.len + more.len());
         // SAFETY: the buffer has room for `more` past `len`.
         unsafe { core::ptr::copy_nonoverlapping(more.as_ptr(), self.out.add(self.len), more.len()) };
         self.len += more.len();
     }
+}
+
+/// The decimal numbers in `bytes`, separated by spaces; missing ones are -1.
+fn numbers<const N: usize>(bytes: *const u8) -> [i64; N] {
+    let mut out = [-1i64; N];
+    let mut i = 0;
+    let mut at = 0;
+    // SAFETY: `bytes` is NUL-terminated.
+    unsafe {
+        while i < N {
+            while bytes.add(at).read() == b' ' {
+                at += 1;
+            }
+            let mut c = bytes.add(at).read();
+            if !c.is_ascii_digit() {
+                break;
+            }
+            let mut v: i64 = 0;
+            while c.is_ascii_digit() {
+                v = v.saturating_mul(10).saturating_add(i64::from(c - b'0'));
+                at += 1;
+                c = bytes.add(at).read();
+            }
+            out[i] = v;
+            i += 1;
+        }
+    }
+    out
+}
+
+/// How many more bytes the UTF-8 sequence cut at the end of `bytes` needs.
+fn missing_tail(bytes: &[u8]) -> usize {
+    let n = bytes.len();
+    for back in 1..=n.min(3) {
+        let b = bytes[n - back];
+        if b & 0xC0 == 0x80 {
+            continue;
+        }
+        let width: usize = if b < 0x80 {
+            1
+        } else if b >= 0xF0 {
+            4
+        } else if b >= 0xE0 {
+            3
+        } else if b >= 0xC0 {
+            2
+        } else {
+            1
+        };
+        return width.saturating_sub(back);
+    }
+    0
 }
 
 /// A NUL-terminated copy of a string's bytes.
@@ -138,6 +228,13 @@ mod imp {
         fn read(fd: c_int, buf: *mut c_void, count: usize) -> isize;
         fn write(fd: c_int, buf: *const c_void, count: usize) -> isize;
         fn lseek(fd: c_int, offset: i64, whence: c_int) -> i64;
+        fn pread(fd: c_int, buf: *mut c_void, count: usize, offset: i64) -> isize;
+        fn pwrite(fd: c_int, buf: *const c_void, count: usize, offset: i64) -> isize;
+        fn fsync(fd: c_int) -> c_int;
+        #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "android"))]
+        fn fdatasync(fd: c_int) -> c_int;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
         fn access(path: *const c_char, mode: c_int) -> c_int;
         fn unlink(path: *const c_char) -> c_int;
         fn mkdir(path: *const c_char, mode: u32) -> c_int;
@@ -157,6 +254,7 @@ mod imp {
         pub const CREAT: i32 = 0o100;
         pub const TRUNC: i32 = 0o1000;
         pub const APPEND: i32 = 0o2000;
+        pub const EXCL: i32 = 0o200;
         pub const CLOEXEC: i32 = 0o2000000;
         pub const ENOTEMPTY: i32 = 39;
         /// Where a `dirent`'s name starts.
@@ -167,6 +265,7 @@ mod imp {
         pub const CREAT: i32 = 0x200;
         pub const TRUNC: i32 = 0x400;
         pub const APPEND: i32 = 0x8;
+        pub const EXCL: i32 = 0x800;
         #[cfg(target_os = "freebsd")]
         pub const CLOEXEC: i32 = 0x100000;
         #[cfg(not(target_os = "freebsd"))]
@@ -178,6 +277,36 @@ mod imp {
         pub const NAME: usize = 21;
     }
     const EINTR: i32 = 4;
+
+    /// Wait until the file's data, and its metadata unless `data_only`, are
+    /// on stable storage. macOS's `fsync` stops at the drive's cache, so
+    /// there it asks for `F_FULLFSYNC`, and falls back to `fsync` on file
+    /// systems that refuse it.
+    unsafe fn sync_fd(fd: c_int, data_only: bool) -> bool {
+        // SAFETY: `fd` is open.
+        unsafe {
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            {
+                let _ = data_only;
+                fcntl(fd, 51) == 0 || fsync(fd) == 0
+            }
+            #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "android"))]
+            {
+                if data_only { fdatasync(fd) == 0 } else { fsync(fd) == 0 }
+            }
+            #[cfg(not(any(
+                target_os = "macos",
+                target_os = "ios",
+                target_os = "linux",
+                target_os = "freebsd",
+                target_os = "android"
+            )))]
+            {
+                let _ = data_only;
+                fsync(fd) == 0
+            }
+        }
+    }
 
     fn errno() -> i32 {
         // SAFETY: errno is thread-local and always readable.
@@ -321,18 +450,125 @@ mod imp {
                         return;
                     }
                     job.push(b"f");
-                    let mut digits = [0u8; 20];
-                    let mut i = digits.len();
-                    let mut v = size as u64;
-                    loop {
-                        i -= 1;
-                        digits[i] = b'0' + (v % 10) as u8;
-                        v /= 10;
-                        if v == 0 {
+                    job.push_int(size);
+                }
+                OPEN => {
+                    // `b`: r read, w write (truncate), a append, x write a
+                    // new file, u read and write without truncating.
+                    let mode = match job.b.read() {
+                        b'r' => 0,
+                        b'w' => 1 | flags::CREAT | flags::TRUNC,
+                        b'a' => 1 | flags::CREAT | flags::APPEND,
+                        b'x' => 1 | flags::CREAT | flags::EXCL,
+                        _ => 2 | flags::CREAT,
+                    };
+                    let fd = open(a, mode | flags::CLOEXEC, 0o666);
+                    if fd < 0 {
+                        job.status = failed();
+                        return;
+                    }
+                    job.push_int(i64::from(fd));
+                }
+                SYNC_DIR => {
+                    let fd = open(a, flags::CLOEXEC, 0);
+                    if fd < 0 {
+                        job.status = failed();
+                        return;
+                    }
+                    if fsync(fd) != 0 {
+                        job.status = failed();
+                    }
+                    close(fd);
+                }
+                _ => on_fd(job),
+            }
+        }
+    }
+
+    /// The operations on an open file.
+    unsafe fn on_fd(job: &mut Job) {
+        let [fd, x] = numbers::<2>(job.a);
+        let Ok(fd) = c_int::try_from(fd) else {
+            job.status = OTHER * 10000 + 9;
+            return;
+        };
+        // SAFETY: `fd` is a descriptor the package opened, `b` holds `b_len`
+        // bytes, and buffers are sized.
+        unsafe {
+            match job.op {
+                CLOSE => {
+                    if close(fd) != 0 {
+                        job.status = failed();
+                    }
+                }
+                READ_FD | READ_AT => {
+                    // READ_FD: `b` is the most to read; READ_AT: `b` is the
+                    // offset and the count.
+                    let [p, q] = numbers::<2>(job.b);
+                    let (mut offset, max) = if job.op == READ_FD { (-1, p) } else { (p, q) };
+                    let mut want = max.clamp(0, 16 << 20) as usize;
+                    job.reserve(want + 3);
+                    let mut got = 0;
+                    while got < want {
+                        let p = job.out.add(got).cast();
+                        let n = if offset < 0 { read(fd, p, want - got) } else { pread(fd, p, want - got, offset) };
+                        if n < 0 {
+                            if errno() == EINTR {
+                                continue;
+                            }
+                            job.status = failed();
+                            return;
+                        }
+                        if n == 0 {
                             break;
                         }
+                        got += n as usize;
+                        if offset >= 0 {
+                            offset += n as i64;
+                        }
+                        if got == want || job.op == READ_FD {
+                            // Finish a UTF-8 sequence cut at the end.
+                            let more = missing_tail(core::slice::from_raw_parts(job.out, got));
+                            if more == 0 {
+                                break;
+                            }
+                            want = got + more;
+                        }
                     }
-                    job.push(&digits[i..]);
+                    job.len = got;
+                }
+                WRITE_FD | WRITE_AT => {
+                    let mut at = 0;
+                    while at < job.b_len {
+                        let p = job.b.add(at).cast();
+                        let n = if job.op == WRITE_FD {
+                            write(fd, p, job.b_len - at)
+                        } else {
+                            pwrite(fd, p, job.b_len - at, x + at as i64)
+                        };
+                        if n < 0 {
+                            if errno() == EINTR {
+                                continue;
+                            }
+                            job.status = failed();
+                            return;
+                        }
+                        at += n as usize;
+                    }
+                }
+                SYNC | SYNC_DATA => {
+                    if !sync_fd(fd, job.op == SYNC_DATA) {
+                        job.status = failed();
+                    }
+                }
+                SIZE => {
+                    let here = lseek(fd, 0, 1);
+                    let size = lseek(fd, 0, 2);
+                    if here < 0 || size < 0 || lseek(fd, here, 0) < 0 {
+                        job.status = failed();
+                        return;
+                    }
+                    job.push_int(size);
                 }
                 _ => job.status = UNSUPPORTED * 10000,
             }
