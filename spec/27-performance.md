@@ -230,7 +230,7 @@ Every release, including each eight-week release of [chapter 26](26-evolution.md
 
 Every gate passes on this run. The numeric and SIMD suites are at their limit, and this machine's noise is several percent, so a dedicated gate machine is what will settle them. Not yet in place: the rest of each suite, the managed-stack comparisons inside the gate (a separate cross-language comparison is in `bench/results/2026-12-09-languages-linux-x64.md`), compile-time and binary-size budgets, the dedicated machines and runs on every merge. This table is replaced, not extended, at each measurement; the earlier measurements and the changes that produced them are in `bench/results/HISTORY.md`.
 
-Targets come into force with the phase that builds what they measure ([roadmap](roadmap.md)): scalar, numeric, SIMD, startup, memory, concurrency, data and web targets from Phase 2; CPU tensors from Phase 5; GPU, training and inference from Phase 6, and all of them at 1.0.
+Targets come into force with the phase that builds what they measure ([roadmap](roadmap.md)): scalar, numeric, SIMD, startup, memory, concurrency, data and web targets from Phase 2; CPU tensors from Phase 6; GPU, training and inference from Phase 7, and all of them at 1.0.
 
 ## 27.10 Web and I/O
 

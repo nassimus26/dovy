@@ -116,7 +116,7 @@ Index pages and other read-mostly structures want **optimistic reads**: read wit
 - **HNSW** graphs are kept as flat adjacency arrays (`List<u32>` per level), never as objects that point at each other, so traversal does no reference counting and no cycle collection ever sees the graph.
 - **IVF-PQ** for indexes that do not fit in memory, with codebooks trained by k-means over a sample; the training is a `distributed()` pipeline.
 - **Filtered search** walks the graph with a bitmap of allowed rows from the SQL predicate, or switches to an exact scan when the filter is selective; the planner chooses.
-- **GPU builds** of large indexes through `@Kernel` and `tensor` once the GPU backend exists (Phase 5); the engine runs without a GPU.
+- **GPU builds** of large indexes through `@Kernel` and `tensor` once the GPU backend exists (Phase 6); the engine runs without a GPU.
 
 ### 3.7 Geospatial
 
@@ -161,15 +161,15 @@ Correctness is the product, so the test plan is part of the design.
 
 ## 6. Milestones
 
-Each milestone ends in something usable, like the roadmap's phases. D1 and D2 are the roadmap's Phase 3, the database proof of concept; D3 follows the phases it depends on.
+Each milestone ends in something usable, like the roadmap's phases. D1 and D2 are the roadmap's Phase 4, the database proof of concept; D3 follows the phases it depends on.
 
 | Milestone | Starts after | Delivers |
 |---|---|---|
-| **D1. One node** | Phase 2 (it is Phase 3) | The core and its modules (2.1); storage engine with WAL, MVCC and compaction; SQL subset over the PostgreSQL protocol; documents and key-value; graphs and time series; hot backup with point-in-time recovery (2.2); exact and HNSW vector search; geo cells; embedded mode; simulation tests and benchmarks for one node |
-| **D2. Sharded and replicated** | Phase 3's cluster runtime and consensus | The cluster module: range sharding over many nodes, Raft per range on `cluster.consensus`, serializable transactions across ranges and nodes, distributed query execution, range moves, gateway nodes, hot backups consistent across nodes |
-| **D3. Complete** | Phase 6, and Phase 5 for GPU builds | Follower reads, online schema changes, IVF-PQ and GPU index builds, distributed analytics |
+| **D1. One node** | Phase 2 (it is Phase 4) | The core and its modules (2.1); storage engine with WAL, MVCC and compaction; SQL subset over the PostgreSQL protocol; documents and key-value; graphs and time series; hot backup with point-in-time recovery (2.2); exact and HNSW vector search; geo cells; embedded mode; simulation tests and benchmarks for one node |
+| **D2. Sharded and replicated** | Phase 4's cluster runtime and consensus | The cluster module: range sharding over many nodes, Raft per range on `cluster.consensus`, serializable transactions across ranges and nodes, distributed query execution, range moves, gateway nodes, hot backups consistent across nodes |
+| **D3. Complete** | Phase 7, and Phase 6 for GPU builds | Follower reads, online schema changes, IVF-PQ and GPU index builds, distributed analytics |
 
-The consensus work of D2 is the same work as the roadmap item "replicated state and leases", which moved into Phase 3 with the database: the database is its first and most demanding user, so building them together makes each piece count twice.
+The consensus work of D2 is the same work as the roadmap item "replicated state and leases", which moved into Phase 4 with the database: the database is its first and most demanding user, so building them together makes each piece count twice.
 
 ## 7. Risks
 

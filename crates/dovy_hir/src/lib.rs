@@ -12,7 +12,7 @@
 //!
 //! The checks are written as plain functions over the package today; they
 //! become cached queries when the language server needs incremental
-//! re-checking (Phase 2), without changing their shape.
+//! re-checking (Phase 3), without changing their shape.
 
 mod annotations;
 mod check;
