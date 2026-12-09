@@ -1,0 +1,14 @@
+cached: 9 9 16 calls 2
+rate: ok 1 ok 1 calls 1
+rate err: err same currency err same currency calls 3
+retry: 10 after 3 attempts
+timeout: done / true
+breaker: called 2 of 4
+limit: true true false
+work_seconds_count 3
+work_calls_total{outcome="ok"} 2
+work_calls_total{outcome="err"} 1
+traced: 42
+span handle [(id, 21)] ok true
+job tick: 3 runs
+job nightly: 0 runs

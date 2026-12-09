@@ -67,9 +67,6 @@ pub(crate) fn declare(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
     if !crate::collect::declare(cx, file, &name, range) {
         return;
     }
-    if let Some(body) = decl.children().find(|n| n.kind() == BODY) {
-        cx.not_yet(file, body.text_range(), "an annotation with a body (`apply`)");
-    }
     let mut params: Vec<AnnParam> = Vec::new();
     if let Some(header) = decl.children().find(|n| n.kind() == HEADER) {
         for f in header.children().filter(|n| n.kind() == FIELD) {
@@ -137,6 +134,9 @@ pub(crate) fn declare(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
         builtin,
     });
     cx.insert_item(file, name, Item::Annotation(id));
+    if let Some(body) = decl.children().find(|n| n.kind() == BODY) {
+        crate::wrap::read_apply(cx, file, id, decl, &body);
+    }
 }
 
 /// Read every annotation written, now that every declaration is known.

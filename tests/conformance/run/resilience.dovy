@@ -8,7 +8,7 @@
 // the last parameter after named arguments and defaults (chapter 3).
 
 import resilience
-import resilience.{ResilienceError, ResilienceErrorKind, CircuitBreaker, RateLimiter, Bulkhead}
+import resilience.{ResilienceError, ResilienceErrorKind, Breaker, RateLimiter, Bulkhead}
 
 value Flaky(pub transient: Bool) : Error {
     pub get message: String = if transient { "flaky" } else { "broken" }
@@ -65,7 +65,7 @@ fun main() {
     print(kindOf(resilience.withTimeout(5s) { Ok(2) }))
 
     // A circuit breaker.
-    let breaker = CircuitBreaker(failures = 3, reset = 30ms)
+    let breaker = Breaker(failures = 3, reset = 30ms)
     for i in 0..<3 {
         let r: Result<Int> = breaker.call { Err(Flaky(true)) }
     }

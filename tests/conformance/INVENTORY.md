@@ -134,7 +134,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 13.3 Declaring an annotation | none |
 | 13.4 Compile-time evaluation | run/comptime.dovy, errors/comptime.dovy |
 | 13.5 Reflection | run/reflection.dovy, run/reflection_construct.dovy, errors/reflection.dovy, errors/reflection_construct.dovy |
-| 13.6 Annotations that act | none |
+| 13.6 Annotations that act | run/wrapping.dovy, errors/wrapping.dovy |
 | 13.7 `@Derive` | none |
 | 13.8 Migration mapping | none |
 | 14.1 Goals | none |
@@ -250,6 +250,10 @@ with no program is a gap of the suite (chapter 25.10).
 | 24.6 Databases | run/paging.dovy, run/relations.dovy, run/repositories.dovy, run/sql.dovy, run/transactional.dovy, errors/paging.dovy, errors/relations.dovy, errors/repositories.dovy, errors/transactional.dovy |
 | 24.7 Caching, scheduling and resilience | run/cache.dovy, run/resilience.dovy, run/schedule.dovy |
 | 24.8 Observability | run/observability.dovy |
+| 24.5 HTTP endpoints and clients | none |
+| 24.6 Databases | none |
+| 24.7 Caching, scheduling and resilience | run/cache.dovy, run/resilience.dovy, run/schedule.dovy, run/wrapping.dovy |
+| 24.8 Observability | run/observability.dovy, run/wrapping.dovy |
 | 24.9 Events | run/events.dovy |
 | 24.10 Testing these features | none |
 | 25.1 Normative sources | none |
@@ -307,3 +311,5 @@ with no program is a gap of the suite (chapter 25.10).
 | 29.14 What is deliberately not done | none |
 
 71 of 299 sections named; 63 programs name no section.
+71 of 297 sections named; 63 programs name no section.
+70 of 297 sections named; 63 programs name no section.

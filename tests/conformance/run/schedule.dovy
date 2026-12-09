@@ -7,14 +7,14 @@
 // delay and on a cron expression, with failures counted, overlapping runs
 // skipped, failures logged, and a stop from inside a job.
 
-import schedule.{Cron, Scheduler}
+import schedule.{CronExpression, Scheduler}
 import time.{DateTime, TimeZone, Instant}
 import sync.{Counter, CopyOnWriteList}
 import log
 import log.{Level}
 
 fun nextOf(expression: String, from: String): String {
-    let cron = match Cron.parse(expression) {
+    let cron = match CronExpression.parse(expression) {
         Ok(c) -> c
         Err(e) -> return e.message
     }
@@ -42,7 +42,7 @@ fun main() {
     print(nextOf("61 * * * *", "2026-12-09T00:00:00"))
     print(nextOf("* * *", "2026-12-09T00:00:00"))
     print(nextOf("0 0 * FOO *", "2026-12-09T00:00:00"))
-    let c = match Cron.parse("0 9 * * 1") {
+    let c = match CronExpression.parse("0 9 * * 1") {
         Ok(x) -> x
         Err(e) -> fail(e.message)
     }
@@ -50,7 +50,7 @@ fun main() {
     print(c.matches(DateTime.parse("2026-12-15T09:00:00") ?? fail("date")))
     // In Paris, 02:30 on 2027-03-28 does not exist: it runs at 03:00 local.
     let paris = TimeZone("Europe/Paris")
-    let spring = Cron.parse("30 2 * * *").ok() ?? fail("cron")
+    let spring = CronExpression.parse("30 2 * * *").ok() ?? fail("cron")
     let after = Instant.parse("2027-03-27T12:00:00Z") ?? fail("instant")
     let first = spring.nextInstant(after, paris) ?? fail("none")
     let second = spring.nextInstant(first, paris) ?? fail("none")

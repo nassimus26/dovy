@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Annotations that wrap a function (chapter 13.6): the wrap block is
+// checked again for each function it wraps, and its errors point into it;
+// a wrapped function writes its result type; a `lazy let` belongs at the
+// top of a file or at the start of a wrap block; the state of a wrap
+// block names its type.
+
+import resilience.{Retry}
+
+annotation Doubled on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        let r = call.proceed()
+        r + r
+    }
+}
+
+annotation Kept on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        lazy let seen = 0
+        call.proceed()
+    }
+}
+
+@Doubled
+fun twice(): Int = 2
+
+@Doubled
+fun flag(): Bool = true
+
+@Doubled
+fun inferred() = 3
+
+@Retry
+fun count(): Int = 3
+
+@Kept
+fun kept(): Int = 1
+
+fun main() {
+    lazy let x = 3
+    print(twice())
+    print(flag())
+    print(count())
+}

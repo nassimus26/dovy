@@ -310,3 +310,23 @@ pub fun counted<T, E>(name: String, body: () -> Result<T, E>): Result<T, E> {
 // The text of the program's registry in the Prometheus format, for a
 // `/metrics` endpoint.
 pub fun render(): String = registry.render()
+
+// Records the duration of each call, in seconds, in the histogram named
+// after the function: `name_seconds` (chapter 24.8).
+pub annotation Timed on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        timed("${target.name}_seconds") { call.proceed() }
+    }
+}
+
+// Counts the calls in `name_calls_total`; of a function returning a
+// `Result`, split by the label `outcome`, `ok` or `err` (chapter 24.8).
+pub annotation Counted on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        comptime if target.returnType.name == "Result" {
+            return counted("${target.name}_calls_total") { call.proceed() }
+        }
+        registry.counter("${target.name}_calls_total").increment()
+        call.proceed()
+    }
+}

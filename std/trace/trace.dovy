@@ -197,3 +197,28 @@ pub fun keepRecent(n: Int) {
 pub fun reset() {
     tracer.clear()
 }
+
+// Opens a span named after the function for each call, with the
+// arguments named in `fields` as its fields; `@Hidden` parameters are never recorded. A function returning
+// an `Err` marks its span failed (chapter 24.8).
+pub annotation Traced(fields: List<String> = []) on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        span(target.name) { s ->
+            for f in fields {
+                let v = call.argument(f)
+                if v != null {
+                    s.set(f, v)
+                }
+            }
+            comptime if target.returnType.name == "Result" {
+                let r = call.proceed()
+                match r {
+                    Ok(_) -> {}
+                    Err(e) -> s.fail("$e")
+                }
+                return r
+            }
+            call.proceed()
+        }
+    }
+}

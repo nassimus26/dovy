@@ -98,5 +98,5 @@ error: `@Hidden` is not used on a function
 60 | @Hidden
    | ^^^^^^^
    |
-help: it is declared for a field
+help: it is declared for a field or a parameter
 error: could not compile `annotations`: 17 errors

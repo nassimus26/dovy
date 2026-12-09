@@ -1,0 +1,142 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The standard library's wrapping annotations (chapters 13.6, 24.7 and
+// 24.8): `@Cached` keeping results per argument tuple and only the `Ok`
+// ones of a `Result`, `@Retry` on transient errors, `@Timeout`,
+// `@CircuitBreaker` and `@RateLimit` each with state of the function's
+// own, `@Timed` and `@Counted` stacked, and `@Traced` recording chosen
+// arguments but never a `@Hidden` one; and the registering annotations
+// `@Every` and `@Cron`, whose functions `schedule.scheduled()` runs.
+
+import cache.{Cached}
+import resilience.{Retry, Timeout, CircuitBreaker, RateLimit}
+import metrics.{Timed, Counted}
+import trace.{Traced}
+import metrics
+import trace
+import schedule
+import schedule.{Every, Cron}
+
+shared class Tally() {
+    var n: Int = 0
+    pub fun bump(): Int {
+        n = n + 1
+        return n
+    }
+    pub fun get(): Int = n
+}
+
+lazy let squares: Tally = Tally()
+lazy let rates: Tally = Tally()
+lazy let flaky: Tally = Tally()
+lazy let broken: Tally = Tally()
+lazy let ticks: Tally = Tally()
+
+@Cached(size = 100)
+fun square(x: Int): Int {
+    squares.bump()
+    return x * x
+}
+
+@Cached
+fun rate(from: String, to: String): Result<Int> {
+    let n = rates.bump()
+    if from == to {
+        return Err(Oops("same currency"))
+    }
+    return Ok(n)
+}
+
+value Transient(message: String) : Error {
+    pub fun show(): String = message
+    override get isTransient: Bool = true
+}
+
+value Oops(message: String) : Error {
+    pub fun show(): String = message
+}
+
+@Retry(times = 4, delay = 1ms)
+fun charge(amount: Int): Result<Int, Transient> {
+    if flaky.bump() < 3 {
+        return Err(Transient("busy"))
+    }
+    return Ok(amount)
+}
+
+@Timeout(20ms)
+fun slow(d: Duration): Result<String> {
+    sleep(d)
+    return Ok("done")
+}
+
+@CircuitBreaker(failures = 2, reset = 1h)
+fun fragile(): Result<Int> {
+    broken.bump()
+    return Err(Oops("down"))
+}
+
+@RateLimit(2, per = 1h)
+fun limited(): Result<Int> = Ok(1)
+
+@Timed
+@Counted
+fun work(n: Int): Result<Int> = if n > 0 then Ok(n) else Err(Oops("negative"))
+
+@Traced(fields = ["id", "token"])
+fun handle(id: Int, @Hidden token: String): Int = id * 2
+
+@Every(2ms)
+fun tick() {
+    ticks.bump()
+}
+
+@Cron("0 3 * * *", zone = "Europe/Paris")
+fun nightly() {
+    print("not at this time")
+}
+
+fun kind(r: Result<Int>): String = match r {
+    Ok(v) -> "ok $v"
+    Err(e) -> "err $e"
+}
+
+fun main() {
+    print("cached: ${square(3)} ${square(3)} ${square(4)} calls ${squares.get()}")
+    print("rate: ${kind(rate("EUR", "USD"))} ${kind(rate("EUR", "USD"))} calls ${rates.get()}")
+    print("rate err: ${kind(rate("EUR", "EUR"))} ${kind(rate("EUR", "EUR"))} calls ${rates.get()}")
+    let c = charge(10)
+    print("retry: ${c.ok()} after ${flaky.get()} attempts")
+    print("timeout: ${slow(1ms).ok()} / ${slow(2s).ok() == null}")
+    for _ in 0..<4 {
+        let _ = fragile()
+    }
+    print("breaker: called ${broken.get()} of 4")
+    print("limit: ${limited().ok() != null} ${limited().ok() != null} ${limited().ok() != null}")
+    let _ = work(1)
+    let _ = work(2)
+    let _ = work(-1)
+    let text = metrics.render()
+    for line in text.split("\n") {
+        if line.startsWith("work_calls_total") or line.startsWith("work_seconds_count") {
+            print(line)
+        }
+    }
+    print("traced: ${handle(21, "secret")}")
+    for r in trace.recent() {
+        print("span ${r.name} ${r.fields} ok ${r.ok}")
+    }
+    let s = schedule.scheduled(times = 3)
+    let control = s.control
+    let reports = async { s.run() }
+    var waited = 0
+    while ticks.get() < 3 and waited < 5000 {
+        sleep(1ms)
+        waited += 1
+    }
+    control.stop()
+    for r in await reports {
+        print("job ${r.name}: ${r.runs} runs")
+    }
+}

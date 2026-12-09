@@ -21,7 +21,7 @@ value Job(
     internal timing: Timing,
     internal interval: Duration,
     internal delay: Duration,
-    internal cron: Cron?,
+    internal cron: CronExpression?,
     internal zone: String,
     internal times: Int,
     internal action: shared () -> Unit,
@@ -123,7 +123,7 @@ pub value Scheduler(jobs: List<Job> = [], pub control: ScheduleControl = Schedul
     // Runs `action` at each minute matching `expression` in the zone
     // `zone`; fails when the expression or the zone is not valid.
     pub mut fun cron(expression: String, zone: String = "UTC", name: String = "", times: Int = 0, action: shared () -> Unit) {
-        let parsed = match Cron.parse(expression) {
+        let parsed = match CronExpression.parse(expression) {
             Ok(c) -> c
             Err(e) -> fail(e.message)
         }
@@ -198,4 +198,47 @@ fun runJob(index: Int, job: Job, control: ScheduleControl, started: Int) {
             }
         }
     }
+}
+
+// One function written with `@Every` or `@Cron`.
+value Planned(
+    name: String,
+    interval: Duration,
+    delay: Duration?,
+    expression: String,
+    zone: String,
+    action: shared () -> Unit,
+)
+
+// Every `@Every` and `@Cron` function of the program, in source order.
+comptime let planned = Registry<Planned>()
+
+// Runs the function every `interval`, first after `initialDelay` (one
+// interval by default), once `scheduled()` is run (chapter 24.7).
+pub annotation Every(interval: Duration, initialDelay: Duration? = null) on Function {
+    comptime fun apply(target: FunctionDecl) = planned.add(
+        Planned(target.qualifiedName, interval, initialDelay, "", "", target.reference),
+    )
+}
+
+// Runs the function at each minute matching `expression` in `zone`, once
+// `scheduled()` is run (chapter 24.7).
+pub annotation Cron(expression: String, zone: String = "UTC") on Function {
+    comptime fun apply(target: FunctionDecl) = planned.add(
+        Planned(target.qualifiedName, Duration(0), null, expression, zone, target.reference),
+    )
+}
+
+// A scheduler holding a job for every `@Every` and `@Cron` function of the
+// program, by qualified name, to `run`; `times` limits the runs of each.
+pub fun scheduled(times: Int = 0): Scheduler {
+    var s = Scheduler()
+    for p in planned.all() {
+        if p.expression.isEmpty {
+            s.every(p.interval, name = p.name, initialDelay = p.delay, times = times, action = p.action)
+        } else {
+            s.cron(p.expression, zone = p.zone, name = p.name, times = times, action = p.action)
+        }
+    }
+    return s
 }
