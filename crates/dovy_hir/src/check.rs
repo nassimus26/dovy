@@ -522,6 +522,8 @@ struct BodyCk<'a> {
     pending: Vec<Stmt>,
     /// The pattern of the `for` being checked, such as `(key, value)`.
     for_pat: Option<SyntaxNode>,
+    /// The name a `for` loop binds, where it is written.
+    for_name: Option<TextRange>,
     /// While a call's arguments are matched: whether the function takes
     /// C variable arguments after its parameters.
     c_varargs: bool,
@@ -608,6 +610,7 @@ impl<'a> BodyCk<'a> {
             update_subst: None,
             pending: Vec::new(),
             for_pat: None,
+            for_name: None,
             c_varargs: false,
             arg_modes: Vec::new(),
             lazy_locals: Vec::new(),
@@ -1213,6 +1216,13 @@ impl<'a> BodyCk<'a> {
 
     fn range(&self, e: ExprId) -> TextRange {
         self.body.exprs[e.0 as usize].span.range
+    }
+
+    /// The variable a `for` loop binds, declared where its name is written.
+    fn loop_var(&mut self, name: String, ty: Ty) -> LocalId {
+        let l = self.add_local(name, ty, false, false);
+        self.body.locals[l.0 as usize].def = self.for_name.take();
+        l
     }
 
     fn add_local(&mut self, name: String, ty: Ty, mutable: bool, is_self: bool) -> LocalId {
@@ -2356,6 +2366,7 @@ impl<'a> BodyCk<'a> {
         let (Some(pat), Some(head)) = (parts.first(), parts.get(1)) else {
             return self.error_expr(node.text_range());
         };
+        self.for_name = name_of(pat).map(|(_, r)| r);
         let name = match pat.kind() {
             BIND_PAT if token(pat, IS_KW).is_none() => name_of(pat).map(|(n, _)| n),
             WILDCARD_PAT => None,
@@ -2388,7 +2399,7 @@ impl<'a> BodyCk<'a> {
         }
         self.scopes.push();
         let var = match name {
-            Some(n) => self.add_local(n, ty, false, false),
+            Some(n) => self.loop_var(n, ty),
             None => self.temp(ty),
         };
         self.loops.push(Loop { has_break: false });
@@ -2434,7 +2445,7 @@ impl<'a> BodyCk<'a> {
             }
         };
         let var = match name {
-            Some(n) => self.add_local(n, elem, false, false),
+            Some(n) => self.loop_var(n, elem),
             None => self.temp(elem),
         };
         let stop = self.alloc(ExprKind::Break, Ty::Never, range);
@@ -2478,7 +2489,7 @@ impl<'a> BodyCk<'a> {
         let end = self.member_of(copy_ref, "count", range, range);
         self.scopes.push();
         let var = match name {
-            Some(n) => self.add_local(n, elem, false, false),
+            Some(n) => self.loop_var(n, elem),
             None => self.temp(elem),
         };
         let copy_ref = self.alloc(ExprKind::Local(copy), at, range);
@@ -2571,7 +2582,7 @@ impl<'a> BodyCk<'a> {
         };
         self.scopes.push();
         let var = match name {
-            Some(n) => self.add_local(n, elem, false, false),
+            Some(n) => self.loop_var(n, elem),
             None => self.temp(elem),
         };
         self.loops.push(Loop { has_break: false });

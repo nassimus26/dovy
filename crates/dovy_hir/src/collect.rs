@@ -1326,6 +1326,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
             {
                 let at = name_of(&decl).map_or(decl.text_range(), |(_, r)| r);
                 cx.builders.push((b, id, at));
+                cx.hir.generated.push((id, node.text().to_string()));
                 adts.push(AdtSyntax { id: b, file, node });
             }
         }

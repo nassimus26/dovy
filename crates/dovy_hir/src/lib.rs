@@ -310,6 +310,10 @@ pub struct Hir {
     pub annotations: Vec<AnnotationUse>,
     /// The traits each type asks for with `@Derive` (chapter 13.7).
     pub derives: Vec<Derived>,
+    /// The Dovy text of each member and type the compiler wrote for a
+    /// type's annotations (`@Data`, `@Derive`, `@Builder`, enum members),
+    /// in the order written, for the editor to show (chapter 18.5).
+    pub generated: Vec<(AdtId, String)>,
     /// The `show()` of each type, generated or written (chapter 4.8).
     pub show_methods: std::collections::HashMap<AdtId, FuncId>,
     /// The generated equality of each class that derives `Eq` (with

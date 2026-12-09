@@ -40,6 +40,7 @@ fn add_method(cx: &mut Cx, id: AdtId, file: usize, at: TextRange, member: &str, 
 /// A generated property, `get` or `static get`, written as Dovy text.
 fn add_property(cx: &mut Cx, id: AdtId, file: usize, at: TextRange, member: &str, text: &str, is_static: bool) {
     let name = cx.hir.adts[id.0 as usize].name.clone();
+    cx.hir.generated.push((id, text.to_string()));
     // A property is written inside a type.
     let parse = dovy_syntax::parse(&format!("class __Generated {{\n{text}}}\n"));
     assert!(parse.errors().is_empty(), "generated `{member}` of `{name}` parses:\n{text}\n{:?}", parse.errors());
@@ -187,6 +188,9 @@ fn add_member(
     is_static: bool,
 ) -> Option<crate::FuncId> {
     let name = cx.hir.adts[id.0 as usize].name.clone();
+    if member != "__dynCall" {
+        cx.hir.generated.push((id, text.to_string()));
+    }
     let parse = dovy_syntax::parse(text);
     assert!(parse.errors().is_empty(), "generated `{member}` of `{name}` parses:\n{text}\n{:?}", parse.errors());
     let node = parse.tree().decls().find(|d| d.kind() == FUN_DECL)?;

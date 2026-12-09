@@ -453,6 +453,24 @@ impl Analysis {
 
     /// The name at `offset`: the innermost one around it, or the one that
     /// ends there (the cursor just after a name).
+    /// The type declared around `offset`, the annotation under it if any,
+    /// and the code the compiler wrote for that type (chapter 18.5).
+    pub fn generated_at(&self, file: usize, offset: usize) -> Option<(AdtId, Option<TextRange>, Vec<&str>)> {
+        let root = self.files[file].parse.syntax();
+        let at = TextSize::from(offset as u32);
+        if at > root.text_range().end() {
+            return None;
+        }
+        let token = root.token_at_offset(at).right_biased()?;
+        let annotation = token.parent_ancestors().find(|n| n.kind() == ANNOTATION);
+        let decl = token.parent_ancestors().find(|n| matches!(n.kind(), VALUE_DECL | CLASS_DECL | ENUM_DECL))?;
+        let name = decl.children().find(|n| n.kind() == NAME)?;
+        let Target::Adt(adt) = self.occ_at(file, name.text_range().start().into())?.target else { return None };
+        let code: Vec<&str> = self.hir.generated.iter().filter(|(a, _)| *a == adt).map(|(_, t)| t.as_str()).collect();
+        let annotation = annotation.filter(|n| n.parent().as_ref() == Some(&decl)).map(|n| n.text_range());
+        Some((adt, annotation, code))
+    }
+
     pub fn occ_at(&self, file: usize, offset: usize) -> Option<&Occ> {
         let at = TextSize::from(offset as u32);
         let here = self.occs.iter().filter(|o| o.file == file);
