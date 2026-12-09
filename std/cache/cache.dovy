@@ -1,0 +1,191 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `cache` package (chapter 24.7): `Cache<K, V>`, a map safe from every
+// fiber whose entries expire `ttl` after they were put and which, past
+// `size` entries, evicts the least recently used one. It is the store
+// behind `@Cached`, usable by hand: `getOrLoad` and `getOrTry` compute a
+// missing value outside every lock, and `getOrTry` keeps only `Ok`
+// results. `memoize` turns a function into a cached one.
+
+import collections.{RecencyMap}
+
+// What a cache has done since it was made or last cleared.
+pub value CacheStats(
+    pub hits: Int,
+    pub misses: Int,
+    pub evictions: Int,
+    pub expirations: Int,
+    pub size: Int,
+) {
+    // Hits over lookups, or 0 before the first lookup.
+    pub get hitRate: f64 = if hits + misses == 0 { 0.0 } else { f64(hits) / f64(hits + misses) }
+}
+
+// A value and when it expires on the monotonic clock; 0 for never.
+value Entry<V>(value: V, expires: Int)
+
+// The entries and counts of a `Cache`, under its lock.
+shared class Store<K: Hash, V>(capacity: Int, ttlNanos: Int) {
+    var map: RecencyMap<K, Entry<V>> = RecencyMap(capacity = capacity)
+    var hits = 0
+    var misses = 0
+    var evictions = 0
+    var expirations = 0
+
+    internal fun get(key: K): V? {
+        let e = map.get(key)
+        if e == null {
+            misses += 1
+            return null
+        }
+        let entry = e
+        if entry.expires != 0 and __monotonicNanos() >= entry.expires {
+            map.remove(key)
+            expirations += 1
+            misses += 1
+            return null
+        }
+        hits += 1
+        return entry.value
+    }
+
+    internal fun peek(key: K): V? {
+        let entry = map.peek(key) ?? return null
+        if entry.expires != 0 and __monotonicNanos() >= entry.expires {
+            return null
+        }
+        return entry.value
+    }
+
+    internal fun put(key: K, value: V, ttl: Int) {
+        if capacity > 0 and map.count >= capacity and not map.containsKey(key) {
+            evictions += 1
+        }
+        let expires = if ttl > 0 { __monotonicNanos() + ttl } else { 0 }
+        map.put(key, Entry(value, expires))
+    }
+
+    internal fun lifetime(): Int = ttlNanos
+
+    internal fun remove(key: K): Bool = map.remove(key) != null
+
+    internal fun clear() {
+        map.clear()
+    }
+
+    // Removes every expired entry; how many there were.
+    internal fun purge(): Int {
+        let now = __monotonicNanos()
+        var gone: List<K> = []
+        for (k, e) in map.entries {
+            if e.expires != 0 and now >= e.expires {
+                gone.add(k)
+            }
+        }
+        for k in gone {
+            map.remove(k)
+        }
+        expirations += gone.count
+        return gone.count
+    }
+
+    internal fun size(): Int = map.count
+
+    internal fun keys(): List<K> = map.keys
+
+    internal fun stats(): CacheStats = CacheStats(hits, misses, evictions, expirations, map.count)
+
+    internal fun resetStats() {
+        hits = 0
+        misses = 0
+        evictions = 0
+        expirations = 0
+    }
+}
+
+// A cache of up to `size` entries (0 for no limit) that each expire `ttl`
+// after they were put (null for never). Safe to share between fibers.
+pub shared class Cache<K: Hash, V>(pub size: Int = 0, pub ttl: Duration? = null) {
+    let store = Store<K, V>(size, (ttl ?? Duration(0)).nanos)
+
+    // The value for `key` if it is there and not expired; counts a hit
+    // or a miss and marks the entry as recently used.
+    pub fun get(key: K): V? = store.get(key)
+
+    // The value without counting or marking it.
+    pub fun peek(key: K): V? = store.peek(key)
+
+    pub fun containsKey(key: K): Bool = store.peek(key) != null
+
+    // Puts `value` under `key`, expiring after the cache's `ttl`, or after
+    // `ttl` when it is given.
+    pub fun put(key: K, value: V, ttl: Duration? = null) {
+        let t = ttl
+        store.put(key, value, if t != null { t.nanos } else { store.lifetime() })
+    }
+
+    // `cache[key] = value`.
+    pub fun set(key: K, value: V) {
+        store.put(key, value, store.lifetime())
+    }
+
+    // The value for `key`, loading and keeping it when missing. `load`
+    // runs outside the cache's lock, so two fibers missing the same key
+    // at once may both load it; the last one put is kept.
+    pub fun getOrLoad(key: K, load: () -> V): V {
+        let found = store.get(key)
+        if found != null {
+            return found
+        }
+        let v = load()
+        store.put(key, v, store.lifetime())
+        return v
+    }
+
+    // As `getOrLoad` for a load that may fail: only an `Ok` is kept.
+    pub fun getOrTry<E>(key: K, load: () -> Result<V, E>): Result<V, E> {
+        let found = store.get(key)
+        if found != null {
+            return Ok(found)
+        }
+        let result = load()
+        match result {
+            Ok(v) -> store.put(key, v, store.lifetime())
+            Err(_) -> {}
+        }
+        return result
+    }
+
+    // Removes `key`; whether it was there.
+    pub fun invalidate(key: K): Bool = store.remove(key)
+
+    // Removes every entry.
+    pub fun invalidateAll() {
+        store.clear()
+    }
+
+    // Removes the expired entries now, rather than when they are next
+    // looked up; how many there were.
+    pub fun purgeExpired(): Int = store.purge()
+
+    // The entries held, expired ones included until they are looked up
+    // or purged.
+    pub get count: Int = store.size()
+
+    // The keys, least recently used first.
+    pub get keys: List<K> = store.keys()
+
+    pub fun stats(): CacheStats = store.stats()
+
+    pub fun resetStats() {
+        store.resetStats()
+    }
+}
+
+// `f` with its results kept in a cache of `size` entries expiring after
+// `ttl`: `let rate = memoize(size = 1000, ttl = 10min) { pair -> fetch(pair) }`.
+pub fun memoize<K: Hash, V>(size: Int = 0, ttl: Duration? = null, f: shared (K) -> V): shared (K) -> V {
+    let cache = Cache<K, V>(size, ttl)
+    return { key -> cache.getOrLoad(key) { f(key) } }
+}

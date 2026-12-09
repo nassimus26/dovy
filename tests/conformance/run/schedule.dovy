@@ -1,0 +1,99 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `schedule` package (chapter 24.7): cron expressions with ranges,
+// steps, lists, names and the Vixie rule for days, their next times across
+// a change of offset, and jobs on fibers run at a fixed rate, once after a
+// delay and on a cron expression, with failures counted, overlapping runs
+// skipped and a stop from inside a job.
+
+import schedule.{Cron, Scheduler}
+import time.{DateTime, TimeZone, Instant}
+import sync.{Counter}
+
+fun nextOf(expression: String, from: String): String {
+    let cron = match Cron.parse(expression) {
+        Ok(c) -> c
+        Err(e) -> return e.message
+    }
+    let at = DateTime.parse(from) ?? return "bad date"
+    var out: List<String> = []
+    var t = at
+    for _ in 0..<3 {
+        let n = cron.next(t) ?? break
+        out.add(n.iso())
+        t = n
+    }
+    return "$expression: $out"
+}
+
+fun main() {
+    print(nextOf("*/15 * * * *", "2026-12-09T10:07:00"))
+    print(nextOf("0 3 * * *", "2026-12-09T10:07:00"))
+    print(nextOf("30 9 * * MON-FRI", "2026-12-11T10:00:00"))
+    print(nextOf("0 0 1 JAN,JUL *", "2026-12-09T00:00:00"))
+    print(nextOf("0 12 13 * 5", "2026-12-09T00:00:00"))
+    print(nextOf("@hourly", "2026-12-31T23:30:00"))
+    print(nextOf("0 0 29 2 *", "2026-03-01T00:00:00"))
+    print(nextOf("0 0 30 2 *", "2026-03-01T00:00:00"))
+    print(nextOf("5-10/2 1 * * 7", "2026-12-09T00:00:00"))
+    print(nextOf("61 * * * *", "2026-12-09T00:00:00"))
+    print(nextOf("* * *", "2026-12-09T00:00:00"))
+    print(nextOf("0 0 * FOO *", "2026-12-09T00:00:00"))
+    let c = match Cron.parse("0 9 * * 1") {
+        Ok(x) -> x
+        Err(e) -> fail(e.message)
+    }
+    print(c.matches(DateTime.parse("2026-12-14T09:00:00") ?? fail("date")))
+    print(c.matches(DateTime.parse("2026-12-15T09:00:00") ?? fail("date")))
+    // In Paris, 02:30 on 2027-03-28 does not exist: it runs at 03:00 local.
+    let paris = TimeZone("Europe/Paris")
+    let spring = Cron.parse("30 2 * * *").ok() ?? fail("cron")
+    let after = Instant.parse("2027-03-27T12:00:00Z") ?? fail("instant")
+    let first = spring.nextInstant(after, paris) ?? fail("none")
+    let second = spring.nextInstant(first, paris) ?? fail("none")
+    print("${first.inZone(paris).iso()} ${second.inZone(paris).iso()}")
+
+    // Jobs on fibers.
+    let ticks = Counter()
+    let once = Counter()
+    let failing = Counter()
+    var s = Scheduler()
+    s.every(5ms, name = "tick", times = 4) {
+        ticks.increment()
+    }
+    s.after(10ms, name = "once") {
+        once.increment()
+    }
+    s.every(5ms, name = "flaky", times = 3) {
+        failing.increment()
+        if failing.sum() % 2 == 1 {
+            fail("odd run")
+        }
+    }
+    s.every(3ms, name = "slow", initialDelay = 1ms, times = 2) {
+        sleep(10ms)
+    }
+    let reports = s.run()
+    for r in reports {
+        let overlapped = if r.name == "slow" { ", overlapping runs skipped: ${r.skipped > 0}" } else { "" }
+        print("${r.name}: ${r.runs} runs, ${r.failures} failures, last error: ${r.lastError}$overlapped")
+    }
+    print("${ticks.sum()} ${once.sum()} ${failing.sum()}")
+
+    // Stopping from a job.
+    var t = Scheduler()
+    let control = t.control
+    let seen = Counter()
+    t.every(2ms, name = "forever") {
+        seen.increment()
+        if seen.sum() == 5 {
+            control.stop()
+        }
+    }
+    t.cron("0 0 1 1 *", zone = "Europe/Paris", name = "new year") {
+        print("happy new year")
+    }
+    let stopped = t.run()
+    print("${stopped[0].runs} ${stopped[1].runs} ${control.isStopped}")
+}

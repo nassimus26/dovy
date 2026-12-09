@@ -1,0 +1,88 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `cache` package (chapter 24.7): least recently used eviction past
+// a size, expiry after a time to live, loads kept only when they succeed,
+// statistics, one cache shared by eight fibers, and `memoize`.
+
+import cache
+import cache.{Cache}
+import sync.{Counter}
+
+value Failed(pub why: String) : Error {
+    pub get message: String = why
+}
+
+fun main() {
+    let c = Cache<String, Int>(size = 3)
+    c["a"] = 1
+    c["b"] = 2
+    c["c"] = 3
+    print(c.get("a"))
+    c["d"] = 4
+    print("${c.keys} ${c.get("b")} ${c.count}")
+    print(c.stats())
+    print(c.invalidate("a"))
+    print(c.invalidate("a"))
+    print(c.keys)
+
+    let loads = Counter()
+    let squares = Cache<Int, Int>()
+    var total = 0
+    for i in [3, 4, 3, 3, 4, 5] {
+        total += squares.getOrLoad(i) {
+            loads.increment()
+            i * i
+        }
+    }
+    print("$total ${loads.sum()} ${squares.stats().hits} ${squares.stats().hitRate}")
+
+    // Only `Ok` results are kept.
+    var attempts = 0
+    let texts = Cache<String, String>()
+    for _ in 0..<3 {
+        let r = texts.getOrTry("k") {
+            attempts += 1
+            let out: Result<String, Failed> = if attempts < 2 { Err(Failed("down")) } else { Ok("up $attempts") }
+            out
+        }
+        print(r)
+    }
+    print(attempts)
+
+    // Expiry.
+    let short = Cache<String, Int>(ttl = 30ms)
+    short["x"] = 1
+    short.put("forever", 2, ttl = 1h)
+    print("${short.get("x")} ${short.get("forever")}")
+    sleep(40ms)
+    print("${short.get("x")} ${short.get("forever")} ${short.stats().expirations}")
+    short["y"] = 3
+    sleep(40ms)
+    print("${short.purgeExpired()} ${short.count}")
+
+    // Shared between fibers.
+    let shared = Cache<Int, Int>(size = 100)
+    let computed = Counter()
+    var tasks: List<Task<Int>> = []
+    for w in 0..<8 {
+        tasks.add(async {
+            var sum = 0
+            for i in 0..<50 {
+                sum += shared.getOrLoad(i) {
+                    computed.increment()
+                    i * 2
+                }
+            }
+            sum
+        })
+    }
+    var sums: List<Int> = []
+    for t in tasks {
+        sums.add(await t)
+    }
+    print("$sums ${shared.count} ${computed.sum() >= 50}")
+
+    let slowSquare = cache.memoize(size = 10) { n: Int -> n * n }
+    print("${slowSquare(7)} ${slowSquare(7)}")
+}

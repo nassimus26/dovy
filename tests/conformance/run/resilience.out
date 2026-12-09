@@ -1,0 +1,25 @@
+Ok(3) after 3 calls
+Err(Flaky(transient=false)) after 1 calls
+Err(Flaky(transient=true)) after 3 calls
+Ok(7) after 2 calls
+Err(Flaky(transient=true)) after 2 calls
+PT0.2S
+PT0.8S
+PT1S
+timed out: after PT0.02S
+ok 2
+Open
+circuit open: after 3 failures
+rejected 1
+HalfOpen
+ok 5
+Closed
+circuit open: after 3 failures
+ok 7
+[ok 0, ok 1, ok 2, rate limited: 3 per PT1H, rate limited: 3 per PT1H]
+0
+waited for 6
+bulkhead full: 2 running
+[ok 0, ok 1, ok 9]
+0 0
+true

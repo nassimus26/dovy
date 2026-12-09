@@ -5203,15 +5203,33 @@ impl<'a> BodyCk<'a> {
             }
             list.push((arg.name(), expr, a.clone(), token(a, AMP).is_some()));
         }
+        // A trailing lambda is the last parameter's argument when that
+        // parameter is a function and the lambda would otherwise land on
+        // a parameter left to its default, or follow named arguments:
+        // `retry(3) { ... }`, `retry(times = 3) { ... }` (chapter 3).
+        let to_last = extra.is_some() && variadic.is_none() && !self.c_varargs && params.len() > 1 && {
+            let last = params.len() - 1;
+            let written_positional = list.iter().filter(|x| x.0.is_none()).count();
+            let named_seen = list.iter().any(|x| x.0.is_some());
+            let last_is_fn = self.cx.hir.fn_of(params[last].1).is_some();
+            let named_last = list.iter().any(|x| x.0.as_ref().is_some_and(|n| n.text() == params[last].0));
+            last_is_fn
+                && !named_last
+                && written_positional < last
+                && (named_seen
+                    || (params[written_positional].2 && self.cx.hir.fn_of(params[written_positional].1).is_none()))
+        };
+        let trailing_at = if to_last { Some(list.len()) } else { None };
         list.extend(extra.map(|e| (None, e.clone(), e, false)));
         let mut deferred = Vec::new();
         // For each written argument: its parameter, the first expression
         // it allocated, and its place when it is passed `inout`.
         let mut places: Vec<ArgPlace> = Vec::new();
-        for (name, expr, a, amp) in list {
+        for (at, (name, expr, a, amp)) in list.into_iter().enumerate() {
             let a = &a;
             let start = self.body.exprs.len() as u32;
             let index = match name {
+                None if trailing_at == Some(at) => params.len() - 1,
                 Some(n) => {
                     seen_named = true;
                     let n_text = n.text();

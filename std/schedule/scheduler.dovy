@@ -1,0 +1,194 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Scheduled jobs (chapter 24.7): `every` at a fixed rate, `after` a delay
+// once, and `cron` on a cron expression in a time zone. `run` gives each
+// job its own fiber and returns when every job is done or `stop` is
+// called. A run that would overlap the previous one of the same job is
+// skipped, and counted; a job that fails is counted and runs again at its
+// next time, as under a supervisor that always restarts.
+
+import time.{Instant, TimeZone}
+
+// How a job is timed.
+enum Timing { Rate, Once, OnCron }
+
+// One job: what to run, and when.
+value Job(
+    internal name: String,
+    internal timing: Timing,
+    internal interval: Duration,
+    internal delay: Duration,
+    internal cron: Cron?,
+    internal zone: String,
+    internal times: Int,
+    internal action: shared () -> Unit,
+)
+
+// What one job did during a `run`.
+pub value JobReport(pub name: String, pub runs: Int, pub failures: Int, pub skipped: Int, pub lastError: String = "")
+
+// The stop signal of a scheduler, and the counts of its jobs.
+pub shared class ScheduleControl() {
+    var stopped = false
+    var runs: List<Int> = []
+    var failures: List<Int> = []
+    var skipped: List<Int> = []
+    var lastFailure: List<String> = []
+
+    // Stops every job of the scheduler: a job running finishes its run,
+    // and none starts again.
+    pub fun stop() {
+        stopped = true
+    }
+
+    pub get isStopped: Bool = stopped
+
+    internal fun prepare(jobs: Int) {
+        stopped = false
+        runs = []
+        failures = []
+        skipped = []
+        lastFailure = []
+        for _ in 0..<jobs {
+            runs.add(0)
+            failures.add(0)
+            skipped.add(0)
+            lastFailure.add("")
+        }
+    }
+
+    // Waits until the monotonic clock reaches `deadline`; false if the
+    // scheduler was stopped first.
+    internal fun waitTill(deadline: Int): Bool {
+        while not stopped {
+            let left = deadline - __monotonicNanos()
+            if left <= 0 {
+                return true
+            }
+            let woke = timeout(Duration(left)) {
+                waitUntil { stopped }
+                true
+            }
+            if woke != null {
+                return false
+            }
+        }
+        return false
+    }
+
+    internal fun ran(job: Int, failure: String?) {
+        runs[job] = runs[job] + 1
+        let f = failure ?? return
+        failures[job] = failures[job] + 1
+        lastFailure[job] = f
+    }
+
+    internal fun skip(job: Int, n: Int) {
+        skipped[job] = skipped[job] + n
+    }
+
+    internal fun report(names: List<String>): List<JobReport> {
+        var out: List<JobReport> = []
+        for i in 0..<names.count {
+            out.add(JobReport(names[i], runs[i], failures[i], skipped[i], lastFailure[i]))
+        }
+        return out
+    }
+}
+
+// A set of jobs, built with `every`, `after` and `cron`, then started with
+// `run`.
+pub value Scheduler(jobs: List<Job> = [], pub control: ScheduleControl = ScheduleControl()) {
+    // Runs `action` every `interval`, first after `initialDelay` (one
+    // interval by default); `times` limits the runs, 0 for no limit.
+    pub mut fun every(
+        interval: Duration,
+        name: String = "",
+        initialDelay: Duration? = null,
+        times: Int = 0,
+        action: shared () -> Unit,
+    ) {
+        require(interval.nanos > 0, "a job's interval must be positive, not $interval")
+        jobs.add(Job(nameFor(name), Timing.Rate, interval, initialDelay ?? interval, null, "", times, action))
+    }
+
+    // Runs `action` once, after `delay`.
+    pub mut fun after(delay: Duration, name: String = "", action: shared () -> Unit) {
+        jobs.add(Job(nameFor(name), Timing.Once, delay, delay, null, "", 1, action))
+    }
+
+    // Runs `action` at each minute matching `expression` in the zone
+    // `zone`; fails when the expression or the zone is not valid.
+    pub mut fun cron(expression: String, zone: String = "UTC", name: String = "", times: Int = 0, action: shared () -> Unit) {
+        let parsed = match Cron.parse(expression) {
+            Ok(c) -> c
+            Err(e) -> fail(e.message)
+        }
+        let problem = TimeZone.problem(zone)
+        if problem != null {
+            fail("bad time zone for `$expression`: $problem")
+        }
+        jobs.add(Job(nameFor(name), Timing.OnCron, Duration(0), Duration(0), parsed, zone, times, action))
+    }
+
+    pub get count: Int = jobs.count
+
+    // Runs the jobs, each on its own fiber, until every job has run its
+    // `times` or `control.stop()` is called; what each job did.
+    pub fun run(): List<JobReport> {
+        control.prepare(jobs.count)
+        let started = __monotonicNanos()
+        var tasks: List<Task<Unit>> = []
+        for i in 0..<jobs.count {
+            let job = jobs[i]
+            let c = control
+            tasks.add(async { runJob(i, job, c, started) })
+        }
+        for t in tasks {
+            await t
+        }
+        return control.report(jobs.map { it.name })
+    }
+
+    // Stops a `run` in progress.
+    pub fun stop() {
+        control.stop()
+    }
+
+    fun nameFor(name: String): String = if name.isEmpty { "job ${jobs.count + 1}" } else { name }
+}
+
+// Runs job `index` until it is done or the scheduler stops.
+fun runJob(index: Int, job: Job, control: ScheduleControl, started: Int) {
+    var done = 0
+    var next = started + job.delay.nanos
+    while job.times == 0 or done < job.times {
+        if job.timing == Timing.OnCron {
+            let cron = job.cron ?? return
+            let now = Instant.now()
+            let at = cron.nextInstant(now, TimeZone(job.zone)) ?? return
+            next = __monotonicNanos() + (at - now).nanos
+        }
+        if not control.waitTill(next) {
+            return
+        }
+        let failure = catchFailure { job.action() }
+        control.ran(index, match failure {
+            Ok(_) -> null
+            Err(f) -> f.message
+        })
+        done += 1
+        if job.timing == Timing.Rate {
+            next += job.interval.nanos
+            let now = __monotonicNanos()
+            if next <= now {
+                // The run took longer than the interval: the runs it
+                // overlapped are skipped.
+                let missed = (now - next) / job.interval.nanos + 1
+                control.skip(index, missed)
+                next += missed * job.interval.nanos
+            }
+        }
+    }
+}

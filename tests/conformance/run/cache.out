@@ -1,0 +1,16 @@
+1
+[c, a, d] null 3
+CacheStats(hits=1, misses=1, evictions=1, expirations=0, size=3)
+true
+false
+[c, d]
+84 3 3 0.5
+Err(Failed(why=down))
+Ok(up 2)
+Ok(up 2)
+2
+1 2
+null 2 1
+1 1
+[2450, 2450, 2450, 2450, 2450, 2450, 2450, 2450] 50 true
+49 49
