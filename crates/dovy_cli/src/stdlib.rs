@@ -17,6 +17,10 @@ use crate::project::{File, Unit};
 /// Every file of the standard library: its package under `std`, and its
 /// path under `std/`.
 const FILES: &[(&str, &str, &str)] = &[
+    ("collections", "collections/bitset.dovy", include_str!("../../../std/collections/bitset.dovy")),
+    ("collections", "collections/deque.dovy", include_str!("../../../std/collections/deque.dovy")),
+    ("collections", "collections/multi.dovy", include_str!("../../../std/collections/multi.dovy")),
+    ("collections", "collections/priority.dovy", include_str!("../../../std/collections/priority.dovy")),
     ("fs", "fs/fs.dovy", include_str!("../../../std/fs/fs.dovy")),
     ("i18n", "i18n/locale.dovy", include_str!("../../../std/i18n/locale.dovy")),
     ("net", "net/net.dovy", include_str!("../../../std/net/net.dovy")),

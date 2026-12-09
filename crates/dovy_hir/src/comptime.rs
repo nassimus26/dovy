@@ -947,7 +947,7 @@ impl<'h> Interp<'h> {
             }
             Builtin::Intrinsic => self.fail(span, "a built-in function cannot run at compile time"),
             Builtin::WaitUntil => self.fail(span, "waiting cannot happen at compile time"),
-            Builtin::Identity => self.fail(span, "an object has no identity at compile time"),
+            Builtin::Identity | Builtin::Address => self.fail(span, "an object has no identity at compile time"),
             Builtin::ToC | Builtin::FromC => self.fail(span, "C memory does not exist at compile time"),
             Builtin::Tag => match self.eval(frame, args[0])? {
                 V::Val(a) => {

@@ -1,0 +1,268 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `BitSet` (chapter 28.3): a set of small non-negative integers, one bit
+// each, packed in 64-bit words. Adding, removing and testing cost O(1);
+// the set operations go a word at a time; iteration is ascending.
+
+pub value BitSet(words: List<u64> = []) {
+    // A set of the integers of `list`.
+    pub static fun of(list: List<Int>): BitSet {
+        var s = BitSet()
+        for i in list {
+            s.add(i)
+        }
+        return s
+    }
+
+    // The integers `start..<end`.
+    pub static fun range(start: Int, end: Int): BitSet {
+        var s = BitSet()
+        var i = start
+        while i < end {
+            s.add(i)
+            i += 1
+        }
+        return s
+    }
+
+    // How many integers are in the set.
+    pub get count: Int {
+        var n = 0
+        for w in words {
+            n += onesIn(w)
+        }
+        return n
+    }
+
+    pub get isEmpty: Bool {
+        for w in words {
+            if w != u64(0) {
+                return false
+            }
+        }
+        return true
+    }
+
+    // The largest integer in the set plus one, or 0 when empty.
+    pub get length: Int {
+        var i = words.count - 1
+        while i >= 0 {
+            let w = words[i]
+            if w != u64(0) {
+                var b = 63
+                while (w >> u64(b)) & u64(1) == u64(0) {
+                    b -= 1
+                }
+                return i * 64 + b + 1
+            }
+            i -= 1
+        }
+        return 0
+    }
+
+    pub fun contains(i: Int): Bool {
+        if i < 0 {
+            return false
+        }
+        let w = i / 64
+        return w < words.count and (words[w] >> u64(i % 64)) & u64(1) == u64(1)
+    }
+
+    // `bits[i]`: whether `i` is in the set.
+    pub fun get(i: Int): Bool = contains(i)
+
+    // `bits[i] = true` adds `i`; `= false` removes it.
+    pub mut fun set(i: Int, present: Bool) {
+        if present {
+            add(i)
+        } else {
+            remove(i)
+        }
+    }
+
+    // Adds `i`; false when it was already there. Fails when `i` is
+    // negative.
+    pub mut fun add(i: Int): Bool {
+        require(i >= 0, "a BitSet holds non-negative integers, not $i")
+        let w = i / 64
+        while words.count <= w {
+            words.add(u64(0))
+        }
+        let bit = u64(1) << u64(i % 64)
+        if words[w] & bit != u64(0) {
+            return false
+        }
+        words[w] = words[w] | bit
+        return true
+    }
+
+    // Removes `i`; false when it was not there.
+    pub mut fun remove(i: Int): Bool {
+        if not contains(i) {
+            return false
+        }
+        let w = i / 64
+        words[w] = words[w] & ~(u64(1) << u64(i % 64))
+        trim()
+        return true
+    }
+
+    // Adds `i` when it is absent and removes it when present.
+    pub mut fun flip(i: Int) {
+        if contains(i) {
+            remove(i)
+        } else {
+            add(i)
+        }
+    }
+
+    pub mut fun clear() {
+        words = []
+    }
+
+    // The integers in either set.
+    pub fun union(other: BitSet): BitSet {
+        var out: List<u64> = []
+        let n = if words.count > other.words.count { words.count } else { other.words.count }
+        for i in 0..<n {
+            out.add(wordAt(i) | other.wordAt(i))
+        }
+        return BitSet(out)
+    }
+
+    // The integers in both sets.
+    pub fun intersect(other: BitSet): BitSet {
+        var out: List<u64> = []
+        let n = if words.count < other.words.count { words.count } else { other.words.count }
+        for i in 0..<n {
+            out.add(words[i] & other.words[i])
+        }
+        var s = BitSet(out)
+        s.trim()
+        return s
+    }
+
+    // The integers of this set that are not in `other`.
+    pub fun subtract(other: BitSet): BitSet {
+        var out: List<u64> = []
+        for i in 0..<words.count {
+            out.add(words[i] & ~other.wordAt(i))
+        }
+        var s = BitSet(out)
+        s.trim()
+        return s
+    }
+
+    // The integers in exactly one of the two sets.
+    pub fun symmetricDifference(other: BitSet): BitSet {
+        var out: List<u64> = []
+        let n = if words.count > other.words.count { words.count } else { other.words.count }
+        for i in 0..<n {
+            out.add(wordAt(i) ^ other.wordAt(i))
+        }
+        var s = BitSet(out)
+        s.trim()
+        return s
+    }
+
+    // Whether the two sets have an integer in common.
+    pub fun intersects(other: BitSet): Bool {
+        let n = if words.count < other.words.count { words.count } else { other.words.count }
+        for i in 0..<n {
+            if words[i] & other.words[i] != u64(0) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // Whether every integer of this set is in `other`.
+    pub fun isSubsetOf(other: BitSet): Bool {
+        for i in 0..<words.count {
+            if words[i] & ~other.wordAt(i) != u64(0) {
+                return false
+            }
+        }
+        return true
+    }
+
+    // The smallest integer of the set at or after `from`, or null.
+    pub fun nextSetBit(from: Int): Int? {
+        var i = if from < 0 { 0 } else { from }
+        while i / 64 < words.count {
+            let w = words[i / 64] >> u64(i % 64)
+            if w == u64(0) {
+                i = (i / 64 + 1) * 64
+            } else {
+                var b = 0
+                while (w >> u64(b)) & u64(1) == u64(0) {
+                    b += 1
+                }
+                return i + b
+            }
+        }
+        return null
+    }
+
+    // The smallest integer at or after `from` that is not in the set.
+    pub fun nextClearBit(from: Int): Int {
+        var i = if from < 0 { 0 } else { from }
+        while contains(i) {
+            i += 1
+        }
+        return i
+    }
+
+    // The integers in ascending order.
+    pub fun toList(): List<Int> {
+        var out: List<Int> = []
+        for w in 0..<words.count {
+            let word = words[w]
+            if word != u64(0) {
+                for b in 0..<64 {
+                    if (word >> u64(b)) & u64(1) == u64(1) {
+                        out.add(w * 64 + b)
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    // `for i in bits` goes over the integers in ascending order.
+    pub fun iterator(): BitSetCursor = BitSetCursor(self, 0)
+
+    // `[1, 5, 64]`.
+    pub fun show(): String = toList().show()
+
+    internal fun wordAt(i: Int): u64 = if i < words.count { words[i] } else { u64(0) }
+
+    // Drops the zero words at the end, so that equal sets have equal
+    // words.
+    mut fun trim() {
+        while words.count > 0 and words[words.count - 1] == u64(0) {
+            words.removeLast()
+        }
+    }
+}
+
+// The integers of a bit set, ascending.
+pub value BitSetCursor(bits: BitSet, at: Int) {
+    pub mut fun next(): Int? {
+        let found = bits.nextSetBit(at) ?? return null
+        at = found + 1
+        return found
+    }
+}
+
+// The number of bits set in `w`.
+fun onesIn(w: u64): Int {
+    var x = w - ((w >> u64(1)) & u64(0x5555555555555555))
+    x = (x & u64(0x3333333333333333)) + ((x >> u64(2)) & u64(0x3333333333333333))
+    x = (x + (x >> u64(4))) & u64(0x0f0f0f0f0f0f0f0f)
+    x = x + (x >> u64(8))
+    x = x + (x >> u64(16))
+    x = x + (x >> u64(32))
+    return Int(x & u64(0x7f))
+}

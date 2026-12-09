@@ -2676,6 +2676,7 @@ mod tests {
                 || src.contains("\nimport time.")
                 || src.contains("import math.")
                 || src.contains("\nimport fs")
+                || src.contains("\nimport collections")
             {
                 continue;
             }

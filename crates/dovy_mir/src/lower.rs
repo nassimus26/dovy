@@ -2892,6 +2892,21 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
             hir::Builtin::ToC => self.c_string(true, args[0]),
             hir::Builtin::FromC => self.c_string(false, args[0]),
+            hir::Builtin::Address => {
+                let ty = self.ty(args[0]);
+                if !self.l.is_class(ty) {
+                    // Only a class instance has an identity: an identity
+                    // collection of values fails when it is first used.
+                    let shown = self.l.hir.show_with(&self.l.tys, ty);
+                    let s = self.str_lit(&format!("`{shown}` is not a class: only class instances have an identity"));
+                    let site = self.site(e);
+                    self.term(Terminator::Fail { message: Operand::Addr(s), site });
+                    return Val::None;
+                }
+                let v = self.expr(args[0]);
+                let p = self.op(v, MTy::Ptr);
+                Val::Op(self.compute(MTy::I64, Rvalue::Use(p)))
+            }
             hir::Builtin::Identity => {
                 let v = self.expr(args[0]);
                 let p = self.op(v, MTy::Ptr);

@@ -1,0 +1,124 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `collections` package (chapter 28.3): `Deque` at both ends, as a
+// stack and as a queue, with copies that do not see later changes;
+// `PriorityQueue` by the element type's order, by a given order and by a
+// key, and failing on a type with no order; `BitSet` and its set
+// operations.
+
+import collections.*
+
+@Derive(Ord)
+value Version(pub major: Int, pub minor: Int)
+
+value Job(pub name: String, pub priority: Int)
+
+fun main() {
+    var d = Deque<Int>()
+    for i in 0..<5 {
+        d.addLast(i)
+        d.addFirst(-i)
+    }
+    print(d)
+    print("${d.count} ${d.first} ${d.last} ${d[3]}")
+    print(d.removeFirst())
+    print(d.removeLast())
+    let snapshot = d
+    d[0] = 100
+    print(snapshot)
+    print(d)
+    var sum = 0
+    for x in d {
+        sum += x
+    }
+    print(sum)
+    print(d.contains(100))
+    while d.count > 0 {
+        d.removeLast()
+    }
+    print(d.removeFirst())
+    print(d.isEmpty)
+    var stack = Deque.of(["a", "b"])
+    stack.push("z")
+    print(stack.peek())
+    print(stack.pop())
+    print(stack)
+    // Many removals from the end the elements were not added at.
+    var big = Deque<Int>()
+    for i in 0..<1000 {
+        big.addFirst(i)
+    }
+    var total = 0
+    while true {
+        let x = big.removeFirst() ?? break
+        total += x
+        if x % 3 == 0 {
+            big.addLast(-1)
+            big.removeLast()
+        }
+    }
+    print(total)
+
+    var q = PriorityQueue<Int>()
+    for x in [5, 3, 9, 1, 7, 3] {
+        q.push(x)
+    }
+    print(q.top)
+    print(q)
+    print(q.pop())
+    print(q.pop())
+    print(q.count)
+    var words = PriorityQueue<String>()
+    words.push("pear")
+    words.push("apple")
+    print(words.pop())
+    var versions = PriorityQueue<Version>()
+    versions.push(Version(2, 0))
+    versions.push(Version(1, 9))
+    versions.push(Version(1, 2))
+    print(versions)
+    var urgent = PriorityQueue<Job>(order = { a, b -> b.priority - a.priority })
+    urgent.push(Job("low", 1))
+    urgent.push(Job("high", 9))
+    urgent.push(Job("mid", 5))
+    print(urgent.pop()?.name)
+    print(urgent.pop()?.name)
+    var byName = PriorityQueue<Job>.by { it.name }
+    byName.push(Job("b", 1))
+    byName.push(Job("a", 9))
+    print(byName.pop()?.name)
+    print(PriorityQueue.of([4.5, 1.5, 3.0]).toSortedList())
+    let unordered = catchFailure {
+        var jobs = PriorityQueue<Job>()
+        jobs.push(Job("b", 1))
+        jobs.push(Job("a", 9))
+    }
+    match unordered {
+        Ok(_) -> print("ordered")
+        Err(f) -> print(f.message)
+    }
+
+    var bits = BitSet.of([1, 5, 64, 200])
+    print(bits)
+    print("${bits.count} ${bits.length} ${bits[5]} ${bits[6]} ${bits.contains(200)}")
+    bits[6] = true
+    bits.remove(200)
+    print(bits)
+    let range = BitSet.range(4, 8)
+    print(bits.union(range))
+    print(bits.intersect(range))
+    print(bits.subtract(range))
+    print(bits.symmetricDifference(range))
+    print(bits.intersects(range))
+    print(BitSet.of([5, 6]).isSubsetOf(bits))
+    print(bits.nextSetBit(7))
+    print(bits.nextClearBit(5))
+    bits.add(63)
+    var bitSum = 0
+    for i in bits {
+        bitSum += i
+    }
+    print(bitSum)
+    print(BitSet.of([3]) == BitSet.of([3, 100]).subtract(BitSet.of([100])))
+}

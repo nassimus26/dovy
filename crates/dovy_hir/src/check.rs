@@ -5476,6 +5476,12 @@ impl<'a> BodyCk<'a> {
         false
     }
 
+    /// Whether the body being checked is in a package of the standard
+    /// library, which may use a few operations no program can.
+    fn in_std(&self) -> bool {
+        self.cx.pkgs.file_pkg.get(self.file).is_some_and(|p| self.cx.pkgs.names[*p].starts_with("std."))
+    }
+
     fn builtin_call(&mut self, name: &str, name_range: TextRange, args: &[ast::Arg], range: TextRange) -> ExprId {
         let exprs: Vec<SyntaxNode> = args.iter().filter_map(|a| a.expr()).collect();
         if args.iter().any(|a| a.name().is_some() || a.is_spread()) {
@@ -5510,9 +5516,59 @@ impl<'a> BodyCk<'a> {
                 let e = self.expr(&exprs[0], Expect::Infer);
                 self.alloc(ExprKind::Builtin(Builtin::Identity, vec![e]), Ty::Str, range)
             }
-            "__tag" if matches!(self.cx.sources[self.func.0 as usize], Source::Generated { .. }) => {
+            "__tag" if matches!(self.cx.sources[self.func.0 as usize], Source::Generated { .. }) || self.in_std() => {
                 let e = self.expr(&exprs[0], Expect::Infer);
+                if self
+                    .cx
+                    .hir
+                    .adt_of(self.ty(e))
+                    .is_none_or(|(a, _)| self.cx.hir.adts[a.0 as usize].kind != AdtKind::Enum)
+                    && !matches!(self.ty(e), Ty::Error | Ty::Param(_))
+                {
+                    self.error(range, "`__tag` takes an enum");
+                    return self.error_expr(range);
+                }
                 self.alloc(ExprKind::Builtin(Builtin::Tag, vec![e]), Ty::INT, range)
+            }
+            // `a.compare(b)` on any type, for the ordered collections of the
+            // standard library (chapter 28.3), which take an order or use
+            // the type's own: the call is to `Ord.compare`, sent to the
+            // type's implementation when the type is known, and failing
+            // there for a type with no order.
+            "__compare" if self.in_std() => {
+                if !arity(self, 2, 2) {
+                    return self.error_expr(range);
+                }
+                let Some(ord) = self.cx.hir.ord_trait else { return self.error_expr(range) };
+                let a = self.expr(&exprs[0], Expect::Infer);
+                let ty = self.ty(a);
+                let b = self.expr(&exprs[1], Expect::Ty(ty));
+                self.coerce(b, ty);
+                let func = self.cx.hir.trait_def(ord).members[0].func;
+                let call = ExprKind::Call {
+                    func,
+                    receiver: Some(a),
+                    args: vec![(0, b)],
+                    defaults: Vec::new(),
+                    targs: vec![ty],
+                };
+                self.alloc(call, Ty::INT, range)
+            }
+            // The address of an object, for the identity-keyed collections
+            // of the standard library (chapter 28.3).
+            "__address" if self.in_std() => {
+                let e = self.expr(&exprs[0], Expect::Infer);
+                if self
+                    .cx
+                    .hir
+                    .adt_of(self.ty(e))
+                    .is_none_or(|(a, _)| self.cx.hir.adts[a.0 as usize].kind != AdtKind::Class)
+                    && !matches!(self.ty(e), Ty::Error | Ty::Param(_))
+                {
+                    self.error(range, "`__address` takes a class instance");
+                    return self.error_expr(range);
+                }
+                self.alloc(ExprKind::Builtin(Builtin::Address, vec![e]), Ty::INT, range)
             }
             "intrinsic"
                 if self.file == self.cx.hir.prelude_file
