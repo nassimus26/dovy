@@ -143,6 +143,9 @@ h1 { font-size: clamp(2.3rem, 5vw, 3.6rem); letter-spacing: -.02em; }
 @media (max-width: 960px) { .cards.four, .cards.three { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 600px) { .cards.four, .cards.three { grid-template-columns: 1fr; } }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 22px; }
+.card .ico { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; border-radius: 11px; margin-bottom: 14px; color: var(--cyan-deep); background: color-mix(in srgb, var(--cyan) 14%, transparent); border: 1px solid color-mix(in srgb, var(--cyan) 30%, transparent); }
+.card .ico svg { width: 22px; height: 22px; }
+:root:not([data-theme="light"]) .card .ico { color: var(--cyan); }
 .card p { margin: 0; color: var(--ink-2); font-size: .95rem; }
 .card .pill { margin-bottom: 12px; }
 .pill { display: inline-block; font-size: .72rem; font-weight: 700; letter-spacing: .03em; padding: 3px 10px; border-radius: 999px; border: 1px solid currentColor; }
