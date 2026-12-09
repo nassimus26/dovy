@@ -1,0 +1,372 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Configuration (chapter 24.3): `load<T>()` builds a configuration type
+// from these sources, each overriding the ones before it:
+// 1. the defaults in the type;
+// 2. `config/app.toml`, then `config/app.<profile>.toml`, the profile
+//    coming from `DOVY_PROFILE` (`dovy run` sets `dev`), or `prod`;
+// 3. a `.env` file of `NAME=value` lines, in the `dev` profile only;
+// 4. environment variables: `APP_PORT`, `APP_DATABASE_URL`,
+//    `APP_POOL_MAX_SIZE`, with the prefix of `@Prefix` or of `Sources`;
+// 5. command-line options: `--port 9090`, `--pool.max-size=50`.
+// The keys of the files are the field names the `json` package uses
+// (`@Name`, `@Naming`). The value is then validated (24.1), and every
+// problem is reported together, each with the source of its value.
+// `explain<T>()` lists every setting, its value and where it came from,
+// with `@Hidden` ones masked.
+
+import fs
+import json
+import json.{JsonValue, JsonMember, DecodeError}
+import toml
+import validation
+
+// Where configuration is read. `profile` empty means `DOVY_PROFILE`, or
+// `prod`; `env` and `args` null mean the process's own, and are given in
+// tests.
+pub value Sources(
+    pub dir: String = "config",
+    pub name: String = "app",
+    pub profile: String = "",
+    pub prefix: String = "APP",
+    pub env: Map<String, String>? = null,
+    pub args: List<String>? = null,
+    pub dotEnv: String = ".env",
+)
+
+// Every problem found while loading.
+pub value ConfigError(pub problems: List<String>) : Error {
+    pub get message: String = problems.join("\n")
+
+    pub fun show(): String = message
+}
+
+// The configuration `T`, from every source.
+pub fun load<T>(sources: Sources = Sources()): Result<T, ConfigError> {
+    let g = gather<T>(sources)
+    if g.problems.count > 0 {
+        return Err(ConfigError(g.problems))
+    }
+    let out: T = match json.fromJson<T>(g.tree, check = false) {
+        Ok(v) -> v
+        Err(e) -> return Err(ConfigError([g.located(e.path, e.reason)]))
+    }
+    let found = validation.violations(out)
+    if found.count > 0 {
+        return Err(ConfigError(found.map { g.located(it.path, it.message) }))
+    }
+    return Ok(out)
+}
+
+// Every setting of `T`, one per line: its key, its value and its source.
+pub fun explain<T>(sources: Sources = Sources()): Result<String, ConfigError> {
+    let value: T = load<T>(sources)?
+    let g = gather<T>(sources)
+    let tree = json.toJson(value)
+    let out = StringBuilder()
+    for key in g.keys {
+        let shown = if key.hidden { "****" } else { (at(tree, key.path, 0) ?? JsonValue.Null).show() }
+        out.append("${key.path.join(".")} = $shown  (${g.originOf(key.path.join("."))})\n")
+    }
+    return Ok(out.build())
+}
+
+// A setting: its path of keys, the kind of its value and whether it is
+// hidden.
+internal value Key(internal path: List<String>, internal kind: String, internal hidden: Bool)
+
+internal class Keys(internal var items: List<Key>)
+
+internal class Gathered(internal var tree: JsonValue, internal let keys: List<Key>) {
+    internal var origins: List<(String, String)> = []
+    internal var problems: List<String> = []
+
+    internal fun originOf(path: String): String {
+        var found = "default"
+        for (p, o) in origins {
+            if p == path {
+                found = o
+            }
+        }
+        return found
+    }
+
+    // A problem at the path `path` of the decoder or the validator, with
+    // the source of the value there.
+    internal fun located(path: String, reason: String): String {
+        let p = if path.startsWith("\$.") { path.drop(2) } else if path == "\$" { "" } else { path }
+        if p == "" {
+            return reason
+        }
+        var origin = originOf(p)
+        // A problem inside a list or a table names the setting holding it.
+        for (q, o) in origins {
+            if p.startsWith("$q.") or p.startsWith("$q[") {
+                origin = o
+            }
+        }
+        if origin == "default" and reason == "missing" {
+            return "$p: missing, and no source sets it"
+        }
+        return "$p: $reason (from $origin)"
+    }
+
+    internal fun put(path: List<String>, v: JsonValue, origin: String) {
+        tree = set(tree, path, 0, v)
+        origins.add((path.join("."), origin))
+    }
+
+    // Lay `over` on the tree, recording `origin` for each value.
+    internal fun merge(over: JsonValue, prefix: List<String>, origin: String) {
+        match over {
+            JsonValue.Object(members) -> {
+                for m in members {
+                    var p = prefix.map { it }
+                    p.add(m.key)
+                    merge(m.value, p, origin)
+                }
+            }
+            else -> put(prefix, over, origin)
+        }
+    }
+}
+
+fun gather<T>(sources: Sources): Gathered {
+    let ks = Keys([])
+    keys<T>([], ks)
+    let g = Gathered(JsonValue.Object([]), ks.items)
+    var profile = sources.profile
+    if profile == "" {
+        profile = envVar(sources, "DOVY_PROFILE") ?? "prod"
+    }
+    // The files.
+    for file in ["${sources.dir}/${sources.name}.toml", "${sources.dir}/${sources.name}.$profile.toml"] {
+        if fs.exists(file) {
+            match fs.readText(file) {
+                Ok(text) -> match toml.parse(text) {
+                    Ok(tree) -> g.merge(tree, [], file)
+                    Err(e) -> g.problems.add("$file: ${e.message}")
+                }
+                Err(e) -> g.problems.add("$file: ${e.message}")
+            }
+        }
+    }
+    // The `.env` file, then the environment, which wins over it.
+    var dotEnv: List<(String, String)> = []
+    if profile == "dev" and sources.dotEnv != "" and fs.exists(sources.dotEnv) {
+        dotEnv = readDotEnv(fs.readText(sources.dotEnv).ok() ?? "")
+    }
+    let prefix = prefixOf<T>(sources.prefix)
+    for key in g.keys {
+        let name = "${prefix}_${key.path.map { json.rename(it, NamingStyle.ScreamingSnake) }.join("_")}"
+        var text: String? = null
+        var origin = ""
+        for (k, v) in dotEnv {
+            if k == name {
+                text = v
+                origin = "${sources.dotEnv} $name"
+            }
+        }
+        let fromEnv = envVar(sources, name)
+        if fromEnv != null {
+            text = fromEnv
+            origin = "env $name"
+        }
+        if text != null {
+            match convert(key.kind, text ?? "") {
+                Ok(v) -> g.put(key.path, v, origin)
+                Err(reason) -> g.problems.add("$origin: $reason")
+            }
+        }
+    }
+    // The command line.
+    let args = sources.args ?? __arguments()
+    var i = 0
+    while i < args.count {
+        let a = args[i]
+        i += 1
+        if not a.startsWith("--") {
+            continue
+        }
+        var option = a.drop(2)
+        var text: String? = null
+        if option.contains("=") {
+            let name = option.split("=")[0]
+            text = option.drop(name.chars().toList().count + 1)
+            option = name
+        }
+        var matched: Key? = null
+        for key in g.keys {
+            let kebab = key.path.map { json.rename(it, NamingStyle.Kebab) }.join(".")
+            if kebab == option or key.path.join(".") == option {
+                matched = key
+            }
+        }
+        let found = matched
+        if found == null {
+            g.problems.add("--$option: no setting has this name")
+            continue
+        }
+        if text == null {
+            if i < args.count and not args[i].startsWith("--") {
+                text = args[i]
+                i += 1
+            } else if found.kind == "Bool" {
+                text = "true"
+            } else {
+                g.problems.add("--$option: needs a value")
+                continue
+            }
+        }
+        match convert(found.kind, text ?? "") {
+            Ok(v) -> g.put(found.path, v, "--$option")
+            Err(reason) -> g.problems.add("--$option: $reason")
+        }
+    }
+    return g
+}
+
+fun prefixOf<T>(given: String): String {
+    comptime if T.annotation<Prefix>() != null {
+        return T.annotation<Prefix>()?.name ?? given
+    } else {
+        return given
+    }
+}
+
+fun envVar(sources: Sources, name: String): String? {
+    let given = sources.env
+    if given != null {
+        return given[name]
+    }
+    let v = __fs(21, name, "")
+    return if __fsStatus() == 0 { v } else { null }
+}
+
+// `NAME=value` lines; `#` starts a comment, and quotes around a value are
+// removed.
+fun readDotEnv(text: String): List<(String, String)> {
+    var out: List<(String, String)> = []
+    for raw in text.split("\n") {
+        let line = raw.trim()
+        if line == "" or line.startsWith("#") {
+            continue
+        }
+        let body = if line.startsWith("export ") { line.drop(7).trim() } else { line }
+        if not body.contains("=") {
+            continue
+        }
+        let name = body.split("=")[0]
+        var v = body.drop(name.chars().toList().count + 1).trim()
+        if v.byteCount >= 2 and ((v.startsWith("\"") and v.endsWith("\"")) or (v.startsWith("'") and v.endsWith("'"))) {
+            v = v.drop(1).take(v.chars().toList().count - 2)
+        }
+        out.add((name.trim(), v))
+    }
+    return out
+}
+
+// The text of an environment variable or an option as a value of the
+// kind its setting has.
+fun convert(kind: String, text: String): Result<JsonValue, String> {
+    if kind == "String" {
+        return Ok(JsonValue.Str(text))
+    }
+    if kind == "Int" {
+        let n = text.trim().toInt() ?? return Err("`$text` is not a whole number")
+        return Ok(JsonValue.Integer(n))
+    }
+    if kind == "Float" {
+        let x = text.trim().toFloat() ?? return Err("`$text` is not a number")
+        return Ok(JsonValue.Number(x))
+    }
+    if kind == "Bool" {
+        let t = text.trim().lower()
+        if t == "true" or t == "1" or t == "yes" or t == "on" {
+            return Ok(JsonValue.Bool(true))
+        }
+        if t == "false" or t == "0" or t == "no" or t == "off" {
+            return Ok(JsonValue.Bool(false))
+        }
+        return Err("`$text` is not `true` or `false`")
+    }
+    // A list or anything else: JSON, or else a list of the comma-separated
+    // parts.
+    match json.parse(text) {
+        Ok(v) -> return Ok(v)
+        Err(_) -> {}
+    }
+    if kind == "List" {
+        return Ok(JsonValue.Array(text.split(",").map { JsonValue.Str(it.trim()) }))
+    }
+    return Ok(JsonValue.Str(text))
+}
+
+fun keys<T>(prefix: List<String>, out: Keys) {
+    comptime for f in T.fields {
+        comptime if f.annotation<Skip>() == null {
+            var path = prefix.map { it }
+            path.add(json.fieldName<T>(f.annotation<Name>()?.name ?? f.name))
+            key<f.type>(path, f.annotation<Hidden>() != null, out)
+        }
+    }
+}
+
+fun key<V>(path: List<String>, hidden: Bool, out: Keys) {
+    comptime if V.kind == Nullable {
+        key<V.inner>(path, hidden, out)
+    } else if V.kind == Value and V.fields.count == 1 {
+        comptime for f in V.fields {
+            key<f.type>(path, hidden, out)
+        }
+    } else if V.name == "String" or V.kind == Enum or V.name == "Char" {
+        out.items.add(Key(path, "String", hidden))
+    } else if V.name == "Bool" {
+        out.items.add(Key(path, "Bool", hidden))
+    } else if V.name == "f64" or V.name == "f32" {
+        out.items.add(Key(path, "Float", hidden))
+    } else if V.kind == Primitive {
+        out.items.add(Key(path, "Int", hidden))
+    } else if V.name == "List" or V.name == "Set" {
+        out.items.add(Key(path, "List", hidden))
+    } else if V.kind == Value or V.kind == Class {
+        keys<V>(path, out)
+    } else {
+        out.items.add(Key(path, "Other", hidden))
+    }
+}
+
+fun at(v: JsonValue, path: List<String>, k: Int): JsonValue? {
+    if k == path.count {
+        return v
+    }
+    let inner = v.get(path[k]) ?? return null
+    return at(inner, path, k + 1)
+}
+
+// `v` with the value at `path` (from `k`) replaced by `leaf`, making the
+// tables on the way.
+fun set(v: JsonValue, path: List<String>, k: Int, leaf: JsonValue): JsonValue {
+    if k == path.count {
+        return leaf
+    }
+    let members: List<JsonMember> = match v {
+        JsonValue.Object(ms) -> ms
+        else -> []
+    }
+    var out: List<JsonMember> = []
+    var found = false
+    for m in members {
+        if m.key == path[k] {
+            out.add(JsonMember(m.key, set(m.value, path, k + 1, leaf)))
+            found = true
+        } else {
+            out.add(m)
+        }
+    }
+    if not found {
+        out.add(JsonMember(path[k], set(JsonValue.Null, path, k + 1, leaf)))
+    }
+    return JsonValue.Object(out)
+}

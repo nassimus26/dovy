@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Validation (chapter 24.1): every violation with its path, inside nested
+// values, lists and nullable fields, and the decoders reporting them.
+
+import csv
+import json
+import validation
+import xml
+
+value Address(@NotBlank pub city: String, @Pattern("[0-9]{5}") pub zip: String)
+
+value SignUp(
+    @Length(3..30) @Pattern("[a-z0-9_]+") pub username: String,
+    @Email pub email: String,
+    @Range(13..130) pub age: Int,
+    @Length(min = 12) @Hidden pub password: String,
+    @Length(max = 2) pub tags: List<String> = [],
+    @Url pub site: String? = null,
+    @Range(min = 0) pub score: f64 = 0.0,
+    pub addresses: List<Address> = [],
+)
+
+value Pair(@Range(1..2) pub a: Int?, @Length(max = 1) pub b: Map<String, Int>)
+
+fun main() {
+    let good = SignUp("ada_l", "ada@example.org", 36, "correct horse battery", ["a"], "https://ada.dev")
+    print(validation.validate(good))
+    let bad = SignUp("A!", "nope@", 7, "short", ["a", "b", "c"], "ftp://x", -1.5, [Address(" ", "75001"), Address("Paris", "7500")])
+    let r = validation.validate(bad)
+    match r {
+        Ok(_) -> print("ok?")
+        Err(e) -> {
+            for v in e.violations {
+                print(v)
+            }
+        }
+    }
+    print(json.decode<SignUp>("{\"username\":\"bob\",\"email\":\"b@x.io\",\"age\":200,\"password\":\"0123456789abc\"}"))
+    print(json.decode<SignUp>("{\"username\":\"bob\",\"email\":\"b@x.io\",\"age\":20,\"password\":\"0123456789abc\",\"tags\":[\"a\",\"b\",\"c\"],\"addresses\":[{\"city\":\"\",\"zip\":\"1\"}]}"))
+    print(csv.decode<Address>("city,zip\nParis,75001\nLyon,690"))
+    print(xml.decode<Address>("<Address><city>Nice</city><zip>x</zip></Address>"))
+    print(validation.validate(Pair(null, ["k": 1, "j": 2])))
+    print("${validation.isEmail("a@b.c")} ${validation.isEmail("a@b")} ${validation.isUrl("http://x.y/z")} ${validation.isUrl("https://")}")
+}

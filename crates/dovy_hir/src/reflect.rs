@@ -99,7 +99,15 @@ pub(crate) fn detect(cx: &mut Cx) {
     // A generic function calling a reflective one is expanded too, so the
     // type it passes on is known.
     loop {
-        let names: HashSet<String> = found.iter().map(|f| short(&cx.hir.funcs[f.0 as usize].name)).collect();
+        // Each name with its package: a call matches a function of its own
+        // package, of the prelude, or of a package it names.
+        let names: HashSet<(usize, String)> = found
+            .iter()
+            .filter_map(|f| match &cx.sources[f.0 as usize] {
+                Source::Fun { file, .. } => Some((cx.pkgs.pkg_of(*file), short(&cx.hir.funcs[f.0 as usize].name))),
+                _ => None,
+            })
+            .collect();
         let before = found.len();
         for (f, node, _, file) in &candidates {
             if !found.contains(f) && calls_any(cx, *file, node, &names) {
@@ -152,20 +160,24 @@ fn reflects(decl: &SyntaxNode, params: &[String]) -> bool {
     })
 }
 
-fn calls_any(cx: &Cx, file: usize, decl: &SyntaxNode, names: &HashSet<String>) -> bool {
+fn calls_any(cx: &Cx, file: usize, decl: &SyntaxNode, names: &HashSet<(usize, String)>) -> bool {
+    let (own, prelude) = (cx.pkgs.pkg_of(file), cx.pkgs.prelude);
     // A value converted to `dyn` goes through the prelude's `__toDyn`.
-    if names.contains("__toDyn") && decl.descendants().any(|n| n.kind() == DYN_TYPE) {
+    if names.contains(&(prelude, "__toDyn".to_string())) && decl.descendants().any(|n| n.kind() == DYN_TYPE) {
         return true;
     }
     decl.descendants().filter(|n| n.kind() == CALL_EXPR).any(|c| {
         c.children().next().is_some_and(|callee| match callee.kind() {
-            PATH_EXPR => names.contains(&callee.text().to_string()),
+            PATH_EXPR => {
+                let text = callee.text().to_string();
+                names.contains(&(own, text.clone())) || names.contains(&(prelude, text))
+            }
             // `json.fromJson<T>(v)`: a function of another package.
             FIELD_EXPR => {
                 let name = callee.children().find(|n| n.kind() == NAME_REF).map(|n| n.text().to_string());
                 let base = callee.children().next().filter(|b| b.kind() == PATH_EXPR).map(|b| b.text().to_string());
                 match (name, base) {
-                    (Some(n), Some(b)) => names.contains(&n) && cx.pkgs.alias(file, &b).is_some(),
+                    (Some(n), Some(b)) => cx.pkgs.alias(file, &b).is_some_and(|pkg| names.contains(&(pkg, n))),
                     _ => false,
                 }
             }

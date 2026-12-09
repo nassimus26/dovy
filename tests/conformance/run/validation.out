@@ -1,0 +1,17 @@
+Ok(())
+username: length must be at least 3
+username: must match `[a-z0-9_]+`
+email: must be an email address
+age: must be at least 13
+password: length must be at least 12
+tags: length must be at most 2
+site: must be a URL
+score: must be at least 0
+addresses[0].city: must not be blank
+addresses[1].zip: must match `[0-9]{5}`
+Err($.age: must be at most 130)
+Err($.tags: length must be at most 2; $.addresses[0].city: must not be blank; $.addresses[0].zip: must match `[0-9]{5}`)
+Err(line 3, `zip`: must match `[0-9]{5}`)
+Err(/Address.zip: must match `[0-9]{5}`)
+Err(b: length must be at most 1)
+true false true false

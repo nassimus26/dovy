@@ -1,0 +1,13 @@
+Ok(AppConfig(port=9100, db=postgres://base, debug=true, hosts=[a, b], pool=PoolConfig(maxSize=40, idle=1min)))
+port = 9100  (env SHOP_PORT)
+database_url = "postgres://base"  (<dir>/app.toml)
+apiKey = ****  (<dir>/.env SHOP_API_KEY)
+debug = true  (--debug)
+hosts = ["a","b"]  (--hosts)
+pool.maxSize = 40  (--pool.max-size)
+pool.idle = "1min"  (<dir>/app.dev.toml)
+
+Err(env SHOP_PORT: `x` is not a whole number
+--nope: no setting has this name)
+Err(pool.maxSize: must be at most 500 (from env SHOP_POOL_MAX_SIZE))
+Err(database_url: missing, and no source sets it)

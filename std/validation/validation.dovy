@@ -1,0 +1,198 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Validation (chapter 24.1): the constraints written on fields, `@Range`,
+// `@Length`, `@NotBlank`, `@Pattern`, `@Email` and `@Url` (declared in the
+// prelude), checked by compile-time reflection. `validate` reports every
+// violation, not only the first, each with its path such as `tags[3]`;
+// it looks inside nested values, classes, nullable values and lists. The
+// decoders of the `json`, `toml`, `yaml`, `csv` and `xml` packages call
+// it on what they read.
+
+// One broken constraint: where, and what the rule says.
+pub value Violation(pub path: String, pub message: String) {
+    pub fun show(): String = if path == "" { message } else { "$path: $message" }
+}
+
+// Every violation found in a value.
+pub value ValidationErrors(pub violations: List<Violation>) : Error {
+    pub get message: String = violations.map { it.show() }.join("; ")
+
+    pub fun show(): String = message
+}
+
+// `Ok` when every constraint holds, or every violation.
+pub fun validate<T>(x: T): Result<Unit, ValidationErrors> {
+    let found = violations(x)
+    if found.count > 0 {
+        return Err(ValidationErrors(found))
+    }
+    return Ok(())
+}
+
+// The violations in `x`, in the order of its fields.
+pub fun violations<T>(x: T): List<Violation> {
+    let r = Report([])
+    walk(x, "", r)
+    return r.items
+}
+
+// The path and the reason a decoder reports for `found`, under the path
+// `root` of the decoded value: the violation itself when there is one,
+// or all of them.
+pub fun located(found: List<Violation>, root: String): (String, String) {
+    if found.count == 1 {
+        return (join(root, found[0].path), found[0].message)
+    }
+    return ("", found.map { Violation(join(root, it.path), it.message).show() }.join("; "))
+}
+
+fun join(root: String, path: String): String {
+    if root == "" {
+        return path
+    }
+    if path == "" {
+        return root
+    }
+    return if path.startsWith("[") { "$root$path" } else { "$root.$path" }
+}
+
+internal class Report(internal var items: List<Violation>) {
+    internal fun add(path: String, message: String) {
+        items.add(Violation(path, message))
+    }
+}
+
+fun walk<T>(x: T, path: String, r: Report) {
+    comptime if T.kind == Nullable {
+        if x != null {
+            let inner: T.inner = x
+            walk(inner, path, r)
+        }
+    } else if T.name == "List" {
+        var k = 0
+        for item in x {
+            walk(item, "$path[$k]", r)
+            k += 1
+        }
+    } else if T.kind == Value or T.kind == Class {
+        comptime for f in T.fields {
+            let p = join(path, f.name)
+            comptime if f.annotation<Range>() != null {
+                bounds(x.get(f), f.annotation<Range>()?.min, f.annotation<Range>()?.max, p, r)
+            }
+            comptime if f.annotation<Length>() != null {
+                length(x.get(f), f.annotation<Length>()?.min, f.annotation<Length>()?.max, p, r)
+            }
+            comptime if f.annotation<NotBlank>() != null {
+                text(x.get(f), 0, "", p, r)
+            }
+            comptime if f.annotation<Pattern>() != null {
+                text(x.get(f), 1, f.annotation<Pattern>()?.regex ?? "", p, r)
+            }
+            comptime if f.annotation<Email>() != null {
+                text(x.get(f), 2, "", p, r)
+            }
+            comptime if f.annotation<Url>() != null {
+                text(x.get(f), 3, "", p, r)
+            }
+            walk(x.get(f), p, r)
+        }
+    } else {
+    }
+}
+
+fun bounds<V>(v: V, min: Int?, max: Int?, path: String, r: Report) {
+    comptime if V.kind == Nullable {
+        if v != null {
+            let inner: V.inner = v
+            bounds(inner, min, max, path, r)
+        }
+    } else if V.name == "f64" or V.name == "f32" {
+        if min != null and f64(v) < f64(min) {
+            r.add(path, "must be at least $min")
+        }
+        if max != null and f64(v) > f64(max) {
+            r.add(path, "must be at most $max")
+        }
+    } else if V.kind == Primitive {
+        if min != null and Int(v) < min {
+            r.add(path, "must be at least $min")
+        }
+        if max != null and Int(v) > max {
+            r.add(path, "must be at most $max")
+        }
+    } else {
+        compileError("`@Range` is written on a number, not on `${V.name}`")
+    }
+}
+
+fun length<V>(v: V, min: Int?, max: Int?, path: String, r: Report) {
+    comptime if V.kind == Nullable {
+        if v != null {
+            let inner: V.inner = v
+            length(inner, min, max, path, r)
+        }
+    } else if V.name == "String" {
+        let n = v.chars().toList().count
+        if min != null and n < min {
+            r.add(path, "length must be at least $min")
+        }
+        if max != null and n > max {
+            r.add(path, "length must be at most $max")
+        }
+    } else if V.name == "List" or V.name == "Set" or V.name == "Map" {
+        let n = v.count
+        if min != null and n < min {
+            r.add(path, "length must be at least $min")
+        }
+        if max != null and n > max {
+            r.add(path, "length must be at most $max")
+        }
+    } else {
+        compileError("`@Length` is written on a string or a collection, not on `${V.name}`")
+    }
+}
+
+// The rules on text: 0 not blank, 1 a pattern, 2 an email address, 3 a URL.
+fun text<V>(v: V, rule: Int, pattern: String, path: String, r: Report) {
+    comptime if V.kind == Nullable {
+        if v != null {
+            let inner: V.inner = v
+            text(inner, rule, pattern, path, r)
+        }
+    } else if V.name == "String" {
+        if rule == 0 and v.trim() == "" {
+            r.add(path, "must not be blank")
+        } else if rule == 1 and not Regex(pattern).matches(v) {
+            r.add(path, "must match `$pattern`")
+        } else if rule == 2 and not isEmail(v) {
+            r.add(path, "must be an email address")
+        } else if rule == 3 and not isUrl(v) {
+            r.add(path, "must be a URL")
+        }
+    } else {
+        compileError("this constraint is written on a `String`, not on `${V.name}`")
+    }
+}
+
+// `local@domain.tld`: one `@`, no spaces, and a domain of labels that are
+// not empty, with at least one dot.
+pub fun isEmail(s: String): Bool {
+    let parts = s.split("@")
+    if parts.count != 2 or parts[0] == "" or s.contains(" ") {
+        return false
+    }
+    let labels = parts[1].split(".")
+    return labels.count >= 2 and labels.all { it != "" }
+}
+
+// `http://` or `https://`, then a host that is not empty and no spaces.
+pub fun isUrl(s: String): Bool {
+    if s.contains(" ") {
+        return false
+    }
+    let rest = if s.startsWith("https://") { s.drop(8) } else if s.startsWith("http://") { s.drop(7) } else { return false }
+    let host = rest.split("/")[0]
+    return host != "" and not host.startsWith(".") and not host.startsWith(":")
+}

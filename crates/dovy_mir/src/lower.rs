@@ -1979,6 +1979,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             Ty::Bool => (RuntimeFn::FmtBool, self.op(v, MTy::I8)),
             Ty::Char => (RuntimeFn::FmtChar, self.op(v, MTy::I32)),
             Ty::Never => return self.temp(MTy::Agg(STRING)),
+            // `Ok(())` shows as `Ok(())`.
+            Ty::Unit => return self.str_lit("()"),
             // An error shows its message.
             Ty::Dyn(_)
                 if let Some(tr) = self.l.tys.dyn_of(ty)

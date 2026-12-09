@@ -14,6 +14,7 @@
 // Not read: DTDs and namespaces as such (a prefix is part of the name).
 
 import json.{DecodeError}
+import validation
 
 // An element: its name, its attributes in order, and its content, the
 // child elements and the text between them.
@@ -62,6 +63,11 @@ pub fun parse(text: String): Result<XmlElement, DecodeError> {
 pub fun decode<T>(text: String): Result<T, DecodeError> {
     let root = parse(text)?
     let out: T = fromElement(root, "/${root.name}")?
+    let found = validation.violations(out)
+    if found.count > 0 {
+        let (path, reason) = validation.located(found, "/${root.name}")
+        return Err(DecodeError(path, reason))
+    }
     return Ok(out)
 }
 

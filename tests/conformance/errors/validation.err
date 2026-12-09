@@ -1,0 +1,32 @@
+error: `@Range` takes an inclusive range with both ends, such as `3..30`
+ --> validation.dovy:9:19
+  |
+9 | value Open(@Range(1..<3) pub a: Int)
+  |                   ^^^^^
+  |
+help: for one bound, name it: `min = 3` or `max = 30`
+error: `@Length` takes an inclusive range with both ends, such as `3..30`
+  --> validation.dovy:11:20
+   |
+11 | value Half(@Length(3..) pub s: String)
+   |                    ^^^
+   |
+help: for one bound, name it: `min = 3` or `max = 30`
+error: `validate` does not compile for `Wrong`
+  --> validation.dovy:16:11
+   |
+16 |     print(validation.validate(Wrong(1, 2)))
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: its body, expanded for these types, has the errors reported with it
+error: `@Length` is written on a string or a collection, not on `Int`
+   --> <std>/validation/validation.dovy:153:9
+    |
+153 |         compileError("`@Length` is written on a string or a collection, not on `${V.name}`")
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+error: this constraint is written on a `String`, not on `Int`
+   --> <std>/validation/validation.dovy:175:9
+    |
+175 |         compileError("this constraint is written on a `String`, not on `${V.name}`")
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+error: could not compile `validation`: 5 errors
