@@ -1,0 +1,818 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Python (chapter 15.3): CPython embedded in the program through its C
+// API, linked only into programs that import this package or a Python
+// module (`import py "math" as m`). Values cross by the table of 15.3:
+// `int` as `Int`, `float` as `f64`, `bool`, `str` as `String`, `None` as
+// `null`, and every other object as a `PyObject` handle, which holds one
+// reference and releases it when it goes away. Python exceptions become
+// `PyError`s with the exception's type, message and traceback.
+//
+// The interpreter lock: one fiber at a time works in Python. It takes the
+// interpreter's Dovy lock (a fiber waiting for it parks), pins itself to
+// its carrier thread, and takes the GIL there, so the GIL is taken and
+// given back on the same thread even if the fiber is preempted between
+// two C calls.
+
+// --- The C API (the stable ABI, functions only: no macros) ---
+
+@Foreign
+unsafe fun Py_IsInitialized(): c.Int
+@Foreign
+unsafe fun Py_InitializeEx(signals: c.Int)
+@Foreign
+unsafe fun PyEval_SaveThread(): Ptr<Unit>?
+@Foreign
+unsafe fun PyGILState_Ensure(): c.Int
+@Foreign
+unsafe fun PyGILState_Release(state: c.Int)
+@Foreign
+unsafe fun Py_IncRef(o: Ptr<Unit>?)
+@Foreign
+unsafe fun Py_DecRef(o: Ptr<Unit>?)
+@Foreign
+unsafe fun PyImport_ImportModule(name: c.Str): Ptr<Unit>?
+@Foreign
+unsafe fun PyObject_GetAttrString(o: Ptr<Unit>, name: c.Str): Ptr<Unit>?
+@Foreign
+unsafe fun PyObject_SetAttrString(o: Ptr<Unit>, name: c.Str, v: Ptr<Unit>): c.Int
+@Foreign
+unsafe fun PyObject_HasAttrString(o: Ptr<Unit>, name: c.Str): c.Int
+@Foreign
+unsafe fun PyObject_Call(callable: Ptr<Unit>, args: Ptr<Unit>, kwargs: Ptr<Unit>?): Ptr<Unit>?
+@Foreign
+unsafe fun PyObject_Str(o: Ptr<Unit>): Ptr<Unit>?
+@Foreign
+unsafe fun PyObject_Repr(o: Ptr<Unit>): Ptr<Unit>?
+@Foreign
+unsafe fun PyObject_Type(o: Ptr<Unit>): Ptr<Unit>?
+@Foreign
+unsafe fun PyObject_GetItem(o: Ptr<Unit>, key: Ptr<Unit>): Ptr<Unit>?
+@Foreign
+unsafe fun PyObject_SetItem(o: Ptr<Unit>, key: Ptr<Unit>, v: Ptr<Unit>): c.Int
+@Foreign
+unsafe fun PyObject_RichCompare(a: Ptr<Unit>, b: Ptr<Unit>, op: c.Int): Ptr<Unit>?
+@Foreign
+unsafe fun PyObject_IsTrue(o: Ptr<Unit>): c.Int
+@Foreign
+unsafe fun PyObject_Length(o: Ptr<Unit>): c.SSize
+@Foreign
+unsafe fun PyObject_GetIter(o: Ptr<Unit>): Ptr<Unit>?
+@Foreign
+unsafe fun PyIter_Next(o: Ptr<Unit>): Ptr<Unit>?
+@Foreign
+unsafe fun PyNumber_Add(a: Ptr<Unit>, b: Ptr<Unit>): Ptr<Unit>?
+@Foreign
+unsafe fun PyNumber_Subtract(a: Ptr<Unit>, b: Ptr<Unit>): Ptr<Unit>?
+@Foreign
+unsafe fun PyNumber_Multiply(a: Ptr<Unit>, b: Ptr<Unit>): Ptr<Unit>?
+@Foreign
+unsafe fun PyNumber_TrueDivide(a: Ptr<Unit>, b: Ptr<Unit>): Ptr<Unit>?
+@Foreign
+unsafe fun PyNumber_Remainder(a: Ptr<Unit>, b: Ptr<Unit>): Ptr<Unit>?
+@Foreign
+unsafe fun PyNumber_MatrixMultiply(a: Ptr<Unit>, b: Ptr<Unit>): Ptr<Unit>?
+@Foreign
+unsafe fun PyTuple_New(n: c.SSize): Ptr<Unit>?
+@Foreign
+unsafe fun PyTuple_SetItem(t: Ptr<Unit>, i: c.SSize, v: Ptr<Unit>): c.Int
+@Foreign
+unsafe fun PyList_New(n: c.SSize): Ptr<Unit>?
+@Foreign
+unsafe fun PyList_SetItem(l: Ptr<Unit>, i: c.SSize, v: Ptr<Unit>): c.Int
+@Foreign
+unsafe fun PyDict_New(): Ptr<Unit>?
+@Foreign
+unsafe fun PyDict_SetItemString(d: Ptr<Unit>, key: c.Str, v: Ptr<Unit>): c.Int
+@Foreign
+unsafe fun PyLong_FromLongLong(n: c.LongLong): Ptr<Unit>?
+@Foreign
+unsafe fun PyLong_AsLongLong(o: Ptr<Unit>): c.LongLong
+@Foreign
+unsafe fun PyFloat_FromDouble(x: c.Double): Ptr<Unit>?
+@Foreign
+unsafe fun PyFloat_AsDouble(o: Ptr<Unit>): c.Double
+@Foreign
+unsafe fun PyBool_FromLong(b: c.Long): Ptr<Unit>?
+@Foreign
+unsafe fun PyUnicode_FromStringAndSize(s: c.Str, n: c.SSize): Ptr<Unit>?
+@Foreign
+unsafe fun PyUnicode_AsUTF8AndSize(o: Ptr<Unit>, size: Ptr<c.SSize>?): c.Str?
+@Foreign
+unsafe fun PyBytes_FromStringAndSize(s: c.Str, n: c.SSize): Ptr<Unit>?
+@Foreign
+unsafe fun PyErr_Occurred(): Ptr<Unit>?
+@Foreign
+unsafe fun PyErr_GetRaisedException(): Ptr<Unit>?
+@Foreign
+unsafe fun PyErr_Clear()
+@Foreign
+unsafe fun Py_GetConstantBorrowed(which: c.UInt): Ptr<Unit>?
+@Foreign
+unsafe fun PyRun_String(code: c.Str, start: c.Int, globals: Ptr<Unit>, locals: Ptr<Unit>): Ptr<Unit>?
+@Foreign
+unsafe fun PyModule_GetDict(m: Ptr<Unit>): Ptr<Unit>?
+
+// The pin of chapter 15.8: the fiber stays on this carrier until unpinned.
+@Foreign
+unsafe fun dovy_rt_callback_enter(): u8
+@Foreign
+unsafe fun dovy_rt_callback_leave()
+
+// --- Errors ---
+
+// A Python exception (15.3): its type's name, its message, and the
+// traceback Python formats for it.
+pub value PyError(pub type: String, pub detail: String, pub traceback: String) : Error {
+    // The message, then Python's stack when the error came from Python
+    // code: the traceback without its last line, which is the message.
+    pub fun report(): String {
+        let lines = traceback.trimEnd().lines()
+        if lines.count < 2 {
+            return message
+        }
+        return "$message\n${lines.take(lines.count - 1).join("\n")}"
+    }
+
+    pub get message: String = if detail.isEmpty { type } else { "$type: $detail" }
+}
+
+// --- The interpreter ---
+
+// The interpreter's lock: Python runs for one fiber at a time.
+shared class Interpreter() {
+    var depth: Int = 0
+    var started: Bool = false
+
+    internal fun run(work: () -> Unit) {
+        if depth > 0 {
+            // Already inside, on this fiber: the lock is re-entrant.
+            depth += 1
+            work()
+            depth -= 1
+            return
+        }
+        depth = 1
+        unsafe {
+            dovy_rt_callback_enter()
+            if not started {
+                if Py_IsInitialized() == 0 {
+                    Py_InitializeEx(0)
+                    // The thread that started Python gives the GIL back;
+                    // every use takes it with PyGILState_Ensure.
+                    PyEval_SaveThread()
+                }
+                started = true
+            }
+            let state = PyGILState_Ensure()
+            work()
+            PyGILState_Release(state)
+            dovy_rt_callback_leave()
+        }
+        depth = 0
+    }
+}
+
+lazy let interpreter: Interpreter = Interpreter()
+
+// Run `work` holding the interpreter.
+fun locked(work: () -> Unit) {
+    interpreter.run(work)
+}
+
+// The exception Python has raised, taken and cleared. Interpreter held.
+fun raised(): PyError = unsafe {
+    let e = PyErr_GetRaisedException()
+    if e == null {
+        return PyError("SystemError", "a Python call failed without raising an exception", "")
+    }
+    let exc = PyObject(e)
+    let type = attrText(exc, "__class__", "__name__")
+    let detail = text(e) ?? ""
+    var trace = ""
+    let tb = PyImport_ImportModule("traceback".toC())
+    if tb != null {
+        let mod = PyObject(tb)
+        let format = PyObject_GetAttrString(tb, "format_exception".toC())
+        if format != null {
+            let f = PyObject(format)
+            let args = PyTuple_New(1)
+            if args != null {
+                Py_IncRef(e)
+                PyTuple_SetItem(args, 0, e)
+                let lines = PyObject_Call(format, args, null)
+                Py_DecRef(args)
+                if lines != null {
+                    let l = PyObject(lines)
+                    let joined = PyObject_Str(lines)
+                    // `format_exception` gives a list of strings; join them.
+                    if joined != null {
+                        Py_DecRef(joined)
+                    }
+                    let it = PyObject_GetIter(lines)
+                    if it != null {
+                        while true {
+                            let line = PyIter_Next(it)
+                            if line == null {
+                                break
+                            }
+                            trace += text(line) ?? ""
+                            Py_DecRef(line)
+                        }
+                        Py_DecRef(it)
+                    }
+                }
+            }
+        }
+    }
+    PyErr_Clear()
+    PyError(type, detail, trace)
+}
+
+// `str(o)` as a `String`, or null if Python fails. Interpreter held.
+fun text(o: Ptr<Unit>): String? = unsafe {
+    let s = PyObject_Str(o)
+    if s == null {
+        PyErr_Clear()
+        return null
+    }
+    let utf8 = PyUnicode_AsUTF8AndSize(s, null)
+    let out = if utf8 == null { null } else { String.fromC(utf8) }
+    Py_DecRef(s)
+    out
+}
+
+// `str(o.first.second)`, or "?". Interpreter held.
+fun attrText(o: PyObject, first: String, second: String): String = unsafe {
+    let a = PyObject_GetAttrString(o.ptr, first.toC())
+    if a == null {
+        PyErr_Clear()
+        return "?"
+    }
+    let b = PyObject_GetAttrString(a, second.toC())
+    Py_DecRef(a)
+    if b == null {
+        PyErr_Clear()
+        return "?"
+    }
+    let t = text(b) ?? "?"
+    Py_DecRef(b)
+    t
+}
+
+// --- Objects ---
+
+// A Python object: one reference, released when the handle goes away.
+pub class PyObject(internal ptr: Ptr<Unit>) : Closeable {
+    var released: Bool = false
+
+    pub fun close() {
+        if not released {
+            released = true
+            let p = ptr
+            locked { unsafe { Py_DecRef(p) } }
+        }
+    }
+
+    // `str(self)`.
+    pub fun show(): String {
+        var out = "<python object>"
+        let p = ptr
+        locked { out = text(p) ?? out }
+        return out
+    }
+
+    // `repr(self)`.
+    pub fun repr(): String {
+        var out = "<python object>"
+        let p = ptr
+        locked {
+            unsafe {
+                let r = PyObject_Repr(p)
+                if r == null {
+                    PyErr_Clear()
+                } else {
+                    out = text(r) ?? out
+                    Py_DecRef(r)
+                }
+            }
+        }
+        return out
+    }
+
+    // The name of the object's type: `int`, `list`, `ndarray`.
+    pub get typeName: String {
+        var out = "?"
+        let me = self
+        locked { out = attrText(me, "__class__", "__name__") }
+        return out
+    }
+
+    // `self.name`.
+    pub fun attr(name: String): Result<PyObject, PyError> {
+        let p = ptr
+        return wrap({ unsafe { PyObject_GetAttrString(p, name.toC()) } })
+    }
+
+    // `hasattr(self, name)`.
+    pub fun has(name: String): Bool {
+        var out = false
+        let p = ptr
+        locked { out = unsafe { PyObject_HasAttrString(p, name.toC()) } != 0 }
+        return out
+    }
+
+    // `self.name = value`.
+    pub fun setAttr(name: String, value: dyn): Result<Unit, PyError> {
+        let v = toPython(value)?
+        var failed: PyError? = null
+        let p = ptr
+        locked {
+            if unsafe { PyObject_SetAttrString(p, name.toC(), v.ptr) } != 0 {
+                failed = raised()
+            }
+        }
+        let f = failed
+        if f != null {
+            return Err(f)
+        }
+        return Ok(())
+    }
+
+    // `self(args...)`.
+    pub fun call(args: dyn...): Result<PyObject, PyError> = callWith(args, [:])
+
+    // `self(*args, **named)`.
+    pub fun callWith(args: List<dyn>, named: Map<String, dyn>): Result<PyObject, PyError> {
+        let tuple = tupleOf(args)?
+        var kwargs: PyObject? = null
+        if not named.isEmpty {
+            kwargs = dictOf(named)?
+        }
+        let k = kwargs
+        let p = ptr
+        return wrap({
+            unsafe {
+                if k == null { PyObject_Call(p, tuple.ptr, null) } else { PyObject_Call(p, tuple.ptr, k.ptr) }
+            }
+        })
+    }
+
+    // `self.name(args...)`.
+    pub fun invoke(name: String, args: dyn...): Result<PyObject, PyError> {
+        let f = attr(name)?
+        return f.callWith(args, [:])
+    }
+
+    // `self[key]`.
+    pub fun get(key: dyn): Result<PyObject, PyError> {
+        let k = toPython(key)?
+        let p = ptr
+        return wrap({ unsafe { PyObject_GetItem(p, k.ptr) } })
+    }
+
+    // `self[key] = value`.
+    pub fun set(key: dyn, value: dyn): Result<Unit, PyError> {
+        let k = toPython(key)?
+        let v = toPython(value)?
+        var failed: PyError? = null
+        let p = ptr
+        locked {
+            if unsafe { PyObject_SetItem(p, k.ptr, v.ptr) } != 0 {
+                failed = raised()
+            }
+        }
+        let f = failed
+        if f != null {
+            return Err(f)
+        }
+        return Ok(())
+    }
+
+    // `len(self)`.
+    pub fun len(): Result<Int, PyError> {
+        var n = -1
+        var failed: PyError? = null
+        let p = ptr
+        locked {
+            n = i64(unsafe { PyObject_Length(p) })
+            if n < 0 {
+                failed = raised()
+            }
+        }
+        let f = failed
+        if f != null {
+            return Err(f)
+        }
+        return Ok(n)
+    }
+
+    // `bool(self)`.
+    pub fun truthy(): Bool {
+        var out = false
+        let p = ptr
+        locked {
+            let r = unsafe { PyObject_IsTrue(p) }
+            if r < 0 {
+                unsafe { PyErr_Clear() }
+            }
+            out = r > 0
+        }
+        return out
+    }
+
+    // `self is None`.
+    pub get isNone: Bool {
+        var out = false
+        let p = ptr
+        locked {
+            let n = unsafe { Py_GetConstantBorrowed(0) }
+            out = n != null and n.address == p.address
+        }
+        return out
+    }
+
+    // `int(self)` as an `Int`: fails on an `int` that does not fit.
+    pub fun toInt(): Result<Int, PyError> {
+        var n = 0
+        var failed: PyError? = null
+        let p = ptr
+        locked {
+            n = i64(unsafe { PyLong_AsLongLong(p) })
+            if n == -1 and unsafe { PyErr_Occurred() } != null {
+                failed = raised()
+            }
+        }
+        let f = failed
+        if f != null {
+            return Err(f)
+        }
+        return Ok(n)
+    }
+
+    // `float(self)` as an `f64`.
+    pub fun toFloat(): Result<f64, PyError> {
+        var x = 0.0
+        var failed: PyError? = null
+        let p = ptr
+        locked {
+            x = f64(unsafe { PyFloat_AsDouble(p) })
+            if x == -1.0 and unsafe { PyErr_Occurred() } != null {
+                failed = raised()
+            }
+        }
+        let f = failed
+        if f != null {
+            return Err(f)
+        }
+        return Ok(x)
+    }
+
+    // The elements of any iterable.
+    pub fun toList(): Result<List<PyObject>, PyError> {
+        var out: List<PyObject> = []
+        var failed: PyError? = null
+        let p = ptr
+        locked {
+            unsafe {
+                let it = PyObject_GetIter(p)
+                if it == null {
+                    failed = raised()
+                } else {
+                    while true {
+                        let item = PyIter_Next(it)
+                        if item == null {
+                            break
+                        }
+                        out.add(PyObject(item))
+                    }
+                    Py_DecRef(it)
+                    if PyErr_Occurred() != null {
+                        failed = raised()
+                    }
+                }
+            }
+        }
+        let f = failed
+        if f != null {
+            return Err(f)
+        }
+        return Ok(out)
+    }
+
+    // The object as `dyn`, by the table of 15.3: numbers, `bool`, `str`
+    // and `None` become Dovy values; anything else stays a Python object
+    // whose members, elements and methods are reached through Python.
+    pub fun toDyn(): dyn = fromPython(self)
+}
+
+// Make a handle from a new reference, or the raised exception from null.
+fun wrap(make: () -> Ptr<Unit>?): Result<PyObject, PyError> {
+    var out: PyObject? = null
+    var failed: PyError? = null
+    locked {
+        let p = make()
+        if p == null {
+            failed = raised()
+        } else {
+            out = PyObject(p)
+        }
+    }
+    let o = out
+    if o != null {
+        return Ok(o)
+    }
+    return Err(failed ?? PyError("SystemError", "no result", ""))
+}
+
+// `import name`: the module.
+pub fun module(name: String): Result<PyObject, PyError> = wrap({ unsafe { PyImport_ImportModule(name.toC()) } })
+
+// The module as `dyn`, for `import py "name" as alias`: a module that
+// cannot be imported fails the program at its first use, with Python's
+// message.
+pub fun __module(name: String): dyn = match module(name) {
+    Ok(m) -> fromPython(m)
+    Err(e) -> fail("cannot import the Python module `$name`: ${e.message}")
+}
+
+// Evaluate a Python expression: `python.eval("1 + 2")`.
+pub fun eval(code: String): Result<PyObject, PyError> = run(code, 258)
+
+// Run Python statements in the `__main__` module: `python.exec("x = 1")`.
+pub fun exec(code: String): Result<Unit, PyError> {
+    run(code, 257)?
+    return Ok(())
+}
+
+fun run(code: String, start: Int): Result<PyObject, PyError> {
+    let main = module("__main__")?
+    let p = main.ptr
+    return wrap({
+        unsafe {
+            let globals = PyModule_GetDict(p)
+            if globals == null { null } else { PyRun_String(code.toC(), i32(start), globals, globals) }
+        }
+    })
+}
+
+// `None`.
+pub fun none(): PyObject {
+    var out: PyObject? = null
+    locked {
+        unsafe {
+            let n = Py_GetConstantBorrowed(0)
+            if n != null {
+                Py_IncRef(n)
+                out = PyObject(n)
+            }
+        }
+    }
+    return out ?? fail("Python has no `None`")
+}
+
+// --- Conversions ---
+
+// A Dovy value as a new Python object: `Int`, `f64`, `Bool`, `String`,
+// `null`, lists and maps of them, and `PyObject`s.
+pub fun toPython(value: dyn): Result<PyObject, PyError> {
+    let v = value
+    if __dynIsNull(v) {
+        return Ok(none())
+    }
+    let o = v as? PyObject
+    if o != null {
+        let p = o.ptr
+        return wrap({
+            unsafe { Py_IncRef(p) }
+            p
+        })
+    }
+    let b = v as? Bool
+    if b != null {
+        return wrap({ unsafe { PyBool_FromLong(if b { 1 } else { 0 }) } })
+    }
+    let i = v as? Int
+    if i != null {
+        return wrap({ unsafe { PyLong_FromLongLong(i) } })
+    }
+    let f = v as? f64
+    if f != null {
+        return wrap({ unsafe { PyFloat_FromDouble(f) } })
+    }
+    let s = v as? String
+    if s != null {
+        return wrap({ unsafe { PyUnicode_FromStringAndSize(s.toC(), s.byteCount) } })
+    }
+    let bytes = v as? Bytes
+    if bytes != null {
+        return bytesOf(bytes.toList())
+    }
+    let raw = v as? List<u8>
+    if raw != null {
+        return bytesOf(raw)
+    }
+    let strings = v as? List<String>
+    if strings != null {
+        return listOf(asDyns(strings))
+    }
+    let ints = v as? List<Int>
+    if ints != null {
+        return listOf(asDyns(ints))
+    }
+    let floats = v as? List<f64>
+    if floats != null {
+        return listOf(asDyns(floats))
+    }
+    let dyns = v as? List<dyn>
+    if dyns != null {
+        return listOf(dyns)
+    }
+    let objects = v as? List<PyObject>
+    if objects != null {
+        return listOf(asDyns(objects))
+    }
+    let map = v as? Map<String, dyn>
+    if map != null {
+        return dictOf(map)
+    }
+    let smap = v as? Map<String, String>
+    if smap != null {
+        var m: Map<String, dyn> = [:]
+        for (k, x) in smap.entries {
+            m[k] = x
+        }
+        return dictOf(m)
+    }
+    let imap = v as? Map<String, Int>
+    if imap != null {
+        var m: Map<String, dyn> = [:]
+        for (k, x) in imap.entries {
+            m[k] = x
+        }
+        return dictOf(m)
+    }
+    return Err(PyError("TypeError", "${value.show()} has no Python equivalent", ""))
+}
+
+// `bytes(list)`: a list of the byte values, made bytes by Python.
+fun bytesOf(data: List<u8>): Result<PyObject, PyError> {
+    var ints: List<dyn> = []
+    for b in data {
+        ints.add(Int(b))
+    }
+    let list = listOf(ints)?
+    let builtins = module("builtins")?
+    let make = builtins.attr("bytes")?
+    return make.call(list)
+}
+
+fun asDyns<T>(items: List<T>): List<dyn> {
+    var out: List<dyn> = []
+    for x in items {
+        out.add(x)
+    }
+    return out
+}
+
+fun listOf(items: List<dyn>): Result<PyObject, PyError> {
+    let list = wrap({ unsafe { PyList_New(0) } })?
+    for item in items {
+        let x = toPython(item)?
+        let p = list.ptr
+        var failed: PyError? = null
+        locked {
+            // `list.append(x)`, without the macro.
+            unsafe {
+                let append = PyObject_GetAttrString(p, "append".toC())
+                if append == null {
+                    failed = raised()
+                } else {
+                    let args = PyTuple_New(1)
+                    if args != null {
+                        Py_IncRef(x.ptr)
+                        PyTuple_SetItem(args, 0, x.ptr)
+                        let r = PyObject_Call(append, args, null)
+                        if r == null { failed = raised() } else { Py_DecRef(r) }
+                        Py_DecRef(args)
+                    }
+                    Py_DecRef(append)
+                }
+            }
+        }
+        let f = failed
+        if f != null {
+            return Err(f)
+        }
+    }
+    return Ok(list)
+}
+
+fun tupleOf(items: List<dyn>): Result<PyObject, PyError> {
+    var objects: List<PyObject> = []
+    for item in items {
+        objects.add(toPython(item)?)
+    }
+    let tuple = wrap({ unsafe { PyTuple_New(objects.count) } })?
+    let t = tuple.ptr
+    locked {
+        var i = 0
+        for o in objects {
+            unsafe {
+                // `PyTuple_SetItem` takes the reference: give it one of its own.
+                Py_IncRef(o.ptr)
+                PyTuple_SetItem(t, i, o.ptr)
+            }
+            i += 1
+        }
+    }
+    return Ok(tuple)
+}
+
+fun dictOf(items: Map<String, dyn>): Result<PyObject, PyError> {
+    let dict = wrap({ unsafe { PyDict_New() } })?
+    for (k, v) in items.entries {
+        let x = toPython(v)?
+        var failed: PyError? = null
+        let d = dict.ptr
+        locked {
+            if unsafe { PyDict_SetItemString(d, k.toC(), x.ptr) } != 0 {
+                failed = raised()
+            }
+        }
+        let f = failed
+        if f != null {
+            return Err(f)
+        }
+    }
+    return Ok(dict)
+}
+
+// A Python object as `dyn` (15.3).
+pub fun fromPython(o: PyObject): dyn {
+    let type = o.typeName
+    if type == "NoneType" {
+        return null
+    }
+    if type == "bool" {
+        return o.truthy()
+    }
+    if type == "int" {
+        match o.toInt() {
+            Ok(n) -> return n
+            Err(e) -> {}
+        }
+        // Too large for `Int`: a `BigInt` is the next step (15.3); until
+        // then the object stays Python's.
+    }
+    if type == "float" {
+        match o.toFloat() {
+            Ok(x) -> return x
+            Err(e) -> {}
+        }
+    }
+    if type == "str" {
+        return o.show()
+    }
+    if type == "bytes" or type == "bytearray" {
+        match o.toList() {
+            Ok(items) -> {
+                var data: List<u8> = []
+                for x in items {
+                    data.add(u8(x.toInt().orFail("a byte is an int")))
+                }
+                return Bytes.of(data)
+            }
+            Err(e) -> {}
+        }
+    }
+    return __foreignDyn(
+        o,
+        { o.show() },
+        { name -> member(o, name) },
+        { key -> item(o, key) },
+        { name, args -> method(o, name, args) },
+    )
+}
+
+fun member(o: PyObject, name: String): dyn? = match o.attr(name) {
+    Ok(a) -> fromPython(a)
+    Err(e) -> if e.type == "AttributeError" { null } else { fail(e.message) }
+}
+
+fun item(o: PyObject, key: dyn): dyn? = match o.get(key) {
+    Ok(a) -> fromPython(a)
+    Err(e) -> if e.type == "KeyError" or e.type == "IndexError" { null } else { fail(e.message) }
+}
+
+fun method(o: PyObject, name: String, args: List<dyn>): dyn? {
+    let f = match o.attr(name) {
+        Ok(a) -> a
+        Err(e) -> return if e.type == "AttributeError" { null } else { fail(e.message) }
+    }
+    return match f.callWith(args, [:]) {
+        Ok(r) -> fromPython(r)
+        Err(e) -> fail(e.report())
+    }
+}

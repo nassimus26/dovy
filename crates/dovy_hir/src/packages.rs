@@ -70,6 +70,9 @@ pub(crate) struct Packages {
     /// Packages of C bindings (chapter 15.2): the header's shown name, and
     /// what the header declares that is not bound yet, with why.
     pub foreign: HashMap<usize, Foreign>,
+    /// `import py "module" as name` (chapter 15.3), per file: the name, the
+    /// module, and the `python` package that imports it when used.
+    pub python: HashMap<(usize, String), (String, usize)>,
 }
 
 #[derive(Debug, Default)]
@@ -115,6 +118,23 @@ impl Packages {
             }
         }
         p
+    }
+
+    /// The Python module `file` imports under `name`, with the `python`
+    /// package.
+    pub fn python_module(&self, file: usize, name: &str) -> Option<(String, usize)> {
+        self.python.get(&(file, name.to_string())).cloned()
+    }
+
+    /// Whether `file` works with Python: it imports a Python module or the
+    /// `python` package, whose values are `dyn` by design (chapter 15.3).
+    pub fn uses_python(&self, file: usize) -> bool {
+        if self.python.keys().any(|(f, _)| *f == file) {
+            return true;
+        }
+        self.imports.get(file).is_some_and(|list| {
+            list.iter().any(|i| self.names.get(i.pkg).is_some_and(|n| n == "std.python" || n.ends_with(".std.python")))
+        })
     }
 
     /// Whether package `pkg` is in a project marked `migrated`.
@@ -339,9 +359,12 @@ fn foreign_import(
     public: bool,
     files: &[Parse],
 ) {
+    if f.lang == "py" {
+        python_import(cx, file, f, range);
+        return;
+    }
     if f.lang != "c" {
         let what = match f.lang.as_str() {
-            "py" => "Python",
             "java" => "Java",
             "js" => "JavaScript",
             "rust" => "Rust",
@@ -395,6 +418,32 @@ fn foreign_import(
             f.target_range,
             format!("the C header `{}` was not read", f.target),
             Some("`import c` is compiled by the `dovy` command, which reads the header with clang".into()),
+        ),
+    }
+}
+
+/// `import py "module" as name`: `name` is the module, as `dyn`, imported
+/// when first used (chapter 15.3).
+fn python_import(cx: &mut Cx, file: usize, f: &dovy_syntax::ast::ForeignImport, range: TextRange) {
+    let bind = f.alias.clone().unwrap_or_else(|| f.target.rsplit('.').next().unwrap_or(&f.target).to_string());
+    if !is_identifier(&bind) {
+        cx.error(
+            file,
+            f.target_range,
+            format!("`{}` does not give a name to import it as", f.target),
+            Some("name it: `import py \"...\" as name`".into()),
+        );
+        return;
+    }
+    match cx.pkgs.find_from(file, "python") {
+        Some(pkg) => {
+            cx.pkgs.python.insert((file, bind), (f.target.clone(), pkg));
+        }
+        None => cx.error(
+            file,
+            range,
+            "Python modules are imported through the standard library's `python` package, which is not available",
+            Some("`import py` is compiled by the `dovy` command, which adds the package".into()),
         ),
     }
 }

@@ -267,7 +267,7 @@ fn retained_dying() -> ! {
 /// # Safety
 /// `block` must be a block whose strong count just reached zero.
 unsafe fn destroy(block: *mut u8) {
-    let Some((list, busy, pool)) = fiber::dying() else {
+    let Some((list, busy, _)) = fiber::dying() else {
         // SAFETY: guaranteed by the caller.
         unsafe { destroy_one(block, None, None) };
         return;
@@ -280,7 +280,9 @@ unsafe fn destroy(block: *mut u8) {
         }
         *busy = true;
         while let Some(b) = (*list).pop() {
-            destroy_one(b, Some(list), Some(pool));
+            // The pool of the carrier the fiber is on now: a `close` may
+            // have moved it.
+            destroy_one(b, Some(list), Some(fiber::pool()));
         }
         *busy = false;
     }
@@ -288,7 +290,7 @@ unsafe fn destroy(block: *mut u8) {
 
 /// # Safety
 /// `block` must be a dying block.
-unsafe fn destroy_one(block: *mut u8, list: Option<*mut cycles::Blocks>, pool: Option<*mut pool::Pool>) {
+unsafe fn destroy_one(block: *mut u8, list: Option<*mut cycles::Blocks>, mut pool: Option<*mut pool::Pool>) {
     let h = block.cast::<Header>();
     // SAFETY: the block is dying and kept by a weak reference.
     unsafe {
@@ -296,6 +298,12 @@ unsafe fn destroy_one(block: *mut u8, list: Option<*mut cycles::Blocks>, pool: O
         if !info.is_null() {
             if let Some(close) = (*info).close {
                 close(h);
+                // `close` may park the fiber (on a lock, on I/O), and it may
+                // resume on another carrier: free into that carrier's pool,
+                // never the one this destruction began on.
+                if pool.is_some() {
+                    pool = Some(fiber::pool());
+                }
             }
             if let Some(drop) = (*info).drop {
                 let from = list.map_or(0, |l| (*l).len);

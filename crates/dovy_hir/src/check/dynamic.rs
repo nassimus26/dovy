@@ -127,10 +127,28 @@ impl BodyCk<'_> {
         )
     }
 
+    /// A Python module imported with `import py "module" as name`, used as
+    /// a value: `python.__module("module")`, a `dyn` (chapter 15.3).
+    pub(super) fn python_module(&mut self, name: &str, range: TextRange) -> Option<ExprId> {
+        let (target, pkg) = self.cx.pkgs.python_module(self.file, name)?;
+        let Some(Item::Func(f)) = self.cx.pkgs.items[pkg].get("__module").cloned() else { return None };
+        let ty = self.ret_of(f, range);
+        let arg = self.alloc(ExprKind::Lit(Lit::Str(target)), Ty::Str, range);
+        Some(self.alloc(
+            ExprKind::Call { func: f, receiver: None, args: vec![(0, arg)], defaults: Vec::new(), targs: Vec::new() },
+            ty,
+            range,
+        ))
+    }
+
     /// The warning for `dyn` in a package not marked as migrated, once per
-    /// package (chapter 2.15).
+    /// package (chapter 2.15). Code working with Python is exempt: its
+    /// values are `dyn` by design (15.3).
     fn note_dyn(&mut self, range: TextRange) {
         let pkg = self.cx.pkgs.pkg_of(self.file);
+        if self.cx.pkgs.uses_python(self.file) {
+            return;
+        }
         if pkg == self.cx.pkgs.prelude || self.cx.pkgs.migrated(pkg) || !self.cx.dyn_warned.insert(pkg) {
             return;
         }

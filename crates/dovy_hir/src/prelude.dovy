@@ -2491,6 +2491,19 @@ fun __toDynValue<T>(x: T): Dynamic {
     return Dynamic(x, { "$x" }, member, item, call)
 }
 
+// A value of another language as `dyn` (chapter 15.3): its members,
+// elements and methods reached through that language.
+pub fun __foreignDyn(
+    value: any Anything,
+    text: () -> String,
+    member: (String) -> Dynamic?,
+    item: (Dynamic) -> Dynamic?,
+    call: (String, List<Dynamic>) -> Dynamic?,
+): Dynamic = Dynamic(value, text, member, item, call)
+
+// Whether a `dyn` holds `null`.
+pub fun __dynIsNull(d: Dynamic): Bool = d.value == null
+
 fun __nullDyn(): Dynamic = Dynamic(null, { "null" }, { name -> null }, { key -> null }, { name, args -> null })
 
 fun __cast<K>(d: Dynamic): K? {
