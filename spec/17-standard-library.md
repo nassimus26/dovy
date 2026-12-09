@@ -236,6 +236,8 @@ The rule: **Dovy writes its own code wherever behaviour must be identical everyw
 - **On WebAssembly**, the same library is compiled into the module and draws entropy from the host, so the same algorithms are available in the browser and at the edge.
 - **FIPS mode.** `[crypto] fips = true` in `dovy.toml` restricts the module to validated algorithms and the validated build of the library.
 
+*Status (`crypto`): the package calls AWS-LC 0.47, linked statically into programs that import `crypto` or `tls` and into no other. It has `digest` with SHA-256, SHA-384, SHA-512, SHA3-256 and SHA3-512, `hmac`, `hkdfExtract` and `hkdfExpand`, `random`, constant-time `equal`, `AeadKey` for AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305 with generated nonces by default (`seal`, `open`) and caller-chosen ones (`sealWith`), `X25519Key` for agreement, `SigningKey` for Ed25519 (generated or from a seed), ECDSA and RSA (PKCS #8 DER) with `sign` and `publicKeyInfo`, and `verify` for ECDSA, RSA-PSS, RSA PKCS #1 v1.5 and Ed25519 against a SubjectPublicKeyInfo. Secrets are `@Hidden`. Tested by `run/crypto.dovy` against the published vectors of FIPS 180-4, FIPS 202, RFC 4231, RFC 5869 and RFC 8439. Not yet: ML-KEM, ML-DSA and the hybrid exchange, ECDH P-256, SHAKE and BLAKE2b, Argon2id, scrypt and bcrypt, X.509 parsing, `crypto.legacy`, wiping freed secrets, FIPS mode, WebAssembly, and targets other than the machine `dovy` runs on.*
+
 ## 17.9 Stability
 
 Every public API carries a stability level: stable, `@Experimental`, or `@Deprecated`. Stable APIs change only with a new edition. The standard library follows the same visibility and documentation rules as user code and is written almost entirely in Dovy.

@@ -1,0 +1,256 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Cryptography (chapter 17.8): a Dovy API over AWS-LC, compiled into every
+// program that imports it. Dovy implements no primitive itself. Keys are
+// typed, secrets are `@Hidden` from `show()`, nonces are generated unless
+// a protocol fixes them, and comparing secrets takes constant time.
+
+const DIGEST: Int = 60
+const HMAC: Int = 61
+const HKDF_EXTRACT: Int = 62
+const HKDF_EXPAND: Int = 63
+const SEAL: Int = 64
+const OPEN: Int = 65
+const RANDOM: Int = 66
+const X25519_KEYPAIR: Int = 67
+const X25519_AGREE: Int = 68
+const ED25519_KEYPAIR: Int = 69
+const SIGN: Int = 70
+const VERIFY: Int = 71
+const PUBLIC_KEY: Int = 72
+
+pub enum CryptoErrorKind {
+    // A ciphertext or signature that does not authenticate, or a key or
+    // encoding that does not parse.
+    Invalid,
+    // An algorithm this build does not have.
+    Unsupported
+}
+
+pub value CryptoError(pub kind: CryptoErrorKind, pub detail: String) : Error {
+    pub get message: String = match kind {
+        CryptoErrorKind.Invalid -> "invalid: $detail"
+        CryptoErrorKind.Unsupported -> "not supported: $detail"
+    }
+}
+
+// Run an operation of the runtime: the algorithm's name and the inputs,
+// each with its length before it.
+fun call(op: Int, algorithm: String, inputs: List<Bytes>, what: String): Result<Bytes, CryptoError> {
+    var packed = List<u8>()
+    for input in inputs {
+        let n = input.count
+        packed.add(u8((n >> 24) & 255))
+        packed.add(u8((n >> 16) & 255))
+        packed.add(u8((n >> 8) & 255))
+        packed.add(u8(n & 255))
+        packed.addAll(input.toList())
+    }
+    let out = __fs(op, algorithm, __string(packed))
+    let status = __fsStatus()
+    if status != 0 {
+        let kind = if status % 10000 == 8 { CryptoErrorKind.Unsupported } else { CryptoErrorKind.Invalid }
+        return Err(CryptoError(kind, what))
+    }
+    return Ok(out.bytes())
+}
+
+// For operations that cannot fail on valid input.
+fun must(op: Int, algorithm: String, inputs: List<Bytes>, what: String): Bytes = match call(op, algorithm, inputs, what) {
+    Ok(b) -> b
+    Err(e) -> fail(e.message)
+}
+
+// Hash functions.
+pub enum Hash {
+    Sha256
+    Sha384
+    Sha512
+    Sha3_256
+    Sha3_512
+
+    pub get name: String = match self {
+        Hash.Sha256 -> "sha256"
+        Hash.Sha384 -> "sha384"
+        Hash.Sha512 -> "sha512"
+        Hash.Sha3_256 -> "sha3-256"
+        Hash.Sha3_512 -> "sha3-512"
+    }
+
+    // The length of a digest, in bytes.
+    pub get length: Int = match self {
+        Hash.Sha256 -> 32
+        Hash.Sha384 -> 48
+        Hash.Sha512 -> 64
+        Hash.Sha3_256 -> 32
+        Hash.Sha3_512 -> 64
+    }
+}
+
+// The digest of `data`.
+pub fun digest(data: Bytes, hash: Hash = Hash.Sha256): Bytes = must(DIGEST, hash.name, [data], "digest")
+
+pub fun sha256(data: Bytes): Bytes = digest(data, Hash.Sha256)
+
+pub fun sha384(data: Bytes): Bytes = digest(data, Hash.Sha384)
+
+pub fun sha512(data: Bytes): Bytes = digest(data, Hash.Sha512)
+
+// HMAC of `data` under `key`.
+pub fun hmac(key: Bytes, data: Bytes, hash: Hash = Hash.Sha256): Bytes = must(HMAC, hash.name, [key, data], "hmac")
+
+// HKDF (RFC 5869): a pseudorandom key from input keying material.
+pub fun hkdfExtract(salt: Bytes, ikm: Bytes, hash: Hash = Hash.Sha256): Bytes =
+    must(HKDF_EXTRACT, hash.name, [salt, ikm], "hkdf extract")
+
+// HKDF: `length` bytes from a pseudorandom key and context.
+pub fun hkdfExpand(prk: Bytes, info: Bytes, length: Int, hash: Hash = Hash.Sha256): Result<Bytes, CryptoError> =
+    call(HKDF_EXPAND, hash.name, [prk, info, "$length".bytes()], "hkdf expand of $length bytes")
+
+// `count` bytes from the operating system's secure source.
+pub fun random(count: Int): Bytes = must(RANDOM, "", ["$count".bytes()], "random")
+
+// Whether `a` and `b` are the same bytes, in time that depends on their
+// length only: for comparing secrets such as tags and tokens.
+pub fun equal(a: Bytes, b: Bytes): Bool {
+    if a.count != b.count {
+        return false
+    }
+    var diff = 0
+    for i in 0..<a.count {
+        diff = diff | (Int(a[i]) ^ Int(b[i]))
+    }
+    return diff == 0
+}
+
+// Authenticated encryption.
+pub enum Aead {
+    Aes128Gcm
+    Aes256Gcm
+    ChaCha20Poly1305
+
+    pub get name: String = match self {
+        Aead.Aes128Gcm -> "aes-128-gcm"
+        Aead.Aes256Gcm -> "aes-256-gcm"
+        Aead.ChaCha20Poly1305 -> "chacha20-poly1305"
+    }
+
+    pub get keyLength: Int = match self {
+        Aead.Aes128Gcm -> 16
+        _ -> 32
+    }
+
+    pub get nonceLength: Int = 12
+
+    pub get tagLength: Int = 16
+}
+
+// A ciphertext with the nonce it was sealed with.
+pub value Sealed(pub nonce: Bytes, pub ciphertext: Bytes)
+
+// A key of an AEAD algorithm.
+pub value AeadKey(pub algorithm: Aead, @Hidden internal secret: Bytes) {
+    // A new random key.
+    pub static fun generate(algorithm: Aead): AeadKey = AeadKey(algorithm, random(algorithm.keyLength))
+
+    // A key from its bytes, which must be of the algorithm's length.
+    pub static fun from(algorithm: Aead, bytes: Bytes): Result<AeadKey, CryptoError> {
+        if bytes.count != algorithm.keyLength {
+            return Err(CryptoError(CryptoErrorKind.Invalid, "a key of ${bytes.count} bytes for ${algorithm.name}"))
+        }
+        return Ok(AeadKey(algorithm, bytes))
+    }
+
+    // Encrypt and authenticate `plaintext`, and authenticate `aad`, with a
+    // new random nonce.
+    pub fun seal(plaintext: Bytes, aad: Bytes = Bytes.empty()): Sealed {
+        let nonce = random(algorithm.nonceLength)
+        return Sealed(nonce, sealWith(nonce, plaintext, aad))
+    }
+
+    // Seal with a nonce the caller chose, as protocols such as TLS do; a
+    // nonce must never be used twice with one key.
+    pub fun sealWith(nonce: Bytes, plaintext: Bytes, aad: Bytes = Bytes.empty()): Bytes =
+        must(SEAL, algorithm.name, [secret, nonce, plaintext, aad], "seal with a nonce of ${nonce.count} bytes")
+
+    // The plaintext, if `ciphertext` and `aad` authenticate.
+    pub fun open(nonce: Bytes, ciphertext: Bytes, aad: Bytes = Bytes.empty()): Result<Bytes, CryptoError> =
+        call(OPEN, algorithm.name, [secret, nonce, ciphertext, aad], "the ciphertext does not authenticate")
+
+    pub fun openSealed(sealed: Sealed, aad: Bytes = Bytes.empty()): Result<Bytes, CryptoError> =
+        open(sealed.nonce, sealed.ciphertext, aad)
+}
+
+// An X25519 key pair, for key agreement.
+pub value X25519Key(@Hidden internal secret: Bytes, pub publicKey: Bytes) {
+    pub static fun generate(): X25519Key {
+        let both = must(X25519_KEYPAIR, "", [], "x25519")
+        return X25519Key(both.take(32), both.drop(32))
+    }
+
+    // The secret shared with the holder of `peer`, a 32-byte public key.
+    pub fun agree(peer: Bytes): Result<Bytes, CryptoError> =
+        call(X25519_AGREE, "", [secret, peer], "an X25519 public key")
+}
+
+// Signature algorithms: the hash with the key's kind.
+pub enum SignatureAlgorithm {
+    EcdsaSha256
+    EcdsaSha384
+    EcdsaSha512
+    RsaPssSha256
+    RsaPssSha384
+    RsaPssSha512
+    RsaPkcs1Sha256
+    RsaPkcs1Sha384
+    RsaPkcs1Sha512
+    Ed25519
+
+    pub get name: String = match self {
+        SignatureAlgorithm.EcdsaSha256 -> "ecdsa-sha256"
+        SignatureAlgorithm.EcdsaSha384 -> "ecdsa-sha384"
+        SignatureAlgorithm.EcdsaSha512 -> "ecdsa-sha512"
+        SignatureAlgorithm.RsaPssSha256 -> "rsa-pss-sha256"
+        SignatureAlgorithm.RsaPssSha384 -> "rsa-pss-sha384"
+        SignatureAlgorithm.RsaPssSha512 -> "rsa-pss-sha512"
+        SignatureAlgorithm.RsaPkcs1Sha256 -> "rsa-pkcs1-sha256"
+        SignatureAlgorithm.RsaPkcs1Sha384 -> "rsa-pkcs1-sha384"
+        SignatureAlgorithm.RsaPkcs1Sha512 -> "rsa-pkcs1-sha512"
+        SignatureAlgorithm.Ed25519 -> "ed25519"
+    }
+}
+
+// Whether `signature` is `algorithm`'s signature of `message` by the
+// holder of the key in `publicKeyInfo`, a DER SubjectPublicKeyInfo as
+// certificates carry it.
+pub fun verify(algorithm: SignatureAlgorithm, publicKeyInfo: Bytes, message: Bytes, signature: Bytes): Bool =
+    match call(VERIFY, algorithm.name, [publicKeyInfo, message, signature], "a public key") {
+        Ok(answer) -> answer.count == 1 and answer[0] == u8(0x31)
+        Err(_) -> false
+    }
+
+// A private key for signing: RSA, ECDSA or Ed25519, from its DER encoding
+// (PKCS #8 or the key's own), or an Ed25519 seed.
+pub value SigningKey(pub algorithm: SignatureAlgorithm, @Hidden internal der: Bytes) {
+    // A new Ed25519 key.
+    pub static fun generateEd25519(): SigningKey {
+        let both = must(ED25519_KEYPAIR, "", [], "ed25519")
+        return SigningKey(SignatureAlgorithm.Ed25519, both.take(32))
+    }
+
+    // A key from DER, checked by parsing it.
+    pub static fun fromDer(algorithm: SignatureAlgorithm, der: Bytes): Result<SigningKey, CryptoError> {
+        let key = SigningKey(algorithm, der)
+        key.publicKeyInfo()?
+        return Ok(key)
+    }
+
+    // `algorithm`'s signature of `message`.
+    pub fun sign(message: Bytes): Result<Bytes, CryptoError> =
+        call(SIGN, algorithm.name, [der, message], "the ${algorithm.name} private key")
+
+    // The DER SubjectPublicKeyInfo of its public key.
+    pub fun publicKeyInfo(): Result<Bytes, CryptoError> =
+        call(PUBLIC_KEY, algorithm.name, [der], "the ${algorithm.name} private key")
+}

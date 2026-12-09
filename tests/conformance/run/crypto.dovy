@@ -1,0 +1,93 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The crypto package (chapter 17.8) over AWS-LC: digests, HMAC and HKDF
+// against published test vectors, sealing and opening with each AEAD,
+// X25519 agreement, and signatures with Ed25519, ECDSA and RSA keys.
+
+import crypto.{Hash, Aead, AeadKey, X25519Key, SigningKey, SignatureAlgorithm, CryptoError}
+import crypto
+
+fun hex(text: String): Bytes = Bytes.fromHex(text) ?? Bytes.empty()
+
+// A P-256 key and a 1024-bit RSA key, as PKCS #8 DER, made for this test.
+const P256 = "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b020101042016684daf2462e3f84e083fee27f646d90b0aa24081e3daa04bd7821b511ce3caa14403420004c1cdacd8ef8a99e453418c31795c4ef053f1a9f4b615b76a66a7a836cdbacda5e161b3192c4e43dc9c8bc17a61d569085b4d5489a01ed610963e485093b5b9aa"
+const RSA = "30820276020100300d06092a864886f70d0101010500048202603082025c02010002818100c99fafa2b2b012fc59c74556121abe679edfa64958357388c20b2dbf066b9df212cc30af45983cee483d0c185f7d8c446faf2798339ba3d6cac3c720bc70274b6614826fb4a3dd44ff97e910e3f1e7cb93690a3f808f06e3694e98b5f029e591674c0b22beb69e118e90116065e6e1f5408ac120ce008b254650de136ccb3f6902030100010281810092d672424a628321377d31d8f24c79d8db52c436ec3fd9498310431bb8e04d624c205b607a8dd9ea2bc011fbfa27642d3f2d4fe7bfc61cf7442a7aee336e769e5d63fa66e6b3345eb46c865cc22cbf48c2b1f62ff6021fd157e9b5be66a2c12b23881504ea4199299e139d2478d63406dd8153cd9c9d4b55eccff6fd7a2de005024100fa085cf70936931f97d6749dd54f924f035d962f91b3f31f0bf42b646588e404b3015a8f0d5841e43a0b7193d0a8cfcb81ee4917dc12926818e4aec63aa823a3024100ce6f8e8616bf368f057758d1e78a97946610b1ba675d723921cb9ca41f81872de76aa34a9057914694ad27e7e246c57ec40864d6c1650cae0222299e7dc3218302400bf7d4835aa48b1c4b074fe3b22f31e0a8579575c772a6a388cdf239c7066b6bb229d16ce185a4f9c8b17d8946c69dd3aeef79fe33618c32816688db2239a42302400d2de2137d7047b369cdecc5b9da8742da2146b777d1e770ee4f6978b0ea3c0f1a2f1cadadf96934f058fdab382efc7cd35715d9000fcb77707b6ddcc87aa4b1024058503fef9028f30da2eeb18414c12c6d70edf2ff37611763c350070d70fdf4187955a235edf9e843a14dbcc94f5701a4636e69ca20c98746ad961c8e3c0a4af9"
+
+fun signs(name: String, key: SigningKey, wrong: SignatureAlgorithm): Result<Unit, CryptoError> {
+    let message = "a message to sign".bytes()
+    let signature = key.sign(message)?
+    let info = key.publicKeyInfo()?
+    let good = crypto.verify(key.algorithm, info, message, signature)
+    let tampered = crypto.verify(key.algorithm, info, "another message".bytes(), signature)
+    let otherScheme = crypto.verify(wrong, info, message, signature)
+    print("$name: $good $tampered $otherScheme")
+    return Ok(Unit)
+}
+
+fun main(): Result<Unit, CryptoError> {
+    // FIPS 180-4 and FIPS 202 examples.
+    print(crypto.sha256("abc".bytes()).hex())
+    print(crypto.sha384("abc".bytes()).hex())
+    print(crypto.sha512(Bytes.empty()).hex().take(32))
+    print(crypto.digest("abc".bytes(), Hash.Sha3_256).hex())
+    print("${Hash.Sha3_512.length} ${crypto.digest("abc".bytes(), Hash.Sha3_512).count}")
+    // RFC 4231 test case 2, and the HMAC of a well-known sentence.
+    print(crypto.hmac("Jefe".bytes(), "what do ya want for nothing?".bytes()).hex())
+    print(crypto.hmac("key".bytes(), "The quick brown fox jumps over the lazy dog".bytes(), Hash.Sha512).hex().take(32))
+    // RFC 5869 test case 1.
+    let prk = crypto.hkdfExtract(hex("000102030405060708090a0b0c"), hex("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"))
+    print(prk.hex())
+    print((crypto.hkdfExpand(prk, hex("f0f1f2f3f4f5f6f7f8f9"), 42)?).hex())
+    match crypto.hkdfExpand(prk, Bytes.empty(), 255 * 32 + 1) {
+        Ok(_) -> print("unexpected")
+        Err(e) -> print(e.message)
+    }
+
+    // RFC 8439 2.8.2: ChaCha20-Poly1305 with a fixed key and nonce.
+    let chachaKey = AeadKey.from(Aead.ChaCha20Poly1305, hex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"))?
+    let aad = hex("50515253c0c1c2c3c4c5c6c7")
+    let nonce = hex("070000004041424344454647")
+    let plain = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.".bytes()
+    let sealed = chachaKey.sealWith(nonce, plain, aad)
+    print(sealed.drop(sealed.count - 16).hex())
+    print(((chachaKey.open(nonce, sealed, aad)?).decodeUtf8() ?? "").take(24))
+
+    for algorithm in [Aead.Aes128Gcm, Aead.Aes256Gcm, Aead.ChaCha20Poly1305] {
+        let key = AeadKey.generate(algorithm)
+        let box = key.seal("secret".bytes(), "header".bytes())
+        let back = (key.openSealed(box, "header".bytes())?).decodeUtf8() ?? ""
+        let forged = match key.openSealed(box, "other".bytes()) {
+            Ok(_) -> "opened"
+            Err(e) -> e.message
+        }
+        print("${algorithm.name}: ${box.nonce.count} ${box.ciphertext.count} $back / $forged")
+    }
+    match AeadKey.from(Aead.Aes256Gcm, hex("00")) {
+        Ok(_) -> print("unexpected")
+        Err(e) -> print(e.message)
+    }
+    print(AeadKey.from(Aead.Aes128Gcm, hex("000102030405060708090a0b0c0d0e0f"))?)
+
+    let a = X25519Key.generate()
+    let b = X25519Key.generate()
+    let ab = a.agree(b.publicKey)?
+    print("x25519: ${ab.count} ${ab == b.agree(a.publicKey)?}")
+    match a.agree(hex("00")) {
+        Ok(_) -> print("unexpected")
+        Err(e) -> print(e.message)
+    }
+
+    signs("ed25519", SigningKey.generateEd25519(), SignatureAlgorithm.EcdsaSha256)?
+    signs("ecdsa", SigningKey.fromDer(SignatureAlgorithm.EcdsaSha256, hex(P256))?, SignatureAlgorithm.Ed25519)?
+    signs("rsa-pss", SigningKey.fromDer(SignatureAlgorithm.RsaPssSha256, hex(RSA))?, SignatureAlgorithm.RsaPkcs1Sha256)?
+    signs("rsa-pkcs1", SigningKey.fromDer(SignatureAlgorithm.RsaPkcs1Sha384, hex(RSA))?, SignatureAlgorithm.RsaPssSha384)?
+    match SigningKey.fromDer(SignatureAlgorithm.EcdsaSha256, hex("3000")) {
+        Ok(_) -> print("unexpected")
+        Err(e) -> print(e.message)
+    }
+
+    print(crypto.random(16).count)
+    print("${crypto.equal(hex("0102"), hex("0102"))} ${crypto.equal(hex("0102"), hex("0103"))} ${crypto.equal(hex("01"), hex("0102"))}")
+    return Ok(Unit)
+}

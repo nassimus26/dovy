@@ -1405,6 +1405,9 @@ impl<'p> Machine<'p> {
             }
             R::Fs => {
                 let (out, op) = (arg(0)?, arg(1)? as i64);
+                if (60..80).contains(&op) {
+                    return unsupported("cryptography");
+                }
                 if (40..1000).contains(&op) {
                     return unsupported("sockets");
                 }

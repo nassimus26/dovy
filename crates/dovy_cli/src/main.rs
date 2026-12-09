@@ -758,7 +758,13 @@ fn emit_object(
         write(&obj_path, &object)?;
     }
     let runtime = unit.out_dir.join(if targets::msvc(target) { "dovy_runtime.lib" } else { "libdovy_runtime.a" });
-    write_if_changed(&runtime, targets::runtime(target)?)?;
+    // Programs using `crypto` or `tls` get the runtime with AWS-LC.
+    let crypto = unit
+        .files
+        .iter()
+        .any(|f| ["std.crypto", "std.tls"].iter().any(|p| f.package == *p || f.package.starts_with(&format!("{p}."))));
+    let bytes = if crypto { targets::crypto_runtime(target)? } else { targets::runtime(target)? };
+    write_if_changed(&runtime, bytes)?;
     Ok((obj_path, runtime))
 }
 

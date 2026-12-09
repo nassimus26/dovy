@@ -16,6 +16,7 @@
 #![no_std]
 
 mod blocks;
+mod crypto;
 mod cycles;
 mod ffi;
 mod fiber;
