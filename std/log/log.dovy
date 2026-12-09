@@ -1,0 +1,420 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `log` package (chapters 17.7 and 24.8): structured logging, a
+// message plus named fields, at five levels, under a logger's name.
+//
+//     log.info("order placed", [field("orderId", order.id), field("total", order.total)])
+//     let orders = log.logger("orders")
+//     orders.debug("state: ${expensive()}")      // not computed when debug is off
+//
+// Levels come from `DOVY_LOG`, such as `DOVY_LOG=info,orders=debug`: a
+// bare level is the default and `name=level` sets a logger and the
+// loggers under it (`orders.db`). They can be changed while the program
+// runs with `setLevel`. Records are written to the standard error as
+// text, or as one JSON object per line with `setFormat(Format.Json)`, or
+// handed to a sink of the program's own with `setSink`.
+
+// How much a record matters, least first. `Off` as a threshold logs
+// nothing.
+pub enum Level { Trace, Debug, Info, Warn, Error, Off }
+
+// The lower-case name of a level: `info`.
+pub fun levelName(level: Level): String = match level {
+    Level.Trace -> "trace"
+    Level.Debug -> "debug"
+    Level.Info -> "info"
+    Level.Warn -> "warn"
+    Level.Error -> "error"
+    Level.Off -> "off"
+}
+
+// The level named `name`, in any case, or null.
+pub fun parseLevel(name: String): Level? = match name.trim().lower() {
+    "trace" -> Level.Trace
+    "debug" -> Level.Debug
+    "info" -> Level.Info
+    "warn" | "warning" -> Level.Warn
+    "error" -> Level.Error
+    "off" | "none" -> Level.Off
+    _ -> null
+}
+
+// One named field of a record, its value already written as text.
+pub value Field(pub name: String, pub value: String)
+
+// `field("orderId", order.id)`: a field from any value that can be shown.
+pub fun field<T: Show>(name: String, value: T): Field = Field(name, value.show())
+
+// One log record.
+pub value Record(
+    pub level: Level,
+    pub logger: String,
+    pub message: String,
+    pub fields: List<Field>,
+    // Nanoseconds since 1970 on the system's clock.
+    pub time: Int,
+)
+
+// How records are written.
+pub enum Format { Text, Json }
+
+// The settings every logger reads, under one lock.
+shared class Settings() {
+    var threshold = Level.Info
+    var named: List<(String, Level)> = []
+    var format = Format.Text
+    var sink: (shared (Record) -> Unit)? = null
+    var showTime = true
+
+    // The threshold of `logger`: the longest configured name that is the
+    // logger itself or an ancestor of it.
+    internal fun thresholdOf(logger: String): Level {
+        var best = threshold
+        var bestLength = -1
+        for (name, level) in named {
+            if name.byteCount > bestLength and covers(name, logger) {
+                best = level
+                bestLength = name.byteCount
+            }
+        }
+        return best
+    }
+
+    internal fun setLevel(level: Level, logger: String) {
+        if logger.isEmpty {
+            threshold = level
+            return
+        }
+        named.removeWhere { it.0 == logger }
+        named.add((logger, level))
+    }
+
+    internal fun configure(spec: String) {
+        for part in spec.split(",") {
+            let p = part.trim()
+            if p.isEmpty {
+                continue
+            }
+            let eq = p.__find("=", 0)
+            if eq < 0 {
+                let l = parseLevel(p)
+                if l != null {
+                    threshold = l
+                }
+            } else {
+                let l = parseLevel(p.__slice(eq + 1, p.byteCount))
+                if l != null {
+                    setLevel(l, p.__slice(0, eq).trim())
+                }
+            }
+        }
+    }
+
+    internal fun setFormat(f: Format) {
+        format = f
+    }
+
+    internal fun setSink(s: (shared (Record) -> Unit)?) {
+        sink = s
+    }
+
+    internal fun setShowTime(show: Bool) {
+        showTime = show
+    }
+
+    internal fun currentFormat(): Format = format
+
+    internal fun currentSink(): (shared (Record) -> Unit)? = sink
+
+    internal fun timeShown(): Bool = showTime
+
+    internal fun reset() {
+        threshold = Level.Info
+        named = []
+        format = Format.Text
+        sink = null
+        showTime = true
+    }
+}
+
+// Whether the settings for `name` apply to `logger`: the same name, or
+// an ancestor in its dotted path.
+fun covers(name: String, logger: String): Bool =
+    logger == name or (logger.startsWith(name) and logger.__byte(name.byteCount) == 0x2E)
+
+// The settings, read from `DOVY_LOG` on first use.
+lazy let settings: Settings = fromEnvironment()
+
+fun fromEnvironment(): Settings {
+    let s = Settings()
+    let spec = __fs(21, "DOVY_LOG", "")
+    if __fsStatus() == 0 {
+        s.configure(spec)
+    }
+    return s
+}
+
+// Sets the threshold of `logger` and the loggers under it, or the default
+// when `logger` is empty.
+pub fun setLevel(level: Level, logger: String = "") {
+    settings.setLevel(level, logger)
+}
+
+// Applies a specification in the form of `DOVY_LOG`: `warn,orders=debug`.
+pub fun configure(spec: String) {
+    settings.configure(spec)
+}
+
+pub fun setFormat(format: Format) {
+    settings.setFormat(format)
+}
+
+// Hands every record to `sink` instead of writing it; null writes to the
+// standard error again.
+pub fun setSink(sink: (shared (Record) -> Unit)?) {
+    settings.setSink(sink)
+}
+
+// Whether text and JSON lines start with the time; tests turn it off.
+pub fun showTime(show: Bool) {
+    settings.setShowTime(show)
+}
+
+// Puts back the settings a program starts with, without `DOVY_LOG`.
+pub fun reset() {
+    settings.reset()
+}
+
+// The threshold that applies to `logger`.
+pub fun levelOf(logger: String = ""): Level = settings.thresholdOf(logger)
+
+// Whether a record at `level` for `logger` would be written.
+pub fun enabled(level: Level, logger: String = ""): Bool {
+    if level == Level.Off {
+        return false
+    }
+    return __tag(level) >= __tag(settings.thresholdOf(logger))
+}
+
+// A logger: a name, and fields added to each of its records.
+pub value Logger(pub name: String, pub fields: List<Field> = []) {
+    // A logger with `more` fields added to every record.
+    pub fun with(more: List<Field>): Logger = Logger(name, joined(fields, more))
+
+    // A logger under this one: `orders` gives `orders.db`.
+    pub fun child(part: String): Logger = Logger(if name.isEmpty { part } else { "$name.$part" }, fields)
+
+    pub fun isEnabled(level: Level): Bool = enabled(level, name)
+
+    pub fun log(level: Level, message: lazy String, extra: List<Field> = []) {
+        if not enabled(level, name) {
+            return
+        }
+        emit(Record(level, name, message, joined(fields, extra), __wallNanos()))
+    }
+
+    pub fun trace(message: lazy String, extra: List<Field> = []) {
+        if enabled(Level.Trace, name) {
+            emit(Record(Level.Trace, name, message, joined(fields, extra), __wallNanos()))
+        }
+    }
+
+    pub fun debug(message: lazy String, extra: List<Field> = []) {
+        if enabled(Level.Debug, name) {
+            emit(Record(Level.Debug, name, message, joined(fields, extra), __wallNanos()))
+        }
+    }
+
+    pub fun info(message: lazy String, extra: List<Field> = []) {
+        if enabled(Level.Info, name) {
+            emit(Record(Level.Info, name, message, joined(fields, extra), __wallNanos()))
+        }
+    }
+
+    pub fun warn(message: lazy String, extra: List<Field> = []) {
+        if enabled(Level.Warn, name) {
+            emit(Record(Level.Warn, name, message, joined(fields, extra), __wallNanos()))
+        }
+    }
+
+    pub fun error(message: lazy String, extra: List<Field> = []) {
+        if enabled(Level.Error, name) {
+            emit(Record(Level.Error, name, message, joined(fields, extra), __wallNanos()))
+        }
+    }
+}
+
+// `a` then `b`.
+fun joined(a: List<Field>, b: List<Field>): List<Field> {
+    if b.isEmpty {
+        return a
+    }
+    var out = a
+    out.addAll(b)
+    return out
+}
+
+// The logger named `name`.
+pub fun logger(name: String): Logger = Logger(name)
+
+// The functions below log under the name `app`.
+
+pub fun trace(message: lazy String, fields: List<Field> = []) {
+    if enabled(Level.Trace, "app") {
+        emit(Record(Level.Trace, "app", message, fields, __wallNanos()))
+    }
+}
+
+pub fun debug(message: lazy String, fields: List<Field> = []) {
+    if enabled(Level.Debug, "app") {
+        emit(Record(Level.Debug, "app", message, fields, __wallNanos()))
+    }
+}
+
+pub fun info(message: lazy String, fields: List<Field> = []) {
+    if enabled(Level.Info, "app") {
+        emit(Record(Level.Info, "app", message, fields, __wallNanos()))
+    }
+}
+
+pub fun warn(message: lazy String, fields: List<Field> = []) {
+    if enabled(Level.Warn, "app") {
+        emit(Record(Level.Warn, "app", message, fields, __wallNanos()))
+    }
+}
+
+pub fun error(message: lazy String, fields: List<Field> = []) {
+    if enabled(Level.Error, "app") {
+        emit(Record(Level.Error, "app", message, fields, __wallNanos()))
+    }
+}
+
+// Writes `record` to the sink, or to the standard error.
+fun emit(record: Record) {
+    let sink = settings.currentSink()
+    if sink != null {
+        let s: shared (Record) -> Unit = sink
+        s(record)
+        return
+    }
+    __fs(2, "/dev/stderr", formatRecord(record, settings.currentFormat(), settings.timeShown()) + "\n")
+}
+
+// A record as one line of text or JSON, without the line ending.
+pub fun formatRecord(record: Record, format: Format = Format.Text, withTime: Bool = true): String {
+    let out = StringBuilder()
+    match format {
+        Format.Text -> {
+            if withTime {
+                out.append(timeText(record.time))
+                out.append(" ")
+            }
+            out.append(levelName(record.level).upper().padEnd(5, ' '))
+            out.append(" ")
+            if not record.logger.isEmpty {
+                out.append(record.logger)
+                out.append(": ")
+            }
+            out.append(record.message)
+            for f in record.fields {
+                out.append(" ")
+                out.append(f.name)
+                out.append("=")
+                out.append(if needsQuotes(f.value) { jsonString(f.value) } else { f.value })
+            }
+        }
+        Format.Json -> {
+            out.append("{")
+            if withTime {
+                out.append("\"time\":")
+                out.append(jsonString(timeText(record.time)))
+                out.append(",")
+            }
+            out.append("\"level\":")
+            out.append(jsonString(levelName(record.level)))
+            out.append(",\"logger\":")
+            out.append(jsonString(record.logger))
+            out.append(",\"message\":")
+            out.append(jsonString(record.message))
+            for f in record.fields {
+                out.append(",")
+                out.append(jsonString(f.name))
+                out.append(":")
+                out.append(jsonString(f.value))
+            }
+            out.append("}")
+        }
+    }
+    return out.build()
+}
+
+// `2026-12-09T10:15:30.123Z`.
+fun timeText(nanos: Int): String {
+    let millis = floorDiv(nanos, 1000000)
+    let seconds = floorDiv(millis, 1000)
+    let days = floorDiv(seconds, 86400)
+    let secondOfDay = seconds - days * 86400
+    let (y, m, d) = civil(days)
+    return "${pad(y, 4)}-${pad(m, 2)}-${pad(d, 2)}T${pad(secondOfDay / 3600, 2)}:${pad(secondOfDay / 60 % 60, 2)}:${pad(secondOfDay % 60, 2)}.${pad(millis - seconds * 1000, 3)}Z"
+}
+
+fun floorDiv(a: Int, b: Int): Int = if a >= 0 { a / b } else { -((-a + b - 1) / b) }
+
+fun pad(n: Int, width: Int): String = "$n".padStart(width, '0')
+
+// The year, month and day of a day counted from 1970-01-01.
+fun civil(epochDay: Int): (Int, Int, Int) {
+    let z = epochDay + 719468
+    let era = floorDiv(z, 146097)
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let y = yoe + era * 400 + (if m <= 2 { 1 } else { 0 })
+    return (y, m, d)
+}
+
+// Whether a text field value needs quotes: it is empty or holds a space,
+// a quote or `=`.
+fun needsQuotes(text: String): Bool {
+    if text.isEmpty {
+        return true
+    }
+    for i in 0..<text.byteCount {
+        let b = text.__byte(i)
+        if b <= 0x20 or b == 0x22 or b == 0x3D or b == 0x5C {
+            return true
+        }
+    }
+    return false
+}
+
+// `text` as a JSON string.
+pub fun jsonString(text: String): String {
+    let out = StringBuilder()
+    out.append("\"")
+    var start = 0
+    for i in 0..<text.byteCount {
+        let b = text.__byte(i)
+        if b < 0x20 or b == 0x22 or b == 0x5C {
+            out.append(text.__slice(start, i))
+            out.append(match b {
+                0x22 -> "\\\""
+                0x5C -> "\\\\"
+                0x0A -> "\\n"
+                0x0D -> "\\r"
+                0x09 -> "\\t"
+                _ -> "\\u00${hexDigit(b / 16)}${hexDigit(b % 16)}"
+            })
+            start = i + 1
+        }
+    }
+    out.append(text.__slice(start, text.byteCount))
+    out.append("\"")
+    return out.build()
+}
+
+fun hexDigit(n: Int): String = "0123456789abcdef".__slice(n, n + 1)

@@ -1,0 +1,54 @@
+lazy message computed 0 times
+Debug Warn true
+WARN  app: disk low free=12 unit=GB
+DEBUG orders: order placed orderId=42 total=9.5 note="gift wrap"
+ERROR orders.db: connection lost
+INFO  orders: handled requestId=req-7
+TRACE orders: now shown
+{"time":"1970-01-01T00:00:00.000Z","level":"info","logger":"api","message":"say \"hi\"\n","path":"/a b"}
+2025-12-09T10:15:30.123Z ERROR at a fixed time
+Info
+3
+42 1
+# HELP http_requests_total Requests served.
+# TYPE http_requests_total counter
+http_requests_total{method="GET"} 3
+http_requests_total{method="POST"} 1
+# TYPE queue_depth gauge
+queue_depth 4
+# HELP latency_seconds Time to answer.
+# TYPE latency_seconds histogram
+latency_seconds_bucket{le="0.1"} 2
+latency_seconds_bucket{le="0.5"} 3
+latency_seconds_bucket{le="1"} 4
+latency_seconds_bucket{le="+Inf"} 5
+latency_seconds_sum 3.15
+latency_seconds_count 5
+# TYPE work_seconds histogram
+work_seconds_bucket{le="0.005"} 1
+work_seconds_bucket{le="0.01"} 1
+work_seconds_bucket{le="0.025"} 1
+work_seconds_bucket{le="0.05"} 1
+work_seconds_bucket{le="0.1"} 1
+work_seconds_bucket{le="0.25"} 1
+work_seconds_bucket{le="0.5"} 1
+work_seconds_bucket{le="1"} 1
+work_seconds_bucket{le="2.5"} 1
+work_seconds_bucket{le="5"} 1
+work_seconds_bucket{le="10"} 1
+work_seconds_bucket{le="+Inf"} 1
+work_seconds_count 1
+# TYPE calls counter
+calls{outcome="ok"} 1
+calls{outcome="err"} 1
+
+11
+charge ok amount=9.5
+email failed: mailbox full
+checkout ok orderId=42
+crash failed: the body failed
+[charge, email, checkout, crash]
+true true true 32 16
+true
+true true
+true

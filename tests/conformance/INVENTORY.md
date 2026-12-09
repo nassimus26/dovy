@@ -247,7 +247,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 24.5 HTTP endpoints and clients | none |
 | 24.6 Databases | none |
 | 24.7 Caching, scheduling and resilience | run/cache.dovy, run/resilience.dovy, run/schedule.dovy |
-| 24.8 Observability | none |
+| 24.8 Observability | run/observability.dovy |
 | 24.9 Events | none |
 | 24.10 Testing these features | none |
 | 25.1 Normative sources | none |
@@ -304,4 +304,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 29.13 Performance requirements | none |
 | 29.14 What is deliberately not done | none |
 
-66 of 297 sections named; 63 programs name no section.
+67 of 297 sections named; 63 programs name no section.
