@@ -306,7 +306,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 29.13 Performance requirements | none |
 | 29.14 What is deliberately not done | none |
 
-71 of 299 sections named; 63 programs name no section.
-71 of 297 sections named; 63 programs name no section.
-70 of 297 sections named; 63 programs name no section.
-74 of 297 sections named; 63 programs name no section.
+74 of 299 sections named; 63 programs name no section.
