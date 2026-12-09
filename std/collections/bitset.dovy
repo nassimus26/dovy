@@ -257,7 +257,7 @@ pub value BitSetCursor(bits: BitSet, at: Int) {
 }
 
 // The number of bits set in `w`.
-fun onesIn(w: u64): Int {
+internal fun onesIn(w: u64): Int {
     var x = w - ((w >> u64(1)) & u64(0x5555555555555555))
     x = (x & u64(0x3333333333333333)) + ((x >> u64(2)) & u64(0x3333333333333333))
     x = (x + (x >> u64(4))) & u64(0x0f0f0f0f0f0f0f0f)

@@ -1,0 +1,243 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `RecencyMap<K, V>` (chapter 28.3): a map that keeps its entries in the
+// order they were last used, least recently used first. `get` moves the
+// entry it finds to the newest end, so it is a `mut fun`; `peek` reads
+// without moving. With a `capacity`, putting a new key into a full map
+// evicts the least recently used entry and passes it to `onEvict`: an LRU
+// cache with no class to write.
+//
+// Entries live in parallel lists linked into a doubly linked list by
+// position; a `Map` finds a key's position. A removed entry's place is
+// filled with the last one, so the lists never hold a removed entry.
+
+pub value RecencyMap<K: Hash, V>(
+    capacity: Int = 0,
+    onEvict: ((K, V) -> Unit)? = null,
+    index: Map<K, Int> = Map(),
+    ks: List<K> = [],
+    vs: List<V> = [],
+    prev: List<Int> = [],
+    next: List<Int> = [],
+    oldest: Int = -1,
+    newest: Int = -1,
+) {
+    pub get count: Int = ks.count
+
+    pub get isEmpty: Bool = ks.count == 0
+
+    // The most entries the map holds; 0 when it has no bound.
+    pub get limit: Int = capacity
+
+    // `map[key]`: the value for `key`, or null. The entry becomes the most
+    // recently used.
+    pub mut fun get(key: K): V? {
+        let at = index[key] ?? return null
+        touch(at)
+        return vs[at]
+    }
+
+    // The value for `key`, or null, without changing the order.
+    pub fun peek(key: K): V? {
+        let at = index[key] ?? return null
+        return vs[at]
+    }
+
+    pub fun containsKey(key: K): Bool = index.containsKey(key)
+
+    // `map[key] = value`.
+    pub mut fun set(key: K, value: V) {
+        put(key, value)
+    }
+
+    // Puts `value` under `key`, making it the most recently used, and
+    // returns the value it replaces, or null. A new key in a full map
+    // evicts the least recently used entry first.
+    pub mut fun put(key: K, value: V): V? {
+        let found = index[key]
+        if found != null {
+            let old = vs[found]
+            vs[found] = value
+            touch(found)
+            return old
+        }
+        if capacity > 0 and ks.count >= capacity {
+            let k = ks[oldest]
+            let v = vs[oldest]
+            removeAt(oldest)
+            evicted(k, v)
+        }
+        let at = ks.count
+        ks.add(key)
+        vs.add(value)
+        prev.add(newest)
+        next.add(-1)
+        if newest >= 0 {
+            next[newest] = at
+        } else {
+            oldest = at
+        }
+        newest = at
+        index[key] = at
+        return null
+    }
+
+    // The value for `key`, made with `make` and put when absent; the
+    // entry becomes the most recently used either way.
+    pub mut fun getOrPut(key: K, make: () -> V): V {
+        let found = index[key]
+        if found != null {
+            touch(found)
+            return vs[found]
+        }
+        let value = make()
+        put(key, value)
+        return value
+    }
+
+    // Removes `key` and returns its value, or null.
+    pub mut fun remove(key: K): V? {
+        let at = index[key] ?? return null
+        let value = vs[at]
+        removeAt(at)
+        return value
+    }
+
+    pub mut fun clear() {
+        index = Map()
+        ks = []
+        vs = []
+        prev = []
+        next = []
+        oldest = -1
+        newest = -1
+    }
+
+    // The least recently used entry, or null when empty.
+    pub get eldest: (K, V)? = if oldest < 0 { null } else { (ks[oldest], vs[oldest]) }
+
+    // The most recently used entry, or null when empty.
+    pub get youngest: (K, V)? = if newest < 0 { null } else { (ks[newest], vs[newest]) }
+
+    // The keys from least to most recently used.
+    pub get keys: List<K> {
+        var out: List<K> = []
+        out.reserve(ks.count)
+        var at = oldest
+        while at >= 0 {
+            out.add(ks[at])
+            at = next[at]
+        }
+        return out
+    }
+
+    // The values from least to most recently used.
+    pub get values: List<V> {
+        var out: List<V> = []
+        out.reserve(ks.count)
+        var at = oldest
+        while at >= 0 {
+            out.add(vs[at])
+            at = next[at]
+        }
+        return out
+    }
+
+    // The entries from least to most recently used.
+    pub get entries: List<(K, V)> {
+        var out: List<(K, V)> = []
+        out.reserve(ks.count)
+        var at = oldest
+        while at >= 0 {
+            out.add((ks[at], vs[at]))
+            at = next[at]
+        }
+        return out
+    }
+
+    // `for (k, v) in map` goes from least to most recently used, without
+    // changing the order.
+    pub fun iterator(): ListCursor<(K, V)> = ListCursor(entries, 0)
+
+    // `[a: 1, b: 2]`, least recently used first.
+    pub fun show(): String {
+        if ks.count == 0 {
+            return "[:]"
+        }
+        let out = StringBuilder()
+        out.append("[")
+        var at = oldest
+        while at >= 0 {
+            out.append("${ks[at]}: ${vs[at]}")
+            at = next[at]
+            if at >= 0 {
+                out.append(", ")
+            }
+        }
+        out.append("]")
+        return out.build()
+    }
+
+    fun evicted(key: K, value: V) {
+        let f = onEvict ?? return
+        f(key, value)
+    }
+
+    // Moves the entry at `at` to the newest end.
+    mut fun touch(at: Int) {
+        if at == newest {
+            return
+        }
+        unlink(at)
+        prev[at] = newest
+        next[at] = -1
+        next[newest] = at
+        newest = at
+    }
+
+    mut fun unlink(at: Int) {
+        let p = prev[at]
+        let n = next[at]
+        if p >= 0 {
+            next[p] = n
+        } else {
+            oldest = n
+        }
+        if n >= 0 {
+            prev[n] = p
+        } else {
+            newest = p
+        }
+    }
+
+    // Removes the entry at `at` and moves the last entry into its place.
+    mut fun removeAt(at: Int) {
+        unlink(at)
+        index.remove(ks[at])
+        let last = ks.count - 1
+        if at != last {
+            ks[at] = ks[last]
+            vs[at] = vs[last]
+            prev[at] = prev[last]
+            next[at] = next[last]
+            let p = prev[at]
+            let n = next[at]
+            if p >= 0 {
+                next[p] = at
+            } else {
+                oldest = at
+            }
+            if n >= 0 {
+                prev[n] = at
+            } else {
+                newest = at
+            }
+            index[ks[at]] = at
+        }
+        ks.removeLast()
+        vs.removeLast()
+        prev.removeLast()
+        next.removeLast()
+    }
+}
