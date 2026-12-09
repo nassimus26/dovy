@@ -1572,10 +1572,10 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     annotations::resolve(&mut cx);
     crate::packages::check_imports(&mut cx);
     check_extensions(&mut cx);
+    cx.hir.prelude_file = files.len().saturating_sub(1);
     check_shared(&mut cx, &adts);
     cx.check_dyn();
     check_value_cycles(&mut cx, &adts);
-    cx.hir.prelude_file = files.len().saturating_sub(1);
     let trait_named = |cx: &Cx, name: &str| match cx.prelude_item(name) {
         Some(Item::Trait(id)) => Some(id),
         _ => None,
@@ -1708,7 +1708,10 @@ fn check_shared(cx: &mut Cx, adts: &[AdtSyntax]) {
         for (field, ty, mutable) in fields {
             let Some(node) = field_node(&a.node, &field) else { continue };
             let range = name_of(&node).map(|n| n.1).unwrap_or(node.text_range());
-            if !cx.hir.shareable(ty) {
+            // The prelude's task scope keeps its tasks under its lock, and
+            // awaits or cancels them only once taken out (chapter 11.3).
+            let held_task = a.file == cx.hir.prelude_file && name == "ScopeTasks";
+            if !held_task && !cx.hir.shareable(ty) {
                 let shown = cx.hir.show(ty);
                 cx.error(
                     a.file,

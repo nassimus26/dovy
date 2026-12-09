@@ -1419,6 +1419,16 @@ impl<'p> Machine<'p> {
                 None
             }
             R::FsStatus => Some(self.fs_status as u64),
+            R::ContextGet => {
+                let c = self.sched.fibers[self.sched.cur].context;
+                self.retain(c)?;
+                Some(c)
+            }
+            R::ContextSwap => {
+                let frame = arg(0)?;
+                self.retain(frame)?;
+                Some(std::mem::replace(&mut self.sched.fibers[self.sched.cur].context, frame))
+            }
             R::SetExitStatus => {
                 self.exit_status = arg(0)? as i64;
                 None

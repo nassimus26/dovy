@@ -78,6 +78,10 @@ pub struct Fiber {
     ready_at: u64,
     /// The status of its last file operation (see `fs`).
     fs_status: i64,
+    /// Its context values (chapter 11.9): the innermost frame of the
+    /// prelude's `ContextFrame`, a counted object, or null. A new fiber
+    /// starts with its creator's.
+    context: *mut u8,
 }
 
 /// Where a fiber is parked, as far as cancelling it is concerned.
@@ -167,6 +171,7 @@ const fn thread_fiber() -> Fiber {
         pins: 0,
         ready_at: 0,
         fs_status: 0,
+        context: null_mut(),
     }
 }
 
@@ -1034,6 +1039,8 @@ extern "C" fn fiber_main(f: *mut Fiber) -> ! {
     unsafe {
         after_switch(worker());
         ((*f).entry)((*f).arg);
+        let context = core::mem::replace(&mut (*f).context, null_mut());
+        crate::dovy_rt_release(context);
         // Its candidates stay with it until the fiber that awaits it takes
         // them over, with its result (`adopt`).
         lock();
@@ -1062,7 +1069,10 @@ pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u
         start_pool();
         // On its creator's carrier; an idle one steals it (chapter 11.1).
         let w = worker();
-        f.write(Fiber { stack, entry, arg, worker: w, off_cpu: true, ..thread_fiber() });
+        let me = (*w).current;
+        let context = if me.is_null() { null_mut() } else { (*me).context };
+        crate::dovy_rt_retain(context);
+        f.write(Fiber { stack, entry, arg, worker: w, off_cpu: true, context, ..thread_fiber() });
         (*f).sp = initial_frame(stack, stack.add(STACK_SIZE), f);
         valgrind_stack(stack, stack.add(STACK_SIZE));
     }
@@ -1127,6 +1137,29 @@ pub extern "C" fn dovy_rt_fiber_join(f: *mut Fiber) {
         core::ptr::drop_in_place(&raw mut (*f).cycles);
         crate::raw_free(f.cast());
     }
+}
+
+/// The current fiber's context values (chapter 11.9): its innermost
+/// frame, retained for the caller, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_context_get() -> *mut u8 {
+    let me = current();
+    // SAFETY: the running fiber; only it reads or writes its context.
+    let c = unsafe { (*me).context };
+    // SAFETY: a counted object or null.
+    unsafe { crate::dovy_rt_retain(c) };
+    c
+}
+
+/// Make `frame` (borrowed, or null) the current fiber's context values;
+/// the frame it had, which the caller now owns.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_context_swap(frame: *mut u8) -> *mut u8 {
+    let me = current();
+    // SAFETY: a counted object or null.
+    unsafe { crate::dovy_rt_retain(frame) };
+    // SAFETY: the running fiber; only it reads or writes its context.
+    unsafe { core::mem::replace(&mut (*me).context, frame) }
 }
 
 /// Let the other ready fibers of this worker run.

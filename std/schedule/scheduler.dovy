@@ -153,6 +153,16 @@ pub value Scheduler(jobs: List<Job> = [], pub control: ScheduleControl = Schedul
         return control.report(jobs.map { it.name })
     }
 
+    // Runs the jobs in the background, in a task of `scope` (the current
+    // scope by default), and returns at once; `stop()`, or closing the
+    // scope, ends them.
+    pub fun start(scope: TaskScope = TaskScope.current) {
+        let jobs = self
+        scope.spawn {
+            let _ = jobs.run()
+        }
+    }
+
     // Stops a `run` in progress.
     pub fun stop() {
         control.stop()

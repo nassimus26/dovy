@@ -1,0 +1,28 @@
+none 0
+req-1 0
+req-1 2
+req-inner 2
+req-1 2
+task: req-1 2
+req-1 0
+none 0
+start returned, done = 0
+spawned sees bg
+joined, done = 1
+active 2
+failed 1: boom
+active after close 0
+true
+in the inner scope
+scheduler ticked: true
+outer [request=r-7]
+in a task [request=r-7, user=3, step=1]
+after []
+query under request: true
+outside a span: true
+42
+2.5
+true
+x
+text
+[item 0, item 1, item 10]

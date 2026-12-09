@@ -43,6 +43,9 @@ pub(super) fn runtime_intrinsic(name: &str) -> Option<RuntimeFn> {
         "__argCount" => RuntimeFn::ArgCount,
         "__setExitStatus" => RuntimeFn::SetExitStatus,
         "__fsStatus" => RuntimeFn::FsStatus,
+        "__contextGet" => RuntimeFn::ContextGet,
+        "__contextSwap" => RuntimeFn::ContextSwap,
+        "__cancelTask" => RuntimeFn::TaskCancel,
         _ => return None,
     })
 }
@@ -122,6 +125,11 @@ impl FnLower<'_, '_> {
             .filter_map(|p| self.locals[p.0 as usize])
             .map(|l| Operand::Copy(Place::local(l, self.func.locals[l.0 as usize])))
             .collect();
+        let mut args = args;
+        if rt == RuntimeFn::TaskCancel {
+            // `__cancelTask(task)`: the runtime finds the fiber in the block.
+            args.push(Operand::Const(crate::Const::Int(i64::from(super::task::TASK_FIBER), MTy::Ptr)));
+        }
         let dest = self.func.ret_local.map(|r| Place::local(r, self.func.locals[r.0 as usize]));
         self.push(Stmt::Call { dest, callee: Callee::Runtime(rt), args });
         self.term(Terminator::Return);

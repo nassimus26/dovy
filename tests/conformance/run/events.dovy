@@ -2,13 +2,21 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // The `events` package (chapter 24.9): typed topics whose handlers run
-// on their own fibers, subscriptions cancelled, a failing handler that
-// does not stop the others, and publishing from eight fibers at once.
+// on their own fibers of the current task scope, subscriptions
+// cancelled, a failing handler that does not stop the others, and
+// publishing from eight fibers at once.
 
 import events.{Topic}
 import sync.{Counter, CopyOnWriteList}
 
 value OrderPlaced(pub orderId: Int, pub total: Int)
+
+// `publish` returns at once; the handlers run in the scope around it.
+fun delivered(body: () -> Unit) {
+    let scope = TaskScope()
+    scope.within(body)
+    scope.join()
+}
 
 fun main() {
     let placed = Topic<OrderPlaced>()
@@ -17,12 +25,13 @@ fun main() {
     placed.subscribe { e -> mails.add("confirm ${e.orderId}") }
     let audit = placed.subscribe { e -> revenue.add(e.total) }
     print(placed.subscribers)
-    print(placed.publish(OrderPlaced(1, 30)))
+    delivered { placed.publish(OrderPlaced(1, 30)) }
+    print(placed.failed)
     print(placed.publishAndWait(OrderPlaced(2, 12)).ok() != null)
     print("${mails.snapshot().contains("confirm 1")} ${mails.snapshot().contains("confirm 2")} ${revenue.sum()}")
     print(audit.cancel())
     print(audit.cancel())
-    placed.publish(OrderPlaced(3, 100))
+    delivered { placed.publish(OrderPlaced(3, 100)) }
     print("${mails.count} ${revenue.sum()} ${placed.delivered}")
 
     // A failing handler does not stop the others.
@@ -31,7 +40,8 @@ fun main() {
             fail("too big: ${e.total}")
         }
     }
-    print(placed.publish(OrderPlaced(4, 60)))
+    delivered { placed.publish(OrderPlaced(4, 60)) }
+    print(placed.failed)
     match placed.publishAndWait(OrderPlaced(5, 70)) {
         Ok(_) -> print("no failure")
         Err(f) -> print("failed: ${f.message}")
@@ -42,16 +52,18 @@ fun main() {
     let count = Counter()
     let ticks = Topic<Int>()
     ticks.subscribe { n -> count.add(n) }
-    var tasks: List<Task<Unit>> = []
-    for w in 0..<8 {
-        tasks.add(async {
-            for i in 0..<10 {
-                ticks.publish(1)
-            }
-        })
-    }
-    for t in tasks {
-        await t
+    delivered {
+        var tasks: List<Task<Unit>> = []
+        for w in 0..<8 {
+            tasks.add(async {
+                for i in 0..<10 {
+                    ticks.publish(1)
+                }
+            })
+        }
+        for t in tasks {
+            await t
+        }
     }
     print(count.sum())
 }

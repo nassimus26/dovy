@@ -290,8 +290,26 @@ pub fun error(message: lazy String, fields: List<Field> = []) {
     }
 }
 
-// Writes `record` to the sink, or to the standard error.
-fun emit(record: Record) {
+// The fields of the `withFields` blocks around the caller.
+lazy let contextFields: ContextKey<List<Field>> = ContextKey<List<Field>>()
+
+// Runs `body` with `fields` added to every record logged inside it, in
+// this fiber and in the tasks started there (chapter 11.9): a request's
+// identifier set once at the edge reaches every line it logs.
+pub fun withFields<R>(fields: List<Field>, body: () -> R): R {
+    let outer = contextFields.get() ?? []
+    return contextFields.with(joined(outer, fields), body)
+}
+
+// Writes `record`, with the context's fields first, to the sink, or to
+// the standard error.
+fun emit(given: Record) {
+    let around = contextFields.get()
+    let record = if around == null {
+        given
+    } else {
+        Record(given.level, given.logger, given.message, joined(around, given.fields), given.time)
+    }
     let sink = settings.currentSink()
     if sink != null {
         let s: shared (Record) -> Unit = sink
