@@ -1,0 +1,904 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Sockets for the standard library's `net` package (chapter 17.2): TCP,
+//! UDP and Unix sockets, and name resolution.
+//!
+//! The package reaches them through the entry of the `fs` package,
+//! `dovy_rt_fs`, with operations numbered from [`FIRST`]: `a` holds the
+//! descriptor and numbers, separated by spaces, or an address; `b` the
+//! bytes to send. Results are bytes, not text. Sockets are non-blocking:
+//! an operation that would block waits for its descriptor in the fiber
+//! scheduler (`fiber::wait_fd`), so the fiber parks and its carrier runs
+//! others. Resolving a name blocks in the system, so it runs on an I/O
+//! thread (`fiber::offload`), as files do.
+//!
+//! Addresses go both ways as text: `4 127.0.0.1 8080`, `6 ::1 8080`, or
+//! `u /path` for a Unix socket.
+
+use crate::fs::Job;
+
+/// The first operation of this module.
+pub const FIRST: i64 = 40;
+const RESOLVE: i64 = 40;
+const CONNECT: i64 = 41;
+const LISTEN: i64 = 42;
+const ACCEPT: i64 = 43;
+const READ: i64 = 44;
+const WRITE: i64 = 45;
+const CLOSE: i64 = 46;
+const SHUTDOWN: i64 = 47;
+const LOCAL: i64 = 48;
+const PEER: i64 = 49;
+const OPTION: i64 = 50;
+const UDP_BIND: i64 = 51;
+const SEND_TO: i64 = 52;
+const RECEIVE_FROM: i64 = 53;
+
+/// The kinds of failure past those of `fs` (`IoErrorKind` counted from 1),
+/// in the order of the package's `NetErrorKind`.
+const CONNECTION_REFUSED: i64 = 20;
+const CONNECTION_RESET: i64 = 21;
+const ADDRESS_IN_USE: i64 = 22;
+const ADDRESS_NOT_AVAILABLE: i64 = 23;
+const BROKEN_PIPE: i64 = 24;
+const NOT_CONNECTED: i64 = 25;
+const TIMED_OUT: i64 = 26;
+const HOST_UNREACHABLE: i64 = 27;
+const NETWORK_UNREACHABLE: i64 = 28;
+const HOST_NOT_FOUND: i64 = 29;
+const INVALID_ADDRESS: i64 = 30;
+/// The fiber was cancelled while it waited: the package fails with the
+/// cancellation.
+const CANCELLED: i64 = 31;
+
+/// Whether `op` is resolution, the one operation that blocks in the system.
+pub fn blocks(op: i64) -> bool {
+    op == RESOLVE
+}
+
+/// Whether `op` gives bytes rather than text.
+pub fn binary(op: i64) -> bool {
+    op == READ || op == RECEIVE_FROM
+}
+
+pub fn run(job: &mut Job) {
+    imp::run(job);
+}
+
+#[cfg(unix)]
+mod imp {
+    use super::*;
+    use core::ffi::{c_char, c_int, c_void};
+
+    unsafe extern "C" {
+        fn socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int;
+        fn connect(fd: c_int, addr: *const u8, len: u32) -> c_int;
+        fn bind(fd: c_int, addr: *const u8, len: u32) -> c_int;
+        fn listen(fd: c_int, backlog: c_int) -> c_int;
+        fn accept(fd: c_int, addr: *mut u8, len: *mut u32) -> c_int;
+        fn recv(fd: c_int, buf: *mut c_void, len: usize, flags: c_int) -> isize;
+        fn send(fd: c_int, buf: *const c_void, len: usize, flags: c_int) -> isize;
+        fn sendto(fd: c_int, buf: *const c_void, len: usize, flags: c_int, addr: *const u8, alen: u32) -> isize;
+        fn recvfrom(fd: c_int, buf: *mut c_void, len: usize, flags: c_int, addr: *mut u8, alen: *mut u32) -> isize;
+        fn close(fd: c_int) -> c_int;
+        fn shutdown(fd: c_int, how: c_int) -> c_int;
+        fn getsockname(fd: c_int, addr: *mut u8, len: *mut u32) -> c_int;
+        fn getpeername(fd: c_int, addr: *mut u8, len: *mut u32) -> c_int;
+        fn setsockopt(fd: c_int, level: c_int, name: c_int, value: *const c_void, len: u32) -> c_int;
+        fn getsockopt(fd: c_int, level: c_int, name: c_int, value: *mut c_void, len: *mut u32) -> c_int;
+        fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
+        fn inet_pton(family: c_int, text: *const c_char, out: *mut c_void) -> c_int;
+        fn inet_ntop(family: c_int, addr: *const c_void, out: *mut c_char, len: u32) -> *const c_char;
+        fn getaddrinfo(node: *const c_char, service: *const c_char, hints: *const u8, res: *mut *mut AddrInfo)
+        -> c_int;
+        fn freeaddrinfo(res: *mut AddrInfo);
+        fn strlen(s: *const c_char) -> usize;
+        #[cfg_attr(any(target_os = "macos", target_os = "ios"), link_name = "__error")]
+        #[cfg_attr(target_os = "linux", link_name = "__errno_location")]
+        #[cfg_attr(any(target_os = "freebsd", target_os = "android"), link_name = "__error")]
+        fn errno_location() -> *mut c_int;
+    }
+
+    /// `struct addrinfo`: the BSDs put the name before the address,
+    /// Linux after.
+    #[repr(C)]
+    pub struct AddrInfo {
+        flags: c_int,
+        family: c_int,
+        socktype: c_int,
+        protocol: c_int,
+        addrlen: u32,
+        #[cfg(not(target_os = "linux"))]
+        canonname: *mut c_char,
+        addr: *const u8,
+        #[cfg(target_os = "linux")]
+        canonname: *mut c_char,
+        next: *mut AddrInfo,
+    }
+
+    #[cfg(target_os = "linux")]
+    mod c {
+        pub const AF_INET6: i32 = 10;
+        pub const SOCK_NONBLOCK: i32 = 0o4000;
+        pub const SOCK_CLOEXEC: i32 = 0o2000000;
+        pub const SOL_SOCKET: i32 = 1;
+        pub const SO_REUSEADDR: i32 = 2;
+        pub const SO_ERROR: i32 = 4;
+        pub const SO_KEEPALIVE: i32 = 9;
+        pub const SO_BROADCAST: i32 = 6;
+        pub const IPV6_V6ONLY: i32 = 26;
+        pub const IPPROTO_IPV6: i32 = 41;
+        pub const EAGAIN: i32 = 11;
+        pub const EINPROGRESS: i32 = 115;
+        pub const MSG_NOSIGNAL: i32 = 0x4000;
+        pub const ECONNREFUSED: i32 = 111;
+        pub const ECONNRESET: i32 = 104;
+        pub const EADDRINUSE: i32 = 98;
+        pub const EADDRNOTAVAIL: i32 = 99;
+        pub const ENOTCONN: i32 = 107;
+        pub const ETIMEDOUT: i32 = 110;
+        pub const EHOSTUNREACH: i32 = 113;
+        pub const ENETUNREACH: i32 = 101;
+    }
+    #[cfg(not(target_os = "linux"))]
+    mod c {
+        #[cfg(target_os = "freebsd")]
+        pub const AF_INET6: i32 = 28;
+        #[cfg(not(target_os = "freebsd"))]
+        pub const AF_INET6: i32 = 30;
+        pub const SOL_SOCKET: i32 = 0xffff;
+        pub const SO_REUSEADDR: i32 = 4;
+        pub const SO_ERROR: i32 = 0x1007;
+        pub const SO_KEEPALIVE: i32 = 8;
+        pub const SO_BROADCAST: i32 = 0x20;
+        pub const SO_NOSIGPIPE: i32 = 0x1022;
+        pub const IPV6_V6ONLY: i32 = 27;
+        pub const IPPROTO_IPV6: i32 = 41;
+        pub const EAGAIN: i32 = 35;
+        pub const EINPROGRESS: i32 = 36;
+        pub const MSG_NOSIGNAL: i32 = 0;
+        pub const ECONNREFUSED: i32 = 61;
+        pub const ECONNRESET: i32 = 54;
+        pub const EADDRINUSE: i32 = 48;
+        pub const EADDRNOTAVAIL: i32 = 49;
+        pub const ENOTCONN: i32 = 57;
+        pub const ETIMEDOUT: i32 = 60;
+        pub const EHOSTUNREACH: i32 = 65;
+        pub const ENETUNREACH: i32 = 51;
+        pub const F_SETFL: i32 = 4;
+        pub const F_SETFD: i32 = 2;
+        pub const O_NONBLOCK: i32 = 4;
+    }
+    const AF_UNIX: c_int = 1;
+    const AF_INET: c_int = 2;
+    const SOCK_STREAM: c_int = 1;
+    const SOCK_DGRAM: c_int = 2;
+    const IPPROTO_TCP: c_int = 6;
+    /// `TCP_NODELAY` is 1 everywhere.
+    const TCP_NODELAY: c_int = 1;
+    const EINTR: i32 = 4;
+    const EPIPE: i32 = 32;
+
+    fn errno() -> i32 {
+        // SAFETY: errno is thread-local and always readable.
+        unsafe { *errno_location() }
+    }
+
+    /// The status of the failure `e` is.
+    fn status(e: i32) -> i64 {
+        let kind = match e {
+            2 => 1,
+            1 | 13 => 2,
+            e if e == c::ECONNREFUSED => CONNECTION_REFUSED,
+            e if e == c::ECONNRESET => CONNECTION_RESET,
+            e if e == c::EADDRINUSE => ADDRESS_IN_USE,
+            e if e == c::EADDRNOTAVAIL => ADDRESS_NOT_AVAILABLE,
+            EPIPE => BROKEN_PIPE,
+            e if e == c::ENOTCONN => NOT_CONNECTED,
+            e if e == c::ETIMEDOUT => TIMED_OUT,
+            e if e == c::EHOSTUNREACH => HOST_UNREACHABLE,
+            e if e == c::ENETUNREACH => NETWORK_UNREACHABLE,
+            9 => 10,
+            _ => 9,
+        };
+        kind * 10000 + i64::from(e)
+    }
+
+    fn failed() -> i64 {
+        status(errno())
+    }
+
+    /// A socket address: room for any, and its length.
+    struct Addr {
+        bytes: [u8; 128],
+        len: u32,
+    }
+
+    impl Addr {
+        fn empty() -> Addr {
+            Addr { bytes: [0; 128], len: 128 }
+        }
+
+        fn family(&self) -> c_int {
+            #[cfg(not(target_os = "linux"))]
+            {
+                c_int::from(self.bytes[1])
+            }
+            #[cfg(target_os = "linux")]
+            {
+                c_int::from(u16::from_ne_bytes([self.bytes[0], self.bytes[1]]))
+            }
+        }
+
+        fn set_family(&mut self, family: c_int, len: u32) {
+            self.len = len;
+            #[cfg(not(target_os = "linux"))]
+            {
+                self.bytes[0] = len as u8;
+                self.bytes[1] = family as u8;
+            }
+            #[cfg(target_os = "linux")]
+            {
+                self.bytes[..2].copy_from_slice(&(family as u16).to_ne_bytes());
+            }
+        }
+    }
+
+    /// The words of `text`, separated by single spaces.
+    fn words(text: &[u8]) -> impl Iterator<Item = &[u8]> {
+        text.split(|b| *b == b' ').filter(|w| !w.is_empty())
+    }
+
+    fn number(word: Option<&[u8]>) -> i64 {
+        let Some(w) = word else { return -1 };
+        let mut v: i64 = 0;
+        for b in w {
+            if !b.is_ascii_digit() {
+                return -1;
+            }
+            v = v.saturating_mul(10).saturating_add(i64::from(b - b'0'));
+        }
+        v
+    }
+
+    /// The address `4 1.2.3.4 80`, `6 ::1 80` or `u /path`, as a socket
+    /// address.
+    fn parse_addr(text: &[u8]) -> Option<Addr> {
+        let mut w = words(text);
+        let kind = w.next()?;
+        let mut a = Addr::empty();
+        if kind == b"u" {
+            // The path is the rest, spaces included.
+            let path = text.get(2..)?;
+            if path.len() >= 100 || path.contains(&0) {
+                return None;
+            }
+            let start = 2;
+            a.bytes[start..start + path.len()].copy_from_slice(path);
+            a.set_family(AF_UNIX, (start + path.len() + 1) as u32);
+            return Some(a);
+        }
+        let host = w.next()?;
+        let port = number(w.next());
+        if !(0..=65535).contains(&port) || host.len() >= 64 {
+            return None;
+        }
+        let mut c_host = [0u8; 64];
+        c_host[..host.len()].copy_from_slice(host);
+        let port = (port as u16).to_be_bytes();
+        // SAFETY: `c_host` is NUL-terminated; the outputs have room.
+        unsafe {
+            if kind == b"4" {
+                a.set_family(AF_INET, 16);
+                a.bytes[2..4].copy_from_slice(&port);
+                if inet_pton(AF_INET, c_host.as_ptr().cast(), a.bytes.as_mut_ptr().add(4).cast()) != 1 {
+                    return None;
+                }
+            } else if kind == b"6" {
+                a.set_family(c::AF_INET6, 28);
+                a.bytes[2..4].copy_from_slice(&port);
+                if inet_pton(c::AF_INET6, c_host.as_ptr().cast(), a.bytes.as_mut_ptr().add(8).cast()) != 1 {
+                    return None;
+                }
+            } else {
+                return None;
+            }
+        }
+        Some(a)
+    }
+
+    /// The text of a socket address, as `parse_addr` reads it.
+    fn push_addr(job: &mut Job, a: &Addr) {
+        let family = a.family();
+        let mut text = [0u8; 64];
+        // SAFETY: the address holds the family's structure; `text` has room.
+        unsafe {
+            if family == AF_INET {
+                inet_ntop(AF_INET, a.bytes.as_ptr().add(4).cast(), text.as_mut_ptr().cast(), 64);
+                job.push(b"4 ");
+            } else if family == c::AF_INET6 {
+                inet_ntop(c::AF_INET6, a.bytes.as_ptr().add(8).cast(), text.as_mut_ptr().cast(), 64);
+                job.push(b"6 ");
+            } else {
+                job.push(b"u ");
+                let path = &a.bytes[2..(a.len as usize).max(2)];
+                let end = path.iter().position(|b| *b == 0).unwrap_or(path.len());
+                job.push(&path[..end]);
+                return;
+            }
+            let n = strlen(text.as_ptr().cast());
+            job.push(&text[..n]);
+        }
+        job.push(b" ");
+        job.push_int(i64::from(u16::from_be_bytes([a.bytes[2], a.bytes[3]])));
+    }
+
+    /// A new non-blocking socket of `family` and `kind`, watched by the
+    /// poller, and its handle; -1 with `job.status` set when that fails.
+    fn new_socket(job: &mut Job, family: c_int, kind: c_int) -> (c_int, i64) {
+        // SAFETY: plain system calls.
+        unsafe {
+            #[cfg(target_os = "linux")]
+            let fd = socket(family, kind | c::SOCK_NONBLOCK | c::SOCK_CLOEXEC, 0);
+            #[cfg(not(target_os = "linux"))]
+            let fd = socket(family, kind, 0);
+            if fd < 0 {
+                job.status = failed();
+                return (-1, -1);
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                fcntl(fd, c::F_SETFL, c::O_NONBLOCK);
+                fcntl(fd, c::F_SETFD, 1);
+                let one: c_int = 1;
+                setsockopt(fd, c::SOL_SOCKET, c::SO_NOSIGPIPE, (&raw const one).cast(), 4);
+            }
+            let handle = crate::fiber::watch_fd(fd as usize);
+            if handle < 0 {
+                close(fd);
+                job.status = UNSUPPORTED_STATUS;
+                return (-1, -1);
+            }
+            (fd, handle)
+        }
+    }
+
+    const UNSUPPORTED_STATUS: i64 = 8 * 10000;
+    /// `IoErrorKind.Closed` of `fs`, `NetErrorKind.Closed` here.
+    const CLOSED_STATUS: i64 = 10 * 10000;
+
+    /// Wait until the socket is ready; false, with `job.status` set, when
+    /// the fiber was cancelled or the socket closed meanwhile.
+    fn wait(job: &mut Job, handle: i64, write: bool) -> bool {
+        match crate::fiber::wait_fd(handle, write) {
+            crate::fiber::FdReady::Ready => true,
+            crate::fiber::FdReady::Cancelled => {
+                job.status = CANCELLED * 10000;
+                false
+            }
+            crate::fiber::FdReady::Closed => {
+                job.status = CLOSED_STATUS;
+                false
+            }
+        }
+    }
+
+    /// Close the socket `handle`; nothing if it was closed already.
+    fn close_handle(handle: i64) {
+        let fd = (handle & 0xFFFF_FFFF) as c_int;
+        if crate::fiber::forget_fd(handle) {
+            // SAFETY: the package's descriptor, closed once.
+            unsafe { close(fd) };
+        }
+    }
+
+    /// The socket the next word names, or `None` with `job.status` set
+    /// when it is closed.
+    fn socket_of<'a>(job: &mut Job, w: &mut impl Iterator<Item = &'a [u8]>) -> Option<(c_int, i64)> {
+        let handle = number(w.next());
+        match crate::fiber::fd_of(handle) {
+            Some(fd) => Some((fd as c_int, handle)),
+            None => {
+                job.status = CLOSED_STATUS;
+                None
+            }
+        }
+    }
+
+    pub fn run(job: &mut Job) {
+        // SAFETY: `a` is NUL-terminated.
+        let a = unsafe { core::slice::from_raw_parts(job.a, strlen(job.a.cast())) };
+        let mut w = words(a);
+        match job.op {
+            RESOLVE => resolve(job, a),
+            CONNECT => {
+                let Some(addr) = parse_addr(a) else {
+                    job.status = INVALID_ADDRESS * 10000;
+                    return;
+                };
+                let (fd, handle) = new_socket(job, addr.family(), SOCK_STREAM);
+                if fd < 0 {
+                    return;
+                }
+                // SAFETY: `addr` holds `len` bytes of a socket address.
+                let r = unsafe { connect(fd, addr.bytes.as_ptr(), addr.len) };
+                if r != 0 {
+                    let e = errno();
+                    if e != c::EINPROGRESS && e != EINTR {
+                        job.status = status(e);
+                        close_handle(handle);
+                        return;
+                    }
+                    if !wait(job, handle, true) {
+                        close_handle(handle);
+                        return;
+                    }
+                    let mut err: c_int = 0;
+                    let mut len: u32 = 4;
+                    // SAFETY: `err` has room for the option.
+                    unsafe { getsockopt(fd, c::SOL_SOCKET, c::SO_ERROR, (&raw mut err).cast(), &raw mut len) };
+                    if err != 0 {
+                        job.status = status(err);
+                        close_handle(handle);
+                        return;
+                    }
+                }
+                if addr.family() != AF_UNIX {
+                    let one: c_int = 1;
+                    // SAFETY: `one` is an int option.
+                    unsafe { setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (&raw const one).cast(), 4) };
+                }
+                job.push_int(handle);
+            }
+            LISTEN | UDP_BIND => {
+                // `a`: the address, then the backlog for `LISTEN`.
+                let (addr_text, backlog) = if job.op == LISTEN {
+                    let cut = a.iter().rposition(|b| *b == b' ').unwrap_or(0);
+                    (&a[..cut], number(a.get(cut + 1..)))
+                } else {
+                    (a, 0)
+                };
+                let Some(addr) = parse_addr(addr_text) else {
+                    job.status = INVALID_ADDRESS * 10000;
+                    return;
+                };
+                let kind = if job.op == LISTEN { SOCK_STREAM } else { SOCK_DGRAM };
+                let (fd, handle) = new_socket(job, addr.family(), kind);
+                if fd < 0 {
+                    return;
+                }
+                let one: c_int = 1;
+                // SAFETY: options of int size; `addr` holds its length.
+                unsafe {
+                    if addr.family() != AF_UNIX {
+                        setsockopt(fd, c::SOL_SOCKET, c::SO_REUSEADDR, (&raw const one).cast(), 4);
+                    }
+                    if addr.family() == c::AF_INET6 {
+                        // `::` takes IPv4 too.
+                        let zero: c_int = 0;
+                        setsockopt(fd, c::IPPROTO_IPV6, c::IPV6_V6ONLY, (&raw const zero).cast(), 4);
+                    }
+                    if kind == SOCK_DGRAM {
+                        setsockopt(fd, c::SOL_SOCKET, c::SO_BROADCAST, (&raw const one).cast(), 4);
+                    }
+                    if bind(fd, addr.bytes.as_ptr(), addr.len) != 0
+                        || (kind == SOCK_STREAM && listen(fd, backlog.clamp(1, 65535) as c_int) != 0)
+                    {
+                        job.status = failed();
+                        close_handle(handle);
+                        return;
+                    }
+                }
+                job.push_int(handle);
+            }
+            ACCEPT => {
+                let Some((fd, handle)) = socket_of(job, &mut w) else { return };
+                loop {
+                    let mut addr = Addr::empty();
+                    // SAFETY: `addr` has room for any address.
+                    let new = unsafe { accept(fd, addr.bytes.as_mut_ptr(), &raw mut addr.len) };
+                    if new >= 0 {
+                        // SAFETY: plain system calls on the new descriptor.
+                        unsafe {
+                            #[cfg(target_os = "linux")]
+                            {
+                                fcntl(new, 4, 0o4000);
+                                fcntl(new, 2, 1);
+                            }
+                            #[cfg(not(target_os = "linux"))]
+                            {
+                                fcntl(new, c::F_SETFL, c::O_NONBLOCK);
+                                fcntl(new, c::F_SETFD, 1);
+                                let one: c_int = 1;
+                                setsockopt(new, c::SOL_SOCKET, c::SO_NOSIGPIPE, (&raw const one).cast(), 4);
+                            }
+                            if addr.family() != AF_UNIX {
+                                let one: c_int = 1;
+                                setsockopt(new, IPPROTO_TCP, TCP_NODELAY, (&raw const one).cast(), 4);
+                            }
+                        }
+                        let new_handle = crate::fiber::watch_fd(new as usize);
+                        if new_handle < 0 {
+                            // SAFETY: the new descriptor, closed once.
+                            unsafe { close(new) };
+                            job.status = UNSUPPORTED_STATUS;
+                            return;
+                        }
+                        job.push_int(new_handle);
+                        job.push(b" ");
+                        push_addr(job, &addr);
+                        return;
+                    }
+                    let e = errno();
+                    if e == EINTR || e == 53 || e == 103 {
+                        // Interrupted, or the connection aborted before it
+                        // was taken: take the next.
+                        continue;
+                    }
+                    if e != c::EAGAIN {
+                        job.status = status(e);
+                        return;
+                    }
+                    if !wait(job, handle, false) {
+                        return;
+                    }
+                }
+            }
+            READ | RECEIVE_FROM => {
+                let Some((fd, handle)) = socket_of(job, &mut w) else { return };
+                let max = number(w.next()).clamp(1, 16 << 20) as usize;
+                job.reserve(max + 64);
+                loop {
+                    let mut addr = Addr::empty();
+                    // SAFETY: the buffer has room for `max` bytes past the
+                    // address text, which `RECEIVE_FROM` writes first.
+                    let n = unsafe {
+                        if job.op == READ {
+                            recv(fd, job.out.cast(), max, 0)
+                        } else {
+                            recvfrom(fd, job.out.cast(), max, 0, addr.bytes.as_mut_ptr(), &raw mut addr.len)
+                        }
+                    };
+                    if n >= 0 {
+                        if job.op == READ {
+                            job.len = n as usize;
+                        } else {
+                            // The sender, a line, then the bytes.
+                            let bytes = n as usize;
+                            let mut head = Job::scratch();
+                            push_addr(&mut head, &addr);
+                            head.push(b"\n");
+                            let hl = head.len;
+                            job.reserve(hl + bytes);
+                            // SAFETY: the buffer holds `bytes` bytes; move
+                            // them past the head, then write the head.
+                            unsafe {
+                                core::ptr::copy(job.out, job.out.add(hl), bytes);
+                                core::ptr::copy_nonoverlapping(head.out, job.out, hl);
+                            }
+                            job.len = hl + bytes;
+                            head.free();
+                        }
+                        return;
+                    }
+                    let e = errno();
+                    if e == EINTR {
+                        continue;
+                    }
+                    if e != c::EAGAIN {
+                        job.status = status(e);
+                        return;
+                    }
+                    if !wait(job, handle, false) {
+                        return;
+                    }
+                }
+            }
+            WRITE | SEND_TO => {
+                let Some((fd, handle)) = socket_of(job, &mut w) else { return };
+                let to = if job.op == SEND_TO {
+                    let rest = a.iter().position(|b| *b == b' ').map_or(&a[a.len()..], |i| &a[i + 1..]);
+                    let Some(addr) = parse_addr(rest) else {
+                        job.status = INVALID_ADDRESS * 10000;
+                        return;
+                    };
+                    Some(addr)
+                } else {
+                    None
+                };
+                let mut at = 0;
+                while at < job.b_len || (at == 0 && job.b_len == 0 && to.is_some()) {
+                    // SAFETY: `b` holds `b_len` bytes.
+                    let n = unsafe {
+                        match &to {
+                            None => send(fd, job.b.add(at).cast(), job.b_len - at, c::MSG_NOSIGNAL),
+                            Some(addr) => {
+                                sendto(fd, job.b.cast(), job.b_len, c::MSG_NOSIGNAL, addr.bytes.as_ptr(), addr.len)
+                            }
+                        }
+                    };
+                    if n >= 0 {
+                        if to.is_some() {
+                            at = job.b_len.max(1);
+                            break;
+                        }
+                        at += n as usize;
+                        continue;
+                    }
+                    let e = errno();
+                    if e == EINTR {
+                        continue;
+                    }
+                    if e != c::EAGAIN {
+                        job.status = status(e);
+                        return;
+                    }
+                    if !wait(job, handle, true) {
+                        return;
+                    }
+                }
+                job.push_int(at.min(job.b_len) as i64);
+            }
+            CLOSE => close_handle(number(w.next())),
+            SHUTDOWN => {
+                let Some((fd, _)) = socket_of(job, &mut w) else { return };
+                let how = number(w.next()) as c_int;
+                // SAFETY: a plain system call.
+                if unsafe { shutdown(fd, how) } != 0 && errno() != c::ENOTCONN {
+                    job.status = failed();
+                }
+            }
+            LOCAL | PEER => {
+                let Some((fd, _)) = socket_of(job, &mut w) else { return };
+                let mut addr = Addr::empty();
+                // SAFETY: `addr` has room for any address.
+                let r = unsafe {
+                    if job.op == LOCAL {
+                        getsockname(fd, addr.bytes.as_mut_ptr(), &raw mut addr.len)
+                    } else {
+                        getpeername(fd, addr.bytes.as_mut_ptr(), &raw mut addr.len)
+                    }
+                };
+                if r != 0 {
+                    job.status = failed();
+                    return;
+                }
+                push_addr(job, &addr);
+            }
+            OPTION => {
+                // `socket option value`: 1 no delay, 2 keep-alive.
+                let Some((fd, _)) = socket_of(job, &mut w) else { return };
+                let which = number(w.next());
+                let value = number(w.next()) as c_int;
+                let (level, name) = match which {
+                    1 => (IPPROTO_TCP, TCP_NODELAY),
+                    _ => (c::SOL_SOCKET, c::SO_KEEPALIVE),
+                };
+                // SAFETY: an int option.
+                if unsafe { setsockopt(fd, level, name, (&raw const value).cast(), 4) } != 0 {
+                    job.status = failed();
+                }
+            }
+            _ => job.status = UNSUPPORTED_STATUS,
+        }
+    }
+
+    /// `a`: a host name. The addresses it has, one a line, IPv4 first.
+    fn resolve(job: &mut Job, host: &[u8]) {
+        if host.is_empty() || host.len() > 253 {
+            job.status = HOST_NOT_FOUND * 10000;
+            return;
+        }
+        let mut res: *mut AddrInfo = core::ptr::null_mut();
+        // `hints`: any family, stream sockets.
+        let mut hints = [0u8; 64];
+        hints[8..12].copy_from_slice(&SOCK_STREAM.to_ne_bytes());
+        // SAFETY: `a` is NUL-terminated; `res` is freed below.
+        let r = unsafe { getaddrinfo(job.a.cast(), core::ptr::null(), hints.as_ptr(), &raw mut res) };
+        if r != 0 || res.is_null() {
+            job.status = HOST_NOT_FOUND * 10000 + i64::from(r.unsigned_abs() as i32);
+            return;
+        }
+        let mut seen: [[u8; 64]; 16] = [[0; 64]; 16];
+        let mut count = 0;
+        for want in [AF_INET, c::AF_INET6] {
+            let mut p = res;
+            while !p.is_null() {
+                // SAFETY: the list getaddrinfo made.
+                let info = unsafe { &*p };
+                p = info.next;
+                if info.family != want || info.addr.is_null() {
+                    continue;
+                }
+                let mut a = Addr::empty();
+                let len = (info.addrlen as usize).min(128);
+                // SAFETY: `addr` holds `addrlen` bytes.
+                unsafe { core::ptr::copy_nonoverlapping(info.addr, a.bytes.as_mut_ptr(), len) };
+                a.len = len as u32;
+                let mut line = Job::scratch();
+                push_addr(&mut line, &a);
+                // SAFETY: `line` holds `len` bytes.
+                let text = unsafe { core::slice::from_raw_parts(line.out, line.len) };
+                // Without the port, once each.
+                let cut = text.iter().rposition(|b| *b == b' ').unwrap_or(text.len());
+                let text = &text[..cut];
+                let mut key = [0u8; 64];
+                let n = text.len().min(63);
+                key[..n].copy_from_slice(&text[..n]);
+                if count < 16 && !seen[..count].contains(&key) {
+                    seen[count] = key;
+                    count += 1;
+                    job.push(text);
+                    job.push(b"\n");
+                }
+                line.free();
+            }
+        }
+        // SAFETY: from getaddrinfo, freed once.
+        unsafe { freeaddrinfo(res) };
+    }
+}
+
+#[cfg(not(unix))]
+mod imp {
+    use super::*;
+
+    /// Not yet on Windows (chapter 25.10, known deviations).
+    pub fn run(job: &mut Job) {
+        job.status = 8 * 10000;
+    }
+}
+
+/// The system's readiness interface: kqueue on macOS and the BSDs, epoll
+/// on Linux and Android. Readiness is edge-triggered.
+pub mod poll {
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+    mod imp {
+        use core::ffi::c_int;
+
+        #[repr(C)]
+        struct Kevent {
+            ident: usize,
+            filter: i16,
+            flags: u16,
+            fflags: u32,
+            data: isize,
+            udata: *mut u8,
+            #[cfg(target_os = "freebsd")]
+            ext: [u64; 4],
+        }
+
+        unsafe extern "C" {
+            fn kqueue() -> c_int;
+            fn kevent(
+                kq: c_int,
+                changes: *const Kevent,
+                n: c_int,
+                events: *mut Kevent,
+                m: c_int,
+                t: *const u8,
+            ) -> c_int;
+        }
+
+        const EVFILT_READ: i16 = -1;
+        const EVFILT_WRITE: i16 = -2;
+        const EV_ADD: u16 = 0x1;
+        const EV_CLEAR: u16 = 0x20;
+        const EV_EOF: u16 = 0x8000;
+        const EV_ERROR: u16 = 0x4000;
+
+        fn event(fd: usize, filter: i16) -> Kevent {
+            Kevent {
+                ident: fd,
+                filter,
+                flags: EV_ADD | EV_CLEAR,
+                fflags: 0,
+                data: 0,
+                udata: core::ptr::null_mut(),
+                #[cfg(target_os = "freebsd")]
+                ext: [0; 4],
+            }
+        }
+
+        pub fn create() -> i64 {
+            // SAFETY: a plain system call.
+            i64::from(unsafe { kqueue() })
+        }
+
+        pub fn add(handle: i64, fd: usize) -> bool {
+            let changes = [event(fd, EVFILT_READ), event(fd, EVFILT_WRITE)];
+            // SAFETY: two valid changes, no events asked for.
+            unsafe { kevent(handle as c_int, changes.as_ptr(), 2, core::ptr::null_mut(), 0, core::ptr::null()) == 0 }
+        }
+
+        pub fn wait(handle: i64, out: &mut [(usize, bool, bool)]) -> usize {
+            let mut events: [Kevent; 64] = core::array::from_fn(|_| event(0, 0));
+            let m = out.len().min(64) as c_int;
+            // SAFETY: room for `m` events; no timeout.
+            let n = unsafe { kevent(handle as c_int, core::ptr::null(), 0, events.as_mut_ptr(), m, core::ptr::null()) };
+            let n = n.max(0) as usize;
+            for i in 0..n {
+                let e = &events[i];
+                let both = e.flags & (EV_EOF | EV_ERROR) != 0;
+                out[i] = (e.ident, e.filter == EVFILT_READ || both, e.filter == EVFILT_WRITE || both);
+            }
+            n
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    mod imp {
+        use core::ffi::c_int;
+
+        #[cfg_attr(target_arch = "x86_64", repr(C, packed))]
+        #[cfg_attr(not(target_arch = "x86_64"), repr(C))]
+        #[derive(Clone, Copy)]
+        struct EpollEvent {
+            events: u32,
+            data: u64,
+        }
+
+        unsafe extern "C" {
+            fn epoll_create1(flags: c_int) -> c_int;
+            fn epoll_ctl(epfd: c_int, op: c_int, fd: c_int, event: *mut EpollEvent) -> c_int;
+            fn epoll_wait(epfd: c_int, events: *mut EpollEvent, max: c_int, timeout: c_int) -> c_int;
+        }
+
+        const EPOLLIN: u32 = 0x1;
+        const EPOLLOUT: u32 = 0x4;
+        const EPOLLERR: u32 = 0x8;
+        const EPOLLHUP: u32 = 0x10;
+        const EPOLLRDHUP: u32 = 0x2000;
+        const EPOLLET: u32 = 1 << 31;
+
+        pub fn create() -> i64 {
+            // SAFETY: a plain system call; `EPOLL_CLOEXEC`.
+            i64::from(unsafe { epoll_create1(0o2000000) })
+        }
+
+        pub fn add(handle: i64, fd: usize) -> bool {
+            let mut e = EpollEvent { events: EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET, data: fd as u64 };
+            // SAFETY: a valid event.
+            unsafe { epoll_ctl(handle as c_int, 1, fd as c_int, &raw mut e) == 0 }
+        }
+
+        pub fn wait(handle: i64, out: &mut [(usize, bool, bool)]) -> usize {
+            let mut events = [EpollEvent { events: 0, data: 0 }; 64];
+            let m = out.len().min(64) as c_int;
+            // SAFETY: room for `m` events; no timeout.
+            let n = unsafe { epoll_wait(handle as c_int, events.as_mut_ptr(), m, -1) };
+            let n = n.max(0) as usize;
+            for i in 0..n {
+                let e = events[i];
+                let (bits, fd) = (e.events, e.data);
+                let both = bits & (EPOLLERR | EPOLLHUP) != 0;
+                out[i] = (fd as usize, bits & (EPOLLIN | EPOLLRDHUP) != 0 || both, bits & EPOLLOUT != 0 || both);
+            }
+            n
+        }
+    }
+
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "linux",
+        target_os = "android"
+    )))]
+    mod imp {
+        pub fn create() -> i64 {
+            -1
+        }
+
+        pub fn add(_: i64, _: usize) -> bool {
+            false
+        }
+
+        pub fn wait(_: i64, _: &mut [(usize, bool, bool)]) -> usize {
+            0
+        }
+    }
+
+    pub use imp::{add, create, wait};
+}

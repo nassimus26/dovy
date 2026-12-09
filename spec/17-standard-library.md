@@ -54,6 +54,8 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `ffi` | `Ptr`, C types, Python bridge |
 | `compat.java`, `compat.py`, `compat.php` | Types for migrated code |
 
+**Status (`net`):** TCP, UDP, Unix sockets and name resolution are written in Dovy under `std/net/` over non-blocking system sockets. `TcpStream.connect` (a name's addresses tried in turn, IPv4 first), `connectUnix`, `TcpListener.bind` and `bindUnix` with `accept`, `UdpSocket` with `sendTo` and `receive`, `net.resolve`, local and peer addresses, no-delay and keep-alive, `shutdownWrite`, and `NetError` with portable kinds and `isTransient`. Data is `List<u8>` or text; `reader()` gives a `StreamReader` that reads lines for one fiber. Sockets are `shared class`es without mutable fields, so one fiber can read while another writes, and closing a socket wakes the fibers waiting on it. A call that would block parks only its fiber: one poller thread waits on kqueue (macOS, FreeBSD) or epoll (Linux, Android), edge-triggered, and readies the waiting fibers; resolution runs on the I/O threads. `timeout` and a scope's cancellation stop a fiber waiting on a socket. Tested by `run/net_sockets.dovy` in dev, release and mixed builds; the reference interpreter skips it. Not yet: Windows, `io_uring`, `Bytes` buffers instead of `List<u8>` (17.10, 28.1), `Seq` of chunks (28.6), TLS and QUIC (Phase 2 step 4).
+
 ## 17.3 Collections
 
 | Type | Notes |

@@ -1,0 +1,454 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Sockets (chapter 17.2): TCP streams and listeners, UDP sockets, Unix
+// sockets and name resolution. Sockets are the system's; waiting is
+// Dovy's: a call that would block parks only its fiber, so a server runs
+// one fiber per connection, and `timeout` or a scope's cancellation stops
+// a fiber waiting on a socket.
+
+// What went wrong, whatever the operating system calls it.
+pub enum NetErrorKind {
+    NotFound, PermissionDenied, ConnectionRefused, ConnectionReset, AddressInUse,
+    AddressNotAvailable, BrokenPipe, NotConnected, TimedOut, HostUnreachable,
+    NetworkUnreachable, HostNotFound, InvalidAddress, InvalidData, Unsupported,
+    Closed, Other
+}
+
+// A failed network operation: its kind, the address, and the system's
+// error number (0 when the failure is not the system's).
+pub value NetError(pub kind: NetErrorKind, pub address: String, pub code: Int = 0) : Error {
+    pub get message: String {
+        let what = match kind {
+            NetErrorKind.NotFound -> "no such socket file"
+            NetErrorKind.PermissionDenied -> "permission denied"
+            NetErrorKind.ConnectionRefused -> "connection refused"
+            NetErrorKind.ConnectionReset -> "connection reset by the peer"
+            NetErrorKind.AddressInUse -> "address already in use"
+            NetErrorKind.AddressNotAvailable -> "address not available"
+            NetErrorKind.BrokenPipe -> "the peer closed the connection"
+            NetErrorKind.NotConnected -> "not connected"
+            NetErrorKind.TimedOut -> "timed out"
+            NetErrorKind.HostUnreachable -> "host unreachable"
+            NetErrorKind.NetworkUnreachable -> "network unreachable"
+            NetErrorKind.HostNotFound -> "host not found"
+            NetErrorKind.InvalidAddress -> "not a valid address"
+            NetErrorKind.InvalidData -> "not valid UTF-8 text"
+            NetErrorKind.Unsupported -> "not supported on this system"
+            NetErrorKind.Closed -> "socket already closed"
+            NetErrorKind.Other -> "error $code"
+        }
+        return "$address: $what"
+    }
+
+    // Worth trying again: the peer or the network may do better next time.
+    override get isTransient: Bool = match kind {
+        NetErrorKind.ConnectionRefused | NetErrorKind.ConnectionReset | NetErrorKind.TimedOut |
+            NetErrorKind.HostUnreachable | NetErrorKind.NetworkUnreachable -> true
+        else -> false
+    }
+}
+
+// Where a socket is: a host's IP address and a port, or the path of a Unix
+// socket.
+pub value SocketAddress(pub host: String, pub port: Int, pub isUnix: Bool = false) {
+    // `1.2.3.4:80`, `[::1]:80`, or the path.
+    pub fun show(): String {
+        if isUnix {
+            return host
+        }
+        if host.contains(":") {
+            return "[$host]:$port"
+        }
+        return "$host:$port"
+    }
+}
+
+// A datagram received by a `UdpSocket`, and who sent it.
+pub value Datagram(pub data: List<u8>, pub sender: SocketAddress)
+
+const RESOLVE: Int = 40
+const CONNECT: Int = 41
+const LISTEN: Int = 42
+const ACCEPT: Int = 43
+const READ: Int = 44
+const WRITE: Int = 45
+const CLOSE: Int = 46
+const SHUTDOWN: Int = 47
+const LOCAL: Int = 48
+const PEER: Int = 49
+const OPTION: Int = 50
+const UDP_BIND: Int = 51
+const SEND_TO: Int = 52
+const RECEIVE_FROM: Int = 53
+
+// How much a read asks the system for at a time.
+const CHUNK: Int = 65536
+
+fun failure(status: Int, address: String): NetError {
+    if status / 10000 == 31 {
+        // The fiber was cancelled while it waited.
+        checkCancelled()
+    }
+    let kind = match status / 10000 {
+        1 -> NetErrorKind.NotFound
+        2 -> NetErrorKind.PermissionDenied
+        8 -> NetErrorKind.Unsupported
+        10 -> NetErrorKind.Closed
+        20 -> NetErrorKind.ConnectionRefused
+        21 -> NetErrorKind.ConnectionReset
+        22 -> NetErrorKind.AddressInUse
+        23 -> NetErrorKind.AddressNotAvailable
+        24 -> NetErrorKind.BrokenPipe
+        25 -> NetErrorKind.NotConnected
+        26 -> NetErrorKind.TimedOut
+        27 -> NetErrorKind.HostUnreachable
+        28 -> NetErrorKind.NetworkUnreachable
+        29 -> NetErrorKind.HostNotFound
+        30 -> NetErrorKind.InvalidAddress
+        _ -> NetErrorKind.Other
+    }
+    return NetError(kind, address, status % 10000)
+}
+
+// Run `op` and give back its result, or the failure named after `address`.
+fun answer(op: Int, a: String, b: String, address: String): Result<String, NetError> {
+    let text = __fs(op, a, b)
+    let status = __fsStatus()
+    if status != 0 {
+        return Err(failure(status, address))
+    }
+    return Ok(text)
+}
+
+// The runtime's `4 1.2.3.4 80`, `6 ::1 80` or `u /path` as an address.
+fun addressOf(text: String): SocketAddress {
+    if text.startsWith("u ") {
+        return SocketAddress(text.__slice(2, text.byteCount), 0, true)
+    }
+    let parts = text.split(" ")
+    if parts.count < 3 {
+        return SocketAddress("", 0)
+    }
+    return SocketAddress(parts[1], parts[2].toInt() ?? 0)
+}
+
+// The family of an IP address literal: "4", "6", or null for a name.
+fun familyOf(host: String): String? {
+    if host.contains(":") {
+        return "6"
+    }
+    if host == "" {
+        return null
+    }
+    var i = 0
+    while i < host.byteCount {
+        let b = host.__byte(i)
+        if b != 0x2E and (b < 0x30 or b > 0x39) {
+            return null
+        }
+        i += 1
+    }
+    return "4"
+}
+
+// `[::1]` without its brackets.
+fun bare(host: String): String =
+    if host.startsWith("[") and host.endsWith("]") { host.__slice(1, host.byteCount - 1) } else { host }
+
+fun shown(host: String, port: Int): String = SocketAddress(bare(host), port).show()
+
+// The addresses to try for `host` and `port`, as the runtime takes them.
+fun targets(host: String, port: Int): Result<List<String>, NetError> {
+    let h = bare(host)
+    if port < 0 or port > 65535 {
+        return Err(NetError(NetErrorKind.InvalidAddress, shown(host, port)))
+    }
+    let family = familyOf(h)
+    if family != null {
+        return Ok(["$family $h $port"])
+    }
+    let found = answer(RESOLVE, h, "", h)?
+    var out: List<String> = []
+    for line in found.split("\n") {
+        if line != "" {
+            out.add("$line $port")
+        }
+    }
+    if out.count == 0 {
+        return Err(NetError(NetErrorKind.HostNotFound, h))
+    }
+    return Ok(out)
+}
+
+// The IP addresses of `host`, IPv4 first, as text.
+pub fun resolve(host: String): Result<List<String>, NetError> {
+    let h = bare(host)
+    if familyOf(h) != null {
+        return Ok([h])
+    }
+    let found = answer(RESOLVE, h, "", h)?
+    var out: List<String> = []
+    for line in found.split("\n") {
+        if line.byteCount > 2 {
+            out.add(line.__slice(2, line.byteCount))
+        }
+    }
+    return Ok(out)
+}
+
+// A connected stream socket: TCP, or a Unix socket. Read and write bytes
+// or text; `reader()` reads lines. It may be used from several fibers at
+// once, one reading while another writes. `use` closes it.
+pub shared class TcpStream(internal handle: Int, pub address: String) : Closeable {
+    // Connect to `port` on `host`, a name or an IP address; a name's
+    // addresses are tried in turn, IPv4 first.
+    pub static fun connect(host: String, port: Int): Result<TcpStream, NetError> {
+        let name = shown(host, port)
+        var last = NetError(NetErrorKind.HostNotFound, name)
+        for target in targets(host, port)? {
+            match answer(CONNECT, target, "", name) {
+                Ok(handle) -> return Ok(TcpStream(handle.toInt() ?? -1, name))
+                Err(e) -> {
+                    last = e
+                }
+            }
+        }
+        return Err(last)
+    }
+
+    // Connect to the Unix socket at `path`.
+    pub static fun connectUnix(path: String): Result<TcpStream, NetError> {
+        let handle = answer(CONNECT, "u $path", "", path)?
+        return Ok(TcpStream(handle.toInt() ?? -1, path))
+    }
+
+    internal fun call(op: Int, extra: String = "", b: String = ""): Result<String, NetError> {
+        let a = if extra == "" { "$handle" } else { "$handle $extra" }
+        return answer(op, a, b, address)
+    }
+
+    // Up to `max` bytes, as soon as some arrive; empty once the peer has
+    // closed its side.
+    pub fun read(max: Int = CHUNK): Result<List<u8>, NetError> {
+        let data = call(READ, "$max")?
+        return Ok(data.bytes().toList())
+    }
+
+    // Everything until the peer closes its side.
+    pub fun readAll(): Result<List<u8>, NetError> {
+        var out: List<u8> = []
+        while true {
+            let chunk = call(READ, "$CHUNK")?
+            if chunk == "" {
+                break
+            }
+            out.__appendString(chunk)
+        }
+        return Ok(out)
+    }
+
+    // Everything until the peer closes its side, as text.
+    pub fun readText(): Result<String, NetError> {
+        let data = readAll()?
+        return decoded(data, address)
+    }
+
+    // A reader of lines and text for one fiber.
+    pub fun reader(): StreamReader = StreamReader(self)
+
+    // Send all of `data`.
+    pub fun write(data: List<u8>): Result<Unit, NetError> {
+        call(WRITE, "", __string(data))?
+        return Ok(Unit)
+    }
+
+    // Send `text` as UTF-8.
+    pub fun writeText(text: String): Result<Unit, NetError> {
+        call(WRITE, "", text)?
+        return Ok(Unit)
+    }
+
+    // Send `text` and a line ending.
+    pub fun writeLine(text: String = ""): Result<Unit, NetError> = writeText("$text\n")
+
+    // Tell the peer nothing more will be sent; reading goes on.
+    pub fun shutdownWrite(): Result<Unit, NetError> {
+        call(SHUTDOWN, "1")?
+        return Ok(Unit)
+    }
+
+    // This end's address.
+    pub fun localAddress(): Result<SocketAddress, NetError> {
+        let text = call(LOCAL)?
+        return Ok(addressOf(text))
+    }
+
+    // The peer's address.
+    pub fun peerAddress(): Result<SocketAddress, NetError> {
+        let text = call(PEER)?
+        return Ok(addressOf(text))
+    }
+
+    // Send small writes at once rather than gather them (on by default).
+    pub fun setNoDelay(on: Bool): Result<Unit, NetError> {
+        call(OPTION, if on { "1 1" } else { "1 0" })?
+        return Ok(Unit)
+    }
+
+    // Probe an idle connection so that a dead peer is noticed.
+    pub fun setKeepAlive(on: Bool): Result<Unit, NetError> {
+        call(OPTION, if on { "2 1" } else { "2 0" })?
+        return Ok(Unit)
+    }
+
+    // Release the socket: a fiber waiting on it wakes and finds it closed.
+    // A second call does nothing.
+    fun close() {
+        __fs(CLOSE, "$handle", "")
+    }
+}
+
+fun decoded(data: List<u8>, address: String): Result<String, NetError> {
+    let text = data.decodeUtf8()
+    if text == null {
+        return Err(NetError(NetErrorKind.InvalidData, address))
+    }
+    return Ok(text)
+}
+
+// Reads a stream's lines, keeping what it read past the last one; it
+// belongs to the fiber that made it.
+pub class StreamReader(pub stream: TcpStream) {
+    var pending = ""
+    var atEnd = false
+
+    // The next line without its line ending, or null once the peer has
+    // closed its side.
+    pub fun readLine(): Result<String?, NetError> {
+        var from = 0
+        while true {
+            let at = pending.__find("\n", from)
+            if at >= 0 {
+                let end = if at > 0 and pending.__byte(at - 1) == 0x0D { at - 1 } else { at }
+                let raw = pending.__slice(0, end)
+                pending = pending.__slice(at + 1, pending.byteCount)
+                let line = decoded(raw.bytes().toList(), stream.address)?
+                return Ok(line)
+            }
+            if atEnd {
+                if pending == "" {
+                    return Ok(null)
+                }
+                let raw = pending
+                pending = ""
+                let line = decoded(raw.bytes().toList(), stream.address)?
+                return Ok(line)
+            }
+            from = pending.byteCount
+            let chunk = stream.call(READ, "$CHUNK")?
+            if chunk == "" {
+                atEnd = true
+            } else {
+                pending = pending + chunk
+            }
+        }
+        return Ok(null)
+    }
+
+    // Up to `max` bytes: what is kept first, else from the stream.
+    pub fun read(max: Int = CHUNK): Result<List<u8>, NetError> {
+        if pending != "" {
+            let n = if pending.byteCount < max { pending.byteCount } else { max }
+            let data = pending.__slice(0, n).bytes().toList()
+            pending = pending.__slice(n, pending.byteCount)
+            return Ok(data)
+        }
+        return stream.read(max)
+    }
+
+    // The rest of the stream as text.
+    pub fun readText(): Result<String, NetError> {
+        var out = pending.bytes().toList()
+        pending = ""
+        out.addAll(stream.readAll()?)
+        return decoded(out, stream.address)
+    }
+}
+
+// A socket that accepts connections: TCP, or a Unix socket. Fibers may
+// accept on it at once. `use` closes it.
+pub shared class TcpListener(internal handle: Int, pub address: String) : Closeable {
+    // Listen on `port` of `host`, an IP address or a name: `0.0.0.0` or
+    // `::` for every interface, port 0 for one the system picks (see
+    // `localAddress`).
+    pub static fun bind(host: String, port: Int, backlog: Int = 128): Result<TcpListener, NetError> {
+        let name = shown(host, port)
+        let all = targets(host, port)?
+        let handle = answer(LISTEN, "${all[0]} $backlog", "", name)?
+        return Ok(TcpListener(handle.toInt() ?? -1, name))
+    }
+
+    // Listen on a Unix socket at `path`, which must not exist yet.
+    pub static fun bindUnix(path: String, backlog: Int = 128): Result<TcpListener, NetError> {
+        let handle = answer(LISTEN, "u $path $backlog", "", path)?
+        return Ok(TcpListener(handle.toInt() ?? -1, path))
+    }
+
+    // The next connection, waiting for one.
+    pub fun accept(): Result<TcpStream, NetError> {
+        let text = answer(ACCEPT, "$handle", "", address)?
+        let space = text.__find(" ", 0)
+        let peer = addressOf(text.__slice(space + 1, text.byteCount))
+        return Ok(TcpStream(text.__slice(0, space).toInt() ?? -1, peer.show()))
+    }
+
+    // The address it listens on, with the port the system picked.
+    pub fun localAddress(): Result<SocketAddress, NetError> {
+        let text = answer(LOCAL, "$handle", "", address)?
+        return Ok(addressOf(text))
+    }
+
+    // Stop listening; a second call does nothing.
+    fun close() {
+        __fs(CLOSE, "$handle", "")
+    }
+}
+
+// A UDP socket: send datagrams to any address, receive them from any.
+// `use` closes it.
+pub shared class UdpSocket(internal handle: Int, pub address: String) : Closeable {
+    // A socket on `port` of `host`; port 0 for one the system picks.
+    pub static fun bind(host: String, port: Int = 0): Result<UdpSocket, NetError> {
+        let name = shown(host, port)
+        let all = targets(host, port)?
+        let handle = answer(UDP_BIND, all[0], "", name)?
+        return Ok(UdpSocket(handle.toInt() ?? -1, name))
+    }
+
+    // Send `data` as one datagram to `port` on `host`.
+    pub fun sendTo(data: List<u8>, host: String, port: Int): Result<Unit, NetError> {
+        let to = targets(host, port)?
+        answer(SEND_TO, "$handle ${to[0]}", __string(data), shown(host, port))?
+        return Ok(Unit)
+    }
+
+    // The next datagram, up to `max` bytes of it, waiting for one.
+    pub fun receive(max: Int = CHUNK): Result<Datagram, NetError> {
+        let text = answer(RECEIVE_FROM, "$handle $max", "", address)?
+        let line = text.__find("\n", 0)
+        let sender = addressOf(text.__slice(0, line))
+        return Ok(Datagram(text.__slice(line + 1, text.byteCount).bytes().toList(), sender))
+    }
+
+    // The address it is bound to, with the port the system picked.
+    pub fun localAddress(): Result<SocketAddress, NetError> {
+        let text = answer(LOCAL, "$handle", "", address)?
+        return Ok(addressOf(text))
+    }
+
+    // Release the socket; a second call does nothing.
+    fun close() {
+        __fs(CLOSE, "$handle", "")
+    }
+}

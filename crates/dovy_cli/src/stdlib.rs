@@ -19,6 +19,7 @@ use crate::project::{File, Unit};
 const FILES: &[(&str, &str, &str)] = &[
     ("fs", "fs/fs.dovy", include_str!("../../../std/fs/fs.dovy")),
     ("i18n", "i18n/locale.dovy", include_str!("../../../std/i18n/locale.dovy")),
+    ("net", "net/net.dovy", include_str!("../../../std/net/net.dovy")),
     ("math", "math/bigint.dovy", include_str!("../../../std/math/bigint.dovy")),
     ("math", "math/decimal.dovy", include_str!("../../../std/math/decimal.dovy")),
     ("time", "time/instant.dovy", include_str!("../../../std/time/instant.dovy")),
