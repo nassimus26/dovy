@@ -385,12 +385,16 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
 
     // Send a body within the peer's windows, reading frames while they
     // are closed; stops if the peer resets the stream.
-    internal fun sendBody(stream: Int, body: Bytes): Result<Unit, H2Failure> {
+    internal fun sendBody(stream: Int, body: Bytes): Result<Unit, H2Failure> = sendData(stream, body, true)
+
+    // Send `body` on `stream`, ending the stream after it when `end`; an
+    // error if the peer reset the stream.
+    internal fun sendData(stream: Int, body: Bytes, end: Bool): Result<Unit, H2Failure> {
         var at = 0
         while at < body.count {
             let s = streams.get(stream)
             if s == null {
-                return Ok(Unit)
+                return if end { Ok(Unit) } else { Err(H2Failure(-1, "the client reset the stream")) }
             }
             var n = body.count - at
             if n > peerMaxFrame {
@@ -409,7 +413,7 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
                 continue
             }
             let last = at + n >= body.count
-            send(DATA, if last { END_STREAM } else { 0 }, stream, body.slice(at, at + n))?
+            send(DATA, if last and end { END_STREAM } else { 0 }, stream, body.slice(at, at + n))?
             sendWindow -= n
             s.sendWindow -= n
             at += n
@@ -480,6 +484,17 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
         let path = if q < 0 { target } else { target.__slice(0, q) }
         let query = if q < 0 { "" } else { target.__slice(q + 1, target.byteCount) }
         let request = Request(method, percentDecode(path), query, headers, Bytes(s.body), Map(), "HTTP/2.0")
+        let stream = router.eventsFor(request)
+        if stream != null {
+            let (handler, params) = stream
+            sendHeaders(id, [Header(":status", "200"), Header("content-type", "text/event-stream"), Header("cache-control", "no-cache")], false)?
+            handler(EventSink(null, self, id, request.withParams(params)))
+            if streams.get(id) != null {
+                send(DATA, END_STREAM, id, Bytes.empty())?
+            }
+            _ = streams.remove(id)
+            return Ok(Unit)
+        }
         let response = router.handle(request)
         var out = List<Header>()
         out.add(Header(":status", "${response.status}"))

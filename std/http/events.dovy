@@ -1,0 +1,227 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Server-sent events (the `text/event-stream` format of the HTML
+// standard, chapter 17.5): a route that streams events to the client, over
+// HTTP/1.1 or on an HTTP/2 stream, and a client that reads them.
+
+import net.{TcpStream}
+import tls.{TlsStream, TlsConfig}
+
+// One event: its type (`message` unless the server named one), its data,
+// and the id the server gave it, if any.
+pub value ServerEvent(pub event: String, pub data: String, pub id: String? = null)
+
+// Where a route's events go. It belongs to the fiber that runs the route.
+pub class EventSink(internal conn: Connection?, internal h2: H2Conn?, internal stream: Int, pub request: Request) {
+    var failed = false
+
+    // Send one event; `data` may hold several lines.
+    pub fun send(data: String, event: String? = null, id: String? = null): Result<Unit, HttpError> {
+        var out = ""
+        if event != null {
+            out = "${out}event: ${event}\n"
+        }
+        if id != null {
+            out = "${out}id: ${id}\n"
+        }
+        for line in data.split("\n") {
+            out = "${out}data: ${line}\n"
+        }
+        return write("$out\n")
+    }
+
+    // A comment, which clients ignore: it keeps idle connections open.
+    pub fun comment(text: String): Result<Unit, HttpError> = write(": $text\n\n")
+
+    // How long a client waits before it reconnects.
+    pub fun retry(after: Duration): Result<Unit, HttpError> = write("retry: ${after.millis}\n\n")
+
+    internal fun write(text: String): Result<Unit, HttpError> {
+        if failed {
+            return Err(HttpError(HttpErrorKind.Network, "the client has gone"))
+        }
+        let h = h2
+        let result: Result<Unit, HttpError> = if h != null {
+            match h.sendData(stream, text.bytes(), false) {
+                Ok(_) -> Ok(Unit)
+                Err(e) -> Err(HttpError(HttpErrorKind.Network, e.message))
+            }
+        } else {
+            let c = conn
+            if c != null { c.write(text.bytes()) } else { Ok(Unit) }
+        }
+        if result is Err {
+            failed = true
+        }
+        return result
+    }
+}
+
+// Events from a server, read as they arrive.
+pub class EventSource(internal conn: Connection, internal wire: Wire, internal chunked: Bool) : Closeable {
+    var buffer = List<u8>()
+    var at = 0
+    var chunkLeft = 0
+    var ended = false
+    // The id of the last event, which a reconnection sends back.
+    pub var lastId: String? = null
+
+    // Open `url` and check that it answers with an event stream.
+    pub static fun open(url: String, headers: Headers = Headers(), tls: TlsConfig = TlsConfig()): Result<EventSource, HttpError> {
+        let u = Url.parse(url)?
+        let host = if u.host.startsWith("[") { u.host.__slice(1, u.host.byteCount - 1) } else { u.host }
+        let tcp = match TcpStream.connect(host, u.port) {
+            Ok(c) -> c
+            Err(e) -> {
+                return Err(netFailure(e))
+            }
+        }
+        var secure: TlsStream? = null
+        if u.scheme == "https" {
+            match TlsStream.over(tcp, host, TlsConfig(tls.roots, ["http/1.1"], tls.verify)) {
+                Ok(t) -> {
+                    secure = t
+                }
+                Err(e) -> {
+                    return Err(tlsFailure(e))
+                }
+            }
+        }
+        let conn = Connection(tcp, secure)
+        conn.write(encodeRequest("GET", u, headers.with("Accept", "text/event-stream").with("Cache-Control", "no-cache"), Bytes.empty()))?
+        let wire = Wire(conn, 16777216)
+        let line = wire.line()? ?? ""
+        let parts = line.split(" ")
+        let got = wire.headers()?
+        if parts.count < 2 or parts[1] != "200" {
+            conn.close()
+            return Err(HttpError(HttpErrorKind.Malformed, "the server answered `$line`"))
+        }
+        let kind = (got.get("Content-Type") ?? "").lower()
+        if not kind.startsWith("text/event-stream") {
+            conn.close()
+            return Err(HttpError(HttpErrorKind.Malformed, "a response of type `$kind`, not an event stream"))
+        }
+        let chunked = (got.get("Transfer-Encoding") ?? "").lower().contains("chunked")
+        return Ok(EventSource(conn, wire, chunked))
+    }
+
+    // More of the body; false at its end.
+    internal fun more(): Result<Bool, HttpError> {
+        if ended {
+            return Ok(false)
+        }
+        if chunked {
+            if chunkLeft == 0 {
+                let size = wire.line()? ?? ""
+                if size == "" {
+                    // The line ending after the previous chunk.
+                    let again = wire.line()? ?? "0"
+                    chunkLeft = parseHex(again.split(";")[0].trim())
+                } else {
+                    chunkLeft = parseHex(size.split(";")[0].trim())
+                }
+                if chunkLeft <= 0 {
+                    ended = true
+                    return Ok(false)
+                }
+            }
+            let part = wire.some(chunkLeft)?
+            if part == null {
+                ended = true
+                return Ok(false)
+            }
+            chunkLeft -= part.count
+            buffer.addAll(part.toList())
+            return Ok(true)
+        }
+        let part = wire.some(65536)?
+        if part == null {
+            ended = true
+            return Ok(false)
+        }
+        buffer.addAll(part.toList())
+        return Ok(true)
+    }
+
+    // The next line of the stream, null at its end.
+    internal fun line(): Result<String?, HttpError> {
+        while true {
+            var i = at
+            while i < buffer.count {
+                let b = buffer[i]
+                if b == u8(0x0A) or b == u8(0x0D) {
+                    var raw = List<u8>()
+                    for j in at..<i {
+                        raw.add(buffer[j])
+                    }
+                    at = i + 1
+                    // A CR LF pair ends one line.
+                    if b == u8(0x0D) {
+                        if at == buffer.count and not ended {
+                            _ = more()?
+                        }
+                        if at < buffer.count and buffer[at] == u8(0x0A) {
+                            at += 1
+                        }
+                    }
+                    if at > 4096 {
+                        buffer = buffer.drop(at)
+                        at = 0
+                    }
+                    return Ok(raw.decodeUtf8() ?? "")
+                }
+                i += 1
+            }
+            if not more()? {
+                return Ok(null)
+            }
+        }
+        return Ok(null)
+    }
+
+    // The next event; null once the server ends the stream.
+    pub fun next(): Result<ServerEvent?, HttpError> {
+        var event = ""
+        var data = List<String>()
+        var hasData = false
+        while true {
+            let l = line()?
+            if l == null {
+                return Ok(null)
+            }
+            if l == "" {
+                if hasData {
+                    return Ok(ServerEvent(if event == "" { "message" } else { event }, data.join("\n"), lastId))
+                }
+                event = ""
+                continue
+            }
+            if l.startsWith(":") {
+                continue
+            }
+            let colon = l.__find(":", 0)
+            let field = if colon < 0 { l } else { l.__slice(0, colon) }
+            var value = if colon < 0 { "" } else { l.__slice(colon + 1, l.byteCount) }
+            if value.startsWith(" ") {
+                value = value.__slice(1, value.byteCount)
+            }
+            if field == "data" {
+                data.add(value)
+                hasData = true
+            } else if field == "event" {
+                event = value
+            } else if field == "id" {
+                if not value.contains("\u{0}") {
+                    lastId = value
+                }
+            }
+        }
+        return Ok(null)
+    }
+
+    pub fun close() {
+        conn.close()
+    }
+}

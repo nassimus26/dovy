@@ -137,6 +137,21 @@ internal class Wire(stream: Connection, internal limit: Int) {
         return Ok(Bytes(out))
     }
 
+    // What is buffered, or the next read, at most `n` bytes; null at the
+    // end of the stream.
+    internal fun some(n: Int): Result<Bytes?, HttpError> {
+        if pending.count == at and not fill()? {
+            return Ok(null)
+        }
+        let k = if pending.count - at < n { pending.count - at } else { n }
+        var out = List<u8>()
+        for j in at..<at + k {
+            out.add(pending[j])
+        }
+        at += k
+        return Ok(Bytes(out))
+    }
+
     // Whether the stream has ended with nothing left to read.
     internal fun atEnd(): Result<Bool, HttpError> {
         if pending.count > at {
@@ -330,7 +345,8 @@ pub value Route(
     pub pattern: String,
     internal segments: List<String>,
     internal handler: shared (Request) -> Response,
-    @Hidden internal socket: (shared (WebSocket) -> Unit)? = null
+    @Hidden internal socket: (shared (WebSocket) -> Unit)? = null,
+    @Hidden internal events: (shared (EventSink) -> Unit)? = null
 )
 
 // Requests sent to handlers by method and path. A pattern's `{name}`
@@ -360,6 +376,32 @@ pub value Router(internal routes: List<Route> = []) {
         var out = routes
         out.add(Route("GET", pattern, segmentsOf(pattern), { req -> Response.text("this endpoint takes a WebSocket upgrade", 426) }, handler))
         return Router(out)
+    }
+
+    // A stream of server-sent events: a `GET` runs `handler` with the sink,
+    // on the connection's fiber, and the stream ends when it returns.
+    pub fun events(pattern: String, handler: shared (EventSink) -> Unit): Router {
+        var out = routes
+        out.add(Route("GET", pattern, segmentsOf(pattern), { req -> Response.text("", 200) }, null, handler))
+        return Router(out)
+    }
+
+    // The event handler for a `GET` of `request`, with its parameters.
+    internal fun eventsFor(request: Request): (shared (EventSink) -> Unit, Map<String, String>)? {
+        if request.method != "GET" {
+            return null
+        }
+        let path = segmentsOf(request.path)
+        for r in routes {
+            let handler = r.events
+            if handler != null {
+                let params = matchSegments(r.segments, path)
+                if params != null {
+                    return (handler, params)
+                }
+            }
+        }
+        return null
     }
 
     // The WebSocket handler for `request`, with its parameters, if it is an
@@ -595,6 +637,18 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
             match conn.write(accept.bytes()) {
                 Ok(_) -> {
                     handler(WebSocket(conn, wire, false, request.withParams(params)))
+                }
+                Err(_) -> {}
+            }
+            break
+        }
+        let stream = router.eventsFor(request)
+        if stream != null {
+            let (handler, params) = stream
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
+            match conn.write(head.bytes()) {
+                Ok(_) -> {
+                    handler(EventSink(conn, null, 0, request.withParams(params)))
                 }
                 Err(_) -> {}
             }
