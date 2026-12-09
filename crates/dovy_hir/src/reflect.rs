@@ -126,8 +126,17 @@ pub(crate) fn detect(cx: &mut Cx) {
             }
             _ => continue,
         };
-        match def.kind {
-            FuncKind::Free => {
+        // A method or static function of a type that has no type
+        // parameters of its own is expanded like a free function: the
+        // only types to fill in are the function's.
+        let plain_owner = |adt: crate::AdtId| cx.hir.adts[adt.0 as usize].generics.is_empty();
+        let expandable = match def.kind {
+            FuncKind::Free => true,
+            FuncKind::Method { adt, .. } | FuncKind::Static { adt } => plain_owner(adt),
+            _ => false,
+        };
+        match expandable {
+            true => {
                 if cx.ret_state[f.0 as usize] == RetState::Infer {
                     let name = def.name.clone();
                     cx.error(
@@ -141,7 +150,11 @@ pub(crate) fn detect(cx: &mut Cx) {
                 }
                 cx.reflect.reflective.insert(f);
             }
-            _ => cx.not_yet(file, range, "compile-time reflection in a method or an extension"),
+            false => cx.not_yet(
+                file,
+                range,
+                "compile-time reflection in an extension, a trait member or a method of a generic type",
+            ),
         }
     }
 }

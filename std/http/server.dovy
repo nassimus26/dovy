@@ -352,12 +352,21 @@ pub value Route(
 // Requests sent to handlers by method and path. A pattern's `{name}`
 // segment matches any one segment and `{name...}` the rest of the path;
 // what they matched is in `request.params`.
-pub value Router(internal routes: List<Route> = []) {
+pub value Router(internal routes: List<Route> = [], internal middleware: List<shared (Request, shared (Request) -> Response) -> Response> = []) {
     // This router and one more route.
     pub fun route(method: String, pattern: String, handler: shared (Request) -> Response): Router {
         var out = routes
         out.add(Route(method, pattern, segmentsOf(pattern), handler))
-        return Router(out)
+        return Router(out, middleware)
+    }
+
+    // This router with middleware `m` around every request, outside the
+    // middleware added before it: `m` may answer itself, or call `next`
+    // with the request, changed or not, and change its response.
+    pub fun use(m: shared (Request, shared (Request) -> Response) -> Response): Router {
+        var out = middleware
+        out.add(m)
+        return Router(routes, out)
     }
 
     pub fun get(pattern: String, handler: shared (Request) -> Response): Router = route("GET", pattern, handler)
@@ -375,7 +384,7 @@ pub value Router(internal routes: List<Route> = []) {
     pub fun websocket(pattern: String, handler: shared (WebSocket) -> Unit): Router {
         var out = routes
         out.add(Route("GET", pattern, segmentsOf(pattern), { req -> Response.text("this endpoint takes a WebSocket upgrade", 426) }, handler))
-        return Router(out)
+        return Router(out, middleware)
     }
 
     // A stream of server-sent events: a `GET` runs `handler` with the sink,
@@ -383,7 +392,7 @@ pub value Router(internal routes: List<Route> = []) {
     pub fun events(pattern: String, handler: shared (EventSink) -> Unit): Router {
         var out = routes
         out.add(Route("GET", pattern, segmentsOf(pattern), { req -> Response.text("", 200) }, null, handler))
-        return Router(out)
+        return Router(out, middleware)
     }
 
     // The event handler for a `GET` of `request`, with its parameters.
@@ -425,7 +434,18 @@ pub value Router(internal routes: List<Route> = []) {
 
     // The response to `request`: its route's, 405 when only the method is
     // wrong, else 404. `HEAD` is answered by the `GET` route.
-    pub fun handle(request: Request): Response {
+    pub fun handle(request: Request): Response = through(middleware.count - 1, request)
+
+    // The request through middleware `i` and those before it, then routed.
+    internal fun through(i: Int, request: Request): Response {
+        if i < 0 {
+            return dispatch(request)
+        }
+        let me = self
+        return middleware[i](request, { r -> me.through(i - 1, r) })
+    }
+
+    internal fun dispatch(request: Request): Response {
         let path = segmentsOf(request.path)
         var allowed: List<String> = []
         for r in routes {

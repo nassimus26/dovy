@@ -5,6 +5,8 @@
 // The protocol is written in Dovy over the `net` package's sockets.
 
 import net.{NetError}
+import json as jsonFormat
+import json.{DecodeError}
 
 // What went wrong: a malformed message or URL, a limit passed, or the
 // connection's failure.
@@ -143,6 +145,12 @@ pub value Request(
         return Ok(t)
     }
 
+    // The body decoded from JSON as a `T`, and validated (24.1).
+    pub fun json<T>(): Result<T, DecodeError> {
+        let text = body.decodeUtf8() ?? return Err(DecodeError("", "the body is not UTF-8"))
+        return jsonFormat.decode<T>(text)
+    }
+
     // The same request with `params` set.
     internal fun withParams(found: Map<String, String>): Request =
         Request(method, path, query, headers, body, found, version)
@@ -157,8 +165,12 @@ pub value Response(pub status: Int = 200, pub headers: Headers = Headers(), pub 
         Response(status, Headers().with("Content-Type", "text/html; charset=utf-8"), html.bytes())
 
     // A body already written as JSON text.
-    pub static fun json(json: String, status: Int = 200): Response =
-        Response(status, Headers().with("Content-Type", "application/json"), json.bytes())
+    // `value` encoded as JSON by its derived `Json` implementation.
+    pub static fun json<T>(value: T, status: Int = 200): Response = jsonText(jsonFormat.encode(value), status)
+
+    // A body that is already JSON text.
+    pub static fun jsonText(text: String, status: Int = 200): Response =
+        Response(status, Headers().with("Content-Type", "application/json"), text.bytes())
 
     pub static fun bytes(body: Bytes, contentType: String = "application/octet-stream", status: Int = 200): Response =
         Response(status, Headers().with("Content-Type", contentType), body)
