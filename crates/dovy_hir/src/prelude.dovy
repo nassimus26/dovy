@@ -1624,19 +1624,133 @@ pub value Duration(pub nanos: Int) : Add, Sub, Neg, Mul<Int, Duration>, Div<Int,
 
     pub fun show(): String = iso()
 
+    // ISO 8601 as `iso()` writes it, and with days of exactly 24 hours
+    // and a sign on any number: `PT1H30M`, `-PT0.5S`, `P2DT3H`,
+    // `PT-6H3M`; null for anything else, or a length that does not fit.
+    pub static fun parse(text: String): Duration? {
+        let n = text.byteCount
+        var at = 0
+        var negate = false
+        if n > 0 and (text.__byte(0) == 0x2D or text.__byte(0) == 0x2B) {
+            negate = text.__byte(0) == 0x2D
+            at = 1
+        }
+        if at >= n or (text.__byte(at) != 0x50 and text.__byte(at) != 0x70) {
+            return null
+        }
+        at += 1
+        var total = 0
+        var inTime = false
+        var any = false
+        // The unit each letter may follow: D, then H, M, S after T.
+        var rank = 0
+        while at < n {
+            let b = text.__byte(at)
+            if b == 0x54 or b == 0x74 {
+                if inTime {
+                    return null
+                }
+                inTime = true
+                at += 1
+                if at == n {
+                    return null
+                }
+                continue
+            }
+            var sign = 1
+            if b == 0x2D or b == 0x2B {
+                sign = if b == 0x2D { -1 } else { 1 }
+                at += 1
+            }
+            let start = at
+            var whole = 0
+            while at < n and text.__byte(at) >= 0x30 and text.__byte(at) <= 0x39 {
+                if whole > 922337203685477579 {
+                    return null
+                }
+                whole = whole * 10 + (text.__byte(at) - 0x30)
+                at += 1
+            }
+            if at == start {
+                return null
+            }
+            var fraction = 0
+            var fractionDigits = 0
+            if at < n and (text.__byte(at) == 0x2E or text.__byte(at) == 0x2C) {
+                at += 1
+                while at < n and text.__byte(at) >= 0x30 and text.__byte(at) <= 0x39 {
+                    if fractionDigits < 9 {
+                        fraction = fraction * 10 + (text.__byte(at) - 0x30)
+                        fractionDigits += 1
+                    }
+                    at += 1
+                }
+                if fractionDigits == 0 {
+                    return null
+                }
+                while fractionDigits < 9 {
+                    fraction *= 10
+                    fractionDigits += 1
+                }
+            }
+            if at == n {
+                return null
+            }
+            let unit = text.__byte(at)
+            at += 1
+            var unitNanos = 0
+            var r = 0
+            if not inTime and (unit == 0x44 or unit == 0x64) {
+                unitNanos = 86400000000000
+                r = 1
+            } else if inTime and (unit == 0x48 or unit == 0x68) {
+                unitNanos = 3600000000000
+                r = 2
+            } else if inTime and (unit == 0x4D or unit == 0x6D) {
+                unitNanos = 60000000000
+                r = 3
+            } else if inTime and (unit == 0x53 or unit == 0x73) {
+                unitNanos = 1000000000
+                r = 4
+            } else {
+                return null
+            }
+            // A fraction only on the seconds; units in order.
+            if r <= rank or (fraction != 0 and r != 4) {
+                return null
+            }
+            rank = r
+            // Kept below 2^62 in magnitude, so nothing overflows.
+            if whole >= 4611686018427387904 / unitNanos {
+                return null
+            }
+            total += sign * (whole * unitNanos + fraction)
+            if total >= 4611686018427387904 or total <= -4611686018427387904 {
+                return null
+            }
+            any = true
+        }
+        if not any {
+            return null
+        }
+        return Duration(if negate { -total } else { total })
+    }
+
     // ISO 8601: `PT1H30M`, `PT0.25S`, `-PT5S`, `PT0S`.
     pub fun iso(): String {
         if nanos == 0 {
             return "PT0S"
         }
+        if nanos == -9223372036854775807 - 1 {
+            // The smallest `Int` has no positive magnitude.
+            return "-PT2562047H47M16.854775808S"
+        }
         let sign = if nanos < 0 { "-" } else { "" }
-        // The magnitude, without overflow for the smallest `Int`.
-        let n = if nanos < 0 { -(nanos + 1) } else { nanos }
-        let extra = if nanos < 0 { 1 } else { 0 }
+        let n = if nanos < 0 { -nanos } else { nanos }
         let h = n / 3600000000000
         let rest = n - h * 3600000000000
         let m = rest / 60000000000
-        let ns = rest - m * 60000000000 + extra
+        let ns = rest - m * 60000000000
         var out = "${sign}PT"
         if h > 0 {
             out = "${out}${h}H"

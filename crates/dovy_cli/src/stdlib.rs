@@ -18,10 +18,14 @@ use crate::project::{File, Unit};
 /// path under `std/`.
 const FILES: &[(&str, &str, &str)] = &[
     ("fs", "fs/fs.dovy", include_str!("../../../std/fs/fs.dovy")),
+    ("i18n", "i18n/locale.dovy", include_str!("../../../std/i18n/locale.dovy")),
     ("math", "math/bigint.dovy", include_str!("../../../std/math/bigint.dovy")),
     ("math", "math/decimal.dovy", include_str!("../../../std/math/decimal.dovy")),
     ("time", "time/instant.dovy", include_str!("../../../std/time/instant.dovy")),
     ("time", "time/date.dovy", include_str!("../../../std/time/date.dovy")),
+    ("time", "time/zone.dovy", include_str!("../../../std/time/zone.dovy")),
+    ("time", "time/format.dovy", include_str!("../../../std/time/format.dovy")),
+    ("time", "time/tzdata.dovy", include_str!("../../../std/time/tzdata.dovy")),
 ];
 
 /// The top-level modules of the standard library.

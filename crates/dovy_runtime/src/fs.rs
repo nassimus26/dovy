@@ -44,6 +44,10 @@ const SYNC: i64 = 16;
 const SYNC_DATA: i64 = 17;
 const SYNC_DIR: i64 = 18;
 const SIZE: i64 = 19;
+/// Where a symbolic link points, and an environment variable (empty and
+/// not found when unset): what `TimeZone.system()` reads.
+const READ_LINK: i64 = 20;
+const ENV: i64 = 21;
 
 /// `IoErrorKind` in the package, counted from 1.
 const NOT_FOUND: i64 = 1;
@@ -223,7 +227,9 @@ mod imp {
     use core::ffi::{c_char, c_int, c_void};
 
     unsafe extern "C" {
-        fn open(path: *const c_char, flags: c_int, mode: c_int) -> c_int;
+        // Variadic in C: on Apple's arm64 the mode goes on the stack, so
+        // declaring it as a plain parameter gives files a mode of garbage.
+        fn open(path: *const c_char, flags: c_int, ...) -> c_int;
         fn close(fd: c_int) -> c_int;
         fn read(fd: c_int, buf: *mut c_void, count: usize) -> isize;
         fn write(fd: c_int, buf: *const c_void, count: usize) -> isize;
@@ -239,6 +245,9 @@ mod imp {
         fn unlink(path: *const c_char) -> c_int;
         fn mkdir(path: *const c_char, mode: u32) -> c_int;
         fn rmdir(path: *const c_char) -> c_int;
+        fn readlink(path: *const c_char, buf: *mut c_char, size: usize) -> isize;
+        fn getenv(name: *const c_char) -> *const c_char;
+        fn strlen(s: *const c_char) -> usize;
         fn rename(from: *const c_char, to: *const c_char) -> c_int;
         fn opendir(path: *const c_char) -> *mut c_void;
         fn readdir(dir: *mut c_void) -> *const u8;
@@ -335,7 +344,7 @@ mod imp {
         unsafe {
             match job.op {
                 READ => {
-                    let fd = open(a, flags::CLOEXEC, 0);
+                    let fd = open(a, flags::CLOEXEC);
                     if fd < 0 {
                         job.status = failed();
                         return;
@@ -359,7 +368,7 @@ mod imp {
                 }
                 WRITE | APPEND => {
                     let mode = if job.op == WRITE { flags::TRUNC } else { flags::APPEND };
-                    let fd = open(a, 1 | flags::CREAT | mode | flags::CLOEXEC, 0o666);
+                    let fd = open(a, 1 | flags::CREAT | mode | flags::CLOEXEC, 0o666 as core::ffi::c_uint);
                     if fd < 0 {
                         job.status = failed();
                         return;
@@ -438,7 +447,7 @@ mod imp {
                         job.push(b"d");
                         return;
                     }
-                    let fd = open(a, flags::CLOEXEC, 0);
+                    let fd = open(a, flags::CLOEXEC);
                     if fd < 0 {
                         job.status = failed();
                         return;
@@ -462,7 +471,7 @@ mod imp {
                         b'x' => 1 | flags::CREAT | flags::EXCL,
                         _ => 2 | flags::CREAT,
                     };
-                    let fd = open(a, mode | flags::CLOEXEC, 0o666);
+                    let fd = open(a, mode | flags::CLOEXEC, 0o666 as core::ffi::c_uint);
                     if fd < 0 {
                         job.status = failed();
                         return;
@@ -470,7 +479,7 @@ mod imp {
                     job.push_int(i64::from(fd));
                 }
                 SYNC_DIR => {
-                    let fd = open(a, flags::CLOEXEC, 0);
+                    let fd = open(a, flags::CLOEXEC);
                     if fd < 0 {
                         job.status = failed();
                         return;
@@ -479,6 +488,23 @@ mod imp {
                         job.status = failed();
                     }
                     close(fd);
+                }
+                READ_LINK => {
+                    let mut buf = [0u8; 4096];
+                    let n = readlink(a, buf.as_mut_ptr().cast(), buf.len());
+                    if n < 0 {
+                        job.status = failed();
+                        return;
+                    }
+                    job.push(&buf[..n as usize]);
+                }
+                ENV => {
+                    let v = getenv(a);
+                    if v.is_null() {
+                        job.status = NOT_FOUND * 10000;
+                        return;
+                    }
+                    job.push(core::slice::from_raw_parts(v.cast::<u8>(), strlen(v)));
                 }
                 _ => on_fd(job),
             }

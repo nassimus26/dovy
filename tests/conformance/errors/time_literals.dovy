@@ -1,0 +1,19 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Time-zone names and patterns written as literals are checked at compile
+// time (chapter 17.6).
+
+import time.{TimeZone, Date, Time, DateTime, Instant}
+
+fun main() {
+    let typo = TimeZone("Europe/Pariss")
+    let fine = TimeZone("+05:30")
+    print(Instant(0).atZone("Mars/Base"))
+    print(DateTime(Date(2026, 1, 1), Time(0, 0)).atZone("Asia/Tokyo"))
+    print(Date(2026, 1, 1).format("dd MMM yyyy HH"))
+    print(Date.parse("x", "dd q"))
+    print(Time(1, 2).format("'open"))
+    print(Time(1, 2).format("HH:mm VV"))
+    print(Time(1, 2).format("HH:mm"))
+}

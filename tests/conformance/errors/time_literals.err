@@ -1,0 +1,43 @@
+error: this is not a time zone: "Europe/Pariss" is not in the IANA database 2026f; did you mean "Europe/Paris"?
+  --> time_literals.dovy:10:25
+   |
+10 |     let typo = TimeZone("Europe/Pariss")
+   |                         ^^^^^^^^^^^^^^^
+   |
+help: write a name from the IANA database, such as `Europe/Paris`, or an offset such as `+05:30` (chapter 17.6)
+error: this is not a time zone: "Mars/Base" is not in the IANA database 2026f
+  --> time_literals.dovy:12:29
+   |
+12 |     print(Instant(0).atZone("Mars/Base"))
+   |                             ^^^^^^^^^^^
+   |
+help: write a name from the IANA database, such as `Europe/Paris`, or an offset such as `+05:30` (chapter 17.6)
+error: this is not a valid pattern: `H` is a field of a time of day, which a `Date` does not have
+  --> time_literals.dovy:14:35
+   |
+14 |     print(Date(2026, 1, 1).format("dd MMM yyyy HH"))
+   |                                   ^^^^^^^^^^^^^^^^
+   |
+help: patterns use the letters of the Unicode CLDR, such as `dd MMM yyyy HH:mm`; write other text between single quotes (chapter 17.6)
+error: this is not a valid pattern: `q` is not a field; write text between single quotes: 'q'
+  --> time_literals.dovy:15:27
+   |
+15 |     print(Date.parse("x", "dd q"))
+   |                           ^^^^^^
+   |
+help: patterns use the letters of the Unicode CLDR, such as `dd MMM yyyy HH:mm`; write other text between single quotes (chapter 17.6)
+error: this is not a valid pattern: the quote at 1 is not closed; write `''` for a quote
+  --> time_literals.dovy:16:29
+   |
+16 |     print(Time(1, 2).format("'open"))
+   |                             ^^^^^^^
+   |
+help: patterns use the letters of the Unicode CLDR, such as `dd MMM yyyy HH:mm`; write other text between single quotes (chapter 17.6)
+error: this is not a valid pattern: `V` is a field of a zone, which a `Time` does not have
+  --> time_literals.dovy:17:29
+   |
+17 |     print(Time(1, 2).format("HH:mm VV"))
+   |                             ^^^^^^^^^^
+   |
+help: patterns use the letters of the Unicode CLDR, such as `dd MMM yyyy HH:mm`; write other text between single quotes (chapter 17.6)
+error: could not compile `time_literals`: 6 errors

@@ -1,0 +1,668 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Time zones (chapter 17.6): `TimeZone`, from the IANA time-zone database
+// embedded in tzdata.dovy or a fixed offset, and `ZonedDateTime`, a date
+// and time in one.
+
+import i18n.{Locale, en}
+
+// What `atZone` does with a local time that a change of offset skips (a
+// gap, when clocks go forward) or shows twice (an overlap, when they go
+// back): use the offset in force before the change, the one after it, or
+// fail. Before the change is the default: in an overlap it gives the first
+// of the two instants, and in a gap it moves the time forward by the
+// length of the gap.
+pub enum Ambiguous { Earlier, Later, Fail }
+
+// A rule of a POSIX TZ string for the day of a change: `Mm.w.d`, `Jn` or
+// `n`, and the local time of day of the change, in seconds.
+value TzRule(internal kind: Int, internal a: Int, internal b: Int, internal c: Int, internal time: Int) {
+    // The epoch day of the change in `year`.
+    internal fun day(year: Int): Int {
+        if kind == RULE_JULIAN {
+            let leapDay = if leapYear(year) and a >= 60 { 1 } else { 0 }
+            return Date(year, 1, 1).epochDay() + a - 1 + leapDay
+        }
+        if kind == RULE_DAY {
+            return Date(year, 1, 1).epochDay() + a
+        }
+        // Weekday `c` (0 for Sunday) of week `b` (5 for the last) of
+        // month `a`.
+        let first = Date(year, a, 1).epochDay()
+        let weekday = floorMod(first + 4, 7)
+        var d = first + floorMod(c - weekday, 7) + (b - 1) * 7
+        let end = first + daysInMonth(year, a)
+        while d >= end {
+            d -= 7
+        }
+        return d
+    }
+}
+
+const RULE_MONTH: Int = 0
+const RULE_JULIAN: Int = 1
+const RULE_DAY: Int = 2
+
+// The decoded data of a zone: its local time types (offset in seconds,
+// daylight saving, abbreviation), its transitions (an instant in seconds
+// and the type from then on), and the POSIX rule after the last one, whose
+// standard and daylight types are the last two types.
+value ZoneRules(
+    internal offsets: List<Int>,
+    internal dst: List<Bool>,
+    internal abbreviations: List<String>,
+    internal times: List<Int>,
+    internal kinds: List<Int>,
+    internal hasRule: Bool,
+    internal hasDst: Bool,
+    internal start: TzRule,
+    internal end: TzRule,
+) {
+    // The type in force at `seconds` since 1970.
+    internal fun typeAt(seconds: Int): Int {
+        let n = times.count
+        if n == 0 or seconds < times[0] {
+            return if n == 0 and hasRule { offsets.count - 2 } else { 0 }
+        }
+        var lo = 0
+        var hi = n
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if times[mid] <= seconds {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        if lo == n and hasRule {
+            return ruleTypeAt(seconds)
+        }
+        return kinds[lo - 1]
+    }
+
+    internal fun ruleTypeAt(seconds: Int): Int {
+        let std = offsets.count - 2
+        if not hasDst {
+            return std
+        }
+        let stdOffset = offsets[std]
+        let dstOffset = offsets[std + 1]
+        let year = Date.ofEpochDay(floorDiv(seconds + stdOffset, 86400)).year
+        var y = year - 1
+        while y <= year + 1 {
+            let s = start.day(y) * 86400 + start.time - stdOffset
+            let e = end.day(y) * 86400 + end.time - dstOffset
+            if s < e {
+                if seconds >= s and seconds < e {
+                    return std + 1
+                }
+            } else {
+                // Southern hemisphere: from `s` to the end of next year's.
+                let e2 = end.day(y + 1) * 86400 + end.time - dstOffset
+                if seconds >= s and seconds < e2 {
+                    return std + 1
+                }
+            }
+            y += 1
+        }
+        return std
+    }
+
+    internal fun offsetAt(seconds: Int): Int = offsets[typeAt(seconds)]
+
+    // The first instant after `seconds` at which the offset or the
+    // abbreviation changes, looking no further than year 2200.
+    internal fun nextChange(seconds: Int): Int? {
+        let here = typeAt(seconds)
+        let n = times.count
+        var i = 0
+        while i < n {
+            if times[i] > seconds and differs(kinds[i], here) {
+                return times[i]
+            }
+            i += 1
+        }
+        if not hasRule or not hasDst {
+            return null
+        }
+        // Under the rule: the next start or end, found year by year.
+        let from = if n > 0 and times[n - 1] > seconds { times[n - 1] } else { seconds }
+        let year = Date.ofEpochDay(floorDiv(from, 86400)).year
+        let std = offsets.count - 2
+        // The rule's changes always alternate, so the first after
+        // `seconds` is one.
+        var best = 0
+        var found = false
+        var y = year - 1
+        while y <= year + 2 {
+            let s = start.day(y) * 86400 + start.time - offsets[std]
+            let e = end.day(y) * 86400 + end.time - offsets[std + 1]
+            if s > seconds and (not found or s < best) {
+                best = s
+                found = true
+            }
+            if e > seconds and (not found or e < best) {
+                best = e
+                found = true
+            }
+            y += 1
+        }
+        return if found { best } else { null }
+    }
+
+    internal fun differs(a: Int, b: Int): Bool =
+        offsets[a] != offsets[b] or dst[a] != dst[b] or abbreviations[a] != abbreviations[b]
+}
+
+// Reads the numbers of tzdata.dovy: little-endian base 32, the digits
+// before the last from `]` (0x5D), the last from `(` (0x28).
+class TzReader(internal let text: String, internal var at: Int) {
+    internal fun unsigned(): Int {
+        var value = 0
+        var scale = 1
+        while true {
+            let b = text.__byte(at)
+            at += 1
+            if b >= 0x5D {
+                value += (b - 0x5D) * scale
+                scale *= 32
+            } else {
+                return value + (b - 0x28) * scale
+            }
+        }
+        return value
+    }
+
+    internal fun signed(): Int {
+        let v = unsigned()
+        return if v % 2 == 0 { v / 2 } else { -(v + 1) / 2 }
+    }
+}
+
+// The zone named `id`, from the embedded database or a fixed offset; null
+// when there is none.
+fun zoneRules(id: String): ZoneRules? {
+    if id == "UTC" or id == "Z" {
+        return fixedRules(0, "UTC")
+    }
+    let seconds = parseOffset(id)
+    if seconds != null {
+        return fixedRules(seconds, id)
+    }
+    let data = __tzLookup(id)
+    if data.isEmpty {
+        return null
+    }
+    return decode(data)
+}
+
+// `Europe/Paris` for `/usr/share/zoneinfo/Europe/Paris`.
+fun zoneNameOf(path: String): String {
+    let at = path.indexOf("zoneinfo/") ?? return path
+    return path.__slice(at.byte + 9, path.byteCount)
+}
+
+fun fixedRules(seconds: Int, name: String): ZoneRules {
+    let none = TzRule(0, 0, 0, 0, 0)
+    return ZoneRules([seconds], [false], [name], List(), List(), false, false, none, none)
+}
+
+// `+hh:mm`, `-hh:mm`, `+hh`, `+hhmm` or `+hh:mm:ss` in seconds, or null.
+internal fun parseOffset(text: String): Int? {
+    let n = text.byteCount
+    if n < 3 {
+        return null
+    }
+    let sign = text.__byte(0)
+    if sign != 0x2B and sign != 0x2D {
+        return null
+    }
+    let h = digitsAt(text, 1, 3) ?? return null
+    var m = 0
+    var s = 0
+    if n == 5 {
+        m = digitsAt(text, 3, 5) ?? return null
+    } else if n == 6 or n == 9 {
+        if text.__byte(3) != 0x3A {
+            return null
+        }
+        m = digitsAt(text, 4, 6) ?? return null
+        if n == 9 {
+            if text.__byte(6) != 0x3A {
+                return null
+            }
+            s = digitsAt(text, 7, 9) ?? return null
+        }
+    } else if n != 3 {
+        return null
+    }
+    if h > 18 or m > 59 or s > 59 {
+        return null
+    }
+    let total = h * 3600 + m * 60 + s
+    return if sign == 0x2D { -total } else { total }
+}
+
+// `+01:00`, `-03:30`, `+05:45:10`; `Z` for zero when `z` is true.
+internal fun offsetText(seconds: Int, z: Bool = true): String {
+    if seconds == 0 and z {
+        return "Z"
+    }
+    let sign = if seconds < 0 { "-" } else { "+" }
+    let a = if seconds < 0 { -seconds } else { seconds }
+    let base = "$sign${padded(a / 3600, 2)}:${padded(a / 60 % 60, 2)}"
+    return if a % 60 == 0 { base } else { "$base:${padded(a % 60, 2)}" }
+}
+
+fun decode(data: String): ZoneRules {
+    let parts = data.split("!")
+    let footer = parts[0]
+    let names = parts[1].split(" ")
+    let r = TzReader(parts[2], 0)
+    var offsets = List<Int>()
+    var dst = List<Bool>()
+    var abbreviations = List<String>()
+    let types = r.unsigned()
+    var i = 0
+    while i < types {
+        offsets.add(r.signed())
+        let k = r.unsigned()
+        dst.add(k % 2 == 1)
+        abbreviations.add(names[k / 2])
+        i += 1
+    }
+    var times = List<Int>()
+    var kinds = List<Int>()
+    let count = r.unsigned()
+    var t = 0
+    i = 0
+    while i < count {
+        t += r.signed()
+        times.add(t)
+        kinds.add(r.unsigned())
+        i += 1
+    }
+    let none = TzRule(0, 0, 0, 0, 0)
+    if footer.isEmpty {
+        return ZoneRules(offsets, dst, abbreviations, times, kinds, false, false, none, none)
+    }
+    let p = PosixParser(footer, 0)
+    let stdName = p.name()
+    let stdOffset = -p.offset()
+    offsets.add(stdOffset)
+    dst.add(false)
+    abbreviations.add(stdName)
+    if p.done {
+        offsets.add(stdOffset)
+        dst.add(false)
+        abbreviations.add(stdName)
+        return ZoneRules(offsets, dst, abbreviations, times, kinds, true, false, none, none)
+    }
+    let dstName = p.name()
+    var dstOffset = stdOffset + 3600
+    if not p.done and p.peek() != 0x2C {
+        dstOffset = -p.offset()
+    }
+    offsets.add(dstOffset)
+    dst.add(true)
+    abbreviations.add(dstName)
+    p.at += 1
+    let start = p.rule()
+    p.at += 1
+    let end = p.rule()
+    return ZoneRules(offsets, dst, abbreviations, times, kinds, true, true, start, end)
+}
+
+// Reads a POSIX TZ string: `CET-1CEST,M3.5.0,M10.5.0/3`, `<+0330>-3:30`.
+class PosixParser(internal let text: String, internal var at: Int) {
+    internal get done: Bool = at >= text.byteCount
+
+    internal fun peek(): Int = text.__byte(at)
+
+    internal fun name(): String {
+        if peek() == 0x3C {
+            let from = at + 1
+            while peek() != 0x3E {
+                at += 1
+            }
+            at += 1
+            return text.__slice(from, at - 1)
+        }
+        let from = at
+        while not done and ((peek() >= 0x41 and peek() <= 0x5A) or (peek() >= 0x61 and peek() <= 0x7A)) {
+            at += 1
+        }
+        return text.__slice(from, at)
+    }
+
+    internal fun number(): Int {
+        var v = 0
+        while not done and peek() >= 0x30 and peek() <= 0x39 {
+            v = v * 10 + (peek() - 0x30)
+            at += 1
+        }
+        return v
+    }
+
+    // `[+-]hh[:mm[:ss]]` in seconds.
+    internal fun offset(): Int {
+        var sign = 1
+        if not done and (peek() == 0x2B or peek() == 0x2D) {
+            sign = if peek() == 0x2D { -1 } else { 1 }
+            at += 1
+        }
+        var total = number() * 3600
+        if not done and peek() == 0x3A {
+            at += 1
+            total += number() * 60
+            if not done and peek() == 0x3A {
+                at += 1
+                total += number()
+            }
+        }
+        return sign * total
+    }
+
+    internal fun rule(): TzRule {
+        var kind = RULE_DAY
+        var a = 0
+        var b = 0
+        var c = 0
+        if peek() == 0x4D {
+            at += 1
+            kind = RULE_MONTH
+            a = number()
+            at += 1
+            b = number()
+            at += 1
+            c = number()
+        } else if peek() == 0x4A {
+            at += 1
+            kind = RULE_JULIAN
+            a = number()
+        } else {
+            a = number()
+        }
+        var time = 7200
+        if not done and peek() == 0x2F {
+            at += 1
+            time = offset()
+        }
+        return TzRule(kind, a, b, c, time)
+    }
+}
+
+// A time zone: `TimeZone("Europe/Paris")`, a name from the IANA database;
+// `TimeZone("+05:30")`, a fixed offset; `TimeZone("UTC")`. A literal name
+// is checked at compile time; another name that is not a zone fails when
+// the zone is made, and `TimeZone.of` gives null for it instead.
+@Derive(Eq, Hash)
+pub class TimeZone(pub id: String) {
+    let data: ZoneRules? = zoneRules(id)
+
+    pub static fun utc(): TimeZone = TimeZone("UTC")
+
+    // The zone named `id`, or null.
+    pub static fun of(id: String): TimeZone? {
+        let zone = TimeZone(id)
+        return if zone.data == null { null } else { zone }
+    }
+
+    // The zone the system is set to: the `TZ` environment variable, or
+    // the zone `/etc/localtime` links to; UTC when neither names one.
+    pub static fun system(): TimeZone {
+        var tz = __fs(21, "TZ", "")
+        if __fsStatus() == 0 and not tz.isEmpty {
+            if tz.startsWith(":") {
+                tz = tz.drop(1)
+            }
+            let found = TimeZone.of(zoneNameOf(tz))
+            if found != null {
+                return found
+            }
+        }
+        let link = __fs(20, "/etc/localtime", "")
+        if __fsStatus() == 0 {
+            let found = TimeZone.of(zoneNameOf(link))
+            if found != null {
+                return found
+            }
+        }
+        return TimeZone.utc()
+    }
+
+    // A fixed offset from UTC, at most 18 hours either way.
+    pub static fun ofOffset(offset: Duration): TimeZone {
+        let seconds = offset.nanos / 1000000000
+        require(seconds >= -64800 and seconds <= 64800, "an offset is at most 18 hours: $offset")
+        return TimeZone(offsetText(seconds))
+    }
+
+    // The zone's data, decoded when the zone is made.
+    internal get rules: ZoneRules = data ?? fail("there is no time zone \"$id\"")
+
+    // Why `id` names no zone, or null when it does: the compiler's check
+    // of literal names.
+    pub static fun problem(id: String): String? {
+        if zoneRules(id) != null {
+            return null
+        }
+        // The nearest name, within two edits.
+        var best = ""
+        var bestDistance = 3
+        for name in TimeZone.ids() {
+            let d = editDistance(id, name, bestDistance)
+            if d < bestDistance {
+                best = name
+                bestDistance = d
+            }
+        }
+        let hint = if best.isEmpty { "" } else { "; did you mean \"$best\"?" }
+        return "\"$id\" is not in the IANA database ${tzdataVersion()}$hint"
+    }
+
+    // Every zone name the embedded database knows, sorted.
+    pub static fun ids(): List<String> = __tzNames().split(" ")
+
+    // The offset from UTC at `instant`.
+    pub fun offsetAt(instant: Instant): Duration = Duration(rules.offsetAt(seconds(instant)) * 1000000000)
+
+    // The abbreviation in use at `instant`: `CET`, `EDT`, `+0530`.
+    pub fun abbreviationAt(instant: Instant): String = rules.abbreviations[rules.typeAt(seconds(instant))]
+
+    // Whether daylight saving time is in force at `instant`.
+    pub fun isDaylightSaving(instant: Instant): Bool = rules.dst[rules.typeAt(seconds(instant))]
+
+    // The next instant after `instant` at which the offset or the
+    // abbreviation changes, or null.
+    pub fun nextTransition(after: Instant): Instant? {
+        let s = rules.nextChange(seconds(after)) ?? return null
+        return Instant(s * 1000000000)
+    }
+
+    // Whether the zone has one offset forever.
+    pub get isFixed: Bool = rules.times.isEmpty and not rules.hasDst
+
+    // The instant at which this zone shows `local`.
+    pub fun resolve(local: DateTime, ambiguous: Ambiguous = Ambiguous.Earlier): Instant {
+        let utc = local.atUtc().nanos
+        return Instant(utc - offsetFor(utc, ambiguous) * 1000000000)
+    }
+
+    // The offset, in seconds, at which `utc` nanoseconds read as local
+    // time are an instant of this zone.
+    internal fun offsetFor(utc: Int, ambiguous: Ambiguous): Int {
+        let s = floorDiv(utc, 1000000000)
+        let before = rules.offsetAt(s - 86400)
+        let after = rules.offsetAt(s + 86400)
+        let beforeValid = rules.offsetAt(s - before) == before
+        if before == after {
+            return before
+        }
+        let afterValid = rules.offsetAt(s - after) == after
+        if beforeValid != afterValid {
+            return if beforeValid { before } else { after }
+        }
+        let what = if beforeValid { "shows twice" } else { "skips" }
+        require(ambiguous != Ambiguous.Fail, "$id $what ${DateTime.ofUtcNanos(utc).iso()}")
+        return if ambiguous == Ambiguous.Earlier { before } else { after }
+    }
+
+    internal fun seconds(instant: Instant): Int = floorDiv(instant.nanos, 1000000000)
+
+    pub fun show(): String = id
+}
+
+// A date and time in a time zone, with the offset it has there:
+// `2026-12-09T10:15:30+01:00[Europe/Paris]`. Ordered by instant.
+pub value ZonedDateTime(pub dateTime: DateTime, pub zone: TimeZone, internal offsetSeconds: Int)
+    : Add<Duration, ZonedDateTime>, Sub<Duration, ZonedDateTime>, Sub<ZonedDateTime, Duration>, Ord {
+    // The date and time in `zone` at `instant`.
+    pub static fun of(instant: Instant, zone: TimeZone): ZonedDateTime {
+        let offset = zone.rules.offsetAt(floorDiv(instant.nanos, 1000000000))
+        return ZonedDateTime(DateTime.ofUtcNanos(instant.nanos + offset * 1000000000), zone, offset)
+    }
+
+    // `2026-12-09T10:15:30+01:00[Europe/Paris]`, `2026-12-09T09:15:30Z`
+    // or `2026-12-09T10:15:30+01:00`; null for anything else, or for an
+    // offset the zone does not have then.
+    // With a pattern, the date and time written that way, in the zone it
+    // names or at the offset it gives.
+    pub static fun parse(text: String, pattern: String = "", locale: Locale = en): ZonedDateTime? {
+        if not pattern.isEmpty {
+            return parseZonedDateTime(text, pattern, locale)
+        }
+        var body = text
+        var zoneId: String? = null
+        if text.endsWith("]") {
+            let open = text.indexOf("[") ?? return null
+            zoneId = text.__slice(open.byte + 1, text.byteCount - 1)
+            body = text.__slice(0, open.byte)
+        }
+        let n = body.byteCount
+        var offset = 0
+        var end = n
+        if body.endsWith("Z") or body.endsWith("z") {
+            end = n - 1
+        } else if n >= 6 and (body.__byte(n - 6) == 0x2B or body.__byte(n - 6) == 0x2D) {
+            offset = parseOffset(body.__slice(n - 6, n)) ?? return null
+            end = n - 6
+        } else if zoneId == null {
+            return null
+        }
+        let local = DateTime.parse(body.__slice(0, end)) ?? return null
+        let zone = TimeZone.of(zoneId ?? (if end == n - 1 { "UTC" } else { offsetText(offset) })) ?? return null
+        if end == n {
+            // No offset: resolved in the zone.
+            return local.inZone(zone)
+        }
+        let instant = Instant(local.atUtc().nanos - offset * 1000000000)
+        let z = ZonedDateTime.of(instant, zone)
+        return if z.offsetSeconds == offset { z } else { null }
+    }
+
+    pub get offset: Duration = Duration(offsetSeconds * 1000000000)
+
+    pub get date: Date = dateTime.date
+
+    pub get time: Time = dateTime.time
+
+    pub fun toInstant(): Instant = Instant(dateTime.atUtc().nanos - offsetSeconds * 1000000000)
+
+    // `CET`, `CEST`.
+    pub get abbreviation: String = zone.abbreviationAt(toInstant())
+
+    pub get isDaylightSaving: Bool = zone.isDaylightSaving(toInstant())
+
+    // The same instant in another zone.
+    pub fun inZone(other: TimeZone): ZonedDateTime = ZonedDateTime.of(toInstant(), other)
+
+    // `zdt.withZone("Asia/Tokyo")`: a literal name is checked at compile
+    // time.
+    pub fun withZone(zoneId: String): ZonedDateTime = inZone(TimeZone(zoneId))
+
+    // Exact time: `24h` later is not always the same time of day.
+    fun add(d: Duration): ZonedDateTime = ZonedDateTime.of(toInstant() + d, zone)
+
+    fun sub(d: Duration): ZonedDateTime = ZonedDateTime.of(toInstant() - d, zone)
+
+    fun sub(other: ZonedDateTime): Duration = toInstant() - other.toInstant()
+
+    // Calendar time: the same local time on the day `p` away, keeping the
+    // offset when the zone still has it then.
+    pub fun plus(p: Period): ZonedDateTime {
+        let local = dateTime.plus(p)
+        let keep = Instant(local.atUtc().nanos - offsetSeconds * 1000000000)
+        if zone.rules.offsetAt(floorDiv(keep.nanos, 1000000000)) == offsetSeconds {
+            return ZonedDateTime(local, zone, offsetSeconds)
+        }
+        return local.inZone(zone)
+    }
+
+    override fun compare(other: ZonedDateTime): Int = toInstant().compare(other.toInstant())
+
+    // ISO 8601 with the offset, and the zone's name in brackets unless the
+    // zone is that offset.
+    pub fun iso(): String {
+        let base = "${dateTime.iso()}${offsetText(offsetSeconds)}"
+        if zone.id == "UTC" or zone.id == "Z" or parseOffset(zone.id) != null {
+            return base
+        }
+        return "$base[${zone.id}]"
+    }
+
+    // Written with `pattern` (see format.dovy):
+    // `zdt.format("d MMM yyyy HH:mm zzz")`.
+    pub fun format(pattern: String, locale: Locale = en): String =
+        formatParts(partsOf(pattern, "ZonedDateTime"), date, time, self, locale)
+
+    pub fun show(): String = iso()
+}
+
+// The Levenshtein distance between the bytes of `a` and `b`, ASCII letters
+// of either case being the same, or `limit` when it is at least that.
+fun editDistance(a: String, b: String, limit: Int): Int {
+    let n = a.byteCount
+    let m = b.byteCount
+    if n - m >= limit or m - n >= limit {
+        return limit
+    }
+    var row = List<Int>()
+    var j = 0
+    while j <= m {
+        row.add(j)
+        j += 1
+    }
+    var i = 1
+    while i <= n {
+        var diagonal = row[0]
+        row[0] = i
+        var smallest = i
+        j = 1
+        while j <= m {
+            let above = row[j]
+            let cost = if asciiLower(a.__byte(i - 1)) == asciiLower(b.__byte(j - 1)) { 0 } else { 1 }
+            var v = diagonal + cost
+            if above + 1 < v {
+                v = above + 1
+            }
+            if row[j - 1] + 1 < v {
+                v = row[j - 1] + 1
+            }
+            row[j] = v
+            diagonal = above
+            if v < smallest {
+                smallest = v
+            }
+            j += 1
+        }
+        if smallest >= limit {
+            return limit
+        }
+        i += 1
+    }
+    return if row[m] < limit { row[m] } else { limit }
+}
+
+internal fun asciiLower(b: Int): Int = if b >= 0x41 and b <= 0x5A { b + 32 } else { b }

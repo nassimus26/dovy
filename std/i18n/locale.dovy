@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Locales (chapter 17.2): the names that dates are written with, from the
+// Unicode CLDR. `en`, `fr`, `de`, `es`, `it`, `pt` and `nl` so far; any
+// other tag falls back to English.
+
+// A locale, by its BCP 47 tag: `Locale("fr")`, or one of the constants.
+pub value Locale(pub tag: String) {
+    // The language: `fr` for `fr-CA`.
+    pub get language: String {
+        let dash = tag.indexOf("-") ?? tag.indexOf("_") ?? return tag.lower()
+        return tag.__slice(0, dash.byte).lower()
+    }
+
+    // The name of month `month` (1 for January): `janvier`, or `janv.`
+    // when `short`.
+    pub fun monthName(month: Int, short: Bool = false): String =
+        pick(if short { monthsShort(language) } else { monthsLong(language) }, month - 1)
+
+    // The name of a day of the week, 1 for Monday to 7 for Sunday.
+    pub fun dayName(day: Int, short: Bool = false): String =
+        pick(if short { daysShort(language) } else { daysLong(language) }, day - 1)
+
+    // `AM` or `PM`, as the locale writes them.
+    pub fun dayPeriod(pm: Bool): String = pick(dayPeriods(language), if pm { 1 } else { 0 })
+
+    pub fun show(): String = tag
+}
+
+pub const en: Locale = Locale("en")
+pub const fr: Locale = Locale("fr")
+pub const de: Locale = Locale("de")
+pub const es: Locale = Locale("es")
+pub const it: Locale = Locale("it")
+pub const pt: Locale = Locale("pt")
+pub const nl: Locale = Locale("nl")
+
+// Entry `i` of a list separated by `|`.
+fun pick(names: String, i: Int): String = names.split("|")[i]
+
+fun monthsLong(language: String): String = match language {
+    "fr" -> "janvier|février|mars|avril|mai|juin|juillet|août|septembre|octobre|novembre|décembre"
+    "de" -> "Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember"
+    "es" -> "enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre"
+    "it" -> "gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre|novembre|dicembre"
+    "pt" -> "janeiro|fevereiro|março|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro"
+    "nl" -> "januari|februari|maart|april|mei|juni|juli|augustus|september|oktober|november|december"
+    else -> "January|February|March|April|May|June|July|August|September|October|November|December"
+}
+
+fun monthsShort(language: String): String = match language {
+    "fr" -> "janv.|févr.|mars|avr.|mai|juin|juil.|août|sept.|oct.|nov.|déc."
+    "de" -> "Jan.|Feb.|März|Apr.|Mai|Juni|Juli|Aug.|Sept.|Okt.|Nov.|Dez."
+    "es" -> "ene|feb|mar|abr|may|jun|jul|ago|sept|oct|nov|dic"
+    "it" -> "gen|feb|mar|apr|mag|giu|lug|ago|set|ott|nov|dic"
+    "pt" -> "jan.|fev.|mar.|abr.|mai.|jun.|jul.|ago.|set.|out.|nov.|dez."
+    "nl" -> "jan|feb|mrt|apr|mei|jun|jul|aug|sep|okt|nov|dec"
+    else -> "Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec"
+}
+
+fun daysLong(language: String): String = match language {
+    "fr" -> "lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche"
+    "de" -> "Montag|Dienstag|Mittwoch|Donnerstag|Freitag|Samstag|Sonntag"
+    "es" -> "lunes|martes|miércoles|jueves|viernes|sábado|domingo"
+    "it" -> "lunedì|martedì|mercoledì|giovedì|venerdì|sabato|domenica"
+    "pt" -> "segunda-feira|terça-feira|quarta-feira|quinta-feira|sexta-feira|sábado|domingo"
+    "nl" -> "maandag|dinsdag|woensdag|donderdag|vrijdag|zaterdag|zondag"
+    else -> "Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday"
+}
+
+fun daysShort(language: String): String = match language {
+    "fr" -> "lun.|mar.|mer.|jeu.|ven.|sam.|dim."
+    "de" -> "Mo.|Di.|Mi.|Do.|Fr.|Sa.|So."
+    "es" -> "lun|mar|mié|jue|vie|sáb|dom"
+    "it" -> "lun|mar|mer|gio|ven|sab|dom"
+    "pt" -> "seg.|ter.|qua.|qui.|sex.|sáb.|dom."
+    "nl" -> "ma|di|wo|do|vr|za|zo"
+    else -> "Mon|Tue|Wed|Thu|Fri|Sat|Sun"
+}
+
+fun dayPeriods(language: String): String = match language {
+    "es" -> "a. m.|p. m."
+    "nl" -> "a.m.|p.m."
+    else -> "AM|PM"
+}

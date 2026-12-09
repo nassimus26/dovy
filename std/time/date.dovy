@@ -5,6 +5,8 @@
 // Gregorian calendar of ISO 8601: `Date`, `Time`, `DateTime` and
 // `Period`.
 
+import i18n.{Locale, en}
+
 pub enum DayOfWeek { Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday }
 
 // A length on the calendar: adding `Period(months = 1)` to 31 January
@@ -62,8 +64,12 @@ pub value Date(pub year: Int, pub month: Int, pub day: Int) : Add<Period, Date>,
         return Date(y, m, d)
     }
 
-    // `2026-12-09`, or null.
-    pub static fun parse(text: String): Date? {
+    // `2026-12-09`, or null; with a pattern, the date written that way
+    // (see format.dovy): `Date.parse("9 déc. 2026", "d MMM yyyy", locale = fr)`.
+    pub static fun parse(text: String, pattern: String = "", locale: Locale = en): Date? {
+        if not pattern.isEmpty {
+            return parseDate(text, pattern, locale)
+        }
         let n = text.byteCount
         var start = 0
         var sign = 1
@@ -100,6 +106,9 @@ pub value Date(pub year: Int, pub month: Int, pub day: Int) : Add<Period, Date>,
         let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
         return era * 146097 + doe - 719468
     }
+
+    // 1 for Monday to 7 for Sunday.
+    internal fun weekdayNumber(): Int = floorMod(epochDay() + 3, 7) + 1
 
     pub get dayOfWeek: DayOfWeek = match floorMod(epochDay() + 3, 7) {
         0 -> DayOfWeek.Monday
@@ -156,6 +165,10 @@ pub value Date(pub year: Int, pub month: Int, pub day: Int) : Add<Period, Date>,
         return "$y-${padded(month, 2)}-${padded(day, 2)}"
     }
 
+    // Written with `pattern` (see format.dovy): `date.format("dd MMM yyyy", locale = fr)`.
+    pub fun format(pattern: String, locale: Locale = en): String =
+        formatParts(partsOf(pattern, "Date"), self, null, null, locale)
+
     pub fun show(): String = iso()
 }
 
@@ -168,8 +181,12 @@ pub value Time(pub hour: Int, pub minute: Int, pub second: Int = 0, pub nano: In
         return Time(s / 3600, s / 60 % 60, s % 60, nanos % 1000000000)
     }
 
-    // `10:15`, `10:15:30` or `10:15:30.123456789`, or null.
-    pub static fun parse(text: String): Time? {
+    // `10:15`, `10:15:30` or `10:15:30.123456789`, or null; with a
+    // pattern, the time written that way.
+    pub static fun parse(text: String, pattern: String = "", locale: Locale = en): Time? {
+        if not pattern.isEmpty {
+            return parseTime(text, pattern, locale)
+        }
         let n = text.byteCount
         if n < 5 or text.__byte(2) != 0x3A {
             return null
@@ -227,19 +244,43 @@ pub value Time(pub hour: Int, pub minute: Int, pub second: Int = 0, pub nano: In
         return "$base.$digits"
     }
 
+    // Written with `pattern` (see format.dovy): `time.format("h:mm a")`.
+    pub fun format(pattern: String, locale: Locale = en): String =
+        formatParts(partsOf(pattern, "Time"), null, self, null, locale)
+
     pub fun show(): String = iso()
 }
 
 // A date and a time of day, with no zone.
 pub value DateTime(pub date: Date, pub time: Time) : Add<Duration, DateTime>, Sub<Duration, DateTime>,
         Ord {
-    // `2026-12-09T10:15:30`, or null.
-    pub static fun parse(text: String): DateTime? {
+    // `2026-12-09T10:15:30`, or null; with a pattern, the date and time
+    // written that way.
+    pub static fun parse(text: String, pattern: String = "", locale: Locale = en): DateTime? {
+        if not pattern.isEmpty {
+            return parseDateTime(text, pattern, locale)
+        }
         let at = text.indexOf("T") ?? text.indexOf("t") ?? return null
         let date = Date.parse(text.__slice(0, at.byte)) ?? return null
         let time = Time.parse(text.__slice(at.byte + 1, text.byteCount)) ?? return null
         return DateTime(date, time)
     }
+
+    // The date and time UTC shows `nanos` after 1970.
+    internal static fun ofUtcNanos(nanos: Int): DateTime {
+        let day = floorDiv(nanos, 86400000000000)
+        return DateTime(Date.ofEpochDay(day), Time.ofNanoOfDay(nanos - day * 86400000000000))
+    }
+
+    // This date and time in `zone`; `ambiguous` says what to do when the
+    // zone skips it or shows it twice.
+    pub fun inZone(zone: TimeZone, ambiguous: Ambiguous = Ambiguous.Earlier): ZonedDateTime =
+        ZonedDateTime.of(zone.resolve(self, ambiguous), zone)
+
+    // `dt.atZone("Europe/Paris")`: a literal name is checked at compile
+    // time.
+    pub fun atZone(zoneId: String, ambiguous: Ambiguous = Ambiguous.Earlier): ZonedDateTime =
+        inZone(TimeZone(zoneId), ambiguous)
 
     // The instant at which UTC shows this date and time.
     pub fun atUtc(): Instant = Instant(date.epochDay() * 86400000000000 + time.nanoOfDay())
@@ -256,6 +297,10 @@ pub value DateTime(pub date: Date, pub time: Time) : Add<Duration, DateTime>, Su
     }
 
     pub fun iso(): String = "${date.iso()}T${time.iso()}"
+
+    // Written with `pattern` (see format.dovy): `dt.format("yyyy-MM-dd HH:mm")`.
+    pub fun format(pattern: String, locale: Locale = en): String =
+        formatParts(partsOf(pattern, "DateTime"), date, time, null, locale)
 
     pub fun show(): String = iso()
 }

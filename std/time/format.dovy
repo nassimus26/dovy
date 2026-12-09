@@ -1,0 +1,588 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Formatting and parsing with patterns (chapter 17.6), in the letters of
+// the Unicode CLDR: `date.format("dd MMM yyyy", locale = fr)`. A literal
+// pattern is checked at compile time against the type it formats.
+//
+// | Letters | Field | Example |
+// |---|---|---|
+// | `G` | Era | `AD` |
+// | `y`, `yy`, `yyyy` | Year of the era; `yy` is two digits, read as 2000 to 2099 | `2026`, `26` |
+// | `u` to `uuuu` | Year, negative before year 1 | `-0044` |
+// | `M`, `MM`, `MMM`, `MMMM`, `MMMMM` | Month: number, short, long, first letter | `9`, `09`, `Sep`, `September`, `S` |
+// | `d`, `dd` | Day of the month | `9`, `09` |
+// | `D` to `DDD` | Day of the year | `343` |
+// | `E` to `EEE`, `EEEE`, `EEEEE` | Day of the week: short, long, first letter | `Wed`, `Wednesday`, `W` |
+// | `a` | AM or PM | `PM` |
+// | `H`, `HH` | Hour, 0 to 23 | `14` |
+// | `h`, `hh` | Hour, 1 to 12 | `2` |
+// | `K`, `KK` / `k`, `kk` | Hour, 0 to 11 / 1 to 24 | |
+// | `m`, `mm`, `s`, `ss` | Minute, second | `05` |
+// | `S` to `SSSSSSSSS` | Fraction of a second, to that many digits | `250` |
+// | `z` to `zzz`, `zzzz` | Zone abbreviation; zone name | `CET`, `Europe/Paris` |
+// | `VV` | Zone name | `Europe/Paris` |
+// | `O`, `OOOO` | Offset from GMT | `GMT+1`, `GMT+01:00` |
+// | `X` to `XXXXX` | Offset, `Z` for zero | `+01`, `+0100`, `+01:00` |
+// | `x` to `xxxxx` | Offset | `+01`, `+0100`, `+01:00` |
+// | `Z` to `ZZZ`, `ZZZZ`, `ZZZZZ` | Offset | `+0100`, `GMT+01:00`, `+01:00` |
+//
+// Text between single quotes is written as it is, `''` is one quote, and
+// any character but an ASCII letter stands for itself.
+
+import i18n.{Locale, en}
+
+// A piece of a pattern: a field, its letter repeated `count` times, or
+// text (`letter` 0).
+value PatternPart(internal letter: Int, internal count: Int, internal text: String)
+
+const DATE_LETTERS: String = "GyuMLdDE"
+const TIME_LETTERS: String = "aHhKkmsS"
+const ZONE_LETTERS: String = "zZXxOV"
+
+// The most times each letter may repeat.
+fun maxCount(letter: Int): Int = match letter {
+    0x79 | 0x75 -> 9
+    0x47 -> 4
+    0x4D | 0x4C | 0x45 | 0x5A | 0x58 | 0x78 -> 5
+    0x44 -> 3
+    0x53 -> 9
+    0x7A | 0x4F -> 4
+    0x56 -> 2
+    0x61 -> 1
+    else -> 2
+}
+
+fun isLetter(b: Int): Bool = (b >= 0x41 and b <= 0x5A) or (b >= 0x61 and b <= 0x7A)
+
+fun hasLetter(set: String, b: Int): Bool {
+    var i = 0
+    while i < set.byteCount {
+        if set.__byte(i) == b {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+// The pieces of `pattern`, or why it is not a pattern for `kind`
+// (`Date`, `Time`, `DateTime` or `ZonedDateTime`).
+fun parsePattern(pattern: String, kind: String): Result<List<PatternPart>, String> {
+    var parts = List<PatternPart>()
+    let n = pattern.byteCount
+    var at = 0
+    var text = StringBuilder()
+    while at < n {
+        let b = pattern.__byte(at)
+        if b == 0x27 {
+            // Quoted text, or `''`.
+            if at + 1 < n and pattern.__byte(at + 1) == 0x27 {
+                text.append("'")
+                at += 2
+                continue
+            }
+            var end = at + 1
+            while true {
+                if end >= n {
+                    return Result.Err("the quote at ${at + 1} is not closed; write `''` for a quote")
+                }
+                if pattern.__byte(end) == 0x27 {
+                    if end + 1 < n and pattern.__byte(end + 1) == 0x27 {
+                        text.append(pattern.__slice(at + 1, end + 1))
+                        at = end + 1
+                        end = at + 1
+                        continue
+                    }
+                    break
+                }
+                end += 1
+            }
+            text.append(pattern.__slice(at + 1, end))
+            at = end + 1
+            continue
+        }
+        if not isLetter(b) {
+            var end = at + 1
+            while end < n and not isLetter(pattern.__byte(end)) and pattern.__byte(end) != 0x27 {
+                end += 1
+            }
+            text.append(pattern.__slice(at, end))
+            at = end
+            continue
+        }
+        var count = 1
+        while at + count < n and pattern.__byte(at + count) == b {
+            count += 1
+        }
+        let letter = pattern.__slice(at, at + 1)
+        let isDate = hasLetter(DATE_LETTERS, b)
+        let isTime = hasLetter(TIME_LETTERS, b)
+        let isZone = hasLetter(ZONE_LETTERS, b)
+        if not isDate and not isTime and not isZone {
+            return Result.Err("`$letter` is not a field; write text between single quotes: '$letter'")
+        }
+        if count > maxCount(b) or (b == 0x56 and count != 2) or (b == 0x4F and count != 1 and count != 4) {
+            return Result.Err("`${pattern.__slice(at, at + count)}` repeats `$letter` too often")
+        }
+        let fits = if isDate { kind != "Time" } else if isTime { kind != "Date" } else { kind == "ZonedDateTime" }
+        if not fits {
+            let what = if isDate { "a date" } else if isTime { "a time of day" } else { "a zone" }
+            return Result.Err("`$letter` is a field of $what, which a `$kind` does not have")
+        }
+        if text.byteCount > 0 {
+            parts.add(PatternPart(0, 0, text.build()))
+            text = StringBuilder()
+        }
+        parts.add(PatternPart(b, count, ""))
+        at += count
+    }
+    if text.byteCount > 0 {
+        parts.add(PatternPart(0, 0, text.build()))
+    }
+    return Result.Ok(parts)
+}
+
+// Why `pattern` cannot format or parse a `kind`, or null: the compiler's
+// check of literal patterns.
+pub fun patternProblem(pattern: String, kind: String): String? = match parsePattern(pattern, kind) {
+    Result.Ok(_) -> null
+    Result.Err(why) -> why
+}
+
+internal fun partsOf(pattern: String, kind: String): List<PatternPart> = match parsePattern(pattern, kind) {
+    Result.Ok(parts) -> parts
+    Result.Err(why) -> fail("this is not a pattern for a `$kind`: $why")
+}
+
+// The fields of `date`, `time` and the zone given, written by `parts`.
+internal fun formatParts(parts: List<PatternPart>, date: Date?, time: Time?, zoned: ZonedDateTime?, locale: Locale): String {
+    var out = StringBuilder()
+    for p in parts {
+        if p.letter == 0 {
+            out.append(p.text)
+            continue
+        }
+        let c = p.count
+        let d = date ?? Date(1970, 1, 1)
+        let t = time ?? Time(0, 0)
+        let offset = zoned?.offsetSeconds ?? 0
+        let piece = match p.letter {
+            0x47 -> if d.year > 0 { "AD" } else { "BC" }
+            // `y` is the year of the era, `u` the year with a sign.
+            0x79 -> if c == 2 { padded(floorMod(yearOfEra(d.year), 100), 2) } else { padded(yearOfEra(d.year), c) }
+            0x75 -> if c == 2 { padded(floorMod(d.year, 100), 2) } else { yearText(d.year, c) }
+            0x4D | 0x4C -> if c >= 3 { monthText(locale, d.month, c) } else { padded(d.month, c) }
+            0x64 -> padded(d.day, c)
+            0x44 -> padded(d.dayOfYear, c)
+            0x45 -> dayText(locale, d, c)
+            0x61 -> locale.dayPeriod(t.hour >= 12)
+            0x48 -> padded(t.hour, c)
+            0x68 -> padded(if t.hour % 12 == 0 { 12 } else { t.hour % 12 }, c)
+            0x4B -> padded(t.hour % 12, c)
+            0x6B -> padded(if t.hour == 0 { 24 } else { t.hour }, c)
+            0x6D -> padded(t.minute, c)
+            0x73 -> padded(t.second, c)
+            0x53 -> padded(t.nano, 9).__slice(0, c)
+            0x7A -> if c == 4 { zoneOf(zoned).zone.id } else { zoneOf(zoned).abbreviation }
+            0x56 -> zoneOf(zoned).zone.id
+            0x4F -> gmtText(offset, c == 4)
+            0x58 -> if offset == 0 { "Z" } else { isoOffset(offset, c) }
+            0x78 -> isoOffset(offset, c)
+            0x5A -> if c <= 3 { isoOffset(offset, 2) } else if c == 4 { gmtText(offset, true) } else if offset == 0 { "Z" } else { isoOffset(offset, 3) }
+            else -> ""
+        }
+        out.append(piece)
+    }
+    return out.build()
+}
+
+fun zoneOf(z: ZonedDateTime?): ZonedDateTime = z ?? fail("a zone field needs a `ZonedDateTime`")
+
+fun yearOfEra(year: Int): Int = if year > 0 { year } else { 1 - year }
+
+fun yearText(year: Int, width: Int): String =
+    if year < 0 { "-${padded(-year, width)}" } else { padded(year, width) }
+
+fun monthText(locale: Locale, month: Int, count: Int): String {
+    let name = locale.monthName(month, short = count == 3)
+    return if count == 5 { name.__slice(0, firstCharBytes(name)).upper() } else { name }
+}
+
+fun dayText(locale: Locale, d: Date, count: Int): String {
+    let n = d.weekdayNumber()
+    let name = locale.dayName(n, short = count <= 3)
+    return if count == 5 { locale.dayName(n).__slice(0, firstCharBytes(locale.dayName(n))).upper() } else { name }
+}
+
+fun firstCharBytes(text: String): Int {
+    let b = text.__byte(0)
+    return if b < 0x80 { 1 } else if b < 0xE0 { 2 } else if b < 0xF0 { 3 } else { 4 }
+}
+
+// `+01` (1), `+0100` (2), `+01:00` (3), with seconds when there are
+// some, or always for 4 and 5.
+fun isoOffset(seconds: Int, count: Int): String {
+    let sign = if seconds < 0 { "-" } else { "+" }
+    let a = if seconds < 0 { -seconds } else { seconds }
+    let h = padded(a / 3600, 2)
+    let m = padded(a / 60 % 60, 2)
+    let s = padded(a % 60, 2)
+    let colon = count == 3 or count == 5
+    let sep = if colon { ":" } else { "" }
+    if count == 1 {
+        return if a % 3600 == 0 { "$sign$h" } else { "$sign$h$m" }
+    }
+    let withSeconds = a % 60 != 0
+    return if withSeconds { "$sign$h$sep$m$sep$s" } else { "$sign$h$sep$m" }
+}
+
+// `GMT`, `GMT+1`, `GMT+5:30`; long: `GMT+01:00`.
+fun gmtText(seconds: Int, long: Bool): String {
+    if seconds == 0 {
+        return "GMT"
+    }
+    let sign = if seconds < 0 { "-" } else { "+" }
+    let a = if seconds < 0 { -seconds } else { seconds }
+    if long {
+        return "GMT$sign${padded(a / 3600, 2)}:${padded(a / 60 % 60, 2)}"
+    }
+    return if a % 3600 == 0 { "GMT$sign${a / 3600}" } else { "GMT$sign${a / 3600}:${padded(a / 60 % 60, 2)}" }
+}
+
+// What a pattern read from text, before it is checked.
+class Parsed {
+    internal var year: Int? = null
+    internal var bc: Bool = false
+    internal var yearOfEra: Bool = false
+    internal var month: Int? = null
+    internal var day: Int? = null
+    internal var dayOfYear: Int? = null
+    internal var weekday: Int? = null
+    internal var hour: Int? = null
+    internal var hour12: Int? = null
+    internal var pm: Bool? = null
+    internal var minute: Int = 0
+    internal var second: Int = 0
+    internal var nano: Int = 0
+    internal var offset: Int? = null
+    internal var zoneId: String? = null
+
+    // The date read, or null when it is missing or does not exist.
+    internal fun date(): Date? {
+        var y = year ?? return null
+        if bc and yearOfEra {
+            y = 1 - y
+        }
+        let doy = dayOfYear
+        let result = if month == null and doy != null {
+            if doy < 1 or doy > (if leapYear(y) { 366 } else { 365 }) {
+                return null
+            }
+            Date.ofEpochDay(Date(y, 1, 1).epochDay() + doy - 1)
+        } else {
+            let date = Date(y, month ?? return null, day ?? return null)
+            if not date.isValid {
+                return null
+            }
+            date
+        }
+        let w = weekday
+        if w != null and result.weekdayNumber() != w {
+            return null
+        }
+        return result
+    }
+
+    internal fun time(): Time? {
+        var h = hour ?? 0
+        let h12 = hour12
+        if h12 != null {
+            if h12 < 1 or h12 > 12 {
+                return null
+            }
+            h = h12 % 12 + (if pm ?? false { 12 } else { 0 })
+        } else if hour == null and pm != null {
+            return null
+        }
+        let t = Time(h, minute, second, nano)
+        return if t.isValid { t } else { null }
+    }
+}
+
+// Reads `text` with `parts`, every character of it; null when it does not
+// match.
+fun readParts(parts: List<PatternPart>, text: String, locale: Locale): Parsed? {
+    var r = Parsed()
+    var at = 0
+    let n = text.byteCount
+    var i = 0
+    while i < parts.count {
+        let p = parts[i]
+        if p.letter == 0 {
+            if not __sameBytesAt(text, at, p.text) {
+                return null
+            }
+            at += p.text.byteCount
+            i += 1
+            continue
+        }
+        // A number directly followed by another reads exactly its width.
+        let next = if i + 1 < parts.count { parts[i + 1] } else { PatternPart(0, 0, "") }
+        let adjacent = next.letter != 0 and isNumeric(next)
+        let c = p.count
+        let l = p.letter
+        if isNumeric(p) {
+            var sign = 1
+            if l == 0x75 and at < n and text.__byte(at) == 0x2D and c != 2 {
+                sign = -1
+                at += 1
+            }
+            // `SSS`, `yy`, `MM` and a field next to another number read
+            // exactly their width; the others as many digits as there are.
+            let width = if l == 0x53 or adjacent or c == 2 { c } else { 0 }
+            let most = if width > 0 { width } else if l == 0x79 or l == 0x75 { 9 } else if l == 0x44 { 3 } else { 2 }
+            var v = 0
+            var digits = 0
+            while digits < most and at < n and text.__byte(at) >= 0x30 and text.__byte(at) <= 0x39 {
+                v = v * 10 + (text.__byte(at) - 0x30)
+                at += 1
+                digits += 1
+            }
+            if digits == 0 or (width > 0 and digits != width) {
+                return null
+            }
+            v *= sign
+            if l == 0x79 or l == 0x75 {
+                r.year = if c == 2 { 2000 + v } else { v }
+                r.yearOfEra = l == 0x79
+            } else if l == 0x4D or l == 0x4C {
+                r.month = v
+            } else if l == 0x64 {
+                r.day = v
+            } else if l == 0x44 {
+                r.dayOfYear = v
+            } else if l == 0x48 {
+                r.hour = v
+            } else if l == 0x68 {
+                r.hour12 = v
+            } else if l == 0x4B {
+                r.hour12 = if v == 0 { 12 } else { v }
+            } else if l == 0x6B {
+                r.hour = if v == 24 { 0 } else { v }
+            } else if l == 0x6D {
+                r.minute = v
+            } else if l == 0x73 {
+                r.second = v
+            } else {
+                var nano = v
+                var k = c
+                while k < 9 {
+                    nano *= 10
+                    k += 1
+                }
+                r.nano = nano
+            }
+            i += 1
+            continue
+        }
+        if l == 0x47 {
+            let era = matchName(text, at, "AD|BC")
+            if era < 0 {
+                return null
+            }
+            r.bc = era == 1
+            at += 2
+        } else if l == 0x4D or l == 0x4C {
+            let found = matchNames(text, at, 12, { k, short -> locale.monthName(k, short = short) }) ?? return null
+            r.month = found.0
+            at += found.1
+        } else if l == 0x45 {
+            let found = matchNames(text, at, 7, { k, short -> locale.dayName(k, short = short) }) ?? return null
+            r.weekday = found.0
+            at += found.1
+        } else if l == 0x61 {
+            let found = matchNames(text, at, 2, { k, short -> locale.dayPeriod(k == 2) }) ?? return null
+            r.pm = found.0 == 2
+            at += found.1
+        } else if (l == 0x7A and c == 4) or l == 0x56 {
+            // A zone name: up to the next space, `]` or `)`.
+            var end = at
+            while end < n and text.__byte(end) != 0x20 and text.__byte(end) != 0x5D and text.__byte(end) != 0x29 {
+                end += 1
+            }
+            if end == at {
+                return null
+            }
+            r.zoneId = text.__slice(at, end)
+            at = end
+        } else if l == 0x7A {
+            // An abbreviation says too little to find the zone or the
+            // offset: it is read and left out.
+            var end = at
+            while end < n and (isLetter(text.__byte(end)) or text.__byte(end) == 0x2B or text.__byte(end) == 0x2D or
+                    (text.__byte(end) >= 0x30 and text.__byte(end) <= 0x39)) {
+                end += 1
+            }
+            if end == at {
+                return null
+            }
+            at = end
+        } else {
+            let found = readOffset(text, at, l == 0x4F or (l == 0x5A and c == 4)) ?? return null
+            r.offset = found.0
+            at = found.1
+        }
+        i += 1
+    }
+    return if at == n { r } else { null }
+}
+
+fun isNumeric(p: PatternPart): Bool = match p.letter {
+    0x4D | 0x4C -> p.count <= 2
+    0x47 | 0x45 | 0x61 | 0x7A | 0x56 | 0x4F | 0x58 | 0x78 | 0x5A -> false
+    else -> true
+}
+
+fun __sameBytesAt(text: String, at: Int, part: String): Bool {
+    if at + part.byteCount > text.byteCount {
+        return false
+    }
+    var i = 0
+    while i < part.byteCount {
+        if text.__byte(at + i) != part.__byte(i) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+// The index of the entry of `names` (separated by `|`) that `text` has at
+// `at`, or -1.
+fun matchName(text: String, at: Int, names: String): Int {
+    var k = 0
+    for name in names.split("|") {
+        if __sameBytesAt(text, at, name) {
+            return k
+        }
+        k += 1
+    }
+    return -1
+}
+
+// The name, among `name(1, ...)` to `name(count, ...)`, long ones first,
+// that `text` has at `at`, ignoring ASCII case: its number and length.
+fun matchNames(text: String, at: Int, count: Int, name: (Int, Bool) -> String): (Int, Int)? {
+    var best = 0
+    var bestLength = 0
+    for short in [false, true] {
+        var k = 1
+        while k <= count {
+            let candidate = name(k, short)
+            if candidate.byteCount > bestLength and sameIgnoringCase(text, at, candidate) {
+                best = k
+                bestLength = candidate.byteCount
+            }
+            k += 1
+        }
+    }
+    return if best == 0 { null } else { (best, bestLength) }
+}
+
+fun sameIgnoringCase(text: String, at: Int, part: String): Bool {
+    let end = at + part.byteCount
+    if end > text.byteCount {
+        return false
+    }
+    if __sameBytesAt(text, at, part) {
+        return true
+    }
+    // Both sides lowercased, when the bytes there are whole characters.
+    if end < text.byteCount and text.__byte(end) >= 0x80 and text.__byte(end) < 0xC0 {
+        return false
+    }
+    return text.__slice(at, end).lower() == part.lower()
+}
+
+// An offset at `at`: `Z`, `+01`, `+0100`, `+01:00`, `+01:00:30`, or after
+// `GMT` when `gmt`: its seconds and where it ends.
+fun readOffset(text: String, at: Int, gmt: Bool): (Int, Int)? {
+    let n = text.byteCount
+    var i = at
+    if gmt {
+        if not __sameBytesAt(text, i, "GMT") {
+            return null
+        }
+        i += 3
+        if i >= n or (text.__byte(i) != 0x2B and text.__byte(i) != 0x2D) {
+            return (0, i)
+        }
+    } else if i < n and text.__byte(i) == 0x5A {
+        return (0, i + 1)
+    }
+    if i >= n or (text.__byte(i) != 0x2B and text.__byte(i) != 0x2D) {
+        return null
+    }
+    let negative = text.__byte(i) == 0x2D
+    i += 1
+    var parts = List<Int>()
+    while parts.count < 3 {
+        let start = i
+        while i < n and i - start < 2 and text.__byte(i) >= 0x30 and text.__byte(i) <= 0x39 {
+            i += 1
+        }
+        if i == start {
+            return if parts.isEmpty { null } else { finishOffset(parts, negative, i) }
+        }
+        parts.add(digitsAt(text, start, i) ?? return null)
+        if i < n and text.__byte(i) == 0x3A {
+            i += 1
+        }
+    }
+    return finishOffset(parts, negative, i)
+}
+
+fun finishOffset(parts: List<Int>, negative: Bool, end: Int): (Int, Int)? {
+    let h = parts[0]
+    let m = if parts.count > 1 { parts[1] } else { 0 }
+    let s = if parts.count > 2 { parts[2] } else { 0 }
+    if h > 18 or m > 59 or s > 59 {
+        return null
+    }
+    let total = h * 3600 + m * 60 + s
+    return (if negative { -total } else { total }, end)
+}
+
+// The date `text` writes with `pattern`, or null.
+internal fun parseDate(text: String, pattern: String, locale: Locale): Date? =
+    readParts(partsOf(pattern, "Date"), text, locale)?.date()
+
+internal fun parseTime(text: String, pattern: String, locale: Locale): Time? =
+    readParts(partsOf(pattern, "Time"), text, locale)?.time()
+
+internal fun parseDateTime(text: String, pattern: String, locale: Locale): DateTime? {
+    let p = readParts(partsOf(pattern, "DateTime"), text, locale) ?? return null
+    return DateTime(p.date() ?? return null, p.time() ?? return null)
+}
+
+// A zoned date and time: the zone named in the text, or the offset in it
+// as a fixed zone; a local time with neither is null.
+internal fun parseZonedDateTime(text: String, pattern: String, locale: Locale): ZonedDateTime? {
+    let p = readParts(partsOf(pattern, "ZonedDateTime"), text, locale) ?? return null
+    let local = DateTime(p.date() ?? return null, p.time() ?? return null)
+    let id = p.zoneId
+    let offset = p.offset
+    if id != null {
+        let zone = TimeZone.of(id) ?? return null
+        if offset == null {
+            return local.inZone(zone)
+        }
+        let z = ZonedDateTime.of(Instant(local.atUtc().nanos - offset * 1000000000), zone)
+        return if z.offsetSeconds == offset { z } else { null }
+    }
+    if offset == null {
+        return null
+    }
+    return local.inZone(TimeZone(offsetText(offset)))
+}

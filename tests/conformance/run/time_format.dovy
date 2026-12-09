@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Formatting and parsing dates and times with patterns, in several
+// locales, and `Duration.parse` (chapter 17.6).
+
+import time.{Instant, Date, Time, DateTime, ZonedDateTime}
+import i18n.{Locale, fr, de, es, it, pt, nl}
+
+fun main() {
+    let d = Date(2026, 12, 9)
+    print(d.format("dd MMM yyyy"))
+    print(d.format("EEEE d MMMM yyyy", locale = fr))
+    print(d.format("EEE, d. MMM yy", locale = de))
+    print(d.format("EEEE, d 'de' MMMM 'de' y", locale = es))
+    print(d.format("EEEE d MMMM", locale = it))
+    print(d.format("EEEE, d 'de' MMMM", locale = pt))
+    print(d.format("EEEE d MMMM yyyy", locale = nl))
+    print(d.format("EEEEE MMMMM D DDD G 'week' 'it''s' ''"))
+    print(d.format("d MMM", locale = Locale("fr-CA")))
+    print(Date(-44, 3, 15).format("yyyy G"))
+    print(Date(5, 1, 1).format("y yy yyyy"))
+    print(Date.parse("0045 BC 03-15", "yyyy G MM-dd"))
+    print(Date.parse("-0044-03-15", "uuuu-MM-dd"))
+    let t = Time(14, 5, 9, nano = 250000000)
+    print(t.format("h:mm a"))
+    print(t.format("HH:mm:ss.SSS"))
+    print(t.format("H:m:s.S SSSSSSSSS"))
+    print(Time(0, 7).format("K k hh HH a"))
+    print(Time(0, 7).format("h:mm a", locale = es))
+    print(DateTime(d, t).format("yyyy-MM-dd'T'HH:mm:ss"))
+    let z = DateTime(d, t).atZone("Asia/Kolkata")
+    print(z.format("yyyy-MM-dd HH:mm:ss z zzzz VV"))
+    print(z.format("O OOOO X XX XXX XXXX XXXXX x xx xxx Z ZZZZ ZZZZZ"))
+    let utc = Instant(0).atZone("UTC")
+    print(utc.format("X XXX x ZZZZZ O z"))
+    print(Instant(0).atZone("America/St_Johns").format("XXX O z"))
+
+    print(Date.parse("9 déc. 2026", "d MMM yyyy", locale = fr))
+    print(Date.parse("9 DÉC. 2026", "d MMM yyyy", locale = fr))
+    print(Date.parse("09/12/2026", "dd/MM/yyyy"))
+    print(Date.parse("20261209", "yyyyMMdd"))
+    print(Date.parse("Wednesday, December 9, 2026", "EEEE, MMMM d, yyyy"))
+    print(Date.parse("Tuesday, December 9, 2026", "EEEE, MMMM d, yyyy"))
+    print(Date.parse("31/02/2026", "dd/MM/yyyy"))
+    print(Date.parse("9/12/26", "d/M/yy"))
+    print(Date.parse("2026-343", "yyyy-DDD"))
+    print(Date.parse("2026-12-09 ", "yyyy-MM-dd"))
+    print(Time.parse("2:05 PM", "h:mm a"))
+    print(Time.parse("12:05 AM", "hh:mm a"))
+    print(Time.parse("12:30:00.5", "HH:mm:ss.S"))
+    print(Time.parse("25:00", "HH:mm"))
+    print(DateTime.parse("2026-12-09 14:05", "yyyy-MM-dd HH:mm"))
+    print(ZonedDateTime.parse("2026-12-09 14:05 Europe/Paris", "yyyy-MM-dd HH:mm VV"))
+    print(ZonedDateTime.parse("2026-12-09 14:05 +05:30", "yyyy-MM-dd HH:mm XXX"))
+    print(ZonedDateTime.parse("2026-12-09 14:05 GMT-3", "yyyy-MM-dd HH:mm O"))
+    print(ZonedDateTime.parse("2026-12-09 14:05 Z", "yyyy-MM-dd HH:mm X"))
+    print(ZonedDateTime.parse("2026-12-09 14:05", "yyyy-MM-dd HH:mm"))
+
+    print(Duration.parse("PT1H30M"))
+    print(Duration.parse("-P2DT3H4M5.25S"))
+    print(Duration.parse("PT-6H3M"))
+    print(Duration.parse("pt0.000000001s"))
+    print(Duration.parse("P1D"))
+    print(Duration.parse("PT"))
+    print(Duration.parse("P1H"))
+    print(Duration.parse("PT1.5M"))
+    print(Duration.parse("PT1S2M"))
+    print(Duration.parse("PT99999999999999999999S"))
+    print(Duration(-9223372036854775807 - 1))
+    print(Duration.parse((90min + 250ms).iso()) ?? 0s == 90min + 250ms)
+}

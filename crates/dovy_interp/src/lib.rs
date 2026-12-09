@@ -2021,6 +2021,11 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
                 }
             })
         }
+        20 => match std::fs::read_link(a) {
+            Ok(p) => (0, p.to_string_lossy().into_owned().into_bytes()),
+            Err(e) => fail(e),
+        },
+        21 => std::env::var(a).map_or((10000, Vec::new()), |v| (0, v.into_bytes())),
         _ => (8 * 10000, Vec::new()),
     }
 }
