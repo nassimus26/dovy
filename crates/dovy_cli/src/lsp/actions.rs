@@ -62,6 +62,9 @@ pub fn problems(a: &Analysis) -> Vec<Problem> {
     unused_bindings(a, &mut lints);
     large_tuples(a, &mut lints);
     classes_that_could_be_values(a, &mut lints);
+    open_classes_that_could_be_traits(a, &mut lints);
+    large_values_copied_in_loops(a, &mut lints);
+    possible_cycles(a, &mut lints);
     lints.retain(|p| !suppressed(a, p));
     out.extend(lints);
     out
@@ -196,6 +199,235 @@ fn classes_that_could_be_values(a: &Analysis, out: &mut Vec<Problem>) {
     }
 }
 
+/// An `open class` with no fields holds no state: a trait says the same
+/// and lets any type implement it (chapter 18.4).
+fn open_classes_that_could_be_traits(a: &Analysis, out: &mut Vec<Problem>) {
+    let hir = &a.hir;
+    for (i, def) in hir.adts.iter().enumerate() {
+        if def.kind != AdtKind::Class || !def.open || def.parent.is_some() || !def.fields.is_empty() {
+            continue;
+        }
+        let Some((file, name)) = a.def_of(Target::Adt(dovy_hir::AdtId(i as u32))) else { continue };
+        if !a.files[file].user {
+            continue;
+        }
+        out.push(Problem {
+            file,
+            range: name,
+            message: format!("`{}` could be a trait: it is open and has no fields", short(&def.name)),
+            help: Some("a trait gives the same methods, and lets values and other classes implement it".into()),
+            severity: 3,
+            code: Some("open-class-could-be-trait"),
+            unnecessary: false,
+        });
+    }
+}
+
+/// The bytes a value of `ty` takes inline, roughly: fields side by side,
+/// references as one word (chapter 10.2).
+fn inline_size(a: &Analysis, ty: Ty, depth: usize) -> usize {
+    let hir = &a.hir;
+    match ty {
+        Ty::Unit | Ty::Never | Ty::Null | Ty::Size(_) | Ty::Error => 0,
+        Ty::Bool => 1,
+        Ty::Char => 4,
+        Ty::Int(i) => (i.bits() as usize).div_ceil(8),
+        Ty::Float(f) => match f {
+            dovy_hir::FloatTy::F64 => 8,
+            dovy_hir::FloatTy::F32 => 4,
+            _ => 2,
+        },
+        Ty::Str | Ty::Dyn(_) | Ty::Fn(_) => 16,
+        Ty::Param(_) => 8,
+        Ty::Nullable(_) => match hir.inner(ty) {
+            Some(inner) => {
+                let class = hir.adt_of(inner).is_some_and(|(d, _)| hir.adt(d).kind == AdtKind::Class);
+                inline_size(a, inner, depth) + usize::from(!class)
+            }
+            None => 8,
+        },
+        Ty::Adt(_) | Ty::App(_) => {
+            let Some((id, args)) = hir.adt_of(ty) else { return 8 };
+            let def = hir.adt(id);
+            if def.kind == AdtKind::Class || depth > 8 || [hir.list, hir.map, hir.set].contains(&Some(id)) {
+                return 8;
+            }
+            let fields = |fs: &[dovy_hir::FieldDef]| -> usize {
+                fs.iter()
+                    .map(|f| {
+                        let t = match f.ty {
+                            Ty::Param(p) => def.generics.iter().position(|g| *g == p).and_then(|k| args.get(k).copied()),
+                            t => Some(t),
+                        };
+                        t.map_or(8, |t| inline_size(a, t, depth + 1))
+                    })
+                    .sum()
+            };
+            if def.kind == AdtKind::Enum {
+                def.variants.iter().map(|v| fields(&v.fields)).max().unwrap_or(0) + 1
+            } else {
+                fields(&def.fields)
+            }
+        }
+    }
+}
+
+/// A value larger than 64 bytes copied at each turn of a loop (chapter
+/// 10.3): the loop's variable, or a `let` inside the loop that reads a
+/// variable or a field.
+fn large_values_copied_in_loops(a: &Analysis, out: &mut Vec<Problem>) {
+    const LIMIT: usize = 64;
+    for f in &a.hir.funcs {
+        let file = f.span.file;
+        if !a.files.get(file).is_some_and(|x| x.user) {
+            continue;
+        }
+        let Some(body) = &f.body else { continue };
+        let large = |ty: Ty| {
+            a.hir.adt_of(ty).is_some_and(|(d, _)| a.hir.adt(d).kind != AdtKind::Class) && inline_size(a, ty, 0) > LIMIT
+        };
+        let mut report = |range: TextRange, ty: Ty, name: &str| {
+            out.push(Problem {
+                file,
+                range,
+                message: format!(
+                    "`{name}` copies a `{}` of about {} bytes at each turn of the loop",
+                    a.hir.show(ty),
+                    inline_size(a, ty, 0)
+                ),
+                help: Some("read the fields you need where you use them, or make the type a `class`".into()),
+                severity: 3,
+                code: Some("large-copy-in-loop"),
+                unnecessary: false,
+            });
+        };
+        let mut loops: Vec<TextRange> = Vec::new();
+        for e in &body.exprs {
+            match e.kind {
+                ExprKind::ForEach { var, body: b, .. } => {
+                    loops.push(body.expr(b).span.range);
+                    let l = body.local(var);
+                    if let Some(def) = l.def
+                        && large(l.ty)
+                        && !l.name.starts_with('_')
+                    {
+                        report(def, l.ty, &l.name);
+                    }
+                }
+                ExprKind::While { body: b, .. } | ExprKind::ForRange { body: b, .. } => {
+                    loops.push(body.expr(b).span.range)
+                }
+                _ => {}
+            }
+        }
+        for e in &body.exprs {
+            let ExprKind::Block { stmts, .. } = &e.kind else { continue };
+            if !loops.iter().any(|r| r.contains_range(e.span.range)) {
+                continue;
+            }
+            for st in stmts {
+                if let dovy_hir::Stmt::Let { local, init: Some(i) } = st {
+                    let init = body.expr(*i);
+                    let l = body.local(*local);
+                    if matches!(init.kind, ExprKind::Local(_) | ExprKind::Field { .. })
+                        && large(init.ty)
+                        && let Some(def) = l.def
+                    {
+                        report(def, init.ty, &l.name);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The classes a value of `ty` references strongly, directly or not.
+fn classes_reached(a: &Analysis, ty: Ty, seen: &mut Vec<dovy_hir::AdtId>, found: &mut Vec<dovy_hir::AdtId>) {
+    let hir = &a.hir;
+    match ty {
+        Ty::Nullable(_) => {
+            if let Some(i) = hir.inner(ty) {
+                classes_reached(a, i, seen, found)
+            }
+        }
+        Ty::Adt(_) | Ty::App(_) => {
+            let Some((id, args)) = hir.adt_of(ty) else { return };
+            for &t in args {
+                classes_reached(a, t, seen, found);
+            }
+            if seen.contains(&id) {
+                return;
+            }
+            seen.push(id);
+            let def = hir.adt(id);
+            if def.kind == AdtKind::Class {
+                found.push(id);
+            }
+            for f in def.fields.iter().chain(def.variants.iter().flat_map(|v| v.fields.iter())) {
+                if !f.weak {
+                    classes_reached(a, f.ty, seen, found);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A field of a class through which an instance can come to reference
+/// itself (chapter 10.5): a `var` field, or a list, whose type leads back
+/// to the class. Such a cycle is freed only by the cycle collector; a
+/// back-pointer should be `weak`.
+fn possible_cycles(a: &Analysis, out: &mut Vec<Problem>) {
+    let hir = &a.hir;
+    for (i, def) in hir.adts.iter().enumerate() {
+        let id = dovy_hir::AdtId(i as u32);
+        if def.kind != AdtKind::Class || !def.generics.is_empty() {
+            continue;
+        }
+        for (k, field) in def.fields.iter().enumerate().skip(def.inherited) {
+            if field.weak {
+                continue;
+            }
+            let base = hir.inner(field.ty).unwrap_or(field.ty);
+            let list = hir.adt_of(base).is_some_and(|(d, _)| Some(d) == hir.list);
+            if !field.mutable && !list {
+                continue;
+            }
+            let (mut seen, mut found) = (Vec::new(), Vec::new());
+            classes_reached(a, field.ty, &mut seen, &mut found);
+            if !found.contains(&id) {
+                continue;
+            }
+            let Some((file, range)) = a.def_of(Target::Field(id, k)) else { continue };
+            if !a.files[file].user {
+                continue;
+            }
+            let back = matches!(
+                field.name.as_str(),
+                "parent" | "owner" | "prev" | "previous" | "back" | "up" | "container" | "outer"
+            );
+            let help = if back && !list {
+                "a back-pointer should not keep its owner alive: make it `weak var`"
+            } else {
+                "such a cycle is freed only by the cycle collector; make the link that points back `weak var`"
+            };
+            out.push(Problem {
+                file,
+                range,
+                message: format!(
+                    "`{}` can close a reference cycle: a `{}` can come to reference itself through it",
+                    field.name,
+                    short(&def.name)
+                ),
+                help: Some(help.into()),
+                severity: 3,
+                code: Some("possible-cycle"),
+                unnecessary: false,
+            });
+        }
+    }
+}
+
 /// The actions for `range` of `file`: fixes for the problems there, then
 /// the refactorings that apply.
 pub fn actions(a: &Analysis, problems: &[Problem], file: usize, range: TextRange) -> Vec<Action> {
@@ -227,6 +459,18 @@ pub fn actions(a: &Analysis, problems: &[Problem], file: usize, range: TextRange
                 let name = a.text(file, p.range);
                 add(format!("Rename to `_{name}`"), rename_all(a, file, p.range, &format!("_{name}")), false);
             }
+            Some("possible-cycle") => {
+                let field = node_at(a, file, p.range)
+                    .and_then(|n| n.ancestors().find(|x| matches!(x.kind(), FIELD | BODY_FIELD)));
+                let var = field.as_ref().and_then(|d| {
+                    d.descendants_with_tokens().filter_map(|e| e.into_token()).find(|t| t.kind() == VAR_KW)
+                });
+                let nullable = field.is_some_and(|d| d.text().to_string().contains('?'));
+                if let Some(var) = var.filter(|_| nullable) {
+                    let at = TextRange::empty(var.text_range().start());
+                    add("Make it `weak`".into(), vec![(file, at, "weak ".into())], false);
+                }
+            }
             Some("class-could-be-value") => {
                 if let Some(kw) =
                     node_at(a, file, p.range).and_then(|n| n.ancestors().find(|x| x.kind() == CLASS_DECL)).and_then(
@@ -243,6 +487,8 @@ pub fn actions(a: &Analysis, problems: &[Problem], file: usize, range: TextRange
     out.extend(extract_variable(a, file, range));
     out.extend(inline_variable(a, file, range));
     out.extend(extract_function(a, file, range));
+    out.extend(inline_function(a, file, range));
+    out.extend(change_signature(a, file, range));
     out
 }
 
@@ -652,6 +898,269 @@ fn extract_function(a: &Analysis, file: usize, range: TextRange) -> Option<Actio
         edits: vec![(file, range, call), (file, TextRange::empty(decl.text_range().end()), new_fun)],
         preferred: false,
     })
+}
+
+/// An expression that needs no parentheses wherever it goes.
+fn is_operand(n: &SyntaxNode) -> bool {
+    matches!(
+        n.kind(),
+        LITERAL | STRING_LIT | PATH_EXPR | CALL_EXPR | FIELD_EXPR | PAREN_EXPR | LIST_EXPR | INDEX_EXPR | SELF_EXPR
+    )
+}
+
+/// The call whose callee is the name at `occ`, and its arguments; `None`
+/// when the name is not called there, or the call passes a trailing
+/// lambda.
+fn call_of(a: &Analysis, file: usize, name: TextRange) -> Option<(SyntaxNode, Vec<SyntaxNode>)> {
+    let n = node_at(a, file, name)?;
+    let call = n.ancestors().find(|x| x.kind() == CALL_EXPR)?;
+    let callee = call.children().next()?;
+    // `f(...)` or `x.f(...)`: the callee ends with the name.
+    if callee.text_range().end() != name.end() || callee.kind() == ARG_LIST {
+        return None;
+    }
+    let list = call.children().find(|c| c.kind() == ARG_LIST)?;
+    if call.children().any(|c| c.kind() == LAMBDA) {
+        return None;
+    }
+    Some((list.clone(), list.children().filter(|c| c.kind() == ARG).collect()))
+}
+
+/// The name of a named argument, `name = value`.
+fn arg_name(arg: &SyntaxNode) -> Option<String> {
+    arg.children().find(|c| c.kind() == NAME).map(|n| n.text().to_string())
+}
+
+/// Whether the argument is `...spread` or `&inout`.
+fn arg_special(arg: &SyntaxNode) -> bool {
+    arg.children_with_tokens().any(|e| matches!(e.kind(), DOT3 | AMP))
+}
+
+/// The range that removes item `i` of a comma-separated list, with the
+/// comma after it, or before it for the last.
+fn without_item(items: &[SyntaxNode], i: usize) -> TextRange {
+    let item = &items[i];
+    let mut r = item.text_range();
+    if let Some(next) = items.get(i + 1) {
+        r = TextRange::new(r.start(), next.text_range().start());
+    } else if i > 0 {
+        r = TextRange::new(items[i - 1].text_range().end(), r.end());
+    }
+    r
+}
+
+/// The function a declaration names, with its parameters as written.
+fn fun_decl(a: &Analysis, f: dovy_hir::FuncId) -> Option<(usize, SyntaxNode, Vec<SyntaxNode>)> {
+    let (df, name) = a.def_of(Target::Func(f))?;
+    let decl = node_at(a, df, name)?.ancestors().find(|x| x.kind() == FUN_DECL)?;
+    let params = decl
+        .children()
+        .find(|c| c.kind() == PARAM_LIST)
+        .map(|l| l.children().filter(|c| c.kind() == PARAM).collect())
+        .unwrap_or_default();
+    Some((df, decl, params))
+}
+
+fn param_name(p: &SyntaxNode) -> Option<String> {
+    p.children().find(|c| c.kind() == NAME).map(|n| n.text().to_string())
+}
+
+/// The expression a function returns, when its body is only that.
+fn only_expression(decl: &SyntaxNode) -> Option<SyntaxNode> {
+    let body = decl.children().find(|c| c.kind() == FUN_BODY)?;
+    let first = body.children().next()?;
+    if first.kind() != BLOCK {
+        return Some(first);
+    }
+    let inner: Vec<SyntaxNode> = first.children().collect();
+    let [only] = inner.as_slice() else { return None };
+    let e = if only.kind() == EXPR_STMT { only.children().next()? } else { only.clone() };
+    if e.kind() == RETURN_EXPR {
+        return e.children().next();
+    }
+    if matches!(e.kind(), LOCAL_DECL | USE_STMT | ASSIGN_STMT | FOR_STMT | WHILE_STMT | ASSERT_STMT) {
+        return None;
+    }
+    Some(e)
+}
+
+/// A call replaced by the body of the function it calls, when the body
+/// is one expression: each parameter becomes its argument (chapter 18.5).
+fn inline_function(a: &Analysis, file: usize, range: TextRange) -> Option<Action> {
+    let occ = a.occ_at(file, range.start().into())?;
+    let Target::Func(f) = occ.target else { return None };
+    if occ.def {
+        return None;
+    }
+    let def = a.hir.func(f);
+    if def.kind != dovy_hir::FuncKind::Free || !def.generics.is_empty() {
+        return None;
+    }
+    let (df, decl, params) = fun_decl(a, f)?;
+    if !a.files[df].user || decl.children().any(|c| c.kind() == ANNOTATION) {
+        return None;
+    }
+    let expr = only_expression(&decl)?;
+    let body = def.body.as_ref()?;
+    if body.params.len() != params.len() {
+        return None;
+    }
+    let (_, args) = call_of(a, file, occ.range)?;
+    // The text each parameter takes: its argument, or its default.
+    let mut values: Vec<Option<(String, bool)>> = vec![None; params.len()];
+    let mut positional = 0;
+    for arg in &args {
+        if arg_special(arg) {
+            return None;
+        }
+        let value = arg.children().filter(|c| c.kind() != NAME).last()?;
+        let k = match arg_name(arg) {
+            Some(n) => params.iter().position(|p| param_name(p).as_deref() == Some(n.as_str()))?,
+            None => {
+                positional += 1;
+                positional - 1
+            }
+        };
+        *values.get_mut(k)? = Some((value.text().to_string(), is_operand(&value)));
+    }
+    for (k, p) in params.iter().enumerate() {
+        if values[k].is_none() {
+            let default = p
+                .children_with_tokens()
+                .skip_while(|e| e.kind() != EQ)
+                .find_map(|e| e.into_node())?;
+            values[k] = Some((default.text().to_string(), is_operand(&default)));
+        }
+    }
+    // Each use of a parameter inside the expression, from the end.
+    let er = expr.text_range();
+    let mut uses: Vec<(TextRange, usize)> = Vec::new();
+    for o in a.occs.iter().filter(|o| o.file == df && er.contains_range(o.range) && !o.def) {
+        if let Target::Local(g, l) = o.target
+            && g == f
+            && let Some(k) = body.params.iter().position(|p| *p == l)
+        {
+            uses.push((o.range, k));
+        }
+    }
+    for (k, value) in values.iter().enumerate() {
+        let (_, simple) = value.as_ref()?;
+        if !simple && uses.iter().filter(|u| u.1 == k).count() > 1 {
+            return None;
+        }
+    }
+    uses.sort_by_key(|u| std::cmp::Reverse(u.0.start()));
+    let mut text = expr.text().to_string();
+    let base: usize = er.start().into();
+    for (r, k) in uses {
+        let (v, simple) = values[k].as_ref()?;
+        let v = if *simple { v.clone() } else { format!("({v})") };
+        let (s, e) = (usize::from(r.start()) - base, usize::from(r.end()) - base);
+        text.replace_range(s..e, &v);
+    }
+    if !is_operand(&expr) {
+        text = format!("({text})");
+    }
+    let call = node_at(a, file, occ.range)?.ancestors().find(|x| x.kind() == CALL_EXPR)?;
+    Some(Action {
+        title: format!("Inline the call of `{}`", short(&def.name)),
+        kind: "refactor.inline",
+        problem: None,
+        edits: vec![(file, call.text_range(), text)],
+        preferred: false,
+    })
+}
+
+/// On a parameter of a function: move it left or right, or remove it when
+/// the body never reads it, with every call changed to match (chapter
+/// 18.5). Calls that name their arguments keep them.
+fn change_signature(a: &Analysis, file: usize, range: TextRange) -> Vec<Action> {
+    let mut out = Vec::new();
+    let root = a.files[file].parse.syntax();
+    if range.start() >= root.text_range().end() {
+        return out;
+    }
+    let token = root.token_at_offset(range.start()).right_biased();
+    let Some(param) = token.and_then(|t| t.parent_ancestors().find(|x| x.kind() == PARAM)) else {
+        return out;
+    };
+    let Some(decl) = param.ancestors().find(|x| x.kind() == FUN_DECL) else { return out };
+    let Some(name) = decl.children().find(|c| c.kind() == NAME) else { return out };
+    let Some(occ) = a.occ_at(file, name.text_range().start().into()) else { return out };
+    let Target::Func(f) = occ.target else { return out };
+    let Some((_, _, params)) = fun_decl(a, f) else { return out };
+    let Some(i) = params.iter().position(|p| p.text_range() == param.text_range()) else { return out };
+    let Some(pname) = param_name(&param) else { return out };
+    // Every call, with its arguments; a use that is not a call (the
+    // function passed as a value) cannot follow a new signature.
+    let mut calls: Vec<(usize, Vec<SyntaxNode>)> = Vec::new();
+    for o in a.references(Target::Func(f)).filter(|o| !o.def) {
+        if !a.files[o.file].user {
+            return out;
+        }
+        match call_of(a, o.file, o.range) {
+            Some((_, args)) if !args.iter().any(arg_special) => calls.push((o.file, args)),
+            _ => return out,
+        }
+    }
+    // A method may implement a trait or be overridden, whose signatures
+    // would have to follow: only functions and static functions change.
+    let def = a.hir.func(f);
+    if !matches!(def.kind, dovy_hir::FuncKind::Free | dovy_hir::FuncKind::Static { .. }) {
+        return out;
+    }
+    let positional = |args: &[SyntaxNode]| args.iter().take_while(|x| arg_name(x).is_none()).count();
+    for (j, title) in [(i.wrapping_sub(1), "left"), (i + 1, "right")] {
+        let Some(other) = params.get(j) else { continue };
+        let (lo, hi) = (i.min(j), i.max(j));
+        let mut edits: Vec<Edit> = vec![
+            (file, param.text_range(), other.text().to_string()),
+            (file, other.text_range(), param.text().to_string()),
+        ];
+        let mut ok = true;
+        for (cf, args) in &calls {
+            let n = positional(args);
+            if hi < n {
+                edits.push((*cf, args[lo].text_range(), args[hi].text().to_string()));
+                edits.push((*cf, args[hi].text_range(), args[lo].text().to_string()));
+            } else if lo < n {
+                // Only the first is passed by position: name it.
+                ok = false;
+            }
+        }
+        if ok {
+            out.push(Action {
+                title: format!("Move the parameter `{pname}` {title}"),
+                kind: "refactor.rewrite",
+                problem: None,
+                edits,
+                preferred: false,
+            });
+        }
+    }
+    let read = def.body.as_ref().and_then(|b| {
+        let k = i + usize::from(b.params.len() > params.len());
+        b.params.get(k).copied()
+    });
+    let unused = read.is_some_and(|l| a.references(Target::Local(f, l)).all(|o| o.def));
+    if unused {
+        let mut edits: Vec<Edit> = vec![(file, without_item(&params, i), String::new())];
+        for (cf, args) in &calls {
+            let n = positional(args);
+            let at = if i < n { Some(i) } else { args.iter().position(|x| arg_name(x).as_deref() == Some(pname.as_str())) };
+            if let Some(k) = at {
+                edits.push((*cf, without_item(args, k), String::new()));
+            }
+        }
+        out.push(Action {
+            title: format!("Remove the unused parameter `{pname}`"),
+            kind: "refactor.rewrite",
+            problem: None,
+            edits,
+            preferred: false,
+        });
+    }
+    out
 }
 
 /// `range` without the blanks at its ends.

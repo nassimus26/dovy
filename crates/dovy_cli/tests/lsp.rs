@@ -691,3 +691,86 @@ fn test_files_and_files_that_come_later() {
     c.notify("exit", Value::Null);
     assert!(c.child.wait().unwrap().success());
 }
+
+const DEEPER: &str = r#"@Data
+class User(pub name: String, pub age: Int)
+
+value Big(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int, i: Int)
+
+open class Animal {
+    pub fun speak(): String = "..."
+}
+
+class Node(pub name: String) {
+    pub var parent: Node? = null
+}
+
+fun area(width: Int, height: Int, unit: Int): Int = width * height
+
+fun main() {
+    let bigs = [Big(1, 2, 3, 4, 5, 6, 7, 8, 9)]
+    for big in bigs {
+        print(big.a)
+    }
+    print(area(2, 3 + 1, 0))
+    print(area(4, 5, 0))
+    print(User("Ada", 36).show())
+    print(Node("root").name)
+    print(Animal().speak())
+}
+"#;
+
+#[test]
+fn deeper_lints_signatures_and_generated_code() {
+    let (_dir, root) = project();
+    let main = root.join("src/main.dovy");
+    let doc = uri(&main);
+    let mut c = Client::start(&root);
+    initialize(&mut c, &root);
+    c.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": doc, "languageId": "dovy", "version": 1, "text": DEEPER } }),
+    );
+    let diags = c.diagnostics(&doc);
+    let codes: Vec<(&str, &str)> =
+        diags.iter().map(|d| (d["code"].as_str().unwrap_or(""), d["message"].as_str().unwrap())).collect();
+    let has = |code: &str| codes.iter().any(|c| c.0 == code);
+    assert!(has("large-copy-in-loop"), "{codes:?}");
+    assert!(has("open-class-could-be-trait"), "{codes:?}");
+    assert!(has("possible-cycle"), "{codes:?}");
+    assert_eq!(codes.iter().filter(|c| c.0.is_empty()).count(), 0, "{codes:?}");
+
+    let a = actions(&mut c, &doc, at(DEEPER, "parent", 0, 0), at(DEEPER, "parent", 0, 0));
+    assert_eq!(find(&a, "Make it `weak`")[0].1, "weak ");
+
+    // Inline a call: each parameter becomes its argument.
+    let a = actions(&mut c, &doc, at(DEEPER, "area(2", 0, 0), at(DEEPER, "area(2", 0, 0));
+    assert_eq!(find(&a, "Inline the call of `area`")[0].1, "(2 * (3 + 1))");
+
+    // Change the signature: move a parameter, remove an unused one.
+    let a = actions(&mut c, &doc, at(DEEPER, "width", 0, 0), at(DEEPER, "width", 0, 0));
+    let moved = find(&a, "Move the parameter `width` right");
+    let texts: Vec<&str> = moved.iter().map(|e| e.1.as_str()).collect();
+    assert_eq!(texts, ["height: Int", "width: Int", "3 + 1", "2", "5", "4"]);
+    assert!(!a.iter().any(|x| x.0.contains("`width` left")));
+    let a = actions(&mut c, &doc, at(DEEPER, "unit", 0, 0), at(DEEPER, "unit", 0, 0));
+    let removed = find(&a, "Remove the unused parameter `unit`");
+    assert_eq!(removed.len(), 3);
+    assert_eq!(removed[0].0, json!({ "start": at(DEEPER, ", unit", 0, 0), "end": at(DEEPER, "): Int = width", 0, 0) }));
+    assert_eq!(removed[1].0, json!({ "start": at(DEEPER, ", 0))", 0, 0), "end": at(DEEPER, ", 0))", 0, 3) }));
+
+    // What `@Data` produced, on hover and on request.
+    let hover = c.request("textDocument/hover", json!({ "textDocument": { "uri": doc }, "position": at(DEEPER, "Data", 0, 0) }));
+    let text = hover["contents"]["value"].as_str().unwrap();
+    assert!(text.starts_with("Generated for `User`"), "{text}");
+    assert!(text.contains("fun show(): String"), "{text}");
+    assert!(text.contains("fun hash(): Int"), "{text}");
+    let generated =
+        c.request("dovy/generatedCode", json!({ "textDocument": { "uri": doc }, "position": at(DEEPER, "User", 0, 0) }));
+    assert_eq!(generated["type"], "User");
+    assert!(generated["code"].as_str().unwrap().contains("fun __eq(other: User): Bool"), "{generated}");
+
+    c.request("shutdown", Value::Null);
+    c.notify("exit", Value::Null);
+    assert!(c.child.wait().unwrap().success());
+}

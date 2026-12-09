@@ -378,6 +378,7 @@ impl Server {
                 Ok(Value::Null)
             }
             "textDocument/hover" => self.hover(params),
+            "dovy/generatedCode" => self.generated_code(params),
             "textDocument/definition" => self.definition(params, false),
             "textDocument/typeDefinition" => self.definition(params, true),
             "textDocument/references" => self.references(params),
@@ -643,6 +644,17 @@ impl Server {
     fn hover(&mut self, params: &Value) -> Result<Value, (i64, String)> {
         let (pi, fi, offset) = self.locate(params)?;
         let a = self.analysis(pi);
+        // On an annotation of a type: what the compiler wrote for it.
+        if let Some((adt, Some(range), code)) = a.generated_at(fi, offset)
+            && !code.is_empty()
+        {
+            let value = format!(
+                "Generated for `{}`:\n\n```dovy\n{}\n```",
+                analysis::short(&a.hir.adt(adt).name),
+                code.iter().map(|c| c.trim_end()).collect::<Vec<_>>().join("\n\n")
+            );
+            return Ok(json!({ "contents": { "kind": "markdown", "value": value }, "range": self.range_json(a, fi, range) }));
+        }
         let (code, range, docs) = match a.occ_at(fi, offset) {
             Some(o) => {
                 let docs = a.def_of(o.target).and_then(|(f, r)| a.docs(f, r));
@@ -659,6 +671,20 @@ impl Server {
             value.push_str(&d);
         }
         Ok(json!({ "contents": { "kind": "markdown", "value": value }, "range": self.range_json(a, fi, range) }))
+    }
+
+    /// `dovy/generatedCode`: the members and types the compiler wrote for
+    /// the type declared around a position, as one Dovy text, or null.
+    fn generated_code(&mut self, params: &Value) -> Result<Value, (i64, String)> {
+        let (pi, fi, offset) = self.locate(params)?;
+        let a = self.analysis(pi);
+        Ok(match a.generated_at(fi, offset) {
+            Some((adt, _, code)) => json!({
+                "type": a.hir.adt(adt).name,
+                "code": code.iter().map(|c| c.trim_end()).collect::<Vec<_>>().join("\n\n"),
+            }),
+            None => Value::Null,
+        })
     }
 
     fn definition(&mut self, params: &Value, type_def: bool) -> Result<Value, (i64, String)> {
