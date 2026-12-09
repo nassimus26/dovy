@@ -98,7 +98,7 @@ section { padding: 80px 0; }
 .hero { padding: 72px 0 88px; background:
   radial-gradient(900px 420px at 85% -10%, color-mix(in srgb, var(--cyan) 22%, transparent), transparent 70%),
   radial-gradient(700px 400px at -10% 110%, color-mix(in srgb, var(--navy) 16%, transparent), transparent 70%); }
-.hero-grid { display: grid; grid-template-columns: 0.9fr 1.1fr; gap: 48px; align-items: center; }
+.hero-grid { display: grid; grid-template-columns: 1.01fr 0.99fr; gap: 48px; align-items: center; }
 @media (max-width: 960px) { .hero-grid { grid-template-columns: 1fr; } }
 .eyebrow { text-transform: uppercase; letter-spacing: .08em; font-size: .8rem; color: var(--ink-2); font-weight: 600; }
 h1 { font-size: clamp(2.3rem, 5vw, 3.6rem); letter-spacing: -.02em; }
@@ -230,6 +230,6 @@ table.data thead th { color: var(--ink-2); font-weight: 600; }
 .copy:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
 .copy svg { width: 14px; height: 14px; }
 .code-card.small pre { padding-right: 84px; }
-.hero-grid > .code-card { width: 90%; justify-self: center; top: -20px; }
+.hero-grid > .code-card { align-self: start; margin-top: 48px; }
 .hero-grid > .code-card pre { font-size: 11.7px; padding: 16px 18px; }
-@media (max-width: 960px) { .hero-grid > .code-card { width: 100%; top: 0; } }
+@media (max-width: 960px) { .hero-grid > .code-card { margin-top: 0; } }
