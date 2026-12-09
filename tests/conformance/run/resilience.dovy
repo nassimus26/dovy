@@ -101,7 +101,7 @@ fun main() {
 
     // A bulkhead: two run, one waits, the rest are refused.
     let bulkhead = Bulkhead(maxConcurrent = 2, maxWaiting = 1)
-    let gate = Channel<Int>(capacity = 2)
+    let gate = Channel<Int>()
     var tasks: List<Task<String>> = []
     for i in 0..<2 {
         tasks.add(async {
