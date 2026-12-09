@@ -1,0 +1,275 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Controllers (chapter 24.5): a class marked `@Controller` gets a
+//! generated `router()` method, and a generated `__route_<name>` method
+//! for each route, which reads the method's parameters from the request,
+//! calls it, and turns its result into a response, through the `web`
+//! package.
+
+use dovy_syntax::TextRange;
+
+use crate::collect::{Cx, Member, Source};
+use crate::{AdtId, Annotated, FuncId, Ty};
+
+const VERBS: [(&str, &str); 5] =
+    [("Get", "GET"), ("Post", "POST"), ("Put", "PUT"), ("Patch", "PATCH"), ("Delete", "DELETE")];
+
+/// The text of a string argument of an annotation, read from its source.
+fn string_arg(cx: &Cx, owner: Annotated, name: &str) -> Option<String> {
+    let u = cx.hir.builtin_on(owner, name)?;
+    let f = *u.args.first()?;
+    match &cx.sources[f.0 as usize] {
+        Source::Default { expr, .. } => {
+            let t = expr.text().to_string();
+            Some(t.trim_matches('"').to_string())
+        }
+        _ => None,
+    }
+}
+
+fn default_text(cx: &Cx, f: Option<FuncId>) -> Option<String> {
+    match &cx.sources[f?.0 as usize] {
+        Source::Default { expr, .. } => Some(expr.text().to_string()),
+        _ => None,
+    }
+}
+
+pub(crate) fn controllers(cx: &mut Cx) {
+    for a in 0..cx.hir.adts.len() {
+        let id = AdtId(a as u32);
+        if !cx.hir.has_builtin(Annotated::Adt(id), "Controller") {
+            continue;
+        }
+        let ctor = cx.hir.adts[a].ctor;
+        let span = cx.hir.funcs[ctor.0 as usize].span;
+        let (file, at) = (span.file, span.range);
+        if let Err(message) = controller(cx, id, file, at) {
+            let name = cx.hir.adts[a].name.clone();
+            cx.error(file, at, format!("the controller `{name}`: {message}"), None);
+        }
+    }
+}
+
+fn alias(cx: &Cx, file: usize, package: &str) -> Option<String> {
+    let pkg = cx.pkgs.names.iter().position(|n| n == package || n.strip_prefix("std.") == Some(package))?;
+    let bind = cx.pkgs.imports[file]
+        .iter()
+        .find(|i| i.kind == crate::packages::ImportKind::Package && i.pkg == pkg)
+        .map(|i| i.bind.clone())?;
+    cx.pkgs.alias(file, &bind);
+    Some(bind)
+}
+
+fn controller(cx: &mut Cx, id: AdtId, file: usize, at: TextRange) -> Result<(), String> {
+    let web = alias(cx, file, "web").ok_or("import `web`, whose functions its generated code calls")?;
+    if !cx.hir.adts[id.0 as usize].shared {
+        return Err("a controller is a `shared class`, since every request's fiber uses it".into());
+    }
+    let prefix = string_arg(cx, Annotated::Adt(id), "Controller").unwrap_or_default();
+    let mut methods: Vec<(String, FuncId)> = cx.members[id.0 as usize]
+        .iter()
+        .filter_map(|(n, m)| match m {
+            Member::Method(f) => Some((n.clone(), *f)),
+            _ => None,
+        })
+        .collect();
+    methods.sort_by_key(|(_, f)| f.0);
+    let mut routes: Vec<(String, String, String)> = Vec::new();
+    for (name, f) in methods {
+        let Some((verb, method)) =
+            VERBS.iter().find(|(v, _)| cx.hir.has_builtin(Annotated::Func(f), v)).map(|(v, m)| (*v, *m))
+        else {
+            continue;
+        };
+        let path = string_arg(cx, Annotated::Func(f), verb).unwrap_or_default();
+        let mut pattern = format!("{}{}", prefix.trim_end_matches('/'), path);
+        if pattern.is_empty() {
+            pattern = "/".into();
+        }
+        if let Some((m, p, n)) = routes.iter().find(|(m, p, _)| *m == method && *p == pattern) {
+            return Err(format!("`{name}` and `{n}` both answer `{m} {p}`"));
+        }
+        let text = route(cx, &web, &name, f, &pattern)?;
+        crate::derive::add_member(cx, id, file, at, &format!("__route_{name}"), &text, false);
+        routes.push((method.to_string(), pattern, name));
+    }
+    let mut body = format!("pub fun router(): {web}.Router {{\n    return {web}.Router()");
+    for (method, pattern, name) in &routes {
+        body.push_str(&format!(
+            "\n        .route(\"{method}\", \"{pattern}\") {{ request -> __route_{name}(request) }}"
+        ));
+    }
+    body.push_str("\n}\n");
+    crate::derive::add_member(cx, id, file, at, "router", &body, false);
+    Ok(())
+}
+
+fn route(cx: &mut Cx, web: &str, name: &str, f: FuncId, pattern: &str) -> Result<String, String> {
+    let def = cx.hir.funcs[f.0 as usize].clone();
+    let mut lines = Vec::new();
+    let mut args = Vec::new();
+    for (i, p) in def.params.iter().enumerate() {
+        let owner = Annotated::Param(f, i);
+        let ty = cx.hir.show(p.ty);
+        let local = format!("a_{}", p.name);
+        let read = |source: String| -> String {
+            format!(
+                "    let {local}: {ty} = match {web}.param<{ty}>({source}, \"{}\") {{\n        Ok(v) -> v\n        Err(r) -> return r\n    }}",
+                p.name
+            )
+        };
+        if cx.hir.has_builtin(owner, "Body") {
+            lines.push(format!(
+                "    let {local}: {ty} = match {web}.body<{ty}>(request) {{\n        Ok(v) -> v\n        Err(r) -> return r\n    }}"
+            ));
+        } else if cx.hir.has_builtin(owner, "Query") || cx.hir.has_builtin(owner, "RequestHeader") {
+            let (ann, getter) =
+                if cx.hir.has_builtin(owner, "Query") { ("Query", "queryParam") } else { ("RequestHeader", "header") };
+            let key = string_arg(cx, owner, ann).filter(|s| !s.is_empty()).unwrap_or(p.name.clone());
+            match default_text(cx, p.default) {
+                Some(d) => {
+                    lines.push(format!("    let t_{} = request.{getter}(\"{key}\")", p.name));
+                    lines.push(format!(
+                        "    let {local}: {ty} = if t_{0} == null {{ {d} }} else {{ match {web}.param<{ty}>(t_{0}, \"{key}\") {{\n        Ok(v) -> v\n        Err(r) -> return r\n    }} }}",
+                        p.name
+                    ));
+                }
+                None => lines.push(read(format!("request.{getter}(\"{key}\")"))),
+            }
+        } else if pattern.contains(&format!("{{{}}}", p.name)) {
+            lines.push(read(format!("request.param(\"{}\")", p.name)));
+        } else {
+            return Err(format!(
+                "the parameter `{}` of `{name}` is not in the path `{pattern}`; mark it `@Query`, `@RequestHeader` or `@Body`",
+                p.name
+            ));
+        }
+        args.push(local);
+    }
+    let call = format!("{name}({})", args.join(", "));
+    let tail = match cx.hir.result_of(def.ret) {
+        Some((ok, _)) => {
+            let ok_arm = if ok == Ty::Unit {
+                format!("Ok(_) -> {web}.Response.empty()")
+            } else {
+                format!("Ok(v) -> {web}.respond(v)")
+            };
+            format!("    return match {call} {{\n        {ok_arm}\n        Err(e) -> {web}.failure(e)\n    }}")
+        }
+        None if def.ret == Ty::Unit => format!("    {call}\n    return {web}.Response.empty()"),
+        None => format!("    return {web}.respond({call})"),
+    };
+    lines.push(tail);
+    Ok(format!("pub fun __route_{name}(request: {web}.Request): {web}.Response {{\n{}\n}}\n", lines.join("\n")))
+}
+
+// ------------------------------------------------------------- clients
+
+fn annotation_named(node: &dovy_syntax::SyntaxNode, name: &str) -> Option<dovy_syntax::SyntaxNode> {
+    use dovy_syntax::SyntaxKind::*;
+    node.children()
+        .filter(|n| n.kind() == ANNOTATION)
+        .find(|a| a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == name))
+}
+
+/// The string argument of an annotation node, if it has one.
+fn annotation_string(a: &dovy_syntax::SyntaxNode) -> Option<String> {
+    use dovy_syntax::SyntaxKind::*;
+    let list = a.children().find(|n| n.kind() == ARG_LIST)?;
+    let lit = list.descendants().find(|n| n.kind() == STRING_LIT)?;
+    Some(lit.text().to_string().trim_matches('"').to_string())
+}
+
+/// `T` of a result type written `Result<T>` or `Result<T, E>`.
+fn result_ok(text: &str) -> Option<String> {
+    let inner = text.trim().strip_prefix("Result<")?.strip_suffix('>')?;
+    let mut depth = 0;
+    for (i, c) in inner.char_indices() {
+        match c {
+            '<' | '(' => depth += 1,
+            '>' | ')' => depth -= 1,
+            ',' if depth == 0 => return Some(inner[..i].trim().to_string()),
+            _ => {}
+        }
+    }
+    Some(inner.trim().to_string())
+}
+
+/// The class implementing each `@HttpClient` trait of `parse`, as text.
+fn client_classes(parse: &dovy_syntax::Parse) -> String {
+    use dovy_syntax::SyntaxKind::*;
+    let mut out = String::new();
+    for decl in parse.tree().decls().filter(|d| d.kind() == TRAIT_DECL) {
+        if annotation_named(&decl, "HttpClient").is_none() {
+            continue;
+        }
+        let Some(name) = decl.children().find(|n| n.kind() == NAME).map(|n| n.text().to_string()) else { continue };
+        let mut methods = Vec::new();
+        let body = decl.children().find(|n| n.kind() == BODY);
+        for fun in body.iter().flat_map(|b| b.children()).filter(|n| n.kind() == FUN_DECL) {
+            let Some((ann, method)) = VERBS.iter().find_map(|(v, m)| annotation_named(&fun, v).map(|a| (a, *m))) else {
+                continue;
+            };
+            let path = annotation_string(&ann).unwrap_or_default();
+            let Some(fname) = fun.children().find(|n| n.kind() == NAME).map(|n| n.text().to_string()) else { continue };
+            let ret = fun.children().find(|n| n.kind() == RET_TYPE).map(|r| r.text().to_string()).unwrap_or_default();
+            let ret = ret.trim().trim_start_matches(':').trim().to_string();
+            let Some(ok) = result_ok(&ret) else { continue };
+            let mut params = Vec::new();
+            let mut query = Vec::new();
+            let mut body_arg = "Bytes.empty()".to_string();
+            let mut url = format!("\"${{base}}{path}\"");
+            let list = fun.children().filter(|n| n.kind() == PARAM_LIST).flat_map(|l| l.children());
+            for p in list.filter(|n| n.kind() == PARAM) {
+                let Some(pname) = p.children().find(|n| n.kind() == NAME) else { continue };
+                let start = usize::from(pname.text_range().start() - p.text_range().start());
+                let ptext = p.text().to_string()[start..].to_string();
+                let pname = pname.text().to_string();
+                let nullable = ptext.split('=').next().unwrap_or("").trim_end().ends_with('?');
+                params.push(ptext);
+                if let Some(q) = annotation_named(&p, "Query") {
+                    let key = annotation_string(&q).filter(|k| !k.is_empty()).unwrap_or(pname.clone());
+                    let add = format!("query.add(\"{key}=\" + web.segment(\"${{{pname}}}\"))");
+                    query.push(if nullable { format!("if {pname} != null {{ {add} }}") } else { add });
+                } else if annotation_named(&p, "Body").is_some() {
+                    body_arg = format!("web.jsonBody({pname})");
+                } else {
+                    url = url.replace(&format!("{{{pname}}}"), &format!("${{web.segment(\"${{{pname}}}\")}}"));
+                }
+            }
+            let queries: String = query.iter().map(|q| format!("        {q}\n")).collect();
+            methods.push(format!(
+                "    pub fun {fname}({}): {ret} {{\n        var query: List<String> = []\n{queries}        return Ok(web.call<{ok}>(\"{method}\", {url}, query, {body_arg}, headers)?)\n    }}\n",
+                params.join(", ")
+            ));
+        }
+        out.push_str(&format!(
+            "\n// Generated for `@HttpClient` on `{name}` (chapter 24.5).\npub class {name}Client(pub base: String, pub headers: web.Headers = web.Headers()) : {name} {{\n{}}}\n",
+            methods.join("\n")
+        ));
+    }
+    out
+}
+
+/// The files with the classes generated for `@HttpClient` traits added at
+/// their end, or None when no file has one.
+pub(crate) fn with_clients(files: &[dovy_syntax::Parse]) -> Option<Vec<dovy_syntax::Parse>> {
+    if !files.iter().any(|p| p.syntax().text().to_string().contains("@HttpClient")) {
+        return None;
+    }
+    Some(
+        files
+            .iter()
+            .map(|p| {
+                let extra = client_classes(p);
+                if extra.is_empty() {
+                    return p.clone();
+                }
+                let text = format!("{}{extra}", p.syntax().text());
+                let full = dovy_syntax::parse(&text);
+                if full.errors().is_empty() { full } else { dovy_syntax::parse_snippet(&text) }
+            })
+            .collect(),
+    )
+}

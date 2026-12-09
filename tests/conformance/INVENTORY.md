@@ -244,7 +244,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 24.2 Serialization | run/csv.dovy, run/json.dovy, run/toml.dovy, run/xml.dovy, run/yaml.dovy |
 | 24.3 Configuration | run/config.dovy |
 | 24.4 Dependency injection | run/inject.dovy, errors/inject.dovy |
-| 24.5 HTTP endpoints and clients | none |
+| 24.5 HTTP endpoints and clients | run/controllers.dovy, run/http_clients.dovy, errors/controllers.dovy |
 | 24.6 Databases | none |
 | 24.7 Caching, scheduling and resilience | run/cache.dovy, run/resilience.dovy, run/schedule.dovy |
 | 24.8 Observability | run/observability.dovy |
@@ -304,4 +304,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 29.13 Performance requirements | none |
 | 29.14 What is deliberately not done | none |
 
-69 of 297 sections named; 63 programs name no section.
+70 of 297 sections named; 63 programs name no section.

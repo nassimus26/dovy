@@ -235,6 +235,8 @@ fun main(): Result<Unit> = Server(port = 8080).serve(wire<TodoApi>()?)
 - **OpenAPI is generated** from the same declarations at compile time, with documentation comments as descriptions. `Server(openapi = true)` serves it at `/openapi.json`, and `dovy doc --openapi` writes it to a file.
 - Each request runs on its own fiber, as in [chapter 17](17-standard-library.md#175-a-web-service). The `Router` API there remains for code that builds routes dynamically. Both produce the same route table.
 
+Status: controllers are implemented with the `web` package, which a file declaring one imports. A `shared class` marked `@Controller("/path")` gets a generated `router()` method that returns an `http.Router`, so `Server(...).serve(api.router())` serves it. Routes come from `@Get`, `@Post`, `@Put`, `@Patch` and `@Delete`. Path parameters bind by name, `@Query` and `@Body` bind as written, and a header binds with `@RequestHeader("name")`, since `Header` is already the name of `http`'s type. Results become responses as listed above, an `Err` of `web.HttpStatus` uses its status, and two routes answering the same requests are a compile error. Not yet: `@Cookie`, the constraints of 24.1 on parameters (a body is validated), OpenAPI, middleware, and serving a controller straight from `wire`.
+
 ### Middleware
 
 Middleware is a wrapping annotation on a controller or a route, or a value passed to `Server(middleware = [...])`:
@@ -265,6 +267,8 @@ trait GitHub {
 let github = HttpClient.create<GitHub>(baseUrl = "https://api.github.com", auth = Bearer(token))
 let ada = github.user("ada")?
 ```
+
+Status: a trait marked `@HttpClient` gets a generated class `<Trait>Client(base, headers)` that implements it, so `let github: any GitHub = GitHubClient("https://api.github.com", headers)` stands for `HttpClient.create`. Each method must return a `Result`. A status of 400 or more is an `Err` with the status and body, and a 404 is `null` for a nullable result. Not yet: `HttpClient.create<T>`, `auth`, retries and timeouts.
 
 The implementation is generated at compile time. Clients honour `@Timeout`, `@Retry` and `@CircuitBreaker` (24.7), and propagate trace context.
 

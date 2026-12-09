@@ -178,7 +178,7 @@ pub(crate) fn enum_members(cx: &mut Cx, adts: &[(AdtId, usize, TextRange)]) {
     }
 }
 
-fn add_member(
+pub(crate) fn add_member(
     cx: &mut Cx,
     id: AdtId,
     file: usize,

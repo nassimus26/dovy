@@ -2201,6 +2201,34 @@ pub annotation Provides on Function
 // The component given for a trait several implement.
 pub annotation Primary on Type
 
+// Controllers (24.5): a `shared class` whose routes the `web` package
+// serves, under the path given.
+pub annotation Controller(path: String = "") on Type
+
+// A route of a controller, at the path given after the controller's.
+pub annotation Get(path: String = "") on Function
+
+pub annotation Post(path: String = "") on Function
+
+pub annotation Put(path: String = "") on Function
+
+pub annotation Patch(path: String = "") on Function
+
+pub annotation Delete(path: String = "") on Function
+
+// A parameter read from the query string, under its name or the one given.
+pub annotation Query(name: String = "") on Parameter
+
+// A parameter read from a request header.
+pub annotation RequestHeader(name: String) on Parameter
+
+// A parameter decoded from the request's JSON body.
+pub annotation Body on Parameter
+
+// A trait whose routes a generated class `<Trait>Client` calls over HTTP
+// (24.5).
+pub annotation HttpClient on Type
+
 // Guide inlining; mark as rarely called.
 pub annotation Inline on Function
 pub annotation NoInline on Function
@@ -3262,10 +3290,7 @@ pub class StringBuilder(capacity: Int = 0) {
         if bytes.count == 0 and capacity > 0 {
             bytes.reserve(capacity)
         }
-        // Nothing to add: an empty list has no storage to write into yet.
-        if text.byteCount > 0 {
-            bytes.__appendString(text)
-        }
+        bytes.__appendString(text)
         return self
     }
 
