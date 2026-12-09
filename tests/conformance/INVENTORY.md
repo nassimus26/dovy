@@ -163,7 +163,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 16.6 Libraries and frameworks | none |
 | 16.7 The report | none |
 | 16.8 Source maps | none |
-| 16.9 Expected gains, to be proven in Phase 5 | none |
+| 16.9 Expected gains, to be proven in Phase 6 | none |
 | 16.10 Order | none |
 | 16.11 The migration service | none |
 | 16.12 The porting kit | none |
@@ -245,7 +245,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 24.3 Configuration | run/config.dovy |
 | 24.4 Dependency injection | run/inject.dovy, errors/inject.dovy |
 | 24.5 HTTP endpoints and clients | run/controllers.dovy, run/http_clients.dovy, errors/controllers.dovy |
-| 24.6 Databases | none |
+| 24.6 Databases | run/repositories.dovy, run/sql.dovy, errors/repositories.dovy |
 | 24.7 Caching, scheduling and resilience | run/cache.dovy, run/resilience.dovy, run/schedule.dovy |
 | 24.8 Observability | run/observability.dovy |
 | 24.9 Events | run/events.dovy |
@@ -304,4 +304,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 29.13 Performance requirements | none |
 | 29.14 What is deliberately not done | none |
 
-70 of 297 sections named; 63 programs name no section.
+71 of 297 sections named; 63 programs name no section.

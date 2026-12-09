@@ -1,0 +1,39 @@
+[0001_create.sql, 0002_add_due.sql]
+[]
+id,title,done,due (3)
+1 | 'later' | false | null
+2 | 'milk' | false | null
+3 | 'it's' | true | null
+id,title (2)
+3 | 'it's'
+1 | 'later'
+count (1)
+2
+t,d (2)
+'milk!' | 4
+'it's!' | 6
+2
+id,title,done,due (3)
+1 | 'later' | false | null
+2 | 'milk' | true | null
+3 | 'it's' | false | null
+id,done (3)
+3 | false
+2 | true
+1 | false
+id,done (3)
+1 | false
+3 | false
+2 | true
+id,done (3)
+3 | false
+1 | false
+2 | true
+1
+error: Schema: `todos` has no column `nothing`
+error: Syntax: expected a value at the end
+Err(Constraint: `todos` has a row with the key 2 already)
+Err(Constraint: `todos.title` is `not null`)
+Err(abort)
+n (1)
+2

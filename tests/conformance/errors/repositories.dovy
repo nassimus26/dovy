@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a repository refuses at compile time (chapter 24.6): a field the
+// row type lacks, with the nearest suggested, parameters missing or of the
+// wrong type, a result the verb cannot give, a projection with a field the
+// row type lacks, a name that is not a query, a query whose parameters do
+// not match, a row type without @Table, and one that does not exist.
+
+import sql
+import sql.{Crud}
+
+@Table("products")
+value Product(@Id id: Int, code: String, name: String, price: f64, active: Bool, createdAt: Int)
+
+value Summary(id: Int, label: String)
+
+value NoTable(@Id id: Int)
+
+@Repository
+trait ProductRepo : Crud<Product, Int> {
+    fun findByCdoe(code: String): Result<Product?>
+    fun findByCreatedAtAfterAndPriceBetween(t: Int, lo: f64): Result<List<Product>>
+    fun findByName(name: Int): Result<List<Product>>
+    fun countByActiveTrue(): Result<List<Product>>
+    fun findByNameIn(names: String): Result<List<Product>>
+    fun findByCodeTrue(): Result<List<Product>>
+    fun findByCode(code: String): Result<List<Summary>>
+    fun archive(id: Int): Result<Unit>
+    fun findAllByCode(code: String): Product
+
+    @Query("select * from products where code = ? and active = ?")
+    fun byCode(code: String): Result<List<Product>>
+
+    @Query("select * from products where code = :code")
+    fun byCode2(kode: String): Result<List<Product>>
+}
+
+@Repository
+trait Bad : sql.Repository<NoTable, Int> {
+}
+
+@Repository
+trait Worse : Crud<Missing, Int> {
+}
+
+fun main() {
+}

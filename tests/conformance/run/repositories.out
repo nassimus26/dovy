@@ -1,0 +1,28 @@
+Todo(id=1, title=Buy milk, done=false, priority=Low, due=null)
+4
+Todo(id=2, title=Write 100% of the spec, done=false, priority=High, due=null)
+null
+Err(no row)
+[Buy milk, Write 100% of the spec, walk, Call mum]
+Err(no row of `todos` has the key 30)
+Todo(id=5, title=saved new, done=false, priority=Low, due=null)
+[4, 1]
+null
+3
+Err(no row)
+[saved new, Write 100% of the spec, Walk the dog]
+[TodoTitle(id=2, title=Write 100% of the spec)]
+[1, 3, 4]
+[5, 4]
+Buy milk
+[2, 4]
+[1, 3]
+2
+true
+false
+2
+true
+false
+true
+2
+0

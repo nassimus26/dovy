@@ -1,0 +1,1226 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The driver of a database held in memory (chapter 24.6), for tests and
+// small programs: tables of rows, and the SQL that repositories and
+// migrations write. It reads `create table` (with `primary key`,
+// `not null`, `default` and `if not exists`), `drop table`,
+// `alter table ... add column`, `insert`, `select` with `where`,
+// `order by`, `limit` and `offset`, `count(*)`, `update`, `delete`,
+// `begin`, `commit` and `rollback`. Expressions have comparisons, `and`,
+// `or`, `not`, `is [not] null`, `between`, `[not] in`, `[not] like` with
+// `escape`, `lower`, `upper`, arithmetic and `||`, and parameters written
+// `?`; a list parameter in `in (?)` stands for its items. Names are
+// compared without case. A `primary key` column of type `integer` given
+// no value takes the next key.
+
+// ------------------------------------------------------------- tokens
+
+// 0 a word, 1 a whole number, 2 a number, 3 a string, 4 a symbol, 5 `?`.
+value Token(internal kind: Int, internal text: String)
+
+fun isLetter(c: Char): Bool = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or Int(c) >= 0x80
+
+fun isDigit(c: Char): Bool = c >= '0' and c <= '9'
+
+fun isWordStart(c: Char): Bool = isLetter(c) or c == '_'
+
+fun isWordPart(c: Char): Bool = isLetter(c) or isDigit(c) or c == '_'
+
+fun tokenize(text: String): Result<List<Token>, DbError> {
+    let cs = charList(text)
+    var out: List<Token> = []
+    var i = 0
+    while i < cs.count {
+        let c = cs[i]
+        if c == ' ' or c == '\n' or c == '\t' or c == '\r' {
+            i += 1
+        } else if c == '-' and i + 1 < cs.count and cs[i + 1] == '-' {
+            while i < cs.count and cs[i] != '\n' {
+                i += 1
+            }
+        } else if isWordStart(c) {
+            let b = StringBuilder()
+            while i < cs.count and isWordPart(cs[i]) {
+                b.append("${cs[i]}")
+                i += 1
+            }
+            out.add(Token(0, b.build().lower()))
+        } else if c == '"' {
+            let b = StringBuilder()
+            i += 1
+            while i < cs.count and cs[i] != '"' {
+                b.append("${cs[i]}")
+                i += 1
+            }
+            i += 1
+            out.add(Token(0, b.build().lower()))
+        } else if isDigit(c) {
+            let b = StringBuilder()
+            var real = false
+            while i < cs.count and (isDigit(cs[i]) or cs[i] == '.') {
+                if cs[i] == '.' {
+                    real = true
+                }
+                b.append("${cs[i]}")
+                i += 1
+            }
+            out.add(Token(if real { 2 } else { 1 }, b.build()))
+        } else if c == '\'' {
+            let b = StringBuilder()
+            i += 1
+            var closed = false
+            while i < cs.count {
+                if cs[i] == '\'' {
+                    if i + 1 < cs.count and cs[i + 1] == '\'' {
+                        b.append("'")
+                        i += 2
+                    } else {
+                        closed = true
+                        i += 1
+                        break
+                    }
+                } else {
+                    b.append("${cs[i]}")
+                    i += 1
+                }
+            }
+            if not closed {
+                return Err(syntax("a string is not closed"))
+            }
+            out.add(Token(3, b.build()))
+        } else if c == '?' {
+            out.add(Token(5, "?"))
+            i += 1
+        } else {
+            let two = if i + 1 < cs.count { "$c${cs[i + 1]}" } else { "" }
+            if two == "<=" or two == ">=" or two == "<>" or two == "!=" or two == "||" {
+                out.add(Token(4, if two == "!=" { "<>" } else { two }))
+                i += 2
+            } else if "(),=<>+-*/.;".contains("$c") {
+                out.add(Token(4, "$c"))
+                i += 1
+            } else {
+                return Err(syntax("unexpected `$c`"))
+            }
+        }
+    }
+    return Ok(out)
+}
+
+fun charList(text: String): List<Char> {
+    var out: List<Char> = []
+    for c in text.chars() {
+        out.add(c)
+    }
+    return out
+}
+
+fun syntax(detail: String): DbError = DbError(DbErrorKind.Syntax, detail)
+
+// ------------------------------------------------------------- syntax
+
+enum Expr {
+    Lit(value: SqlValue)
+    Param(index: Int)
+    Col(name: String)
+    // An operator or function over its operands: `=`, `and`, `not`,
+    // `isnull`, `between`, `in`, `like`, `lower`, `neg`, `count`, ...
+    Op(op: String, args: List<Expr>)
+}
+
+value ColumnDef(internal name: String, internal type: String, internal primary: Bool, internal notNull: Bool, internal default: Expr?)
+
+value SelectItem(internal expr: Expr, internal name: String)
+
+value OrderItem(internal expr: Expr, internal desc: Bool)
+
+value SelectStmt(internal table: String, internal star: Bool, internal items: List<SelectItem>, internal filter: Expr?, internal order: List<OrderItem>, internal limit: Expr?, internal offset: Expr?)
+
+value Assign(internal column: String, internal expr: Expr)
+
+enum Stmt {
+    Create(table: String, columns: List<ColumnDef>, ifNotExists: Bool)
+    Drop(table: String, ifExists: Bool)
+    AddColumn(table: String, column: ColumnDef)
+    Insert(table: String, columns: List<String>, rows: List<List<Expr>>)
+    Select(query: SelectStmt)
+    Update(table: String, sets: List<Assign>, filter: Expr?)
+    Delete(table: String, filter: Expr?)
+    Begin
+    Commit
+    Rollback
+}
+
+class SqlParser(tokens: List<Token>) {
+    var i = 0
+    var params = 0
+
+    fun peek(): Token = if i < tokens.count { tokens[i] } else { Token(4, "") }
+
+    fun isWord(w: String): Bool = i < tokens.count and tokens[i].kind == 0 and tokens[i].text == w
+
+    fun isSym(s: String): Bool = i < tokens.count and tokens[i].kind == 4 and tokens[i].text == s
+
+    fun accept(w: String): Bool {
+        if isWord(w) or isSym(w) {
+            i += 1
+            return true
+        }
+        return false
+    }
+
+    fun expect(w: String): Result<Unit, DbError> {
+        if accept(w) {
+            return Ok(())
+        }
+        return Err(here("expected `$w`"))
+    }
+
+    fun here(detail: String): DbError {
+        let t = peek()
+        return syntax(if t.text == "" { "$detail at the end" } else { "$detail near `${t.text}`" })
+    }
+
+    fun name(): Result<String, DbError> {
+        let t = peek()
+        if t.kind != 0 {
+            return Err(here("expected a name"))
+        }
+        i += 1
+        return Ok(t.text)
+    }
+
+    internal fun statement(): Result<Stmt, DbError> {
+        let s = if accept("create") {
+            create()?
+        } else if accept("drop") {
+            expect("table")?
+            var ifExists = false
+            if accept("if") {
+                expect("exists")?
+                ifExists = true
+            }
+            Stmt.Drop(name()?, ifExists)
+        } else if accept("alter") {
+            expect("table")?
+            let t = name()?
+            expect("add")?
+            let _ = accept("column")
+            Stmt.AddColumn(t, column()?)
+        } else if accept("insert") {
+            insert()?
+        } else if accept("select") {
+            select()?
+        } else if accept("update") {
+            update()?
+        } else if accept("delete") {
+            expect("from")?
+            let t = name()?
+            let f = if accept("where") { expr()? } else { null }
+            Stmt.Delete(t, f)
+        } else if accept("begin") {
+            let _ = accept("transaction")
+            Stmt.Begin
+        } else if accept("commit") {
+            Stmt.Commit
+        } else if accept("rollback") {
+            Stmt.Rollback
+        } else {
+            return Err(here("expected a statement"))
+        }
+        let _ = accept(";")
+        if i < tokens.count {
+            return Err(here("unexpected text"))
+        }
+        return Ok(s)
+    }
+
+    fun create(): Result<Stmt, DbError> {
+        expect("table")?
+        var ifNot = false
+        if accept("if") {
+            expect("not")?
+            expect("exists")?
+            ifNot = true
+        }
+        let t = name()?
+        expect("(")?
+        var cols: List<ColumnDef> = []
+        var keys: List<String> = []
+        while true {
+            if accept("primary") {
+                expect("key")?
+                expect("(")?
+                keys.add(name()?)
+                expect(")")?
+            } else {
+                cols.add(column()?)
+            }
+            if not accept(",") {
+                break
+            }
+        }
+        expect(")")?
+        let all = cols.map { c -> if keys.contains(c.name) { ColumnDef(c.name, c.type, true, true, c.default) } else { c } }
+        return Ok(Stmt.Create(t, all, ifNot))
+    }
+
+    fun column(): Result<ColumnDef, DbError> {
+        let n = name()?
+        var type = ""
+        if peek().kind == 0 and not isWord("primary") and not isWord("not") and not isWord("default") {
+            type = name()?
+            if accept("(") {
+                while not isSym(")") and i < tokens.count {
+                    i += 1
+                }
+                expect(")")?
+            }
+        }
+        var primary = false
+        var notNull = false
+        var def: Expr? = null
+        while true {
+            if accept("primary") {
+                expect("key")?
+                primary = true
+                notNull = true
+            } else if accept("not") {
+                expect("null")?
+                notNull = true
+            } else if accept("null") {
+            } else if accept("default") {
+                def = primaryExpr()?
+            } else if accept("autoincrement") or accept("unique") {
+            } else if accept("references") {
+                let _ = name()?
+                if accept("(") {
+                    let _ = name()?
+                    expect(")")?
+                }
+            } else {
+                break
+            }
+        }
+        return Ok(ColumnDef(n, type, primary, notNull, def))
+    }
+
+    fun names(): Result<List<String>, DbError> {
+        var out: List<String> = []
+        expect("(")?
+        while true {
+            out.add(name()?)
+            if not accept(",") {
+                break
+            }
+        }
+        expect(")")?
+        return Ok(out)
+    }
+
+    fun insert(): Result<Stmt, DbError> {
+        expect("into")?
+        let t = name()?
+        let cols: List<String> = if isSym("(") { names()? } else { [] }
+        expect("values")?
+        var rows: List<List<Expr>> = []
+        while true {
+            expect("(")?
+            var row: List<Expr> = []
+            while true {
+                row.add(expr()?)
+                if not accept(",") {
+                    break
+                }
+            }
+            expect(")")?
+            rows.add(row)
+            if not accept(",") {
+                break
+            }
+        }
+        return Ok(Stmt.Insert(t, cols, rows))
+    }
+
+    fun select(): Result<Stmt, DbError> {
+        var star = false
+        var items: List<SelectItem> = []
+        while true {
+            if accept("*") {
+                star = true
+            } else {
+                let start = peek().text
+                let e = expr()?
+                let n = if accept("as") { name()? } else {
+                    match e {
+                        Expr.Col(c) -> c
+                        else -> start
+                    }
+                }
+                items.add(SelectItem(e, n))
+            }
+            if not accept(",") {
+                break
+            }
+        }
+        expect("from")?
+        let t = name()?
+        let f = if accept("where") { expr()? } else { null }
+        var order: List<OrderItem> = []
+        if accept("order") {
+            expect("by")?
+            while true {
+                let e = expr()?
+                var desc = false
+                if accept("desc") {
+                    desc = true
+                } else {
+                    let _ = accept("asc")
+                }
+                order.add(OrderItem(e, desc))
+                if not accept(",") {
+                    break
+                }
+            }
+        }
+        let limit = if accept("limit") { expr()? } else { null }
+        let offset = if accept("offset") { expr()? } else { null }
+        return Ok(Stmt.Select(SelectStmt(t, star, items, f, order, limit, offset)))
+    }
+
+    fun update(): Result<Stmt, DbError> {
+        let t = name()?
+        expect("set")?
+        var sets: List<Assign> = []
+        while true {
+            let c = name()?
+            expect("=")?
+            sets.add(Assign(c, expr()?))
+            if not accept(",") {
+                break
+            }
+        }
+        let f = if accept("where") { expr()? } else { null }
+        return Ok(Stmt.Update(t, sets, f))
+    }
+
+    // Expressions, loosest first: or, and, not, comparisons, + - ||, * /.
+    fun expr(): Result<Expr, DbError> {
+        var left = andExpr()?
+        while accept("or") {
+            left = Expr.Op("or", [left, andExpr()?])
+        }
+        return Ok(left)
+    }
+
+    fun andExpr(): Result<Expr, DbError> {
+        var left = notExpr()?
+        while accept("and") {
+            left = Expr.Op("and", [left, notExpr()?])
+        }
+        return Ok(left)
+    }
+
+    fun notExpr(): Result<Expr, DbError> {
+        if accept("not") {
+            return Ok(Expr.Op("not", [notExpr()?]))
+        }
+        return compare()
+    }
+
+    fun compare(): Result<Expr, DbError> {
+        let left = sum()?
+        for op in ["=", "<>", "<=", ">=", "<", ">"] {
+            if accept(op) {
+                return Ok(Expr.Op(op, [left, sum()?]))
+            }
+        }
+        if accept("is") {
+            let negated = accept("not")
+            expect("null")?
+            return Ok(Expr.Op(if negated { "notnull" } else { "isnull" }, [left]))
+        }
+        let negated = accept("not")
+        if accept("between") {
+            let lo = sum()?
+            expect("and")?
+            let hi = sum()?
+            let e = Expr.Op("between", [left, lo, hi])
+            return Ok(if negated { Expr.Op("not", [e]) } else { e })
+        }
+        if accept("in") {
+            expect("(")?
+            var args: List<Expr> = [left]
+            while true {
+                args.add(expr()?)
+                if not accept(",") {
+                    break
+                }
+            }
+            expect(")")?
+            let e = Expr.Op("in", args)
+            return Ok(if negated { Expr.Op("not", [e]) } else { e })
+        }
+        if accept("like") {
+            let p = sum()?
+            var args: List<Expr> = [left, p]
+            if accept("escape") {
+                args.add(sum()?)
+            }
+            let e = Expr.Op("like", args)
+            return Ok(if negated { Expr.Op("not", [e]) } else { e })
+        }
+        if negated {
+            return Err(here("expected `between`, `in` or `like` after `not`"))
+        }
+        return Ok(left)
+    }
+
+    fun sum(): Result<Expr, DbError> {
+        var left = product()?
+        while true {
+            if accept("+") {
+                left = Expr.Op("+", [left, product()?])
+            } else if accept("-") {
+                left = Expr.Op("-", [left, product()?])
+            } else if accept("||") {
+                left = Expr.Op("||", [left, product()?])
+            } else {
+                return Ok(left)
+            }
+        }
+        return Ok(left)
+    }
+
+    fun product(): Result<Expr, DbError> {
+        var left = primaryExpr()?
+        while true {
+            if accept("*") {
+                left = Expr.Op("*", [left, primaryExpr()?])
+            } else if accept("/") {
+                left = Expr.Op("/", [left, primaryExpr()?])
+            } else {
+                return Ok(left)
+            }
+        }
+        return Ok(left)
+    }
+
+    fun primaryExpr(): Result<Expr, DbError> {
+        let t = peek()
+        if t.kind == 1 {
+            i += 1
+            return Ok(Expr.Lit(SqlValue.Integer(t.text.toInt() ?? 0)))
+        }
+        if t.kind == 2 {
+            i += 1
+            return Ok(Expr.Lit(SqlValue.Real(t.text.toFloat() ?? 0.0)))
+        }
+        if t.kind == 3 {
+            i += 1
+            return Ok(Expr.Lit(SqlValue.Text(t.text)))
+        }
+        if t.kind == 5 {
+            i += 1
+            params += 1
+            return Ok(Expr.Param(params - 1))
+        }
+        if accept("-") {
+            return Ok(Expr.Op("neg", [primaryExpr()?]))
+        }
+        if accept("(") {
+            let e = expr()?
+            expect(")")?
+            return Ok(e)
+        }
+        if accept("null") {
+            return Ok(Expr.Lit(SqlValue.Null))
+        }
+        if accept("true") {
+            return Ok(Expr.Lit(SqlValue.Boolean(true)))
+        }
+        if accept("false") {
+            return Ok(Expr.Lit(SqlValue.Boolean(false)))
+        }
+        if t.kind == 0 {
+            i += 1
+            if accept("(") {
+                if t.text == "count" {
+                    if not accept("*") {
+                        let _ = expr()?
+                    }
+                    expect(")")?
+                    return Ok(Expr.Op("count", []))
+                }
+                var args: List<Expr> = []
+                if not isSym(")") {
+                    while true {
+                        args.add(expr()?)
+                        if not accept(",") {
+                            break
+                        }
+                    }
+                }
+                expect(")")?
+                if t.text != "lower" and t.text != "upper" and t.text != "coalesce" and t.text != "length" {
+                    return Err(syntax("no function `${t.text}`"))
+                }
+                return Ok(Expr.Op(t.text, args))
+            }
+            // `table.column` reads the column.
+            if accept(".") {
+                return Ok(Expr.Col(name()?))
+            }
+            return Ok(Expr.Col(t.text))
+        }
+        return Err(here("expected a value"))
+    }
+}
+
+fun parseStatement(text: String): Result<Stmt, DbError> {
+    let p = SqlParser(tokenize(text)?)
+    return p.statement()
+}
+
+// ------------------------------------------------------------- values
+
+// -1, 0 or 1, or null when either side is null.
+fun compareValues(a: SqlValue, b: SqlValue): Int? {
+    match a {
+        SqlValue.Null -> return null
+        else -> {}
+    }
+    match b {
+        SqlValue.Null -> return null
+        else -> {}
+    }
+    let x = numeric(a)
+    let y = numeric(b)
+    if x != null and y != null {
+        return if x < y { -1 } else if x > y { 1 } else { 0 }
+    }
+    let s = textOf(a)
+    let t = textOf(b)
+    return if s < t { -1 } else if s > t { 1 } else { 0 }
+}
+
+fun numeric(v: SqlValue): f64? = match v {
+    SqlValue.Integer(n) -> f64(n)
+    SqlValue.Real(x) -> x
+    SqlValue.Boolean(b) -> if b { 1.0 } else { 0.0 }
+    else -> null
+}
+
+fun textOf(v: SqlValue): String = match v {
+    SqlValue.Text(s) -> s
+    SqlValue.Null -> ""
+    else -> v.show()
+}
+
+fun isNull(v: SqlValue): Bool = match v {
+    SqlValue.Null -> true
+    else -> false
+}
+
+// The truth of a condition; null is false.
+fun truth(v: SqlValue): Bool = match v {
+    SqlValue.Boolean(b) -> b
+    SqlValue.Integer(n) -> n != 0
+    else -> false
+}
+
+fun boolean(b: Bool?): SqlValue = if b == null { SqlValue.Null } else { SqlValue.Boolean(b) }
+
+// `like` over characters: `%` any run, `_` one, `esc` before either takes
+// it as it is.
+fun likeMatch(s: List<Char>, si: Int, p: List<Char>, pi: Int, esc: Char?): Bool {
+    if pi == p.count {
+        return si == s.count
+    }
+    let c = p[pi]
+    if esc != null and c == esc and pi + 1 < p.count {
+        return si < s.count and s[si] == p[pi + 1] and likeMatch(s, si + 1, p, pi + 2, esc)
+    }
+    if c == '%' {
+        var k = si
+        while k <= s.count {
+            if likeMatch(s, k, p, pi + 1, esc) {
+                return true
+            }
+            k += 1
+        }
+        return false
+    }
+    if si < s.count and (c == '_' or c == s[si]) {
+        return likeMatch(s, si + 1, p, pi + 1, esc)
+    }
+    return false
+}
+
+fun arithmetic(op: String, a: SqlValue, b: SqlValue): Result<SqlValue, DbError> {
+    if isNull(a) or isNull(b) {
+        return Ok(SqlValue.Null)
+    }
+    match a {
+        SqlValue.Integer(x) -> match b {
+            SqlValue.Integer(y) -> {
+                if op == "+" {
+                    return Ok(SqlValue.Integer(x + y))
+                }
+                if op == "-" {
+                    return Ok(SqlValue.Integer(x - y))
+                }
+                if op == "*" {
+                    return Ok(SqlValue.Integer(x * y))
+                }
+                if y == 0 {
+                    return Ok(SqlValue.Null)
+                }
+                return Ok(SqlValue.Integer(x / y))
+            }
+            else -> {}
+        }
+        else -> {}
+    }
+    let x = numeric(a) ?? return Err(DbError(DbErrorKind.Mapping, "`$op` on ${a.show()}"))
+    let y = numeric(b) ?? return Err(DbError(DbErrorKind.Mapping, "`$op` on ${b.show()}"))
+    if op == "+" {
+        return Ok(SqlValue.Real(x + y))
+    }
+    if op == "-" {
+        return Ok(SqlValue.Real(x - y))
+    }
+    if op == "*" {
+        return Ok(SqlValue.Real(x * y))
+    }
+    return Ok(SqlValue.Real(x / y))
+}
+
+// ------------------------------------------------------------- tables
+
+value Table(internal name: String, internal columns: List<ColumnDef>, internal rows: List<List<SqlValue>>) {
+    internal fun column(n: String): Int? {
+        var i = 0
+        while i < columns.count {
+            if columns[i].name == n {
+                return i
+            }
+            i += 1
+        }
+        return null
+    }
+}
+
+// What an expression reads: the row and its table, and the parameters.
+value Scope(internal table: Table, internal row: List<SqlValue>, internal params: List<SqlValue>)
+
+fun eval(e: Expr, s: Scope): Result<SqlValue, DbError> {
+    match e {
+        Expr.Lit(v) -> return Ok(v)
+        Expr.Param(k) -> {
+            if k >= s.params.count {
+                return Err(DbError(DbErrorKind.Syntax, "${s.params.count} parameters given for more `?`"))
+            }
+            return Ok(s.params[k])
+        }
+        Expr.Col(n) -> {
+            let at = s.table.column(n) ?? return Err(DbError(DbErrorKind.Schema, "`${s.table.name}` has no column `$n`"))
+            return Ok(s.row[at])
+        }
+        Expr.Op(op, args) -> return operator(op, args, s)
+    }
+}
+
+fun operator(op: String, args: List<Expr>, s: Scope): Result<SqlValue, DbError> {
+    if op == "and" {
+        let a = eval(args[0], s)?
+        if not isNull(a) and not truth(a) {
+            return Ok(SqlValue.Boolean(false))
+        }
+        let b = eval(args[1], s)?
+        if not isNull(b) and not truth(b) {
+            return Ok(SqlValue.Boolean(false))
+        }
+        return Ok(if isNull(a) or isNull(b) { SqlValue.Null } else { SqlValue.Boolean(true) })
+    }
+    if op == "or" {
+        let a = eval(args[0], s)?
+        if truth(a) {
+            return Ok(SqlValue.Boolean(true))
+        }
+        let b = eval(args[1], s)?
+        if truth(b) {
+            return Ok(SqlValue.Boolean(true))
+        }
+        return Ok(if isNull(a) or isNull(b) { SqlValue.Null } else { SqlValue.Boolean(false) })
+    }
+    if op == "not" {
+        let a = eval(args[0], s)?
+        return Ok(if isNull(a) { SqlValue.Null } else { SqlValue.Boolean(not truth(a)) })
+    }
+    if op == "count" {
+        return Err(syntax("`count` outside the columns of a `select`"))
+    }
+    var vs: List<SqlValue> = []
+    for a in args {
+        vs.add(eval(a, s)?)
+    }
+    if op == "=" {
+        let c = compareValues(vs[0], vs[1])
+        return Ok(boolean(if c == null { null } else { c == 0 }))
+    }
+    if op == "<>" {
+        let c = compareValues(vs[0], vs[1])
+        return Ok(boolean(if c == null { null } else { c != 0 }))
+    }
+    if op == "<" {
+        let c = compareValues(vs[0], vs[1])
+        return Ok(boolean(if c == null { null } else { c < 0 }))
+    }
+    if op == "<=" {
+        let c = compareValues(vs[0], vs[1])
+        return Ok(boolean(if c == null { null } else { c <= 0 }))
+    }
+    if op == ">" {
+        let c = compareValues(vs[0], vs[1])
+        return Ok(boolean(if c == null { null } else { c > 0 }))
+    }
+    if op == ">=" {
+        let c = compareValues(vs[0], vs[1])
+        return Ok(boolean(if c == null { null } else { c >= 0 }))
+    }
+    if op == "isnull" {
+        return Ok(SqlValue.Boolean(isNull(vs[0])))
+    }
+    if op == "notnull" {
+        return Ok(SqlValue.Boolean(not isNull(vs[0])))
+    }
+    if op == "between" {
+        let lo = compareValues(vs[0], vs[1])
+        let hi = compareValues(vs[0], vs[2])
+        if lo == null or hi == null {
+            return Ok(SqlValue.Null)
+        }
+        return Ok(SqlValue.Boolean(lo >= 0 and hi <= 0))
+    }
+    if op == "in" {
+        if isNull(vs[0]) {
+            return Ok(SqlValue.Null)
+        }
+        var k = 1
+        while k < vs.count {
+            let candidates: List<SqlValue> = match vs[k] {
+                SqlValue.Many(items) -> items
+                else -> [vs[k]]
+            }
+            for c in candidates {
+                if (compareValues(vs[0], c) ?? 1) == 0 {
+                    return Ok(SqlValue.Boolean(true))
+                }
+            }
+            k += 1
+        }
+        return Ok(SqlValue.Boolean(false))
+    }
+    if op == "like" {
+        if isNull(vs[0]) or isNull(vs[1]) {
+            return Ok(SqlValue.Null)
+        }
+        let esc: Char? = if vs.count > 2 { charList(textOf(vs[2])).first } else { null }
+        let text: List<Char> = charList(textOf(vs[0]).lower())
+        let pat: List<Char> = charList(textOf(vs[1]).lower())
+        return Ok(SqlValue.Boolean(likeMatch(text, 0, pat, 0, esc)))
+    }
+    if op == "lower" or op == "upper" {
+        return Ok(match vs[0] {
+            SqlValue.Text(t) -> SqlValue.Text(if op == "lower" { t.lower() } else { t.upper() })
+            else -> vs[0]
+        })
+    }
+    if op == "length" {
+        return Ok(match vs[0] {
+            SqlValue.Text(t) -> SqlValue.Integer(charList(t).count)
+            else -> SqlValue.Null
+        })
+    }
+    if op == "coalesce" {
+        for v in vs {
+            if not isNull(v) {
+                return Ok(v)
+            }
+        }
+        return Ok(SqlValue.Null)
+    }
+    if op == "neg" {
+        return arithmetic("-", SqlValue.Integer(0), vs[0])
+    }
+    if op == "||" {
+        if isNull(vs[0]) or isNull(vs[1]) {
+            return Ok(SqlValue.Null)
+        }
+        return Ok(SqlValue.Text(textOf(vs[0]) + textOf(vs[1])))
+    }
+    return arithmetic(op, vs[0], vs[1])
+}
+
+// A value as a column of this type keeps it: `bool` columns hold
+// booleans, `integer` and `real` columns numbers.
+fun stored(c: ColumnDef, v: SqlValue): SqlValue {
+    let t = c.type
+    if t.startsWith("bool") {
+        return match v {
+            SqlValue.Integer(n) -> SqlValue.Boolean(n != 0)
+            else -> v
+        }
+    }
+    if t == "real" or t == "double" or t == "float" or t == "numeric" or t == "decimal" {
+        return match v {
+            SqlValue.Integer(n) -> SqlValue.Real(f64(n))
+            else -> v
+        }
+    }
+    return v
+}
+
+fun isIntegerKey(c: ColumnDef): Bool = c.primary and (c.type == "integer" or c.type == "int" or c.type == "bigint" or c.type == "serial")
+
+// ------------------------------------------------------------- driver
+
+pub class MemoryDriver() : Driver {
+    var tables: List<Table> = []
+    // The tables as they were at `begin`, to go back to at `rollback`.
+    var saved: List<List<Table>> = []
+
+    fun find(name: String): Result<Int, DbError> {
+        var i = 0
+        while i < tables.count {
+            if tables[i].name == name {
+                return Ok(i)
+            }
+            i += 1
+        }
+        return Err(DbError(DbErrorKind.Schema, "no table `$name`"))
+    }
+
+    fun replace(at: Int, t: Table) {
+        var out: List<Table> = []
+        var i = 0
+        while i < tables.count {
+            out.add(if i == at { t } else { tables[i] })
+            i += 1
+        }
+        tables = out
+    }
+
+    pub fun execute(text: String, params: List<SqlValue>): Result<Exec, DbError> {
+        match parseStatement(text)? {
+            Stmt.Create(name, columns, ifNot) -> {
+                match find(name) {
+                    Ok(_) -> {
+                        if ifNot {
+                            return Ok(Exec(0))
+                        }
+                        return Err(DbError(DbErrorKind.Schema, "the table `$name` exists already"))
+                    }
+                    Err(_) -> {}
+                }
+                tables.add(Table(name, columns, []))
+                return Ok(Exec(0))
+            }
+            Stmt.Drop(name, ifExists) -> {
+                let at = match find(name) {
+                    Ok(i) -> i
+                    Err(e) -> {
+                        if ifExists {
+                            return Ok(Exec(0))
+                        }
+                        return Err(e)
+                    }
+                }
+                var out: List<Table> = []
+                var i = 0
+                while i < tables.count {
+                    if i != at {
+                        out.add(tables[i])
+                    }
+                    i += 1
+                }
+                tables = out
+                return Ok(Exec(0))
+            }
+            Stmt.AddColumn(name, column) -> {
+                let at = find(name)?
+                let t = tables[at]
+                if t.column(column.name) != null {
+                    return Err(DbError(DbErrorKind.Schema, "`$name` has a column `${column.name}` already"))
+                }
+                let empty = Scope(t, [], params)
+                let fill = if column.default == null { SqlValue.Null } else { eval(column.default ?? Expr.Lit(SqlValue.Null), empty)? }
+                if column.notNull and isNull(fill) and t.rows.count > 0 {
+                    return Err(DbError(DbErrorKind.Constraint, "`${column.name}` is `not null` and has no default"))
+                }
+                var cols: List<ColumnDef> = t.columns.map { it }
+                cols.add(column)
+                let rows = t.rows.map { r ->
+                    var copy: List<SqlValue> = r.map { it }
+                    copy.add(fill)
+                    copy
+                }
+                replace(at, Table(t.name, cols, rows))
+                return Ok(Exec(0))
+            }
+            Stmt.Insert(name, columns, rows) -> return insert(name, columns, rows, params)
+            Stmt.Update(name, sets, filter) -> return update(name, sets, filter, params)
+            Stmt.Delete(name, filter) -> {
+                let at = find(name)?
+                let t = tables[at]
+                var kept: List<List<SqlValue>> = []
+                var removed = 0
+                for row in t.rows {
+                    if matches(filter, Scope(t, row, params))? {
+                        removed += 1
+                    } else {
+                        kept.add(row)
+                    }
+                }
+                replace(at, Table(t.name, t.columns, kept))
+                return Ok(Exec(removed))
+            }
+            Stmt.Select(_) -> return Err(syntax("a `select` is run with `query`"))
+            Stmt.Begin -> {
+                saved.add(tables.map { it })
+                return Ok(Exec(0))
+            }
+            Stmt.Commit -> {
+                if saved.count == 0 {
+                    return Err(syntax("`commit` with no transaction"))
+                }
+                saved = saved.take(saved.count - 1)
+                return Ok(Exec(0))
+            }
+            Stmt.Rollback -> {
+                if saved.count == 0 {
+                    return Err(syntax("`rollback` with no transaction"))
+                }
+                tables = saved[saved.count - 1].map { it }
+                saved = saved.take(saved.count - 1)
+                return Ok(Exec(0))
+            }
+        }
+    }
+
+    fun matches(filter: Expr?, s: Scope): Result<Bool, DbError> {
+        if filter == null {
+            return Ok(true)
+        }
+        return Ok(truth(eval(filter, s)?))
+    }
+
+    fun check(t: Table, row: List<SqlValue>, skip: Int): Result<Unit, DbError> {
+        var c = 0
+        while c < t.columns.count {
+            let col = t.columns[c]
+            if col.notNull and isNull(row[c]) {
+                return Err(DbError(DbErrorKind.Constraint, "`${t.name}.${col.name}` is `not null`"))
+            }
+            if col.primary {
+                var r = 0
+                while r < t.rows.count {
+                    if r != skip and (compareValues(t.rows[r][c], row[c]) ?? 1) == 0 {
+                        return Err(DbError(DbErrorKind.Constraint, "`${t.name}` has a row with the key ${row[c].show()} already"))
+                    }
+                    r += 1
+                }
+            }
+            c += 1
+        }
+        return Ok(())
+    }
+
+    fun insert(name: String, columns: List<String>, rows: List<List<Expr>>, params: List<SqlValue>): Result<Exec, DbError> {
+        let at = find(name)?
+        var t = tables[at]
+        let names: List<String> = if columns.count == 0 { t.columns.map { it.name } } else { columns }
+        for n in names {
+            if t.column(n) == null {
+                return Err(DbError(DbErrorKind.Schema, "`$name` has no column `$n`"))
+            }
+        }
+        var last: Int? = null
+        for exprs in rows {
+            if exprs.count != names.count {
+                return Err(syntax("${exprs.count} values for ${names.count} columns"))
+            }
+            let empty = Scope(t, [], params)
+            var row: List<SqlValue> = []
+            for col in t.columns {
+                var v = SqlValue.Null
+                var given = false
+                var k = 0
+                while k < names.count {
+                    if names[k] == col.name {
+                        v = eval(exprs[k], empty)?
+                        given = true
+                    }
+                    k += 1
+                }
+                if not given and col.default != null {
+                    v = eval(col.default ?? Expr.Lit(SqlValue.Null), empty)?
+                }
+                if isNull(v) and isIntegerKey(col) {
+                    let c = t.column(col.name) ?? 0
+                    var next = 1
+                    for r in t.rows {
+                        match r[c] {
+                            SqlValue.Integer(n) -> {
+                                if n >= next {
+                                    next = n + 1
+                                }
+                            }
+                            else -> {}
+                        }
+                    }
+                    v = SqlValue.Integer(next)
+                }
+                if isIntegerKey(col) {
+                    match v {
+                        SqlValue.Integer(n) -> {
+                            last = n
+                        }
+                        else -> {}
+                    }
+                }
+                row.add(stored(col, v))
+            }
+            check(t, row, -1)?
+            var all: List<List<SqlValue>> = t.rows.map { it }
+            all.add(row)
+            t = Table(t.name, t.columns, all)
+        }
+        replace(at, t)
+        return Ok(Exec(rows.count, last))
+    }
+
+    fun update(name: String, sets: List<Assign>, filter: Expr?, params: List<SqlValue>): Result<Exec, DbError> {
+        let at = find(name)?
+        let t = tables[at]
+        var targets: List<Int> = []
+        for a in sets {
+            targets.add(t.column(a.column) ?? return Err(DbError(DbErrorKind.Schema, "`$name` has no column `${a.column}`")))
+        }
+        var out: List<List<SqlValue>> = []
+        var changed = 0
+        var r = 0
+        while r < t.rows.count {
+            let row = t.rows[r]
+            let s = Scope(t, row, params)
+            if matches(filter, s)? {
+                var next: List<SqlValue> = []
+                var c = 0
+                while c < row.count {
+                    var v = row[c]
+                    var k = 0
+                    while k < sets.count {
+                        if targets[k] == c {
+                            v = stored(t.columns[c], eval(sets[k].expr, s)?)
+                        }
+                        k += 1
+                    }
+                    next.add(v)
+                    c += 1
+                }
+                check(t, next, r)?
+                out.add(next)
+                changed += 1
+            } else {
+                out.add(row)
+            }
+            r += 1
+        }
+        replace(at, Table(t.name, t.columns, out))
+        return Ok(Exec(changed))
+    }
+
+    pub fun query(text: String, params: List<SqlValue>): Result<Rows, DbError> {
+        let q = match parseStatement(text)? {
+            Stmt.Select(q) -> q
+            else -> return Err(syntax("`query` runs a `select`"))
+        }
+        let name = q.table
+        let star = q.star
+        let items = q.items
+        let filter = q.filter
+        let order = q.order
+        let limit = q.limit
+        let offset = q.offset
+        let t = tables[find(name)?]
+        var picked: List<List<SqlValue>> = []
+        for row in t.rows {
+            if matches(filter, Scope(t, row, params))? {
+                picked.add(row)
+            }
+        }
+        var counting = false
+        for item in items {
+            match item.expr {
+                Expr.Op(op, _) -> {
+                    if op == "count" {
+                        counting = true
+                    }
+                }
+                else -> {}
+            }
+        }
+        if counting {
+            return Ok(Rows(items.map { it.name }, [[SqlValue.Integer(picked.count)]]))
+        }
+        if order.count > 0 {
+            var keyed: List<(List<SqlValue>, List<SqlValue>)> = []
+            for row in picked {
+                var keys: List<SqlValue> = []
+                for o in order {
+                    keys.add(eval(o.expr, Scope(t, row, params))?)
+                }
+                keyed.add((keys, row))
+            }
+            let sorted = keyed.sortedWith { a, b ->
+                var k = 0
+                var c = 0
+                while k < order.count and c == 0 {
+                    let x = a.0[k]
+                    let y = b.0[k]
+                    // Nulls come first, as in SQLite.
+                    c = if isNull(x) and isNull(y) { 0 } else if isNull(x) { -1 } else if isNull(y) { 1 } else { compareValues(x, y) ?? 0 }
+                    if order[k].desc {
+                        c = -c
+                    }
+                    k += 1
+                }
+                c
+            }
+            picked = sorted.map { it.1 }
+        }
+        let empty = Scope(t, [], params)
+        let skip = if offset == null { 0 } else { Int(numeric(eval(offset, empty)?) ?? 0.0) }
+        let most = if limit == null { picked.count } else { Int(numeric(eval(limit, empty)?) ?? 0.0) }
+        var window: List<List<SqlValue>> = []
+        var r = skip
+        while r < picked.count and window.count < most {
+            window.add(picked[r])
+            r += 1
+        }
+        if star {
+            return Ok(Rows(t.columns.map { it.name }, window))
+        }
+        var out: List<List<SqlValue>> = []
+        for row in window {
+            var cells: List<SqlValue> = []
+            for item in items {
+                cells.add(eval(item.expr, Scope(t, row, params))?)
+            }
+            out.add(cells)
+        }
+        return Ok(Rows(items.map { it.name }, out))
+    }
+}

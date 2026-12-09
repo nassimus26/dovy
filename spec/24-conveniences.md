@@ -284,9 +284,13 @@ schema = "migrations/"
 
 With a schema declared, every SQL literal passed to `sql` is checked at compile time against the schema built from the migration files: table and column names, the number and types of parameters, and the columns returned against the row type. No database is needed for the check.
 
+Status: not yet. Queries are checked against the mapped types instead: a derived query against the fields of its row type, and an `@Query` for the number of its `?` and the names of its `:name` parameters. The schema built from `migrations/` comes with the PostgreSQL driver (Phase 2, step 9).
+
 ### Migrations
 
 Migration files live in `migrations/`, named `0001_create_todos.sql`, `0002_add_due_date.sql`, and so on. `db.migrate()?` applies the pending ones, each in a transaction, and records them in the database. `dovy db new <name>`, `dovy db migrate` and `dovy db status` do the same from the command line.
+
+Status: `db.migrate(dir)` and `db.apply(migrations)` are implemented in the `sql` package, recording what they applied in `dovy_migrations`; the `dovy db` commands are not yet.
 
 ### Repositories
 
@@ -310,6 +314,8 @@ trait TodoRepo : Crud<Todo, Int> {
 - `Crud<T, K>` adds `find(id)`, `all()`, `insert(x)`, `update(x)`, `delete(id)` and `count()` for a type with `@Table` and `@Id`.
 - A method without `@Query` whose name reads as a query gets its SQL from its name and signature (below).
 - Every query can be read before it runs: written in `@Query`, derived from a name, or built from relations (below), and shown by the tools. Nothing is loaded lazily and nothing is written without a call that says so.
+
+Status: implemented in the `sql` package, with a driver trait (`sql.Driver`: `execute` and `query` over SQL text and `SqlValue` parameters) and a driver that holds the database in memory, `sql.memory()`. A `@Repository` trait that extends `sql.Crud<T, K>` or `sql.Repository<T, K>` gets a generated class `<Trait>Impl(db)` that implements it, so `let todos: any TodoRepo = TodoRepoImpl(db)` stands for injection until `wire` is given it. `Crud` adds `find`, `get`, `all`, `insert`, `update`, `save`, `delete`, `count`, `exists`, `insertAll` and `deleteAll`; `@Id(generated = true)` leaves the key to the database and reads the row back after an insert. A column holds a number, `Bool`, `String`, an enum without fields (by its name), a one-field value of one of those, or a nullable of one, and is named like its field. `@Query` shares its name with the query parameter of a route (24.5): one annotation for both. `@Derive(Row)` is not needed: rows are read through reflection over the type's fields. Since the prelude's `@Repository` is an annotation, the trait is written `sql.Repository` rather than imported by name. Not yet: `Paging`, `SqlRepository` and the other kinds, `stream`, `Page`, `Slice` and `Sort`, `@Embedded`, and the PostgreSQL and SQLite drivers.
 
 ### Repository kinds
 
@@ -446,7 +452,7 @@ Parameters bind by position to the operators that take them. A parameter may als
 
 **Seeing the SQL.** The derived SQL is part of the program's interface, not hidden: hovering the method in the editor shows it (18.5), `dovy db queries` lists every repository method with its SQL and the plan's indexes when a database is reachable, and `@Query` can always replace a derived method without changing its callers. Derived queries are written at compile time and prepared once per connection, so they cost the same as a written `@Query`.
 
-Status: design; it arrives with repositories in Phase 2, step 6. The relational kind and `data`'s shared traits come in that step; the document, key-value, vector, graph and time-series kinds come with the data-model modules of Dovy's database in Phase 4, each over that database first and over other stores through `data.Store`.
+Status: the name parser and the relational kind are implemented in the `sql` package, for every verb, limit, operator and order above; the parameters are checked against the fields' types, the result type against the verb, a projection's fields against the row type, and a field the row type lacks is reported with the nearest one. `findAll`, `countAll` and `deleteAll` take no condition. Not yet: `stream`, `Page`, `Sort`, paths into `@Embedded` values, the shared `data` package, and parameters named after fields in any order. The document, key-value, vector, graph and time-series kinds come with the data-model modules of Dovy's database in Phase 4, each over that database first and over other stores through `data.Store`.
 
 ### Relations and object mapping
 
@@ -523,6 +529,8 @@ Repositories, derived queries and object mapping live in the first-party `sql` p
 ### Transactions
 
 `db.transaction { tx -> ... }` commits when the block returns `Ok` and rolls back on `Err`, on a failure and on cancellation. A transaction is a `Finish` ([9.7](09-errors.md#97-deterministic-cleanup)), so `use tx = db.begin()?` does the same for the rest of a block: `finish()` commits and reports a failed commit as an error, `close()` rolls back. `@Transactional` on a function does the same, and nested calls join the outer transaction. The transaction travels as a context value, so repositories called inside it use it automatically.
+
+Status: `db.transaction { ... }` is implemented in the `sql` package without the `tx` parameter: it commits on `Ok` and rolls back on `Err`, and a transaction inside another joins it. `begin`, rollback on a failure or cancellation, and the transaction as a context value are not yet.
 
 ### `@Transactional`
 

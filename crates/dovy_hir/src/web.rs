@@ -166,7 +166,7 @@ fn route(cx: &mut Cx, web: &str, name: &str, f: FuncId, pattern: &str) -> Result
 
 // ------------------------------------------------------------- clients
 
-fn annotation_named(node: &dovy_syntax::SyntaxNode, name: &str) -> Option<dovy_syntax::SyntaxNode> {
+pub(crate) fn annotation_named(node: &dovy_syntax::SyntaxNode, name: &str) -> Option<dovy_syntax::SyntaxNode> {
     use dovy_syntax::SyntaxKind::*;
     node.children()
         .filter(|n| n.kind() == ANNOTATION)
@@ -174,7 +174,7 @@ fn annotation_named(node: &dovy_syntax::SyntaxNode, name: &str) -> Option<dovy_s
 }
 
 /// The string argument of an annotation node, if it has one.
-fn annotation_string(a: &dovy_syntax::SyntaxNode) -> Option<String> {
+pub(crate) fn annotation_string(a: &dovy_syntax::SyntaxNode) -> Option<String> {
     use dovy_syntax::SyntaxKind::*;
     let list = a.children().find(|n| n.kind() == ARG_LIST)?;
     let lit = list.descendants().find(|n| n.kind() == STRING_LIT)?;
@@ -252,24 +252,47 @@ fn client_classes(parse: &dovy_syntax::Parse) -> String {
     out
 }
 
-/// The files with the classes generated for `@HttpClient` traits added at
-/// their end, or None when no file has one.
-pub(crate) fn with_clients(files: &[dovy_syntax::Parse]) -> Option<Vec<dovy_syntax::Parse>> {
-    if !files.iter().any(|p| p.syntax().text().to_string().contains("@HttpClient")) {
-        return None;
+/// The errors found while generating classes: the file, where, and what.
+pub(crate) type GenErrors = Vec<(usize, TextRange, String)>;
+
+/// The members a trait gets from its parent, by file and trait name, as a
+/// parsed trait.
+pub(crate) type Inherited = std::collections::HashMap<(usize, String), dovy_syntax::Parse>;
+
+/// The files with the classes generated for `@HttpClient` and
+/// `@Repository` traits (24.6) added at their end, or None when no file
+/// has one, and the errors found in those traits.
+pub(crate) fn with_generated(files: &[dovy_syntax::Parse]) -> (Option<Vec<dovy_syntax::Parse>>, GenErrors, Inherited) {
+    let mut errors = Vec::new();
+    let mut inherited = Inherited::new();
+    let wanted = |p: &dovy_syntax::Parse| {
+        let t = p.syntax().text().to_string();
+        t.contains("@HttpClient") || t.contains("@Repository")
+    };
+    if !files.iter().any(wanted) {
+        return (None, errors, inherited);
     }
-    Some(
-        files
-            .iter()
-            .map(|p| {
-                let extra = client_classes(p);
-                if extra.is_empty() {
-                    return p.clone();
-                }
-                let text = format!("{}{extra}", p.syntax().text());
-                let full = dovy_syntax::parse(&text);
-                if full.errors().is_empty() { full } else { dovy_syntax::parse_snippet(&text) }
-            })
-            .collect(),
-    )
+    let out = files
+        .iter()
+        .enumerate()
+        .map(|(file, p)| {
+            if !wanted(p) {
+                return p.clone();
+            }
+            let mut found = Vec::new();
+            let repos = crate::repo::repository_classes(p, files, &mut found);
+            for (name, text) in repos.inherited {
+                inherited.insert((file, name), dovy_syntax::parse(&text));
+            }
+            let extra = client_classes(p) + &repos.classes;
+            errors.extend(found.into_iter().map(|(r, m)| (file, r, m)));
+            if extra.is_empty() {
+                return p.clone();
+            }
+            let text = format!("{}{extra}", p.syntax().text());
+            let full = dovy_syntax::parse(&text);
+            if full.errors().is_empty() { full } else { dovy_syntax::parse_snippet(&text) }
+        })
+        .collect();
+    (Some(out), errors, inherited)
 }

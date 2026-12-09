@@ -2216,8 +2216,10 @@ pub annotation Patch(path: String = "") on Function
 
 pub annotation Delete(path: String = "") on Function
 
-// A parameter read from the query string, under its name or the one given.
-pub annotation Query(name: String = "") on Parameter
+// On a parameter of a route (24.5): read from the query string, under its
+// name or the one given. On a method of a repository (24.6): the SQL it
+// runs, with `?` or `:name` parameters.
+pub annotation Query(text: String = "") on Parameter, Function
 
 // A parameter read from a request header.
 pub annotation RequestHeader(name: String) on Parameter
@@ -2228,6 +2230,16 @@ pub annotation Body on Parameter
 // A trait whose routes a generated class `<Trait>Client` calls over HTTP
 // (24.5).
 pub annotation HttpClient on Type
+
+// Databases (24.6): a trait whose class `<Trait>Impl(db)` is generated
+// over the `sql` package.
+pub annotation Repository on Type
+
+// The table a row type is stored in.
+pub annotation Table(name: String) on Type
+
+// The key of a row type; `generated` leaves its value to the database.
+pub annotation Id(generated: Bool = false) on Field
 
 // Guide inlining; mark as rarely called.
 pub annotation Inline on Function

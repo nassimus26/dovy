@@ -1,0 +1,445 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// SQL databases (chapter 24.6): a `Driver` runs SQL text with its
+// parameters, a `Database` adds transactions and migrations over one, and
+// the functions below map rows to values. `memory()` gives a database
+// held in memory, with the driver of `memory.dovy`.
+//
+// Repositories: a trait marked `@Repository` that extends `Crud<T, K>` or
+// `Repository<T, K>` gets a generated class `<Trait>Impl(db)` that
+// implements it: `@Query` methods run the SQL written, and a method whose
+// name reads as a query (`findByTitleContainingOrderByIdDesc`) gets SQL
+// written from its name at compile time. The row type has `@Table` and
+// one field with `@Id`.
+
+import fs
+
+// A value in a row or a parameter. `Many` is a parameter only, for `in`.
+pub enum SqlValue {
+    Null
+    Integer(value: Int)
+    Real(value: f64)
+    Text(value: String)
+    Boolean(value: Bool)
+    Many(items: List<SqlValue>)
+
+    pub fun show(): String = match self {
+        SqlValue.Null -> "null"
+        SqlValue.Integer(n) -> "$n"
+        SqlValue.Real(x) -> "$x"
+        SqlValue.Text(s) -> "'$s'"
+        SqlValue.Boolean(b) -> "$b"
+        SqlValue.Many(items) -> "(${items.map { it.show() }.join(", ")})"
+    }
+}
+
+pub enum DbErrorKind {
+    // The SQL could not be read.
+    Syntax
+    // A table or column that does not exist.
+    Schema
+    // A key or `not null` that a write breaks.
+    Constraint
+    // `get` found no row.
+    NotFound
+    // A query for one row found more.
+    NotUnique
+    // A column that cannot be read as the field's type.
+    Mapping
+    // The driver failed: the connection, the file, the server.
+    Driver
+}
+
+pub value DbError(pub kind: DbErrorKind, pub detail: String) : Error {
+    pub get message: String = detail
+
+    pub fun show(): String = "$kind: $detail"
+}
+
+// What a statement that returns no rows did.
+pub value Exec(pub rows: Int, pub lastId: Int? = null)
+
+// The rows of a query, with the names of their columns.
+pub value Rows(pub columns: List<String>, pub rows: List<List<SqlValue>>) {
+    pub get count: Int = rows.count
+
+    // The index of a column, compared without case.
+    pub fun column(name: String): Int? {
+        let wanted = name.lower()
+        var i = 0
+        while i < columns.count {
+            if columns[i].lower() == wanted {
+                return i
+            }
+            i += 1
+        }
+        return null
+    }
+}
+
+// A database: what runs SQL, for any database that has a driver.
+pub trait Driver {
+    fun execute(text: String, params: List<SqlValue>): Result<Exec, DbError>
+
+    fun query(text: String, params: List<SqlValue>): Result<Rows, DbError>
+}
+
+// A migration: a name that orders it, and its SQL.
+pub value Migration(pub name: String, pub text: String)
+
+// A database over a driver.
+pub class Database(driver: any Driver) {
+    var depth = 0
+
+    pub fun execute(text: String, params: List<SqlValue> = []): Result<Exec, DbError> = driver.execute(text, params)
+
+    pub fun query(text: String, params: List<SqlValue> = []): Result<Rows, DbError> = driver.query(text, params)
+
+    // Run `body` in a transaction: committed when it returns `Ok`, rolled
+    // back when it returns `Err`. A transaction inside another joins it.
+    pub fun transaction<R>(body: () -> Result<R>): Result<R> {
+        if depth > 0 {
+            return body()
+        }
+        driver.execute("begin", [])?
+        depth = 1
+        let out = body()
+        depth = 0
+        match out {
+            Ok(_) -> driver.execute("commit", [])?
+            Err(_) -> driver.execute("rollback", [])?
+        }
+        return out
+    }
+
+    // Apply the migrations not applied yet, in the order of their names,
+    // each in a transaction, and record them in `dovy_migrations`. The
+    // names applied are returned.
+    pub fun apply(migrations: List<Migration>): Result<List<String>, DbError> {
+        driver.execute("create table if not exists dovy_migrations (name text primary key)", [])?
+        let done = driver.query("select name from dovy_migrations", [])?
+        var applied: List<String> = []
+        for row in done.rows {
+            applied.add(text(row[0]))
+        }
+        var out: List<String> = []
+        let ordered = migrations.sortedBy { it.name }
+        for m in ordered {
+            if applied.contains(m.name) {
+                continue
+            }
+            driver.execute("begin", [])?
+            for statement in statements(m.text) {
+                match driver.execute(statement, []) {
+                    Ok(_) -> {}
+                    Err(e) -> {
+                        driver.execute("rollback", [])?
+                        return Err(DbError(e.kind, "${m.name}: ${e.detail}"))
+                    }
+                }
+            }
+            driver.execute("insert into dovy_migrations (name) values (?)", [SqlValue.Text(m.name)])?
+            driver.execute("commit", [])?
+            out.add(m.name)
+        }
+        return Ok(out)
+    }
+
+    // Apply the `.sql` files of a directory, `0001_create_todos.sql` and
+    // so on, as `apply` does.
+    pub fun migrate(dir: String = "migrations"): Result<List<String>, DbError> {
+        let names = match fs.list(dir) {
+            Ok(n) -> n
+            Err(e) -> return Err(DbError(DbErrorKind.Driver, "$dir: ${e.message}"))
+        }
+        var migrations: List<Migration> = []
+        for name in names {
+            if name.endsWith(".sql") {
+                match fs.readText(fs.join(dir, name)) {
+                    Ok(t) -> migrations.add(Migration(name, t))
+                    Err(e) -> return Err(DbError(DbErrorKind.Driver, "$name: ${e.message}"))
+                }
+            }
+        }
+        return apply(migrations)
+    }
+}
+
+// A database held in memory, empty.
+pub fun memory(): Database = Database(MemoryDriver())
+
+fun text(v: SqlValue): String = match v {
+    SqlValue.Text(s) -> s
+    else -> v.show()
+}
+
+// The statements of a migration, split at `;` outside quotes.
+pub fun statements(text: String): List<String> {
+    var out: List<String> = []
+    let current = StringBuilder()
+    var quoted = false
+    for c in text.chars() {
+        if c == '\'' {
+            quoted = not quoted
+        }
+        if c == ';' and not quoted {
+            let s = current.build().trim()
+            if s != "" {
+                out.add(s)
+            }
+            current.clear()
+        } else {
+            current.append("$c")
+        }
+    }
+    let last = current.build().trim()
+    if last != "" {
+        out.add(last)
+    }
+    return out
+}
+
+// ------------------------------------------------------------- mapping
+
+// A Dovy value as an SQL value: a number, `Bool`, `String`, an enum
+// without fields (by its name), a one-field value of one of those, a
+// nullable of one, or a list of one for `in`.
+pub fun toValue<T>(x: T): SqlValue {
+    comptime if T.kind == Nullable {
+        if x == null {
+            return SqlValue.Null
+        }
+        let inner: T.inner = x
+        return toValue(inner)
+    } else if T.name == "SqlValue" {
+        return x
+    } else if T.name == "Int" {
+        return SqlValue.Integer(x)
+    } else if T.name == "f64" {
+        return SqlValue.Real(x)
+    } else if T.name == "String" {
+        return SqlValue.Text(x)
+    } else if T.name == "Bool" {
+        return SqlValue.Boolean(x)
+    } else if T.name == "List" or T.name == "Set" {
+        var items: List<SqlValue> = []
+        for e in x {
+            items.add(toValue(e))
+        }
+        return SqlValue.Many(items)
+    } else if T.kind == Enum {
+        return SqlValue.Text("$x")
+    } else if T.kind == Value and T.fields.count == 1 {
+        comptime for f in T.fields {
+            return toValue(x.get(f))
+        }
+    } else {
+        compileError("a column holds a number, `Bool`, `String`, an enum or a one-field value, not a `${T.name}`")
+    }
+}
+
+// An SQL value read as a `T`.
+pub fun fromValue<T>(v: SqlValue, column: String): Result<T, DbError> {
+    comptime if T.kind == Nullable {
+        match v {
+            SqlValue.Null -> return Ok(null)
+            else -> {
+                let inner: T.inner = fromValue(v, column)?
+                return Ok(inner)
+            }
+        }
+    } else if T.name == "SqlValue" {
+        return Ok(v)
+    } else if T.name == "Int" {
+        match v {
+            SqlValue.Integer(n) -> return Ok(n)
+            SqlValue.Boolean(b) -> return Ok(if b { 1 } else { 0 })
+            else -> return Err(mismatch(v, column, "a whole number"))
+        }
+    } else if T.name == "f64" {
+        match v {
+            SqlValue.Integer(n) -> return Ok(f64(n))
+            SqlValue.Real(x) -> return Ok(x)
+            else -> return Err(mismatch(v, column, "a number"))
+        }
+    } else if T.name == "String" {
+        match v {
+            SqlValue.Text(s) -> return Ok(s)
+            else -> return Err(mismatch(v, column, "text"))
+        }
+    } else if T.name == "Bool" {
+        match v {
+            SqlValue.Boolean(b) -> return Ok(b)
+            SqlValue.Integer(n) -> return Ok(n != 0)
+            else -> return Err(mismatch(v, column, "a boolean"))
+        }
+    } else if T.kind == Enum {
+        let name = match v {
+            SqlValue.Text(s) -> s
+            else -> return Err(mismatch(v, column, "the name of a `${T.name}`"))
+        }
+        comptime for variant in T.variants {
+            comptime if not variant.hasFields {
+                if name == variant.name {
+                    return Ok(variant.value)
+                }
+            }
+        }
+        return Err(DbError(DbErrorKind.Mapping, "`$column`: `$name` is not a `${T.name}`"))
+    } else if T.kind == Value and T.fields.count == 1 {
+        return Ok(T.construct { f -> fromValue(v, column)? })
+    } else {
+        compileError("a column is read as a number, `Bool`, `String`, an enum or a one-field value, not a `${T.name}`")
+    }
+}
+
+fun mismatch(v: SqlValue, column: String, wanted: String): DbError =
+    DbError(DbErrorKind.Mapping, "`$column`: expected $wanted, found ${v.show()}")
+
+// The fields of `x` as SQL values, in their order.
+pub fun values<T>(x: T): List<SqlValue> {
+    var out: List<SqlValue> = []
+    comptime for f in T.fields {
+        out.add(toValue(x.get(f)))
+    }
+    return out
+}
+
+// Row `i` of `rows` as a `T`, each field read from the column of its name.
+pub fun decodeRow<T>(rows: Rows, i: Int): Result<T, DbError> {
+    let row = rows.rows[i]
+    return Ok(T.construct { f ->
+        let at = rows.column(f.name) ?? return Err(DbError(DbErrorKind.Mapping, "no column `${f.name}` for `${T.name}`"))
+        fromValue(row[at], f.name)?
+    })
+}
+
+// Every row as a `T`.
+pub fun decodeAll<T>(rows: Rows): Result<List<T>, DbError> {
+    var out: List<T> = []
+    var i = 0
+    while i < rows.count {
+        let x: T = decodeRow(rows, i)?
+        out.add(x)
+        i += 1
+    }
+    return Ok(out)
+}
+
+// ------------------------------------------------------- repositories
+
+// A repository of `T` keyed by `K`: allows `@Query` and derived queries.
+pub trait Repository<T, K> {
+}
+
+// A repository with the common operations, for a type with `@Table` and
+// `@Id`. It allows `@Query` and derived queries as `Repository` does.
+pub trait Crud<T, K> {
+    // The row with this key, or null.
+    fun find(id: K): Result<T?>
+
+    // The row with this key, or `Err(NotFound)`.
+    fun get(id: K): Result<T>
+
+    fun all(): Result<List<T>>
+
+    // Insert a row; with `@Id(generated = true)` the key is left to the
+    // database and the row is read back with it.
+    fun insert(x: T): Result<T>
+
+    // Update the row with the key of `x`, or `Err(NotFound)`.
+    fun update(x: T): Result<Unit>
+
+    // Update the row with the key of `x`, or insert it.
+    fun save(x: T): Result<T>
+
+    // Delete the row with this key; whether there was one.
+    fun delete(id: K): Result<Bool>
+
+    fun count(): Result<Int>
+
+    fun exists(id: K): Result<Bool>
+
+    fun insertAll(xs: List<T>): Result<List<T>>
+
+    fun deleteAll(ids: List<K>): Result<Int>
+}
+
+// At most one row: null for none, `Err(NotUnique)` for more unless
+// `first` is true.
+pub fun one<T>(db: Database, text: String, params: List<SqlValue>, first: Bool = false): Result<T?, DbError> {
+    let rows = db.query(text, params)?
+    if rows.count == 0 {
+        return Ok(null)
+    }
+    if rows.count > 1 and not first {
+        return Err(DbError(DbErrorKind.NotUnique, "${rows.count} rows where at most one was expected"))
+    }
+    let x: T = decodeRow(rows, 0)?
+    return Ok(x)
+}
+
+// Exactly one row.
+pub fun exactlyOne<T>(db: Database, text: String, params: List<SqlValue>): Result<T, DbError> {
+    let rows = db.query(text, params)?
+    if rows.count == 0 {
+        return Err(DbError(DbErrorKind.NotFound, "no row"))
+    }
+    if rows.count > 1 {
+        return Err(DbError(DbErrorKind.NotUnique, "${rows.count} rows where one was expected"))
+    }
+    let x: T = decodeRow(rows, 0)?
+    return Ok(x)
+}
+
+pub fun list<T>(db: Database, text: String, params: List<SqlValue>): Result<List<T>, DbError> {
+    let rows = db.query(text, params)?
+    return decodeAll(rows)
+}
+
+// The whole number in the first column of the first row.
+pub fun number(db: Database, text: String, params: List<SqlValue>): Result<Int, DbError> {
+    let rows = db.query(text, params)?
+    if rows.count == 0 or rows.columns.count == 0 {
+        return Err(DbError(DbErrorKind.NotFound, "no row"))
+    }
+    return fromValue(rows.rows[0][0], rows.columns[0])
+}
+
+// The number of rows a statement changed.
+pub fun changed(db: Database, text: String, params: List<SqlValue>): Result<Int, DbError> {
+    let e = db.execute(text, params)?
+    return Ok(e.rows)
+}
+
+// Whether a query has a row.
+pub fun exists(db: Database, text: String, params: List<SqlValue>): Result<Bool, DbError> {
+    let rows = db.query(text, params)?
+    return Ok(rows.count > 0)
+}
+
+// The key of a row just inserted.
+pub fun inserted(db: Database, text: String, params: List<SqlValue>): Result<Int, DbError> {
+    let e = db.execute(text, params)?
+    return Ok(e.lastId ?? return Err(DbError(DbErrorKind.Driver, "the database gave no key for the row inserted")))
+}
+
+// `text` as a `like` pattern: `%` and `_` in it escaped with `\`, and
+// `%` added where `before` and `after` say.
+pub fun pattern(text: String, before: Bool, after: Bool): SqlValue {
+    let b = StringBuilder()
+    if before {
+        b.append("%")
+    }
+    for c in text.chars() {
+        if c == '%' or c == '_' or c == '\\' {
+            b.append("\\")
+        }
+        b.append("$c")
+    }
+    if after {
+        b.append("%")
+    }
+    return SqlValue.Text(b.build())
+}

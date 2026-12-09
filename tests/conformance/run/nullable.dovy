@@ -46,6 +46,17 @@ fun sum(limit: Int?): Int {
     return total
 }
 
+enum Shape {
+    Circle(radius: Int)
+    Group(items: List<Shape>)
+}
+
+// A branch that is `null` gives the null of the whole `if`'s type.
+fun pick(yes: Bool): Shape? {
+    let s = if yes { Shape.Circle(2) } else { null }
+    return s
+}
+
 fun main() {
     greet("dovy")
     greet(null)
@@ -78,4 +89,6 @@ fun main() {
     }
     print(sum(null))
     print(sum(0))
+    print(pick(true))
+    print(pick(false))
 }
