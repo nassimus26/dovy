@@ -1,6 +1,6 @@
 # Dovy DB documentation
 
-The documentation of the database written in Dovy, the language's first proof of concept (Phase 3 of the [roadmap](../../spec/roadmap.md)). Its design, the reasons behind it and the features of Dovy it relies on are in [the design](../../docs/first-projects/01-sharded-database.md); this folder is the database's own documentation, for the people who run it and build on it. It grows with the code: each part is written when that part of the database is built.
+The documentation of the database written in Dovy, the language's first proof of concept (Phase 4 of the [roadmap](../../spec/roadmap.md)). Its design, the reasons behind it and the features of Dovy it relies on are in [the design](../../docs/first-projects/01-sharded-database.md); this folder is the database's own documentation, for the people who run it and build on it. It grows with the code: each part is written when that part of the database is built.
 
 | Part | Covers | Status |
 |---|---|---|

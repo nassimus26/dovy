@@ -2,7 +2,7 @@
 
 [Back to the index](../SPEC.md)
 
-Running one program across many machines, with the fibers, channels, structured concurrency and supervision of [chapter 11](11-concurrency.md) working the same way across them, is **Locked**. The design below is **Locked** as well. It is scheduled for Phases 3 and 6 of the [roadmap](roadmap.md); the compile-time rules of 29.3 constrain every feature from now on, as WebAssembly does.
+Running one program across many machines, with the fibers, channels, structured concurrency and supervision of [chapter 11](11-concurrency.md) working the same way across them, is **Locked**. The design below is **Locked** as well. It is scheduled for Phases 4 and 7 of the [roadmap](roadmap.md); the compile-time rules of 29.3 constrain every feature from now on, as WebAssembly does.
 
 ## 29.1 Principles
 

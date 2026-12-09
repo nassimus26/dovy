@@ -2,7 +2,7 @@
 
 [Back to the index](../../SPEC.md) · [Roadmap](../../spec/roadmap.md)
 
-Two projects are planned as the first real software written in Dovy. The database is Dovy's first proof of concept and has a phase of its own in the roadmap, Phase 3; genta starts after the phases it depends on. These designs exist now so that the work on the compiler, runtime and standard library knows which features those projects lean on hardest, and so that gaps in the specification are found before the code is written, not after.
+Two projects are planned as the first real software written in Dovy. The database is Dovy's first proof of concept and has a phase of its own in the roadmap, Phase 4; genta starts after the phases it depends on. These designs exist now so that the work on the compiler, runtime and standard library knows which features those projects lean on hardest, and so that gaps in the specification are found before the code is written, not after.
 
 | Project | What it proves | Design |
 |---|---|---|
@@ -13,25 +13,25 @@ The database is the flagship: it is the more convincing showcase, and it is the 
 
 ## When each project starts
 
-"Ready" means the roadmap phase a stage depends on is done, with its conformance tests and benchmark gates passing. The database's first two milestones are Phase 3 itself.
+"Ready" means the roadmap phase a stage depends on is done, with its conformance tests and benchmark gates passing. The database's first two milestones are Phase 4 itself.
 
 | Project stage | Starts after | Because it needs |
 |---|---|---|
-| Database D1: one node | Phase 2 (it is Phase 3) | LLVM release builds, `Simd`, `io_uring`, the standard library for services, the PostgreSQL driver to test against |
-| Database D2: sharded and replicated | Phase 3's cluster runtime and consensus (it is Phase 3) | The cluster runtime: membership, `Remote<T>`, cluster channels, `test.cluster`; Raft per range and transactions across ranges |
-| Database D3: complete | Phase 6 | Distributed pipelines for analytics; GPU index builds after Phase 5 |
+| Database D1: one node | Phase 2 (it is Phase 4) | LLVM release builds, `Simd`, `io_uring`, the standard library for services, the PostgreSQL driver to test against |
+| Database D2: sharded and replicated | Phase 4's cluster runtime and consensus (it is Phase 4) | The cluster runtime: membership, `Remote<T>`, cluster channels, `test.cluster`; Raft per range and transactions across ranges |
+| Database D3: complete | Phase 7 | Distributed pipelines for analytics; GPU index builds after Phase 6 |
 | genta Stage 1: Dovy around PyTorch | Phase 2 | Python interop and DLPack |
-| genta Stage 2: native inference and kernels | Phase 5 | The MLIR backend, native tensors, `@Kernel`, migration from Python |
-| genta Stage 3: native training | Phase 6 | Automatic differentiation, the `ml` package, training across machines |
+| genta Stage 2: native inference and kernels | Phase 6 | The MLIR backend, native tensors, `@Kernel`, migration from Python |
+| genta Stage 3: native training | Phase 7 | Automatic differentiation, the `ml` package, training across machines |
 
 ## What they ask of the roadmap
 
-Phase 3 is the database's own phase; the rest:
+Phase 4 is the database's own phase; the rest:
 
 - **Phase 1** stays as it is. Every remaining step (packages, `dovy test`, `dovy fmt`, annotations and compile-time evaluation, C interop, the rest of the core language) is needed by both projects from their first day.
 - **Phase 2** is where both projects first start, so its standard library includes gaps G1 to G5 below: half-precision numbers, durable file I/O, zero-copy views, optimistic reads and memory budgets. Each is small next to the phase and is listed in the step it belongs to (G1 with `Simd` in step 2, G2 to G5 with the library core in step 3).
-- **Phase 3** builds the cluster runtime and replicated state with consensus (G6 to G9, G11) together with the database, which is their acceptance workload.
-- **Phase 6** builds differentiation with per-task gradients (G10).
+- **Phase 4** builds the cluster runtime and replicated state with consensus (G6 to G9, G11) together with the database, which is their acceptance workload.
+- **Phase 7** builds differentiation with per-task gradients (G10).
 
 ## Gaps found, now in the specification
 
