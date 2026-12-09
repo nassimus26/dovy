@@ -1,0 +1,26 @@
+error: `findByName`: `Book` has no relation `pages`
+  --> relations.dovy:20:9
+   |
+20 |     fun findByName(name: String): Result<List<Author>>
+   |         ^^^^^^^^^^
+error: `findById`: `Author` has no relation `reviews`; its relations are `books`
+  --> relations.dovy:23:9
+   |
+23 |     fun findById(id: Int): Result<Author?>
+   |         ^^^^^^^^
+error: the repository `ShelfRepo`: the relation `books` of `Shelf` is `@HasMany`, so its type is `Rel<List<Book>>`, not `Rel<Book>`
+  --> relations.dovy:30:7
+   |
+30 | trait ShelfRepo : Crud<Shelf, Int> {
+   |       ^^^^^^^^^
+error: the repository `StoreRepo`: the relation `books` of `Store` is by `storeId`, which is not a field of `Book`
+  --> relations.dovy:37:7
+   |
+37 | trait StoreRepo : Crud<Store, Int> {
+   |       ^^^^^^^^^
+error: `books` is read from `a`, which does not ask for it: mark the parameter `@Loaded("books")`
+  --> relations.dovy:40:11
+   |
+40 | fun count(a: Author): Int = a.books.value.count
+   |           ^
+error: could not compile `relations`: 5 errors

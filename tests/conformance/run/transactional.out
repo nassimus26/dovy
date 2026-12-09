@@ -1,0 +1,13 @@
+Ok(())
+[70, 30]
+Err(not enough money)
+[70, 30]
+bonus: Err(bonus too big)
+Ok(())
+[60, 40]
+bonus: Ok(())
+Ok(())
+[50, 55]
+Err(a write in a read-only transaction: update accounts set balance = 0)
+Err(a `Mandatory` transactional method was called outside a transaction)
+false

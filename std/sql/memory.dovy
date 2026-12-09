@@ -150,6 +150,9 @@ enum Stmt {
     Begin
     Commit
     Rollback
+    Savepoint
+    Release
+    RollbackTo
 }
 
 class SqlParser(tokens: List<Token>) {
@@ -224,8 +227,21 @@ class SqlParser(tokens: List<Token>) {
             Stmt.Begin
         } else if accept("commit") {
             Stmt.Commit
+        } else if accept("savepoint") {
+            let _ = name()?
+            Stmt.Savepoint
+        } else if accept("release") {
+            let _ = accept("savepoint")
+            let _ = name()?
+            Stmt.Release
         } else if accept("rollback") {
-            Stmt.Rollback
+            if accept("to") {
+                let _ = accept("savepoint")
+                let _ = name()?
+                Stmt.RollbackTo
+            } else {
+                Stmt.Rollback
+            }
         } else {
             return Err(here("expected a statement"))
         }
@@ -988,6 +1004,29 @@ pub class MemoryDriver() : Driver {
                 return Ok(Exec(removed))
             }
             Stmt.Select(_) -> return Err(syntax("a `select` is run with `query`"))
+            // Savepoints nest inside a transaction, as transactions do.
+            Stmt.Savepoint -> {
+                if saved.count == 0 {
+                    return Err(syntax("`savepoint` with no transaction"))
+                }
+                saved.add(tables.map { it })
+                return Ok(Exec(0))
+            }
+            Stmt.Release -> {
+                if saved.count < 2 {
+                    return Err(syntax("`release` with no savepoint"))
+                }
+                saved = saved.take(saved.count - 1)
+                return Ok(Exec(0))
+            }
+            Stmt.RollbackTo -> {
+                if saved.count < 2 {
+                    return Err(syntax("`rollback to` with no savepoint"))
+                }
+                tables = saved[saved.count - 1].map { it }
+                saved = saved.take(saved.count - 1)
+                return Ok(Exec(0))
+            }
             Stmt.Begin -> {
                 saved.add(tables.map { it })
                 return Ok(Exec(0))

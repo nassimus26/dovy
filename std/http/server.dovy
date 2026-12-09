@@ -531,10 +531,21 @@ pub value Server(
         return Ok(Listening(listener, workers, maxBody, config))
     }
 
-    // Listen and serve `router` until the program ends.
-    pub fun serve(router: Router): Result<Unit, HttpError> {
+    // Listen and serve `app` until the program ends: a `Router`, or a
+    // controller (24.5), whose generated `router()` gives its routes.
+    pub fun serve<A>(app: A): Result<Unit, HttpError> {
+        let router = routesOf(app)
         let listening = bind()?
         return listening.serve(router)
+    }
+}
+
+// The routes of `app`: a `Router` itself, or a controller's.
+pub fun routesOf<A>(app: A): Router {
+    comptime if A.name == "Router" {
+        return app
+    } else {
+        return app.router()
     }
 }
 
@@ -545,7 +556,8 @@ pub shared class Listening(internal listener: TcpListener, internal workers: Int
 
     // Serve `router`: every connection when `connections` is null, else
     // that many, then return once they are done.
-    pub fun serve(router: Router, connections: Int? = null): Result<Unit, HttpError> {
+    pub fun serve<A>(app: A, connections: Int? = null): Result<Unit, HttpError> {
+        let router = routesOf(app)
         let queue = Channel<TcpStream>(capacity = workers)
         let limit = maxBody
         let secure = tls

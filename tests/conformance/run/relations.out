@@ -1,0 +1,11 @@
+Ada: 2 orders, total 42, profile mathematician
+  order 1: [pen, ink]
+  order 2: []
+Bob [7] false
+order 1 of Ada
+order 2 of Ada
+false
+[cup]
+Err(`Customer` has no relation `friends`)
+1
+Err(the row of `orders` with the key 1 was changed since it was read)

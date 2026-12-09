@@ -2241,6 +2241,56 @@ pub annotation Table(name: String) on Type
 // The key of a row type; `generated` leaves its value to the database.
 pub annotation Id(generated: Bool = false) on Field
 
+// Relations of a row type (24.6), by the key that links the rows: on the
+// related rows for `HasMany` and `HasOne`, on this row for `BelongsTo`.
+pub annotation HasMany(by: String) on Field
+
+pub annotation HasOne(by: String) on Field
+
+pub annotation BelongsTo(by: String) on Field
+
+// A field counting the updates of a row: an update needs the count it
+// read and adds one, so two writers do not overwrite each other.
+pub annotation Version on Field
+
+// The relations a repository method loads with its rows, as paths:
+// `@Load("orders.lines", "profile")`.
+pub annotation Load(first: String, second: String = "", third: String = "", fourth: String = "") on Function
+
+// How a `@Transactional` method joins the transaction it is called in.
+pub enum Propagation {
+    // Join it, or start one.
+    Required
+    // A transaction of its own, committed or rolled back alone.
+    RequiresNew
+    // A savepoint inside it, rolled back alone on `Err`.
+    Nested
+    // There must be one.
+    Mandatory
+    // Join one if there is one.
+    Supports
+    // Run outside it.
+    NotSupported
+    // There must be none.
+    Never
+}
+
+pub enum Isolation {
+    Default
+    ReadUncommitted
+    ReadCommitted
+    RepeatableRead
+    Serializable
+}
+
+// A method run in a transaction (24.6): committed when it returns `Ok`,
+// rolled back when it returns `Err`.
+pub annotation Transactional(propagation: Propagation = Propagation.Required, isolation: Isolation = Isolation.Default, readOnly: Bool = false) on Function
+
+// The relations a function reads from this parameter, which its callers
+// load first.
+pub annotation Loaded(first: String, second: String = "", third: String = "", fourth: String = "") on Parameter
+
 // Guide inlining; mark as rarely called.
 pub annotation Inline on Function
 pub annotation NoInline on Function

@@ -51,6 +51,9 @@ pub struct Unit {
     pub release_deps: bool,
     /// `[profile.release] size-budget`, in bytes.
     pub size_budget: Option<u64>,
+    /// The files of `migrations/`, in the order they apply: the schema
+    /// repositories are checked against (chapter 24.6).
+    pub migrations: Vec<(String, String)>,
 }
 
 impl File {
@@ -209,6 +212,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             library: false,
             release_deps: false,
             size_budget: None,
+            migrations: Vec::new(),
         };
         crate::cimport::add_bindings(&mut unit)?;
         crate::stdlib::add(&mut unit);
@@ -261,6 +265,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         None => root.join("target").join("dev"),
     };
     let c_libs = c_libraries(&root, &graph, triple, deps)?;
+    let migrations = migrations(&root)?;
     let mut unit = Unit {
         executable: out_dir.join(exe_name(&name, triple)),
         name,
@@ -273,10 +278,33 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         library,
         release_deps: graph.packages[0].manifest.release_deps,
         size_budget: graph.packages[0].manifest.size_budget,
+        migrations,
     };
     crate::cimport::add_bindings(&mut unit)?;
     crate::stdlib::add(&mut unit);
     Ok(unit)
+}
+
+/// The `.sql` files of `migrations/` under `root`, sorted by name, as
+/// `sql.Database.migrate` applies them.
+pub fn migrations(root: &Path) -> Result<Vec<(String, String)>, String> {
+    let dir = root.join("migrations");
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut names: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .map_err(|e| format!("cannot read {}: {e}", dir.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "sql"))
+        .collect();
+    names.sort();
+    names
+        .into_iter()
+        .map(|p| {
+            let text = std::fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
+            Ok((format!("migrations/{}", p.file_name().unwrap().to_string_lossy()), text))
+        })
+        .collect()
 }
 
 /// The C libraries of every package's `[c-dependencies]`: the installed

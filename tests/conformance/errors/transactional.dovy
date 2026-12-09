@@ -1,0 +1,23 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What @Transactional refuses (chapter 24.6): a class with no database,
+// a method not returning a Result, and a function that is not a method.
+
+import sql
+
+class NoDb(n: Int) {
+    @Transactional
+    pub fun go(): Result<Unit> = Ok(())
+}
+
+class Plain(db: sql.Database) {
+    @Transactional
+    pub fun go(): Int = 1
+}
+
+@Transactional
+fun free(): Result<Unit> = Ok(())
+
+fun main() {
+}

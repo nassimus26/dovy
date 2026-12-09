@@ -272,6 +272,9 @@ pub(crate) fn with_generated(files: &[dovy_syntax::Parse]) -> (Option<Vec<dovy_s
     if !files.iter().any(wanted) {
         return (None, errors, inherited);
     }
+    if files.iter().any(|p| p.syntax().text().to_string().contains("@Repository")) {
+        errors.extend(crate::repo::loaded_checks(files));
+    }
     let out = files
         .iter()
         .enumerate()

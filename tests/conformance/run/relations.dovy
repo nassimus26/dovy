@@ -1,0 +1,89 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Relations (chapter 24.6): Rel<T> fields loaded in batches by @Load paths
+// and by load(x, path), @Loaded on a parameter, and @Version refusing a
+// stale update.
+
+import sql
+import sql.{Crud, Migration, Rel}
+
+@Table("customers")
+value Customer(
+    @Id(generated = true) id: Int,
+    name: String,
+    @HasMany(by = "customerId") orders: Rel<List<Order>> = Rel(),
+    @HasOne(by = "customerId") profile: Rel<Profile?> = Rel(),
+)
+
+@Table("profiles")
+value Profile(@Id id: Int, customerId: Int, bio: String)
+
+@Table("orders")
+value Order(
+    @Id id: Int,
+    customerId: Int,
+    total: Int,
+    @Version version: Int = 0,
+    @BelongsTo(by = "customerId") customer: Rel<Customer> = Rel(),
+    @HasMany(by = "orderId") lines: Rel<List<OrderLine>> = Rel(),
+)
+
+@Table("lines")
+value OrderLine(@Id id: Int, orderId: Int, item: String)
+
+@Repository
+trait CustomerRepo : Crud<Customer, Int> {
+    @Load("orders.lines", "profile")
+    fun getWithOrdersById(id: Int): Result<Customer>
+
+    @Load("orders")
+    fun findByNameStartingWith(prefix: String): Result<List<Customer>>
+}
+
+@Repository
+trait OrderRepo : Crud<Order, Int> {
+    @Load("customer")
+    fun findByTotalGreaterThan(total: Int): Result<List<Order>>
+}
+
+fun invoiceTotal(@Loaded("orders") c: Customer): Int {
+    var sum = 0
+    for o in c.orders.value {
+        sum += o.total
+    }
+    return sum
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table customers (id integer primary key, name text not null); create table profiles (id integer primary key, customerId integer, bio text); create table orders (id integer primary key, customerId integer, total integer, version integer); create table lines (id integer primary key, orderId integer, item text)")])?
+    let customers: any CustomerRepo = CustomerRepoImpl(db)
+    let orders: any OrderRepo = OrderRepoImpl(db)
+    let ada = customers.insert(Customer(0, "Ada"))?
+    let bob = customers.insert(Customer(0, "Bob"))?
+    orders.insertAll([Order(1, ada.id, 30), Order(2, ada.id, 12), Order(3, bob.id, 7)])?
+    db.execute("insert into lines (orderId, item) values (1, 'pen'), (1, 'ink'), (3, 'cup')")?
+    db.execute("insert into profiles (customerId, bio) values (1, 'mathematician')")?
+    let c = customers.getWithOrdersById(ada.id)?
+    print("${c.name}: ${c.orders.value.count} orders, total ${invoiceTotal(c)}, profile ${c.profile.value?.bio}")
+    for o in c.orders.value {
+        print("  order ${o.id}: ${o.lines.value.map { it.item }}")
+    }
+    for x in customers.findByNameStartingWith("B")? {
+        print("${x.name} ${x.orders.value.map { it.total }} ${x.profile.isLoaded}")
+    }
+    for o in orders.findByTotalGreaterThan(10)? {
+        print("order ${o.id} of ${o.customer.value.name}")
+    }
+    let plain = customers.get(bob.id)?
+    print(plain.orders.isLoaded)
+    let loaded = customers.load(plain, "orders.lines")?
+    print((loaded.orders.value)[0].lines.value.map { it.item })
+    print(customers.load(plain, "friends"))
+    let o1 = orders.get(1)?
+    orders.update(o1)?
+    print((orders.get(1)?).version)
+    print(orders.update(o1))
+    return Ok(())
+}

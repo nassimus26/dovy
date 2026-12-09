@@ -69,6 +69,10 @@ fn bindings(cx: &Cx) -> Graph {
         if let Some(u) = cx.hir.builtin_on(Annotated::Adt(id), "Component") {
             let each = u.args.first().is_some_and(|f| matches!(&cx.sources[f.0 as usize], Source::Default { expr, .. } if expr.text().to_string().ends_with("Each")));
             components.push((id, each, cx.hir.has_builtin(Annotated::Adt(id), "Primary")));
+        } else if cx.hir.has_builtin(Annotated::Adt(id), "Controller") {
+            // A controller is a shared component (24.5), so `wire` builds
+            // it with what it needs, ready for `Server.serve`.
+            components.push((id, false, cx.hir.has_builtin(Annotated::Adt(id), "Primary")));
         }
     }
     let mut providers = Vec::new();

@@ -8,6 +8,7 @@ mod cbuild;
 mod cimport;
 mod clib;
 mod dap;
+mod db;
 mod deps;
 mod diag;
 mod fmt;
@@ -91,6 +92,11 @@ enum Command {
     /// Show the targets this `dovy` builds for, and what each still needs
     /// (chapter 23.4).
     Targets,
+    /// Manage database migrations and see repositories' SQL (chapter 24.6).
+    Db {
+        #[command(subcommand)]
+        action: db::DbAction,
+    },
     /// Manage the dependency cache.
     Cache {
         #[command(subcommand)]
@@ -231,6 +237,7 @@ fn command(cli: Cli) -> ExitCode {
         Command::Fetch => done(deps::fetch(cli.offline)),
         Command::Vendor => done(deps::vendor(cli.offline)),
         Command::Cache { action: CacheAction::Clean } => done(deps::cache_clean()),
+        Command::Db { action } => done(db::run(&action)),
         Command::Targets => {
             print!("{}", toolchain::report());
             Ok(ExitCode::SUCCESS)
@@ -414,6 +421,7 @@ fn check_and_lower(
     let packages: Vec<&str> = unit.files.iter().map(|f| f.package.as_str()).collect();
 
     // Syntax errors come back with the type errors, in source order.
+    dovy_hir::schema::set_migrations(unit.migrations.clone());
     let (hir, diags) = timings::time("check", || {
         dovy_hir::check_view(&parses, &packages, &unit.file_scope, &unit.scopes, tests, unit.library)
     });

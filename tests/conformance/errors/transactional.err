@@ -1,0 +1,16 @@
+error: `@Transactional` on `go`: `NoDb` has no `sql.Database` field to run the transaction on
+  --> transactional.dovy:11:13
+   |
+11 |     pub fun go(): Result<Unit> = Ok(())
+   |             ^^
+error: `@Transactional` on `go`: a transaction's method returns a `Result`, which says whether to commit
+  --> transactional.dovy:16:13
+   |
+16 |     pub fun go(): Int = 1
+   |             ^^
+error: `@Transactional` is for a method of a class with a `sql.Database` field, the database it runs on
+  --> transactional.dovy:20:5
+   |
+20 | fun free(): Result<Unit> = Ok(())
+   |     ^^^^
+error: could not compile `transactional`: 3 errors
