@@ -25,7 +25,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `net` | TCP, UDP, DNS with record queries (`net.dns`), TLS 1.3 with session inspection, QUIC, Unix sockets (17.11) |
 | `http` | Client, server, routing, middleware, HTTP/1.1, HTTP/2 and HTTP/3, WebSocket, server-sent events |
 | `json`, `toml`, `yaml`, `csv`, `xml` | Parsing and writing; `@Derive` support |
-| `sql` | Connection pool, queries, transactions, row mapping; drivers for PostgreSQL, MySQL, SQLite |
+| `sql` | Connection pool, queries, transactions, row mapping; drivers for PostgreSQL, MySQL, SQLite; MongoDB in the document kind of 24.6 |
 | `sync` | `Channel`, `Lock`, `Mutex`, `RwLock`, `Condition`, `Semaphore`, `Atomic`, `Once`, `Latch`, `Barrier`, `Promise`, `Counter`, `AtomicArray`, the thread-safe collections (`ConcurrentMap`, `ConcurrentSet`, `ConcurrentSortedMap`, `ConcurrentSortedSet`, `CopyOnWriteList`, `CopyOnWriteSet`, `ConcurrentQueue`, `SpscQueue`, `ConcurrentDeque`, `WorkStealingDeque`, `ConcurrentPriorityQueue`), `Thread`, `TaskScope`, `Supervisor` |
 | `cluster` | Nodes, membership, `Remote<T>`, remote tasks and channels, placement, sharded objects, `Replicated`, leases and leaders (`cluster.consensus`), distributed datasets, the simulated cluster for tests; [chapter 29](29-distributed-execution.md) |
 | `crypto` | Hashes, HMAC, key derivation, AEAD ciphers, signatures, key exchange, post-quantum ML-KEM and ML-DSA, secure random, password hashing, X.509 parsing and validation as separate steps, the algorithm registry `crypto.algorithms`, key stores (17.11) |
@@ -213,7 +213,7 @@ The rule: **Dovy writes its own code wherever behaviour must be identical everyw
 | Data formats | Native | JSON, TOML, YAML, CSV, XML, MessagePack, Protocol Buffers, Base64, hex, URL encoding | Generated per type at compile time (chapter 24); a foreign library could not use the derived code |
 | Compression | Audited binding | gzip and deflate, zstd, brotli | Mature implementations, tuned and fuzzed for years. Rewriting them adds risk for no gain |
 | Cryptography | Audited binding | Below | Below |
-| Databases | Native | PostgreSQL and MySQL wire protocols; SQLite as an audited binding | Network protocols are parsing; SQLite is an embedded engine best used as it is |
+| Databases | Native | PostgreSQL, MySQL and MongoDB wire protocols; SQLite as an audited binding | Network protocols are parsing; SQLite is an embedded engine best used as it is |
 | Time-zone data | Embedded, or host | 17.6 | |
 
 ### Cryptography
