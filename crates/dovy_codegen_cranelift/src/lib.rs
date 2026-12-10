@@ -1760,6 +1760,7 @@ mod tests {
             vcalls: Default::default(),
             field_at: Default::default(),
             list_blocks: Default::default(),
+            elem_ranges: Default::default(),
             blocks: vec![Block {
                 stmts: vec![
                     Stmt::Assign(at(0, MTy::Ptr), Rvalue::Use(Operand::Const(Const::Data(text)))),

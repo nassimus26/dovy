@@ -279,6 +279,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             vcalls: Default::default(),
             field_at: Default::default(),
             list_blocks: Default::default(),
+            elem_ranges: Default::default(),
         };
         let mut f = FnLower {
             l,
@@ -309,6 +310,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             uses: std::collections::HashMap::new(),
             forced_unwind: None,
             stage_by_stage: Vec::new(),
+            elem_ranges: None,
             list_counts: std::collections::HashMap::new(),
             in_place: Vec::new(),
         };

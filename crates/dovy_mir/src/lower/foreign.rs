@@ -247,6 +247,7 @@ impl Lower<'_> {
             vcalls: Default::default(),
             field_at: Default::default(),
             list_blocks: Default::default(),
+            elem_ranges: Default::default(),
         }
     }
 
@@ -337,6 +338,7 @@ impl Lower<'_> {
             vcalls: Default::default(),
             field_at: Default::default(),
             list_blocks: Default::default(),
+            elem_ranges: Default::default(),
         }
     }
 
@@ -528,6 +530,7 @@ impl Lower<'_> {
             vcalls: Default::default(),
             field_at: Default::default(),
             list_blocks: Default::default(),
+            elem_ranges: Default::default(),
         }
     }
 }

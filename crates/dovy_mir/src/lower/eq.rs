@@ -121,6 +121,7 @@ impl<'a> Lower<'a> {
             vcalls: Default::default(),
             field_at: Default::default(),
             list_blocks: Default::default(),
+            elem_ranges: Default::default(),
         };
         let mut f = FnLower {
             l: self,
@@ -151,6 +152,7 @@ impl<'a> Lower<'a> {
             uses: HashMap::new(),
             forced_unwind: None,
             stage_by_stage: Vec::new(),
+            elem_ranges: None,
             list_counts: HashMap::new(),
             in_place: Vec::new(),
         };
