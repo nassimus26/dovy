@@ -52,6 +52,21 @@ A database directory holds:
 
 A first benchmark against SQLite (WAL journal, `synchronous = full`, same machine, same Dovy program driving both: `db/bench`) shows durable commits at about 0.7x SQLite's rate with one writer and about 2.4 times its single-writer rate with 16 concurrent writers through group commit, but bulk loads, point reads and scans one to two orders of magnitude slower. Those numbers come from the engine's present simplicity, not from the LSM design: tables are read through whole-block decoding into lists without a block cache, scans materialise every row, the engine runs on one fiber, and compaction is full. The work to close the gap, in order: a block cache and in-place block reads, streaming iterators instead of lists, leveled compaction, block compression, and the vectorised column scan.
 
+Second run (2026-12-10, after a lock table indexed by resource, merged scans, one engine call per write, a shared 32 MiB block cache and bisection inside blocks):
+
+| Workload (rows) | Dovy-DB | SQLite | Ratio |
+|---|---|---|---|
+| Durable commits, one writer (2000) | 6661/s | 12146/s | 0.5x |
+| Durable commits, 16 fibers, group commit (2000) | 28029/s | | 2.3x SQLite's single writer |
+| Bulk load, row table (100000) | 107520 rows/s | 972407 rows/s | 0.1x (was 0.01x) |
+| Bulk load, column table (100000) | 75163 rows/s | 972407 rows/s | 0.08x |
+| Point reads by key (50000) | 142355/s | 398214/s | 0.36x (was 0.04x) |
+| Range scan and sum, row table (100000) | 6/s | 307/s | 0.02x |
+| Range scan and sum, column table (100000) | 14/s | 307/s | 0.05x |
+| SQL sum with a range, column table (100000) | under 1/s | 307/s | |
+
+What is left is mostly above the engine: a scan still builds a list of every row and decodes each into values, and the SQL path evaluates row by row. Next: streaming scans, aggregates pushed into the column scan, and a batch call for many reads in one round trip to the engine.
+
 ## When to revisit
 
 - If point-read latency stays far behind a B-tree after the block cache and leveled compaction land, add a read-optimised layer (a B-tree index over the newest level) rather than replace the engine.
