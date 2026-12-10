@@ -5,8 +5,10 @@
 // a fiber, serves a root and an `example.` zone signed with Ed25519 keys
 // made here, and the resolver validates from its own trust anchor down:
 // a signed answer is authenticated, a changed record is bogus, an
-// unsigned answer stays unauthenticated, another anchor fails, and NSEC
-// records prove that a name has no records of a type or does not exist.
+// unsigned record in the signed zone is bogus, while one below a
+// delegation that NSEC proves has no DS is rightly unsigned (insecure),
+// another anchor fails, and NSEC records prove that a name has no
+// records of a type or does not exist.
 
 import net.{UdpSocket, NetError}
 import net.dns.{Resolver, RecordType, RecordData, Record, signedData, keyTagOf, dsDigest, canonicalName, nsec3Hash, base32Hex, compareNames}
@@ -113,8 +115,9 @@ fun question(query: Bytes): (String, Int, Int) {
 // the authority section.
 value Denial(pub name: String, pub rcode: Int, pub authority: List<Record>)
 
-fun serve(server: UdpSocket, table: List<Record>, denials: List<Denial>, queries: Int): Result<Unit, NetError> {
-    for _ in 0..<queries {
+// Answers queries until it is asked for `stop.`.
+fun serve(server: UdpSocket, table: List<Record>, denials: List<Denial>): Result<Unit, NetError> {
+    while true {
         let d = server.receive(4096)?
         let (name, type, end) = question(d.data)
         let found = table.filter {
@@ -148,6 +151,9 @@ fun serve(server: UdpSocket, table: List<Record>, denials: List<Denial>, queries
             encodeRecord(out, r)
         }
         server.sendTo(out.toBytes(), d.sender.host, d.sender.port)?
+        if name == "stop." {
+            break
+        }
     }
     return Ok(Unit)
 }
@@ -166,6 +172,8 @@ fun main(): Result<Unit, CryptoError> {
     table.add(badServed)
     table.add(sign(example, badSigned)?)
     table.add(record("plain.example.", RecordType.A, RecordData.A("192.0.2.9")))
+    // `insecure.example.` is delegated without DS; its records are unsigned.
+    table.add(record("host.insecure.example.", RecordType.A, RecordData.A("192.0.2.10")))
 
     let server = match UdpSocket.bind("127.0.0.1") {
         Ok(s) -> s
@@ -178,19 +186,22 @@ fun main(): Result<Unit, CryptoError> {
     // The zone's chain: example. -> plain.example. -> www.example. -> back.
     let apexNsec = record("example.", RecordType.Nsec, RecordData.Nsec("plain.example.", [46, 47, 48]))
     let wwwNsec = record("www.example.", RecordType.Nsec, RecordData.Nsec("example.", [1, 46, 47]))
+    // The delegation: NS, and no DS, at `insecure.example.`.
+    let cutNsec = record("insecure.example.", RecordType.Nsec, RecordData.Nsec("plain.example.", [2, 46, 47]))
     let denials = [
+        Denial("insecure.example.", 0, [cutNsec, sign(example, [cutNsec])?]),
         Denial("www.example.", 0, [wwwNsec, sign(example, [wwwNsec])?]),
         Denial("nope.example.", 3, [apexNsec, sign(example, [apexNsec])?]),
         // A gap that does not hold the name.
         Denial("gone.example.", 3, [wwwNsec, sign(example, [wwwNsec])?])
     ]
     let served = table
-    let serving = async { serve(server, served, denials, 25) }
+    let serving = async { serve(server, served, denials) }
     let resolver = Resolver(["127.0.0.1"], port = port)
     let anchor = [RecordData.Ds(root.tag, 15, 2, dsDigest(".", root.dnskey.data, 2) ?? Bytes.empty())]
-    for name in ["www.example", "bad.example", "plain.example"] {
+    for name in ["www.example", "bad.example", "plain.example", "host.insecure.example"] {
         match resolver.queryValidated(name, RecordType.A, anchors = anchor) {
-            Ok(a) -> print("$name: authenticated ${a.authenticated}, ${a.ofType(RecordType.A).map { it.text }}")
+            Ok(a) -> print("$name: authenticated ${a.authenticated}, insecure ${a.insecure}, ${a.ofType(RecordType.A).map { it.text }}")
             Err(e) -> print("$name: ${e.kind}: ${e.reason}")
         }
     }
@@ -210,6 +221,7 @@ fun main(): Result<Unit, CryptoError> {
     let salt = Bytes.fromHex("aabbccdd") ?? Bytes.empty()
     print("nsec3 ${base32Hex(nsec3Hash("example", salt, 12))} ${base32Hex(nsec3Hash("a.example", salt, 12))}")
     print("order ${compareNames("a.example.", "Z.a.example.")} ${compareNames("z.example.", "a.b.example.")} ${compareNames("EXAMPLE.", "example")}")
+    _ = resolver.query("stop", RecordType.A)
     match await serving {
         Ok(_) -> {}
         Err(e) -> print("server: ${e.message}")
