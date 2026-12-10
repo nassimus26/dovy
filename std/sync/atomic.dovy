@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Atomics (chapter 28.4): `Atomic<T>`, `AtomicArray<T>` and `Counter`.
+// Atomics (chapter 28.4): `Atomic<T>`, `AtomicArray<T>`, `Counter` and
+// `SeqLock<T>`.
 // Every operation takes effect at one instant, as if the fibers using it
 // took turns. For now each is a `shared class` whose operations hold its
 // lock for a few steps; the processor's atomic instructions replace the
@@ -148,4 +149,35 @@ pub shared class Counter() {
     }
 
     pub fun show(): String = "$total"
+}
+
+// A small value that many fibers read and a few write (28.4): `read` gives
+// a copy, `write` replaces it, and `update { }` computes the next value
+// from the current one. A reader never sees half of a write. For state
+// such as index page headers and routing tables. For now it takes the
+// object's lock, like the other types here; the optimistic read that
+// retries rather than locking comes with the atomic instructions.
+pub shared class SeqLock<T>(initial: T) {
+    var current: T = initial
+    var writes = 0
+
+    // A copy of the value.
+    pub fun read(): T = current
+
+    pub fun write(value: T) {
+        current = value
+        writes += 1
+    }
+
+    // Replaces the value with `change(value)` and returns the new value;
+    // other writers wait meanwhile, so `change` must not wait itself.
+    pub fun update(change: (T) -> T): T {
+        current = change(current)
+        writes += 1
+        return current
+    }
+
+    // How many writes there have been: a reader that sees the same number
+    // twice saw no write in between.
+    pub get version: Int = writes
 }

@@ -1921,6 +1921,35 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
             Err(e) => fail(e),
         },
         9 => done(std::fs::remove_dir(a)),
+        // `memory.stats()`: the interpreter has no pool of its own.
+        24 => (0, b"chunk 0".to_vec()),
+        // `fs.walk`'s kind, device, inode and size.
+        23 => {
+            let m = if b == b"l" { std::fs::symlink_metadata(a) } else { std::fs::metadata(a) };
+            match m {
+                Ok(m) => {
+                    let t = m.file_type();
+                    let kind = if t.is_symlink() {
+                        "l"
+                    } else if t.is_dir() {
+                        "d"
+                    } else if t.is_file() {
+                        "f"
+                    } else {
+                        "o"
+                    };
+                    #[cfg(unix)]
+                    let (dev, ino) = {
+                        use std::os::unix::fs::MetadataExt;
+                        (m.dev(), m.ino())
+                    };
+                    #[cfg(not(unix))]
+                    let (dev, ino) = (0u64, 0u64);
+                    (0, format!("{kind} {dev} {ino} {}", m.len()).into_bytes())
+                }
+                Err(e) => fail(e),
+            }
+        }
         10 => {
             let mut o = std::fs::OpenOptions::new();
             match b.first() {

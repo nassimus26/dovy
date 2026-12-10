@@ -46,6 +46,25 @@ static MAP: [AtomicPtr<AtomicU64>; ROOTS] = [const { AtomicPtr::new(core::ptr::n
 /// worker.
 static ORPHANS: [AtomicPtr<u8>; CLASSES] = [const { AtomicPtr::new(core::ptr::null_mut()) }; CLASSES];
 
+/// Pages handed to each size class, and chunks taken, over the program's
+/// life: counted when a page or chunk is taken, never per block, for
+/// `memory.stats()` (chapter 17.10).
+static PAGES_OF: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
+static CHUNKS: AtomicU64 = AtomicU64::new(0);
+
+/// The pool's use, as text: `chunk` and its bytes, then a `class` line for
+/// each size class with pages: the block size and the bytes of its pages.
+pub(crate) fn stats(out: &mut impl FnMut(&[u8], i64)) {
+    out(b"chunk ", CHUNKS.load(Ordering::Relaxed) as i64 * CHUNK as i64);
+    for (class, pages) in PAGES_OF.iter().enumerate() {
+        let n = pages.load(Ordering::Relaxed);
+        if n > 0 {
+            out(b"class ", (class * STEP) as i64);
+            out(b" ", n as i64 * PAGE as i64);
+        }
+    }
+}
+
 /// The first page of a chunk: the size class of each of its pages.
 #[repr(C)]
 struct ChunkHead {
@@ -158,10 +177,12 @@ unsafe fn refill(pool: *mut Pool, class: usize) -> *mut u8 {
             }
             (*pool).chunk = chunk;
             (*pool).page = 1;
+            CHUNKS.fetch_add(1, Ordering::Relaxed);
         }
         let page = (*pool).chunk.add((*pool).page << PAGE_SHIFT);
         (*(*pool).chunk.cast::<ChunkHead>()).classes[(*pool).page] = class as u8;
         (*pool).page += 1;
+        PAGES_OF[class].fetch_add(1, Ordering::Relaxed);
         let size = class * STEP;
         (*pool).next[class] = page.add(size);
         (*pool).end[class] = page.add(PAGE - PAGE % size);

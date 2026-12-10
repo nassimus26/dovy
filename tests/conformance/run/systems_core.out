@@ -1,0 +1,17 @@
+torn reads: 0
+Header(version=200, pages=400)
+Header(version=201, pages=402)
+201
+3 of 4, inline true
+5 of 4, inline false
+a
+[B, c, d, e]
+0 4 e
+[1, 2, 3]
+Ok(4)
+Ok(3)
+Ok(13)
+Ok(0)
+abcd0123456789abcdef
+true
+true
