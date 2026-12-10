@@ -63,7 +63,7 @@ Second run (2026-12-10, after a lock table indexed by resource, merged scans, on
 | Point reads by key (50000) | 142355/s | 398214/s | 0.36x (was 0.04x) |
 | Range scan and sum, row table (100000) | 6/s | 307/s | 0.02x |
 | Range scan and sum, column table (100000) | 14/s | 307/s | 0.05x |
-| SQL sum with a range, column table (100000) | under 1/s | 307/s | |
+| SQL sum with a range, column table (100000) | 14/s (under 1/s before grouping by hash) | 323/s | 0.04x |
 
 What is left is mostly above the engine: a scan still builds a list of every row and decodes each into values, and the SQL path evaluates row by row. Next: streaming scans, aggregates pushed into the column scan, and a batch call for many reads in one round trip to the engine.
 

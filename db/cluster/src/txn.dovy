@@ -26,6 +26,9 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) {
     // Keys in the order first used, by their hex form.
     internal var order = List<String>()
     internal var done = false
+    // Tests only: stop like a coordinator that is lost after the prepares
+    // (1) or after the anchor's decision (2).
+    internal var crashAfter = 0
 
     // The value of `key`, null when it has none.
     pub fun get(key: Bytes): Result<Bytes?, DbError> {
@@ -115,13 +118,14 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) {
                 break
             }
         }
+        let wall = __wallNanos()
         var prepared = List<Int>()
         var yes = true
         var failure: DbError? = null
         var prepareOrder = [anchor]
         prepareOrder.addAll(ranges.filter({ it != anchor }))
         for id in prepareOrder {
-            let p = PrepareEntry(txn, id == anchor, rangeReads[id] ?? [], rangeWrites[id] ?? [])
+            let p = PrepareEntry(txn, id == anchor, rangeReads[id] ?? [], rangeWrites[id] ?? [], anchor, wall)
             match vote(id, RangeEntry(1, prepare = p)) {
                 Ok(v) -> {
                     if v {
@@ -142,6 +146,9 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) {
                 break
             }
         }
+        if crashAfter == 1 {
+            return Err(DbError(DbErrorKind.Io, "lost after the prepares (test)", "08006"))
+        }
         // The anchor decides first; the others follow it.
         var decisionOrder = List<Int>()
         if prepared.contains(anchor) {
@@ -151,14 +158,22 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) {
         for id in decisionOrder {
             let d = DecideEntry(txn, yes, id == anchor, keysOf(rangeReads[id] ?? []), changedKeys(rangeWrites[id] ?? []))
             match vote(id, RangeEntry(2, decide = d)) {
-                Ok(_) -> {}
+                Ok(stands) -> {
+                    if id == anchor and stands != yes {
+                        // A resolver aborted it on the anchor first.
+                        yes = false
+                    }
+                    if crashAfter == 2 {
+                        return Err(DbError(DbErrorKind.Io, "lost after the anchor's decision (test)", "08006"))
+                    }
+                }
                 Err(e) -> {
                     if yes and id == anchor {
                         // The outcome is not recorded anywhere yet.
                         return Err(DbError(DbErrorKind.Io, "the commit decision was not recorded: ${e.message}", "08007"))
                     }
-                    // A later range keeps the intents until the outcome is
-                    // looked up on the anchor (not yet automatic).
+                    // A later range keeps the intents until a resolver
+                    // looks the outcome up on the anchor.
                 }
             }
         }
