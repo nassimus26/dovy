@@ -30,6 +30,11 @@ pub trait Div<Rhs = Self, Out = Self> {
     fun div(other: Rhs): Out
 }
 
+// `a @ b`, the matrix product (chapter 14.2).
+pub trait MatMul<Rhs = Self, Out = Self> {
+    fun matmul(other: Rhs): Out
+}
+
 pub trait Rem<Rhs = Self, Out = Self> {
     fun rem(other: Rhs): Out
 }
