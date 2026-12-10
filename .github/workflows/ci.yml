@@ -68,7 +68,7 @@ jobs:
   # for them, run under qemu and Wine.
   cross:
     name: cross builds from linux-x64
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       DOVY_RUNTIME_TARGETS: aarch64-unknown-linux-gnu,x86_64-unknown-linux-musl,x86_64-pc-windows-gnu
     steps:

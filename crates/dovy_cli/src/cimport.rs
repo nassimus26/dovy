@@ -1279,8 +1279,15 @@ mod enum_tests {
             "{out}"
         );
         assert!(out.contains("pub enum small: c.UChar {\n    S1 = 0\n}"), "{out}");
-        assert!(out.contains("pub enum wide: c.LongLong {\n    W1 = -1\n    W2 = 3000000000\n}"), "{out}");
-        assert!(out.contains("pub unsafe fun pick(s: small, w: wide, out: Ptr<color>?): color"), "{out}");
+        if crate::targets::current().contains("windows") {
+            // MSVC keeps an enum `int` past its range, so `wide` stays
+            // constants and its parameter an `int`.
+            assert!(!out.contains("pub enum wide"), "{out}");
+            assert!(out.contains("pub unsafe fun pick(s: small, w: c.Int, out: Ptr<color>?): color"), "{out}");
+        } else {
+            assert!(out.contains("pub enum wide: c.LongLong {\n    W1 = -1\n    W2 = 3000000000\n}"), "{out}");
+            assert!(out.contains("pub unsafe fun pick(s: small, w: wide, out: Ptr<color>?): color"), "{out}");
+        }
         assert!(out.contains("pub const GREEN: c.Int = 5"), "{out}");
     }
 }
