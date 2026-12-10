@@ -510,3 +510,53 @@ fn conan_libraries_build_for_other_targets() {
         check_exe(&t, &exe, if windows { "4\n" } else { "8\n" });
     }
 }
+
+/// A Python extension module for 64-bit Arm Linux, built against the
+/// headers of the interpreter `[python] version` pins for that target, and
+/// imported by that interpreter under qemu.
+#[test]
+fn python_extension_modules_build_for_other_targets() {
+    let Some(t) = targets().into_iter().find(|t| t.name == "linux-arm64") else { return };
+    if std::env::var_os("DOVY_SKIP_NETWORK").is_some() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let project = tmp.path().join("spans");
+    write_tree(
+        &project,
+        &[
+            ("dovy.toml", "[package]\nname = \"spans\"\n\n[lib]\ntype = \"python\"\n\n[python]\nversion = \"3.13\"\n"),
+            (
+                "src/lib.dovy",
+                "@Export\npub fun add(a: Int, b: Int = 1): Int = a + b\n\n@Export\npub fun words(text: String): List<String> = text.split(\" \")\n",
+            ),
+        ],
+    );
+    let Some(o) = build(&project, &home, &t, &[]) else { return };
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = project.join("target").join("linux-arm64").join("dev");
+    let module = out.join("spans.cpython-313-aarch64-linux-gnu.so");
+    let bytes = std::fs::read(&module).unwrap_or_else(|e| panic!("{}: {e}\n{}", module.display(), stderr(&o)));
+    assert!(bytes.starts_with(b"\x7fELF") && bytes[18] == 183, "{} is not an Arm64 ELF", module.display());
+    // The target's interpreter, from the cache, imports it.
+    let python = std::fs::read_dir(home.join("cache").join("python"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path().join("bin").join("python3"))
+        .find(|p| p.is_file() && std::fs::read(p).is_ok_and(|b| b.len() > 18 && b[18] == 183));
+    let (Some(runner), Some(python)) = (t.runner.as_ref(), python) else {
+        eprintln!("not run: no qemu or no unpacked Arm64 interpreter");
+        return;
+    };
+    let o = Command::new(&runner[0])
+        .args(&runner[1..])
+        .arg(&python)
+        .args(["-c", "import spans; print(spans.add(2), spans.add(2, b=5), spans.words('a b'))"])
+        .env("PYTHONPATH", &out)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(stdout(&o), "3 7 ['a', 'b']\n");
+}

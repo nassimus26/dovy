@@ -496,6 +496,18 @@ impl Cx {
                     1 => None,
                     2 => match self.pkgs.alias(file, &names[0].text().to_string()) {
                         Some(pkg) => Some(pkg),
+                        // `module.Class`, a class of a stubbed Python module (15.3).
+                        None if let Some(Item::Adt(id)) = self.pkgs.python_class(
+                            file,
+                            &names[0].text().to_string(),
+                            &names[1].text().to_string(),
+                        ) =>
+                        {
+                            if targs.is_some() {
+                                self.error(file, node.text_range(), "a Python class takes no type arguments", None);
+                            }
+                            return Ty::Adt(id);
+                        }
                         // `c.Int` and the other C types (chapter 15.2).
                         None if names[0].text() == "c" => {
                             let name = names[1].text().to_string();
