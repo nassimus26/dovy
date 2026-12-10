@@ -39,6 +39,10 @@ flate2 = "1"
 [target.'cfg(windows)'.dependencies]
 cc = "1.13.0"
 
+# `lib.exe`, which puts AWS-LC's `libcrypto` into the runtime's library.
+[target.'cfg(windows)'.build-dependencies]
+cc = "1.13.0"
+
 [dev-dependencies]
 dovy_codegen_llvm.workspace = true
 serde_json = "1"

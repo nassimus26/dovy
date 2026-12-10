@@ -151,6 +151,6 @@ fn linker_command(object: &Path, runtime: &Path, output: &Path, triple: &str) ->
         .arg(out)
         .arg(object)
         .arg(runtime)
-        .args(["kernel32.lib", "ws2_32.lib", "msvcrt.lib", "ucrt.lib", "vcruntime.lib"]);
+        .args(["kernel32.lib", "ws2_32.lib", "advapi32.lib", "bcrypt.lib", "msvcrt.lib", "ucrt.lib", "vcruntime.lib"]);
     Ok(cmd)
 }

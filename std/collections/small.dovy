@@ -1,41 +1,67 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// `SmallList<T, N>` (chapter 28.3): a list meant to hold up to `N`
-// elements, with the operations of `List` and its value semantics. For
-// now its elements live in one list whose room for `N` elements is
-// reserved by the first `add`, so a list that stays within `N` allocates
-// once and never grows; keeping them inside the value itself waits for
-// arrays of a type parameter's size in fields.
+// `SmallList<T, N>` (chapter 28.3): a list that keeps up to `N` elements
+// inside the value itself, in an `Array<T?, N>`, and moves them all to a
+// `List` on the heap when it grows past `N`, with the operations of
+// `List` and its value semantics. A list that stays within `N` never
+// allocates, and copying it copies its elements. It moves back inside
+// when removals bring it to `N` or fewer, so two lists with the same
+// elements have the same representation and `==` compares them.
 
-// A list sized for up to `N` elements.
-pub value SmallList<T, N: Int>(items: List<T> = []) {
+// A list sized for up to `N` elements kept inline.
+pub value SmallList<T, N: Int>(
+    inline: Array<T?, N> = Array.filled(null),
+    size: Int = 0,
+    // Every element while there are more than `N`; empty otherwise.
+    spill: List<T> = [],
+) {
     // Built from a literal too (chapter 28.3): `let x: SmallList<Int, 4> = [1, 2]`.
     pub static fun of(elements: List<T>): SmallList<T, N> = smallListOf<T, N>(elements)
 
-    pub get count: Int = items.count
+    pub get count: Int = size
 
-    pub get isEmpty: Bool = items.count == 0
+    pub get isEmpty: Bool = size == 0
 
-    // The number of elements it is sized for.
+    // The number of elements it keeps inline.
     pub get capacity: Int = N
 
-    // Whether it holds no more than `N` elements.
-    pub get fitsInline: Bool = items.count <= N
+    // Whether its elements are inside the value, not on the heap.
+    pub get fitsInline: Bool = size <= N
 
     // `list[index]`.
-    pub fun get(index: Int): T = items[index]
+    pub fun get(index: Int): T {
+        if index < 0 or index >= size {
+            fail("index $index of $size elements")
+        }
+        if size > N {
+            return spill[index]
+        }
+        return inline[index] ?? fail("an inline element is missing")
+    }
 
     // `list[index] = value`.
     pub mut fun set(index: Int, value: T) {
-        items[index] = value
+        if index < 0 or index >= size {
+            fail("index $index of $size elements")
+        }
+        if size > N {
+            spill[index] = value
+        } else {
+            inline[index] = value
+        }
     }
 
     pub mut fun add(value: T) {
-        if items.isEmpty {
-            items.reserve(N)
+        if size < N {
+            inline[size] = value
+        } else {
+            if size == N {
+                spill = moveOut()
+            }
+            spill.add(value)
         }
-        items.add(value)
+        size += 1
     }
 
     pub mut fun addAll(values: List<T>) {
@@ -45,25 +71,62 @@ pub value SmallList<T, N: Int>(items: List<T> = []) {
     }
 
     pub mut fun insert(index: Int, value: T) {
-        items.insert(index, value)
+        if index < 0 or index > size {
+            fail("index $index of $size elements")
+        }
+        if size < N {
+            var i = size
+            while i > index {
+                inline[i] = inline[i - 1]
+                i -= 1
+            }
+            inline[index] = value
+            size += 1
+            return
+        }
+        if size == N {
+            spill = moveOut()
+        }
+        spill.insert(index, value)
+        size += 1
     }
 
-    pub mut fun removeAt(index: Int): T = items.removeAt(index)
+    pub mut fun removeAt(index: Int): T {
+        let removed = get(index)
+        if size > N {
+            _ = spill.removeAt(index)
+            size -= 1
+            if size == N {
+                moveIn()
+            }
+            return removed
+        }
+        var i = index
+        while i + 1 < size {
+            inline[i] = inline[i + 1]
+            i += 1
+        }
+        inline[size - 1] = null
+        size -= 1
+        return removed
+    }
 
-    pub mut fun removeLast(): T = items.removeAt(items.count - 1)
+    pub mut fun removeLast(): T = removeAt(size - 1)
 
     pub mut fun clear() {
-        items = []
+        inline = Array.filled(null)
+        size = 0
+        spill = []
     }
 
-    pub fun first(): T? = if items.isEmpty { null } else { items[0] }
+    pub fun first(): T? = if size == 0 { null } else { get(0) }
 
-    pub fun last(): T? = if items.isEmpty { null } else { items[items.count - 1] }
+    pub fun last(): T? = if size == 0 { null } else { get(size - 1) }
 
     pub fun indexOfFirst(found: (T) -> Bool): Int {
         var i = 0
-        while i < items.count {
-            if found(items[i]) {
+        while i < size {
+            if found(get(i)) {
                 return i
             }
             i += 1
@@ -71,10 +134,49 @@ pub value SmallList<T, N: Int>(items: List<T> = []) {
         return -1
     }
 
-    // The elements as a `List`, sharing them until either side changes.
-    pub fun toList(): List<T> = items
+    // The elements as a `List`: shared while they are on the heap, copied
+    // from inside the value otherwise.
+    pub fun toList(): List<T> {
+        if size > N {
+            return spill
+        }
+        var out = List<T>()
+        out.reserve(size)
+        var i = 0
+        while i < size {
+            out.add(get(i))
+            i += 1
+        }
+        return out
+    }
 
-    pub fun iterator(): ListCursor<T> = ListCursor(items, 0)
+    pub fun iterator(): ListCursor<T> = ListCursor(toList(), 0)
+
+    pub fun show(): String = toList().show()
+
+    // The inline elements, moved to a new list with room to grow; the
+    // inline slots emptied.
+    mut fun moveOut(): List<T> {
+        var out = List<T>()
+        out.reserve(2 * N + 1)
+        var i = 0
+        while i < size {
+            out.add(inline[i] ?? fail("an inline element is missing"))
+            inline[i] = null
+            i += 1
+        }
+        return out
+    }
+
+    // The elements, back inside the value; the list dropped.
+    mut fun moveIn() {
+        var i = 0
+        while i < size {
+            inline[i] = spill[i]
+            i += 1
+        }
+        spill = []
+    }
 }
 
 // A `SmallList` holding `items`.

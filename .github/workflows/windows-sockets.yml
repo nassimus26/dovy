@@ -13,6 +13,8 @@ on:
       - crates/dovy_runtime/src/fiber.rs
       - crates/dovy_runtime/src/fs.rs
       - crates/dovy_cli/tests/conformance.rs
+      - crates/dovy_cli/build.rs
+      - crates/dovy_cli/src/link.rs
       - std/net/**
       - std/tls/**
       - std/http/**
