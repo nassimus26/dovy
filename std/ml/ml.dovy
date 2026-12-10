@@ -9,7 +9,7 @@
 // compiled derivatives of 27.8 replace these hand-written ones later,
 // behind the same layers.
 
-import tensor.{Tensor, zeros, ones, randn, uniform, tensor}
+import tensor.{Tensor, zeros, ones, randn, uniform, tensor, tanhOf, cosOf}
 import fs
 import json
 import json.{JsonValue, JsonMember}
@@ -112,6 +112,34 @@ pub class Tanh() : Layer {
     pub fun named(): List<(String, Parameter)> = []
 }
 
+// The Gaussian error linear unit, in the tanh form GPT-2 and PyTorch's
+// `approximate="tanh"` use: `x/2 (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))`.
+pub class GELU() : Layer {
+    var input: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        input = x
+        return x.map { geluOf(it) }
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = grad.zip(input, { g, x -> g * geluSlope(x) })
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+fun geluOf(x: f32): f32 {
+    let v = f64(x)
+    return f32(0.5 * v * (1.0 + tanhOf(0.7978845608028654 * (v + 0.044715 * v * v * v))))
+}
+
+fun geluSlope(x: f32): f32 {
+    let v = f64(x)
+    let u = 0.7978845608028654 * (v + 0.044715 * v * v * v)
+    let t = tanhOf(u)
+    let du = 0.7978845608028654 * (1.0 + 3.0 * 0.044715 * v * v)
+    return f32(0.5 * (1.0 + t) + 0.5 * v * (1.0 - t * t) * du)
+}
+
 // Layers one after the other.
 pub class Sequential(layers: List<any Layer>) : Layer {
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
@@ -147,6 +175,46 @@ pub class Sequential(layers: List<any Layer>) : Layer {
             layer.train(on)
         }
     }
+}
+
+// `x + inner(x)`: a residual connection around `inner`, whose output has
+// the shape of its input. Its parameters keep `inner`'s names.
+pub class Residual(inner: any Layer) : Layer {
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = x + inner.forward(x)
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = grad + inner.backward(grad)
+
+    pub fun named(): List<(String, Parameter)> = inner.named()
+
+    pub override fun train(on: Bool) {
+        inner.train(on)
+    }
+}
+
+// A learned vector per position, added to `[batch, positions, size]`
+// inputs of at most `positions` positions.
+pub class PositionalEmbedding(positions: Int, size: Int, seed: Int = 0) : Layer {
+    pub let weight: Parameter = Parameter(scaledNormal([positions, size], 0.02, seed))
+    var used: Int = 0
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        if x.rank != 3 or x.shape[1] > positions or x.shape[2] != size {
+            fail("PositionalEmbedding takes [batch, up to ${positions}, ${size}], not ${x.shape}")
+        }
+        used = x.shape[1]
+        return x + weight.value.slice(0, 0, used)
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        var rows = grad.sum(0).toList()
+        for i in 0..<((positions - used) * size) {
+            rows.add(f32(0))
+        }
+        weight.accumulate(tensor(rows, [positions, size]))
+        return grad
+    }
+
+    pub fun named(): List<(String, Parameter)> = [("weight", weight)]
 }
 
 // A table of `count` vectors of `size`: ids in, their rows out. The input
@@ -291,7 +359,8 @@ pub fun crossEntropy(logits: Tensor<f32>, labels: List<Int>): Loss {
 // --- Optimizers ---
 
 // Gradient descent, with momentum when `momentum` > 0.
-pub class SGD(parameters: List<Parameter>, rate: f32 = f32(0.01), momentum: f32 = f32(0)) {
+// `rate` can change between steps, for a schedule such as `cosineRate`.
+pub class SGD(parameters: List<Parameter>, pub var rate: f32 = f32(0.01), momentum: f32 = f32(0)) {
     var velocity: List<Tensor<f32>> = parameters.map { zerosLike(it.value) }
 
     // Moves every parameter against its gradient, then clears it.
@@ -304,13 +373,17 @@ pub class SGD(parameters: List<Parameter>, rate: f32 = f32(0.01), momentum: f32 
     }
 }
 
-// Adam (Kingma and Ba), with bias correction.
+// Adam (Kingma and Ba), with bias correction. A `weightDecay` above 0
+// makes it AdamW (Loshchilov and Hutter): each step also shrinks the
+// parameters by `rate * weightDecay`, apart from the gradient's moments.
+// `rate` can change between steps.
 pub class Adam(
     parameters: List<Parameter>,
-    rate: f32 = f32(0.001),
+    pub var rate: f32 = f32(0.001),
     beta1: f32 = f32(0.9),
     beta2: f32 = f32(0.999),
     epsilon: f32 = f32(1e-8),
+    weightDecay: f32 = f32(0),
 ) {
     var first: List<Tensor<f32>> = parameters.map { zerosLike(it.value) }
     var second: List<Tensor<f32>> = parameters.map { zerosLike(it.value) }
@@ -327,10 +400,43 @@ pub class Adam(
             second[i] = second[i] * beta2 + g * g * (one - beta2)
             let m = first[i] / c1
             let v = second[i] / c2
+            if weightDecay > f32(0) {
+                p.value = p.value * (one - rate * weightDecay)
+            }
             p.value = p.value - m.zip(v, { a, b -> a / (b.sqrt() + epsilon) }) * rate
             p.zeroGrad()
         }
     }
+}
+
+// Scales the gradients of `parameters` down so that their joint L2 norm
+// is at most `maxNorm`, and gives the norm before scaling.
+pub fun clipGradients(parameters: List<Parameter>, maxNorm: f32): f32 {
+    var total = f32(0)
+    for p in parameters {
+        total = total + (p.grad * p.grad).sum().item()
+    }
+    let norm = total.sqrt()
+    if norm > maxNorm {
+        let scale = maxNorm / (norm + f32(1e-6))
+        for p in parameters {
+            p.grad = p.grad * scale
+        }
+    }
+    return norm
+}
+
+// The rate at `step` of `steps`: a linear warm-up over `warmup` steps to
+// `peak`, then a cosine decay to `floor`.
+pub fun cosineRate(step: Int, steps: Int, peak: f32, warmup: Int = 0, floor: f32 = f32(0)): f32 {
+    if step < warmup {
+        return peak * f32(step + 1) / f32(warmup)
+    }
+    let span = if steps > warmup { steps - warmup } else { 1 }
+    let done = f64(step - warmup) / f64(span)
+    let t = if done > 1.0 { 1.0 } else { done }
+    let c = f32(0.5 * (1.0 + cosOf(3.141592653589793 * t)))
+    return floor + (peak - floor) * c
 }
 
 // --- Checkpoints, in the safetensors format: an 8-byte little-endian
