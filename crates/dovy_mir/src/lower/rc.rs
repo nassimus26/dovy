@@ -206,6 +206,7 @@ impl Lower<'_> {
             field_at: Default::default(),
             list_blocks: Default::default(),
             elem_ranges: Default::default(),
+            idiom: None,
         };
         let mut b = Builder { func: &mut func, cur: BlockId(0), loc };
         let block = Place { base: Base::Deref(LocalId(0)), offset: OBJECT_HEADER, ty: MTy::I64 };
@@ -999,6 +1000,7 @@ impl Lower<'_> {
             field_at: Default::default(),
             list_blocks: Default::default(),
             elem_ranges: Default::default(),
+            idiom: None,
         };
         let mut b = Builder { func: &mut func, cur: BlockId(0), loc };
         let visit = Place::local(LocalId(1), MTy::Ptr);

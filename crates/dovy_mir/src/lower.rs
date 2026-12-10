@@ -1325,6 +1325,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             field_at: Default::default(),
             list_blocks: Default::default(),
             elem_ranges: Default::default(),
+            idiom: None,
         };
         let mut f = FnLower {
             l,
@@ -1360,6 +1361,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
             in_place: Vec::new(),
         };
         f.loc = f.func.loc;
+        if def.span.file == f.l.hir.prelude_file && def.name.rsplit('.').next() == Some("dotAccumulate") {
+            f.func.idiom = Some(crate::Idiom::DotAccumulate);
+        }
         let lambda_of = closure::lambda_of_locals(body);
         f.make_locals(|i| lambda_of[i].is_none());
         f.func.params = body.params.iter().filter_map(|p| f.locals[p.0 as usize]).collect();
