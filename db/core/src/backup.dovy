@@ -1,0 +1,390 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Hot backups and point-in-time recovery.
+//
+// A backup never stops the database: the engine names the files that
+// hold every commit so far (its tables, which never change, and the
+// length of each log segment) and keeps them on disk while they are
+// copied, which happens outside the engine, so commits go on meanwhile.
+// An incremental backup copies only the tables its base backup does not
+// have and refers to the others. Each file is copied with its CRC-32C,
+// so `verifyBackup` finds a damaged or missing file before a restore
+// needs it.
+//
+// With `Options.archive`, every finished log segment is also copied to
+// an archive. A restore copies a backup into a new directory, then
+// replays the commits of the archive made after the backup, up to the
+// latest, to a commit timestamp, or to a wall-clock time.
+//
+// A backup directory holds `BACKUP`, the tables as `NNNNNN.sst` and the
+// log segments as `wal-NNNNNN.log`:
+//
+//     dovydb backup 1
+//     clock 42          the last commit it holds
+//     wall 1765400000   when it started, in nanoseconds since 1970
+//     wal 7             the first log segment to replay
+//     next 12           the next table id
+//     table 9 <crc> <size> [<dir>]   a table here, or in the backup <dir>
+//     segment 7 <crc> <size>
+//     end
+
+import fs
+import fs.{File}
+
+// What a backup copies, as the engine named it when the backup started.
+pub value BackupPoint(
+    pub clock: Int,
+    pub wall: Int,
+    pub firstSegment: Int,
+    pub nextId: Int,
+    pub tables: List<(Int, String)>,
+    pub segments: List<(Int, String, Int)>,
+)
+
+// A backup's table: in this backup, or in the backup `ref`.
+pub value BackupTable(pub id: Int, pub crc: Int, pub size: Int, pub ref: String?)
+
+pub value BackupSegment(pub number: Int, pub crc: Int, pub size: Int)
+
+// What `BACKUP` says.
+pub value BackupManifest(
+    pub dir: String,
+    pub clock: Int,
+    pub wall: Int,
+    pub firstSegment: Int,
+    pub nextId: Int,
+    pub tables: List<BackupTable>,
+    pub segments: List<BackupSegment>,
+) {
+    // How many bytes were copied for this backup, without the tables it
+    // refers to.
+    pub get copiedBytes: Int {
+        var n = 0
+        for t in tables {
+            if t.ref == null {
+                n += t.size
+            }
+        }
+        for s in segments {
+            n += s.size
+        }
+        return n
+    }
+
+    // The file holding table `t`.
+    pub fun tablePath(t: BackupTable): String = tableName(t.ref ?? dir, t.id)
+}
+
+// Where a restore stops replaying the archive.
+pub enum RecoveryTarget {
+    // Every commit the backup and the archive hold.
+    Latest
+    // The commits up to timestamp `ts`, included.
+    Commit(ts: Int)
+    // The commits made at or before `nanos` (nanoseconds since 1970).
+    Time(nanos: Int)
+}
+
+// What a restore did.
+pub value RestoreInfo(pub lastCommit: Int, pub replayed: Int)
+
+internal fun backupError(detail: String): DbError = DbError(DbErrorKind.Io, "backup: $detail")
+
+// Copy what `point` names into `to`, which must not exist or be empty.
+// With `base`, tables the backup `base` holds are referred to instead of
+// copied.
+pub fun writeBackup(point: BackupPoint, to: String, base: String? = null): Result<BackupManifest, DbError> {
+    if fs.exists(to) and not (fs.list(to).ok() ?? []).isEmpty {
+        return Err(backupError("$to is not empty"))
+    }
+    match fs.createDir(to, parents = true) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+    var known = List<BackupTable>()
+    if base != null {
+        known = (readBackup(base)?).tables
+    }
+    var tables = List<BackupTable>()
+    for (id, path) in point.tables {
+        var reused: BackupTable? = null
+        for k in known {
+            if k.id == id {
+                reused = BackupTable(k.id, k.crc, k.size, k.ref ?? base)
+            }
+        }
+        let r = reused
+        if r != null {
+            tables.add(r)
+            continue
+        }
+        let data = match fs.readBytes(path) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
+        writeSynced(tableName(to, id), data)?
+        tables.add(BackupTable(id, crc32c(data), data.count, null))
+    }
+    var segments = List<BackupSegment>()
+    for (n, path, size) in point.segments {
+        let file = match File.open(path) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
+        let data = if size == 0 { Bytes.empty() } else {
+            match file.readBytesAt(0, size) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
+        }
+        file.close()
+        writeSynced(segmentName(to, n), data)?
+        segments.add(BackupSegment(n, crc32c(data), data.count))
+    }
+    let m = BackupManifest(to, point.clock, point.wall, point.firstSegment, point.nextId, tables, segments)
+    writeSynced("$to/BACKUP", manifestText(m).bytes())?
+    match fs.syncDir(to) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+    return Ok(m)
+}
+
+internal fun writeSynced(path: String, data: Bytes): Result<Unit, DbError> {
+    let file = match File.create(path) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
+    match file.writeBytes(data) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+    match file.finish() { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+    return Ok(Unit)
+}
+
+internal fun manifestText(m: BackupManifest): String {
+    let out = StringBuilder()
+    out.append("dovydb backup 1\nclock ${m.clock}\nwall ${m.wall}\nwal ${m.firstSegment}\nnext ${m.nextId}\n")
+    for t in m.tables {
+        let ref = t.ref
+        out.append("table ${t.id} ${t.crc} ${t.size}${if ref != null { " $ref" } else { "" }}\n")
+    }
+    for s in m.segments {
+        out.append("segment ${s.number} ${s.crc} ${s.size}\n")
+    }
+    out.append("end\n")
+    return out.build()
+}
+
+// The manifest of the backup in `dir`.
+pub fun readBackup(dir: String): Result<BackupManifest, DbError> {
+    let text = match fs.readText("$dir/BACKUP") {
+        Ok(t) -> t
+        Err(_) -> return Err(backupError("$dir holds no backup"))
+    }
+    var clock = 0
+    var wall = 0
+    var first = 1
+    var next = 1
+    var ended = false
+    var tables = List<BackupTable>()
+    var segments = List<BackupSegment>()
+    let lines = text.split("\n")
+    if lines.isEmpty or lines[0] != "dovydb backup 1" {
+        return Err(backupError("$dir/BACKUP is not a backup manifest"))
+    }
+    for line in lines {
+        let parts = line.split(" ")
+        let n = if parts.count > 1 { parts[1].toInt() ?? 0 } else { 0 }
+        if parts[0] == "clock" {
+            clock = n
+        } else if parts[0] == "wall" {
+            wall = n
+        } else if parts[0] == "wal" {
+            first = n
+        } else if parts[0] == "next" {
+            next = n
+        } else if parts[0] == "table" and parts.count >= 4 {
+            let ref: String? = if parts.count >= 5 { parts.drop(4).join(" ") } else { null }
+            tables.add(BackupTable(n, parts[2].toInt() ?? 0, parts[3].toInt() ?? 0, ref))
+        } else if parts[0] == "segment" and parts.count >= 4 {
+            segments.add(BackupSegment(n, parts[2].toInt() ?? 0, parts[3].toInt() ?? 0))
+        } else if parts[0] == "end" {
+            ended = true
+        }
+    }
+    if not ended {
+        return Err(backupError("$dir/BACKUP is incomplete: the backup did not finish"))
+    }
+    return Ok(BackupManifest(dir, clock, wall, first, next, tables, segments))
+}
+
+// Check every file of the backup in `dir`, and of the backups it refers
+// to, against its size and checksum.
+pub fun verifyBackup(dir: String): Result<BackupManifest, DbError> {
+    let m = readBackup(dir)?
+    for t in m.tables {
+        checkFile(m.tablePath(t), t.size, t.crc)?
+    }
+    for s in m.segments {
+        checkFile(segmentName(dir, s.number), s.size, s.crc)?
+    }
+    return Ok(m)
+}
+
+internal fun checkFile(path: String, size: Int, crc: Int): Result<Unit, DbError> {
+    let data = match fs.readBytes(path) {
+        Ok(v) -> v
+        Err(_) -> return Err(DbError(DbErrorKind.Corruption, "backup file $path is missing"))
+    }
+    if data.count != size or crc32c(data) != crc {
+        return Err(DbError(DbErrorKind.Corruption, "backup file $path does not match its checksum"))
+    }
+    return Ok(Unit)
+}
+
+// Restore the backup in `backup` into the new directory `into`, then
+// replay the commits of `archive` made after it, up to `target`. The
+// database opens from `into` as it was at the last commit replayed.
+pub fun restoreBackup(
+    backup: String,
+    into: String,
+    target: RecoveryTarget = RecoveryTarget.Latest,
+    archive: String? = null,
+): Result<RestoreInfo, DbError> {
+    let m = verifyBackup(backup)?
+    match target {
+        RecoveryTarget.Commit(ts) -> {
+            if ts < m.clock {
+                return Err(backupError("the backup holds commits up to ${m.clock}, after the target $ts: restore an older backup"))
+            }
+        }
+        RecoveryTarget.Time(nanos) -> {
+            if nanos < m.wall {
+                return Err(backupError("the backup was taken after the target time: restore an older backup"))
+            }
+        }
+        else -> {}
+    }
+    if fs.exists(into) and not (fs.list(into).ok() ?? []).isEmpty {
+        return Err(backupError("$into is not empty"))
+    }
+    match fs.createDir(into, parents = true) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+    var maxId = 0
+    for t in m.tables {
+        let data = match fs.readBytes(m.tablePath(t)) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
+        writeSynced(tableName(into, t.id), data)?
+        if t.id > maxId {
+            maxId = t.id
+        }
+    }
+    // The commits: the backup's segments, then the archive's later ones.
+    var sources = List<String>()
+    for s in m.segments {
+        sources.add(segmentName(backup, s.number))
+    }
+    if archive != null {
+        var numbers = List<Int>()
+        for name in fs.list(archive).ok() ?? [] {
+            if name.startsWith("wal-") and name.endsWith(".log") {
+                let n = name.__slice(4, name.byteCount - 4).toInt() ?? 0
+                if n >= m.firstSegment {
+                    numbers.add(n)
+                }
+            }
+        }
+        let ordered = numbers.sortedWith { a, b -> a - b }
+        for n in ordered {
+            sources.add(segmentName(archive, n))
+        }
+    }
+    let wal = match Wal.create(into, m.firstSegment) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
+    var last = 0
+    var replayed = 0
+    var done = false
+    for path in sources {
+        if done {
+            break
+        }
+        let records = match readSegment(path) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
+        for record in records {
+            let c = decodeCommit(record) ?? return Err(DbError(DbErrorKind.Corruption, "a log record in $path that does not decode"))
+            if c.ts <= last {
+                continue
+            }
+            let stop = match target {
+                RecoveryTarget.Latest -> false
+                RecoveryTarget.Commit(ts) -> c.ts > ts
+                RecoveryTarget.Time(nanos) -> c.wall > nanos and c.ts > m.clock
+            }
+            if stop {
+                done = true
+                break
+            }
+            match wal.append(record, sync = false) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+            last = c.ts
+            replayed += 1
+        }
+    }
+    match wal.sync() { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+    wal.close()
+    var text = "next ${if m.nextId > maxId { m.nextId } else { maxId + 1 }}\nclock ${m.clock}\nwal ${m.firstSegment}\n"
+    for t in m.tables {
+        text = "${text}table ${t.id}\n"
+    }
+    writeSynced("$into/MANIFEST", text.bytes())?
+    match fs.syncDir(into) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+    return Ok(RestoreInfo(if last > m.clock { last } else { m.clock }, replayed))
+}
+
+// Remove the backup in `dir`. A backup that others refer to is kept,
+// with an error naming one of them, when `others` lists it.
+pub fun removeBackup(dir: String, others: List<String> = []): Result<Unit, DbError> {
+    for o in others {
+        let m = readBackup(o).ok() ?? continue
+        for t in m.tables {
+            if (t.ref ?? "") == dir {
+                return Err(backupError("the backup $o refers to $dir"))
+            }
+        }
+    }
+    for name in fs.list(dir).ok() ?? [] {
+        _ = fs.remove("$dir/$name")
+    }
+    return match fs.removeDir(dir) { Ok(_) -> Ok(Unit), Err(e) -> Err(io(e)) }
+}
+
+// Backups of `db` into `dir`, every `interval`, keeping the newest
+// `keep`; a failed backup is handed to `alert`.
+pub shared class BackupSchedule(internal db: Database, internal dir: String, internal keep: Int, internal alert: shared (DbError) -> Unit) : Closeable {
+    let scope = TaskScope()
+
+    pub static fun start(
+        db: Database,
+        dir: String,
+        interval: Duration,
+        keep: Int = 7,
+        alert: shared (DbError) -> Unit = { e -> },
+    ): BackupSchedule {
+        let s = BackupSchedule(db, dir, keep, alert)
+        s.scope.every(interval) { _ = s.runOnce() }
+        return s
+    }
+
+    // Take a backup now, then remove the oldest beyond `keep`.
+    pub fun runOnce(): Result<BackupManifest, DbError> {
+        let r = takeAndPrune()
+        match r {
+            Ok(_) -> {}
+            Err(e) -> alert(e)
+        }
+        return r
+    }
+
+    internal fun takeAndPrune(): Result<BackupManifest, DbError> {
+        let m = db.backup("$dir/backup-${__wallNanos()}")?
+        let all = backups()
+        var i = 0
+        while all.count - i > keep {
+            removeBackup(all[i])?
+            i += 1
+        }
+        return Ok(m)
+    }
+
+    // The backups it keeps, oldest first.
+    pub fun backups(): List<String> {
+        var names = List<String>()
+        for name in fs.list(dir).ok() ?? [] {
+            if name.startsWith("backup-") and fs.exists("$dir/$name/BACKUP") {
+                names.add(name)
+            }
+        }
+        return names.sortedWith { a, b -> if a < b { -1 } else if a > b { 1 } else { 0 } }.map { "$dir/$it" }
+    }
+
+    pub fun close() {
+        scope.close()
+    }
+}

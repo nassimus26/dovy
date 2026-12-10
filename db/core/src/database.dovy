@@ -14,7 +14,7 @@
 // once with a serialization failure, as PostgreSQL's "could not serialize
 // access due to concurrent update".
 
-internal enum Op { Stats, Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close }
+internal enum Op { Stats, Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close, BackupStart, BackupEnd, Rotate, Flush }
 
 internal value Call(
     internal op: Op,
@@ -32,7 +32,8 @@ internal value Answer(
     internal number: Int = 0,
     internal value: Bytes? = null,
     internal rows: List<(Bytes, Bytes)> = [],
-    internal flag: Bool = false
+    internal flag: Bool = false,
+    internal point: BackupPoint? = null
 )
 
 // Hands out transaction ids, which also order transactions by age.
@@ -125,6 +126,42 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks) : Clo
     // concurrent commits were grouped.
     pub fun syncs(): Int = ask(Call(Op.Stats, 0, reply = Channel<Answer>(capacity = 1))).number
 
+    // A hot backup into `to` (backup.dovy): the engine names its files
+    // and keeps serving while they are copied. With `base`, only the
+    // tables `base` lacks are copied.
+    pub fun backup(to: String, base: String? = null): Result<BackupManifest, DbError> {
+        let a = ask(Call(Op.BackupStart, 0, reply = Channel<Answer>(capacity = 1)))
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        let point = a.point ?? return Err(DbError(DbErrorKind.Closed, "the engine did not start the backup"))
+        let r = writeBackup(point, to, base)
+        _ = ask(Call(Op.BackupEnd, 0, reply = Channel<Answer>(capacity = 1)))
+        return r
+    }
+
+    // Finish the current log segment and archive it, so the archive holds
+    // every commit so far; the last commit's timestamp.
+    pub fun rotateLog(): Result<Int, DbError> {
+        let a = ask(Call(Op.Rotate, 0, reply = Channel<Answer>(capacity = 1)))
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        return Ok(a.number)
+    }
+
+    // Write the memtable out as a table; how many tables there are.
+    pub fun flush(): Result<Int, DbError> {
+        let a = ask(Call(Op.Flush, 0, reply = Channel<Answer>(capacity = 1)))
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        return Ok(a.number)
+    }
+
     // Stop the engine once the calls sent are served, and close its files.
     pub fun close() {
         if ids.isClosed {
@@ -191,6 +228,32 @@ internal fun serve(db: Db, calls: Channel<Call>) {
             call.reply.send(Answer())
             calls.close()
             break
+        }
+        if call.op == Op.BackupStart {
+            call.reply.send(match db.startBackup() {
+                Ok(p) -> Answer(point = p)
+                Err(e) -> Answer(error = e)
+            })
+            continue
+        }
+        if call.op == Op.BackupEnd {
+            db.endBackup()
+            call.reply.send(Answer())
+            continue
+        }
+        if call.op == Op.Rotate {
+            call.reply.send(match db.rotateLog() {
+                Ok(_) -> Answer(number = db.lastCommit)
+                Err(e) -> Answer(error = e)
+            })
+            continue
+        }
+        if call.op == Op.Flush {
+            call.reply.send(match db.flush() {
+                Ok(_) -> Answer(number = db.tableCount)
+                Err(e) -> Answer(error = e)
+            })
+            continue
         }
         if call.op == Op.Stats {
             call.reply.send(Answer(number = db.syncCount))
