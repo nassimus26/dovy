@@ -1,0 +1,3 @@
+over TLS: [example.test. 60 IN A 192.0.2.53]
+untrusted server: Network
+over HTTPS: [example.test. 60 IN A 192.0.2.53]
