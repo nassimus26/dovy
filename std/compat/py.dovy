@@ -1,0 +1,176 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `compat.py` (16.4): Python's behaviour where Dovy's differs, for code
+// migrated from Python that must keep its exact results. `dovy migrate
+// --refine` replaces each use with the native form where the meanings
+// coincide: an explicit test for `truthy`, `/` and `%` where the operands
+// are known not to be negative, plain indexing where indices are known
+// not to be negative.
+
+// Python's truth value: false for `False`, zero, NaN is true, empty
+// strings and collections, and `None`.
+pub fun truthy<T>(x: T): Bool {
+    comptime if T.kind == Nullable {
+        let v = x ?? return false
+        return truthy(v)
+    } else if T.name == "Bool" {
+        return x
+    } else if T.name == "Int" or T.name == "i64" or T.name == "i32" or T.name == "u8" {
+        return x != 0
+    } else if T.name == "f64" {
+        return x != 0.0
+    } else if T.name == "f32" {
+        return x != f32(0)
+    } else if T.name == "String" {
+        return x.byteCount != 0
+    } else {
+        return x.count != 0
+    }
+}
+
+// `a or b`: `a` when it is true, else `b`.
+pub fun orValue<T>(a: T, b: T): T = if truthy(a) { a } else { b }
+
+// `a and b`: `a` when it is false, else `b`.
+pub fun andValue<T>(a: T, b: T): T = if truthy(a) { b } else { a }
+
+// `a // b`: the quotient rounded toward negative infinity.
+pub fun floorDiv(a: Int, b: Int): Int {
+    let q = a / b
+    return if (a % b != 0) and ((a < 0) != (b < 0)) { q - 1 } else { q }
+}
+
+// `a % b`: the remainder with the divisor's sign.
+pub fun mod(a: Int, b: Int): Int {
+    let r = a % b
+    return if r != 0 and ((r < 0) != (b < 0)) { r + b } else { r }
+}
+
+// `a // b` on floats.
+pub fun floorDivFloat(a: f64, b: f64): f64 = floorOf((a - modFloat(a, b)) / b)
+
+// `a % b` on floats, with the divisor's sign.
+pub fun modFloat(a: f64, b: f64): f64 {
+    let r = a - b * truncOf(a / b)
+    return if r != 0.0 and ((r < 0.0) != (b < 0.0)) { r + b } else { r }
+}
+
+// `round(x)`: to the nearest integer, ties to even (banker's rounding).
+pub fun round(x: f64): Int {
+    let f = floorOf(x)
+    let d = x - f
+    let i = Int(f)
+    if d > 0.5 {
+        return i + 1
+    }
+    if d < 0.5 {
+        return i
+    }
+    return if mod(i, 2) == 0 { i } else { i + 1 }
+}
+
+// `list[i]`, where a negative `i` counts from the end.
+pub fun at<T>(list: List<T>, i: Int): T = list[if i < 0 { list.count + i } else { i }]
+
+// `list[start:stop:step]`, with Python's rules: null bounds take the
+// ends, negative ones count from the end, out-of-range ones are clamped,
+// and a negative step walks backwards.
+pub fun slice<T>(list: List<T>, start: Int? = null, stop: Int? = null, step: Int = 1): List<T> {
+    if step == 0 {
+        fail("slice step cannot be zero")
+    }
+    let n = list.count
+    var out: List<T> = []
+    if step > 0 {
+        var i = bound(start ?? 0, n, 0, n)
+        let end = bound(stop ?? n, n, 0, n)
+        while i < end {
+            out.add(list[i])
+            i += step
+        }
+    } else {
+        var i = bound(start ?? (n - 1), n, -1, n - 1)
+        let end = if stop == null { -1 } else { bound(stop, n, -1, n - 1) }
+        while i > end {
+            out.add(list[i])
+            i += step
+        }
+    }
+    return out
+}
+
+// `range(start, stop, step)` as a list.
+pub fun range(start: Int, stop: Int, step: Int = 1): List<Int> {
+    if step == 0 {
+        fail("range() arg 3 must not be zero")
+    }
+    var out: List<Int> = []
+    var i = start
+    while (step > 0 and i < stop) or (step < 0 and i > stop) {
+        out.add(i)
+        i += step
+    }
+    return out
+}
+
+// `str(x)` of a float, as Python writes it: `4.0`, `0.1`, `1e-05`,
+// `1e+16`, `inf`, `nan`.
+pub fun str(x: f64): String {
+    if x != x {
+        return "nan"
+    }
+    if x == 1.0 / 0.0 {
+        return "inf"
+    }
+    if x == -1.0 / 0.0 {
+        return "-inf"
+    }
+    let a = if x < 0.0 { 0.0 - x } else { x }
+    if a != 0.0 and (a < 0.0001 or a >= 1e16) {
+        return scientific(x)
+    }
+    let text = "${x}"
+    if text.contains(".") or text.contains("e") {
+        return text
+    }
+    return "${text}.0"
+}
+
+// `x` as `d.ddde±XX`, with the shortest digits that read back the same,
+// as Python's `repr`: from Dovy's own shortest positional form.
+fun scientific(x: f64): String {
+    let negative = x < 0.0
+    let text = "${if negative { 0.0 - x } else { x }}"
+    let parts = text.split(".")
+    let all = if parts.count > 1 { parts[0] + parts[1] } else { parts[0] }
+    let point = parts[0].byteCount
+    var first = 0
+    while first < all.byteCount - 1 and all.drop(first).startsWith("0") {
+        first += 1
+    }
+    var digits = all.drop(first)
+    // Trailing zeros are not significant.
+    while digits.byteCount > 1 and digits.endsWith("0") {
+        digits = digits.dropLast(1)
+    }
+    let exponent = point - first - 1
+    let mantissa = if digits.byteCount == 1 { digits } else { "${digits.dropLast(digits.byteCount - 1)}.${digits.drop(1)}" }
+    let sign = if exponent < 0 { "-" } else { "+" }
+    let e = if exponent < 0 { 0 - exponent } else { exponent }
+    let padded = if e < 10 { "0${e}" } else { "${e}" }
+    return "${if negative { "-" } else { "" }}${mantissa}e${sign}${padded}"
+}
+
+fun bound(i: Int, n: Int, low: Int, high: Int): Int {
+    let j = if i < 0 { i + n } else { i }
+    return if j < low { low } else if j > high { high } else { j }
+}
+
+@Foreign
+unsafe fun floor(x: f64): f64
+@Foreign
+unsafe fun trunc(x: f64): f64
+
+fun floorOf(x: f64): f64 = unsafe { floor(x) }
+fun truncOf(x: f64): f64 = unsafe { trunc(x) }
