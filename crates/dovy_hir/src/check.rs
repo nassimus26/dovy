@@ -5653,6 +5653,41 @@ impl<'a> BodyCk<'a> {
 
     fn builtin_call(&mut self, name: &str, name_range: TextRange, args: &[ast::Arg], range: TextRange) -> ExprId {
         let exprs: Vec<SyntaxNode> = args.iter().filter_map(|a| a.expr()).collect();
+        // `wire<T>(with = [...])` (chapter 24.4): replacements for bindings.
+        if name == "wire"
+            && args.len() == 1
+            && args[0].name().is_some_and(|n| n.syntax().text() == "with")
+            && let Some(list) = args[0].expr().filter(|e| e.kind() == LIST_EXPR)
+        {
+            let targs = self.explicit_targs.take();
+            let Some((tys, _)) = targs.filter(|(t, _)| t.len() == 1) else {
+                self.error_help(range, "`wire` needs the type to build", "write it: `wire<Service>()`".to_string());
+                return self.error_expr(range);
+            };
+            let found = self
+                .cx
+                .wires
+                .iter()
+                .find(|w| w.file == self.file && w.ty == tys[0] && w.call == Some(range))
+                .map(|w| w.func);
+            let Some(Some(f)) = found else {
+                for e in list.children() {
+                    self.expr(&e, Expect::Infer);
+                }
+                return self.error_expr(range);
+            };
+            let def = self.cx.hir.funcs[f.0 as usize].clone();
+            let mut call_args = Vec::new();
+            for (i, (e, p)) in list.children().zip(def.params.iter()).enumerate() {
+                let v = self.expr(&e, Expect::Ty(p.ty));
+                call_args.push((i, v));
+            }
+            return self.alloc(
+                ExprKind::Call { func: f, receiver: None, args: call_args, defaults: vec![], targs: vec![] },
+                def.ret,
+                range,
+            );
+        }
         if args.iter().any(|a| a.name().is_some() || a.is_spread()) {
             self.not_yet(range, &format!("named or spread arguments to `{name}`"));
             return self.error_expr(range);
@@ -5685,7 +5720,12 @@ impl<'a> BodyCk<'a> {
                     self.not_yet(range, "arguments to `wire` (`with = [...]`)");
                     return self.error_expr(range);
                 }
-                let found = self.cx.wires.iter().find(|w| w.file == self.file && w.ty == tys[0]).map(|w| w.func);
+                let found = self
+                    .cx
+                    .wires
+                    .iter()
+                    .find(|w| w.file == self.file && w.ty == tys[0] && w.call.is_none())
+                    .map(|w| w.func);
                 match found {
                     Some(Some(f)) => {
                         let ret = self.cx.hir.funcs[f.0 as usize].ret;

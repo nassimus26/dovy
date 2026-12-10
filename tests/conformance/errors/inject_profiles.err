@@ -1,11 +1,16 @@
 error: `wire<Notifier>()` cannot build it in profile `prod`: nothing provides `any Mailer`, needed by Notifier; mark a type `@Component` or a function `@Provides`
-  --> inject_profiles.dovy:26:13
+  --> inject_profiles.dovy:27:13
    |
-26 |     let _ = wire<Notifier>()
+27 |     let _ = wire<Notifier>()
    |             ^^^^^^^^^^^^^^^^
 error: `wire<Notifier>()` cannot build it in profile `test`: `ConsoleMailer` and `FakeMailer` provide `any Mailer`, needed by Notifier; mark one `@Primary`, or give each its own one-field `value` type
-  --> inject_profiles.dovy:26:13
+  --> inject_profiles.dovy:27:13
    |
-26 |     let _ = wire<Notifier>()
+27 |     let _ = wire<Notifier>()
    |             ^^^^^^^^^^^^^^^^
-error: could not compile `inject_profiles`: 2 errors
+error: `with` needs to see the type of each replacement: write a constructor call such as `FakeClock()`, or a call with its type, such as `mock<Mailer>()`
+  --> inject_profiles.dovy:29:36
+   |
+29 |     let _ = wire<Notifier>(with = [mailer])
+   |                                    ^^^^^^
+error: could not compile `inject_profiles`: 3 errors

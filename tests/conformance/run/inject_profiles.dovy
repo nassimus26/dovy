@@ -6,7 +6,8 @@
 // `prod` ones do not), `@Init` methods run once a component is built, one
 // of them fallible, `List<any T>` receiving every implementation by
 // `@Order`, `@Named` choosing among several, and `Lazy<T>` building its
-// value at the first `get()`, and `Map<String, any T>` keyed by name.
+// value at the first `get()`, `Map<String, any T>` keyed by name, and
+// `with = [...]` replacing bindings, as tests do.
 
 trait Mailer {
     fun send(to: String): String
@@ -88,9 +89,17 @@ class Job(builder: Lazy<Builder>, cache: Cache, byName: Map<String, any Exporter
     }
 }
 
+class TestMailer() : Mailer {
+    pub fun send(to: String): String = "test mail to $to"
+}
+
+fun fake<T>(value: T): T = value
+
 fun main(): Result<Unit> {
     let report = wire<Report>()?
     print(report.run())
+    let replaced = wire<Report>(with = [TestMailer(), fake<Cache>(Cache())])
+    print(replaced.run())
     let job = wire<Job>()?
     print(job.run())
     print(job.run())
