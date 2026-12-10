@@ -794,12 +794,7 @@ fn record(args: &BuildArgs, unit: &project::Unit, program: &dovy_mir::Program, e
         None if args.release => sbom::Format::CycloneDx,
         None => sbom::Format::None,
     };
-    let opts = sbom::Options {
-        release: args.release,
-        target: targets::current(),
-        cpu: args.cpu.as_deref(),
-        pgo: args.pgo.as_deref(),
-    };
+    let opts = sbom_options(args.release, args.cpu.as_deref(), args.pgo.as_deref());
     sbom::write(unit, program, exe, format, &opts)?;
     if args.provenance {
         let command: Vec<String> = std::env::args().skip(1).collect();
@@ -893,9 +888,23 @@ fn emit(
     }
     let recording = matches!(extra.profile, dovy_codegen::Profile::Record(_));
     let libs = link_libs(unit)?;
-    timings::time("link", || link::link(&obj_path, &runtime, exe, targets::current(), &libs, recording))
+    timings::time("link", || link::link(&obj_path, &[], &runtime, exe, targets::current(), &libs, recording))
         .map_err(|e| format!("{}{}", e.trim_end(), unit.c_libs.hints(None)))?;
+    // `[build] embed-sbom`: the bill is made from the program as linked,
+    // then linked again with the bill in a section of its own.
+    if unit.embed_sbom && !recording {
+        let bill = sbom::embedded(unit, program, exe, &sbom_options(release, extra.cpu.as_deref(), None))?;
+        let section = sbom::section_object(&bill, &obj_path)?;
+        timings::time("link", || {
+            link::link(&obj_path, &[section.as_path()], &runtime, exe, targets::current(), &libs, recording)
+        })
+        .map_err(|e| format!("{}{}", e.trim_end(), unit.c_libs.hints(None)))?;
+    }
     Ok(())
+}
+
+fn sbom_options<'a>(release: bool, cpu: Option<&'a str>, pgo: Option<&'a str>) -> sbom::Options<'a> {
+    sbom::Options { release, target: targets::current(), cpu, pgo }
 }
 
 /// Generate code for `program` into the build directory, beside the

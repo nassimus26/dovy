@@ -1,0 +1,741 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Java's key stores (chapter 17.11): JKS, JCEKS and BKS (Bouncy Castle's,
+// versions 1 and 2), with the interface of `crypto.keystore`. `inspect`
+// lists what a store says in the clear: its entries, their aliases, and
+// how they are protected. Every one of these formats is protected with
+// obsolete algorithms (SHA-1 and MD5 with 3DES, or JKS's own scheme), so
+// `open` refuses them with `Legacy` and `openLegacy` opens them, checking
+// the store's integrity with the password first.
+//
+// Secret keys (JCEKS and BKS) are listed by `inspect`, and left out by
+// `openLegacy`, whose `OpenedStore` holds certificates and private keys.
+
+import crypto.keystore.{Format, EntryKind, Entry, Protection, Inspection, PrivateKeyInfo, OpenedStore, KeyStoreError, KeyStoreErrorKind}
+import crypto.algorithms.{AlgorithmId, Kind, Status}
+import crypto.x509.{Certificate}
+import crypto.legacy
+import encoding.der.{DerReader, DerError}
+
+const JKS_MAGIC = 0xFEEDFEED
+const JCEKS_MAGIC = 0xCECECECE
+const JKS_KEY_OID = "1.3.6.1.4.1.42.2.17.1.1"
+const JCEKS_KEY_OID = "1.3.6.1.4.1.42.2.19.1"
+const BKS_KEY_OID = "1.2.840.113549.1.12.1.3"
+
+// The bytes of a store, read big-endian as Java writes them.
+class Input(pub bytes: Bytes) {
+    pub var at: Int = 0
+
+    pub get done: Bool = at >= bytes.count
+
+    pub fun need(n: Int): Result<Unit, DerError> {
+        if n < 0 or at + n > bytes.count {
+            return Err(DerError(at, "the store ends early"))
+        }
+        return Ok(())
+    }
+
+    pub fun byte(): Result<Int, DerError> {
+        need(1)?
+        let v = bytes.readU8(at)
+        at += 1
+        return Ok(v)
+    }
+
+    pub fun short(): Result<Int, DerError> {
+        need(2)?
+        let v = bytes.readU16(at, bigEndian = true)
+        at += 2
+        return Ok(v)
+    }
+
+    pub fun int(): Result<Int, DerError> {
+        need(4)?
+        let v = bytes.readU32(at, bigEndian = true)
+        at += 4
+        return Ok(v)
+    }
+
+    pub fun long(): Result<Int, DerError> {
+        need(8)?
+        let v = bytes.readI64(at, bigEndian = true)
+        at += 8
+        return Ok(v)
+    }
+
+    pub fun take(n: Int): Result<Bytes, DerError> {
+        need(n)?
+        let v = bytes.slice(at, at + n)
+        at += n
+        return Ok(v)
+    }
+
+    // Java's `writeUTF`: a 16-bit length, then the text.
+    pub fun utf(): Result<String, DerError> {
+        let n = short()?
+        let b = take(n)?
+        return Ok(b.decodeUtf8() ?? "")
+    }
+
+    // A 32-bit length, then the bytes.
+    pub fun block(): Result<Bytes, DerError> {
+        let n = int()?
+        return take(n)
+    }
+}
+
+// One entry of a store, as read before any password.
+value RawEntry(
+    pub kind: EntryKind,
+    pub alias: String,
+    // The encrypted key, the certificate, or a sealed BKS entry.
+    pub data: Bytes,
+    // The certificates of a private key's chain.
+    pub chain: List<Bytes>,
+    pub protection: Protection?,
+    // A BKS key stored without protection: its algorithm.
+    pub algorithm: String = ""
+)
+
+// A whole store.
+value Store(
+    pub format: Format,
+    pub version: Int,
+    pub entries: List<RawEntry>,
+    // What the integrity check covers, and the check itself.
+    pub signed: Bytes,
+    pub check: Bytes,
+    // BKS: the salt and iterations of the integrity check.
+    pub salt: Bytes,
+    pub iterations: Int
+)
+
+fun algorithm(name: String, oid: String, kind: Kind, status: Status): AlgorithmId = AlgorithmId(name, oid, kind, status, false, 0)
+
+// The store's format, from its first bytes.
+fun detect(bytes: Bytes): Format? {
+    if bytes.count < 12 {
+        return null
+    }
+    let magic = bytes.readU32(0, bigEndian = true)
+    if magic == JKS_MAGIC {
+        return Format.Jks
+    }
+    if magic == JCEKS_MAGIC {
+        return Format.Jceks
+    }
+    // BKS: its version (1 or 2), then a salt of 20 bytes.
+    if (magic == 1 or magic == 2) and bytes.readU32(4, bigEndian = true) == 20 {
+        return Format.Bks
+    }
+    return null
+}
+
+fun read(bytes: Bytes): Result<Store, DerError> {
+    return match detect(bytes) {
+        Format.Jks -> readJks(bytes, Format.Jks)
+        Format.Jceks -> readJks(bytes, Format.Jceks)
+        Format.Bks -> readBks(bytes)
+        _ -> Err(DerError(0, "not a JKS, JCEKS or BKS store; `crypto.keystore` reads PKCS#12, PKCS#8, PKCS#7 and PEM"))
+    }
+}
+
+fun readJks(bytes: Bytes, format: Format): Result<Store, DerError> {
+    let r = Input(bytes)
+    r.int()?
+    let version = r.int()?
+    if version != 1 and version != 2 {
+        return Err(DerError(4, "version $version of the format is not known"))
+    }
+    let count = r.int()?
+    var entries: List<RawEntry> = []
+    for _ in 0..<count {
+        let tag = r.int()?
+        let alias = r.utf()?
+        r.long()?
+        if tag == 1 {
+            let key = r.block()?
+            let n = r.int()?
+            var chain: List<Bytes> = []
+            for _ in 0..<n {
+                if version == 2 {
+                    r.utf()?
+                }
+                chain.add(r.block()?)
+            }
+            entries.add(RawEntry(EntryKind.EncryptedPrivateKey, alias, key, chain, keyProtection(key)?))
+        } else if tag == 2 {
+            if version == 2 {
+                r.utf()?
+            }
+            entries.add(RawEntry(EntryKind.Certificate, alias, r.block()?, [], null))
+        } else if tag == 3 and format == Format.Jceks {
+            let s = JavaStream(r)
+            s.content()?
+            var p: Protection? = null
+            if s.arrays.count > 0 {
+                p = pbeProtection(s.strings.first ?? "PBEWithMD5AndTripleDES", s.arrays[0]).ok()
+            }
+            entries.add(RawEntry(EntryKind.Secret, alias, Bytes.empty(), [], p))
+        } else {
+            return Err(DerError(r.at - 4, "an entry of kind $tag is not known"))
+        }
+    }
+    let signed = bytes.slice(0, r.at)
+    let check = r.take(20)?
+    if not r.done {
+        return Err(DerError(r.at, "bytes after the integrity check"))
+    }
+    return Ok(Store(format, version, entries, signed, check, Bytes.empty(), 1))
+}
+
+// How a JKS or JCEKS private key is protected, from its
+// EncryptedPrivateKeyInfo.
+fun keyProtection(epki: Bytes): Result<Protection, DerError> {
+    let s = DerReader(epki, lenient = true).sequence()?
+    let alg = s.sequence()?
+    let oid = alg.oid()?
+    let data = s.octetString()?
+    if oid == JKS_KEY_OID {
+        let salt = if data.count >= 20 { data.slice(0, 20) } else { Bytes.empty() }
+        return Ok(Protection(algorithm("jks-key-protector", oid, Kind.Cipher, Status.Broken), AlgorithmId.ofName("sha1"), null, null, 1, salt))
+    }
+    if oid == JCEKS_KEY_OID {
+        let params = alg.raw()?
+        return pbeProtection("PBEWithMD5AndTripleDES", params)
+    }
+    return Ok(Protection(AlgorithmId.ofOid(oid), null, null, null, 0, Bytes.empty()))
+}
+
+// PBEWithMD5AndTripleDES, Sun's own scheme: its salt and iterations.
+fun pbeProtection(name: String, params: Bytes): Result<Protection, DerError> {
+    let s = DerReader(params, lenient = true).sequence()?
+    let salt = s.octetString()?
+    let iterations = s.smallInteger()?
+    return Ok(Protection(algorithm(name, JCEKS_KEY_OID, Kind.Kdf, Status.Broken), AlgorithmId.ofName("md5"), null, AlgorithmId.ofOid("1.2.840.113549.3.7"), iterations, salt))
+}
+
+fun readBks(bytes: Bytes): Result<Store, DerError> {
+    let r = Input(bytes)
+    let version = r.int()?
+    let salt = r.block()?
+    let iterations = r.int()?
+    let start = r.at
+    var entries: List<RawEntry> = []
+    while true {
+        let type = r.byte()?
+        if type == 0 {
+            break
+        }
+        let alias = r.utf()?
+        r.long()?
+        let n = r.int()?
+        var chain: List<Bytes> = []
+        for _ in 0..<n {
+            r.utf()?
+            chain.add(r.block()?)
+        }
+        if type == 1 {
+            r.utf()?
+            entries.add(RawEntry(EntryKind.Certificate, alias, r.block()?, chain, null))
+        } else if type == 2 {
+            let keyType = r.byte()?
+            r.utf()?
+            let alg = r.utf()?
+            let data = r.block()?
+            let kind = if keyType == 0 { EntryKind.PrivateKey } else if keyType == 2 { EntryKind.Secret } else { EntryKind.Other }
+            entries.add(RawEntry(kind, alias, data, chain, null, alg))
+        } else if type == 3 {
+            entries.add(RawEntry(EntryKind.Secret, alias, r.block()?, chain, null))
+        } else if type == 4 {
+            let sealed = r.block()?
+            let s = Input(sealed)
+            let sealedSalt = s.block()?
+            let rounds = s.int()?
+            let p = Protection(AlgorithmId.ofOid(BKS_KEY_OID), AlgorithmId.ofName("sha1"), null, AlgorithmId.ofOid("1.2.840.113549.3.7"), rounds, sealedSalt)
+            entries.add(RawEntry(EntryKind.EncryptedContents, alias, sealed, chain, p))
+        } else {
+            return Err(DerError(r.at - 1, "an entry of kind $type is not known"))
+        }
+    }
+    let signed = bytes.slice(start, r.at)
+    let check = r.take(20)?
+    if not r.done {
+        return Err(DerError(r.at, "bytes after the integrity check"))
+    }
+    return Ok(Store(Format.Bks, version, entries, signed, check, salt, iterations))
+}
+
+// ------------------------------------------------------------- inspecting
+
+// List a store's entries and protections without its password.
+pub fun inspect(bytes: Bytes): Result<Inspection, DerError> {
+    let store = read(bytes)?
+    var entries: List<Entry> = []
+    var protections: List<Protection> = []
+    for e in store.entries {
+        var p = -1
+        let ep = e.protection
+        if ep != null {
+            protections.add(ep)
+            p = protections.count - 1
+        }
+        if e.kind == EntryKind.Certificate {
+            let c = Certificate.parse(e.data, lenient = true)?
+            entries.add(Entry(e.kind, e.alias, null, c.publicKey.algorithm, p))
+        } else if e.algorithm != "" {
+            entries.add(Entry(e.kind, e.alias, null, AlgorithmId.ofName(e.algorithm), p))
+        } else {
+            entries.add(Entry(e.kind, e.alias, null, null, p))
+        }
+        for c in e.chain {
+            let cert = Certificate.parse(c, lenient = true)?
+            entries.add(Entry(EntryKind.Certificate, e.alias, null, cert.publicKey.algorithm))
+        }
+    }
+    let mac = if store.format == Format.Bks {
+        Protection(AlgorithmId.ofName("hmacWithSHA1"), AlgorithmId.ofName("sha1"), null, null, store.iterations, store.salt)
+    } else {
+        Protection(AlgorithmId.ofName("sha1"), null, null, null, 1, Bytes.empty())
+    }
+    return Ok(Inspection(store.format, entries, protections, mac))
+}
+
+// ------------------------------------------------------------- opening
+
+fun malformed(e: DerError): KeyStoreError = KeyStoreError(KeyStoreErrorKind.Malformed, e.message)
+
+// Refused: every Java store is protected with obsolete algorithms.
+pub fun open(bytes: Bytes, password: String): Result<OpenedStore, KeyStoreError> {
+    let store = match read(bytes) {
+        Ok(s) -> s
+        Err(e) -> return Err(malformed(e))
+    }
+    let how = match store.format {
+        Format.Jks -> "SHA-1 and JKS's own cipher"
+        Format.Jceks -> "MD5 with 3DES and an integrity check over SHA-1"
+        _ -> "SHA-1 with 3DES"
+    }
+    return Err(KeyStoreError(KeyStoreErrorKind.Legacy, "a ${store.format} store is protected with $how; `openLegacy` opens it"))
+}
+
+// Check the store's integrity with `password`, then decrypt its private
+// keys and read its certificates.
+pub fun openLegacy(bytes: Bytes, password: String): Result<OpenedStore, KeyStoreError> {
+    let store = match read(bytes) {
+        Ok(s) -> s
+        Err(e) -> return Err(malformed(e))
+    }
+    if not intact(store, password) {
+        return Err(KeyStoreError(KeyStoreErrorKind.WrongPassword, "the password does not match the store's integrity check"))
+    }
+    var certs: List<Certificate> = []
+    var seen: List<Bytes> = []
+    var keys: List<PrivateKeyInfo> = []
+    for e in store.entries {
+        var listed: List<Bytes> = []
+        if e.kind == EntryKind.Certificate {
+            listed.add(e.data)
+        }
+        listed.addAll(e.chain)
+        for c in listed {
+            if not seen.contains(c) {
+                seen.add(c)
+                certs.add(parseCert(c)?)
+            }
+        }
+        if e.kind == EntryKind.EncryptedPrivateKey {
+            let der = if store.format == Format.Jks { jksKey(e.data, password)? } else { jceksKey(e, password)? }
+            keys.add(privateKey(der, e.alias)?)
+        } else if e.kind == EntryKind.PrivateKey {
+            keys.add(privateKey(e.data, e.alias)?)
+        } else if e.kind == EntryKind.EncryptedContents {
+            let (keyType, der) = bksSealed(e, password)?
+            if keyType == 0 {
+                keys.add(privateKey(der, e.alias)?)
+            }
+        }
+    }
+    return Ok(OpenedStore(certs, keys))
+}
+
+fun parseCert(b: Bytes): Result<Certificate, KeyStoreError> = match Certificate.parse(b, lenient = true) {
+    Ok(c) -> Ok(c)
+    Err(e) -> Err(malformed(e))
+}
+
+fun privateKey(der: Bytes, alias: String): Result<PrivateKeyInfo, KeyStoreError> {
+    let r = DerReader(der, lenient = true)
+    let oid = match readPkcs8Oid(r) {
+        Ok(o) -> o
+        Err(_) -> return Err(KeyStoreError(KeyStoreErrorKind.WrongPassword, "the password does not open the key `$alias`"))
+    }
+    return Ok(PrivateKeyInfo(AlgorithmId.ofOid(oid), der, alias, null))
+}
+
+fun readPkcs8Oid(r: DerReader): Result<String, DerError> {
+    let s = r.sequence()?
+    s.smallInteger()?
+    let alg = s.sequence()?
+    let oid = alg.oid()?
+    s.octetString()?
+    return Ok(oid)
+}
+
+// The password as UTF-16, big-endian, as JKS hashes it.
+fun utf16(password: String): Bytes {
+    var out = List<u8>()
+    for ch in password.chars() {
+        let c = Int(ch)
+        let unit = if c > 0xFFFF { 0x3F } else { c }
+        out.add(u8(unit >> 8))
+        out.add(u8(unit & 255))
+    }
+    return Bytes.of(out)
+}
+
+// JKS and JCEKS: SHA-1 over the password, "Mighty Aphrodite" and the
+// store. BKS: HMAC-SHA1 under a key derived from the password.
+fun intact(store: Store, password: String): Bool {
+    if store.format == Format.Bks {
+        // Version 1 derived a MAC key of 20 bits, version 2 of 160.
+        let size = if store.version == 1 { 2 } else { 20 }
+        let key = pkcs12Kdf(password, store.salt, 3, store.iterations, size)
+        return legacy.hmacSha1(key, store.signed) == store.check
+    }
+    return legacy.sha1(utf16(password) + "Mighty Aphrodite".bytes() + store.signed) == store.check
+}
+
+// JKS's key protector: the key XORed with a stream of SHA-1 digests of the
+// password and the previous digest, then a SHA-1 check of the result.
+fun jksKey(epki: Bytes, password: String): Result<Bytes, KeyStoreError> {
+    let data = match encryptedData(epki) {
+        Ok(d) -> d
+        Err(e) -> return Err(malformed(e))
+    }
+    if data.count < 40 {
+        return Err(KeyStoreError(KeyStoreErrorKind.Malformed, "a JKS key shorter than its salt and check"))
+    }
+    let pw = utf16(password)
+    let salt = data.slice(0, 20)
+    let encrypted = data.slice(20, data.count - 20)
+    let check = data.slice(data.count - 20, data.count)
+    var digest = salt
+    var plain = List<u8>()
+    var i = 0
+    while i < encrypted.count {
+        digest = legacy.sha1(pw + digest)
+        var j = 0
+        while j < 20 and i + j < encrypted.count {
+            plain.add(u8(Int(encrypted[i + j]) ^ Int(digest[j])))
+            j += 1
+        }
+        i += 20
+    }
+    let key = Bytes.of(plain)
+    if legacy.sha1(pw + key) != check {
+        return Err(KeyStoreError(KeyStoreErrorKind.WrongPassword, "the password does not open the key"))
+    }
+    return Ok(key)
+}
+
+fun encryptedData(epki: Bytes): Result<Bytes, DerError> {
+    let s = DerReader(epki, lenient = true).sequence()?
+    s.sequence()?
+    return s.octetString()
+}
+
+// JCEKS: PBEWithMD5AndTripleDES, Sun's derivation of a 3DES key and IV
+// from two MD5 chains over the halves of the salt.
+fun jceksKey(e: RawEntry, password: String): Result<Bytes, KeyStoreError> {
+    let p = e.protection ?? return Err(KeyStoreError(KeyStoreErrorKind.Malformed, "a JCEKS key without its protection"))
+    if p.scheme.oid != JCEKS_KEY_OID {
+        return Err(KeyStoreError(KeyStoreErrorKind.Unsupported, "the scheme ${p.scheme.name}"))
+    }
+    let data = match encryptedData(e.data) {
+        Ok(d) -> d
+        Err(x) -> return Err(malformed(x))
+    }
+    var salt = p.salt.toList()
+    if salt.count != 8 {
+        return Err(KeyStoreError(KeyStoreErrorKind.Malformed, "a salt of ${salt.count} bytes, not 8"))
+    }
+    // Halves that are the same have the first one reversed.
+    if salt[0] == salt[4] and salt[1] == salt[5] and salt[2] == salt[6] and salt[3] == salt[7] {
+        let (a, b) = (salt[0], salt[1])
+        salt[0] = salt[3]
+        salt[1] = salt[2]
+        salt[2] = b
+        salt[3] = a
+    }
+    var pw = List<u8>()
+    for ch in password.chars() {
+        pw.add(u8(Int(ch) & 255))
+    }
+    let pwBytes = Bytes.of(pw)
+    var derived = Bytes.empty()
+    for half in 0..<2 {
+        var h = Bytes.of(salt).slice(half * 4, half * 4 + 4)
+        for _ in 0..<p.iterations {
+            h = legacy.md5(h + pwBytes)
+        }
+        derived = derived + h
+    }
+    let plain = legacy.cbcDecrypt("des-ede3-cbc", derived.slice(0, 24), derived.slice(24, 32), data)
+        ?? return Err(KeyStoreError(KeyStoreErrorKind.WrongPassword, "the password does not open the key"))
+    return Ok(plain)
+}
+
+// A sealed BKS entry: its salt and iterations, then under
+// PBEWithSHAAnd3-KeyTripleDES-CBC the key's type, format, algorithm and
+// encoding. The type is 0 for a private key.
+fun bksSealed(e: RawEntry, password: String): Result<(Int, Bytes), KeyStoreError> {
+    let r = Input(e.data)
+    let parts = match sealedParts(r) {
+        Ok(v) -> v
+        Err(x) -> return Err(malformed(x))
+    }
+    let (salt, rounds) = parts
+    let key = pkcs12Kdf(password, salt, 1, rounds, 24)
+    let iv = pkcs12Kdf(password, salt, 2, rounds, 8)
+    let plain = legacy.cbcDecrypt("des-ede3-cbc", key, iv, e.data.drop(r.at))
+        ?? return Err(KeyStoreError(KeyStoreErrorKind.WrongPassword, "the password does not open the entry `${e.alias}`"))
+    let k = Input(plain)
+    return match sealedKey(k) {
+        Ok(v) -> Ok(v)
+        Err(_) -> Err(KeyStoreError(KeyStoreErrorKind.WrongPassword, "the password does not open the entry `${e.alias}`"))
+    }
+}
+
+fun sealedParts(r: Input): Result<(Bytes, Int), DerError> {
+    let salt = r.block()?
+    let rounds = r.int()?
+    return Ok((salt, rounds))
+}
+
+fun sealedKey(k: Input): Result<(Int, Bytes), DerError> {
+    let keyType = k.byte()?
+    k.utf()?
+    k.utf()?
+    let der = k.block()?
+    return Ok((keyType, der))
+}
+
+// The key derivation of PKCS#12 (RFC 7292, appendix B) over SHA-1: `id` 1
+// for a key, 2 for an IV, 3 for a MAC key.
+fun pkcs12Kdf(password: String, salt: Bytes, id: Int, iterations: Int, length: Int): Bytes {
+    let v = 64
+    var pw = utf16(password).toList()
+    if pw.count > 0 {
+        pw.add(u8(0))
+        pw.add(u8(0))
+    }
+    var dd = List<u8>()
+    for _ in 0..<v {
+        dd.add(u8(id))
+    }
+    var i = repeatTo(salt.toList(), v)
+    i.addAll(repeatTo(pw, v))
+    var out = List<u8>()
+    while out.count < length {
+        var h = legacy.sha1(Bytes.of(dd) + Bytes.of(i))
+        for _ in 1..<iterations {
+            h = legacy.sha1(h)
+        }
+        out.addAll(h.toList())
+        if out.count >= length {
+            break
+        }
+        // Each block of I becomes I_j + B + 1, B being H repeated to v bytes.
+        let b = repeatTo(h.toList(), v)
+        var k = 0
+        while k < i.count {
+            var carry = 1
+            var j = v - 1
+            while j >= 0 {
+                let t = Int(i[k + j]) + Int(b[j]) + carry
+                i[k + j] = u8(t & 255)
+                carry = t >> 8
+                j -= 1
+            }
+            k += v
+        }
+    }
+    return Bytes.of(out).slice(0, length)
+}
+
+// `x` repeated to a multiple of `v` bytes, at least as long as `x`.
+fun repeatTo(x: List<u8>, v: Int): List<u8> {
+    var out = List<u8>()
+    if x.count == 0 {
+        return out
+    }
+    let n = v * ((x.count + v - 1) / v)
+    while out.count < n {
+        out.add(x[out.count % x.count])
+    }
+    return out
+}
+
+// ------------------------------------------------------------- Java objects
+
+// A field of a serialized class: its type code and, for objects, nothing
+// more is needed to skip it.
+value Field(pub code: Int, pub name: String)
+
+value ClassDesc(pub name: String, pub flags: Int, pub fields: List<Field>, pub parent: Int)
+
+// Enough of Java's object serialization to step over the sealed secret
+// key of a JCEKS entry, keeping the byte arrays and strings it holds.
+class JavaStream(input: Input) {
+    pub var handles: List<ClassDesc?> = []
+    pub var arrays: List<Bytes> = []
+    pub var strings: List<String> = []
+    var started: Bool = false
+
+    fun error(why: String): DerError = DerError(input.at, "a serialized Java object: $why")
+
+    // One element: an object, an array, a string, null or a reference.
+    pub fun content(): Result<Unit, DerError> {
+        if not started {
+            started = true
+            if input.short()? != 0xACED or input.short()? != 5 {
+                return Err(error("not a serialization stream"))
+            }
+        }
+        let tc = input.byte()?
+        if tc == 0x70 {
+            return Ok(())
+        }
+        if tc == 0x71 {
+            input.int()?
+            return Ok(())
+        }
+        if tc == 0x74 {
+            handles.add(null)
+            strings.add(input.utf()?)
+            return Ok(())
+        }
+        if tc == 0x7C {
+            handles.add(null)
+            let n = input.long()?
+            let text = input.take(n)?
+            strings.add(text.decodeUtf8() ?? "")
+            return Ok(())
+        }
+        if tc == 0x75 {
+            let d = classDesc()?
+            handles.add(null)
+            let n = input.int()?
+            let desc = if d >= 0 { handles[d] } else { null }
+            let name = desc?.name ?? ""
+            let code = if name.byteCount > 1 { name.__byte(1) } else { 0 }
+            if code == 0x42 {
+                arrays.add(input.take(n)?)
+            } else if code == 0x4C or code == 0x5B {
+                for _ in 0..<n {
+                    content()?
+                }
+            } else {
+                input.take(n * size(code)?)?
+            }
+            return Ok(())
+        }
+        if tc == 0x73 {
+            let d = classDesc()?
+            handles.add(null)
+            // The data of each class, the topmost first.
+            var chain: List<Int> = []
+            var at = d
+            while at >= 0 {
+                chain.insert(0, at)
+                at = handles[at]?.parent ?? -1
+            }
+            for c in chain {
+                let desc = handles[c] ?? return Err(error("a class without its description"))
+                for f in desc.fields {
+                    if f.code == 0x4C or f.code == 0x5B {
+                        content()?
+                    } else {
+                        input.take(size(f.code)?)?
+                    }
+                }
+                if (desc.flags & 0x01) != 0 {
+                    blockData()?
+                }
+            }
+            return Ok(())
+        }
+        return Err(error("the element $tc is not read"))
+    }
+
+    // A class description, new or by reference: its handle, or -1.
+    fun classDesc(): Result<Int, DerError> {
+        let tc = input.byte()?
+        if tc == 0x70 {
+            return Ok(-1)
+        }
+        if tc == 0x71 {
+            let h = input.int()? - 0x7E0000
+            if h < 0 or h >= handles.count {
+                return Err(error("a reference to nothing"))
+            }
+            return Ok(h)
+        }
+        if tc != 0x72 {
+            return Err(error("a class description of kind $tc"))
+        }
+        let name = input.utf()?
+        input.long()?
+        let h = handles.count
+        handles.add(null)
+        let flags = input.byte()?
+        let n = input.short()?
+        var fields: List<Field> = []
+        for _ in 0..<n {
+            let code = input.byte()?
+            let fname = input.utf()?
+            if code == 0x4C or code == 0x5B {
+                content()?
+            }
+            fields.add(Field(code, fname))
+        }
+        blockData()?
+        let parent = classDesc()?
+        handles[h] = ClassDesc(name, flags, fields, parent)
+        return Ok(h)
+    }
+
+    // Annotations up to the end marker.
+    fun blockData(): Result<Unit, DerError> {
+        while true {
+            let tc = input.byte()?
+            if tc == 0x78 {
+                return Ok(())
+            }
+            if tc == 0x77 {
+                input.take(input.byte()?)?
+            } else if tc == 0x7A {
+                input.take(input.int()?)?
+            } else {
+                input.at -= 1
+                content()?
+            }
+        }
+        return Ok(())
+    }
+
+    fun size(code: Int): Result<Int, DerError> = match code {
+        0x42 -> Ok(1)
+        0x5A -> Ok(1)
+        0x43 -> Ok(2)
+        0x53 -> Ok(2)
+        0x46 -> Ok(4)
+        0x49 -> Ok(4)
+        0x44 -> Ok(8)
+        0x4A -> Ok(8)
+        _ -> Err(error("a field of type $code"))
+    }
+}

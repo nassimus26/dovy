@@ -32,6 +32,8 @@ aws-lc-sys = "0.47"
 aws-lc-rs = "1.19"
 # Reads the built binary for `--size-report`.
 object = { version = "0.40", default-features = false, features = ["read", "std"] }
+# Compresses the bill of materials stored inside a program (`embed-sbom`).
+flate2 = "1"
 
 # Finds the MSVC linker; other platforms link with the C compiler driver.
 [target.'cfg(windows)'.dependencies]

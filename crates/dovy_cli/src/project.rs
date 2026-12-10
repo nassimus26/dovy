@@ -51,6 +51,8 @@ pub struct Unit {
     pub release_deps: bool,
     /// `[profile.release] size-budget`, in bytes.
     pub size_budget: Option<u64>,
+    /// `[build] embed-sbom`: the bill of materials inside the executable.
+    pub embed_sbom: bool,
     /// The files of `migrations/`, in the order they apply: the schema
     /// repositories are checked against (chapter 24.6).
     pub migrations: Vec<(String, String)>,
@@ -234,6 +236,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             library: false,
             release_deps: false,
             size_budget: None,
+            embed_sbom: false,
             migrations: Vec::new(),
             python_env: None,
             packages: Vec::new(),
@@ -311,6 +314,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         library,
         release_deps: graph.packages[0].manifest.release_deps,
         size_budget: graph.packages[0].manifest.size_budget,
+        embed_sbom: graph.packages[0].manifest.embed_sbom,
         migrations,
         python_env: None,
         packages: graph

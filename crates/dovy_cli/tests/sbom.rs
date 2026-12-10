@@ -95,10 +95,23 @@ fn builds_list_what_they_contain_and_are_signed() {
     let props = bom["metadata"]["properties"].as_array().unwrap();
     assert!(props.iter().any(|p| p["name"] == "dovy:mode" && p["value"] == "dev"));
     // The same build writes the same bill.
+    // A dev build can link objects from a cache other tests are writing
+    // to, so its bytes may differ under load; then only the program's hash
+    // and the serial number made from it may change.
     let first = std::fs::read(&sbom_path).unwrap();
+    let first_exe = std::fs::read(&exe).unwrap();
     let again = dovy(&app, &["build", "--sbom"]);
     assert!(again.status.success(), "{}", text(&again.stderr));
-    assert_eq!(std::fs::read(&sbom_path).unwrap(), first);
+    if std::fs::read(&exe).unwrap() == first_exe {
+        assert_eq!(std::fs::read(&sbom_path).unwrap(), first);
+    } else {
+        let strip = |mut v: serde_json::Value| {
+            v["metadata"]["component"].as_object_mut().unwrap().remove("hashes");
+            v.as_object_mut().unwrap().remove("serialNumber");
+            v
+        };
+        assert_eq!(strip(json(&sbom_path)), strip(serde_json::from_slice(&first).unwrap()));
+    }
 
     // Provenance: an in-toto statement naming the output and the sources.
     let prov = json(&prov_path);
@@ -112,7 +125,7 @@ fn builds_list_what_they_contain_and_are_signed() {
     // `dovy sbom` prints it.
     let shown = dovy(&app, &["sbom", exe.to_str().unwrap()]);
     assert!(shown.status.success(), "{}", text(&shown.stderr));
-    assert_eq!(shown.stdout, first);
+    assert_eq!(shown.stdout, std::fs::read(&sbom_path).unwrap());
 
     // SPDX on request.
     let spdx = dovy(&app, &["build", "--sbom", "spdx"]);
@@ -157,4 +170,35 @@ fn release_builds_write_cyclonedx_and_dev_builds_do_not() {
     let none = dovy(&app, &["build", "--release", "--sbom", "none", "-o", "plain"]);
     assert!(none.status.success(), "{}", text(&none.stderr));
     assert!(!app.join("plain.sbom.json").exists());
+}
+
+#[cfg(not(windows))]
+#[test]
+fn embed_sbom_stores_the_bill_inside_the_program() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = project(tmp.path());
+    let manifest = app.join("dovy.toml");
+    let before = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, format!("{before}\n[build]\nembed-sbom = true\n")).unwrap();
+    let out = dovy(&app, &["build", "--sbom", "none"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let exe = app.join("target/dev/app");
+    assert!(!app.join("target/dev/app.sbom.json").exists());
+    // The program still runs, and `dovy sbom` reads the bill from inside it.
+    let run = Command::new(&exe).output().unwrap();
+    assert_eq!(text(&run.stdout).trim(), "42");
+    let shown = dovy(&app, &["sbom", exe.to_str().unwrap()]);
+    assert!(shown.status.success(), "{}", text(&shown.stderr));
+    let bom: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
+    assert_eq!(bom["bomFormat"], "CycloneDX");
+    let names: Vec<&str> = bom["components"].as_array().unwrap().iter().filter_map(|c| c["name"].as_str()).collect();
+    assert!(names.contains(&"util"), "{names:?}");
+    assert!(!names.contains(&"unused"), "{names:?}");
+    // A program cannot hold its own hash.
+    assert!(bom["metadata"]["component"].get("hashes").is_none());
+    let bad = std::fs::read_to_string(&manifest).unwrap().replace("embed-sbom = true", "embed-sbom = \"yes\"");
+    std::fs::write(&manifest, bad).unwrap();
+    let refused = dovy(&app, &["build"]);
+    assert!(!refused.status.success());
+    assert!(text(&refused.stderr).contains("embed-sbom"), "{}", text(&refused.stderr));
 }

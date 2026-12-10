@@ -975,3 +975,14 @@ fn workspace_groups_choose_what_is_built_and_tested() {
     let out = dovy(&ws.join("packages/extra"), &["build"]);
     assert!(out.status.success(), "{}", stderr(&out));
 }
+
+/// The first-party packages of the repository's workspace pass their own
+/// tests (chapter 12.6); the ones that need a C library not installed
+/// here are left to `build.sh`.
+#[test]
+fn the_keystore_packages_pass_their_tests() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let out = dovy(&root, &["test", "--group", "keystores"]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+    assert!(stdout(&out).contains("passed") || stderr(&out).contains("passed"), "{}{}", stdout(&out), stderr(&out));
+}
