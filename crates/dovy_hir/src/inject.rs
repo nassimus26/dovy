@@ -104,21 +104,25 @@ pub(crate) struct Wire {
     /// For a call with `with = [...]`, the call: its function takes the
     /// replacements, in order.
     pub call: Option<TextRange>,
+    /// `wireClosing<T>()`: the result is a `Wired<T>` that closes the
+    /// graph.
+    pub closing: bool,
     /// None when the graph has an error, reported already.
     pub func: Option<FuncId>,
 }
 
 pub(crate) fn wire(cx: &mut Cx, files: &[Parse]) {
-    let mut calls: Vec<(usize, SyntaxNode, TextRange, Vec<SyntaxNode>)> = Vec::new();
+    let mut calls: Vec<(usize, SyntaxNode, TextRange, Vec<SyntaxNode>, bool)> = Vec::new();
     for (file, parse) in files.iter().enumerate() {
         for call in parse.syntax().descendants().filter(|n| n.kind() == CALL_EXPR) {
             let Some(callee) = call.children().next() else { continue };
-            if callee.kind() != PATH_EXPR || callee.text() != "wire" {
+            if callee.kind() != PATH_EXPR || (callee.text() != "wire" && callee.text() != "wireClosing") {
                 continue;
             }
+            let closing = callee.text() == "wireClosing";
             let Some(targs) = crate::collect::type_args(&call) else { continue };
             if targs.len() == 1 {
-                calls.push((file, targs[0].clone(), call.text_range(), with_items(&call)));
+                calls.push((file, targs[0].clone(), call.text_range(), with_items(&call), closing));
             }
         }
     }
@@ -137,7 +141,7 @@ pub(crate) fn wire(cx: &mut Cx, files: &[Parse]) {
             (p, g)
         })
         .collect();
-    for (file, targ, range, items) in calls {
+    for (file, targ, range, items, closing) in calls {
         let ty = cx.resolve_type(file, &targ, None);
         if ty == Ty::Error {
             continue;
@@ -159,17 +163,20 @@ pub(crate) fn wire(cx: &mut Cx, files: &[Parse]) {
                     }
                 }
             }
-            let func =
-                if seeds.contains(&Ty::Error) { None } else { generate_with(cx, &graph, file, ty, range, &seeds) };
-            cx.wires.push(Wire { file, ty, call: Some(range), func });
+            let func = if seeds.contains(&Ty::Error) {
+                None
+            } else {
+                generate_with(cx, &graph, file, ty, range, &seeds, closing)
+            };
+            cx.wires.push(Wire { file, ty, call: Some(range), closing, func });
             continue;
         }
-        if cx.wires.iter().any(|w| w.file == file && w.ty == ty && w.call.is_none()) {
+        if cx.wires.iter().any(|w| w.file == file && w.ty == ty && w.call.is_none() && w.closing == closing) {
             continue;
         }
-        let func = generate(cx, &graph, file, ty, range);
+        let func = generate_with(cx, &graph, file, ty, range, &[], closing);
         let ok = func.is_some();
-        cx.wires.push(Wire { file, ty, call: None, func });
+        cx.wires.push(Wire { file, ty, call: None, closing, func });
         if !ok {
             continue;
         }
@@ -184,6 +191,7 @@ pub(crate) fn wire(cx: &mut Cx, files: &[Parse]) {
                 making: Vec::new(),
                 fallible: false,
                 named: 0,
+                closers: Vec::new(),
             };
             if let Err(message) = plan.resolve(ty) {
                 cx.error(
@@ -306,6 +314,8 @@ struct Plan<'a> {
     fallible: bool,
     /// The number of values named so far.
     named: usize,
+    /// What closes each value built, as lambdas, in creation order.
+    closers: Vec<String>,
 }
 
 impl Plan<'_> {
@@ -541,6 +551,8 @@ impl Plan<'_> {
         }
         let v = self.fresh();
         self.lines.push(format!("    let {v} = {call}"));
+        let own = self.cx.hir.app(adt, vec![]);
+        self.closable(own, &v);
         for (method, fallible) in inits {
             self.fallible |= fallible;
             self.lines.push(format!("    {v}.{method}(){}", if fallible { "?" } else { "" }));
@@ -614,16 +626,43 @@ impl Plan<'_> {
             None => self.lines.push(format!("    let {v} = {expr}")),
         }
         self.made.insert(ty, v.clone());
+        self.closable(ty, &v);
         v
+    }
+
+    /// Record how `v`, of type `ty`, is closed: its `@Destroy` methods,
+    /// then `close()` when it is `Closeable`.
+    fn closable(&mut self, ty: Ty, v: &str) {
+        let Some((adt, _)) = self.cx.hir.adt_of(ty) else { return };
+        for f in 0..self.cx.hir.funcs.len() {
+            if matches!(self.cx.hir.funcs[f].kind, FuncKind::Method { adt: a, .. } if a == adt)
+                && self.cx.hir.has_builtin(Annotated::Func(FuncId(f as u32)), "Destroy")
+            {
+                let name = &self.cx.hir.funcs[f].name;
+                let method = name.rsplit('.').next().unwrap_or(name).to_string();
+                self.closers.push(format!("{{ {v}.{method}() }}"));
+            }
+        }
+        let closeable = self.cx.hir.adts[adt.0 as usize]
+            .impls
+            .iter()
+            .any(|i| self.cx.hir.traits[i.trait_ref.trait_.0 as usize].name == "Closeable");
+        if closeable {
+            self.closers.push(format!("{{ ({v} as any Closeable).close() }}"));
+        }
     }
 }
 
-fn generate(cx: &mut Cx, graph: &Graph, file: usize, ty: Ty, range: TextRange) -> Option<FuncId> {
-    generate_with(cx, graph, file, ty, range, &[])
-}
-
 /// `generate`, the function taking the replacements `seeds`, in order.
-fn generate_with(cx: &mut Cx, graph: &Graph, file: usize, ty: Ty, range: TextRange, seeds: &[Ty]) -> Option<FuncId> {
+fn generate_with(
+    cx: &mut Cx,
+    graph: &Graph,
+    file: usize,
+    ty: Ty,
+    range: TextRange,
+    seeds: &[Ty],
+    closing: bool,
+) -> Option<FuncId> {
     let shown = cx.hir.show(ty);
     let n = cx.wires.len();
     let mut made = HashMap::new();
@@ -643,7 +682,17 @@ fn generate_with(cx: &mut Cx, graph: &Graph, file: usize, ty: Ty, range: TextRan
             }
         }
     }
-    let mut plan = Plan { cx, graph, file, lines: Vec::new(), made, making: Vec::new(), fallible: false, named: 0 };
+    let mut plan = Plan {
+        cx,
+        graph,
+        file,
+        lines: Vec::new(),
+        made,
+        making: Vec::new(),
+        fallible: false,
+        named: 0,
+        closers: Vec::new(),
+    };
     let root = match plan.resolve(ty) {
         Ok(v) => v,
         Err(message) => {
@@ -652,8 +701,15 @@ fn generate_with(cx: &mut Cx, graph: &Graph, file: usize, ty: Ty, range: TextRan
         }
     };
     let (lines, fallible) = (plan.lines.join("\n"), plan.fallible);
+    // `wireClosing`: the value with what closes the graph, in creation
+    // order; `Wired.close` runs them backwards.
+    let (shown_ret, root) = if closing {
+        (format!("Wired<{shown}>"), format!("Wired({root}, [{}])", plan.closers.join(", ")))
+    } else {
+        (shown.clone(), root)
+    };
     let (ret, tail) =
-        if fallible { (format!("Result<{shown}>"), format!("Ok({root})")) } else { (shown.clone(), root) };
+        if fallible { (format!("Result<{shown_ret}>"), format!("Ok({root})")) } else { (shown_ret.clone(), root) };
     let text = format!("fun __wire{n}({}): {ret} {{\n{lines}\n    return {tail}\n}}\n", params.join(", "));
     let parse = dovy_syntax::parse(&text);
     if !parse.errors().is_empty() {

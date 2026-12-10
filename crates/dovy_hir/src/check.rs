@@ -5654,7 +5654,7 @@ impl<'a> BodyCk<'a> {
     fn builtin_call(&mut self, name: &str, name_range: TextRange, args: &[ast::Arg], range: TextRange) -> ExprId {
         let exprs: Vec<SyntaxNode> = args.iter().filter_map(|a| a.expr()).collect();
         // `wire<T>(with = [...])` (chapter 24.4): replacements for bindings.
-        if name == "wire"
+        if (name == "wire" || name == "wireClosing")
             && args.len() == 1
             && args[0].name().is_some_and(|n| n.syntax().text() == "with")
             && let Some(list) = args[0].expr().filter(|e| e.kind() == LIST_EXPR)
@@ -5668,7 +5668,12 @@ impl<'a> BodyCk<'a> {
                 .cx
                 .wires
                 .iter()
-                .find(|w| w.file == self.file && w.ty == tys[0] && w.call == Some(range))
+                .find(|w| {
+                    w.file == self.file
+                        && w.ty == tys[0]
+                        && w.call == Some(range)
+                        && w.closing == (name == "wireClosing")
+                })
                 .map(|w| w.func);
             let Some(Some(f)) = found else {
                 for e in list.children() {
@@ -5710,7 +5715,7 @@ impl<'a> BodyCk<'a> {
             // (chapter 13.4): an error where the code is checked, which an
             // expansion reports at its call.
             // `wire<T>()` (chapter 24.4): the function generated for it.
-            "wire" => {
+            "wire" | "wireClosing" => {
                 let targs = self.explicit_targs.take();
                 let Some((tys, _)) = targs.filter(|(t, _)| t.len() == 1) else {
                     self.error_help(range, "`wire` needs the type to build", "write it: `wire<Service>()`".to_string());
@@ -5724,7 +5729,12 @@ impl<'a> BodyCk<'a> {
                     .cx
                     .wires
                     .iter()
-                    .find(|w| w.file == self.file && w.ty == tys[0] && w.call.is_none())
+                    .find(|w| {
+                        w.file == self.file
+                            && w.ty == tys[0]
+                            && w.call.is_none()
+                            && w.closing == (name == "wireClosing")
+                    })
                     .map(|w| w.func);
                 match found {
                     Some(Some(f)) => {

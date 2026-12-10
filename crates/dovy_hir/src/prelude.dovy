@@ -2512,6 +2512,27 @@ pub enum Scope {
     Each
 }
 
+// What `wireClosing<T>()` gives (chapter 24.4): the value built, and
+// closing it runs the `@Destroy` methods and closes the `Closeable`
+// components and provided values of its graph, in reverse order of
+// creation, once.
+pub class Wired<T>(pub value: T, closers: List<() -> Unit>) : Closeable {
+    var closed: Bool = false
+
+    pub fun close() {
+        if closed {
+            return
+        }
+        closed = true
+        for c in closers.reversed() {
+            c()
+        }
+    }
+}
+
+// A method `wireClosing` runs when the graph is closed.
+pub annotation Destroy on Function
+
 // A function whose result `wire` uses for its type.
 pub annotation Provides(profile: String = "") on Function
 
