@@ -69,6 +69,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("postgres", "postgres/postgres.dovy", include_str!("../../../std/postgres/postgres.dovy")),
     ("postgres", "postgres/scram.dovy", include_str!("../../../std/postgres/scram.dovy")),
     ("postgres", "postgres/wire.dovy", include_str!("../../../std/postgres/wire.dovy")),
+    ("ml", "ml/ml.dovy", include_str!("../../../std/ml/ml.dovy")),
     ("python", "python/python.dovy", include_str!("../../../std/python/python.dovy")),
     ("resilience", "resilience/resilience.dovy", include_str!("../../../std/resilience/resilience.dovy")),
     ("schedule", "schedule/cron.dovy", include_str!("../../../std/schedule/cron.dovy")),

@@ -1,0 +1,45 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `ml` package (17.2): a small network learns XOR with Adam and the
+// mean squared error, then a softmax classifier learns the same table with
+// cross-entropy and momentum SGD.
+
+import tensor.{Tensor, tensor}
+import ml.{Sequential, Linear, Tanh, ReLU, Adam, SGD, mse, crossEntropy}
+
+fun main() {
+    let x: Tensor<f32> = tensor([f32(0), f32(0), f32(0), f32(1), f32(1), f32(0), f32(1), f32(1)], [4, 2])
+    let y: Tensor<f32> = tensor([f32(0), f32(1), f32(1), f32(0)], [4, 1])
+    let net = Sequential([Linear(2, 8, seed = 1), Tanh(), Linear(8, 1, seed = 2)])
+    let adam = Adam(net.parameters(), rate = f32(0.05))
+    var first = f32(0)
+    var last = f32(0)
+    for epoch in 0..<500 {
+        let loss = mse(net.forward(x), y)
+        if epoch == 0 {
+            first = loss.value
+        }
+        last = loss.value
+        net.backward(loss.grad)
+        adam.step()
+    }
+    print(first > f32(0.1))
+    print(last < f32(0.001))
+    print(net.forward(x).map({ v -> if v > f32(0.5) { f32(1) } else { f32(0) } }).toList())
+
+    // Two classes, cross-entropy on the logits.
+    let classifier = Sequential([Linear(2, 16, seed = 3), ReLU(), Linear(16, 2, seed = 4)])
+    let sgd = SGD(classifier.parameters(), rate = f32(0.1), momentum = f32(0.9))
+    let labels = [0, 1, 1, 0]
+    var end = f32(0)
+    for epoch in 0..<300 {
+        let loss = crossEntropy(classifier.forward(x), labels)
+        end = loss.value
+        classifier.backward(loss.grad)
+        sgd.step()
+    }
+    print(end < f32(0.05))
+    print(classifier.forward(x).argmax(1).toList())
+    print(net.parameters().count)
+}
