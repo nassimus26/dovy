@@ -1,0 +1,75 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Dependency injection (chapter 24.4), continued: components that exist
+// only in some profiles (no profile is chosen here, so `!prod` ones do and
+// `prod` ones do not), `@Init` methods run once a component is built, one
+// of them fallible, `List<any T>` receiving every implementation by
+// `@Order`, and `@Named` choosing among several.
+
+trait Mailer {
+    fun send(to: String): String
+}
+
+trait Exporter {
+    fun export(): String
+}
+
+@Component(profile = "!prod")
+class ConsoleMailer() : Mailer {
+    pub fun send(to: String): String = "console mail to $to"
+}
+
+@Component(profile = "prod")
+class SmtpMailer() : Mailer {
+    pub fun send(to: String): String = "smtp mail to $to"
+}
+
+@Component
+@Order(2)
+class CsvExporter() : Exporter {
+    pub fun export(): String = "csv"
+}
+
+@Component
+@Order(1)
+class JsonExporter() : Exporter {
+    pub fun export(): String = "json"
+}
+
+@Component
+@Named("fast")
+@Order(3)
+class MemoryExporter() : Exporter {
+    pub fun export(): String = "memory"
+}
+
+value Failure(pub message: String) : Error
+
+@Component
+class Cache() {
+    pub var entries: List<String> = []
+
+    @Init
+    pub fun load(): Result<Unit, Failure> {
+        entries.add("warm")
+        print("cache loaded")
+        return Ok(Unit)
+    }
+}
+
+@Component
+class Report(mailer: any Mailer, exporters: List<any Exporter>, @Named("fast") quick: any Exporter, cache: Cache) {
+    @Init
+    pub fun start() {
+        print("report ready with ${exporters.count} exporters")
+    }
+
+    pub fun run(): String = "${mailer.send("ada")}; ${exporters.map { it.export() }}; quick ${quick.export()}; cache ${cache.entries}"
+}
+
+fun main(): Result<Unit> {
+    let report = wire<Report>()?
+    print(report.run())
+    return Ok(Unit)
+}

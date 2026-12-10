@@ -2500,7 +2500,10 @@ pub annotation Prefix(name: String) on Type
 // Dependency injection (24.4): a type `wire<T>()` builds, under its own
 // type and the traits it implements, with its header parameters as its
 // dependencies.
-pub annotation Component(scope: Scope = Scope.Shared) on Type
+//
+// With a `profile` (`"dev"`, `"!prod"`, `"dev, test"`) it exists only in
+// the profiles named, chosen at build time.
+pub annotation Component(scope: Scope = Scope.Shared, profile: String = "") on Type
 
 // One instance for every `wire` (`Shared`), or one for each dependent.
 pub enum Scope {
@@ -2509,7 +2512,18 @@ pub enum Scope {
 }
 
 // A function whose result `wire` uses for its type.
-pub annotation Provides on Function
+pub annotation Provides(profile: String = "") on Function
+
+// A component's name, and on a parameter the component it receives among
+// several implementing one trait.
+pub annotation Named(name: String) on Type, Parameter, Field
+
+// A component's place in the `List<any T>` that `wire` gives.
+pub annotation Order(n: Int) on Type
+
+// A method `wire` calls once the component and its dependencies are
+// built; returning `Err` makes the wiring fail.
+pub annotation Init on Function
 
 // The component given for a trait several implement.
 pub annotation Primary on Type

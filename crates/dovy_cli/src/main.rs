@@ -40,6 +40,10 @@ struct Cli {
     /// Use only the dependency cache and `vendor/`, never the network.
     #[arg(long, global = true)]
     offline: bool,
+    /// The dependency-injection profile to build for (chapter 24.4), over
+    /// `[inject] profile` in dovy.toml.
+    #[arg(long, global = true)]
+    profile: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -229,6 +233,7 @@ const SHOWN_ERRORS: usize = 200;
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let _ = OFFLINE.set(cli.offline);
+    dovy_hir::inject::set_profile(cli.profile.clone());
     if cli.verify_mir {
         // SAFETY: nothing else runs yet; lowering reads the variable.
         unsafe { std::env::set_var("DOVY_VERIFY_MIR", "1") };

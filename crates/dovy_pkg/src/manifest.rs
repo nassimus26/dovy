@@ -35,6 +35,9 @@ pub struct Manifest {
     /// `[profile.release] size-budget = "600 KB"` (chapter 23.7): a
     /// release build larger than this many bytes fails.
     pub size_budget: Option<u64>,
+    /// `[inject] profile` (chapter 24.4): the dependency-injection
+    /// profile builds use when `--profile` names none.
+    pub inject_profile: Option<String>,
 }
 
 /// `[python]`: which interpreter, and whether packages may be built from
@@ -321,6 +324,11 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         Some(toml::Value::Boolean(b)) => *b,
         Some(_) => return Err("[package] migrated must be `true` or `false`".into()),
     };
+    let inject_profile = match table.get("inject").and_then(|t| t.get("profile")) {
+        None => None,
+        Some(toml::Value::String(s)) => Some(s.clone()),
+        Some(_) => return Err("[inject] profile is the name of a profile, like \"prod\"".into()),
+    };
     let deps = |section: &str| -> Result<Vec<Dep>, String> {
         let Some(t) = table.get(section) else { return Ok(Vec::new()) };
         let t = t.as_table().ok_or_else(|| format!("[{section}] must be a table"))?;
@@ -459,6 +467,7 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         license,
         release_deps,
         size_budget,
+        inject_profile,
     })
 }
 

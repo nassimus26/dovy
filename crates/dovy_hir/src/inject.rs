@@ -7,23 +7,94 @@
 //! types are bound under their own type and every trait they implement,
 //! `@Provides` functions under their result type (`Result<T>` makes the
 //! wiring fallible). A missing binding, an ambiguous one and a cycle are
-//! compile errors that show the chain of dependencies.
+//! compile errors that show the chain of dependencies. A component or
+//! provider with a `profile` exists only when that profile is chosen
+//! (`dovy build --profile`, or `[inject] profile` in dovy.toml); `@Init`
+//! methods run once a component is built; `List<any T>` receives every
+//! component implementing `T`, by `@Order`; `@Named` picks one of several.
 
 use std::collections::HashMap;
+use std::sync::Mutex;
 
 use dovy_syntax::{Parse, SyntaxKind::*, SyntaxNode, TextRange};
 
 use crate::collect::{Cx, Source};
 use crate::{AdtId, AdtKind, Annotated, FuncId, FuncKind, Ty};
 
+/// The profile chosen with `--profile`, which wins over the manifest's.
+static PROFILE: Mutex<Option<String>> = Mutex::new(None);
+/// The profile of `[inject] profile` in dovy.toml.
+static DEFAULT_PROFILE: Mutex<Option<String>> = Mutex::new(None);
+
+/// Choose the injection profile from the command line (chapter 24.4).
+pub fn set_profile(profile: Option<String>) {
+    *PROFILE.lock().unwrap_or_else(|e| e.into_inner()) = profile;
+}
+
+/// The profile of the project's manifest, used when the command line
+/// chooses none.
+pub fn set_default_profile(profile: Option<String>) {
+    *DEFAULT_PROFILE.lock().unwrap_or_else(|e| e.into_inner()) = profile;
+}
+
+/// The profile builds are for, if any.
+pub fn profile() -> Option<String> {
+    let chosen = PROFILE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    chosen.or_else(|| DEFAULT_PROFILE.lock().unwrap_or_else(|e| e.into_inner()).clone())
+}
+
+/// Whether a declaration with `profile = spec` exists in this build: an
+/// empty spec always, `dev` only in `dev`, `!prod` in every profile but
+/// `prod`, and `dev, test` in either.
+fn in_profile(spec: &str, current: Option<&str>) -> bool {
+    let spec = spec.trim();
+    if spec.is_empty() {
+        return true;
+    }
+    spec.split(',').map(str::trim).any(|p| match p.strip_prefix('!') {
+        Some(not) => current != Some(not.trim()),
+        None => current == Some(p),
+    })
+}
+
+/// A `@Component` type.
+#[derive(Clone, Copy)]
+struct Comp {
+    adt: AdtId,
+    /// Made for every dependent (`scope = Each`).
+    each: bool,
+    primary: bool,
+    /// Its place in a `List<any T>` (`@Order`), then declaration order.
+    order: i64,
+}
+
 /// The bindings of the program.
 struct Graph {
-    /// `@Component` types: each with whether it is made for every
-    /// dependent (`scope = Each`) and whether it is `@Primary`.
-    components: Vec<(AdtId, bool, bool)>,
+    components: Vec<Comp>,
     /// `@Provides` functions: each with the type it provides and whether
     /// it returns a `Result`.
     providers: Vec<(FuncId, Ty, bool)>,
+}
+
+/// The text of a string argument of an annotation, as written.
+fn arg_str(cx: &Cx, u: &crate::AnnotationUse, index: usize) -> Option<String> {
+    let f = u.args.get(index)?;
+    let Source::Default { expr, .. } = &cx.sources[f.0 as usize] else { return None };
+    let text = expr.text().to_string();
+    let text = text.trim();
+    text.strip_prefix('"').and_then(|t| t.strip_suffix('"')).map(str::to_string)
+}
+
+/// The integer argument of an annotation, as written.
+fn arg_int(cx: &Cx, u: &crate::AnnotationUse, index: usize) -> Option<i64> {
+    let f = u.args.get(index)?;
+    let Source::Default { expr, .. } = &cx.sources[f.0 as usize] else { return None };
+    expr.text().to_string().trim().replace('_', "").parse().ok()
+}
+
+/// The `@Named` name of a declaration.
+fn named(cx: &Cx, owner: Annotated) -> Option<String> {
+    cx.hir.builtin_on(owner, "Named").and_then(|u| arg_str(cx, u, 0))
 }
 
 /// The function generated for `wire<T>()` in a file.
@@ -63,22 +134,32 @@ pub(crate) fn wire(cx: &mut Cx, files: &[Parse]) {
 }
 
 fn bindings(cx: &Cx) -> Graph {
+    let current = profile();
     let mut components = Vec::new();
     for a in 0..cx.hir.adts.len() {
         let id = AdtId(a as u32);
+        let primary = cx.hir.has_builtin(Annotated::Adt(id), "Primary");
+        let order = cx.hir.builtin_on(Annotated::Adt(id), "Order").and_then(|u| arg_int(cx, u, 0)).unwrap_or(0);
         if let Some(u) = cx.hir.builtin_on(Annotated::Adt(id), "Component") {
             let each = u.args.first().is_some_and(|f| matches!(&cx.sources[f.0 as usize], Source::Default { expr, .. } if expr.text().to_string().ends_with("Each")));
-            components.push((id, each, cx.hir.has_builtin(Annotated::Adt(id), "Primary")));
+            if !in_profile(&arg_str(cx, u, 1).unwrap_or_default(), current.as_deref()) {
+                continue;
+            }
+            components.push(Comp { adt: id, each, primary, order });
         } else if cx.hir.has_builtin(Annotated::Adt(id), "Controller") {
             // A controller is a shared component (24.5), so `wire` builds
             // it with what it needs, ready for `Server.serve`.
-            components.push((id, false, cx.hir.has_builtin(Annotated::Adt(id), "Primary")));
+            components.push(Comp { adt: id, each: false, primary, order });
         }
     }
+    components.sort_by_key(|c| c.order);
     let mut providers = Vec::new();
     for f in 0..cx.hir.funcs.len() {
         let id = FuncId(f as u32);
-        if cx.hir.has_builtin(Annotated::Func(id), "Provides") {
+        if let Some(u) = cx.hir.builtin_on(Annotated::Func(id), "Provides") {
+            if !in_profile(&arg_str(cx, u, 0).unwrap_or_default(), current.as_deref()) {
+                continue;
+            }
             let ret = cx.hir.funcs[f].ret;
             match cx.hir.result_of(ret) {
                 Some((ok, _)) => providers.push((id, ok, true)),
@@ -128,16 +209,16 @@ impl Plan<'_> {
 
     /// The candidates for `want`: components of that type or implementing
     /// that trait, and providers of it.
-    fn candidates(&self, want: Ty) -> (Vec<(AdtId, bool, bool)>, Vec<(FuncId, Ty, bool)>) {
+    fn candidates(&self, want: Ty) -> (Vec<Comp>, Vec<(FuncId, Ty, bool)>) {
         let trait_ = self.cx.hir.dyn_of(want).map(|t| t.trait_);
         let comps = self
             .graph
             .components
             .iter()
             .copied()
-            .filter(|(a, _, _)| match trait_ {
-                Some(t) => self.cx.hir.adts[a.0 as usize].impls.iter().any(|i| i.trait_ref.trait_ == t),
-                None => self.cx.hir.adt_of(want).is_some_and(|(b, args)| b == *a && args.is_empty()),
+            .filter(|c| match trait_ {
+                Some(t) => self.cx.hir.adts[c.adt.0 as usize].impls.iter().any(|i| i.trait_ref.trait_ == t),
+                None => self.cx.hir.adt_of(want).is_some_and(|(b, args)| b == c.adt && args.is_empty()),
             })
             .collect();
         let provs = self.graph.providers.iter().copied().filter(|(_, t, _)| *t == want).collect();
@@ -146,6 +227,12 @@ impl Plan<'_> {
 
     fn bound(&self, want: Ty) -> bool {
         let inner = self.cx.hir.inner(want).filter(|_| matches!(want, Ty::Nullable(_))).unwrap_or(want);
+        if let Some((list, [elem])) = self.cx.hir.adt_of(inner)
+            && Some(list) == self.cx.hir.list
+            && self.cx.hir.dyn_of(*elem).is_some()
+        {
+            return true;
+        }
         let (c, p) = self.candidates(inner);
         !c.is_empty() || !p.is_empty()
     }
@@ -159,15 +246,30 @@ impl Plan<'_> {
         if let Some(v) = self.made.get(&want) {
             return Ok(v.clone());
         }
+        // `List<any T>`: every component implementing `T`, by `@Order`.
+        if let Some((list, args)) = self.cx.hir.adt_of(want)
+            && Some(list) == self.cx.hir.list
+            && let [elem] = args
+            && self.cx.hir.dyn_of(*elem).is_some()
+        {
+            let (comps, _) = self.candidates(*elem);
+            let mut items = Vec::new();
+            for c in comps {
+                let own = self.cx.hir.app(c.adt, vec![]);
+                items.push(self.resolve(own)?);
+            }
+            let shown = self.show(want);
+            return Ok(self.bind_typed(want, format!("[{}]", items.join(", ")), Some(shown)));
+        }
         let (mut comps, provs) = self.candidates(want);
         let shown = self.show(want);
         if comps.len() + provs.len() > 1 {
-            let primary: Vec<_> = comps.iter().copied().filter(|c| c.2).collect();
+            let primary: Vec<_> = comps.iter().copied().filter(|c| c.primary).collect();
             if primary.len() == 1 && provs.is_empty() {
                 comps = primary;
             } else {
                 let mut names: Vec<String> =
-                    comps.iter().map(|(a, _, _)| format!("`{}`", self.cx.hir.adts[a.0 as usize].name)).collect();
+                    comps.iter().map(|c| format!("`{}`", self.cx.hir.adts[c.adt.0 as usize].name)).collect();
                 names.extend(provs.iter().map(|(f, _, _)| format!("`{}()`", self.cx.hir.funcs[f.0 as usize].name)));
                 return Err(format!(
                     "{} provide `{shown}`{}; mark one `@Primary`, or give each its own one-field `value` type",
@@ -182,7 +284,7 @@ impl Plan<'_> {
                 return Err(format!("`{}` needs itself: {} → {}", def.name, self.making.join(" → "), def.name));
             }
             self.making.push(format!("{}()", def.name));
-            let args = self.args(&def.params)?;
+            let args = self.args(f)?;
             self.making.pop();
             let pkg = self.cx.pkgs.pkg_of(def.span.file);
             let name = self.qualify(pkg, &def.name)?;
@@ -190,7 +292,7 @@ impl Plan<'_> {
             let call = format!("{name}({args}){}", if fallible { "?" } else { "" });
             return Ok(self.bind(want, call, false));
         }
-        let Some(&(adt, each, _)) = comps.first() else {
+        let Some(&Comp { adt, each, .. }) = comps.first() else {
             return Err(format!(
                 "nothing provides `{shown}`{}; mark a type `@Component` or a function `@Provides`",
                 self.chain()
@@ -219,19 +321,78 @@ impl Plan<'_> {
         }
         self.making.push(def.name.clone());
         let ctor = self.cx.hir.funcs[def.ctor.0 as usize].clone();
-        let args = self.args(&ctor.params)?;
+        let args = self.args(def.ctor)?;
         self.making.pop();
         let pkg = self.cx.pkgs.pkg_of(ctor.span.file);
         let name = self.qualify(pkg, &def.name)?;
         let call = format!("{name}({args})");
-        Ok(if each { call } else { self.bind(want, call, false) })
+        // `@Init` methods run once it is built, in dependency order; one
+        // returning a `Result` makes the wiring fallible.
+        let inits: Vec<(String, bool)> = (0..self.cx.hir.funcs.len())
+            .filter(|&f| {
+                matches!(self.cx.hir.funcs[f].kind, FuncKind::Method { adt: a, .. } if a == adt)
+                    && self.cx.hir.has_builtin(Annotated::Func(FuncId(f as u32)), "Init")
+            })
+            .map(|f| {
+                let name = &self.cx.hir.funcs[f].name;
+                let method = name.rsplit('.').next().unwrap_or(name).to_string();
+                (method, self.cx.hir.result_of(self.cx.hir.funcs[f].ret).is_some())
+            })
+            .collect();
+        if inits.is_empty() {
+            return Ok(if each { call } else { self.bind(want, call, false) });
+        }
+        let v = format!("v{}", self.lines.len());
+        self.lines.push(format!("    let {v} = {call}"));
+        for (method, fallible) in inits {
+            self.fallible |= fallible;
+            self.lines.push(format!("    {v}.{method}(){}", if fallible { "?" } else { "" }));
+        }
+        if !each {
+            self.made.insert(want, v.clone());
+        }
+        Ok(v)
     }
 
-    /// The arguments for `params`: each bound one, by name; a parameter
-    /// with a default and no binding keeps its default.
-    fn args(&mut self, params: &[crate::Param]) -> Result<String, String> {
+    /// The component named `name` (`@Named`) for `want`.
+    fn resolve_named(&mut self, want: Ty, name: &str) -> Result<String, String> {
+        let inner = self.cx.hir.inner(want).filter(|_| matches!(want, Ty::Nullable(_))).unwrap_or(want);
+        let (comps, _) = self.candidates(inner);
+        let found = comps.into_iter().find(|c| {
+            named(self.cx, Annotated::Adt(c.adt)).as_deref() == Some(name)
+                || self.cx.hir.adts[c.adt.0 as usize].name == name
+        });
+        match found {
+            Some(c) => {
+                let own = self.cx.hir.app(c.adt, vec![]);
+                self.resolve(own)
+            }
+            None if matches!(want, Ty::Nullable(_)) => Ok("null".into()),
+            None => Err(format!("no component named \"{name}\" provides `{}`{}", self.show(inner), self.chain())),
+        }
+    }
+
+    /// The arguments for the parameters of `func`: each bound one, by name;
+    /// a parameter with a default and no binding keeps its default.
+    fn args(&mut self, func: FuncId) -> Result<String, String> {
+        let params = self.cx.hir.funcs[func.0 as usize].params.clone();
         let mut out = Vec::new();
-        for p in params {
+        for (i, p) in params.iter().enumerate() {
+            // A header parameter's annotations are on its field.
+            let field = match self.cx.hir.funcs[func.0 as usize].kind {
+                FuncKind::Ctor { adt } => self.cx.hir.adts[adt.0 as usize]
+                    .fields
+                    .iter()
+                    .position(|f| f.name == p.name)
+                    .map(|k| Annotated::Field(adt, k)),
+                _ => None,
+            };
+            let name = named(self.cx, Annotated::Param(func, i)).or_else(|| field.and_then(|f| named(self.cx, f)));
+            if let Some(name) = name {
+                let v = self.resolve_named(p.ty, &name)?;
+                out.push(format!("{} = {v}", p.name));
+                continue;
+            }
             if p.default.is_some() && !self.bound(p.ty) {
                 continue;
             }
@@ -246,8 +407,15 @@ impl Plan<'_> {
             self.made.insert(ty, expr.clone());
             return expr;
         }
+        self.bind_typed(ty, expr, None)
+    }
+
+    fn bind_typed(&mut self, ty: Ty, expr: String, shown: Option<String>) -> String {
         let v = format!("v{}", self.lines.len());
-        self.lines.push(format!("    let {v} = {expr}"));
+        match shown {
+            Some(t) => self.lines.push(format!("    let {v}: {t} = {expr}")),
+            None => self.lines.push(format!("    let {v} = {expr}")),
+        }
         self.made.insert(ty, v.clone());
         v
     }
