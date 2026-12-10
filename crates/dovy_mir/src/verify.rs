@@ -1763,7 +1763,9 @@ impl<'a> Prover<'a> {
         };
         match rt {
             R::Retain | R::RetainStr | R::RetainDyn => self.retain(st, vals[0], false, pos)?,
-            R::Release | R::ReleaseStr | R::ReleaseDyn | R::ReleaseInto | R::ReleaseExact => self.release(st, vals[0], false, pos)?,
+            R::Release | R::ReleaseStr | R::ReleaseDyn | R::ReleaseInto | R::ReleaseExact => {
+                self.release(st, vals[0], false, pos)?
+            }
             // Both take the reference of the failure of `close()`.
             R::CloseFailed | R::CallbackFailed => self.release(st, vals[0], false, pos)?,
             // The runtime keeps the value's cell, or the failure.

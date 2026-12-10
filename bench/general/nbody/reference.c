@@ -67,7 +67,7 @@ static void advance(double dt) {
 }
 
 int main(int argc, char **argv) {
-    long n = argc > 1 ? atol(argv[1]) : 1000;
+    long long n = argc > 1 ? atoll(argv[1]) : 1000;
     double px = 0, py = 0, pz = 0;
     for (int i = 0; i < 5; i++) {
         px += bodies[i].vx * bodies[i].mass;
@@ -78,7 +78,7 @@ int main(int argc, char **argv) {
     bodies[0].vy = -py / SOLAR_MASS;
     bodies[0].vz = -pz / SOLAR_MASS;
     printf("%.17g\n", energy());
-    for (long k = 0; k < n; k++) advance(0.01);
+    for (long long k = 0; k < n; k++) advance(0.01);
     printf("%.17g\n", energy());
     return 0;
 }

@@ -7,39 +7,39 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-static double a(long i, long j) { return 1.0 / (double)((i + j) * (i + j + 1) / 2 + i + 1); }
+static double a(long long i, long long j) { return 1.0 / (double)((i + j) * (i + j + 1) / 2 + i + 1); }
 
-static void times(long n, const double *v, double *out) {
-    for (long i = 0; i < n; i++) {
+static void times(long long n, const double *v, double *out) {
+    for (long long i = 0; i < n; i++) {
         double sum = 0;
-        for (long j = 0; j < n; j++) sum += a(i, j) * v[j];
+        for (long long j = 0; j < n; j++) sum += a(i, j) * v[j];
         out[i] = sum;
     }
 }
 
-static void times_transposed(long n, const double *v, double *out) {
-    for (long i = 0; i < n; i++) {
+static void times_transposed(long long n, const double *v, double *out) {
+    for (long long i = 0; i < n; i++) {
         double sum = 0;
-        for (long j = 0; j < n; j++) sum += a(j, i) * v[j];
+        for (long long j = 0; j < n; j++) sum += a(j, i) * v[j];
         out[i] = sum;
     }
 }
 
-static void times_ata(long n, const double *v, double *out, double *tmp) {
+static void times_ata(long long n, const double *v, double *out, double *tmp) {
     times(n, v, tmp);
     times_transposed(n, tmp, out);
 }
 
 int main(int argc, char **argv) {
-    long n = argc > 1 ? atol(argv[1]) : 100;
+    long long n = argc > 1 ? atoll(argv[1]) : 100;
     double *u = malloc(n * sizeof *u), *v = malloc(n * sizeof *v), *tmp = malloc(n * sizeof *tmp);
-    for (long i = 0; i < n; i++) u[i] = 1, v[i] = 0, tmp[i] = 0;
+    for (long long i = 0; i < n; i++) u[i] = 1, v[i] = 0, tmp[i] = 0;
     for (int k = 0; k < 10; k++) {
         times_ata(n, u, v, tmp);
         times_ata(n, v, u, tmp);
     }
     double vbv = 0, vv = 0;
-    for (long i = 0; i < n; i++) vbv += u[i] * v[i], vv += v[i] * v[i];
+    for (long long i = 0; i < n; i++) vbv += u[i] * v[i], vv += v[i] * v[i];
     printf("%.17g\n", sqrt(vbv / vv));
     return 0;
 }
