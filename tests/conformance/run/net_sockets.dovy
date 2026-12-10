@@ -117,7 +117,9 @@ fun main(): Result<Unit, NetError> {
     sender.close()
 
     // A Unix socket.
-    let path = "/tmp/dovy-net-${__wallNanos()}.sock"
+    // In the working directory: Windows has no /tmp, and a path there
+    // stays under the 100 bytes a socket address holds.
+    let path = "dovy-net-${__wallNanos()}.sock"
     let unix = TcpListener.bindUnix(path)?
     let side = async {
         let s = unix.accept()?
