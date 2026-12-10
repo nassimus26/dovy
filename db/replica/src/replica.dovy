@@ -26,6 +26,12 @@ import dovydb.*
 // The Raft group that holds the whole database.
 internal const WHOLE: Int = 1
 
+// Where each replica keeps the index of the last entry it applied, in the
+// same commit as the entry's writes, so a replica that restarts skips the
+// entries it already holds.
+internal const APPLIED_KEY: String = "Q/raft-applied"
+
+
 pub shared class ReplicatedDatabase(
     pub database: Database,
     internal service: RaftService,
@@ -49,14 +55,23 @@ pub shared class ReplicatedDatabase(
         let db = Database.open(dir, options)?
         let feed = Channel<Committed>(capacity = 256)
         let progress = Applied()
-        let service = RaftService.start(on, id, peers, [WHOLE], feed, config)
+        progress.reached(appliedIn(db)?)
+        let service = match RaftService.start(on, id, peers, [WHOLE], feed, config, logs = "$dir/raft") {
+            Ok(s) -> s
+            Err(e) -> {
+                db.close()
+                return Err(DbError(DbErrorKind.Io, "the replica's Raft log: ${e.message}"))
+            }
+        }
         let gate = CommitGate(db, service, id, progress)
         db.commitThrough { t -> gate.commit(t) }
         let replica = ReplicatedDatabase(db, service, id, progress, feed)
         replica.applier.spawn {
             for c in feed {
-                applyEntry(db, c.data)
-                progress.reached(c.index)
+                if c.index > progress.index() {
+                    applyEntry(db, c.index, c.data)
+                    progress.reached(c.index)
+                }
             }
         }
         return Ok(replica)
@@ -149,13 +164,22 @@ internal fun notLeader(leader: Int): DbError =
 internal fun refused(p: Proposed, leader: Int): DbError =
     DbError(DbErrorKind.Conflict, "the commit was not agreed: ${p.error ?? ""}; run it again on the leader", code = "40001")
 
-// An agreed entry, applied on this replica; an empty one only moves the
-// applied index.
-internal fun applyEntry(db: Database, data: Bytes) {
-    if data.count == 0 {
-        return
-    }
-    let writes = decodeWrites(data) ?? fail("a replicated entry that does not decode")
+// The index of the last entry this replica applied, 0 for none.
+internal fun appliedIn(db: Database): Result<Int, DbError> {
+    let t = db.begin(Isolation.ReadCommitted)
+    let v = t.get(APPLIED_KEY.bytes())
+    t.rollback()
+    let raw = v? ?? return Ok(0)
+    return Ok(if raw.count == 8 { fixedAt(raw, 0) } else { 0 })
+}
+
+// An agreed entry, applied on this replica with its index; an empty one
+// only moves the applied index.
+internal fun applyEntry(db: Database, index: Int, data: Bytes) {
+    var writes = if data.count == 0 { List<Change>() } else { decodeWrites(data) ?? fail("a replicated entry that does not decode") }
+    let mark = ByteBuffer()
+    putFixed(mark, index)
+    writes.add(Change(APPLIED_KEY.bytes(), mark.toBytes()))
     match db.applyWrites(writes) {
         Ok(_) -> {}
         // A replica that cannot apply an agreed entry would diverge: it

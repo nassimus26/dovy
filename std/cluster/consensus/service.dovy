@@ -15,6 +15,7 @@
 
 import cluster
 import cluster.{Cluster, Node, Request}
+import fs.{IoError}
 
 // A node of the groups, by the id Raft knows it by.
 pub value RaftPeer(pub id: Int, pub node: Node)
@@ -48,7 +49,11 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         committed: Channel<Committed>,
         config: RaftConfig = RaftConfig(),
         tick: Duration = Duration(20000000),
-    ): RaftService {
+        // Where each group keeps its log, in `logs/group-<n>`, so a node
+        // that restarts keeps its votes and entries; null keeps them in
+        // memory.
+        logs: String? = null,
+    ): Result<RaftService, IoError> {
         let inbox = Channel<ServiceCommand>(capacity = 1024)
         let service = RaftService(inbox, id)
         on.handle("raft") { r ->
@@ -57,15 +62,28 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
             return Ok(Bytes.empty())
         }
         let voters = peers.map { it.id }
+        // Each log is opened here first, to report what fails to the
+        // caller; the service's fiber opens it again for itself.
+        if logs != null {
+            for g in groups {
+                let log = FileLog.open("$logs/group-$g", voters)?
+                log.close()
+            }
+        }
+        let files = logs != null
         service.scope.spawn {
             let host = RaftHost(id, config)
             for g in groups {
-                _ = host.open(g, MemoryLog.bootstrap(voters))
+                if files {
+                    _ = host.open(g, FileLog.open("$logs/group-$g", voters).ok() ?? fail("the log of group $g cannot be opened"))
+                } else {
+                    _ = host.open(g, MemoryLog.bootstrap(voters))
+                }
             }
             service.serve(on, host, peers, committed)
         }
         service.scope.every(tick) { _ = inbox.trySend(ServiceCommand.Tick) }
-        return service
+        return Ok(service)
     }
 
     internal fun serve(on: Cluster, host: RaftHost, peers: List<RaftPeer>, committed: Channel<Committed>) {
@@ -96,6 +114,15 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                 ServiceCommand.Status(group, reply) -> reply.send(host.group(group)?.status())
             }
             let ready = host.ready()
+            // What a group must keep before it answers anyone.
+            for g in ready.groups {
+                if g.ready.mustSync {
+                    let raft = host.group(g.group)
+                    if raft != null {
+                        raft.store.sync()
+                    }
+                }
+            }
             for g in ready.groups {
                 for e in g.ready.committed {
                     if e.kind == EntryKind.Command {
@@ -116,7 +143,8 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
             for b in ready.batches {
                 let peer = peers.find { it.id == b.to } ?? continue
                 let bytes = encodeBatch(b)
-                scope.spawn { _ = on.call(peer.node, "raft", bytes, Duration(1000000000)) }
+                let target = current(on, peer.node)
+                scope.spawn { _ = on.call(target, "raft", bytes, Duration(1000000000)) }
             }
         }
     }
@@ -145,4 +173,15 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         inbox.send(ServiceCommand.Stop)
         scope.close()
     }
+}
+
+// The member at `node`'s address now: a node that restarted joins the
+// cluster as a new member at the same address, and keeps its Raft id.
+internal fun current(on: Cluster, node: Node): Node {
+    for n in on.nodes() {
+        if n.host == node.host and n.port == node.port {
+            return n
+        }
+    }
+    return node
 }

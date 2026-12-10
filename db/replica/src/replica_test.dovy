@@ -41,7 +41,7 @@ internal fun eventually(ready: () -> Bool): Bool {
 
 internal fun amount(v: Bytes?): Int = (v?.decodeUtf8() ?? "0").toInt() ?? 0
 
-internal value Trio(nodes: List<Cluster>, dbs: List<ReplicatedDatabase>)
+internal value Trio(nodes: List<Cluster>, dbs: List<ReplicatedDatabase>, dirs: List<String>, peers: List<RaftPeer>)
 
 internal fun trio(name: String): Trio {
     let a = cluster.join(ClusterConfig(name = "$name-a")).ok() ?? fail("a")
@@ -52,13 +52,15 @@ internal fun trio(name: String): Trio {
     let nodes = [a, b, c]
     let peers = [RaftPeer(1, a.node), RaftPeer(2, b.node), RaftPeer(3, c.node)]
     var dbs = List<ReplicatedDatabase>()
+    var dirs = List<String>()
     for i in 0..2 {
         let dir = ".dovy-build/replica-test-$name-$i-${__wallNanos()}"
         _ = fs.createDir(dir, parents = true)
+        dirs.add(dir)
         dbs.add(ReplicatedDatabase.start(dir, nodes[i], i + 1, peers, config = RaftConfig(seed = i + 1)).must())
     }
     assert eventually { dbs.any({ it.isLeader() }) }
-    return Trio(nodes, dbs)
+    return Trio(nodes, dbs, dirs, peers)
 }
 
 internal fun leaderIn(t: Trio): ReplicatedDatabase {
@@ -195,4 +197,37 @@ test "writes encode and decode" {
     let back = decodeWrites(encodeWrites(w)) ?? fail("did not decode")
     assert back == w
     assert decodeWrites(encodeWrites(w).slice(0, 10)) == null
+}
+
+test "a replica that restarts keeps its copy, skips what it applied and catches up" {
+    let t = trio("restart")
+    let leader = leaderIn(t)
+    let w = leader.begin()
+    w.put(rk("before"), rk("1")).must()
+    let i1 = w.commit().must()
+    assert eventually { t.dbs.all({ it.applied() >= i1 }) }
+    let down = if leader.id == 1 { 1 } else { 0 }
+    let port = t.nodes[down].node.port
+    t.dbs[down].close()
+    t.nodes[down].close()
+    // The others go on without it.
+    let w2 = leader.begin()
+    w2.put(rk("during"), rk("2")).must()
+    w2.put(rk("before"), rk("changed")).must()
+    let i2 = w2.commit().must()
+    let seed = "127.0.0.1:${t.nodes[leader.id - 1].node.port}"
+    let back = cluster.join(ClusterConfig(name = "restart-again", port = port, seeds = [seed])).ok() ?? fail("rejoin")
+    let again = ReplicatedDatabase.start(t.dirs[down], back, down + 1, t.peers, config = RaftConfig(seed = 9)).must()
+    // What it applied before is there at once, and it catches up.
+    assert again.applied() >= i1
+    assert eventually { again.applied() >= i2 }
+    assert rv(again, "during") == "2" and rv(again, "before") == "changed"
+    again.close()
+    back.close()
+    for i in 0..2 {
+        if i != down {
+            t.dbs[i].close()
+            t.nodes[i].close()
+        }
+    }
 }
