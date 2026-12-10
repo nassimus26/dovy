@@ -224,6 +224,43 @@ pub value SortedTree<K, V>(
 
     pub fun keyAt(n: Int): K = ks[n]
 
+    pub fun valueAt(n: Int): V = vs[n]
+
+    // The nodes at positions `start..<end` in key order, in O(k + log n).
+    pub fun nodesIn(start: Int, end: Int): List<Int> {
+        var out: List<Int> = []
+        if start >= end {
+            return out
+        }
+        out.reserve(end - start)
+        var stack: List<Int> = []
+        var n = root
+        var i = start
+        while n >= 0 {
+            let left = sizeOf(lt[n])
+            if i < left {
+                stack.add(n)
+                n = lt[n]
+            } else if i == left {
+                stack.add(n)
+                n = -1
+            } else {
+                i -= left + 1
+                n = rt[n]
+            }
+        }
+        while out.count < end - start {
+            let top = stack.removeLast() ?? break
+            out.add(top)
+            var m = rt[top]
+            while m >= 0 {
+                stack.add(m)
+                m = lt[m]
+            }
+        }
+        return out
+    }
+
     pub fun nodeAt(index: Int): Int {
         var n = root
         var i = index
@@ -541,8 +578,23 @@ pub value SortedTree<K, V>(
     }
 }
 
+// One end of a view of a sorted map: its key, and whether the key is in
+// the view.
+pub value KeyBound<K>(pub key: K, pub inclusive: Bool)
+
 // A map kept in key order.
-pub value SortedMap<K, V>(order: ((K, K) -> Int)? = null, tree: SortedTree<K, V> = SortedTree()) {
+//
+// `range`, `headMap`, `tailMap` and `descending` are views (28.3): a view
+// shares the tree, keeps the bounds and the direction, and costs O(1) to
+// make. Like every copy, changing a view changes only the view, and the
+// first change pays for the sharing.
+pub value SortedMap<K, V>(
+    order: ((K, K) -> Int)? = null,
+    tree: SortedTree<K, V> = SortedTree(),
+    low: KeyBound<K>? = null,
+    high: KeyBound<K>? = null,
+    reversed: Bool = false,
+) {
     // A map ordered by `key` of each key.
     pub static fun by<P>(key: (K) -> P): SortedMap<K, V> =
         SortedMap(order = { a, b -> __compare(key(a), key(b)) })
@@ -557,123 +609,317 @@ pub value SortedMap<K, V>(order: ((K, K) -> Int)? = null, tree: SortedTree<K, V>
         return m
     }
 
-    pub get count: Int = tree.count
+    pub get count: Int {
+        if not bounded() {
+            return tree.count
+        }
+        let n = endIndex() - startIndex()
+        return if n < 0 { 0 } else { n }
+    }
 
-    pub get isEmpty: Bool = tree.isEmpty
+    pub get isEmpty: Bool = count == 0
 
     // `map[key]`: the value for `key`, or null.
-    pub fun get(key: K): V? = tree.get(compare(), key)
+    pub fun get(key: K): V? = if within(key) { tree.get(compare(), key) } else { null }
 
-    pub fun getOrDefault(key: K, default: V): V = tree.getOrDefault(compare(), key, default)
+    pub fun getOrDefault(key: K, default: V): V = if within(key) { tree.getOrDefault(compare(), key, default) } else { default }
 
-    pub fun containsKey(key: K): Bool = tree.containsKey(compare(), key)
+    pub fun containsKey(key: K): Bool = within(key) and tree.containsKey(compare(), key)
 
-    // `map[key] = value`.
+    // `map[key] = value`. Fails for a key outside a view's bounds.
     pub mut fun set(key: K, value: V) {
-        tree.put(compare(), key, value)
+        put(key, value)
     }
 
     // Puts `value` under `key` and returns the value it replaces, or null.
-    pub mut fun put(key: K, value: V): V? = tree.put(compare(), key, value)
+    // Fails for a key outside a view's bounds.
+    pub mut fun put(key: K, value: V): V? {
+        require(within(key), "the key $key is outside the bounds of this view")
+        return tree.put(compare(), key, value)
+    }
 
     // Removes `key` and returns its value, or null.
-    pub mut fun remove(key: K): V? = tree.remove(compare(), key)
+    pub mut fun remove(key: K): V? = if within(key) { tree.remove(compare(), key) } else { null }
 
     pub mut fun clear() {
-        tree = SortedTree()
+        if not bounded() {
+            tree = SortedTree()
+            return
+        }
+        for k in keyList() {
+            tree.remove(compare(), k)
+        }
     }
 
-    // The smallest key with its value, or null when empty.
-    pub get first: (K, V)? = tree.first
+    // The first entry, the smallest key unless the map is descending, or
+    // null when empty.
+    pub get first: (K, V)? = if count == 0 { null } else { entryAt(0) }
 
-    // The largest key with its value, or null when empty.
-    pub get last: (K, V)? = tree.last
+    // The last entry, or null when empty.
+    pub get last: (K, V)? {
+        let n = count
+        return if n == 0 { null } else { entryAt(n - 1) }
+    }
 
-    pub get firstKey: K? = tree.firstKey
+    pub get firstKey: K? = first?.0
 
-    pub get lastKey: K? = tree.lastKey
+    pub get lastKey: K? = last?.0
 
-    // The entry with the largest key at most `key`, or null.
-    pub fun floor(key: K): (K, V)? = tree.floor(compare(), key)
+    // The entry with the largest key at most `key`, or null; largest and
+    // smaller in the map's direction.
+    pub fun floor(key: K): (K, V)? = at(if reversed { ceilingIndex(key, true) } else { floorIndex(key, true) })
 
     // The entry with the smallest key at least `key`, or null.
-    pub fun ceiling(key: K): (K, V)? = tree.ceiling(compare(), key)
+    pub fun ceiling(key: K): (K, V)? = at(if reversed { floorIndex(key, true) } else { ceilingIndex(key, true) })
 
     // The entry with the largest key strictly below `key`, or null.
-    pub fun lower(key: K): (K, V)? = tree.lower(compare(), key)
+    pub fun lower(key: K): (K, V)? = at(if reversed { ceilingIndex(key, false) } else { floorIndex(key, false) })
 
     // The entry with the smallest key strictly above `key`, or null.
-    pub fun higher(key: K): (K, V)? = tree.higher(compare(), key)
+    pub fun higher(key: K): (K, V)? = at(if reversed { floorIndex(key, false) } else { ceilingIndex(key, false) })
 
-    pub fun floorKey(key: K): K? = tree.floorKey(compare(), key)
+    pub fun floorKey(key: K): K? = floor(key)?.0
 
-    pub fun ceilingKey(key: K): K? = tree.ceilingKey(compare(), key)
+    pub fun ceilingKey(key: K): K? = ceiling(key)?.0
 
-    pub fun lowerKey(key: K): K? = tree.lowerKey(compare(), key)
+    pub fun lowerKey(key: K): K? = lower(key)?.0
 
-    pub fun higherKey(key: K): K? = tree.higherKey(compare(), key)
+    pub fun higherKey(key: K): K? = higher(key)?.0
 
-    // Removes the smallest entry and returns it, or null when empty.
-    pub mut fun pollFirst(): (K, V)? = tree.pollFirst(compare())
-
-    // Removes the largest entry and returns it, or null when empty.
-    pub mut fun pollLast(): (K, V)? = tree.pollLast(compare())
-
-    // How many keys are smaller than `key`: its position, if it is there.
-    pub fun rank(key: K): Int = tree.rank(compare(), key)
-
-    // The entry at position `index` in key order. Fails when the index is
-    // out of range.
-    pub fun entryAt(index: Int): (K, V) = tree.entryAt(index)
-
-    // The entries with keys from `start` up to, not including, `end`.
-    pub fun range(start: K, end: K): SortedMap<K, V> = SortedMap(order, tree.range(compare(), start, end))
-
-    // The entries with keys below `end`.
-    pub fun headMap(end: K): SortedMap<K, V> = SortedMap(order, tree.headMap(compare(), end))
-
-    // The entries with keys at or above `start`.
-    pub fun tailMap(start: K): SortedMap<K, V> = SortedMap(order, tree.tailMap(compare(), start))
-
-    // The same entries in the opposite order.
-    pub fun descending(): SortedMap<K, V> {
-        let forward = compare()
-        var m = SortedMap<K, V>(order = { a, b -> forward(b, a) })
-        let entries = tree.entries
-        var i = entries.count - 1
-        while i >= 0 {
-            m[entries[i].0] = entries[i].1
-            i -= 1
-        }
-        return m
+    // Removes the first entry and returns it, or null when empty.
+    pub mut fun pollFirst(): (K, V)? {
+        let e = first ?? return null
+        tree.remove(compare(), e.0)
+        return e
     }
 
-    // Removes the entries with keys from `start` up to, not including,
-    // `end`, and returns how many.
-    pub mut fun removeRange(start: K, end: K): Int = tree.removeRange(compare(), start, end)
+    // Removes the last entry and returns it, or null when empty.
+    pub mut fun pollLast(): (K, V)? {
+        let e = last ?? return null
+        tree.remove(compare(), e.0)
+        return e
+    }
+
+    // How many keys come before `key`: its position, if it is there.
+    pub fun rank(key: K): Int {
+        let s = startIndex()
+        let e = endIndex()
+        if reversed {
+            return e - clamp(atMost(key), s, e)
+        }
+        return clamp(tree.rank(compare(), key), s, e) - s
+    }
+
+    // The entry at position `index`. Fails when the index is out of
+    // range.
+    pub fun entryAt(index: Int): (K, V) {
+        let n = count
+        require(index >= 0 and index < n, "index $index is out of range for a map of $n")
+        return tree.entryAt(treeIndex(index))
+    }
+
+    // A view of the entries from `start` up to, not including, `end`.
+    pub fun range(start: K, end: K): SortedMap<K, V> {
+        if reversed {
+            return narrowed(KeyBound(end, false), KeyBound(start, true))
+        }
+        return narrowed(KeyBound(start, true), KeyBound(end, false))
+    }
+
+    // A view of the entries before `end`.
+    pub fun headMap(end: K): SortedMap<K, V> {
+        if reversed {
+            return narrowed(KeyBound(end, false), null)
+        }
+        return narrowed(null, KeyBound(end, false))
+    }
+
+    // A view of the entries from `start` on.
+    pub fun tailMap(start: K): SortedMap<K, V> {
+        if reversed {
+            return narrowed(null, KeyBound(start, true))
+        }
+        return narrowed(KeyBound(start, true), null)
+    }
+
+    // A view of the same entries in the opposite order.
+    pub fun descending(): SortedMap<K, V> = SortedMap(order, tree, low, high, not reversed)
+
+    // Removes the entries from `start` up to, not including, `end`, and
+    // returns how many.
+    pub mut fun removeRange(start: K, end: K): Int {
+        let keys = range(start, end).keys
+        for k in keys {
+            tree.remove(compare(), k)
+        }
+        return keys.count
+    }
 
     // The keys in order.
-    pub get keys: List<K> = tree.keys
+    pub get keys: List<K> = keyList()
 
     // The values in the order of their keys.
-    pub get values: List<V> = tree.values
+    pub get values: List<V> {
+        var out: List<V> = []
+        for n in nodes() {
+            out.add(tree.valueAt(n))
+        }
+        return out
+    }
 
     // The entries in key order.
-    pub get entries: List<(K, V)> = tree.entries
+    pub get entries: List<(K, V)> {
+        var out: List<(K, V)> = []
+        for n in nodes() {
+            out.add((tree.keyAt(n), tree.valueAt(n)))
+        }
+        return out
+    }
 
     // `for (k, v) in map` goes over the entries in key order.
-    pub fun iterator(): ListCursor<(K, V)> = ListCursor(tree.entries, 0)
+    pub fun iterator(): ListCursor<(K, V)> = ListCursor(entries, 0)
 
     // `[a: 1, b: 2]` in key order; `[:]` when empty.
-    pub fun show(): String = tree.show()
+    pub fun show(): String {
+        if not bounded() and not reversed {
+            return tree.show()
+        }
+        let es = entries
+        if es.isEmpty {
+            return "[:]"
+        }
+        let out = StringBuilder()
+        out.append("[")
+        var i = 0
+        for (k, v) in es {
+            if i > 0 {
+                out.append(", ")
+            }
+            out.append("$k: $v")
+            i += 1
+        }
+        out.append("]")
+        return out.build()
+    }
 
-    // How the map orders two keys.
+    // How the map orders two keys: the opposite of its order when it is
+    // descending.
     pub fun cmp(a: K, b: K): Int {
+        let c = keyOrder(a, b)
+        return if reversed { -c } else { c }
+    }
+
+    fun keyOrder(a: K, b: K): Int {
         let o = order ?? return __compare(a, b)
         return o(a, b)
     }
 
     fun compare(): (K, K) -> Int = order ?? { a, b -> __compare(a, b) }
+
+    fun bounded(): Bool = low != null or high != null
+
+    // Whether `key` is within the bounds, in the tree's order.
+    fun within(key: K): Bool {
+        match low {
+            null -> {}
+            b -> {
+                let c = keyOrder(key, b.key)
+                if c < 0 or (c == 0 and not b.inclusive) {
+                    return false
+                }
+            }
+        }
+        match high {
+            null -> {}
+            b -> {
+                let c = keyOrder(key, b.key)
+                if c > 0 or (c == 0 and not b.inclusive) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    // How many keys of the tree are at most `key`.
+    fun atMost(key: K): Int {
+        let r = tree.rank(compare(), key)
+        return if tree.containsKey(compare(), key) { r + 1 } else { r }
+    }
+
+    // The tree position of the first entry in bounds.
+    fun startIndex(): Int = match low {
+        null -> 0
+        b -> if b.inclusive { tree.rank(compare(), b.key) } else { atMost(b.key) }
+    }
+
+    // The tree position after the last entry in bounds.
+    fun endIndex(): Int = match high {
+        null -> tree.count
+        b -> if b.inclusive { atMost(b.key) } else { tree.rank(compare(), b.key) }
+    }
+
+    fun clamp(i: Int, lo: Int, hi: Int): Int = if i < lo { lo } else if i > hi { hi } else { i }
+
+    // The tree position of view position `index`.
+    fun treeIndex(index: Int): Int = if reversed { endIndex() - 1 - index } else { startIndex() + index }
+
+    // The tree position of the largest key in bounds at most `key`, or
+    // below it unless `inclusive`; -1 when none.
+    fun floorIndex(key: K, inclusive: Bool): Int {
+        let s = startIndex()
+        let e = endIndex()
+        let n = if inclusive { atMost(key) } else { tree.rank(compare(), key) }
+        let i = clamp(n, s, e) - 1
+        return if i < s { -1 } else { i }
+    }
+
+    // The tree position of the smallest key in bounds at least `key`, or
+    // above it unless `inclusive`; -1 when none.
+    fun ceilingIndex(key: K, inclusive: Bool): Int {
+        let s = startIndex()
+        let e = endIndex()
+        let n = if inclusive { tree.rank(compare(), key) } else { atMost(key) }
+        let i = clamp(n, s, e)
+        return if i >= e { -1 } else { i }
+    }
+
+    fun at(index: Int): (K, V)? = if index < 0 { null } else { tree.entryAt(index) }
+
+    // This view with its bounds narrowed by `lo` and `hi`, in the tree's
+    // order.
+    fun narrowed(lo: KeyBound<K>?, hi: KeyBound<K>?): SortedMap<K, V> =
+        SortedMap(order, tree, tighter(low, lo, true), tighter(high, hi, false), reversed)
+
+    // The tighter of two lower bounds, or of two upper bounds.
+    fun tighter(a: KeyBound<K>?, b: KeyBound<K>?, lower: Bool): KeyBound<K>? {
+        let x = a ?? return b
+        let y = b ?? return a
+        let c = keyOrder(x.key, y.key)
+        if c == 0 {
+            return if x.inclusive { y } else { x }
+        }
+        return if (c > 0) == lower { x } else { y }
+    }
+
+    // The nodes in bounds, in the map's direction.
+    fun nodes(): List<Int> {
+        let s = startIndex()
+        let e = endIndex()
+        let ns = tree.nodesIn(s, e)
+        if reversed {
+            return ns.reversed()
+        }
+        return ns
+    }
+
+    fun keyList(): List<K> {
+        var out: List<K> = []
+        for n in nodes() {
+            out.add(tree.keyAt(n))
+        }
+        return out
+    }
 }
 
 // A set kept in order, by the element type's `Ord` or by `order`.

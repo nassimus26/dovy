@@ -1,0 +1,120 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Views of sorted collections (28.3): `range`, `headMap`, `tailMap` and
+// `descending` share the tree and keep bounds and a direction, so they
+// cost O(1) to make; navigation, positions and iteration stay inside the
+// bounds; views of views narrow them; and changing a view changes only
+// the view. Each view is checked against the same question asked of a
+// plain list.
+
+import collections.{SortedMap, SortedSet}
+
+fun expect(what: String, got: String, want: String) {
+    if got != want {
+        print("$what: got $got, want $want")
+    }
+}
+
+fun nav(m: SortedMap<Int, Int>, ks: List<Int>, label: String) {
+    // ks: the view's keys in its own direction.
+    expect("$label keys", "${m.keys}", "$ks")
+    expect("$label count", "${m.count}", "${ks.count}")
+    expect("$label first", "${m.firstKey}", "${if ks.isEmpty { null } else { ks[0] }}")
+    expect("$label last", "${m.lastKey}", "${if ks.isEmpty { null } else { ks[ks.count - 1] }}")
+    for q in -1..<22 {
+        // Positions in the view's direction: before = earlier in it.
+        var floor: Int? = null
+        var lower: Int? = null
+        var ceiling: Int? = null
+        var higher: Int? = null
+        var rank = 0
+        let down = m.cmp(1, 2) > 0
+        for k in ks {
+            let c = if down { q - k } else { k - q }
+            // c < 0: k comes before q in the view's direction.
+            if c <= 0 {
+                floor = k
+            }
+            if c < 0 {
+                lower = k
+                rank += 1
+            }
+            if c >= 0 and ceiling == null {
+                ceiling = k
+            }
+            if c > 0 and higher == null {
+                higher = k
+            }
+        }
+        expect("$label floor $q", "${m.floorKey(q)}", "$floor")
+        expect("$label lower $q", "${m.lowerKey(q)}", "$lower")
+        expect("$label ceiling $q", "${m.ceilingKey(q)}", "$ceiling")
+        expect("$label higher $q", "${m.higherKey(q)}", "$higher")
+        expect("$label rank $q", "${m.rank(q)}", "$rank")
+        expect("$label contains $q", "${m.containsKey(q)}", "${ks.contains(q)}")
+    }
+    for i in 0..<ks.count {
+        expect("$label at $i", "${m.entryAt(i).0}", "${ks[i]}")
+    }
+}
+
+fun main() {
+    var m = SortedMap<Int, Int>()
+    for k in [2, 4, 6, 8, 10, 12, 14, 16, 18, 20] {
+        m[k] = k * 10
+    }
+    let all = m.keys
+    nav(m, all, "all")
+    nav(m.range(5, 14), [6, 8, 10, 12], "range")
+    nav(m.range(6, 14), [6, 8, 10, 12], "range at keys")
+    nav(m.headMap(8), [2, 4, 6], "head")
+    nav(m.tailMap(15), [16, 18, 20], "tail")
+    nav(m.range(30, 40), [], "empty")
+    nav(m.descending(), all.reversed(), "down")
+    nav(m.range(5, 14).descending(), [12, 10, 8, 6], "range down")
+    nav(m.descending().range(14, 5), [14, 12, 10, 8, 6], "down range")
+    nav(m.descending().headMap(10), [20, 18, 16, 14, 12], "down head")
+    nav(m.descending().tailMap(10), [10, 8, 6, 4, 2], "down tail")
+    nav(m.range(4, 18).range(8, 30), [8, 10, 12, 14, 16], "nested")
+    nav(m.tailMap(6).headMap(12).descending().descending(), [6, 8, 10], "twice")
+    print("navigation checked")
+
+    // Printing, iterating and values in the view's direction.
+    let v = m.range(5, 14).descending()
+    print(v)
+    print(v.values)
+    for (k, x) in v {
+        print("$k -> $x")
+    }
+
+    // A view is a copy: changes stay on their side.
+    var view = m.range(5, 14)
+    view[7] = 70
+    print(view.remove(12))
+    print(view.pollFirst())
+    print(view)
+    print(m.count)
+    m[9] = 90
+    print(view.containsKey(9))
+    print(m.range(5, 14))
+    var down = m.descending()
+    print(down.pollFirst())
+    print(down.pollLast())
+    print(down.count)
+    print(m.count)
+    view.clear()
+    print("${view.count} ${view.isEmpty} ${m.range(5, 14).count}")
+    var cut = m.descending()
+    print(cut.removeRange(14, 9))
+    print(cut)
+
+    // Sets share the same views.
+    let s = SortedSet.of(["kiwi", "apple", "pear", "fig", "lime", "date"])
+    print(s.range("c", "l"))
+    print(s.headSet("fig"))
+    print(s.tailSet("lime").descending())
+    print(s.descending().first)
+    print(s.descending().range("l", "d").toList())
+    print(s.descending().ceiling("g"))
+}
