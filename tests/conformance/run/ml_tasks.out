@@ -1,0 +1,7 @@
+2
+true
+true
+Tensor[2]([0.5, 1.5])
+Tensor[2]([2, 0])
+[8, 3]
+true
