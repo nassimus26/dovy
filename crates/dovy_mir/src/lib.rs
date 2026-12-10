@@ -595,6 +595,10 @@ pub struct Function {
     /// memory that addresses can reach. The release backend states the
     /// range, which removes overflow checks on sums of indices.
     pub list_blocks: std::collections::BTreeSet<LocalId>,
+    /// Pointers to elements of lists of `Int` whose every element is
+    /// known to lie in a range, with the range, both ends included: a read
+    /// through one gives a value in it (`lower::range`).
+    pub elem_ranges: std::collections::BTreeMap<LocalId, (i64, i64)>,
     /// Pointer temporaries that hold the method table of a trait type's
     /// value, with the `dyn_key` of the trait type: a call through one
     /// reaches a function of a table with that key. The release backend

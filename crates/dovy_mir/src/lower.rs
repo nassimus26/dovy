@@ -21,6 +21,7 @@ mod half;
 mod inplace;
 mod lazy;
 mod list;
+mod range;
 mod rc;
 mod reduce;
 mod simd;
@@ -1237,6 +1238,9 @@ struct FnLower<'l, 'a> {
     /// failed: no chain is fused, and these expressions, computed before
     /// the loop, are not computed again (see `fuse`).
     stage_by_stage: Vec<(ExprId, Val)>,
+    /// The range of the elements of the function's local lists of `Int`,
+    /// computed when first asked for (`range`).
+    elem_ranges: Option<HashMap<hir::LocalId, (i64, i64)>>,
     /// The count of each list parameter the function never reassigns,
     /// read once at entry: its block is shared with the caller, so nothing
     /// changes it in place while the function runs (copy on write), and
@@ -1320,6 +1324,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             vcalls: Default::default(),
             field_at: Default::default(),
             list_blocks: Default::default(),
+            elem_ranges: Default::default(),
         };
         let mut f = FnLower {
             l,
@@ -1350,6 +1355,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             uses: HashMap::new(),
             forced_unwind: None,
             stage_by_stage: Vec::new(),
+            elem_ranges: None,
             list_counts: HashMap::new(),
             in_place: Vec::new(),
         };

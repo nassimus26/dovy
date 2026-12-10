@@ -3,7 +3,8 @@
 
 // The SQL subset: tokens, the syntax tree, and a recursive-descent parser.
 //
-//   create table t (c type, ...) [with (storage = rows | columns)]
+//   create table t (c type [encrypted [deterministic | randomized]], ...)
+//          [with (storage = rows | columns, encrypted = true | false)]
 //   create index i on t (c)          drop table t      drop index i
 //   alter table t set storage = rows | columns
 //   insert into t [(c, ...)] values (e, ...), ...
@@ -181,7 +182,7 @@ pub value Select(
 )
 
 pub enum Statement {
-    CreateTable(name: String, columns: List<Column>, storage: Storage)
+    CreateTable(name: String, columns: List<Column>, storage: Storage, encrypted: Bool)
     CreateIndex(name: String, table: String, column: String)
     DropTable(name: String)
     DropIndex(name: String)
@@ -356,7 +357,15 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         var columns = List<Column>()
         while true {
             let c = p.name()?
-            columns.add(Column(c, columnType(p)?))
+            let type = columnType(p)?
+            var sealing = Sealing.Plain
+            if p.eatWord("encrypted") {
+                sealing = if p.eatWord("deterministic") { Sealing.Deterministic } else {
+                    _ = p.eatWord("randomized")
+                    Sealing.Randomized
+                }
+            }
+            columns.add(Column(c, type, sealing))
             // Constraints this subset accepts and ignores.
             while p.eatWord("primary") or p.eatWord("key") or p.eatWord("not") or p.eatWord("null") {
             }
@@ -366,14 +375,29 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         }
         p.expectSym(")")?
         var storage = Storage.Rows
+        var encrypted = false
         if p.eatWord("with") {
             p.expectSym("(")?
-            p.expectWord("storage")?
-            p.expectSym("=")?
-            storage = storageKind(p)?
+            while true {
+                if p.eatWord("encrypted") {
+                    p.expectSym("=")?
+                    if p.eatWord("true") {
+                        encrypted = true
+                    } else {
+                        p.expectWord("false")?
+                    }
+                } else {
+                    p.expectWord("storage")?
+                    p.expectSym("=")?
+                    storage = storageKind(p)?
+                }
+                if not p.eatSym(",") {
+                    break
+                }
+            }
             p.expectSym(")")?
         }
-        return Ok(Statement.CreateTable(name, columns, storage))
+        return Ok(Statement.CreateTable(name, columns, storage, encrypted))
     }
     if p.eatWord("drop") {
         if p.eatWord("index") {

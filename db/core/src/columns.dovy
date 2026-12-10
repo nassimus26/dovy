@@ -18,7 +18,12 @@
 
 pub enum ColumnType { Integer, Float, Text, Boolean }
 
-pub value Column(pub name: String, pub type: ColumnType)
+// A column; one with `sealing` other than `Plain` has its values sealed
+// with a key of its own (db/docs/security.md).
+pub value Column(pub name: String, pub type: ColumnType, pub sealing: Sealing = Sealing.Plain) {
+    // The type its values are stored as: sealed values are text.
+    internal get storedType: ColumnType = if sealing == Sealing.Plain { type } else { ColumnType.Text }
+}
 
 pub enum Datum {
     Null
@@ -89,6 +94,11 @@ pub trait Kv {
     fun kvPut(key: Bytes, value: Bytes): Result<Unit, DbError>
     fun kvDelete(key: Bytes): Result<Unit, DbError>
     fun kvScan(low: Bytes, high: Bytes?): Result<List<(Bytes, Bytes)>, DbError>
+
+    // The master keys the database was opened with, for encrypted objects.
+    fun kvEncryption(): Encryption? {
+        return null
+    }
 }
 
 pub const CHUNK_ROWS: Int = 65536
@@ -564,14 +574,14 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
     pub fun insert(kv: any Kv, values: List<Datum>): Result<Int, DbError> {
         let id = takeId()
         let part = if storage == Storage.Rows { "" } else { "d/" }
-        kv.kvPut(prefix(part).add(beKey(id)), encodeRow(values))?
+        kv.kvPut(prefix(part).add(beKey(id)), encodeRow(sealRow(kv, values)?))?
         return Ok(id)
     }
 
     // The row `id` of a row table, or null.
     pub fun get(kv: any Kv, id: Int): Result<List<Datum>?, DbError> {
         let raw = kv.kvGet(prefix("").add(beKey(id)))? ?? return Ok(null)
-        return Ok(decodeRow(raw))
+        return Ok(openRow(kv, decodeRow(raw), null)?)
     }
 
     // Delete the row `id`; whether it was there.
@@ -615,7 +625,7 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
             if kv.kvGet(key)? == null {
                 return Ok(null)
             }
-            kv.kvPut(key, encodeRow(values))?
+            kv.kvPut(key, encodeRow(sealRow(kv, values)?))?
             return Ok(id)
         }
         if not delete(kv, id)? {
@@ -631,6 +641,115 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
     // `ranges`, with only the columns `select` names (all when null), in
     // the order of row ids within the delta and the chunks.
     pub fun scan(kv: any Kv, select: List<Int>? = null, ranges: List<Range> = []): Result<(List<Row>, ScanStats), DbError> {
+        if columns.all({ it.sealing == Sealing.Plain }) {
+            return scanStored(kv, select, ranges)
+        }
+        // Ranges on sealed columns are checked after opening, and never
+        // used to skip chunks.
+        var plain = List<Range>()
+        var sealed = List<Range>()
+        for r in ranges {
+            if columns[r.column].sealing == Sealing.Plain {
+                plain.add(r)
+            } else {
+                sealed.add(r)
+            }
+        }
+        var needed = List<Int>()
+        for i in 0..<columns.count {
+            if select == null or select.contains(i) or sealed.any({ it.column == i }) {
+                needed.add(i)
+            }
+        }
+        let (rows, stats) = scanStored(kv, needed, plain)?
+        let keys = columnKeys(kv)?
+        var out = List<Row>()
+        for row in rows {
+            var full = List<Datum>()
+            for _ in 0..<columns.count {
+                full.add(Datum.Null)
+            }
+            for (j, c) in needed.indexed() {
+                full[c] = row.values[j]
+            }
+            let opened = openRow(kv, full, keys)?
+            var keep = true
+            for r in sealed {
+                if not inRange(opened[r.column], r) {
+                    keep = false
+                }
+            }
+            if keep {
+                var values = List<Datum>()
+                for c in 0..<columns.count {
+                    if select == null or select.contains(c) {
+                        values.add(opened[c])
+                    }
+                }
+                out.add(Row(row.id, values))
+            }
+        }
+        return Ok((out, stats))
+    }
+
+    // The keys of the sealed columns, by column index.
+    internal fun columnKeys(kv: any Kv): Result<Map<Int, DataKey>, DbError> {
+        var keys = Map<Int, DataKey>()
+        for (i, c) in columns.indexed() {
+            if c.sealing != Sealing.Plain {
+                keys[i] = objectKey(kv, fieldKeyName(name, c.name))?
+            }
+        }
+        return Ok(keys)
+    }
+
+    internal fun fieldAad(c: Column): Bytes = "$name/${c.name}".bytes()
+
+    // `values` as stored: each sealed column's value sealed, as hex text.
+    internal fun sealRow(kv: any Kv, values: List<Datum>): Result<List<Datum>, DbError> {
+        if columns.all({ it.sealing == Sealing.Plain }) {
+            return Ok(values)
+        }
+        let keys = columnKeys(kv)?
+        var out = List<Datum>()
+        for (i, v) in values.indexed() {
+            let k = keys[i]
+            if k == null or v.isNull {
+                out.add(v)
+            } else {
+                out.add(Datum.S(sealValue(k, encodeRow([v]), fieldAad(columns[i]), columns[i].sealing).hex()))
+            }
+        }
+        return Ok(out)
+    }
+
+    // A stored row with its sealed values opened.
+    internal fun openRow(kv: any Kv, stored: List<Datum>, given: Map<Int, DataKey>?): Result<List<Datum>, DbError> {
+        if columns.all({ it.sealing == Sealing.Plain }) {
+            return Ok(stored)
+        }
+        let keys = given ?? columnKeys(kv)?
+        var out = List<Datum>()
+        for (i, v) in stored.indexed() {
+            let k = keys[i]
+            if k == null {
+                out.add(v)
+            } else {
+                match v {
+                    Datum.S(text) -> {
+                        let sealed = Bytes.fromHex(text) ?? return Err(sealError("column `${columns[i].name}` holds a value that is not sealed"))
+                        let plain = openValue(k, sealed, fieldAad(columns[i]), "a value of column `${columns[i].name}`")?
+                        let row = decodeRow(plain)
+                        out.add(if row.isEmpty { Datum.Null } else { row[0] })
+                    }
+                    else -> out.add(v)
+                }
+            }
+        }
+        return Ok(out)
+    }
+
+    internal fun scanStored(kv: any Kv, select: List<Int>? = null, ranges: List<Range> = []): Result<(List<Row>, ScanStats), DbError> {
         var wanted = List<Int>()
         for i in 0..<columns.count {
             if select == null or select.contains(i) {
@@ -673,7 +792,7 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
                 }
                 for c in needed {
                     let raw = kv.kvGet(columnKey(chunk, c))? ?? Bytes.empty()
-                    decoded[c] = decodeColumn(columns[c].type, raw, meta.rows)
+                    decoded[c] = decodeColumn(columns[c].storedType, raw, meta.rows)
                 }
                 for i in 0..<meta.rows {
                     if deleted.contains(i) {
@@ -772,9 +891,14 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
                     }
                 }
             }
+            // Statistics would reveal sealed values.
+            if columns[c].sealing != Sealing.Plain {
+                low = Datum.Null
+                high = Datum.Null
+            }
             mins.add(low)
             maxs.add(high)
-            kv.kvPut(columnKey(chunk, c), encodeColumn(columns[c].type, values))?
+            kv.kvPut(columnKey(chunk, c), encodeColumn(columns[c].storedType, values))?
         }
         var lowId = ids[0]
         var highId = ids[0]
@@ -800,11 +924,12 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
         var values = List<List<Datum>>()
         for r in rows {
             target.seen(r.id)
+            let stored = target.sealRow(kv, r.values)?
             if to == Storage.Rows {
-                kv.kvPut(target.prefix("").add(beKey(r.id)), encodeRow(r.values))?
+                kv.kvPut(target.prefix("").add(beKey(r.id)), encodeRow(stored))?
             } else {
                 ids.add(r.id)
-                values.add(r.values)
+                values.add(stored)
                 if ids.count == CHUNK_ROWS {
                     target.writeChunk(kv, target.nextChunk(kv)?, ids, values)?
                     ids = []

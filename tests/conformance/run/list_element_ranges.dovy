@@ -1,0 +1,281 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The compiler follows what a function puts in its local lists of `Int`
+// and tells the optimizer the range of their elements (27.4). Whatever
+// reaches a list another way must still be checked: each case here puts
+// a large number in a list by a way the range does not follow, and the
+// arithmetic on it must fail as it does without the optimizer.
+
+fun why<T>(body: () -> T): String {
+    match catchFailure(body) {
+        Ok(_) -> return "no failure"
+        Err(f) -> return f.message
+    }
+}
+
+fun largest(): Int = 9223372036854775807
+
+fun grow(xs: inout List<Int>) {
+    xs.add(largest())
+}
+
+fun bump(x: inout Int) {
+    x = largest()
+}
+
+fun small(): List<Int> {
+    var xs: List<Int> = []
+    var x = 1
+    for _ in 0..<20 {
+        x = x * 48271 % 2147483647
+        xs.add(x % 100000)
+    }
+    return xs
+}
+
+fun followed(): Int {
+    var xs: List<Int> = []
+    var x = 1
+    for _ in 0..<20 {
+        x = x * 48271 % 2147483647
+        xs.add(x % 100000)
+    }
+    var total = 0
+    for round in 1..10 {
+        total += xs.map { it * round + 1 }.filter { it % 2 == 0 }.map { it / 2 }.fold(0) { a, b -> (a + b) % 1000000007 }
+    }
+    var plain = 0
+    for v in xs {
+        plain += v * 4000000000000
+    }
+    print(plain)
+    return total
+}
+
+fun tooLarge(): Int {
+    var xs: List<Int> = []
+    var x = 1
+    for _ in 0..<20 {
+        x = x * 48271 % 2147483647
+        xs.add(x % 100000)
+    }
+    return xs.map { it * 100000000000000 }.fold(0) { a, b -> a + b }
+}
+
+fun throughInout(): Int {
+    var a = [1, 2, 3]
+    grow(&a)
+    return a.map { it * 2 }.fold(0) { s, v -> s + v }
+}
+
+fun byAddAll(): Int {
+    var b = [1, 2, 3]
+    b.addAll([largest()])
+    return b.map { it + 1 }.sum()
+}
+
+fun inLambda(): Int {
+    var c = [1, 2, 3]
+    let add = { -> c.add(largest()) }
+    add()
+    return c.map { it * 3 }.sum()
+}
+
+fun setFromCall(): Int {
+    var d = [1, 2, 3]
+    d[1] = largest()
+    var s = 0
+    for v in d {
+        s += v * 2
+    }
+    return s
+}
+
+fun numberThroughInout(): Int {
+    var e: List<Int> = []
+    var n = 5
+    bump(&n)
+    e.add(n)
+    return e.map { it * 2 }.sum()
+}
+
+fun fromCall(): Int {
+    var f = small()
+    f.add(largest())
+    return f.map { it * 2 }.sum()
+}
+
+fun copyFirst(): Int {
+    var g = [1, 2, 3]
+    var h = g
+    h.add(largest())
+    return g.map { it * 2 }.sum()
+}
+
+fun copySecond(): Int {
+    var g = [1, 2, 3]
+    var h = g
+    h.add(largest())
+    return h.map { it * 2 }.sum()
+}
+
+fun goingDown(): Int {
+    var down: List<Int> = []
+    var k = 0
+    for _ in 0..<70 {
+        k = k * 2 - 1
+        down.add(k)
+    }
+    return down.map { it * 4 }.fold(0) { s, v -> s + v % 7 }
+}
+
+fun goingDownLess(): Int {
+    var down: List<Int> = []
+    var k = 0
+    for _ in 0..<60 {
+        k = k * 2 - 1
+        down.add(k)
+    }
+    return down.map { it * 4 }.fold(0) { s, v -> s + v % 7 }
+}
+
+fun bothSigns(): Int {
+    var both: List<Int> = []
+    for i in 0..<1000 {
+        both.add(i % 1000 - 500)
+    }
+    return both.map { it * 18446744073709551 }.filter { it < 0 }.map { it / 3 }.fold(0) { s, v -> s + v % 1000 }
+}
+
+fun bothSignsTooLarge(): Int {
+    var both: List<Int> = []
+    for i in 0..<1000 {
+        both.add(i % 1000 - 500)
+    }
+    return both.map { it * 18446744073709552 }.sum()
+}
+
+fun newLiteral(): Int {
+    var lit = [1, 2, 3]
+    lit = [4, largest() / 4]
+    return lit.map { it * 4 }.fold(0) { s, v -> s - v }
+}
+
+fun newLiteralTooLarge(): Int {
+    var lit = [1, 2, 3]
+    lit = [4, largest() / 4]
+    return lit.map { it * 5 }.sum()
+}
+
+fun setByIndex(): Int {
+    var lit = [1, 2, 3]
+    lit[0] = 4611686018427387903
+    return lit.map { it * 2 }.filter { it > 100 }.fold(0) { s, v -> s - v }
+}
+
+fun setByIndexTooLarge(): Int {
+    var lit = [1, 2, 3]
+    lit[0] = 4611686018427387903
+    return lit.map { it * 3 }.sum()
+}
+
+fun compound(): Int {
+    var xs: List<Int> = []
+    var n = 1
+    for _ in 0..<30 {
+        n *= 3
+        n -= 1
+        xs.add(n)
+    }
+    return xs.map { it * 2 }.sum()
+}
+
+fun shifted(): Int {
+    var xs: List<Int> = []
+    var n = 1
+    for _ in 0..<50 {
+        n <<= 1
+        xs.add(n)
+    }
+    return xs.map { it * 8 }.sum()
+}
+
+fun nested(): Int {
+    var xs: List<Int> = []
+    for i in 0..<10 {
+        for j in i..i * i {
+            xs.add(j * 100000000)
+        }
+    }
+    var s = 0
+    for v in xs {
+        s += v * 1000000
+    }
+    return s
+}
+
+fun negated(): Int {
+    var xs: List<Int> = []
+    for i in 1..3 {
+        xs.add(-i * 3074457345618258602)
+    }
+    return xs.map { it - 4 }.sum()
+}
+
+fun negatedInside(): Int {
+    var xs: List<Int> = []
+    for i in 1..3 {
+        xs.add(-i * 3074457345618258602)
+    }
+    return xs.map { it - 2 }.fold(0) { s, v -> if v < s { v } else { s } }
+}
+
+fun main() {
+    print("followed: ${why { followed() }}")
+    print(catchFailure { followed() }.ok() ?? -1)
+    print("tooLarge: ${why { tooLarge() }}")
+    print(catchFailure { tooLarge() }.ok() ?? -1)
+    print("throughInout: ${why { throughInout() }}")
+    print(catchFailure { throughInout() }.ok() ?? -1)
+    print("byAddAll: ${why { byAddAll() }}")
+    print(catchFailure { byAddAll() }.ok() ?? -1)
+    print("inLambda: ${why { inLambda() }}")
+    print(catchFailure { inLambda() }.ok() ?? -1)
+    print("setFromCall: ${why { setFromCall() }}")
+    print(catchFailure { setFromCall() }.ok() ?? -1)
+    print("numberThroughInout: ${why { numberThroughInout() }}")
+    print(catchFailure { numberThroughInout() }.ok() ?? -1)
+    print("fromCall: ${why { fromCall() }}")
+    print(catchFailure { fromCall() }.ok() ?? -1)
+    print("copyFirst: ${why { copyFirst() }}")
+    print(catchFailure { copyFirst() }.ok() ?? -1)
+    print("copySecond: ${why { copySecond() }}")
+    print(catchFailure { copySecond() }.ok() ?? -1)
+    print("goingDown: ${why { goingDown() }}")
+    print(catchFailure { goingDown() }.ok() ?? -1)
+    print("goingDownLess: ${why { goingDownLess() }}")
+    print(catchFailure { goingDownLess() }.ok() ?? -1)
+    print("bothSigns: ${why { bothSigns() }}")
+    print(catchFailure { bothSigns() }.ok() ?? -1)
+    print("bothSignsTooLarge: ${why { bothSignsTooLarge() }}")
+    print(catchFailure { bothSignsTooLarge() }.ok() ?? -1)
+    print("newLiteral: ${why { newLiteral() }}")
+    print(catchFailure { newLiteral() }.ok() ?? -1)
+    print("newLiteralTooLarge: ${why { newLiteralTooLarge() }}")
+    print(catchFailure { newLiteralTooLarge() }.ok() ?? -1)
+    print("setByIndex: ${why { setByIndex() }}")
+    print(catchFailure { setByIndex() }.ok() ?? -1)
+    print("setByIndexTooLarge: ${why { setByIndexTooLarge() }}")
+    print(catchFailure { setByIndexTooLarge() }.ok() ?? -1)
+    print("compound: ${why { compound() }}")
+    print(catchFailure { compound() }.ok() ?? -1)
+    print("shifted: ${why { shifted() }}")
+    print(catchFailure { shifted() }.ok() ?? -1)
+    print("nested: ${why { nested() }}")
+    print(catchFailure { nested() }.ok() ?? -1)
+    print("negatedInside: ${why { negatedInside() }}")
+    print(catchFailure { negatedInside() }.ok() ?? -1)
+    print("negated: ${why { negated() }}")
+    print(catchFailure { negated() }.ok() ?? -1)
+}

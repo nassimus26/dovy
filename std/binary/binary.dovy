@@ -1,0 +1,273 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The binary format of chapter 29.3 (`@Derive(Binary)`): how a value is
+// copied to another node, or stored to be read back the same.
+// It is generated per type at compile time from the type's fields, and it
+// is canonical, so equal values give equal bytes:
+//
+// - integers as variable-length zigzag numbers, floats as their IEEE bits
+//   in 8 bytes, little-endian, a `Bool` as one byte, a `Char` as its code;
+// - `String` and `Bytes` as a length and the bytes;
+// - a nullable as a byte (0 for null) and the value;
+// - `List` and `Set` as a count and the items, `Map` as a count and the
+//   key and value of each entry, in their order;
+// - an enum as the index of its variant;
+// - a `value` as its fields in the order they are declared.
+//
+// Only data crosses machines: a class instance has an identity that a copy
+// would lose, so a type that holds one is rejected while compiling, with
+// the field that holds it.
+
+pub value BinaryError(pub reason: String) : Error {
+    pub get message: String = "cannot decode the value: $reason"
+}
+
+// The bytes of `x`.
+pub fun encode<T>(x: T): Bytes {
+    let out = ByteBuffer()
+    put(x, out)
+    return out.toBytes()
+}
+
+// The value of type `T` that `data` holds, all of it.
+pub fun decode<T>(data: Bytes): Result<T, BinaryError> {
+    let r = BinaryReader(data)
+    let out: T = take(r)?
+    if r.at != data.count {
+        return Err(BinaryError("${data.count - r.at} bytes left after the value"))
+    }
+    return Ok(out)
+}
+
+fun putCount(n: Int, out: ByteBuffer) {
+    var v = n
+    while v < 0 or v >= 128 {
+        out.add(u8((v & 127) | 128))
+        // A logical shift: the sign bit moves down as data.
+        v = (v >> 7) & 0x01FFFFFFFFFFFFFF
+    }
+    out.add(u8(v))
+}
+
+fun putInt(n: Int, out: ByteBuffer) {
+    putCount((n << 1) ^ (n >> 63), out)
+}
+
+fun putText(b: Bytes, out: ByteBuffer) {
+    putCount(b.count, out)
+    out.addBytes(b)
+}
+
+fun put<T>(x: T, out: ByteBuffer) {
+    comptime if T.kind == Nullable {
+        if x == null {
+            out.add(u8(0))
+        } else {
+            out.add(u8(1))
+            let inner: T.inner = x
+            put(inner, out)
+        }
+    } else if T.kind == Primitive {
+        comptime if T.name == "String" {
+            putText(x.bytes(), out)
+        } else if T.name == "Bool" {
+            out.add(if x { u8(1) } else { u8(0) })
+        } else if T.name == "Char" {
+            putCount(Int(x), out)
+        } else if T.name == "f64" {
+            out.addI64(__f64Bits(x))
+        } else if T.name == "f32" {
+            out.addU32(__f32Bits(x))
+        } else {
+            putInt(Int(x), out)
+        }
+    } else if T.name == "Bytes" {
+        putText(x, out)
+    } else if T.name == "Duration" {
+        putInt(x.nanos, out)
+    } else if T.name == "List" {
+        putCount(x.count, out)
+        for item in x {
+            put(item, out)
+        }
+    } else if T.name == "Set" {
+        putCount(x.count, out)
+        for item in x.elements {
+            put(item, out)
+        }
+    } else if T.name == "Map" {
+        putCount(x.count, out)
+        for (key, value) in x.entries {
+            put(key, out)
+            put(value, out)
+        }
+    } else if T.kind == Enum {
+        var index = 0
+        comptime for v in T.variants {
+            comptime if v.hasFields {
+                compileError("`${T.name}` cannot cross machines: the variant `${v.name}` has fields, which are not sent yet")
+            } else {
+                if x == v.value {
+                    putCount(index, out)
+                }
+                index += 1
+            }
+        }
+    } else if T.kind == Value or T.kind == Tuple {
+        comptime for f in T.fields {
+            comptime if f.type.kind == Class {
+                compileError("`${T.name}` cannot cross machines: field `${f.name}` is a `${f.type.name}`, a class")
+            } else {
+                put(x.get(f), out)
+            }
+        }
+    } else if T.kind == Class {
+        compileError("`${T.name}` cannot cross machines: it is a class; send a value instead")
+    } else {
+        compileError("a `${T.name}` cannot cross machines: it names something of this machine")
+    }
+}
+
+// Reads the values of an encoding in turn.
+internal class BinaryReader(data: Bytes) {
+    internal var at: Int = 0
+
+    internal fun byte(): Result<Int, BinaryError> {
+        if at >= data.count {
+            return Err(BinaryError("the data ends inside a value"))
+        }
+        at += 1
+        return Ok(Int(data[at - 1]))
+    }
+
+    internal fun count(): Result<Int, BinaryError> {
+        var v = 0
+        var shift = 0
+        while true {
+            let b = byte()?
+            if shift > 63 {
+                return Err(BinaryError("a number is too long"))
+            }
+            v = v | ((b & 127) << shift)
+            if b < 128 {
+                return Ok(v)
+            }
+            shift += 7
+        }
+        return Ok(v)
+    }
+
+    internal fun int(): Result<Int, BinaryError> {
+        let z = count()?
+        return Ok(((z >> 1) & 0x7FFFFFFFFFFFFFFF) ^ (0 - (z & 1)))
+    }
+
+    internal fun size(): Result<Int, BinaryError> {
+        let n = count()?
+        if n < 0 or n > data.count - at {
+            return Err(BinaryError("a length of $n is more than the data left"))
+        }
+        return Ok(n)
+    }
+
+    internal fun bytes(n: Int): Result<Bytes, BinaryError> {
+        if n > data.count - at {
+            return Err(BinaryError("the data ends inside a value"))
+        }
+        at += n
+        return Ok(data.slice(at - n, at))
+    }
+
+    internal fun fixed(n: Int): Result<Int, BinaryError> {
+        let b = bytes(n)?
+        return Ok(if n == 8 { b.readI64(0) } else { b.readU32(0) })
+    }
+}
+
+fun take<T>(r: BinaryReader): Result<T, BinaryError> {
+    comptime if T.kind == Nullable {
+        if r.byte()? == 0 {
+            return Ok(null)
+        }
+        let inner: T.inner = take(r)?
+        return Ok(inner)
+    } else if T.kind == Primitive {
+        comptime if T.name == "String" {
+            let b = r.bytes(r.size()?)?
+            let s = b.decodeUtf8() ?? return Err(BinaryError("a string is not UTF-8"))
+            return Ok(s)
+        } else if T.name == "Bool" {
+            return Ok(r.byte()? != 0)
+        } else if T.name == "Char" {
+            return Ok(Char(r.count()?))
+        } else if T.name == "f64" {
+            return Ok(__f64FromBits(r.fixed(8)?))
+        } else if T.name == "f32" {
+            return Ok(__f32FromBits(r.fixed(4)?))
+        } else if T.name == "Int" or T.name == "i64" {
+            return Ok(r.int()?)
+        } else if T.name == "i32" {
+            return Ok(i32(r.int()?))
+        } else if T.name == "i16" {
+            return Ok(i16(r.int()?))
+        } else if T.name == "i8" {
+            return Ok(i8(r.int()?))
+        } else if T.name == "u32" {
+            return Ok(u32(r.int()?))
+        } else if T.name == "u16" {
+            return Ok(u16(r.int()?))
+        } else if T.name == "u8" {
+            return Ok(u8(r.int()?))
+        } else {
+            compileError("a `${T.name}` cannot cross machines yet")
+        }
+    } else if T.name == "Bytes" {
+        return r.bytes(r.size()?)
+    } else if T.name == "Duration" {
+        return Ok(Duration(r.int()?))
+    } else if T.name == "List" {
+        let n = r.size()?
+        var out: T = []
+        var k = 0
+        while k < n {
+            out.add(take(r)?)
+            k += 1
+        }
+        return Ok(out)
+    } else if T.name == "Set" {
+        let n = r.size()?
+        var out: T = Set()
+        var k = 0
+        while k < n {
+            out.add(take(r)?)
+            k += 1
+        }
+        return Ok(out)
+    } else if T.name == "Map" {
+        let n = r.size()?
+        var out: T = Map()
+        var k = 0
+        while k < n {
+            out.set(take(r)?, take(r)?)
+            k += 1
+        }
+        return Ok(out)
+    } else if T.kind == Enum {
+        let index = r.count()?
+        var k = 0
+        comptime for v in T.variants {
+            comptime if not v.hasFields {
+                if index == k {
+                    return Ok(v.value)
+                }
+                k += 1
+            }
+        }
+        return Err(BinaryError("$index is not a variant of `${T.name}`"))
+    } else if T.kind == Value or T.kind == Tuple {
+        return Ok(T.construct { f -> take(r)? })
+    } else {
+        compileError("a `${T.name}` cannot cross machines")
+    }
+}

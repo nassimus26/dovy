@@ -10,6 +10,7 @@ import dovydb.*
 import fs
 import json
 import json.{JsonValue}
+import crypto
 
 fun openDocs(name: String): Database {
     let dir = ".dovy-build/documents-test-$name-${__wallNanos()}"
@@ -216,4 +217,78 @@ test "documents and rows share transactions" {
     assert c.replace(b, "c2", doc("{\"items\": 5}")).state() == "40001"
     b.rollback()
     db.close()
+}
+
+test "encrypted collections and fields are sealed on disk and read back whole" {
+    let dir = ".dovy-build/documents-crypt-${__wallNanos()}"
+    let master = MasterKey("m", crypto.AeadKey.generate(crypto.Aead.Aes256Gcm))
+    let db = match Database.open(dir, Options(encryption = Encryption([master], files = false))) {
+        Ok(d) -> d
+        Err(e) -> fail(e.message)
+    }
+    let catalog = Catalog([Tables(), Buckets(), Documents()])
+    let t = db.begin()
+    let people = match createCollection(catalog, t, "people", fields = [EncryptedField("ssn"), EncryptedField("contact.email", Sealing.Deterministic)]) {
+        Ok(c) -> c
+        Err(e) -> fail(e.message)
+    }
+    let vault = match createCollection(catalog, t, "vault", encrypted = true) {
+        Ok(c) -> c
+        Err(e) -> fail(e.message)
+    }
+    for i in 0..<5 {
+        let doc = json.parse("{\"_id\": \"p$i\", \"name\": \"Person$i\", \"ssn\": \"123-45-678$i\", \"contact\": {\"email\": \"user$i@mail.example\", \"phone\": \"0$i\"}}").ok() ?? fail("json")
+        _ = people.insert(t, doc)
+    }
+    _ = vault.insert(t, json.parse("{\"_id\": \"v\", \"secret\": \"vault-secret-text\"}").ok() ?? fail("json"))
+    match t.commit() {
+        Ok(_) -> {}
+        Err(e) -> fail(e.message)
+    }
+    let r = db.begin()
+    let p = match collection(catalog, r, "people") {
+        Ok(c) -> c
+        Err(e) -> fail(e.message)
+    }
+    let found = match p.find(r, json.parse("{\"contact.email\": \"user3@mail.example\"}").ok() ?? fail("json")) {
+        Ok(f) -> f
+        Err(e) -> fail(e.message)
+    }
+    assert found.count == 1
+    assert (found[0].get("ssn") ?? JsonValue.Null) == JsonValue.Str("123-45-6783")
+    assert (found[0].get("name") ?? JsonValue.Null) == JsonValue.Str("Person3")
+    match p.createIndex(r, "ssn") {
+        Ok(_) -> fail("an index on a sealed field")
+        Err(e) -> { assert e.code == "0A000" }
+    }
+    let v = match collection(catalog, r, "vault") {
+        Ok(c) -> c
+        Err(e) -> fail(e.message)
+    }
+    let secret = match v.get(r, "v") {
+        Ok(d) -> d ?? fail("missing")
+        Err(e) -> fail(e.message)
+    }
+    assert (secret.get("secret") ?? JsonValue.Null) == JsonValue.Str("vault-secret-text")
+    r.rollback()
+    db.close()
+    assert not docPlainIn(dir, "123-45-678")
+    assert not docPlainIn(dir, "mail.example")
+    assert not docPlainIn(dir, "vault-secret-text")
+    assert docPlainIn(dir, "Person3")
+}
+
+internal fun docPlainIn(dir: String, text: String): Bool {
+    let needle = text.bytes()
+    for name in fs.list(dir).ok() ?? [] {
+        let data = fs.readBytes("$dir/$name").ok() ?? Bytes.empty()
+        var i = 0
+        while i + needle.count <= data.count {
+            if data.slice(i, i + needle.count) == needle {
+                return true
+            }
+            i += 1
+        }
+    }
+    return false
 }

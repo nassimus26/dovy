@@ -1,6 +1,6 @@
 # Security: encryption at rest
 
-> Status: specified on 2026-12-10. **Database level works** (every file sealed, master and data keys, rotation, pruning by compaction, rewrapping, encrypted backups and point-in-time recovery; `db/core/src/crypt_test.dovy`). Table, collection, column and field levels are being built.
+> Status: all three levels work (2026-12-10), tested in `db/core/src/crypt_test.dovy`, `db/documents` and `db/sql`. Not yet: indexes on encrypted tables, columns and fields (refused with `0A000`, since index keys hold values), and encrypting places of the geospatial model (a place's cell is part of its key).
 
 Dovy-DB encrypts data at rest at three levels, which can be combined:
 
@@ -41,7 +41,7 @@ let db = Database.open("/data/shop", Options(encryption = Encryption([master])))
 let cards = catalog.createTable(t, "cards",
     [Column("id", ColumnType.Integer), Column("owner", ColumnType.Text, encrypted = Sealing.Deterministic), Column("pan", ColumnType.Text, encrypted = Sealing.Randomized)],
     encrypted = true)?
-let people = createCollection(catalog, t, "people", encrypted = false, fields = [EncryptedField("ssn"), EncryptedField("email", Sealing.Deterministic)])?
+let people = createCollection(catalog, t, "people", fields = [EncryptedField("ssn"), EncryptedField("contact.email", Sealing.Deterministic)])?
 ```
 
 ```sql
@@ -51,7 +51,10 @@ create table cards (id int, owner text encrypted deterministic, pan text encrypt
 - **Randomized** sealing (the default) uses a fresh random nonce per value: equal values look different.
 - **Deterministic** sealing derives the nonce from the value with HMAC-SHA-256 under the field's key, so equal values seal identically and equality lookups, `in`, joins and unique indexes work, at the cost of revealing which values are equal. Ranges, ordering and `like` on such a column need the values decrypted, so they run as filters after the read.
 - Row ids, document ids, keys of the key-value model and object names stay plain, so lookups and ordering work; values that must stay secret do not belong in them.
-- Encrypted columns of column tables keep no chunk statistics (minimum and maximum would reveal values), so scans cannot skip chunks by those columns.
+- Encrypted columns of column tables keep no chunk statistics (minimum and maximum would reveal values), so scans cannot skip chunks by those columns; their ranges are checked after the values are opened.
+- An encrypted object's values are sealed by the engine when its transaction commits, with the value's own key as additional data, so a value moved under another key does not authenticate. Columns and document fields are sealed by their model with a key of their own (`E/col:<object>/<field>`), and a sealed document field is stored as `{"$sealed": "<hex>"}`.
+- Without the master key, plain objects of the database still read; an encrypted one fails with `28000`.
+- Converting an encrypted table between row and column storage keeps it sealed under new keys and erases the old ones.
 
 ## Errors
 
