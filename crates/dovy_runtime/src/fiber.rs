@@ -2222,6 +2222,9 @@ pub fn wait_fd(handle: i64, write: bool) -> FdReady {
         }
         (*me).parked = Park::Io(fd, write);
         FD_WAITING += 1;
+        // The Windows poller asks only about the sockets fibers wait on.
+        #[cfg(windows)]
+        crate::net::poll::wake(POLLER);
     }
     park_locked();
     lock();
@@ -2242,40 +2245,84 @@ pub fn wait_fd(handle: i64, write: bool) -> FdReady {
 
 /// The poller thread: it makes the fibers waiting on descriptors that
 /// became ready ready.
+#[cfg(not(windows))]
 fn poller_main(handle: *mut u8) {
     let handle = handle as usize as i64;
     let mut events = [(0usize, false, false); 64];
     loop {
         let n = crate::net::poll::wait(handle, &mut events);
+        deliver(&events[..n]);
+    }
+}
+
+/// The poller thread on Windows: each round it asks about the sockets
+/// fibers wait on, until one is ready or a fiber starts waiting.
+#[cfg(windows)]
+fn poller_main(handle: *mut u8) {
+    let handle = handle as usize as i64;
+    let mut events = [(0usize, false, false); 64];
+    let mut wants: *mut (usize, bool, bool) = null_mut();
+    let mut cap = 0usize;
+    loop {
         lock();
-        // SAFETY: `LOCK` is held.
-        unsafe {
-            for &(fd, readable, writable) in &events[..n] {
-                if fd >= FDS_LEN {
+        // SAFETY: `LOCK` is held; `wants` has room for `cap` entries.
+        let count = unsafe {
+            if cap < FDS_LEN {
+                if !wants.is_null() {
+                    crate::raw_free(wants.cast());
+                }
+                cap = FDS_LEN;
+                wants = crate::raw_alloc(cap * core::mem::size_of::<(usize, bool, bool)>()).cast();
+            }
+            let mut count = 0;
+            for fd in 0..FDS_LEN {
+                let s = &*FDS.add(fd);
+                if s.open && (!s.reader.is_null() || !s.writer.is_null()) {
+                    wants.add(count).write((fd, !s.reader.is_null(), !s.writer.is_null()));
+                    count += 1;
+                }
+            }
+            count
+        };
+        unlock();
+        // SAFETY: `count` entries were written.
+        let list = unsafe { core::slice::from_raw_parts(wants, count) };
+        let n = crate::net::poll::wait_for(handle, list, &mut events);
+        deliver(&events[..n]);
+    }
+}
+
+/// Make the fibers waiting on what became ready ready; keep readiness
+/// that came with none waiting.
+fn deliver(events: &[(usize, bool, bool)]) {
+    lock();
+    // SAFETY: `LOCK` is held.
+    unsafe {
+        for &(fd, readable, writable) in events {
+            if fd >= FDS_LEN {
+                continue;
+            }
+            let slot = FDS.add(fd);
+            for (want, waiter, flag) in [
+                (readable, &raw mut (*slot).reader, &raw mut (*slot).readable),
+                (writable, &raw mut (*slot).writer, &raw mut (*slot).writable),
+            ] {
+                if !want {
                     continue;
                 }
-                let slot = FDS.add(fd);
-                for (want, waiter, flag) in [
-                    (readable, &raw mut (*slot).reader, &raw mut (*slot).readable),
-                    (writable, &raw mut (*slot).writer, &raw mut (*slot).writable),
-                ] {
-                    if !want {
-                        continue;
-                    }
-                    let f = *waiter;
-                    if f.is_null() {
-                        *flag = true;
-                    } else {
-                        *waiter = null_mut();
-                        (*f).parked = Park::None;
-                        FD_WAITING -= 1;
-                        make_ready(f);
-                    }
+                let f = *waiter;
+                if f.is_null() {
+                    *flag = true;
+                } else {
+                    *waiter = null_mut();
+                    (*f).parked = Park::None;
+                    FD_WAITING -= 1;
+                    make_ready(f);
                 }
             }
         }
-        unlock();
     }
+    unlock();
 }
 
 // --------------------------------------------------------------- lazy let

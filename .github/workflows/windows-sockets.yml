@@ -1,0 +1,47 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+name: Windows sockets
+
+# The networking programs of the conformance suite on Windows (Winsock
+# under the fiber scheduler, chapter 17.2), on their own: the main
+# Windows job stops at the first failing test binary.
+on:
+  push:
+    paths:
+      - crates/dovy_runtime/src/net.rs
+      - crates/dovy_runtime/src/fiber.rs
+      - crates/dovy_runtime/src/fs.rs
+      - std/net/**
+      - std/tls/**
+      - std/http/**
+      - std/quic/**
+      - tests/conformance/run/net_*
+      - tests/conformance/run/tls*
+      - tests/conformance/run/http*
+      - tests/conformance/run/quic*
+      - tests/conformance/run/websocket*
+      - .github/workflows/windows-sockets.yml
+
+concurrency:
+  group: windows-sockets-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sockets:
+    name: ${{ matrix.target }} sockets
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: windows-x64, os: windows-latest }
+          - { target: windows-arm64, os: windows-11-arm }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Networking programs
+        run: cargo test -p dovy_cli --test conformance programs_run_as_specified -- --nocapture
+        env:
+          DOVY_CONFORMANCE_ONLY: net_,tls,http,https,quic,websocket
