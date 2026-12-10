@@ -332,6 +332,7 @@ impl FnLower<'_, '_> {
         let (yes, join) = (self.new_block(), self.new_block());
         self.term_to(Terminator::Branch { cond: set, then: yes, els: join }, yes);
         let len = Place { base: Base::Deref(block), offset: LIST_LEN, ty: MTy::I64 };
+        self.func.list_blocks.insert(block);
         self.assign(out, Rvalue::Use(Operand::Copy(len)));
         self.term_to(Terminator::Goto(join), join);
         Operand::Copy(out)

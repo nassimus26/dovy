@@ -1267,6 +1267,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             fields: Default::default(),
             vcalls: Default::default(),
             field_at: Default::default(),
+            list_blocks: Default::default(),
         };
         let mut f = FnLower {
             l,

@@ -582,6 +582,11 @@ pub struct Function {
     /// analysis so; what is inside a field that is itself a value keeps
     /// the coarser tag of `fields`.
     pub field_at: std::collections::BTreeMap<LocalId, u32>,
+    /// Pointer temporaries that hold a list's block: the count read from
+    /// one is never negative and under 2^56, since a list's elements take
+    /// memory that addresses can reach. The release backend states the
+    /// range, which removes overflow checks on sums of indices.
+    pub list_blocks: std::collections::BTreeSet<LocalId>,
     /// Pointer temporaries that hold the method table of a trait type's
     /// value, with the `dyn_key` of the trait type: a call through one
     /// reaches a function of a table with that key. The release backend
