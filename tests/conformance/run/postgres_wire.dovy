@@ -238,6 +238,47 @@ fun cell(v: SqlValue): String = match v {
     else                -> ""
 }
 
+// A cell in the binary format: int8, float8 or bool.
+fun binaryCell(v: SqlValue): Bytes {
+    let out = ByteBuffer()
+    match v {
+        SqlValue.Integer(n) -> out.addI64(n, true)
+        SqlValue.Real(x)    -> out.addI64(doubleBits(x), true)
+        SqlValue.Boolean(b) -> out.add(u8(if b { 1 } else { 0 }))
+        else                -> out.addBytes(cell(v).bytes())
+    }
+    return out.toBytes()
+}
+
+// The bits of a double, by halving and doubling.
+fun doubleBits(x: f64): Int {
+    let sign = if x < 0.0 { 1 << 63 } else { 0 }
+    var m = if x < 0.0 { -x } else { x }
+    if m == 0.0 {
+        return sign
+    }
+    var e = 0
+    while m >= 2.0 {
+        m = m / 2.0
+        e += 1
+    }
+    while m < 1.0 {
+        m = m * 2.0
+        e -= 1
+    }
+    var fraction = 0
+    var f = m - 1.0
+    for _ in 0..<52 {
+        f = f * 2.0
+        fraction = fraction << 1
+        if f >= 1.0 {
+            fraction = fraction | 1
+            f = f - 1.0
+        }
+    }
+    return sign | ((e + 1023) << 52) | fraction
+}
+
 fun oid(rows: List<List<SqlValue>>, column: Int): Int {
     for r in rows {
         match r[column] {
@@ -334,6 +375,9 @@ fun serve(stream: TcpStream, db: MemoryDriver, secure: TlsServerConfig?) {
     var statements: Map<String, String> = Map()
     var portal = ""
     var params: List<SqlValue> = []
+    // The result formats the client asked for: none, one for all, or one
+    // per column.
+    var resultFormats: List<Int> = []
     var failed = false
     var inBlock = false
     while true {
@@ -373,6 +417,13 @@ fun serve(stream: TcpStream, db: MemoryDriver, secure: TlsServerConfig?) {
                 params.add(if length < 0 { SqlValue.Null } else { guess(m.bytes(length).decodeUtf8() ?? "") })
                 p += 1
             }
+            resultFormats = []
+            let rf = m.i16()
+            var q = 0
+            while q < rf {
+                resultFormats.add(m.i16())
+                q += 1
+            }
             peer.send('2', Bytes.empty())
         } else if kind == 69 {
             var (text, values) = unnumbered(portal, params)
@@ -408,11 +459,14 @@ fun serve(stream: TcpStream, db: MemoryDriver, secure: TlsServerConfig?) {
                         for row in rows.rows {
                             let d = ByteBuffer()
                             d.addU16(row.count, true)
-                            for v in row {
+                            var column = 0
+                                for v in row {
+                                let inBinary = if resultFormats.count == 1 { resultFormats[0] == 1 } else { column < resultFormats.count and resultFormats[column] == 1 }
+                                column += 1
                                 match v {
                                     SqlValue.Null -> d.addU32(0xFFFFFFFF, true)
                                     else          -> {
-                                        let b = cell(v).bytes()
+                                        let b = if inBinary { binaryCell(v) } else { cell(v).bytes() }
                                         d.addU32(b.count, true)
                                         d.addBytes(b)
                                     }
@@ -443,7 +497,8 @@ fun serve(stream: TcpStream, db: MemoryDriver, secure: TlsServerConfig?) {
                             peer.send('T', desc.toBytes())
                             let d = ByteBuffer()
                             d.addU16(1, true)
-                            let b = "${done.lastId ?? 0}".bytes()
+                            let key = done.lastId ?? 0
+                            let b = if resultFormats.count > 0 and resultFormats[0] == 1 { binaryCell(SqlValue.Integer(key)) } else { "$key".bytes() }
                             d.addU32(b.count, true)
                             d.addBytes(b)
                             peer.send('D', d.toBytes())

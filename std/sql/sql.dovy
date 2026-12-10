@@ -369,30 +369,6 @@ pub fun fromValue<T>(v: SqlValue, column: String): Result<T, DbError> {
     }
 }
 
-// Whether two values are the same key: integers, reals, text and booleans
-// compare by value, and null is never the same as anything.
-pub fun same(a: SqlValue, b: SqlValue): Bool {
-    match a {
-        SqlValue.Integer(x) -> match b {
-            SqlValue.Integer(y) -> return x == y
-            else -> return false
-        }
-        SqlValue.Text(x) -> match b {
-            SqlValue.Text(y) -> return x == y
-            else -> return false
-        }
-        SqlValue.Real(x) -> match b {
-            SqlValue.Real(y) -> return x == y
-            else -> return false
-        }
-        SqlValue.Boolean(x) -> match b {
-            SqlValue.Boolean(y) -> return x == y
-            else -> return false
-        }
-        else -> return false
-    }
-}
-
 fun mismatch(v: SqlValue, column: String, wanted: String): DbError =
     DbError(DbErrorKind.Mapping, "`$column`: expected $wanted, found ${v.show()}")
 

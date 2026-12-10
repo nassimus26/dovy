@@ -816,7 +816,7 @@ pub fun toDocument<T>(x: T): Document {
 }
 
 // An id that is the hex of an ObjectId is stored as one.
-fun idValue(v: Bson): Bson {
+pub fun idValue(v: Bson): Bson {
     match v {
         Bson.Str(s) -> {
             let o = ObjectId.fromHex(s)
@@ -830,7 +830,7 @@ fun idValue(v: Bson): Bson {
     return v
 }
 
-fun withId(d: Document): Document {
+pub fun withId(d: Document): Document {
     let id = d.get("_id")
     let empty = match id ?? Bson.Null {
         Bson.Null   -> true

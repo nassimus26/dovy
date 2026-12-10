@@ -126,7 +126,12 @@ fn requested(d: &PyDep) -> String {
 /// allow-source = true`) pinned with their hashes in `dovy.lock`, and
 /// installed again from the lock file when it changes. Its
 /// `site-packages`, or none when the project has no Python packages.
-pub fn environment(root: &Path, graph: &Graph, opts: &DepOptions) -> Result<Option<PathBuf>, String> {
+///
+/// For another target than the host, each package's wheel for that target
+/// is also downloaded, recorded in the lock file next to the host's, and
+/// unpacked into `target/python/<version>-<target>`, whose folder is the
+/// one returned (chapter 12.11, *Targets and cross-compilation*).
+pub fn environment(root: &Path, graph: &Graph, triple: &str, opts: &DepOptions) -> Result<Option<PathBuf>, String> {
     let wanted = requirements(graph);
     if wanted.is_empty() {
         return Ok(None);
@@ -164,20 +169,24 @@ pub fn environment(root: &Path, graph: &Graph, opts: &DepOptions) -> Result<Opti
                 "[python-dependencies] changed, and resolving it needs the network; run without --offline".into()
             );
         }
-        let pins = install(&python, &env, &wanted, config.allow_source, None)?;
-        let mut all: Vec<Foreign> = foreign.into_iter().filter(|f| f.kind != "python").collect();
-        all.extend(pins.iter().cloned());
-        let new = dovy_pkg::lock::write_all(&dovy_pkg::lock::parse(&old)?, &all);
-        if new != old {
-            std::fs::write(&lock_path, new).map_err(|e| format!("cannot write dovy.lock: {e}"))?;
+        let mut pins = install(&python, &env, &wanted, config.allow_source, None)?;
+        // The wheels of other targets stay while their version does.
+        for p in &mut pins {
+            if let Some(before) = locked.iter().find(|l| l.name == p.name && l.version == p.version) {
+                let kept: Vec<_> =
+                    before.artifacts.iter().filter(|a| p.artifacts.iter().all(|b| b.target != a.target)).cloned().collect();
+                p.artifacts.extend(kept);
+            }
         }
+        write_lock(&lock_path, &old, &pins)?;
         pins
     } else {
         locked
     };
+    let host = crate::targets::host_name();
     let summary = pins
         .iter()
-        .map(|p| format!("{}=={} {}", p.name, p.version.as_deref().unwrap_or(""), p.sha256.as_deref().unwrap_or("")))
+        .map(|p| format!("{}=={} {}", p.name, p.version.as_deref().unwrap_or(""), wheel_hash(p, host).unwrap_or("")))
         .collect::<Vec<_>>()
         .join("\n");
     if std::fs::read_to_string(&marker).ok().as_deref() != Some(summary.as_str()) {
@@ -190,8 +199,207 @@ pub fn environment(root: &Path, graph: &Graph, opts: &DepOptions) -> Result<Opti
         std::fs::write(&marker, &summary).map_err(|e| format!("cannot write {}: {e}", marker.display()))?;
     }
     let env_python = env.join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
+    if triple != crate::targets::host_triple() {
+        let target = crate::targets::name_of(triple);
+        let dir = root.join("target").join("python").join(format!("{version}-{target}"));
+        let site = for_target(&env_python, &version, &wanted, pins, target, &dir, opts.offline, &lock_path)?;
+        return Ok(Some(site));
+    }
     let site = python_output(&env_python, &["-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"])?;
     Ok(Some(PathBuf::from(site)))
+}
+
+/// Write the Python entries of the lock file, keeping the others.
+fn write_lock(lock_path: &Path, old: &str, pins: &[Foreign]) -> Result<(), String> {
+    let foreign = dovy_pkg::lock::parse_foreign(old)?;
+    let mut all: Vec<Foreign> = foreign.into_iter().filter(|f| f.kind != "python").collect();
+    all.extend(pins.iter().cloned());
+    let new = dovy_pkg::lock::write_all(&dovy_pkg::lock::parse(old)?, &all);
+    if new != old {
+        std::fs::write(lock_path, new).map_err(|e| format!("cannot write dovy.lock: {e}"))?;
+    }
+    Ok(())
+}
+
+/// The hash of a package's wheel for `target`: its artifact's, or, in a
+/// lock file written before wheels were kept per target, its own.
+fn wheel_hash<'a>(p: &'a Foreign, target: &str) -> Option<&'a str> {
+    p.artifact(target).map(|a| a.sha256.as_str()).or(p.sha256.as_deref())
+}
+
+/// The platform tags pip is given for a target's wheels, most specific
+/// first, or none for a target Python packages cannot reach.
+fn platforms(target: &str) -> Option<&'static [&'static str]> {
+    Some(match target {
+        "linux-x64" => &["manylinux_2_28_x86_64", "manylinux_2_17_x86_64", "manylinux2014_x86_64"],
+        "linux-arm64" => &["manylinux_2_28_aarch64", "manylinux_2_17_aarch64", "manylinux2014_aarch64"],
+        "linux-x64-musl" => &["musllinux_1_2_x86_64", "musllinux_1_1_x86_64"],
+        "linux-arm64-musl" => &["musllinux_1_2_aarch64", "musllinux_1_1_aarch64"],
+        "macos-arm64" => &["macosx_11_0_arm64", "macosx_11_0_universal2"],
+        "macos-x64" => &["macosx_11_0_x86_64", "macosx_10_9_x86_64", "macosx_10_9_universal2"],
+        "windows-x64" | "windows-x64-gnu" => &["win_amd64"],
+        "windows-arm64" => &["win_arm64"],
+        _ => return None,
+    })
+}
+
+/// The target a wheel is recorded for: `any` when its file says it fits
+/// every platform.
+fn wheel_target(file: &str, target: &str) -> String {
+    if file.ends_with("-any.whl") { "any".into() } else { target.into() }
+}
+
+/// The packages of `pins` for another target: each one's wheel for it,
+/// downloaded by the host's pip (checked against the lock file's hash when
+/// it has one, and recorded there when it has not), then unpacked into
+/// `dir/site`, which is returned.
+#[allow(clippy::too_many_arguments)]
+fn for_target(
+    env_python: &Path,
+    version: &str,
+    wanted: &[PyDep],
+    mut pins: Vec<Foreign>,
+    target: &str,
+    dir: &Path,
+    offline: bool,
+    lock_path: &Path,
+) -> Result<PathBuf, String> {
+    let Some(tags) = platforms(target) else {
+        return Err(format!(
+            "[python-dependencies] cannot be built for {target}: Python packages need a native target \
+             (restrict them with `targets` and `@When`)"
+        ));
+    };
+    let site = dir.join("site");
+    let marker = dir.join("dovy-installed");
+    let summary = |pins: &[Foreign]| {
+        pins.iter()
+            .map(|p| {
+                let hash = p.artifact(target).map_or("", |a| a.sha256.as_str());
+                format!("{}=={} {hash}", p.name, p.version.as_deref().unwrap_or(""))
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    if pins.iter().all(|p| p.artifact(target).is_some())
+        && site.is_dir()
+        && std::fs::read_to_string(&marker).ok().as_deref() == Some(summary(&pins).as_str())
+    {
+        return Ok(site);
+    }
+    if offline {
+        return Err(format!(
+            "the wheels of [python-dependencies] for {target} are not downloaded, and that needs the network; \
+             run without --offline"
+        ));
+    }
+    let wheels = dir.join("wheels");
+    for d in [&wheels, &site] {
+        if d.exists() {
+            std::fs::remove_dir_all(d).map_err(|e| format!("cannot remove {}: {e}", d.display()))?;
+        }
+    }
+    std::fs::create_dir_all(&wheels).map_err(|e| format!("cannot create {}: {e}", wheels.display()))?;
+    let platform_args = |cmd: &mut Command| {
+        for t in tags {
+            cmd.args(["--platform", t]);
+        }
+        let short = version.replace('.', "");
+        cmd.args(["--python-version", &short, "--implementation", "cp", "--only-binary=:all:"]);
+    };
+    // The packages with a hash for this target are checked; the others
+    // are fetched once and their hash recorded.
+    let mut text = String::new();
+    for p in &pins {
+        let v = p.version.as_deref().unwrap_or_default();
+        match p.artifact(target) {
+            Some(a) => text.push_str(&format!("{}=={v} --hash=sha256:{}\n", p.name, a.sha256)),
+            None => text.push_str(&format!("{}=={v}\n", p.name)),
+        }
+    }
+    let file = dir.join("dovy-requirements.txt");
+    std::fs::write(&file, text).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    let mut cmd = Command::new(env_python);
+    cmd.args(["-m", "pip", "download", "--disable-pip-version-check", "--quiet", "--no-input", "--no-deps", "--dest"]);
+    cmd.arg(&wheels);
+    platform_args(&mut cmd);
+    index_args(&mut cmd, wanted);
+    if pins.iter().all(|p| p.artifact(target).is_some()) {
+        cmd.arg("--require-hashes");
+    }
+    cmd.arg("-r").arg(&file);
+    let out = cmd.output().map_err(|e| format!("cannot run pip: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "[python-dependencies] has no wheel for {target} ({}):\n{}",
+            tags.join(", "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(&wheels).map_err(|e| e.to_string())?.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let mut parts = name.split('-');
+        let (Some(dist), Some(v)) = (parts.next(), parts.next()) else { continue };
+        let Some(p) = pins.iter_mut().find(|p| p.name == normalize(dist) && p.version.as_deref() == Some(v)) else {
+            continue;
+        };
+        let bytes = std::fs::read(entry.path()).map_err(|e| format!("cannot read {name}: {e}"))?;
+        let sha256 = dovy_pkg::hex_digest(&bytes);
+        match p.artifact(target) {
+            Some(a) if a.sha256 != sha256 => {
+                return Err(format!("the wheel {name} does not have the hash dovy.lock records for {target}"));
+            }
+            Some(_) => {}
+            None => p.artifacts.push(dovy_pkg::lock::Artifact {
+                target: wheel_target(&name, target),
+                file: name.clone(),
+                sha256,
+            }),
+        }
+        files.push(entry.path());
+    }
+    if let Some(p) = pins.iter().find(|p| p.artifact(target).is_none()) {
+        return Err(format!("[python-dependencies]: pip gave no wheel of {} for {target}", p.name));
+    }
+    let old = std::fs::read_to_string(lock_path).unwrap_or_default();
+    write_lock(lock_path, &old, &pins)?;
+    let mut cmd = Command::new(env_python);
+    cmd.args(["-m", "pip", "install", "--disable-pip-version-check", "--quiet", "--no-input", "--no-deps", "--no-index"]);
+    cmd.arg("--target").arg(&site);
+    platform_args(&mut cmd);
+    cmd.args(&files);
+    let out = cmd.output().map_err(|e| format!("cannot run pip: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "pip could not unpack the wheels of [python-dependencies] for {target}:\n{}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    std::fs::write(&marker, summary(&pins)).map_err(|e| format!("cannot write {}: {e}", marker.display()))?;
+    Ok(site)
+}
+
+/// The index options pip is given for the packages' indexes: when every
+/// package names its index, PyPI is not asked at all; a `file://` index is
+/// a directory of wheels.
+fn index_args(cmd: &mut Command, wanted: &[PyDep]) {
+    let mut indexes: Vec<&str> = wanted.iter().filter_map(|d| d.index.as_deref()).collect();
+    indexes.dedup();
+    let own = wanted.iter().all(|d| d.index.is_some());
+    let local = |i: &str| i.starts_with("file://");
+    if own && indexes.iter().all(|i| local(i)) {
+        cmd.arg("--no-index");
+    }
+    let mut first = own;
+    for i in indexes {
+        if local(i) {
+            cmd.args(["--find-links", i]);
+        } else {
+            cmd.args([if first { "--index-url" } else { "--extra-index-url" }, i]);
+            first = false;
+        }
+    }
 }
 
 /// A new environment at `env` with the packages installed: resolved from
@@ -225,24 +433,7 @@ fn install(
         // Wheels only: installing them runs none of their code (12.11).
         cmd.arg("--only-binary=:all:");
     }
-    let mut indexes: Vec<&str> = wanted.iter().filter_map(|d| d.index.as_deref()).collect();
-    indexes.dedup();
-    // When every package names its index, PyPI is not asked at all. A
-    // `file://` index is a directory of wheels.
-    let own = wanted.iter().all(|d| d.index.is_some());
-    let local = |i: &str| i.starts_with("file://");
-    if own && indexes.iter().all(|i| local(i)) {
-        cmd.arg("--no-index");
-    }
-    let mut first = own;
-    for i in indexes {
-        if local(i) {
-            cmd.args(["--find-links", i]);
-        } else {
-            cmd.args([if first { "--index-url" } else { "--extra-index-url" }, i]);
-            first = false;
-        }
-    }
+    index_args(&mut cmd, wanted);
     match pins {
         None => {
             cmd.arg("--report").arg(&report);
@@ -250,16 +441,17 @@ fn install(
         }
         Some(pins) => {
             let mut text = String::new();
+            let host = crate::targets::host_name();
             for p in pins {
                 let version = p.version.as_deref().unwrap_or_default();
-                match &p.sha256 {
+                match wheel_hash(p, host) {
                     Some(h) => text.push_str(&format!("{}=={version} --hash=sha256:{h}\n", p.name)),
                     None => text.push_str(&format!("{}=={version}\n", p.name)),
                 }
             }
             let file = env.join("dovy-requirements.txt");
             std::fs::write(&file, text).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
-            if pins.iter().all(|p| p.sha256.is_some()) {
+            if pins.iter().all(|p| wheel_hash(p, host).is_some()) {
                 cmd.arg("--require-hashes");
             }
             cmd.arg("--no-deps").arg("-r").arg(&file);
@@ -290,6 +482,15 @@ fn install(
             info["archive_info"]["hash"].as_str().and_then(|h| h.strip_prefix("sha256=")).map(str::to_string)
         });
         let url = info["url"].as_str().unwrap_or_default();
+        let file = url.rsplit('/').next().unwrap_or_default().split(['#', '?']).next().unwrap_or_default().to_string();
+        let artifacts = match &sha256 {
+            Some(h) if file.ends_with(".whl") => vec![dovy_pkg::lock::Artifact {
+                target: wheel_target(&file, crate::targets::host_name()),
+                file,
+                sha256: h.clone(),
+            }],
+            _ => Vec::new(),
+        };
         let source = if url.starts_with("https://files.pythonhosted.org/") || url.is_empty() {
             "pypi".to_string()
         } else {
@@ -305,8 +506,11 @@ fn install(
             branch: None,
             commit: None,
             baseline: None,
-            sha256,
+            // A wheel's hash is its artifact's; a source distribution,
+            // which has none, keeps its own.
+            sha256: if artifacts.is_empty() { sha256 } else { None },
             requires,
+            artifacts,
         });
     }
     Ok(out)

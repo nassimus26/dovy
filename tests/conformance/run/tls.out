@@ -10,5 +10,12 @@ client: TLS certificate: the certificate is not signed by a trusted root
 server: TLS alert from the peer: bad_certificate
 client: TLS certificate: the certificate is not for `example.com`
 server: TLS alert from the peer: bad_certificate
+X25519MLKEM768 (quantum-safe true): echo: hi
+x25519 (quantum-safe false): echo: hi
+secp256r1 (quantum-safe false): echo: hi
+secp256r1 (quantum-safe false): echo: hi
+secp256r1 (quantum-safe false): echo: hi
+client: TLS alert from the peer: handshake_failure
+server: TLS: no key exchange group in common
 1 block, 0 parsed
 Dovy

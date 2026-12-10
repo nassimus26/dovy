@@ -12,12 +12,15 @@
 // `@Transactional` work on PostgreSQL as on the database in memory: `?`
 // parameters become `$1`, `$2`..., a list parameter stands for its items,
 // and an `insert` that must give its key asks for it with `returning`.
-// Results are read in the text format and typed by their column's type:
-// booleans, integers, reals and text.
+// Results are typed by their column's type: booleans, integers, reals and
+// text. A statement run again asks for its booleans, integers and reals in
+// the binary format, read without parsing text; the first run, which
+// learns the columns' types, and every other type use the text format.
 
 import net.{TcpStream}
 import tls.{TlsConfig}
 import sql
+import crypto.legacy
 import sql.{Database, Driver, DbError, DbErrorKind, Exec, Rows, SqlValue}
 
 // When to use TLS.
@@ -213,7 +216,15 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
                             return Err(driverError("SCRAM: the server did not prove it knows the password"))
                         }
                     } else if code == 5 {
-                        return Err(driverError("the server asks for an MD5 password, which this driver does not send: use SCRAM-SHA-256"))
+                        // The password hashed with the user's name, then
+                        // with the server's salt: what servers configured
+                        // for `md5` before SCRAM ask for.
+                        let salt = f.bytes(4)
+                        let inner = legacy.md5((config.password + config.user).bytes()).hex()
+                        let outer = legacy.md5(inner.bytes() + salt).hex()
+                        let out = ByteBuffer()
+                        cstr(out, "md5$outer")
+                        transport.write(frame(112, out.toBytes()))?
                     } else {
                         return Err(driverError("the server asks for authentication method $code, which this driver does not have"))
                     }
@@ -279,7 +290,18 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
                 }
             }
         }
-        bind.addU16(0, true)
+        // Result formats: binary for the columns read that way, once
+        // the statement's columns are known.
+        let known: List<Int> = if fresh { [] } else { columnTypes.get(sqlText) ?? [] }
+        let formats: List<Int> = known.map { if binaryReadable(it) { 1 } else { 0 } }
+        if formats.contains(1) {
+            bind.addU16(formats.count, true)
+            for code in formats {
+                bind.addU16(code, true)
+            }
+        } else {
+            bind.addU16(0, true)
+        }
         out.addBytes(frame(66, bind.toBytes()))
         let execute = ByteBuffer()
         cstr(execute, "")
@@ -337,8 +359,12 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
                         if length < 0 {
                             row.add(SqlValue.Null)
                         } else {
-                            let raw = f.bytes(length).decodeUtf8() ?? ""
-                            row.add(typed(raw, if i < types.count { types[i] } else { 25 }))
+                            let oid = if i < types.count { types[i] } else { 25 }
+                            if i < formats.count and formats[i] == 1 {
+                                row.add(binary(f.bytes(length), oid))
+                            } else {
+                                row.add(typed(f.bytes(length).decodeUtf8() ?? "", oid))
+                            }
                         }
                         i += 1
                     }
@@ -478,9 +504,45 @@ fun typed(raw: String, oid: Int): SqlValue {
         return SqlValue.Integer(raw.toInt() ?? 0)
     }
     if oid == 700 or oid == 701 or oid == 1700 {
-        return SqlValue.Real(raw.toFloat() ?? 0.0)
+        return SqlValue.Real(match raw {
+            "Infinity"  -> 1.0 / 0.0
+            "-Infinity" -> -1.0 / 0.0
+            "NaN"       -> 0.0 / 0.0
+            else        -> raw.toFloat() ?? 0.0
+        })
     }
     return SqlValue.Text(raw)
+}
+
+// Whether a column of type `oid` is read in the binary format: bool, the
+// integers, oid and the reals.
+fun binaryReadable(oid: Int): Bool =
+    oid == 16 or oid == 20 or oid == 21 or oid == 23 or oid == 26 or oid == 700 or oid == 701
+
+// A column in the binary format as a value of its type.
+fun binary(b: Bytes, oid: Int): SqlValue {
+    if oid == 16 {
+        return SqlValue.Boolean(b.count > 0 and b.get(0) != u8(0))
+    }
+    if oid == 21 {
+        return SqlValue.Integer(b.readI16(0, true))
+    }
+    if oid == 23 {
+        return SqlValue.Integer(b.readI32(0, true))
+    }
+    if oid == 26 {
+        return SqlValue.Integer(b.readU32(0, true))
+    }
+    if oid == 20 {
+        return SqlValue.Integer(b.readI64(0, true))
+    }
+    if oid == 700 {
+        return SqlValue.Real(fromBits(b.readU32(0, true), 4))
+    }
+    if oid == 701 {
+        return SqlValue.Real(fromBits(b.readI64(0, true), 8))
+    }
+    return SqlValue.Text(b.decodeUtf8() ?? "")
 }
 
 // `text` with its `?` numbered `$1`, `$2`..., outside quotes, and the

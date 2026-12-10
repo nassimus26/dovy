@@ -6,6 +6,7 @@ test mail to ada; [json, csv, memory]; quick memory; cache []
 wired, now closing twice
 flushed before db closes
 connection db closed
+child sees parent
 cache loaded
 job running with [CsvExporter, JsonExporter, fast], fast gives memory
 builder made

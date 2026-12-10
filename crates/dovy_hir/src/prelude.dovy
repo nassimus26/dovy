@@ -2699,6 +2699,18 @@ pub enum Scope {
     Each
 }
 
+// The cell behind a `Lazy<T>` that breaks a cycle in a wired graph
+// (chapter 24.4): set once its component is built, read at `get()`.
+pub class LazyCell<T>() {
+    var slot: List<T> = []
+
+    pub fun set(value: T) {
+        slot = [value]
+    }
+
+    pub fun get(): T = slot[0]
+}
+
 // What `wireClosing<T>()` gives (chapter 24.4): the value built, and
 // closing it runs the `@Destroy` methods and closes the `Closeable`
 // components and provided values of its graph, in reverse order of
@@ -2773,6 +2785,9 @@ pub annotation Repository on Type
 
 // The table a row type is stored in.
 pub annotation Table(name: String) on Type
+
+// The collection a document type is stored in (the `docs` package).
+pub annotation Collection(name: String) on Type
 
 // The key of a row type; `generated` leaves its value to the database.
 pub annotation Id(generated: Bool = false) on Field

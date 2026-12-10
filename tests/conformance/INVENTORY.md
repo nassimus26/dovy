@@ -46,7 +46,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 4.5 Static members | none |
 | 4.6 Nested types | none |
 | 4.7 Extending a type | run/extend_blocks.dovy, run/operator_overloads.dovy, run/simd_scalar.dovy, errors/extend_blocks.dovy, errors/operator_overloads.dovy |
-| 4.8 Generated members | run/data.dovy, run/maps.dovy, errors/data.dovy, errors/derive.dovy |
+| 4.8 Generated members | run/data.dovy, run/maps.dovy, run/recursive_eq.dovy, errors/data.dovy, errors/derive.dovy |
 | 4.9 Operators on your own types | run/extend_traits.dovy, errors/extend_blocks.dovy |
 | 5.1 The model in one table | none |
 | 5.2 Traits | none |
@@ -247,7 +247,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 24.3 Configuration | run/config.dovy |
 | 24.4 Dependency injection | run/inject.dovy, run/inject_profiles.dovy, errors/inject.dovy, errors/inject_profiles.dovy |
 | 24.5 HTTP endpoints and clients | run/controllers.dovy, run/controllers_wire.dovy, run/http_clients.dovy, errors/controllers.dovy |
-| 24.6 Databases | run/mongo_bson.dovy, run/mysql_wire.dovy, run/object_mapping.dovy, run/paging.dovy, run/postgres_wire.dovy, run/relations.dovy, run/repositories.dovy, run/sql.dovy, run/sqlite_driver.dovy, run/transactional.dovy, errors/object_mapping.dovy, errors/paging.dovy, errors/relations.dovy, errors/repositories.dovy, errors/transactional.dovy |
+| 24.6 Databases | run/object_mapping.dovy, run/mongo_bson.dovy, run/mysql_wire.dovy, run/paging.dovy, run/postgres_wire.dovy, run/relations.dovy, run/repositories.dovy, run/sql.dovy, run/sqlite_driver.dovy, run/transactional.dovy, errors/document_repositories.dovy, errors/object_mapping.dovy, errors/paging.dovy, errors/relations.dovy, errors/repositories.dovy, errors/transactional.dovy |
 | 24.7 Caching, scheduling and resilience | run/cache.dovy, run/resilience.dovy, run/schedule.dovy, run/wrapping.dovy |
 | 24.8 Observability | run/observability.dovy, run/otel_export.dovy, run/wrapping.dovy |
 | 24.9 Events | run/events.dovy, run/events_on.dovy |

@@ -5,11 +5,201 @@
 //! types and lists compare and hash their contents, part by part. Equal
 //! contents give equal hashes.
 
+//!
+//! A value or enum type whose fields reach it again (`Many(items:
+//! List<V>)` in an enum `V`) is compared and hashed by functions of its
+//! own, which call themselves for the nested values, rather than inline,
+//! which would never end.
+
+use std::collections::HashMap;
+
 use dovy_hir::{AdtKind, Ty};
 
 use super::rc::at;
-use super::{FnLower, Val};
-use crate::{BinOp, BlockId, Callee, MTy, Num, Operand, Place, RuntimeFn, Rvalue, STRING, Stmt, Terminator};
+use super::{FnLower, Lower, Val, Work};
+use crate::{
+    Base, BinOp, Block, BlockId, Callee, FuncId, Function, LocalId, MTy, Num, Operand, Place, RuntimeFn, Rvalue,
+    STRING, Stmt, Terminator, mangle,
+};
+
+impl<'a> Lower<'a> {
+    /// Whether the fields of the value or enum type `ty` reach `ty` again,
+    /// through other values, enums, lists and nullable types.
+    pub(super) fn recursive(&mut self, ty: Ty) -> bool {
+        if let Some(&r) = self.recursive_tys.get(&ty) {
+            return r;
+        }
+        let mut seen = Vec::new();
+        let mut stack = self.eq_parts(ty);
+        let mut found = false;
+        while let Some(t) = stack.pop() {
+            if t == ty {
+                found = true;
+                break;
+            }
+            if seen.contains(&t) {
+                continue;
+            }
+            seen.push(t);
+            stack.extend(self.eq_parts(t));
+        }
+        self.recursive_tys.insert(ty, found);
+        found
+    }
+
+    /// The types `eq_into` compares inside a value of type `ty`.
+    fn eq_parts(&mut self, ty: Ty) -> Vec<Ty> {
+        if let Some(e) = self.list_elem(ty) {
+            return vec![e];
+        }
+        if let Ty::Nullable(_) = ty {
+            return self.tys.inner(ty).into_iter().collect();
+        }
+        let Some((id, _)) = self.tys.adt_of(ty) else { return Vec::new() };
+        if self.is_class(ty) {
+            return Vec::new();
+        }
+        if self.hir.adt(id).kind == AdtKind::Value {
+            return self.eq_fields(ty).into_iter().map(|i| self.field_ty(ty, i)).collect();
+        }
+        let shape: Vec<usize> = self.hir.adt(id).variants.iter().map(|v| v.fields.len()).collect();
+        let mut out = Vec::new();
+        for (vi, n) in shape.into_iter().enumerate() {
+            for i in 0..n {
+                out.push(self.variant_field_ty(ty, vi, i));
+            }
+        }
+        out
+    }
+
+    fn eq_fn(&mut self, ty: Ty) -> FuncId {
+        if let Some(&f) = self.eq_fns.get(&ty) {
+            return f;
+        }
+        let id = self.new_func(Work::Eq(ty));
+        self.eq_fns.insert(ty, id);
+        id
+    }
+
+    fn hash_fn(&mut self, ty: Ty) -> FuncId {
+        if let Some(&f) = self.hash_fns.get(&ty) {
+            return f;
+        }
+        let id = self.new_func(Work::Hash(ty));
+        self.hash_fns.insert(ty, id);
+        id
+    }
+
+    /// A function with no HIR body of its own, lowered by `body`.
+    fn glue(
+        &mut self,
+        name: String,
+        symbol: String,
+        ret: MTy,
+        body: impl FnOnce(&mut FnLower<'_, 'a>, LocalId),
+    ) -> Function {
+        let empty: &'a dovy_hir::Body = Box::leak(Box::default());
+        let func = Function {
+            name,
+            symbol,
+            locals: Vec::new(),
+            params: Vec::new(),
+            ret: Some(ret),
+            ret_local: None,
+            blocks: vec![Block::default()],
+            loc: Default::default(),
+            vars: Vec::new(),
+            abi: crate::Abi::Dovy,
+            exn: None,
+            ret_refs: Vec::new(),
+            local_refs: Default::default(),
+            by_ref: Default::default(),
+            optimize: false,
+            inline: crate::Inline::Default,
+            hot: false,
+            fields: Default::default(),
+        };
+        let mut f = FnLower {
+            l: self,
+            body: empty,
+            func,
+            cur: BlockId(0),
+            locals: Vec::new(),
+            self_by_ref: false,
+            loops: Vec::new(),
+            owned: Vec::new(),
+            temp_scopes: Vec::new(),
+            scopes: vec![Vec::new()],
+            temps: Default::default(),
+            loc: Default::default(),
+            subst: Vec::new(),
+            expr_tys: Vec::new(),
+            local_tys: Vec::new(),
+            ret_ty: Ty::Unit,
+            owner: dovy_hir::FuncId(0),
+            targs: Vec::new(),
+            params: Vec::new(),
+            cells: Vec::new(),
+            borrowed: Vec::new(),
+            reading: false,
+            cell_locals: Default::default(),
+            handlers: HashMap::new(),
+            in_handler: false,
+            uses: HashMap::new(),
+            forced_unwind: None,
+            list_counts: HashMap::new(),
+            in_place: Vec::new(),
+        };
+        let r = f.new_local(ret);
+        f.func.ret_local = Some(r);
+        body(&mut f, r);
+        f.func
+    }
+
+    fn glue_names(&mut self, what: &str, ty: Ty, id: FuncId, package: &[&str]) -> (String, String) {
+        let shown = self.show(ty);
+        let plain: String = shown.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
+        (format!("{what} {shown}"), mangle(package, &format!("{what}$${}$${plain}", id.0)))
+    }
+
+    /// The function of `Work::Eq(ty)`: two addresses in, 1 when the values
+    /// there are equal.
+    pub(super) fn eq_glue(&mut self, ty: Ty, id: FuncId, package: &[&str]) -> Function {
+        let (name, symbol) = self.glue_names("eq", ty, id, package);
+        let mty = self.mty(ty).expect("a value or enum type");
+        self.glue(name, symbol, MTy::I8, |f, r| {
+            let (pa, pb) = (f.new_local(MTy::Ptr), f.new_local(MTy::Ptr));
+            f.func.params = vec![pa, pb];
+            let a = Place { base: Base::Deref(pa), offset: 0, ty: mty };
+            let b = Place { base: Base::Deref(pb), offset: 0, ty: mty };
+            let fail = f.new_block();
+            f.eq_adt(at(a), at(b), ty, fail);
+            let one = f.int(1, MTy::I8);
+            f.assign(Place::local(r, MTy::I8), Rvalue::Use(one));
+            f.term_to(Terminator::Return, fail);
+            let zero = f.int(0, MTy::I8);
+            f.assign(Place::local(r, MTy::I8), Rvalue::Use(zero));
+            f.term(Terminator::Return);
+        })
+    }
+
+    /// The function of `Work::Hash(ty)`: an address in, the hash of the
+    /// value there out.
+    pub(super) fn hash_glue(&mut self, ty: Ty, id: FuncId, package: &[&str]) -> Function {
+        let (name, symbol) = self.glue_names("hash", ty, id, package);
+        let mty = self.mty(ty).expect("a value or enum type");
+        self.glue(name, symbol, MTy::I64, |f, r| {
+            let p = f.new_local(MTy::Ptr);
+            f.func.params = vec![p];
+            let v = Place { base: Base::Deref(p), offset: 0, ty: mty };
+            let acc = Place::local(r, MTy::I64);
+            let seed = f.int(0x2545_f491_4f6c_dd1d, MTy::I64);
+            f.assign(acc, Rvalue::Use(seed));
+            f.hash_adt(acc, at(v), ty);
+            f.term(Terminator::Return);
+        })
+    }
+}
 
 impl FnLower<'_, '_> {
     /// 1 when `a` and `b`, of type `ty`, have equal contents; 0 otherwise.
@@ -69,29 +259,19 @@ impl FnLower<'_, '_> {
                 });
             }
             Ty::Adt(_) | Ty::App(_) if !self.l.is_class(ty) => {
-                let (id, _) = self.l.tys.adt_of(ty).unwrap();
-                let (pa, pb) = (self.mem(a, mty), self.mem(b, mty));
-                if self.l.hir.adt(id).kind == AdtKind::Value {
-                    for i in self.l.eq_fields(ty) {
-                        let fty = self.l.field_ty(ty, i);
-                        if let Some((off, fm)) = self.l.field(ty, i) {
-                            self.eq_into(at(pa.field(off, fm)), at(pb.field(off, fm)), fty, fail);
-                        }
-                    }
-                    return;
+                if self.l.recursive(ty) {
+                    let callee = Callee::Func(self.l.eq_fn(ty));
+                    let (pa, pb) = (self.mem(a, mty), self.mem(b, mty));
+                    let same = self.temp(MTy::I8);
+                    self.push(Stmt::Call {
+                        dest: Some(same),
+                        callee,
+                        args: vec![Operand::Addr(pa), Operand::Addr(pb)],
+                    });
+                    self.guard_or(Operand::Copy(same), fail);
+                } else {
+                    self.eq_adt(a, b, ty, fail);
                 }
-                let tag = self.l.tag_mty(id);
-                let num = Num::Int { bits: (self.l.program.size_of(tag) * 8) as u8, signed: false };
-                let (ta, tb) = (Operand::Copy(pa.field(0, tag)), Operand::Copy(pb.field(0, tag)));
-                let same = self.compute(MTy::I8, Rvalue::Bin(BinOp::Eq, num, ta, tb, site));
-                self.guard_or(same, fail);
-                self.each_variant(ty, pa, |f, vi, fields| {
-                    for (i, fty) in fields.into_iter().enumerate() {
-                        if let Some((off, fm)) = f.l.variant_field(ty, vi, i) {
-                            f.eq_into(at(pa.field(off, fm)), at(pb.field(off, fm)), fty, fail);
-                        }
-                    }
-                });
             }
             // `T?` of a class that derives `Eq`: both null, or equal objects.
             Ty::Nullable(_) if self.l.tys.inner(ty).and_then(|t| self.class_equality(t)).is_some() => {
@@ -140,6 +320,63 @@ impl FnLower<'_, '_> {
                 self.guard_or(same, fail);
             }
         }
+    }
+
+    /// Continue when the values or enums `a` and `b` are equal, field by
+    /// field; otherwise go to `fail`.
+    fn eq_adt(&mut self, a: Val, b: Val, ty: Ty, fail: BlockId) {
+        let Some(mty) = self.l.mty(ty) else { return };
+        let site = self.l.program.add_data(Vec::new());
+        let (id, _) = self.l.tys.adt_of(ty).unwrap();
+        let (pa, pb) = (self.mem(a, mty), self.mem(b, mty));
+        if self.l.hir.adt(id).kind == AdtKind::Value {
+            for i in self.l.eq_fields(ty) {
+                let fty = self.l.field_ty(ty, i);
+                if let Some((off, fm)) = self.l.field(ty, i) {
+                    self.eq_into(at(pa.field(off, fm)), at(pb.field(off, fm)), fty, fail);
+                }
+            }
+            return;
+        }
+        let tag = self.l.tag_mty(id);
+        let num = Num::Int { bits: (self.l.program.size_of(tag) * 8) as u8, signed: false };
+        let (ta, tb) = (Operand::Copy(pa.field(0, tag)), Operand::Copy(pb.field(0, tag)));
+        let same = self.compute(MTy::I8, Rvalue::Bin(BinOp::Eq, num, ta, tb, site));
+        self.guard_or(same, fail);
+        self.each_variant(ty, pa, |f, vi, fields| {
+            for (i, fty) in fields.into_iter().enumerate() {
+                if let Some((off, fm)) = f.l.variant_field(ty, vi, i) {
+                    f.eq_into(at(pa.field(off, fm)), at(pb.field(off, fm)), fty, fail);
+                }
+            }
+        });
+    }
+
+    /// Mix the hash of the value or enum `v` into `acc`, field by field.
+    fn hash_adt(&mut self, acc: Place, v: Val, ty: Ty) {
+        let Some(mty) = self.l.mty(ty) else { return };
+        let (id, _) = self.l.tys.adt_of(ty).unwrap();
+        let p = self.mem(v, mty);
+        if self.l.hir.adt(id).kind == AdtKind::Value {
+            for i in self.l.eq_fields(ty) {
+                let fty = self.l.field_ty(ty, i);
+                if let Some((off, fm)) = self.l.field(ty, i) {
+                    self.hash_into(acc, at(p.field(off, fm)), fty);
+                }
+            }
+            return;
+        }
+        let tag = self.l.tag_mty(id);
+        let num = Num::Int { bits: (self.l.program.size_of(tag) * 8) as u8, signed: false };
+        let wide = self.widen(Operand::Copy(p.field(0, tag)), num);
+        self.mix(acc, wide);
+        self.each_variant(ty, p, |f, vi, fields| {
+            for (i, fty) in fields.into_iter().enumerate() {
+                if let Some((off, fm)) = f.l.variant_field(ty, vi, i) {
+                    f.hash_into(acc, at(p.field(off, fm)), fty);
+                }
+            }
+        });
     }
 
     /// The body of the generated `hash()` of the type of `self`.
@@ -358,28 +595,15 @@ impl FnLower<'_, '_> {
                 });
             }
             Ty::Adt(_) | Ty::App(_) if !self.l.is_class(ty) => {
-                let (id, _) = self.l.tys.adt_of(ty).unwrap();
-                let p = self.mem(v, mty);
-                if self.l.hir.adt(id).kind == AdtKind::Value {
-                    for i in self.l.eq_fields(ty) {
-                        let fty = self.l.field_ty(ty, i);
-                        if let Some((off, fm)) = self.l.field(ty, i) {
-                            self.hash_into(acc, at(p.field(off, fm)), fty);
-                        }
-                    }
-                    return;
+                if self.l.recursive(ty) {
+                    let callee = Callee::Func(self.l.hash_fn(ty));
+                    let p = self.mem(v, mty);
+                    let h = self.temp(MTy::I64);
+                    self.push(Stmt::Call { dest: Some(h), callee, args: vec![Operand::Addr(p)] });
+                    self.mix(acc, Operand::Copy(h));
+                } else {
+                    self.hash_adt(acc, v, ty);
                 }
-                let tag = self.l.tag_mty(id);
-                let num = Num::Int { bits: (self.l.program.size_of(tag) * 8) as u8, signed: false };
-                let wide = self.widen(Operand::Copy(p.field(0, tag)), num);
-                self.mix(acc, wide);
-                self.each_variant(ty, p, |f, vi, fields| {
-                    for (i, fty) in fields.into_iter().enumerate() {
-                        if let Some((off, fm)) = f.l.variant_field(ty, vi, i) {
-                            f.hash_into(acc, at(p.field(off, fm)), fty);
-                        }
-                    }
-                });
             }
             Ty::Nullable(_) if self.l.tys.inner(ty).and_then(|t| self.class_equality(t)).is_some() => {
                 let inner = self.l.tys.inner(ty).unwrap();

@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a document repository refuses (chapter 24.6): a path into a nested
+// value that does not exist, an operator a document store has not, a
+// parameter of the wrong type, a result that does not fit the verb, and
+// a type stored in a table.
+
+import docs
+import docs.{DocumentRepository}
+import mongo
+
+value Author(name: String, country: String)
+
+@Collection("articles")
+value Article(@Id id: String = "", title: String, tags: List<String>, author: Author, views: Int)
+
+@Repository
+trait ArticleRepo : DocumentRepository<Article, String> {
+    fun findByAuthorNmae(name: String): Result<List<Article>>
+    fun findByTitleLike(pattern: String): Result<List<Article>>
+    fun findByTagsContaining(tag: Int): Result<List<Article>>
+    fun countByViewsGreaterThan(views: Int): Result<List<Article>>
+    fun findByAuthorCountry(country: String): Result<List<Article>>
+}
+
+@Table("rows")
+value Row(@Id id: Int, name: String)
+
+@Repository
+trait RowRepo : DocumentRepository<Row, Int> {
+}

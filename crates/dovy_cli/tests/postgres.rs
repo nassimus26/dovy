@@ -5,7 +5,10 @@
 //! `DOVY_POSTGRES_URL` names one, as in
 //! `postgres://dovy:secret@127.0.0.1:5432/dovy`: repositories, errors with
 //! their SQLSTATE, transactions, the pool shared by fibers, and
-//! `LISTEN`/`NOTIFY`. Without it the test says so and passes; the
+//! `LISTEN`/`NOTIFY`. `DOVY_POSTGRES_MD5_URL` names a server that asks
+//! for MD5 passwords (`password_encryption = md5`, `md5` in `pg_hba.conf`),
+//! over which the types read in the binary format are checked. Without
+//! them the tests say so and pass; the
 //! conformance test `run/postgres_wire.dovy` speaks the protocol to a
 //! server of its own.
 
@@ -117,4 +120,39 @@ fn the_driver_talks_to_a_real_server() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{}{}", stdout, String::from_utf8_lossy(&out.stderr));
     assert_eq!(stdout, EXPECTED);
+}
+
+const TYPES: &str = r#"import sql
+import postgres
+
+fun main(): Result<Unit> {
+    let c = postgres.Connection.open(postgres.Config.url("URL")?)?
+    let q = "select 1::int2, -2::int4, 9007199254740993::int8, 1.5::float4, -2.25::float8, true, 'text', 12.5::numeric, 'Infinity'::float8, 26::oid, null::int4"
+    // Text the first time, binary after.
+    for _ in 0..<2 {
+        print((c.run(q, [])?).rows.rows)
+    }
+    c.close()
+    return Ok(())
+}
+"#;
+
+#[test]
+fn md5_passwords_and_binary_formats() {
+    let Ok(url) = std::env::var("DOVY_POSTGRES_MD5_URL") else {
+        eprintln!("DOVY_POSTGRES_MD5_URL is not set: no PostgreSQL server with MD5 passwords to test against");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("main.dovy"), TYPES.replace("URL", &url)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(["run", "main.dovy"])
+        .current_dir(tmp.path())
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("dovy runs");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{}{}", stdout, String::from_utf8_lossy(&out.stderr));
+    let row = "[[1, -2, 9007199254740993, 1.5, -2.25, true, 'text', 12.5, inf, 26, null]]\n";
+    assert_eq!(stdout, row.repeat(2));
 }

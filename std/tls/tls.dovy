@@ -4,10 +4,10 @@
 // TLS 1.3 (RFC 8446, chapter 17.8): the protocol written in Dovy, every
 // cryptographic operation done by the `crypto` package. Clients check the
 // server's chain and name; servers present a chain and sign with its key.
-// The key exchange is X25519; the cipher suites are AES-128-GCM,
-// AES-256-GCM and ChaCha20-Poly1305.
+// The key exchange is the hybrid X25519MLKEM768, X25519 or P-256; the
+// cipher suites are AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305.
 
-import crypto.{Hash, Aead, AeadKey, X25519Key, SigningKey, SignatureAlgorithm}
+import crypto.{Hash, Aead, AeadKey, X25519Key, P256Key, MlKemKey, SigningKey, SignatureAlgorithm}
 import crypto
 import net.{TcpStream, NetError}
 import crypto.algorithms.{AlgorithmId}
@@ -38,17 +38,221 @@ internal fun protocol(detail: String): TlsError = TlsError(TlsErrorKind.Protocol
 
 internal fun network(e: NetError): TlsError = TlsError(TlsErrorKind.Network, e.message)
 
+// A key exchange group, by preference: the hybrid of X25519 and ML-KEM-768
+// (post-quantum), then X25519, then P-256 (secp256r1).
+pub enum TlsGroup {
+    X25519MlKem768
+    X25519
+    P256
+
+    pub get code: Int = match self {
+        TlsGroup.X25519MlKem768 -> 0x11EC
+        TlsGroup.X25519 -> 0x001D
+        TlsGroup.P256 -> 0x0017
+    }
+}
+
+internal fun groupOf(code: Int): TlsGroup? = match code {
+    0x11EC -> TlsGroup.X25519MlKem768
+    0x001D -> TlsGroup.X25519
+    0x0017 -> TlsGroup.P256
+    else -> null
+}
+
+internal fun allGroups(): List<TlsGroup> = [TlsGroup.X25519MlKem768, TlsGroup.X25519, TlsGroup.P256]
+
 // What a client checks and offers.
 pub value TlsConfig(
     pub roots: TrustStore? = null,
     pub alpn: List<String> = [],
     // Off only for tests against a server with a certificate no root
     // signed: the connection is then encrypted but not authenticated.
-    pub verify: Bool = true
+    pub verify: Bool = true,
+    // The groups offered, first preferred. The ClientHello carries a key
+    // share for the first and, after the hybrid, for X25519; a server
+    // that wants another asks for it with a HelloRetryRequest.
+    pub groups: List<TlsGroup> = allGroups()
 )
 
 // What a server presents: its chain, leaf first, as DER, and the leaf's key.
-pub value TlsServerConfig(pub chain: List<Bytes>, pub key: SigningKey, pub alpn: List<String> = [])
+pub value TlsServerConfig(
+    pub chain: List<Bytes>,
+    pub key: SigningKey,
+    pub alpn: List<String> = [],
+    // The groups accepted, first preferred. A share the client sent wins
+    // over a better group it did not send one for.
+    pub groups: List<TlsGroup> = allGroups()
+)
+
+// One side's ephemeral keys for a group.
+internal value KeyShare(group: TlsGroup, x: X25519Key?, p: P256Key?, k: MlKemKey?) {
+    internal static fun make(group: TlsGroup): KeyShare = match group {
+        TlsGroup.X25519 -> KeyShare(group, X25519Key.generate(), null, null)
+        TlsGroup.P256 -> KeyShare(group, null, P256Key.generate(), null)
+        TlsGroup.X25519MlKem768 -> KeyShare(group, X25519Key.generate(), null, MlKemKey.generate())
+    }
+
+    // What the ClientHello carries: for the hybrid, the ML-KEM
+    // encapsulation key then the X25519 key.
+    internal fun share(): Bytes {
+        let pk = p
+        if pk != null {
+            return pk.publicKey
+        }
+        let xk = x ?? return Bytes.empty()
+        let kk = k
+        if kk != null {
+            return kk.publicKey + xk.publicKey
+        }
+        return xk.publicKey
+    }
+
+    // The client's secret from the server's share: for the hybrid, the
+    // ML-KEM ciphertext then the X25519 key, and the secrets in that order.
+    internal fun finish(peer: Bytes): Result<Bytes, TlsError> {
+        let malformed = protocol("a malformed key share")
+        let pk = p
+        if pk != null {
+            return keyed(pk.agree(peer))
+        }
+        let xk = x ?? return Err(malformed)
+        let kk = k
+        if kk != null {
+            let n = kk.algorithm.ciphertextLength
+            if peer.count != n + 32 {
+                return Err(malformed)
+            }
+            let kem = keyed(kk.decapsulate(peer.take(n)))?
+            let ecdh = keyed(xk.agree(peer.drop(n)))?
+            return Ok(kem + ecdh)
+        }
+        return keyed(xk.agree(peer))
+    }
+}
+
+internal fun keyed(r: Result<Bytes, crypto.CryptoError>): Result<Bytes, TlsError> = match r {
+    Ok(b) -> Ok(b)
+    Err(_) -> Err(protocol("a malformed key share"))
+}
+
+// The server's side of a group: its share and the secret, from the client's.
+internal fun respond(group: TlsGroup, theirs: Bytes): Result<(Bytes, Bytes), TlsError> {
+    let malformed = protocol("a malformed key share")
+    match group {
+        TlsGroup.X25519 -> {
+            let mine = X25519Key.generate()
+            let secret = keyed(mine.agree(theirs))?
+            return Ok((mine.publicKey, secret))
+        }
+        TlsGroup.P256 -> {
+            let mine = P256Key.generate()
+            let secret = keyed(mine.agree(theirs))?
+            return Ok((mine.publicKey, secret))
+        }
+        TlsGroup.X25519MlKem768 -> {
+            let n = crypto.MlKem.MlKem768.publicKeyLength
+            if theirs.count != n + 32 {
+                return Err(malformed)
+            }
+            let sealed = match crypto.encapsulate(theirs.take(n)) {
+                Ok(e) -> e
+                Err(_) -> {
+                    return Err(malformed)
+                }
+            }
+            let mine = X25519Key.generate()
+            let ecdh = keyed(mine.agree(theirs.drop(n)))?
+            return Ok((sealed.ciphertext + mine.publicKey, sealed.secret + ecdh))
+        }
+    }
+}
+
+// The random of a ServerHello that is a HelloRetryRequest (RFC 8446, 4.1.3).
+const RETRY_RANDOM: String = "cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c"
+
+// What a ClientHello offers.
+internal value ClientOffer(
+    sessionId: Bytes,
+    suites: List<Int>,
+    tls13: Bool,
+    groups: List<Int>,
+    shares: List<(Int, Bytes)>,
+    alpn: List<String>,
+    serverName: String?,
+    cookie: Bytes?
+)
+
+internal fun parseClientHello(body: Bytes): Result<ClientOffer, TlsError> {
+    let ch = In(body)
+    ch.get16()
+    ch.take(32)
+    let sessionId = ch.vec8()
+    let offeredSuites = In(ch.vec16())
+    var codes: List<Int> = []
+    while offeredSuites.left > 0 and not offeredSuites.bad {
+        codes.add(offeredSuites.get16())
+    }
+    ch.vec8()
+    var tls13 = false
+    var groups: List<Int> = []
+    var shares: List<(Int, Bytes)> = []
+    var wantedAlpn: List<String> = []
+    var name: String? = null
+    var cookie: Bytes? = null
+    let exts = In(ch.vec16())
+    while exts.left > 0 and not exts.bad {
+        let t = exts.get16()
+        let data = In(exts.vec16())
+        if t == 43 {
+            let versions = In(data.vec8())
+            while versions.left > 0 and not versions.bad {
+                if versions.get16() == 0x0304 {
+                    tls13 = true
+                }
+            }
+        } else if t == 10 {
+            let list = In(data.vec16())
+            while list.left > 0 and not list.bad {
+                groups.add(list.get16())
+            }
+        } else if t == 51 {
+            let list = In(data.vec16())
+            while list.left > 0 and not list.bad {
+                let group = list.get16()
+                let key = list.vec16()
+                shares.add((group, key))
+            }
+        } else if t == 44 {
+            cookie = data.vec16()
+        } else if t == 16 {
+            let list = In(data.vec16())
+            while list.left > 0 and not list.bad {
+                wantedAlpn.add(list.vec8().decodeUtf8() ?? "")
+            }
+        } else if t == 0 {
+            let names = In(data.vec16())
+            if names.get8() == 0 {
+                name = names.vec16().decodeUtf8() ?? ""
+            }
+        }
+    }
+    if ch.bad or exts.bad {
+        return Err(protocol("a malformed ClientHello"))
+    }
+    return Ok(ClientOffer(sessionId, codes, tls13, groups, shares, wantedAlpn, name, cookie))
+}
+
+// The transcript's first ClientHello after a HelloRetryRequest: the
+// message_hash message holding its hash (RFC 8446, 4.4.1).
+internal fun messageHash(hash: Hash, clientHello: List<u8>): List<u8> {
+    var out = List<u8>()
+    out.add(u8(254))
+    out.add(u8(0))
+    out.add(u8(0))
+    out.add(u8(hash.length))
+    out.addAll(crypto.digest(Bytes(clientHello), hash).toList())
+    return out
+}
 
 // The roots used when a config names none, read once.
 lazy let systemRoots: TrustStore = TrustStore.system()
@@ -236,6 +440,7 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
     // The chain as the peer sent it, and what the handshake settled.
     var peerDer: List<Bytes> = []
     var schemeCode = 0
+    var groupCode = 0
     var serverName = ""
 
     // What the handshake negotiated, and what the peer presented.
@@ -251,7 +456,7 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
         return TlsSession(
             "TLS 1.3",
             algorithms.cipherSuite(if s == null { 0 } else { s.code }),
-            algorithms.group(0x001D),
+            algorithms.group(groupCode),
             algorithms.signatureScheme(schemeCode),
             chain,
             peerDer,
@@ -490,13 +695,11 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
 
     // --- Client ---
 
-    fun clientHandshake(name: String, config: TlsConfig): Result<Unit, TlsError> {
-        serverName = name
-        let share = X25519Key.generate()
+    fun clientHello(random: Bytes, sessionId: Bytes, config: TlsConfig, shares: List<KeyShare>, cookie: Bytes?): Bytes {
         let hello = Out()
         hello.put16(0x0303)
-        hello.bytes(crypto.random(32))
-        hello.vec8(crypto.random(32))
+        hello.bytes(random)
+        hello.vec8(sessionId)
         let cs = Out()
         for s in suites() {
             cs.put16(s.code)
@@ -512,9 +715,12 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
             sni.vec16(names.done())
             extension(ext, 0, sni.done())
         }
+        let codes = Out()
+        for g in config.groups {
+            codes.put16(g.code)
+        }
         let groups = Out()
-        groups.put16(2)
-        groups.put16(0x001D)
+        groups.vec16(codes.done())
         extension(ext, 10, groups.done())
         let schemes = Out()
         let offered = [0x0403, 0x0503, 0x0603, 0x0804, 0x0805, 0x0806, 0x0807, 0x0401, 0x0501, 0x0601]
@@ -533,58 +739,112 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
             extension(ext, 16, a.done())
         }
         extension(ext, 43, Bytes.of([u8(2), u8(3), u8(4)]))
+        let entries = Out()
+        for share in shares {
+            entries.put16(share.group.code)
+            entries.vec16(share.share())
+        }
         let ks = Out()
-        let entry = Out()
-        entry.put16(0x001D)
-        entry.vec16(share.publicKey)
-        ks.vec16(entry.done())
+        ks.vec16(entries.done())
         extension(ext, 51, ks.done())
+        let c = cookie
+        if c != null {
+            let co = Out()
+            co.vec16(c)
+            extension(ext, 44, co.done())
+        }
         hello.vec16(ext.done())
-        sendHandshake(CLIENT_HELLO, hello.done())?
+        return hello.done()
+    }
 
-        // ServerHello.
-        let (kind, body) = readHandshake()?
-        if kind != SERVER_HELLO {
-            return Err(protocol("expected a ServerHello"))
+    fun clientHandshake(name: String, config: TlsConfig): Result<Unit, TlsError> {
+        serverName = name
+        if config.groups.isEmpty {
+            return Err(protocol("no key exchange group is offered"))
         }
-        let sh = In(body)
-        sh.get16()
-        let random = sh.take(32)
-        if random.hex() == "cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c" {
-            return Err(protocol("the server asked for another key exchange than X25519"))
+        var shares = [KeyShare.make(config.groups[0])]
+        if config.groups[0] == TlsGroup.X25519MlKem768 and config.groups.contains(TlsGroup.X25519) {
+            shares.add(KeyShare.make(TlsGroup.X25519))
         }
-        sh.vec8()
-        let code = sh.get16()
-        sh.get8()
-        let found = suites().find { it.code == code } ?? return Err(protocol("the server chose cipher suite $code"))
-        suite = found
-        var version = 0
+        let random = crypto.random(32)
+        let sessionId = crypto.random(32)
+        sendHandshake(CLIENT_HELLO, clientHello(random, sessionId, config, shares, null))?
+
+        // ServerHello, or a HelloRetryRequest asking for another group,
+        // answered once.
+        var retried = false
+        var agreed: Suite? = null
         var peerShare = Bytes.empty()
-        let exts = In(sh.vec16())
-        while exts.left > 0 and not exts.bad {
-            let t = exts.get16()
-            let data = In(exts.vec16())
-            if t == 43 {
-                version = data.get16()
-            } else if t == 51 {
-                if data.get16() != 0x001D {
-                    return Err(protocol("the server chose a group other than X25519"))
+        var chosen: KeyShare? = null
+        while chosen == null {
+            let before = transcript.count
+            let (kind, body) = readHandshake()?
+            if kind != SERVER_HELLO {
+                return Err(protocol("expected a ServerHello"))
+            }
+            let sh = In(body)
+            sh.get16()
+            let retry = sh.take(32).hex() == RETRY_RANDOM
+            sh.vec8()
+            let code = sh.get16()
+            sh.get8()
+            let s = suites().find { it.code == code } ?? return Err(protocol("the server chose cipher suite $code"))
+            let earlier = agreed
+            if earlier != null and earlier.code != code {
+                return Err(protocol("the server changed its cipher suite after a HelloRetryRequest"))
+            }
+            agreed = s
+            var version = 0
+            var group = 0
+            var share = Bytes.empty()
+            var cookie: Bytes? = null
+            let exts = In(sh.vec16())
+            while exts.left > 0 and not exts.bad {
+                let t = exts.get16()
+                let data = In(exts.vec16())
+                if t == 43 {
+                    version = data.get16()
+                } else if t == 51 {
+                    group = data.get16()
+                    if not retry {
+                        share = data.vec16()
+                    }
+                } else if t == 44 {
+                    cookie = data.vec16()
                 }
-                peerShare = data.vec16()
+            }
+            if sh.bad or exts.bad {
+                return Err(protocol("a malformed ServerHello"))
+            }
+            if version != 0x0304 {
+                return Err(protocol("the server does not speak TLS 1.3"))
+            }
+            let g = groupOf(group) ?? return Err(protocol("the server chose a group the client did not offer"))
+            if not config.groups.contains(g) {
+                return Err(protocol("the server chose a group the client did not offer"))
+            }
+            if retry {
+                let sentAlready = shares.any { it.group == g }
+                if retried or sentAlready {
+                    return Err(protocol("an unexpected HelloRetryRequest"))
+                }
+                retried = true
+                let first = transcript.take(before)
+                let request = transcript.drop(before)
+                transcript = messageHash(s.hash, first)
+                transcript.addAll(request)
+                shares = [KeyShare.make(g)]
+                sendHandshake(CLIENT_HELLO, clientHello(random, sessionId, config, shares, cookie))?
+            } else {
+                chosen = shares.find { it.group == g } ?? return Err(protocol("the server chose a group without a key share"))
+                peerShare = share
+                groupCode = group
             }
         }
-        if sh.bad or exts.bad {
-            return Err(protocol("a malformed ServerHello"))
-        }
-        if version != 0x0304 {
-            return Err(protocol("the server does not speak TLS 1.3"))
-        }
-        let shared = match share.agree(peerShare) {
-            Ok(s) -> s
-            Err(_) -> {
-                return Err(protocol("a malformed key share"))
-            }
-        }
+        let exchange = chosen ?? return Err(protocol("unreachable"))
+        let shared = exchange.finish(peerShare)?
+        let found = agreed ?? return Err(protocol("unreachable"))
+        suite = found
         let hash = found.hash
         let zeros = Bytes.zeros(hash.length)
         let early = crypto.hkdfExtract(zeros, zeros, hash)
@@ -674,93 +934,91 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
 
     // --- Server ---
 
-    fun serverHandshake(config: TlsServerConfig): Result<Unit, TlsError> {
-        let (kind, body) = readHandshake()?
-        if kind != CLIENT_HELLO {
-            return Err(protocol("expected a ClientHello"))
-        }
-        let ch = In(body)
-        ch.get16()
-        ch.take(32)
-        let sessionId = ch.vec8()
-        let offeredSuites = In(ch.vec16())
-        var chosen: Suite? = null
-        var codes: List<Int> = []
-        while offeredSuites.left > 0 and not offeredSuites.bad {
-            codes.add(offeredSuites.get16())
-        }
-        for s in suites() {
-            if chosen == null and codes.contains(s.code) {
-                chosen = s
-            }
-        }
-        ch.vec8()
-        var tls13 = false
-        var peerShare: Bytes? = null
-        var wantedAlpn: List<String> = []
-        let exts = In(ch.vec16())
-        while exts.left > 0 and not exts.bad {
-            let t = exts.get16()
-            let data = In(exts.vec16())
-            if t == 43 {
-                let versions = In(data.vec8())
-                while versions.left > 0 and not versions.bad {
-                    if versions.get16() == 0x0304 {
-                        tls13 = true
-                    }
-                }
-            } else if t == 51 {
-                let shares = In(data.vec16())
-                while shares.left > 0 and not shares.bad {
-                    let group = shares.get16()
-                    let key = shares.vec16()
-                    if group == 0x001D {
-                        peerShare = key
-                    }
-                }
-            } else if t == 16 {
-                let list = In(data.vec16())
-                while list.left > 0 and not list.bad {
-                    wantedAlpn.add(list.vec8().decodeUtf8() ?? "")
-                }
-            } else if t == 0 {
-                let names = In(data.vec16())
-                if names.get8() == 0 {
-                    serverName = names.vec16().decodeUtf8() ?? ""
-                }
-            }
-        }
-        if ch.bad or exts.bad {
-            return Err(protocol("a malformed ClientHello"))
-        }
-        let found = chosen ?? return Err(protocol("no cipher suite in common"))
-        let theirs = peerShare ?? return Err(protocol("the client offered no X25519 key share"))
-        if not tls13 {
-            return Err(protocol("the client does not speak TLS 1.3"))
-        }
-        suite = found
-        let share = X25519Key.generate()
-        let shared = match share.agree(theirs) {
-            Ok(s) -> s
-            Err(_) -> {
-                return Err(protocol("a malformed key share"))
-            }
-        }
+    // A ServerHello, or a HelloRetryRequest when `share` is null.
+    fun serverHello(sessionId: Bytes, found: Suite, group: TlsGroup, share: Bytes?): Bytes {
         let hello = Out()
         hello.put16(0x0303)
-        hello.bytes(crypto.random(32))
+        hello.bytes(if share == null { Bytes.fromHex(RETRY_RANDOM) ?? Bytes.empty() } else { crypto.random(32) })
         hello.vec8(sessionId)
         hello.put16(found.code)
         hello.put8(0)
         let ext = Out()
         extension(ext, 43, Bytes.of([u8(3), u8(4)]))
         let ks = Out()
-        ks.put16(0x001D)
-        ks.vec16(share.publicKey)
+        ks.put16(group.code)
+        let mine = share
+        if mine != null {
+            ks.vec16(mine)
+        }
         extension(ext, 51, ks.done())
         hello.vec16(ext.done())
-        sendHandshake(SERVER_HELLO, hello.done())?
-        sendRecord(CHANGE_CIPHER_SPEC, Bytes.of([u8(1)]))?
+        return hello.done()
+    }
+
+    fun serverHandshake(config: TlsServerConfig): Result<Unit, TlsError> {
+        let (kind, body) = readHandshake()?
+        if kind != CLIENT_HELLO {
+            return Err(protocol("expected a ClientHello"))
+        }
+        var offer = parseClientHello(body)?
+        var chosen: Suite? = null
+        for s in suites() {
+            if chosen == null and offer.suites.contains(s.code) {
+                chosen = s
+            }
+        }
+        let found = chosen ?? return Err(protocol("no cipher suite in common"))
+        if not offer.tls13 {
+            return Err(protocol("the client does not speak TLS 1.3"))
+        }
+        suite = found
+        // A group the client sent a share for, else the best group both
+        // support, asked for with a HelloRetryRequest.
+        var group: TlsGroup? = null
+        var theirs = Bytes.empty()
+        for g in config.groups {
+            if group == null {
+                let sent = offer.shares.find { it.0 == g.code }
+                if sent != null {
+                    group = g
+                    theirs = sent.1
+                }
+            }
+        }
+        var retried = false
+        if group == null {
+            retried = true
+            let wanted = config.groups.find { offer.groups.contains(it.code) }
+                ?? return Err(protocol("no key exchange group in common"))
+            let first = transcript
+            transcript = messageHash(found.hash, first)
+            sendHandshake(SERVER_HELLO, serverHello(offer.sessionId, found, wanted, null))?
+            sendRecord(CHANGE_CIPHER_SPEC, Bytes.of([u8(1)]))?
+            let (k2, again) = readHandshake()?
+            if k2 != CLIENT_HELLO {
+                return Err(protocol("expected a second ClientHello"))
+            }
+            offer = parseClientHello(again)?
+            let sent = offer.shares.find { it.0 == wanted.code }
+                ?? return Err(protocol("the second ClientHello has no share for the group asked for"))
+            if offer.shares.count != 1 or not offer.suites.contains(found.code) {
+                return Err(protocol("the second ClientHello does not match the HelloRetryRequest"))
+            }
+            group = wanted
+            theirs = sent.1
+        }
+        let g = group ?? return Err(protocol("unreachable"))
+        let (share, shared) = respond(g, theirs)?
+        groupCode = g.code
+        let wantedAlpn = offer.alpn
+        let name = offer.serverName
+        if name != null {
+            serverName = name
+        }
+        sendHandshake(SERVER_HELLO, serverHello(offer.sessionId, found, g, share))?
+        if not retried {
+            sendRecord(CHANGE_CIPHER_SPEC, Bytes.of([u8(1)]))?
+        }
 
         let hash = found.hash
         let zeros = Bytes.zeros(hash.length)

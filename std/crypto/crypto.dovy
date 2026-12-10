@@ -20,6 +20,8 @@ const SIGN: Int = 70
 const VERIFY: Int = 71
 const PUBLIC_KEY: Int = 72
 const PBKDF2: Int = 73
+const ENCAPSULATE: Int = 75
+const DECAPSULATE: Int = 76
 
 pub enum CryptoErrorKind {
     // A ciphertext or signature that does not authenticate, or a key or
@@ -198,6 +200,74 @@ pub value X25519Key(@Hidden internal secret: Bytes, pub publicKey: Bytes) {
     // The secret shared with the holder of `peer`, a 32-byte public key.
     pub fun agree(peer: Bytes): Result<Bytes, CryptoError> =
         call(X25519_AGREE, "", [secret, peer], "an X25519 public key")
+}
+
+// A P-256 (secp256r1) key pair, for ECDH: the public key is the 65-byte
+// uncompressed point, the shared secret its 32-byte x coordinate.
+pub value P256Key(@Hidden internal secret: Bytes, pub publicKey: Bytes) {
+    pub static fun generate(): P256Key {
+        let both = must(X25519_KEYPAIR, "p-256", [], "p-256")
+        return P256Key(both.take(32), both.drop(32))
+    }
+
+    // The secret shared with the holder of `peer`, an uncompressed point.
+    pub fun agree(peer: Bytes): Result<Bytes, CryptoError> =
+        call(X25519_AGREE, "p-256", [secret, peer], "a P-256 public key")
+}
+
+// ML-KEM (FIPS 203) parameter sets.
+pub enum MlKem {
+    MlKem768
+    MlKem1024
+
+    pub get name: String = match self {
+        MlKem.MlKem768 -> "ml-kem-768"
+        MlKem.MlKem1024 -> "ml-kem-1024"
+    }
+
+    // The sizes of the encapsulation key, the decapsulation key and the
+    // ciphertext.
+    pub get publicKeyLength: Int = match self {
+        MlKem.MlKem768 -> 1184
+        MlKem.MlKem1024 -> 1568
+    }
+
+    pub get secretKeyLength: Int = match self {
+        MlKem.MlKem768 -> 2400
+        MlKem.MlKem1024 -> 3168
+    }
+
+    pub get ciphertextLength: Int = match self {
+        MlKem.MlKem768 -> 1088
+        MlKem.MlKem1024 -> 1568
+    }
+}
+
+// What encapsulation gives: the ciphertext for the key's holder, and the
+// 32-byte secret it carries.
+pub value Encapsulated(pub ciphertext: Bytes, @Hidden pub secret: Bytes)
+
+// An ML-KEM key pair: whoever has `publicKey` encapsulates a secret that
+// only this key decapsulates.
+pub value MlKemKey(pub algorithm: MlKem, @Hidden internal secret: Bytes, pub publicKey: Bytes) {
+    pub static fun generate(algorithm: MlKem = MlKem.MlKem768): MlKemKey {
+        let both = must(X25519_KEYPAIR, algorithm.name, [], algorithm.name)
+        let n = algorithm.secretKeyLength
+        return MlKemKey(algorithm, both.take(n), both.drop(n))
+    }
+
+    // The secret a ciphertext of `encapsulate` carries. A ciphertext that
+    // was altered gives another secret, not an error (FIPS 203's implicit
+    // rejection).
+    pub fun decapsulate(ciphertext: Bytes): Result<Bytes, CryptoError> =
+        call(DECAPSULATE, algorithm.name, [secret, ciphertext], "an ML-KEM ciphertext")
+}
+
+// A fresh secret for the holder of the encapsulation key `publicKey`.
+pub fun encapsulate(publicKey: Bytes, algorithm: MlKem = MlKem.MlKem768): Result<Encapsulated, CryptoError> {
+    let out = call(ENCAPSULATE, algorithm.name, [publicKey], "an ML-KEM public key")?
+    let n = algorithm.ciphertextLength
+    return Ok(Encapsulated(out.take(n), out.drop(n)))
 }
 
 // Signature algorithms: the hash with the key's kind.

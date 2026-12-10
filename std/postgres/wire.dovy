@@ -179,6 +179,41 @@ internal fun cstr(out: ByteBuffer, text: String) {
 
 const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 
+// An IEEE 754 number from its bits: 64 with 11 bits of exponent, or 32
+// with 8 (the prelude has no bit casts).
+internal fun fromBits(bits: Int, size: Int): f64 {
+    let exponentBits = if size == 8 { 11 } else { 8 }
+    let fractionBits = if size == 8 { 52 } else { 23 }
+    let bias = if size == 8 { 1023 } else { 127 }
+    let negative = ((bits >> (exponentBits + fractionBits)) & 1) == 1
+    let exponent = (bits >> fractionBits) & ((1 << exponentBits) - 1)
+    let fraction = bits & ((1 << fractionBits) - 1)
+    var value = 0.0
+    if exponent == (1 << exponentBits) - 1 {
+        value = if fraction == 0 { 1.0 / 0.0 } else { 0.0 / 0.0 }
+    } else if exponent == 0 {
+        value = f64(fraction) * power(1 - bias - fractionBits)
+    } else {
+        value = (f64(fraction) * power(-fractionBits) + 1.0) * power(exponent - bias)
+    }
+    return if negative { -value } else { value }
+}
+
+// 2 to the power `e`, by squaring.
+fun power(e: Int): f64 {
+    var result = 1.0
+    var base = if e < 0 { 0.5 } else { 2.0 }
+    var n = if e < 0 { -e } else { e }
+    while n > 0 {
+        if n & 1 == 1 {
+            result = result * base
+        }
+        base = base * base
+        n = n >> 1
+    }
+    return result
+}
+
 internal fun base64(data: Bytes): String {
     var out = List<u8>()
     var i = 0

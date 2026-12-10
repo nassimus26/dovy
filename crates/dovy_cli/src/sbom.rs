@@ -545,7 +545,9 @@ pub fn embedded(unit: &Unit, program: &dovy_mir::Program, exe: &Path, opts: &Opt
 pub fn section_object(bill: &[u8], object: &Path) -> Result<std::path::PathBuf, String> {
     let triple = crate::targets::current();
     if crate::targets::cross() || triple.contains("windows") {
-        return Err(format!("[build] embed-sbom is not supported for {triple} yet; the bill beside the program lists the same"));
+        return Err(format!(
+            "[build] embed-sbom is not supported for {triple} yet; the bill beside the program lists the same"
+        ));
     }
     let data = object.with_extension("sbom.gz");
     let asm = object.with_extension("sbom.s");
@@ -579,8 +581,7 @@ pub fn read_embedded(bytes: &[u8]) -> Result<Option<String>, String> {
     use object::{Object, ObjectSection};
     use std::io::Read;
     let Ok(file) = object::File::parse(bytes) else { return Ok(None) };
-    let Some(section) =
-        file.sections().find(|s| matches!(s.name(), Ok(n) if n == SECTION_MACHO || n == SECTION_ELF))
+    let Some(section) = file.sections().find(|s| matches!(s.name(), Ok(n) if n == SECTION_MACHO || n == SECTION_ELF))
     else {
         return Ok(None);
     };

@@ -17,6 +17,11 @@ invalid: a key of 1 bytes for aes-256-gcm
 AeadKey(algorithm=Aes128Gcm)
 x25519: 32 true
 invalid: an X25519 public key
+p-256: 65 32 true
+invalid: a P-256 public key
+ml-kem-768: 1184 1088 32 true false
+ml-kem-1024: 1568 1568 32 true false
+invalid: an ML-KEM public key
 ed25519: true false false
 ecdsa: true false false
 rsa-pss: true false false

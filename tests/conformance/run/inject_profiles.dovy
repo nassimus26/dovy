@@ -107,6 +107,20 @@ class Flusher(connection: Connection) {
     }
 }
 
+// A cycle broken by `Lazy`: the parent needs its child, which reaches
+// back to the parent only when asked.
+@Component
+class Parent(child: Child) {
+    pub fun name(): String = "parent"
+
+    pub fun childsView(): String = child.look()
+}
+
+@Component
+class Child(parent: Lazy<Parent>) {
+    pub fun look(): String = "child sees ${parent.get().name()}"
+}
+
 class TestMailer() : Mailer {
     pub fun send(to: String): String = "test mail to $to"
 }
@@ -123,6 +137,7 @@ fun main(): Result<Unit> {
     print("wired, now closing twice")
     wired.close()
     wired.close()
+    print(wire<Parent>().childsView())
     let job = wire<Job>()?
     print(job.run())
     print(job.run())
