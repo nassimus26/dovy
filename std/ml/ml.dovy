@@ -551,6 +551,24 @@ pub class Batches(x: Tensor<f32>, y: Tensor<f32>, size: Int, shuffle: Bool = tru
         }
         return out
     }
+
+    // Runs `body` on each batch of the next epoch while a fiber gathers
+    // the following ones, up to `prefetch` ahead, so preparing data
+    // overlaps training. The batches and their order are those of
+    // `next()`.
+    pub fun each(prefetch: Int = 2, body: (Tensor<f32>, Tensor<f32>) -> Unit) {
+        let order = next()
+        let ready = Channel<(Tensor<f32>, Tensor<f32>)>(capacity = if prefetch < 1 { 1 } else { prefetch })
+        async {
+            for batch in order {
+                ready.send((batch.0.contiguous(), batch.1.contiguous()))
+            }
+            ready.close()
+        }
+        for (bx, by) in ready {
+            body(bx, by)
+        }
+    }
 }
 
 // --- Helpers ---

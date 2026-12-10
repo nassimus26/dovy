@@ -39,8 +39,8 @@ pub value Kind<T>(
     internal name: String,
     internal zero: T,
     internal one: T,
-    internal toFloat: (T) -> f64,
-    internal fromFloat: (f64) -> T,
+    internal toFloat: shared (T) -> f64,
+    internal fromFloat: shared (f64) -> T,
 )
 
 // The kind of `T`: `f32`, `f64` or `Int`.
