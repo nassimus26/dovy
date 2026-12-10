@@ -719,6 +719,15 @@ pub fun halve(x: f64): Result<f64> {
 }
 
 value Invalid(pub message: String) : Error
+
+@Export
+pub fun greet(name: String, greeting: String = "Hello", times: Int = 1, end: String? = "!"): String {
+    var s = ""
+    for i in 0..<times {
+        s = s + "$greeting, $name${end ?? ""} "
+    }
+    return s.trim()
+}
 "#,
     )
     .unwrap();
@@ -738,7 +747,8 @@ print(f.add(2, b=3))
 s = f.Span(1, 4)
 print(f.widen(s, 2), f.widen(s, 2) == f.Span(-1, 6), hash(s) == hash(f.Span(1, 4)))
 print(f.first([7, 8]), f.halve(3))
-for call in [lambda: f.halve(-1.0), lambda: f.add("x", 1), lambda: f.add(1), lambda: f.first([]), lambda: f.add(1, 2, 3)]:
+print(f.greet("Ada"), "|", f.greet("Ada", "Hi"), "|", f.greet("Ada", times=2), "|", f.greet(name="Bo", end=None), "|", f.greet("Cy", "Yo", 1, "?"))
+for call in [lambda: f.halve(-1.0), lambda: f.add("x", 1), lambda: f.add(1), lambda: f.first([]), lambda: f.add(1, 2, 3), lambda: f.greet()]:
     try:
         call()
     except Exception as e:
@@ -762,9 +772,9 @@ print(sorted(totals))
     assert!(run.status.success(), "{}", text(&run.stderr));
     assert_eq!(
         text(&run.stdout),
-        "['a', 'b', 'c']\n5\nSpan(start=-1, end=6) True True\n7 1.5\nRuntimeError negative\n\
+        "['a', 'b', 'c']\n5\nSpan(start=-1, end=6) True True\n7 1.5\nHello, Ada! | Hi, Ada! | Hello, Ada! Hello, Ada! | Hello, Bo | Yo, Cy?\nRuntimeError negative\n\
          TypeError add(): the argument `a` must be Int\nTypeError add() is missing the argument `b`\n\
-         RuntimeError index out of range\nTypeError add() takes 2 arguments (3 given)\nimmutable\n\
+         RuntimeError index out of range\nTypeError add() takes 2 arguments (3 given)\nTypeError greet() is missing the argument `name`\nimmutable\n\
          [4950, 5050, 5150, 5250]\n"
     );
 }
