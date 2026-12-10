@@ -6,14 +6,14 @@
 // `snapshot()` give a plain collection as it was at one instant, so they
 // never fail and never hold writers back.
 //
-// `ConcurrentMap`, `ConcurrentSet`, the copy-on-write types and the queues
-// keep their state behind atomic words (see `atomic.dovy`): readers take
-// no lock, and the queues none at all. The sorted collections, the deques
-// and the priority queue are still a `shared class` around the plain
-// collection of 28.3, holding the object's lock for a few steps; their
-// lock-free structures replace these bodies without changing the API.
+// `ConcurrentMap`, `ConcurrentSet`, the copy-on-write types, the queues,
+// the sorted collections (a skip list, `skiplist.dovy`) and the
+// work-stealing deque keep their state behind atomic words (see
+// `atomic.dovy`): readers take no lock, and most writers none either.
+// `ConcurrentDeque` is still a `shared class` around a `Deque`, holding the
+// object's lock for a few steps.
 
-import collections.{Deque, ListCursor, PersistentMap, SortedTree, SortedMap}
+import collections.{Deque, ListCursor, PersistentMap, SortedMap}
 
 // One of the 16 bins of a `ConcurrentMap`: a word refers to a persistent
 // map of the bin's entries. Readers load the word and read that map, with
@@ -467,7 +467,8 @@ pub shared class CopyOnWriteSet<T: Hash>() : Closeable {
 }
 
 // A sorted map for many fibers, ordered by the key type's `Ord`, with
-// the navigation of `SortedMap`.
+// the navigation of `SortedMap`: a lock-free skip list (`skiplist.dovy`),
+// so every operation is lock-free and reads write nothing.
 pub shared class ConcurrentSortedMap<K, V>() {
     // Built from a literal too (chapter 28.3): `let x: ConcurrentSortedMap<String, Int> = ["a": 1]`.
     pub static fun of(entries: List<(K, V)>): ConcurrentSortedMap<K, V> {
@@ -478,85 +479,95 @@ pub shared class ConcurrentSortedMap<K, V>() {
         return out
     }
 
-    var tree: SortedTree<K, V> = SortedTree()
+    let list: SkipList<K, V> = SkipList()
 
-    pub get count: Int = tree.count
+    pub get count: Int = list.count
 
-    pub get isEmpty: Bool = tree.isEmpty
+    pub get isEmpty: Bool = list.count == 0
 
-    pub fun get(key: K): V? = tree.get(natural(), key)
+    pub fun get(key: K): V? = list.get(natural(), key)
 
-    pub fun containsKey(key: K): Bool = tree.containsKey(natural(), key)
+    pub fun containsKey(key: K): Bool = list.get(natural(), key) != null
 
     pub fun set(key: K, value: V) {
-        tree.put(natural(), key, value)
+        _ = list.put(natural(), key, value, false)
     }
 
     // Puts `value` under `key` and returns the value it replaces, or null.
-    pub fun put(key: K, value: V): V? = tree.put(natural(), key, value)
+    pub fun put(key: K, value: V): V? = list.put(natural(), key, value, false)
 
     // Puts `value` only when `key` is absent; returns the value that was
     // there, or null when it put it.
-    pub fun putIfAbsent(key: K, value: V): V? {
-        let old = tree.get(natural(), key)
-        if old == null {
-            tree.put(natural(), key, value)
-        }
-        return old
-    }
+    pub fun putIfAbsent(key: K, value: V): V? = list.put(natural(), key, value, true)
 
-    // The value for `key`, made with `make` and stored when absent.
+    // The value for `key`, made with `make` and stored when absent; of two
+    // fibers making one at once, both get the value stored first.
     pub fun getOrPut(key: K, make: () -> V): V {
-        let found = tree.get(natural(), key)
+        let found = list.get(natural(), key)
         if found != null {
             return found
         }
         let value = make()
-        tree.put(natural(), key, value)
-        return value
+        return list.put(natural(), key, value, true) ?? value
     }
 
-    pub fun remove(key: K): V? = tree.remove(natural(), key)
+    pub fun remove(key: K): V? = list.remove(natural(), key)?.1
 
-    pub get first: (K, V)? = tree.first
+    pub get first: (K, V)? = list.first()
 
-    pub get last: (K, V)? = tree.last
+    pub get last: (K, V)? = list.last()
 
-    pub fun floor(key: K): (K, V)? = tree.floor(natural(), key)
+    pub fun floor(key: K): (K, V)? = list.floor(natural(), key, false)
 
-    pub fun ceiling(key: K): (K, V)? = tree.ceiling(natural(), key)
+    pub fun ceiling(key: K): (K, V)? = list.ceiling(natural(), key, false)
 
-    pub fun lower(key: K): (K, V)? = tree.lower(natural(), key)
+    pub fun lower(key: K): (K, V)? = list.floor(natural(), key, true)
 
-    pub fun higher(key: K): (K, V)? = tree.higher(natural(), key)
+    pub fun higher(key: K): (K, V)? = list.ceiling(natural(), key, true)
 
     // Removes the smallest entry and returns it, or null: of two fibers
     // polling, each gets a different entry.
-    pub fun pollFirst(): (K, V)? = tree.pollFirst(natural())
+    pub fun pollFirst(): (K, V)? = list.pollFirst(natural())
 
-    pub fun pollLast(): (K, V)? = tree.pollLast(natural())
+    pub fun pollLast(): (K, V)? = list.pollLast(natural())
 
     pub fun clear() {
-        tree = SortedTree()
+        while list.pollFirst(natural()) != null {}
     }
 
-    // The entries as a plain sorted map, at one instant.
-    pub fun snapshot(): SortedMap<K, V> = SortedMap(tree = tree)
+    // The entries as a plain sorted map; each entry present for the whole
+    // call is in it.
+    pub fun snapshot(): SortedMap<K, V> {
+        var out = SortedMap<K, V>()
+        for (k, v) in list.entries() {
+            out[k] = v
+        }
+        return out
+    }
 
     // The entries with keys from `start` up to, not including, `end`.
-    pub fun range(start: K, end: K): SortedMap<K, V> = SortedMap(tree = tree.range(natural(), start, end))
+    pub fun range(start: K, end: K): SortedMap<K, V> {
+        var out = SortedMap<K, V>()
+        for (k, v) in list.entries() {
+            if __compare(k, start) >= 0 and __compare(k, end) < 0 {
+                out[k] = v
+            }
+        }
+        return out
+    }
 
-    pub get entries: List<(K, V)> = tree.entries
+    pub get entries: List<(K, V)> = list.entries()
 
     // `for (k, v) in map` goes over a snapshot, in key order.
-    pub fun iterator(): ListCursor<(K, V)> = ListCursor(tree.entries, 0)
+    pub fun iterator(): ListCursor<(K, V)> = ListCursor(list.entries(), 0)
 
-    pub fun show(): String = tree.show()
+    pub fun show(): String = snapshot().show()
 
     fun natural(): (K, K) -> Int = { a, b -> __compare(a, b) }
 }
 
-// A sorted set for many fibers, ordered by the element type's `Ord`.
+// A sorted set for many fibers, ordered by the element type's `Ord`: the
+// skip list of `ConcurrentSortedMap` without values.
 pub shared class ConcurrentSortedSet<T>() {
     // Built from a literal too (chapter 28.3): `let x: ConcurrentSortedSet<Int> = [1, 2]`.
     pub static fun of(elements: List<T>): ConcurrentSortedSet<T> {
@@ -567,41 +578,40 @@ pub shared class ConcurrentSortedSet<T>() {
         return out
     }
 
-    var tree: SortedTree<T, Bool> = SortedTree()
+    let list: SkipList<T, Bool> = SkipList()
 
-    pub get count: Int = tree.count
+    pub get count: Int = list.count
 
-    pub get isEmpty: Bool = tree.isEmpty
+    pub get isEmpty: Bool = list.count == 0
 
-    pub fun contains(element: T): Bool = tree.containsKey(natural(), element)
+    pub fun contains(element: T): Bool = list.get(natural(), element) != null
 
     // Adds `element`; false when it was already there.
-    pub fun add(element: T): Bool = tree.put(natural(), element, true) == null
+    pub fun add(element: T): Bool = list.put(natural(), element, true, true) == null
 
-    pub fun remove(element: T): Bool = tree.remove(natural(), element) != null
+    pub fun remove(element: T): Bool = list.remove(natural(), element) != null
 
-    pub get first: T? = tree.firstKey
+    pub get first: T? = list.first()?.0
 
-    pub get last: T? = tree.lastKey
+    pub get last: T? = list.last()?.0
 
-    pub fun floor(x: T): T? = tree.floorKey(natural(), x)
+    pub fun floor(x: T): T? = list.floor(natural(), x, false)?.0
 
-    pub fun ceiling(x: T): T? = tree.ceilingKey(natural(), x)
+    pub fun ceiling(x: T): T? = list.ceiling(natural(), x, false)?.0
 
-    pub fun pollFirst(): T? = tree.pollFirst(natural())?.0
+    pub fun pollFirst(): T? = list.pollFirst(natural())?.0
 
-    pub fun pollLast(): T? = tree.pollLast(natural())?.0
+    pub fun pollLast(): T? = list.pollLast(natural())?.0
 
     pub fun clear() {
-        tree = SortedTree()
+        while list.pollFirst(natural()) != null {}
     }
 
-    // The elements in order, at one instant.
-    pub fun snapshot(): List<T> = tree.keys
+    pub fun snapshot(): List<T> = list.entries().map { it.0 }
 
-    pub fun iterator(): ListCursor<T> = ListCursor(tree.keys, 0)
+    pub fun iterator(): ListCursor<T> = ListCursor(snapshot(), 0)
 
-    pub fun show(): String = tree.keys.show()
+    pub fun show(): String = snapshot().show()
 
     fun natural(): (T, T) -> Int = { a, b -> __compare(a, b) }
 }
@@ -974,28 +984,151 @@ pub shared class ConcurrentDeque<T>() {
     pub fun show(): String = items.show()
 }
 
-// The deque of a work-stealing scheduler: its owner pushes and pops at
-// the bottom, last in first out, and other fibers steal from the top,
-// first in first out.
-pub shared class WorkStealingDeque<T>() {
-    var items: Deque<T> = Deque()
+// The ring of a `WorkStealingDeque`: a word per slot, each referring to
+// an element in a `Boxed`.
+internal shared class StealRing(size: Int) : Closeable {
+    internal let words: List<Int> = zeroWords(size)
 
-    pub get count: Int = items.count
+    pub fun close() {
+        let at = __address(words)
+        for i in 0..<words.count {
+            __wordRelease(__atomicSwap(at, i, 0))
+        }
+    }
+}
 
-    pub get isEmpty: Bool = items.isEmpty
+// The scheduler's kind of queue (Chase and Lev): the owning fiber pushes
+// and pops at the bottom, other fibers steal from the top. The owner's
+// push is wait-free (amortized, as the ring doubles when full) and its
+// pop takes one compare-and-swap only for the last element; a steal is
+// one compare-and-swap of the top. Thieves read the ring through a word,
+// so a ring the owner replaced stays alive while they read it.
+pub shared class WorkStealingDeque<T>() : Closeable {
+    // The top, the bottom and the ring.
+    let words: List<Int> = zeroWords(3)
+
+    init {
+        __atomicStore(__address(words), 2, __wordOf(StealRing(16)))
+    }
+
+    pub get count: Int {
+        let at = __address(words)
+        let top = __atomicLoad(at, 0)
+        let n = __atomicLoad(at, 1) - top
+        return if n < 0 { 0 } else { n }
+    }
+
+    pub get isEmpty: Bool = count == 0
 
     // The owner adds at the bottom.
     pub fun push(element: T) {
-        items.addLast(element)
+        let at = __address(words)
+        let bottom = __atomicLoad(at, 1)
+        let top = __atomicLoad(at, 0)
+        var ring = loadRef<StealRing>(words, 2)
+        var size = ring.words.count
+        if bottom - top >= size - 1 {
+            // Full: copy the live elements into a ring twice the size.
+            let bigger = StealRing(size * 2)
+            let from = __address(ring.words)
+            let to = __address(bigger.words)
+            for i in top..<bottom {
+                let w = __atomicLoad(from, i % size)
+                if w != 0 {
+                    __atomicStore(to, i % (size * 2), __wordOf(__wordRef<Boxed<T>>(w)))
+                }
+            }
+            _ = swapRef(words, 2, bigger)
+            ring = bigger
+            size = size * 2
+        }
+        let old = __atomicSwap(__address(ring.words), bottom % size, __wordOf(Boxed(element)))
+        __wordRetire(old)
+        __atomicStore(at, 1, bottom + 1)
     }
 
     // The owner takes from the bottom: the newest element.
-    pub fun pop(): T? = items.removeLast()
+    pub fun pop(): T? {
+        let at = __address(words)
+        let bottom = __atomicLoad(at, 1) - 1
+        __atomicStore(at, 1, bottom)
+        let top = __atomicLoad(at, 0)
+        if top > bottom {
+            __atomicStore(at, 1, top)
+            return null
+        }
+        let ring = loadRef<StealRing>(words, 2)
+        let slot = bottom % ring.words.count
+        if top == bottom {
+            // The last one: thieves may want it too.
+            let won = __atomicCas(at, 0, top, top + 1) == top
+            __atomicStore(at, 1, top + 1)
+            if not won {
+                return null
+            }
+        }
+        let w = __atomicSwap(__address(ring.words), slot, 0)
+        if w == 0 {
+            return null
+        }
+        let box = __wordRef<Boxed<T>>(w)
+        __wordRetire(w)
+        return box.value
+    }
 
     // Another fiber takes from the top: the oldest element.
-    pub fun steal(): T? = items.removeFirst()
+    pub fun steal(): T? {
+        let at = __address(words)
+        __epochEnter()
+        while true {
+            let top = __atomicLoad(at, 0)
+            let bottom = __atomicLoad(at, 1)
+            if top >= bottom {
+                __epochLeave()
+                return null
+            }
+            let ring = loadRef<StealRing>(words, 2)
+            let ra = __address(ring.words)
+            let slot = top % ring.words.count
+            let w = __atomicLoad(ra, slot)
+            if w == 0 {
+                continue
+            }
+            let box = __wordRef<Boxed<T>>(w)
+            if __atomicCas(at, 0, top, top + 1) == top {
+                // Ours: give up the ring's reference to it, unless the
+                // owner has already put another element in the slot.
+                if __atomicCas(ra, slot, w, 0) == w {
+                    __wordRetire(w)
+                }
+                __epochLeave()
+                return box.value
+            }
+        }
+    }
 
-    pub fun show(): String = items.show()
+    pub fun close() {
+        __wordRelease(__atomicSwap(__address(words), 2, 0))
+    }
+
+    pub fun show(): String {
+        var out: List<T> = []
+        let at = __address(words)
+        __epochEnter()
+        let ring = loadRef<StealRing>(words, 2)
+        let ra = __address(ring.words)
+        var i = __atomicLoad(at, 0)
+        let end = __atomicLoad(at, 1)
+        while i < end {
+            let w = __atomicLoad(ra, i % ring.words.count)
+            if w != 0 {
+                out.add(__wordRef<Boxed<T>>(w).value)
+            }
+            i += 1
+        }
+        __epochLeave()
+        return out.show()
+    }
 }
 
 // A priority queue for many fibers, smallest first by the element type's
@@ -1010,67 +1143,35 @@ pub shared class ConcurrentPriorityQueue<T>() {
         return out
     }
 
-    var heap: List<T> = []
+    // Keyed by the element and its arrival, so equal elements leave in
+    // the order they came; the arrivals are counted in `words`.
+    let list: SkipList<(T, Int), Bool> = SkipList()
+    let words: List<Int> = zeroWords(1)
 
-    pub get count: Int = heap.count
+    pub get count: Int = list.count
 
-    pub get isEmpty: Bool = heap.isEmpty
+    pub get isEmpty: Bool = list.count == 0
 
     // The first element, or null when empty.
-    pub fun peek(): T? = heap.first
+    pub fun peek(): T? = list.first()?.0?.0
 
     pub fun push(element: T) {
-        heap.add(element)
-        var i = heap.count - 1
-        while i > 0 {
-            let up = (i - 1) / 2
-            if __compare(heap[i], heap[up]) >= 0 {
-                break
-            }
-            let t = heap[i]
-            heap[i] = heap[up]
-            heap[up] = t
-            i = up
-        }
+        let arrival = __atomicAdd(__address(words), 0, 1)
+        _ = list.put(order(), (element, arrival), true, true)
     }
 
     // Removes the first element and returns it, or null when empty.
-    pub fun pop(): T? {
-        if heap.isEmpty {
-            return null
-        }
-        let first = heap[0]
-        let last = heap.removeLast() ?? return first
-        if heap.isEmpty {
-            return first
-        }
-        heap[0] = last
-        var i = 0
-        let n = heap.count
-        while true {
-            let l = 2 * i + 1
-            if l >= n {
-                break
-            }
-            var m = l
-            if l + 1 < n and __compare(heap[l + 1], heap[l]) < 0 {
-                m = l + 1
-            }
-            if __compare(heap[m], heap[i]) >= 0 {
-                break
-            }
-            let t = heap[i]
-            heap[i] = heap[m]
-            heap[m] = t
-            i = m
-        }
-        return first
-    }
+    pub fun pop(): T? = list.pollFirst(order())?.0?.0
 
     pub fun clear() {
-        heap = []
+        while list.pollFirst(order()) != null {}
     }
 
-    // The elements in no particular order.
-    pub fun snapshot(): List<T> = heap
+    // The elements, first to last.
+    pub fun snapshot(): List<T> = list.entries().map { it.0.0 }
+
+    fun order(): ((T, Int), (T, Int)) -> Int = { a, b ->
+        let c = __compare(a.0, b.0)
+        if c != 0 { c } else { __compare(a.1, b.1) }
+    }
 }
