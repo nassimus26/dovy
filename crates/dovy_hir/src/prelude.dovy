@@ -2690,13 +2690,151 @@ pub annotation Prefix(name: String) on Type
 // dependencies.
 //
 // With a `profile` (`"dev"`, `"!prod"`, `"dev, test"`) it exists only in
-// the profiles named, chosen at build time.
-pub annotation Component(scope: Scope = Scope.Shared, profile: String = "") on Type
+// the profiles named, chosen at build time. With `when`, a compile-time
+// condition (`Feature.enabled("search")`, `Target.os() == "linux"`, a
+// constant), it exists only where the condition holds.
+pub annotation Component(scope: Scope = Scope.Shared, profile: String = "", when: Bool = true) on Type
 
-// One instance for every `wire` (`Shared`), or one for each dependent.
+// What a build is for (chapters 12.7 and 13.4), known only at compile
+// time: in a `const`, an annotation's argument or a `comptime` block.
+pub value Feature() {
+    // Whether `[features]` and `--features` enable the feature `name`.
+    pub static fun enabled(name: String): Bool = intrinsic()
+}
+
+pub value Target() {
+    // `linux`, `macos`, `windows`, `wasi` or `web`.
+    pub static fun os(): String = intrinsic()
+
+    // `x64`, `arm64` or `wasm32`.
+    pub static fun arch(): String = intrinsic()
+}
+
+// One instance for every `wire` (`Shared`), one for each dependent
+// (`Each`), one for each request or message handled (`Request`), or one
+// for each fiber (`Fiber`).
 pub enum Scope {
     Shared
     Each
+    Request
+    Fiber
+}
+
+// The components of scope `Request` or `Fiber` built during one request,
+// message or fiber (chapter 24.4): they live as long as it does, and its
+// end closes them, in reverse order of creation.
+pub shared class ComponentScope() : Closeable {
+    let id: Int = __contextIds.next()
+    var closers: List<shared () -> Unit> = []
+
+    internal fun scopeId(): Int = id
+
+    internal fun onClose(closer: shared () -> Unit) {
+        closers.add(closer)
+    }
+
+    internal fun takeClosers(): List<shared () -> Unit> {
+        let out = closers
+        closers = []
+        return out
+    }
+
+    // Each closer runs once the scope has ended, so nothing else waits
+    // for this lock.
+    @ParksLocked
+    pub fun close() {
+        for c in takeClosers().reversed() {
+            c()
+        }
+    }
+}
+
+lazy let __requestScope: ContextKey<ComponentScope> = ContextKey<ComponentScope>()
+
+fun __fiberScopeGet(): ComponentScope? = intrinsic()
+
+fun __fiberScopeSwap(scope: ComponentScope?): ComponentScope? = intrinsic()
+
+// Runs `body` as one request or message (chapter 24.4): the components of
+// scope `Request` built inside it, in its fiber or in the tasks it starts,
+// are its own, and are closed when it ends. The HTTP server and event
+// handlers run each request and event this way.
+pub fun inRequest<R>(body: () -> R): R {
+    use scope = ComponentScope()
+    return __requestScope.with(scope, body)
+}
+
+// The instances of one component of scope `Request` or `Fiber` in one
+// wired graph (chapter 24.4), by the scope they belong to.
+pub shared class ScopedSlot<T>(name: String, scope: Scope, destroy: shared (T) -> Unit) {
+    var values: Map<Int, T> = [:]
+
+    internal fun what(): String = name
+
+    internal fun kind(): Scope = scope
+
+    internal fun find(id: Int): T? = values[id]
+
+    // Keeps `value` for the scope `id` unless another fiber of the same
+    // scope kept one first; the one kept.
+    internal fun keep(id: Int, value: T): T {
+        let found = values[id]
+        if found != null {
+            return found
+        }
+        values[id] = value
+        return value
+    }
+
+    internal fun forget(id: Int): T? = values.remove(id)
+
+    internal fun destroyer(): shared (T) -> Unit = destroy
+}
+
+// The current scope's instance of the component `slot` holds, made by
+// `make` at its first use in the scope (chapter 24.4).
+pub fun scoped<T>(slot: ScopedSlot<T>, make: () -> T): T {
+    let scope = __componentScope(slot)
+    let id = scope.scopeId()
+    let found = slot.find(id)
+    if found != null {
+        return found
+    }
+    let made = slot.keep(id, make())
+    // Kept, not run, by `onClose`: it runs when the scope closes.
+    let closer: shared () -> Unit = {
+        let gone = slot.forget(id)
+        if gone != null {
+            let d = slot.destroyer()
+            d(gone)
+        }
+    }
+    scope.onClose(closer)
+    return made
+}
+
+fun __componentScope<T>(slot: ScopedSlot<T>): ComponentScope {
+    if slot.kind() == Scope.Fiber {
+        let current = __fiberScopeGet()
+        if current != null {
+            return current
+        }
+        let made = ComponentScope()
+        let _ = __fiberScopeSwap(made)
+        return made
+    }
+    return __requestScope.get() ?? fail("`${slot.what()}` has scope `Request`, and no request is being handled here: run the code in `inRequest { ... }`, as the HTTP server and event handlers do")
+}
+
+// What a longer-lived component asks for to reach a shorter-lived one
+// (chapter 24.4): `get()` gives the current request's or fiber's instance,
+// a new one for scope `Each`, and the one instance for `Shared`. It is
+// safe to share between fibers, as the components holding it are.
+pub value Provider<T>(fetch: shared () -> T) {
+    pub fun get(): T {
+        let f = fetch
+        return f()
+    }
 }
 
 // The cell behind a `Lazy<T>` that breaks a cycle in a wired graph

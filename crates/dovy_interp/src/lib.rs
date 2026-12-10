@@ -130,6 +130,8 @@ fn run_main(m: &mut Machine<'_>, options: &Options<'_>) -> Result<(), Error> {
     // As the runtime's `dovy_rt_main`: the `lazy let` values, then the
     // cycles still alive, then the leak check.
     let finish = (|| -> Result<(), Raise> {
+        let scope = std::mem::take(&mut m.sched.fibers[m.sched.cur].scope);
+        m.release(scope)?;
         m.release_onces()?;
         m.collect()?;
         Ok(())
@@ -1428,6 +1430,16 @@ impl<'p> Machine<'p> {
                 let frame = arg(0)?;
                 self.retain(frame)?;
                 Some(std::mem::replace(&mut self.sched.fibers[self.sched.cur].context, frame))
+            }
+            R::FiberScopeGet => {
+                let s = self.sched.fibers[self.sched.cur].scope;
+                self.retain(s)?;
+                Some(s)
+            }
+            R::FiberScopeSwap => {
+                let s = arg(0)?;
+                self.retain(s)?;
+                Some(std::mem::replace(&mut self.sched.fibers[self.sched.cur].scope, s))
             }
             R::SetExitStatus => {
                 self.exit_status = arg(0)? as i64;

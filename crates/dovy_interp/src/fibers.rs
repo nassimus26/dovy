@@ -61,6 +61,8 @@ pub(crate) struct Fiber {
     thread: Option<std::thread::JoinHandle<()>>,
     /// Its context values (chapter 11.9): a counted frame, or 0.
     pub context: u64,
+    /// Its scope of `Fiber` components (chapter 24.4), or 0.
+    pub scope: u64,
 }
 
 #[derive(Default)]
@@ -621,7 +623,9 @@ fn fiber_main(m: &mut Machine<'static>, id: usize, entry: u64, arg: u64) {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             m.call_addr_c(entry, &[arg])?;
             let context = std::mem::take(&mut m.sched.fibers[id].context);
-            m.release(context)
+            m.release(context)?;
+            let scope = std::mem::take(&mut m.sched.fibers[id].scope);
+            m.release(scope)
         }))
         .unwrap_or_else(|_| Err(Raise::Error(Error::Fault("the interpreter panicked in a fiber".into()))))
     };

@@ -1,0 +1,8 @@
+request 1 ends
+audit first in request 1, same context 1 == 1, buffer 2
+request 3 ends
+audit second in request 3, same context 3 == 3, buffer 2
+hello, then echo
+200 request 1, again 1
+200 request 2, again 2
+buffer 2 closed

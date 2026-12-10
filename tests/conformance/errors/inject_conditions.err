@@ -1,0 +1,11 @@
+error: `threshold()` cannot be computed while wiring: a `when` condition is made of literals, constants, `Feature.enabled(name)`, `Target.os()`, `Target.arch()`, `not`, `and`, `or`, `==` and `!=`
+  --> inject_conditions.dovy:13:19
+   |
+13 | @Component(when = threshold() > 2)
+   |                   ^^^^^^^^^^^^^^^
+error: `wire<Page>()` cannot build it: `SearchIndex` exists only when `Feature.enabled("search")`, which is false in this build, needed by Page; take it as `SearchIndex?` to accept its absence
+  --> inject_conditions.dovy:23:13
+   |
+23 |     let _ = wire<Page>()
+   |             ^^^^^^^^^^^^
+error: could not compile `inject_conditions`: 2 errors

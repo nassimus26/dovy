@@ -87,6 +87,10 @@ pub struct Fiber {
     moving: *mut Worker,
     /// The worker it left for the dedicated thread, which it goes back to.
     home: *mut Worker,
+    /// Its scope of `Fiber` components (chapter 24.4): the prelude's
+    /// `ComponentScope`, a counted object, or null. A new fiber starts
+    /// without one, and the fiber's end releases it, which closes it.
+    scope: *mut u8,
 }
 
 /// Where a fiber is parked, as far as cancelling it is concerned.
@@ -179,6 +183,7 @@ const fn thread_fiber() -> Fiber {
         context: null_mut(),
         moving: null_mut(),
         home: null_mut(),
+        scope: null_mut(),
     }
 }
 
@@ -1131,6 +1136,8 @@ extern "C" fn fiber_main(f: *mut Fiber) -> ! {
         ((*f).entry)((*f).arg);
         let context = core::mem::replace(&mut (*f).context, null_mut());
         crate::dovy_rt_release(context);
+        let scope = core::mem::replace(&mut (*f).scope, null_mut());
+        crate::dovy_rt_release(scope);
         // Its candidates stay with it until the fiber that awaits it takes
         // them over, with its result (`adopt`).
         lock();
@@ -1252,6 +1259,39 @@ pub extern "C" fn dovy_rt_context_swap(frame: *mut u8) -> *mut u8 {
     unsafe { crate::dovy_rt_retain(frame) };
     // SAFETY: the running fiber; only it reads or writes its context.
     unsafe { core::mem::replace(&mut (*me).context, frame) }
+}
+
+/// The current fiber's scope of `Fiber` components (chapter 24.4),
+/// retained for the caller, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_fiber_scope_get() -> *mut u8 {
+    let me = current();
+    // SAFETY: the running fiber; only it reads or writes its scope.
+    let s = unsafe { (*me).scope };
+    // SAFETY: a counted object or null.
+    unsafe { crate::dovy_rt_retain(s) };
+    s
+}
+
+/// Make `scope` (borrowed, or null) the current fiber's scope of `Fiber`
+/// components; the one it had, which the caller now owns.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_fiber_scope_swap(scope: *mut u8) -> *mut u8 {
+    let me = current();
+    // SAFETY: a counted object or null.
+    unsafe { crate::dovy_rt_retain(scope) };
+    // SAFETY: the running fiber; only it reads or writes its scope.
+    unsafe { core::mem::replace(&mut (*me).scope, scope) }
+}
+
+/// At the end of the program: release the main fiber's scope of `Fiber`
+/// components, which closes them.
+pub fn release_main_scope() {
+    let me = current();
+    // SAFETY: the main fiber, running.
+    let s = unsafe { core::mem::replace(&mut (*me).scope, null_mut()) };
+    // SAFETY: a counted object or null.
+    unsafe { crate::dovy_rt_release(s) };
 }
 
 /// Let the other ready fibers of this worker run.

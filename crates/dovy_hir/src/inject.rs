@@ -57,12 +57,44 @@ fn in_profile(spec: &str, current: Option<&str>) -> bool {
     })
 }
 
+/// How long a component lives (chapter 24.4).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    /// One for the wired graph.
+    Shared,
+    /// One for every dependent, living as long as it does.
+    Each,
+    /// One for each request or message handled.
+    Request,
+    /// One for each fiber.
+    Fiber,
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Shared => "Shared",
+            Kind::Each => "Each",
+            Kind::Request => "Request",
+            Kind::Fiber => "Fiber",
+        }
+    }
+
+    /// Whether a component living as `self` may hold one of `held`
+    /// directly: only what lives at least as long.
+    fn may_hold(self, held: Kind) -> bool {
+        match held {
+            Kind::Shared | Kind::Each => true,
+            Kind::Request | Kind::Fiber => self == held,
+        }
+    }
+}
+
 /// A `@Component` type.
 #[derive(Clone, Copy)]
 struct Comp {
     adt: AdtId,
-    /// Made for every dependent (`scope = Each`).
-    each: bool,
+    scope: Kind,
     primary: bool,
     /// Its place in a `List<any T>` (`@Order`), then declaration order.
     order: i64,
@@ -74,6 +106,9 @@ struct Graph {
     /// `@Provides` functions: each with the type it provides and whether
     /// it returns a `Result`.
     providers: Vec<(FuncId, Ty, bool)>,
+    /// Components left out by a `when` condition that is false, with the
+    /// condition as written.
+    excluded: Vec<(AdtId, String)>,
 }
 
 /// The text of a string argument of an annotation, as written.
@@ -182,18 +217,7 @@ pub(crate) fn wire(cx: &mut Cx, files: &[Parse]) {
         }
         for (name, g) in &others {
             let shown = cx.hir.show(ty);
-            let mut plan = Plan {
-                cx,
-                graph: g,
-                file,
-                lines: Vec::new(),
-                made: HashMap::new(),
-                making: Vec::new(),
-                fallible: false,
-                named: 0,
-                closers: Vec::new(),
-                pending: Vec::new(),
-            };
+            let mut plan = Plan::new(cx, g, file, HashMap::new());
             if let Err(message) = plan.resolve(ty) {
                 cx.error(
                     file,
@@ -269,22 +293,161 @@ fn profiles_named(cx: &Cx) -> Vec<String> {
     out
 }
 
-fn bindings(cx: &Cx, current: Option<&str>) -> Graph {
+/// A value of a `when` condition.
+#[derive(PartialEq)]
+enum Cond {
+    Bool(bool),
+    Str(String),
+}
+
+/// Compute a `when = ...` condition (chapter 24.4) while wiring, which
+/// happens before bodies are checked: literals, `not`, `and`, `or`, `==`
+/// and `!=`, `Feature.enabled("name")`, `Target.os()`, `Target.arch()`,
+/// and the program's constants made of these.
+fn condition(cx: &mut Cx, file: usize, e: &SyntaxNode, depth: usize) -> Result<Cond, String> {
+    let unsupported = || {
+        format!(
+            "`{}` cannot be computed while wiring: a `when` condition is made of literals, constants, `Feature.enabled(name)`, `Target.os()`, `Target.arch()`, `not`, `and`, `or`, `==` and `!=`",
+            e.text()
+        )
+    };
+    if depth > 32 {
+        return Err("the condition's constants refer to each other too deeply".into());
+    }
+    let kids: Vec<SyntaxNode> = e.children().collect();
+    let op = e
+        .children_with_tokens()
+        .filter_map(|t| t.into_token())
+        .find(|t| !t.kind().is_trivia())
+        .map(|t| t.text().to_string());
+    match e.kind() {
+        STRING_LIT | LITERAL => {
+            let t = e.text().to_string();
+            let t = t.trim();
+            match t {
+                "true" => Ok(Cond::Bool(true)),
+                "false" => Ok(Cond::Bool(false)),
+                _ if t.starts_with('"') && t.ends_with('"') && t.len() >= 2 && !t.contains('$') => {
+                    Ok(Cond::Str(t[1..t.len() - 1].to_string()))
+                }
+                _ => Err(unsupported()),
+            }
+        }
+        PAREN_EXPR if kids.len() == 1 => condition(cx, file, &kids[0], depth),
+        PREFIX_EXPR if kids.len() == 1 && matches!(op.as_deref(), Some("not") | Some("!")) => {
+            match condition(cx, file, &kids[0], depth)? {
+                Cond::Bool(b) => Ok(Cond::Bool(!b)),
+                Cond::Str(_) => Err(format!("`not` needs a `Bool`, and `{}` is a `String`", kids[0].text())),
+            }
+        }
+        BIN_EXPR if kids.len() == 2 => {
+            let a = condition(cx, file, &kids[0], depth)?;
+            let b = condition(cx, file, &kids[1], depth)?;
+            match (op.as_deref(), a, b) {
+                (Some("and"), Cond::Bool(x), Cond::Bool(y)) => Ok(Cond::Bool(x && y)),
+                (Some("or"), Cond::Bool(x), Cond::Bool(y)) => Ok(Cond::Bool(x || y)),
+                (Some("=="), x, y) => Ok(Cond::Bool(x == y)),
+                (Some("!="), x, y) => Ok(Cond::Bool(x != y)),
+                _ => Err(unsupported()),
+            }
+        }
+        CALL_EXPR => {
+            let callee: String = kids.first().map(|c| c.text().to_string()).unwrap_or_default();
+            let callee: String = callee.chars().filter(|c| !c.is_whitespace()).collect();
+            let args: Vec<SyntaxNode> = e
+                .children()
+                .find(|n| n.kind() == ARG_LIST)
+                .map(|l| l.children().filter(|n| n.kind() == ARG).filter_map(|a| a.children().last()).collect())
+                .unwrap_or_default();
+            match (callee.as_str(), args.as_slice()) {
+                ("Feature.enabled", [name]) => match condition(cx, file, name, depth)? {
+                    Cond::Str(n) => Ok(Cond::Bool(crate::facts::feature(&n))),
+                    Cond::Bool(_) => Err("`Feature.enabled` takes the feature's name".into()),
+                },
+                ("Target.os", []) => Ok(Cond::Str(crate::facts::os())),
+                ("Target.arch", []) => Ok(Cond::Str(crate::facts::arch())),
+                _ => Err(unsupported()),
+            }
+        }
+        PATH_EXPR => {
+            let name = e.text().to_string();
+            let name = name.trim();
+            let found = cx.item(file, name, e.text_range());
+            let Some(crate::collect::Item::Const(f)) = found else { return Err(unsupported()) };
+            let Source::Const { file: cfile, node } = cx.sources[f.0 as usize].clone() else {
+                return Err(unsupported());
+            };
+            let Some(init) =
+                node.children().filter(|n| !crate::collect::is_type_node(n.kind()) && n.kind() != NAME).last()
+            else {
+                return Err(unsupported());
+            };
+            condition(cx, cfile, &init, depth + 1)
+                .map_err(|m| format!("the constant `{name}` cannot be computed while wiring: {m}"))
+        }
+        _ => Err(unsupported()),
+    }
+}
+
+/// Whether the `when` of a `@Component` holds; an error is reported once,
+/// and the component left out.
+fn holds(cx: &mut Cx, u: &crate::AnnotationUse, excluded: &mut Vec<(AdtId, String)>, adt: AdtId) -> bool {
+    let Some(f) = u.args.get(2) else { return true };
+    let Source::Default { file, expr } = cx.sources[f.0 as usize].clone() else { return true };
+    match condition(cx, file, &expr, 0) {
+        Ok(Cond::Bool(true)) => true,
+        Ok(Cond::Bool(false)) => {
+            excluded.push((adt, expr.text().to_string().trim().to_string()));
+            false
+        }
+        Ok(Cond::Str(_)) => {
+            cx.error(file, expr.text_range(), "a `when` condition is a `Bool`".to_string(), None);
+            false
+        }
+        Err(message) => {
+            if !cx.diags.iter().any(|d| d.file == file && d.range == expr.text_range()) {
+                cx.error(file, expr.text_range(), message, None);
+            }
+            false
+        }
+    }
+}
+
+fn bindings(cx: &mut Cx, current: Option<&str>) -> Graph {
     let mut components = Vec::new();
+    let mut excluded = Vec::new();
     for a in 0..cx.hir.adts.len() {
         let id = AdtId(a as u32);
         let primary = cx.hir.has_builtin(Annotated::Adt(id), "Primary");
         let order = cx.hir.builtin_on(Annotated::Adt(id), "Order").and_then(|u| arg_int(cx, u, 0)).unwrap_or(0);
         if let Some(u) = cx.hir.builtin_on(Annotated::Adt(id), "Component") {
-            let each = u.args.first().is_some_and(|f| matches!(&cx.sources[f.0 as usize], Source::Default { expr, .. } if expr.text().to_string().ends_with("Each")));
+            let scope = match u.args.first().map(|f| &cx.sources[f.0 as usize]) {
+                Some(Source::Default { expr, .. }) => {
+                    let t = expr.text().to_string();
+                    if t.ends_with("Each") {
+                        Kind::Each
+                    } else if t.ends_with("Request") {
+                        Kind::Request
+                    } else if t.ends_with("Fiber") {
+                        Kind::Fiber
+                    } else {
+                        Kind::Shared
+                    }
+                }
+                _ => Kind::Shared,
+            };
             if !in_profile(&arg_str(cx, u, 1).unwrap_or_default(), current) {
                 continue;
             }
-            components.push(Comp { adt: id, each, primary, order });
+            let u = u.clone();
+            if !holds(cx, &u, &mut excluded, id) {
+                continue;
+            }
+            components.push(Comp { adt: id, scope, primary, order });
         } else if cx.hir.has_builtin(Annotated::Adt(id), "Controller") {
             // A controller is a shared component (24.5), so `wire` builds
             // it with what it needs, ready for `Server.serve`.
-            components.push(Comp { adt: id, each: false, primary, order });
+            components.push(Comp { adt: id, scope: Kind::Shared, primary, order });
         }
     }
     components.sort_by_key(|c| c.order);
@@ -302,7 +465,7 @@ fn bindings(cx: &Cx, current: Option<&str>) -> Graph {
             }
         }
     }
-    Graph { components, providers }
+    Graph { components, providers, excluded }
 }
 
 struct Plan<'a> {
@@ -317,12 +480,161 @@ struct Plan<'a> {
     named: usize,
     /// What closes each value built, as lambdas, in creation order.
     closers: Vec<String>,
-    /// Cells of `Lazy<T>` parameters that break a cycle, each set once its
-    /// component is built.
-    pending: Vec<(Ty, String)>,
+    /// How long the component being built lives, innermost last: what it
+    /// may hold directly.
+    scopes: Vec<Kind>,
+    /// The lines of the code around the lambda being written, outermost
+    /// first: the wiring function's own lines are `outer[0]`.
+    outer: Vec<Vec<String>>,
+    /// For each component of scope `Request` or `Fiber`, the value giving
+    /// the current scope's instance.
+    getters: HashMap<AdtId, String>,
+    /// Components a `Lazy<T>` reaches back to while they are built, with
+    /// the variable that holds each once built.
+    forward: HashMap<String, String>,
+    /// How many components were being built when each `Lazy<T>` being
+    /// written started, innermost last.
+    lazy_marks: Vec<usize>,
+    /// Variables declared before everything else.
+    decls: Vec<String>,
 }
 
 impl Plan<'_> {
+    fn new<'a>(cx: &'a mut Cx, graph: &'a Graph, file: usize, made: HashMap<Ty, String>) -> Plan<'a> {
+        Plan {
+            cx,
+            graph,
+            file,
+            lines: Vec::new(),
+            made,
+            making: Vec::new(),
+            fallible: false,
+            named: 0,
+            closers: Vec::new(),
+            scopes: vec![Kind::Shared],
+            outer: Vec::new(),
+            getters: HashMap::new(),
+            forward: HashMap::new(),
+            lazy_marks: Vec::new(),
+            decls: Vec::new(),
+        }
+    }
+
+    /// Run `f` with the wiring function's own lines, as for a component
+    /// built once for the graph, from inside a lambda.
+    fn at_top<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        if self.outer.is_empty() {
+            return f(self);
+        }
+        let mut outer = std::mem::take(&mut self.outer);
+        let here = std::mem::replace(&mut self.lines, std::mem::take(&mut outer[0]));
+        let scopes = std::mem::replace(&mut self.scopes, vec![Kind::Shared]);
+        let r = f(self);
+        outer[0] = std::mem::replace(&mut self.lines, here);
+        self.outer = outer;
+        self.scopes = scopes;
+        r
+    }
+
+    /// A lambda whose body `f` writes, for a component living as `scope`.
+    fn lambda(&mut self, scope: Kind, f: impl FnOnce(&mut Self) -> Result<String, String>) -> Result<String, String> {
+        self.outer.push(std::mem::take(&mut self.lines));
+        self.scopes.push(scope);
+        let r = f(self);
+        self.scopes.pop();
+        let body = std::mem::replace(&mut self.lines, self.outer.pop().unwrap_or_default());
+        let v = r?;
+        let body: Vec<String> = body.iter().map(|l| format!("    {l}")).collect();
+        Ok(if body.is_empty() { format!("{{ {v} }}") } else { format!("{{\n{}\n        {v}\n    }}", body.join("\n")) })
+    }
+
+    /// The lambda that closes an instance of `adt` when its scope ends:
+    /// its `@Destroy` methods, then `close()` when it is `Closeable`.
+    fn destroyer(&self, adt: AdtId) -> String {
+        let mut steps = Vec::new();
+        for f in 0..self.cx.hir.funcs.len() {
+            if matches!(self.cx.hir.funcs[f].kind, FuncKind::Method { adt: a, .. } if a == adt)
+                && self.cx.hir.has_builtin(Annotated::Func(FuncId(f as u32)), "Destroy")
+            {
+                let name = &self.cx.hir.funcs[f].name;
+                steps.push(format!("x.{}()", name.rsplit('.').next().unwrap_or(name)));
+            }
+        }
+        let closeable = self.cx.hir.adts[adt.0 as usize]
+            .impls
+            .iter()
+            .any(|i| self.cx.hir.traits[i.trait_ref.trait_.0 as usize].name == "Closeable");
+        if closeable {
+            steps.push("(x as any Closeable).close()".into());
+        }
+        if steps.is_empty() {
+            "{ x -> }".into()
+        } else {
+            format!("{{ x ->\n        {}\n    }}", steps.join("\n        "))
+        }
+    }
+
+    /// The value giving the current request's or fiber's instance of the
+    /// component `adt` of scope `scope`, made once per graph.
+    fn getter(&mut self, adt: AdtId, scope: Kind) -> Result<String, String> {
+        if let Some(g) = self.getters.get(&adt) {
+            return Ok(g.clone());
+        }
+        self.at_top(|p| {
+            let def_name = p.cx.hir.adts[adt.0 as usize].name.clone();
+            let pkg = p.cx.pkgs.pkg_of(p.cx.hir.funcs[p.cx.hir.adts[adt.0 as usize].ctor.0 as usize].span.file);
+            let name = p.qualify(pkg, &def_name)?;
+            let body = p.lambda(scope, |p| p.construct(adt, true))?;
+            let destroy = p.destroyer(adt);
+            let slot = p.fresh();
+            p.lines
+                .push(format!("    let {slot} = ScopedSlot<{name}>({def_name:?}, Scope.{}, {destroy})", scope.name()));
+            let g = p.fresh();
+            p.lines.push(format!("    let {g}: shared () -> {name} = {{ scoped({slot}, {body}) }}"));
+            p.getters.insert(adt, g.clone());
+            Ok(g)
+        })
+    }
+
+    /// The scope of the components that provide `want`, when one does.
+    fn kind_of(&self, want: Ty) -> Option<(AdtId, Kind)> {
+        let (comps, provs) = self.candidates(want);
+        if !provs.is_empty() {
+            return None;
+        }
+        let primary: Vec<_> = comps.iter().filter(|c| c.primary).collect();
+        let c = if comps.len() == 1 {
+            comps.first()
+        } else if primary.len() == 1 {
+            Some(primary[0])
+        } else {
+            None
+        };
+        c.map(|c| (c.adt, c.scope))
+    }
+
+    /// `Provider<T>`: a value whose `get()` gives the current `T`.
+    fn resolve_provider(&mut self, want: Ty, inner: Ty) -> Result<String, String> {
+        let shown = self.show(inner);
+        match self.kind_of(inner) {
+            Some((adt, scope @ (Kind::Request | Kind::Fiber))) => {
+                let g = self.getter(adt, scope)?;
+                Ok(format!("Provider<{shown}>({g})"))
+            }
+            Some((adt, Kind::Each)) => {
+                let own = self.cx.hir.app(adt, vec![]);
+                let ctx = *self.scopes.last().unwrap_or(&Kind::Shared);
+                let body = self.lambda(ctx, |p| if own == inner { p.construct(adt, true) } else { p.resolve(own) })?;
+                Ok(format!("Provider<{shown}>({body})"))
+            }
+            _ => {
+                let v = self.at_top(|p| p.resolve(inner))?;
+                let _ = want;
+                Ok(format!("Provider<{shown}> {{ {v} }}"))
+            }
+        }
+    }
+
     fn show(&self, ty: Ty) -> String {
         self.cx.hir.show(ty)
     }
@@ -357,23 +669,11 @@ impl Plan<'_> {
         if let Some(v) = self.made.get(&inner) {
             return Ok(format!("Lazy {{ {v} }}"));
         }
-        // A cycle: the component is being built, so the `Lazy` reads a cell
-        // set once it is.
-        let (comps, _) = self.candidates(inner);
-        if let [c] = comps.as_slice() {
-            let name = self.cx.hir.adts[c.adt.0 as usize].name.clone();
-            if self.making.contains(&name) {
-                let own = self.cx.hir.app(c.adt, vec![]);
-                let cell = self.fresh();
-                let shown = self.show(inner);
-                self.lines.push(format!("    let {cell} = LazyCell<{shown}>()"));
-                self.pending.push((own, cell.clone()));
-                return Ok(format!("Lazy {{ {cell}.get() }}"));
-            }
-        }
         let (outer_lines, outer_made, outer_fallible) =
             (std::mem::take(&mut self.lines), self.made.clone(), std::mem::replace(&mut self.fallible, false));
+        self.lazy_marks.push(self.making.len());
         let built = self.resolve(inner);
+        self.lazy_marks.pop();
         let (lines, fallible) = (std::mem::replace(&mut self.lines, outer_lines), self.fallible);
         self.made = outer_made;
         self.fallible = outer_fallible;
@@ -450,6 +750,17 @@ impl Plan<'_> {
             let inner = *inner;
             return self.resolve_lazy(inner);
         }
+        if let Some((provider, [inner])) = self.cx.hir.adt_of(want)
+            && Some(provider) == self.cx.hir.provider
+        {
+            let inner = *inner;
+            return self.resolve_provider(want, inner);
+        }
+        // Inside a lambda building a request's or fiber's instance, what
+        // is built once for the graph is built with the graph.
+        if !self.outer.is_empty() && self.kind_of(want).is_none_or(|(_, k)| k == Kind::Shared) {
+            return self.at_top(|p| p.resolve(want));
+        }
         // `List<any T>`: every component implementing `T`, by `@Order`.
         if let Some((list, args)) = self.cx.hir.adt_of(want)
             && Some(list) == self.cx.hir.list
@@ -517,7 +828,19 @@ impl Plan<'_> {
             let call = format!("{name}({args}){}", if fallible { "?" } else { "" });
             return Ok(self.bind(want, call, false));
         }
-        let Some(&Comp { adt, each, .. }) = comps.first() else {
+        let Some(&Comp { adt, scope, .. }) = comps.first() else {
+            let trait_ = self.cx.hir.dyn_of(want).map(|t| t.trait_);
+            let left_out = self.graph.excluded.iter().find(|(a, _)| match trait_ {
+                Some(t) => self.cx.hir.adts[a.0 as usize].impls.iter().any(|i| i.trait_ref.trait_ == t),
+                None => self.cx.hir.adt_of(want).is_some_and(|(b, _)| b == *a),
+            });
+            if let Some((a, cond)) = left_out {
+                return Err(format!(
+                    "`{}` exists only when `{cond}`, which is false in this build{}; take it as `{shown}?` to accept its absence",
+                    self.cx.hir.adts[a.0 as usize].name,
+                    self.chain()
+                ));
+            }
             return Err(format!(
                 "nothing provides `{shown}`{}; mark a type `@Component` or a function `@Provides`",
                 self.chain()
@@ -530,7 +853,35 @@ impl Plan<'_> {
                 def.name
             ));
         }
-        if self.making.contains(&def.name) {
+        // What lives shorter is reached through `Provider<T>`.
+        let ctx = *self.scopes.last().unwrap_or(&Kind::Shared);
+        if !ctx.may_hold(scope) {
+            let holder = self.making.last().cloned().unwrap_or_else(|| format!("wire<{shown}>()"));
+            return Err(format!(
+                "`{}` has scope `{}`, so `{holder}`, of scope `{}`, cannot hold it, since the instance would outlive its request or fiber; ask for `Provider<{shown}>`, whose `get()` gives the current one{}",
+                def.name,
+                scope.name(),
+                ctx.name(),
+                self.chain()
+            ));
+        }
+        if let Some(i) = self.making.iter().position(|m| *m == def.name) {
+            // A `Lazy<T>` reaching back to a component being built gets it
+            // once it is built: the lazy value is read after wiring.
+            if self.lazy_marks.last().is_some_and(|&mark| i < mark) && scope == Kind::Shared {
+                let fwd = match self.forward.get(&def.name) {
+                    Some(f) => f.clone(),
+                    None => {
+                        let f = format!("late{}", self.forward.len() + 1);
+                        let pkg = self.cx.pkgs.pkg_of(self.cx.hir.funcs[def.ctor.0 as usize].span.file);
+                        let name = self.qualify(pkg, &def.name)?;
+                        self.decls.push(format!("    var {f}: {name}? = null"));
+                        self.forward.insert(def.name.clone(), f.clone());
+                        f
+                    }
+                };
+                return Ok(format!("({fwd} ?? fail(\"`{}` is used before it is wired\"))", def.name));
+            }
             return Err(format!(
                 "`{}` needs itself: {} → {}; take one side as `Lazy<T>` to break the cycle",
                 def.name,
@@ -538,21 +889,43 @@ impl Plan<'_> {
                 def.name
             ));
         }
+        if matches!(scope, Kind::Request | Kind::Fiber) {
+            let g = self.getter(adt, scope)?;
+            return Ok(format!("{g}()"));
+        }
         let own = self.cx.hir.app(adt, vec![]);
         // A trait is given the component of its own type, shared.
         if own != want {
             let v = self.resolve(own)?;
-            return Ok(if each { v } else { self.bind(want, v, true) });
+            return Ok(if scope == Kind::Each { v } else { self.bind(want, v, true) });
         }
+        if scope == Kind::Shared && !self.outer.is_empty() {
+            return self.at_top(|p| p.resolve(want));
+        }
+        let v = self.construct(adt, scope == Kind::Each)?;
+        if scope == Kind::Each || self.made.contains_key(&want) {
+            return Ok(v);
+        }
+        Ok(self.bind(want, v, false))
+    }
+
+    /// Build the component `adt`: its constructor called with what it
+    /// needs, then its `@Init` methods. Gives an expression, or the
+    /// variable holding it once its `@Init` methods ran. Unless `fresh`,
+    /// the instance is the graph's one of its type.
+    fn construct(&mut self, adt: AdtId, fresh: bool) -> Result<String, String> {
+        let def = self.cx.hir.adts[adt.0 as usize].clone();
         self.making.push(def.name.clone());
         let ctor = self.cx.hir.funcs[def.ctor.0 as usize].clone();
-        let args = self.args(def.ctor)?;
+        let args = self.args(def.ctor);
         self.making.pop();
+        let args = args?;
         let pkg = self.cx.pkgs.pkg_of(ctor.span.file);
         let name = self.qualify(pkg, &def.name)?;
         let call = format!("{name}({args})");
         // `@Init` methods run once it is built, in dependency order; one
-        // returning a `Result` makes the wiring fallible.
+        // returning a `Result` makes the wiring fallible, or, inside the
+        // lambda building a request's or fiber's instance, fails there.
         let inits: Vec<(String, bool)> = (0..self.cx.hir.funcs.len())
             .filter(|&f| {
                 matches!(self.cx.hir.funcs[f].kind, FuncKind::Method { adt: a, .. } if a == adt)
@@ -564,20 +937,29 @@ impl Plan<'_> {
                 (method, self.cx.hir.result_of(self.cx.hir.funcs[f].ret).is_some())
             })
             .collect();
-        if inits.is_empty() {
-            return Ok(if each { call } else { self.bind(want, call, false) });
+        let late = self.forward.get(&def.name).cloned();
+        if inits.is_empty() && late.is_none() {
+            return Ok(call);
         }
         let v = self.fresh();
         self.lines.push(format!("    let {v} = {call}"));
         let own = self.cx.hir.app(adt, vec![]);
-        self.closable(own, &v);
-        self.fill(own, &v);
-        for (method, fallible) in inits {
-            self.fallible |= fallible;
-            self.lines.push(format!("    {v}.{method}(){}", if fallible { "?" } else { "" }));
+        if self.outer.is_empty() {
+            self.closable(own, &v);
         }
-        if !each {
-            self.made.insert(want, v.clone());
+        if let Some(f) = late {
+            self.lines.push(format!("    {f} = {v}"));
+        }
+        for (method, fallible) in inits {
+            if fallible && !self.outer.is_empty() {
+                self.lines.push(format!("    {v}.{method}().orFail(\"`{}.{method}` failed\")", def.name));
+            } else {
+                self.fallible |= fallible;
+                self.lines.push(format!("    {v}.{method}(){}", if fallible { "?" } else { "" }));
+            }
+        }
+        if !fresh && self.outer.is_empty() {
+            self.made.insert(own, v.clone());
         }
         Ok(v)
     }
@@ -646,17 +1028,7 @@ impl Plan<'_> {
         }
         self.made.insert(ty, v.clone());
         self.closable(ty, &v);
-        self.fill(ty, &v);
         v
-    }
-
-    /// Set the cells waiting for `ty`.
-    fn fill(&mut self, ty: Ty, v: &str) {
-        let waiting: Vec<String> = self.pending.iter().filter(|(t, _)| *t == ty).map(|(_, c)| c.clone()).collect();
-        for cell in waiting {
-            self.lines.push(format!("    {cell}.set({v})"));
-        }
-        self.pending.retain(|(t, _)| *t != ty);
     }
 
     /// Record how `v`, of type `ty`, is closed: its `@Destroy` methods,
@@ -711,18 +1083,7 @@ fn generate_with(
             }
         }
     }
-    let mut plan = Plan {
-        cx,
-        graph,
-        file,
-        lines: Vec::new(),
-        made,
-        making: Vec::new(),
-        fallible: false,
-        named: 0,
-        closers: Vec::new(),
-        pending: Vec::new(),
-    };
+    let mut plan = Plan::new(cx, graph, file, made);
     let root = match plan.resolve(ty) {
         Ok(v) => v,
         Err(message) => {
@@ -730,7 +1091,9 @@ fn generate_with(
             return None;
         }
     };
-    let (lines, fallible) = (plan.lines.join("\n"), plan.fallible);
+    let mut all = std::mem::take(&mut plan.decls);
+    all.append(&mut plan.lines);
+    let (lines, fallible) = (all.join("\n"), plan.fallible);
     // `wireClosing`: the value with what closes the graph, in creation
     // order; `Wired.close` runs them backwards.
     let (shown_ret, root) = if closing {

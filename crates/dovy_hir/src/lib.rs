@@ -22,6 +22,7 @@ mod derive;
 mod docrepo;
 mod effects;
 mod exhaust;
+pub mod facts;
 pub mod foreign;
 pub mod half;
 pub mod incremental;
@@ -260,6 +261,9 @@ pub struct Hir {
     pub lazy_lets: std::collections::HashMap<FuncId, FuncId>,
     /// The prelude's `Lazy<T>`, the type of a `lazy` parameter.
     pub lazy: Option<AdtId>,
+    /// The prelude's `Provider<T>` (chapter 24.4): it holds only a shared
+    /// function, so it is safe to share whatever `T` is.
+    pub provider: Option<AdtId>,
     /// The prelude's `Dynamic`, the class behind `dyn` (chapter 2.15), and
     /// the trait `Anything`, which every type implements, for the value
     /// it holds.
@@ -634,6 +638,9 @@ impl Hir {
                 let def = self.adt(id);
                 if Some(id) == self.task {
                     return false;
+                }
+                if Some(id) == self.provider {
+                    return true;
                 }
                 match def.kind {
                     AdtKind::Class => def.shared,
@@ -1599,6 +1606,45 @@ pub(crate) struct Layout<'a> {
     pub library: bool,
 }
 
+/// `Feature.enabled`, `Target.os()` and `Target.arch()` describe the build
+/// and exist only at compile time (chapter 13.4): in a constant, an
+/// annotation's argument or a `comptime` block.
+fn build_facts_at_compile_time(cx: &collect::Cx, diags: &mut Vec<Diagnostic>) {
+    let facts: Vec<FuncId> = (0..cx.hir.funcs.len())
+        .map(|i| FuncId(i as u32))
+        .filter(|f| {
+            let def = &cx.hir.funcs[f.0 as usize];
+            def.span.file == cx.hir.prelude_file
+                && matches!(def.kind, FuncKind::Static { adt } if matches!(cx.hir.adts[adt.0 as usize].name.as_str(), "Feature" | "Target"))
+        })
+        .collect();
+    if facts.is_empty() {
+        return;
+    }
+    for (i, def) in cx.hir.funcs.iter().enumerate() {
+        if matches!(cx.sources[i], collect::Source::Const { .. } | collect::Source::Default { .. }) {
+            continue;
+        }
+        let Some(body) = &def.body else { continue };
+        let blocks: Vec<TextRange> = body.comptime.iter().map(|e| body.expr(*e).span.range).collect();
+        for e in &body.exprs {
+            if let ExprKind::Call { func, .. } = e.kind
+                && facts.contains(&func)
+                && e.span.file != cx.hir.prelude_file
+                && !blocks.iter().any(|b| b.contains_range(e.span.range))
+            {
+                let name = &cx.hir.funcs[func.0 as usize].name;
+                diags.push(Diagnostic {
+                    file: e.span.file,
+                    range: e.span.range,
+                    message: format!("`{name}` describes the build, so it is known only at compile time"),
+                    help: Some("use it in a `const`, an annotation's argument such as `@Component(when = ...)`, or a `comptime` block".into()),
+                });
+            }
+        }
+    }
+}
+
 /// Check the package's files followed by the prelude, interning types in
 /// `tys`, with `incr` saying which bodies may be reused.
 pub(crate) fn check_parses(
@@ -1622,6 +1668,9 @@ pub(crate) fn check_parses(
     }
     if diags.is_empty() {
         diags.extend(unreported_error(&cx.hir));
+    }
+    if diags.is_empty() {
+        build_facts_at_compile_time(&cx, &mut diags);
     }
     if diags.is_empty() {
         init_cycles::check(&cx, &mut diags);

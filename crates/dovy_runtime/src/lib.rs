@@ -44,6 +44,7 @@ pub extern "C" fn dovy_rt_main(argc: c_int, argv: *const *const c_char, entry: e
     fiber::init();
     io::init();
     entry();
+    fiber::release_main_scope();
     fiber::release_onces();
     // Cycles still alive at the end are freed, so that the leak check sees
     // only real leaks.

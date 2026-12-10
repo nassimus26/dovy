@@ -1026,6 +1026,12 @@ pub enum RuntimeFn {
     /// `(frame) -> frame`: make the frame (borrowed) the fiber's context
     /// values; the one it had, owned by the caller.
     ContextSwap,
+    /// `() -> scope`: the fiber's scope of `Fiber` components (chapter
+    /// 24.4), retained.
+    FiberScopeGet,
+    /// `(scope) -> scope`: make the scope (borrowed) the fiber's; the one
+    /// it had, owned by the caller.
+    FiberScopeSwap,
     /// `(object, info) -> I8`: whether the class instance is of the class
     /// whose type information is `info`, or of a subclass (chapter 2.16).
     IsA,
@@ -1157,6 +1163,8 @@ impl RuntimeFn {
             RuntimeFn::FsStatus => "dovy_rt_fs_status",
             RuntimeFn::ContextGet => "dovy_rt_context_get",
             RuntimeFn::ContextSwap => "dovy_rt_context_swap",
+            RuntimeFn::FiberScopeGet => "dovy_rt_fiber_scope_get",
+            RuntimeFn::FiberScopeSwap => "dovy_rt_fiber_scope_swap",
             RuntimeFn::IsA => "dovy_rt_is_a",
             RuntimeFn::OnceBegin => "dovy_rt_once_begin",
             RuntimeFn::OnceDone => "dovy_rt_once_done",
@@ -1245,6 +1253,8 @@ impl RuntimeFn {
             RuntimeFn::FsStatus => (&[], Some(I64)),
             RuntimeFn::ContextGet => (&[], Some(Ptr)),
             RuntimeFn::ContextSwap => (&[Ptr], Some(Ptr)),
+            RuntimeFn::FiberScopeGet => (&[], Some(Ptr)),
+            RuntimeFn::FiberScopeSwap => (&[Ptr], Some(Ptr)),
             RuntimeFn::IsA => (&[Ptr, Ptr], Some(I8)),
             RuntimeFn::OnceBegin => (&[Ptr, Ptr], Some(I8)),
             RuntimeFn::OnceDone | RuntimeFn::OnceFail => (&[Ptr, Ptr], None),

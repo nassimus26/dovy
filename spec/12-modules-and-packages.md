@@ -278,6 +278,10 @@ fun pollEvents(): List<Event> = kqueueWait()
 
 `@When` includes a declaration only if its condition holds. Conditions test `os`, `arch`, `feature`, `profile` (`dev` or `release`) and `test`. They combine with `all(...)`, `any(...)` and `not(...)`. Code excluded by `@When` is still parsed, so it cannot rot unnoticed.
 
+A feature is enabled by `--features a,b` on the command line or by the `default` list of `[features]`, which `--no-default-features` leaves out; each feature enables the features it lists, and `dep/feature` names a feature of a dependency. Naming a feature that `[features]` does not declare is an error listing the declared ones. Compile-time code reads the build through the prelude: `Feature.enabled("search")`, `Target.os()` (`linux`, `macos`, `windows`, `wasi`, `web`) and `Target.arch()` (`x64`, `arm64`, `wasm32`), in a constant, an annotation's argument such as `@Component(when = ...)` (24.4), or a `comptime` block; they describe the build, so calling them from run-time code is a compile error.
+
+Status: `[features]`, `--features`, `--no-default-features`, `Feature.enabled`, `Target.os()` and `Target.arch()` are implemented, and used by `@Component(when = ...)`. Not yet: `@When` itself, and features of dependencies.
+
 ## 12.8 Editions
 
 `edition` in the manifest selects the version of the language syntax a package is written in. A new edition may change syntax or tighten rules. Packages of different editions link together freely, and `dovy fix --edition` rewrites a package for the next edition. This is how the language can correct mistakes without breaking existing code.

@@ -1,0 +1,36 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Dependency injection with conditions (chapter 24.4): a component whose
+// `when` is false does not exist, and what needs it takes it as `T?`;
+// conditions read features, the target and constants (13.4).
+
+const searchOn = Feature.enabled("search")
+const onLinux = Target.os() == "linux" or Target.os() == "macos" or Target.os() == "windows"
+
+class Pool() {}
+
+@Component(when = searchOn)
+class SearchIndex(pool: Pool) {
+    pub fun name(): String = "index"
+}
+
+@Component(when = not searchOn and onLinux)
+class Scan(pool: Pool) {
+    pub fun name(): String = "scan"
+}
+
+@Component(when = Target.arch() == "x64" or Target.arch() == "arm64")
+class Native() {}
+
+@Provides
+fun pool(): Pool = Pool()
+
+@Component
+class Warmup(index: SearchIndex?, scan: Scan?, native: Native?) {
+    pub fun run(): String = "index ${index?.name() ?? "none"}, scan ${scan?.name() ?? "none"}, native ${native != null}"
+}
+
+fun main() {
+    print(wire<Warmup>().run())
+}

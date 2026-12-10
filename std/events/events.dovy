@@ -94,7 +94,7 @@ pub shared class Topic<T>() {
         let scope = TaskScope.current
         for (_, h) in all {
             scope.spawn {
-                let failed = catchFailure { h(event) }.ok() == null
+                let failed = catchFailure { inRequest { h(event) } }.ok() == null
                 tally.tally(1, if failed { 1 } else { 0 })
             }
         }
@@ -113,7 +113,7 @@ pub shared class Topic<T>() {
         var tasks: List<Task<Failure?>> = []
         for (_, h) in all {
             tasks.add(async {
-                let outcome = catchFailure { h(event) }
+                let outcome = catchFailure { inRequest { h(event) } }
                 match outcome {
                     Ok(_) -> null
                     Err(f) -> f

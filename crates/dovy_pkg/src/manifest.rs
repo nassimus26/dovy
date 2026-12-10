@@ -38,6 +38,9 @@ pub struct Manifest {
     /// `[inject] profile` (chapter 24.4): the dependency-injection
     /// profile builds use when `--profile` names none.
     pub inject_profile: Option<String>,
+    /// `[features]` (chapter 12.7): each feature with the features it
+    /// enables, `default` among them.
+    pub features: Vec<(String, Vec<String>)>,
     /// `[build] embed-sbom = true` (chapter 18.12): the bill of materials
     /// is stored inside the executable as well.
     pub embed_sbom: bool,
@@ -332,6 +335,19 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         Some(toml::Value::String(s)) => Some(s.clone()),
         Some(_) => return Err("[inject] profile is the name of a profile, like \"prod\"".into()),
     };
+    let mut features = Vec::new();
+    if let Some(t) = table.get("features") {
+        let t = t.as_table().ok_or("[features] must be a table of features, like `search = [\"json\"]`")?;
+        for (k, v) in t {
+            let list = v
+                .as_array()
+                .ok_or_else(|| format!("[features] {k} lists the features it enables, like `{k} = []`"))?
+                .iter()
+                .map(|x| x.as_str().map(str::to_string).ok_or_else(|| format!("[features] {k} lists names as strings")))
+                .collect::<Result<Vec<_>, _>>()?;
+            features.push((k.clone(), list));
+        }
+    }
     let deps = |section: &str| -> Result<Vec<Dep>, String> {
         let Some(t) = table.get(section) else { return Ok(Vec::new()) };
         let t = t.as_table().ok_or_else(|| format!("[{section}] must be a table"))?;
@@ -485,6 +501,7 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         release_deps,
         size_budget,
         inject_profile,
+        features,
         embed_sbom,
     })
 }

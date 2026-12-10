@@ -45,6 +45,13 @@ struct Cli {
     /// `[inject] profile` in dovy.toml.
     #[arg(long, global = true)]
     profile: Option<String>,
+    /// Features to enable (chapter 12.7), with the project's defaults:
+    /// `--features search,tracing`.
+    #[arg(long, global = true, value_delimiter = ',')]
+    features: Vec<String>,
+    /// Leave out the features `default` lists in `[features]`.
+    #[arg(long, global = true)]
+    no_default_features: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -242,6 +249,7 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let _ = OFFLINE.set(cli.offline);
     dovy_hir::inject::set_profile(cli.profile.clone());
+    dovy_hir::facts::ask(cli.features.clone(), cli.no_default_features);
     if cli.verify_mir {
         // SAFETY: nothing else runs yet; lowering reads the variable.
         unsafe { std::env::set_var("DOVY_VERIFY_MIR", "1") };
@@ -371,6 +379,7 @@ fn select_target(triple: &str) -> Result<(), Failure> {
     targets::runtime(triple)?;
     toolchain::current()?;
     dovy_hir::foreign::set_long_is_32(triple.contains("windows"));
+    dovy_hir::facts::set_target(Some(triple.to_string()));
     Ok(())
 }
 

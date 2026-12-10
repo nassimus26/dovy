@@ -1,0 +1,101 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Scopes of dependency injection (chapter 24.4): a component of scope
+// `Request` is made once per request run by `inRequest`, as the HTTP
+// server runs each request, and closed with it; one of scope `Fiber` once
+// per fiber, closed when the fiber ends; a longer-lived component reaches
+// them through `Provider<T>`; and `Lazy<T>` breaks a cycle of components.
+
+import http
+import http.{Server, HttpError}
+import web
+
+shared class Counter() {
+    var n = 0
+
+    pub fun next(): Int {
+        n = n + 1
+        return n
+    }
+}
+
+@Provides
+fun counter(): Counter = Counter()
+
+@Component(scope = Request)
+class RequestContext(counter: Counter) {
+    pub let id: Int = counter.next()
+
+    @Destroy
+    pub fun end() {
+        print("request $id ends")
+    }
+}
+
+@Component(scope = Request)
+class Audit(ctx: RequestContext) {
+    pub fun note(what: String): String = "audit $what in request ${ctx.id}"
+}
+
+@Component(scope = Fiber)
+class Buffer(counter: Counter) : Closeable {
+    pub let id: Int = counter.next()
+
+    pub fun close() {
+        print("buffer $id closed")
+    }
+}
+
+@Component
+class Handler(ctx: Provider<RequestContext>, audit: Provider<Audit>, buffer: Provider<Buffer>) {
+    pub fun handle(what: String): String {
+        let a = ctx.get().id
+        let b = ctx.get().id
+        return "${audit.get().note(what)}, same context $a == $b, buffer ${buffer.get().id}"
+    }
+}
+
+trait Greeter {
+    fun greet(): String
+}
+
+@Component
+class Hello(other: Lazy<Echo>) : Greeter {
+    pub fun greet(): String = "hello, then ${other.get().echo()}"
+}
+
+@Component
+class Echo(greeter: any Greeter) {
+    pub fun echo(): String = "echo"
+
+    pub fun again(): String = greeter.greet()
+}
+
+@Component(scope = Request)
+class RequestId(counter: Counter) {
+    pub let value: Int = counter.next()
+}
+
+@Controller("/api")
+shared class Ids(id: Provider<RequestId>) {
+    @Get("/id")
+    fun current(): String = "request ${id.get().value}, again ${id.get().value}"
+}
+
+fun main(): Result<Unit, HttpError> {
+    let handler = wire<Handler>()
+    print(inRequest { handler.handle("first") })
+    print(inRequest { handler.handle("second") })
+    let echo = wire<Echo>()
+    print(echo.again())
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
+    let base = "http://127.0.0.1:${server.port}"
+    let serving = async { server.serve(wire<Ids>(), connections = 2) }
+    let a = http.get("$base/api/id")?
+    print("${a.status} ${a.bodyText()?}")
+    let b = http.get("$base/api/id")?
+    print("${b.status} ${b.bodyText()?}")
+    (await serving)?
+    return Ok(())
+}
