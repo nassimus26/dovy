@@ -289,3 +289,61 @@ test "a read replica (learner) gets every commit, never takes writes or leads, a
         }
     }
 }
+
+test "a replica added online catches up and votes; a read replica is promoted; a replica is removed" {
+    let t = trio("grow")
+    let leader = leaderIn(t)
+    let w = leader.begin()
+    w.put(rk("old"), rk("1")).must()
+    _ = w.commit().must()
+    let seed = "127.0.0.1:${t.nodes[0].node.port}"
+    let d = cluster.join(ClusterConfig(name = "grow-d", seeds = [seed])).ok() ?? fail("d")
+    let e = cluster.join(ClusterConfig(name = "grow-e", seeds = [seed])).ok() ?? fail("e")
+    assert eventually { leader.isLeader() and d.nodes().count == 5 }
+    var dirs = List<String>()
+    for name in ["d", "e"] {
+        let dir = ".dovy-build/replica-test-grow-$name-${__wallNanos()}"
+        _ = fs.createDir(dir, parents = true)
+        dirs.add(dir)
+    }
+    var peersNow = t.peers
+    peersNow.add(RaftPeer(4, d.node))
+    peersNow.add(RaftPeer(5, e.node, learner = true))
+    let dd = ReplicatedDatabase.start(dirs[0], d, 4, peersNow, config = RaftConfig(seed = 4), join = true).must()
+    let ee = ReplicatedDatabase.start(dirs[1], e, 5, peersNow, config = RaftConfig(seed = 5), join = true).must()
+    _ = leader.addReplica(RaftPeer(4, d.node)).must()
+    assert eventually { rv(dd, "old") == "1" }
+    // A change waits while the previous one finishes its joint phase.
+    assert eventually { leader.addReplica(RaftPeer(5, e.node, learner = true)).ok() != null }
+    assert eventually { rv(ee, "old") == "1" }
+    let w2 = leader.begin()
+    w2.put(rk("new"), rk("2")).must()
+    let token = w2.commit().must()
+    assert dd.waitFor(token) and ee.waitFor(token)
+    assert rv(dd, "new") == "2" and rv(ee, "new") == "2"
+    assert eventually { leader.promote(5).ok() != null }
+    let other = t.dbs.find { it.id != leader.id } ?? fail("other")
+    assert eventually { leader.removeReplica(other.id).ok() != null }
+    let w3 = leader.begin()
+    w3.put(rk("last"), rk("3")).must()
+    let t3 = w3.commit().must()
+    assert dd.waitFor(t3) and ee.waitFor(t3)
+    dd.close()
+    ee.close()
+    d.close()
+    e.close()
+    for i in 0..2 {
+        t.dbs[i].close()
+        t.nodes[i].close()
+    }
+}
+
+test "the members' nodes encode and decode" {
+    let a = cluster.join(ClusterConfig(name = "codec")).ok() ?? fail("a")
+    let peers = [RaftPeer(1, a.node), RaftPeer(7, a.node, learner = true)]
+    let back = decodePeers(encodePeers(peers)) ?? fail("did not decode")
+    assert back == peers
+    assert decodeWrites(encodePeers(peers)) == null
+    assert decodePeers(encodeWrites([])) == null
+    a.close()
+}
