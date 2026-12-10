@@ -1,0 +1,13 @@
+160000000268656c6c6f0006000000776f726c640000
+310000000442534f4e002600000002300008000000617765736f6d65000131003333333333331440103200c20700000000
+{"BSON":["awesome",5.05,1986]}
+11 of 11 doubles read back the same
+218 bytes, same bytes again: true
+{"double":-1.25,"string":"héllo","doc":{"a":1},"array":[true,null],"binary":"00112233445566778899aabbccddeeff","oid":"507f1f77bcf86cd799439011","bool":false,"date":1700000000123,"null":null,"regex":"^a.*","int32":-7,"timestamp":7301444403200000003,"int64":-9007199254740993,"min":null,"max":null}
+1
+3a000000075f696400507f1f77bcf86cd799439011126e002a00000000000000097768656e000068e5cf8b010000017800000000000000f83f00
+{"_id":"","name":"Ada","age":36,"score":9.5,"tags":["math"],"address":{"city":"London","zip":"N1"}}
+_id is the ObjectId 507f1f77bcf86cd799439011
+Person(id=507f1f77bcf86cd799439011, name=Ada, age=36, score=null, tags=[], address=Address(city=London, zip=N1))
+malformed BSON at byte 4: a document does not end with a zero byte
+Err(`[1]` is not a document [2 BadValue])

@@ -1,0 +1,77 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The SQLite driver (chapter 24.6) over the system's SQLite through C
+// interop (15.2): repositories, migrations, list parameters, typed values,
+// errors by their extended code, transactions with savepoints, and a
+// database file opened again.
+
+import fs
+import sql
+import sql.{Crud, Migration, SqlValue, DbError, DbErrorKind}
+import sqlite
+
+@Table("todos")
+value Todo(@Id(generated = true) id: Int, title: String, done: Bool, score: f64? = null)
+
+@Repository
+trait TodoRepo : Crud<Todo, Int> {
+    fun findByDoneFalseOrderByIdDesc(): Result<List<Todo>>
+
+    fun findByIdIn(ids: List<Int>): Result<List<Todo>>
+
+    fun countByTitleContaining(part: String): Result<Int>
+}
+
+fun main(): Result<Unit> {
+    print("version 3: ${sqlite.version().startsWith("3.")}")
+    let db = sqlite.open(":memory:")?
+    db.apply(
+        [
+            Migration(
+                "0001_todos.sql",
+                "create table todos (id integer primary key, title text not null, done boolean not null, score real)",
+            ),
+        ],
+    )?
+    let repo: any TodoRepo = TodoRepoImpl(db)
+    let a = repo.insert(Todo(0, "milk", false, 1.5))?
+    let b = repo.insert(Todo(0, "bread's crust", true))?
+    repo.insert(Todo(0, "eggs", false, -0.375))?
+    print("${a.id} ${b.id} ${b.title}")
+    print((repo.findByDoneFalseOrderByIdDesc()?).map { "${it.title} ${it.score}" })
+    print((repo.findByIdIn([a.id, b.id])?).map { it.id })
+    print((repo.findByIdIn([])?).count)
+    print(repo.countByTitleContaining("r")?)
+    repo.update(Todo(a.id, "oat milk", true, 2.25))?
+    print(repo.get(a.id)?)
+    print(repo.get(99))
+    print(db.execute("insert into todos (id, title, done) values (?, ?, ?)", [SqlValue.Integer(a.id), SqlValue.Text("dup"), SqlValue.Boolean(false)]))
+    print(db.execute("insert into todos (title, done) values (null, 0)", []))
+    print(db.query("select title from nowhere", []))
+    print(db.query("selec title from todos", []))
+    print((db.query("select title, score, 7 / 2, null from todos order by id", [])?).rows)
+    let r: Result<Unit> = db.transaction {
+        repo.insert(Todo(0, "rolled back", false))?
+        let inner: Result<Unit> = db.transaction {
+            repo.insert(Todo(0, "inner", false))?
+            Ok(())
+        }
+        inner?
+        let e: Result<Unit> = Err(DbError(DbErrorKind.Constraint, "no"))
+        e
+    }
+    print(r)
+    print(repo.count()?)
+
+    let path = fs.join("/tmp", "dovy-sqlite-${__wallNanos()}.db")
+    let file = sqlite.Connection.open(path)?
+    let fdb = sql.Database(sqlite.SqliteDriver(file))
+    fdb.execute("create table kv (k text primary key, v integer)", [])?
+    fdb.execute("insert into kv values (?, ?), (?, ?)", [SqlValue.Text("a"), SqlValue.Integer(1), SqlValue.Text("b"), SqlValue.Integer(2)])?
+    file.close()
+    let again = sqlite.open(path)?
+    print(sql.number(again, "select sum(v) from kv", [])?)
+    let _ = fs.remove(path)
+    return Ok(())
+}
