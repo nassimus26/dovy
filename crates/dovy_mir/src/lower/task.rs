@@ -95,6 +95,8 @@ impl Lower<'_> {
             inline: crate::Inline::Default,
             hot: false,
             fields: Default::default(),
+            vcalls: Default::default(),
+            field_at: Default::default(),
         }
     }
 }
