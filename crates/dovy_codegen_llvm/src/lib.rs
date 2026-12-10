@@ -1644,6 +1644,46 @@ impl<'m, 'p> FnGen<'m, 'p> {
             }
             return;
         }
+        if matches!(
+            rt,
+            RuntimeFn::AtomicLoad
+                | RuntimeFn::AtomicStore
+                | RuntimeFn::AtomicSwap
+                | RuntimeFn::AtomicCas
+                | RuntimeFn::AtomicAdd
+        ) {
+            // An element of a `List<Int>`'s block, changed by one atomic
+            // instruction rather than a call (chapter 28.4).
+            let (list, index) = (&vals[0].text, &vals[1].text);
+            let scaled = self.ins(format!("shl i64 {index}, 3"));
+            let offset = self.ins(format!("add i64 {scaled}, {}", dovy_codegen::LIST_HEAD));
+            let base = self.ins(format!("inttoptr i64 {list} to ptr"));
+            let at = self.ins(format!("getelementptr i8, ptr {base}, i64 {offset}"));
+            let out = match rt {
+                RuntimeFn::AtomicLoad => Some(self.ins(format!("load atomic i64, ptr {at} seq_cst, align 8"))),
+                RuntimeFn::AtomicStore => {
+                    self.emit(format!("store atomic i64 {}, ptr {at} seq_cst, align 8", vals[2].text));
+                    None
+                }
+                RuntimeFn::AtomicSwap => {
+                    Some(self.ins(format!("atomicrmw xchg ptr {at}, i64 {} seq_cst, align 8", vals[2].text)))
+                }
+                RuntimeFn::AtomicAdd => {
+                    Some(self.ins(format!("atomicrmw add ptr {at}, i64 {} seq_cst, align 8", vals[2].text)))
+                }
+                _ => {
+                    let pair = self.ins(format!(
+                        "cmpxchg ptr {at}, i64 {}, i64 {} seq_cst seq_cst, align 8",
+                        vals[2].text, vals[3].text
+                    ));
+                    Some(self.ins(format!("extractvalue {{ i64, i1 }} {pair}, 0")))
+                }
+            };
+            if let (Some(d), Some(v)) = (dest, out) {
+                self.store(d, V::new(v, "i64"));
+            }
+            return;
+        }
         if let Some(helper) = self.m.counting(rt).or_else(|| self.m.reserving(rt)) {
             self.emit(format!("call void {helper}({})", text.join(", ")));
             return;
