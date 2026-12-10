@@ -39,6 +39,12 @@ pub fn fetch(url: &str, cache: &Path, offline: bool) -> Result<(Vec<u8>, String)
     Ok((bytes, sum))
 }
 
+/// Drop the cached bytes of `url`, as when they do not have the checksum
+/// required, so the next fetch downloads them again.
+pub fn forget(url: &str, cache: &Path) {
+    let _ = std::fs::remove_file(cache.join("archives").join(&crate::hex_digest(url.as_bytes())[..32]));
+}
+
 /// Unpack a tar archive, gzipped when `url` says so, into `dest`. A
 /// single directory at the top, as most releases have, is left out.
 pub fn unpack(url: &str, bytes: &[u8], dest: &Path) -> Result<(), String> {

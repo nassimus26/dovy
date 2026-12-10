@@ -1554,6 +1554,10 @@ pub struct ProjectScope {
     pub deps: Vec<(String, String)>,
     /// Marked `migrated` in its manifest (chapter 2.15).
     pub migrated: bool,
+    /// A Python extension module, `[lib] type = "python"` (chapter 15.3):
+    /// its `@Export` functions and values are exported to Python, and only
+    /// the generated glue's `__py` functions to C.
+    pub python_module: bool,
 }
 
 /// Check a project with its dependencies: `packages` gives each file's

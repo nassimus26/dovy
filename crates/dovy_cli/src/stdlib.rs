@@ -143,7 +143,7 @@ pub fn add(unit: &mut Unit) {
     let deps: Vec<(String, String)> = wanted.iter().map(|m| (m.to_string(), format!("std.{m}"))).collect();
     // A single file has no projects yet: it becomes the first.
     if unit.scopes.is_empty() {
-        unit.scopes.push(dovy_hir::ProjectScope { prefix: String::new(), deps: Vec::new(), migrated: false });
+        unit.scopes.push(dovy_hir::ProjectScope { prefix: String::new(), deps: Vec::new(), ..Default::default() });
         unit.file_scope = vec![0; unit.files.len()];
     }
     for scope in &mut unit.scopes {
@@ -154,7 +154,7 @@ pub fn add(unit: &mut Unit) {
         }
     }
     let std_scope = unit.scopes.len();
-    unit.scopes.push(dovy_hir::ProjectScope { prefix: "std".into(), deps, migrated: false });
+    unit.scopes.push(dovy_hir::ProjectScope { prefix: "std".into(), deps, ..Default::default() });
     for (pkg, path, text) in FILES {
         if !pkg.split('.').next().is_some_and(|m| wanted.contains(m)) {
             continue;
