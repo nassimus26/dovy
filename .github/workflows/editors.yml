@@ -54,6 +54,10 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@v4
+      - name: IDE releases
+        working-directory: editors/intellij
+        continue-on-error: true
+        run: ./gradlew -q -PplatformLocalPath=/none printProductsReleases | head -40
       - name: IntelliJ plugin
         working-directory: editors/intellij
         # No local Android Studio here, and its builds are not published
