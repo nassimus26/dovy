@@ -23,6 +23,23 @@ fn python() -> bool {
     embeds && recent
 }
 
+/// The Python `dovy` uses: `DOVY_PYTHON`, else `python3` (`python` on Windows).
+fn interpreter() -> String {
+    std::env::var("DOVY_PYTHON").unwrap_or_else(|_| if cfg!(windows) { "python" } else { "python3" }.into())
+}
+
+/// A Python 3.12 or newer to import an extension module.
+fn module_python() -> bool {
+    let recent = Command::new(interpreter())
+        .args(["-c", "import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)"])
+        .status()
+        .is_ok_and(|s| s.success());
+    if !recent {
+        eprintln!("skipped: no Python 3.12 or newer");
+    }
+    recent
+}
+
 fn run(dir: &Path, name: &str, source: &str) -> Output {
     let file = dir.join(name);
     std::fs::write(&file, source).unwrap();
@@ -686,7 +703,9 @@ fn each_target_locks_its_own_wheel() {
 
 #[test]
 fn a_python_module_exports_functions_and_values() {
-    if !python() || cfg!(windows) {
+    // A module needs only a Python to import it, and on Windows the MSVC
+    // tools, not `python3-config`.
+    if !(if cfg!(windows) { module_python() } else { python() }) {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
@@ -738,7 +757,7 @@ pub fun greet(name: String, greeting: String = "Hello", times: Int = 1, end: Str
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", text(&out.stderr));
-    let python = std::env::var("DOVY_PYTHON").unwrap_or_else(|_| "python3".into());
+    let python = interpreter();
     let script = r#"
 import threading
 import fasttext as f
