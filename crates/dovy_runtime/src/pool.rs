@@ -183,6 +183,7 @@ unsafe fn refill(pool: *mut Pool, class: usize) -> *mut u8 {
         (*(*pool).chunk.cast::<ChunkHead>()).classes[(*pool).page] = class as u8;
         (*pool).page += 1;
         PAGES_OF[class].fetch_add(1, Ordering::Relaxed);
+        crate::fiber::charge(PAGE);
         let size = class * STEP;
         (*pool).next[class] = page.add(size);
         (*pool).end[class] = page.add(PAGE - PAGE % size);
@@ -217,6 +218,8 @@ pub(crate) fn alloc(size: usize) -> *mut u8 {
                 }
             }
         }
+    } else {
+        crate::fiber::charge(size);
     }
     sys::alloc(size)
 }
