@@ -1,0 +1,28 @@
+v3 serial 4a36e4704b88bcbca432f971f1b2d73428a7d9fd ecdsaWithSHA256 Current
+subject C=FR, O=Dovy Test, CN=Dovy Test Root; issuer C=FR, O=Dovy Test, CN=Dovy Test Root; CN Dovy Test Root
+key EC secp256r1, 65 bytes, quantum safe false
+extensions subjectKeyIdentifier basicConstraints! keyUsage!
+ca true path 1
+usage keyCertSign, cRLSign
+self-issued true, fingerprint 32 bytes
+v3 serial 0123456789abcdef0123 ecdsaWithSHA256 Current
+subject CN=example.test; issuer C=FR, O=Dovy Test, CN=Dovy Test Root; CN example.test
+key EC secp256r1, 65 bytes, quantum safe false
+extensions subjectAltName keyUsage! extKeyUsage basicConstraints!
+names DNS:example.test, DNS:*.example.test, IP:10.0.0.1
+ca false path -1
+usage digitalSignature
+self-issued false, fingerprint 32 bytes
+v3 serial 5d7aab4ea3c0cfa6c3e00178644479e9bbca054e sha1WithRSAEncryption Broken
+subject CN=weak; issuer CN=weak; CN weak
+key RSA 1024 bits, e = 65537, quantum safe false
+extensions subjectKeyIdentifier basicConstraints!
+ca true path -1
+self-issued true, fingerprint 32 bytes
+matches true true true false
+trusted: CN=example.test up to C=FR, O=Dovy Test, CN=Dovy Test Root
+wrong host: certificate 0 of the chain: the certificate is not for `other.test`
+no root: the chain does not lead to a trusted root
+expired: certificate 0 of the chain: it has expired
+broken chain: certificate 0 of the chain: its issuer is not the next certificate's subject
+bad: at byte 2: tag 0x30 was expected, not 0x02

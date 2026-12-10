@@ -1,0 +1,718 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// X.509 (chapter 17.11): certificates read as descriptions, and trust as a
+// separate step. `Certificate.parse` checks only that the structure is well
+// formed; an expired, self-signed, MD5-signed certificate with a tiny key
+// parses like any other. Only `verify` makes a `VerifiedChain`, and its
+// constructor is private, so nothing turns a description into trust
+// without that call being written.
+
+import encoding.der.{DerReader, DerWriter, DerError, Tlv, BitString}
+import encoding.der
+import crypto.algorithms.{AlgorithmId, Status}
+import crypto.{SignatureAlgorithm, Hash}
+import crypto
+import math.{BigInt}
+import time.{Instant}
+
+// The largest certificate read, so hostile input costs bounded memory.
+pub const MAX_CERTIFICATE_BYTES: Int = 1048576
+
+// ------------------------------------------------------------- names
+
+// One attribute of a name, such as `CN=example.com`.
+pub value Attribute(pub oid: String, pub value: String) {
+    // The short name, `CN`, or the OID when it has none.
+    pub get name: String = attributeName(oid)
+
+    pub fun show(): String = "$name=$value"
+}
+
+// A distinguished name: its attributes in order, and its exact bytes.
+pub value Name(pub attributes: List<Attribute>, pub raw: Bytes) {
+    // The first value of the attribute with this short name or OID.
+    pub fun get(name: String): String? {
+        for a in attributes {
+            if a.name == name or a.oid == name {
+                return a.value
+            }
+        }
+        return null
+    }
+
+    pub get commonName: String? = get("CN")
+
+    // `CN=example.com, O=Example`, in the order written.
+    pub fun show(): String = attributes.map { it.show() }.join(", ")
+}
+
+internal fun attributeName(oid: String): String = match oid {
+    "2.5.4.3" -> "CN"
+    "2.5.4.4" -> "SN"
+    "2.5.4.5" -> "serialNumber"
+    "2.5.4.6" -> "C"
+    "2.5.4.7" -> "L"
+    "2.5.4.8" -> "ST"
+    "2.5.4.9" -> "street"
+    "2.5.4.10" -> "O"
+    "2.5.4.11" -> "OU"
+    "2.5.4.12" -> "title"
+    "2.5.4.42" -> "GN"
+    "2.5.4.97" -> "organizationIdentifier"
+    "1.2.840.113549.1.9.1" -> "emailAddress"
+    "0.9.2342.19200300.100.1.25" -> "DC"
+    "0.9.2342.19200300.100.1.1" -> "UID"
+    _ -> oid
+}
+
+internal fun readName(r: DerReader): Result<Name, DerError> {
+    let start = r.offset
+    let seq = r.sequence()?
+    var attrs: List<Attribute> = []
+    while not seq.done {
+        let set = seq.set()?
+        while not set.done {
+            let atv = set.sequence()?
+            let oid = atv.oid()?
+            let value = if der.isStringTag(atv.peekTag() ?? -1) { atv.string()? } else { (atv.raw()?).hex() }
+            atv.finish()?
+            attrs.add(Attribute(oid, value))
+        }
+    }
+    return Ok(Name(attrs, r.data.slice(start, r.offset)))
+}
+
+// ------------------------------------------------------------- keys
+
+// A public key, by algorithm.
+pub enum PublicKey {
+    Rsa(modulus: BigInt, exponent: BigInt)
+    Ec(curve: AlgorithmId, point: Bytes)
+    Ed25519(bytes: Bytes)
+    Ed448(bytes: Bytes)
+    MlDsa(parameters: AlgorithmId, bytes: Bytes)
+    MlKem(parameters: AlgorithmId, bytes: Bytes)
+    Other(oid: String, bytes: Bytes)
+}
+
+// A SubjectPublicKeyInfo: the algorithm, the key, and the exact bytes.
+pub value PublicKeyInfo(pub algorithm: AlgorithmId, pub key: PublicKey, pub raw: Bytes) {
+    // The key's size in bits: the modulus for RSA, the curve's for EC,
+    // and the classical strength otherwise.
+    pub get bitLength: Int = match key {
+        Rsa(modulus, _) -> modulus.bitLength
+        Ec(curve, _) -> curve.securityBits * 2
+        Ed25519(_) -> 256
+        Ed448(_) -> 456
+        _ -> algorithm.securityBits * 2
+    }
+
+    // Parse a SubjectPublicKeyInfo on its own, as PKCS#8 and requests
+    // hold one.
+    pub static fun parse(bytes: Bytes): Result<PublicKeyInfo, DerError> {
+        let r = DerReader(bytes)
+        let k = readPublicKey(r)?
+        r.finish()?
+        return Ok(k)
+    }
+}
+
+internal fun readPublicKey(r: DerReader): Result<PublicKeyInfo, DerError> {
+    let start = r.offset
+    let spki = r.sequence()?
+    let alg = spki.sequence()?
+    let oid = alg.oid()?
+    var param = ""
+    if (alg.peekTag() ?? -1) == der.OID {
+        param = alg.oid()?
+    } else if not alg.done {
+        alg.raw()?
+    }
+    alg.finish()?
+    let bits = spki.bitString()?
+    spki.finish()?
+    let raw = r.data.slice(start, r.offset)
+    let algorithm = AlgorithmId.ofOid(oid)
+    let key = match oid {
+        "1.2.840.113549.1.1.1" -> {
+            let k = DerReader(bits.bytes, lenient = r.lenient)
+            let s = k.sequence()?
+            let n = s.integer()?
+            let e = s.integer()?
+            s.finish()?
+            PublicKey.Rsa(n, e)
+        }
+        "1.2.840.10045.2.1" -> PublicKey.Ec(AlgorithmId.ofOid(param), bits.bytes)
+        "1.3.101.112" -> PublicKey.Ed25519(bits.bytes)
+        "1.3.101.113" -> PublicKey.Ed448(bits.bytes)
+        _ -> {
+            if algorithm.name.startsWith("ML-DSA") {
+                PublicKey.MlDsa(algorithm, bits.bytes)
+            } else if algorithm.name.startsWith("ML-KEM") {
+                PublicKey.MlKem(algorithm, bits.bytes)
+            } else {
+                PublicKey.Other(oid, bits.bytes)
+            }
+        }
+    }
+    return Ok(PublicKeyInfo(algorithm, key, raw))
+}
+
+// ------------------------------------------------------------- extensions
+
+// An extension as written: its OID, criticality and contents.
+pub value Extension(pub oid: String, pub critical: Bool, pub value: Bytes) {
+    pub get name: String = extensionName(oid)
+}
+
+internal fun extensionName(oid: String): String = match oid {
+    "2.5.29.14" -> "subjectKeyIdentifier"
+    "2.5.29.15" -> "keyUsage"
+    "2.5.29.17" -> "subjectAltName"
+    "2.5.29.18" -> "issuerAltName"
+    "2.5.29.19" -> "basicConstraints"
+    "2.5.29.30" -> "nameConstraints"
+    "2.5.29.31" -> "cRLDistributionPoints"
+    "2.5.29.32" -> "certificatePolicies"
+    "2.5.29.35" -> "authorityKeyIdentifier"
+    "2.5.29.37" -> "extKeyUsage"
+    "1.3.6.1.5.5.7.1.1" -> "authorityInfoAccess"
+    "1.3.6.1.4.1.11129.2.4.2" -> "signedCertificateTimestamps"
+    _ -> oid
+}
+
+// A name in `subjectAltName` and its kin.
+pub enum GeneralName {
+    Dns(name: String)
+    Ip(address: Bytes)
+    Email(address: String)
+    Uri(uri: String)
+    Directory(name: Name)
+    Other(tag: Int, bytes: Bytes)
+
+    pub fun show(): String = match self {
+        Dns(n) -> "DNS:$n"
+        Ip(a) -> "IP:${ipText(a)}"
+        Email(a) -> "email:$a"
+        Uri(u) -> "URI:$u"
+        Directory(n) -> "DirName:${n.show()}"
+        Other(t, b) -> "[$t]:${b.hex()}"
+    }
+}
+
+internal fun ipText(a: Bytes): String {
+    if a.count == 4 {
+        return "${Int(a[0])}.${Int(a[1])}.${Int(a[2])}.${Int(a[3])}"
+    }
+    return a.hex()
+}
+
+// `basicConstraints`: whether the key may sign certificates, and how many
+// certificates may follow it in a chain.
+pub value BasicConstraints(pub ca: Bool, pub pathLength: Int?)
+
+// `keyUsage`, flag by flag.
+pub value KeyUsage(pub bits: BitString) {
+    pub get digitalSignature: Bool = bits.bit(0)
+    pub get nonRepudiation: Bool = bits.bit(1)
+    pub get keyEncipherment: Bool = bits.bit(2)
+    pub get dataEncipherment: Bool = bits.bit(3)
+    pub get keyAgreement: Bool = bits.bit(4)
+    pub get keyCertSign: Bool = bits.bit(5)
+    pub get crlSign: Bool = bits.bit(6)
+
+    pub fun show(): String {
+        var out: List<String> = []
+        let names = ["digitalSignature", "nonRepudiation", "keyEncipherment", "dataEncipherment", "keyAgreement", "keyCertSign", "cRLSign", "encipherOnly", "decipherOnly"]
+        for i in 0..<names.count {
+            if bits.bit(i) {
+                out.add(names[i])
+            }
+        }
+        return out.join(", ")
+    }
+}
+
+internal fun readGeneralNames(bytes: Bytes): Result<List<GeneralName>, DerError> {
+    let r = DerReader(bytes)
+    let seq = r.sequence()?
+    var out: List<GeneralName> = []
+    while not seq.done {
+        let e = seq.next()?
+        let c = seq.contents(e)
+        let n = match e.tag {
+            0x81 -> GeneralName.Email(c.decodeUtf8() ?? return Err(DerError(e.start, "an email name that is not text")))
+            0x82 -> GeneralName.Dns(c.decodeUtf8() ?? return Err(DerError(e.start, "a DNS name that is not text")))
+            0x86 -> GeneralName.Uri(c.decodeUtf8() ?? return Err(DerError(e.start, "a URI that is not text")))
+            0x87 -> GeneralName.Ip(c)
+            0xA4 -> GeneralName.Directory(readName(seq.inside(e))?)
+            _ -> GeneralName.Other(e.tag, c)
+        }
+        out.add(n)
+    }
+    r.finish()?
+    return Ok(out)
+}
+
+internal fun readBasicConstraints(bytes: Bytes): Result<BasicConstraints, DerError> {
+    let r = DerReader(bytes)
+    let s = r.sequence()?
+    var ca = false
+    if (s.peekTag() ?? -1) == der.BOOLEAN {
+        ca = s.boolean()?
+    }
+    var path: Int? = null
+    if (s.peekTag() ?? -1) == der.INTEGER {
+        path = s.smallInteger()?
+    }
+    s.finish()?
+    r.finish()?
+    return Ok(BasicConstraints(ca, path))
+}
+
+internal fun readKeyUsage(bytes: Bytes): Result<KeyUsage, DerError> {
+    let r = DerReader(bytes)
+    let b = r.bitString()?
+    r.finish()?
+    return Ok(KeyUsage(b))
+}
+
+internal fun readKeyId(bytes: Bytes, authority: Bool): Result<Bytes, DerError> {
+    let r = DerReader(bytes)
+    if not authority {
+        let id = r.octetString()?
+        r.finish()?
+        return Ok(id)
+    }
+    let s = r.sequence()?
+    let e = s.optional(der.contextPrimitive(0))?
+    return Ok(if e == null { Bytes.empty() } else { s.contents(e) })
+}
+
+internal fun readExtendedKeyUsage(bytes: Bytes): Result<List<String>, DerError> {
+    let r = DerReader(bytes)
+    let s = r.sequence()?
+    var out: List<String> = []
+    while not s.done {
+        out.add(s.oid()?)
+    }
+    r.finish()?
+    return Ok(out)
+}
+
+// ------------------------------------------------------------- certificates
+
+// A certificate as written. It proves nothing: trust is a `VerifiedChain`.
+pub value Certificate(
+    pub version: Int,
+    pub serial: BigInt,
+    pub signatureAlgorithm: AlgorithmId,
+    pub issuer: Name,
+    pub subject: Name,
+    pub notBefore: Instant,
+    pub notAfter: Instant,
+    pub publicKey: PublicKeyInfo,
+    pub extensions: List<Extension>,
+    // The whole certificate, the part that is signed, and the signature.
+    pub raw: Bytes,
+    pub tbsBytes: Bytes,
+    pub signature: Bytes
+) {
+    // Read a certificate from DER, or from the first `CERTIFICATE` block
+    // of PEM. Only the structure is checked, the common extensions
+    // included.
+    pub static fun parse(input: Bytes, lenient: Bool = false): Result<Certificate, DerError> {
+        if input.count > MAX_CERTIFICATE_BYTES {
+            return Err(DerError(0, "a certificate of ${input.count} bytes, above the limit of $MAX_CERTIFICATE_BYTES"))
+        }
+        var bytes = input
+        if input.startsWith("-----BEGIN".bytes()) {
+            let text = input.decodeUtf8() ?? return Err(DerError(0, "PEM that is not text"))
+            let blocks = pemBlocks(text, "CERTIFICATE")
+            if blocks.isEmpty {
+                return Err(DerError(0, "PEM with no CERTIFICATE block"))
+            }
+            bytes = blocks[0]
+        }
+        let top = DerReader(bytes, lenient = lenient)
+        let c = top.sequence()?
+        let tbsStart = c.offset
+        let t = c.sequence()?
+        let tbsBytes = bytes.slice(tbsStart, c.offset)
+        let (sigOid, _) = readAlgorithm(c)?
+        let sigBits = c.bitString()?
+        c.finish()?
+        top.finish()?
+        var version = 1
+        if (t.peekTag() ?? -1) == der.contextTag(0) {
+            let v = t.explicit(0)?
+            version = v.smallInteger()? + 1
+            v.finish()?
+        }
+        let serial = t.integer()?
+        let (innerOid, _) = readAlgorithm(t)?
+        if innerOid != sigOid {
+            return Err(DerError(tbsStart, "the signed part names $innerOid and the certificate $sigOid"))
+        }
+        let issuer = readName(t)?
+        let validity = t.sequence()?
+        let notBefore = validity.time()?
+        let notAfter = validity.time()?
+        validity.finish()?
+        let subject = readName(t)?
+        let publicKey = readPublicKey(t)?
+        t.optional(der.contextPrimitive(1))?
+        t.optional(der.contextPrimitive(2))?
+        t.optional(0xA1)?
+        t.optional(0xA2)?
+        var extensions: List<Extension> = []
+        if (t.peekTag() ?? -1) == der.contextTag(3) {
+            let outer = t.explicit(3)?
+            let list = outer.sequence()?
+            while not list.done {
+                let at = list.offset
+                let e = list.sequence()?
+                let oid = e.oid()?
+                var critical = false
+                if (e.peekTag() ?? -1) == der.BOOLEAN {
+                    critical = e.boolean()?
+                }
+                let value = e.octetString()?
+                e.finish()?
+                for x in extensions {
+                    if x.oid == oid {
+                        return Err(DerError(at, "the extension $oid appears twice"))
+                    }
+                }
+                match checkExtension(oid, value) {
+                    Ok(_) -> {}
+                    Err(bad) -> return Err(DerError(at, "the extension ${extensionName(oid)}: ${bad.reason}"))
+                }
+                extensions.add(Extension(oid, critical, value))
+            }
+            outer.finish()?
+        }
+        t.finish()?
+        return Ok(Certificate(
+            version, serial, AlgorithmId.ofOid(sigOid), issuer, subject, notBefore, notAfter,
+            publicKey, extensions, bytes, tbsBytes, sigBits.bytes
+        ))
+    }
+
+    // Every certificate of PEM text, in order.
+    pub static fun parseAll(pem: String): Result<List<Certificate>, DerError> {
+        var out: List<Certificate> = []
+        for b in pemBlocks(pem, "CERTIFICATE") {
+            out.add(Certificate.parse(b)?)
+        }
+        return Ok(out)
+    }
+
+    // The extension with `oid`, or null.
+    pub fun extension(oid: String): Extension? {
+        for e in extensions {
+            if e.oid == oid {
+                return e
+            }
+        }
+        return null
+    }
+
+    // The alternative names, or null when absent.
+    pub get subjectAltNames: List<GeneralName>? {
+        let e = extension("2.5.29.17") ?? return null
+        return readGeneralNames(e.value).ok()
+    }
+
+    pub get basicConstraints: BasicConstraints? {
+        let e = extension("2.5.29.19") ?? return null
+        return readBasicConstraints(e.value).ok()
+    }
+
+    pub get keyUsage: KeyUsage? {
+        let e = extension("2.5.29.15") ?? return null
+        return readKeyUsage(e.value).ok()
+    }
+
+    // The extended key usages as OIDs, `1.3.6.1.5.5.7.3.1` for a server.
+    pub get extendedKeyUsage: List<String>? {
+        let e = extension("2.5.29.37") ?? return null
+        return readExtendedKeyUsage(e.value).ok()
+    }
+
+    pub get subjectKeyId: Bytes? {
+        let e = extension("2.5.29.14") ?? return null
+        return readKeyId(e.value, false).ok()
+    }
+
+    pub get authorityKeyId: Bytes? {
+        let e = extension("2.5.29.35") ?? return null
+        return readKeyId(e.value, true).ok()
+    }
+
+    // Whether the subject and the issuer are the same name.
+    pub get selfIssued: Bool = subject.raw == issuer.raw
+
+    // The hash of the whole certificate, as tools print it.
+    pub fun fingerprint(hash: Hash = Hash.Sha256): Bytes = crypto.digest(raw, hash)
+
+    // Whether the certificate names `host`: a DNS name of its alternative
+    // names, with `*` for the whole leftmost label, or an IPv4 address.
+    pub fun matches(host: String): Bool {
+        let wanted = host.lower()
+        let names = subjectAltNames ?? []
+        for n in names {
+            match n {
+                Dns(name) -> {
+                    if dnsMatches(name.lower(), wanted) {
+                        return true
+                    }
+                }
+                Ip(a) -> {
+                    if ipText(a) == wanted {
+                        return true
+                    }
+                }
+                _ -> {}
+            }
+        }
+        return false
+    }
+
+    // Whether `issuer`'s key verifies this certificate's signature. Only
+    // the algorithms `crypto` implements can be checked; any other gives
+    // false.
+    pub fun signedBy(issuer: Certificate): Bool {
+        let alg = implementedSignature(signatureAlgorithm.oid) ?? return false
+        return crypto.verify(alg, issuer.publicKey.raw, tbsBytes, signature)
+    }
+
+    pub fun show(): String = "Certificate(${subject.show()}, issued by ${issuer.show()})"
+}
+
+internal fun dnsMatches(pattern: String, host: String): Bool {
+    if pattern == host {
+        return true
+    }
+    if pattern.startsWith("*.") {
+        let dot = host.__find(".", 0)
+        return dot > 0 and host.__slice(dot, host.byteCount) == pattern.__slice(1, pattern.byteCount)
+    }
+    return false
+}
+
+internal fun readAlgorithm(r: DerReader): Result<(String, Bytes), DerError> {
+    let a = r.sequence()?
+    let oid = a.oid()?
+    var params = Bytes.empty()
+    if not a.done {
+        params = a.raw()?
+    }
+    a.finish()?
+    return Ok((oid, params))
+}
+
+internal fun checkExtension(oid: String, value: Bytes): Result<Unit, DerError> {
+    match oid {
+        "2.5.29.17" -> {
+            readGeneralNames(value)?
+        }
+        "2.5.29.19" -> {
+            readBasicConstraints(value)?
+        }
+        "2.5.29.15" -> {
+            readKeyUsage(value)?
+        }
+        "2.5.29.37" -> {
+            readExtendedKeyUsage(value)?
+        }
+        "2.5.29.14" -> {
+            readKeyId(value, false)?
+        }
+        _ -> {}
+    }
+    return Ok(Unit)
+}
+
+internal fun implementedSignature(oid: String): SignatureAlgorithm? = match oid {
+    "1.2.840.113549.1.1.11" -> SignatureAlgorithm.RsaPkcs1Sha256
+    "1.2.840.113549.1.1.12" -> SignatureAlgorithm.RsaPkcs1Sha384
+    "1.2.840.113549.1.1.13" -> SignatureAlgorithm.RsaPkcs1Sha512
+    "1.2.840.10045.4.3.2" -> SignatureAlgorithm.EcdsaSha256
+    "1.2.840.10045.4.3.3" -> SignatureAlgorithm.EcdsaSha384
+    "1.2.840.10045.4.3.4" -> SignatureAlgorithm.EcdsaSha512
+    "1.3.101.112" -> SignatureAlgorithm.Ed25519
+    _ -> null
+}
+
+// ------------------------------------------------------------- trust
+
+// Why a chain is not trusted.
+pub value VerifyError(pub reason: String, pub index: Int = -1) : Error {
+    pub get message: String = if index < 0 { reason } else { "certificate $index of the chain: $reason" }
+
+    pub fun show(): String = message
+}
+
+// A chain that `verify` checked, from the leaf to a trusted root. Its
+// constructor is private: `verify` is the only way to get one.
+pub(read) value VerifiedChain(certificates: List<Certificate>) {
+    pub get leaf: Certificate = certificates[0]
+
+    pub get root: Certificate = certificates[certificates.count - 1]
+
+    internal static fun of(certificates: List<Certificate>): VerifiedChain = VerifiedChain(certificates)
+}
+
+// The extensions `verify` understands; an unknown critical one fails.
+internal fun understood(oid: String): Bool =
+    oid == "2.5.29.14" or oid == "2.5.29.15" or oid == "2.5.29.17" or oid == "2.5.29.19" or
+    oid == "2.5.29.35" or oid == "2.5.29.37" or oid == "2.5.29.32" or oid == "2.5.29.31"
+
+// Check `chain`, leaf first, against `roots` at `at`: each certificate in
+// its validity, each signed by the next with a key that may sign
+// certificates, no path longer than a constraint allows, no critical
+// extension left unknown, and, when `host` is given, the leaf naming it.
+pub fun verify(chain: List<Certificate>, roots: List<Certificate>, at: Instant = Instant.now(), host: String? = null): Result<VerifiedChain, VerifyError> {
+    if chain.isEmpty {
+        return Err(VerifyError("the chain is empty"))
+    }
+    if host != null and not chain[0].matches(host) {
+        return Err(VerifyError("the certificate is not for `$host`", 0))
+    }
+    var path: List<Certificate> = []
+    for i in 0..<chain.count {
+        let c = chain[i]
+        checkOne(c, i, at)?
+        if i > 0 {
+            checkIssuer(c, i, path.count - 1)?
+        }
+        path.add(c)
+        for r in roots {
+            if r.raw == c.raw {
+                return Ok(VerifiedChain.of(path))
+            }
+        }
+        for r in roots {
+            if r.subject.raw == c.issuer.raw and c.signedBy(r) {
+                checkOne(r, i + 1, at)?
+                checkIssuer(r, i + 1, path.count - 1)?
+                path.add(r)
+                return Ok(VerifiedChain.of(path))
+            }
+        }
+        if i + 1 < chain.count {
+            let next = chain[i + 1]
+            if next.subject.raw != c.issuer.raw {
+                return Err(VerifyError("its issuer is not the next certificate's subject", i))
+            }
+            if not c.signedBy(next) {
+                let why = if implementedSignature(c.signatureAlgorithm.oid) == null {
+                    "its signature algorithm ${c.signatureAlgorithm.name} cannot be checked"
+                } else {
+                    "the next certificate's key does not verify its signature"
+                }
+                return Err(VerifyError(why, i))
+            }
+        }
+    }
+    return Err(VerifyError("the chain does not lead to a trusted root"))
+}
+
+internal fun checkOne(c: Certificate, i: Int, at: Instant): Result<Unit, VerifyError> {
+    if at < c.notBefore {
+        return Err(VerifyError("it is not valid yet", i))
+    }
+    if at > c.notAfter {
+        return Err(VerifyError("it has expired", i))
+    }
+    for e in c.extensions {
+        if e.critical and not understood(e.oid) {
+            return Err(VerifyError("it has a critical extension ${e.oid} that is not understood", i))
+        }
+    }
+    return Ok(Unit)
+}
+
+// `issuer`, at position `i`, signs certificates and allows `below`
+// certificates under it that are not the leaf.
+internal fun checkIssuer(issuer: Certificate, i: Int, below: Int): Result<Unit, VerifyError> {
+    let bc = issuer.basicConstraints
+    if bc == null or not bc.ca {
+        return Err(VerifyError("it signs a certificate and is not a CA", i))
+    }
+    let limit = bc.pathLength
+    if limit != null and below > limit {
+        return Err(VerifyError("its path length limit of $limit is exceeded", i))
+    }
+    let ku = issuer.keyUsage
+    if ku != null and not ku.keyCertSign {
+        return Err(VerifyError("its key usage does not allow signing certificates", i))
+    }
+    return Ok(Unit)
+}
+
+// ------------------------------------------------------------- PEM
+
+// The DER blocks of PEM text with the label given.
+pub fun pemBlocks(text: String, label: String): List<Bytes> {
+    let begin = "-----BEGIN $label-----"
+    let end = "-----END $label-----"
+    var out: List<Bytes> = []
+    var from = 0
+    while true {
+        let b = text.__find(begin, from)
+        if b < 0 {
+            break
+        }
+        let start = b + begin.byteCount
+        let e = text.__find(end, start)
+        if e < 0 {
+            break
+        }
+        let decoded = base64Decode(text.__slice(start, e))
+        if decoded != null {
+            out.add(decoded)
+        }
+        from = e + end.byteCount
+    }
+    return out
+}
+
+// Standard base64, ignoring white space; null if malformed.
+pub fun base64Decode(text: String): Bytes? {
+    var out = List<u8>()
+    var acc = 0
+    var bits = 0
+    var i = 0
+    while i < text.byteCount {
+        let c = text.__byte(i)
+        i += 1
+        let v = if c >= 0x41 and c <= 0x5A {
+            c - 0x41
+        } else if c >= 0x61 and c <= 0x7A {
+            c - 0x61 + 26
+        } else if c >= 0x30 and c <= 0x39 {
+            c - 0x30 + 52
+        } else if c == 0x2B {
+            62
+        } else if c == 0x2F {
+            63
+        } else if c == 0x3D or c == 0x20 or c == 0x0A or c == 0x0D or c == 0x09 {
+            -1
+        } else {
+            return null
+        }
+        if v < 0 {
+            continue
+        }
+        acc = ((acc << 6) | v) & 0xFFFF
+        bits += 6
+        if bits >= 8 {
+            bits -= 8
+            out.add(u8((acc >> bits) & 255))
+        }
+    }
+    return Bytes.of(out)
+}
