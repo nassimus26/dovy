@@ -1,0 +1,83 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Raft over a real cluster (chapter 29.9): three nodes in one process
+// run two groups through `RaftService`, a proposal through the leader is
+// applied on every node in order, a proposal on a follower is refused
+// with the leader's id, and when the leader leaves the others elect a
+// new one and keep committing.
+import cluster
+import cluster.{ClusterConfig}
+import cluster.consensus.{RaftService, RaftPeer, RaftConfig}
+
+fun waitFor(ready: () -> Bool): Bool {
+    var tries = 0
+    while tries < 400 {
+        if ready() {
+            return true
+        }
+        sleep(Duration(25000000))
+        tries += 1
+    }
+    return false
+}
+
+shared class Applied() {
+    var log = List<String>()
+    internal fun add(group: Int, data: Bytes) { log.add("$group:${data.decodeUtf8() ?? "?"}") }
+    internal fun text(): String = log.join(" ")
+    internal fun count(): Int = log.count
+}
+
+fun leaderOf(services: List<RaftService>, group: Int): Int {
+    for s in services {
+        let l = s.leader(group)
+        if l != 0 {
+            return l
+        }
+    }
+    return 0
+}
+
+fun main() {
+    let a = cluster.join(ClusterConfig(name = "a")).ok() ?? fail("a")
+    let seed = "127.0.0.1:${a.node.port}"
+    let b = cluster.join(ClusterConfig(name = "b", seeds = [seed])).ok() ?? fail("b")
+    let c = cluster.join(ClusterConfig(name = "c", seeds = [seed])).ok() ?? fail("c")
+    print(waitFor { a.nodes().count == 3 and b.nodes().count == 3 and c.nodes().count == 3 })
+    let nodes = [a, b, c]
+    let peers = [RaftPeer(1, a.node), RaftPeer(2, b.node), RaftPeer(3, c.node)]
+    let applied = [Applied(), Applied(), Applied()]
+    var services = List<RaftService>()
+    for i in 0..2 {
+        let log = applied[i]
+        services.add(RaftService.start(nodes[i], i + 1, peers, [7, 8], { g, d -> log.add(g, d) }, RaftConfig(seed = i + 1)))
+    }
+    print(waitFor { leaderOf(services, 7) != 0 and leaderOf(services, 8) != 0 })
+    let first = leaderOf(services, 7)
+    let leader = services[first - 1]
+    for word in ["one", "two", "three"] {
+        let p = leader.propose(7, word.bytes())
+        print("${p.error == null} ${p.index > 0}")
+    }
+    let follower = services[first % 3]
+    let refused = follower.propose(7, "no".bytes())
+    print("${refused.error != null} ${(refused.error ?? "").contains("the leader is $first")}")
+    print(waitFor { applied.all({ it.count() == 3 }) })
+    print(applied.map { it.text() }.join(" | "))
+
+    // The leader's node leaves; the other two elect another and go on.
+    leader.close()
+    nodes[first - 1].close()
+    let rest = [0, 1, 2].filter { it != first - 1 }
+    print(waitFor { services[rest[0]].leader(7) != 0 and services[rest[0]].leader(7) != first })
+    let next = services[rest[0]].leader(7)
+    let p = services[next - 1].propose(7, "four".bytes())
+    print("${next != first} ${p.error == null}")
+    print(waitFor { applied[rest[0]].count() == 4 and applied[rest[1]].count() == 4 })
+    print("${applied[rest[0]].text()} | ${applied[rest[1]].text()}")
+    for i in rest {
+        services[i].close()
+        nodes[i].close()
+    }
+}

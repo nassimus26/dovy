@@ -1,0 +1,138 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `RaftService`: the Raft groups of one node, run over a cluster
+// (chapter 29.9). It owns a `RaftHost` on a fiber of its own, which is
+// the only one that touches it: batches from other nodes arrive through
+// the cluster entry point `raft`, time through a ticker, and proposals
+// from the program's fibers, all as commands on one channel. After each
+// command the fiber does what the host's `ready()` asks, in its order:
+// sync the logs that must be, apply committed commands with `apply`, and
+// send each batch to its node in a fiber of its own, so a slow or lost
+// node never holds up the others.
+
+import cluster
+import cluster.{Cluster, Node, Request}
+
+// A node of the groups, by the id Raft knows it by.
+pub value RaftPeer(pub id: Int, pub node: Node)
+
+// A proposal's outcome: the index it was given, or why it was refused.
+pub value Proposed(pub index: Int, pub error: String? = null)
+
+internal enum ServiceCommand {
+    Step(batch: Batch)
+    Tick
+    Propose(group: Int, data: Bytes, reply: Channel<Proposed>)
+    Leader(group: Int, reply: Channel<Proposed>)
+    Stop
+}
+
+pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: Int) : Closeable {
+    let scope = TaskScope()
+
+    // Run the groups `groups` of node `id` on `on`, each bootstrapped with
+    // `peers` as its voters and logs in memory, and apply each committed
+    // command with `apply(group, data)`, on the service's fiber, in order.
+    pub static fun start(
+        on: Cluster,
+        id: Int,
+        peers: List<RaftPeer>,
+        groups: List<Int>,
+        apply: shared (Int, Bytes) -> Unit,
+        config: RaftConfig = RaftConfig(),
+        tick: Duration = Duration(20000000),
+    ): RaftService {
+        let inbox = Channel<ServiceCommand>(capacity = 1024)
+        let service = RaftService(inbox, id)
+        on.handle("raft") { r ->
+            let b = decodeBatch(r.payload) ?? return Err("not a Raft batch")
+            inbox.send(ServiceCommand.Step(b))
+            return Ok(Bytes.empty())
+        }
+        let voters = peers.map { it.id }
+        service.scope.spawn {
+            let host = RaftHost(id, config)
+            for g in groups {
+                _ = host.open(g, MemoryLog.bootstrap(voters))
+            }
+            service.serve(on, host, peers, apply)
+        }
+        service.scope.every(tick) { _ = inbox.trySend(ServiceCommand.Tick) }
+        return service
+    }
+
+    internal fun serve(on: Cluster, host: RaftHost, peers: List<RaftPeer>, apply: shared (Int, Bytes) -> Unit) {
+        var waiting = List<(Int, Int, Channel<Proposed>)>()
+        while true {
+            let command = inbox.receive() ?? return
+            match command {
+                ServiceCommand.Stop -> return
+                ServiceCommand.Tick -> host.tick()
+                ServiceCommand.Step(b) -> host.step(b)
+                ServiceCommand.Propose(group, data, reply) -> {
+                    let raft = host.group(group)
+                    if raft == null {
+                        reply.send(Proposed(0, "no group $group on node $id"))
+                    } else {
+                        match raft.propose(data) {
+                            Ok(index) -> waiting.add((group, index, reply))
+                            Err(e) -> reply.send(Proposed(0, match e {
+                                RaftError.NotLeader(leader) -> "not the leader; the leader is $leader"
+                                RaftError.Busy(d) -> d
+                                RaftError.Invalid(d) -> d
+                            }))
+                        }
+                    }
+                }
+                ServiceCommand.Leader(group, reply) -> {
+                    let raft = host.group(group)
+                    reply.send(Proposed(if raft == null { 0 } else { raft.status().leader }))
+                }
+            }
+            let ready = host.ready()
+            for g in ready.groups {
+                for e in g.ready.committed {
+                    if e.kind == EntryKind.Command {
+                        apply(g.group, e.data)
+                    }
+                    // A proposal is answered once it is committed and applied.
+                    var still = List<(Int, Int, Channel<Proposed>)>()
+                    for w in waiting {
+                        if w.0 == g.group and w.1 == e.index {
+                            w.2.send(Proposed(e.index))
+                        } else {
+                            still.add(w)
+                        }
+                    }
+                    waiting = still
+                }
+            }
+            for b in ready.batches {
+                let peer = peers.find { it.id == b.to } ?? continue
+                let bytes = encodeBatch(b)
+                scope.spawn { _ = on.call(peer.node, "raft", bytes, Duration(1000000000)) }
+            }
+        }
+    }
+
+    // Propose `data` to `group` and wait until it is committed and
+    // applied on this node; refused when this node does not lead it.
+    pub fun propose(group: Int, data: Bytes): Proposed {
+        let reply = Channel<Proposed>(capacity = 1)
+        inbox.send(ServiceCommand.Propose(group, data, reply))
+        return reply.receive() ?? Proposed(0, "the service stopped")
+    }
+
+    // The leader of `group` as this node knows it, 0 for none yet.
+    pub fun leader(group: Int): Int {
+        let reply = Channel<Proposed>(capacity = 1)
+        inbox.send(ServiceCommand.Leader(group, reply))
+        return (reply.receive() ?? Proposed(0)).index
+    }
+
+    pub fun close() {
+        inbox.send(ServiceCommand.Stop)
+        scope.close()
+    }
+}
