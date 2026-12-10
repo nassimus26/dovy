@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `compat.py` (16.4): Python's truthiness, floor division and modulo,
+// banker's rounding, negative indices, slices, `range` and float
+// printing, each line checked against CPython's results.
+
+import compat.py
+
+fun main() {
+    print([py.truthy(0), py.truthy(3), py.truthy(""), py.truthy("a"), py.truthy([1]), py.truthy(0.0)])
+    let none: Int? = null
+    print(py.truthy(none))
+    print([py.orValue("", "x"), py.andValue("a", "b")])
+    print([py.floorDiv(7, 2), py.floorDiv(-7, 2), py.floorDiv(7, -2), py.mod(-7, 2), py.mod(7, -2), py.mod(-6, 3)])
+    print([py.floorDivFloat(-7.5, 2.0), py.modFloat(-7.5, 2.0), py.modFloat(7.5, -2.0)])
+    print([py.round(2.5), py.round(3.5), py.round(-2.5), py.round(2.6), py.round(-0.4)])
+    let xs = [0, 1, 2, 3, 4, 5]
+    print([py.at(xs, -1), py.at(xs, 2)])
+    print(py.slice(xs, 1, -1))
+    print(py.slice(xs, step = -1))
+    print(py.slice(xs, -2, stop = 0, step = -1))
+    print(py.slice(xs, 10))
+    print(py.slice(xs, step = 2))
+    print(py.range(10, 0, -3))
+    print([1e-5, 1e16, 1.5e20, 0.0001, 0.00012345, 123456789012345680.0, 4.0, 0.1, 2.5e-7, 1e300, -2.0, 0.0, -1.5e-10].map { py.str(it) })
+}
