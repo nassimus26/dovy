@@ -262,13 +262,11 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             ));
         }
     };
-    if library {
-        if !src.join("lib.dovy").is_file() {
-            return Err(format!(
-                "{} has no src/lib.dovy; a C library (`[lib] type = \"c\"`) is built from it",
-                root.display()
-            ));
-        }
+    if library && !src.join("lib.dovy").is_file() {
+        return Err(format!(
+            "{} has no src/lib.dovy; a C library (`[lib] type = \"c\"`) is built from it",
+            root.display()
+        ));
     }
     let package_only = !library && !src.join("main.dovy").is_file();
     if package_only && !has_sources(&src) {
