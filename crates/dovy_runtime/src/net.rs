@@ -501,7 +501,9 @@ mod imp {
             e if e == c::EBADF => 10,
             _ => 9,
         };
-        kind * 10000 + i64::from(e)
+        // The system's code is kept below 10000: Winsock's run past it
+        // (`WSAECONNREFUSED` is 10061), and would change the kind.
+        kind * 10000 + i64::from(e) % 10000
     }
 
     fn failed() -> i64 {
@@ -975,7 +977,7 @@ mod imp {
         // SAFETY: `a` is NUL-terminated; `res` is freed below.
         let r = unsafe { getaddrinfo(job.a.cast(), core::ptr::null(), hints.as_ptr(), &raw mut res) };
         if r != 0 || res.is_null() {
-            job.status = HOST_NOT_FOUND * 10000 + i64::from(r.unsigned_abs() as i32);
+            job.status = HOST_NOT_FOUND * 10000 + i64::from(r.unsigned_abs() % 10000);
             return;
         }
         let mut seen: [[u8; 64]; 16] = [[0; 64]; 16];
