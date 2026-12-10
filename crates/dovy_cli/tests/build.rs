@@ -338,6 +338,17 @@ fn git_dependencies_build_lock_and_work_offline() {
         stdout(&tree)
     );
     assert_eq!(stdout(&dovy_home(&app, &home, &["why", "util"])), "app -> lib -> util\n");
+    let json: serde_json::Value = serde_json::from_str(&stdout(&dovy_home(&app, &home, &["tree", "--json"]))).unwrap();
+    let names: Vec<(&str, &str)> = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (p["name"].as_str().unwrap(), p["version"].as_str().unwrap()))
+        .collect();
+    assert_eq!(names, [("lib", "1.2.0"), ("util", "0.3.1")], "{json}");
+    for p in json.as_array().unwrap() {
+        assert!(Path::new(p["root"].as_str().unwrap()).join("dovy.toml").is_file(), "{p}");
+    }
 
     // Offline, from the cache; then from `vendor/` alone.
     let off = dovy_home(&app, &home, &["--offline", "run"]);

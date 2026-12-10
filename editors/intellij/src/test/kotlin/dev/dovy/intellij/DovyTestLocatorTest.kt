@@ -15,4 +15,18 @@ class DovyTestLocatorTest {
         assertEquals("/p/src/a_test.dovy" to null, DovyTestLocator.split("/p/src/a_test.dovy"))
         assertEquals("C:\\p\\a_test.dovy" to null, DovyTestLocator.split("C:\\p\\a_test.dovy"))
     }
+
+    @Test
+    fun dependenciesComeFromDovyTreeJson() {
+        val deps = dev.dovy.intellij.project.DovyDependencies.parse(
+            """[{"name":"lib","version":"1.2.0","root":"/c/lib"},{"name":"edge","version":null,"root":"/c/edge"}]""",
+        )
+        assertEquals(
+            listOf(
+                dev.dovy.intellij.project.DovyDependency("lib", "1.2.0", "/c/lib"),
+                dev.dovy.intellij.project.DovyDependency("edge", null, "/c/edge"),
+            ),
+            deps,
+        )
+    }
 }
