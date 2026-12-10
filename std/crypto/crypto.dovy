@@ -22,6 +22,7 @@ const PUBLIC_KEY: Int = 72
 const PBKDF2: Int = 73
 const ENCAPSULATE: Int = 75
 const DECAPSULATE: Int = 76
+const HEADER_MASK: Int = 77
 
 pub enum CryptoErrorKind {
     // A ciphertext or signature that does not authenticate, or a key or
@@ -152,6 +153,18 @@ pub enum Aead {
     pub get nonceLength: Int = 12
 
     pub get tagLength: Int = 16
+}
+
+// QUIC's header protection mask (RFC 9001, 5.4): five bytes from a
+// 16-byte `sample` of a packet's ciphertext, with the header protection
+// `key` of the packet's AEAD (AES on one block, or ChaCha20).
+pub fun headerMask(algorithm: Aead, key: Bytes, sample: Bytes): Result<Bytes, CryptoError> {
+    let name = match algorithm {
+        Aead.Aes128Gcm -> "aes-128"
+        Aead.Aes256Gcm -> "aes-256"
+        Aead.ChaCha20Poly1305 -> "chacha20"
+    }
+    return call(HEADER_MASK, name, [key, sample], "a header protection key of ${key.count} bytes and a sample of ${sample.count}")
 }
 
 // A ciphertext with the nonce it was sealed with.

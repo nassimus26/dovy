@@ -1,0 +1,513 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// TLS 1.3 for QUIC (RFC 9001): the same handshake as `TlsStream`, without
+// records. QUIC carries the handshake messages in CRYPTO frames at three
+// levels (Initial, Handshake, Application) and protects its packets with
+// the secrets the handshake derives, so this class takes the bytes that
+// arrive at a level, gives the bytes to send at each level, and exposes
+// the secrets. It is public for the `quic` package; programs use QUIC
+// through `quic` and `http`.
+
+import crypto.{Hash, Aead, SigningKey}
+import crypto
+import crypto.x509 as described
+
+// The levels of QUIC's handshake, by their numbers in this class.
+pub const QUIC_INITIAL: Int = 0
+pub const QUIC_HANDSHAKE: Int = 2
+pub const QUIC_APPLICATION: Int = 3
+
+// The extension that carries QUIC's transport parameters (RFC 9001, 8.2).
+const QUIC_TRANSPORT_PARAMETERS: Int = 0x39
+
+// One side of a TLS 1.3 handshake for QUIC.
+pub class QuicHandshake(
+    internal isServer: Bool,
+    internal var serverName: String,
+    internal client: TlsConfig,
+    internal server: TlsServerConfig?,
+    // This side's transport parameters, as QUIC encodes them.
+    internal transportParameters: Bytes
+) {
+    var outInitial = List<u8>()
+    var outHandshake = List<u8>()
+    var inInitial = List<u8>()
+    var inHandshake = List<u8>()
+    var transcript = List<u8>()
+    var share: KeyShare? = null
+    var handshakeSecret = Bytes.empty()
+    var clientHs = Bytes.empty()
+    var serverHs = Bytes.empty()
+    var state = 0
+    internal var suite: Suite? = null
+
+    // What the handshake settled.
+    pub var complete = false
+    pub var alpn: String? = null
+    pub var peerTransportParameters: Bytes? = null
+    pub var peerCertificates: List<described.Certificate> = []
+    pub var verifiedChain: described.VerifiedChain? = null
+    // The traffic secrets of each direction at the Handshake and
+    // Application levels, once known.
+    pub var clientHandshakeSecret: Bytes? = null
+    pub var serverHandshakeSecret: Bytes? = null
+    pub var clientApplicationSecret: Bytes? = null
+    pub var serverApplicationSecret: Bytes? = null
+
+    // The suite's AEAD and hash, once the ServerHello settled them.
+    pub get aead: Aead = suite?.aead ?? Aead.Aes128Gcm
+
+    pub get hash: Hash = suite?.hash ?? Hash.Sha256
+
+    // A client for `serverName`, whose ClientHello is ready at the
+    // Initial level.
+    pub static fun forClient(serverName: String, config: TlsConfig, transportParameters: Bytes): QuicHandshake {
+        let h = QuicHandshake(false, serverName, config, null, transportParameters)
+        h.hello()
+        return h
+    }
+
+    // A server with this chain and key.
+    pub static fun forServer(config: TlsServerConfig, transportParameters: Bytes): QuicHandshake =
+        QuicHandshake(true, "", TlsConfig(), config, transportParameters)
+
+    // The bytes to send at `level`, taken.
+    pub fun take(level: Int): Bytes {
+        if level == QUIC_INITIAL {
+            let out = Bytes(outInitial)
+            outInitial = List<u8>()
+            return out
+        }
+        let out = Bytes(outHandshake)
+        outHandshake = List<u8>()
+        return out
+    }
+
+    // Bytes of the CRYPTO stream that arrived at `level`, in order.
+    pub fun receive(level: Int, data: Bytes): Result<Unit, TlsError> {
+        if level == QUIC_INITIAL {
+            inInitial.addAll(data.toList())
+        } else if level == QUIC_HANDSHAKE {
+            inHandshake.addAll(data.toList())
+        } else if not data.isEmpty {
+            // Session tickets after the handshake are dropped.
+            return Ok(Unit)
+        }
+        while true {
+            let message = next(level) ?? break
+            let (kind, body) = message
+            if isServer {
+                serverStep(level, kind, body)?
+            } else {
+                clientStep(level, kind, body)?
+            }
+        }
+        return Ok(Unit)
+    }
+
+    // The next whole message at `level`, which joins the transcript.
+    fun next(level: Int): (Int, Bytes)? {
+        let buffer = if level == QUIC_INITIAL { inInitial } else { inHandshake }
+        if buffer.count < 4 {
+            return null
+        }
+        let n = Int(buffer[1]) * 65536 + Int(buffer[2]) * 256 + Int(buffer[3])
+        if buffer.count < 4 + n {
+            return null
+        }
+        let kind = Int(buffer[0])
+        var body = List<u8>()
+        for i in 0..<n {
+            body.add(buffer[4 + i])
+        }
+        for i in 0..<(4 + n) {
+            transcript.add(buffer[i])
+        }
+        if level == QUIC_INITIAL {
+            inInitial = buffer.drop(4 + n)
+        } else {
+            inHandshake = buffer.drop(4 + n)
+        }
+        return (kind, Bytes(body))
+    }
+
+    fun send(level: Int, kind: Int, body: Bytes) {
+        let m = Out()
+        m.put8(kind)
+        m.vec24(body)
+        let message = m.done()
+        transcript.addAll(message.toList())
+        if level == QUIC_INITIAL {
+            outInitial.addAll(message.toList())
+        } else {
+            outHandshake.addAll(message.toList())
+        }
+    }
+
+    fun digestOfTranscript(): Bytes = crypto.digest(Bytes(transcript), hash)
+
+    fun finished(base: Bytes): Bytes {
+        let key = expandLabel(hash, base, "finished", Bytes.empty(), hash.length)
+        return crypto.hmac(key, digestOfTranscript(), hash)
+    }
+
+    // Derive the handshake secrets from the shared secret.
+    fun handshakeKeys(shared: Bytes) {
+        let zeros = Bytes.zeros(hash.length)
+        let early = crypto.hkdfExtract(zeros, zeros, hash)
+        handshakeSecret = crypto.hkdfExtract(deriveSecret(hash, early, "derived", Bytes.empty()), shared, hash)
+        clientHs = deriveSecret(hash, handshakeSecret, "c hs traffic", Bytes(transcript))
+        serverHs = deriveSecret(hash, handshakeSecret, "s hs traffic", Bytes(transcript))
+        clientHandshakeSecret = clientHs
+        serverHandshakeSecret = serverHs
+    }
+
+    // Derive the application secrets from the transcript so far.
+    fun applicationKeys() {
+        let zeros = Bytes.zeros(hash.length)
+        let master = crypto.hkdfExtract(deriveSecret(hash, handshakeSecret, "derived", Bytes.empty()), zeros, hash)
+        clientApplicationSecret = deriveSecret(hash, master, "c ap traffic", Bytes(transcript))
+        serverApplicationSecret = deriveSecret(hash, master, "s ap traffic", Bytes(transcript))
+    }
+
+    // --- Client ---
+
+    fun hello() {
+        // X25519 only: its share keeps the ClientHello in one packet, and
+        // a server that wants P-256 asks again, which is refused for now.
+        let mine = KeyShare.make(TlsGroup.X25519)
+        share = mine
+        let hello = Out()
+        hello.put16(0x0303)
+        hello.bytes(crypto.random(32))
+        hello.vec8(Bytes.empty())
+        let cs = Out()
+        for s in suites() {
+            cs.put16(s.code)
+        }
+        hello.vec16(cs.done())
+        hello.vec8(Bytes.of([u8(0)]))
+        let ext = Out()
+        if ipBytes(serverName) == null and not serverName.contains(":") {
+            let names = Out()
+            names.put8(0)
+            names.vec16(serverName.bytes())
+            let sni = Out()
+            sni.vec16(names.done())
+            extension(ext, 0, sni.done())
+        }
+        let groups = Out()
+        let codes = Out()
+        codes.put16(TlsGroup.X25519.code)
+        codes.put16(TlsGroup.P256.code)
+        groups.vec16(codes.done())
+        extension(ext, 10, groups.done())
+        let schemes = Out()
+        let offered = [0x0403, 0x0503, 0x0603, 0x0804, 0x0805, 0x0806, 0x0807]
+        schemes.put16(offered.count * 2)
+        for c in offered {
+            schemes.put16(c)
+        }
+        extension(ext, 13, schemes.done())
+        if not client.alpn.isEmpty {
+            let protocols = Out()
+            for p in client.alpn {
+                protocols.vec8(p.bytes())
+            }
+            let a = Out()
+            a.vec16(protocols.done())
+            extension(ext, 16, a.done())
+        }
+        extension(ext, 43, Bytes.of([u8(2), u8(3), u8(4)]))
+        let entries = Out()
+        entries.put16(mine.group.code)
+        entries.vec16(mine.share())
+        let ks = Out()
+        ks.vec16(entries.done())
+        extension(ext, 51, ks.done())
+        extension(ext, QUIC_TRANSPORT_PARAMETERS, transportParameters)
+        hello.vec16(ext.done())
+        send(QUIC_INITIAL, CLIENT_HELLO, hello.done())
+    }
+
+    fun clientStep(level: Int, kind: Int, body: Bytes): Result<Unit, TlsError> {
+        if state == 0 {
+            if level != QUIC_INITIAL or kind != SERVER_HELLO {
+                return Err(protocol("expected a ServerHello"))
+            }
+            let sh = In(body)
+            sh.get16()
+            if sh.take(32).hex() == RETRY_RANDOM {
+                return Err(protocol("the server asked for another key share, which QUIC does not offer yet"))
+            }
+            sh.vec8()
+            let code = sh.get16()
+            sh.get8()
+            suite = suites().find { it.code == code } ?? return Err(protocol("the server chose cipher suite $code"))
+            var version = 0
+            var group = 0
+            var theirs = Bytes.empty()
+            let exts = In(sh.vec16())
+            while exts.left > 0 and not exts.bad {
+                let t = exts.get16()
+                let data = In(exts.vec16())
+                if t == 43 {
+                    version = data.get16()
+                } else if t == 51 {
+                    group = data.get16()
+                    theirs = data.vec16()
+                }
+            }
+            if version != 0x0304 or sh.bad or exts.bad {
+                return Err(protocol("a malformed ServerHello, or one that is not TLS 1.3"))
+            }
+            let mine = share ?? return Err(protocol("unreachable"))
+            if group != mine.group.code {
+                return Err(protocol("the server chose a group without a key share"))
+            }
+            handshakeKeys(mine.finish(theirs)?)
+            state = 1
+            return Ok(Unit)
+        }
+        if level != QUIC_HANDSHAKE {
+            return Err(protocol("handshake message $kind at the wrong level"))
+        }
+        if state == 1 {
+            if kind != ENCRYPTED_EXTENSIONS {
+                return Err(protocol("expected EncryptedExtensions"))
+            }
+            let exts = In(In(body).vec16())
+            while exts.left > 0 and not exts.bad {
+                let t = exts.get16()
+                let data = In(exts.vec16())
+                if t == 16 {
+                    alpn = In(data.vec16()).vec8().decodeUtf8()
+                } else if t == QUIC_TRANSPORT_PARAMETERS {
+                    peerTransportParameters = data.take(data.left)
+                }
+            }
+            if peerTransportParameters == null {
+                return Err(TlsError(TlsErrorKind.Protocol, "the server sent no QUIC transport parameters"))
+            }
+            state = 2
+            return Ok(Unit)
+        }
+        if state == 2 {
+            if kind != CERTIFICATE {
+                return Err(protocol("the server sent no certificate"))
+            }
+            let ci = In(body)
+            ci.vec8()
+            let list = In(ci.vec24())
+            var chain: List<described.Certificate> = []
+            while list.left > 0 and not list.bad {
+                let der = list.vec24()
+                list.vec16()
+                match described.Certificate.parse(der, lenient = not client.verify) {
+                    Ok(c) -> chain.add(c)
+                    Err(e) -> return Err(TlsError(TlsErrorKind.Certificate, "a certificate of the chain does not parse: ${e.message}"))
+                }
+            }
+            if chain.isEmpty {
+                return Err(TlsError(TlsErrorKind.Certificate, "the server sent no certificate"))
+            }
+            peerCertificates = chain
+            if client.verify {
+                let given = client.roots
+                let roots = if given == null { systemRootsDescribed } else { describedRoots(given) }
+                verifiedChain = match described.verify(chain, roots, host = serverName) {
+                    Ok(v) -> v
+                    Err(e) -> return Err(TlsError(TlsErrorKind.Certificate, e.message))
+                }
+            }
+            state = 3
+            return Ok(Unit)
+        }
+        if state == 3 {
+            if kind != CERTIFICATE_VERIFY {
+                return Err(protocol("expected CertificateVerify"))
+            }
+            // The transcript already holds this message: sign over what
+            // came before it.
+            let before = Bytes(transcript.take(transcript.count - 4 - body.count))
+            let cv = In(body)
+            let scheme = schemeOf(cv.get16()) ?? return Err(protocol("an unknown signature scheme"))
+            let signature = cv.vec16()
+            let leaf = peerCertificates[0]
+            if not crypto.verify(scheme, leaf.publicKey.raw, verifyContent("server", crypto.digest(before, hash)), signature) {
+                return Err(TlsError(TlsErrorKind.Certificate, "the server's signature does not verify"))
+            }
+            state = 4
+            return Ok(Unit)
+        }
+        if state == 4 {
+            if kind != FINISHED {
+                return Err(protocol("expected Finished"))
+            }
+            let before = Bytes(transcript.take(transcript.count - 4 - body.count))
+            let key = expandLabel(hash, serverHs, "finished", Bytes.empty(), hash.length)
+            if not crypto.equal(body, crypto.hmac(key, crypto.digest(before, hash), hash)) {
+                return Err(protocol("the server's Finished does not verify"))
+            }
+            applicationKeys()
+            send(QUIC_HANDSHAKE, FINISHED, finished(clientHs))
+            complete = true
+            state = 5
+            return Ok(Unit)
+        }
+        return Err(protocol("handshake message $kind after the handshake"))
+    }
+
+    // --- Server ---
+
+    fun serverStep(level: Int, kind: Int, body: Bytes): Result<Unit, TlsError> {
+        let config = server ?? return Err(protocol("unreachable"))
+        if state == 0 {
+            if level != QUIC_INITIAL or kind != CLIENT_HELLO {
+                return Err(protocol("expected a ClientHello"))
+            }
+            let offer = parseClientHello(body)?
+            if not offer.tls13 {
+                return Err(protocol("the client does not offer TLS 1.3, which QUIC needs"))
+            }
+            peerTransportParameters = clientTransportParameters(body)
+            if peerTransportParameters == null {
+                return Err(protocol("the client sent no QUIC transport parameters"))
+            }
+            let found = suites().find { offer.suites.contains(it.code) } ?? return Err(protocol("no cipher suite in common"))
+            suite = found
+            var picked: (TlsGroup, Bytes)? = null
+            for g in config.groups {
+                if picked == null and g != TlsGroup.X25519MlKem768 {
+                    let sent = offer.shares.find { it.0 == g.code }
+                    if sent != null {
+                        picked = (g, sent.1)
+                    }
+                }
+            }
+            let (g, theirs) = picked ?? return Err(protocol("no key share in common"))
+            let (mine, shared) = respond(g, theirs)?
+            let name = offer.serverName
+            if name != null {
+                serverName = name
+            }
+            let hello = Out()
+            hello.put16(0x0303)
+            hello.bytes(crypto.random(32))
+            hello.vec8(offer.sessionId)
+            hello.put16(found.code)
+            hello.put8(0)
+            let ext = Out()
+            extension(ext, 43, Bytes.of([u8(3), u8(4)]))
+            let ks = Out()
+            ks.put16(g.code)
+            ks.vec16(mine)
+            extension(ext, 51, ks.done())
+            hello.vec16(ext.done())
+            send(QUIC_INITIAL, SERVER_HELLO, hello.done())
+            handshakeKeys(shared)
+
+            let ee = Out()
+            for p in offer.alpn {
+                if alpn == null and config.alpn.contains(p) {
+                    alpn = p
+                }
+            }
+            if not offer.alpn.isEmpty and alpn == null {
+                return Err(protocol("no application protocol in common"))
+            }
+            let eeExts = Out()
+            let chosen = alpn
+            if chosen != null {
+                let one = Out()
+                one.vec8(chosen.bytes())
+                let a = Out()
+                a.vec16(one.done())
+                extension(eeExts, 16, a.done())
+            }
+            extension(eeExts, QUIC_TRANSPORT_PARAMETERS, transportParameters)
+            ee.vec16(eeExts.done())
+            send(QUIC_HANDSHAKE, ENCRYPTED_EXTENSIONS, ee.done())
+            let cert = Out()
+            cert.put8(0)
+            let entries = Out()
+            for der in config.chain {
+                entries.vec24(der)
+                entries.put16(0)
+            }
+            cert.vec24(entries.done())
+            send(QUIC_HANDSHAKE, CERTIFICATE, cert.done())
+            let signature = match config.key.sign(verifyContent("server", digestOfTranscript())) {
+                Ok(s) -> s
+                Err(e) -> return Err(protocol("signing failed: ${e.message}"))
+            }
+            let cv = Out()
+            cv.put16(codeOf(config.key.algorithm))
+            cv.vec16(signature)
+            send(QUIC_HANDSHAKE, CERTIFICATE_VERIFY, cv.done())
+            send(QUIC_HANDSHAKE, FINISHED, finished(serverHs))
+            applicationKeys()
+            state = 1
+            return Ok(Unit)
+        }
+        if state == 1 {
+            if level != QUIC_HANDSHAKE or kind != FINISHED {
+                return Err(protocol("expected the client's Finished"))
+            }
+            let before = Bytes(transcript.take(transcript.count - 4 - body.count))
+            let key = expandLabel(hash, clientHs, "finished", Bytes.empty(), hash.length)
+            if not crypto.equal(body, crypto.hmac(key, crypto.digest(before, hash), hash)) {
+                return Err(protocol("the client's Finished does not verify"))
+            }
+            complete = true
+            state = 2
+            return Ok(Unit)
+        }
+        return Err(protocol("handshake message $kind after the handshake"))
+    }
+}
+
+// The transport parameters extension of a ClientHello's body, or null.
+internal fun clientTransportParameters(body: Bytes): Bytes? {
+    let ch = In(body)
+    ch.get16()
+    ch.take(32)
+    ch.vec8()
+    ch.vec16()
+    ch.vec8()
+    let exts = In(ch.vec16())
+    while exts.left > 0 and not exts.bad {
+        let t = exts.get16()
+        let data = exts.vec16()
+        if t == QUIC_TRANSPORT_PARAMETERS {
+            return data
+        }
+    }
+    return null
+}
+
+// QUIC's keys for one direction of one level, from its traffic secret
+// (RFC 9001, 5.1): the AEAD key, the IV and the header protection key.
+pub value QuicKeys(pub aead: Aead, pub key: Bytes, pub iv: Bytes, pub hp: Bytes) {
+    pub static fun derive(aead: Aead, hash: Hash, secret: Bytes): QuicKeys = QuicKeys(
+        aead,
+        expandLabel(hash, secret, "quic key", Bytes.empty(), aead.keyLength),
+        expandLabel(hash, secret, "quic iv", Bytes.empty(), 12),
+        expandLabel(hash, secret, "quic hp", Bytes.empty(), aead.keyLength)
+    )
+
+    // The keys of the next generation, after a key update (RFC 9001, 6).
+    pub static fun nextSecret(hash: Hash, secret: Bytes): Bytes = expandLabel(hash, secret, "quic ku", Bytes.empty(), hash.length)
+}
+
+// The Initial secrets of a connection, from the client's first
+// destination connection ID (RFC 9001, 5.2): the client's, then the
+// server's.
+pub fun quicInitialSecrets(connectionId: Bytes): (Bytes, Bytes) {
+    let salt = Bytes.fromHex("38762cf7f55934b34d179ae6a4c80cadccbb7f0a") ?? Bytes.empty()
+    let initial = crypto.hkdfExtract(salt, connectionId, Hash.Sha256)
+    let c = expandLabel(Hash.Sha256, initial, "client in", Bytes.empty(), 32)
+    let s = expandLabel(Hash.Sha256, initial, "server in", Bytes.empty(), 32)
+    return (c, s)
+}

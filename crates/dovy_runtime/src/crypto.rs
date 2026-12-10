@@ -34,6 +34,7 @@ const PBKDF2: i64 = 73;
 const CIPHER: i64 = 74;
 const ENCAPSULATE: i64 = 75;
 const DECAPSULATE: i64 = 76;
+const HEADER_MASK: i64 = 77;
 
 /// What failed: data that does not authenticate or parse, or an algorithm
 /// this build does not have.
@@ -168,6 +169,9 @@ mod imp {
         fn EVP_CipherInit_ex(ctx: *mut c_void, cipher: *const c_void, engine: *mut c_void, key: *const u8, iv: *const u8, enc: c_int) -> c_int;
         fn EVP_CipherUpdate(ctx: *mut c_void, out: *mut u8, out_len: *mut c_int, input: *const u8, in_len: c_int) -> c_int;
         fn EVP_CipherFinal_ex(ctx: *mut c_void, out: *mut u8, out_len: *mut c_int) -> c_int;
+        fn AES_set_encrypt_key(key: *const u8, bits: u32, out: *mut c_void) -> c_int;
+        fn AES_encrypt(input: *const u8, out: *mut u8, key: *const c_void);
+        fn CRYPTO_chacha_20(out: *mut u8, input: *const u8, len: usize, key: *const u8, nonce: *const u8, counter: u32);
         fn EC_KEY_new_by_curve_name(nid: c_int) -> *mut c_void;
         fn EC_KEY_free(key: *mut c_void);
         fn EC_KEY_generate_key(key: *mut c_void) -> c_int;
@@ -410,6 +414,41 @@ mod imp {
                         return bad();
                     }
                     job.len = n;
+                }
+                HEADER_MASK => {
+                    // QUIC's header protection (RFC 9001, 5.4): five bytes
+                    // of mask from a 16-byte sample of the ciphertext, by
+                    // AES on one block or by ChaCha20 with the sample's first
+                    // four bytes as the counter and the rest as the nonce.
+                    let (key, sample) = (f[0], f[1]);
+                    if sample.len() != 16 {
+                        return bad();
+                    }
+                    let mut out = [0u8; 16];
+                    match alg {
+                        b"aes-128" | b"aes-256" => {
+                            if key.len() * 8 != if alg == b"aes-128" { 128 } else { 256 } {
+                                return bad();
+                            }
+                            // AES_KEY: 60 round-key words and the rounds.
+                            let mut schedule = [0u32; 61];
+                            let ks = schedule.as_mut_ptr().cast::<c_void>();
+                            if AES_set_encrypt_key(key.as_ptr(), key.len() as u32 * 8, ks) != 0 {
+                                return bad();
+                            }
+                            AES_encrypt(sample.as_ptr(), out.as_mut_ptr(), ks);
+                        }
+                        b"chacha20" => {
+                            if key.len() != 32 {
+                                return bad();
+                            }
+                            let counter = u32::from_le_bytes([sample[0], sample[1], sample[2], sample[3]]);
+                            let zeros = [0u8; 5];
+                            CRYPTO_chacha_20(out.as_mut_ptr(), zeros.as_ptr(), 5, key.as_ptr(), sample[4..].as_ptr(), counter);
+                        }
+                        _ => return Err(UNSUPPORTED),
+                    }
+                    job.push(&out[..5]);
                 }
                 CIPHER => {
                     // `aes-256-cbc-decrypt`: a block cipher in CBC mode with

@@ -206,7 +206,7 @@ internal fun respond(group: TlsGroup, theirs: Bytes): Result<(Bytes, Bytes), Tls
 }
 
 // The random of a ServerHello that is a HelloRetryRequest (RFC 8446, 4.1.3).
-const RETRY_RANDOM: String = "cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c"
+internal const RETRY_RANDOM: String = "cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c"
 
 // What a ClientHello offers.
 internal value ClientOffer(
@@ -317,13 +317,13 @@ const ALERT: Int = 21
 const HANDSHAKE: Int = 22
 const APPLICATION_DATA: Int = 23
 
-const CLIENT_HELLO: Int = 1
-const SERVER_HELLO: Int = 2
+internal const CLIENT_HELLO: Int = 1
+internal const SERVER_HELLO: Int = 2
 const NEW_SESSION_TICKET: Int = 4
-const ENCRYPTED_EXTENSIONS: Int = 8
-const CERTIFICATE: Int = 11
-const CERTIFICATE_VERIFY: Int = 15
-const FINISHED: Int = 20
+internal const ENCRYPTED_EXTENSIONS: Int = 8
+internal const CERTIFICATE: Int = 11
+internal const CERTIFICATE_VERIFY: Int = 15
+internal const FINISHED: Int = 20
 const KEY_UPDATE: Int = 24
 
 const MAX_RECORD: Int = 16384
