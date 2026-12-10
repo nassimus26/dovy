@@ -219,7 +219,10 @@ pub value Answer(
     // True only when this resolver validated DNSSEC itself.
     pub authenticated: Bool,
     // The AD bit an upstream server set, worth no more than the transport.
-    pub upstreamAuthenticated: Bool
+    pub upstreamAuthenticated: Bool,
+    // True when `queryValidated` proved that the answer comes from a zone
+    // delegated without DS, so that its records are rightly unsigned.
+    pub insecure: Bool = false
 ) {
     pub get nameExists: Bool = rcode != 3
 
@@ -297,7 +300,10 @@ pub value Resolver(
     // resolver from `anchors` (the root's keys by default) down: the answer
     // is `authenticated` when every record set in it is signed by keys that
     // chain to an anchor, and a `Bogus` error when signatures are present
-    // but do not validate. An unsigned answer comes back unauthenticated.
+    // but do not validate. An unsigned answer comes back unauthenticated
+    // and `insecure` when a signed parent proves a delegation on the way
+    // has no DS record, and is `Bogus` otherwise, as a signed zone signs
+    // all it serves.
     pub fun queryValidated(name: String, type: RecordType, anchors: List<RecordData> = rootAnchors(), at: Instant = Instant.now()): Result<Answer, DnsError> {
         let asking = Resolver(servers, transport, port, waitMillis, true, tls, true)
         let answer = asking.query(name, type)?
@@ -324,12 +330,21 @@ pub value Resolver(
         if groups.isEmpty {
             // No records: a signed zone proves that with NSEC or NSEC3.
             let proven = proveDenial(validator, answer, name, type.code)?
-            return Ok(Answer(answer.records, answer.authority, answer.additional, answer.rcode, proven, answer.upstreamAuthenticated))
+            if proven {
+                return Ok(Answer(answer.records, answer.authority, answer.additional, answer.rcode, true, answer.upstreamAuthenticated))
+            }
+            if proveInsecure(validator, name)? {
+                return Ok(Answer(answer.records, answer.authority, answer.additional, answer.rcode, false, answer.upstreamAuthenticated, true))
+            }
+            return Err(bogus("the answer for `${canonicalText(name)}` has no records and no proof, and no delegation without DS above it is proven"))
         }
         for g in groups {
             let sigs = signaturesOf(answer.records, g[0].name, g[0].recordType.code)
             if sigs.isEmpty {
-                return Ok(answer)
+                if proveInsecure(validator, g[0].name)? {
+                    return Ok(Answer(answer.records, answer.authority, answer.additional, answer.rcode, false, answer.upstreamAuthenticated, true))
+                }
+                return Err(bogus("`${canonicalText(g[0].name)}` ${g[0].recordType.show()} is not signed, and no delegation without DS above it is proven"))
             }
         }
         for g in groups {
@@ -1374,6 +1389,88 @@ internal fun proveDenial(validator: Validator, answer: Answer, name: String, typ
         }
     }
     return Err(bogus("no NSEC3 record names a closest encloser of `$qname`"))
+}
+
+// That a zone on the way from the root to `name` is delegated without DS,
+// so that what is below it is rightly unsigned (RFC 4035, 5.2): for each
+// ancestor from the top-level domain down, a DS set means a signed
+// delegation and the walk goes on; no DS needs a signed NSEC or NSEC3
+// proof, which either shows a delegation (NS) without DS, an NSEC3
+// opt-out span covering the name, or a name that is not a delegation, so
+// the walk goes on. False when the walk ends signed; `Bogus` when a
+// proof is missing or does not hold.
+internal fun proveInsecure(validator: Validator, name: String): Result<Bool, DnsError> {
+    let labels = labelsOf(name)
+    var i = labels.count - 1
+    while i >= 0 {
+        let child = canonicalText(labels.drop(i).join("."))
+        i -= 1
+        let answer = validator.resolver.query(child, RecordType.Ds)?
+        let ds = answer.records.filter { it.recordType.code == 43 and canonicalText(it.name) == child }
+        if not ds.isEmpty {
+            continue
+        }
+        let proofs = answer.authority.filter { it.recordType.code == 47 or it.recordType.code == 50 }
+        if proofs.isEmpty {
+            return Err(bogus("nothing proves that `$child` has no DS record"))
+        }
+        for p in proofs {
+            let sigs = signaturesOf(answer.authority, p.name, p.recordType.code)
+            if sigs.isEmpty {
+                return Err(bogus("the denial at `${p.name}` is not signed"))
+            }
+            let signer = match sigs[0].data {
+                Rrsig(_, _, _, _, _, _, _, sname, _) -> sname
+                _ -> "."
+            }
+            if not isAncestor(signer, p.name) {
+                return Err(bogus("the denial at `${p.name}` is signed by `$signer`, outside its zone"))
+            }
+            validator.verifySet([p], sigs, validator.zoneKeys(signer)?)?
+        }
+        var decided = false
+        for p in proofs {
+            match p.data {
+                Nsec(_, types) -> {
+                    if canonicalText(p.name) == child {
+                        if types.contains(43) {
+                            return Err(bogus("the NSEC record at `$child` lists a DS record that was not served"))
+                        }
+                        if types.contains(2) and not types.contains(6) {
+                            return Ok(true)
+                        }
+                        decided = true
+                    }
+                }
+                Nsec3(_, flags, iterations, salt, next, types) -> {
+                    let parts = labelsOf(p.name)
+                    let owner = parts[0]
+                    let h = base32Hex(nsec3Hash(child, salt, iterations))
+                    if owner == h {
+                        if types.contains(43) {
+                            return Err(bogus("the NSEC3 record for `$child` lists a DS record that was not served"))
+                        }
+                        if types.contains(2) and not types.contains(6) {
+                            return Ok(true)
+                        }
+                        decided = true
+                    } else if (flags & 1) != 0 and coversHash(owner, base32Hex(next), h) {
+                        // Opt-out: unsigned delegations may lie in this span.
+                        return Ok(true)
+                    }
+                }
+                _ -> {}
+            }
+        }
+        if not decided and answer.rcode == 3 {
+            // The name does not exist, which the answer itself proves.
+            return Ok(false)
+        }
+        if not decided {
+            return Err(bogus("no denial names `$child`, so nothing shows whether it is a delegation"))
+        }
+    }
+    return Ok(false)
 }
 
 // The longest ancestor `a` and `b` share.
