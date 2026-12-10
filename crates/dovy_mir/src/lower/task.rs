@@ -99,6 +99,7 @@ impl Lower<'_> {
             field_at: Default::default(),
             list_blocks: Default::default(),
             elem_ranges: Default::default(),
+            idiom: None,
         }
     }
 }

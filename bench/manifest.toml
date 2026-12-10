@@ -113,6 +113,18 @@ start = "cold"
 precision = { float = "f32", relative = 1e-5 }
 
 [[bench]]
+name = "quantized-dot"
+suite = "simd"
+dir = "numeric/quantized_dot"
+size = 1000000
+quick_size = 1000
+compare_size = 1000000
+metric = "wall-time"
+unit = "s"
+start = "cold"
+precision = { float = "none", relative = 0.0 }
+
+[[bench]]
 name = "simd-clamp"
 suite = "simd"
 dir = "numeric/simd_clamp"
