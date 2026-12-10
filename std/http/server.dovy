@@ -152,6 +152,21 @@ internal class Wire(stream: Connection, internal limit: Int) {
         return Ok(Bytes(out))
     }
 
+    // Whether `n` bytes are buffered, reading until they are; false if
+    // the stream ends first. Nothing is taken.
+    internal fun buffered(n: Int): Result<Bool, HttpError> {
+        while pending.count - at < n {
+            if not fill()? {
+                return Ok(false)
+            }
+        }
+        return Ok(true)
+    }
+
+    // The 24-bit length at the front of what is buffered, as an HTTP/2
+    // frame header starts.
+    internal fun peekLength(): Int = (Int(pending[at]) << 16) | (Int(pending[at + 1]) << 8) | Int(pending[at + 2])
+
     // Whether the stream has ended with nothing left to read.
     internal fun atEnd(): Result<Bool, HttpError> {
         if pending.count > at {
@@ -318,7 +333,7 @@ internal fun encodeResponse(response: Response, keepAlive: Bool, head: Bool): By
 }
 
 // The bytes of a request.
-internal fun encodeRequest(method: String, url: Url, headers: Headers, body: Bytes): Bytes {
+internal fun encodeRequest(method: String, url: Url, headers: Headers, body: Bytes, keepAlive: Bool = false): Bytes {
     var out = ByteBuffer(body.count + 256)
     out.addText("$method ${url.target} HTTP/1.1\r\n")
     let standard = (url.scheme == "http" and url.port == 80) or (url.scheme == "https" and url.port == 443)
@@ -333,7 +348,7 @@ internal fun encodeRequest(method: String, url: Url, headers: Headers, body: Byt
     if body.count > 0 or method == "POST" or method == "PUT" or method == "PATCH" {
         out.addText("Content-Length: ${body.count}\r\n")
     }
-    out.addText("Connection: close\r\n\r\n")
+    out.addText(if keepAlive { "\r\n" } else { "Connection: close\r\n\r\n" })
     out.addBytes(body)
     return out.toBytes()
 }

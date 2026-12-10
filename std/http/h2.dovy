@@ -4,8 +4,10 @@
 // HTTP/2 (RFC 9113, chapter 17.5): frames, streams, flow control and
 // HPACK, for the server (over TLS when the client picks `h2`, and in the
 // clear when it opens with the connection preface) and for the client
-// (over TLS). A connection belongs to one fiber: the server answers its
-// streams in the order they complete.
+// (over TLS). A connection belongs to one fiber, which reads and writes
+// its frames; the server runs each request's handler on a fiber of its
+// own, so a slow handler does not hold back the other streams, and sends
+// each response as its handler finishes.
 
 internal const PREFACE: String = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 
@@ -44,6 +46,13 @@ const OWN_MAX_FRAME: Int = 16384
 internal value H2Failure(code: Int, message: String)
 
 internal value Frame(kind: Int, flags: Int, stream: Int, payload: Bytes)
+
+// A handler's response, sent back to the connection's fiber.
+internal value H2Done(stream: Int, method: String, response: Response)
+
+// How long the connection's fiber waits for a frame before it looks for
+// finished handlers again, while some run.
+const POLL_NANOS: Int = 1000000
 
 // One stream: what arrived on it, and how much this side may still send.
 internal class H2Stream(internal var sendWindow: Int) {
@@ -131,6 +140,29 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
         }
         if not more {
             return Ok(null)
+        }
+        // The whole frame is buffered before any of it is taken, so a read
+        // cancelled by a poll's timeout loses nothing.
+        let full = match wire.buffered(9) {
+            Ok(b) -> b
+            Err(e) -> {
+                return Err(H2Failure(-1, e.message))
+            }
+        }
+        if not full {
+            return Err(H2Failure(-1, "the connection ended inside a frame"))
+        }
+        let length = wire.peekLength()
+        if length <= OWN_MAX_FRAME {
+            match wire.buffered(9 + length) {
+                Ok(true) -> {}
+                Ok(false) -> {
+                    return Err(H2Failure(-1, "the connection ended inside a frame"))
+                }
+                Err(e) -> {
+                    return Err(H2Failure(-1, e.message))
+                }
+            }
         }
         let head = match wire.take(9) {
             Ok(h) -> h
@@ -436,25 +468,47 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
 
     internal fun serveAll(router: Router): Result<Unit, H2Failure> {
         sendSettings()?
+        let handlers = TaskScope()
+        let result = serveLoop(router, handlers, Channel<H2Done>(1024))
+        handlers.close()
+        return result
+    }
+
+    internal fun serveLoop(router: Router, handlers: TaskScope, done: Channel<H2Done>): Result<Unit, H2Failure> {
+        var running = 0
         while true {
             while ready.count > 0 {
-                let id = ready.removeAt(0)
-                respond(id, router)?
+                if begin(ready.removeAt(0), router, handlers, done)? {
+                    running += 1
+                }
             }
-            if goingAway and streams.isEmpty {
+            while true {
+                let d = done.tryReceive() ?? break
+                running -= 1
+                finish(d.stream, d.method, d.response)?
+            }
+            if goingAway and streams.isEmpty and running == 0 {
                 break
             }
-            if not step()? {
+            if running > 0 {
+                // Wait a moment for a frame, then look at the handlers again.
+                let frame = timeout(Duration(POLL_NANOS)) { readFrame() } ?? continue
+                let f = frame? ?? break
+                handle(f)?
+            } else if not step()? {
                 break
             }
         }
         return Ok(Unit)
     }
 
-    internal fun respond(id: Int, router: Router): Result<Unit, H2Failure> {
+    // Start answering stream `id`: a handler on a fiber of its own, which
+    // sends its response to `done`; true if one was started. Event streams
+    // and malformed requests are answered here.
+    internal fun begin(id: Int, router: Router, handlers: TaskScope, done: Channel<H2Done>): Result<Bool, H2Failure> {
         let s = streams.get(id)
         if s == null {
-            return Ok(Unit)
+            return Ok(false)
         }
         var method = ""
         var target = ""
@@ -475,7 +529,8 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
             var p = ByteBuffer()
             p.addU32(PROTOCOL_ERROR, true)
             _ = streams.remove(id)
-            return send(RST_STREAM, 0, id, p.toBytes())
+            send(RST_STREAM, 0, id, p.toBytes())?
+            return Ok(false)
         }
         if authority != "" and headers.get("host") == null {
             headers = headers.with("host", authority)
@@ -493,9 +548,20 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
                 send(DATA, END_STREAM, id, Bytes.empty())?
             }
             _ = streams.remove(id)
+            return Ok(false)
+        }
+        let verb = method
+        handlers.spawn {
+            done.send(H2Done(id, verb, router.handle(request)))
+        }
+        return Ok(true)
+    }
+
+    // Send a handler's response on its stream, unless the client reset it.
+    internal fun finish(id: Int, method: String, response: Response): Result<Unit, H2Failure> {
+        if streams.get(id) == null {
             return Ok(Unit)
         }
-        let response = router.handle(request)
         var out = List<Header>()
         out.add(Header(":status", "${response.status}"))
         for h in response.headers.entries {
@@ -516,55 +582,101 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
         return Ok(Unit)
     }
 
-    // As a client: one request on stream 1, then its response.
-    internal fun request(method: String, u: Url, headers: Headers, body: Bytes): Result<Response, H2Failure> {
+    // As a client: the preface and this side's settings.
+    internal fun open(): Result<Unit, H2Failure> {
         match conn.write(PREFACE.bytes()) {
             Ok(_) -> {}
             Err(e) -> {
                 return Err(H2Failure(-1, e.message))
             }
         }
-        sendSettings()?
-        var out = List<Header>()
-        out.add(Header(":method", method))
-        out.add(Header(":scheme", u.scheme))
-        let standard = (u.scheme == "https" and u.port == 443) or (u.scheme == "http" and u.port == 80)
-        out.add(Header(":authority", if standard { u.host } else { "${u.host}:${u.port}" }))
-        out.add(Header(":path", u.target))
-        for h in headers.entries {
-            if not connectionSpecific(h.name) and not sameName(h.name, "Content-Length") {
-                out.add(Header(h.name.lower(), h.value))
-            }
-        }
-        if not body.isEmpty {
-            out.add(Header("content-length", "${body.count}"))
-        }
-        lastStream = 1
-        let s = H2Stream(peerInitialWindow)
-        streams.set(1, s)
-        sendHeaders(1, out, body.isEmpty)?
-        if not body.isEmpty {
-            sendBody(1, body)?
-        }
-        while not s.ended {
-            if not step()? {
-                return Err(H2Failure(-1, "the connection ended before the response did"))
-            }
-            if streams.get(1) == null {
-                return Err(H2Failure(-1, "the server reset the stream"))
-            }
-        }
+        return sendSettings()
+    }
+
+    // As a client: one request, then its response, closing the connection.
+    internal fun request(method: String, u: Url, headers: Headers, body: Bytes): Result<Response, H2Failure> {
+        open()?
+        let responses = exchange([ClientRequest(method, u.show(), body, headers)], u)?
         goAway(NO_ERROR, "")
         conn.close()
-        var status = 0
-        var result = Headers()
-        for h in s.headers {
-            if h.name == ":status" {
-                status = h.value.toInt() ?? 0
-            } else if not h.name.startsWith(":") {
-                result = result.with(h.name, h.value)
+        return Ok(responses[0])
+    }
+
+    // As a client: every request on a stream of its own, all sent before
+    // any response is read, so the server works on them together. The
+    // responses come back in the order of the requests.
+    internal fun exchange(requests: List<ClientRequest>, origin: Url): Result<List<Response>, H2Failure> {
+        var ids: List<Int> = []
+        for r in requests {
+            let u = match Url.parse(r.url) {
+                Ok(u) -> u
+                Err(e) -> {
+                    return Err(H2Failure(-1, e.message))
+                }
+            }
+            var out = List<Header>()
+            out.add(Header(":method", r.method))
+            out.add(Header(":scheme", origin.scheme))
+            let standard = (origin.scheme == "https" and origin.port == 443) or (origin.scheme == "http" and origin.port == 80)
+            out.add(Header(":authority", if standard { origin.host } else { "${origin.host}:${origin.port}" }))
+            out.add(Header(":path", u.target))
+            for h in r.headers.entries {
+                if not connectionSpecific(h.name) and not sameName(h.name, "Content-Length") {
+                    out.add(Header(h.name.lower(), h.value))
+                }
+            }
+            if not r.body.isEmpty {
+                out.add(Header("content-length", "${r.body.count}"))
+            }
+            let id = if lastStream == 0 { 1 } else { lastStream + 2 }
+            lastStream = id
+            streams.set(id, H2Stream(peerInitialWindow))
+            sendHeaders(id, out, r.body.isEmpty)?
+            if not r.body.isEmpty {
+                sendBody(id, r.body)?
+            }
+            ids.add(id)
+        }
+        var found = Map<Int, H2Stream>()
+        for id in ids {
+            let s = streams.get(id)
+            if s != null {
+                found.set(id, s)
             }
         }
-        return Ok(Response(status, result, Bytes(s.body)))
+        var waiting = true
+        while waiting {
+            waiting = false
+            for id in ids {
+                let s = found.get(id)
+                if s == null or streams.get(id) == null {
+                    if s == null or not s.ended {
+                        return Err(H2Failure(-1, "the server reset stream $id"))
+                    }
+                } else if not s.ended {
+                    waiting = true
+                }
+            }
+            if waiting and not step()? {
+                return Err(H2Failure(-1, "the connection ended before the responses did"))
+            }
+        }
+        var responses: List<Response> = []
+        for id in ids {
+            let s = found.get(id) ?? return Err(H2Failure(-1, "stream $id was lost"))
+            _ = streams.remove(id)
+            var status = 0
+            var result = Headers()
+            for h in s.headers {
+                if h.name == ":status" {
+                    status = h.value.toInt() ?? 0
+                } else if not h.name.startsWith(":") {
+                    result = result.with(h.name, h.value)
+                }
+            }
+            responses.add(Response(status, result, Bytes(s.body)))
+        }
+        return Ok(responses)
     }
+
 }
