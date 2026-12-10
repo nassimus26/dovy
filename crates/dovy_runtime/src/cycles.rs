@@ -319,6 +319,7 @@ fn free_white(white: &Blocks, kids: &mut Blocks) {
                 && let Some(close) = (*info).close
             {
                 close(header(b));
+                crate::effect_gone();
             }
         }
     }

@@ -5,7 +5,9 @@
 // integer square roots, the Jacobi symbol, primality by Baillie-PSW
 // (Carmichael numbers and strong pseudoprimes to base 2 included), a
 // balanced product, and products and quotients large enough for
-// Karatsuba's multiplication and Knuth's division, checked by identity.
+// Karatsuba's multiplication and Knuth's division, checked by identity,
+// and products large enough for the number-theoretic transform, checked
+// against numbers written out digit by digit.
 
 import math.{BigInt, jacobi}
 
@@ -58,4 +60,19 @@ fun main() {
     let (q, rest) = (a * b + r).divRem(b)
     print("quotient back: ${q == a}, remainder back: ${rest == r}")
     print("square root of a^2: ${(a * a).sqrt() == a}, of a^2 - 1: ${(a * a - BigInt.of(1)).sqrt() == a - BigInt.of(1)}")
+    // Large enough for the transform. (10^n - 1)^2 = 10^2n - 2 * 10^n + 1:
+    // every limb at its largest, and the result written as text.
+    let n = 4500
+    let nines = big("9".repeat(n))
+    let square = big("9".repeat(n - 1) + "8" + "0".repeat(n - 1) + "1")
+    print("transform, all nines: ${nines * nines == square}")
+    // Operands of different sizes: (10^n - 1)(10^k - 1) = 10^(n+k) - 10^n - 10^k + 1.
+    let longer = 9 * 2000
+    let wide = big("9".repeat(longer))
+    let mixed = big("9".repeat(n - 1) + "8" + "9".repeat(longer - n) + "0".repeat(n - 1) + "1")
+    print("transform, 2000 by 500 limbs: ${wide * nines == mixed and nines * wide == mixed}")
+    let x = BigInt.of(7).pow(6000) + BigInt.of(99)
+    let y = BigInt.of(3).pow(11000) - BigInt.of(5)
+    let (q2, rest2) = (x * y + r).divRem(y)
+    print("transform, quotient back: ${q2 == x}, remainder back: ${rest2 == r}, digits ${(x * y).show().byteCount}")
 }

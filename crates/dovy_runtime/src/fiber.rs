@@ -1154,6 +1154,8 @@ extern "C" fn fiber_main(f: *mut Fiber) -> ! {
 /// Start a fiber running `entry(arg)` on the next worker.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u8) -> *mut Fiber {
+    // A task, which its owner waits for when it drops it.
+    crate::dovy_rt_effect_new();
     let stack = sys::stack_alloc(STACK_SIZE);
     if stack.is_null() {
         crate::fail_plain(b"out of memory for a fiber's stack");

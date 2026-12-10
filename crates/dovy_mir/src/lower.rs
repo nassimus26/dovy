@@ -1859,6 +1859,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     Some(t) => self.expr(*t),
                     None => Val::None,
                 };
+                if self.body.root == Some(e) && self.is_entry() {
+                    // What is left of the program is the release of
+                    // `main`'s variables.
+                    self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::MainEnd), args: Vec::new() });
+                }
                 self.close_scope(v, ty)
             }
             ExprKind::If { cond, then, els } => self.if_expr(ty, *cond, *then, *els),
@@ -2434,6 +2439,19 @@ impl<'l, 'a> FnLower<'l, 'a> {
         self.own(Val::Mem(fat), ty)
     }
 
+    /// Whether this is the program's `main`, which nothing in the program
+    /// calls: the end of its body is then the end of the program.
+    fn is_entry(&self) -> bool {
+        let Some(entry) = self.l.hir.entry else { return false };
+        entry == self.owner
+            && !self.l.hir.funcs.iter().filter_map(|f| f.body.as_ref()).any(|b| {
+                b.exprs.iter().any(|e| match e.kind {
+                    ExprKind::Call { func, .. } | ExprKind::CCallback(func) => func == entry,
+                    _ => false,
+                })
+            })
+    }
+
     /// Write the header of a new heap block holding a `ty`: one reference,
     /// and the function that releases what it holds.
     fn header(&mut self, obj: Place, ty: Ty) {
@@ -2445,6 +2463,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
             None => self.int(0, MTy::Ptr),
         };
         self.assign(obj.field(8, MTy::Ptr), Rvalue::Use(info));
+        if self.l.close_fn(ty).is_some() {
+            // The runtime counts the objects that `close()` must reach.
+            self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::EffectNew), args: Vec::new() });
+        }
     }
 
     fn arg(&mut self, v: Val, mty: MTy) -> Operand {
