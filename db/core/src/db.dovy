@@ -79,7 +79,10 @@ pub value Options(
     // The memtable's size, in bytes of keys and values, that starts a flush.
     pub memtableBytes: Int = 4194304,
     // The number of tables that starts a compaction.
-    pub maxTables: Int = 4
+    pub maxTables: Int = 4,
+    // Where finished log segments are copied, for point-in-time recovery
+    // (backup.dovy); null keeps none.
+    pub archive: String? = null
 )
 
 // A value, or a deletion, as the memtable keeps it.
@@ -109,6 +112,11 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     internal var unsynced = false
     // How many times the log was synced, for tests and statistics.
     pub var syncCount = 0
+    // Backups in progress: while any is, files the engine no longer needs
+    // wait in `graveyard` instead of being removed, so a backup copies
+    // them whole.
+    internal var pins = 0
+    internal var graveyard = List<String>()
 
     // Open the database in `dir`, creating it when empty, and recover what
     // the log holds.
@@ -373,7 +381,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             changes.add(Change(k, s.value))
             keys.add(k)
         }
-        let c = Commit(clock + 1, changes)
+        let c = Commit(clock + 1, changes, __wallNanos())
         if not deferSync {
             syncCount += 1
         } else {
@@ -427,10 +435,19 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         let fresh = match Wal.create(dir, old.number + 1) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
         tables.insert(0, table)
         wal = fresh
+        // Segments finished by `rotateLog` before this one are in the
+        // table now too.
+        let previous = firstSegment
         firstSegment = fresh.number
         writeManifest()?
         old.close()
-        _ = fs.remove(segmentName(dir, old.number))
+        archiveSegment(old.number)?
+        for n in previous..<old.number {
+            if fs.exists(segmentName(dir, n)) {
+                discard(segmentName(dir, n))
+            }
+        }
+        discard(segmentName(dir, old.number))
         memtable = memtableOrder()
         memBytes = 0
         if tables.count > options.maxTables {
@@ -484,9 +501,90 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         writeManifest()?
         for t in old {
             t.close()
-            _ = fs.remove(t.path)
+            discard(t.path)
         }
         return Ok(Unit)
+    }
+
+    // Remove a file the engine no longer needs, or keep it until the
+    // backups in progress end.
+    internal fun discard(path: String) {
+        if pins > 0 {
+            graveyard.add(path)
+        } else {
+            _ = fs.remove(path)
+        }
+    }
+
+    // Copy the finished segment `n` to the archive, if there is one.
+    internal fun archiveSegment(n: Int): Result<Unit, DbError> {
+        let archive = options.archive ?? return Ok(Unit)
+        if not fs.exists(archive) {
+            match fs.createDir(archive, parents = true) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+        }
+        let data = match fs.readBytes(segmentName(dir, n)) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
+        let file = match File.create(segmentName(archive, n)) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
+        match file.writeBytes(data) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+        match file.finish() { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+        match fs.syncDir(archive) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+        return Ok(Unit)
+    }
+
+    // Finish the current log segment and start another, archiving the
+    // finished one, so the archive holds every commit so far. The
+    // finished segment stays until the next flush, which still needs it.
+    pub fun rotateLog(): Result<Unit, DbError> {
+        syncLog()?
+        match wal.sync() { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+        let old = wal
+        let fresh = match Wal.create(dir, old.number + 1) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
+        wal = fresh
+        old.close()
+        archiveSegment(old.number)?
+        return Ok(Unit)
+    }
+
+    // Start a backup: the files that hold every commit so far, with the
+    // length of each log segment to copy. They stay on disk until
+    // `endBackup`.
+    pub fun startBackup(): Result<BackupPoint, DbError> {
+        syncLog()?
+        match wal.sync() { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+        pins += 1
+        var tableFiles = List<(Int, String)>()
+        for t in tables {
+            tableFiles.add((t.id, t.path))
+        }
+        var segments = List<(Int, String, Int)>()
+        for n in firstSegment..<wal.number {
+            let path = segmentName(dir, n)
+            if fs.exists(path) {
+                segments.add((n, path, fs.size(path).ok() ?? 0))
+            }
+        }
+        segments.add((wal.number, segmentName(dir, wal.number), wal.size))
+        return Ok(BackupPoint(clock, __wallNanos(), firstSegment, nextId, tableFiles, segments))
+    }
+
+    // Back up into `to` (see backup.dovy), all at once: the engine waits
+    // for the copy. `Database.backup` copies while the engine serves.
+    pub fun backup(to: String, base: String? = null): Result<BackupManifest, DbError> {
+        let point = startBackup()?
+        let r = writeBackup(point, to, base)
+        endBackup()
+        return r
+    }
+
+    pub fun endBackup() {
+        if pins > 0 {
+            pins -= 1
+        }
+        if pins == 0 {
+            for path in graveyard {
+                _ = fs.remove(path)
+            }
+            graveyard = []
+        }
     }
 
     internal fun writeManifest(): Result<Unit, DbError> {

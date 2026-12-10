@@ -15,11 +15,14 @@ import fs.{File, IoError}
 pub value Change(pub key: Bytes, pub value: Bytes?)
 
 // A committed transaction as the log keeps it.
-internal value Commit(internal ts: Int, internal changes: List<Change>)
+// `wall` is the time of the commit, in nanoseconds since 1970, for
+// point-in-time recovery.
+internal value Commit(internal ts: Int, internal changes: List<Change>, internal wall: Int = 0)
 
 internal fun encodeCommit(c: Commit): Bytes {
     let out = ByteBuffer()
     putFixed(out, c.ts, 8)
+    putFixed(out, c.wall, 8)
     putVarint(out, c.changes.count)
     for ch in c.changes {
         let v = ch.value
@@ -37,6 +40,7 @@ internal fun encodeCommit(c: Commit): Bytes {
 internal fun decodeCommit(data: Bytes): Commit? {
     let r = Reader(data)
     let ts = r.fixed(8)
+    let wall = r.fixed(8)
     let n = r.varint()
     var changes = List<Change>()
     for i in 0..<n {
@@ -48,7 +52,7 @@ internal fun decodeCommit(data: Bytes): Commit? {
     if r.bad or r.left != 0 {
         return null
     }
-    return Commit(ts, changes)
+    return Commit(ts, changes, wall)
 }
 
 internal fun segmentName(dir: String, n: Int): String {
