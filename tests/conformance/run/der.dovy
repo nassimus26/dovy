@@ -1,0 +1,54 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// ASN.1 DER (chapter 17.11): what the writer writes the reader reads
+// back, and the strict reader refuses what DER forbids, with its offset.
+
+import encoding.der.{DerReader, DerWriter, DerError}
+import math.{BigInt}
+import time.{Instant}
+
+fun main(): Result<Unit, DerError> {
+    let w = DerWriter()
+    w.sequence { s ->
+        s.smallInteger(65537)
+        s.integer(BigInt.of(-129))
+        s.oid("1.2.840.113549.1.1.11")
+        s.boolean(true)
+        s.utf8String("héllo")
+        s.time(Instant(1700000000 * 1000000000))
+        s.explicit(0) { e -> e.nullValue() }
+        s.bitString(Bytes.of([u8(0xA0)]), 5)
+    }
+    let enc = w.bytes()
+    print(enc.hex())
+    let s = DerReader(enc).sequence()?
+    let a = s.smallInteger()?
+    let b = s.integer()?
+    let o = s.oid()?
+    let t = s.boolean()?
+    let str = s.string()?
+    let when = s.time()?
+    let x = s.explicit(0)?
+    x.nullValue()?
+    x.finish()?
+    let bits = s.bitString()?
+    s.finish()?
+    print("$a ${b.show()} $o $t $str ${when.nanos / 1000000000} ${bits.bitCount} ${bits.bit(0)} ${bits.bit(1)} ${bits.bit(2)}")
+    for bad in ["020200ff", "0281017f", "0101ff00", "030207ff", "060188", "3080", "0203010000", "02020001", "0202ff80"] {
+        match DerReader(Bytes.fromHex(bad) ?? Bytes.empty()).integer() {
+            Ok(v) -> print("$bad: read ${v.show()}")
+            Err(e) -> print("$bad: $e")
+        }
+    }
+    print(DerReader(Bytes.fromHex("0281017f") ?? Bytes.empty(), lenient = true).smallInteger()?)
+    match DerReader(Bytes.fromHex("030207ff") ?? Bytes.empty()).bitString() {
+        Ok(_) -> print("bits read")
+        Err(e) -> print("030207ff: $e")
+    }
+    match DerReader(Bytes.fromHex("060188") ?? Bytes.empty()).oid() {
+        Ok(v) -> print(v)
+        Err(e) -> print("060188: $e")
+    }
+    return Ok(Unit)
+}

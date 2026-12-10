@@ -1,0 +1,260 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The algorithm registry (chapter 17.11): every algorithm a tool may meet,
+// named as data, obsolete ones included, without implementing any. Naming
+// an algorithm is not using it, so nothing here needs `crypto.legacy` or
+// draws its lint. An identifier the registry does not know comes back as
+// `Unknown` with its number kept, never as an error.
+
+// What an algorithm does.
+pub enum Kind { Hash, Signature, KeyExchange, Kem, Cipher, Mac, Kdf, PublicKey, CipherSuite }
+
+// Whether to keep using it.
+pub enum Status { Current, Legacy, Broken, Unknown }
+
+// An algorithm: its name, its object identifier ("" when it has none),
+// what it does, whether to keep using it, whether a quantum computer
+// breaks it, and its classical strength in bits (0 when not known).
+pub value AlgorithmId(
+    pub name: String,
+    pub oid: String,
+    pub kind: Kind,
+    pub status: Status,
+    pub quantumSafe: Bool,
+    pub securityBits: Int,
+    // The IANA code point for TLS entries, else -1.
+    pub code: Int = -1
+) {
+    pub fun show(): String = if oid == "" { name } else { "$name ($oid)" }
+
+    // The algorithm with object identifier `oid`, or an `Unknown` entry
+    // that keeps it.
+    pub static fun ofOid(oid: String): AlgorithmId {
+        for a in registry() {
+            if a.oid == oid {
+                return a
+            }
+        }
+        return AlgorithmId(oid, oid, Kind.PublicKey, Status.Unknown, false, 0)
+    }
+
+    // The algorithm named `name`, ignoring case, or an `Unknown` entry.
+    pub static fun ofName(name: String): AlgorithmId {
+        let wanted = name.lower()
+        for a in registry() {
+            if a.name.lower() == wanted {
+                return a
+            }
+        }
+        for a in tlsRegistry() {
+            if a.name.lower() == wanted {
+                return a
+            }
+        }
+        return AlgorithmId(name, "", Kind.PublicKey, Status.Unknown, false, 0)
+    }
+}
+
+// The TLS cipher suite with IANA code `code`.
+pub fun cipherSuite(code: Int): AlgorithmId = tlsEntry(code, Kind.CipherSuite, "cipher suite")
+
+// The TLS named group (key exchange) with IANA code `code`.
+pub fun group(code: Int): AlgorithmId = tlsEntry(code, Kind.KeyExchange, "group")
+
+// The TLS signature scheme with IANA code `code`.
+pub fun signatureScheme(code: Int): AlgorithmId = tlsEntry(code, Kind.Signature, "signature scheme")
+
+internal fun tlsEntry(code: Int, kind: Kind, what: String): AlgorithmId {
+    for a in tlsRegistry() {
+        if a.code == code and a.kind == kind {
+            return a
+        }
+    }
+    return AlgorithmId("unknown $what 0x${hex4(code)}", "", kind, Status.Unknown, false, 0, code)
+}
+
+internal fun hex4(n: Int): String {
+    let digits = "0123456789abcdef"
+    var out = ""
+    var shift = 12
+    while shift >= 0 {
+        let d = (n >> shift) & 15
+        out = out + digits.__slice(d, d + 1)
+        shift -= 4
+    }
+    return out
+}
+
+internal fun a(name: String, oid: String, kind: Kind, status: Status, qs: Bool, bits: Int): AlgorithmId =
+    AlgorithmId(name, oid, kind, status, qs, bits)
+
+internal fun t(name: String, code: Int, kind: Kind, status: Status, qs: Bool, bits: Int): AlgorithmId =
+    AlgorithmId(name, "", kind, status, qs, bits, code)
+
+// The algorithms with object identifiers.
+pub fun registry(): List<AlgorithmId> = [
+    // Hashes.
+    a("md2", "1.2.840.113549.2.2", Kind.Hash, Status.Broken, false, 0),
+    a("md4", "1.2.840.113549.2.4", Kind.Hash, Status.Broken, false, 0),
+    a("md5", "1.2.840.113549.2.5", Kind.Hash, Status.Broken, false, 0),
+    a("sha1", "1.3.14.3.2.26", Kind.Hash, Status.Broken, false, 63),
+    a("sha224", "2.16.840.1.101.3.4.2.4", Kind.Hash, Status.Legacy, true, 112),
+    a("sha256", "2.16.840.1.101.3.4.2.1", Kind.Hash, Status.Current, true, 128),
+    a("sha384", "2.16.840.1.101.3.4.2.2", Kind.Hash, Status.Current, true, 192),
+    a("sha512", "2.16.840.1.101.3.4.2.3", Kind.Hash, Status.Current, true, 256),
+    a("sha3-256", "2.16.840.1.101.3.4.2.8", Kind.Hash, Status.Current, true, 128),
+    a("sha3-384", "2.16.840.1.101.3.4.2.9", Kind.Hash, Status.Current, true, 192),
+    a("sha3-512", "2.16.840.1.101.3.4.2.10", Kind.Hash, Status.Current, true, 256),
+    a("shake128", "2.16.840.1.101.3.4.2.11", Kind.Hash, Status.Current, true, 128),
+    a("shake256", "2.16.840.1.101.3.4.2.12", Kind.Hash, Status.Current, true, 256),
+    // Public keys.
+    a("rsaEncryption", "1.2.840.113549.1.1.1", Kind.PublicKey, Status.Current, false, 0),
+    a("rsassa-pss", "1.2.840.113549.1.1.10", Kind.Signature, Status.Current, false, 0),
+    a("rsaes-oaep", "1.2.840.113549.1.1.7", Kind.PublicKey, Status.Current, false, 0),
+    a("dsa", "1.2.840.10040.4.1", Kind.PublicKey, Status.Legacy, false, 0),
+    a("dhpublicnumber", "1.2.840.10046.2.1", Kind.KeyExchange, Status.Legacy, false, 0),
+    a("ecPublicKey", "1.2.840.10045.2.1", Kind.PublicKey, Status.Current, false, 0),
+    a("X25519", "1.3.101.110", Kind.KeyExchange, Status.Current, false, 128),
+    a("X448", "1.3.101.111", Kind.KeyExchange, Status.Current, false, 224),
+    a("Ed25519", "1.3.101.112", Kind.Signature, Status.Current, false, 128),
+    a("Ed448", "1.3.101.113", Kind.Signature, Status.Current, false, 224),
+    // Curves, as the parameters of ecPublicKey.
+    a("secp192r1", "1.2.840.10045.3.1.1", Kind.PublicKey, Status.Legacy, false, 96),
+    a("secp224r1", "1.3.132.0.33", Kind.PublicKey, Status.Legacy, false, 112),
+    a("secp256r1", "1.2.840.10045.3.1.7", Kind.PublicKey, Status.Current, false, 128),
+    a("secp384r1", "1.3.132.0.34", Kind.PublicKey, Status.Current, false, 192),
+    a("secp521r1", "1.3.132.0.35", Kind.PublicKey, Status.Current, false, 256),
+    a("secp256k1", "1.3.132.0.10", Kind.PublicKey, Status.Current, false, 128),
+    a("brainpoolP256r1", "1.3.36.3.3.2.8.1.1.7", Kind.PublicKey, Status.Current, false, 128),
+    a("brainpoolP384r1", "1.3.36.3.3.2.8.1.1.11", Kind.PublicKey, Status.Current, false, 192),
+    a("brainpoolP512r1", "1.3.36.3.3.2.8.1.1.13", Kind.PublicKey, Status.Current, false, 256),
+    // Signatures with RSA.
+    a("md2WithRSAEncryption", "1.2.840.113549.1.1.2", Kind.Signature, Status.Broken, false, 0),
+    a("md4WithRSAEncryption", "1.2.840.113549.1.1.3", Kind.Signature, Status.Broken, false, 0),
+    a("md5WithRSAEncryption", "1.2.840.113549.1.1.4", Kind.Signature, Status.Broken, false, 0),
+    a("sha1WithRSAEncryption", "1.2.840.113549.1.1.5", Kind.Signature, Status.Broken, false, 63),
+    a("sha224WithRSAEncryption", "1.2.840.113549.1.1.14", Kind.Signature, Status.Legacy, false, 112),
+    a("sha256WithRSAEncryption", "1.2.840.113549.1.1.11", Kind.Signature, Status.Current, false, 112),
+    a("sha384WithRSAEncryption", "1.2.840.113549.1.1.12", Kind.Signature, Status.Current, false, 112),
+    a("sha512WithRSAEncryption", "1.2.840.113549.1.1.13", Kind.Signature, Status.Current, false, 112),
+    // Signatures with DSA and ECDSA.
+    a("dsaWithSHA1", "1.2.840.10040.4.3", Kind.Signature, Status.Broken, false, 63),
+    a("dsaWithSHA256", "2.16.840.1.101.3.4.3.2", Kind.Signature, Status.Legacy, false, 112),
+    a("ecdsaWithSHA1", "1.2.840.10045.4.1", Kind.Signature, Status.Broken, false, 63),
+    a("ecdsaWithSHA224", "1.2.840.10045.4.3.1", Kind.Signature, Status.Legacy, false, 112),
+    a("ecdsaWithSHA256", "1.2.840.10045.4.3.2", Kind.Signature, Status.Current, false, 128),
+    a("ecdsaWithSHA384", "1.2.840.10045.4.3.3", Kind.Signature, Status.Current, false, 192),
+    a("ecdsaWithSHA512", "1.2.840.10045.4.3.4", Kind.Signature, Status.Current, false, 256),
+    // Post-quantum (FIPS 203, 204, 205).
+    a("ML-KEM-512", "2.16.840.1.101.3.4.4.1", Kind.Kem, Status.Current, true, 128),
+    a("ML-KEM-768", "2.16.840.1.101.3.4.4.2", Kind.Kem, Status.Current, true, 192),
+    a("ML-KEM-1024", "2.16.840.1.101.3.4.4.3", Kind.Kem, Status.Current, true, 256),
+    a("ML-DSA-44", "2.16.840.1.101.3.4.3.17", Kind.Signature, Status.Current, true, 128),
+    a("ML-DSA-65", "2.16.840.1.101.3.4.3.18", Kind.Signature, Status.Current, true, 192),
+    a("ML-DSA-87", "2.16.840.1.101.3.4.3.19", Kind.Signature, Status.Current, true, 256),
+    a("SLH-DSA-SHA2-128s", "2.16.840.1.101.3.4.3.20", Kind.Signature, Status.Current, true, 128),
+    a("SLH-DSA-SHA2-128f", "2.16.840.1.101.3.4.3.21", Kind.Signature, Status.Current, true, 128),
+    a("SLH-DSA-SHA2-192s", "2.16.840.1.101.3.4.3.22", Kind.Signature, Status.Current, true, 192),
+    a("SLH-DSA-SHA2-256s", "2.16.840.1.101.3.4.3.24", Kind.Signature, Status.Current, true, 256),
+    // Symmetric ciphers.
+    a("des-cbc", "1.3.14.3.2.7", Kind.Cipher, Status.Broken, false, 56),
+    a("des-ede3-cbc", "1.2.840.113549.3.7", Kind.Cipher, Status.Legacy, false, 112),
+    a("rc2-cbc", "1.2.840.113549.3.2", Kind.Cipher, Status.Broken, false, 0),
+    a("rc4", "1.2.840.113549.3.4", Kind.Cipher, Status.Broken, false, 0),
+    a("aes128-cbc", "2.16.840.1.101.3.4.1.2", Kind.Cipher, Status.Legacy, false, 128),
+    a("aes192-cbc", "2.16.840.1.101.3.4.1.22", Kind.Cipher, Status.Legacy, false, 192),
+    a("aes256-cbc", "2.16.840.1.101.3.4.1.42", Kind.Cipher, Status.Legacy, true, 256),
+    a("aes128-gcm", "2.16.840.1.101.3.4.1.6", Kind.Cipher, Status.Current, false, 128),
+    a("aes192-gcm", "2.16.840.1.101.3.4.1.26", Kind.Cipher, Status.Current, false, 192),
+    a("aes256-gcm", "2.16.840.1.101.3.4.1.46", Kind.Cipher, Status.Current, true, 256),
+    a("aes128-wrap", "2.16.840.1.101.3.4.1.5", Kind.Cipher, Status.Current, false, 128),
+    a("aes256-wrap", "2.16.840.1.101.3.4.1.45", Kind.Cipher, Status.Current, true, 256),
+    a("chacha20-poly1305", "1.2.840.113549.1.9.16.3.18", Kind.Cipher, Status.Current, true, 256),
+    // MACs and key derivation, as key stores name them.
+    a("hmacWithSHA1", "1.2.840.113549.2.7", Kind.Mac, Status.Legacy, false, 80),
+    a("hmacWithSHA224", "1.2.840.113549.2.8", Kind.Mac, Status.Current, true, 112),
+    a("hmacWithSHA256", "1.2.840.113549.2.9", Kind.Mac, Status.Current, true, 128),
+    a("hmacWithSHA384", "1.2.840.113549.2.10", Kind.Mac, Status.Current, true, 192),
+    a("hmacWithSHA512", "1.2.840.113549.2.11", Kind.Mac, Status.Current, true, 256),
+    a("pbkdf2", "1.2.840.113549.1.5.12", Kind.Kdf, Status.Current, true, 0),
+    a("pbes2", "1.2.840.113549.1.5.13", Kind.Kdf, Status.Current, true, 0),
+    a("pbeWithMD5AndDES-CBC", "1.2.840.113549.1.5.3", Kind.Kdf, Status.Broken, false, 0),
+    a("pbeWithSHA1AndDES-CBC", "1.2.840.113549.1.5.10", Kind.Kdf, Status.Broken, false, 0),
+    a("pbeWithSHAAnd128BitRC4", "1.2.840.113549.1.12.1.1", Kind.Kdf, Status.Broken, false, 0),
+    a("pbeWithSHAAnd40BitRC4", "1.2.840.113549.1.12.1.2", Kind.Kdf, Status.Broken, false, 0),
+    a("pbeWithSHAAnd3-KeyTripleDES-CBC", "1.2.840.113549.1.12.1.3", Kind.Kdf, Status.Legacy, false, 112),
+    a("pbeWithSHAAnd2-KeyTripleDES-CBC", "1.2.840.113549.1.12.1.4", Kind.Kdf, Status.Broken, false, 80),
+    a("pbeWithSHAAnd128BitRC2-CBC", "1.2.840.113549.1.12.1.5", Kind.Kdf, Status.Broken, false, 0),
+    a("pbeWithSHAAnd40BitRC2-CBC", "1.2.840.113549.1.12.1.6", Kind.Kdf, Status.Broken, false, 0),
+    a("scrypt", "1.3.6.1.4.1.11591.4.11", Kind.Kdf, Status.Current, true, 0)
+]
+
+// The TLS code points: cipher suites, named groups and signature schemes.
+pub fun tlsRegistry(): List<AlgorithmId> = [
+    // TLS 1.3 suites.
+    t("TLS_AES_128_GCM_SHA256", 0x1301, Kind.CipherSuite, Status.Current, false, 128),
+    t("TLS_AES_256_GCM_SHA384", 0x1302, Kind.CipherSuite, Status.Current, true, 256),
+    t("TLS_CHACHA20_POLY1305_SHA256", 0x1303, Kind.CipherSuite, Status.Current, true, 256),
+    t("TLS_AES_128_CCM_SHA256", 0x1304, Kind.CipherSuite, Status.Current, false, 128),
+    t("TLS_AES_128_CCM_8_SHA256", 0x1305, Kind.CipherSuite, Status.Legacy, false, 128),
+    // TLS 1.2 suites still met.
+    t("TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256", 0xC02B, Kind.CipherSuite, Status.Current, false, 128),
+    t("TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384", 0xC02C, Kind.CipherSuite, Status.Current, false, 128),
+    t("TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", 0xC02F, Kind.CipherSuite, Status.Current, false, 128),
+    t("TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384", 0xC030, Kind.CipherSuite, Status.Current, false, 128),
+    t("TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256", 0xCCA8, Kind.CipherSuite, Status.Current, false, 128),
+    t("TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256", 0xCCA9, Kind.CipherSuite, Status.Current, false, 128),
+    t("TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA", 0xC013, Kind.CipherSuite, Status.Legacy, false, 128),
+    t("TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA", 0xC014, Kind.CipherSuite, Status.Legacy, false, 128),
+    t("TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA", 0xC009, Kind.CipherSuite, Status.Legacy, false, 128),
+    t("TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA", 0xC00A, Kind.CipherSuite, Status.Legacy, false, 128),
+    t("TLS_RSA_WITH_AES_128_GCM_SHA256", 0x009C, Kind.CipherSuite, Status.Legacy, false, 112),
+    t("TLS_RSA_WITH_AES_256_GCM_SHA384", 0x009D, Kind.CipherSuite, Status.Legacy, false, 112),
+    t("TLS_RSA_WITH_AES_128_CBC_SHA", 0x002F, Kind.CipherSuite, Status.Legacy, false, 112),
+    t("TLS_RSA_WITH_AES_256_CBC_SHA", 0x0035, Kind.CipherSuite, Status.Legacy, false, 112),
+    t("TLS_DHE_RSA_WITH_AES_128_GCM_SHA256", 0x009E, Kind.CipherSuite, Status.Legacy, false, 112),
+    t("TLS_RSA_WITH_3DES_EDE_CBC_SHA", 0x000A, Kind.CipherSuite, Status.Broken, false, 64),
+    t("TLS_RSA_WITH_RC4_128_SHA", 0x0005, Kind.CipherSuite, Status.Broken, false, 0),
+    t("TLS_RSA_WITH_RC4_128_MD5", 0x0004, Kind.CipherSuite, Status.Broken, false, 0),
+    t("TLS_RSA_WITH_DES_CBC_SHA", 0x0009, Kind.CipherSuite, Status.Broken, false, 56),
+    t("TLS_RSA_EXPORT_WITH_RC4_40_MD5", 0x0003, Kind.CipherSuite, Status.Broken, false, 40),
+    t("TLS_RSA_WITH_NULL_SHA", 0x0002, Kind.CipherSuite, Status.Broken, false, 0),
+    t("TLS_RSA_WITH_NULL_MD5", 0x0001, Kind.CipherSuite, Status.Broken, false, 0),
+    // Named groups.
+    t("secp256r1", 0x0017, Kind.KeyExchange, Status.Current, false, 128),
+    t("secp384r1", 0x0018, Kind.KeyExchange, Status.Current, false, 192),
+    t("secp521r1", 0x0019, Kind.KeyExchange, Status.Current, false, 256),
+    t("x25519", 0x001D, Kind.KeyExchange, Status.Current, false, 128),
+    t("x448", 0x001E, Kind.KeyExchange, Status.Current, false, 224),
+    t("ffdhe2048", 0x0100, Kind.KeyExchange, Status.Legacy, false, 103),
+    t("ffdhe3072", 0x0101, Kind.KeyExchange, Status.Current, false, 125),
+    t("ffdhe4096", 0x0102, Kind.KeyExchange, Status.Current, false, 150),
+    t("MLKEM512", 0x0200, Kind.KeyExchange, Status.Current, true, 128),
+    t("MLKEM768", 0x0201, Kind.KeyExchange, Status.Current, true, 192),
+    t("MLKEM1024", 0x0202, Kind.KeyExchange, Status.Current, true, 256),
+    t("SecP256r1MLKEM768", 0x11EB, Kind.KeyExchange, Status.Current, true, 192),
+    t("X25519MLKEM768", 0x11EC, Kind.KeyExchange, Status.Current, true, 192),
+    t("SecP384r1MLKEM1024", 0x11ED, Kind.KeyExchange, Status.Current, true, 256),
+    t("X25519Kyber768Draft00", 0x6399, Kind.KeyExchange, Status.Legacy, true, 192),
+    // Signature schemes.
+    t("rsa_pkcs1_sha1", 0x0201, Kind.Signature, Status.Broken, false, 63),
+    t("ecdsa_sha1", 0x0203, Kind.Signature, Status.Broken, false, 63),
+    t("rsa_pkcs1_sha256", 0x0401, Kind.Signature, Status.Current, false, 112),
+    t("rsa_pkcs1_sha384", 0x0501, Kind.Signature, Status.Current, false, 112),
+    t("rsa_pkcs1_sha512", 0x0601, Kind.Signature, Status.Current, false, 112),
+    t("ecdsa_secp256r1_sha256", 0x0403, Kind.Signature, Status.Current, false, 128),
+    t("ecdsa_secp384r1_sha384", 0x0503, Kind.Signature, Status.Current, false, 192),
+    t("ecdsa_secp521r1_sha512", 0x0603, Kind.Signature, Status.Current, false, 256),
+    t("rsa_pss_rsae_sha256", 0x0804, Kind.Signature, Status.Current, false, 112),
+    t("rsa_pss_rsae_sha384", 0x0805, Kind.Signature, Status.Current, false, 112),
+    t("rsa_pss_rsae_sha512", 0x0806, Kind.Signature, Status.Current, false, 112),
+    t("ed25519", 0x0807, Kind.Signature, Status.Current, false, 128),
+    t("ed448", 0x0808, Kind.Signature, Status.Current, false, 224),
+    t("rsa_pss_pss_sha256", 0x0809, Kind.Signature, Status.Current, false, 112),
+    t("rsa_pss_pss_sha384", 0x080A, Kind.Signature, Status.Current, false, 112),
+    t("rsa_pss_pss_sha512", 0x080B, Kind.Signature, Status.Current, false, 112),
+    t("mldsa44", 0x0904, Kind.Signature, Status.Current, true, 128),
+    t("mldsa65", 0x0905, Kind.Signature, Status.Current, true, 192),
+    t("mldsa87", 0x0906, Kind.Signature, Status.Current, true, 256)
+]
