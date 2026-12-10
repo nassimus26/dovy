@@ -348,7 +348,7 @@ Estimates are calibrated on the measured pace: Phases 0 and 1 took about 30 hour
 |---|---|---|---|
 | 0. Foundation | Done | ✅ 100% | Native "hello world" on macOS, Linux and Windows |
 | 1. Core language | Done | ✅ 100% | The whole language compiles and runs natively, with a debugger |
-| 2. Services | 3 to 5 days | 🔄 90% | A real web service in one binary at its performance targets, with release builds, SIMD and conveniences |
+| 2. Services | 3 to 5 days | 🔄 92% | A real web service in one binary at its performance targets, with release builds, SIMD and conveniences |
 | 3. Database proof of concept: Dovy-DB | 2 to 3 weeks | ⬜ 0% | A multi-model transactional database written in Dovy, on one node and on a cluster |
 | 4. Migration demo | 4 to 7 days | ⬜ 0% | A real Java service migrated, tests passing, benchmarks published |
 | 5. Usable 0.x | 3 to 5 weeks | ⬜ 0% | WebAssembly, native tensors, CUDA and Metal kernels, embedded targets, package registry, migration from Python, outside users |
