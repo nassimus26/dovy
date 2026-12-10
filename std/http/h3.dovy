@@ -1,0 +1,419 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// HTTP/3 (RFC 9114, chapter 17.5) over the QUIC of package `quic`, with
+// QPACK (RFC 9204) on its static table: this side announces a dynamic
+// table of capacity 0, so neither side may insert into one, and field
+// sections are whole in the HEADERS frame that carries them. A client
+// sends each request on a bidirectional stream of its own; a server
+// answers each request when its stream ends, through the same `Router`
+// that serves HTTP/1.1 and HTTP/2. Server push is never enabled.
+
+import quic.{QuicConnection, QuicServer, QuicError}
+import quic
+import tls.{TlsConfig, TlsServerConfig}
+
+// Frame types (RFC 9114, 7.2).
+const H3_DATA: Int = 0x00
+const H3_HEADERS: Int = 0x01
+const H3_SETTINGS: Int = 0x04
+const H3_GOAWAY: Int = 0x07
+
+// Unidirectional stream types (RFC 9114, 6.2).
+const CONTROL_STREAM: Int = 0x00
+
+// QPACK's static table (RFC 9204, Appendix A): entry `i` is
+// `QPACK_NAMES[i]: QPACK_VALUES[i]`.
+const QPACK_NAMES: List<String> = [
+    ":authority", ":path", "age", "content-disposition", "content-length", "cookie", "date", "etag",
+    "if-modified-since", "if-none-match", "last-modified", "link", "location", "referer", "set-cookie",
+    ":method", ":method", ":method", ":method", ":method", ":method", ":method", ":scheme", ":scheme",
+    ":status", ":status", ":status", ":status", ":status", "accept", "accept", "accept-encoding",
+    "accept-ranges", "access-control-allow-headers", "access-control-allow-headers",
+    "access-control-allow-origin", "cache-control", "cache-control", "cache-control", "cache-control",
+    "cache-control", "cache-control", "content-encoding", "content-encoding", "content-type",
+    "content-type", "content-type", "content-type", "content-type", "content-type", "content-type",
+    "content-type", "content-type", "content-type", "content-type", "range", "strict-transport-security",
+    "strict-transport-security", "strict-transport-security", "vary", "vary", "x-content-type-options",
+    "x-xss-protection", ":status", ":status", ":status", ":status", ":status", ":status", ":status",
+    ":status", ":status", "accept-language", "access-control-allow-credentials",
+    "access-control-allow-credentials", "access-control-allow-headers", "access-control-allow-methods",
+    "access-control-allow-methods", "access-control-allow-methods", "access-control-expose-headers",
+    "access-control-request-headers", "access-control-request-method", "access-control-request-method",
+    "alt-svc", "authorization", "content-security-policy", "early-data", "expect-ct", "forwarded",
+    "if-range", "origin", "purpose", "server", "timing-allow-origin", "upgrade-insecure-requests",
+    "user-agent", "x-forwarded-for", "x-frame-options", "x-frame-options"
+]
+
+const QPACK_VALUES: List<String> = [
+    "", "/", "0", "", "0", "", "", "", "", "", "", "", "", "", "",
+    "CONNECT", "DELETE", "GET", "HEAD", "OPTIONS", "POST", "PUT", "http", "https",
+    "103", "200", "304", "404", "503", "*/*", "application/dns-message", "gzip, deflate, br",
+    "bytes", "cache-control", "content-type",
+    "*", "max-age=0", "max-age=2592000", "max-age=604800", "no-cache",
+    "no-store", "public, max-age=31536000", "br", "gzip", "application/dns-message",
+    "application/javascript", "application/json", "application/x-www-form-urlencoded", "image/gif", "image/jpeg", "image/png",
+    "text/css", "text/html; charset=utf-8", "text/plain", "text/plain;charset=utf-8", "bytes=0-", "max-age=31536000",
+    "max-age=31536000; includesubdomains", "max-age=31536000; includesubdomains; preload", "accept-encoding", "origin", "nosniff",
+    "1; mode=block", "100", "204", "206", "302", "400", "403", "421",
+    "425", "500", "", "FALSE",
+    "TRUE", "*", "get",
+    "get, post, options", "options", "content-length",
+    "content-type", "get", "post",
+    "clear", "", "script-src 'none'; object-src 'none'; base-uri 'none'", "1", "", "",
+    "", "", "prefetch", "", "*", "1",
+    "", "", "deny", "sameorigin"
+]
+
+// A field section for a HEADERS frame (RFC 9204, 4.5): a static entry
+// when the table has the whole field, a literal with the static name
+// when it has the name, a literal otherwise; nothing is Huffman-coded.
+pub fun qpackEncode(fields: List<Header>): Bytes {
+    let out = ByteBuffer()
+    // Required Insert Count 0 and Delta Base 0: no dynamic table.
+    out.add(u8(0))
+    out.add(u8(0))
+    for f in fields {
+        let name = f.name.lower()
+        var nameIndex = -1
+        var whole = -1
+        for i in 0..<QPACK_NAMES.count {
+            if QPACK_NAMES[i] == name {
+                if nameIndex < 0 {
+                    nameIndex = i
+                }
+                if QPACK_VALUES[i] == f.value {
+                    whole = i
+                    break
+                }
+            }
+        }
+        if whole >= 0 {
+            putInteger(out, whole, 6, 0xC0)
+        } else if nameIndex >= 0 {
+            putInteger(out, nameIndex, 4, 0x50)
+            putInteger(out, f.value.byteCount, 7, 0)
+            out.addText(f.value)
+        } else {
+            putInteger(out, name.byteCount, 3, 0x20)
+            out.addText(name)
+            putInteger(out, f.value.byteCount, 7, 0)
+            out.addText(f.value)
+        }
+    }
+    return out.toBytes()
+}
+
+// The fields of a field section; an error for a reference to a dynamic
+// table, which this side never allows.
+pub fun qpackDecode(block: Bytes): Result<List<Header>, HpackError> {
+    let (required, afterRequired) = integer(block, 0, 8)?
+    if required != 0 {
+        return Err(HpackError("a field section that needs the dynamic table, whose capacity is 0"))
+    }
+    let (_, start) = integer(block, afterRequired, 7)?
+    var at = start
+    var out = List<Header>()
+    while at < block.count {
+        let b = Int(block[at])
+        if (b & 0x80) != 0 {
+            if (b & 0x40) == 0 {
+                return Err(HpackError("a reference to the dynamic table"))
+            }
+            let (index, next) = integer(block, at, 6)?
+            if index >= QPACK_NAMES.count {
+                return Err(HpackError("static entry $index does not exist"))
+            }
+            out.add(Header(QPACK_NAMES[index], QPACK_VALUES[index]))
+            at = next
+        } else if (b & 0x40) != 0 {
+            if (b & 0x10) == 0 {
+                return Err(HpackError("a name from the dynamic table"))
+            }
+            let (index, next) = integer(block, at, 4)?
+            if index >= QPACK_NAMES.count {
+                return Err(HpackError("static entry $index does not exist"))
+            }
+            let (value, after) = qpackString(block, next, 7)?
+            out.add(Header(QPACK_NAMES[index], value))
+            at = after
+        } else if (b & 0x20) != 0 {
+            let (name, next) = qpackString(block, at, 3)?
+            let (value, after) = qpackString(block, next, 7)?
+            out.add(Header(name, value))
+            at = after
+        } else {
+            return Err(HpackError("a post-base reference to the dynamic table"))
+        }
+    }
+    return Ok(out)
+}
+
+// A string literal whose length has an `n`-bit prefix, the Huffman flag
+// the bit above it.
+fun qpackString(block: Bytes, at: Int, n: Int): Result<(String, Int), HpackError> {
+    let huffman = (Int(block[at]) & (1 << n)) != 0
+    let (length, start) = integer(block, at, n)?
+    if start + length > block.count {
+        return Err(HpackError("a string that runs past its field section"))
+    }
+    let raw = block.slice(start, start + length)
+    let bytes = if huffman { huffmanDecode(raw) ?? return Err(HpackError("bad Huffman code")) } else { raw }
+    let text = bytes.decodeUtf8() ?? return Err(HpackError("a field that is not UTF-8"))
+    return Ok((text, start + length))
+}
+
+// One HTTP/3 frame.
+fun putFrame(out: ByteBuffer, kind: Int, payload: Bytes) {
+    quic.putVarint(out, kind)
+    quic.putVarint(out, payload.count)
+    out.addBytes(payload)
+}
+
+// A message's frames: its HEADERS, then its body in DATA frames.
+fun encodeMessage(fields: List<Header>, body: Bytes): Bytes {
+    let out = ByteBuffer()
+    putFrame(out, H3_HEADERS, qpackEncode(fields))
+    if not body.isEmpty {
+        putFrame(out, H3_DATA, body)
+    }
+    return out.toBytes()
+}
+
+// A message read from a whole request or response stream: its fields
+// and its body, trailers dropped.
+fun decodeMessage(stream: Bytes): Result<(List<Header>, Bytes), HttpError> {
+    let r = quic.QuicReader(stream)
+    var fields: List<Header>? = null
+    let body = ByteBuffer()
+    while r.left > 0 {
+        let kind = r.varint()
+        let payload = r.take(r.varint())
+        if r.bad {
+            return Err(HttpError(HttpErrorKind.Malformed, "an HTTP/3 frame that runs past its stream"))
+        }
+        if kind == H3_HEADERS {
+            if fields == null {
+                fields = match qpackDecode(payload) {
+                    Ok(f) -> f
+                    Err(e) -> {
+                        return Err(HttpError(HttpErrorKind.Malformed, e.message))
+                    }
+                }
+            }
+        } else if kind == H3_DATA {
+            if fields == null {
+                return Err(HttpError(HttpErrorKind.Malformed, "DATA before HEADERS"))
+            }
+            body.addBytes(payload)
+        } else if kind == H3_SETTINGS or kind == H3_GOAWAY {
+            return Err(HttpError(HttpErrorKind.Malformed, "a control frame on a request stream"))
+        }
+        // Other frame types are reserved and ignored (RFC 9114, 9).
+    }
+    let found = fields ?? return Err(HttpError(HttpErrorKind.Malformed, "a stream without HEADERS"))
+    return Ok((found, body.toBytes()))
+}
+
+// The control stream's start: its type and an empty SETTINGS frame,
+// which leaves QPACK's dynamic table at capacity 0.
+fun controlStream(): Bytes {
+    let out = ByteBuffer()
+    quic.putVarint(out, CONTROL_STREAM)
+    putFrame(out, H3_SETTINGS, Bytes.empty())
+    return out.toBytes()
+}
+
+internal fun quicFailure(e: QuicError): HttpError {
+    let kind = if e.kind == quic.QuicErrorKind.TimedOut { HttpErrorKind.TimedOut } else { HttpErrorKind.Network }
+    return HttpError(kind, e.message)
+}
+
+// An HTTP/3 connection of a client: requests go on streams of their own.
+pub class Http3Connection(internal conn: QuicConnection, pub authority: String) {
+    // A connection to `host` and `port`, the TLS handshake done with ALPN `h3`.
+    pub static fun connect(host: String, port: Int = 443, tls: TlsConfig = TlsConfig()): Result<Http3Connection, HttpError> {
+        let config = TlsConfig(roots = tls.roots, alpn = ["h3"], verify = tls.verify, groups = tls.groups, suites = tls.suites, versions = ["TLS 1.3"])
+        let conn = match QuicConnection.connect(host, port, config) {
+            Ok(c) -> c
+            Err(e) -> {
+                return Err(quicFailure(e))
+            }
+        }
+        if (conn.alpn ?? "") != "h3" {
+            conn.close(0x0110)
+            return Err(HttpError(HttpErrorKind.Unsupported, "the server does not speak HTTP/3"))
+        }
+        let control = conn.openUniStream()
+        conn.write(control, controlStream())
+        let authority = if port == 443 { host } else if host.contains(":") { "[$host]:$port" } else { "$host:$port" }
+        return Ok(Http3Connection(conn, authority))
+    }
+
+    // Send a request and wait for its whole response.
+    pub fun send(method: String, path: String, body: Bytes = Bytes.empty(), headers: Headers = Headers()): Result<Response, HttpError> {
+        var fields: List<Header> = [Header(":method", method), Header(":scheme", "https"), Header(":authority", authority), Header(":path", path)]
+        for h in headers.entries {
+            fields.add(h)
+        }
+        if not body.isEmpty {
+            fields.add(Header("content-length", "${body.count}"))
+        }
+        let id = conn.openStream()
+        conn.write(id, encodeMessage(fields, body), fin = true)
+        let stream = match conn.readAll(id) {
+            Ok(s) -> s
+            Err(e) -> {
+                return Err(quicFailure(e))
+            }
+        }
+        let (got, content) = decodeMessage(stream)?
+        var status = 0
+        var out = List<Header>()
+        for f in got {
+            if f.name == ":status" {
+                status = f.value.toInt() ?? 0
+            } else if not f.name.startsWith(":") {
+                out.add(f)
+            }
+        }
+        if status < 100 or status > 999 {
+            return Err(HttpError(HttpErrorKind.Malformed, "a response without a valid :status"))
+        }
+        return Ok(Response(status, Headers(out), content))
+    }
+
+    pub fun get(path: String, headers: Headers = Headers()): Result<Response, HttpError> = send("GET", path, headers = headers)
+
+    // Close the connection, with H3_NO_ERROR.
+    pub fun close() {
+        conn.close(0x0100)
+    }
+}
+
+// `method` on `url`, an `https` URL, over HTTP/3 on a new connection.
+pub fun sendHttp3(method: String, url: String, body: Bytes = Bytes.empty(), headers: Headers = Headers(), tls: TlsConfig = TlsConfig()): Result<Response, HttpError> {
+    let u = Url.parse(url)?
+    if u.scheme != "https" {
+        return Err(HttpError(HttpErrorKind.Unsupported, "HTTP/3 needs an https URL"))
+    }
+    let c = Http3Connection.connect(u.host, u.port, tls)?
+    let path = if u.query.isEmpty { u.path } else { "${u.path}?${u.query}" }
+    let response = c.send(method, path, body, headers)
+    c.close()
+    return response
+}
+
+// The request in the fields and body of a request stream.
+fun requestOf(fields: List<Header>, body: Bytes): Result<Request, HttpError> {
+    var method = ""
+    var target = ""
+    var out = List<Header>()
+    for f in fields {
+        if f.name == ":method" {
+            method = f.value
+        } else if f.name == ":path" {
+            target = f.value
+        } else if f.name == ":authority" {
+            out.add(Header("host", f.value))
+        } else if not f.name.startsWith(":") {
+            out.add(f)
+        }
+    }
+    if method.isEmpty or target.isEmpty {
+        return Err(HttpError(HttpErrorKind.Malformed, "a request without :method or :path"))
+    }
+    let q = target.__find("?", 0)
+    let path = if q < 0 { target } else { target.__slice(0, q) }
+    let query = if q < 0 { "" } else { target.__slice(q + 1, target.byteCount) }
+    return Ok(Request(method, path, query, Headers(out), body, version = "HTTP/3"))
+}
+
+// The response's frames, a HEAD response without its body.
+fun responseStream(response: Response, head: Bool): Bytes {
+    var fields: List<Header> = [Header(":status", "${response.status}")]
+    for h in response.headers.entries {
+        fields.add(h)
+    }
+    if not response.headers.contains("content-length") {
+        fields.add(Header("content-length", "${response.body.count}"))
+    }
+    return encodeMessage(fields, if head { Bytes.empty() } else { response.body })
+}
+
+// Serve `router` over HTTP/3 on UDP `port` of `host` with `tls`, sending
+// the port bound to `ready`; after `connections` connections have
+// closed, when given, it returns.
+pub fun serveHttp3(router: Router, tls: TlsServerConfig, host: String = "0.0.0.0", port: Int = 443, ready: Channel<Int>? = null, connections: Int? = null): Result<Unit, HttpError> {
+    let config = TlsServerConfig(tls.chain, tls.key, ["h3"], tls.groups)
+    let server = match QuicServer.bind(host, port, config) {
+        Ok(s) -> s
+        Err(e) -> {
+            return Err(quicFailure(e))
+        }
+    }
+    ready?.send(server.port())
+    var done = Map<String, Bool>()
+    var answered = Map<String, Bool>()
+    while true {
+        let limit = connections
+        if limit != null {
+            var ended = 0
+            for c in server.connectionList {
+                if c.closed != null {
+                    ended += 1
+                }
+            }
+            if ended >= limit {
+                break
+            }
+        }
+        let polled = match server.poll(250ms) {
+            Ok(c) -> c
+            Err(e) -> {
+                return Err(quicFailure(e))
+            }
+        }
+        let conn = polled ?? continue
+        if not conn.isEstablished {
+            continue
+        }
+        let key = "${conn.peerHost} ${conn.peerPort}"
+        if not answered.containsKey(key) {
+            answered.set(key, true)
+            let control = conn.openUniStream()
+            conn.write(control, controlStream())
+        }
+        _ = conn.acceptStreams()
+        for id in conn.streamIds {
+            if conn.isLocal(id) {
+                continue
+            }
+            if not conn.isBidirectional(id) {
+                // The client's control and QPACK streams: SETTINGS asks
+                // nothing of a server without a dynamic table.
+                _ = conn.take(id)
+                continue
+            }
+            let streamKey = "$key $id"
+            if not conn.isFinished(id) or done.containsKey(streamKey) {
+                continue
+            }
+            done.set(streamKey, true)
+            let response = match decodeMessage(conn.take(id)) {
+                Ok(m) -> {
+                    let (fields, body) = m
+                    match requestOf(fields, body) {
+                        Ok(request) -> responseStream(router.handle(request), request.method == "HEAD")
+                        Err(e) -> responseStream(Response.badRequest(e.message), false)
+                    }
+                }
+                Err(e) -> responseStream(Response.badRequest(e.message), false)
+            }
+            conn.write(id, response, fin = true)
+        }
+        _ = conn.flush()
+    }
+    server.close()
+    return Ok(Unit)
+}

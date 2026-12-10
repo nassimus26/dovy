@@ -1,0 +1,9 @@
+0000d1c1510b2f696e6465782e68746d6c26782d646f767903796573
+[:method: GET, :path: /, :path: /index.html, x-dovy: yes]
+[:authority]
+true
+200 hello Dovy over HTTP/3 (text/plain; charset=utf-8)
+200 100000 bytes, sum 12492401
+404
+200 0 bytes, length 19
+served
