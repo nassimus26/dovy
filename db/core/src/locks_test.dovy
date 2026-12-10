@@ -1,0 +1,313 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Row, table and advisory locks: the conflict matrices against
+// PostgreSQL's, waiting, `nowait`, `skip locked`, timeouts, savepoints,
+// and deadlocks of two, three and many transactions.
+
+fun key(s: String): Bytes = s.bytes()
+
+fun Result<Bool, LockError>.held(): Bool = match self {
+    Ok(v) -> v
+    Err(e) -> fail(e.message)
+}
+
+// Wait until `n` transactions are parked on `locks`.
+fun parked(locks: Locks, n: Int) {
+    while locks.waitingCount < n {
+        sleep(1ms)
+    }
+}
+
+const ROWS: List<RowLock> = [RowLock.KeyShare, RowLock.Share, RowLock.NoKeyUpdate, RowLock.Update]
+
+test "row locks conflict as PostgreSQL's do" {
+    // PostgreSQL 17, 13.3.2: X where the two strengths conflict.
+    let expected = [
+        "...X",
+        "..XX",
+        ".XXX",
+        "XXXX"
+    ]
+    for i in 0..<4 {
+        var line = ""
+        for j in 0..<4 {
+            let locks = Locks()
+            _ = locks.lockRow(1, "t", key("k"), ROWS[i]).held()
+            let r = locks.lockRow(2, "t", key("k"), ROWS[j], LockWait.NoWait)
+            line = line + match r {
+                Ok(_) -> "."
+                Err(e) -> {
+                    assert e.kind == LockErrorKind.NotAvailable
+                    assert e.sqlState == "55P03"
+                    "X"
+                }
+            }
+        }
+        assert line == expected[i]
+    }
+}
+
+const TABLES: List<TableLock> = [
+    TableLock.AccessShare, TableLock.RowShare, TableLock.RowExclusive, TableLock.ShareUpdateExclusive,
+    TableLock.Share, TableLock.ShareRowExclusive, TableLock.Exclusive, TableLock.AccessExclusive
+]
+
+test "table locks conflict as PostgreSQL's do" {
+    // PostgreSQL 17, table 13.2.
+    let expected = [
+        ".......X",
+        "......XX",
+        "....XXXX",
+        "...XXXXX",
+        "..XX.XXX",
+        "..XXXXXX",
+        ".XXXXXXX",
+        "XXXXXXXX"
+    ]
+    for i in 0..<8 {
+        var line = ""
+        for j in 0..<8 {
+            let locks = Locks()
+            _ = locks.lockTable(1, "accounts", TABLES[i]).held()
+            line = line + if locks.lockTable(2, "accounts", TABLES[j], LockWait.NoWait).ok() == null { "X" } else { "." }
+        }
+        assert line == expected[i]
+    }
+}
+
+test "locks on different rows and tables never conflict" {
+    let locks = Locks()
+    _ = locks.lockRow(1, "t", key("a"), RowLock.Update).held()
+    assert locks.lockRow(2, "t", key("b"), RowLock.Update, LockWait.NoWait).held()
+    assert locks.lockRow(2, "u", key("a"), RowLock.Update, LockWait.NoWait).held()
+    _ = locks.lockTable(1, "t", TableLock.AccessExclusive).held()
+    assert locks.lockTable(2, "u", TableLock.AccessExclusive, LockWait.NoWait).held()
+}
+
+test "a transaction's own locks never block it, and it can strengthen them" {
+    let locks = Locks()
+    _ = locks.lockRow(1, "t", key("a"), RowLock.KeyShare).held()
+    assert locks.lockRow(1, "t", key("a"), RowLock.Update, LockWait.NoWait).held()
+    // Now the stronger lock keeps a share locker out.
+    assert locks.lockRow(2, "t", key("a"), RowLock.Share, LockWait.NoWait).ok() == null
+    _ = locks.lockTable(1, "t", TableLock.AccessShare).held()
+    assert locks.lockTable(1, "t", TableLock.AccessExclusive, LockWait.NoWait).held()
+}
+
+test "a blocked transaction waits until the holder ends" {
+    let locks = Locks()
+    _ = locks.lockRow(1, "t", key("a"), RowLock.Update).held()
+    let waiter = async { locks.lockRow(2, "t", key("a"), RowLock.Share) }
+    parked(locks, 1)
+    assert locks.held(2).isEmpty
+    locks.releaseAll(1)
+    assert (await waiter).held()
+    assert locks.held(2).count == 1
+    assert locks.waitingCount == 0
+}
+
+test "skip locked passes over held rows" {
+    let locks = Locks()
+    _ = locks.lockRow(1, "jobs", key("1"), RowLock.Update).held()
+    var taken = List<String>()
+    for k in ["1", "2", "3"] {
+        if locks.lockRow(2, "jobs", key(k), RowLock.Update, LockWait.SkipLocked).held() {
+            taken.add(k)
+        }
+    }
+    assert taken == ["2", "3"]
+    assert locks.waitingCount == 0
+}
+
+test "a wait longer than the lock timeout fails, and leaves nothing behind" {
+    let locks = Locks()
+    _ = locks.lockTable(1, "t", TableLock.AccessExclusive).held()
+    match locks.lockTable(2, "t", TableLock.AccessShare, LockWait.Block, 20ms) {
+        Ok(_) -> fail("the lock was granted")
+        Err(e) -> {
+            assert e.kind == LockErrorKind.Timeout
+            assert e.sqlState == "55P03"
+        }
+    }
+    assert locks.waitingCount == 0
+    locks.releaseAll(1)
+    assert locks.lockTable(2, "t", TableLock.AccessShare, LockWait.NoWait).held()
+}
+
+test "rolling back to a savepoint releases the locks taken after it" {
+    let locks = Locks()
+    _ = locks.lockRow(1, "t", key("a"), RowLock.Update).held()
+    let savepoint = locks.mark(1)
+    _ = locks.lockRow(1, "t", key("b"), RowLock.Update).held()
+    _ = locks.lockTable(1, "u", TableLock.Share).held()
+    locks.releaseSince(1, savepoint)
+    assert locks.lockRow(2, "t", key("b"), RowLock.Update, LockWait.NoWait).held()
+    assert locks.lockTable(2, "u", TableLock.RowExclusive, LockWait.NoWait).held()
+    assert locks.lockRow(2, "t", key("a"), RowLock.KeyShare, LockWait.NoWait).ok() == null
+}
+
+test "advisory locks: shared with shared, exclusive alone" {
+    let locks = Locks()
+    _ = locks.lockAdvisory(1, 42, shared = true).held()
+    assert locks.lockAdvisory(2, 42, shared = true, wait = LockWait.NoWait).held()
+    assert locks.lockAdvisory(3, 42, wait = LockWait.NoWait).ok() == null
+    assert locks.lockAdvisory(3, 43, wait = LockWait.NoWait).held()
+}
+
+test "a deadlock of two: the younger transaction fails when it closes the cycle" {
+    let locks = Locks()
+    _ = locks.lockRow(1, "t", key("a"), RowLock.Update).held()
+    _ = locks.lockRow(2, "t", key("b"), RowLock.Update).held()
+    let older = async { locks.lockRow(1, "t", key("b"), RowLock.Update) }
+    parked(locks, 1)
+    match locks.lockRow(2, "t", key("a"), RowLock.Update) {
+        Ok(_) -> fail("the deadlock was not found")
+        Err(e) -> {
+            assert e.kind == LockErrorKind.Deadlock
+            assert e.sqlState == "40P01"
+            assert e.isTransient
+        }
+    }
+    // The victim rolls back, and the older transaction goes on.
+    locks.releaseAll(2)
+    assert (await older).held()
+    assert locks.deadlockCount == 1
+}
+
+test "a deadlock of two: the younger transaction fails while it waits" {
+    let locks = Locks()
+    _ = locks.lockRow(2, "t", key("a"), RowLock.Update).held()
+    _ = locks.lockRow(1, "t", key("b"), RowLock.Update).held()
+    let younger = async {
+        let r = locks.lockRow(2, "t", key("b"), RowLock.Update)
+        if r.ok() == null {
+            locks.releaseAll(2)
+        }
+        r
+    }
+    parked(locks, 1)
+    // Transaction 1 closes the cycle, but 2 is the younger: 2 fails, and 1
+    // gets its lock once 2 has rolled back.
+    assert locks.lockRow(1, "t", key("a"), RowLock.Update).held()
+    match await younger {
+        Ok(_) -> fail("the younger transaction was not chosen")
+        Err(e) -> {
+            assert e.kind == LockErrorKind.Deadlock
+        }
+    }
+    assert locks.deadlockCount == 1
+}
+
+test "a deadlock of three, across a row and a table, breaks with one abort" {
+    let locks = Locks()
+    _ = locks.lockRow(1, "t", key("a"), RowLock.Update).held()
+    _ = locks.lockTable(2, "u", TableLock.Exclusive).held()
+    _ = locks.lockAdvisory(3, 7).held()
+    let one = async { locks.lockTable(1, "u", TableLock.RowExclusive) }
+    parked(locks, 1)
+    let two = async { locks.lockAdvisory(2, 7) }
+    parked(locks, 2)
+    match locks.lockRow(3, "t", key("a"), RowLock.Share) {
+        Ok(_) -> fail("the deadlock was not found")
+        Err(e) -> {
+            assert e.kind == LockErrorKind.Deadlock
+        }
+    }
+    locks.releaseAll(3)
+    assert (await two).held()
+    locks.releaseAll(2)
+    assert (await one).held()
+    assert locks.deadlockCount == 1
+}
+
+// Who holds each row, to check that two never do at once.
+shared class Owners() {
+    var owner: Map<String, Int> = Map()
+    var overlaps = 0
+
+    fun enter(row: String, txn: Int) {
+        if owner.containsKey(row) {
+            overlaps += 1
+        }
+        owner[row] = txn
+    }
+
+    fun leave(row: String) {
+        owner.remove(row)
+    }
+
+    get clashes: Int = overlaps
+}
+
+shared class Ids() {
+    var next = 100
+
+    fun take(): Int {
+        next += 1
+        return next
+    }
+}
+
+test "many transactions locking rows in random orders all finish, one owner per row" {
+    let locks = Locks()
+    let owners = Owners()
+    let ids = Ids()
+    let done = timeout(30s) {
+        var tasks = List<Task<Int>>()
+        for worker in 0..<8 {
+            tasks.add(async {
+                var seed = 1 + worker * 7919
+                var aborts = 0
+                for round in 0..<25 {
+                    var finished = false
+                    while not finished {
+                        let txn = ids.take()
+                        var rows = List<String>()
+                        var ok = true
+                        for _ in 0..<3 {
+                            seed = (seed * 48271) % 2147483647
+                            let row = "r${seed % 6}"
+                            if rows.contains(row) {
+                                continue
+                            }
+                            match locks.lockRow(txn, "t", row.bytes(), RowLock.Update) {
+                                Ok(_) -> {
+                                    owners.enter(row, txn)
+                                    rows.add(row)
+                                }
+                                Err(e) -> {
+                                    assert e.kind == LockErrorKind.Deadlock
+                                    ok = false
+                                    break
+                                }
+                            }
+                        }
+                        if ok {
+                            sleep(100us)
+                        }
+                        for row in rows {
+                            owners.leave(row)
+                        }
+                        locks.releaseAll(txn)
+                        if ok {
+                            finished = true
+                        } else {
+                            aborts += 1
+                        }
+                    }
+                }
+                aborts
+            })
+        }
+        var aborts = 0
+        for t in tasks {
+            aborts += await t
+        }
+        aborts
+    }
+    assert done != null
+    assert owners.clashes == 0
+    assert locks.waitingCount == 0
+    assert (done ?? 0) == locks.deadlockCount
+}
