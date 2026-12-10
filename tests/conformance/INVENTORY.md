@@ -245,7 +245,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 24.1 Validation | run/validation.dovy, errors/validation.dovy |
 | 24.2 Serialization | run/csv.dovy, run/json.dovy, run/toml.dovy, run/xml.dovy, run/yaml.dovy |
 | 24.3 Configuration | run/config.dovy |
-| 24.4 Dependency injection | run/inject.dovy, errors/inject.dovy |
+| 24.4 Dependency injection | run/inject.dovy, run/inject_profiles.dovy, errors/inject.dovy |
 | 24.5 HTTP endpoints and clients | run/controllers.dovy, run/controllers_wire.dovy, run/http_clients.dovy, errors/controllers.dovy |
 | 24.6 Databases | run/paging.dovy, run/relations.dovy, run/repositories.dovy, run/sql.dovy, run/transactional.dovy, errors/paging.dovy, errors/relations.dovy, errors/repositories.dovy, errors/transactional.dovy |
 | 24.7 Caching, scheduling and resilience | run/cache.dovy, run/resilience.dovy, run/schedule.dovy, run/wrapping.dovy |
