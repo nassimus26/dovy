@@ -249,7 +249,8 @@ fn time_once(exe: &Path, size: i64) -> Result<(String, f64), String> {
     if !out.status.success() {
         return Err(format!("{} failed:\n{}", exe.display(), String::from_utf8_lossy(&out.stderr)));
     }
-    Ok((String::from_utf8_lossy(&out.stdout).into_owned(), secs))
+    // C's stdio writes CRLF on Windows and Dovy writes LF: compare lines.
+    Ok((String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"), secs))
 }
 
 /// Whether two outputs agree: the same text around the numbers, and each
