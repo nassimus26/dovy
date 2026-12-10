@@ -1,0 +1,43 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+name: Python
+
+# Python interop (chapter 15.3) on Windows, where the main CI run stops
+# at the first failing test binary: extension modules built with the MSVC
+# tools and imported by the runner's CPython. It runs when the bridge or
+# the Python support of `dovy` changes.
+on:
+  push:
+    paths:
+      - crates/dovy_cli/src/python.rs
+      - crates/dovy_cli/src/pystubs.rs
+      - crates/dovy_cli/src/clib.rs
+      - crates/dovy_cli/tests/python.rs
+      - std/python/**
+      - .github/workflows/python.yml
+  workflow_dispatch:
+
+concurrency:
+  group: python-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: windows-x64
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Python tests
+        env:
+          DOVY_PYTHON: python
+        run: cargo test -p dovy_cli --test python -- --nocapture
