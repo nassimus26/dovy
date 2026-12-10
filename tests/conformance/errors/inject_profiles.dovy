@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Every profile's graph is checked, not only the one built (chapter
+// 24.4): with no profile chosen the wiring below works, but in `prod`
+// nothing provides the mailer, and in `test` two components do.
+
+trait Mailer {
+    fun send(): String
+}
+
+@Component(profile = "!prod")
+class ConsoleMailer() : Mailer {
+    pub fun send(): String = "console"
+}
+
+@Component(profile = "test")
+class FakeMailer() : Mailer {
+    pub fun send(): String = "fake"
+}
+
+@Component
+class Notifier(mailer: any Mailer)
+
+fun main() {
+    let _ = wire<Notifier>()
+}
