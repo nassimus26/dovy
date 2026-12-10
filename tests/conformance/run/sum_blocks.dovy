@@ -1,0 +1,1020 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Sums over a list that the compiler computes by blocks with wrapping
+// operations (27.4) give what the same sum gives one checked operation at
+// a time: the same number, or the same failure, with elements at the
+// limits the blocks are tested against and sums that leave their type in
+// the middle of a list. Each sum is written twice: as a `for` over the
+// list, a chain, or a `for` over a range of indices, which are computed by
+// blocks, and as a `while` over indices, which is not.
+
+class Random(var state: Int) {
+    pub fun next(below: Int): Int {
+        state = (state * 1103515245 + 12345) % 2147483648
+        return (state / 65536) % below
+    }
+}
+
+// A number of at most `bits` bits in size, often right at that size.
+fun sized(r: Random, bits: Int): Int {
+    var top = 1
+    for _ in 0..<bits {
+        top = top * 2
+    }
+    let kind = r.next(10)
+    if kind == 0 { return top - 1 }
+    if kind == 1 { return -top }
+    if kind == 2 { return top }
+    if kind == 3 { return -top - 1 }
+    if kind == 4 { return top - 1 - r.next(3) }
+    var v = 0
+    for _ in 0..<4 {
+        v = v * 32768 + r.next(32768)
+    }
+    return v % top - top / 2
+}
+
+fun show(r: Result<Int, Failure>): String {
+    match r {
+        Ok(v) -> return "$v"
+        Err(f) -> return f.message
+    }
+}
+
+fun plainBlocks(xs: List<Int>, from: Int): Int {
+    var sum = from
+    for x in xs {
+        sum += x
+    }
+    return sum
+}
+
+fun plainSteps(xs: List<Int>, from: Int): Int {
+    var sum = from
+    var i = 0
+    while i < xs.count {
+        let x = xs[i]
+        sum = sum + (x)
+        i += 1
+    }
+    return sum
+}
+
+fun plain(r: Random): String {
+    var same = 0
+    var failed = 0
+    var check = 0
+    for round in 0..<24 {
+        // Small elements in most rounds, so that blocks take the fast way;
+        // then larger ones, up to the type's own size.
+        let bits = if round % 3 == 0 { 2 + r.next(62 - 1) } else { 2 + r.next(8) }
+        let length = if round % 5 == 0 { 4090 + r.next(40) } else { r.next(70) }
+        var xs: List<Int> = []
+        for _ in 0..<length {
+            var v = sized(r, bits)
+            if "Int" == "u8" or "Int" == "u32" {
+                if v < 0 { v = -(v + 1) }
+            }
+            let fits = catchFailure { Int(v) }
+            xs.add(fits.ok() ?? Int(1))
+        }
+        let from = if round % 4 == 0 { Int(sized(r, 62)) } else { Int(r.next(100)) }
+        let blocks = catchFailure { Int(plainBlocks(xs, from)) }
+        let steps = catchFailure { Int(plainSteps(xs, from)) }
+        if show(blocks) == show(steps) { same += 1 }
+        if blocks.ok() == null { failed += 1 }
+        check = (check * 31 + (blocks.ok() ?? 7) % 1000003 + 1000003) % 1000000007
+    }
+    return "plain: $same of 24 the same, $failed failed, $check"
+}
+
+fun squareBlocks(xs: List<Int>, from: Int): Int {
+    var sum = from
+    for x in xs {
+        sum += x * x
+    }
+    return sum
+}
+
+fun squareSteps(xs: List<Int>, from: Int): Int {
+    var sum = from
+    var i = 0
+    while i < xs.count {
+        let x = xs[i]
+        sum = sum + (x * x)
+        i += 1
+    }
+    return sum
+}
+
+fun square(r: Random): String {
+    var same = 0
+    var failed = 0
+    var check = 0
+    for round in 0..<24 {
+        // Small elements in most rounds, so that blocks take the fast way;
+        // then larger ones, up to the type's own size.
+        let bits = if round % 3 == 0 { 2 + r.next(62 - 1) } else { 2 + r.next(8) }
+        let length = if round % 5 == 0 { 4090 + r.next(40) } else { r.next(70) }
+        var xs: List<Int> = []
+        for _ in 0..<length {
+            var v = sized(r, bits)
+            if "Int" == "u8" or "Int" == "u32" {
+                if v < 0 { v = -(v + 1) }
+            }
+            let fits = catchFailure { Int(v) }
+            xs.add(fits.ok() ?? Int(1))
+        }
+        let from = if round % 4 == 0 { Int(sized(r, 62)) } else { Int(r.next(100)) }
+        let blocks = catchFailure { Int(squareBlocks(xs, from)) }
+        let steps = catchFailure { Int(squareSteps(xs, from)) }
+        if show(blocks) == show(steps) { same += 1 }
+        if blocks.ok() == null { failed += 1 }
+        check = (check * 31 + (blocks.ok() ?? 7) % 1000003 + 1000003) % 1000000007
+    }
+    return "square: $same of 24 the same, $failed failed, $check"
+}
+
+fun polyBlocks(xs: List<Int>, from: Int): Int {
+    var sum = from
+    for x in xs {
+        sum += 3 * x * x - x + 7
+    }
+    return sum
+}
+
+fun polySteps(xs: List<Int>, from: Int): Int {
+    var sum = from
+    var i = 0
+    while i < xs.count {
+        let x = xs[i]
+        sum = sum + (3 * x * x - x + 7)
+        i += 1
+    }
+    return sum
+}
+
+fun poly(r: Random): String {
+    var same = 0
+    var failed = 0
+    var check = 0
+    for round in 0..<24 {
+        // Small elements in most rounds, so that blocks take the fast way;
+        // then larger ones, up to the type's own size.
+        let bits = if round % 3 == 0 { 2 + r.next(62 - 1) } else { 2 + r.next(8) }
+        let length = if round % 5 == 0 { 4090 + r.next(40) } else { r.next(70) }
+        var xs: List<Int> = []
+        for _ in 0..<length {
+            var v = sized(r, bits)
+            if "Int" == "u8" or "Int" == "u32" {
+                if v < 0 { v = -(v + 1) }
+            }
+            let fits = catchFailure { Int(v) }
+            xs.add(fits.ok() ?? Int(1))
+        }
+        let from = if round % 4 == 0 { Int(sized(r, 62)) } else { Int(r.next(100)) }
+        let blocks = catchFailure { Int(polyBlocks(xs, from)) }
+        let steps = catchFailure { Int(polySteps(xs, from)) }
+        if show(blocks) == show(steps) { same += 1 }
+        if blocks.ok() == null { failed += 1 }
+        check = (check * 31 + (blocks.ok() ?? 7) % 1000003 + 1000003) % 1000000007
+    }
+    return "poly: $same of 24 the same, $failed failed, $check"
+}
+
+fun cubeBlocks(xs: List<Int>, from: Int): Int {
+    var sum = from
+    for x in xs {
+        sum += x * x * x
+    }
+    return sum
+}
+
+fun cubeSteps(xs: List<Int>, from: Int): Int {
+    var sum = from
+    var i = 0
+    while i < xs.count {
+        let x = xs[i]
+        sum = sum + (x * x * x)
+        i += 1
+    }
+    return sum
+}
+
+fun cube(r: Random): String {
+    var same = 0
+    var failed = 0
+    var check = 0
+    for round in 0..<24 {
+        // Small elements in most rounds, so that blocks take the fast way;
+        // then larger ones, up to the type's own size.
+        let bits = if round % 3 == 0 { 2 + r.next(62 - 1) } else { 2 + r.next(8) }
+        let length = if round % 5 == 0 { 4090 + r.next(40) } else { r.next(70) }
+        var xs: List<Int> = []
+        for _ in 0..<length {
+            var v = sized(r, bits)
+            if "Int" == "u8" or "Int" == "u32" {
+                if v < 0 { v = -(v + 1) }
+            }
+            let fits = catchFailure { Int(v) }
+            xs.add(fits.ok() ?? Int(1))
+        }
+        let from = if round % 4 == 0 { Int(sized(r, 62)) } else { Int(r.next(100)) }
+        let blocks = catchFailure { Int(cubeBlocks(xs, from)) }
+        let steps = catchFailure { Int(cubeSteps(xs, from)) }
+        if show(blocks) == show(steps) { same += 1 }
+        if blocks.ok() == null { failed += 1 }
+        check = (check * 31 + (blocks.ok() ?? 7) % 1000003 + 1000003) % 1000000007
+    }
+    return "cube: $same of 24 the same, $failed failed, $check"
+}
+
+fun narrowBlocks(xs: List<i32>, from: i32): i32 {
+    var sum = from
+    for x in xs {
+        sum += x
+    }
+    return sum
+}
+
+fun narrowSteps(xs: List<i32>, from: i32): i32 {
+    var sum = from
+    var i = 0
+    while i < xs.count {
+        let x = xs[i]
+        sum = sum + (x)
+        i += 1
+    }
+    return sum
+}
+
+fun narrow(r: Random): String {
+    var same = 0
+    var failed = 0
+    var check = 0
+    for round in 0..<24 {
+        // Small elements in most rounds, so that blocks take the fast way;
+        // then larger ones, up to the type's own size.
+        let bits = if round % 3 == 0 { 2 + r.next(30 - 1) } else { 2 + r.next(8) }
+        let length = if round % 5 == 0 { 4090 + r.next(40) } else { r.next(70) }
+        var xs: List<i32> = []
+        for _ in 0..<length {
+            var v = sized(r, bits)
+            if "i32" == "u8" or "i32" == "u32" {
+                if v < 0 { v = -(v + 1) }
+            }
+            let fits = catchFailure { i32(v) }
+            xs.add(fits.ok() ?? i32(1))
+        }
+        let from = if round % 4 == 0 { i32(sized(r, 30)) } else { i32(r.next(100)) }
+        let blocks = catchFailure { Int(narrowBlocks(xs, from)) }
+        let steps = catchFailure { Int(narrowSteps(xs, from)) }
+        if show(blocks) == show(steps) { same += 1 }
+        if blocks.ok() == null { failed += 1 }
+        check = (check * 31 + (blocks.ok() ?? 7) % 1000003 + 1000003) % 1000000007
+    }
+    return "narrow: $same of 24 the same, $failed failed, $check"
+}
+
+fun narrowSquareBlocks(xs: List<i32>, from: i32): i32 {
+    var sum = from
+    for x in xs {
+        sum += x * x - 1
+    }
+    return sum
+}
+
+fun narrowSquareSteps(xs: List<i32>, from: i32): i32 {
+    var sum = from
+    var i = 0
+    while i < xs.count {
+        let x = xs[i]
+        sum = sum + (x * x - 1)
+        i += 1
+    }
+    return sum
+}
+
+fun narrowSquare(r: Random): String {
+    var same = 0
+    var failed = 0
+    var check = 0
+    for round in 0..<24 {
+        // Small elements in most rounds, so that blocks take the fast way;
+        // then larger ones, up to the type's own size.
+        let bits = if round % 3 == 0 { 2 + r.next(30 - 1) } else { 2 + r.next(8) }
+        let length = if round % 5 == 0 { 4090 + r.next(40) } else { r.next(70) }
+        var xs: List<i32> = []
+        for _ in 0..<length {
+            var v = sized(r, bits)
+            if "i32" == "u8" or "i32" == "u32" {
+                if v < 0 { v = -(v + 1) }
+            }
+            let fits = catchFailure { i32(v) }
+            xs.add(fits.ok() ?? i32(1))
+        }
+        let from = if round % 4 == 0 { i32(sized(r, 30)) } else { i32(r.next(100)) }
+        let blocks = catchFailure { Int(narrowSquareBlocks(xs, from)) }
+        let steps = catchFailure { Int(narrowSquareSteps(xs, from)) }
+        if show(blocks) == show(steps) { same += 1 }
+        if blocks.ok() == null { failed += 1 }
+        check = (check * 31 + (blocks.ok() ?? 7) % 1000003 + 1000003) % 1000000007
+    }
+    return "narrowSquare: $same of 24 the same, $failed failed, $check"
+}
+
+fun widenBlocks(xs: List<i32>, from: Int): Int {
+    var sum = from
+    for x in xs {
+        sum += Int(x)
+    }
+    return sum
+}
+
+fun widenSteps(xs: List<i32>, from: Int): Int {
+    var sum = from
+    var i = 0
+    while i < xs.count {
+        let x = xs[i]
+        sum = sum + (Int(x))
+        i += 1
+    }
+    return sum
+}
+
+fun widen(r: Random): String {
+    var same = 0
+    var failed = 0
+    var check = 0
+    for round in 0..<24 {
+        // Small elements in most rounds, so that blocks take the fast way;
+        // then larger ones, up to the type's own size.
+        let bits = if round % 3 == 0 { 2 + r.next(30 - 1) } else { 2 + r.next(8) }
+        let length = if round % 5 == 0 { 4090 + r.next(40) } else { r.next(70) }
+        var xs: List<i32> = []
+        for _ in 0..<length {
+            var v = sized(r, bits)
+            if "i32" == "u8" or "i32" == "u32" {
+                if v < 0 { v = -(v + 1) }
+            }
+            let fits = catchFailure { i32(v) }
+            xs.add(fits.ok() ?? i32(1))
+        }
+        let from = if round % 4 == 0 { Int(sized(r, 62)) } else { Int(r.next(100)) }
+        let blocks = catchFailure { Int(widenBlocks(xs, from)) }
+        let steps = catchFailure { Int(widenSteps(xs, from)) }
+        if show(blocks) == show(steps) { same += 1 }
+        if blocks.ok() == null { failed += 1 }
+        check = (check * 31 + (blocks.ok() ?? 7) % 1000003 + 1000003) % 1000000007
+    }
+    return "widen: $same of 24 the same, $failed failed, $check"
+}
+
+fun widenSquareBlocks(xs: List<i32>, from: Int): Int {
+    var sum = from
+    for x in xs {
+        sum += Int(x) * Int(x)
+    }
+    return sum
+}
+
+fun widenSquareSteps(xs: List<i32>, from: Int): Int {
+    var sum = from
+    var i = 0
+    while i < xs.count {
+        let x = xs[i]
+        sum = sum + (Int(x) * Int(x))
+        i += 1
+    }
+    return sum
+}
+
+fun widenSquare(r: Random): String {
+    var same = 0
+    var failed = 0
+    var check = 0
+    for round in 0..<24 {
+        // Small elements in most rounds, so that blocks take the fast way;
+        // then larger ones, up to the type's own size.
+        let bits = if round % 3 == 0 { 2 + r.next(30 - 1) } else { 2 + r.next(8) }
+        let length = if round % 5 == 0 { 4090 + r.next(40) } else { r.next(70) }
+        var xs: List<i32> = []
+        for _ in 0..<length {
+            var v = sized(r, bits)
+            if "i32" == "u8" or "i32" == "u32" {
+                if v < 0 { v = -(v + 1) }
+            }
+            let fits = catchFailure { i32(v) }
+            xs.add(fits.ok() ?? i32(1))
+        }
+        let from = if round % 4 == 0 { Int(sized(r, 62)) } else { Int(r.next(100)) }
+        let blocks = catchFailure { Int(widenSquareBlocks(xs, from)) }
+        let steps = catchFailure { Int(widenSquareSteps(xs, from)) }
+        if show(blocks) == show(steps) { same += 1 }
+        if blocks.ok() == null { failed += 1 }
+        check = (check * 31 + (blocks.ok() ?? 7) % 1000003 + 1000003) % 1000000007
+    }
+    return "widenSquare: $same of 24 the same, $failed failed, $check"
+}
+
+fun bytesBlocks(xs: List<u8>, from: Int): Int {
+    var sum = from
+    for x in xs {
+        sum += Int(x) * 3
+    }
+    return sum
+}
+
+fun bytesSteps(xs: List<u8>, from: Int): Int {
+    var sum = from
+    var i = 0
+    while i < xs.count {
+        let x = xs[i]
+        sum = sum + (Int(x) * 3)
+        i += 1
+    }
+    return sum
+}
+
+fun bytes(r: Random): String {
+    var same = 0
+    var failed = 0
+    var check = 0
+    for round in 0..<24 {
+        // Small elements in most rounds, so that blocks take the fast way;
+        // then larger ones, up to the type's own size.
+        let bits = if round % 3 == 0 { 2 + r.next(7 - 1) } else { 2 + r.next(8) }
+        let length = if round % 5 == 0 { 4090 + r.next(40) } else { r.next(70) }
+        var xs: List<u8> = []
+        for _ in 0..<length {
+            var v = sized(r, bits)
+            if "u8" == "u8" or "u8" == "u32" {
+                if v < 0 { v = -(v + 1) }
+            }
+            let fits = catchFailure { u8(v) }
+            xs.add(fits.ok() ?? u8(1))
+        }
+        let from = if round % 4 == 0 { Int(sized(r, 62)) } else { Int(r.next(100)) }
+        let blocks = catchFailure { Int(bytesBlocks(xs, from)) }
+        let steps = catchFailure { Int(bytesSteps(xs, from)) }
+        if show(blocks) == show(steps) { same += 1 }
+        if blocks.ok() == null { failed += 1 }
+        check = (check * 31 + (blocks.ok() ?? 7) % 1000003 + 1000003) % 1000000007
+    }
+    return "bytes: $same of 24 the same, $failed failed, $check"
+}
+
+fun unsignedBlocks(xs: List<u32>, from: Int): Int {
+    var sum = from
+    for x in xs {
+        sum += Int(x) * Int(x)
+    }
+    return sum
+}
+
+fun unsignedSteps(xs: List<u32>, from: Int): Int {
+    var sum = from
+    var i = 0
+    while i < xs.count {
+        let x = xs[i]
+        sum = sum + (Int(x) * Int(x))
+        i += 1
+    }
+    return sum
+}
+
+fun unsigned(r: Random): String {
+    var same = 0
+    var failed = 0
+    var check = 0
+    for round in 0..<24 {
+        // Small elements in most rounds, so that blocks take the fast way;
+        // then larger ones, up to the type's own size.
+        let bits = if round % 3 == 0 { 2 + r.next(31 - 1) } else { 2 + r.next(8) }
+        let length = if round % 5 == 0 { 4090 + r.next(40) } else { r.next(70) }
+        var xs: List<u32> = []
+        for _ in 0..<length {
+            var v = sized(r, bits)
+            if "u32" == "u8" or "u32" == "u32" {
+                if v < 0 { v = -(v + 1) }
+            }
+            let fits = catchFailure { u32(v) }
+            xs.add(fits.ok() ?? u32(1))
+        }
+        let from = if round % 4 == 0 { Int(sized(r, 62)) } else { Int(r.next(100)) }
+        let blocks = catchFailure { Int(unsignedBlocks(xs, from)) }
+        let steps = catchFailure { Int(unsignedSteps(xs, from)) }
+        if show(blocks) == show(steps) { same += 1 }
+        if blocks.ok() == null { failed += 1 }
+        check = (check * 31 + (blocks.ok() ?? 7) % 1000003 + 1000003) % 1000000007
+    }
+    return "unsigned: $same of 24 the same, $failed failed, $check"
+}
+
+fun smallBlocks(xs: List<i8>, from: i32): i32 {
+    var sum = from
+    for x in xs {
+        sum += i32(x) * i32(x)
+    }
+    return sum
+}
+
+fun smallSteps(xs: List<i8>, from: i32): i32 {
+    var sum = from
+    var i = 0
+    while i < xs.count {
+        let x = xs[i]
+        sum = sum + (i32(x) * i32(x))
+        i += 1
+    }
+    return sum
+}
+
+fun small(r: Random): String {
+    var same = 0
+    var failed = 0
+    var check = 0
+    for round in 0..<24 {
+        // Small elements in most rounds, so that blocks take the fast way;
+        // then larger ones, up to the type's own size.
+        let bits = if round % 3 == 0 { 2 + r.next(6 - 1) } else { 2 + r.next(8) }
+        let length = if round % 5 == 0 { 4090 + r.next(40) } else { r.next(70) }
+        var xs: List<i8> = []
+        for _ in 0..<length {
+            var v = sized(r, bits)
+            if "i8" == "u8" or "i8" == "u32" {
+                if v < 0 { v = -(v + 1) }
+            }
+            let fits = catchFailure { i8(v) }
+            xs.add(fits.ok() ?? i8(1))
+        }
+        let from = if round % 4 == 0 { i32(sized(r, 30)) } else { i32(r.next(100)) }
+        let blocks = catchFailure { Int(smallBlocks(xs, from)) }
+        let steps = catchFailure { Int(smallSteps(xs, from)) }
+        if show(blocks) == show(steps) { same += 1 }
+        if blocks.ok() == null { failed += 1 }
+        check = (check * 31 + (blocks.ok() ?? 7) % 1000003 + 1000003) % 1000000007
+    }
+    return "small: $same of 24 the same, $failed failed, $check"
+}
+
+fun chainSumBlocks(xs: List<Int>): Int = xs.sum()
+
+fun chainSumSteps(xs: List<Int>): Int {
+    var sum = 0
+    var i = 0
+    while i < xs.count {
+        let x = xs[i]
+        sum = sum + (x)
+        i += 1
+    }
+    return sum
+}
+
+fun chainSum(r: Random): String {
+    var same = 0
+    var failed = 0
+    var check = 0
+    for round in 0..<24 {
+        let bits = if round % 3 == 0 { 2 + r.next(62 - 1) } else { 2 + r.next(8) }
+        let length = if round % 5 == 0 { 4090 + r.next(40) } else { r.next(70) }
+        var xs: List<Int> = []
+        for _ in 0..<length {
+            var v = sized(r, bits)
+            if "Int" == "u8" or "Int" == "u32" {
+                if v < 0 { v = -(v + 1) }
+            }
+            let fits = catchFailure { Int(v) }
+            xs.add(fits.ok() ?? Int(1))
+        }
+        let blocks = catchFailure { chainSumBlocks(xs) }
+        let steps = catchFailure { chainSumSteps(xs) }
+        if show(blocks) == show(steps) { same += 1 }
+        if blocks.ok() == null { failed += 1 }
+        check = (check * 31 + (blocks.ok() ?? 7) % 1000003 + 1000003) % 1000000007
+    }
+    return "chainSum: $same of 24 the same, $failed failed, $check"
+}
+
+fun chainSquaresBlocks(xs: List<Int>): Int = xs.sumOf { it * it }
+
+fun chainSquaresSteps(xs: List<Int>): Int {
+    var sum = 0
+    var i = 0
+    while i < xs.count {
+        let x = xs[i]
+        sum = sum + (x * x)
+        i += 1
+    }
+    return sum
+}
+
+fun chainSquares(r: Random): String {
+    var same = 0
+    var failed = 0
+    var check = 0
+    for round in 0..<24 {
+        let bits = if round % 3 == 0 { 2 + r.next(62 - 1) } else { 2 + r.next(8) }
+        let length = if round % 5 == 0 { 4090 + r.next(40) } else { r.next(70) }
+        var xs: List<Int> = []
+        for _ in 0..<length {
+            var v = sized(r, bits)
+            if "Int" == "u8" or "Int" == "u32" {
+                if v < 0 { v = -(v + 1) }
+            }
+            let fits = catchFailure { Int(v) }
+            xs.add(fits.ok() ?? Int(1))
+        }
+        let blocks = catchFailure { chainSquaresBlocks(xs) }
+        let steps = catchFailure { chainSquaresSteps(xs) }
+        if show(blocks) == show(steps) { same += 1 }
+        if blocks.ok() == null { failed += 1 }
+        check = (check * 31 + (blocks.ok() ?? 7) % 1000003 + 1000003) % 1000000007
+    }
+    return "chainSquares: $same of 24 the same, $failed failed, $check"
+}
+
+fun chainMapBlocks(xs: List<Int>): Int = xs.map { it * 3 }.sum()
+
+fun chainMapSteps(xs: List<Int>): Int {
+    var sum = 0
+    var i = 0
+    while i < xs.count {
+        let x = xs[i]
+        sum = sum + (x * 3)
+        i += 1
+    }
+    return sum
+}
+
+fun chainMap(r: Random): String {
+    var same = 0
+    var failed = 0
+    var check = 0
+    for round in 0..<24 {
+        let bits = if round % 3 == 0 { 2 + r.next(62 - 1) } else { 2 + r.next(8) }
+        let length = if round % 5 == 0 { 4090 + r.next(40) } else { r.next(70) }
+        var xs: List<Int> = []
+        for _ in 0..<length {
+            var v = sized(r, bits)
+            if "Int" == "u8" or "Int" == "u32" {
+                if v < 0 { v = -(v + 1) }
+            }
+            let fits = catchFailure { Int(v) }
+            xs.add(fits.ok() ?? Int(1))
+        }
+        let blocks = catchFailure { chainMapBlocks(xs) }
+        let steps = catchFailure { chainMapSteps(xs) }
+        if show(blocks) == show(steps) { same += 1 }
+        if blocks.ok() == null { failed += 1 }
+        check = (check * 31 + (blocks.ok() ?? 7) % 1000003 + 1000003) % 1000000007
+    }
+    return "chainMap: $same of 24 the same, $failed failed, $check"
+}
+
+fun chainStagesBlocks(xs: List<i32>): Int = xs.map { Int(it) }.map { it * it - 1 }.sumOf { it + 2 }
+
+fun chainStagesSteps(xs: List<i32>): Int {
+    var sum = 0
+    var i = 0
+    while i < xs.count {
+        let x = xs[i]
+        sum = sum + (Int(x) * Int(x) - 1 + 2)
+        i += 1
+    }
+    return sum
+}
+
+fun chainStages(r: Random): String {
+    var same = 0
+    var failed = 0
+    var check = 0
+    for round in 0..<24 {
+        let bits = if round % 3 == 0 { 2 + r.next(30 - 1) } else { 2 + r.next(8) }
+        let length = if round % 5 == 0 { 4090 + r.next(40) } else { r.next(70) }
+        var xs: List<i32> = []
+        for _ in 0..<length {
+            var v = sized(r, bits)
+            if "i32" == "u8" or "i32" == "u32" {
+                if v < 0 { v = -(v + 1) }
+            }
+            let fits = catchFailure { i32(v) }
+            xs.add(fits.ok() ?? i32(1))
+        }
+        let blocks = catchFailure { chainStagesBlocks(xs) }
+        let steps = catchFailure { chainStagesSteps(xs) }
+        if show(blocks) == show(steps) { same += 1 }
+        if blocks.ok() == null { failed += 1 }
+        check = (check * 31 + (blocks.ok() ?? 7) % 1000003 + 1000003) % 1000000007
+    }
+    return "chainStages: $same of 24 the same, $failed failed, $check"
+}
+
+fun chainBytesBlocks(xs: List<u8>): Int = xs.sumOf { Int(it) * 1000 }
+
+fun chainBytesSteps(xs: List<u8>): Int {
+    var sum = 0
+    var i = 0
+    while i < xs.count {
+        let x = xs[i]
+        sum = sum + (Int(x) * 1000)
+        i += 1
+    }
+    return sum
+}
+
+fun chainBytes(r: Random): String {
+    var same = 0
+    var failed = 0
+    var check = 0
+    for round in 0..<24 {
+        let bits = if round % 3 == 0 { 2 + r.next(7 - 1) } else { 2 + r.next(8) }
+        let length = if round % 5 == 0 { 4090 + r.next(40) } else { r.next(70) }
+        var xs: List<u8> = []
+        for _ in 0..<length {
+            var v = sized(r, bits)
+            if "u8" == "u8" or "u8" == "u32" {
+                if v < 0 { v = -(v + 1) }
+            }
+            let fits = catchFailure { u8(v) }
+            xs.add(fits.ok() ?? u8(1))
+        }
+        let blocks = catchFailure { chainBytesBlocks(xs) }
+        let steps = catchFailure { chainBytesSteps(xs) }
+        if show(blocks) == show(steps) { same += 1 }
+        if blocks.ok() == null { failed += 1 }
+        check = (check * 31 + (blocks.ok() ?? 7) % 1000003 + 1000003) % 1000000007
+    }
+    return "chainBytes: $same of 24 the same, $failed failed, $check"
+}
+
+fun dotBlocks(xs: List<Int>, ys: List<Int>, first: Int, last: Int): Int {
+    var sum: Int = 0
+    for i in first..<last {
+        sum += xs[i] * ys[i]
+    }
+    return sum
+}
+
+fun dotSteps(xs: List<Int>, ys: List<Int>, first: Int, last: Int): Int {
+    var sum: Int = 0
+    var i = first
+    while i < last {
+        sum = sum + (xs[i] * ys[i])
+        i += 1
+    }
+    return sum
+}
+
+fun dot(r: Random): String {
+    var same = 0
+    var failed = 0
+    var check = 0
+    for round in 0..<24 {
+        let bits = if round % 3 == 0 { 2 + r.next(62 - 1) } else { 2 + r.next(8) }
+        let length = if round % 5 == 0 { 4090 + r.next(40) } else { r.next(70) }
+        var xs: List<Int> = []
+        var ys: List<Int> = []
+        for _ in 0..<length {
+            xs.add(catchFailure { Int(sized(r, bits)) }.ok() ?? Int(1))
+            ys.add(catchFailure { Int(sized(r, bits)) }.ok() ?? Int(1))
+        }
+        // Sometimes one list is shorter, or the range leaves the lists.
+        if round % 7 == 3 and ys.count > 2 {
+            ys.removeLast()
+        }
+        var first = 0
+        var last = length
+        if round % 6 == 1 { first = r.next(5) - 2 }
+        if round % 6 == 2 { last = length + r.next(3) }
+        if round % 6 == 4 { last = length - r.next(5) }
+        let blocks = catchFailure { Int(dotBlocks(xs, ys, first, last)) }
+        let steps = catchFailure { Int(dotSteps(xs, ys, first, last)) }
+        if show(blocks) == show(steps) { same += 1 }
+        if blocks.ok() == null { failed += 1 }
+        check = (check * 31 + (blocks.ok() ?? 7) % 1000003 + 1000003) % 1000000007
+    }
+    return "dot: $same of 24 the same, $failed failed, $check"
+}
+
+fun dotNarrowBlocks(xs: List<i32>, ys: List<i32>, first: Int, last: Int): Int {
+    var sum: Int = 0
+    for i in first..<last {
+        sum += Int(xs[i]) * Int(ys[i])
+    }
+    return sum
+}
+
+fun dotNarrowSteps(xs: List<i32>, ys: List<i32>, first: Int, last: Int): Int {
+    var sum: Int = 0
+    var i = first
+    while i < last {
+        sum = sum + (Int(xs[i]) * Int(ys[i]))
+        i += 1
+    }
+    return sum
+}
+
+fun dotNarrow(r: Random): String {
+    var same = 0
+    var failed = 0
+    var check = 0
+    for round in 0..<24 {
+        let bits = if round % 3 == 0 { 2 + r.next(30 - 1) } else { 2 + r.next(8) }
+        let length = if round % 5 == 0 { 4090 + r.next(40) } else { r.next(70) }
+        var xs: List<i32> = []
+        var ys: List<i32> = []
+        for _ in 0..<length {
+            xs.add(catchFailure { i32(sized(r, bits)) }.ok() ?? i32(1))
+            ys.add(catchFailure { i32(sized(r, bits)) }.ok() ?? i32(1))
+        }
+        // Sometimes one list is shorter, or the range leaves the lists.
+        if round % 7 == 3 and ys.count > 2 {
+            ys.removeLast()
+        }
+        var first = 0
+        var last = length
+        if round % 6 == 1 { first = r.next(5) - 2 }
+        if round % 6 == 2 { last = length + r.next(3) }
+        if round % 6 == 4 { last = length - r.next(5) }
+        let blocks = catchFailure { Int(dotNarrowBlocks(xs, ys, first, last)) }
+        let steps = catchFailure { Int(dotNarrowSteps(xs, ys, first, last)) }
+        if show(blocks) == show(steps) { same += 1 }
+        if blocks.ok() == null { failed += 1 }
+        check = (check * 31 + (blocks.ok() ?? 7) % 1000003 + 1000003) % 1000000007
+    }
+    return "dotNarrow: $same of 24 the same, $failed failed, $check"
+}
+
+fun dotInThirtyTwoBlocks(xs: List<i32>, ys: List<i32>, first: Int, last: Int): i32 {
+    var sum: i32 = 0
+    for i in first..<last {
+        sum += xs[i] * ys[i] + 1
+    }
+    return sum
+}
+
+fun dotInThirtyTwoSteps(xs: List<i32>, ys: List<i32>, first: Int, last: Int): i32 {
+    var sum: i32 = 0
+    var i = first
+    while i < last {
+        sum = sum + (xs[i] * ys[i] + 1)
+        i += 1
+    }
+    return sum
+}
+
+fun dotInThirtyTwo(r: Random): String {
+    var same = 0
+    var failed = 0
+    var check = 0
+    for round in 0..<24 {
+        let bits = if round % 3 == 0 { 2 + r.next(30 - 1) } else { 2 + r.next(8) }
+        let length = if round % 5 == 0 { 4090 + r.next(40) } else { r.next(70) }
+        var xs: List<i32> = []
+        var ys: List<i32> = []
+        for _ in 0..<length {
+            xs.add(catchFailure { i32(sized(r, bits)) }.ok() ?? i32(1))
+            ys.add(catchFailure { i32(sized(r, bits)) }.ok() ?? i32(1))
+        }
+        // Sometimes one list is shorter, or the range leaves the lists.
+        if round % 7 == 3 and ys.count > 2 {
+            ys.removeLast()
+        }
+        var first = 0
+        var last = length
+        if round % 6 == 1 { first = r.next(5) - 2 }
+        if round % 6 == 2 { last = length + r.next(3) }
+        if round % 6 == 4 { last = length - r.next(5) }
+        let blocks = catchFailure { Int(dotInThirtyTwoBlocks(xs, ys, first, last)) }
+        let steps = catchFailure { Int(dotInThirtyTwoSteps(xs, ys, first, last)) }
+        if show(blocks) == show(steps) { same += 1 }
+        if blocks.ok() == null { failed += 1 }
+        check = (check * 31 + (blocks.ok() ?? 7) % 1000003 + 1000003) % 1000000007
+    }
+    return "dotInThirtyTwo: $same of 24 the same, $failed failed, $check"
+}
+
+fun differenceBlocks(xs: List<Int>, ys: List<Int>, first: Int, last: Int): Int {
+    var sum: Int = 0
+    for i in first..<last {
+        sum += (xs[i] - ys[i]) * (xs[i] - ys[i])
+    }
+    return sum
+}
+
+fun differenceSteps(xs: List<Int>, ys: List<Int>, first: Int, last: Int): Int {
+    var sum: Int = 0
+    var i = first
+    while i < last {
+        sum = sum + ((xs[i] - ys[i]) * (xs[i] - ys[i]))
+        i += 1
+    }
+    return sum
+}
+
+fun difference(r: Random): String {
+    var same = 0
+    var failed = 0
+    var check = 0
+    for round in 0..<24 {
+        let bits = if round % 3 == 0 { 2 + r.next(62 - 1) } else { 2 + r.next(8) }
+        let length = if round % 5 == 0 { 4090 + r.next(40) } else { r.next(70) }
+        var xs: List<Int> = []
+        var ys: List<Int> = []
+        for _ in 0..<length {
+            xs.add(catchFailure { Int(sized(r, bits)) }.ok() ?? Int(1))
+            ys.add(catchFailure { Int(sized(r, bits)) }.ok() ?? Int(1))
+        }
+        // Sometimes one list is shorter, or the range leaves the lists.
+        if round % 7 == 3 and ys.count > 2 {
+            ys.removeLast()
+        }
+        var first = 0
+        var last = length
+        if round % 6 == 1 { first = r.next(5) - 2 }
+        if round % 6 == 2 { last = length + r.next(3) }
+        if round % 6 == 4 { last = length - r.next(5) }
+        let blocks = catchFailure { Int(differenceBlocks(xs, ys, first, last)) }
+        let steps = catchFailure { Int(differenceSteps(xs, ys, first, last)) }
+        if show(blocks) == show(steps) { same += 1 }
+        if blocks.ok() == null { failed += 1 }
+        check = (check * 31 + (blocks.ok() ?? 7) % 1000003 + 1000003) % 1000000007
+    }
+    return "difference: $same of 24 the same, $failed failed, $check"
+}
+
+fun oneBlocks(xs: List<Int>, ys: List<Int>, first: Int, last: Int): Int {
+    var sum: Int = 0
+    for i in first..<last {
+        sum += xs[i] * 2
+    }
+    return sum
+}
+
+fun oneSteps(xs: List<Int>, ys: List<Int>, first: Int, last: Int): Int {
+    var sum: Int = 0
+    var i = first
+    while i < last {
+        sum = sum + (xs[i] * 2)
+        i += 1
+    }
+    return sum
+}
+
+fun one(r: Random): String {
+    var same = 0
+    var failed = 0
+    var check = 0
+    for round in 0..<24 {
+        let bits = if round % 3 == 0 { 2 + r.next(62 - 1) } else { 2 + r.next(8) }
+        let length = if round % 5 == 0 { 4090 + r.next(40) } else { r.next(70) }
+        var xs: List<Int> = []
+        var ys: List<Int> = []
+        for _ in 0..<length {
+            xs.add(catchFailure { Int(sized(r, bits)) }.ok() ?? Int(1))
+            ys.add(catchFailure { Int(sized(r, bits)) }.ok() ?? Int(1))
+        }
+        // Sometimes one list is shorter, or the range leaves the lists.
+        if round % 7 == 3 and ys.count > 2 {
+            ys.removeLast()
+        }
+        var first = 0
+        var last = length
+        if round % 6 == 1 { first = r.next(5) - 2 }
+        if round % 6 == 2 { last = length + r.next(3) }
+        if round % 6 == 4 { last = length - r.next(5) }
+        let blocks = catchFailure { Int(oneBlocks(xs, ys, first, last)) }
+        let steps = catchFailure { Int(oneSteps(xs, ys, first, last)) }
+        if show(blocks) == show(steps) { same += 1 }
+        if blocks.ok() == null { failed += 1 }
+        check = (check * 31 + (blocks.ok() ?? 7) % 1000003 + 1000003) % 1000000007
+    }
+    return "one: $same of 24 the same, $failed failed, $check"
+}
+
+fun main() {
+    let r = Random(1210)
+    print(plain(r))
+    print(square(r))
+    print(poly(r))
+    print(cube(r))
+    print(narrow(r))
+    print(narrowSquare(r))
+    print(widen(r))
+    print(widenSquare(r))
+    print(bytes(r))
+    print(unsigned(r))
+    print(small(r))
+    print(chainSum(r))
+    print(chainSquares(r))
+    print(chainMap(r))
+    print(chainStages(r))
+    print(chainBytes(r))
+    print(dot(r))
+    print(dotNarrow(r))
+    print(dotInThirtyTwo(r))
+    print(difference(r))
+    print(one(r))
+}

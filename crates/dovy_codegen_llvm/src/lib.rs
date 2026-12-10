@@ -2211,6 +2211,8 @@ impl<'m, 'p> FnGen<'m, 'p> {
                 BinOp::Or => V::new(self.ins(format!("or {t} {a}, {b}")), t),
                 BinOp::Xor => V::new(self.ins(format!("xor {t} {a}, {b}")), t),
                 BinOp::AddWrap => V::new(self.ins(format!("add {t} {a}, {b}")), t),
+                BinOp::SubWrap => V::new(self.ins(format!("sub {t} {a}, {b}")), t),
+                BinOp::MulWrap => V::new(self.ins(format!("mul {t} {a}, {b}")), t),
                 cmp => {
                     let cc = match (cmp, signed) {
                         (BinOp::Eq, _) => "eq",
