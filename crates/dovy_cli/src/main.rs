@@ -16,6 +16,8 @@ mod link;
 mod lsp;
 mod project;
 mod python;
+mod sbom;
+mod sign;
 mod size;
 mod stdlib;
 mod targets;
@@ -89,6 +91,34 @@ enum Command {
     Fetch,
     /// Copy every dependency's source into `vendor/`.
     Vendor,
+    /// Sign a build's output, its bill of materials and its provenance
+    /// together, with ML-DSA-65 and Ed25519, into `<output>.sig`
+    /// (chapter 18.12). `--new-key <file>` makes a key pair instead.
+    Sign {
+        /// The built executable or library.
+        output: Option<PathBuf>,
+        /// The private key, made by `dovy sign --new-key`.
+        #[arg(long)]
+        key: Option<PathBuf>,
+        /// A command that signs: it reads the text to sign on its standard
+        /// input and prints `ml-dsa-65 <base64>` and `ed25519 <base64>`.
+        #[arg(long, conflicts_with = "key")]
+        key_command: Option<String>,
+        /// Write a new private key to this file and its public key beside
+        /// it, `<file>.pub`.
+        #[arg(long, conflicts_with_all = ["key", "key_command", "output"])]
+        new_key: Option<PathBuf>,
+    },
+    /// Check the signature of a build's output, its bill of materials and
+    /// its provenance (chapter 18.12).
+    Verify {
+        output: PathBuf,
+        /// The public key (`<file>.pub`), or the private key.
+        #[arg(long)]
+        key: PathBuf,
+    },
+    /// Print the bill of materials of a built program (chapter 18.12).
+    Sbom { binary: PathBuf },
     /// Show the targets this `dovy` builds for, and what each still needs
     /// (chapter 23.4).
     Targets,
@@ -165,6 +195,16 @@ struct BuildArgs {
     /// lowering to MIR, code generation and linking.
     #[arg(long)]
     timings: bool,
+    /// The bill of materials written beside the output,
+    /// `<output>.sbom.json` (chapter 18.12): `cyclonedx`, the default of
+    /// release builds, `spdx`, or `none`. Dev builds write one when asked.
+    #[arg(long, value_name = "cyclonedx|spdx|none", num_args = 0..=1, default_missing_value = "cyclonedx")]
+    sbom: Option<String>,
+    /// Write `<output>.provenance.json`, an in-toto statement of SLSA
+    /// provenance: the hashes of the output, the sources and the lock
+    /// file, the compiler and the command (chapter 18.12).
+    #[arg(long)]
+    provenance: bool,
 }
 
 /// What code generation does beyond the build mode.
@@ -240,6 +280,31 @@ fn command(cli: Cli) -> ExitCode {
         Command::Vendor => done(deps::vendor(cli.offline)),
         Command::Cache { action: CacheAction::Clean } => done(deps::cache_clean()),
         Command::Db { action } => done(db::run(&action)),
+        Command::Sign { output, key, key_command, new_key } => {
+            let result = match (new_key, output) {
+                (Some(path), _) => sign::new_key(&path),
+                (None, Some(output)) => sign::sign(&output, key.as_deref(), key_command.as_deref()),
+                (None, None) => Err("`dovy sign` takes the output to sign, or `--new-key <file>`".to_string()),
+            };
+            result
+                .map(|m| {
+                    eprintln!("{m}");
+                    ExitCode::SUCCESS
+                })
+                .map_err(Failure::from)
+        }
+        Command::Verify { output, key } => sign::verify(&output, &key)
+            .map(|m| {
+                eprintln!("{m}");
+                ExitCode::SUCCESS
+            })
+            .map_err(Failure::from),
+        Command::Sbom { binary } => sbom::show(&binary)
+            .map(|text| {
+                print!("{text}");
+                ExitCode::SUCCESS
+            })
+            .map_err(Failure::from),
         Command::Targets => {
             print!("{}", toolchain::report());
             Ok(ExitCode::SUCCESS)
@@ -587,6 +652,9 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     if args.release {
         python::ship(&unit, &exe)?;
     }
+    if !for_run {
+        record(args, &unit, &program, &exe)?;
+    }
     eprint!("{}", timings::report(&unit.name));
     if let Some(path) = &extra.explain {
         eprintln!("explain: {}", path.display());
@@ -615,6 +683,28 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
         );
     }
     Ok(vec![exe])
+}
+
+/// The bill of materials and provenance of a build (chapter 18.12):
+/// release builds write CycloneDX unless `--sbom` says otherwise.
+fn record(args: &BuildArgs, unit: &project::Unit, program: &dovy_mir::Program, exe: &Path) -> Result<(), Failure> {
+    let format = match &args.sbom {
+        Some(f) => sbom::Format::parse(f)?,
+        None if args.release => sbom::Format::CycloneDx,
+        None => sbom::Format::None,
+    };
+    let opts = sbom::Options {
+        release: args.release,
+        target: targets::current(),
+        cpu: args.cpu.as_deref(),
+        pgo: args.pgo.as_deref(),
+    };
+    sbom::write(unit, program, exe, format, &opts)?;
+    if args.provenance {
+        let command: Vec<String> = std::env::args().skip(1).collect();
+        sbom::provenance(unit, exe, &opts, &command)?;
+    }
+    Ok(())
 }
 
 /// What `--pgo` asks for. Recordings go to `target/pgo` in a project, and

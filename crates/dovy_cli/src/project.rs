@@ -56,6 +56,9 @@ pub struct Unit {
     pub migrations: Vec<(String, String)>,
     /// The `site-packages` of `[python-dependencies]` (chapter 12.11).
     pub python_env: Option<PathBuf>,
+    /// The packages of the build, by scope: what the bill of materials
+    /// lists (chapter 18.12).
+    pub packages: Vec<crate::sbom::Package>,
 }
 
 impl File {
@@ -216,6 +219,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             size_budget: None,
             migrations: Vec::new(),
             python_env: None,
+            packages: Vec::new(),
         };
         crate::cimport::add_bindings(&mut unit)?;
         crate::stdlib::add(&mut unit);
@@ -285,6 +289,23 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         size_budget: graph.packages[0].manifest.size_budget,
         migrations,
         python_env: None,
+        packages: graph
+            .packages
+            .iter()
+            .map(|p| {
+                let locked = p.locked.as_ref();
+                crate::sbom::Package {
+                    name: p.manifest.name.clone(),
+                    version: locked
+                        .and_then(|l| l.version.clone())
+                        .or_else(|| p.manifest.version.as_ref().map(|v| v.to_string())),
+                    source: locked.map(|l| l.source.clone()),
+                    commit: locked.and_then(|l| l.commit.clone()),
+                    checksum: locked.and_then(|l| l.checksum.clone()),
+                    license: p.manifest.license.clone(),
+                }
+            })
+            .collect(),
     };
     crate::cimport::add_bindings(&mut unit)?;
     crate::stdlib::add(&mut unit);
