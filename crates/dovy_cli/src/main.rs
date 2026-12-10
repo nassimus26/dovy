@@ -97,7 +97,13 @@ enum Command {
     /// Show newer versions of the dependencies.
     Outdated,
     /// Show the dependency graph.
-    Tree,
+    Tree {
+        /// Every package of the graph but the root as JSON, one object
+        /// each with its `name`, `version` and source directory `root`, for
+        /// editors that show dependencies as libraries.
+        #[arg(long)]
+        json: bool,
+    },
     /// Show why a package is in the dependency graph.
     Why { name: String },
     /// Download every locked dependency into the cache, and lock and
@@ -302,7 +308,7 @@ fn command(cli: Cli) -> ExitCode {
         Command::Remove { name } => done(deps::remove(&name, cli.offline)),
         Command::Update { names } => done(deps::update(&names, cli.offline)),
         Command::Outdated => done(deps::outdated()),
-        Command::Tree => done(deps::tree(cli.offline)),
+        Command::Tree { json } => done(deps::tree(json, cli.offline)),
         Command::Why { name } => done(deps::why(&name, cli.offline)),
         Command::Fetch { target } => done(deps::fetch(&target, cli.offline)),
         Command::Vendor => done(deps::vendor(cli.offline)),
