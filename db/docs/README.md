@@ -12,6 +12,7 @@ The documentation of the database written in Dovy, the language's first proof of
 | Backup and restore | Hot backups, incremental backups, point-in-time recovery, scheduled backups and retention, one-command restore, verification | [Written](backup-and-restore.md); cluster backups come with clustering |
 | Storage format | How data is kept on disk and why: the LSM decision, alternatives, file formats, recovery, measured performance | [Written](storage-format.md) |
 | Security | Encryption at rest per database, table or collection, column or field; keys and rotation | [Specified](security.md), being built |
+| Replication | Distributed ranges (default), full-copy consensus groups, read replicas, delayed replicas, logical replication | [Specified](replication.md) |
 | Clusters | Nodes, ranges, replication, rebalancing, failures, rolling upgrades | Planned |
 | Operations | Configuration, monitoring, metrics and traces, capacity | Planned |
 | Reference | SQL dialect, wire protocols, configuration keys, command-line tools, error codes | [SQL reference](sql-reference.md) written; the rest planned |
