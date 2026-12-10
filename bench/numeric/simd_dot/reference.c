@@ -11,9 +11,9 @@
 
 typedef float f32x8 __attribute__((vector_size(32)));
 
-static float dot(long n, const float *a, const float *b) {
+static float dot(long long n, const float *a, const float *b) {
     f32x8 acc = {0};
-    long i = 0;
+    long long i = 0;
     for (; i + 8 <= n; i += 8) {
         f32x8 x, y;
         memcpy(&x, a + i, sizeof x);
@@ -32,9 +32,9 @@ static float dot(long n, const float *a, const float *b) {
 }
 
 int main(int argc, char **argv) {
-    long n = argc > 1 ? atol(argv[1]) : 1000;
+    long long n = argc > 1 ? atoll(argv[1]) : 1000;
     float *a = malloc(n * sizeof *a), *b = malloc(n * sizeof *b);
-    for (long i = 0; i < n; i++) a[i] = (float)(i % 7) * 0.5f, b[i] = (float)(i % 5) * 0.25f;
+    for (long long i = 0; i < n; i++) a[i] = (float)(i % 7) * 0.5f, b[i] = (float)(i % 5) * 0.25f;
     double total = 0;
     for (int k = 0; k < 200; k++) total += (double)dot(n, a, b);
     printf("%.17g\n", total);

@@ -245,6 +245,8 @@ struct Module<'p> {
     /// different types, are never the same memory (`Function::field_at`).
     field_types: (usize, usize),
     field_tags: HashMap<(bool, u32, &'static str), usize>,
+    /// The range of a list's count: `!{i64 0, i64 2^56}`.
+    count_range: usize,
     /// In a mixed build: which functions this part holds, and whether it is
     /// the first part, which defines the shared data.
     part: Option<(Vec<bool>, bool)>,
@@ -271,6 +273,7 @@ impl<'p> Module<'p> {
             var_field: 0,
             field_types: (0, 0),
             field_tags: HashMap::new(),
+            count_range: 0,
             part: options.part.as_ref().map(|p| (p.functions.clone(), p.index == 0)),
         };
         m.no_file = m.md("!DIFile(filename: \"<generated>\", directory: \"\")".into());
@@ -292,6 +295,7 @@ impl<'p> Module<'p> {
         m.fixed_field = m.md(format!("!{{!{fixed}, !{fixed}, i64 0}}"));
         m.var_field = m.md(format!("!{{!{var}, !{var}, i64 0}}"));
         m.field_types = (fixed, var);
+        m.count_range = m.md("!{i64 0, i64 72057594037927936}".into());
         m
     }
 
@@ -844,6 +848,114 @@ struct FnGen<'m, 'p> {
     /// path and keeping its values on the stack around the call that made
     /// the failure.
     exits: Vec<(String, String, String)>,
+    /// `Int` locals that are never negative ([`non_negative`]).
+    non_negative: Vec<bool>,
+}
+
+/// Which `Int` locals of `func` are never negative: every value they are
+/// given is a constant that is not negative, a list's count, another such
+/// local, or the checked sum, product, quotient or remainder of two such
+/// values (a checked operation fails instead of wrapping). A loop's
+/// counter is the usual case. The backend states it after each such
+/// operation, which lets LLVM drop overflow checks on what is computed
+/// from them.
+fn non_negative(func: &Function) -> Vec<bool> {
+    let int = Num::Int { bits: 64, signed: true };
+    let n = func.locals.len();
+    let whole = |p: &Place| match p.base {
+        Base::Local(l) if p.offset == 0 && p.ty == MTy::I64 => Some(l.0 as usize),
+        _ => None,
+    };
+    let mut ok: Vec<bool> = func.locals.iter().map(|t| *t == MTy::I64).collect();
+    for p in &func.params {
+        ok[p.0 as usize] = false;
+    }
+    for l in func.by_ref.keys().chain(func.exn.iter()).chain(func.ret_local.iter()) {
+        ok[l.0 as usize] = false;
+    }
+    // Written in any way but a whole assignment, or reachable by address.
+    let taint = |p: &Place, ok: &mut Vec<bool>| {
+        if let Base::Local(l) = p.base {
+            ok[l.0 as usize] = false;
+        }
+    };
+    let addr = |o: &Operand, ok: &mut Vec<bool>| {
+        if let Operand::Addr(p) = o {
+            taint(p, ok);
+        }
+    };
+    for b in &func.blocks {
+        for s in &b.stmts {
+            match &s.kind {
+                Stmt::Assign(dst, rv) => {
+                    if whole(dst).is_none() {
+                        taint(dst, &mut ok);
+                    }
+                    match rv {
+                        Rvalue::Use(a) | Rvalue::Un(_, _, a, _) | Rvalue::Splat(a) => addr(a, &mut ok),
+                        Rvalue::Cast { value, .. } => addr(value, &mut ok),
+                        Rvalue::Bin(_, _, a, b, _) | Rvalue::Offset(a, b, _) => {
+                            addr(a, &mut ok);
+                            addr(b, &mut ok);
+                        }
+                        Rvalue::Fma(_, a, b, c) => {
+                            addr(a, &mut ok);
+                            addr(b, &mut ok);
+                            addr(c, &mut ok);
+                        }
+                    }
+                }
+                Stmt::Copy { dst, src } => {
+                    taint(dst, &mut ok);
+                    taint(src, &mut ok);
+                }
+                Stmt::Call { dest, args, .. } => {
+                    if let Some(d) = dest {
+                        taint(d, &mut ok);
+                    }
+                    for a in args {
+                        addr(a, &mut ok);
+                    }
+                }
+            }
+        }
+    }
+    let value = |o: &Operand, ok: &[bool]| match o {
+        Operand::Const(Const::Int(v, MTy::I64)) => *v >= 0,
+        Operand::Copy(p) => match p.base {
+            Base::Local(_) => whole(p).is_some_and(|l| ok[l]),
+            Base::Deref(l) => p.offset == dovy_mir::LIST_LEN && p.ty == MTy::I64 && func.list_blocks.contains(&l),
+        },
+        _ => false,
+    };
+    loop {
+        let mut changed = false;
+        for b in &func.blocks {
+            for s in &b.stmts {
+                let Stmt::Assign(dst, rv) = &s.kind else { continue };
+                let Some(l) = whole(dst) else { continue };
+                if !ok[l] {
+                    continue;
+                }
+                let keeps = match rv {
+                    Rvalue::Use(a) => value(a, &ok),
+                    Rvalue::Bin(BinOp::Add | BinOp::Mul | BinOp::Div | BinOp::Rem, num, a, b, _) if *num == int => {
+                        value(a, &ok) && value(b, &ok)
+                    }
+                    _ => false,
+                };
+                if !keeps {
+                    ok[l] = false;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let _ = n;
+    ok
 }
 
 impl<'m, 'p> FnGen<'m, 'p> {
@@ -865,6 +977,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
             c_plan,
             cur: String::new(),
             exits: Vec::new(),
+            non_negative: non_negative(func),
         };
         g.body()?;
         let text = std::mem::take(&mut g.out);
@@ -1129,7 +1242,16 @@ impl<'m, 'p> FnGen<'m, 'p> {
         let t = ty(p.ty);
         let align = Self::align(p);
         let tag = self.tbaa(p);
-        V::new(self.ins(format!("load {t}, ptr {at}{align}{tag}")), t)
+        // A list's count (`Function::list_blocks`).
+        let range = match p.base {
+            Base::Deref(l)
+                if p.offset == dovy_mir::LIST_LEN && p.ty == MTy::I64 && self.func.list_blocks.contains(&l) =>
+            {
+                format!(", !range !{}", self.m.count_range)
+            }
+            _ => String::new(),
+        };
+        V::new(self.ins(format!("load {t}, ptr {at}{align}{tag}{range}")), t)
     }
 
     fn store(&mut self, p: Place, v: V) {
@@ -1346,6 +1468,16 @@ impl<'m, 'p> FnGen<'m, 'p> {
             }
             Stmt::Assign(dst, rv) => {
                 let v = self.rvalue(rv);
+                // A local that is never negative: say so of what an
+                // operation gives it (a copy or a count already says it).
+                if let Base::Local(l) = dst.base
+                    && self.non_negative[l.0 as usize]
+                    && matches!(rv, Rvalue::Bin(..))
+                {
+                    let is = self.ins(format!("icmp sge i64 {}, 0", v.text));
+                    self.m.declare("@llvm.assume", "declare void @llvm.assume(i1 noundef)".to_string());
+                    self.emit(format!("call void @llvm.assume(i1 {is})"));
+                }
                 self.store(*dst, v);
             }
             Stmt::Copy { dst, src } => {

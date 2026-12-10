@@ -105,6 +105,7 @@ impl Lower<'_> {
             fields: Default::default(),
             vcalls: Default::default(),
             field_at: Default::default(),
+            list_blocks: Default::default(),
         }
     }
 }

@@ -20,8 +20,8 @@ static struct node *make(int depth) {
     return n;
 }
 
-static long check(const struct node *n) {
-    long c = 1;
+static long long check(const struct node *n) {
+    long long c = 1;
     if (n->left) c += check(n->left);
     if (n->right) c += check(n->right);
     return c;
@@ -37,18 +37,18 @@ int main(int argc, char **argv) {
     int max_depth = argc > 1 ? atoi(argv[1]) : 10;
     if (max_depth < 6) max_depth = 6;
     struct node *stretch = make(max_depth + 1);
-    printf("stretch tree of depth %d\t check: %ld\n", max_depth + 1, check(stretch));
+    printf("stretch tree of depth %d\t check: %lld\n", max_depth + 1, check(stretch));
     release(stretch);
     struct node *long_lived = make(max_depth);
     for (int depth = 4; depth <= max_depth; depth += 2) {
-        long iterations = 1L << (max_depth - depth + 4), total = 0;
-        for (long i = 0; i < iterations; i++) {
+        long long iterations = 1LL << (max_depth - depth + 4), total = 0;
+        for (long long i = 0; i < iterations; i++) {
             struct node *t = make(depth);
             total += check(t);
             release(t);
         }
-        printf("%ld\t trees of depth %d\t check: %ld\n", iterations, depth, total);
+        printf("%lld\t trees of depth %d\t check: %lld\n", iterations, depth, total);
     }
-    printf("long lived tree of depth %d\t check: %ld\n", max_depth, check(long_lived));
+    printf("long lived tree of depth %d\t check: %lld\n", max_depth, check(long_lived));
     return 0;
 }
