@@ -1,0 +1,189 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A client that keeps its connections (chapter 17.5): one connection per
+// origin, kept open between requests, HTTP/1.1 with keep-alive or HTTP/2
+// when the server picks it. `sendAll` puts several requests on one HTTP/2
+// connection at once, each on a stream of its own. A `Client` belongs to
+// the fiber that made it; a fiber that wants its own pool makes its own.
+
+import net.{TcpStream}
+import tls.{TlsStream, TlsConfig}
+
+// A request to send: its method, URL, body and headers.
+pub value ClientRequest(pub method: String, pub url: String, pub body: Bytes = Bytes.empty(), pub headers: Headers = Headers())
+
+// An open connection to one origin, and how it speaks.
+internal class Pooled(internal origin: String, internal conn: Connection, internal wire: Wire, internal h2: H2Conn?)
+
+pub class Client(
+    pub tls: TlsConfig = TlsConfig(),
+    pub http2: Bool = true,
+    pub maxBody: Int = 268435456,
+    // The most idle connections kept, over all origins.
+    pub maxIdle: Int = 16
+) : Closeable {
+    internal var idle: List<Pooled> = []
+    // How many connections it opened, to show that they are reused.
+    pub var opened: Int = 0
+
+    // Send a request, on a kept connection to its origin when there is
+    // one. A kept connection that the server closed meanwhile is replaced
+    // once, for a request that has not reached it.
+    pub fun send(method: String, url: String, body: Bytes = Bytes.empty(), headers: Headers = Headers()): Result<Response, HttpError> {
+        let responses = sendAll([ClientRequest(method, url, body, headers)])?
+        return Ok(responses[0])
+    }
+
+    pub fun get(url: String, headers: Headers = Headers()): Result<Response, HttpError> = send("GET", url, headers = headers)
+
+    // Send requests to one origin together: over HTTP/2, all on one
+    // connection at once; over HTTP/1.1, one after another on a kept
+    // connection. The responses are in the order of the requests.
+    pub fun sendAll(requests: List<ClientRequest>): Result<List<Response>, HttpError> {
+        if requests.isEmpty {
+            return Ok([])
+        }
+        let u = Url.parse(requests[0].url)?
+        let origin = originOf(u)
+        for r in requests {
+            if originOf(Url.parse(r.url)?) != origin {
+                return Err(HttpError(HttpErrorKind.Malformed, "`sendAll` takes requests to one origin, and `${r.url}` is not on $origin"))
+            }
+        }
+        var reused = true
+        var p = take(origin)
+        if p == null {
+            p = connect(u)?
+            reused = false
+        }
+        let first = p ?? return Err(HttpError(HttpErrorKind.Network, "no connection to $origin"))
+        match exchange(first, u, requests) {
+            Ok(responses) -> return Ok(responses)
+            Err(e) -> {
+                first.conn.close()
+                if not reused {
+                    return Err(e)
+                }
+            }
+        }
+        // The kept connection was stale: once more on a new one.
+        let fresh = connect(u)?
+        return match exchange(fresh, u, requests) {
+            Ok(r) -> Ok(r)
+            Err(e) -> {
+                fresh.conn.close()
+                Err(e)
+            }
+        }
+    }
+
+    // Close every kept connection.
+    pub fun close() {
+        for p in idle {
+            closePooled(p)
+        }
+        idle = []
+    }
+
+    internal fun take(origin: String): Pooled? {
+        for i in 0..<idle.count {
+            if idle[i].origin == origin {
+                return idle.removeAt(i)
+            }
+        }
+        return null
+    }
+
+    internal fun keep(p: Pooled) {
+        if idle.count >= maxIdle {
+            closePooled(idle.removeAt(0))
+        }
+        idle.add(p)
+    }
+
+    internal fun connect(u: Url): Result<Pooled, HttpError> {
+        let host = if u.host.startsWith("[") { u.host.__slice(1, u.host.byteCount - 1) } else { u.host }
+        let tcp = match TcpStream.connect(host, u.port) {
+            Ok(c) -> c
+            Err(e) -> {
+                return Err(netFailure(e))
+            }
+        }
+        var secure: TlsStream? = null
+        if u.scheme == "https" {
+            let config = TlsConfig(tls.roots, if http2 { ["h2", "http/1.1"] } else { ["http/1.1"] }, tls.verify)
+            match TlsStream.over(tcp, host, config) {
+                Ok(t) -> {
+                    secure = t
+                }
+                Err(e) -> {
+                    return Err(tlsFailure(e))
+                }
+            }
+        }
+        opened += 1
+        let conn = Connection(tcp, secure)
+        let wire = Wire(conn, maxBody)
+        if (secure?.alpn ?? "") == "h2" {
+            let h2 = H2Conn(conn, wire, false, maxBody)
+            match h2.open() {
+                Ok(_) -> {}
+                Err(e) -> {
+                    conn.close()
+                    return Err(HttpError(HttpErrorKind.Network, "HTTP/2: ${e.message}"))
+                }
+            }
+            return Ok(Pooled(originOf(u), conn, wire, h2))
+        }
+        return Ok(Pooled(originOf(u), conn, wire, null))
+    }
+
+    internal fun exchange(p: Pooled, origin: Url, requests: List<ClientRequest>): Result<List<Response>, HttpError> {
+        let h2 = p.h2
+        if h2 != null {
+            let responses = match h2.exchange(requests, origin) {
+                Ok(r) -> r
+                Err(e) -> {
+                    return Err(HttpError(HttpErrorKind.Network, "HTTP/2: ${e.message}"))
+                }
+            }
+            if not h2.goingAway {
+                keep(p)
+            } else {
+                p.conn.close()
+            }
+            return Ok(responses)
+        }
+        var responses: List<Response> = []
+        var open = true
+        for r in requests {
+            if not open {
+                let fresh = connect(Url.parse(r.url)?)?
+                responses.addAll(exchange(fresh, origin, requests.drop(responses.count))?)
+                return Ok(responses)
+            }
+            let u = Url.parse(r.url)?
+            p.conn.write(encodeRequest(r.method, u, r.headers, r.body, true))?
+            let response = readResponse(p.wire, r.method == "HEAD")?
+            responses.add(response)
+            open = (response.headers.get("connection") ?? "").lower() != "close"
+        }
+        if open {
+            keep(p)
+        } else {
+            p.conn.close()
+        }
+        return Ok(responses)
+    }
+}
+
+internal fun originOf(u: Url): String = "${u.scheme}://${u.host}:${u.port}"
+
+internal fun closePooled(p: Pooled) {
+    let h2 = p.h2
+    if h2 != null {
+        h2.goAway(0, "")
+    }
+    p.conn.close()
+}

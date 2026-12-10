@@ -1,0 +1,10 @@
+[slow done, fast done]
+finished first: fast, then slow
+hello over HTTP/2.0
+hello over HTTP/2.0
+hello over HTTP/2.0
+connections opened: 1
+hello over HTTP/1.1
+hello over HTTP/1.1
+hello over HTTP/1.1
+connections opened: 1
