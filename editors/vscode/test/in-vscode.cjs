@@ -36,6 +36,11 @@ async function run() {
   await until("the extension to activate", () => ext.isActive);
 
   step("activated");
+  await until("the language server", () => {
+    if (ext.exports.serverError()) throw new Error(`the server did not start: ${ext.exports.serverError()}`);
+    return ext.exports.serverRunning();
+  });
+  step("server running");
   // Errors as you type, from the server.
   const broken = vscode.Uri.file(path.join(root, "src", "broken.dovy"));
   await vscode.workspace.openTextDocument(broken);
