@@ -10,6 +10,9 @@
 
 // A list sized for up to `N` elements.
 pub value SmallList<T, N: Int>(items: List<T> = []) {
+    // Built from a literal too (chapter 28.3): `let x: SmallList<Int, 4> = [1, 2]`.
+    pub static fun of(elements: List<T>): SmallList<T, N> = smallListOf<T, N>(elements)
+
     pub get count: Int = items.count
 
     pub get isEmpty: Bool = items.count == 0
