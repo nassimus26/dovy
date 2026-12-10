@@ -19,16 +19,23 @@ async function until(what, check, ms = 60000) {
   }
 }
 
+function step(what) {
+  console.log(`[dovy test] ${what}`);
+}
+
 async function run() {
+  step("started");
   const root = vscode.workspace.workspaceFolders[0].uri.fsPath;
   const ext = vscode.extensions.getExtension("dovy.dovy");
   assert.ok(ext, "the Dovy extension is installed");
 
+  step("opening src/main.dovy");
   const main = await vscode.workspace.openTextDocument(path.join(root, "src", "main.dovy"));
   const editor = await vscode.window.showTextDocument(main);
   assert.equal(main.languageId, "dovy");
   await until("the extension to activate", () => ext.isActive);
 
+  step("activated");
   // Errors as you type, from the server.
   const broken = vscode.Uri.file(path.join(root, "src", "broken.dovy"));
   await vscode.workspace.openTextDocument(broken);
@@ -38,6 +45,7 @@ async function run() {
   });
   assert.match(diagnostics[0].message, /missing/);
 
+  step("diagnostics");
   // Hover on the annotation shows the generated members.
   const at = main.positionAt(main.getText().indexOf("Data"));
   const hovers = await until("a hover", async () => {
@@ -50,6 +58,7 @@ async function run() {
     .join("\n");
   assert.match(text, /Generated for `User`/);
 
+  step("hover");
   // Show Generated Code opens the members `@Data` wrote, beside the editor.
   const user = main.positionAt(main.getText().indexOf("User"));
   editor.selection = new vscode.Selection(user, user);
@@ -59,12 +68,14 @@ async function run() {
   assert.match(doc.getText(), /^\/\/ Generated for User/);
   assert.match(doc.getText(), /fun __eq\(other: User\): Bool/);
 
+  step("generated code");
   // The tasks the extension provides.
   const tasks = await vscode.tasks.fetchTasks({ type: "dovy" });
   const names = tasks.map((t) => t.name);
   for (const name of ["build", "run", "test", "check"]) {
     assert.ok(names.some((n) => n.includes(name)), `a ${name} task, got ${names.join(", ")}`);
   }
+  step("tasks; all passed");
 }
 
 module.exports = { run };

@@ -93,13 +93,17 @@ async function startServer(context: vscode.ExtensionContext): Promise<void> {
     await client.start();
   } catch (e) {
     client = undefined;
-    const choice = await vscode.window.showErrorMessage(
-      `Could not start the Dovy language server with \`${command} lsp\`: ${e}. Set \`dovy.path\` to the dovy binary.`,
-      "Open Settings",
-    );
-    if (choice === "Open Settings") {
-      await vscode.commands.executeCommand("workbench.action.openSettings", "dovy.path");
-    }
+    // Not awaited: activation must not wait for someone to answer.
+    void vscode.window
+      .showErrorMessage(
+        `Could not start the Dovy language server with \`${command} lsp\`: ${e}. Set \`dovy.path\` to the dovy binary.`,
+        "Open Settings",
+      )
+      .then((choice) => {
+        if (choice === "Open Settings") {
+          void vscode.commands.executeCommand("workbench.action.openSettings", "dovy.path");
+        }
+      });
   }
 }
 
