@@ -33,7 +33,7 @@ struct Failure {
 
 const PREFIX: &[u8] = b"failure: ";
 
-unsafe extern "C" fn drop_failure(h: *mut Header, _list: *mut crate::cycles::Blocks) {
+unsafe extern "C" fn drop_failure(h: *mut Header, _list: *mut crate::cycles::Blocks, _depth: usize) {
     // SAFETY: `h` is a failure block, whose text came from `sys::alloc`.
     unsafe {
         let f = h.cast::<Failure>();

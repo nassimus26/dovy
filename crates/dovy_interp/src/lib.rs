@@ -802,6 +802,14 @@ impl<'p> Machine<'p> {
             return Ok(None);
         }
         let id = self.func_of(f)?;
+        // A drop function also takes the depth of the destruction, which
+        // only the release backend uses: zero here.
+        let n = self.p.functions[id.0 as usize].params.len();
+        if n > args.len() {
+            let mut all = args.to_vec();
+            all.resize(n, 0);
+            return self.call(id, &all, None);
+        }
         self.call(id, args, None)
     }
 
@@ -1288,7 +1296,7 @@ impl<'p> Machine<'p> {
             }
             // The work list a drop function passes on is the runtime's; the
             // interpreter keeps its own.
-            R::Release | R::ReleaseInto => {
+            R::Release | R::ReleaseInto | R::ReleaseExact => {
                 self.release(arg(0)?)?;
                 None
             }
