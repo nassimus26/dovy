@@ -255,7 +255,13 @@ default = ["drivers"]
 
 `dovy build --group drivers` builds and `dovy test --group kafka` tests the members of one group, `--group a,b` several, `--group all` every member, and `-p <member>` one member. A group lists members by path, and paths may end in `*`. Without `--group` or `-p`, a build covers `default` if it is declared, and every member otherwise. A member a group needs that is outside the group is built as its dependency, not as a target. Dovy's own repository uses this: the compiler is built by Cargo, and `build.sh core|drivers|kafka|db|all` builds the compiler and then the groups named.
 
-- Status: not yet implemented. Groups come with the first-party packages, in Phase 2 step 9 of the [roadmap](roadmap.md).
+- Status:
+  - Done:
+    - `[workspace] members` and `[workspace.groups]`, with paths ending in `*` and groups that name other groups.
+    - `dovy build`, `dovy test` and `dovy run` take `--group a,b`, `--group all` and `-p <member>` (by directory, path or package name). In a workspace without a package of its own, a build covers `default`, or every member.
+    - Each member builds as if built alone, so a member outside the group is built as a dependency. A package without `src/main.dovy` is checked rather than linked.
+    - This repository's `dovy.toml` declares the groups `drivers`, `kafka`, `keystores` and `db`, and `build.sh` builds the compiler (`core`) and then the groups named, or tests them with `--test`.
+  - Not yet: one lock file and one build cache for the whole workspace (each member keeps its own), `dovy check --group`, and members building in parallel.
 
 ## 12.7 Features and conditional compilation
 

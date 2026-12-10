@@ -162,7 +162,7 @@ enum CacheAction {
     Clean,
 }
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Clone)]
 struct BuildArgs {
     /// A `.dovy` file, or a directory inside a project.
     path: Option<PathBuf>,
@@ -209,6 +209,13 @@ struct BuildArgs {
     /// file, the compiler and the command (chapter 18.12).
     #[arg(long)]
     provenance: bool,
+    /// In a workspace, the members of these groups (`drivers`,
+    /// `drivers,kafka`, or `all`), chapter 12.6.
+    #[arg(long, value_name = "GROUP[,GROUP]")]
+    group: Option<String>,
+    /// In a workspace, this one member, by its directory, path or name.
+    #[arg(short = 'p', long = "package", value_name = "MEMBER")]
+    package: Option<String>,
 }
 
 /// What code generation does beyond the build mode.
@@ -254,7 +261,7 @@ fn command(cli: Cli) -> ExitCode {
             eprintln!("Created {}. Run it with: cd {} && dovy run", name.display(), name.display());
             ExitCode::SUCCESS
         }),
-        Command::Build(args) => build(&args, false).map(|outputs| {
+        Command::Build(args) => build_selected(&args).map(|outputs| {
             for out in outputs {
                 eprintln!("Built {}", out.display());
             }
@@ -495,7 +502,14 @@ fn check_and_lower(
     // Syntax errors come back with the type errors, in source order.
     dovy_hir::schema::set_migrations(unit.migrations.clone());
     let (hir, diags) = timings::time("check", || {
-        dovy_hir::check_view(&parses, &packages, &unit.file_scope, &unit.scopes, tests, unit.library)
+        dovy_hir::check_view(
+            &parses,
+            &packages,
+            &unit.file_scope,
+            &unit.scopes,
+            tests,
+            unit.library || unit.package_only,
+        )
     });
     if diags.is_empty() {
         for d in hir.warnings.iter().filter(|d| !unit.files.get(d.file).is_some_and(|f| f.generated)) {
@@ -563,7 +577,7 @@ fn watch(path: Option<&Path>) -> Result<ExitCode, Failure> {
             session.set_packages(&packages);
             session.set_projects(&unit.file_scope, &unit.scopes);
             session.set_scripts(&unit.files.iter().map(|f| f.script).collect::<Vec<_>>());
-            session.library = unit.library;
+            session.library = unit.library || unit.package_only;
             let (_, diags) = session.check(&refs);
             let took = start.elapsed();
             let mut sources: Vec<diag::Source<'_>> =
@@ -600,9 +614,82 @@ fn watch(path: Option<&Path>) -> Result<ExitCode, Failure> {
     }
 }
 
+/// The workspace members `--group` or `-p` select, or that a build in a
+/// workspace without a package of its own covers (chapter 12.6); `None`
+/// for a build of one project or file.
+pub(crate) fn workspace_members(
+    path: Option<&Path>,
+    group: Option<&str>,
+    package: Option<&str>,
+) -> Result<Option<Vec<PathBuf>>, String> {
+    let dir = path.map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    if dir.extension().is_some_and(|e| e == "dovy") {
+        if group.is_some() || package.is_some() {
+            return Err("`--group` and `-p` choose members of a workspace, not a file".into());
+        }
+        return Ok(None);
+    }
+    let dir = std::path::absolute(&dir).map_err(|e| e.to_string())?;
+    let nearest = dir.ancestors().find(|d| d.join("dovy.toml").is_file());
+    let virtual_root = nearest.is_some_and(dovy_pkg::workspace::is_virtual);
+    if group.is_none() && package.is_none() && !virtual_root {
+        return Ok(None);
+    }
+    let Some(ws) = dovy_pkg::workspace::find(&dir)? else {
+        return Err(format!("`--group` and `-p` choose members of a workspace, and {} is in none", dir.display()));
+    };
+    let members = ws.select(group, package)?;
+    if members.is_empty() {
+        eprintln!(
+            "warning: {} has no members yet",
+            group.map_or("the workspace".to_string(), |g| format!("`--group {g}`"))
+        );
+    }
+    Ok(Some(members))
+}
+
+/// `dovy build`: one project or file, or the selected members of a
+/// workspace, each built as if by `dovy build <member>`.
+fn build_selected(args: &BuildArgs) -> Result<Vec<PathBuf>, Failure> {
+    let Some(members) = workspace_members(args.path.as_deref(), args.group.as_deref(), args.package.as_deref())? else {
+        return build(args, false);
+    };
+    if args.output.is_some() && members.len() > 1 {
+        return Err("`-o` names one output; build one member with `-p`".to_string().into());
+    }
+    let mut outputs = Vec::new();
+    let mut failed = false;
+    for m in members {
+        let mut one = args.clone();
+        one.path = Some(m.clone());
+        one.group = None;
+        one.package = None;
+        match build(&one, false) {
+            Ok(out) => outputs.extend(out),
+            Err(Failure::Reported) => failed = true,
+            Err(Failure::Message(e)) => {
+                eprintln!("error: {}: {e}", m.display());
+                failed = true;
+            }
+        }
+    }
+    if failed { Err(Failure::Reported) } else { Ok(outputs) }
+}
+
 /// Build the program, or the C library, and say what was written: the
 /// executable, or the library's files.
 fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
+    if for_run && args.group.is_some() {
+        return Err("`dovy run` runs one program; choose it with `-p`".to_string().into());
+    }
+    if for_run && args.package.is_some() {
+        if let Some(members) = workspace_members(args.path.as_deref(), None, args.package.as_deref())? {
+            let mut one = args.clone();
+            one.path = members.into_iter().next();
+            one.package = None;
+            return build(&one, true);
+        }
+    }
     if let Some(name) = &args.target {
         let (triple, _) = targets::resolve(name)?;
         select_target(&triple)?;
@@ -621,6 +708,15 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     let single_out = if for_run { run_dir() } else { std::env::current_dir().map_err(|e| e.to_string())? };
     dovy_hir::foreign::set_vector_bytes(vector_bytes(targets::current(), args.cpu.as_deref()));
     let (mut unit, program) = frontend(args.path.as_deref(), &single_out)?;
+    // A package without `src/main.dovy` is checked: it has nothing to
+    // link (chapter 12.5).
+    if unit.package_only {
+        if for_run {
+            return Err(format!("`{}` is a package without src/main.dovy, which has nothing to run", unit.name).into());
+        }
+        eprintln!("Checked package `{}`", unit.name);
+        return Ok(Vec::new());
+    }
     if args.release {
         release_paths(&mut unit);
     }

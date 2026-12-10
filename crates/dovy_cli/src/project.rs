@@ -59,6 +59,9 @@ pub struct Unit {
     /// The packages of the build, by scope: what the bill of materials
     /// lists (chapter 18.12).
     pub packages: Vec<crate::sbom::Package>,
+    /// A package without `src/main.dovy`, which a build checks and does
+    /// not link: a library of Dovy code for other projects (12.5).
+    pub package_only: bool,
 }
 
 impl File {
@@ -78,14 +81,22 @@ pub struct DepOptions {
     pub dev: bool,
 }
 
-/// The project root above `path`: the nearest directory with `dovy.toml`.
+/// The project root above `path`: the nearest directory with `dovy.toml`
+/// that describes a package, not only a workspace (12.6).
 pub fn find_root(path: &Path) -> Result<PathBuf, String> {
     std::fs::metadata(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
     let start = absolute(path);
     Ok(start
         .ancestors()
-        .find(|dir| dir.join("dovy.toml").is_file())
+        .find(|dir| dir.join("dovy.toml").is_file() && !dovy_pkg::workspace::is_virtual(dir))
         .ok_or_else(|| {
+            if let Some(ws) = start.ancestors().find(|d| dovy_pkg::workspace::is_virtual(d)) {
+                return format!(
+                    "{} is in the workspace {}, outside its members; build them with `dovy build`, `--group <name>` or `-p <member>` (chapter 12.6)",
+                    path.display(),
+                    ws.display()
+                );
+            }
             format!(
                 "no dovy.toml in {} or above it; create a project with `dovy new <name>`, or pass a .dovy file",
                 path.display()
@@ -98,6 +109,12 @@ pub fn find_root(path: &Path) -> Result<PathBuf, String> {
 /// file, writing the lock file when it changes. Warnings are printed.
 pub fn graph(root: &Path, opts: &DepOptions) -> Result<dovy_pkg::resolve::Graph, String> {
     let text = std::fs::read_to_string(root.join("dovy.toml")).map_err(|e| format!("cannot read dovy.toml: {e}"))?;
+    if dovy_pkg::workspace::is_virtual(root) {
+        return Err(format!(
+            "{} is a workspace without a package of its own; build its members with `dovy build`, `--group <name>` or `-p <member>` (chapter 12.6)",
+            root.display()
+        ));
+    }
     let manifest = dovy_pkg::manifest::parse(&text, root)?;
     for d in manifest.dependencies.iter().chain(&manifest.dev_dependencies) {
         if root.join("src").join(&d.key).is_dir() {
@@ -220,6 +237,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             migrations: Vec::new(),
             python_env: None,
             packages: Vec::new(),
+            package_only: false,
         };
         crate::cimport::add_bindings(&mut unit)?;
         crate::stdlib::add(&mut unit);
@@ -248,8 +266,13 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
                 root.display()
             ));
         }
-    } else if !src.join("main.dovy").is_file() {
-        return Err(format!("{} has no src/main.dovy; an application starts at `fun main` there", root.display()));
+    }
+    let package_only = !library && !src.join("main.dovy").is_file();
+    if package_only && !has_sources(&src) {
+        return Err(format!(
+            "{} has no src/main.dovy, where an application starts at `fun main`, and no other source to check as a package",
+            root.display()
+        ));
     }
     let mut files = Vec::new();
     let mut file_scope = Vec::new();
@@ -307,12 +330,21 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
                 }
             })
             .collect(),
+        package_only,
     };
     crate::cimport::add_bindings(&mut unit)?;
     crate::stdlib::add(&mut unit);
     crate::python::add_environment(&mut unit, python.as_deref());
     unit.python_env = python;
     Ok(unit)
+}
+
+/// Whether `dir` holds a `.dovy` file, at any depth.
+fn has_sources(dir: &Path) -> bool {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
+        let p = e.path();
+        if p.is_dir() { has_sources(&p) } else { p.extension().is_some_and(|x| x == "dovy") }
+    })
 }
 
 /// The `.sql` files of `migrations/` under `root`, sorted by name, as

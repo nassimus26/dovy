@@ -11,6 +11,7 @@
 //! marker line per result, which this module reads back.
 
 use std::fmt::Write as _;
+use std::path::Path;
 use std::process::ExitCode;
 
 use dovy_hir::testing::{TestDecl, TestView, test_fn_name, tests_in};
@@ -46,12 +47,40 @@ pub struct TestArgs {
     /// Only the documentation examples.
     #[arg(long)]
     pub doc: bool,
+    /// In a workspace, test the members of these groups (`kafka`,
+    /// `drivers,kafka`, or `all`), chapter 12.6.
+    #[arg(long, value_name = "GROUP[,GROUP]")]
+    pub group: Option<String>,
+    /// In a workspace, test this one member.
+    #[arg(short = 'p', long = "package", value_name = "MEMBER")]
+    pub package: Option<String>,
 }
 
 /// A marker the runner starts its result lines with.
 const MARK: char = '\u{1}';
 
 pub fn run(args: &TestArgs, offline: bool) -> Result<ExitCode, Failure> {
+    let Some(members) = crate::workspace_members(None, args.group.as_deref(), args.package.as_deref())? else {
+        return run_in(args, offline, None);
+    };
+    let mut code = ExitCode::SUCCESS;
+    for m in members {
+        eprintln!("Testing {}", m.display());
+        match run_in(args, offline, Some(&m)) {
+            Ok(c) if c == ExitCode::SUCCESS => {}
+            Ok(c) => code = c,
+            Err(Failure::Reported) => code = ExitCode::from(1),
+            Err(Failure::Message(e)) => {
+                eprintln!("error: {}: {e}", m.display());
+                code = ExitCode::from(1);
+            }
+        }
+    }
+    Ok(code)
+}
+
+/// `dovy test` in the project at `dir`, or the current directory.
+fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode, Failure> {
     for (on, what, when) in [
         (args.release, "--release", "with the LLVM backend, in Phase 2"),
         (args.changed, "--changed", "with the query graph's file dependencies, in Phase 2"),
@@ -64,7 +93,7 @@ pub fn run(args: &TestArgs, offline: bool) -> Result<ExitCode, Failure> {
     }
     let deps = project::DepOptions { offline, dev: true, ..Default::default() };
     let tmp = std::env::temp_dir().join("dovy-test");
-    let unit = project::load(None, crate::targets::host_triple(), &tmp, &deps)?;
+    let unit = project::load(dir, crate::targets::host_triple(), &tmp, &deps)?;
     let Some(root) = unit.root.clone() else { return Err("`dovy test` runs in a project".to_string().into()) };
     let is_test = |f: &project::File| {
         f.path.file_stem().is_some_and(|s| s.to_string_lossy().ends_with("_test"))

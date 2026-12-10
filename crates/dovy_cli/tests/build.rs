@@ -922,3 +922,56 @@ fn c_libraries_on_windows() {
         assert!(dev.join(f).is_file(), "no {f}");
     }
 }
+
+#[test]
+fn workspace_groups_choose_what_is_built_and_tested() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path();
+    write_tree(
+        ws,
+        &[
+            (
+                "dovy.toml",
+                "[workspace]\nmembers = [\"packages/*\", \"apps/*\"]\n\n[workspace.groups]\nlibs = [\"packages/*\"]\napps = [\"apps/hello\"]\ndefault = [\"apps\"]\n",
+            ),
+            ("packages/util/dovy.toml", "[package]\nname = \"util\"\n"),
+            ("packages/util/src/lib.dovy", "pub fun twice(x: Int): Int = x * 2\n"),
+            ("packages/util/src/lib_test.dovy", "test \"twice doubles\" {\n    assert twice(4) == 8\n}\n"),
+            ("packages/extra/dovy.toml", "[package]\nname = \"extra\"\n"),
+            ("packages/extra/src/lib.dovy", "pub fun three(): Int = 3\n"),
+            (
+                "apps/hello/dovy.toml",
+                "[package]\nname = \"hello\"\n\n[dependencies]\nutil = { path = \"../../packages/util\" }\n",
+            ),
+            ("apps/hello/src/main.dovy", "import util.twice\n\nfun main() {\n    print(twice(21))\n}\n"),
+        ],
+    );
+    // Without --group, the `default` group: the app, with its dependency
+    // built as a dependency.
+    let out = dovy(ws, &["build"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stderr(&out).contains("Built") && !stderr(&out).contains("Checked"), "{}", stderr(&out));
+    // A package without main.dovy is checked.
+    let out = dovy(ws, &["build", "--group", "libs"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stderr(&out).contains("Checked package `util`") && stderr(&out).contains("Checked package `extra`"));
+    assert!(!stderr(&out).contains("Built"));
+    let out = dovy(ws, &["build", "--group", "all"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stderr(&out).matches("Checked package").count(), 2);
+    let out = dovy(ws, &["run", "-p", "hello"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "42\n");
+    let out = dovy(ws, &["test", "-p", "util"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("1 passed") || stderr(&out).contains("1 passed"), "{}", stdout(&out));
+    let out = dovy(ws, &["build", "--group", "nope"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("no group `nope`"), "{}", stderr(&out));
+    let out = dovy(ws, &["check"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("workspace"), "{}", stderr(&out));
+    // A member is still a project of its own.
+    let out = dovy(&ws.join("packages/extra"), &["build"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+}
