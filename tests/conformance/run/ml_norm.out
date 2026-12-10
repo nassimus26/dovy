@@ -1,0 +1,14 @@
+true
+true
+true
+true
+true
+true
+true
+true
+true
+[1.running_mean, 1.running_var]
+true
+true
+[0.weight, 0.bias, 1.weight, 1.bias, 4.weight, 4.bias, 1.running_mean, 1.running_var]
+true
