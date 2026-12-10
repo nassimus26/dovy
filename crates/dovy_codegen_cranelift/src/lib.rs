@@ -21,8 +21,8 @@ use std::collections::HashMap;
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
-    AbiParam, ArgumentPurpose, Block as ClBlock, GlobalValueData, InstBuilder, MemFlagsData, SigRef, Signature,
-    SourceLoc, StackSlotData, StackSlotKey, StackSlotKind, TrapCode, Type, UserFuncName, Value, types,
+    AbiParam, ArgumentPurpose, AtomicRmwOp, Block as ClBlock, GlobalValueData, InstBuilder, MemFlagsData, SigRef,
+    Signature, SourceLoc, StackSlotData, StackSlotKey, StackSlotKind, TrapCode, Type, UserFuncName, Value, types,
 };
 use cranelift_codegen::isa::{self, OwnedTargetIsa};
 use cranelift_codegen::settings::{self, Configurable};
@@ -1000,6 +1000,37 @@ impl<'c, 'b> FnGen<'c, 'b> {
 
     /// A preemption poll (chapter 11.1): read the runtime's flag, and
     /// only when it is set call the slow path, which may yield.
+    /// An atomic operation on an element of a `List<Int>`'s block, as an
+    /// instruction rather than a call into the runtime (chapter 28.4).
+    fn atomic(&mut self, rt: RuntimeFn, dest: Option<Place>, args: &[Operand]) {
+        let list = self.operand(&args[0]);
+        let index = self.operand(&args[1]);
+        let offset = self.b.ins().ishl_imm_u(index, 3);
+        let base = self.b.ins().iadd(list, offset);
+        let at = self.b.ins().iadd_imm_s(base, dovy_codegen::LIST_HEAD);
+        let flags = MemFlagsData::trusted();
+        let value = match rt {
+            RuntimeFn::AtomicLoad => Some(self.b.ins().atomic_load(types::I64, flags, at)),
+            RuntimeFn::AtomicStore => {
+                let v = self.operand(&args[2]);
+                self.b.ins().atomic_store(flags, v, at);
+                None
+            }
+            RuntimeFn::AtomicSwap | RuntimeFn::AtomicAdd => {
+                let v = self.operand(&args[2]);
+                let op = if rt == RuntimeFn::AtomicAdd { AtomicRmwOp::Add } else { AtomicRmwOp::Xchg };
+                Some(self.b.ins().atomic_rmw(types::I64, flags, op, at, v))
+            }
+            _ => {
+                let (e, x) = (self.operand(&args[2]), self.operand(&args[3]));
+                Some(self.b.ins().atomic_cas(flags, at, e, x))
+            }
+        };
+        if let (Some(d), Some(v)) = (dest, value) {
+            self.store(d, v);
+        }
+    }
+
     fn poll(&mut self) -> Result<(), Error> {
         let id = match self.cx.preempt {
             Some(id) => id,
@@ -1308,6 +1339,9 @@ impl<'c, 'b> FnGen<'c, 'b> {
                 self.copy(d, s, dst.ty);
             }
             Stmt::Call { callee: Callee::Runtime(RuntimeFn::Poll), .. } => self.poll()?,
+            Stmt::Call { dest, callee: Callee::Runtime(rt), args } if atomic_op(*rt) && self.cx.ptr == types::I64 => {
+                self.atomic(*rt, *dest, args);
+            }
             Stmt::Call { dest, callee, args } => {
                 let mut values = Vec::with_capacity(args.len() + 1);
                 let sret = dest.is_some_and(|d| d.ty.is_agg());
@@ -1797,4 +1831,17 @@ mod tests {
             assert!(file.section_by_name(info).is_some(), "{triple}");
         }
     }
+}
+
+/// The runtime functions that are atomic operations on a list's element,
+/// emitted as instructions.
+fn atomic_op(rt: RuntimeFn) -> bool {
+    matches!(
+        rt,
+        RuntimeFn::AtomicLoad
+            | RuntimeFn::AtomicStore
+            | RuntimeFn::AtomicSwap
+            | RuntimeFn::AtomicCas
+            | RuntimeFn::AtomicAdd
+    )
 }
