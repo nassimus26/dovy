@@ -129,7 +129,7 @@ struct TypeInfo {
     /// Releases what a block holds. The second argument is the work list
     /// of the destruction it is part of, or null: the blocks it releases
     /// for the last time join that list (`dovy_rt_release_into`).
-    drop: Option<unsafe extern "C" fn(*mut Header, *mut cycles::Blocks)>,
+    drop: Option<unsafe extern "C" fn(*mut Header, *mut cycles::Blocks, usize)>,
     /// Calls its second argument with each block the first references.
     trace: Option<unsafe extern "C" fn(*mut u8, unsafe extern "C" fn(*mut u8))>,
     /// Bit 0: blocks of this type can be part of a cycle.
@@ -307,7 +307,7 @@ unsafe fn destroy_one(block: *mut u8, list: Option<*mut cycles::Blocks>, mut poo
             }
             if let Some(drop) = (*info).drop {
                 let from = list.map_or(0, |l| (*l).len);
-                drop(h, list.unwrap_or(core::ptr::null_mut()));
+                drop(h, list.unwrap_or(core::ptr::null_mut()), 0);
                 // The fields were released last to first, and the list
                 // pops its last entry first: restore declaration order
                 // reversed.
@@ -343,6 +343,33 @@ pub unsafe extern "C" fn dovy_rt_release(block: *mut u8) {
 pub unsafe extern "C" fn dovy_rt_release_into(block: *mut u8, list: *mut u8) {
     // SAFETY: guaranteed by the caller.
     unsafe { release(block, list.cast()) }
+}
+
+/// `dovy_rt_release_into` for a field whose class is known exactly, from
+/// the backends that do not destroy it in place: `depth` and `drop` are
+/// what the release backend uses to do so.
+///
+/// # Safety
+/// As for `dovy_rt_release_into`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_release_exact(block: *mut u8, list: *mut u8, _depth: usize, _drop: *const u8) {
+    // SAFETY: guaranteed by the caller.
+    unsafe { release(block, list.cast()) }
+}
+
+/// Free a block whose only reference, a plain strong one, was given up
+/// and whose contents were released: what a drop function of the release
+/// backend does for a field's instance it destroyed in place.
+///
+/// # Safety
+/// `block` is a heap block nothing refers to, strongly or weakly.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_free_dead(block: *mut u8) {
+    if COUNT_LIVE.load(Ordering::Relaxed) {
+        LIVE.fetch_sub(1, Ordering::Relaxed);
+    }
+    // SAFETY: guaranteed by the caller.
+    unsafe { pool::dealloc(block) };
 }
 
 /// # Safety

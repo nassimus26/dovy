@@ -276,6 +276,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             inline: crate::Inline::Default,
             hot: false,
             fields: Default::default(),
+            vcalls: Default::default(),
+            field_at: Default::default(),
         };
         let mut f = FnLower {
             l,

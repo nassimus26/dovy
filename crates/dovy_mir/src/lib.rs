@@ -50,6 +50,9 @@ pub struct VTable {
     /// 0 for a class instance, `OBJECT_HEADER` for a boxed value.
     pub obj_offset: u32,
     pub funcs: Vec<FuncId>,
+    /// The trait type the table is for: tables of one trait type have the
+    /// same number, and a call through that trait type finds one of them.
+    pub dyn_key: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -571,6 +574,19 @@ pub struct Function {
     /// built, so no write to a `var` field reaches it. The release backend
     /// tells its alias analysis so (`!tbaa`); other backends ignore it.
     pub fields: std::collections::BTreeMap<LocalId, bool>,
+    /// For the temporaries of `fields`: the offset of the field in the
+    /// instance. Instances never overlap and a field has one offset and
+    /// one type in all of them, so a scalar read or written at exactly
+    /// this offset through the temporary is not the memory of a scalar
+    /// field at another offset. The release backend tells its alias
+    /// analysis so; what is inside a field that is itself a value keeps
+    /// the coarser tag of `fields`.
+    pub field_at: std::collections::BTreeMap<LocalId, u32>,
+    /// Pointer temporaries that hold the method table of a trait type's
+    /// value, with the `dyn_key` of the trait type: a call through one
+    /// reaches a function of a table with that key. The release backend
+    /// calls the few such functions directly when the address matches.
+    pub vcalls: std::collections::BTreeMap<LocalId, u32>,
 }
 
 /// An inlining hint for the release backend.
@@ -931,6 +947,14 @@ pub enum RuntimeFn {
     /// given the work list of the destruction it is part of: a block whose
     /// last reference goes joins that list directly (chapter 10.12).
     ReleaseInto,
+    /// `(block, list, depth, drop)`: `ReleaseInto` from a drop function, of
+    /// a field whose class is known exactly and has no `close()`. `drop`
+    /// is that class's drop function, or null when it holds nothing, and
+    /// `depth` how many drop functions deep the destruction is. The
+    /// release backend destroys a block with one plain reference in
+    /// place, calling `drop` directly, while the depth is small; anything
+    /// else is `ReleaseInto` (chapter 10.12).
+    ReleaseExact,
     /// `Retain` on the block of a string's bytes.
     RetainStr,
     ReleaseStr,
@@ -1100,6 +1124,7 @@ impl RuntimeFn {
             RuntimeFn::Retain => "dovy_rt_retain",
             RuntimeFn::Release => "dovy_rt_release",
             RuntimeFn::ReleaseInto => "dovy_rt_release_into",
+            RuntimeFn::ReleaseExact => "dovy_rt_release_exact",
             RuntimeFn::RetainStr => "dovy_rt_retain_str",
             RuntimeFn::ReleaseStr => "dovy_rt_release_str",
             RuntimeFn::RetainDyn => "dovy_rt_retain_dyn",
@@ -1197,6 +1222,7 @@ impl RuntimeFn {
             RuntimeFn::HashF64 => (&[F64], Some(I64)),
             RuntimeFn::WeakRetain | RuntimeFn::WeakRelease => (&[Ptr], None),
             RuntimeFn::ReleaseInto => (&[Ptr, Ptr], None),
+            RuntimeFn::ReleaseExact => (&[Ptr, Ptr, I64, Ptr], None),
             RuntimeFn::WeakLoad => (&[Ptr], Some(Ptr)),
             RuntimeFn::FiberStart => (&[Ptr, Ptr], Some(Ptr)),
             RuntimeFn::FiberWait | RuntimeFn::FiberJoin => (&[Ptr], None),

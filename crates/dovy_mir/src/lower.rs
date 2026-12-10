@@ -604,7 +604,11 @@ impl<'a> Lower<'a> {
         }
         let id = VTableId(self.program.vtables.len() as u32);
         let obj_offset = if self.by_ref(concrete) { 0 } else { OBJECT_HEADER };
-        self.program.vtables.push(VTable { type_id, obj_offset, funcs });
+        let dyn_key = match dyn_ty {
+            Ty::Dyn(id) => id.0,
+            _ => u32::MAX,
+        };
+        self.program.vtables.push(VTable { type_id, obj_offset, funcs, dyn_key });
         self.vtables.insert((concrete, dyn_ty), id);
         id
     }
@@ -1261,6 +1265,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             inline: l.inline_hint(id),
             hot: l.hir.has_builtin(hir::Annotated::Func(id), "Hot"),
             fields: Default::default(),
+            vcalls: Default::default(),
+            field_at: Default::default(),
         };
         let mut f = FnLower {
             l,
@@ -2136,6 +2142,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                         let Base::Local(tl) = t.base else { unreachable!() };
                         if let Some(f) = self.l.hir.adt(adt).fields.get(index) {
                             self.func.fields.insert(tl, !f.mutable);
+                            self.func.field_at.insert(tl, OBJECT_HEADER + off);
                         }
                         Some(Place { base: Base::Deref(tl), offset: OBJECT_HEADER + off, ty: mty })
                     }
@@ -2248,6 +2255,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     let slot =
                         Place { base: Base::Deref(t), offset: p * (VTABLE_HEADER_WORDS + index as u32), ty: MTy::Ptr };
                     indirect = Some(slot);
+                    if let Ty::Dyn(id) = self.ty(r) {
+                        self.func.vcalls.insert(t, id.0);
+                    }
                     operands.push(Operand::Copy(fat.field(0, MTy::Ptr)));
                 }
                 None if class_slot.is_some() => {

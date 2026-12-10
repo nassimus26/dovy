@@ -331,7 +331,7 @@ fn free_white(white: &Blocks, kids: &mut Blocks) {
             if !info.is_null()
                 && let Some(drop) = (*info).drop
             {
-                drop(header(b), core::ptr::null_mut());
+                drop(header(b), core::ptr::null_mut(), 0);
             }
             (*header(b)).info = core::ptr::null();
         }
