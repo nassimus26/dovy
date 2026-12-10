@@ -413,7 +413,10 @@ impl FnLower<'_, '_> {
 
     /// A pointer in a local of its own, to address through.
     pub(super) fn ptr_local(&mut self, p: Operand) -> LocalId {
+        // Only a temporary that is itself a pointer: offset 0 of an
+        // aggregate temporary, such as a value's first field, is not one.
         if let Operand::Copy(Place { base: Base::Local(l), offset: 0, ty: MTy::Ptr }) = p
+            && self.func.locals[l.0 as usize] == MTy::Ptr
             && self.is_temp(Place::local(l, MTy::Ptr))
         {
             return l;
