@@ -791,15 +791,24 @@ fn each_target_locks_its_own_wheel() {
     assert!(lock.contains("win_amd64.whl\", sha256 = \""), "{lock}");
     assert!(lock.contains("{ target = \"macos-arm64\", file = \"fast-1.0-"), "{lock}");
     assert!(lock.contains("{ target = \"windows-x64\", file = \"helper-1.0-py3-none-any.whl\""), "{lock}");
-    let windows = std::fs::read_dir(project.join("target/python"))
+    // On Windows, windows-x64 is the host, whose packages are in the
+    // environment `run` uses, `<version>/Lib/site-packages`.
+    let site = std::fs::read_dir(project.join("target/python"))
         .unwrap()
         .flatten()
         .map(|e| e.path())
-        .find(|p| p.to_string_lossy().ends_with("-windows-x64"))
+        .find_map(|p| {
+            let name = p.file_name().unwrap().to_string_lossy().to_string();
+            if cfg!(windows) {
+                (!name.contains('-')).then(|| p.join("Lib/site-packages"))
+            } else {
+                name.ends_with("-windows-x64").then(|| p.join("site"))
+            }
+        })
         .unwrap();
-    let init = std::fs::read_to_string(windows.join("site/fast/__init__.py")).unwrap();
+    let init = std::fs::read_to_string(site.join("fast/__init__.py")).unwrap();
     assert!(init.contains("win_amd64"), "{init}");
-    assert!(windows.join("site/helper/__init__.py").is_file());
+    assert!(site.join("helper/__init__.py").is_file());
     // Locked targets install offline from the lock file, unchanged.
     std::fs::remove_dir_all(project.join("target")).unwrap();
     let out = dovy(&["--offline", "fetch", "--target", "windows-x64"]);
