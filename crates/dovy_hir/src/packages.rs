@@ -137,6 +137,11 @@ impl Packages {
         })
     }
 
+    /// Whether `file` is in a Python extension module (chapter 15.3).
+    pub fn in_python_module(&self, file: usize) -> bool {
+        self.file_scope.get(file).and_then(|s| self.scopes.get(*s)).is_some_and(|s| s.python_module)
+    }
+
     /// Whether package `pkg` is in a project marked `migrated`.
     pub fn migrated(&self, pkg: usize) -> bool {
         let Some(&file) = self.files_of.get(pkg).and_then(|f| f.first()) else { return false };

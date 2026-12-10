@@ -763,6 +763,18 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
         }
         let out = args.output.clone().unwrap_or(unit.out_dir.clone());
         let libs = link_libs(&unit)?;
+        if let Some(ext) = &unit.python_module {
+            return Ok(python::build_extension(
+                unit.python_home.as_ref(),
+                ext,
+                &object,
+                &runtime,
+                &unit.name,
+                &out,
+                &libs,
+            )
+            .map_err(|e| format!("{}{}", e.trim_end(), unit.c_libs.hints(None)))?);
+        }
         return Ok(clib::build(&object, &runtime, &unit.name, &program, &unit.files, &out, &libs)
             .map_err(|e| format!("{}{}", e.trim_end(), unit.c_libs.hints(None)))?);
     }
@@ -770,6 +782,9 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     emit(&unit, &program, &exe, args.release, &extra)?;
     if args.release {
         python::ship(&unit, &exe)?;
+        if let Some(p) = unit.python_home.as_ref().filter(|_| python::used(&unit)) {
+            python::ship_interpreter(p, &exe)?;
+        }
     }
     if !for_run {
         record(args, &unit, &program, &exe)?;
@@ -882,8 +897,12 @@ fn release_paths(unit: &mut project::Unit) {
 /// package.
 fn link_libs(unit: &project::Unit) -> Result<Vec<String>, Failure> {
     let mut libs = unit.c_libs.link.clone();
-    if python::used(unit) {
-        libs.extend(python::link_flags()?);
+    // An extension module is loaded by Python, which has the interpreter.
+    if python::used(unit) && unit.python_module.is_none() {
+        match &unit.python_home {
+            Some(p) => libs.extend(python::pinned_link_flags(p)),
+            None => libs.extend(python::link_flags()?),
+        }
     }
     // The `sqlite` package calls the system's SQLite (24.6).
     if unit.files.iter().any(|f| f.package == "std.sqlite" || f.package.ends_with(".std.sqlite")) {

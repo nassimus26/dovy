@@ -214,6 +214,15 @@ pub fn update(names: &[String], offline: bool) -> Result<(), String> {
                 eprintln!("Added Python package {} {}", f.name, f.version.as_deref().unwrap_or(""))
             }
             _ if f.kind == "python" => {}
+            Some(o) if f.kind == "interpreter" && o.version != f.version => eprintln!(
+                "Updated the Python interpreter {} -> {}",
+                o.version.as_deref().unwrap_or(""),
+                f.version.as_deref().unwrap_or("")
+            ),
+            None if f.kind == "interpreter" => {
+                eprintln!("Added the Python interpreter {}", f.version.as_deref().unwrap_or(""))
+            }
+            _ if f.kind == "interpreter" => {}
             Some(o) if o.commit != f.commit => eprintln!("Updated C library {} {} -> {}", f.name, label(o), label(&f)),
             None => eprintln!("Added C library {} {}", f.name, label(&f)),
             _ => {}

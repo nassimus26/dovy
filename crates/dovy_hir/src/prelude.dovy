@@ -2640,7 +2640,9 @@ pub annotation Foreign(symbol: String = "") on Function
 
 // Let C call a top-level function by its symbol: the name given, or the
 // function's package path and name joined by `_` (chapters 15.2 and 25.8).
-pub annotation Export(name: String = "") on Function
+// In a Python extension module, it exports a function or a value to
+// Python instead (15.3).
+pub annotation Export(name: String = "") on Function, Type
 
 // The C strings `toC()` makes in an `unsafe` block, freed when it ends.
 class CScratch(mark: Int) : Closeable {
