@@ -840,3 +840,44 @@ mod worker_slot {
 }
 
 pub use worker_slot::{get as worker_get, set as worker_set};
+
+/// The free lists of the current thread's pool of small blocks, for the
+/// code the release backend generates on x86-64 Linux: it pops and pushes
+/// blocks of a known size class there itself, without a call (chapter
+/// 10.12). Null on a thread without a pool, and everywhere in a run that
+/// counts its blocks for the leak check, so that such code calls the
+/// runtime instead.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod pool_slot {
+    core::arch::global_asm!(
+        ".section .tbss,\"awT\",@nobits",
+        ".p2align 3",
+        ".globl dovy_rt_pool_slot",
+        ".hidden dovy_rt_pool_slot",
+        ".type dovy_rt_pool_slot, @object",
+        ".size dovy_rt_pool_slot, 8",
+        "dovy_rt_pool_slot:",
+        ".zero 8",
+        ".text",
+    );
+
+    pub fn set(p: *mut u8) {
+        // SAFETY: writes this thread's slot only, as `worker_slot::set`.
+        unsafe {
+            core::arch::asm!(
+                "mov {o}, qword ptr [rip + dovy_rt_pool_slot@GOTTPOFF]",
+                "mov qword ptr fs:[{o}], {p}",
+                o = out(reg) _,
+                p = in(reg) p,
+                options(nostack, preserves_flags),
+            );
+        }
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+mod pool_slot {
+    pub fn set(_: *mut u8) {}
+}
+
+pub use pool_slot::set as pool_slot_set;

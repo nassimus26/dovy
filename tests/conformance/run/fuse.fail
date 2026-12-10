@@ -1,2 +1,3 @@
 failure: division by zero
-  at main  fuse.dovy:41
+  at main.<lambda:41>  fuse.dovy:41
+  at main              fuse.dovy:41

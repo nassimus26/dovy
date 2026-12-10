@@ -1233,6 +1233,10 @@ struct FnLower<'l, 'a> {
     uses: HashMap<LocalId, ExprId>,
     /// While lowering a `close()` of `use`: where its failure goes.
     forced_unwind: Option<BlockId>,
+    /// While lowering the stage-by-stage form of a chain whose fused loop
+    /// failed: no chain is fused, and these expressions, computed before
+    /// the loop, are not computed again (see `fuse`).
+    stage_by_stage: Vec<(ExprId, Val)>,
     /// The count of each list parameter the function never reassigns,
     /// read once at entry: its block is shared with the caller, so nothing
     /// changes it in place while the function runs (copy on write), and
@@ -1345,6 +1349,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             in_handler: false,
             uses: HashMap::new(),
             forced_unwind: None,
+            stage_by_stage: Vec::new(),
             list_counts: HashMap::new(),
             in_place: Vec::new(),
         };
@@ -1566,7 +1571,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
     }
 
     fn set_term(&mut self, t: Terminator) {
-        let unwind = if matches!(t, Terminator::Fail { .. } | Terminator::Trap { .. }) { self.handler() } else { None };
+        let unwind = if matches!(t, Terminator::Fail { .. } | Terminator::Trap { .. }) {
+            self.forced_unwind.or_else(|| self.handler())
+        } else {
+            None
+        };
         let block = &mut self.func.blocks[self.cur.0 as usize];
         block.term = t;
         block.term_loc = self.loc;
@@ -1745,6 +1754,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
             && self.body.local(list).boxed
         {
             return self.expr(written);
+        }
+        if let Some(&(_, v)) = self.stage_by_stage.iter().find(|(x, _)| *x == e) {
+            return v;
         }
         let outer = self.loc;
         self.loc = self.l.loc(self.body.expr(e).span);

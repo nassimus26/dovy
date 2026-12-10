@@ -175,7 +175,32 @@ pub(crate) fn report(program: &Program, record: &str, residues: &[Residue], modu
     // By file and line: the function, then each message once.
     let mut by_line: BTreeMap<(String, u32), (String, Vec<String>)> = BTreeMap::new();
     let (mut inlined, mut vectorized) = (0usize, 0usize);
+    // Loops LLVM vectorized and gave no source line, by function: a loop
+    // the compiler wrote itself, such as a checked sum's, has none. They
+    // count as the others do.
+    let mut unplaced: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for r in parse(record) {
+        let known = |f: &str| display.contains_key(f) || program.files.iter().any(|p| p.display == f);
+        if r.kind == "Passed"
+            && matches!(r.pass.as_str(), "loop-vectorize" | "slp-vectorizer")
+            && (r.line == 0 || !known(r.file.as_str()))
+        {
+            if names.contains_key(r.function.trim_start_matches('_')) || names.contains_key(r.function.as_str()) {
+                vectorized += 1;
+                let mut message = String::from("vectorized: ");
+                for (k, v) in &r.args {
+                    match k.as_str() {
+                        "Callee" | "Caller" => message += &format!("`{}`", name_of(v)),
+                        _ => message += v,
+                    }
+                }
+                let entry = unplaced.entry(name_of(&r.function)).or_default();
+                if !entry.contains(&message) {
+                    entry.push(message);
+                }
+            }
+            continue;
+        }
         // Analysis remarks are the vectorizer's reasons; the others' are noise.
         if (r.kind == "Analysis" && r.pass != "loop-vectorize") || !PASSES.contains(&r.pass.as_str()) || r.line == 0 {
             continue;
@@ -282,6 +307,12 @@ pub(crate) fn report(program: &Program, record: &str, residues: &[Residue], modu
     );
     for ((file, line), (function, messages)) in &by_line {
         let _ = writeln!(out, "{file}:{line}  in {function}");
+        for m in messages {
+            let _ = writeln!(out, "    {m}");
+        }
+    }
+    for (function, messages) in &unplaced {
+        let _ = writeln!(out, "(no source line)  in {function}");
         for m in messages {
             let _ = writeln!(out, "    {m}");
         }

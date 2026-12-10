@@ -308,6 +308,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             in_handler: false,
             uses: std::collections::HashMap::new(),
             forced_unwind: None,
+            stage_by_stage: Vec::new(),
             list_counts: std::collections::HashMap::new(),
             in_place: Vec::new(),
         };

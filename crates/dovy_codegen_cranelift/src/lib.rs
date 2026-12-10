@@ -1714,6 +1714,19 @@ fn int_range(bits: u8, signed: bool) -> (i128, i128) {
     if signed { (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1) } else { (0, (1i128 << bits) - 1) }
 }
 
+/// The runtime functions that are atomic operations on a list's element,
+/// emitted as instructions.
+fn atomic_op(rt: RuntimeFn) -> bool {
+    matches!(
+        rt,
+        RuntimeFn::AtomicLoad
+            | RuntimeFn::AtomicStore
+            | RuntimeFn::AtomicSwap
+            | RuntimeFn::AtomicCas
+            | RuntimeFn::AtomicAdd
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1831,17 +1844,4 @@ mod tests {
             assert!(file.section_by_name(info).is_some(), "{triple}");
         }
     }
-}
-
-/// The runtime functions that are atomic operations on a list's element,
-/// emitted as instructions.
-fn atomic_op(rt: RuntimeFn) -> bool {
-    matches!(
-        rt,
-        RuntimeFn::AtomicLoad
-            | RuntimeFn::AtomicStore
-            | RuntimeFn::AtomicSwap
-            | RuntimeFn::AtomicCas
-            | RuntimeFn::AtomicAdd
-    )
 }

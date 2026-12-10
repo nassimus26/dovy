@@ -325,6 +325,13 @@ pub fn init() {
     // SAFETY: one thread so far.
     unsafe { sys::worker_set(WORKERS.cast()) };
     INIT.store(2, Ordering::Release);
+    publish_pool();
+}
+
+/// Let generated code use this worker thread's pool directly.
+fn publish_pool() {
+    let pool = if crate::counts_live() { null_mut() } else { pool() };
+    sys::pool_slot_set(pool.cast());
 }
 
 /// 0 before the runtime is set up, 1 while a thread sets it up, 2 after.
@@ -1116,6 +1123,7 @@ extern "C" fn idle_main(_: *mut u8) {
 /// A thread of the pool: it waits for fibers placed on it.
 fn worker_main(w: *mut u8) {
     sys::worker_set(w);
+    publish_pool();
     // Its own fiber is never made ready, so this never returns.
     park();
 }

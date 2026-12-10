@@ -74,7 +74,7 @@ fn classify(callee: &str, first_arg: Option<i64>) -> Option<(Kind, String)> {
         | "dovy_rt_release_dyn" => count("release"),
         "dovy_rt_weak_retain" => count("weak retain"),
         "dovy_rt_weak_release" => count("weak release"),
-        "dovy_rt_alloc" => Some((Kind::Alloc, "allocation".to_string())),
+        "dovy_rt_alloc" | "dovy_rt_alloc_class" => Some((Kind::Alloc, "allocation".to_string())),
         "dovy_rt_list_reserve" => Some((Kind::Alloc, "list growth, which may allocate".to_string())),
         "dovy_rt_concat" | "dovy_rt_from_c" => Some((Kind::Alloc, "a new string".to_string())),
         c if c.starts_with("dovy_rt_fmt_") => Some((Kind::Alloc, "a new string".to_string())),

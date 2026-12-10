@@ -104,6 +104,14 @@ pub const IMMORTAL: u64 = 1 << 63;
 /// targets).
 pub const OBJECT_HEADER: u32 = 16;
 
+/// The size class of a heap block of `size` bytes, header included: the
+/// runtime carves blocks of up to 256 bytes from its own pages, in steps
+/// of 16 bytes, and every block of such a size comes from them (the
+/// runtime's `pool`). 0 for a larger block.
+pub fn size_class(size: u32) -> u32 {
+    if size <= 256 { size.div_ceil(16).max(1) } else { 0 }
+}
+
 /// The offsets in a list's block of its length and of its first element.
 pub const LIST_LEN: u32 = 16;
 /// The bits of a block's count that say whether anything but one strong
@@ -961,10 +969,12 @@ pub enum RuntimeFn {
     /// given the work list of the destruction it is part of: a block whose
     /// last reference goes joins that list directly (chapter 10.12).
     ReleaseInto,
-    /// `(block, list, depth, drop)`: `ReleaseInto` from a drop function, of
-    /// a field whose class is known exactly and has no `close()`. `drop`
-    /// is that class's drop function, or null when it holds nothing, and
-    /// `depth` how many drop functions deep the destruction is. The
+    /// `(block, list, depth, drop, class)`: `ReleaseInto` from a drop
+    /// function, of a field whose class is known exactly and has no
+    /// `close()`. `drop` is that class's drop function, or null when it
+    /// holds nothing, `depth` how many drop functions deep the destruction
+    /// is, and `class` the size class of its instances ([`size_class`]), 0
+    /// when they are too large to have one. The
     /// release backend destroys a block with one plain reference in
     /// place, calling `drop` directly, while the depth is small; anything
     /// else is `ReleaseInto` (chapter 10.12).
@@ -1301,7 +1311,7 @@ impl RuntimeFn {
             RuntimeFn::HashF64 => (&[F64], Some(I64)),
             RuntimeFn::WeakRetain | RuntimeFn::WeakRelease => (&[Ptr], None),
             RuntimeFn::ReleaseInto => (&[Ptr, Ptr], None),
-            RuntimeFn::ReleaseExact => (&[Ptr, Ptr, I64, Ptr], None),
+            RuntimeFn::ReleaseExact => (&[Ptr, Ptr, I64, Ptr, I64], None),
             RuntimeFn::WeakLoad => (&[Ptr], Some(Ptr)),
             RuntimeFn::FiberStart => (&[Ptr, Ptr], Some(Ptr)),
             RuntimeFn::FiberWait | RuntimeFn::FiberJoin => (&[Ptr], None),
