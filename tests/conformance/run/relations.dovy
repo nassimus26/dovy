@@ -49,7 +49,7 @@ trait OrderRepo : Crud<Order, Int> {
 
 fun invoiceTotal(@Loaded("orders") c: Customer): Int {
     var sum = 0
-    for o in c.orders.value {
+    for o in c.orders {
         sum += o.total
     }
     return sum
@@ -66,20 +66,20 @@ fun main(): Result<Unit> {
     db.execute("insert into lines (orderId, item) values (1, 'pen'), (1, 'ink'), (3, 'cup')")?
     db.execute("insert into profiles (customerId, bio) values (1, 'mathematician')")?
     let c = customers.getWithOrdersById(ada.id)?
-    print("${c.name}: ${c.orders.value.count} orders, total ${invoiceTotal(c)}, profile ${c.profile.value?.bio}")
-    for o in c.orders.value {
-        print("  order ${o.id}: ${o.lines.value.map { it.item }}")
+    print("${c.name}: ${c.orders.count} orders, total ${invoiceTotal(c)}, profile ${c.profile?.bio}")
+    for o in c.orders {
+        print("  order ${o.id}: ${o.lines.map { it.item }}")
     }
     for x in customers.findByNameStartingWith("B")? {
-        print("${x.name} ${x.orders.value.map { it.total }} ${x.profile.isLoaded}")
+        print("${x.name} ${x.orders.map { it.total }} ${x.profile.isLoaded}")
     }
     for o in orders.findByTotalGreaterThan(10)? {
-        print("order ${o.id} of ${o.customer.value.name}")
+        print("order ${o.id} of ${o.customer.name}")
     }
     let plain = customers.get(bob.id)?
     print(plain.orders.isLoaded)
     let loaded = customers.load(plain, "orders.lines")?
-    print((loaded.orders.value)[0].lines.value.map { it.item })
+    print((loaded.orders)[0].lines.value.map { it.item })
     print(customers.load(plain, "friends"))
     let o1 = orders.get(1)?
     orders.update(o1)?
