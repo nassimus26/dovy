@@ -1,0 +1,107 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// DNS records (chapter 17.11): a resolver asks a server on this machine,
+// played by a fiber, and reads typed records, names compressed with
+// pointers, HTTPS parameters, and a type it does not know; a malformed
+// message is an error, and a silent server times out.
+
+import net.{UdpSocket, NetError}
+import net.dns.{Resolver, RecordType, DnsError, DnsErrorKind, decodeMessage, alpn}
+
+fun record(out: ByteBuffer, type: Int, ttl: Int, data: Bytes) {
+    // The owner is the question's name, by a pointer to byte 12.
+    out.addU16(0xC00C, true)
+    out.addU16(type, true)
+    out.addU16(1, true)
+    out.addU32(ttl, true)
+    out.addU16(data.count, true)
+    out.addBytes(data)
+}
+
+fun bytesOf(parts: List<Int>): Bytes = Bytes.of(parts.map { u8(it) })
+
+// An answer to `query` with one record of each kind.
+fun reply(query: Bytes): Bytes {
+    // The question ends 4 bytes after its name.
+    var end = 12
+    while query[end] != u8(0) {
+        end += Int(query[end]) + 1
+    }
+    end += 5
+    let out = ByteBuffer()
+    out.addU16(query.readU16(0, true), true)
+    out.addU16(0x8180, true)
+    out.addU16(1, true)
+    out.addU16(8, true)
+    out.addU16(0, true)
+    out.addU16(0, true)
+    out.addBytes(query.slice(12, end))
+    record(out, 1, 300, bytesOf([192, 0, 2, 7]))
+    record(out, 28, 300, bytesOf([0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]))
+    // MX 10 mail.<question name>, the suffix by pointer.
+    record(out, 15, 3600, bytesOf([0, 10, 4]) + "mail".bytes() + bytesOf([0xC0, 0x0C]))
+    record(out, 16, 60, bytesOf([11]) + "v=spf1 -all".bytes() + bytesOf([3]) + "two".bytes())
+    record(out, 257, 86400, bytesOf([0, 5]) + "issue".bytes() + "letsencrypt.org".bytes())
+    // HTTPS 1 . alpn=h3,h2 port=8443
+    record(out, 65, 300, bytesOf([0, 1, 0, 0, 1, 0, 6, 2]) + "h3".bytes() + bytesOf([2]) + "h2".bytes() + bytesOf([0, 3, 0, 2, 0x20, 0xFB]))
+    record(out, 33, 600, bytesOf([0, 5, 0, 1, 0x13, 0xC4, 0xC0, 0x0C]))
+    record(out, 99, 10, bytesOf([1, 2, 3]))
+    return out.toBytes()
+}
+
+fun serve(server: UdpSocket): Result<Unit, NetError> {
+    let d = server.receive(4096)?
+    server.sendTo(reply(d.data), d.sender.host, d.sender.port)?
+    return Ok(Unit)
+}
+
+fun main(): Result<Unit, DnsError> {
+    let server = match UdpSocket.bind("127.0.0.1") {
+        Ok(s) -> s
+        Err(e) -> return Err(DnsError(DnsErrorKind.Network, e.message))
+    }
+    let port = match server.localAddress() {
+        Ok(a) -> a.port
+        Err(e) -> return Err(DnsError(DnsErrorKind.Network, e.message))
+    }
+    let serving = async { serve(server) }
+    let resolver = Resolver(["127.0.0.1"], port = port)
+    let answer = resolver.query("example.test", RecordType.A)?
+    for r in answer.records {
+        print(r.show())
+    }
+    match await serving {
+        Ok(_) -> {}
+        Err(e) -> print("server: $e")
+    }
+    print("exists ${answer.nameExists}, authenticated ${answer.authenticated}")
+    let https = answer.ofType(RecordType.Https)
+    print("alpn ${alpn(https[0])}")
+
+    // A pointer that points at itself.
+    let loop = bytesOf([0, 1, 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0, 0xC0, 12, 0, 1, 0, 1])
+    match decodeMessage(loop) {
+        Ok(_) -> print("decoded")
+        Err(e) -> print(e)
+    }
+    match decodeMessage(bytesOf([0, 1, 0x81])) {
+        Ok(_) -> print("decoded")
+        Err(e) -> print(e)
+    }
+
+    // Nobody answers on this socket.
+    let silent = match UdpSocket.bind("127.0.0.1") {
+        Ok(s) -> s
+        Err(e) -> return Err(DnsError(DnsErrorKind.Network, e.message))
+    }
+    let silentPort = match silent.localAddress() {
+        Ok(a) -> a.port
+        Err(e) -> return Err(DnsError(DnsErrorKind.Network, e.message))
+    }
+    match Resolver(["127.0.0.1"], port = silentPort, waitMillis = 200).query("example.test", RecordType.A) {
+        Ok(_) -> print("answered")
+        Err(e) -> print("${e.kind}: transient ${e.isTransient}")
+    }
+    return Ok(Unit)
+}

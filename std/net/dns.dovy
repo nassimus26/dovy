@@ -1,0 +1,673 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// DNS records (chapter 17.11). `net.resolve` gives addresses; this gives
+// records, typed, from the servers the system uses or from servers named,
+// over UDP with a fall back to TCP when an answer is truncated. A record
+// type it does not know comes back as `Raw` with its number and bytes.
+//
+// `Answer.authenticated` is true only when this resolver validated DNSSEC
+// itself, which it does not do yet: the AD bit of an upstream server over
+// a plain transport is reported apart, as `upstreamAuthenticated`.
+
+import net.{UdpSocket, TcpStream, NetError}
+import crypto
+import fs
+
+// The kinds of records, with their numbers.
+pub enum RecordType {
+    A, Ns, Cname, Soa, Ptr, Mx, Txt, Aaaa, Srv, Ds, Rrsig, Dnskey, Tlsa, Svcb, Https, Caa, Any
+    Other(code: Int)
+
+    pub get code: Int = match self {
+        A -> 1
+        Ns -> 2
+        Cname -> 5
+        Soa -> 6
+        Ptr -> 12
+        Mx -> 15
+        Txt -> 16
+        Aaaa -> 28
+        Srv -> 33
+        Ds -> 43
+        Rrsig -> 46
+        Dnskey -> 48
+        Tlsa -> 52
+        Svcb -> 64
+        Https -> 65
+        Caa -> 257
+        Any -> 255
+        Other(c) -> c
+    }
+
+    pub static fun of(code: Int): RecordType {
+        for t in [RecordType.A, RecordType.Ns, RecordType.Cname, RecordType.Soa, RecordType.Ptr, RecordType.Mx,
+                  RecordType.Txt, RecordType.Aaaa, RecordType.Srv, RecordType.Ds, RecordType.Rrsig,
+                  RecordType.Dnskey, RecordType.Tlsa, RecordType.Svcb, RecordType.Https, RecordType.Caa, RecordType.Any] {
+            if t.code == code {
+                return t
+            }
+        }
+        return RecordType.Other(code)
+    }
+
+    pub fun show(): String = match self {
+        A -> "A"
+        Ns -> "NS"
+        Cname -> "CNAME"
+        Soa -> "SOA"
+        Ptr -> "PTR"
+        Mx -> "MX"
+        Txt -> "TXT"
+        Aaaa -> "AAAA"
+        Srv -> "SRV"
+        Ds -> "DS"
+        Rrsig -> "RRSIG"
+        Dnskey -> "DNSKEY"
+        Tlsa -> "TLSA"
+        Svcb -> "SVCB"
+        Https -> "HTTPS"
+        Caa -> "CAA"
+        Any -> "ANY"
+        Other(c) -> "TYPE$c"
+    }
+}
+
+// One parameter of an `SVCB` or `HTTPS` record.
+pub value SvcParam(pub key: Int, pub value: Bytes) {
+    // `alpn`, `port`, `ech` and the rest of RFC 9460, or `key65000`.
+    pub get name: String = match key {
+        0 -> "mandatory"
+        1 -> "alpn"
+        2 -> "no-default-alpn"
+        3 -> "port"
+        4 -> "ipv4hint"
+        5 -> "ech"
+        6 -> "ipv6hint"
+        7 -> "dohpath"
+        _ -> "key$key"
+    }
+}
+
+// What a record says, by type.
+pub enum RecordData {
+    A(address: String)
+    Aaaa(address: String)
+    Cname(target: String)
+    Ns(host: String)
+    Ptr(host: String)
+    Mx(preference: Int, exchange: String)
+    Txt(strings: List<String>)
+    Srv(priority: Int, weight: Int, port: Int, target: String)
+    Soa(primary: String, mailbox: String, serial: Int, refresh: Int, retry: Int, expire: Int, minimum: Int)
+    Caa(flags: Int, tag: String, value: String)
+    Tlsa(usage: Int, selector: Int, matching: Int, data: Bytes)
+    Svcb(priority: Int, target: String, params: List<SvcParam>)
+    Ds(keyTag: Int, algorithm: Int, digestType: Int, digest: Bytes)
+    Dnskey(flags: Int, protocol: Int, algorithm: Int, key: Bytes)
+    Rrsig(covered: Int, algorithm: Int, labels: Int, originalTtl: Int, expiration: Int, inception: Int, keyTag: Int, signer: String, signature: Bytes)
+    Raw(code: Int, bytes: Bytes)
+}
+
+// A record: its owner name, type, time to live in seconds, and data.
+pub value Record(pub name: String, pub recordType: RecordType, pub ttl: Int, pub data: RecordData) {
+    // The data in the presentation format of zone files.
+    pub get text: String = match data {
+        A(a) -> a
+        Aaaa(a) -> a
+        Cname(t) -> t
+        Ns(h) -> h
+        Ptr(h) -> h
+        Mx(p, e) -> "$p $e"
+        Txt(strings) -> strings.map { quoted(it) }.join(" ")
+        Srv(p, w, port, t) -> "$p $w $port $t"
+        Soa(m, r, s, re, rt, ex, mi) -> "$m $r $s $re $rt $ex $mi"
+        Caa(f, tag, v) -> "$f $tag ${quoted(v)}"
+        Tlsa(u, s, m, d) -> "$u $s $m ${d.hex()}"
+        Svcb(p, t, params) -> {
+            var parts = ["$p", t]
+            for sp in params {
+                parts.add("${sp.name}=${paramText(sp)}")
+            }
+            parts.join(" ")
+        }
+        Ds(k, a, d, digest) -> "$k $a $d ${digest.hex()}"
+        Dnskey(f, p, a, key) -> "$f $p $a ${key.count} key bytes"
+        Rrsig(c, a, l, o, ex, inc, k, s, _) -> "${RecordType.of(c).show()} $a $l $o $ex $inc $k $s"
+        Raw(_, b) -> "\\# ${b.count} ${b.hex()}"
+    }
+
+    // A parameter of an `SVCB` or `HTTPS` record by name, or null.
+    pub fun param(name: String): Bytes? = match data {
+        Svcb(_, _, params) -> {
+            var found: Bytes? = null
+            for p in params {
+                if p.name == name {
+                    found = p.value
+                }
+            }
+            found
+        }
+        _ -> null
+    }
+
+    pub fun show(): String = "$name $ttl IN ${recordType.show()} $text"
+}
+
+internal fun quoted(s: String): String = "\"${s.replace("\\", "\\\\").replace("\"", "\\\"")}\""
+
+internal fun paramText(p: SvcParam): String {
+    if p.key == 1 {
+        return characterStrings(p.value).join(",")
+    }
+    if p.key == 3 and p.value.count == 2 {
+        return "${p.value.readU16(0, true)}"
+    }
+    if p.key == 4 {
+        var out: List<String> = []
+        var i = 0
+        while i + 4 <= p.value.count {
+            out.add(ipv4(p.value, i))
+            i += 4
+        }
+        return out.join(",")
+    }
+    if p.key == 6 {
+        var out: List<String> = []
+        var i = 0
+        while i + 16 <= p.value.count {
+            out.add(ipv6(p.value, i))
+            i += 16
+        }
+        return out.join(",")
+    }
+    return p.value.hex()
+}
+
+// The ALPN protocols of an `SVCB` or `HTTPS` record.
+pub fun alpn(record: Record): List<String> {
+    let b = record.param("alpn") ?? return []
+    return characterStrings(b)
+}
+
+// The answer to a query.
+pub value Answer(
+    pub records: List<Record>,
+    // The records of the authority and additional sections.
+    pub authority: List<Record>,
+    pub additional: List<Record>,
+    // 0 when the name exists, 3 when it does not (NXDOMAIN).
+    pub rcode: Int,
+    // True only when this resolver validated DNSSEC itself.
+    pub authenticated: Bool,
+    // The AD bit an upstream server set, worth no more than the transport.
+    pub upstreamAuthenticated: Bool
+) {
+    pub get nameExists: Bool = rcode != 3
+
+    // The records of one type, as the answer may hold a CNAME chain.
+    pub fun ofType(t: RecordType): List<Record> = records.filter { it.recordType.code == t.code }
+}
+
+pub enum DnsErrorKind { TimedOut, ServerFailure, Refused, Malformed, Network, NoServers }
+
+// Why a query failed.
+pub value DnsError(pub kind: DnsErrorKind, pub reason: String) : Error {
+    pub get message: String = reason
+
+    override get isTransient: Bool = kind == DnsErrorKind.TimedOut or kind == DnsErrorKind.ServerFailure
+
+    pub fun show(): String = reason
+}
+
+pub enum Transport { Udp, Tcp }
+
+// Sends queries to `servers`, one after another until one answers.
+pub value Resolver(
+    pub servers: List<String>,
+    pub transport: Transport = Transport.Udp,
+    pub port: Int = 53,
+    // How long to wait for each server, in milliseconds.
+    pub waitMillis: Int = 3000,
+    // Ask for DNSSEC records (the DO bit).
+    pub dnssec: Bool = false
+) {
+    // The servers of `/etc/resolv.conf`, IPv4 first.
+    pub static fun system(): Resolver {
+        var v4: List<String> = []
+        var v6: List<String> = []
+        match fs.readText("/etc/resolv.conf") {
+            Ok(text) -> {
+                for line in text.split("\n") {
+                    let t = line.trim()
+                    if t.startsWith("nameserver") {
+                        let addr = t.drop(10).trim()
+                        if addr.contains(":") {
+                            v6.add(addr)
+                        } else if not addr.isEmpty {
+                            v4.add(addr)
+                        }
+                    }
+                }
+            }
+            Err(_) -> {}
+        }
+        v4.addAll(v6)
+        return Resolver(v4)
+    }
+
+    // The records of `type` for `name`.
+    pub fun query(name: String, type: RecordType): Result<Answer, DnsError> {
+        if servers.isEmpty {
+            return Err(DnsError(DnsErrorKind.NoServers, "no DNS server is configured"))
+        }
+        var last = DnsError(DnsErrorKind.NoServers, "no DNS server answered")
+        for server in servers {
+            let id = (crypto.random(2)).readU16(0, true)
+            let message = encodeQuery(id, name, type.code, dnssec)
+            let reply = if transport == Transport.Tcp {
+                exchangeTcp(server, port, message, waitMillis)
+            } else {
+                exchangeUdp(server, port, id, message, waitMillis)
+            }
+            match reply {
+                Ok(bytes) -> {
+                    match decodeMessage(bytes, id) {
+                        Ok(answer) -> {
+                            if answer.rcode == 2 {
+                                last = DnsError(DnsErrorKind.ServerFailure, "$server could not answer for `$name`")
+                            } else if answer.rcode == 5 {
+                                last = DnsError(DnsErrorKind.Refused, "$server refused the query for `$name`")
+                            } else if answer.rcode != 0 and answer.rcode != 3 {
+                                last = DnsError(DnsErrorKind.Malformed, "$server answered with code ${answer.rcode}")
+                            } else {
+                                return Ok(answer)
+                            }
+                        }
+                        Err(e) -> {
+                            last = e
+                        }
+                    }
+                }
+                Err(e) -> {
+                    last = e
+                }
+            }
+        }
+        return Err(last)
+    }
+}
+
+internal fun exchangeUdp(server: String, port: Int, id: Int, message: Bytes, waitMillis: Int): Result<Bytes, DnsError> {
+    let local = if server.contains(":") { "::" } else { "0.0.0.0" }
+    let socket = match UdpSocket.bind(local) {
+        Ok(v) -> v
+        Err(e) -> return Err(netFailure(server, e))
+    }
+    match socket.sendTo(message, server, port) {
+        Ok(_) -> {}
+        Err(e) -> return Err(netFailure(server, e))
+    }
+    let got = timeout(Duration(waitMillis * 1000000)) {
+        var reply: Result<Bytes, DnsError> = Err(DnsError(DnsErrorKind.TimedOut, "no answer from $server"))
+        while true {
+            match socket.receive(65535) {
+                Ok(d) -> {
+                    // Ignore datagrams that do not answer this query.
+                    if d.data.count >= 12 and d.data.readU16(0, true) == id {
+                        reply = Ok(d.data)
+                        break
+                    }
+                }
+                Err(e) -> {
+                    reply = Err(DnsError(DnsErrorKind.Network, "$server: ${e.message}"))
+                    break
+                }
+            }
+        }
+        reply
+    }
+    socket.close()
+    let bytes = got ?? return Err(DnsError(DnsErrorKind.TimedOut, "no answer from $server within $waitMillis ms"))
+    let b = bytes?
+    // Truncated: ask again over TCP.
+    if (b.readU16(2, true) & 0x0200) != 0 {
+        return exchangeTcp(server, port, message, waitMillis)
+    }
+    return Ok(b)
+}
+
+internal fun exchangeTcp(server: String, port: Int, message: Bytes, waitMillis: Int): Result<Bytes, DnsError> {
+    let got = timeout(Duration(waitMillis * 1000000)) {
+        tcpRoundTrip(server, port, message)
+    }
+    return got ?? Err(DnsError(DnsErrorKind.TimedOut, "no answer from $server over TCP within $waitMillis ms"))
+}
+
+internal fun tcpRoundTrip(server: String, port: Int, message: Bytes): Result<Bytes, DnsError> {
+    let conn = match TcpStream.connect(server, port) {
+        Ok(v) -> v
+        Err(e) -> return Err(netFailure(server, e))
+    }
+    let framed = ByteBuffer()
+    framed.addU16(message.count, true)
+    framed.addBytes(message)
+    match conn.write(framed.toBytes()) {
+        Ok(_) -> {}
+        Err(e) -> return Err(netFailure(server, e))
+    }
+    let buf = ByteBuffer()
+    var need = 2
+    var length = -1
+    while buf.count < need {
+        let chunk = match conn.read(65537) {
+            Ok(v) -> v
+            Err(e) -> return Err(netFailure(server, e))
+        }
+        if chunk.isEmpty {
+            conn.close()
+            return Err(DnsError(DnsErrorKind.Network, "$server closed the connection"))
+        }
+        buf.addBytes(chunk)
+        if length < 0 and buf.count >= 2 {
+            length = buf.toBytes().readU16(0, true)
+            need = 2 + length
+        }
+    }
+    conn.close()
+    return Ok(buf.toBytes().slice(2, 2 + length))
+}
+
+internal fun netFailure(server: String, e: NetError): DnsError = DnsError(DnsErrorKind.Network, "$server: ${e.message}")
+
+// ------------------------------------------------------------- the wire
+
+// A query for `name` and `type`, asking for recursion, with an EDNS
+// record that allows answers of 1232 bytes over UDP.
+pub fun encodeQuery(id: Int, name: String, type: Int, dnssec: Bool = false): Bytes {
+    let out = ByteBuffer()
+    out.addU16(id, true)
+    out.addU16(0x0100, true)
+    out.addU16(1, true)
+    out.addU16(0, true)
+    out.addU16(0, true)
+    out.addU16(1, true)
+    encodeName(out, name)
+    out.addU16(type, true)
+    out.addU16(1, true)
+    // OPT: root name, type 41, payload size, extended flags with DO.
+    out.add(u8(0))
+    out.addU16(41, true)
+    out.addU16(1232, true)
+    out.addU16(0, true)
+    out.addU16(if dnssec { 0x8000 } else { 0 }, true)
+    out.addU16(0, true)
+    return out.toBytes()
+}
+
+internal fun encodeName(out: ByteBuffer, name: String) {
+    for label in name.split(".") {
+        if label.isEmpty {
+            continue
+        }
+        out.add(u8(label.byteCount))
+        out.addText(label)
+    }
+    out.add(u8(0))
+}
+
+// Read a whole message; `id` must match unless it is -1.
+pub fun decodeMessage(b: Bytes, id: Int = -1): Result<Answer, DnsError> {
+    if b.count < 12 {
+        return Err(malformed("a message of ${b.count} bytes"))
+    }
+    if id >= 0 and b.readU16(0, true) != id {
+        return Err(malformed("an answer to another query"))
+    }
+    let flags = b.readU16(2, true)
+    if (flags & 0x8000) == 0 {
+        return Err(malformed("a query where an answer was expected"))
+    }
+    let counts = [b.readU16(4, true), b.readU16(6, true), b.readU16(8, true), b.readU16(10, true)]
+    var at = 12
+    for _ in 0..<counts[0] {
+        let (_, next) = readName(b, at)?
+        at = next + 4
+    }
+    var sections: List<List<Record>> = []
+    var ednsRcode = 0
+    for s in 1..3 {
+        var list: List<Record> = []
+        for _ in 0..<counts[s] {
+            let (name, p) = readName(b, at)?
+            if p + 10 > b.count {
+                return Err(malformed("a record cut short at byte $p"))
+            }
+            let type = b.readU16(p, true)
+            let ttl = b.readU32(p + 4, true)
+            let length = b.readU16(p + 8, true)
+            let start = p + 10
+            if start + length > b.count {
+                return Err(malformed("record data cut short at byte $start"))
+            }
+            at = start + length
+            if type == 41 {
+                ednsRcode = (ttl >> 24) & 0xFF
+                continue
+            }
+            let data = readData(b, type, start, start + length)?
+            list.add(Record(name, RecordType.of(type), ttl, data))
+        }
+        sections.add(list)
+    }
+    let rcode = (ednsRcode << 4) | (flags & 0x0F)
+    return Ok(Answer(sections[0], sections[1], sections[2], rcode, false, (flags & 0x0020) != 0))
+}
+
+internal fun malformed(why: String): DnsError = DnsError(DnsErrorKind.Malformed, "a malformed DNS message: $why")
+
+// A name at `at`, following compression pointers, and where it ends.
+internal fun readName(b: Bytes, at: Int): Result<(String, Int), DnsError> {
+    var labels: List<String> = []
+    var p = at
+    var end = -1
+    var jumps = 0
+    var total = 0
+    while true {
+        if p >= b.count {
+            return Err(malformed("a name cut short at byte $p"))
+        }
+        let len = Int(b[p])
+        if len == 0 {
+            p += 1
+            break
+        }
+        if (len & 0xC0) == 0xC0 {
+            if p + 1 >= b.count {
+                return Err(malformed("a pointer cut short at byte $p"))
+            }
+            if end < 0 {
+                end = p + 2
+            }
+            jumps += 1
+            if jumps > 64 {
+                return Err(malformed("a loop of name pointers"))
+            }
+            p = ((len & 0x3F) << 8) | Int(b[p + 1])
+            continue
+        }
+        if (len & 0xC0) != 0 {
+            return Err(malformed("a label type ${len >> 6} at byte $p"))
+        }
+        if p + 1 + len > b.count {
+            return Err(malformed("a label cut short at byte $p"))
+        }
+        total += len + 1
+        if total > 255 {
+            return Err(malformed("a name longer than 255 bytes"))
+        }
+        labels.add(labelText(b.slice(p + 1, p + 1 + len)))
+        p += 1 + len
+    }
+    let name = if labels.isEmpty { "." } else { "${labels.join(".")}." }
+    return Ok((name, if end < 0 { p } else { end }))
+}
+
+// A label as text, with bytes that are not printable written `\DDD`.
+internal fun labelText(b: Bytes): String {
+    let out = StringBuilder(b.count)
+    for i in 0..<b.count {
+        let c = Int(b[i])
+        if c == 0x2E or c == 0x5C {
+            out.append("\\")
+            out.appendChar(Char(c))
+        } else if c > 0x20 and c < 0x7F {
+            out.appendChar(Char(c))
+        } else {
+            out.append("\\${"$c".padStart(3, '0')}")
+        }
+    }
+    return out.build()
+}
+
+internal fun characterStrings(b: Bytes): List<String> {
+    var out: List<String> = []
+    var i = 0
+    while i < b.count {
+        let n = Int(b[i])
+        let end = if i + 1 + n > b.count { b.count } else { i + 1 + n }
+        out.add(b.slice(i + 1, end).decodeUtf8() ?? b.slice(i + 1, end).hex())
+        i = end
+    }
+    return out
+}
+
+internal fun ipv4(b: Bytes, at: Int): String = "${Int(b[at])}.${Int(b[at + 1])}.${Int(b[at + 2])}.${Int(b[at + 3])}"
+
+// An IPv6 address with the longest run of zero groups written `::`.
+internal fun ipv6(b: Bytes, at: Int): String {
+    var groups: List<Int> = []
+    for i in 0..<8 {
+        groups.add(b.readU16(at + i * 2, true))
+    }
+    var bestStart = -1
+    var bestLen = 0
+    var i = 0
+    while i < 8 {
+        if groups[i] == 0 {
+            var j = i
+            while j < 8 and groups[j] == 0 {
+                j += 1
+            }
+            if j - i > bestLen and j - i > 1 {
+                bestStart = i
+                bestLen = j - i
+            }
+            i = j
+        } else {
+            i += 1
+        }
+    }
+    if bestStart < 0 {
+        return groups.map { hexGroup(it) }.join(":")
+    }
+    var left: List<String> = []
+    for k in 0..<bestStart {
+        left.add(hexGroup(groups[k]))
+    }
+    var right: List<String> = []
+    for k in (bestStart + bestLen)..<8 {
+        right.add(hexGroup(groups[k]))
+    }
+    return "${left.join(":")}::${right.join(":")}"
+}
+
+internal fun readData(b: Bytes, type: Int, start: Int, end: Int): Result<RecordData, DnsError> {
+    let n = end - start
+    let raw = b.slice(start, end)
+    if type == 1 and n == 4 {
+        return Ok(RecordData.A(ipv4(b, start)))
+    }
+    if type == 28 and n == 16 {
+        return Ok(RecordData.Aaaa(ipv6(b, start)))
+    }
+    if type == 5 or type == 2 or type == 12 {
+        let (name, _) = readName(b, start)?
+        return Ok(if type == 5 { RecordData.Cname(name) } else if type == 2 { RecordData.Ns(name) } else { RecordData.Ptr(name) })
+    }
+    if type == 15 and n >= 3 {
+        let (name, _) = readName(b, start + 2)?
+        return Ok(RecordData.Mx(b.readU16(start, true), name))
+    }
+    if type == 16 {
+        return Ok(RecordData.Txt(characterStrings(raw)))
+    }
+    if type == 33 and n >= 7 {
+        let (name, _) = readName(b, start + 6)?
+        return Ok(RecordData.Srv(b.readU16(start, true), b.readU16(start + 2, true), b.readU16(start + 4, true), name))
+    }
+    if type == 6 {
+        let (m, p1) = readName(b, start)?
+        let (r, p2) = readName(b, p1)?
+        if p2 + 20 > end {
+            return Err(malformed("an SOA record cut short"))
+        }
+        return Ok(RecordData.Soa(m, r, b.readU32(p2, true), b.readU32(p2 + 4, true), b.readU32(p2 + 8, true), b.readU32(p2 + 12, true), b.readU32(p2 + 16, true)))
+    }
+    if type == 257 and n >= 2 {
+        let tagLen = Int(b[start + 1])
+        if start + 2 + tagLen > end {
+            return Err(malformed("a CAA record cut short"))
+        }
+        let tag = raw.slice(2, 2 + tagLen).decodeUtf8() ?? ""
+        let value = raw.slice(2 + tagLen, n).decodeUtf8() ?? raw.slice(2 + tagLen, n).hex()
+        return Ok(RecordData.Caa(Int(b[start]), tag, value))
+    }
+    if type == 52 and n >= 3 {
+        return Ok(RecordData.Tlsa(Int(b[start]), Int(b[start + 1]), Int(b[start + 2]), raw.drop(3)))
+    }
+    if (type == 64 or type == 65) and n >= 3 {
+        let (target, p) = readName(b, start + 2)?
+        var params: List<SvcParam> = []
+        var q = p
+        while q + 4 <= end {
+            let key = b.readU16(q, true)
+            let len = b.readU16(q + 2, true)
+            if q + 4 + len > end {
+                return Err(malformed("an SVCB parameter cut short"))
+            }
+            params.add(SvcParam(key, b.slice(q + 4, q + 4 + len)))
+            q += 4 + len
+        }
+        return Ok(RecordData.Svcb(b.readU16(start, true), target, params))
+    }
+    if type == 43 and n >= 4 {
+        return Ok(RecordData.Ds(b.readU16(start, true), Int(b[start + 2]), Int(b[start + 3]), raw.drop(4)))
+    }
+    if type == 48 and n >= 4 {
+        return Ok(RecordData.Dnskey(b.readU16(start, true), Int(b[start + 2]), Int(b[start + 3]), raw.drop(4)))
+    }
+    if type == 46 and n >= 18 {
+        let (signer, p) = readName(b, start + 18)?
+        return Ok(RecordData.Rrsig(
+            b.readU16(start, true), Int(b[start + 2]), Int(b[start + 3]), b.readU32(start + 4, true),
+            b.readU32(start + 8, true), b.readU32(start + 12, true), b.readU16(start + 16, true), signer,
+            b.slice(p, end)
+        ))
+    }
+    return Ok(RecordData.Raw(type, raw))
+}
+
+internal fun hexGroup(v: Int): String {
+    let digits = "0123456789abcdef"
+    if v == 0 {
+        return "0"
+    }
+    var s = ""
+    var n = v
+    while n > 0 {
+        s = digits.__slice(n % 16, n % 16 + 1) + s
+        n = n / 16
+    }
+    return s
+}
