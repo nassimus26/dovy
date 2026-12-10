@@ -13,6 +13,21 @@ import collections.{SmallList, smallListOf}
 
 value Header(pub version: Int, pub pages: Int)
 
+// Inline up to its capacity, on the heap past it, and back inside when
+// removals bring it down again; copies are independent either way.
+fun smallLists() {
+    var small: SmallList<Int, 2> = [1, 2]
+    let inlineCopy = small
+    small.insert(0, 0)
+    print("$small ${small.fitsInline} $inlineCopy ${inlineCopy.fitsInline}")
+    let spilled = small
+    small[2] = 20
+    print("${small.removeLast()} $small ${small.fitsInline} $spilled ${small == inlineCopy}")
+    small.insert(1, 5)
+    _ = small.removeAt(0)
+    print("$small ${small.first()} ${small.indexOfFirst { it > 1 }}")
+}
+
 fun main() {
     // A reader always sees both fields from the same write.
     let header = SeqLock(Header(0, 0))
@@ -64,6 +79,7 @@ fun main() {
     print("${tags.count} ${copy.count} ${copy.last()}")
     let numbers: SmallList<Int, 8> = smallListOf([3, 1, 2])
     print(numbers.toList().sorted())
+    smallLists()
 
     // Reading into one buffer.
     let path = fs.join("/tmp", "dovy-into-${__wallNanos()}")
