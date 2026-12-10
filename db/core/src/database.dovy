@@ -54,7 +54,7 @@ shared class Counter() {
     internal get isClosed: Bool = closed
 }
 
-pub shared class Database(internal calls: Channel<Call>, pub locks: Locks) : Closeable {
+pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, internal encryption: Encryption? = null) : Closeable {
     let ids = Counter()
     let scope = TaskScope()
 
@@ -62,7 +62,7 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks) : Clo
     pub static fun open(dir: String, options: Options = Options()): Result<Database, DbError> {
         let calls = Channel<Call>(capacity = 64)
         let ready = Channel<Answer>(capacity = 1)
-        let db = Database(calls, Locks())
+        let db = Database(calls, Locks(), options.encryption)
         db.scope.spawn {
             match Db.open(dir, options) {
                 Ok(engine) -> {
@@ -459,6 +459,8 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
     }
 
     pub fun kvGet(key: Bytes): Result<Bytes?, DbError> = get(key)
+
+    pub override fun kvEncryption(): Encryption? = db.encryption
 
     pub fun kvPut(key: Bytes, value: Bytes): Result<Unit, DbError> = put(key, value)
 

@@ -269,6 +269,9 @@ pub fun insidePolygon(p: GeoPoint, ring: List<GeoPoint>): Bool {
 pub shared class Places() : DataModel {
     pub get model: String = "geo index"
 
+    // Not encryptable: a place's cell id is part of its key, so sealing
+    // the values would still leave each place's area readable.
+
     pub fun dropData(kv: any Kv, physical: String): Result<Unit, DbError> {
         let low = "G/$physical/".bytes()
         for (k, _) in kv.kvScan(low, after(low))? {
