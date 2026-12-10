@@ -54,6 +54,8 @@ pub struct Unit {
     /// The files of `migrations/`, in the order they apply: the schema
     /// repositories are checked against (chapter 24.6).
     pub migrations: Vec<(String, String)>,
+    /// The `site-packages` of `[python-dependencies]` (chapter 12.11).
+    pub python_env: Option<PathBuf>,
 }
 
 impl File {
@@ -213,9 +215,11 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             release_deps: false,
             size_budget: None,
             migrations: Vec::new(),
+            python_env: None,
         };
         crate::cimport::add_bindings(&mut unit)?;
         crate::stdlib::add(&mut unit);
+        crate::python::add_environment(&mut unit, None);
         return Ok(unit);
     }
     let root = find_root(&path)?;
@@ -266,6 +270,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
     };
     let c_libs = c_libraries(&root, &graph, triple, deps)?;
     let migrations = migrations(&root)?;
+    let python = crate::python::environment(&root, &graph, deps)?;
     let mut unit = Unit {
         executable: out_dir.join(exe_name(&name, triple)),
         name,
@@ -279,9 +284,12 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         release_deps: graph.packages[0].manifest.release_deps,
         size_budget: graph.packages[0].manifest.size_budget,
         migrations,
+        python_env: None,
     };
     crate::cimport::add_bindings(&mut unit)?;
     crate::stdlib::add(&mut unit);
+    crate::python::add_environment(&mut unit, python.as_deref());
+    unit.python_env = python;
     Ok(unit)
 }
 
@@ -332,7 +340,10 @@ pub fn c_libraries(
     )?;
     c_libs.cflags.splice(0..0, built.libs.cflags);
     c_libs.link.splice(0..0, built.libs.link);
-    let new = dovy_pkg::lock::write_all(&dovy_pkg::lock::parse(&old)?, &built.lock);
+    // Entries of other kinds (Python packages) stay as they are.
+    let mut foreign = built.lock;
+    foreign.extend(dovy_pkg::lock::parse_foreign(&old)?.into_iter().filter(|f| f.kind != "c"));
+    let new = dovy_pkg::lock::write_all(&dovy_pkg::lock::parse(&old)?, &foreign);
     if new != old {
         std::fs::write(&lock_path, new).map_err(|e| format!("cannot write dovy.lock: {e}"))?;
     }

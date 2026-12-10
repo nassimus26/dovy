@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // `dyn` where it is refused (chapter 2.15): going back to a static type
-// needs `as` or `is`, and a method takes its arguments by position.
+// needs `as` or `is`, and named arguments come after the others.
 
 fun main() {
     let x: dyn = 3
     let y: Int = x
-    print(x.pad(width = 4))
+    print(x.pad(width = 4, 2))
 }

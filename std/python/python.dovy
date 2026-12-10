@@ -17,6 +17,10 @@
 
 // --- The C API (the stable ABI, functions only: no macros) ---
 
+import math.{BigInt}
+
+@Foreign
+unsafe fun PyRun_SimpleString(code: c.Str): c.Int
 @Foreign
 unsafe fun Py_IsInitialized(): c.Int
 @Foreign
@@ -176,8 +180,50 @@ shared class Interpreter() {
 
 lazy let interpreter: Interpreter = Interpreter()
 
-// Run `work` holding the interpreter.
+// Python code that puts the program's packages first on `sys.path`:
+// `lib/python` next to the executable, where a release build ships them,
+// then the environment of `[python-dependencies]` the build made
+// (chapter 12.11).
+fun packages(): String {
+    var found = ""
+    for p in environment() {
+        found += "${quoted(p)}, "
+    }
+    let program = quoted(__programName())
+    return "def __dovy_paths():\n" +
+        "    import os, shutil, sys\n" +
+        "    exe = $program\n" +
+        "    if os.sep not in exe:\n" +
+        "        exe = shutil.which(exe) or exe\n" +
+        "    shipped = os.path.join(os.path.dirname(os.path.realpath(exe)), 'lib', 'python')\n" +
+        "    found = [p for p in [shipped, $found] if os.path.isdir(p)]\n" +
+        "    sys.path[0:0] = [p for p in found if p not in sys.path]\n" +
+        "__dovy_paths()\n" +
+        "del __dovy_paths\n"
+}
+
+// `text` as a Python string literal.
+fun quoted(text: String): String = "'" + text.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n") + "'"
+
+// Run `work` holding the interpreter, which finds the program's packages
+// the first time.
 fun locked(work: () -> Unit) {
+    if not prepared {
+        fail("Python's packages could not be added to its path")
+    }
+    interpreter.run(work)
+}
+
+lazy let prepared: Bool = prepare()
+
+fun prepare(): Bool {
+    var ok = false
+    let code = packages()
+    holding({ ok = unsafe { PyRun_SimpleString(code.toC()) } == 0 })
+    return ok
+}
+
+fun holding(work: () -> Unit) {
     interpreter.run(work)
 }
 
@@ -357,6 +403,37 @@ pub class PyObject(internal ptr: Ptr<Unit>) : Closeable {
                 if k == null { PyObject_Call(p, tuple.ptr, null) } else { PyObject_Call(p, tuple.ptr, k.ptr) }
             }
         })
+    }
+
+    // `self op other` for Dovy's operators `+ - * / %` and comparisons,
+    // as Python applies them; `swapped` puts `other` on the left. Null
+    // for an operator Python's has no counterpart of.
+    pub fun op(op: String, other: dyn, swapped: Bool = false): Result<PyObject, PyError>? {
+        let o = match toPython(other) {
+            Ok(x) -> x
+            Err(e) -> return Err(e)
+        }
+        let (a, b) = if swapped { (o.ptr, ptr) } else { (ptr, o.ptr) }
+        let compare = match op {
+            "<" -> 0
+            "<=" -> 1
+            "==" -> 2
+            "!=" -> 3
+            ">" -> 4
+            ">=" -> 5
+            else -> -1
+        }
+        if compare >= 0 {
+            return wrap({ unsafe { PyObject_RichCompare(a, b, i32(compare)) } })
+        }
+        return match op {
+            "+" -> wrap({ unsafe { PyNumber_Add(a, b) } })
+            "-" -> wrap({ unsafe { PyNumber_Subtract(a, b) } })
+            "*" -> wrap({ unsafe { PyNumber_Multiply(a, b) } })
+            "/" -> wrap({ unsafe { PyNumber_TrueDivide(a, b) } })
+            "%" -> wrap({ unsafe { PyNumber_Remainder(a, b) } })
+            else -> null
+        }
     }
 
     // `self.name(args...)`.
@@ -577,7 +654,7 @@ pub fun none(): PyObject {
 // A Dovy value as a new Python object: `Int`, `f64`, `Bool`, `String`,
 // `null`, lists and maps of them, and `PyObject`s.
 pub fun toPython(value: dyn): Result<PyObject, PyError> {
-    let v = value
+    let v = __dynCheck(value)
     if __dynIsNull(v) {
         return Ok(none())
     }
@@ -612,6 +689,12 @@ pub fun toPython(value: dyn): Result<PyObject, PyError> {
     let raw = v as? List<u8>
     if raw != null {
         return bytesOf(raw)
+    }
+    let big = v as? BigInt
+    if big != null {
+        let builtins = module("builtins")?
+        let make = builtins.attr("int")?
+        return make.call(big.show())
     }
     let strings = v as? List<String>
     if strings != null {
@@ -763,8 +846,11 @@ pub fun fromPython(o: PyObject): dyn {
             Ok(n) -> return n
             Err(e) -> {}
         }
-        // Too large for `Int`: a `BigInt` is the next step (15.3); until
-        // then the object stays Python's.
+        // Too large for `Int`: a `BigInt`.
+        let big = BigInt.parse(o.show())
+        if big != null {
+            return big
+        }
     }
     if type == "float" {
         match o.toFloat() {
@@ -796,23 +882,147 @@ pub fun fromPython(o: PyObject): dyn {
     )
 }
 
+// A Python exception as a failed `dyn`: `?` returns it as an error, and
+// any other use fails with its message and Python's stack.
+fun failed(e: PyError): dyn = __dynFailed(e, e.report())
+
 fun member(o: PyObject, name: String): dyn? = match o.attr(name) {
     Ok(a) -> fromPython(a)
-    Err(e) -> if e.type == "AttributeError" { null } else { fail(e.message) }
+    Err(e) -> if e.type == "AttributeError" { null } else { failed(e) }
 }
 
 fun item(o: PyObject, key: dyn): dyn? = match o.get(key) {
     Ok(a) -> fromPython(a)
-    Err(e) -> if e.type == "KeyError" or e.type == "IndexError" { null } else { fail(e.message) }
+    Err(e) -> if e.type == "KeyError" or e.type == "IndexError" { null } else { failed(e) }
 }
 
 fun method(o: PyObject, name: String, args: List<dyn>): dyn? {
+    // What the prelude asks of a value of another language.
+    if name == "__op__" or name == "__rop__" {
+        let r = o.op(args[0] as String, args[1], name == "__rop__") ?? return null
+        return match r {
+            Ok(x) -> fromPython(x)
+            Err(e) -> failed(e)
+        }
+    }
+    if name == "__dynItems__" {
+        return match o.toList() {
+            Ok(items) -> {
+                var out: List<dyn> = []
+                for x in items {
+                    out.add(fromPython(x))
+                }
+                let d: dyn = out
+                d
+            }
+            Err(e) -> null
+        }
+    }
+    if name == "__dynEntries__" {
+        return entries(o)
+    }
+    if name == "__dynIter__" {
+        return iterate(o)
+    }
+    if name == "__dynUse__" {
+        return enter(o)
+    }
     let f = match o.attr(name) {
         Ok(a) -> a
-        Err(e) -> return if e.type == "AttributeError" { null } else { fail(e.message) }
+        Err(e) -> return if e.type == "AttributeError" { null } else { failed(e) }
     }
-    return match f.callWith(args, [:]) {
+    // Named arguments come last, as keyword arguments.
+    var positional = args
+    var named: Map<String, dyn> = [:]
+    if not args.isEmpty {
+        let kw = __dynHeld(args[args.count - 1]) as? DynKeywords
+        if kw != null {
+            positional = args.take(args.count - 1)
+            var i = 0
+            for n in kw.names {
+                named[n] = kw.values[i]
+                i += 1
+            }
+        }
+    }
+    return match f.callWith(positional, named) {
         Ok(r) -> fromPython(r)
-        Err(e) -> fail(e.report())
+        Err(e) -> failed(e)
     }
+}
+
+// The pairs of a mapping, `[key, value]`, for `as Map<K, V>`.
+fun entries(o: PyObject): dyn? {
+    if not o.has("items") {
+        return null
+    }
+    let items = match o.invoke("items") {
+        Ok(x) -> x
+        Err(e) -> return failed(e)
+    }
+    let list = match items.toList() {
+        Ok(x) -> x
+        Err(e) -> return failed(e)
+    }
+    var out: List<dyn> = []
+    for pair in list {
+        let kv = match pair.toList() {
+            Ok(x) -> x
+            Err(e) -> return failed(e)
+        }
+        let two: List<dyn> = [fromPython(kv[0]), fromPython(kv[1])]
+        out.add(two)
+    }
+    let d: dyn = out
+    return d
+}
+
+// `for x in o`: Python's iterator over it, one element at a time.
+fun iterate(o: PyObject): dyn? {
+    let p = o.ptr
+    let it = wrap({ unsafe { PyObject_GetIter(p) } })
+    let iterator = match it {
+        Ok(x) -> x
+        Err(e) -> return if e.type == "TypeError" { null } else { failed(e) }
+    }
+    let d: dyn = DynIterator({ step(iterator) })
+    return d
+}
+
+fun step(iterator: PyObject): dyn? {
+    let i = iterator.ptr
+    var next: Ptr<Unit>? = null
+    var failure: PyError? = null
+    locked {
+        unsafe {
+            next = PyIter_Next(i)
+            if next == null and PyErr_Occurred() != null {
+                failure = raised()
+            }
+        }
+    }
+    let f = failure
+    if f != null {
+        fail(f.report())
+    }
+    let n = next ?? return null
+    return fromPython(PyObject(n))
+}
+
+// `use x = o`: `with o as x`, entered now and exited when the block ends.
+fun enter(o: PyObject): dyn? {
+    if not o.has("__enter__") or not o.has("__exit__") {
+        return null
+    }
+    let entered = match o.invoke("__enter__") {
+        Ok(x) -> fromPython(x)
+        Err(e) -> return failed(e)
+    }
+    let d: dyn = DynScope(entered, {
+        match o.invoke("__exit__", null, null, null) {
+            Ok(x) -> {}
+            Err(e) -> fail(e.report())
+        }
+    })
+    return d
 }

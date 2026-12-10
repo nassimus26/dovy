@@ -17,6 +17,10 @@ pub struct Manifest {
     pub patches: Vec<(String, Source)>,
     /// `[c-dependencies]` (chapter 12.11).
     pub c_dependencies: Vec<CDep>,
+    /// `[python]` (chapter 12.11): the interpreter.
+    pub python: PythonConfig,
+    /// `[python-dependencies]` (chapter 12.11): packages from PyPI.
+    pub python_dependencies: Vec<PyDep>,
     /// `[lib] type` (chapter 12.5): `"c"` builds a C library.
     pub lib_type: Option<String>,
     /// `[package] migrated = true`: code `dovy migrate` produced, where
@@ -28,6 +32,42 @@ pub struct Manifest {
     /// `[profile.release] size-budget = "600 KB"` (chapter 23.7): a
     /// release build larger than this many bytes fails.
     pub size_budget: Option<u64>,
+}
+
+/// `[python]`: which interpreter, and whether packages may be built from
+/// source distributions.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PythonConfig {
+    /// `"3.13"`, or `None` for `"system"`, the installed one.
+    pub version: Option<String>,
+    pub allow_source: bool,
+}
+
+/// A Python package: `numpy = ">=2.0"`, or
+/// `torch = { version = ">=2.5", index = "https://..." }`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PyDep {
+    pub name: String,
+    /// The requirement as Python's packaging standards write it
+    /// (`>=2.0`, `~=1.26`); a bare version `"1.26"` is `~=1.26`, and an
+    /// empty one any version.
+    pub version: String,
+    /// An index other than PyPI.
+    pub index: Option<String>,
+}
+
+impl PyDep {
+    /// `numpy>=2.0`, as pip takes it.
+    pub fn requirement(&self) -> String {
+        let v = self.version.trim();
+        if v.is_empty() || v == "*" {
+            self.name.clone()
+        } else if v.starts_with(|c: char| c.is_ascii_digit()) {
+            format!("{}~={v}", self.name)
+        } else {
+            format!("{}{v}", self.name)
+        }
+    }
 }
 
 /// A C library: `png = { system = "libpng", header = "png.h" }`.
@@ -302,6 +342,40 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
             t.iter().map(|(k, v)| parse_c_dep(k, v)).collect::<Result<_, _>>()?
         }
     };
+    let python = match table.get("python") {
+        None => PythonConfig::default(),
+        Some(t) => {
+            let t = t.as_table().ok_or("[python] must be a table, like `[python]` then `version = \"3.13\"`")?;
+            if let Some(k) = t.keys().find(|k| *k != "version" && *k != "allow-source") {
+                return Err(format!("[python]: unknown key `{k}`; [python] takes `version` and `allow-source`"));
+            }
+            let version = match t.get("version") {
+                None => None,
+                Some(toml::Value::String(s)) if s == "system" => None,
+                Some(toml::Value::String(s))
+                    if s.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) =>
+                {
+                    Some(s.clone())
+                }
+                Some(v) => {
+                    return Err(format!("[python] version = {v}: write a version like \"3.13\", or \"system\""));
+                }
+            };
+            let allow_source = match t.get("allow-source") {
+                None => false,
+                Some(toml::Value::Boolean(b)) => *b,
+                Some(v) => return Err(format!("[python] allow-source = {v}: write true or false")),
+            };
+            PythonConfig { version, allow_source }
+        }
+    };
+    let python_dependencies = match table.get("python-dependencies") {
+        None => Vec::new(),
+        Some(t) => {
+            let t = t.as_table().ok_or("[python-dependencies] must be a table, like `numpy = \">=2.0\"`")?;
+            t.iter().map(|(k, v)| parse_py_dep(k, v)).collect::<Result<_, _>>()?
+        }
+    };
     let lib_type = match table.get("lib") {
         None => None,
         Some(t) => {
@@ -370,6 +444,8 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         dev_dependencies,
         patches,
         c_dependencies,
+        python,
+        python_dependencies,
         lib_type,
         migrated,
         release_deps,
@@ -393,6 +469,36 @@ pub fn parse_size(text: &str) -> Option<u64> {
 }
 
 /// One entry of `[c-dependencies]`.
+/// A package of `[python-dependencies]`.
+pub fn parse_py_dep(key: &str, value: &toml::Value) -> Result<PyDep, String> {
+    let ctx = format!("Python dependency `{key}`");
+    let valid = !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+    if !valid {
+        return Err(format!("{ctx}: a Python package's name has letters, digits, `-`, `_` and `.`"));
+    }
+    let checked = |v: &str| -> Result<String, String> {
+        if v.chars().any(|c| c == ';' || c == '@' || c.is_control()) {
+            return Err(format!("{ctx}: write a version requirement, like \">=2.0\" or \"1.26\""));
+        }
+        Ok(v.to_string())
+    };
+    match value {
+        toml::Value::String(v) => Ok(PyDep { name: key.to_string(), version: checked(v)?, index: None }),
+        toml::Value::Table(t) => {
+            if let Some(k) = t.keys().find(|k| *k != "version" && *k != "index") {
+                return Err(format!("{ctx}: unknown key `{k}`; a Python dependency takes `version` and `index`"));
+            }
+            let version = checked(str_field(t, "version", &ctx)?.unwrap_or(""))?;
+            let index = str_field(t, "index", &ctx)?.map(str::to_string);
+            if index.as_ref().is_some_and(|i| !i.starts_with("https://") && !i.starts_with("file://")) {
+                return Err(format!("{ctx}: an index is read over `https://`"));
+            }
+            Ok(PyDep { name: key.to_string(), version, index })
+        }
+        _ => Err(format!("{ctx}: write a version requirement, like `{key} = \">=2.0\"`")),
+    }
+}
+
 pub fn parse_c_dep(key: &str, value: &toml::Value) -> Result<CDep, String> {
     let ctx = format!("C dependency `{key}`");
     let t = value.as_table().ok_or_else(|| {
@@ -529,6 +635,26 @@ mod tests {
     fn dep(key: &str, toml_value: &str) -> Result<Dep, String> {
         let t: toml::Table = format!("x = {toml_value}").parse().unwrap();
         parse_dep(key, &t["x"], Path::new("/p"))
+    }
+
+    #[test]
+    fn python_dependencies_parse() {
+        let m = parse(
+            "[package]\nname = \"a\"\n[python]\nversion = \"3.13\"\n[python-dependencies]\nnumpy = \">=2.0\"\nrich = \"13.7\"\ntorch = { version = \">=2.5\", index = \"https://download.pytorch.org/whl/cpu\" }\n",
+            Path::new("/p"),
+        )
+        .unwrap();
+        assert_eq!(m.python.version.as_deref(), Some("3.13"));
+        let reqs: Vec<String> = m.python_dependencies.iter().map(PyDep::requirement).collect();
+        assert_eq!(reqs, ["numpy>=2.0", "rich~=13.7", "torch>=2.5"]);
+        assert_eq!(m.python_dependencies[2].index.as_deref(), Some("https://download.pytorch.org/whl/cpu"));
+        let system = parse("[package]\nname = \"a\"\n[python]\nversion = \"system\"\n", Path::new("/p")).unwrap();
+        assert_eq!(system.python.version, None);
+        assert!(
+            parse("[package]\nname = \"a\"\n[python-dependencies]\nx = \"1; os_name == 'nt'\"\n", Path::new("/p"))
+                .is_err()
+        );
+        assert!(parse("[package]\nname = \"a\"\n[python]\nversion = \"latest\"\n", Path::new("/p")).is_err());
     }
 
     #[test]

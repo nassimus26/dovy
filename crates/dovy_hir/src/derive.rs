@@ -59,7 +59,8 @@ fn add_property(cx: &mut Cx, id: AdtId, file: usize, at: TextRange, member: &str
 /// `__dynCall` for each type a program declares (chapter 2.15): its public
 /// methods, reached by name from a `dyn` with arguments converted from
 /// `dyn`. A method that takes a function, a nullable, `inout`, `lazy` or
-/// variadic parameter, is generic, or changes a value, is left out.
+/// variadic parameter, is generic, changes a value, or implements an
+/// operator for more than one right operand, is left out.
 pub(crate) fn dyn_calls(cx: &mut Cx, adts: &[(AdtId, usize, TextRange)]) {
     let Some(crate::collect::Item::Trait(tr)) = cx.prelude_item("DynCalls") else { return };
     for &(id, file, at) in adts {
@@ -78,14 +79,22 @@ pub(crate) fn dyn_calls(cx: &mut Cx, adts: &[(AdtId, usize, TextRange)]) {
         let mut arms = String::new();
         for (name, f) in methods {
             let def = &cx.hir.funcs[f.0 as usize];
+            // A method implementing a trait is reached through the trait,
+            // so through `dyn` too (`use` closes a `Closeable` held).
             let public = matches!(
                 cx.member_vis[id.0 as usize].get(&name),
                 None | Some(crate::collect::Vis::Pub) | Some(crate::collect::Vis::PubRead)
-            );
+            ) || cx.hir.adts[id.0 as usize].impls.iter().any(|i| i.funcs.contains(&f));
             let plain = |t: Ty| !matches!(t, Ty::Fn(_) | Ty::Nullable(_) | Ty::Null);
             if !public
                 || name.starts_with("__")
                 || matches!(name.as_str(), "show" | "get")
+                // An operator implemented once per right operand
+                // (`add$2`) is not picked by a name alone.
+                || (crate::check::operator_of_method(&name).is_some() && {
+                    let second = format!("{}$", def.name);
+                    cx.hir.funcs.iter().any(|g| g.name.starts_with(&second))
+                })
                 || def.generics.len() > own
                 || matches!(def.kind, FuncKind::Method { mutates: true, .. })
                 || !matches!(def.kind, FuncKind::Method { .. })

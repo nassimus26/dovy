@@ -27,7 +27,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 2.12 Type aliases | none |
 | 2.13 Generics | run/type_param_defaults.dovy |
 | 2.14 Traits | run/arrays.dovy, run/operator_traits.dovy, run/primitive_operators.dovy, run/show.dovy, run/some_types.dovy, errors/primitive_operators.dovy, errors/some_types.dovy |
-| 2.15 The `dyn` type *(Locked as a feature)* | run/dyn.dovy, run/dyn_methods.dovy, run/dyn_missing.dovy, run/dyn_operators.dovy, errors/dyn.dovy |
+| 2.15 The `dyn` type *(Locked as a feature)* | run/dyn.dovy, run/dyn_convert.dovy, run/dyn_methods.dovy, run/dyn_missing.dovy, run/dyn_operators.dovy, errors/dyn.dovy |
 | 2.16 Type tests and casts | run/cast_failure.dovy, run/type_tests.dovy, errors/type_tests.dovy |
 | 2.17 Type inference | none |
 | 3.1 Local bindings | run/lazy_let.dovy, run/tuples.dovy, errors/lazy_let.dovy, errors/tuples.dovy |

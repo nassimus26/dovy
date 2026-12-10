@@ -69,18 +69,33 @@ impl BodyCk<'_> {
         let Some(list) = self.cx.hir.list else { return self.error_expr(range) };
         let ty = Ty::Adt(adt);
         let mut ids = Vec::new();
+        // Named arguments go last, by name, for a language that takes
+        // keyword arguments (Python, chapter 15.3).
+        let (mut names, mut named) = (Vec::new(), Vec::new());
         for a in args {
-            if let Some(n) = a.name() {
-                self.error_help(
-                    n.syntax().text_range(),
-                    "a method of a `dyn` value takes its arguments by position",
-                    "the method is found when the program runs, so its parameters' names are not known here",
-                );
-            }
             let Some(e) = a.expr() else { continue };
-            ids.push(self.expr(&e, Expect::Ty(ty)));
+            let id = self.expr(&e, Expect::Ty(ty));
+            match a.name() {
+                Some(n) => {
+                    names.push(self.alloc(ExprKind::Lit(Lit::Str(n.text().to_string())), Ty::Str, range));
+                    named.push(id);
+                }
+                None if !named.is_empty() => {
+                    self.error(self.range(id), "an argument by position comes before the named ones");
+                    ids.push(id);
+                }
+                None => ids.push(id),
+            }
         }
         let list_ty = self.cx.hir.app(list, vec![ty]);
+        if !named.is_empty() {
+            let str_list = self.cx.hir.app(list, vec![Ty::Str]);
+            let names = self.alloc(ExprKind::ListLit(names), str_list, range);
+            let values = self.alloc(ExprKind::ListLit(named), list_ty, range);
+            if let Some(k) = self.prelude_call("__dynKeywords", vec![names, values], range) {
+                ids.push(k);
+            }
+        }
         let args = self.alloc(ExprKind::ListLit(ids), list_ty, range);
         let key = self.alloc(ExprKind::Lit(Lit::Str(name.to_string())), Ty::Str, range);
         self.alloc(
@@ -123,6 +138,41 @@ impl BodyCk<'_> {
                 targs: Vec::new(),
             },
             result,
+            range,
+        )
+    }
+
+    /// A call of the prelude's `name` with `args`, of its result type.
+    pub(super) fn prelude_call(&mut self, name: &str, args: Vec<ExprId>, range: TextRange) -> Option<ExprId> {
+        let Some(Item::Func(f)) = self.cx.prelude_item(name) else { return None };
+        let ty = self.ret_of(f, range);
+        let args = args.into_iter().enumerate().collect();
+        Some(self.alloc(
+            ExprKind::Call { func: f, receiver: None, args, defaults: Vec::new(), targs: Vec::new() },
+            ty,
+            range,
+        ))
+    }
+
+    /// Whether `e` is a `dyn` outside the prelude, which works on the
+    /// fields of `Dynamic` itself.
+    pub(super) fn is_dyn_value(&self, e: ExprId) -> bool {
+        self.cx.hir.is_dyn(self.ty(e)) && self.cx.pkgs.pkg_of(self.file) != self.cx.pkgs.prelude
+    }
+
+    /// `d as T` on a `dyn`: the value `__dynConvert<T>` makes of it (a
+    /// failed call fails; a foreign list becomes a `List`), which the
+    /// cast then tests.
+    pub(super) fn dyn_convert(&mut self, value: ExprId, to: Ty, range: TextRange) -> ExprId {
+        if !self.is_dyn_value(value) || self.cx.hir.has_params(to) || self.cx.hir.is_dyn(to) {
+            return value;
+        }
+        let Some(Item::Func(f)) = self.cx.prelude_item("__dynConvert") else { return value };
+        let Some(Some(x)) = self.expand(f, &[to], range) else { return value };
+        let ty = self.ty(value);
+        self.alloc(
+            ExprKind::Call { func: x, receiver: None, args: vec![(0, value)], defaults: Vec::new(), targs: Vec::new() },
+            ty,
             range,
         )
     }
