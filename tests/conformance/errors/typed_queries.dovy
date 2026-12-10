@@ -1,0 +1,28 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Typed queries (chapter 24.6): the lambda is read as SQL, so it holds
+// only what the database can run, and is checked like any lambda.
+
+import sql
+import sql.{Crud, Rel}
+
+@Table("customers")
+value Customer(@Id id: Int, name: String, credit: Int, @HasMany(by = "customerId") orders: Rel<List<Order>> = Rel())
+
+@Table("orders")
+value Order(@Id id: Int, customerId: Int)
+
+@Repository
+trait CustomerRepo : Crud<Customer, Int> {
+}
+
+fun score(c: Customer): Int = c.credit * 2
+
+fun main() {
+    let customers: any CustomerRepo = CustomerRepoImpl(sql.memory())
+    let a = customers.query().filter { score(it) > 10 }
+    let b = customers.query().filter { it.credit > "ten" }
+    let c = customers.query().filter { it.orders.isLoaded }
+    let d = customers.query().filter { it.name.trim() == "Ada" }
+}

@@ -1,0 +1,16 @@
+error: `@BelongsTo` has no parameter named `owned`
+  --> owned_relations.dovy:14:62
+   |
+14 | value Line(id: Int, orderId: Int, @BelongsTo(by = "orderId", owned = true) order: Rel<Order> = Rel())
+   |                                                              ^^^^^
+error: the repository `OrderRepo`: the relation `lines` of `Order` is `owned`, so `Line` needs a key to tell its rows apart: mark one field `@Id`
+  --> owned_relations.dovy:17:7
+   |
+17 | trait OrderRepo : Crud<Order, Int> {
+   |       ^^^^^^^^^
+error: the repository `LineRepo`: the relation `order` of `Line` is `@BelongsTo`, which cannot be `owned`: only the rows that hold this row's key (`@HasMany`, `@HasOne`) belong to its aggregate
+  --> owned_relations.dovy:21:7
+   |
+21 | trait LineRepo : sql.Repository<Line, Int> {
+   |       ^^^^^^^^
+error: could not compile `owned_relations`: 3 errors

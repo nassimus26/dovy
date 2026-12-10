@@ -2932,9 +2932,9 @@ pub annotation Id(generated: Bool = false) on Field
 
 // Relations of a row type (24.6), by the key that links the rows: on the
 // related rows for `HasMany` and `HasOne`, on this row for `BelongsTo`.
-pub annotation HasMany(by: String) on Field
+pub annotation HasMany(by: String, owned: Bool = false) on Field
 
-pub annotation HasOne(by: String) on Field
+pub annotation HasOne(by: String, owned: Bool = false) on Field
 
 pub annotation BelongsTo(by: String) on Field
 

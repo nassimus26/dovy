@@ -1,0 +1,25 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Owned relations (chapter 24.6): only the rows holding the parent's key
+// belong to its aggregate, and owned rows need a key of their own.
+
+import sql
+import sql.{Crud, Rel}
+
+@Table("orders")
+value Order(@Id id: Int, @HasMany(by = "orderId", owned = true) lines: Rel<List<Line>> = Rel())
+
+@Table("lines")
+value Line(id: Int, orderId: Int, @BelongsTo(by = "orderId", owned = true) order: Rel<Order> = Rel())
+
+@Repository
+trait OrderRepo : Crud<Order, Int> {
+}
+
+@Repository
+trait LineRepo : sql.Repository<Line, Int> {
+}
+
+fun main() {
+}

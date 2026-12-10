@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Query` on a document repository (chapter 24.6): a MongoDB filter in
+// JSON, `:name` standing for a parameter, checked at compile time against
+// the document's fields, MongoDB's operators and the parameters' types.
+// The first two methods are right; each of the others has one mistake.
+
+import docs
+import docs.{DocumentRepository}
+import mongo
+
+value Author(name: String, country: String)
+
+@Collection("articles")
+value Article(@Id id: String = "", title: String, tags: List<String>, author: Author, views: Int)
+
+@Repository
+trait ArticleRepo : DocumentRepository<Article, String> {
+    @Query("{ \"author.country\": :country, \"views\": { \"\$gte\": :min }, \"\$or\": [{ \"tags\": { \"\$in\": :tags } }, { \"title\": \"Dovy\" }] }")
+    fun popular(country: String, min: Int, tags: List<String>): Result<List<Article>>
+
+    @Query("{ \"tags\": :tag }")
+    fun countTagged(tag: String): Result<Int>
+
+    @Query("{ \"author.nmae\": :name }")
+    fun byAuthor(name: String): Result<List<Article>>
+
+    @Query("{ \"views\": { \"\$greater\": :views } }")
+    fun greater(views: Int): Result<List<Article>>
+
+    @Query("{ \"views\": { \"\$gt\": :views } }")
+    fun wrongType(views: String): Result<List<Article>>
+
+    @Query("{ \"title\": :title }")
+    fun unknownParameter(name: String): Result<List<Article>>
+
+    @Query("{ \"title\": :title, }")
+    fun notJson(title: String): Result<List<Article>>
+
+    @Query("{ \"title\": :title }")
+    fun wrongResult(title: String): Result<String>
+}
+
+fun main() {
+}

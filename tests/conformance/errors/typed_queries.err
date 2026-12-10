@@ -1,0 +1,29 @@
+error: `score` cannot be called inside a typed query: the database runs the query, and has no `score`
+  --> typed_queries.dovy:24:40
+   |
+24 |     let a = customers.query().filter { score(it) > 10 }
+   |                                        ^^^^^^^^^
+   |
+help: a typed query's lambda holds fields, comparisons, `and`, `or`, `not`, arithmetic, `contains`, `startsWith`, `endsWith`, `lower`, `upper`, `in` and values from outside it
+error: `>` cannot combine `Int` and `String`
+  --> typed_queries.dovy:25:40
+   |
+25 |     let b = customers.query().filter { it.credit > "ten" }
+   |                                        ^^^^^^^^^^^^^^^^^
+   |
+help: `>` needs two operands of the same type
+error: `Rel.isLoaded` cannot be called inside a typed query: the database runs the query, and has no `isLoaded`
+  --> typed_queries.dovy:26:40
+   |
+26 |     let c = customers.query().filter { it.orders.isLoaded }
+   |                                        ^^^^^^^^^^^^^^^^^^
+   |
+help: a typed query's lambda holds fields, comparisons, `and`, `or`, `not`, arithmetic, `contains`, `startsWith`, `endsWith`, `lower`, `upper`, `in` and values from outside it
+error: `String.trim` cannot be called inside a typed query: the database runs the query, and has no `trim`
+  --> typed_queries.dovy:27:40
+   |
+27 |     let d = customers.query().filter { it.name.trim() == "Ada" }
+   |                                        ^^^^^^^^^^^^^^
+   |
+help: a typed query's lambda holds fields, comparisons, `and`, `or`, `not`, arithmetic, `contains`, `startsWith`, `endsWith`, `lower`, `upper`, `in` and values from outside it
+error: could not compile `typed_queries`: 4 errors

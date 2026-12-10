@@ -1,0 +1,8 @@
+order 1 for Ada: [tea x2 [green, loose], cups x4 []], fragile
+order 1 for Ada: [tea x2 [green, loose], cups x4 []], fragile
+order 1 for Ada: [tea x3 [green], honey x1 [raw]], no note
+lines 2, options 2, notes 0
+order 1 for Ada L.: [tea x3 [green], honey x1 [raw]], no note
+lines 3, options 3
+after delete: lines 1, options 1, orders 1
+after deleteAll: lines 0, options 0, orders 0

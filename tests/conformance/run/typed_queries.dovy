@@ -1,0 +1,79 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Typed queries (chapter 24.6): `query()` builds a query from lambdas
+// that are never run. The compiler reads each one and writes its SQL,
+// fields becoming columns and the values taken from outside parameters.
+
+import sql
+import sql.{Crud, Migration, Rel}
+
+value Address(street: String, city: String)
+
+@Table("customers")
+value Customer(
+    @Id id: Int,
+    name: String,
+    @Embedded address: Address,
+    vip: Bool,
+    credit: Int,
+    nickname: String? = null,
+    @HasMany(by = "customerId") orders: Rel<List<Order>> = Rel(),
+)
+
+@Table("orders")
+value Order(@Id id: Int, customerId: Int, total: Int)
+
+@Repository
+trait CustomerRepo : Crud<Customer, Int> {
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table customers (id integer primary key, name text, addressStreet text, addressCity text, vip boolean, credit integer, nickname text); create table orders (id integer primary key, customerId integer, total integer)")])?
+    let customers: any CustomerRepo = CustomerRepoImpl(db)
+    customers.insertAll([
+        Customer(1, "Ada", Address("1 Lovelace Way", "London"), true, 300, "countess"),
+        Customer(2, "Grace", Address("2 Hopper St", "Arlington"), false, 120),
+        Customer(3, "Alan", Address("3 Turing Rd", "London"), false, 80),
+        Customer(4, "Edsger", Address("4 Dijkstra Ln", "Austin"), true, 50, "50%_off"),
+    ])?
+    db.execute("insert into orders (id, customerId, total) values (1, 1, 10), (2, 1, 20), (3, 3, 5)")?
+
+    let city = "London"
+    let limit = 100
+    let q = customers.query()
+        .filter { it.address.city == city and it.credit > limit - 10 * 2 }
+        .orderBy { it.name }
+    print(q.text())
+    print((q.list()?).map { it.name })
+
+    // Several filters all hold; `or`, `not`, null checks and arithmetic.
+    let some = customers.query()
+        .filter { it.vip or it.credit * 2 >= 240 }
+        .filter { not (it.nickname == null) }
+        .orderByDescending { it.credit }
+    print(some.text())
+    print((some.list()?).map { it.name })
+
+    // String matching: the word is a pattern parameter, its `%` and `_`
+    // matched as themselves.
+    let word = "Hopper"
+    print((customers.query().filter { it.address.street.contains(word) }.list()?).map { it.name })
+    print((customers.query().filter { it.name.startsWith("A") }.orderBy { it.id }.list()?).map { it.name })
+    print((customers.query().filter { it.name.lower().endsWith("ce") }.list()?).map { it.name })
+
+    // `in` a list from outside, limits, the first row, counts.
+    let ids = [2, 3, 4]
+    let picked = customers.query().filter { ids.contains(it.id) }.orderBy { it.credit }
+    print((picked.limit(2).list()?).map { it.name })
+    print((picked.offset(1).limit(1).first()?)?.name ?? "none")
+    print("${picked.count()?} picked, any in Paris: ${customers.query().filter { it.address.city == "Paris" }.exists()?}")
+
+    // Relations named by `load` are read for every row at once.
+    let withOrders = customers.query().filter { it.address.city == city }.orderBy { it.id }.load("orders").list()?
+    for c in withOrders {
+        print("${c.name}: ${c.orders.value.map { it.total }}")
+    }
+    return Ok(())
+}
