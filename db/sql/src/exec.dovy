@@ -48,7 +48,10 @@ pub shared class Schema() {
     }
 }
 
-internal value IndexDef(name: String, table: String, column: Int)
+// An index; `blind` holds the key of a blind index, which an encrypted
+// table or column gets: its keys hold tokens of the values (`FieldKey.token`),
+// so it finds rows by equality without holding the values in plain.
+internal value IndexDef(name: String, table: String, column: Int, blind: FieldKey? = null)
 
 internal fun sqlErr(e: DbError): SqlError = SqlError(e.message, e.sqlState)
 
@@ -870,7 +873,12 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
                 if parts.count == 2 and parts[0] == table {
                     for i in 0..<tbl.columns.count {
                         if tbl.columns[i].name == parts[1] {
-                            out.add(IndexDef(e.physical, table, i))
+                            if blindFor(t, table, tbl.columns[i])? {
+                                let key = lift(fieldKey(t, e.physical, "token"))?
+                                out.add(IndexDef(e.physical, table, i, key))
+                            } else {
+                                out.add(IndexDef(e.physical, table, i))
+                            }
                         }
                     }
                 }
@@ -879,8 +887,21 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
         return Ok(out)
     }
 
-    internal fun indexKey(index: String, value: Datum, id: Int): Bytes =
-        "I/$index/".bytes().add(indexBytes(value)).add(beKey(id))
+    // Whether an index on `column` of `table` must be blind.
+    internal fun blindFor(t: Transaction, table: String, column: Column): Result<Bool, SqlError> {
+        let entry = lift(catalog.find(t, table))?
+        return Ok((entry?.encrypted ?? false) or column.sealing != Sealing.Plain)
+    }
+
+    internal fun indexKey(ix: IndexDef, value: Datum, id: Int): Bytes = indexPrefix(ix, value).add(beKey(id))
+
+    // The keys of the rows of `ix` whose value is `value`.
+    internal fun indexPrefix(ix: IndexDef, value: Datum): Bytes {
+        let plain = indexBytes(value)
+        let blind = ix.blind
+        let part = if blind == null { plain } else { blind.token(plain, "index ${ix.name}".bytes()) }
+        return "I/${ix.name}/".bytes().add(part)
+    }
 
     internal fun inTxn(t: Transaction, statement: Statement, params: List<Datum>): Result<ResultSet, SqlError> {
         match statement {
@@ -917,15 +938,24 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
                 if col < 0 {
                     return Err(SqlError("column \"$column\" does not exist", "42703"))
                 }
-                // Index keys hold the values they index, in plain.
-                let entry = lift(catalog.find(t, table))?
-                if (entry?.encrypted ?? false) or tbl.columns[col].sealing != Sealing.Plain {
-                    return Err(SqlError("indexes on encrypted tables and columns are not supported yet: their keys would hold the values in plain", "0A000"))
+                // An index on encrypted data is blind: its keys hold tokens
+                // that find rows by equality. A column sealed with random
+                // nonces promises that equal values look different, which
+                // an index would break.
+                if tbl.columns[col].sealing == Sealing.Randomized {
+                    return Err(SqlError("column \"$column\" is encrypted randomized, so equal values must not be findable: declare it `encrypted deterministic` to index it", "0A000"))
                 }
+                let blind = blindFor(t, table, tbl.columns[col])?
                 _ = lift(catalog.create(t, name, "index", "$table\n$column".bytes()))?
+                var ix = IndexDef(name, table, col)
+                if blind {
+                    lift(createFieldKey(t, name, "token"))?
+                    let key = lift(fieldKey(t, name, "token"))?
+                    ix = IndexDef(name, table, col, key)
+                }
                 let (rows, _) = lift(tbl.scan(t))?
                 for r in rows {
-                    lift(t.kvPut(indexKey(name, r.values[col], r.id), Bytes.empty()))?
+                    lift(t.kvPut(indexKey(ix, r.values[col], r.id), Bytes.empty()))?
                 }
                 return Ok(ResultSet([], [], [], "CREATE INDEX"))
             }
@@ -1018,7 +1048,7 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
             }
             let id = lift(tbl.insert(t, values))?
             for ix in indexes {
-                lift(t.kvPut(indexKey(ix.name, values[ix.column], id), Bytes.empty()))?
+                lift(t.kvPut(indexKey(ix, values[ix.column], id), Bytes.empty()))?
             }
         }
         return Ok(ResultSet([], [], [], "INSERT 0 ${rows.count}"))
@@ -1038,7 +1068,7 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
                 let (col, value) = equality(c, tbl, alias, params) ?? continue
                 for ix in indexes {
                     if ix.column == col {
-                        let low = "I/${ix.name}/".bytes().add(indexBytes(value))
+                        let low = indexPrefix(ix, value)
                         var out = List<Row>()
                         for (k, _) in lift(t.scan(low, after(low)))? {
                             let id = k.slice(k.count - 8, k.count).readI64(0, bigEndian = true)
@@ -1085,8 +1115,8 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
             }
             let id = lift(tbl.update(t, r.id, values))? ?? continue
             for ix in indexes {
-                lift(t.kvDelete(indexKey(ix.name, current[ix.column], r.id)))?
-                lift(t.kvPut(indexKey(ix.name, values[ix.column], id), Bytes.empty()))?
+                lift(t.kvDelete(indexKey(ix, current[ix.column], r.id)))?
+                lift(t.kvPut(indexKey(ix, values[ix.column], id), Bytes.empty()))?
             }
             count += 1
         }
@@ -1111,7 +1141,7 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
             }
             if lift(tbl.delete(t, r.id))? {
                 for ix in indexes {
-                    lift(t.kvDelete(indexKey(ix.name, r.values[ix.column], r.id)))?
+                    lift(t.kvDelete(indexKey(ix, r.values[ix.column], r.id)))?
                 }
                 count += 1
             }
