@@ -17,6 +17,15 @@ import collections.{Deque, ListCursor, SortedTree, SortedMap}
 // A hash map for many fibers: `get`, `put`, `remove` and the compound
 // operations on one key are atomic.
 pub shared class ConcurrentMap<K: Hash, V>() {
+    // Built from a literal too (chapter 28.3): `let x: ConcurrentMap<String, Int> = ["a": 1]`.
+    pub static fun of(entries: List<(K, V)>): ConcurrentMap<K, V> {
+        let out = ConcurrentMap<K, V>()
+        for (k, v) in entries {
+            _ = out.put(k, v)
+        }
+        return out
+    }
+
     var map: Map<K, V> = Map()
 
     pub get count: Int = map.count
@@ -141,6 +150,15 @@ pub shared class ConcurrentMap<K: Hash, V>() {
 
 // A hash set for many fibers.
 pub shared class ConcurrentSet<T: Hash>() {
+    // Built from a literal too (chapter 28.3): `let x: ConcurrentSet<Int> = [1, 2]`.
+    pub static fun of(elements: List<T>): ConcurrentSet<T> {
+        let out = ConcurrentSet<T>()
+        for e in elements {
+            _ = out.add(e)
+        }
+        return out
+    }
+
     var set: Set<T> = Set()
 
     pub get count: Int = set.count
@@ -170,6 +188,13 @@ pub shared class ConcurrentSet<T: Hash>() {
 // and that writers replace whole. For lists read far more often than
 // changed, such as listeners.
 pub shared class CopyOnWriteList<T>() {
+    // Built from a literal too (chapter 28.3): `let x: CopyOnWriteList<Int> = [1, 2]`.
+    pub static fun of(elements: List<T>): CopyOnWriteList<T> {
+        let out = CopyOnWriteList<T>()
+        out.addAll(elements)
+        return out
+    }
+
     var list: List<T> = []
 
     pub get count: Int = list.count
@@ -229,6 +254,15 @@ pub shared class CopyOnWriteList<T>() {
 
 // A set that many fibers read without waiting; writers replace it whole.
 pub shared class CopyOnWriteSet<T: Hash>() {
+    // Built from a literal too (chapter 28.3): `let x: CopyOnWriteSet<Int> = [1, 2]`.
+    pub static fun of(elements: List<T>): CopyOnWriteSet<T> {
+        let out = CopyOnWriteSet<T>()
+        for e in elements {
+            _ = out.add(e)
+        }
+        return out
+    }
+
     var set: Set<T> = Set()
 
     pub get count: Int = set.count
@@ -271,6 +305,15 @@ pub shared class CopyOnWriteSet<T: Hash>() {
 // A sorted map for many fibers, ordered by the key type's `Ord`, with
 // the navigation of `SortedMap`.
 pub shared class ConcurrentSortedMap<K, V>() {
+    // Built from a literal too (chapter 28.3): `let x: ConcurrentSortedMap<String, Int> = ["a": 1]`.
+    pub static fun of(entries: List<(K, V)>): ConcurrentSortedMap<K, V> {
+        let out = ConcurrentSortedMap<K, V>()
+        for (k, v) in entries {
+            _ = out.put(k, v)
+        }
+        return out
+    }
+
     var tree: SortedTree<K, V> = SortedTree()
 
     pub get count: Int = tree.count
@@ -351,6 +394,15 @@ pub shared class ConcurrentSortedMap<K, V>() {
 
 // A sorted set for many fibers, ordered by the element type's `Ord`.
 pub shared class ConcurrentSortedSet<T>() {
+    // Built from a literal too (chapter 28.3): `let x: ConcurrentSortedSet<Int> = [1, 2]`.
+    pub static fun of(elements: List<T>): ConcurrentSortedSet<T> {
+        let out = ConcurrentSortedSet<T>()
+        for e in elements {
+            _ = out.add(e)
+        }
+        return out
+    }
+
     var tree: SortedTree<T, Bool> = SortedTree()
 
     pub get count: Int = tree.count
@@ -394,6 +446,16 @@ pub shared class ConcurrentSortedSet<T>() {
 // `capacity`, `push` returns false when full. It never parks: `pop`
 // returns null when empty (`Channel` is the queue that waits).
 pub shared class ConcurrentQueue<T>(capacity: Int = 0) {
+    // Built from a literal too (chapter 28.3): `let x: ConcurrentQueue<Int> = [1, 2]`.
+    // Unbounded, holding `elements` first to last.
+    pub static fun of(elements: List<T>): ConcurrentQueue<T> {
+        let out = ConcurrentQueue<T>()
+        for e in elements {
+            _ = out.push(e)
+        }
+        return out
+    }
+
     var items: Deque<T> = Deque()
 
     pub get count: Int = items.count
@@ -451,6 +513,15 @@ pub shared class SpscQueue<T>(capacity: Int) {
 
 // A double-ended queue for many fibers.
 pub shared class ConcurrentDeque<T>() {
+    // Built from a literal too (chapter 28.3): `let x: ConcurrentDeque<Int> = [1, 2]`.
+    pub static fun of(elements: List<T>): ConcurrentDeque<T> {
+        let out = ConcurrentDeque<T>()
+        for e in elements {
+            out.addLast(e)
+        }
+        return out
+    }
+
     var items: Deque<T> = Deque()
 
     pub get count: Int = items.count
@@ -511,6 +582,15 @@ pub shared class WorkStealingDeque<T>() {
 // A priority queue for many fibers, smallest first by the element type's
 // `Ord`.
 pub shared class ConcurrentPriorityQueue<T>() {
+    // Built from a literal too (chapter 28.3): `let x: ConcurrentPriorityQueue<Int> = [3, 1]`.
+    pub static fun of(elements: List<T>): ConcurrentPriorityQueue<T> {
+        let out = ConcurrentPriorityQueue<T>()
+        for e in elements {
+            out.push(e)
+        }
+        return out
+    }
+
     var heap: List<T> = []
 
     pub get count: Int = heap.count
