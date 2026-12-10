@@ -198,6 +198,9 @@ h1 { font-size: clamp(2.3rem, 5vw, 3.6rem); letter-spacing: -.02em; }
 .chart .sublabel { font-size: 11px; fill: var(--ink-2); }
 .chart .group { font-size: 12.5px; font-weight: 600; }
 .chart .hit { fill: transparent; cursor: default; }
+.chart .hit.hint { cursor: help; }
+.chart text.hinted { text-decoration: underline dotted; text-underline-offset: 3px; }
+.data .hinted { text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; }
 .chart .mark { transition: opacity .15s; }
 .chart.hovering .mark { opacity: .35; }
 .chart.hovering .mark.on { opacity: 1; }

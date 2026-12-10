@@ -14,16 +14,16 @@ static double circle(const shape *s) { return 3.141592653589793 * s->a * s->a; }
 static double square(const shape *s) { return s->a * s->a; }
 static double rect(const shape *s) { return s->a * s->b; }
 
-static double total(shape **shapes, long n) {
+static double total(shape **shapes, long long n) {
     double sum = 0;
-    for (long i = 0; i < n; i++) sum += shapes[i]->area(shapes[i]);
+    for (long long i = 0; i < n; i++) sum += shapes[i]->area(shapes[i]);
     return sum;
 }
 
 int main(int argc, char **argv) {
-    long size = argc > 1 ? atol(argv[1]) : 1000, x = 1;
+    long long size = argc > 1 ? atoll(argv[1]) : 1000, x = 1;
     shape **shapes = malloc(size * sizeof *shapes);
-    for (long i = 0; i < size; i++) {
+    for (long long i = 0; i < size; i++) {
         x = x * 48271 % 2147483647;
         double d = (double)(x % 100) / 10.0;
         shape *s = malloc(sizeof *s);

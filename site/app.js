@@ -174,6 +174,27 @@ function words(metric) {
   return metric === "seconds" ? ["faster than Dovy", "slower than Dovy"] : ["less memory", "more memory"];
 }
 
+// What each program measures, shown when its name is hovered or tapped.
+const HINTS = {
+  "nbody": "Simulates the orbits of the Sun and the four giant planets, step by step: floating-point arithmetic in tight loops.",
+  "spectral-norm": "Estimates the largest singular value of a matrix by repeated multiplication: nested loops of divisions and additions.",
+  "binary-trees": "Builds and discards millions of small binary trees: the cost of allocating and freeing memory.",
+  "dot": "The dot product of two long lists of numbers, written as a plain loop.",
+  "simd-dot": "The same dot product written with explicit vector instructions (SIMD).",
+  "simd-clamp": "Clamps every number of a long list to a range, with explicit vector instructions (SIMD).",
+  "hashmap": "Counts pseudo-random integer keys in a hash map, then looks each one up: inserts, updates and lookups.",
+  "sort": "Sorts a million records by a key, then a million integers.",
+  "dispatch": "Sums the areas of a million shapes of three kinds through an interface: calls decided at run time.",
+  "pipeline": "Runs a list through map, filter, map and fold with lambdas: the cost of a stream pipeline.",
+  "channels": "Passes integers through four concurrent stages over bounded channels: message passing and scheduling.",
+  "saxpy": "y = a * x + y over two long lists, written as a plain loop that the compiler vectorizes.",
+  "int-sum": "Sums a long list of integers with every addition checked for overflow.",
+};
+
+function hint(name) {
+  return `<b>${name}</b><div style="max-width:260px;white-space:normal">${HINTS[name] || ""}</div>`;
+}
+
 function showTip(evt, html, mark) {
   tip.innerHTML = html;
   tip.hidden = false;
@@ -260,7 +281,12 @@ function drawPerBench() {
   benches.forEach((b, i) => {
     const gy = top + i * (groupH + groupGap);
     if (i) el("line", { x1: 0, x2: width, y1: gy - groupGap / 2, y2: gy - groupGap / 2, class: "grid" }, svg);
-    el("text", { x: 0, y: gy + groupH / 2 + 4, class: "group" }, svg, b.name);
+    el("text", { x: 0, y: gy + groupH / 2 + 4, class: "group" + (HINTS[b.name] ? " hinted" : "") }, svg, b.name);
+    if (HINTS[b.name]) {
+      const label = el("rect", { x: 0, y: gy, width: left - 8, height: groupH, class: "hit hint" }, svg);
+      label.setAttribute("aria-label", `${b.name}: ${HINTS[b.name]}`);
+      hover(label, null, () => hint(b.name));
+    }
     const by = results(b);
     langs.forEach((lang, j) => {
       const r = ratio(b, lang, metric);
@@ -287,7 +313,7 @@ function drawTable() {
     `<th scope="col">${h}${h !== "Program" ? `<br><span style="font-weight:400">${version(h)}</span>` : ""}</th>`).join("")}</tr></thead><tbody>`;
   for (const b of data.benchmarks) {
     const by = results(b);
-    html += `<tr><th scope="row" style="text-align:left">${b.name} <span style="color:var(--ink-2);font-weight:400">(${b.size})</span></th>`;
+    html += `<tr><th scope="row" style="text-align:left"><span class="hinted" tabindex="0" data-hint="${b.name}">${b.name}</span> <span style="color:var(--ink-2);font-weight:400">(${b.size})</span></th>`;
     for (const l of ["Dovy"].concat(LANGS)) {
       const r = by[l];
       if (!r || !r[metric]) { html += `<td>${r && r.note ? "✗" : ""}</td>`; continue; }
@@ -298,6 +324,7 @@ function drawTable() {
   }
   html += "</tbody></table></div>";
   chart.innerHTML = html;
+  chart.querySelectorAll("[data-hint]").forEach((e) => hover(e, null, () => hint(e.dataset.hint)));
 }
 
 function draw() {
@@ -313,7 +340,7 @@ function draw() {
   document.getElementById("chart-sub").textContent = state.view === "table"
     ? "In brackets: relative to Dovy. Above 1× took longer or used more."
     : (time ? "Log scale, so twice as fast and twice as slow are the same length."
-            : "Log scale, so half and double the memory are the same length.") + " Hover or tap a bar for the numbers.";
+            : "Log scale, so half and double the memory are the same length.") + " Hover or tap a bar for the numbers, or a program's name for what it measures.";
   document.getElementById("chips").style.display = state.view === "bench" ? "" : "none";
   if (state.view === "overall") drawOverall();
   else if (state.view === "bench") drawPerBench();
