@@ -79,5 +79,22 @@ fun main(): Result<Unit, TlsError> {
         Ok(_) -> print("trusted for example.com")
         Err(e) -> print("other name: $e")
     }
+
+    // An offer narrows what the client proposes, among what the library
+    // implements; anything else is refused before connecting.
+    let narrowed = async { serveOne(listener, config) }
+    let tcp2 = match TcpStream.connect("127.0.0.1", port) {
+        Ok(t) -> t
+        Err(e) -> fail(e.message)
+    }
+    let offer = tls.TlsOffer(suites = [0x1303], groups = [tls.TlsGroup.P256])
+    let o = tls.observeOver(tcp2, "localhost", offer = offer)?
+    print("offered one suite and one group: ${o.session.cipherSuite.name} over ${o.session.group.name}")
+    o.close()
+    print((await narrowed)?)
+    match tls.observe("127.0.0.1", port, offer = tls.TlsOffer(versions = ["TLS 1.2"])) {
+        Ok(_) -> print("unexpected")
+        Err(e) -> print("TLS 1.2 offer: ${e.message}")
+    }
     return Ok(Unit)
 }

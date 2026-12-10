@@ -76,6 +76,10 @@ fun main(): Result<Unit, TlsError> {
         conn.write("hello over TLS".bytes())?
         let reply = conn.readAll()?
         print("$host: ${reply.decodeUtf8() ?? ""} (${conn.peerCertificates.count} certificates, alpn ${conn.alpn ?? "none"})")
+        let verified = conn.verifiedChain
+        if verified != null {
+            print("verified by x509.verify: ${verified.certificates.count} certificates, ${verified.leaf.subject.show()} to ${verified.root.subject.show()}; session has it: ${conn.session.verifiedChain != null}, staple ${conn.session.ocspStaple != null}")
+        }
         conn.close()
         print((await serving)?)
     }
