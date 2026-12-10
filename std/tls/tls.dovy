@@ -10,6 +10,9 @@
 import crypto.{Hash, Aead, AeadKey, X25519Key, SigningKey, SignatureAlgorithm}
 import crypto
 import net.{TcpStream, NetError}
+import crypto.algorithms.{AlgorithmId}
+import crypto.algorithms
+import crypto.x509 as described
 
 pub enum TlsErrorKind {
     // The peer broke the protocol, or sent what this side does not offer.
@@ -230,6 +233,36 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
     var plain = List<u8>()
     pub var alpn: String? = null
     pub var peerCertificates: List<Certificate> = []
+    // The chain as the peer sent it, and what the handshake settled.
+    var peerDer: List<Bytes> = []
+    var schemeCode = 0
+    var serverName = ""
+
+    // What the handshake negotiated, and what the peer presented.
+    pub get session: TlsSession {
+        var chain: List<described.Certificate> = []
+        for der in peerDer {
+            match described.Certificate.parse(der, lenient = true) {
+                Ok(c) -> chain.add(c)
+                Err(_) -> {}
+            }
+        }
+        let s = suite
+        return TlsSession(
+            "TLS 1.3",
+            algorithms.cipherSuite(if s == null { 0 } else { s.code }),
+            algorithms.group(0x001D),
+            algorithms.signatureScheme(schemeCode),
+            chain,
+            peerDer,
+            alpn,
+            serverName,
+            false,
+            false,
+            null,
+            []
+        )
+    }
 
     // Connect to `host` and complete the handshake.
     pub static fun connect(host: String, port: Int, config: TlsConfig = TlsConfig()): Result<TlsStream, TlsError> {
@@ -457,7 +490,8 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
 
     // --- Client ---
 
-    fun clientHandshake(serverName: String, config: TlsConfig): Result<Unit, TlsError> {
+    fun clientHandshake(name: String, config: TlsConfig): Result<Unit, TlsError> {
+        serverName = name
         let share = X25519Key.generate()
         let hello = Out()
         hello.put16(0x0303)
@@ -586,10 +620,15 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
         while list.left > 0 and not list.bad {
             let der = list.vec24()
             list.vec16()
-            match Certificate.parse(der) {
-                Ok(c) -> chain.add(c)
-                Err(e) -> {
-                    return Err(TlsError(TlsErrorKind.Certificate, e))
+            peerDer.add(der)
+            // Observing reads only the leaf this way, to check the
+            // handshake's signature; the session describes the rest.
+            if config.verify or chain.isEmpty {
+                match Certificate.parse(der) {
+                    Ok(c) -> chain.add(c)
+                    Err(e) -> {
+                        return Err(TlsError(TlsErrorKind.Certificate, e))
+                    }
                 }
             }
         }
@@ -610,7 +649,8 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
             return Err(protocol("expected CertificateVerify"))
         }
         let cvIn = In(cv)
-        let scheme = schemeOf(cvIn.get16()) ?? return Err(protocol("an unknown signature scheme"))
+        schemeCode = cvIn.get16()
+        let scheme = schemeOf(schemeCode) ?? return Err(protocol("an unknown signature scheme"))
         let signature = cvIn.vec16()
         if not crypto.verify(scheme, chain[0].publicKeyInfo, verifyContent("server", signedTranscript), signature) {
             return Err(TlsError(TlsErrorKind.Certificate, "the server's signature does not verify"))
@@ -682,6 +722,11 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
                 let list = In(data.vec16())
                 while list.left > 0 and not list.bad {
                     wantedAlpn.add(list.vec8().decodeUtf8() ?? "")
+                }
+            } else if t == 0 {
+                let names = In(data.vec16())
+                if names.get8() == 0 {
+                    serverName = names.vec16().decodeUtf8() ?? ""
                 }
             }
         }
@@ -762,7 +807,8 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
             }
         }
         let cv = Out()
-        cv.put16(codeOf(config.key.algorithm))
+        schemeCode = codeOf(config.key.algorithm)
+        cv.put16(schemeCode)
         cv.vec16(signature)
         sendHandshake(CERTIFICATE_VERIFY, cv.done())?
         sendHandshake(FINISHED, finishedData(hash, serverHs))?
@@ -913,4 +959,51 @@ internal fun alertError(data: Bytes): TlsError {
         _ -> "alert $description"
     }
     return TlsError(TlsErrorKind.Alert, name)
+}
+
+// What a TLS handshake settled (chapter 17.11), as registry values, and
+// what the peer presented, described and not trusted.
+pub value TlsSession(
+    pub version: String,
+    pub cipherSuite: AlgorithmId,
+    // `group.quantumSafe` says whether the exchange was hybrid post-quantum.
+    pub group: AlgorithmId,
+    pub signatureScheme: AlgorithmId,
+    // The chain as the peer sent it, as descriptions; a certificate that
+    // does not parse is left out, and is still in `peerCertificateBytes`.
+    pub peerCertificates: List<described.Certificate>,
+    pub peerCertificateBytes: List<Bytes>,
+    pub alpn: String?,
+    pub serverName: String,
+    pub resumed: Bool,
+    pub encryptedClientHello: Bool,
+    pub ocspStaple: Bytes?,
+    pub certificateTimestamps: List<Bytes>
+)
+
+// A connection made to look, not to talk: the handshake completes with
+// the chain unchecked, and the stream has a `session` and a `close` and
+// no way to send or receive application data, so it cannot reach code
+// written for trusted streams. `x509.verify` on
+// `session.peerCertificates` says whether, and why not, it would be
+// trusted.
+pub class ObservedTlsStream(internal stream: TlsStream) : Closeable {
+    pub get session: TlsSession = stream.session
+
+    pub fun close() {
+        stream.close()
+    }
+}
+
+// Connect to `host` with validation off and return what the server
+// presented and negotiated.
+pub fun observe(host: String, port: Int = 443, alpn: List<String> = []): Result<ObservedTlsStream, TlsError> {
+    let stream = TlsStream.connect(host, port, TlsConfig(alpn = alpn, verify = false))?
+    return Ok(ObservedTlsStream(stream))
+}
+
+// Observe a handshake over a connected stream, sending `serverName`.
+pub fun observeOver(tcp: TcpStream, serverName: String, alpn: List<String> = []): Result<ObservedTlsStream, TlsError> {
+    let stream = TlsStream.over(tcp, serverName, TlsConfig(alpn = alpn, verify = false))?
+    return Ok(ObservedTlsStream(stream))
 }
