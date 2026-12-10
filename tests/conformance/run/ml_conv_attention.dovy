@@ -1,0 +1,122 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `ml` package (14.9): `Conv2d`, `MaxPool2d`, `Flatten` and
+// `MultiHeadAttention`, their backward passes checked against finite
+// differences, then a small convolutional classifier telling vertical
+// lines from horizontal ones, and a small causal language model learning
+// a repeating sequence.
+
+import tensor.{Tensor, tensor, randn}
+import ml.{Layer, Sequential, Linear, ReLU, Conv2d, MaxPool2d, Flatten, MultiHeadAttention, Embedding, LayerNorm}
+import ml.{Adam, crossEntropy}
+
+// The largest difference between `layer`'s input gradient and central
+// differences of `sum(layer(x) * r)`.
+fun worstGradient(layer: any Layer, x: Tensor<f32>): f32 {
+    let r: Tensor<f32> = randn(layer.forward(x).shape, seed = 11)
+    layer.forward(x)
+    let dx = layer.backward(r).toList()
+    let flat = x.toList()
+    let h = f32(0.01)
+    var worst = f32(0)
+    for i in 0..<flat.count {
+        var up = flat
+        up[i] = up[i] + h
+        var down = flat
+        down[i] = down[i] - h
+        let fu = (layer.forward(tensor(up, x.shape)) * r).sum().item()
+        let fd = (layer.forward(tensor(down, x.shape)) * r).sum().item()
+        var d = (fu - fd) / (h * f32(2)) - dx[i]
+        if d < f32(0) {
+            d = f32(0) - d
+        }
+        if d > worst {
+            worst = d
+        }
+    }
+    return worst
+}
+
+// A 6 x 6 image with a line in column `at` (vertical) or row `at`.
+fun line(vertical: Bool, at: Int): List<f32> {
+    var out: List<f32> = []
+    for y in 0..<6 {
+        for x in 0..<6 {
+            let on = if vertical { x == at } else { y == at }
+            out.add(if on { f32(1) } else { f32(0) })
+        }
+    }
+    return out
+}
+
+fun main() {
+    let img: Tensor<f32> = randn([2, 2, 5, 5], seed = 3)
+    print(worstGradient(Conv2d(2, 3, 3, padding = 1, seed = 1), img) < f32(0.02))
+    print(worstGradient(Conv2d(2, 3, 3, stride = 2, seed = 1), img) < f32(0.02))
+    let pooled = Sequential([Conv2d(2, 3, 2, seed = 2), MaxPool2d(2), Flatten(), Linear(12, 2, seed = 3)])
+    print(worstGradient(pooled, img) < f32(0.02))
+    let seq: Tensor<f32> = randn([2, 4, 6], seed = 4)
+    print(worstGradient(MultiHeadAttention(6, 2, seed = 1), seq) < f32(0.02))
+    print(worstGradient(MultiHeadAttention(6, 3, causal = false, seed = 2), seq) < f32(0.02))
+    print(MultiHeadAttention(6, 2).named().map { it.0 })
+
+    // Causal: changing the last position leaves the earlier outputs alone.
+    let attention = MultiHeadAttention(6, 2, seed = 5)
+    let a = attention.forward(seq).slice(1, 0, 3).toList()
+    var changed = seq.toList()
+    changed[23] = f32(9)
+    let b = attention.forward(tensor(changed, [2, 4, 6])).slice(1, 0, 3).toList()
+    print(a == b)
+
+    // Vertical against horizontal lines.
+    var images: List<f32> = []
+    var labels: List<Int> = []
+    for at in 0..<6 {
+        images.addAll(line(true, at))
+        labels.add(0)
+        images.addAll(line(false, at))
+        labels.add(1)
+    }
+    let x: Tensor<f32> = tensor(images, [12, 1, 6, 6])
+    let classifier = Sequential([
+        Conv2d(1, 4, 3, padding = 1, seed = 1),
+        ReLU(),
+        MaxPool2d(2),
+        Flatten(),
+        Linear(36, 2, seed = 2),
+    ])
+    let adam = Adam(classifier.parameters(), rate = f32(0.01))
+    var loss = f32(0)
+    for step in 0..<60 {
+        let l = crossEntropy(classifier.forward(x), labels)
+        loss = l.value
+        classifier.backward(l.grad)
+        adam.step()
+    }
+    print(loss < f32(0.05))
+    print(classifier.forward(x).argmax(1).toList() == labels)
+
+    // The next token of 0 1 2 0 1 2 ...
+    var ids: List<f32> = []
+    var next: List<Int> = []
+    for b in 0..<4 {
+        for t in 0..<6 {
+            ids.add(f32((b + t) % 3))
+            next.add((b + t + 1) % 3)
+        }
+    }
+    let tokens: Tensor<f32> = tensor(ids, [4, 6])
+    let model = Sequential([Embedding(3, 8, seed = 1), MultiHeadAttention(8, 2, seed = 2), LayerNorm(8), Linear(8, 3, seed = 3)])
+    let optimizer = Adam(model.parameters(), rate = f32(0.02))
+    for step in 0..<150 {
+        let logits = model.forward(tokens).reshaped([24, 3])
+        let l = crossEntropy(logits, next)
+        loss = l.value
+        model.backward(l.grad.reshaped([4, 6, 3]))
+        optimizer.step()
+    }
+    print(loss < f32(0.05))
+    print(model.forward(tokens).reshaped([24, 3]).argmax(1).toList() == next)
+    print(model.named().count)
+}
