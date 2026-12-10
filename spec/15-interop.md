@@ -140,6 +140,13 @@ from fasttext_dovy import tokenize, Span
 
 Values become Python classes, functions become Python functions, `Result` becomes a return value or a raised exception, and fibers release the interpreter lock while they run. This is the path for speeding up the hot part of a Python program without migrating the whole of it.
 
+- The project has `[lib] type = "python"` and is built from `src/lib.dovy`, like a C library. `dovy build` writes `<name><suffix>`, with the suffix of the Python that builds it (`fasttext.cpython-313-x86_64-linux-gnu.so`), which exports only `PyInit_<name>`. Python itself is not linked into it: the interpreter that imports the module provides it.
+- In such a project, `@Export` exports to Python, under the function's or value's name or the one the annotation gives (`@Export("first")`). Each exported function needs written parameter and result types.
+- Arguments are converted as `as` converts a `dyn` from Python, by the parameter's written type: `f64` also takes an `int`, a `T?` takes `None`, an exported value takes an instance of its class, and `List<V>` a list of them. Keyword arguments name the parameters. A wrong type, a missing or an extra argument raises `TypeError`.
+- Results go back as 15.3's table converts Dovy values, exported values as instances of their class. A `Result`'s `Err` raises: a `PyError` with the type it had, another error a `RuntimeError` with its message. A failure of the Dovy function raises a `RuntimeError` with the failure's message instead of ending the process.
+- An exported value is a Python class with the value's fields as attributes, in `__slots__` and `__match_args__`, constructed with them in order; its instances are immutable, equal when their fields are, and hashed by them.
+- The module's C code gives the interpreter lock back (`Py_BEGIN_ALLOW_THREADS`) and the call runs on a fiber of Dovy's runtime, which takes the lock again only while it converts. Python threads calling into the module run in parallel while their Dovy code runs. Python's exceptions are kept per thread, so the fiber returns an exception object and the C code raises it on the calling thread.
+
 ### The interpreter lock
 
 Calls into Python run on a dedicated thread holding the interpreter lock, so they never stall the fiber scheduler. With a free-threaded Python build, they run in parallel on the fiber's own carrier thread.
@@ -174,7 +181,8 @@ Calls into Python run on a dedicated thread holding the interpreter lock, so the
     - `Bytes` cross to Python with one copy from Dovy's buffer, and `bytes` and `bytearray` come back with one copy through the buffer protocol.
     - `PyObject.toBytes()`, `toInts()` and `toFloats()` read any object with the buffer protocol (`memoryview`, `array.array`, NumPy arrays) with one copy, by its format.
   - `[python]` and `[python-dependencies]` (12.11): see the status there.
-  - The bridge is written in Dovy over CPython's C API (`@Foreign`, 15.2). It needs Python 3.12 or newer. It is linked only into programs that use it, with the flags `python3-config --ldflags --embed` gives. `DOVY_PYTHON_CONFIG` or `DOVY_PYTHON` choose another Python.
+  - Extension modules from `@Export`, `[lib] type = "python"`, on macOS and Linux, as *Exposing Dovy to Python* describes.
+  - The bridge is written in Dovy over CPython's C API (`@Foreign`, 15.2). It needs Python 3.12 or newer. It is linked only into programs that use it: with the interpreter `[python] version` pins (12.11), or with the flags `python3-config --ldflags --embed` gives for the installed one, where `DOVY_PYTHON_CONFIG` or `DOVY_PYTHON` choose another Python.
 - The interpreter lock:
   - One fiber at a time enters Python, through a `shared` lock object, so other fibers park instead of blocking their carrier.
   - The fiber inside moves to the runtime's dedicated thread, a carrier outside the pool that never steals, is never stolen from and is never preempted, and takes the interpreter lock there with `PyGILState_Ensure`. It moves back to its carrier when it leaves, so a long Python call holds that thread and the pool keeps running the other fibers. A fiber that cannot move (a thread's own, such as `main`'s, or one inside a call from C) works where it is, pinned.
@@ -183,7 +191,7 @@ Calls into Python run on a dedicated thread holding the interpreter lock, so the
   - tuples as Dovy tuples (they convert to `List`);
   - writable views for `inout`, buffers from Python taken over without a copy, and DLPack;
   - typed classes and methods from stubs;
-  - extension modules built from Dovy (`@Export`).
+  - default parameter values in exported functions, and extension modules on Windows and for other targets.
 
 ## 15.4 Rust
 
