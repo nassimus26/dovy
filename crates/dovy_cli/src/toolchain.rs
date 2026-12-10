@@ -204,11 +204,12 @@ impl Toolchain {
             flags.push("-static".into());
             if self.has_builtins() {
                 flags.push("-rtlib=compiler-rt".into());
-            } else if let Some(dir) = self.host_libgcc_dir() {
-                // Without LLVM's builtins clang asks for GCC's support
-                // library, `libgcc` and `libgcc_eh`, which the musl sysroot
-                // does not have: the host GCC's static ones serve, as they
-                // do for `musl-gcc`.
+            }
+            // Clang still asks for GCC's unwinder, `libgcc_eh`, with LLVM's
+            // builtins, and for `libgcc` too without them, and the musl
+            // sysroot has neither: the host GCC's static ones serve, as they
+            // do for `musl-gcc`.
+            if let Some(dir) = self.host_libgcc_dir() {
                 flags.push(format!("-L{}", dir.display()));
             }
         }
