@@ -324,6 +324,8 @@ internal value Meta(root: Int, next: Int, height: Int)
 pub shared class Shapes() : DataModel {
     pub get model: String = "shape index"
 
+    pub override fun dataPrefixes(physical: String): List<String> = ["P/$physical/"]
+
     pub fun dropData(kv: any Kv, physical: String): Result<Unit, DbError> {
         let low = "P/$physical/".bytes()
         for (k, _) in kv.kvScan(low, after(low))? {

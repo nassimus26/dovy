@@ -231,3 +231,121 @@ test "encrypted backups stay sealed and restore to a point in time with the mast
     assert cryptGet(r, "two39") == "second-secret"
     r.close()
 }
+
+internal fun objectDb(name: String, files: Bool): (Database, MasterKey, String) {
+    let dir = cryptDir(name)
+    let master = masterNamed("objects")
+    let db = Database.open(dir, Options(memtableBytes = 700, encryption = Encryption([master], files = files))).must()
+    return (db, master, dir)
+}
+
+internal const CARD_COLUMNS: List<Column> = [
+    Column("id", ColumnType.Integer),
+    Column("owner", ColumnType.Text, Sealing.Deterministic),
+    Column("pan", ColumnType.Text, Sealing.Randomized),
+    Column("limit", ColumnType.Integer, Sealing.Randomized),
+]
+
+internal fun cardRow(i: Int): List<Datum> = [Datum.I(i), Datum.S("owner-${i % 3}"), Datum.S("4970-0000-0000-${1000 + i}"), Datum.I(100 * i)]
+
+test "an encrypted table in a plain database seals its rows, and sealed columns keep their own keys" {
+    for storage in [Storage.Rows, Storage.Columns] {
+        let (db, master, dir) = objectDb("table-$storage", false)
+        let catalog = Catalog([Tables()])
+        let t = db.begin()
+        let cards = catalog.createTable(t, "cards", CARD_COLUMNS, storage, encrypted = true).must()
+        let notes = catalog.createTable(t, "notes", [Column("text", ColumnType.Text)]).must()
+        for i in 0..<40 {
+            _ = cards.insert(t, cardRow(i)).must()
+        }
+        _ = notes.insert(t, [Datum.S("plain-note-text")]).must()
+        _ = cards.moveRows(t).must()
+        _ = t.commit().must()
+        // Read back, with ranges on a sealed column checked after opening.
+        let r = db.begin()
+        let table = catalog.table(r, "cards").must()
+        let (all, _) = table.scan(r).must()
+        assert all.count == 40
+        let (big, _) = table.scan(r, select = [0, 3], ranges = [Range(3, low = Datum.I(3000))]).must()
+        assert big.count == 10 or fail("$storage: ${big.count} rows with limit >= 3000")
+        let (third, _) = table.scan(r, select = [2], ranges = [Range(1, low = Datum.S("owner-1"), high = Datum.S("owner-1"))]).must()
+        assert third.count == 13
+        if storage == Storage.Rows {
+            let row = table.get(r, 5).must() ?? fail("row 5")
+            assert row[2] == Datum.S("4970-0000-0000-1004") or fail("$row")
+        }
+        r.rollback()
+        db.close()
+        // The files are not sealed, but the table's values are.
+        assert plainIn(dir, "plain-note-text")
+        assert not plainIn(dir, "4970-0000")
+        assert not plainIn(dir, "owner-1")
+        // Without the master key the plain table still reads, the
+        // encrypted one does not.
+        let locked = Database.open(dir).must()
+        let l = locked.begin()
+        assert catalog.table(l, "notes").must().scan(l).must().0.count == 1
+        assert catalog.table(l, "cards").failed(DbErrorKind.Schema)
+        l.rollback()
+        locked.close()
+        _ = master
+    }
+}
+
+test "converting an encrypted table keeps it sealed, and dropping it erases its keys" {
+    let (db, master, dir) = objectDb("convert", true)
+    let catalog = Catalog([Tables()])
+    let t = db.begin()
+    let cards = catalog.createTable(t, "cards", CARD_COLUMNS, Storage.Rows, encrypted = true).must()
+    for i in 0..<20 {
+        _ = cards.insert(t, cardRow(i)).must()
+    }
+    _ = t.commit().must()
+    let c = db.begin()
+    let converted = catalog.setStorage(c, "cards", Storage.Columns).must()
+    _ = converted.moveRows(c).must()
+    _ = c.commit().must()
+    let r = db.begin()
+    let (rows, _) = catalog.table(r, "cards").must().scan(r, ranges = [Range(3, high = Datum.I(400))]).must()
+    assert rows.count == 5
+    // Only the converted table's keys are left.
+    let keys = r.scan("E/".bytes(), after("E/".bytes())).must()
+    for (k, _) in keys {
+        assert (k.decodeUtf8() ?? "").contains("cards~") or fail("left: ${k.decodeUtf8() ?? ""}")
+    }
+    assert keys.count == 5
+    r.rollback()
+    let d = db.begin()
+    _ = catalog.drop(d, "cards").must()
+    _ = d.commit().must()
+    let after = db.begin()
+    assert after.scan("E/".bytes(), dovydb_after("E/")).must().isEmpty
+    after.rollback()
+    db.close()
+    _ = (master, dir)
+}
+
+internal fun dovydb_after(text: String): Bytes = after(text.bytes())
+
+test "an object key wrapped by another master key cannot be read, and a plain database refuses to create one" {
+    let (db, _, dir) = objectDb("wrong-master", false)
+    let catalog = Catalog([Tables()])
+    let t = db.begin()
+    let cards = catalog.createTable(t, "cards", CARD_COLUMNS, encrypted = true).must()
+    _ = cards.insert(t, cardRow(1)).must()
+    _ = t.commit().must()
+    db.close()
+    let other = Database.open(dir, Options(encryption = Encryption([masterNamed("objects")], files = false))).must()
+    let r = other.begin()
+    assert catalog.table(r, "cards").failed(DbErrorKind.Schema)
+    r.rollback()
+    let w = other.begin()
+    _ = w.put("R/cards/x".bytes(), "y".bytes())
+    assert w.commit().failed(DbErrorKind.Schema)
+    other.close()
+    let plain = Database.open(cryptDir("no-master")).must()
+    let p = plain.begin()
+    assert catalog.createTable(p, "cards", CARD_COLUMNS).failed(DbErrorKind.Schema)
+    p.rollback()
+    plain.close()
+}

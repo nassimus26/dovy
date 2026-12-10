@@ -123,6 +123,8 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     internal var keyring: Keyring? = null
     // The same, when the files are sealed with them.
     internal var fileRing: Keyring? = null
+    // The keys of encrypted objects (crypt.dovy).
+    internal let objectKeys = ObjectKeys()
 
     // Open the database in `dir`, creating it when empty, and recover what
     // the log holds.
@@ -163,8 +165,10 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         var ring: Keyring? = null
         let fresh = not fs.exists(manifest) and not (fs.list(dir).ok() ?? []).any { it.startsWith("wal-") }
         let encryption = options.encryption
-        if encryption != null {
+        if encryption != null and encryption.files {
             ring = Keyring.load(dir, encryption, fresh)?
+        } else if encryption != null and fs.exists("$dir/KEYS") {
+            return Err(DbError(DbErrorKind.Schema, "the database in $dir has its files sealed: open it with files = true", "55000"))
         } else if fs.exists("$dir/KEYS") {
             return Err(keyError("the database in $dir is encrypted: open it with its master key"))
         }
@@ -257,7 +261,32 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 db.apply(c)
             }
         }
+        db.loadObjectKeys()?
         return Ok(db)
+    }
+
+    internal fun loadObjectKeys(): Result<Unit, DbError> {
+        let low = KEY_SPACE.bytes()
+        for (k, v) in scan(low, after(low), clock)? {
+            noteObjectKey(k, v)
+        }
+        return Ok(Unit)
+    }
+
+    internal fun noteObjectKey(k: Bytes, v: Bytes?) {
+        let prefix = k.slice(KEY_SPACE.byteCount, k.count)
+        if v == null {
+            objectKeys.remove(prefix)
+        } else {
+            objectKeys.set(prefix, unwrapObjectKey(options.encryption, prefix.decodeUtf8() ?? "", v))
+        }
+    }
+
+    // A stored value as its transaction wrote it.
+    internal fun opened(key: Bytes, value: Bytes): Result<Bytes, DbError> {
+        let e = objectKeys.find(key) ?? return Ok(value)
+        let k = e.1 ?? return Err(keyError("`${e.0.decodeUtf8() ?? ""}` is encrypted and no master key given unwraps its key"))
+        return openValue(k, value, key, "the value of a key under `${e.0.decodeUtf8() ?? ""}`")
     }
 
     // The last timestamp a commit received.
@@ -304,6 +333,9 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
 
     internal fun apply(c: Commit) {
         for ch in c.changes {
+            if ch.key.count >= 2 and ch.key[0] == u8(69) and ch.key[1] == u8(47) {
+                noteObjectKey(ch.key, ch.value)
+            }
             memtable.set(IKey(ch.key, c.ts), Slot(ch.value))
             memBytes += ch.key.count + 16 + (ch.value?.count ?? 0)
         }
@@ -416,10 +448,35 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 }
             }
         }
+        // Values under an encrypted object's prefix are sealed, with keys
+        // this transaction made too.
+        var pending = ObjectKeys()
+        pending.entries = objectKeys.entries
+        let space = KEY_SPACE.bytes()
+        for (k, s) in txn.writes.entries {
+            if k.count >= space.count and compareBytes(k.slice(0, space.count), space) == 0 {
+                let prefix = k.slice(space.count, k.count)
+                let v = s.value
+                if v == null {
+                    pending.remove(prefix)
+                } else {
+                    pending.set(prefix, unwrapObjectKey(options.encryption, prefix.decodeUtf8() ?? "", v))
+                }
+            }
+        }
         var changes = List<Change>()
         var keys = List<Bytes>()
         for (k, s) in txn.writes.entries {
-            changes.add(Change(k, s.value))
+            var value = s.value
+            let v = s.value
+            if v != null {
+                let e = pending.find(k)
+                if e != null {
+                    let dk = e.1 ?? return Err(keyError("`${e.0.decodeUtf8() ?? ""}` is encrypted and no master key given unwraps its key"))
+                    value = sealValue(dk, v, k, Sealing.Randomized)
+                }
+            }
+            changes.add(Change(k, value))
             keys.add(k)
         }
         let c = Commit(clock + 1, changes, __wallNanos())
@@ -724,7 +781,8 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
         if isolation == Isolation.Serializable {
             reads.add(key)
         }
-        return db.read(key, snapshot())
+        let v = db.read(key, snapshot())? ?? return Ok(null)
+        return Ok(db.opened(key, v)?)
     }
 
     pub fun put(key: Bytes, value: Bytes) {
@@ -744,7 +802,7 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
         let base = db.scan(low, high, snapshot())?
         var merged = SortedMap<Bytes, Slot>(order = { a, b -> compareBytes(a, b) })
         for (k, v) in base {
-            merged.set(k, Slot(v))
+            merged.set(k, Slot(db.opened(k, v)?))
         }
         for (k, s) in writes.entries {
             if compareBytes(k, low) >= 0 and (high == null or compareBytes(k, high) < 0) {
@@ -820,6 +878,8 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
     }
 
     pub fun kvGet(key: Bytes): Result<Bytes?, DbError> = get(key)
+
+    pub override fun kvEncryption(): Encryption? = db.options.encryption
 
     pub fun kvPut(key: Bytes, value: Bytes): Result<Unit, DbError> {
         put(key, value)

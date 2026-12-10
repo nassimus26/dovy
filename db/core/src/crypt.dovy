@@ -249,3 +249,141 @@ internal fun writeKeys(path: String, text: String): Result<Unit, fs.IoError> {
     }
     return Ok(Unit)
 }
+
+// ------------------------------------------------------------ objects
+//
+// A table, collection or other object declared encrypted has a data key
+// of its own, stored wrapped under `E/<name>`: for an object, `<name>` is
+// the prefix of its keys (`E/R/cards/`), and the engine seals every value
+// written under that prefix when the transaction commits and opens it
+// when it is read, with the value's key as additional data. A column or
+// field key is named `E/col:<object>/<column>`, a prefix no data has;
+// the model seals those values itself. Deleting the key erases the data.
+
+internal const KEY_SPACE: String = "E/"
+
+internal fun objectAad(name: String): Bytes = "dovydb object key $name".bytes()
+
+// A new data key for `name`, wrapped by the current master key.
+internal fun objectKeyRecord(enc: Encryption, name: String): Bytes {
+    let master = enc.masterKeys[0]
+    let raw = crypto.random(32)
+    let sealed = master.key.seal(raw, objectAad(name))
+    return "${master.id} ${sealed.nonce.hex()} ${sealed.ciphertext.hex()}".bytes()
+}
+
+// The key in `record`, or null when no master key given unwraps it.
+internal fun unwrapObjectKey(enc: Encryption?, name: String, record: Bytes): DataKey? {
+    let e = enc ?? return null
+    let parts = (record.decodeUtf8() ?? "").split(" ")
+    if parts.count != 3 {
+        return null
+    }
+    let nonce = Bytes.fromHex(parts[1]) ?? return null
+    let wrapped = Bytes.fromHex(parts[2]) ?? return null
+    for m in e.masterKeys {
+        if m.id == parts[0] {
+            let raw = m.key.open(nonce, wrapped, objectAad(name)).ok() ?? return null
+            let key = AeadKey.from(Aead.Aes256Gcm, raw).ok() ?? return null
+            return DataKey(0, raw, key, m.id, nonce, wrapped)
+        }
+    }
+    return null
+}
+
+// Give the object or column `name` a data key in this transaction.
+internal fun createObjectKey(kv: any Kv, name: String): Result<Unit, DbError> {
+    let enc = kv.kvEncryption() ?? return Err(keyError("encrypting `$name` needs a master key: open the database with Options(encryption = ...)"))
+    return kv.kvPut("$KEY_SPACE$name".bytes(), objectKeyRecord(enc, name))
+}
+
+// Erase the key of `name`: what it sealed cannot be read again.
+internal fun dropObjectKey(kv: any Kv, name: String): Result<Unit, DbError> = kv.kvDelete("$KEY_SPACE$name".bytes())
+
+// The data key of `name`, unwrapped.
+internal fun objectKey(kv: any Kv, name: String): Result<DataKey, DbError> {
+    let record = kv.kvGet("$KEY_SPACE$name".bytes())? ?? return Err(keyError("`$name` has no data key: it was dropped"))
+    return Ok(unwrapObjectKey(kv.kvEncryption(), name, record) ?? return Err(keyError("no master key given unwraps the data key of `$name`")))
+}
+
+internal fun sealValue(k: DataKey, plain: Bytes, aad: Bytes, sealing: Sealing): Bytes {
+    if sealing == Sealing.Deterministic {
+        let nonce = crypto.hmac(k.raw, aad.add(plain)).slice(0, 12)
+        return unit(0, nonce, k.key.sealWith(nonce, plain, aad))
+    }
+    let sealed = k.key.seal(plain, aad)
+    return unit(0, sealed.nonce, sealed.ciphertext)
+}
+
+internal fun openValue(k: DataKey, sealed: Bytes, aad: Bytes, what: String): Result<Bytes, DbError> {
+    if sealed.count < 17 + 16 or sealed[0] != u8(1) {
+        return Err(sealError("$what is not sealed"))
+    }
+    return match k.key.open(sealed.slice(5, 17), sealed.slice(17, sealed.count), aad) {
+        Ok(p) -> Ok(p)
+        Err(_) -> Err(sealError("$what does not authenticate: it was changed or damaged"))
+    }
+}
+
+// The object keys the engine knows: each object's key prefix and its
+// key, null when no master key given unwraps it.
+internal class ObjectKeys() {
+    internal var entries = List<(Bytes, DataKey?)>()
+
+    internal fun set(prefix: Bytes, key: DataKey?) {
+        remove(prefix)
+        entries.add((prefix, key))
+    }
+
+    internal fun remove(prefix: Bytes) {
+        entries = entries.filter { compareBytes(it.0, prefix) != 0 }
+    }
+
+    // The entry whose prefix `key` starts with.
+    internal fun find(key: Bytes): (Bytes, DataKey?)? {
+        for e in entries {
+            let p = e.0
+            if key.count >= p.count and compareBytes(key.slice(0, p.count), p) == 0 {
+                return e
+            }
+        }
+        return null
+    }
+}
+
+// The key name of column or field `field` of the object `physical`.
+internal fun fieldKeyName(physical: String, field: String): String = "col:$physical/$field"
+
+// Erase every column and field key of the object `physical`.
+internal fun dropFieldKeys(kv: any Kv, physical: String): Result<Unit, DbError> {
+    let low = "${KEY_SPACE}col:$physical/".bytes()
+    for (k, _) in kv.kvScan(low, after(low))? {
+        kv.kvDelete(k)?
+    }
+    return Ok(Unit)
+}
+
+// The key of one sealed column or field, for models that seal values
+// themselves.
+pub value FieldKey(internal key: DataKey) {
+    pub fun seal(plain: Bytes, aad: Bytes, sealing: Sealing): Bytes = sealValue(key, plain, aad, sealing)
+
+    pub fun open(sealed: Bytes, aad: Bytes, what: String): Result<Bytes, DbError> = openValue(key, sealed, aad, what)
+}
+
+// Give field `field` of the object `physical` a key of its own.
+pub fun createFieldKey(kv: any Kv, physical: String, field: String): Result<Unit, DbError> =
+    createObjectKey(kv, fieldKeyName(physical, field))
+
+// The key of field `field` of the object `physical`.
+pub fun fieldKey(kv: any Kv, physical: String, field: String): Result<FieldKey, DbError> =
+    Ok(FieldKey(objectKey(kv, fieldKeyName(physical, field))?))
+
+// Give `to` the key of `from`, wrapped again under its own name.
+internal fun copyObjectKey(kv: any Kv, from: String, to: String): Result<Unit, DbError> {
+    let k = objectKey(kv, from)?
+    let enc = kv.kvEncryption() ?? return Err(keyError("copying the key of `$from` needs a master key"))
+    let master = enc.masterKeys[0]
+    let sealed = master.key.seal(k.raw, objectAad(to))
+    return kv.kvPut("$KEY_SPACE$to".bytes(), "${master.id} ${sealed.nonce.hex()} ${sealed.ciphertext.hex()}".bytes())
+}

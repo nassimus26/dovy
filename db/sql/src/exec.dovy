@@ -884,8 +884,8 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
 
     internal fun inTxn(t: Transaction, statement: Statement, params: List<Datum>): Result<ResultSet, SqlError> {
         match statement {
-            Statement.CreateTable(name, columns, storage) -> {
-                _ = lift(catalog.createTable(t, name, columns, storage))?
+            Statement.CreateTable(name, columns, storage, encrypted) -> {
+                _ = lift(catalog.createTable(t, name, columns, storage, encrypted))?
                 return Ok(ResultSet([], [], [], "CREATE TABLE"))
             }
             Statement.DropTable(name) -> {
@@ -916,6 +916,11 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
                 }
                 if col < 0 {
                     return Err(SqlError("column \"$column\" does not exist", "42703"))
+                }
+                // Index keys hold the values they index, in plain.
+                let entry = lift(catalog.find(t, table))?
+                if (entry?.encrypted ?? false) or tbl.columns[col].sealing != Sealing.Plain {
+                    return Err(SqlError("indexes on encrypted tables and columns are not supported yet: their keys would hold the values in plain", "0A000"))
                 }
                 _ = lift(catalog.create(t, name, "index", "$table\n$column".bytes()))?
                 let (rows, _) = lift(tbl.scan(t))?
