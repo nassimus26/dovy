@@ -1,55 +1,50 @@
 # Replication and distribution
 
-> Status: specified on 2026-12-10. Built on the cluster runtime and `cluster.consensus`; the parts land with Phase 4's replication and D2 rows of the [roadmap](../../spec/roadmap.md).
+> Status: specified on 2026-12-10. Built on the cluster runtime and `cluster.consensus`; it lands with Phase 4's replication and D2 rows of the [roadmap](../../spec/roadmap.md).
 
-One mechanism, one log, several topologies. Every topology ships the same thing: the engine's commit log, and the engine's immutable table files to seed a new copy. A topology is a choice of **who may commit** and **who must have a commit before it is acknowledged**.
+Dovy-DB has **one** replication design, not a menu of topologies: the key space is split into ranges, each range is copied on `factor` nodes (3 by default) and kept identical by its own Raft group, and ranges balance themselves across the nodes. Everything else is a consequence of the numbers.
 
-| Topology | Like | Writes | A commit is acknowledged when | Reads | Failover |
-|---|---|---|---|---|---|
-| **Distributed** (the default for a cluster) | Cassandra's balancing, CockroachDB, Spanner | Any node; each range's leader | A majority of the range's replicas has it | Any node, routed to the range | Automatic, per range |
-| **Consensus group** (full copy on 3 or 5 nodes) | etcd, a PostgreSQL cluster under Patroni | The leader | A majority has it | Leader (current), followers (bounded staleness) | Automatic |
-| **Read replicas** (streaming) | PostgreSQL streaming replicas, MySQL replicas | The primary | Chosen per primary, or per transaction: `local`, `remote_write`, `remote_apply` | Primary, or any replica at its lag | Manual promotion, or automatic with a consensus group behind the primary |
-| **Delayed replica** | PostgreSQL `recovery_min_apply_delay`, MySQL `SOURCE_DELAY` | none | never waited for | At a fixed delay behind | Promotion to a chosen time, to undo a mistake |
-| **Logical replication** (chosen tables, change stream) | PostgreSQL publications and subscriptions, MySQL binlog consumers, Debezium | The source | never waited for | The subscriber's own copy | none (the subscriber is a separate database) |
+## One design, every size
 
-They combine: a distributed cluster or a consensus group can have read replicas in another region, which can have delayed replicas, and any of them can publish tables.
+| Cluster | What it is | Like |
+|---|---|---|
+| 1 node | An ordinary database; nothing is replicated | SQLite, a single PostgreSQL |
+| `nodes == factor` (3 or 5) | Every node holds a full copy of the whole database, kept in sync by consensus, with automatic failover | A PostgreSQL or MySQL primary with synchronous replicas and automatic failover |
+| `nodes > factor` | Each node holds about `factor / nodes` of the data; ranges split by size and load and move to keep nodes even; a node that joins receives ranges, a node that leaves or dies has its ranges copied elsewhere | Cassandra's balancing, but with serializable transactions |
 
-## Distributed: the default
+So "full copy" and "Cassandra-style" are not two modes to choose between: a three-node cluster with factor 3 is the full-copy case, and adding a fourth node turns it into the balanced case without any migration or configuration. Nobody declares shard keys or shard counts.
 
-A cluster starts with a replication factor (3 by default) and nothing else: no shard key, no shard count. The ordered key space is split into ranges, each replicated by its own Raft group on `factor` nodes. Ranges split when they grow past a size or take more than their share of load, merge when they shrink, and move to keep nodes even; a node that joins receives ranges, a node that leaves or dies has its ranges re-replicated elsewhere. Transactions are serializable across ranges. Placement rules (`zones = 3`, `region = eu`) spread replicas over failure domains. A table written in key order (timestamps, sequences) can hash-prefix its keys so writes spread over ranges.
+Each commit is acknowledged once a majority of its ranges' replicas has it on disk, so it survives the loss of any minority of nodes. Each range's leader serves current reads under its lease; transactions are serializable across ranges and nodes. Placement rules (`zones = 3`, `region = eu`) spread replicas over failure domains. A table written in key order (timestamps, sequences) can hash-prefix its keys so its writes spread over ranges instead of landing on one.
 
-## Consensus group: a full copy everywhere
+## Why this design
 
-A database small enough for one node can still survive the loss of nodes: it is one range covering the whole key space, one Raft group on 3 or 5 nodes. Commits wait for a majority, the leader serves current reads under its lease, followers serve reads at a staleness bound, and a lost leader is replaced in an election timeout (about a second). Growing into the distributed mode is splitting that range: nothing is migrated.
+- **One mechanism.** A primary with streaming replicas, a consensus group and a sharded cluster are usually three protocols with three failover stories. Here they are one, tested once, and growing from one to the next is a number change.
+- **No lost commits on failover.** Asynchronous replicas lose the commits they had not received when the primary dies. Majority acknowledgement does not, and it costs one round trip to the nearest majority, which group commit amortises.
+- **Balance without eventual consistency.** Cassandra balances data automatically but gives up transactions; ordered ranges replicated by Raft balance the same way, keep range scans on few nodes, and keep serializable transactions.
 
 ## Read replicas
 
-A read replica is a full copy that follows a primary's log, as in PostgreSQL and MySQL. The primary is a single node or a consensus group (its leader streams); a replica can follow another replica (cascading), so a remote region gets one stream.
+The one addition: a **read replica** is a non-voting member (a Raft learner) of every range, or of the ranges of chosen tables. It receives the same log, never counts toward acknowledgement (so a slow or distant replica never slows commits), and serves read-only transactions. It is how reads scale out and how another region gets a nearby copy.
 
-- **Seeding.** A new replica copies the primary's table files (or restores a backup) and then streams the log from that point; no dump and reload.
-- **Acknowledgement**, per primary and overridable per transaction (`set commit_wait = ...`):
-  - `local`: the primary's disk only (asynchronous replicas, the default).
-  - `remote_write`: named replicas, or `any 1 of (a, b, c)`, have the record on disk.
-  - `remote_apply`: they have applied it, so a read on them sees it.
-- **Lag** is measured in commits, bytes and time, and exposed as metrics and in `dovy db status`; an alert fires past a threshold.
-- **Consistent reads on a replica.** Every commit returns a commit token. A read with `at_least(token)` waits until the replica has applied it (read your own writes); `max_staleness(5s)` refuses to answer from a replica further behind.
-- **Promotion.** `promote` turns a replica into a primary at the last commit it applied; with a consensus group as primary, a dead leader is replaced automatically and replicas follow the new one without rebuilding. A former primary that comes back is rewound to the promotion point from its own log, like `pg_rewind`, before it can follow.
-- **Hot standby.** Replicas run read-only transactions at their applied snapshot, with the same isolation levels; long reads on a replica never block the primary.
+- **Read your own writes:** every commit returns a commit token; a read with `at_least(token)` waits until the replica has applied it.
+- **Bounded staleness:** `max_staleness(5s)` answers from the replica only if it is at most that far behind, otherwise from the leader.
+- **Lag** is exposed as metrics and in `dovy db status`, with an alert past a threshold.
+- A read replica can be **promoted** to a voting member, for example to move a region's majority.
 
-## Delayed replicas
+## Change feed
 
-A replica with `delay = 1h` applies commits an hour after they were made. After a destructive mistake (`drop table`, a bad update), it is stopped and promoted at the commit just before, which is faster than restoring a backup and replaying the archive.
+`changes(since = token)` streams every committed change, with its commit token, in commit order, for caches, search indexes and event pipelines. It reads the same log the replicas do.
 
-## Logical replication
+## Later, if needed
 
-A publication names tables, collections or other objects (or everything), optionally filtered by rows and columns. A subscriber, another Dovy-DB, applies the changes in commit order to its own objects, so it can have other indexes, other tables, and another schema version during an upgrade. The same stream is offered to programs as a change feed (`changes(since = token)`) with each change's commit token, for caches, search indexes and event pipelines. Conflicts on a subscriber that is also written to are reported per row, not resolved silently.
+Delayed replicas (a copy kept an hour behind to undo mistakes; point-in-time restore from backups covers this today), logical replication of chosen tables into another database (the change feed is its building block), and cascading replicas. They fall out of the same log and are left for when someone needs them.
 
-## What every topology guarantees
+## What is guaranteed and tested
 
-- A commit acknowledged under majority or `remote_*` acknowledgement survives the loss of the primary and of any minority of nodes.
-- A replica never shows a state that the primary did not have: it applies whole commits in commit order.
-- Encrypted databases ([security.md](security.md)) stay encrypted on every copy: log records travel sealed, and each copy unwraps its data keys with the master key given to it.
-- The simulation tests (crashes, partitions, disk faults, clock drift, replayable from a seed) check these for each topology, and a failover test kills the primary of each topology under load.
+- An acknowledged commit survives the loss of any minority of each range's voters.
+- No replica, voting or not, shows a state the database did not have: whole commits, in commit order.
+- Encrypted databases ([security.md](security.md)) stay encrypted on every copy: log records travel sealed, and each node unwraps its data keys with its own master key.
+- Simulation tests (crashes, partitions, disk faults, clock drift, replayable from a seed) check these; a failover test kills leaders under load; a balancing test grows a cluster from 3 to 6 nodes and back under load and checks that no commit is lost and data stays even.
 
 ---
 
