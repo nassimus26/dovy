@@ -32,6 +32,13 @@ writeFileSync(
 writeFileSync(path.join(project, "src", "broken.dovy"), "fun broken(): Int = missing\n");
 writeFileSync(path.join(project, ".vscode", "settings.json"), JSON.stringify({ "dovy.path": dovy }, null, 2));
 
+// A test that hangs fails instead of holding the machine.
+const limit = setTimeout(() => {
+  console.error("the tests inside VS Code did not finish in 8 minutes");
+  process.exit(1);
+}, 8 * 60 * 1000);
+limit.unref();
+
 try {
   await runTests({
     version: process.env.VSCODE_VERSION ?? "stable",
