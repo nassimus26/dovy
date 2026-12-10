@@ -597,7 +597,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
 
 // --- Helpers ---
 
-fun product(shape: List<Int>): Int {
+internal fun product(shape: List<Int>): Int {
     var n = 1
     for d in shape {
         if d < 0 {
@@ -618,7 +618,7 @@ fun repeated<T>(value: T, n: Int): List<T> {
 }
 
 // Elements `from..<until` of `list`, copied.
-fun segment<T>(list: List<T>, from: Int, until: Int): List<T> {
+internal fun segment<T>(list: List<T>, from: Int, until: Int): List<T> {
     var out: List<T> = []
     out.reserve(until - from)
     for i in from..<until {
