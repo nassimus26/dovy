@@ -113,6 +113,8 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
     // The types of the columns each prepared statement returns.
     var columnTypes: Map<String, List<Int>> = Map()
     var columnNames: Map<String, List<String>> = Map()
+    // The types of the parameters each prepared statement takes.
+    var parameterTypes: Map<String, List<Int>> = Map()
     var waiting: List<Notification> = []
     var alive = true
     var named = 0
@@ -252,77 +254,56 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
 
     // Run `text` with `params`: the rows it returns, and its command tag.
     pub fun run(text: String, params: List<SqlValue>): Result<Outcome, DbError> {
+        let all = pipeline([sql.Statement(text, params)])?
+        return Ok(all[0])
+    }
+
+    // Run `statements` in one write, with one `Sync` after the last, and
+    // read their answers after (pipelining, 24.6): one round trip for all.
+    // Outside a transaction block they form one implicit transaction, so
+    // the first error undoes the statements before it and skips those
+    // after; the error is returned.
+    pub fun pipeline(statements: List<sql.Statement>): Result<List<Outcome>, DbError> {
         if not alive {
             return Err(driverError("the connection is closed"))
         }
-        let (sqlText, values) = numbered(text, params)
         let out = ByteBuffer()
-        var name = prepared.get(sqlText)
-        let fresh = name == null
-        if fresh {
-            named += 1
-            let n = "s$named"
-            name = n
-            let parse = ByteBuffer()
-            cstr(parse, n)
-            cstr(parse, sqlText)
-            parse.addU16(0, true)
-            out.addBytes(frame(80, parse.toBytes()))
-            // Describe the statement, for its columns.
-            let describe = ByteBuffer()
-            describe.add(u8(83))
-            cstr(describe, n)
-            out.addBytes(frame(68, describe.toBytes()))
+        var queued: List<Queued> = []
+        for s in statements {
+            queued.add(queue(out, s.text, s.params))
         }
-        let statement = name ?? ""
-        let bind = ByteBuffer()
-        cstr(bind, "")
-        cstr(bind, statement)
-        bind.addU16(0, true)
-        bind.addU16(values.count, true)
-        for v in values {
-            match v {
-                SqlValue.Null -> bind.addU32(0xFFFFFFFF, true)
-                else          -> {
-                    let b = parameterText(v).bytes()
-                    bind.addU32(b.count, true)
-                    bind.addBytes(b)
-                }
-            }
-        }
-        // Result formats: binary for the columns read that way, once
-        // the statement's columns are known.
-        let known: List<Int> = if fresh { [] } else { columnTypes.get(sqlText) ?? [] }
-        let formats: List<Int> = known.map { if binaryReadable(it) { 1 } else { 0 } }
-        if formats.contains(1) {
-            bind.addU16(formats.count, true)
-            for code in formats {
-                bind.addU16(code, true)
-            }
-        } else {
-            bind.addU16(0, true)
-        }
-        out.addBytes(frame(66, bind.toBytes()))
-        let execute = ByteBuffer()
-        cstr(execute, "")
-        execute.addU32(0, true)
-        out.addBytes(frame(69, execute.toBytes()))
         out.addBytes(frame(83, Bytes.empty()))
         transport.write(out.toBytes())?
 
         var failure: DbError? = null
-        var types: List<Int> = columnTypes.get(sqlText) ?? []
-        var names: List<String> = columnNames.get(sqlText) ?? []
+        var done: List<Outcome> = []
+        var at = 0
+        var types: List<Int> = []
+        var names: List<String> = []
         var rows: List<List<SqlValue>> = []
-        var tag = ""
+        var started = false
         while true {
             let m = transport.message()?
             let f = Fields(m.body)
+            if not started and at < queued.count {
+                types = columnTypes.get(queued[at].sqlText) ?? []
+                names = columnNames.get(queued[at].sqlText) ?? []
+                rows = []
+                started = true
+            }
+            let q = if at < queued.count { queued[at] } else { Queued("", "", false, []) }
             match m.type {
                 '1'  -> {
-                    prepared[sqlText] = statement
                 }
                 't'  -> {
+                    let count = f.int16()
+                    var ps: List<Int> = []
+                    var i = 0
+                    while i < count {
+                        ps.add(f.int32())
+                        i += 1
+                    }
+                    parameterTypes[q.sqlText] = ps
                 }
                 'T'  -> {
                     let count = f.int16()
@@ -341,12 +322,12 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
                     }
                     types = ts
                     names = ns
-                    columnTypes[sqlText] = ts
-                    columnNames[sqlText] = ns
+                    columnTypes[q.sqlText] = ts
+                    columnNames[q.sqlText] = ns
                 }
                 'n'  -> {
-                    columnTypes[sqlText] = []
-                    columnNames[sqlText] = []
+                    columnTypes[q.sqlText] = []
+                    columnNames[q.sqlText] = []
                 }
                 '2'  -> {
                 }
@@ -360,7 +341,7 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
                             row.add(SqlValue.Null)
                         } else {
                             let oid = if i < types.count { types[i] } else { 25 }
-                            if i < formats.count and formats[i] == 1 {
+                            if i < q.formats.count and q.formats[i] == 1 {
                                 row.add(binary(f.bytes(length), oid))
                             } else {
                                 row.add(typed(f.bytes(length).decodeUtf8() ?? "", oid))
@@ -370,10 +351,11 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
                     }
                     rows.add(row)
                 }
-                'C'  -> {
-                    tag = f.cstring()
-                }
-                'I'  -> {
+                'C' | 'I' -> {
+                    let tag = if m.type == 'C' { f.cstring() } else { "" }
+                    done.add(Outcome(tag, Rows(names, rows)))
+                    at += 1
+                    started = false
                 }
                 's'  -> {
                 }
@@ -381,10 +363,17 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
                     if failure == null {
                         failure = serverError(m.body)
                     }
-                    // A statement that failed to parse is not kept.
-                    if fresh {
-                        prepared.remove(sqlText)
+                    // The statements not run are not kept prepared: the
+                    // one that failed may not have parsed, and the server
+                    // skipped those after it.
+                    var i = at
+                    while i < queued.count {
+                        if queued[i].fresh {
+                            prepared.remove(queued[i].sqlText)
+                        }
+                        i += 1
                     }
+                    at = queued.count
                 }
                 'N'  -> {
                 }
@@ -399,12 +388,92 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
                     if e != null {
                         return Err(e)
                     }
-                    return Ok(Outcome(tag, Rows(names, rows)))
+                    return Ok(done)
                 }
                 else -> return Err(driverError("unexpected message `${m.type}`"))
             }
         }
         return Err(driverError("unreachable"))
+    }
+
+    // Write the messages running `text` with `params` into `out`: `Parse`
+    // and `Describe` the first time, then `Bind` and `Execute`. Parameters
+    // whose type the server described are sent in the binary format when
+    // they are integers or booleans, and columns read that way are asked
+    // for in it.
+    fun queue(out: ByteBuffer, text: String, params: List<SqlValue>): Queued {
+        let (sqlText, values) = numbered(text, params)
+        var name = prepared.get(sqlText)
+        let fresh = name == null
+        if fresh {
+            named += 1
+            let n = "s$named"
+            name = n
+            // Kept at once, so the same text later in the pipeline binds
+            // it; forgotten if it fails.
+            prepared[sqlText] = n
+            let parse = ByteBuffer()
+            cstr(parse, n)
+            cstr(parse, sqlText)
+            parse.addU16(0, true)
+            out.addBytes(frame(80, parse.toBytes()))
+            // Describe the statement, for its parameters and columns.
+            let describe = ByteBuffer()
+            describe.add(u8(83))
+            cstr(describe, n)
+            out.addBytes(frame(68, describe.toBytes()))
+        }
+        let statement = name ?? ""
+        let bind = ByteBuffer()
+        cstr(bind, "")
+        cstr(bind, statement)
+        let kinds: List<Int> = parameterTypes.get(sqlText) ?? []
+        var encoded: List<Bytes?> = []
+        for v in values {
+            let k = encoded.count
+            encoded.add(binaryParameter(v, if k < kinds.count { kinds[k] } else { 0 }))
+        }
+        let anyBinary = encoded.any { it != null }
+        if anyBinary {
+            bind.addU16(values.count, true)
+            for e in encoded {
+                bind.addU16(if e != null { 1 } else { 0 }, true)
+            }
+        } else {
+            bind.addU16(0, true)
+        }
+        bind.addU16(values.count, true)
+        var i = 0
+        while i < values.count {
+            let e = encoded[i]
+            match values[i] {
+                SqlValue.Null -> bind.addU32(0xFFFFFFFF, true)
+                else          -> {
+                    let b = e ?? parameterText(values[i]).bytes()
+                    bind.addU32(b.count, true)
+                    bind.addBytes(b)
+                }
+            }
+            i += 1
+        }
+        // Result formats: binary for the columns read that way, once
+        // the statement's columns are known.
+        let known: List<Int> = columnTypes.get(sqlText) ?? []
+        let formats: List<Int> = known.map { if binaryReadable(it) { 1 } else { 0 } }
+        if formats.contains(1) {
+            bind.addU16(formats.count, true)
+            for code in formats {
+                bind.addU16(code, true)
+            }
+        } else {
+            bind.addU16(0, true)
+        }
+        out.addBytes(frame(66, bind.toBytes()))
+        let execute = ByteBuffer()
+        cstr(execute, "")
+        execute.addU32(0, true)
+        out.addBytes(frame(69, execute.toBytes()))
+        return Queued(sqlText, statement, fresh, if formats.contains(1) { formats } else { [] })
     }
 
     // Listen to `channel`: `NOTIFY` on it reaches `notifications` and
@@ -482,6 +551,38 @@ pub value Outcome(pub tag: String, pub rows: Rows) {
         }
         return parts[parts.count - 1].toInt() ?? 0
     }
+}
+
+// A statement written into a pipeline: what reading its answer needs.
+value Queued(sqlText: String, statement: String, fresh: Bool, formats: List<Int>)
+
+// `v` in the binary format of the parameter type `oid` (bool, int2, int4,
+// int8, oid), or null to send it as text.
+fun binaryParameter(v: SqlValue, oid: Int): Bytes? {
+    let out = ByteBuffer()
+    match v {
+        SqlValue.Integer(n) -> {
+            if oid == 20 {
+                out.addI64(n, true)
+            } else if oid == 23 and n >= -2147483648 and n <= 2147483647 {
+                out.addU32(n, true)
+            } else if oid == 21 and n >= -32768 and n <= 32767 {
+                out.addU16(n, true)
+            } else if oid == 26 and n >= 0 and n <= 4294967295 {
+                out.addU32(n, true)
+            } else {
+                return null
+            }
+        }
+        SqlValue.Boolean(b) -> {
+            if oid != 16 {
+                return null
+            }
+            out.add(u8(if b { 1 } else { 0 }))
+        }
+        else -> return null
+    }
+    return out.toBytes()
 }
 
 fun quoteName(name: String): String = "\"${name.replace("\"", "\"\"")}\""
@@ -655,6 +756,10 @@ pub class PgDriver(pub connection: Connection) : Driver {
     }
 
     pub fun returnsKeys(): Bool = true
+
+    // Every statement in one round trip.
+    override fun pipeline(statements: List<sql.Statement>): Result<List<sql.Done>, DbError> =
+        Ok((connection.pipeline(statements)?).map { sql.Done(it.changed, it.rows) })
 }
 
 // A database over one connection, which belongs to the fiber that opens
@@ -667,7 +772,7 @@ pub fun connect(config: Config): Result<Database, DbError> {
 // ------------------------------------------------------------- pool
 
 // A statement for a pooled connection, and where its answer goes.
-value Job(text: String, params: List<SqlValue>, reply: Channel<Result<Outcome, DbError>>)
+value Job(statements: List<sql.Statement>, reply: Channel<Result<List<Outcome>, DbError>>)
 
 // The connections of a pool, each run by a fiber of its own that takes
 // statements from its channel.
@@ -745,7 +850,7 @@ pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
                     ready.send(Ok(Outcome("", Rows([], []))))
                     while true {
                         let job = line.receive() ?? break
-                        job.reply.send(c.run(job.text, job.params))
+                        job.reply.send(c.pipeline(job.statements))
                     }
                     c.close()
                 }
@@ -768,8 +873,13 @@ pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
     }
 
     internal fun run(n: Int, text: String, params: List<SqlValue>): Result<Outcome, DbError> {
-        let reply = Channel<Result<Outcome, DbError>>(capacity = 1)
-        lines.get(n).send(Job(text, params, reply))
+        let all = runAll(n, [sql.Statement(text, params)])?
+        return Ok(all[0])
+    }
+
+    internal fun runAll(n: Int, statements: List<sql.Statement>): Result<List<Outcome>, DbError> {
+        let reply = Channel<Result<List<Outcome>, DbError>>(capacity = 1)
+        lines.get(n).send(Job(statements, reply))
         return reply.receive() ?? Err(driverError("the pool's connection stopped"))
     }
 
@@ -839,4 +949,16 @@ class PooledDriver(pool: Pool) : Driver {
     }
 
     pub fun returnsKeys(): Bool = true
+
+    // Every statement in one round trip, on the transaction's connection
+    // or on one taken for them.
+    override fun pipeline(statements: List<sql.Statement>): Result<List<sql.Done>, DbError> {
+        let h = held
+        let n = h ?? pool.acquire()?
+        let out = pool.runAll(n, statements)
+        if h == null {
+            pool.release(n)
+        }
+        return Ok((out?).map { sql.Done(it.changed, it.rows) })
+    }
 }

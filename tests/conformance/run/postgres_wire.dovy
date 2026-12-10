@@ -210,6 +210,31 @@ fun auth(code: Int, data: Bytes = Bytes.empty()): Bytes {
 }
 
 // A parameter's text as the value it most likely is.
+// How many `$n` parameters `text` has.
+fun parameterCount(text: String): Int {
+    var most = 0
+    var cs: List<Char> = []
+    for ch in text.chars() {
+        cs.add(ch)
+    }
+    var i = 0
+    while i < cs.count {
+        if cs[i] == '$' {
+            var n = 0
+            var j = i + 1
+            while j < cs.count and cs[j] >= '0' and cs[j] <= '9' {
+                n = n * 10 + (Int(cs[j]) - 48)
+                j += 1
+            }
+            if n > most {
+                most = n
+            }
+        }
+        i += 1
+    }
+    return most
+}
+
 fun guess(text: String): SqlValue {
     let n = text.toInt()
     if n != null {
@@ -378,12 +403,16 @@ fun serve(stream: TcpStream, db: MemoryDriver, secure: TlsServerConfig?) {
     // The result formats the client asked for: none, one for all, or one
     // per column.
     var resultFormats: List<Int> = []
+    var binaryParameters = 0
     var failed = false
     var inBlock = false
     while true {
         let (kind, body) = peer.message() ?? return
         let m = Reader(body)
         if kind == 88 {
+            if binaryParameters > 0 {
+                print("server: integer parameters came in the binary format")
+            }
             return
         }
         if kind == 83 {
@@ -399,14 +428,25 @@ fun serve(stream: TcpStream, db: MemoryDriver, secure: TlsServerConfig?) {
             statements[name] = m.cstr()
             peer.send('1', Bytes.empty())
         } else if kind == 68 {
-            peer.send('t', Bytes.of([u8(0), u8(0)]))
+            // Every parameter described as `int8`, as the server infers
+            // for a comparison with a `bigint` column: integers then come
+            // in the binary format.
+            let _ = m.bytes(1)
+            let n = parameterCount(statements.get(m.cstr()) ?? "")
+            let t = ByteBuffer()
+            t.addU16(n, true)
+            for _ in 0..<n {
+                t.addU32(20, true)
+            }
+            peer.send('t', t.toBytes())
         } else if kind == 66 {
             m.cstr()
             portal = statements.get(m.cstr()) ?? ""
             let formats = m.i16()
+            var codes: List<Int> = []
             var f = 0
             while f < formats {
-                m.i16()
+                codes.add(m.i16())
                 f += 1
             }
             params = []
@@ -414,7 +454,15 @@ fun serve(stream: TcpStream, db: MemoryDriver, secure: TlsServerConfig?) {
             var p = 0
             while p < count {
                 let length = m.i32()
-                params.add(if length < 0 { SqlValue.Null } else { guess(m.bytes(length).decodeUtf8() ?? "") })
+                let inBinary = if codes.count == 1 { codes[0] == 1 } else { p < codes.count and codes[p] == 1 }
+                if length < 0 {
+                    params.add(SqlValue.Null)
+                } else if inBinary {
+                    binaryParameters += 1
+                    params.add(SqlValue.Integer(m.bytes(length).readI64(0, true)))
+                } else {
+                    params.add(guess(m.bytes(length).decodeUtf8() ?? ""))
+                }
                 p += 1
             }
             resultFormats = []
@@ -567,6 +615,23 @@ fun main(): Result<Unit> {
     }
     print(r)
     print(repo.count()?)
+    // Pipelining: the statements in one write, the answers read after.
+    let done = db.pipeline([
+        sql.Statement("insert into todos (id, title, done) values (?, ?, ?)", [SqlValue.Integer(10), SqlValue.Text("tea"), SqlValue.Boolean(false)]),
+        sql.Statement("update todos set done = ? where id = ?", [SqlValue.Boolean(true), SqlValue.Integer(10)]),
+        sql.Statement("select title, done from todos where id = ?", [SqlValue.Integer(10)]),
+    ])?
+    print(done.map { "${it.changed} ${it.rows.rows}" })
+    let failing = db.pipeline([
+        sql.Statement("select title from todos where id = ?", [SqlValue.Integer(10)]),
+        sql.Statement("select title from nowhere"),
+        sql.Statement("select title from todos where id = ?", [SqlValue.Integer(1)]),
+    ])
+    match failing {
+        Ok(all) -> print("unexpected: ${all.count}")
+        Err(e) -> print("pipeline failed: ${e.message}")
+    }
+    print((db.query("select title from todos where id = ?", [SqlValue.Integer(10)])?).rows)
     conn.close()
     await server
     return Ok(())

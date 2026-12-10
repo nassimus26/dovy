@@ -4,6 +4,7 @@
 //! The `dovy` command (chapter 18).
 
 mod bench;
+mod cbom;
 mod cbuild;
 mod cimport;
 mod clib;

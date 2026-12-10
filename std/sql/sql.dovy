@@ -89,7 +89,43 @@ pub trait Driver {
     // Whether an `insert` gives the key it made through `returning`, as
     // PostgreSQL does, rather than in `Exec.lastId`.
     fun returnsKeys(): Bool
+
+    // Run `statements` in order and give what each did. A driver whose
+    // protocol allows it sends them together and reads the answers after
+    // (PostgreSQL's pipelining); this one runs them one by one, stopping
+    // at the first error.
+    fun pipeline(statements: List<Statement>): Result<List<Done>, DbError> {
+        var out: List<Done> = []
+        for s in statements {
+            if reads(s.text) {
+                out.add(Done(0, query(s.text, s.params)?))
+            } else {
+                let done = execute(s.text, s.params)?
+                out.add(Done(done.rows, Rows([], [])))
+            }
+        }
+        return Ok(out)
+    }
 }
+
+// Whether `text` gives rows: a `select`, `with`, `values`, `show` or
+// `explain`, or a statement with `returning`.
+pub fun reads(text: String): Bool {
+    let t = text.trim().lower()
+    for word in ["select", "with", "values", "show", "explain", "table"] {
+        if t.startsWith(word) {
+            return true
+        }
+    }
+    return t.contains(" returning ")
+}
+
+// A statement of a pipeline: its SQL and its parameters.
+pub value Statement(pub text: String, pub params: List<SqlValue> = [])
+
+// What a statement of a pipeline did: the rows it changed, and the rows
+// it gave.
+pub value Done(pub changed: Int, pub rows: Rows)
 
 // A migration: a name that orders it, and its SQL.
 pub value Migration(pub name: String, pub text: String)
@@ -108,6 +144,21 @@ pub class Database(driver: any Driver) {
     }
 
     pub fun query(text: String, params: List<SqlValue> = []): Result<Rows, DbError> = driver.query(text, params)
+
+    // Run `statements` together (24.6): over PostgreSQL in one round trip,
+    // as one implicit transaction unless one is open, so an error undoes
+    // the statements before it; elsewhere one by one. Gives what each did,
+    // or the first error.
+    pub fun pipeline(statements: List<Statement>): Result<List<Done>, DbError> {
+        if reading {
+            for s in statements {
+                if not reads(s.text) {
+                    return Err(DbError(DbErrorKind.Driver, "a write in a read-only transaction: ${s.text.trim()}"))
+                }
+            }
+        }
+        return driver.pipeline(statements)
+    }
 
     // Run `body` in a transaction: committed when it returns `Ok`, rolled
     // back when it returns `Err`. A transaction inside another joins it.

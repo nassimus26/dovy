@@ -18,6 +18,7 @@
 
 import crypto
 import crypto.legacy
+import crypto.x509
 import net.{TcpStream}
 import tls.{TlsConfig}
 import sql.{Database, Driver, DbError, DbErrorKind, Exec, Rows, SqlValue}
@@ -37,6 +38,14 @@ pub value Config(
     pub database: String = "",
     pub tls: TlsMode = TlsMode.Prefer,
     pub tlsConfig: TlsConfig = TlsConfig(),
+    // For `caching_sha2_password` without TLS: the server's RSA public key
+    // in PEM (its `caching_sha2_password_public_key_path`), with which the
+    // password is encrypted before it is sent.
+    pub serverPublicKey: String? = null,
+    // Without `serverPublicKey`, ask the server for its key. The key comes
+    // over the unencrypted connection, so whoever sits between could give
+    // their own; allow it only on a network you trust.
+    pub fetchPublicKey: Bool = false,
 ) {
     // A configuration from a URL: `mysql://user:password@host:port/database`,
     // with `?ssl-mode=disabled` or `?ssl-mode=required`.
@@ -48,11 +57,14 @@ pub value Config(
             }
         }
         var mode = TlsMode.Prefer
+        var fetch = false
         let q = rest.indexOf("?")
         if q != null {
             for pair in rest.slice(StrIndex(q.byte + 1)).split("&") {
                 let p = pair.lower()
-                if p == "ssl-mode=disabled" {
+                if p == "allowpublickeyretrieval=true" or p == "get-server-public-key=true" {
+                    fetch = true
+                } else if p == "ssl-mode=disabled" {
                     mode = TlsMode.Disable
                 } else if p == "ssl-mode=required" or p == "ssl-mode=verify_identity" {
                     mode = TlsMode.Require
@@ -92,7 +104,7 @@ pub value Config(
         if host == "" {
             host = "127.0.0.1"
         }
-        return Ok(Config(host, port, user, password, database, mode))
+        return Ok(Config(host, port, user, password, database, mode, fetchPublicKey = fetch))
     }
 }
 
@@ -107,6 +119,27 @@ const SECURE_CONNECTION = 0x8000
 const MULTI_RESULTS = 0x20000
 const PLUGIN_AUTH = 0x80000
 const PLUGIN_AUTH_LENENC = 0x200000
+
+// The password of `caching_sha2_password`'s full exchange without TLS:
+// the password and a zero byte, xored with the nonce repeated, encrypted
+// with RSA-OAEP (SHA-1) under the server's key in PEM.
+internal fun encryptedPassword(password: String, nonce: Bytes, pem: String): Result<Bytes, DbError> {
+    let blocks = x509.pemBlocks(pem, "PUBLIC KEY")
+    if blocks.isEmpty or nonce.count == 0 {
+        return Err(driverError("the server's public key is not a PEM `PUBLIC KEY`"))
+    }
+    let plain = password.bytes().add(Bytes.of([u8(0)]))
+    var mixed = List<u8>()
+    var i = 0
+    while i < plain.count {
+        mixed.add(plain.get(i) ^ nonce.get(i % nonce.count))
+        i += 1
+    }
+    return match crypto.rsaEncrypt(blocks[0], Bytes.of(mixed), crypto.RsaOaep.Sha1) {
+        Ok(b) -> Ok(b)
+        Err(e) -> Err(driverError("the server's public key: ${e.message}"))
+    }
+}
 
 // `mysql_native_password`: SHA1(password) xor SHA1(nonce, SHA1(SHA1(password))).
 internal fun nativeScramble(password: String, nonce: Bytes): Bytes {
@@ -263,10 +296,25 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
                 // 4 asks for the password, which is sent only over TLS.
                 let status = if p.count > 1 { p.readU8(1) } else { 0 }
                 if status == 4 {
-                    if not transport.isSecure {
-                        return Err(driverError("the server asks for the whole password, which this driver sends only over TLS: connect with TLS, or log in once over TLS to fill the server's cache"))
+                    if transport.isSecure {
+                        transport.send(config.password.bytes().add(Bytes.of([u8(0)])))?
+                    } else {
+                        // Without TLS, the password goes encrypted with the
+                        // server's RSA key, xored with the nonce first.
+                        var pem = config.serverPublicKey
+                        if pem == null {
+                            if not config.fetchPublicKey {
+                                return Err(driverError("the server asks for the whole password, which this driver sends only over TLS or encrypted with the server's RSA key: connect with TLS, give `serverPublicKey`, or set `fetchPublicKey` on a network you trust"))
+                            }
+                            transport.send(Bytes.of([u8(2)]))?
+                            let k = transport.packet()?
+                            if k.count == 0 or k.readU8(0) != 0x01 {
+                                return Err(driverError("the server did not send its public key"))
+                            }
+                            pem = k.drop(1).decodeUtf8()
+                        }
+                        transport.send(encryptedPassword(config.password, nonce, pem ?? "")?)?
                     }
-                    transport.send(config.password.bytes().add(Bytes.of([u8(0)])))?
                 }
             } else {
                 return Err(driverError("unexpected packet $first while authenticating"))

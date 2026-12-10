@@ -132,6 +132,9 @@ struct Bill {
     root: Entry,
     entries: Vec<Entry>,
     properties: Vec<(String, String)>,
+    /// The algorithms and protocols the program reaches (CycloneDX
+    /// cryptographic assets, chapter 18.12).
+    crypto: Vec<Value>,
 }
 
 fn collect(unit: &Unit, program: &dovy_mir::Program, exe: &Path, opts: &Options) -> Result<Bill, String> {
@@ -265,7 +268,9 @@ fn collect(unit: &Unit, program: &dovy_mir::Program, exe: &Path, opts: &Options)
     if let Some(sum) = lock_sum {
         properties.push(("dovy:lock-sha256".into(), sum));
     }
-    Ok(Bill { root, entries, properties })
+    let packages: Vec<String> = unit.files.iter().map(|f| f.package.clone()).collect();
+    let crypto = crate::cbom::assets(program, &packages);
+    Ok(Bill { root, entries, properties, crypto })
 }
 
 fn hashes(e: &Entry) -> Value {
@@ -313,8 +318,14 @@ fn cyclonedx_component(e: &Entry, bom_ref: &str) -> Value {
 }
 
 fn cyclonedx(bill: &Bill) -> Value {
-    let refs: Vec<String> = bill.entries.iter().enumerate().map(|(i, e)| format!("{}-{i}", e.name)).collect();
-    let components: Vec<Value> = bill.entries.iter().zip(&refs).map(|(e, r)| cyclonedx_component(e, r)).collect();
+    let mut refs: Vec<String> = bill.entries.iter().enumerate().map(|(i, e)| format!("{}-{i}", e.name)).collect();
+    let mut components: Vec<Value> = bill.entries.iter().zip(&refs).map(|(e, r)| cyclonedx_component(e, r)).collect();
+    for c in &bill.crypto {
+        if let Some(r) = c.get("bom-ref").and_then(Value::as_str) {
+            refs.push(r.to_string());
+        }
+        components.push(c.clone());
+    }
     let mut metadata = serde_json::Map::new();
     if let Some(date) = source_date() {
         metadata.insert("timestamp".into(), json!(date));
