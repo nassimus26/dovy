@@ -17,8 +17,9 @@ import cluster
 import cluster.{Cluster, Node, Request}
 import fs.{IoError}
 
-// A node of the groups, by the id Raft knows it by.
-pub value RaftPeer(pub id: Int, pub node: Node)
+// A node of the groups, by the id Raft knows it by; a learner receives
+// every entry but never votes or leads (a read replica).
+pub value RaftPeer(pub id: Int, pub node: Node, pub learner: Bool = false)
 
 // A proposal's outcome: the index it was given, or why it was refused.
 pub value Proposed(pub index: Int, pub error: String? = null)
@@ -61,12 +62,13 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
             inbox.send(ServiceCommand.Step(b))
             return Ok(Bytes.empty())
         }
-        let voters = peers.map { it.id }
+        let voters = peers.filter { not it.learner }.map { it.id }
+        let learners = peers.filter { it.learner }.map { it.id }
         // Each log is opened here first, to report what fails to the
         // caller; the service's fiber opens it again for itself.
         if logs != null {
             for g in groups {
-                let log = FileLog.open("$logs/group-$g", voters)?
+                let log = FileLog.open("$logs/group-$g", voters, learners)?
                 log.close()
             }
         }
@@ -75,9 +77,9 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
             let host = RaftHost(id, config)
             for g in groups {
                 if files {
-                    _ = host.open(g, FileLog.open("$logs/group-$g", voters).ok() ?? fail("the log of group $g cannot be opened"))
+                    _ = host.open(g, FileLog.open("$logs/group-$g", voters, learners).ok() ?? fail("the log of group $g cannot be opened"))
                 } else {
-                    _ = host.open(g, MemoryLog.bootstrap(voters))
+                    _ = host.open(g, MemoryLog.bootstrap(voters, learners))
                 }
             }
             service.serve(on, host, peers, committed)

@@ -87,7 +87,23 @@ pub shared class ReplicatedDatabase(
     // must see a commit waits until its replica reached the commit's index.
     pub fun applied(): Int = progress.index()
 
-    pub fun begin(isolation: Isolation = Isolation.Serializable): Transaction = database.begin(isolation)
+    // How many agreed entries this replica has not applied yet, as far as
+    // it knows: a bound on how stale its reads are.
+    pub fun behind(): Int {
+        let commit = service.status(WHOLE)?.commit ?? 0
+        let done = applied()
+        return if commit > done { commit - done } else { 0 }
+    }
+
+    // Wait until this replica applied the commit with token `index` (what
+    // `Transaction.commit` returned on the leader), so a read here sees
+    // it: read-your-writes on a read replica. False when `limit` passed.
+    pub fun waitFor(index: Int, limit: Duration = Duration(5000000000)): Bool {
+        let done = timeout(limit) { progress.waitFor(index) }
+        return done != null
+    }
+
+        pub fun begin(isolation: Isolation = Isolation.Serializable): Transaction = database.begin(isolation)
 
     pub fun transact<T>(isolation: Isolation = Isolation.Serializable, attempts: Int = 50, body: (Transaction) -> Result<T, DbError>): Result<T, DbError> =
         database.transact(isolation, attempts, body)
