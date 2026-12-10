@@ -178,6 +178,8 @@ struct Plan<'a> {
     made: HashMap<Ty, String>,
     making: Vec<String>,
     fallible: bool,
+    /// The number of values named so far.
+    named: usize,
 }
 
 impl Plan<'_> {
@@ -201,6 +203,36 @@ impl Plan<'_> {
             }
             None => Err(format!("`{name}` is in a package this file does not import; import it to wire it here")),
         }
+    }
+
+    /// A new name for a value of the generated code.
+    fn fresh(&mut self) -> String {
+        self.named += 1;
+        format!("v{}", self.named)
+    }
+
+    /// `Lazy<T>`: a `Lazy` whose first `get()` builds `T` and what it needs
+    /// that is not built already, sharing what is.
+    fn resolve_lazy(&mut self, inner: Ty) -> Result<String, String> {
+        if let Some(v) = self.made.get(&inner) {
+            return Ok(format!("Lazy {{ {v} }}"));
+        }
+        let (outer_lines, outer_made, outer_fallible) =
+            (std::mem::take(&mut self.lines), self.made.clone(), std::mem::replace(&mut self.fallible, false));
+        let built = self.resolve(inner);
+        let (lines, fallible) = (std::mem::replace(&mut self.lines, outer_lines), self.fallible);
+        self.made = outer_made;
+        self.fallible = outer_fallible;
+        let v = built?;
+        if fallible {
+            return Err(format!(
+                "`Lazy<{}>` needs a provider that can fail, and a lazy value cannot fail yet{}",
+                self.show(inner),
+                self.chain()
+            ));
+        }
+        let body: Vec<String> = lines.iter().map(|l| format!("    {l}")).collect();
+        Ok(format!("Lazy {{\n{}\n        {v}\n    }}", body.join("\n")))
     }
 
     fn chain(&self) -> String {
@@ -233,6 +265,11 @@ impl Plan<'_> {
         {
             return true;
         }
+        if let Some((lazy, [elem])) = self.cx.hir.adt_of(inner)
+            && Some(lazy) == self.cx.hir.lazy
+        {
+            return self.bound(*elem);
+        }
         let (c, p) = self.candidates(inner);
         !c.is_empty() || !p.is_empty()
     }
@@ -245,6 +282,12 @@ impl Plan<'_> {
         }
         if let Some(v) = self.made.get(&want) {
             return Ok(v.clone());
+        }
+        if let Some((lazy, [inner])) = self.cx.hir.adt_of(want)
+            && Some(lazy) == self.cx.hir.lazy
+        {
+            let inner = *inner;
+            return self.resolve_lazy(inner);
         }
         // `List<any T>`: every component implementing `T`, by `@Order`.
         if let Some((list, args)) = self.cx.hir.adt_of(want)
@@ -342,7 +385,7 @@ impl Plan<'_> {
         if inits.is_empty() {
             return Ok(if each { call } else { self.bind(want, call, false) });
         }
-        let v = format!("v{}", self.lines.len());
+        let v = self.fresh();
         self.lines.push(format!("    let {v} = {call}"));
         for (method, fallible) in inits {
             self.fallible |= fallible;
@@ -411,7 +454,7 @@ impl Plan<'_> {
     }
 
     fn bind_typed(&mut self, ty: Ty, expr: String, shown: Option<String>) -> String {
-        let v = format!("v{}", self.lines.len());
+        let v = self.fresh();
         match shown {
             Some(t) => self.lines.push(format!("    let {v}: {t} = {expr}")),
             None => self.lines.push(format!("    let {v} = {expr}")),
@@ -424,8 +467,16 @@ impl Plan<'_> {
 fn generate(cx: &mut Cx, graph: &Graph, file: usize, ty: Ty, range: TextRange) -> Option<FuncId> {
     let shown = cx.hir.show(ty);
     let n = cx.wires.len();
-    let mut plan =
-        Plan { cx, graph, file, lines: Vec::new(), made: HashMap::new(), making: Vec::new(), fallible: false };
+    let mut plan = Plan {
+        cx,
+        graph,
+        file,
+        lines: Vec::new(),
+        made: HashMap::new(),
+        making: Vec::new(),
+        fallible: false,
+        named: 0,
+    };
     let root = match plan.resolve(ty) {
         Ok(v) => v,
         Err(message) => {

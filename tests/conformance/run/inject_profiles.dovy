@@ -5,7 +5,8 @@
 // only in some profiles (no profile is chosen here, so `!prod` ones do and
 // `prod` ones do not), `@Init` methods run once a component is built, one
 // of them fallible, `List<any T>` receiving every implementation by
-// `@Order`, and `@Named` choosing among several.
+// `@Order`, `@Named` choosing among several, and `Lazy<T>` building its
+// value at the first `get()`.
 
 trait Mailer {
     fun send(to: String): String
@@ -68,8 +69,30 @@ class Report(mailer: any Mailer, exporters: List<any Exporter>, @Named("fast") q
     pub fun run(): String = "${mailer.send("ada")}; ${exporters.map { it.export() }}; quick ${quick.export()}; cache ${cache.entries}"
 }
 
+class Builder() {
+    init {
+        print("builder made")
+    }
+
+    pub fun build(): String = "built"
+}
+
+@Provides
+fun builder(): Builder = Builder()
+
+@Component
+class Job(builder: Lazy<Builder>, cache: Cache) {
+    pub fun run(): String {
+        print("job running")
+        return builder.get().build()
+    }
+}
+
 fun main(): Result<Unit> {
     let report = wire<Report>()?
     print(report.run())
+    let job = wire<Job>()?
+    print(job.run())
+    print(job.run())
     return Ok(Unit)
 }
