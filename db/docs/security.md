@@ -1,6 +1,8 @@
 # Security: encryption at rest
 
-> Status: all three levels work (2026-12-10), tested in `db/core/src/crypt_test.dovy`, `db/documents` and `db/sql`. Not yet: indexes on encrypted tables, columns and fields (refused with `0A000`, since index keys hold values), and encrypting places of the geospatial model (a place's cell is part of its key).
+> Status: all three levels work (2026-12-10), tested in `db/core/src/crypt_test.dovy`, `db/documents` and `db/sql`. Indexes on encrypted data are blind (below). Not yet: encrypting places of the geospatial model (a place's cell is part of its key).
+
+**Blind indexes.** An index on an encrypted table or collection, or on a column or field sealed `deterministic`, keeps in its keys a token of each value, 16 bytes of HMAC-SHA-256 under a key of the index's own (`FieldKey.token`), never the value. It finds rows by equality (`=`, `in`, a plain value, `$eq`, `$in`) and keeps unique constraints; ranges and ordering run as filters after the read. It reveals which rows share a value, as deterministic sealing does. A column or field sealed `randomized` refuses an index (`0A000`), since it promises that equal values look different. Dropping the index erases its key.
 
 Dovy-DB encrypts data at rest at three levels, which can be combined:
 

@@ -6,7 +6,7 @@
 // into one row per output position (im2col) and multiplies it by the
 // filters, so it runs on the matrix product of `tensor`.
 
-import tensor.{Tensor, zeros, tensor}
+import tensor.{Tensor, zeros, ones, tensor}
 
 // `filters` filters of `channels x kernel x kernel`, moved by `stride`
 // over the input padded with `padding` zeros on each side. The weight is
@@ -107,6 +107,159 @@ pub class MaxPool2d(kernel: Int, stride: Int = 0) : Layer {
             out[at] = out[at] + g[i]
         }
         return tensor(out, shape)
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+// Batch normalization over `[batch, channels, height, width]`: each
+// channel is normalized by the mean and variance of the batch while
+// training, and by running estimates of them in evaluation, then scaled
+// by `weight` and shifted by `bias`. The running estimates are buffers
+// (`running_mean`, `running_var`), updated by `momentum`, the variance
+// unbiased, as in PyTorch.
+pub class BatchNorm2d(channels: Int, momentum: f32 = f32(0.1), epsilon: f32 = f32(1e-5)) : Layer {
+    pub let weight: Parameter = Parameter(ones([channels]))
+    pub let bias: Parameter = Parameter(zeros([channels]))
+    pub let runningMean: Parameter = Parameter(zeros([channels]))
+    pub let runningVar: Parameter = Parameter(ones([channels]))
+    var training: Bool = true
+    var normal: Tensor<f32> = zeros([0])
+    var inverse: Tensor<f32> = zeros([0])
+    var shape: List<Int> = []
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        if x.rank != 4 or x.shape[1] != channels {
+            fail("BatchNorm2d takes [batch, ${channels}, height, width], not ${x.shape}")
+        }
+        shape = x.shape
+        // [n, c, h, w] to rows of channels, [n * h * w, c].
+        let flat = x.transposed(1, 3).transposed(1, 2).reshaped([-1, channels])
+        let one = f32(1)
+        if training {
+            let m = flat.shape[0]
+            let mean = flat.mean(0)
+            let centered = flat - mean
+            let variance = (centered * centered).mean(0)
+            inverse = (variance + epsilon).sqrt().map { one / it }
+            normal = centered * inverse
+            let unbiased = if m > 1 { variance * (f32(m) / f32(m - 1)) } else { variance }
+            runningMean.value = runningMean.value * (one - momentum) + mean * momentum
+            runningVar.value = runningVar.value * (one - momentum) + unbiased * momentum
+        } else {
+            inverse = (runningVar.value + epsilon).sqrt().map { one / it }
+            normal = (flat - runningMean.value) * inverse
+        }
+        let y = normal * weight.value + bias.value
+        return y.reshaped([shape[0], shape[2], shape[3], channels]).transposed(1, 2).transposed(1, 3).contiguous()
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        let g = grad.transposed(1, 3).transposed(1, 2).reshaped([-1, channels])
+        weight.accumulate((g * normal).sum(0))
+        bias.accumulate(g.sum(0))
+        let d = g * weight.value
+        var dx = d * inverse
+        if training {
+            let m = f32(g.shape[0])
+            dx = (d * m - d.sum(0) - normal * (d * normal).sum(0)) * inverse / m
+        }
+        return dx.reshaped([shape[0], shape[2], shape[3], channels]).transposed(1, 2).transposed(1, 3).contiguous()
+    }
+
+    pub fun named(): List<(String, Parameter)> = [("weight", weight), ("bias", bias)]
+
+    pub override fun buffers(): List<(String, Parameter)> = [("running_mean", runningMean), ("running_var", runningVar)]
+
+    pub override fun train(on: Bool) {
+        training = on
+    }
+}
+
+// The mean of each `kernel x kernel` window, moved by `stride` (by
+// default the kernel).
+pub class AvgPool2d(kernel: Int, stride: Int = 0) : Layer {
+    var shape: List<Int> = []
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        if x.rank != 4 {
+            fail("AvgPool2d takes [batch, channels, height, width], not ${x.shape}")
+        }
+        shape = x.shape
+        let step = if stride > 0 { stride } else { kernel }
+        let planes = shape[0] * shape[1]
+        let h = shape[2]
+        let w = shape[3]
+        let rows = (h - kernel) / step + 1
+        let cols = (w - kernel) / step + 1
+        let data = x.toList()
+        let area = f32(kernel * kernel)
+        var out: List<f32> = []
+        out.reserve(planes * rows * cols)
+        for p in 0..<planes {
+            for r in 0..<rows {
+                for c in 0..<cols {
+                    var sum = f32(0)
+                    for ky in 0..<kernel {
+                        for kx in 0..<kernel {
+                            sum = sum + data[p * h * w + (r * step + ky) * w + c * step + kx]
+                        }
+                    }
+                    out.add(sum / area)
+                }
+            }
+        }
+        return tensor(out, [shape[0], shape[1], rows, cols])
+    }
+
+    // Each window's gradient is shared equally by its elements.
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        let step = if stride > 0 { stride } else { kernel }
+        let planes = shape[0] * shape[1]
+        let h = shape[2]
+        let w = shape[3]
+        let rows = grad.shape[2]
+        let cols = grad.shape[3]
+        let g = grad.toList()
+        let area = f32(kernel * kernel)
+        var out: List<f32> = []
+        out.reserve(planes * h * w)
+        for i in 0..<(planes * h * w) {
+            out.add(f32(0))
+        }
+        for p in 0..<planes {
+            for r in 0..<rows {
+                for c in 0..<cols {
+                    let share = g[(p * rows + r) * cols + c] / area
+                    for ky in 0..<kernel {
+                        for kx in 0..<kernel {
+                            let at = p * h * w + (r * step + ky) * w + c * step + kx
+                            out[at] = out[at] + share
+                        }
+                    }
+                }
+            }
+        }
+        return tensor(out, shape)
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+// `[batch, channels, height, width]` to `[batch, channels]`: the mean of
+// each channel, as before a classifier's last layer.
+pub class GlobalAvgPool() : Layer {
+    var shape: List<Int> = []
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        shape = x.shape
+        return x.reshaped([shape[0], shape[1], -1]).mean(2)
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        let area = f32(shape[2] * shape[3])
+        let spread: Tensor<f32> = ones([1, 1, shape[2], shape[3]])
+        return grad.reshaped([shape[0], shape[1], 1, 1]) * spread / area
     }
 
     pub fun named(): List<(String, Parameter)> = []

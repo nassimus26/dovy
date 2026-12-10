@@ -781,33 +781,39 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
                 for (mk, _) in kv.kvScan(marks, after(marks))? {
                     deleted.add(fixedAt(mk, mk.count - 4, 4))
                 }
-                // Decode the filtered columns and the selected ones, once.
-                var decoded = Map<Int, List<Datum>>()
-                var needed = List<Int>()
-                needed.addAll(wanted)
-                for r in ranges {
-                    if not needed.contains(r.column) {
-                        needed.add(r.column)
+                // Decode the filtered columns and the selected ones, once,
+                // each into its slot by column position.
+                var decoded = List<List<Datum>>()
+                for c in 0..<columns.count {
+                    var used = wanted.contains(c)
+                    for r in ranges {
+                        if r.column == c {
+                            used = true
+                        }
+                    }
+                    if used {
+                        let raw = kv.kvGet(columnKey(chunk, c))? ?? Bytes.empty()
+                        decoded.add(decodeColumn(columns[c].storedType, raw, meta.rows))
+                    } else {
+                        decoded.add([])
                     }
                 }
-                for c in needed {
-                    let raw = kv.kvGet(columnKey(chunk, c))? ?? Bytes.empty()
-                    decoded[c] = decodeColumn(columns[c].storedType, raw, meta.rows)
-                }
+                let anyDeleted = not deleted.isEmpty
                 for i in 0..<meta.rows {
-                    if deleted.contains(i) {
+                    if anyDeleted and deleted.contains(i) {
                         continue
                     }
                     var keep = true
                     for r in ranges {
-                        if not inRange((decoded[r.column] ?? [])[i], r) {
+                        if not inRange(decoded[r.column][i], r) {
                             keep = false
+                            break
                         }
                     }
                     if keep {
                         var values = List<Datum>()
                         for c in wanted {
-                            values.add((decoded[c] ?? [])[i])
+                            values.add(decoded[c][i])
                         }
                         out.add(Row(ids[i], values))
                     }
@@ -815,8 +821,10 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
             }
         }
         let part = if storage == Storage.Rows { "" } else { "d/" }
+        let rowKeyLength = prefix("").count + 8
+        let rows = storage == Storage.Rows
         for (k, v) in kv.kvScan(prefix(part), after(prefix(part)))? {
-            if storage == Storage.Rows and k.count != prefix("").count + 8 {
+            if rows and k.count != rowKeyLength {
                 continue
             }
             deltaRows += 1
@@ -825,6 +833,7 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
             for r in ranges {
                 if not inRange(all[r.column], r) {
                     keep = false
+                    break
                 }
             }
             if keep {

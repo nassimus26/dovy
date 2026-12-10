@@ -369,6 +369,11 @@ pub value FieldKey(internal key: DataKey) {
     pub fun seal(plain: Bytes, aad: Bytes, sealing: Sealing): Bytes = sealValue(key, plain, aad, sealing)
 
     pub fun open(sealed: Bytes, aad: Bytes, what: String): Result<Bytes, DbError> = openValue(key, sealed, aad, what)
+
+    // A blind token of `plain`: equal values give equal tokens, and the
+    // token tells nothing else without the key. 16 bytes of HMAC-SHA-256,
+    // for keys that must be found by equality, such as an index's.
+    pub fun token(plain: Bytes, aad: Bytes): Bytes = crypto.hmac(key.raw, "token ".bytes().add(aad).add(plain)).slice(0, 16)
 }
 
 // Give field `field` of the object `physical` a key of its own.

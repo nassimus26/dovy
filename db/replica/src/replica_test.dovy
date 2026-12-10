@@ -1,0 +1,291 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Three replicas of one database in one process, over a real cluster:
+// commits on the leader reach every replica, replicas refuse writes and
+// name the leader, concurrent transactions keep serializability through
+// the gate, and when the leader's node is lost the others elect another
+// and lose no acknowledged commit.
+
+import cluster
+import cluster.{Cluster, ClusterConfig}
+import cluster.consensus.{RaftPeer, RaftConfig}
+import fs
+import dovydb.*
+
+internal fun rk(s: String): Bytes = s.bytes()
+
+internal fun Result<T, DbError>.must<T>(): T = match self {
+    Ok(v) -> v
+    Err(e) -> fail(e.message)
+}
+
+internal fun rv(db: ReplicatedDatabase, key: String): String {
+    let t = db.begin()
+    let v = t.get(rk(key)).must()?.decodeUtf8() ?? "-"
+    t.rollback()
+    return v
+}
+
+internal fun eventually(ready: () -> Bool): Bool {
+    var tries = 0
+    while tries < 400 {
+        if ready() {
+            return true
+        }
+        sleep(Duration(25000000))
+        tries += 1
+    }
+    return false
+}
+
+internal fun amount(v: Bytes?): Int = (v?.decodeUtf8() ?? "0").toInt() ?? 0
+
+internal value Trio(nodes: List<Cluster>, dbs: List<ReplicatedDatabase>, dirs: List<String>, peers: List<RaftPeer>)
+
+internal fun trio(name: String): Trio {
+    let a = cluster.join(ClusterConfig(name = "$name-a")).ok() ?? fail("a")
+    let seed = "127.0.0.1:${a.node.port}"
+    let b = cluster.join(ClusterConfig(name = "$name-b", seeds = [seed])).ok() ?? fail("b")
+    let c = cluster.join(ClusterConfig(name = "$name-c", seeds = [seed])).ok() ?? fail("c")
+    assert eventually { a.nodes().count == 3 and b.nodes().count == 3 and c.nodes().count == 3 }
+    let nodes = [a, b, c]
+    let peers = [RaftPeer(1, a.node), RaftPeer(2, b.node), RaftPeer(3, c.node)]
+    var dbs = List<ReplicatedDatabase>()
+    var dirs = List<String>()
+    for i in 0..2 {
+        let dir = ".dovy-build/replica-test-$name-$i-${__wallNanos()}"
+        _ = fs.createDir(dir, parents = true)
+        dirs.add(dir)
+        dbs.add(ReplicatedDatabase.start(dir, nodes[i], i + 1, peers, config = RaftConfig(seed = i + 1)).must())
+    }
+    assert eventually { dbs.any({ it.isLeader() }) }
+    return Trio(nodes, dbs, dirs, peers)
+}
+
+internal fun leaderIn(t: Trio): ReplicatedDatabase {
+    for d in t.dbs {
+        if d.isLeader() {
+            return d
+        }
+    }
+    fail("no leader")
+}
+
+test "writes on the leader reach every replica; replicas refuse writes and name the leader" {
+    let t = trio("basic")
+    let leader = leaderIn(t)
+    let w = leader.begin()
+    w.put(rk("x"), rk("1")).must()
+    w.put(rk("y"), rk("2")).must()
+    let index = w.commit().must()
+    assert index > 0
+    assert eventually { t.dbs.all({ it.applied() >= index }) }
+    for d in t.dbs {
+        assert rv(d, "x") == "1" and rv(d, "y") == "2"
+    }
+    let other = t.dbs.find { not it.isLeader() } ?? fail("no replica")
+    let r = other.begin()
+    r.put(rk("x"), rk("9")).must()
+    match r.commit() {
+        Ok(_) -> fail("a replica took a write")
+        Err(e) -> {
+            assert e.sqlState == "25006"
+            assert e.message.contains("the leader is node ${leader.id}")
+        }
+    }
+    // A read-only transaction commits on a replica.
+    let ro = other.begin()
+    assert (ro.get(rk("y")).must()?.decodeUtf8() ?? "-") == "2"
+    _ = ro.commit().must()
+    let del = leader.begin()
+    del.delete(rk("y")).must()
+    let i2 = del.commit().must()
+    assert eventually { t.dbs.all({ it.applied() >= i2 }) }
+    for d in t.dbs {
+        assert rv(d, "y") == "-"
+    }
+    for i in 0..2 {
+        t.dbs[i].close()
+        t.nodes[i].close()
+    }
+}
+
+test "concurrent transfers on the leader keep the total on every replica" {
+    let t = trio("bank")
+    let leader = leaderIn(t)
+    _ = leader.transact<Unit> { tx ->
+        for i in 0..4 {
+            tx.put(rk("acct$i"), rk("100"))?
+        }
+        Ok(Unit)
+    }.must()
+    let scope = TaskScope()
+    for f in 0..7 {
+        scope.spawn {
+            var n = 0
+            while n < 10 {
+                let from = (f + n) % 5
+                let to = (f * 3 + n + 1) % 5
+                if from != to {
+                    _ = leader.transact<Unit> { tx ->
+                        let a = amount(tx.get(rk("acct$from"))?)
+                        let b = amount(tx.get(rk("acct$to"))?)
+                        tx.put(rk("acct$from"), rk("${a - 7}"))?
+                        tx.put(rk("acct$to"), rk("${b + 7}"))?
+                        Ok(Unit)
+                    }.must()
+                }
+                n += 1
+            }
+        }
+    }
+    scope.close()
+    let last = leader.applied()
+    assert eventually { t.dbs.all({ it.applied() >= last }) }
+    for d in t.dbs {
+        var total = 0
+        for i in 0..4 {
+            total += rv(d, "acct$i").toInt() ?? 0
+        }
+        assert total == 500
+    }
+    for i in 1..4 {
+        assert rv(t.dbs[0], "acct$i") == rv(t.dbs[1], "acct$i") and rv(t.dbs[1], "acct$i") == rv(t.dbs[2], "acct$i")
+    }
+    for i in 0..2 {
+        t.dbs[i].close()
+        t.nodes[i].close()
+    }
+}
+
+test "when the leader's node is lost another leads and no acknowledged commit is lost" {
+    let t = trio("failover")
+    let first = leaderIn(t)
+    var n = 0
+    while n < 20 {
+        let w = first.begin()
+        w.put(rk("k$n"), rk("v$n")).must()
+        _ = w.commit().must()
+        n += 1
+    }
+    let gone = first.id - 1
+    first.close()
+    t.nodes[gone].close()
+    let rest = [0, 1, 2].filter { it != gone }
+    assert eventually { t.dbs[rest[0]].isLeader() or t.dbs[rest[1]].isLeader() }
+    let next = if t.dbs[rest[0]].isLeader() { t.dbs[rest[0]] } else { t.dbs[rest[1]] }
+    // Every commit acknowledged by the old leader is on the new one.
+    n = 0
+    while n < 20 {
+        assert rv(next, "k$n") == "v$n"
+        n += 1
+    }
+    let w = next.begin()
+    w.put(rk("after"), rk("yes")).must()
+    let i = w.commit().must()
+    assert eventually { t.dbs[rest[0]].applied() >= i and t.dbs[rest[1]].applied() >= i }
+    assert rv(t.dbs[rest[0]], "after") == "yes" and rv(t.dbs[rest[1]], "after") == "yes"
+    for r in rest {
+        t.dbs[r].close()
+        t.nodes[r].close()
+    }
+}
+
+test "writes encode and decode" {
+    let w = [Change(rk("a"), rk("1")), Change(rk(""), null), Change(rk("ccc"), Bytes.empty())]
+    let back = decodeWrites(encodeWrites(w)) ?? fail("did not decode")
+    assert back == w
+    assert decodeWrites(encodeWrites(w).slice(0, 10)) == null
+}
+
+test "a replica that restarts keeps its copy, skips what it applied and catches up" {
+    let t = trio("restart")
+    let leader = leaderIn(t)
+    let w = leader.begin()
+    w.put(rk("before"), rk("1")).must()
+    let i1 = w.commit().must()
+    assert eventually { t.dbs.all({ it.applied() >= i1 }) }
+    let down = if leader.id == 1 { 1 } else { 0 }
+    let port = t.nodes[down].node.port
+    t.dbs[down].close()
+    t.nodes[down].close()
+    // The others go on without it.
+    let w2 = leader.begin()
+    w2.put(rk("during"), rk("2")).must()
+    w2.put(rk("before"), rk("changed")).must()
+    let i2 = w2.commit().must()
+    let seed = "127.0.0.1:${t.nodes[leader.id - 1].node.port}"
+    let back = cluster.join(ClusterConfig(name = "restart-again", port = port, seeds = [seed])).ok() ?? fail("rejoin")
+    let again = ReplicatedDatabase.start(t.dirs[down], back, down + 1, t.peers, config = RaftConfig(seed = 9)).must()
+    // What it applied before is there at once, and it catches up.
+    assert again.applied() >= i1
+    assert eventually { again.applied() >= i2 }
+    assert rv(again, "during") == "2" and rv(again, "before") == "changed"
+    again.close()
+    back.close()
+    for i in 0..2 {
+        if i != down {
+            t.dbs[i].close()
+            t.nodes[i].close()
+        }
+    }
+}
+
+test "a read replica (learner) gets every commit, never takes writes or leads, and serves read-your-writes" {
+    let a = cluster.join(ClusterConfig(name = "learn-a")).ok() ?? fail("a")
+    let seed = "127.0.0.1:${a.node.port}"
+    let b = cluster.join(ClusterConfig(name = "learn-b", seeds = [seed])).ok() ?? fail("b")
+    let c = cluster.join(ClusterConfig(name = "learn-c", seeds = [seed])).ok() ?? fail("c")
+    let r = cluster.join(ClusterConfig(name = "learn-r", seeds = [seed])).ok() ?? fail("r")
+    let nodes = [a, b, c, r]
+    assert eventually { nodes.all({ it.nodes().count == 4 }) }
+    let peers = [RaftPeer(1, a.node), RaftPeer(2, b.node), RaftPeer(3, c.node), RaftPeer(4, r.node, learner = true)]
+    var dbs = List<ReplicatedDatabase>()
+    for i in 0..3 {
+        let dir = ".dovy-build/replica-test-learn-$i-${__wallNanos()}"
+        _ = fs.createDir(dir, parents = true)
+        dbs.add(ReplicatedDatabase.start(dir, nodes[i], i + 1, peers, config = RaftConfig(seed = i + 1)).must())
+    }
+    let reader = dbs[3]
+    assert eventually { dbs.take(3).any({ it.isLeader() }) }
+    var leader = dbs[0]
+    for d in dbs.take(3) {
+        if d.isLeader() {
+            leader = d
+        }
+    }
+    let w = leader.begin()
+    w.put(rk("x"), rk("1")).must()
+    let token = w.commit().must()
+    // Read-your-writes on the read replica: wait for the token, then read.
+    assert reader.waitFor(token)
+    assert rv(reader, "x") == "1"
+    let refused = reader.begin()
+    refused.put(rk("x"), rk("2")).must()
+    match refused.commit() {
+        Ok(_) -> fail("a read replica took a write")
+        Err(e) -> {
+            assert e.sqlState == "25006"
+        }
+    }
+    // The leader goes; a voter leads next, never the learner.
+    let gone = leader.id - 1
+    leader.close()
+    nodes[gone].close()
+    let voters = [0, 1, 2].filter { it != gone }
+    assert eventually { dbs[voters[0]].isLeader() or dbs[voters[1]].isLeader() }
+    assert not reader.isLeader()
+    let next = if dbs[voters[0]].isLeader() { dbs[voters[0]] } else { dbs[voters[1]] }
+    let w2 = next.begin()
+    w2.put(rk("y"), rk("2")).must()
+    let t2 = w2.commit().must()
+    assert reader.waitFor(t2)
+    assert rv(reader, "y") == "2" and reader.behind() == 0
+    for i in 0..3 {
+        if i != gone {
+            dbs[i].close()
+            nodes[i].close()
+        }
+    }
+}

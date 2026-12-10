@@ -9,7 +9,7 @@
 // compiled derivatives of 27.8 replace these hand-written ones later,
 // behind the same layers.
 
-import tensor.{Tensor, zeros, ones, randn, uniform, tensor, tanhOf, cosOf, halfToFloat}
+import tensor.{Tensor, zeros, ones, randn, uniform, tensor, tanhOf, cosOf, expOf, logOf, halfToFloat, floatToHalf, floatToBf16, openNpy}
 import fs
 import json
 import json.{JsonValue, JsonMember}
@@ -39,7 +39,11 @@ pub trait Layer {
     // `weight`, `bias`, and `0.weight` for the first layer of a
     // `Sequential`, as PyTorch names them.
     fun named(): List<(String, Parameter)>
-    // Training or evaluation; only `Dropout` behaves differently.
+    // State that is saved with the parameters but not trained, such as
+    // `BatchNorm2d`'s running statistics, named the same way.
+    fun buffers(): List<(String, Parameter)> = []
+    // Training or evaluation; `Dropout` and `BatchNorm2d` behave
+    // differently.
     fun train(on: Bool) {}
     fun parameters(): List<Parameter> = named().map { it.1 }
 }
@@ -170,6 +174,16 @@ pub class Sequential(layers: List<any Layer>) : Layer {
         return out
     }
 
+    pub override fun buffers(): List<(String, Parameter)> {
+        var out: List<(String, Parameter)> = []
+        for (i, layer) in layers.indexed() {
+            for (name, p) in layer.buffers() {
+                out.add(("${i}.${name}", p))
+            }
+        }
+        return out
+    }
+
     pub override fun train(on: Bool) {
         for layer in layers {
             layer.train(on)
@@ -185,6 +199,8 @@ pub class Residual(inner: any Layer) : Layer {
     pub fun backward(grad: Tensor<f32>): Tensor<f32> = grad + inner.backward(grad)
 
     pub fun named(): List<(String, Parameter)> = inner.named()
+
+    pub override fun buffers(): List<(String, Parameter)> = inner.buffers()
 
     pub override fun train(on: Bool) {
         inner.train(on)
@@ -356,6 +372,51 @@ pub fun crossEntropy(logits: Tensor<f32>, labels: List<Int>): Loss {
     return Loss(f32(0) - total / f32(rows), (p - onehot) / f32(rows))
 }
 
+// Binary cross-entropy of `sigmoid(logits)` against `targets` of 0 and
+// 1 (or probabilities), averaged, computed from the logits so that large
+// ones do not overflow.
+pub fun binaryCrossEntropy(logits: Tensor<f32>, targets: Tensor<f32>): Loss {
+    let n = f32(logits.count)
+    let z = logits.toList()
+    let y = targets.toList()
+    if z.count != y.count {
+        fail("binaryCrossEntropy: ${z.count} logits for ${y.count} targets")
+    }
+    var total = 0.0
+    var grad: List<f32> = []
+    grad.reserve(z.count)
+    for i in 0..<z.count {
+        let v = f64(z[i])
+        let a = if v < 0.0 { 0.0 - v } else { v }
+        let m = if v > 0.0 { v } else { 0.0 }
+        total += m - v * f64(y[i]) + logOf(1.0 + expOf(0.0 - a))
+        grad.add((sigmoidOf(z[i]) - y[i]) / n)
+    }
+    return Loss(f32(total / f64(z.count)), tensor(grad, logits.shape))
+}
+
+// The logistic function.
+pub class Sigmoid() : Layer {
+    var output: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        output = x.map { sigmoidOf(it) }
+        return output
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        let one = f32(1)
+        return grad.zip(output, { g, y -> g * y * (one - y) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+internal fun sigmoidOf(x: f32): f32 {
+    let v = f64(x)
+    return if v >= 0.0 { f32(1.0 / (1.0 + expOf(0.0 - v))) } else { f32(expOf(v) / (1.0 + expOf(v))) }
+}
+
 // --- Optimizers ---
 
 // Gradient descent, with momentum when `momentum` > 0.
@@ -406,6 +467,47 @@ pub class Adam(
             p.value = p.value - m.zip(v, { a, b -> a / (b.sqrt() + epsilon) }) * rate
             p.zeroGrad()
         }
+    }
+}
+
+// --- Mixed precision ---
+
+// Dynamic loss scaling for training in `f16`, whose small gradients
+// would round to zero: the loss's gradient is multiplied by `scale`
+// before the backward pass, and the parameters' gradients divided by it
+// after. When a gradient overflows, the step is skipped and the scale
+// halved; after `interval` good steps in a row it doubles.
+pub class LossScaler(pub var scale: f32 = f32(65536), interval: Int = 2000) {
+    var good: Int = 0
+
+    // The gradient to pass to `backward`.
+    pub fun scaled(grad: Tensor<f32>): Tensor<f32> = grad * scale
+
+    // Divides the gradients by the scale and tells whether they are all
+    // finite, so the optimizer may step; otherwise they are cleared.
+    pub fun unscale(parameters: List<Parameter>): Bool {
+        var finite = true
+        for p in parameters {
+            p.grad = p.grad / scale
+            let ok = p.grad.toList().all { it == it and it - it == f32(0) }
+            if not ok {
+                finite = false
+            }
+        }
+        if finite {
+            good += 1
+            if good >= interval {
+                scale = scale * f32(2)
+                good = 0
+            }
+        } else {
+            scale = scale / f32(2)
+            good = 0
+            for p in parameters {
+                p.zeroGrad()
+            }
+        }
+        return finite
     }
 }
 
@@ -510,20 +612,21 @@ pub value CheckpointError(pub reason: String) : Error {
     pub fun show(): String = reason
 }
 
-// Writes `model`'s parameters to `path` under their names.
-pub fun save(model: any Layer, path: String): Result<Unit> {
+// Writes `model`'s parameters to `path` under their names, as `dtype`:
+// `F32`, or `F16` and `BF16` (rounded to nearest, half the size).
+pub fun save(model: any Layer, path: String, dtype: String = "F32"): Result<Unit> {
     var tensors: List<(String, Tensor<f32>)> = []
-    for (name, p) in model.named() {
+    for (name, p) in state(model) {
         tensors.add((name, p.value))
     }
-    return saveTensors(tensors, path)
+    return saveTensors(tensors, path, dtype)
 }
 
 // Reads the tensors at `path` into `model`'s parameters, by name; every
 // parameter must be there with its shape.
 pub fun load(model: any Layer, path: String): Result<Unit> {
     let tensors = loadTensors(path)?
-    for (name, p) in model.named() {
+    for (name, p) in state(model) {
         let t = tensors[name] ?? return Err(CheckpointError("${path} has no tensor `${name}`"))
         if t.shape != p.value.shape {
             return Err(CheckpointError("`${name}` has shape ${t.shape} in ${path}, and the model's is ${p.value.shape}"))
@@ -534,16 +637,30 @@ pub fun load(model: any Layer, path: String): Result<Unit> {
     return Ok(())
 }
 
-// Writes `tensors` to `path` as `F32`, in their order.
-pub fun saveTensors(tensors: List<(String, Tensor<f32>)>, path: String): Result<Unit> {
+// The parameters and then the buffers of `model`.
+fun state(model: any Layer): List<(String, Parameter)> {
+    var out = model.named()
+    out.addAll(model.buffers())
+    return out
+}
+
+// Writes `tensors` to `path` as `dtype` (`F32`, `F16` or `BF16`), in
+// their order.
+pub fun saveTensors(tensors: List<(String, Tensor<f32>)>, path: String, dtype: String = "F32"): Result<Unit> {
+    let width = match dtype {
+        "F32" -> 4
+        "F16" -> 2
+        "BF16" -> 2
+        else -> return Err(CheckpointError("checkpoints are written as F32, F16 or BF16, not ${dtype}"))
+    }
     var members: List<JsonMember> = []
     var offset = 0
     for (name, t) in tensors {
-        let size = t.count * 4
+        let size = t.count * width
         let shape = JsonValue.Array(t.shape.map { JsonValue.Integer(it) })
         let range = JsonValue.Array([JsonValue.Integer(offset), JsonValue.Integer(offset + size)])
         let entry = JsonValue.Object([
-            JsonMember("dtype", JsonValue.Str("F32")),
+            JsonMember("dtype", JsonValue.Str(dtype)),
             JsonMember("shape", shape),
             JsonMember("data_offsets", range),
         ])
@@ -562,7 +679,11 @@ pub fun saveTensors(tensors: List<(String, Tensor<f32>)>, path: String): Result<
     buffer.addText(header)
     for (_, t) in tensors {
         for v in t.toList() {
-            buffer.addU32(__f32Bits(v) & 0xFFFFFFFF)
+            match dtype {
+                "F16" -> buffer.addU16(floatToHalf(v))
+                "BF16" -> buffer.addU16(floatToBf16(v))
+                else -> buffer.addU32(__f32Bits(v) & 0xFFFFFFFF)
+            }
         }
     }
     fs.writeBytes(path, buffer.toBytes())?
@@ -666,25 +787,7 @@ pub class Batches(x: Tensor<f32>, y: Tensor<f32>, size: Int, shuffle: Bool = tru
     pub fun next(): List<(Tensor<f32>, Tensor<f32>)> {
         epoch += 1
         let n = x.shape[0]
-        var order: List<Int> = []
-        for i in 0..<n {
-            order.add(i)
-        }
-        if shuffle {
-            // Fisher-Yates with xorshift64.
-            var state: u64 = u64(0x9e3779b97f4a7c15) ^ u64(seed & 0x7fffffffffffffff) ^ (u64(epoch) << u64(32))
-            var i = n - 1
-            while i > 0 {
-                state = state ^ (state << u64(13))
-                state = state ^ (state >> u64(7))
-                state = state ^ (state << u64(17))
-                let j = Int(state >> u64(1)) % (i + 1)
-                let t = order[i]
-                order[i] = order[j]
-                order[j] = t
-                i -= 1
-            }
-        }
+        let order = if shuffle { shuffled(n, seed, epoch) } else { identity(n) }
         var out: List<(Tensor<f32>, Tensor<f32>)> = []
         var from = 0
         while from < n {
@@ -716,6 +819,78 @@ pub class Batches(x: Tensor<f32>, y: Tensor<f32>, size: Int, shuffle: Bool = tru
             body(bx, by)
         }
     }
+}
+
+// Batches read from two `.npy` files, inputs and targets with the same
+// number of rows, a batch at a time, so the dataset need not fit in
+// memory. Each batch is a contiguous run of rows; with `shuffle`, the
+// order of the batches changes each epoch (from `seed`), and the rows of
+// a batch stay together.
+pub class FileBatches(pub inputs: String, pub targets: String, size: Int, shuffle: Bool = true, seed: Int = 0) {
+    var epoch: Int = 0
+
+    // Runs `body` on each batch of the next epoch while a fiber reads the
+    // following ones, up to `prefetch` ahead. A read that fails after the
+    // files were opened fails the program.
+    pub fun each(prefetch: Int = 2, body: (Tensor<f32>, Tensor<f32>) -> Unit): Result<Unit> {
+        epoch += 1
+        let x = openNpy(inputs)?
+        let y = openNpy(targets)?
+        if x.count != y.count {
+            return Err(CheckpointError("${inputs} has ${x.count} rows and ${targets} has ${y.count}"))
+        }
+        let n = x.count
+        let batches = (n + size - 1) / size
+        let order = if shuffle { shuffled(batches, seed, epoch) } else { identity(batches) }
+        let ready = Channel<(Tensor<f32>, Tensor<f32>)>(capacity = if prefetch < 1 { 1 } else { prefetch })
+        let step = size
+        let xs = inputs
+        let ys = targets
+        async {
+            let fx = openNpy(xs).orFail("cannot read ${xs}")
+            let fy = openNpy(ys).orFail("cannot read ${ys}")
+            for b in order {
+                let from = b * step
+                let until = if from + step < n { from + step } else { n }
+                let bx: Tensor<f32> = fx.rows<f32>(from, until).orFail("cannot read ${xs}")
+                let by: Tensor<f32> = fy.rows<f32>(from, until).orFail("cannot read ${ys}")
+                ready.send((bx, by))
+            }
+            ready.close()
+        }
+        for (bx, by) in ready {
+            body(bx, by)
+        }
+        return Ok(())
+    }
+}
+
+// 0..<n in an order from `seed` and `epoch` (Fisher-Yates over
+// xorshift64), the same everywhere.
+fun shuffled(n: Int, seed: Int, epoch: Int): List<Int> {
+    var order = identity(n)
+    var state: u64 = u64(0x9e3779b97f4a7c15) ^ u64(seed & 0x7fffffffffffffff) ^ (u64(epoch) << u64(32))
+    var i = n - 1
+    while i > 0 {
+        state = state ^ (state << u64(13))
+        state = state ^ (state >> u64(7))
+        state = state ^ (state << u64(17))
+        let j = Int(state >> u64(1)) % (i + 1)
+        let t = order[i]
+        order[i] = order[j]
+        order[j] = t
+        i -= 1
+    }
+    return order
+}
+
+fun identity(n: Int): List<Int> {
+    var out: List<Int> = []
+    out.reserve(n)
+    for i in 0..<n {
+        out.add(i)
+    }
+    return out
 }
 
 // --- Helpers ---
