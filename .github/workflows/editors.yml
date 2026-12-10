@@ -1,0 +1,59 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+name: Editors
+
+# The editor plugins against a real VS Code and a headless Android Studio.
+# They only run when the editors or what they drive change.
+on:
+  push:
+    paths:
+      - editors/**
+      - crates/dovy_cli/src/lsp/**
+      - crates/dovy_cli/src/dap.rs
+      - crates/dovy_cli/src/test.rs
+      - spec/01-lexical.md
+      - spec/22-grammar.md
+      - .github/workflows/editors.yml
+  workflow_dispatch:
+
+concurrency:
+  group: editors-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  editors:
+    name: VS Code and IntelliJ
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build dovy
+        run: cargo build --release -p dovy_cli
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+      - name: VS Code extension
+        working-directory: editors/vscode
+        run: |
+          npm ci
+          npm test
+      - name: Inside a running VS Code
+        working-directory: editors/vscode
+        run: xvfb-run -a npm run test:vscode
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      - name: IntelliJ plugin
+        working-directory: editors/intellij
+        # No local Android Studio here: the platform named in
+        # gradle.properties is downloaded.
+        run: ./gradlew -PplatformLocalPath=/none test buildPlugin
