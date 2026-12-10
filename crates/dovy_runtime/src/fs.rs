@@ -50,6 +50,11 @@ const READ_LINK: i64 = 20;
 const ENV: i64 = 21;
 /// Reserve space: `a` is the descriptor and the offset, `b` the length.
 const ALLOCATE: i64 = 22;
+/// `a` a path, `b` "l" not to follow a final link: "kind device inode
+/// size", the kind `d`, `f`, `l` or `o` (for `fs.walk`).
+const STAT: i64 = 23;
+/// The allocator's use (`memory.stats()`), computed on the fiber.
+const MEMORY: i64 = 24;
 
 /// Flags added to an operation, in thousands: bytes rather than text, and
 /// direct I/O, whose transfers go through a buffer aligned to
@@ -232,6 +237,16 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
     };
     if a.contains(&0) || (matches!(op, RENAME) && b.contains(&0)) {
         job.status = INVALID_DATA * 10000;
+    } else if op == MEMORY {
+        let mut first = true;
+        crate::pool::stats(&mut |label: &[u8], v: i64| {
+            if label != b" " && !first {
+                job.push(b"\n");
+            }
+            first = false;
+            job.push(label);
+            job.push_int(v);
+        });
     } else if crate::crypto::owns(op) {
         // Computation, without waiting: on this fiber.
         crate::crypto::run(&mut job);
@@ -314,6 +329,10 @@ mod imp {
         fn opendir(path: *const c_char) -> *mut c_void;
         fn readdir(dir: *mut c_void) -> *const u8;
         fn closedir(dir: *mut c_void) -> c_int;
+        #[cfg_attr(all(target_os = "macos", target_arch = "x86_64"), link_name = "stat$INODE64")]
+        fn stat(path: *const c_char, buf: *mut u8) -> c_int;
+        #[cfg_attr(all(target_os = "macos", target_arch = "x86_64"), link_name = "lstat$INODE64")]
+        fn lstat(path: *const c_char, buf: *mut u8) -> c_int;
         #[cfg_attr(any(target_os = "macos", target_os = "ios"), link_name = "__error")]
         #[cfg_attr(target_os = "linux", link_name = "__errno_location")]
         #[cfg_attr(any(target_os = "freebsd", target_os = "android"), link_name = "__error")]
@@ -357,6 +376,31 @@ mod imp {
         pub const NAME: usize = 21;
     }
     const EINTR: i32 = 4;
+
+    /// Where `struct stat` keeps the device, the inode, the mode and the
+    /// size, and their widths: (device, device bytes, inode, mode, mode
+    /// bytes, size), or `None` where the layout is not known here.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize)> = Some((0, 4, 8, 4, 2, 96));
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize)> = Some((0, 8, 8, 24, 4, 48));
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize)> = Some((0, 8, 8, 16, 4, 48));
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
+    )))]
+    const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize)> = None;
+
+    /// A little-endian unsigned number of `n` bytes at `at`.
+    fn field(buf: &[u8], at: usize, n: usize) -> u64 {
+        let mut v = 0u64;
+        for i in (0..n).rev() {
+            v = (v << 8) | u64::from(buf[at + i]);
+        }
+        v
+    }
 
     /// A buffer of `n` bytes aligned for direct I/O: the block to free and
     /// the aligned start.
@@ -637,6 +681,33 @@ mod imp {
                         job.status = failed();
                     }
                     close(fd);
+                }
+                STAT => {
+                    let Some((dev, dev_n, ino, mode, mode_n, size)) = STAT_LAYOUT else {
+                        job.status = UNSUPPORTED * 10000;
+                        return;
+                    };
+                    let mut buf = [0u8; 256];
+                    let r = if job.b.read() == b'l' {
+                        lstat(a, buf.as_mut_ptr())
+                    } else {
+                        stat(a, buf.as_mut_ptr())
+                    };
+                    if r != 0 {
+                        job.status = failed();
+                        return;
+                    }
+                    let kind: &[u8] = match field(&buf, mode, mode_n) & 0o170000 {
+                        0o040000 => b"d",
+                        0o100000 => b"f",
+                        0o120000 => b"l",
+                        _ => b"o",
+                    };
+                    job.push(kind);
+                    for v in [field(&buf, dev, dev_n), field(&buf, ino, 8), field(&buf, size, 8)] {
+                        job.push(b" ");
+                        job.push_int(v as i64);
+                    }
                 }
                 READ_LINK => {
                     let mut buf = [0u8; 4096];

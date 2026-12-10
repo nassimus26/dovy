@@ -9,7 +9,7 @@
 // What went wrong, whatever the operating system calls it.
 pub enum IoErrorKind {
     NotFound, PermissionDenied, AlreadyExists, NotADirectory, IsADirectory,
-    DirectoryNotEmpty, InvalidData, Unsupported, Other, Closed, Misaligned
+    DirectoryNotEmpty, InvalidData, Unsupported, Other, Closed, Misaligned, LinkLoop
 }
 
 // A failed file operation: its kind, the path, and the system's error
@@ -28,6 +28,7 @@ pub value IoError(pub kind: IoErrorKind, pub path: String, pub code: Int = 0) : 
             IoErrorKind.Other -> "error $code"
             IoErrorKind.Closed -> "file already closed"
             IoErrorKind.Misaligned -> "direct I/O needs offsets and counts in multiples of $DIRECT_ALIGNMENT bytes"
+            IoErrorKind.LinkLoop -> "a link leads back to a directory being walked"
         }
         return "$path: $what"
     }
@@ -61,6 +62,7 @@ const SIZE: Int = 19
 const BINARY: Int = 1000
 const DIRECT: Int = 2000
 const ALLOCATE: Int = 22
+const STAT: Int = 23
 
 // What offsets and counts of direct I/O are multiples of.
 pub const DIRECT_ALIGNMENT: Int = 4096
@@ -228,6 +230,19 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
         let flags = binary(offset, count)?
         let data = call(READ_AT + flags, "$offset $count")?
         return Ok(data.bytes())
+    }
+
+    // Reads up to `max` bytes into the caller's `buffer`, appending them,
+    // from `offset` without moving the cursor, or from the cursor when no
+    // offset is given; how many it read, 0 at the end of the file. One
+    // buffer serves many reads, so a loop keeps no list of chunks.
+    pub fun readInto(buffer: ByteBuffer, offset: Int? = null, max: Int = CHUNK): Result<Int, IoError> {
+        let chunk = match offset {
+            null -> readBytes(max)?
+            at -> readBytesAt(at, max)?
+        }
+        let _ = buffer.addBytes(chunk)
+        return Ok(chunk.count)
     }
 
     // Write `bytes` at the cursor.
@@ -452,3 +467,161 @@ pub fun join(first: String, second: String): String {
     }
     return "$first/$second"
 }
+
+// What a path names, for `walk`.
+pub enum EntryKind { File, Directory, Link, Other }
+
+// One element of `walk`: an entry under the root, `depth` levels below it
+// (the root is 0), or a path that could not be read, with why.
+pub enum WalkEntry {
+    Entry(path: String, kind: EntryKind, depth: Int)
+    Failed(path: String, error: IoError)
+}
+
+// The kind, device and inode of `path`, the link itself unless `follow`.
+fun statOf(path: String, follow: Bool): Result<(EntryKind, String), IoError> {
+    let text = answer(STAT, path, if follow { "" } else { "l" }, path)?
+    let parts = text.split(" ")
+    let kind = match parts[0] {
+        "d" -> EntryKind.Directory
+        "f" -> EntryKind.File
+        "l" -> EntryKind.Link
+        _ -> EntryKind.Other
+    }
+    return Ok((kind, "${parts[1]} ${parts[2]}"))
+}
+
+// A directory being walked: its children still to visit, in sorted order.
+class WalkLevel(
+    internal path: String,
+    internal depth: Int,
+    internal identity: String,
+    internal device: String,
+    internal names: List<String>,
+) {
+    internal var next = 0
+}
+
+// Everything under a directory, read as it is visited (see `walk`).
+pub class Walk(
+    root: String,
+    maxDepth: Int?,
+    followLinks: Bool,
+    sameDevice: Bool,
+    skip: ((WalkEntry) -> Bool)?,
+) {
+    var started = false
+    var stack: List<WalkLevel> = []
+    var pending: List<WalkEntry> = []
+
+    pub fun iterator(): Walk = self
+
+    pub fun next(): WalkEntry? {
+        if not started {
+            started = true
+            visit(root, 0, "")
+        }
+        while true {
+            if not pending.isEmpty {
+                return pending.removeAt(0)
+            }
+            if stack.isEmpty {
+                return null
+            }
+            let top = stack[stack.count - 1]
+            if top.next >= top.names.count {
+                let _ = stack.removeAt(stack.count - 1)
+                continue
+            }
+            let name = top.names[top.next]
+            top.next += 1
+            visit(join(top.path, name), top.depth + 1, top.device)
+        }
+    }
+
+    // Reports `path` and, for a directory to enter, reads its names.
+    fun visit(path: String, depth: Int, parentDevice: String) {
+        let own = match statOf(path, false) {
+            Ok(s) -> s
+            Err(e) -> {
+                pending.add(WalkEntry.Failed(path, e))
+                return
+            }
+        }
+        var kind = own.0
+        var identity = own.1
+        if kind == EntryKind.Link and followLinks and depth > 0 {
+            match statOf(path, true) {
+                Ok(s) -> {
+                    if s.0 == EntryKind.Directory {
+                        kind = s.0
+                        identity = s.1
+                    }
+                }
+                Err(_) -> {}
+            }
+        }
+        if kind == EntryKind.Link and depth == 0 {
+            // The root itself is followed: it names what is walked.
+            match statOf(path, true) {
+                Ok(s) -> {
+                    kind = s.0
+                    identity = s.1
+                }
+                Err(e) -> {
+                    pending.add(WalkEntry.Failed(path, e))
+                    return
+                }
+            }
+        }
+        if kind == EntryKind.Directory {
+            for level in stack {
+                if level.identity == identity {
+                    pending.add(WalkEntry.Failed(path, IoError(IoErrorKind.LinkLoop, path)))
+                    return
+                }
+            }
+        }
+        let entry = WalkEntry.Entry(path, kind, depth)
+        pending.add(entry)
+        if kind != EntryKind.Directory {
+            return
+        }
+        let device = identity.split(" ")[0]
+        if sameDevice and depth > 0 and device != parentDevice {
+            return
+        }
+        let limit = maxDepth ?? -1
+        if limit >= 0 and depth >= limit {
+            return
+        }
+        let pruned = match skip {
+            null -> false
+            s -> s(entry)
+        }
+        if pruned {
+            return
+        }
+        match list(path) {
+            Ok(names) -> stack.add(WalkLevel(path, depth, identity, device, names.sorted()))
+            Err(e) -> pending.add(WalkEntry.Failed(path, e))
+        }
+    }
+}
+
+// Everything under `root`, read lazily: parents before their contents,
+// names in sorted order, so two runs give the same sequence. A directory
+// that cannot be read, or an entry that vanished, is reported as `Failed`
+// and the walk goes on. Links are reported and not followed; with
+// `followLinks`, a directory already on the current path is reported as
+// `Failed` with `LinkLoop` rather than entered again. `skip` prunes a
+// directory before it is read; `sameDevice` stays on the root's device.
+// Memory grows with the depth and the widest directory on the current
+// path, not with the tree (17.10).
+pub fun walk(
+    root: String,
+    maxDepth: Int? = null,
+    followLinks: Bool = false,
+    sameDevice: Bool = false,
+    skip: ((WalkEntry) -> Bool)? = null,
+): Walk = Walk(root, maxDepth, followLinks, sameDevice, skip)

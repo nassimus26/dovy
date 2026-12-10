@@ -1,0 +1,90 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Pieces of 17.10 and 28.3 for systems code: a `SeqLock` read by many
+// fibers while one writes, never showing half a write; a `SmallList`
+// sized for a few elements; reading a file into the caller's buffer; and
+// the allocator's use from `memory.stats()`.
+
+import fs
+import memory
+import sync.{SeqLock}
+import collections.{SmallList, smallListOf}
+
+value Header(pub version: Int, pub pages: Int)
+
+fun main() {
+    // A reader always sees both fields from the same write.
+    let header = SeqLock(Header(0, 0))
+    let writer = async {
+        for i in 1..<201 {
+            header.write(Header(i, i * 2))
+        }
+    }
+    var torn = 0
+    let readers = [0, 1, 2, 3].map { r ->
+        async {
+            var bad = 0
+            for i in 0..<200 {
+                let h = header.read()
+                if h.pages != h.version * 2 {
+                    bad += 1
+                }
+            }
+            bad
+        }
+    }
+    await writer
+    for t in readers {
+        torn += await t
+    }
+    print("torn reads: $torn")
+    print(header.read())
+    print(header.update { h -> Header(h.version + 1, h.pages + 2) })
+    print(header.version)
+
+    // A small list.
+    var tags = SmallList<String, 4>()
+    tags.add("a")
+    tags.add("b")
+    tags.add("c")
+    print("${tags.count} of ${tags.capacity}, inline ${tags.fitsInline}")
+    tags.add("d")
+    tags.add("e")
+    print("${tags.count} of ${tags.capacity}, inline ${tags.fitsInline}")
+    print(tags.removeAt(0))
+    tags[0] = "B"
+    var all: List<String> = []
+    for t in tags {
+        all.add(t)
+    }
+    print(all)
+    let copy = tags
+    tags.clear()
+    print("${tags.count} ${copy.count} ${copy.last()}")
+    let numbers: SmallList<Int, 8> = smallListOf([3, 1, 2])
+    print(numbers.toList().sorted())
+
+    // Reading into one buffer.
+    let path = fs.join("/tmp", "dovy-into-${__wallNanos()}")
+    let _ = fs.writeText(path, "0123456789abcdef")
+    let buffer = ByteBuffer()
+    match fs.File.open(path) {
+        Ok(f) -> {
+            use file = f
+            print(file.readInto(buffer, offset = 10, max = 4))
+            print(file.readInto(buffer, max = 3))
+            print(file.readInto(buffer, max = 100))
+            print(file.readInto(buffer, max = 100))
+        }
+        Err(e) -> print(e.message)
+    }
+    print(buffer.toBytes().decodeUtf8() ?? "?")
+    let _ = fs.remove(path)
+
+    // The allocator's use: the pages given to size classes fit in its
+    // chunks.
+    let s = memory.stats()
+    print(s.pageBytes <= s.chunkBytes)
+    print(s.classes.all { it.blockSize % 16 == 0 and it.bytes > 0 })
+}

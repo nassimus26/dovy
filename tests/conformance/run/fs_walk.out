@@ -1,0 +1,21 @@
+ Directory
+  /a Directory
+    /a/one.txt File
+  /b Directory
+    /b/inner Directory
+      /b/inner/three.txt File
+    /b/two.txt File
+  /z.txt File
+-- maxDepth 1
+ Directory
+  /a Directory
+  /b Directory
+  /z.txt File
+-- skip b
+ Directory
+  /a Directory
+    /a/one.txt File
+  /b Directory
+  /z.txt File
+-- missing
+failed /nothing: NotFound

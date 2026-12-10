@@ -155,3 +155,33 @@ pub class BudgetBuffer(pub bytes: Bytes, pub lease: Lease) : Closeable {
     }
 }
 
+
+// The blocks of one size class: their size, and the bytes of the pages
+// given to them.
+pub value SizeClass(pub blockSize: Int, pub bytes: Int)
+
+// What the allocator has taken from the system for small blocks: the
+// bytes of its chunks, and how its pages are shared out among the size
+// classes, in the order of their sizes (17.10). Larger blocks come from
+// the system's allocator and are not counted here.
+pub value MemoryStats(pub chunkBytes: Int, pub classes: List<SizeClass>) {
+    // The bytes of pages given to size classes.
+    pub get pageBytes: Int = classes.sumOf { it.bytes }
+}
+
+// The allocator's use now. Counting is done per page, never per block,
+// so it costs nothing on the paths that allocate and free.
+pub fun stats(): MemoryStats {
+    let text = __fs(24, "", "")
+    var chunk = 0
+    var classes: List<SizeClass> = []
+    for line in text.split("\n") {
+        let parts = line.split(" ")
+        if parts.count == 2 and parts[0] == "chunk" {
+            chunk = parts[1].toInt() ?? 0
+        } else if parts.count == 3 and parts[0] == "class" {
+            classes.add(SizeClass(parts[1].toInt() ?? 0, parts[2].toInt() ?? 0))
+        }
+    }
+    return MemoryStats(chunk, classes)
+}

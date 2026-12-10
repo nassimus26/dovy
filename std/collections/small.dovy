@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `SmallList<T, N>` (chapter 28.3): a list meant to hold up to `N`
+// elements, with the operations of `List` and its value semantics. For
+// now its elements live in one list whose room for `N` elements is
+// reserved by the first `add`, so a list that stays within `N` allocates
+// once and never grows; keeping them inside the value itself waits for
+// arrays of a type parameter's size in fields.
+
+// A list sized for up to `N` elements.
+pub value SmallList<T, N: Int>(items: List<T> = []) {
+    pub get count: Int = items.count
+
+    pub get isEmpty: Bool = items.count == 0
+
+    // The number of elements it is sized for.
+    pub get capacity: Int = N
+
+    // Whether it holds no more than `N` elements.
+    pub get fitsInline: Bool = items.count <= N
+
+    // `list[index]`.
+    pub fun get(index: Int): T = items[index]
+
+    // `list[index] = value`.
+    pub mut fun set(index: Int, value: T) {
+        items[index] = value
+    }
+
+    pub mut fun add(value: T) {
+        if items.isEmpty {
+            items.reserve(N)
+        }
+        items.add(value)
+    }
+
+    pub mut fun addAll(values: List<T>) {
+        for v in values {
+            add(v)
+        }
+    }
+
+    pub mut fun insert(index: Int, value: T) {
+        items.insert(index, value)
+    }
+
+    pub mut fun removeAt(index: Int): T = items.removeAt(index)
+
+    pub mut fun removeLast(): T = items.removeAt(items.count - 1)
+
+    pub mut fun clear() {
+        items = []
+    }
+
+    pub fun first(): T? = if items.isEmpty { null } else { items[0] }
+
+    pub fun last(): T? = if items.isEmpty { null } else { items[items.count - 1] }
+
+    pub fun indexOfFirst(found: (T) -> Bool): Int {
+        var i = 0
+        while i < items.count {
+            if found(items[i]) {
+                return i
+            }
+            i += 1
+        }
+        return -1
+    }
+
+    // The elements as a `List`, sharing them until either side changes.
+    pub fun toList(): List<T> = items
+
+    pub fun iterator(): ListCursor<T> = ListCursor(items, 0)
+}
+
+// A `SmallList` holding `items`.
+pub fun smallListOf<T, N: Int>(items: List<T>): SmallList<T, N> {
+    var out = SmallList<T, N>()
+    out.addAll(items)
+    return out
+}

@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `fs.walk` (chapter 17.10): a lazy walk of a tree, parents before their
+// contents and names in sorted order, limited by `maxDepth`, pruned by
+// `skip`, and a root that cannot be read reported as `Failed`.
+
+import fs
+import fs.{WalkEntry}
+
+fun shown(e: WalkEntry, root: String): String = match e {
+    WalkEntry.Entry(path, kind, depth) -> "${"  ".repeat(depth)}${path.replace(root, "")} $kind"
+    WalkEntry.Failed(path, error) -> "failed ${path.replace(root, "")}: ${error.kind}"
+}
+
+fun main() {
+    let root = fs.join("/tmp", "dovy-walk-${__wallNanos()}")
+    let _ = fs.createDir("$root/b/inner", parents = true)
+    let _ = fs.createDir("$root/a", parents = true)
+    let _ = fs.writeText("$root/a/one.txt", "1")
+    let _ = fs.writeText("$root/b/two.txt", "22")
+    let _ = fs.writeText("$root/b/inner/three.txt", "333")
+    let _ = fs.writeText("$root/z.txt", "z")
+    for e in fs.walk(root) {
+        print(shown(e, root))
+    }
+    print("-- maxDepth 1")
+    for e in fs.walk(root, maxDepth = 1) {
+        print(shown(e, root))
+    }
+    print("-- skip b")
+    for e in fs.walk(root, skip = { e -> match e {
+        WalkEntry.Entry(path, _, _) -> path.endsWith("/b")
+        WalkEntry.Failed(_, _) -> false
+    } }) {
+        print(shown(e, root))
+    }
+    print("-- missing")
+    for e in fs.walk("$root/nothing") {
+        print(shown(e, root))
+    }
+    let _ = fs.remove("$root/b/inner/three.txt")
+    let _ = fs.removeDir("$root/b/inner")
+    let _ = fs.remove("$root/b/two.txt")
+    let _ = fs.removeDir("$root/b")
+    let _ = fs.remove("$root/a/one.txt")
+    let _ = fs.removeDir("$root/a")
+    let _ = fs.remove("$root/z.txt")
+    let _ = fs.removeDir(root)
+}
