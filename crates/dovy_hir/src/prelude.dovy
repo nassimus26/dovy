@@ -423,6 +423,9 @@ pub value List<T>() {
         for item in self {
             keys.add(key(item))
         }
+        if __sameType<K, Int>() and count >= 256 {
+            return __radixBy(self, __as<List<K>, List<Int>>(keys))
+        }
         return __gather(self, __orderOf(keys))
     }
 
@@ -573,9 +576,6 @@ fun __mergeSortOrd<T: Ord>(list: List<T>): List<T> {
 // The positions of `keys` in sorted order, stable: `sortedBy` computes
 // each key once, sorts their positions, then gathers the elements.
 fun __orderOf<K: Ord>(keys: List<K>): List<Int> {
-    if __sameType<K, Int>() and keys.count >= 256 {
-        return __radixOrder(__as<List<K>, List<Int>>(keys))
-    }
     let n = keys.count
     var src = List<Int>()
     src.reserve(n)
@@ -658,77 +658,132 @@ pub fun __as<A, B>(value: A): B = intrinsic()
 pub fun __typeKey<T>(): String = intrinsic()
 
 // Radix sorts for `Int`, which `sorted()` and `sortedBy` with `Int` keys
-// use from 256 elements: least significant byte first, stable, O(n). A
-// pass whose byte is the same in every element is skipped, so small or
-// clustered numbers take only the passes their range needs.
+// use from 256 elements: least significant digit first, stable, O(n). The
+// digits cover only the bits that differ between the numbers, in as few
+// passes of at most 11 bits as hold them, so small or clustered numbers
+// take one pass and any `Int` at most six.
 
-// Byte `pass` of `v` (0 = lowest), the top one with its sign bit flipped so
-// negative numbers come first.
-fun __radixDigit(v: Int, pass: Int): Int =
-    if pass == 7 { ((v >> 56) & 255) ^ 128 } else { (v >> (pass * 8)) & 255 }
-
-// How many elements have each value of each byte: 8 tables of 256.
-fun __radixCounts(keys: List<Int>): List<Int> {
-    var counts = List<Int>()
-    counts.appendCopies(0, 2048)
+// What a radix sort of `keys` does: the lowest bit that differs between
+// them, the bits of a digit, and the number of passes, which is 0 when
+// the keys are all equal.
+fun __radixPlan(keys: List<Int>): List<Int> {
+    var all = -1
+    var any = 0
     for v in keys {
+        all = all & v
+        any = any | v
+    }
+    let diff = all ^ any
+    if diff == 0 {
+        return [0, 0, 0]
+    }
+    var low = 0
+    while ((diff >> low) & 1) == 0 {
+        low += 1
+    }
+    var high = 63
+    while ((diff >> high) & 1) == 0 {
+        high -= 1
+    }
+    let bits = high - low + 1
+    let passes = (bits + 10) / 11
+    return [low, (bits + passes - 1) / passes, passes]
+}
+
+// Where each digit value of each pass starts: one table of `1 << width`
+// positions per pass, one after the other. The sign bit is flipped, so
+// negative numbers come first.
+fun __radixOffsets(keys: List<Int>, low: Int, width: Int, passes: Int): List<Int> {
+    let size = 1 << width
+    let mask = size - 1
+    let sign = -9223372036854775807 - 1
+    var offsets = List<Int>()
+    offsets.appendCopies(0, passes * size)
+    for v in keys {
+        let u = (v ^ sign) >> low
         var pass = 0
-        while pass < 8 {
-            let at = pass * 256 + __radixDigit(v, pass)
-            counts[at] = counts[at] + 1
+        while pass < passes {
+            let at = pass * size + ((u >> (pass * width)) & mask)
+            offsets[at] = offsets[at] + 1
             pass += 1
         }
     }
-    return counts
-}
-
-// Where each byte value of pass `pass` starts, or an empty list when one
-// value holds every element and the pass can be skipped.
-fun __radixOffsets(counts: List<Int>, pass: Int, n: Int): List<Int> {
-    let base = pass * 256
-    var offsets = List<Int>()
-    var total = 0
-    var d = 0
-    while d < 256 {
-        let c = counts[base + d]
-        if c == n {
-            return []
+    var pass = 0
+    while pass < passes {
+        let base = pass * size
+        var total = 0
+        var d = 0
+        while d < size {
+            let c = offsets[base + d]
+            offsets[base + d] = total
+            total += c
+            d += 1
         }
-        offsets.add(total)
-        total += c
-        d += 1
+        pass += 1
     }
     return offsets
 }
 
 fun __radixSort(list: List<Int>): List<Int> {
-    let n = list.count
-    let counts = __radixCounts(list)
+    let plan = __radixPlan(list)
+    let low = plan[0]
+    let width = plan[1]
+    let passes = plan[2]
+    if passes == 0 {
+        return list
+    }
+    var offsets = __radixOffsets(list, low, width, passes)
+    let size = 1 << width
+    let mask = size - 1
+    let sign = -9223372036854775807 - 1
     var src = list
     var dst = list
     var pass = 0
-    while pass < 8 {
-        var offsets = __radixOffsets(counts, pass, n)
-        if offsets.count > 0 {
-            for v in src {
-                let d = __radixDigit(v, pass)
-                let at = offsets[d]
-                dst[at] = v
-                offsets[d] = at + 1
-            }
-            let t = src
-            src = dst
-            dst = t
+    while pass < passes {
+        let base = pass * size
+        let shift = low + pass * width
+        for v in src {
+            let d = base + (((v ^ sign) >> shift) & mask)
+            let at = offsets[d]
+            dst[at] = v
+            offsets[d] = at + 1
         }
+        let t = src
+        src = dst
+        dst = t
         pass += 1
     }
     return src
 }
 
-// The positions of `keys` in sorted order, stable.
-fun __radixOrder(keys: List<Int>): List<Int> {
+// `list` in the order of `keys`, the key of each element, stable. Every
+// pass but the last moves the keys and their positions; the last puts
+// each element in its place, so one pass reads the list in order.
+fun __radixBy<T>(list: List<T>, keys: List<Int>): List<T> {
     let n = keys.count
-    let counts = __radixCounts(keys)
+    let plan = __radixPlan(keys)
+    let low = plan[0]
+    let width = plan[1]
+    let passes = plan[2]
+    if passes == 0 {
+        return list
+    }
+    var offsets = __radixOffsets(keys, low, width, passes)
+    let size = 1 << width
+    let mask = size - 1
+    let sign = -9223372036854775807 - 1
+    var out = list
+    if passes == 1 {
+        var i = 0
+        while i < n {
+            let d = ((keys[i] ^ sign) >> low) & mask
+            let at = offsets[d]
+            out[at] = list[i]
+            offsets[d] = at + 1
+            i += 1
+        }
+        return out
+    }
     var ks = keys
     var kd = keys
     var src = List<Int>()
@@ -740,29 +795,38 @@ fun __radixOrder(keys: List<Int>): List<Int> {
     }
     var dst = src
     var pass = 0
-    while pass < 8 {
-        var offsets = __radixOffsets(counts, pass, n)
-        if offsets.count > 0 {
-            var i = 0
-            while i < n {
-                let v = ks[i]
-                let d = __radixDigit(v, pass)
-                let at = offsets[d]
-                kd[at] = v
-                dst[at] = src[i]
-                offsets[d] = at + 1
-                i += 1
-            }
-            let tk = ks
-            ks = kd
-            kd = tk
-            let t = src
-            src = dst
-            dst = t
+    while pass < passes - 1 {
+        let base = pass * size
+        let shift = low + pass * width
+        var i = 0
+        while i < n {
+            let v = ks[i]
+            let d = base + (((v ^ sign) >> shift) & mask)
+            let at = offsets[d]
+            kd[at] = v
+            dst[at] = src[i]
+            offsets[d] = at + 1
+            i += 1
         }
+        let tk = ks
+        ks = kd
+        kd = tk
+        let t = src
+        src = dst
+        dst = t
         pass += 1
     }
-    return src
+    let base = pass * size
+    let shift = low + pass * width
+    var i = 0
+    while i < n {
+        let d = base + (((ks[i] ^ sign) >> shift) & mask)
+        let at = offsets[d]
+        out[at] = list[src[i]]
+        offsets[d] = at + 1
+        i += 1
+    }
+    return out
 }
 
 // The elements of `list` at `order`, in that order.
