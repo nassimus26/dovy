@@ -12,7 +12,7 @@ import mongo
 import mongo.{Document, Bson, Collection, FindOptions, Field}
 import sql
 
-// A repository of documents: the operations of `sql.Crud`, then
+// A repository of documents: the operations of `data.Crud`, then
 // `patch(id, changes)` and `findByExample(example)`. Its members are
 // given to the trait that extends it.
 pub trait DocumentRepository<T, K> {

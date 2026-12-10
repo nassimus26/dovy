@@ -1,0 +1,90 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Owned aggregates (chapter 24.6): a relation with `owned = true` is part
+// of its parent's aggregate. `save` inserts, updates and deletes its rows
+// to match the loaded list, nested owned relations too, and `delete`
+// removes them first. A relation that was not loaded is left alone, and
+// one without `owned` is never written through its parent.
+
+import sql
+import sql.{Crud, Migration, Rel}
+
+@Table("orders")
+value Order(
+    @Id id: Int,
+    customer: String,
+    @HasMany(by = "orderId", owned = true) lines: Rel<List<Line>> = Rel(),
+    @HasOne(by = "orderId", owned = true) note: Rel<Note?> = Rel(),
+)
+
+@Table("lines")
+value Line(
+    @Id(generated = true) id: Int,
+    orderId: Int,
+    item: String,
+    quantity: Int,
+    @HasMany(by = "lineId", owned = true) options: Rel<List<LineOption>> = Rel(),
+)
+
+@Table("line_options")
+value LineOption(@Id(generated = true) id: Int, lineId: Int, label: String)
+
+@Table("notes")
+value Note(@Id(generated = true) id: Int, orderId: Int, text: String)
+
+@Repository
+trait OrderRepo : Crud<Order, Int> {
+    @Load("lines.options", "note")
+    fun getWithLinesById(id: Int): Result<Order>
+}
+
+fun count(db: sql.Database, table: String): Int =
+    sql.number(db, "select count(*) from $table", []).ok() ?? -1
+
+fun show(@Loaded("lines", "note") o: Order): String {
+    let lines = o.lines.value.map { l -> "${l.item} x${l.quantity} ${l.options.value.map { it.label }}" }
+    let note = o.note.value?.text ?? "no note"
+    return "order ${o.id} for ${o.customer}: $lines, $note"
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table orders (id integer primary key, customer text); create table lines (id integer primary key, orderId integer, item text, quantity integer); create table line_options (id integer primary key, lineId integer, label text); create table notes (id integer primary key, orderId integer, text text)")])?
+    let orders: any OrderRepo = OrderRepoImpl(db)
+
+    // Inserting the parent inserts its lines, their options and its note,
+    // each under the parent's key whatever the key written in them.
+    let first = Order(1, "Ada", sql.loaded([
+        Line(0, 0, "tea", 2, sql.loaded([LineOption(0, 0, "green"), LineOption(0, 0, "loose")])),
+        Line(0, 0, "cups", 4, sql.loaded([])),
+    ]), sql.loaded(Note(0, 0, "fragile")))
+    let saved = orders.insert(first)?
+    print(show(saved))
+    print(show(orders.getWithLinesById(1)?))
+
+    // Saving a changed list updates the kept line, inserts the new one,
+    // and deletes the dropped one with its options.
+    let read = orders.getWithLinesById(1)?
+    let tea = read.lines.value[0]
+    let changed = read.copy(lines = sql.loaded([
+        tea.copy(quantity = 3, options = sql.loaded([tea.options.value[0]])),
+        Line(0, 0, "honey", 1, sql.loaded([LineOption(0, 0, "raw")])),
+    ]), note = sql.loaded(null))
+    orders.save(changed)?
+    print(show(orders.getWithLinesById(1)?))
+    print("lines ${count(db, "lines")}, options ${count(db, "line_options")}, notes ${count(db, "notes")}")
+
+    // A parent saved without its lines loaded leaves them as they are.
+    orders.save((orders.get(1)?).copy(customer = "Ada L."))?
+    print(show(orders.getWithLinesById(1)?))
+
+    // Deleting the parent deletes the whole aggregate.
+    orders.insert(Order(2, "Grace", sql.loaded([Line(0, 0, "coffee", 1, sql.loaded([LineOption(0, 0, "black")]))])))?
+    print("lines ${count(db, "lines")}, options ${count(db, "line_options")}")
+    orders.delete(1)?
+    print("after delete: lines ${count(db, "lines")}, options ${count(db, "line_options")}, orders ${orders.count()?}")
+    orders.deleteAll([2])?
+    print("after deleteAll: lines ${count(db, "lines")}, options ${count(db, "line_options")}, orders ${orders.count()?}")
+    return Ok(())
+}

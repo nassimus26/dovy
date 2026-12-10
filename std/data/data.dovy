@@ -1,0 +1,106 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What every kind of repository shares (chapter 24.6): the traits a
+// `@Repository` trait extends, whatever the store, and the paging and
+// sorting its queries take. Each kind (`sql` for tables, `docs` for
+// collections) generates the class behind the trait and adds its own
+// operations; the names of derived queries are read by one parser in the
+// compiler, and each kind writes its own query language from them.
+
+// A repository of `T` keyed by `K`: its methods are `@Query` methods and
+// queries derived from their names.
+pub trait Repository<T, K> {
+}
+
+// A repository with the common operations, for a type with an `@Id`, in
+// any store: what code written against `Crud<T, K>` may call, whichever
+// kind of repository it is given.
+pub trait Crud<T, K> {
+    // The row with this key, or null.
+    fun find(id: K): Result<T?>
+
+    // The row with this key, or `Err(NotFound)`.
+    fun get(id: K): Result<T>
+
+    fun all(): Result<List<T>>
+
+    // Insert a row; with `@Id(generated = true)` the key is left to the
+    // store and the row is read back with it.
+    fun insert(x: T): Result<T>
+
+    // Update the row with the key of `x`, or `Err(NotFound)`.
+    fun update(x: T): Result<Unit>
+
+    // Update the row with the key of `x`, or insert it.
+    fun save(x: T): Result<T>
+
+    // Delete the row with this key; whether there was one.
+    fun delete(id: K): Result<Bool>
+
+    fun count(): Result<Int>
+
+    fun exists(id: K): Result<Bool>
+
+    fun insertAll(xs: List<T>): Result<List<T>>
+
+    fun deleteAll(ids: List<K>): Result<Int>
+}
+
+// A `Crud` repository that also reads its rows a page at a time, and
+// sorted as asked at run time.
+pub trait Paging<T, K> {
+    fun page(page: Page): Result<PageOf<T>>
+
+    fun pageSorted(page: Page, sort: Sort): Result<PageOf<T>>
+
+    fun allSorted(sort: Sort): Result<List<T>>
+}
+
+// ------------------------------------------------------------ paging
+
+// Which rows to read: page `number`, counted from 0, of `size` rows.
+pub value Page(pub number: Int, pub size: Int) {
+    pub get offset: Int = number * size
+
+    pub get next: Page = Page(number + 1, size)
+
+    pub static fun first(size: Int): Page = Page(0, size)
+}
+
+// The rows of a page, and whether more follow.
+pub value Slice<T>(pub items: List<T>, pub page: Page, pub hasNext: Bool)
+
+// The rows of a page, with the number of rows of every page.
+pub value PageOf<T>(pub items: List<T>, pub page: Page, pub total: Int) {
+    pub get pages: Int = if page.size <= 0 { 0 } else { (total + page.size - 1) / page.size }
+
+    pub get hasNext: Bool = page.offset + items.count < total
+}
+
+pub value SortOrder(pub field: String, pub descending: Bool)
+
+// An order given at run time: fields of the row type, checked against
+// it when the query runs.
+pub value Sort(pub orders: List<SortOrder>) {
+    pub static fun by(field: String): Sort = Sort([SortOrder(field, false)])
+
+    pub static fun none(): Sort = Sort([])
+
+    // The last field descending.
+    pub fun desc(): Sort {
+        if orders.count == 0 {
+            return self
+        }
+        var out = orders.take(orders.count - 1)
+        out.add(SortOrder(orders[orders.count - 1].field, true))
+        return Sort(out)
+    }
+
+    // Then by `field`.
+    pub fun thenBy(field: String): Sort {
+        var out = orders.map { it }
+        out.add(SortOrder(field, false))
+        return Sort(out)
+    }
+}

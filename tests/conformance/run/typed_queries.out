@@ -1,0 +1,12 @@
+select id, name, addressStreet, addressCity, vip, credit, nickname from customers where (((addressCity = ?) and (credit > ?))) order by name
+[Ada]
+select id, name, addressStreet, addressCity, vip, credit, nickname from customers where ((vip or ((credit * ?) >= ?))) and (not (nickname is null)) order by credit desc
+[Ada, Edsger]
+[Grace]
+[Ada, Alan]
+[Grace]
+[Edsger, Alan]
+Alan
+3 picked, any in Paris: false
+Ada: [10, 20]
+Alan: [5]

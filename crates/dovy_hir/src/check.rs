@@ -10,6 +10,7 @@ mod lanes;
 mod pattern;
 mod reflect;
 mod select;
+mod sqlq;
 mod supers;
 mod tuple;
 mod typetest;
@@ -870,6 +871,9 @@ impl<'a> BodyCk<'a> {
 
     /// `{ params -> body }`, typed from the function type expected here.
     fn lambda(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
+        if let Some((kind, row, whole)) = self.sql_lambda_target(expect) {
+            return self.sql_lambda(node, kind, row, whole);
+        }
         let range = node.text_range();
         let want = expect.hint().map(|t| self.cx.hir.inner(t).unwrap_or(t));
         let shared = want.is_some_and(|t| self.cx.hir.fn_is_shared(t));

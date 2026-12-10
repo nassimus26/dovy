@@ -39,6 +39,9 @@ struct Relation {
     to: String,
     /// The type the relation holds, as written: `Rel<List<Order>>`.
     ty: String,
+    /// `owned = true`: the related rows are part of this row's aggregate,
+    /// written and deleted with it.
+    owned: bool,
 }
 
 impl Relation {
@@ -150,6 +153,7 @@ fn row_type_in(files: &[Parse], name: &str, prefix: &str, path: &str, depth: usi
                         through: String::new(),
                         to: String::new(),
                         ty,
+                        owned: a.text().to_string().replace(' ', "").contains("owned=true"),
                     };
                     if kind == "ManyToMany" {
                         r.through = arg_named(&a, "through").unwrap_or_default();
@@ -188,7 +192,7 @@ pub(crate) fn is_type(n: &SyntaxNode) -> bool {
 }
 
 /// The text of a string literal as it is read: escapes undone.
-fn unescape(raw: &str) -> String {
+pub(crate) fn unescape(raw: &str) -> String {
     let mut out = String::new();
     let mut cs = raw.chars();
     while let Some(c) = cs.next() {
@@ -409,66 +413,25 @@ fn derive(
     params: &[Param],
     columns: &str,
 ) -> Result<Derived, String> {
-    let verbs: [(&str, &'static str); 9] = [
-        ("find", "find"),
-        ("stream", "stream"),
-        ("get", "get"),
-        ("read", "find"),
-        ("query", "find"),
-        ("count", "count"),
-        ("exists", "exists"),
-        ("delete", "delete"),
-        ("remove", "delete"),
-    ];
-    let Some((prefix, verb)) = verbs.iter().find(|(p, _)| name.starts_with(p)) else {
-        return Err(format!(
+    let words: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
+    let parsed = crate::names::parse(name, &words, || {
+        format!(
             "`{name}` is not a query: a method without `@Query` is named for one, as in `findByTitle`; give it `@Query` or rename it"
-        ));
-    };
-    let mut rest = &name[prefix.len()..];
-    let mut distinct = false;
-    let mut limit: Option<usize> = None;
-    let mut first = false;
-    if let Some(r) = rest.strip_prefix("Distinct") {
-        distinct = true;
-        rest = r;
-    }
-    for word in ["First", "Top"] {
-        if let Some(r) = rest.strip_prefix(word) {
-            let digits: String = r.chars().take_while(char::is_ascii_digit).collect();
-            limit = Some(digits.parse().unwrap_or(1));
-            first = true;
-            rest = &r[digits.len()..];
+        )
+    });
+    let q = match parsed {
+        Ok(q) => q,
+        Err(crate::names::NameError::Message(m)) => return Err(m),
+        Err(crate::names::NameError::UnknownField(here)) => return Err(unknown_field(name, &here, row, fields)),
+        Err(crate::names::NameError::NoOperator { field, after }) => {
+            return Err(format!("`{name}`: cannot read what follows `{}`: `{after}`", fields[field].name));
         }
-    }
-    if let Some(r) = rest.strip_prefix("One") {
-        rest = r;
-    }
-    let (conds, order) = match rest.find("OrderBy") {
-        Some(i) => (&rest[..i], &rest[i + "OrderBy".len()..]),
-        None => (rest, ""),
     };
-    // Words between the verb and `By` name what is read, and are not
-    // part of the query: `getWithOrdersById`.
-    let conds = if let Some(c) = conds.strip_prefix("By") {
-        c
-    } else if conds == "All" || conds.is_empty() {
-        ""
-    } else if let Some(i) = conds.find("By").filter(|i| conds[..*i].chars().next().is_some_and(char::is_uppercase)) {
-        &conds[i + 2..]
-    } else {
-        return Err(format!("`{name}`: expected `By` and the fields to look for, after `{prefix}`"));
-    };
-    let (conds, all_ignore) = match conds.strip_suffix("AllIgnoreCase") {
-        Some(c) => (c, true),
-        None => (conds, false),
-    };
-    let mut by_len: Vec<&Field> = fields.iter().collect();
-    by_len.sort_by_key(|f| std::cmp::Reverse(f.name.len()));
+    let verb = &q.verb;
+    let (distinct, limit, first) = (q.distinct, q.limit, q.first());
     let mut wheres = String::new();
     let mut bound: Vec<String> = Vec::new();
     let mut next = 0usize;
-    let mut pos = 0usize;
     let mut take = |n: usize, field: &Field, op: &str| -> Result<Vec<&Param>, String> {
         let mut out = Vec::new();
         for _ in 0..n {
@@ -484,28 +447,15 @@ fn derive(
         }
         Ok(out)
     };
-    while pos < conds.len() {
-        let here = &conds[pos..];
-        let Some(field) = by_len.iter().find(|f| here.starts_with(&upper_first(&f.name))) else {
-            return Err(unknown_field(name, here, row, fields));
-        };
-        pos += field.name.len();
-        let after = &conds[pos..];
-        let op = OPERATORS
-            .iter()
-            .find(|op| {
-                after.strip_prefix(*op).is_some_and(|r| {
-                    let r = r.strip_prefix("IgnoreCase").unwrap_or(r);
-                    r.is_empty() || r.starts_with("And") || r.starts_with("Or")
-                })
-            })
-            .ok_or_else(|| format!("`{name}`: cannot read what follows `{}`: `{after}`", field.name))?;
-        pos += op.len();
-        let mut ignore = all_ignore;
-        if conds[pos..].starts_with("IgnoreCase") {
-            pos += "IgnoreCase".len();
-            ignore = true;
+    for c in &q.conds {
+        match c.join {
+            Some(crate::names::Join::And) => wheres.push_str(" and "),
+            Some(crate::names::Join::Or) => wheres.push_str(" or "),
+            None => {}
         }
+        let field = &fields[c.field];
+        let op = &c.op;
+        let ignore = c.ignore_case;
         let col = if ignore { format!("lower({})", field.name) } else { field.name.clone() };
         let ph = if ignore { "lower(?)" } else { "?" };
         let base = field.ty.trim_end_matches('?').trim();
@@ -589,35 +539,15 @@ fn derive(
             _ => unreachable!(),
         };
         wheres.push_str(&cond);
-        let r = &conds[pos..];
-        if let Some(r2) = r.strip_prefix("And") {
-            wheres.push_str(" and ");
-            pos = conds.len() - r2.len();
-        } else if let Some(r2) = r.strip_prefix("Or") {
-            wheres.push_str(" or ");
-            pos = conds.len() - r2.len();
-        } else if !r.is_empty() {
-            return Err(format!("`{name}`: expected `And` or `Or` before `{r}`"));
-        }
     }
     if next != params.len() {
         return Err(format!("`{name}`: its name takes {next} parameter(s), and it has {}", params.len()));
     }
-    let mut orders = Vec::new();
-    let mut o = order;
-    while !o.is_empty() {
-        let Some(field) = by_len.iter().find(|f| o.starts_with(&upper_first(&f.name))) else {
-            return Err(unknown_field(name, o, row, fields));
-        };
-        o = &o[field.name.len()..];
-        if let Some(r) = o.strip_prefix("Desc") {
-            orders.push(format!("{} desc", field.name));
-            o = r;
-        } else {
-            orders.push(field.name.clone());
-            o = o.strip_prefix("Asc").unwrap_or(o);
-        }
-    }
+    let orders: Vec<String> = q
+        .order
+        .iter()
+        .map(|(f, desc)| if *desc { format!("{} desc", fields[*f].name) } else { fields[*f].name.clone() })
+        .collect();
     let filter = if wheres.is_empty() { String::new() } else { format!(" where {wheres}") };
     let order_sql = if orders.is_empty() { String::new() } else { format!(" order by {}", orders.join(", ")) };
     let limit_sql = limit.map(|n| format!(" limit {n}")).unwrap_or_default();
@@ -671,7 +601,7 @@ fn named_params(sql: &str) -> (String, Vec<String>, usize) {
 /// a trait.
 fn crud_signatures(row: &str, key: &str) -> String {
     format!(
-        "trait Inherited {{\n    fun find(id: {key}): Result<{row}?>\n    fun get(id: {key}): Result<{row}>\n    fun all(): Result<List<{row}>>\n    fun insert(x: {row}): Result<{row}>\n    fun update(x: {row}): Result<Unit>\n    fun save(x: {row}): Result<{row}>\n    fun delete(id: {key}): Result<Bool>\n    fun count(): Result<Int>\n    fun exists(id: {key}): Result<Bool>\n    fun insertAll(xs: List<{row}>): Result<List<{row}>>\n    fun deleteAll(ids: List<{key}>): Result<Int>\n    fun load(x: {row}, path: String): Result<{row}>\n}}\n"
+        "trait Inherited {{\n    fun find(id: {key}): Result<{row}?>\n    fun get(id: {key}): Result<{row}>\n    fun all(): Result<List<{row}>>\n    fun insert(x: {row}): Result<{row}>\n    fun update(x: {row}): Result<Unit>\n    fun save(x: {row}): Result<{row}>\n    fun delete(id: {key}): Result<Bool>\n    fun count(): Result<Int>\n    fun exists(id: {key}): Result<Bool>\n    fun insertAll(xs: List<{row}>): Result<List<{row}>>\n    fun deleteAll(ids: List<{key}>): Result<Int>\n    fun load(x: {row}, path: String): Result<{row}>\n    fun query(): sql.Query<{row}>\n}}\n"
     )
 }
 
@@ -828,7 +758,9 @@ fn repository(
     let mut loaders = Loaders::default();
     if crud {
         let k = id.ok_or_else(|| format!("`Crud` needs the key of `{row}`: mark one field `@Id`"))?;
-        methods.push(crud_methods(&row, &key, &table, &rt.fields, k));
+        methods.push(crud_methods(&row, &key, &table, &rt.fields, k, !owned_of(&rt).is_empty()));
+        let mut seen = Vec::new();
+        owned_functions(&row, &rt, files, &mut methods, &mut seen)?;
         if is_paging(decl) {
             let idc = &rt.fields[k].name;
             methods.push(format!(
@@ -857,14 +789,20 @@ fn repository(
                 paths.extend(t.rels.iter().map(|r2| format!("{}.{}", r.field, r2.field)));
             }
         }
+        let mut all_arms = String::new();
         for path in paths {
             let f = loaders.node(&row, std::slice::from_ref(&path), files)?;
             arms.push_str(&format!(
                 "        if path == \"{path}\" {{\n            let all = {f}([x])?\n            return Ok(all[0])\n        }}\n"
             ));
+            all_arms
+                .push_str(&format!("        if path == \"{path}\" {{\n            return Ok({f}(xs)?)\n        }}\n"));
         }
         methods.push(format!(
             "    pub fun load(x: {row}, path: String): Result<{row}> {{\n{arms}        return Err(sql.DbError(sql.DbErrorKind.Mapping, \"`{row}` has no relation `$path`\"))\n    }}\n"
+        ));
+        methods.push(format!(
+            "    fun __loadAll(xs: List<{row}>, path: String): Result<List<{row}>> {{\n{all_arms}        return Err(sql.DbError(sql.DbErrorKind.Mapping, \"`{row}` has no relation `$path`\"))\n    }}\n\n    pub fun query(): sql.Query<{row}> = sql.Query(db, \"{table}\", \"{cols}\", {{ rows -> sql.decodeAll<{row}>(rows) }}, {{ xs, path -> __loadAll(xs, path) }})\n"
         ));
     }
     let body = decl.children().find(|n| n.kind() == BODY);
@@ -1074,7 +1012,8 @@ fn repository(
     ))
 }
 
-fn crud_methods(row: &str, key: &str, table: &str, fields: &[Field], k: usize) -> String {
+/// The bodies of inserting and updating one row `x` of `row` in `table`.
+fn write_bodies(row: &str, table: &str, fields: &[Field], k: usize) -> (String, String) {
     let id = &fields[k].name;
     let cols: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
     let all = cols.join(", ");
@@ -1126,6 +1065,39 @@ fn crud_methods(row: &str, key: &str, table: &str, fields: &[Field], k: usize) -
             all_vals.join(", ")
         )
     };
+    (insert, update)
+}
+
+fn crud_methods(row: &str, key: &str, table: &str, fields: &[Field], k: usize, owned: bool) -> String {
+    let id = &fields[k].name;
+    let cols: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
+    let all = cols.join(", ");
+    let by_id = format!("select {all} from {table} where {id} = ?");
+    let (insert, update) = write_bodies(row, table, fields, k);
+    let ty = upper_first(row);
+    // With owned relations, the rows of the aggregate are written after
+    // the row itself, and deleted before it.
+    let (insert, update, saved_update, drop_one, drop_all) = if owned {
+        (
+            format!("let saved = __insert{ty}(x)?\n        return Ok(__owned{ty}(x, saved)?)"),
+            format!("__update{ty}(x)?\n        __owned{ty}(x, x)?\n        return Ok(())"),
+            format!("__update{ty}(x)?\n            return Ok(__owned{ty}(x, x)?)"),
+            format!("__dropOwned{ty}([sql.toValue(id)])?\n        "),
+            format!(
+                "var keys: List<sql.SqlValue> = []\n        for i in ids {{\n            keys.add(sql.toValue(i))\n        }}\n        if keys.count > 0 {{\n            __dropOwned{ty}(keys)?\n        }}\n        "
+            ),
+        )
+    } else {
+        (insert, update, "update(x)?\n            return Ok(x)".to_string(), String::new(), String::new())
+    };
+    let row_fns = if owned {
+        let (i, u) = write_bodies(row, table, fields, k);
+        format!(
+            "\n    fun __insert{ty}(x: {row}): Result<{row}> {{\n        {i}\n    }}\n\n    fun __update{ty}(x: {row}): Result<Unit> {{\n        {u}\n    }}\n"
+        )
+    } else {
+        String::new()
+    };
     format!(
         r#"    pub fun find(id: {key}): Result<{row}?> {{
         return Ok(sql.one<{row}>(db, "{by_id}", [sql.toValue(id)])?)
@@ -1150,14 +1122,13 @@ fn crud_methods(row: &str, key: &str, table: &str, fields: &[Field], k: usize) -
     pub fun save(x: {row}): Result<{row}> {{
         let v = sql.values(x)
         if sql.exists(db, "select {id} from {table} where {id} = ?", [v[{k}]])? {{
-            update(x)?
-            return Ok(x)
+            {saved_update}
         }}
         return insert(x)
     }}
 
     pub fun delete(id: {key}): Result<Bool> {{
-        return Ok(sql.changed(db, "delete from {table} where {id} = ?", [sql.toValue(id)])? > 0)
+        {drop_one}return Ok(sql.changed(db, "delete from {table} where {id} = ?", [sql.toValue(id)])? > 0)
     }}
 
     pub fun count(): Result<Int> {{
@@ -1177,10 +1148,106 @@ fn crud_methods(row: &str, key: &str, table: &str, fields: &[Field], k: usize) -
     }}
 
     pub fun deleteAll(ids: List<{key}>): Result<Int> {{
-        return Ok(sql.changed(db, "delete from {table} where {id} in (?)", [sql.toValue(ids)])?)
+        {drop_all}return Ok(sql.changed(db, "delete from {table} where {id} in (?)", [sql.toValue(ids)])?)
     }}
-"#,
+{row_fns}"#,
     )
+}
+
+/// The owned relations of a row type, each with the row type it holds.
+fn owned_of(rt: &RowType) -> Vec<&Relation> {
+    rt.rels.iter().filter(|r| r.owned).collect()
+}
+
+/// The functions that write and delete the owned rows of `row` (24.6):
+/// `__owned<Row>(x, saved)` saves the rows of each loaded owned relation of
+/// `x` under the key of `saved` and deletes the ones no longer listed, and
+/// `__dropOwned<Row>(keys)` deletes the owned rows of the rows with `keys`,
+/// deepest first. Each owned type gets its own, once.
+fn owned_functions(
+    row: &str,
+    rt: &RowType,
+    files: &[Parse],
+    out: &mut Vec<String>,
+    seen: &mut Vec<String>,
+) -> Result<(), String> {
+    let owned = owned_of(rt);
+    if owned.is_empty() || seen.iter().any(|s| s == row) {
+        return Ok(());
+    }
+    seen.push(row.to_string());
+    let ty = upper_first(row);
+    let Some(id) = rt.id() else {
+        return Err(format!("`{row}` owns rows, so it needs a key: mark one field `@Id`"));
+    };
+    let mut write = String::new();
+    let mut drop = String::new();
+    for r in owned {
+        let target = r.target();
+        let ct =
+            row_type(files, &target).ok_or_else(|| format!("`{target}` is not a value or class of this program"))?;
+        let ctable = ct.table.clone().unwrap_or_default();
+        let Some(ck) = ct.fields.iter().position(|f| f.id) else {
+            return Err(format!(
+                "the relation `{}` of `{row}` is `owned`, so `{target}` needs a key: mark one field `@Id`",
+                r.field
+            ));
+        };
+        let cid = ct.fields[ck].name.clone();
+        let cpath = ct.fields[ck].path.clone();
+        let cty = upper_first(&target);
+        let deeper = !owned_of(&ct).is_empty();
+        let (f, by, idp) = (&r.field, &r.by, &id.path);
+        let drop_gone = if deeper { format!("\n            __dropOwned{cty}(goneKeys)?") } else { String::new() };
+        let sync = format!(
+            "        var goneRows = sql.Rows([], [])\n        if keys.count == 0 {{\n            goneRows = db.query(\"select {cid} from {ctable} where {by} = ?\", [key])?\n        }} else {{\n            goneRows = db.query(\"select {cid} from {ctable} where {by} = ? and {cid} not in (?)\", [key, sql.SqlValue.Many(keys)])?\n        }}\n        var goneKeys: List<sql.SqlValue> = []\n        for g in goneRows.rows {{\n            goneKeys.add(g[0])\n        }}\n        if goneKeys.count > 0 {{{drop_gone}\n            sql.changed(db, \"delete from {ctable} where {cid} in (?)\", [sql.SqlValue.Many(goneKeys)])?\n        }}\n"
+        );
+        if r.kind == "HasMany" {
+            write.push_str(&format!(
+                "    if x.{f}.isLoaded {{\n        var kept: List<{target}> = []\n        var keys: List<sql.SqlValue> = []\n        for c in x.{f}.value {{\n            let s = __saveOwned{cty}(c.copy({by} = saved.{idp}))?\n            keys.add(sql.toValue(s.{cpath}))\n            kept.add(s)\n        }}\n{}        out = out.copy({f} = sql.loaded(kept))\n    }}\n",
+                sync
+            ));
+        } else {
+            write.push_str(&format!(
+                "    if x.{f}.isLoaded {{\n        var kept: {target}? = null\n        var keys: List<sql.SqlValue> = []\n        let one = x.{f}.value\n        if one != null {{\n            let s = __saveOwned{cty}(one.copy({by} = saved.{idp}))?\n            keys.add(sql.toValue(s.{cpath}))\n            kept = s\n        }}\n{sync}        out = out.copy({f} = sql.loaded(kept))\n    }}\n"
+            ));
+        }
+        let drop_deeper = if deeper {
+            format!(
+                "    let below{cty} = db.query(\"select {cid} from {ctable} where {by} in (?)\", [sql.SqlValue.Many(keys)])?\n    var keys{cty}: List<sql.SqlValue> = []\n    for g in below{cty}.rows {{\n        keys{cty}.add(g[0])\n    }}\n    if keys{cty}.count > 0 {{\n        __dropOwned{cty}(keys{cty})?\n    }}\n"
+            )
+        } else {
+            String::new()
+        };
+        drop.push_str(&format!(
+            "{drop_deeper}    sql.changed(db, \"delete from {ctable} where {by} in (?)\", [sql.SqlValue.Many(keys)])?\n"
+        ));
+        if !seen.iter().any(|s| *s == format!("save {target}")) {
+            seen.push(format!("save {target}"));
+            let (ins, upd) = write_bodies(&target, &ctable, &ct.fields, ck);
+            let after = if deeper { format!("return Ok(__owned{cty}(x, saved)?)") } else { "return Ok(saved)".into() };
+            out.push(format!(
+                "    fun __insert{cty}(x: {target}): Result<{target}> {{\n        {ins}\n    }}\n\n    fun __update{cty}(x: {target}): Result<Unit> {{\n        {upd}\n    }}\n\n    fun __saveOwned{cty}(x: {target}): Result<{target}> {{\n        var saved = x\n        if sql.exists(db, \"select {cid} from {ctable} where {cid} = ?\", [sql.toValue(x.{cpath})])? {{\n            __update{cty}(x)?\n        }} else {{\n            saved = __insert{cty}(x)?\n        }}\n        {after}\n    }}\n"
+            ));
+        }
+        owned_functions(&target, &ct, files, out, seen)?;
+    }
+    // Indent the bodies one level, inside the function.
+    let write = write
+        .lines()
+        .map(|l| if l.is_empty() { String::new() } else { format!("    {l}") })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let drop = drop
+        .lines()
+        .map(|l| if l.is_empty() { String::new() } else { format!("    {l}") })
+        .collect::<Vec<_>>()
+        .join("\n");
+    out.push(format!(
+        "    fun __owned{ty}(x: {row}, saved: {row}): Result<{row}> {{\n        var out = saved\n        let key = sql.toValue(saved.{})\n{write}\n        return Ok(out)\n    }}\n\n    fun __dropOwned{ty}(keys: List<sql.SqlValue>): Result<Unit> {{\n{drop}\n        return Ok(())\n    }}\n",
+        id.path
+    ));
+    Ok(())
 }
 
 /// Check the relations of a row type: the related type has a table, the
@@ -1199,6 +1266,18 @@ fn check_relations(row: &str, rt: &RowType, files: &[Parse]) -> Result<(), Strin
             return Err(format!("the relation `{}` of `{row}` holds `{target}`, which has no `@Table`", r.field));
         }
         let ty = r.ty.replace(' ', "");
+        if r.owned && !matches!(r.kind, "HasMany" | "HasOne") {
+            return Err(format!(
+                "the relation `{}` of `{row}` is `@{}`, which cannot be `owned`: only the rows that hold this row's key (`@HasMany`, `@HasOne`) belong to its aggregate",
+                r.field, r.kind
+            ));
+        }
+        if r.owned && t.id().is_none() {
+            return Err(format!(
+                "the relation `{}` of `{row}` is `owned`, so `{target}` needs a key to tell its rows apart: mark one field `@Id`",
+                r.field
+            ));
+        }
         if r.kind == "ManyToMany" {
             let want = format!("Rel<List<{target}>>");
             if ty != want {

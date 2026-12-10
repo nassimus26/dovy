@@ -97,55 +97,7 @@ struct DocQuery {
 }
 
 fn derive(name: &str, row: &str, fields: &[DocField], params: &[Param]) -> Result<DocQuery, String> {
-    let verbs: [(&str, &'static str); 8] = [
-        ("find", "find"),
-        ("get", "get"),
-        ("read", "find"),
-        ("query", "find"),
-        ("count", "count"),
-        ("exists", "exists"),
-        ("delete", "delete"),
-        ("remove", "delete"),
-    ];
-    let Some((prefix, verb)) = verbs.iter().find(|(p, _)| name.starts_with(p)) else {
-        return Err(format!(
-            "`{name}` is not a query: a method of a document repository is named for one, as in `findByTitle`"
-        ));
-    };
-    let mut rest = &name[prefix.len()..];
-    let mut limit = 0usize;
-    let mut first = false;
-    if rest.starts_with("Distinct") {
-        return Err(format!("`{name}`: a document repository has no `Distinct`"));
-    }
-    for word in ["First", "Top"] {
-        if let Some(r) = rest.strip_prefix(word) {
-            let digits: String = r.chars().take_while(char::is_ascii_digit).collect();
-            limit = digits.parse().unwrap_or(1);
-            first = true;
-            rest = &r[digits.len()..];
-        }
-    }
-    if let Some(r) = rest.strip_prefix("One") {
-        rest = r;
-    }
-    let (conds, order) = match rest.find("OrderBy") {
-        Some(i) => (&rest[..i], &rest[i + "OrderBy".len()..]),
-        None => (rest, ""),
-    };
-    let conds = if let Some(c) = conds.strip_prefix("By") {
-        c
-    } else if conds == "All" || conds.is_empty() {
-        ""
-    } else {
-        return Err(format!("`{name}`: expected `By` and the fields to look for, after `{prefix}`"));
-    };
-    let (conds, all_ignore) = match conds.strip_suffix("AllIgnoreCase") {
-        Some(c) => (c, true),
-        None => (conds, false),
-    };
-    let mut by_len: Vec<&DocField> = fields.iter().collect();
-    by_len.sort_by_key(|f| std::cmp::Reverse(f.word.len()));
+    let words: Vec<String> = fields.iter().map(|f| f.word.clone()).collect();
     let unknown = |here: &str| {
         let mut end = here.len();
         for cut in ["And", "Or", "OrderBy"].iter().chain(OPERATORS.iter().filter(|o| !o.is_empty())) {
@@ -164,34 +116,41 @@ fn derive(name: &str, row: &str, fields: &[DocField], params: &[Param]) -> Resul
             None => format!("`{name}`: `{row}` has no field `{lower}`"),
         }
     };
+    let parsed = crate::names::parse(name, &words, || {
+        format!("`{name}` is not a query: a method of a document repository is named for one, as in `findByTitle`")
+    });
+    let q = match parsed {
+        Ok(q) => q,
+        Err(crate::names::NameError::Message(m)) => return Err(m),
+        Err(crate::names::NameError::UnknownField(here)) => return Err(unknown(&here)),
+        Err(crate::names::NameError::NoOperator { field, after }) => {
+            let f = &fields[field];
+            // A nested value's word, followed by a field it has not.
+            if fields.iter().any(|x| x.path.starts_with(&format!("{}.", f.path))) {
+                return Err(unknown(&format!("{}{after}", upper_first(&f.word))));
+            }
+            return Err(format!("`{name}`: cannot read what follows `{}`: `{after}`", f.word));
+        }
+    };
+    if q.distinct {
+        return Err(format!("`{name}`: a document repository has no `Distinct`"));
+    }
+    let verb = q.verb;
+    let (limit, first) = (q.limit.unwrap_or(0), q.first());
+    if verb == "stream" {
+        return Err(format!(
+            "`{name}` is not a query: a method of a document repository is named for one, as in `findByTitle`"
+        ));
+    }
     let mut groups: Vec<Vec<String>> = vec![Vec::new()];
     let mut next = 0usize;
-    let mut pos = 0usize;
-    while pos < conds.len() {
-        let here = &conds[pos..];
-        let Some(field) = by_len.iter().find(|f| here.starts_with(&upper_first(&f.word))) else {
-            return Err(unknown(here));
-        };
-        pos += field.word.len();
-        let after = &conds[pos..];
-        let Some(op) = OPERATORS.iter().find(|op| {
-            after.strip_prefix(*op).is_some_and(|r| {
-                let r = r.strip_prefix("IgnoreCase").unwrap_or(r);
-                r.is_empty() || r.starts_with("And") || r.starts_with("Or")
-            })
-        }) else {
-            // A nested value's word, followed by a field it has not.
-            if fields.iter().any(|f| f.path.starts_with(&format!("{}.", field.path))) {
-                return Err(unknown(here));
-            }
-            return Err(format!("`{name}`: cannot read what follows `{}`: `{after}`", field.word));
-        };
-        pos += op.len();
-        let mut ignore = all_ignore;
-        if conds[pos..].starts_with("IgnoreCase") {
-            pos += "IgnoreCase".len();
-            ignore = true;
+    for c in &q.conds {
+        if c.join == Some(crate::names::Join::Or) {
+            groups.push(Vec::new());
         }
+        let field = &fields[c.field];
+        let op = &c.op;
+        let ignore = c.ignore_case;
         let path = literal(&field.path);
         let mut take = |want: &str| -> Result<String, String> {
             let Some(p) = params.get(next) else {
@@ -300,35 +259,15 @@ fn derive(name: &str, row: &str, fields: &[DocField], params: &[Param]) -> Resul
             }
             _ => unreachable!(),
         }
-        let r = &conds[pos..];
-        if let Some(r2) = r.strip_prefix("And") {
-            pos = conds.len() - r2.len();
-        } else if let Some(r2) = r.strip_prefix("Or") {
-            groups.push(Vec::new());
-            pos = conds.len() - r2.len();
-        } else if !r.is_empty() {
-            return Err(format!("`{name}`: expected `And` or `Or` before `{r}`"));
-        }
     }
     if next != params.len() {
         return Err(format!("`{name}`: its name takes {next} parameter(s), and it has {}", params.len()));
     }
-    let mut keys = Vec::new();
-    let mut o = order;
-    while !o.is_empty() {
-        let Some(field) = by_len.iter().find(|f| o.starts_with(&upper_first(&f.word))) else {
-            return Err(unknown(o));
-        };
-        o = &o[field.word.len()..];
-        let dir = if let Some(r) = o.strip_prefix("Desc") {
-            o = r;
-            -1
-        } else {
-            o = o.strip_prefix("Asc").unwrap_or(o);
-            1
-        };
-        keys.push(format!("(\"{}\", {dir})", literal(&field.path)));
-    }
+    let keys: Vec<String> = q
+        .order
+        .iter()
+        .map(|(f, desc)| format!("(\"{}\", {})", literal(&fields[*f].path), if *desc { -1 } else { 1 }))
+        .collect();
     let and = |g: &Vec<String>| format!("docs.allOf([{}])", g.join(", "));
     let filter = if groups.len() == 1 {
         and(&groups[0])
@@ -425,18 +364,47 @@ pub(crate) fn repository(
                 continue;
             }};
         }
-        if annotation_named(&fun, "Query").is_some() {
-            fail!((
-                at,
-                format!(
-                    "`{fname}`: `@Query` on a document repository is not supported yet; name the method for its query"
-                )
-            ));
-        }
         let Some(ok) = result_ok(&ret) else {
             fail!((at, format!("`{fname}` returns a `Result`, since a query can fail")));
         };
         let ok = ok.trim().to_string();
+        // `@Query("{ ... }")`: the filter written, checked against the
+        // document's fields and the method's parameters.
+        if let Some(a) = annotation_named(&fun, "Query") {
+            let Some(raw) = annotation_string(&a) else {
+                fail!((at, format!("`{fname}`: `@Query` is given its filter, as JSON")));
+            };
+            let text = crate::repo::unescape(&raw);
+            let fs: Vec<crate::docquery::Field<'_>> = fields
+                .iter()
+                .map(|f| crate::docquery::Field { path: &f.path, ty: &f.ty, elem: f.elem.as_deref() })
+                .collect();
+            let named: Vec<(String, String)> = ps.iter().map(|p| (p.name.clone(), p.ty.clone())).collect();
+            let f = match crate::docquery::filter(&text, &fs, &named) {
+                Ok(f) => f,
+                Err(m) => fail!((at, format!("`{fname}`: {m}"))),
+            };
+            let made = if ok == format!("List<{row}>") {
+                format!("return docs.list<{row}>({c}, {f}, null, 0)")
+            } else if ok == format!("{row}?") {
+                format!("return docs.one<{row}>({c}, {f}, null, false, \"{t}\")")
+            } else if ok == row {
+                format!("return docs.exactlyOne<{row}>({c}, {f}, null, false, \"{t}\")")
+            } else if ok == "Int" {
+                format!("return Ok({c}.count({f})?)")
+            } else if ok == "Bool" {
+                format!("return docs.exists({c}, {f})")
+            } else {
+                fail!((
+                    at,
+                    format!(
+                        "`{fname}`: an `@Query` filter gives `Result<List<{row}>>`, `Result<{row}?>`, `Result<{row}>`, `Result<Int>` (a count) or `Result<Bool>`, not `{ret}`"
+                    )
+                ));
+            };
+            methods.push(format!("{sig} {{\n        {made}\n    }}\n"));
+            continue;
+        }
         let q = match derive(&fname, row, &fields, &ps) {
             Ok(q) => q,
             Err(m) => fail!((at, m)),

@@ -14,6 +14,8 @@
 // one field with `@Id`.
 
 import fs
+import data
+pub import data.{Repository, Crud, Paging, Page, Slice, PageOf, SortOrder, Sort}
 
 // A value in a row or a parameter. `Many` is a parameter only, for `in`.
 pub enum SqlValue {
@@ -515,103 +517,11 @@ pub fun decodeAll<T>(rows: Rows): Result<List<T>, DbError> {
 
 // ------------------------------------------------------- repositories
 
-// A repository of `T` keyed by `K`: allows `@Query` and derived queries.
-pub trait Repository<T, K> {
-}
-
-// A repository with the common operations, for a type with `@Table` and
-// `@Id`. It allows `@Query` and derived queries as `Repository` does.
-pub trait Crud<T, K> {
-    // The row with this key, or null.
-    fun find(id: K): Result<T?>
-
-    // The row with this key, or `Err(NotFound)`.
-    fun get(id: K): Result<T>
-
-    fun all(): Result<List<T>>
-
-    // Insert a row; with `@Id(generated = true)` the key is left to the
-    // database and the row is read back with it.
-    fun insert(x: T): Result<T>
-
-    // Update the row with the key of `x`, or `Err(NotFound)`.
-    fun update(x: T): Result<Unit>
-
-    // Update the row with the key of `x`, or insert it.
-    fun save(x: T): Result<T>
-
-    // Delete the row with this key; whether there was one.
-    fun delete(id: K): Result<Bool>
-
-    fun count(): Result<Int>
-
-    fun exists(id: K): Result<Bool>
-
-    fun insertAll(xs: List<T>): Result<List<T>>
-
-    fun deleteAll(ids: List<K>): Result<Int>
-
-    // `x` with the relation at `path` loaded, as `@Load` does.
-    fun load(x: T, path: String): Result<T>
-}
-
-// A `Crud` repository that also reads its rows a page at a time, and
-// sorted as asked at run time.
-pub trait Paging<T, K> {
-    fun page(page: Page): Result<PageOf<T>>
-
-    fun pageSorted(page: Page, sort: Sort): Result<PageOf<T>>
-
-    fun allSorted(sort: Sort): Result<List<T>>
-}
-
-// ------------------------------------------------------------ paging
-
-// Which rows to read: page `number`, counted from 0, of `size` rows.
-pub value Page(pub number: Int, pub size: Int) {
-    pub get offset: Int = number * size
-
-    pub get next: Page = Page(number + 1, size)
-
-    pub static fun first(size: Int): Page = Page(0, size)
-}
-
-// The rows of a page, and whether more follow.
-pub value Slice<T>(pub items: List<T>, pub page: Page, pub hasNext: Bool)
-
-// The rows of a page, with the number of rows of every page.
-pub value PageOf<T>(pub items: List<T>, pub page: Page, pub total: Int) {
-    pub get pages: Int = if page.size <= 0 { 0 } else { (total + page.size - 1) / page.size }
-
-    pub get hasNext: Bool = page.offset + items.count < total
-}
-
-pub value SortOrder(pub field: String, pub descending: Bool)
-
-// An order given at run time: fields of the row type, checked against
-// it when the query runs.
-pub value Sort(pub orders: List<SortOrder>) {
-    pub static fun by(field: String): Sort = Sort([SortOrder(field, false)])
-
-    pub static fun none(): Sort = Sort([])
-
-    // The last field descending.
-    pub fun desc(): Sort {
-        if orders.count == 0 {
-            return self
-        }
-        var out = orders.take(orders.count - 1)
-        out.add(SortOrder(orders[orders.count - 1].field, true))
-        return Sort(out)
-    }
-
-    // Then by `field`.
-    pub fun thenBy(field: String): Sort {
-        var out = orders.map { it }
-        out.add(SortOrder(field, false))
-        return Sort(out)
-    }
-}
+// The traits a repository extends and the paging it takes come from
+// `data`, shared by every kind: `sql.Crud` is `data.Crud`. A relational
+// repository's trait is given two more members, `load(x, path)`, which
+// loads a relation as `@Load` does, and `query()`, a `Query<T>` built from
+// lambdas the compiler reads.
 
 // `text` ordered by `sort` first, each field checked against `T`'s.
 pub fun sorted<T>(text: String, sort: Sort): Result<String, DbError> {
@@ -787,4 +697,103 @@ pub fun pattern(text: String, before: Bool, after: Bool): SqlValue {
         b.append("%")
     }
     return SqlValue.Text(b.build())
+}
+
+// ------------------------------------------------------- typed queries
+
+// A condition on the rows of `T`. A lambda written where one is expected,
+// `filter { it.city == city and it.total > limit }`, is not run: the
+// compiler reads it and writes its SQL, and the values it takes from
+// outside become parameters, never text (24.6).
+pub value Where<T>(pub text: String, pub params: List<SqlValue>)
+
+// An expression on the rows of `T` to order by: `orderBy { it.name }`.
+pub value Column<T>(pub text: String, pub params: List<SqlValue>)
+
+// A query of the rows of `T`, from a repository's `query()`. Each step
+// gives a new query; `list`, `first`, `count` and `exists` run it.
+pub value Query<T>(
+    internal db: Database,
+    internal table: String,
+    internal columns: String,
+    internal reader: (Rows) -> Result<List<T>, DbError>,
+    internal loader: (List<T>, String) -> Result<List<T>>,
+    internal conditions: List<String> = [],
+    internal values: List<SqlValue> = [],
+    internal order: List<String> = [],
+    internal orderValues: List<SqlValue> = [],
+    internal paths: List<String> = [],
+    internal most: Int = -1,
+    internal skip: Int = 0,
+) {
+    // Only the rows for which `w` holds; several filters all hold.
+    pub fun filter(w: Where<T>): Query<T> = self.copy(conditions = joined(conditions, ["(${w.text})"]), values = joined(values, w.params))
+
+    // Rows in the order of `c`, then of the next `orderBy`.
+    pub fun orderBy(c: Column<T>): Query<T> = self.copy(order = joined(order, [c.text]), orderValues = joined(orderValues, c.params))
+
+    pub fun orderByDescending(c: Column<T>): Query<T> = self.copy(order = joined(order, ["${c.text} desc"]), orderValues = joined(orderValues, c.params))
+
+    // The relation at `path` loaded in the rows read, one query per level.
+    pub fun load(path: String): Query<T> = self.copy(paths = joined(paths, [path]))
+
+    pub fun limit(n: Int): Query<T> = self.copy(most = n)
+
+    pub fun offset(n: Int): Query<T> = self.copy(skip = n)
+
+    // The SQL the query runs, with `?` for its parameters.
+    pub fun text(): String = written("select $columns from $table")
+
+    internal fun written(head: String): String {
+        let b = StringBuilder()
+        b.append(head)
+        if conditions.count > 0 {
+            b.append(" where ")
+            b.append(conditions.join(" and "))
+        }
+        if order.count > 0 and not head.startsWith("select count") {
+            b.append(" order by ")
+            b.append(order.join(", "))
+        }
+        if most >= 0 {
+            b.append(" limit $most")
+        }
+        if skip > 0 {
+            b.append(" offset $skip")
+        }
+        return b.build()
+    }
+
+    internal fun parameters(): List<SqlValue> = joined(values, orderValues)
+
+    // The rows, with the relations asked for by `load`.
+    pub fun list(): Result<List<T>> {
+        var rows: List<T> = reader(db.query(text(), parameters())?)?
+        for p in paths {
+            rows = loader(rows, p)?
+        }
+        return Ok(rows)
+    }
+
+    // The first row, or null.
+    pub fun first(): Result<T?> {
+        let rows = limit(1).list()?
+        if rows.count == 0 {
+            return Ok(null)
+        }
+        return Ok(rows[0])
+    }
+
+    // How many rows the filters let through.
+    pub fun count(): Result<Int> = Ok(number(db, self.copy(most = -1, skip = 0).written("select count(*) from $table"), values)?)
+
+    pub fun exists(): Result<Bool> = Ok(count()? > 0)
+}
+
+fun joined<E>(a: List<E>, b: List<E>): List<E> {
+    var out = a
+    for x in b {
+        out.add(x)
+    }
+    return out
 }
