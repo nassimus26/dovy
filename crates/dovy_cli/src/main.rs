@@ -683,13 +683,14 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     if for_run && args.group.is_some() {
         return Err("`dovy run` runs one program; choose it with `-p`".to_string().into());
     }
-    if for_run && args.package.is_some() {
-        if let Some(members) = workspace_members(args.path.as_deref(), None, args.package.as_deref())? {
-            let mut one = args.clone();
-            one.path = members.into_iter().next();
-            one.package = None;
-            return build(&one, true);
-        }
+    if for_run
+        && args.package.is_some()
+        && let Some(members) = workspace_members(args.path.as_deref(), None, args.package.as_deref())?
+    {
+        let mut one = args.clone();
+        one.path = members.into_iter().next();
+        one.package = None;
+        return build(&one, true);
     }
     if let Some(name) = &args.target {
         let (triple, _) = targets::resolve(name)?;
