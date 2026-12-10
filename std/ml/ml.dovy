@@ -409,6 +409,65 @@ pub class Adam(
     }
 }
 
+// --- Several tasks over shared layers ---
+
+// The gradients of `model`'s parameters for one output gradient,
+// leaving the parameters' own gradients as they were. `forward` runs
+// once; each task's backward pass can then be taken from the same kept
+// values (a reusable pullback, 27.8), one call per task.
+pub fun gradients(model: any Layer, grad: Tensor<f32>): List<Tensor<f32>> {
+    let parameters = model.parameters()
+    let saved = parameters.map { it.grad }
+    for p in parameters {
+        p.zeroGrad()
+    }
+    model.backward(grad)
+    let out = parameters.map { it.grad }
+    for (i, p) in parameters.indexed() {
+        p.grad = saved[i]
+    }
+    return out
+}
+
+// PCGrad (Yu et al., gradient surgery): each task's gradient loses its
+// component along any other task's gradient it conflicts with (negative
+// dot product), then the tasks' gradients are summed into the parameters'
+// gradients. `tasks[t][i]` is task `t`'s gradient of parameter `i`, as
+// `gradients` gives it; conflicting pairs are projected in task order.
+pub fun projectConflicts(parameters: List<Parameter>, tasks: List<List<Tensor<f32>>>) {
+    var adjusted = tasks
+    for t in 0..<tasks.count {
+        for o in 0..<tasks.count {
+            if o == t {
+                continue
+            }
+            let d = dot(adjusted[t], tasks[o])
+            if d < f32(0) {
+                let scale = d / (dot(tasks[o], tasks[o]) + f32(1e-12))
+                var next: List<Tensor<f32>> = []
+                for (i, g) in adjusted[t].indexed() {
+                    next.add(g - tasks[o][i] * scale)
+                }
+                adjusted[t] = next
+            }
+        }
+    }
+    for (i, p) in parameters.indexed() {
+        for task in adjusted {
+            p.accumulate(task[i])
+        }
+    }
+}
+
+// The dot product of two gradients over all parameters.
+fun dot(a: List<Tensor<f32>>, b: List<Tensor<f32>>): f32 {
+    var total = f32(0)
+    for (i, x) in a.indexed() {
+        total = total + (x * b[i]).sum().item()
+    }
+    return total
+}
+
 // Scales the gradients of `parameters` down so that their joint L2 norm
 // is at most `maxNorm`, and gives the norm before scaling.
 pub fun clipGradients(parameters: List<Parameter>, maxNorm: f32): f32 {
