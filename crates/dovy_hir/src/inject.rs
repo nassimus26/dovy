@@ -265,6 +265,13 @@ impl Plan<'_> {
         {
             return true;
         }
+        if let Some((map, [key, elem])) = self.cx.hir.adt_of(inner)
+            && Some(map) == self.cx.hir.map
+            && *key == Ty::Str
+            && self.cx.hir.dyn_of(*elem).is_some()
+        {
+            return true;
+        }
         if let Some((lazy, [elem])) = self.cx.hir.adt_of(inner)
             && Some(lazy) == self.cx.hir.lazy
         {
@@ -303,6 +310,27 @@ impl Plan<'_> {
             }
             let shown = self.show(want);
             return Ok(self.bind_typed(want, format!("[{}]", items.join(", ")), Some(shown)));
+        }
+        // `Map<String, any T>`: every component implementing `T`, under its
+        // `@Named` name or else its type's name.
+        if let Some((map, [key, elem])) = self.cx.hir.adt_of(want)
+            && Some(map) == self.cx.hir.map
+            && *key == Ty::Str
+            && self.cx.hir.dyn_of(*elem).is_some()
+        {
+            let elem = *elem;
+            let (comps, _) = self.candidates(elem);
+            let mut items = Vec::new();
+            for c in comps {
+                let own = self.cx.hir.app(c.adt, vec![]);
+                let v = self.resolve(own)?;
+                let name = named(self.cx, Annotated::Adt(c.adt))
+                    .unwrap_or_else(|| self.cx.hir.adts[c.adt.0 as usize].name.clone());
+                items.push(format!("{name:?}: {v}"));
+            }
+            let shown = self.show(want);
+            let literal = if items.is_empty() { "[:]".to_string() } else { format!("[{}]", items.join(", ")) };
+            return Ok(self.bind_typed(want, literal, Some(shown)));
         }
         let (mut comps, provs) = self.candidates(want);
         let shown = self.show(want);

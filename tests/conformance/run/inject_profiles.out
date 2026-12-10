@@ -2,8 +2,8 @@ cache loaded
 report ready with 3 exporters
 console mail to ada; [json, csv, memory]; quick memory; cache [warm]
 cache loaded
-job running
+job running with [CsvExporter, JsonExporter, fast], fast gives memory
 builder made
 built
-job running
+job running with [CsvExporter, JsonExporter, fast], fast gives memory
 built
