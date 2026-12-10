@@ -1,0 +1,137 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! What a build is for (chapters 12.7 and 13.4): the features enabled and
+//! the target's operating system and architecture. Compile-time code reads
+//! them through the prelude's `Feature.enabled(name)`, `Target.os()` and
+//! `Target.arch()`, which exist only at compile time: in a `const`, an
+//! annotation's argument such as `@Component(when = ...)`, or a `comptime`
+//! block.
+
+use std::sync::Mutex;
+
+/// The features enabled, with what they imply already added.
+static FEATURES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// The target, as `dovy` names it: `linux-x64`, `macos-arm64`.
+static TARGET: Mutex<Option<String>> = Mutex::new(None);
+
+/// What the command line asked: `--features` and `--no-default-features`.
+static ASKED: Mutex<(Vec<String>, bool)> = Mutex::new((Vec::new(), false));
+
+/// Record the features the command line asks for; a single file gets
+/// exactly those, a project those and its defaults ([`use_manifest`]).
+pub fn ask(features: Vec<String>, no_default: bool) {
+    set_features(features.clone());
+    *ASKED.lock().unwrap_or_else(|e| e.into_inner()) = (features, no_default);
+}
+
+/// Enable the features of a project's `[features]` table that the command
+/// line asked for, with its defaults.
+pub fn use_manifest(table: &[(String, Vec<String>)]) -> Result<(), String> {
+    let (asked, no_default) = ASKED.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    set_features(enabled(table, &asked, no_default)?);
+    Ok(())
+}
+
+/// Enable `features` for the builds that follow.
+pub fn set_features(features: Vec<String>) {
+    *FEATURES.lock().unwrap_or_else(|e| e.into_inner()) = features;
+}
+
+/// Build for `target` (`linux-arm64`), or for the host with `None`.
+pub fn set_target(target: Option<String>) {
+    *TARGET.lock().unwrap_or_else(|e| e.into_inner()) = target;
+}
+
+/// Whether the feature `name` is enabled.
+pub fn feature(name: &str) -> bool {
+    FEATURES.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|f| f == name)
+}
+
+/// The host as `dovy` names targets.
+fn host() -> String {
+    let os = if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(windows) {
+        "windows"
+    } else {
+        "linux"
+    };
+    let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
+    format!("{os}-{arch}")
+}
+
+fn target() -> String {
+    TARGET.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(host)
+}
+
+/// The target's operating system: `linux`, `macos`, `windows`, `wasi` or
+/// `web`.
+pub fn os() -> String {
+    let t = target();
+    let os = t.split('-').next().unwrap_or("");
+    match os {
+        "wasm32" => t.rsplit('-').next().unwrap_or("wasi").to_string(),
+        _ => os.to_string(),
+    }
+}
+
+/// The target's architecture: `x64`, `arm64` or `wasm32`.
+pub fn arch() -> String {
+    let t = target();
+    if t.starts_with("wasm32") {
+        return "wasm32".into();
+    }
+    t.split('-').nth(1).unwrap_or("").to_string()
+}
+
+/// The features a build enables: `default` unless `no_default`, then those
+/// asked for, each with the features it lists in `[features]`, transitively.
+/// A `dep/feature` entry names a dependency's feature and adds nothing here.
+pub fn enabled(table: &[(String, Vec<String>)], asked: &[String], no_default: bool) -> Result<Vec<String>, String> {
+    let mut todo: Vec<String> = asked.to_vec();
+    if !no_default && let Some((_, d)) = table.iter().find(|(k, _)| k == "default") {
+        todo.extend(d.iter().cloned());
+    }
+    let mut out: Vec<String> = Vec::new();
+    while let Some(f) = todo.pop() {
+        if f.contains('/') || out.contains(&f) {
+            continue;
+        }
+        match table.iter().find(|(k, _)| *k == f) {
+            Some((_, implied)) => todo.extend(implied.iter().cloned()),
+            None => {
+                let known: Vec<&str> = table.iter().map(|(k, _)| k.as_str()).filter(|k| *k != "default").collect();
+                return Err(if known.is_empty() {
+                    format!("the feature `{f}` is not declared: add it to [features] in dovy.toml")
+                } else {
+                    format!("the feature `{f}` is not declared in [features]; the features are {}", known.join(", "))
+                });
+            }
+        }
+        out.push(f);
+    }
+    out.sort();
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table() -> Vec<(String, Vec<String>)> {
+        vec![
+            ("default".into(), vec!["json".into()]),
+            ("json".into(), vec![]),
+            ("search".into(), vec!["json".into(), "metrics/tracing".into()]),
+        ]
+    }
+
+    #[test]
+    fn features_imply_others() {
+        assert_eq!(enabled(&table(), &[], false).unwrap(), vec!["json"]);
+        assert_eq!(enabled(&table(), &[], true).unwrap(), Vec::<String>::new());
+        assert_eq!(enabled(&table(), &["search".into()], true).unwrap(), vec!["json", "search"]);
+        assert!(enabled(&table(), &["serch".into()], false).unwrap_err().contains("json, search"));
+    }
+}

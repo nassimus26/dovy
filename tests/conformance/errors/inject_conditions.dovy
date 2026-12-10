@@ -1,0 +1,25 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Conditions of dependency injection (chapter 24.4): a component left out
+// by its condition, needed without `?`, fails the build with the reason,
+// and a condition the compiler cannot compute while wiring is an error.
+
+fun threshold(): Int = 3
+
+@Component(when = Feature.enabled("search"))
+class SearchIndex() {}
+
+@Component(when = threshold() > 2)
+class Tuned() {}
+
+@Component
+class Page(index: SearchIndex) {}
+
+@Component
+class Other(tuned: Tuned?) {}
+
+fun main() {
+    let _ = wire<Page>()
+    let _ = wire<Other>()
+}

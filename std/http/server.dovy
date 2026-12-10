@@ -448,8 +448,12 @@ pub value Router(internal routes: List<Route> = [], internal middleware: List<sh
     }
 
     // The response to `request`: its route's, 405 when only the method is
-    // wrong, else 404. `HEAD` is answered by the `GET` route.
-    pub fun handle(request: Request): Response = through(middleware.count - 1, request)
+    // wrong, else 404. `HEAD` is answered by the `GET` route. It runs as
+    // one request, with its own components of scope `Request` (24.4).
+    pub fun handle(request: Request): Response {
+        let me = self
+        return inRequest { me.through(me.middleware.count - 1, request) }
+    }
 
     // The request through middleware `i` and those before it, then routed.
     internal fun through(i: Int, request: Request): Response {
@@ -683,7 +687,7 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
             let accept = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acceptKey(key)}\r\n\r\n"
             match conn.write(accept.bytes()) {
                 Ok(_) -> {
-                    handler(WebSocket(conn, wire, false, request.withParams(params)))
+                    inRequest { handler(WebSocket(conn, wire, false, request.withParams(params))) }
                 }
                 Err(_) -> {}
             }
@@ -695,7 +699,7 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
             let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
             match conn.write(head.bytes()) {
                 Ok(_) -> {
-                    handler(EventSink(conn, null, 0, request.withParams(params)))
+                    inRequest { handler(EventSink(conn, null, 0, request.withParams(params))) }
                 }
                 Err(_) -> {}
             }

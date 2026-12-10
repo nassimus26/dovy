@@ -52,6 +52,8 @@ pub(super) fn runtime_intrinsic(name: &str) -> Option<RuntimeFn> {
         "__fsStatus" => RuntimeFn::FsStatus,
         "__contextGet" => RuntimeFn::ContextGet,
         "__contextSwap" => RuntimeFn::ContextSwap,
+        "__fiberScopeGet" => RuntimeFn::FiberScopeGet,
+        "__fiberScopeSwap" => RuntimeFn::FiberScopeSwap,
         "__cancelTask" => RuntimeFn::TaskCancel,
         _ => return None,
     })

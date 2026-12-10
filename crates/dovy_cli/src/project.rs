@@ -250,6 +250,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
     let root = find_root(&path)?;
     let graph = graph(&root, deps)?;
     dovy_hir::inject::set_default_profile(graph.packages[0].manifest.inject_profile.clone());
+    dovy_hir::facts::use_manifest(&graph.packages[0].manifest.features)?;
     let name = package_name(&graph.packages[0].manifest.name);
 
     let src = root.join("src");

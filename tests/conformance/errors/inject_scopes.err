@@ -1,0 +1,16 @@
+error: `wire<Service>()` cannot build it: `RequestContext` has scope `Request`, so `Service`, of scope `Shared`, cannot hold it, since the instance would outlive its request or fiber; ask for `Provider<RequestContext>`, whose `get()` gives the current one, needed by Service
+  --> inject_scopes.dovy:29:13
+   |
+29 |     let _ = wire<Service>()
+   |             ^^^^^^^^^^^^^^^
+error: `wire<Provider<Mixed>>()` cannot build it: `Buffer` has scope `Fiber`, so `Mixed`, of scope `Request`, cannot hold it, since the instance would outlive its request or fiber; ask for `Provider<Buffer>`, whose `get()` gives the current one, needed by Mixed
+  --> inject_scopes.dovy:30:13
+   |
+30 |     let _ = wire<Provider<Mixed>>()
+   |             ^^^^^^^^^^^^^^^^^^^^^^^
+error: `wire<B>()` cannot build it: `B` needs itself: B → a() → B; take one side as `Lazy<T>` to break the cycle
+  --> inject_scopes.dovy:31:13
+   |
+31 |     let _ = wire<B>()
+   |             ^^^^^^^^^
+error: could not compile `inject_scopes`: 3 errors

@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Scopes of dependency injection (chapter 24.4): a component cannot hold
+// one that lives shorter, which it reaches through `Provider<T>`, and a
+// cycle not broken by `Lazy<T>` is an error.
+
+@Component(scope = Request)
+class RequestContext() {}
+
+@Component(scope = Fiber)
+class Buffer() {}
+
+@Component
+class Service(ctx: RequestContext) {}
+
+@Component(scope = Request)
+class Mixed(buffer: Buffer) {}
+
+class A(b: B) {}
+
+@Component
+class B(a: A) {}
+
+@Provides
+fun a(b: B): A = A(b)
+
+fun main() {
+    let _ = wire<Service>()
+    let _ = wire<Provider<Mixed>>()
+    let _ = wire<B>()
+}

@@ -387,6 +387,23 @@ impl<'h> Interp<'h> {
         if let Some(v) = self.text_intrinsic(name, &args, at)? {
             return Ok((v, args));
         }
+        // What the build is for (chapter 13.4).
+        if let FuncKind::Static { adt } = kind
+            && self.hir.funcs[f.0 as usize].span.file == self.hir.prelude_file
+        {
+            let v = match (self.hir.adts[adt.0 as usize].name.as_str(), short) {
+                ("Feature", "enabled") => match args.first() {
+                    Some(V::Str(n)) => Some(V::Bool(crate::facts::feature(n))),
+                    _ => None,
+                },
+                ("Target", "os") => Some(V::Str(crate::facts::os().into())),
+                ("Target", "arch") => Some(V::Str(crate::facts::arch().into())),
+                _ => None,
+            };
+            if let Some(v) = v {
+                return Ok((v, args));
+            }
+        }
         let _ = f;
         let why = match short {
             "sleep" | "__sleepFor" | "nowNanos" | "__wallNanos" | "armTimeout" | "disarmTimeout" | "fireTimeout"

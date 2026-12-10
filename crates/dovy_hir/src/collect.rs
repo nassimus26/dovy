@@ -1573,6 +1573,9 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     crate::packages::check_imports(&mut cx);
     check_extensions(&mut cx);
     cx.hir.prelude_file = files.len().saturating_sub(1);
+    if let Some(Item::Adt(id)) = &cx.prelude_item("Provider") {
+        cx.hir.provider = Some(*id);
+    }
     check_shared(&mut cx, &adts);
     cx.check_dyn();
     check_value_cycles(&mut cx, &adts);
@@ -1607,6 +1610,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     if let Some(Item::Adt(id)) = &cx.prelude_item("Lazy") {
         cx.hir.lazy = Some(*id);
     }
+
     if let Some(Item::Adt(id)) = &cx.prelude_item("Dynamic") {
         cx.hir.dynamic = Some(*id);
         // Shown, and reflected on, as it is written.
