@@ -33,6 +33,8 @@ internal enum ServiceCommand {
     Tick
     Propose(group: Int, data: Bytes, term: Int, reply: Channel<Proposed>)
     Status(group: Int, reply: Channel<RaftStatus?>)
+    Members(group: Int, voters: List<Int>, learners: List<Int>, reply: Channel<Proposed>)
+    Peers(peers: List<RaftPeer>)
     Stop
 }
 
@@ -54,6 +56,9 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         // that restarts keeps its votes and entries; null keeps them in
         // memory.
         logs: String? = null,
+        // A node added to running groups: it starts with empty logs and
+        // learns the group from its leader, once `changeMembers` adds it.
+        join: Bool = false,
     ): Result<RaftService, IoError> {
         let inbox = Channel<ServiceCommand>(capacity = 1024)
         let service = RaftService(inbox, id)
@@ -62,8 +67,8 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
             inbox.send(ServiceCommand.Step(b))
             return Ok(Bytes.empty())
         }
-        let voters = peers.filter { not it.learner }.map { it.id }
-        let learners = peers.filter { it.learner }.map { it.id }
+        let voters = if join { List<Int>() } else { peers.filter { not it.learner }.map { it.id } }
+        let learners = if join { List<Int>() } else { peers.filter { it.learner }.map { it.id } }
         // Each log is opened here first, to report what fails to the
         // caller; the service's fiber opens it again for itself.
         if logs != null {
@@ -79,7 +84,7 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                 if files {
                     _ = host.open(g, FileLog.open("$logs/group-$g", voters, learners).ok() ?? fail("the log of group $g cannot be opened"))
                 } else {
-                    _ = host.open(g, MemoryLog.bootstrap(voters, learners))
+                    _ = host.open(g, if join { MemoryLog() } else { MemoryLog.bootstrap(voters, learners) })
                 }
             }
             service.serve(on, host, peers, committed)
@@ -88,7 +93,8 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         return Ok(service)
     }
 
-    internal fun serve(on: Cluster, host: RaftHost, peers: List<RaftPeer>, committed: Channel<Committed>) {
+    internal fun serve(on: Cluster, host: RaftHost, first: List<RaftPeer>, committed: Channel<Committed>) {
+        var peers = first
         var waiting = List<(Int, Int, Channel<Proposed>)>()
         while true {
             let command = inbox.receive() ?? return
@@ -114,6 +120,22 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                     }
                 }
                 ServiceCommand.Status(group, reply) -> reply.send(host.group(group)?.status())
+                ServiceCommand.Peers(list) -> { peers = list }
+                ServiceCommand.Members(group, voters, learners, reply) -> {
+                    let raft = host.group(group)
+                    if raft == null {
+                        reply.send(Proposed(0, "no group $group on node $id"))
+                    } else {
+                        match raft.changeMembership(voters, learners) {
+                            Ok(index) -> waiting.add((group, index, reply))
+                            Err(e) -> reply.send(Proposed(0, match e {
+                                RaftError.NotLeader(leader) -> "not the leader; the leader is $leader"
+                                RaftError.Busy(d) -> d
+                                RaftError.Invalid(d) -> d
+                            }))
+                        }
+                    }
+                }
             }
             let ready = host.ready()
             // What a group must keep before it answers anyone.
@@ -166,6 +188,20 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         let reply = Channel<RaftStatus?>(capacity = 1)
         inbox.send(ServiceCommand.Status(group, reply))
         return reply.receive() ?? null
+    }
+
+    // Change the members of `group` to `voters` and `learners`, by joint
+    // consensus; waits until the change is committed. Only the leader can.
+    // The nodes of new members must be known first (`setPeers`).
+    pub fun changeMembers(group: Int, voters: List<Int>, learners: List<Int> = []): Proposed {
+        let reply = Channel<Proposed>(capacity = 1)
+        inbox.send(ServiceCommand.Members(group, voters, learners, reply))
+        return reply.receive() ?? Proposed(0, "the service stopped")
+    }
+
+    // The nodes of the groups' members from now on, by Raft id.
+    pub fun setPeers(peers: List<RaftPeer>) {
+        inbox.send(ServiceCommand.Peers(peers))
     }
 
     // The leader of `group` as this node knows it, 0 for none yet.
