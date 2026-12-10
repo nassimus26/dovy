@@ -140,7 +140,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 14.1 Goals | none |
 | 14.2 Operator overloading | none |
 | 14.3 Indexing and slicing | none |
-| 14.4 Numeric types | run/sqrt.dovy |
+| 14.4 Numeric types | run/bigint_number_theory.dovy, run/sqrt.dovy |
 | 14.5 Fast loops | run/int_sum_blocks.dovy, run/list_in_place.dovy |
 | 14.6 Using NumPy and PyTorch | none |
 | 14.7 Native tensors | none |

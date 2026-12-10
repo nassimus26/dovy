@@ -1,0 +1,61 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// BigInt for number theory (chapter 14.4): modular powers and inverses,
+// integer square roots, the Jacobi symbol, primality by Baillie-PSW
+// (Carmichael numbers and strong pseudoprimes to base 2 included), a
+// balanced product, and products and quotients large enough for
+// Karatsuba's multiplication and Knuth's division, checked by identity.
+
+import math.{BigInt, jacobi}
+
+fun big(text: String): BigInt = BigInt.parse(text) ?? BigInt.of(0)
+
+fun main() {
+    let m = big("1000000007")
+    print(BigInt.of(2).modPow(big("1000000005"), m).show())
+    print(big("123456789").modPow(big("987654321987654321"), big("1000000000000000000000007")).show())
+    print((BigInt.of(3).modInverse(m) ?? BigInt.of(-1)).show())
+    print(BigInt.of(6).modInverse(BigInt.of(9)) == null)
+    print(big("-7").mod(BigInt.of(5)).show())
+    print(big("152415787532388367504942236884722755800955129").sqrt().show())
+    print(big("99999999999999999999").sqrt().show())
+    print("jacobi ${jacobi(BigInt.of(1001), BigInt.of(9907))} ${jacobi(BigInt.of(19), BigInt.of(45))} ${jacobi(BigInt.of(8), BigInt.of(21))} ${jacobi(BigInt.of(5), BigInt.of(15))}")
+
+    var found: List<Int> = []
+    for n in 0..60 {
+        if BigInt.of(n).isProbablePrime() {
+            found.add(n)
+        }
+    }
+    print(found)
+    let mersenne127 = BigInt.of(2).pow(127) - BigInt.of(1)
+    let mersenne521 = BigInt.of(2).pow(521) - BigInt.of(1)
+    for (name, n) in [
+        ("561 (Carmichael)", BigInt.of(561)),
+        ("2047 (strong pseudoprime to 2)", BigInt.of(2047)),
+        ("3215031751", big("3215031751")),
+        ("3825123056546413051", big("3825123056546413051")),
+        ("2^127 - 1", mersenne127),
+        ("2^521 - 1", mersenne521),
+        ("2^128 + 1", BigInt.of(2).pow(128) + BigInt.of(1)),
+        ("(2^127 - 1)^2", mersenne127 * mersenne127),
+        ("(2^61 - 1)(2^89 - 1)", (BigInt.of(2).pow(61) - BigInt.of(1)) * (BigInt.of(2).pow(89) - BigInt.of(1)))
+    ] {
+        print("$name: ${n.isProbablePrime(rounds = 2)}")
+    }
+
+    var factors: List<BigInt> = []
+    for i in 1..300 {
+        factors.add(BigInt.of(i))
+    }
+    let factorial = BigInt.product(factors)
+    print("300! has ${factorial.show().byteCount} digits, ${factorial.bitLength} bits")
+    // Large enough for Karatsuba and Knuth: (a * b + r) / b gives a and r back.
+    let a = BigInt.of(3).pow(5000) + BigInt.of(12345)
+    let b = BigInt.of(7).pow(3000) - BigInt.of(1)
+    let r = BigInt.of(11).pow(900)
+    let (q, rest) = (a * b + r).divRem(b)
+    print("quotient back: ${q == a}, remainder back: ${rest == r}")
+    print("square root of a^2: ${(a * a).sqrt() == a}, of a^2 - 1: ${(a * a - BigInt.of(1)).sqrt() == a - BigInt.of(1)}")
+}
