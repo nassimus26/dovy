@@ -1486,6 +1486,38 @@ impl<'p> Machine<'p> {
             R::UseCycles => None,
             // The interpreter frees everything, at the end of `main` too.
             R::EffectNew | R::MainEnd => None,
+            // One thread runs the program, and an operation of a lock-free
+            // collection never parks, so the words are plain memory and a
+            // retired block can go at once (chapter 28.4).
+            R::AtomicLoad => Some(self.load(arg(0)? + 32 + arg(1)? * 8, MTy::I64)?),
+            R::AtomicStore => {
+                self.store(arg(0)? + 32 + arg(1)? * 8, MTy::I64, arg(2)?)?;
+                None
+            }
+            R::AtomicSwap | R::AtomicAdd | R::AtomicCas => {
+                let at = arg(0)? + 32 + arg(1)? * 8;
+                let old = self.load(at, MTy::I64)?;
+                let new = match r {
+                    R::AtomicSwap => Some(arg(2)?),
+                    R::AtomicAdd => Some(old.wrapping_add(arg(2)?)),
+                    _ if old == arg(2)? => Some(arg(3)?),
+                    _ => None,
+                };
+                if let Some(v) = new {
+                    self.store(at, MTy::I64, v)?;
+                }
+                Some(old)
+            }
+            R::WordOf | R::WordRef => {
+                self.retain(arg(0)?)?;
+                Some(arg(0)?)
+            }
+            R::WordRelease | R::WordRetire => {
+                self.release(arg(0)?)?;
+                None
+            }
+            R::EpochEnter | R::EpochLeave => None,
+            R::Stripe => Some(0),
             R::FiberStart => Some(self.fiber_start(arg(0)?, arg(1)?)?),
             R::FiberWait => {
                 self.fiber_wait(arg(0)?, true)?;

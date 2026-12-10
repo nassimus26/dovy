@@ -6138,3 +6138,23 @@ pub fun __f64FromBits(bits: Int): f64 = intrinsic()
 pub fun __f32Bits(x: f32): Int = intrinsic()
 
 pub fun __f32FromBits(bits: Int): f32 = intrinsic()
+
+// Atomic words for the lock-free collections of `sync` (chapter 28.4):
+// element `index` of a `List<Int>` that only these functions change,
+// named by `__address(list)`. A word may hold a reference: `__wordOf`
+// retains an object and gives its address, `__wordRef` retains the object
+// a word names, inside `__epochEnter()` / `__epochLeave()`, and a word
+// unlinked from the collection is given up by `__wordRetire`, which waits
+// until no operation can still hold it.
+pub fun __atomicLoad(list: Int, index: Int): Int = intrinsic()
+pub fun __atomicStore(list: Int, index: Int, value: Int): Unit = intrinsic()
+pub fun __atomicSwap(list: Int, index: Int, value: Int): Int = intrinsic()
+pub fun __atomicCas(list: Int, index: Int, expected: Int, value: Int): Int = intrinsic()
+pub fun __atomicAdd(list: Int, index: Int, n: Int): Int = intrinsic()
+pub fun __wordOf<T>(object: T): Int = intrinsic()
+pub fun __wordRef<T>(word: Int): T = intrinsic()
+pub fun __wordRelease(word: Int): Unit = intrinsic()
+pub fun __wordRetire(word: Int): Unit = intrinsic()
+pub fun __epochEnter(): Unit = intrinsic()
+pub fun __epochLeave(): Unit = intrinsic()
+pub fun __stripe(): Int = intrinsic()
