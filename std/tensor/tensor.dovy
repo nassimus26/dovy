@@ -275,6 +275,31 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         return Tensor(data, segment(dims, 1, dims.count), segment(steps, 1, steps.count), start + i * steps[0], kind)
     }
 
+    // The rows of the first axis at `indices`, in their order, copied:
+    // `x.rows([2, 0])` stacks row 2 then row 0. Batches and embeddings
+    // gather with it.
+    pub fun rows(indices: List<Int>): Tensor<T> {
+        if rank == 0 {
+            fail("rows of a tensor of rank 0")
+        }
+        let c = contiguous()
+        let size = if dims[0] == 0 { 0 } else { count / dims[0] }
+        var out: List<T> = []
+        out.reserve(indices.count * size)
+        for i in indices {
+            if i < 0 or i >= dims[0] {
+                fail("row ${i} is outside a tensor of shape ${dims}")
+            }
+            let from = c.start + i * size
+            for k in 0..<size {
+                out.add(c.data[from + k])
+            }
+        }
+        var d = dims
+        d[0] = indices.count
+        return Tensor(out, d, rowMajor(d), 0, kind)
+    }
+
     // --- Element-wise ---
 
     // `f` applied to every element.
