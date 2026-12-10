@@ -179,6 +179,9 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 } else {
                     _ = fs.remove("$dir/$name")
                 }
+            } else if name.contains(".dovy-new-") {
+                // A file a crash left half written, before its rename.
+                _ = fs.remove("$dir/$name")
             } else if name.endsWith(".sst") {
                 let n = name.__slice(0, name.byteCount - 4).toInt() ?? 0
                 if not tableIds.contains(n) {
@@ -193,6 +196,18 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 last = n
             }
         }
+        // Cut a torn tail off the newest segment before a later one exists.
+        if segments.count > 0 {
+            let newest = segmentName(dir, last)
+            match scanSegment(newest) {
+                Ok(scan) -> {
+                    if scan.whole < scan.size {
+                        match cutSegment(newest, scan.whole) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+                    }
+                }
+                Err(e) -> return Err(io(e))
+            }
+        }
         let wal = match Wal.create(dir, last + 1) {
             Ok(w) -> w
             Err(e) -> {
@@ -205,13 +220,20 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         db.clock = clock
         db.firstSegment = segment
         for n in segments {
-            let records = match readSegment(segmentName(dir, n)) {
+            let scan = match scanSegment(segmentName(dir, n)) {
                 Ok(r) -> r
                 Err(e) -> {
                     return Err(io(e))
                 }
             }
-            for record in records {
+            if scan.whole < scan.size and n != last {
+                // A torn tail is cut when the database opens, before any
+                // later segment is written, so this is damage: replaying
+                // the later segments without the commits lost here would
+                // give a state that never existed.
+                return Err(DbError(DbErrorKind.Corruption, "log segment $n is damaged at byte ${scan.whole} of ${scan.size}, and later segments follow it"))
+            }
+            for record in scan.records {
                 let c = decodeCommit(record) ?? return Err(DbError(DbErrorKind.Corruption, "a log record that does not decode"))
                 db.apply(c)
             }

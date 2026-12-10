@@ -65,6 +65,16 @@ internal fun segmentName(dir: String, n: Int): String {
 
 // The records of a segment that were written whole, in order.
 internal fun readSegment(path: String): Result<List<Bytes>, IoError> {
+    let scan = scanSegment(path)?
+    return Ok(scan.records)
+}
+
+// What a segment holds: the records written whole, the bytes they take
+// from the start, and the segment's size. `whole < size` means the last
+// write was torn, or the bytes after `whole` were damaged.
+internal value SegmentScan(internal records: List<Bytes>, internal whole: Int, internal size: Int)
+
+internal fun scanSegment(path: String): Result<SegmentScan, IoError> {
     let data = fs.readBytes(path)?
     var out = List<Bytes>()
     var at = 0
@@ -81,7 +91,18 @@ internal fun readSegment(path: String): Result<List<Bytes>, IoError> {
         out.add(record)
         at += 8 + length
     }
-    return Ok(out)
+    return Ok(SegmentScan(out, at, data.count))
+}
+
+// Cut a segment back to its first `whole` bytes, so that a torn tail is
+// gone before later segments are written: a segment that is not the last
+// and does not end on a whole record is then damage, never a torn write.
+internal fun cutSegment(path: String, whole: Int): Result<Unit, IoError> {
+    let data = fs.readBytes(path)?
+    let file = File.create(path)?
+    file.writeBytes(data.slice(0, whole))?
+    file.finish()?
+    return Ok(Unit)
 }
 
 // The segment being written.

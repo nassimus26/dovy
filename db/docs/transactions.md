@@ -46,6 +46,8 @@ Deadlocks are found when a wait starts, by a search for a cycle in the wait grap
 
 A commit returns once its log record is on disk. Commits that arrive together share one sync (group commit), so throughput grows with the number of concurrent writers.
 
+After a crash, the database opens with every acknowledged commit and no part of one that was cut short: each log record carries its length and checksum, and recovery stops at the first record a crash tore, then cuts it off before writing anything new. Damage found anywhere else (a log segment that later segments follow, a table block whose checksum fails) is reported as corruption (`XX001`) instead of being skipped or read as data. These cases are tested by cutting the log at every kind of byte offset, adding noise after the cut, and flipping bits in tables (`db/core/src/crash_test.dovy`).
+
 ## Errors
 
 | SQLSTATE | Meaning | What to do |
