@@ -1,0 +1,548 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The storage engine of one node: an LSM tree under MVCC transactions.
+//
+// A commit is one record in the write-ahead log, synced, then its versions
+// join the memtable, a sorted map of internal keys. When the memtable
+// passes `Options.memtableBytes` it is written out as a table and the log
+// starts a new segment; when there are more than `Options.maxTables`
+// tables, compaction merges them into one and drops the versions no open
+// transaction can see. The MANIFEST names the live tables and the first
+// log segment to replay, and is replaced whole, so the files on disk
+// always describe one state.
+//
+// Transactions are serializable: each reads a snapshot at its start, and
+// its commit is refused when a transaction that committed after that
+// snapshot wrote a key it read, wrote or scanned over (optimistic,
+// backward validation).
+
+import fs
+import fs.{File, IoError}
+import collections.*
+
+pub enum DbErrorKind { Io, Corruption, Conflict, Closed }
+
+pub value DbError(pub kind: DbErrorKind, pub detail: String) : Error {
+    pub get message: String = match kind {
+        DbErrorKind.Io -> "database I/O failed: $detail"
+        DbErrorKind.Corruption -> "database corrupt: $detail"
+        DbErrorKind.Conflict -> "transaction conflict: $detail"
+        DbErrorKind.Closed -> "database closed"
+    }
+
+    // A conflict goes away when the transaction is run again.
+    override get isTransient: Bool = kind == DbErrorKind.Conflict
+}
+
+internal fun io(e: IoError): DbError = DbError(DbErrorKind.Io, e.message)
+
+internal fun failed(e: any Error): DbError = DbError(DbErrorKind.Corruption, e.message)
+
+pub value Options(
+    // The memtable's size, in bytes of keys and values, that starts a flush.
+    pub memtableBytes: Int = 4194304,
+    // The number of tables that starts a compaction.
+    pub maxTables: Int = 4
+)
+
+// A value, or a deletion, as the memtable keeps it.
+internal value Slot(internal value: Bytes?)
+
+const NEWEST: Int = 9223372036854775807
+
+internal fun memtableOrder(): SortedMap<IKey, Slot> = SortedMap(order = { a, b -> compareIKeys(a, b) })
+
+pub class Db(internal dir: String, internal options: Options, internal var wal: Wal) {
+    internal var memtable = memtableOrder()
+    internal var memBytes = 0
+    // Newest first.
+    internal var tables = List<Table>()
+    internal var nextId = 1
+    internal var clock = 0
+    internal var firstSegment = 1
+    // The snapshot of each open transaction.
+    internal var active = List<Int>()
+    // Each commit an open transaction may conflict with: its timestamp and
+    // the keys it wrote.
+    internal var recent = List<(Int, List<Bytes>)>()
+    internal var closed = false
+
+    // Open the database in `dir`, creating it when empty, and recover what
+    // the log holds.
+    pub static fun open(dir: String, options: Options = Options()): Result<Db, DbError> {
+        if not fs.exists(dir) {
+            match fs.createDir(dir, parents = true) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+        }
+        var tableIds = List<Int>()
+        var nextId = 1
+        var clock = 0
+        var segment = 1
+        let manifest = "$dir/MANIFEST"
+        if fs.exists(manifest) {
+            let text = match fs.readText(manifest) {
+                Ok(t) -> t
+                Err(e) -> {
+                    return Err(io(e))
+                }
+            }
+            for line in text.split("\n") {
+                let parts = line.split(" ")
+                if parts.count != 2 {
+                    continue
+                }
+                let n = parts[1].toInt() ?? 0
+                if parts[0] == "next" {
+                    nextId = n
+                } else if parts[0] == "clock" {
+                    clock = n
+                } else if parts[0] == "wal" {
+                    segment = n
+                } else if parts[0] == "table" {
+                    tableIds.add(n)
+                }
+            }
+        }
+        var tables = List<Table>()
+        for id in tableIds {
+            match Table.open(id, tableName(dir, id)) {
+                Ok(t) -> tables.insert(0, t)
+                Err(e) -> {
+                    return Err(failed(e))
+                }
+            }
+        }
+        // Replay every segment from the manifest's, and remove what the
+        // manifest no longer names.
+        let names = match fs.list(dir) {
+            Ok(n) -> n
+            Err(e) -> {
+                return Err(io(e))
+            }
+        }
+        var segments = List<Int>()
+        for name in names {
+            if name.startsWith("wal-") and name.endsWith(".log") {
+                let n = name.__slice(4, name.byteCount - 4).toInt() ?? 0
+                if n >= segment {
+                    segments.add(n)
+                } else {
+                    _ = fs.remove("$dir/$name")
+                }
+            } else if name.endsWith(".sst") {
+                let n = name.__slice(0, name.byteCount - 4).toInt() ?? 0
+                if not tableIds.contains(n) {
+                    _ = fs.remove("$dir/$name")
+                }
+            }
+        }
+        segments = segments.sortedWith { a, b -> a - b }
+        var last = segment - 1
+        for n in segments {
+            if n > last {
+                last = n
+            }
+        }
+        let wal = match Wal.create(dir, last + 1) {
+            Ok(w) -> w
+            Err(e) -> {
+                return Err(io(e))
+            }
+        }
+        let db = Db(dir, options, wal)
+        db.tables = tables
+        db.nextId = nextId
+        db.clock = clock
+        db.firstSegment = segment
+        for n in segments {
+            let records = match readSegment(segmentName(dir, n)) {
+                Ok(r) -> r
+                Err(e) -> {
+                    return Err(io(e))
+                }
+            }
+            for record in records {
+                let c = decodeCommit(record) ?? return Err(DbError(DbErrorKind.Corruption, "a log record that does not decode"))
+                db.apply(c)
+            }
+        }
+        return Ok(db)
+    }
+
+    // The last timestamp a commit received.
+    pub get lastCommit: Int = clock
+
+    // The number of tables on disk.
+    pub get tableCount: Int = tables.count
+
+    // Start a transaction on a snapshot of what is committed now.
+    pub fun begin(): Txn {
+        active.add(clock)
+        return Txn(self, clock)
+    }
+
+    // Run `body` in a transaction and commit it, running it again, up to
+    // `attempts` times, while it conflicts.
+    pub fun transact<T>(attempts: Int = 10, body: (Txn) -> Result<T, DbError>): Result<T, DbError> {
+        var tries = 0
+        while true {
+            let txn = begin()
+            let result = body(txn)
+            match result {
+                Ok(v) -> {
+                    match txn.commit() {
+                        Ok(_) -> {
+                            return Ok(v)
+                        }
+                        Err(e) -> {
+                            tries += 1
+                            if e.kind != DbErrorKind.Conflict or tries >= attempts {
+                                return Err(e)
+                            }
+                        }
+                    }
+                }
+                Err(e) -> {
+                    txn.rollback()
+                    return Err(e)
+                }
+            }
+        }
+        return Err(DbError(DbErrorKind.Conflict, "gave up"))
+    }
+
+    internal fun apply(c: Commit) {
+        for ch in c.changes {
+            memtable.set(IKey(ch.key, c.ts), Slot(ch.value))
+            memBytes += ch.key.count + 16 + (ch.value?.count ?? 0)
+        }
+        if c.ts > clock {
+            clock = c.ts
+        }
+    }
+
+    internal fun finished(readTs: Int) {
+        let at = active.indexOf(readTs) ?? return
+        active.removeAt(at)
+        let floor = oldestSnapshot()
+        recent.removeWhere { r -> r.0 <= floor }
+    }
+
+    internal fun oldestSnapshot(): Int {
+        var floor = clock
+        for ts in active {
+            if ts < floor {
+                floor = ts
+            }
+        }
+        return floor
+    }
+
+    // The newest version of `key` at or before `ts`.
+    internal fun read(key: Bytes, ts: Int): Result<Bytes?, DbError> {
+        var best: Entry? = null
+        let found = memtable.ceiling(IKey(key, ts))
+        if found != null and compareBytes(found.0.key, key) == 0 {
+            best = Entry(found.0, found.1.value)
+        }
+        if best == null {
+            for t in tables {
+                let e = match t.get(key, ts) {
+                    Ok(x) -> x
+                    Err(e) -> {
+                        return Err(failed(e))
+                    }
+                }
+                if e != null {
+                    let b = best
+                    if b == null or e.ikey.ts > b.ikey.ts {
+                        best = e
+                    }
+                }
+            }
+        }
+        return Ok(best?.value)
+    }
+
+    // The keys in `low..<high` with their values, as of `ts`.
+    internal fun scan(low: Bytes, high: Bytes?, ts: Int): Result<List<(Bytes, Bytes)>, DbError> {
+        var newest = SortedMap<Bytes, Entry>(order = { a, b -> compareBytes(a, b) })
+        let start = IKey(low, NEWEST)
+        let part = if high != null { memtable.range(start, IKey(high, NEWEST)) } else { memtable.tailMap(start) }
+        var all = List<Entry>()
+        for (k, s) in part.entries {
+            all.add(Entry(k, s.value))
+        }
+        for t in tables {
+            match t.range(low, high) {
+                Ok(es) -> all.addAll(es)
+                Err(e) -> {
+                    return Err(failed(e))
+                }
+            }
+        }
+        for e in all {
+            if e.ikey.ts > ts {
+                continue
+            }
+            let seen = newest.get(e.ikey.key)
+            if seen == null or seen.ikey.ts < e.ikey.ts {
+                newest.set(e.ikey.key, e)
+            }
+        }
+        var out = List<(Bytes, Bytes)>()
+        for (k, e) in newest.entries {
+            let v = e.value
+            if v != null {
+                out.add((k, v))
+            }
+        }
+        return Ok(out)
+    }
+
+    internal fun commit(txn: Txn): Result<Int, DbError> {
+        if closed {
+            return Err(DbError(DbErrorKind.Closed, ""))
+        }
+        for r in recent {
+            let (ts, keys) = r
+            if ts <= txn.readTs {
+                continue
+            }
+            for k in keys {
+                if txn.touched(k) {
+                    return Err(DbError(DbErrorKind.Conflict, "a key it used was written by a later commit"))
+                }
+            }
+        }
+        var changes = List<Change>()
+        var keys = List<Bytes>()
+        for (k, s) in txn.writes.entries {
+            changes.add(Change(k, s.value))
+            keys.add(k)
+        }
+        if changes.isEmpty {
+            return Ok(txn.readTs)
+        }
+        let c = Commit(clock + 1, changes)
+        match wal.append(encodeCommit(c)) {
+            Ok(_) -> {}
+            Err(e) -> {
+                return Err(io(e))
+            }
+        }
+        apply(c)
+        if not active.isEmpty {
+            recent.add((c.ts, keys))
+        }
+        if memBytes >= options.memtableBytes {
+            flush()?
+        }
+        return Ok(c.ts)
+    }
+
+    // Write the memtable out as a table, and start a new log segment.
+    pub fun flush(): Result<Unit, DbError> {
+        if memtable.count == 0 {
+            return Ok(Unit)
+        }
+        let id = nextId
+        nextId += 1
+        var entries = List<Entry>()
+        for (k, s) in memtable.entries {
+            entries.add(Entry(k, s.value))
+        }
+        let path = tableName(dir, id)
+        match writeTable(path, entries) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+        let table = match Table.open(id, path) { Ok(v) -> v, Err(e) -> return Err(failed(e)) }
+        let old = wal
+        let fresh = match Wal.create(dir, old.number + 1) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
+        tables.insert(0, table)
+        wal = fresh
+        firstSegment = fresh.number
+        writeManifest()?
+        old.close()
+        _ = fs.remove(segmentName(dir, old.number))
+        memtable = memtableOrder()
+        memBytes = 0
+        if tables.count > options.maxTables {
+            compact()?
+        }
+        return Ok(Unit)
+    }
+
+    // Merge every table into one, keeping of each key the versions an open
+    // transaction may still read, and no deletion with nothing under it.
+    pub fun compact(): Result<Unit, DbError> {
+        if tables.count < 2 {
+            return Ok(Unit)
+        }
+        var all = List<Entry>()
+        for t in tables {
+            all.addAll(match t.range(Bytes.empty(), null) { Ok(v) -> v, Err(e) -> return Err(failed(e)) })
+        }
+        all = all.sortedWith { a, b -> compareIKeys(a.ikey, b.ikey) }
+        let floor = oldestSnapshot()
+        var kept = List<Entry>()
+        var i = 0
+        while i < all.count {
+            let key = all[i].ikey.key
+            var settled = false
+            while i < all.count and compareBytes(all[i].ikey.key, key) == 0 {
+                let e = all[i]
+                i += 1
+                if settled {
+                    continue
+                }
+                if e.ikey.ts > floor {
+                    kept.add(e)
+                    continue
+                }
+                // The newest version at or below every snapshot: the last
+                // one anyone can read.
+                settled = true
+                if e.value != null {
+                    kept.add(e)
+                }
+            }
+        }
+        let id = nextId
+        nextId += 1
+        let path = tableName(dir, id)
+        match writeTable(path, kept) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+        let table = match Table.open(id, path) { Ok(v) -> v, Err(e) -> return Err(failed(e)) }
+        let old = tables
+        tables = [table]
+        writeManifest()?
+        for t in old {
+            t.close()
+            _ = fs.remove(t.path)
+        }
+        return Ok(Unit)
+    }
+
+    internal fun writeManifest(): Result<Unit, DbError> {
+        var text = "next $nextId\nclock $clock\nwal $firstSegment\n"
+        var ids = List<Int>()
+        for t in tables {
+            ids.add(t.id)
+        }
+        for id in ids.sortedWith({ a, b -> a - b }) {
+            text = "${text}table $id\n"
+        }
+        let file = match File.create("$dir/MANIFEST") { Ok(v) -> v, Err(e) -> return Err(io(e)) }
+        match file.write(text) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+        match file.finish() { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+        match fs.syncDir(dir) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+        return Ok(Unit)
+    }
+
+    // Close the files. What was committed is in the log already.
+    pub fun close() {
+        if closed {
+            return
+        }
+        closed = true
+        wal.close()
+        for t in tables {
+            t.close()
+        }
+    }
+}
+
+internal fun tableName(dir: String, id: Int): String {
+    var digits = "$id"
+    while digits.byteCount < 6 {
+        digits = "0$digits"
+    }
+    return "$dir/$digits.sst"
+}
+
+// A transaction: reads see the snapshot it began on and its own writes;
+// writes stay in it until `commit`.
+pub class Txn(internal db: Db, pub readTs: Int) {
+    internal var writes = SortedMap<Bytes, Slot>(order = { a, b -> compareBytes(a, b) })
+    internal var reads = List<Bytes>()
+    internal var scans = List<(Bytes, Bytes?)>()
+    internal var done = false
+
+    pub fun get(key: Bytes): Result<Bytes?, DbError> {
+        let own = writes.get(key)
+        if own != null {
+            return Ok(own.value)
+        }
+        reads.add(key)
+        return db.read(key, readTs)
+    }
+
+    pub fun put(key: Bytes, value: Bytes) {
+        writes.set(key, Slot(value))
+    }
+
+    pub fun delete(key: Bytes) {
+        writes.set(key, Slot(null))
+    }
+
+    // The keys in `low..<high` (to the end when `high` is null) and their
+    // values, in order, with this transaction's own writes.
+    pub fun scan(low: Bytes, high: Bytes? = null): Result<List<(Bytes, Bytes)>, DbError> {
+        scans.add((low, high))
+        let base = db.scan(low, high, readTs)?
+        var merged = SortedMap<Bytes, Slot>(order = { a, b -> compareBytes(a, b) })
+        for (k, v) in base {
+            merged.set(k, Slot(v))
+        }
+        for (k, s) in writes.entries {
+            if compareBytes(k, low) >= 0 and (high == null or compareBytes(k, high) < 0) {
+                merged.set(k, s)
+            }
+        }
+        var out = List<(Bytes, Bytes)>()
+        for (k, s) in merged.entries {
+            let v = s.value
+            if v != null {
+                out.add((k, v))
+            }
+        }
+        return Ok(out)
+    }
+
+    // Whether this transaction read, wrote or scanned over `key`.
+    internal fun touched(key: Bytes): Bool {
+        if writes.containsKey(key) {
+            return true
+        }
+        for k in reads {
+            if compareBytes(k, key) == 0 {
+                return true
+            }
+        }
+        for s in scans {
+            let (low, high) = s
+            if compareBytes(key, low) >= 0 and (high == null or compareBytes(key, high) < 0) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // Make the writes durable and visible; the commit's timestamp, or a
+    // conflict when a later commit changed what this one used.
+    pub fun commit(): Result<Int, DbError> {
+        if done {
+            return Err(DbError(DbErrorKind.Closed, "the transaction already ended"))
+        }
+        done = true
+        let result = db.commit(self)
+        db.finished(readTs)
+        return result
+    }
+
+    // Drop the writes.
+    pub fun rollback() {
+        if not done {
+            done = true
+            db.finished(readTs)
+        }
+    }
+}

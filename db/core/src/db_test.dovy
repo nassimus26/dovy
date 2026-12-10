@@ -1,0 +1,316 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The storage engine: durability, recovery, snapshots, serializable
+// commits, flushes and compaction, and a model check against `SortedMap`.
+
+import fs
+import collections.*
+
+fun Result<T, DbError>.must<T>(): T = match self {
+    Ok(v) -> v
+    Err(e) -> fail(e.message)
+}
+
+fun b(s: String): Bytes = s.bytes()
+
+// The text of a value, "-" for none.
+fun text(v: Bytes?): String = v?.decodeUtf8() ?? "-"
+
+// A directory of its own for each test.
+fun fresh(name: String): String {
+    let dir = ".dovy-build/db-test-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return dir
+}
+
+fun read(db: Db, key: String): String {
+    let t = db.begin()
+    let v = t.get(b(key)).must()
+    t.rollback()
+    return text(v)
+}
+
+fun write(db: Db, key: String, value: String) {
+    let t = db.begin()
+    t.put(b(key), b(value))
+    _ = t.commit().must()
+}
+
+test "a commit is read back, and survives a reopen" {
+    let dir = fresh("reopen")
+    let db = Db.open(dir).must()
+    let t = db.begin()
+    t.put(b("a"), b("1"))
+    t.put(b("b"), b("2"))
+    assert text(t.get(b("a")).must()) == "1"
+    _ = t.commit().must()
+    let d = db.begin()
+    d.delete(b("b"))
+    _ = d.commit().must()
+    assert read(db, "a") == "1"
+    assert read(db, "b") == "-"
+    db.close()
+    let again = Db.open(dir).must()
+    assert read(again, "a") == "1"
+    assert read(again, "b") == "-"
+    assert again.lastCommit == 2
+    again.close()
+}
+
+test "a torn record at the end of the log is dropped, and the commits before it kept" {
+    let dir = fresh("torn")
+    let db = Db.open(dir).must()
+    for i in 0..<20 {
+        write(db, "k$i", "v$i")
+    }
+    let log = segmentName(dir, db.wal.number)
+    db.close()
+    // A record whose length promises more than the file holds, then one
+    // whose checksum is wrong: the tail of a write the crash cut short.
+    _ = fs.appendText(log, "\u{40}\u{0}\u{0}\u{0}garbage")
+    let again = Db.open(dir).must()
+    for i in 0..<20 {
+        assert read(again, "k$i") == "v$i"
+    }
+    write(again, "after", "yes")
+    again.close()
+    let third = Db.open(dir).must()
+    assert read(third, "after") == "yes"
+    assert read(third, "k19") == "v19"
+    third.close()
+}
+
+test "a transaction reads the snapshot it began on" {
+    let db = Db.open(fresh("snapshot")).must()
+    write(db, "x", "old")
+    let reader = db.begin()
+    write(db, "x", "new")
+    write(db, "y", "born")
+    assert text(reader.get(b("x")).must()) == "old"
+    assert text(reader.get(b("y")).must()) == "-"
+    assert reader.scan(b("a")).must().count == 1
+    reader.rollback()
+    assert read(db, "x") == "new"
+    db.close()
+}
+
+test "write skew is refused: serializable" {
+    let db = Db.open(fresh("skew")).must()
+    write(db, "alice", "on")
+    write(db, "bob", "on")
+    // Each doctor goes off call if the other is still on: only one may.
+    let t1 = db.begin()
+    let t2 = db.begin()
+    assert text(t1.get(b("bob")).must()) == "on"
+    t1.put(b("alice"), b("off"))
+    assert text(t2.get(b("alice")).must()) == "on"
+    t2.put(b("bob"), b("off"))
+    _ = t1.commit().must()
+    match t2.commit() {
+        Ok(_) -> fail("write skew was allowed")
+        Err(e) -> {
+            assert e.kind == DbErrorKind.Conflict
+            assert e.isTransient
+        }
+    }
+    assert read(db, "alice") == "off"
+    assert read(db, "bob") == "on"
+    db.close()
+}
+
+test "a lost update is refused" {
+    let db = Db.open(fresh("lost")).must()
+    write(db, "n", "0")
+    let t1 = db.begin()
+    let t2 = db.begin()
+    let a = text(t1.get(b("n")).must()).toInt() ?? 0
+    let c = text(t2.get(b("n")).must()).toInt() ?? 0
+    t1.put(b("n"), b("${a + 1}"))
+    t2.put(b("n"), b("${c + 1}"))
+    _ = t1.commit().must()
+    assert t2.commit().ok() == null
+    db.close()
+}
+
+test "a phantom in a scanned range is refused" {
+    let db = Db.open(fresh("phantom")).must()
+    write(db, "row-1", "a")
+    let t1 = db.begin()
+    let t2 = db.begin()
+    assert t1.scan(b("row-"), b("row.")).must().count == 1
+    t1.put(b("count"), b("1"))
+    t2.put(b("row-2"), b("b"))
+    _ = t2.commit().must()
+    assert t1.commit().ok() == null
+    db.close()
+}
+
+test "transact runs the body again after a conflict" {
+    let db = Db.open(fresh("transact")).must()
+    write(db, "n", "0")
+    var runs = 0
+    let result = db.transact<Int> { t ->
+        runs += 1
+        let n = text(t.get(b("n"))?).toInt() ?? 0
+        if runs == 1 {
+            // Another commit lands between this read and the commit.
+            write(db, "n", "10")
+        }
+        t.put(b("n"), b("${n + 1}"))
+        Ok(n + 1)
+    }
+    assert result.must() == 11
+    assert runs == 2
+    assert read(db, "n") == "11"
+    db.close()
+}
+
+test "scans merge the memtable, the tables and the transaction's own writes" {
+    let db = Db.open(fresh("scan"), Options(memtableBytes = 200, maxTables = 100)).must()
+    for i in 0..<30 {
+        write(db, "k${10 + i}", "v$i")
+    }
+    assert db.tableCount > 0
+    let d = db.begin()
+    d.delete(b("k15"))
+    _ = d.commit().must()
+    let t = db.begin()
+    t.put(b("k155"), b("mine"))
+    t.delete(b("k20"))
+    let rows = t.scan(b("k15"), b("k21")).must()
+    var keys = List<String>()
+    for (k, _) in rows {
+        keys.add(text(k))
+    }
+    assert keys == ["k155", "k16", "k17", "k18", "k19"]
+    t.rollback()
+    db.close()
+}
+
+test "flushes and compaction keep every live value across reopens" {
+    let dir = fresh("compact")
+    let options = Options(memtableBytes = 512, maxTables = 3)
+    var db = Db.open(dir, options).must()
+    for round in 0..<6 {
+        for i in 0..<40 {
+            write(db, "key$i", "r$round-$i")
+        }
+        for i in 0..<5 {
+            let t = db.begin()
+            t.delete(b("key${round * 5 + i}"))
+            _ = t.commit().must()
+        }
+    }
+    assert db.tableCount <= 3
+    db.close()
+    db = Db.open(dir, options).must()
+    for i in 0..<40 {
+        let want = if i >= 25 and i < 30 { "-" } else { "r5-$i" }
+        assert read(db, "key$i") == want
+    }
+    db.close()
+    // Only the files the manifest names are left.
+    var files = 0
+    for name in fs.list(dir).ok() ?? List<String>() {
+        if name.endsWith(".sst") {
+            files += 1
+        }
+    }
+    assert files <= 3
+}
+
+test "compaction keeps the versions an open snapshot reads" {
+    let db = Db.open(fresh("gc"), Options(memtableBytes = 1 << 30, maxTables = 100)).must()
+    write(db, "x", "1")
+    _ = db.flush().must()
+    let reader = db.begin()
+    write(db, "x", "2")
+    _ = db.flush().must()
+    write(db, "x", "3")
+    _ = db.flush().must()
+    _ = db.compact().must()
+    assert db.tableCount == 1
+    assert text(reader.get(b("x")).must()) == "1"
+    reader.rollback()
+    assert read(db, "x") == "3"
+    // With no snapshot left, the next compaction keeps only the newest.
+    write(db, "y", "1")
+    _ = db.flush().must()
+    _ = db.compact().must()
+    var versions = 0
+    for e in db.tables[0].range(b("x"), b("y")).ok() ?? List<Entry>() {
+        versions += 1
+    }
+    assert versions == 1
+    db.close()
+}
+
+// A small generator, so a failing run can be replayed from its seed.
+class Rng(var state: Int) {
+    fun next(bound: Int): Int {
+        // Park and Miller's minimal standard generator.
+        state = (state * 48271) % 2147483647
+        return state % bound
+    }
+}
+
+test "random commits, deletes, flushes and reopens agree with a model" {
+    let dir = fresh("model")
+    let options = Options(memtableBytes = 700, maxTables = 3)
+    let rng = Rng(20261210)
+    var db = Db.open(dir, options).must()
+    var model = SortedMap<String, String>()
+    for step in 0..<600 {
+        let op = rng.next(100)
+        if op < 3 {
+            db.close()
+            db = Db.open(dir, options).must()
+        } else if op < 6 {
+            _ = db.compact().must()
+        } else {
+            let t = db.begin()
+            var changes = SortedMap<String, String?>()
+            for _ in 0..<(1 + rng.next(4)) {
+                let key = "k${rng.next(60)}"
+                if rng.next(4) == 0 {
+                    t.delete(b(key))
+                    changes.set(key, null)
+                } else {
+                    let value = "s$step"
+                    t.put(b(key), b(value))
+                    changes.set(key, value)
+                }
+            }
+            if rng.next(10) == 0 {
+                t.rollback()
+            } else {
+                _ = t.commit().must()
+                for (k, v) in changes.entries {
+                    if v != null {
+                        model.set(k, v)
+                    } else {
+                        model.remove(k)
+                    }
+                }
+            }
+        }
+        if step % 50 == 0 {
+            let t = db.begin()
+            var got = List<String>()
+            for (k, v) in t.scan(Bytes.empty()).must() {
+                got.add("${text(k)}=${text(v)}")
+            }
+            t.rollback()
+            var want = List<String>()
+            for (k, v) in model.entries {
+                want.add("$k=$v")
+            }
+            assert got == want
+        }
+    }
+    for i in 0..<60 {
+        assert read(db, "k$i") == (model.get("k$i") ?? "-")
+    }
+    db.close()
+}

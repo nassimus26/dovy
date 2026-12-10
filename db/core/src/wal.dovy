@@ -1,0 +1,107 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The write-ahead log: each committed transaction is one record, written
+// and synced before the commit returns. A record is its length and its
+// CRC-32C in 4 bytes each, then its bytes; recovery reads records until
+// one is short or fails its checksum, the mark of a write the crash tore.
+// Each time the database opens it starts a new segment, so a torn tail is
+// never written over.
+
+import fs
+import fs.{File, IoError}
+
+// One change of a commit: a key's new value, or its deletion.
+pub value Change(pub key: Bytes, pub value: Bytes?)
+
+// A committed transaction as the log keeps it.
+internal value Commit(internal ts: Int, internal changes: List<Change>)
+
+internal fun encodeCommit(c: Commit): Bytes {
+    let out = ByteBuffer()
+    putFixed(out, c.ts, 8)
+    putVarint(out, c.changes.count)
+    for ch in c.changes {
+        let v = ch.value
+        out.add(u8(if v == null { 0 } else { 1 }))
+        putVarint(out, ch.key.count)
+        out.addBytes(ch.key)
+        if v != null {
+            putVarint(out, v.count)
+            out.addBytes(v)
+        }
+    }
+    return out.toBytes()
+}
+
+internal fun decodeCommit(data: Bytes): Commit? {
+    let r = Reader(data)
+    let ts = r.fixed(8)
+    let n = r.varint()
+    var changes = List<Change>()
+    for i in 0..<n {
+        let kind = r.fixed(1)
+        let key = r.take(r.varint())
+        let value: Bytes? = if kind == 1 { r.take(r.varint()) } else { null }
+        changes.add(Change(key, value))
+    }
+    if r.bad or r.left != 0 {
+        return null
+    }
+    return Commit(ts, changes)
+}
+
+internal fun segmentName(dir: String, n: Int): String {
+    var digits = "$n"
+    while digits.byteCount < 6 {
+        digits = "0$digits"
+    }
+    return "$dir/wal-$digits.log"
+}
+
+// The records of a segment that were written whole, in order.
+internal fun readSegment(path: String): Result<List<Bytes>, IoError> {
+    let data = fs.readBytes(path)?
+    var out = List<Bytes>()
+    var at = 0
+    while at + 8 <= data.count {
+        let length = fixedAt(data, at, 4)
+        let sum = fixedAt(data, at + 4, 4)
+        if at + 8 + length > data.count {
+            break
+        }
+        let record = data.slice(at + 8, at + 8 + length)
+        if crc32c(record) != sum {
+            break
+        }
+        out.add(record)
+        at += 8 + length
+    }
+    return Ok(out)
+}
+
+// The segment being written.
+internal class Wal(internal file: File, internal number: Int, internal var size: Int = 0) {
+    internal static fun create(dir: String, number: Int): Result<Wal, IoError> {
+        let file = File.update(segmentName(dir, number))?
+        fs.syncDir(dir)?
+        return Ok(Wal(file, number))
+    }
+
+    // Write a record and wait until it is on stable storage.
+    internal fun append(record: Bytes): Result<Unit, IoError> {
+        let out = ByteBuffer()
+        putFixed(out, record.count, 4)
+        putFixed(out, crc32c(record), 4)
+        out.addBytes(record)
+        let bytes = out.toBytes()
+        file.writeBytesAt(size, bytes)?
+        file.syncData()?
+        size += bytes.count
+        return Ok(Unit)
+    }
+
+    internal fun close() {
+        file.close()
+    }
+}

@@ -1045,3 +1045,14 @@ fn the_kafka_package_passes_its_tests() {
     let both = stdout(&out) + &stderr(&out);
     assert!(both.contains("7 passed, 0 failed"), "{both}");
 }
+
+/// Dovy-DB's packages pass their tests (Phase 4): the storage engine's
+/// recovery, snapshots, serializable commits, compaction and model check.
+#[test]
+fn the_database_packages_pass_their_tests() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let out = dovy(&root, &["test", "--group", "db"]);
+    let both = stdout(&out) + &stderr(&out);
+    assert!(out.status.success(), "{both}");
+    assert!(both.contains("passed, 0 failed"), "{both}");
+}
