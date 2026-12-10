@@ -122,6 +122,7 @@ impl<'a> Lower<'a> {
             field_at: Default::default(),
             list_blocks: Default::default(),
             elem_ranges: Default::default(),
+            idiom: None,
         };
         let mut f = FnLower {
             l: self,

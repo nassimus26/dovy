@@ -1,0 +1,245 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dotAccumulate` (27.5) gives, at every width and on every target, what
+// its lanes written one by one give: random bytes with both ends of `i8`
+// among them, accumulators in the middle of `i32` and next to its ends,
+// and a failure when a lane's sum leaves `i32`, whichever instructions the
+// target computes it with.
+
+class Random(var state: Int) {
+    pub fun next(below: Int): Int {
+        state = (state * 1103515245 + 12345) % 2147483648
+        return (state / 65536) % below
+    }
+}
+
+fun byte(r: Random): i8 {
+    let kind = r.next(8)
+    if kind == 0 { return i8(-128) }
+    if kind == 1 { return i8(127) }
+    return i8(r.next(256) - 128)
+}
+
+fun start(r: Random): i32 {
+    let kind = r.next(6)
+    if kind == 0 { return i32(2147483647 - r.next(70000)) }
+    if kind == 1 { return i32(-2147483648 + r.next(70000)) }
+    if kind == 2 { return i32(2147483647 - 65536 + r.next(5) - 2) }
+    return i32(r.next(2000000) - 1000000)
+}
+
+// What the lanes should hold, or null when one of them leaves `i32`.
+fun expected(acc: List<i32>, a: List<i8>, b: List<i8>): List<Int>? {
+    var out: List<Int> = []
+    for lane in 0..<acc.count {
+        var sum = Int(acc[lane])
+        for k in 0..<4 {
+            sum += Int(a[4 * lane + k]) * Int(b[4 * lane + k])
+            if sum > 2147483647 or sum < -2147483648 { return null }
+        }
+        out.add(sum)
+    }
+    return out
+}
+
+class Tally(pub var same: Int, pub var failed: Int, pub var wrong: Int, pub var check: Int) {
+    pub fun take(want: List<Int>?, got: List<i32>?) {
+        if want == null or got == null {
+            if want == null and got == null { failed += 1 } else { wrong += 1 }
+            return
+        }
+        var equal = true
+        for k in 0..<want.count {
+            if want[k] != Int(got[k]) { equal = false }
+            check = (check * 31 + Int(got[k])) % 1000000007
+        }
+        if equal { same += 1 } else { wrong += 1 }
+    }
+}
+
+fun dot1(acc: List<i32>, a: List<i8>, b: List<i8>): List<i32> {
+    let v: Simd<i32, 1> = Simd.load(acc, 0)
+    let x: Simd<i8, 4> = Simd.load(a, 0)
+    let y: Simd<i8, 4> = Simd.load(b, 0)
+    let lanes = v.dotAccumulate(x, y).toArray()
+    var out: List<i32> = []
+    for k in 0..<1 {
+        out.add(lanes[k])
+    }
+    return out
+}
+
+fun width1(r: Random) {
+    let tally = Tally(0, 0, 0, 0)
+    for _ in 0..<400 {
+        var acc: List<i32> = []
+        var a: List<i8> = []
+        var b: List<i8> = []
+        // Most rounds stay in the middle, so that wide vectors are not
+        // always on the slow path.
+        let calm = r.next(3) > 0
+        for _ in 0..<1 {
+            acc.add(if calm { i32(r.next(2000000) - 1000000) } else { start(r) })
+        }
+        for _ in 0..<4 {
+            a.add(byte(r))
+            b.add(byte(r))
+        }
+        let got = catchFailure { dot1(acc, a, b) }
+        tally.take(expected(acc, a, b), got.ok())
+    }
+    print("1 lanes: ${tally.same} equal, ${tally.failed} failed as they should, ${tally.wrong} wrong, ${tally.check}")
+}
+
+fun dot2(acc: List<i32>, a: List<i8>, b: List<i8>): List<i32> {
+    let v: Simd<i32, 2> = Simd.load(acc, 0)
+    let x: Simd<i8, 8> = Simd.load(a, 0)
+    let y: Simd<i8, 8> = Simd.load(b, 0)
+    let lanes = v.dotAccumulate(x, y).toArray()
+    var out: List<i32> = []
+    for k in 0..<2 {
+        out.add(lanes[k])
+    }
+    return out
+}
+
+fun width2(r: Random) {
+    let tally = Tally(0, 0, 0, 0)
+    for _ in 0..<400 {
+        var acc: List<i32> = []
+        var a: List<i8> = []
+        var b: List<i8> = []
+        // Most rounds stay in the middle, so that wide vectors are not
+        // always on the slow path.
+        let calm = r.next(3) > 0
+        for _ in 0..<2 {
+            acc.add(if calm { i32(r.next(2000000) - 1000000) } else { start(r) })
+        }
+        for _ in 0..<8 {
+            a.add(byte(r))
+            b.add(byte(r))
+        }
+        let got = catchFailure { dot2(acc, a, b) }
+        tally.take(expected(acc, a, b), got.ok())
+    }
+    print("2 lanes: ${tally.same} equal, ${tally.failed} failed as they should, ${tally.wrong} wrong, ${tally.check}")
+}
+
+fun dot4(acc: List<i32>, a: List<i8>, b: List<i8>): List<i32> {
+    let v: Simd<i32, 4> = Simd.load(acc, 0)
+    let x: Simd<i8, 16> = Simd.load(a, 0)
+    let y: Simd<i8, 16> = Simd.load(b, 0)
+    let lanes = v.dotAccumulate(x, y).toArray()
+    var out: List<i32> = []
+    for k in 0..<4 {
+        out.add(lanes[k])
+    }
+    return out
+}
+
+fun width4(r: Random) {
+    let tally = Tally(0, 0, 0, 0)
+    for _ in 0..<400 {
+        var acc: List<i32> = []
+        var a: List<i8> = []
+        var b: List<i8> = []
+        // Most rounds stay in the middle, so that wide vectors are not
+        // always on the slow path.
+        let calm = r.next(3) > 0
+        for _ in 0..<4 {
+            acc.add(if calm { i32(r.next(2000000) - 1000000) } else { start(r) })
+        }
+        for _ in 0..<16 {
+            a.add(byte(r))
+            b.add(byte(r))
+        }
+        let got = catchFailure { dot4(acc, a, b) }
+        tally.take(expected(acc, a, b), got.ok())
+    }
+    print("4 lanes: ${tally.same} equal, ${tally.failed} failed as they should, ${tally.wrong} wrong, ${tally.check}")
+}
+
+fun dot8(acc: List<i32>, a: List<i8>, b: List<i8>): List<i32> {
+    let v: Simd<i32, 8> = Simd.load(acc, 0)
+    let x: Simd<i8, 32> = Simd.load(a, 0)
+    let y: Simd<i8, 32> = Simd.load(b, 0)
+    let lanes = v.dotAccumulate(x, y).toArray()
+    var out: List<i32> = []
+    for k in 0..<8 {
+        out.add(lanes[k])
+    }
+    return out
+}
+
+fun width8(r: Random) {
+    let tally = Tally(0, 0, 0, 0)
+    for _ in 0..<400 {
+        var acc: List<i32> = []
+        var a: List<i8> = []
+        var b: List<i8> = []
+        // Most rounds stay in the middle, so that wide vectors are not
+        // always on the slow path.
+        let calm = r.next(3) > 0
+        for _ in 0..<8 {
+            acc.add(if calm { i32(r.next(2000000) - 1000000) } else { start(r) })
+        }
+        for _ in 0..<32 {
+            a.add(byte(r))
+            b.add(byte(r))
+        }
+        let got = catchFailure { dot8(acc, a, b) }
+        tally.take(expected(acc, a, b), got.ok())
+    }
+    print("8 lanes: ${tally.same} equal, ${tally.failed} failed as they should, ${tally.wrong} wrong, ${tally.check}")
+}
+
+fun dot16(acc: List<i32>, a: List<i8>, b: List<i8>): List<i32> {
+    let v: Simd<i32, 16> = Simd.load(acc, 0)
+    let x: Simd<i8, 64> = Simd.load(a, 0)
+    let y: Simd<i8, 64> = Simd.load(b, 0)
+    let lanes = v.dotAccumulate(x, y).toArray()
+    var out: List<i32> = []
+    for k in 0..<16 {
+        out.add(lanes[k])
+    }
+    return out
+}
+
+fun width16(r: Random) {
+    let tally = Tally(0, 0, 0, 0)
+    for _ in 0..<400 {
+        var acc: List<i32> = []
+        var a: List<i8> = []
+        var b: List<i8> = []
+        // Most rounds stay in the middle, so that wide vectors are not
+        // always on the slow path.
+        let calm = r.next(3) > 0
+        for _ in 0..<16 {
+            acc.add(if calm { i32(r.next(2000000) - 1000000) } else { start(r) })
+        }
+        for _ in 0..<64 {
+            a.add(byte(r))
+            b.add(byte(r))
+        }
+        let got = catchFailure { dot16(acc, a, b) }
+        tally.take(expected(acc, a, b), got.ok())
+    }
+    print("16 lanes: ${tally.same} equal, ${tally.failed} failed as they should, ${tally.wrong} wrong, ${tally.check}")
+}
+
+fun main() {
+    let r = Random(20261210)
+    width1(r)
+    width2(r)
+    width4(r)
+    width8(r)
+    width16(r)
+    let full: Simd<i32, 4> = Simd.splat(i32(2147483647))
+    let ones: Simd<i8, 16> = Simd.splat(i8(1))
+    let caught = catchFailure { full.dotAccumulate(ones, ones) }
+    match caught {
+        Ok(v) -> print("no failure: $v")
+        Err(f) -> print("failed: ${f.message}")
+    }
+}

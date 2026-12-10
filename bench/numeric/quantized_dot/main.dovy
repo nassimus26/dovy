@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The dot product of two quantized vectors, lists of `i8`, summed in 32-bit
+// lanes with `dotAccumulate` (27.5): what a nearest-neighbour search over
+// quantized embeddings spends its time in. The runner writes the length
+// into `SIZE`.
+
+const SIZE: Int = 1000
+
+fun dot(a: List<i8>, b: List<i8>): Int {
+    var acc: Simd<i32, 16> = Simd.splat(0)
+    var i = 0
+    while i + 64 <= a.count {
+        let x: Simd<i8, 64> = Simd.load(a, i)
+        let y: Simd<i8, 64> = Simd.load(b, i)
+        acc = acc.dotAccumulate(x, y)
+        i += 64
+    }
+    var total = 0
+    let lanes = acc.toArray()
+    for k in 0..<16 {
+        total += Int(lanes[k])
+    }
+    while i < a.count {
+        total += Int(a[i]) * Int(b[i])
+        i += 1
+    }
+    return total
+}
+
+fun main() {
+    var a: List<i8> = []
+    var b: List<i8> = []
+    for i in 0..<SIZE {
+        a.add(i8(i % 251 - 125))
+        b.add(i8(i % 241 - 120))
+    }
+    var total = 0
+    for _ in 0..<1000 {
+        total += dot(a, b)
+    }
+    print(total)
+}

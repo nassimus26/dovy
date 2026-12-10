@@ -38,3 +38,14 @@ On the shared cloud machine (`2026-12-09-gate-linux-x64.json`), with five new be
 - `--explain` said no loop was vectorized when the vectorized loop had no source line; it counts and lists those now.
 
 Geometric means: C 1.43x, Rust 1.33x, Go 1.90x, Java 2.81x. Without sort and channels, where Dovy's library does different work from C's (a radix sort against `qsort`, fibers against threads), C takes 1.05x Dovy's time over the other eight.
+
+## 2026-12-10, `dotAccumulate` with the target's instructions
+
+Not a new run of the comparison: one new benchmark, `quantized-dot` (the dot product of two lists of a million `i8`, a thousand times, 64 bytes a step into 16 lanes of `i32`), measured alone on the same machine, best of three.
+
+| build | Dovy | C |
+|---|---|---|
+| baseline (`dovy build --release`, `clang -O3`) | 0.207 s | 0.231 s |
+| the machine's own (`--cpu native`, `-march=native`, AVX-512 VNNI) | 0.053 s | 0.068 s |
+
+Before, `dotAccumulate` was only the method as written, one lane at a time through arrays: 8.3 s with `--cpu native`. Now the release backend computes it with `vpdpbusd`, `sdot` or multiply-and-add (27.5), and falls back to the written lanes when an accumulator is within 65536 of an end of `i32`, which keeps the overflow failure. `dovy bench-gate --filter quantized`: 0.91x of the reference, target 1.05x.
