@@ -52,15 +52,27 @@ pub class Linear(inputs: Int, outputs: Int, seed: Int = 0) : Layer {
     pub let bias: Parameter = Parameter(zeros([outputs]))
     var input: Tensor<f32> = zeros([0])
 
+    var shape: List<Int> = []
+
+    // `x` is `[..., inputs]`: leading axes are batch axes.
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
-        input = x
-        return x @ weight.value.t + bias.value
+        shape = x.shape
+        input = if x.rank == 2 { x } else { x.reshaped([-1, inputs]) }
+        let y = input @ weight.value.t + bias.value
+        if x.rank == 2 {
+            return y
+        }
+        var out = shape
+        out[out.count - 1] = outputs
+        return y.reshaped(out)
     }
 
     pub fun backward(grad: Tensor<f32>): Tensor<f32> {
-        weight.accumulate(grad.t @ input)
-        bias.accumulate(grad.sum(0))
-        return grad @ weight.value
+        let g = if grad.rank == 2 { grad } else { grad.reshaped([-1, outputs]) }
+        weight.accumulate(g.t @ input)
+        bias.accumulate(g.sum(0))
+        let dx = g @ weight.value
+        return if shape.count == 2 { dx } else { dx.reshaped(shape) }
     }
 
     pub fun named(): List<(String, Parameter)> = [("weight", weight), ("bias", bias)]
@@ -543,9 +555,9 @@ pub class Batches(x: Tensor<f32>, y: Tensor<f32>, size: Int, shuffle: Bool = tru
 
 // --- Helpers ---
 
-fun zerosLike(t: Tensor<f32>): Tensor<f32> = zeros(t.shape)
+internal fun zerosLike(t: Tensor<f32>): Tensor<f32> = zeros(t.shape)
 
-fun scaledNormal(shape: List<Int>, scale: f64, seed: Int): Tensor<f32> {
+internal fun scaledNormal(shape: List<Int>, scale: f64, seed: Int): Tensor<f32> {
     let n: Tensor<f32> = randn(shape, seed = seed)
     return n * f32(scale)
 }

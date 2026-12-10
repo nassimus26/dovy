@@ -1,0 +1,198 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Convolutional layers of the `ml` package (14.9), on `[batch, channels,
+// height, width]` tensors as in PyTorch. A convolution unfolds its input
+// into one row per output position (im2col) and multiplies it by the
+// filters, so it runs on the matrix product of `tensor`.
+
+import tensor.{Tensor, zeros, tensor}
+
+// `filters` filters of `channels x kernel x kernel`, moved by `stride`
+// over the input padded with `padding` zeros on each side. The weight is
+// `[filters, channels, kernel, kernel]`, initialized as `Linear`'s (He).
+pub class Conv2d(channels: Int, filters: Int, kernel: Int, stride: Int = 1, padding: Int = 0, seed: Int = 0) : Layer {
+    pub let weight: Parameter = Parameter(
+        scaledNormal([filters, channels, kernel, kernel], (2.0 / f64(channels * kernel * kernel)).sqrt(), seed),
+    )
+    pub let bias: Parameter = Parameter(zeros([filters]))
+    var columns: Tensor<f32> = zeros([0])
+    var shape: List<Int> = []
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        if x.rank != 4 or x.shape[1] != channels {
+            fail("Conv2d takes [batch, ${channels}, height, width], not ${x.shape}")
+        }
+        shape = x.shape
+        let n = shape[0]
+        let rows = outputSize(shape[2])
+        let cols = outputSize(shape[3])
+        columns = unfold(x, kernel, stride, padding, rows, cols)
+        let y = columns @ weight.value.reshaped([filters, -1]).t + bias.value
+        // [n * rows * cols, filters] to [n, filters, rows, cols].
+        return y.reshaped([n, rows, cols, filters]).transposed(1, 3).transposed(2, 3).contiguous()
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        let g = grad.transposed(2, 3).transposed(1, 3).reshaped([-1, filters])
+        weight.accumulate((g.t @ columns).reshaped(weight.value.shape))
+        bias.accumulate(g.sum(0))
+        let dcolumns = g @ weight.value.reshaped([filters, -1])
+        return fold(dcolumns, shape, kernel, stride, padding, outputSize(shape[2]), outputSize(shape[3]))
+    }
+
+    pub fun named(): List<(String, Parameter)> = [("weight", weight), ("bias", bias)]
+
+    fun outputSize(size: Int): Int {
+        let out = (size + 2 * padding - kernel) / stride + 1
+        if out < 1 {
+            fail("Conv2d: a kernel of ${kernel} does not fit ${size} with padding ${padding}")
+        }
+        return out
+    }
+}
+
+// The largest element of each `kernel x kernel` window, moved by
+// `stride` (by default the kernel, so windows do not overlap).
+pub class MaxPool2d(kernel: Int, stride: Int = 0) : Layer {
+    var picked: List<Int> = []
+    var shape: List<Int> = []
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        if x.rank != 4 {
+            fail("MaxPool2d takes [batch, channels, height, width], not ${x.shape}")
+        }
+        let step = if stride > 0 { stride } else { kernel }
+        shape = x.shape
+        let planes = shape[0] * shape[1]
+        let h = shape[2]
+        let w = shape[3]
+        let rows = (h - kernel) / step + 1
+        let cols = (w - kernel) / step + 1
+        let data = x.toList()
+        var out: List<f32> = []
+        out.reserve(planes * rows * cols)
+        picked = []
+        picked.reserve(planes * rows * cols)
+        for p in 0..<planes {
+            for r in 0..<rows {
+                for c in 0..<cols {
+                    var best = p * h * w + r * step * w + c * step
+                    for ky in 0..<kernel {
+                        for kx in 0..<kernel {
+                            let at = p * h * w + (r * step + ky) * w + c * step + kx
+                            if data[at] > data[best] {
+                                best = at
+                            }
+                        }
+                    }
+                    out.add(data[best])
+                    picked.add(best)
+                }
+            }
+        }
+        return tensor(out, [shape[0], shape[1], rows, cols])
+    }
+
+    // Each gradient goes to the element that was the largest.
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        let g = grad.toList()
+        var out: List<f32> = []
+        let total = shape[0] * shape[1] * shape[2] * shape[3]
+        out.reserve(total)
+        for i in 0..<total {
+            out.add(f32(0))
+        }
+        for (i, at) in picked.indexed() {
+            out[at] = out[at] + g[i]
+        }
+        return tensor(out, shape)
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+// `[batch, ...]` to `[batch, rest]`.
+pub class Flatten() : Layer {
+    var shape: List<Int> = []
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        shape = x.shape
+        return x.reshaped([shape[0], -1])
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = grad.reshaped(shape)
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+// `[n, c, h, w]` to `[n * rows * cols, c * kernel * kernel]`: row `(i, r,
+// q)` holds the window under output `(r, q)` of image `i`, zero outside.
+fun unfold(x: Tensor<f32>, kernel: Int, stride: Int, padding: Int, rows: Int, cols: Int): Tensor<f32> {
+    let s = x.shape
+    let n = s[0]
+    let c = s[1]
+    let h = s[2]
+    let w = s[3]
+    let data = x.toList()
+    let width = c * kernel * kernel
+    var out: List<f32> = []
+    out.reserve(n * rows * cols * width)
+    let zero = f32(0)
+    for i in 0..<n {
+        for r in 0..<rows {
+            for q in 0..<cols {
+                for ch in 0..<c {
+                    for ky in 0..<kernel {
+                        let y = r * stride - padding + ky
+                        for kx in 0..<kernel {
+                            let xx = q * stride - padding + kx
+                            if y < 0 or y >= h or xx < 0 or xx >= w {
+                                out.add(zero)
+                            } else {
+                                out.add(data[((i * c + ch) * h + y) * w + xx])
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return tensor(out, [n * rows * cols, width])
+}
+
+// The adjoint of `unfold`: each column entry is added back to the input
+// element it was read from.
+fun fold(columns: Tensor<f32>, shape: List<Int>, kernel: Int, stride: Int, padding: Int, rows: Int, cols: Int): Tensor<f32> {
+    let n = shape[0]
+    let c = shape[1]
+    let h = shape[2]
+    let w = shape[3]
+    let data = columns.toList()
+    var out: List<f32> = []
+    out.reserve(n * c * h * w)
+    for i in 0..<(n * c * h * w) {
+        out.add(f32(0))
+    }
+    var at = 0
+    for i in 0..<n {
+        for r in 0..<rows {
+            for q in 0..<cols {
+                for ch in 0..<c {
+                    for ky in 0..<kernel {
+                        let y = r * stride - padding + ky
+                        for kx in 0..<kernel {
+                            let xx = q * stride - padding + kx
+                            if y >= 0 and y < h and xx >= 0 and xx < w {
+                                let to = ((i * c + ch) * h + y) * w + xx
+                                out[to] = out[to] + data[at]
+                            }
+                            at += 1
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return tensor(out, shape)
+}
