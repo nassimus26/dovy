@@ -1266,8 +1266,8 @@ mod enum_tests {
                 { "kind": "EnumConstantDecl", "name": "S1", "type": { "qualType": "unsigned char" } },
                 { "kind": "EnumConstantDecl", "name": "S_FIRST", "type": { "qualType": "unsigned char" }, "inner": value("0") } ] },
             { "kind": "EnumDecl", "name": "wide", "inner": [
-                { "kind": "EnumConstantDecl", "name": "W1", "type": { "qualType": "long" }, "inner": value("-1") },
-                { "kind": "EnumConstantDecl", "name": "W2", "type": { "qualType": "long" }, "inner": value("3000000000") } ] },
+                { "kind": "EnumConstantDecl", "name": "W1", "type": { "qualType": "long long" }, "inner": value("-1") },
+                { "kind": "EnumConstantDecl", "name": "W2", "type": { "qualType": "long long" }, "inner": value("3000000000") } ] },
             { "kind": "FunctionDecl", "name": "pick", "type": { "qualType": "color (enum small, enum wide, color *)" }, "inner": [
                 { "kind": "ParmVarDecl", "name": "s", "type": { "qualType": "enum small" } },
                 { "kind": "ParmVarDecl", "name": "w", "type": { "qualType": "enum wide" } },
