@@ -1,0 +1,15 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# The Dovy projects of this repository (chapter 12.6). The compiler itself
+# is built by Cargo; `build.sh core|drivers|kafka|db|all` builds it, then
+# the groups named.
+[workspace]
+members = ["packages/*", "db/*"]
+
+[workspace.groups]
+drivers = ["packages/sql-*", "packages/mongodb*"]
+kafka = ["packages/kafka*"]
+keystores = ["packages/keystore-*"]
+db = ["db/*"]
+default = ["keystores"]

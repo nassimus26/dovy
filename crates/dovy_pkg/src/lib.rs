@@ -10,6 +10,7 @@ pub mod lock;
 pub mod manifest;
 pub mod resolve;
 pub mod version;
+pub mod workspace;
 
 use sha2::{Digest, Sha256};
 

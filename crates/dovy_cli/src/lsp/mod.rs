@@ -531,7 +531,7 @@ impl Server {
             dovy_hir::testing::TestView { test_files, runner: None }
         });
         p.session.set_tests(view);
-        p.session.library = p.unit.library;
+        p.session.library = p.unit.library || p.unit.package_only;
         let (hir, diags) = p.session.check(&refs);
         let parses = p.session.parses();
         let mut files = Vec::new();
