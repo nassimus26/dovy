@@ -1,0 +1,53 @@
+# Backup and restore
+
+Backups are taken while the database runs, without stopping writers. A backup is a directory holding a manifest (`BACKUP`), the database's sorted tables and the log segments needed to make them consistent. Every file carries a checksum.
+
+## Taking a backup
+
+```kotlin dovy
+let full = db.backup("/backups/mon")?
+let incremental = db.backup("/backups/tue", base = "/backups/mon")?
+```
+
+An incremental backup refers to the tables its base already holds instead of copying them; `copiedBytes` says how much it copied. `verifyBackup(dir)` reads every file back and checks it, including the tables it refers to.
+
+## Point-in-time recovery
+
+Open the database with `Options(archive = "/archive")` and finished log segments are copied there. `db.rotateLog()` closes the current segment early, so the archive is never far behind.
+
+```kotlin dovy
+restoreBackup("/backups/tue", into = "/restored", target = RecoveryTarget.Time(nanos), archive = "/archive")?
+let restored = Database.open("/restored")?
+```
+
+Targets: `Latest` (every commit the backup and archive hold), `Commit(ts)` (up to that commit, included) and `Time(nanos)` (commits made at or before that wall-clock time). A target older than the backup is refused with a message saying to restore an older backup.
+
+## Restoring one object
+
+`restoreObject(backup, db, "orders", scratch = "/tmp/r", rename = "orders_before")` brings back one table, collection, graph or other object as it was at a target, into the running database, beside the current data. A table's indexes come back with it. The copy is one transaction; the name must be free (`42P07` otherwise).
+
+## Scheduled backups and retention
+
+```kotlin dovy
+let schedule = BackupSchedule.start(db, "/backups", interval = 1h, keep = 24, alert = { e -> log.error(e.message) })
+```
+
+The schedule takes a backup every interval, removes the oldest beyond `keep`, and hands a failed backup to `alert`. `runOnce()` takes one now; `close()` stops it.
+
+## Off-site storage
+
+A backup can be uploaded to any store implementing `BackupStore` (list, put, get, delete). Two come with the database: `DirectoryStore(root)` for a mounted disk, and `S3BackupStore(bucket, prefix)` in `dovydb_s3` for Amazon S3 and compatible services (requests are signed with Signature Version 4 by the standard library's `objectstore` module).
+
+```kotlin dovy
+let store = S3BackupStore(S3(endpoint, "backups", "eu-west-3", Credentials(accessKey, secretKey)), prefix = "prod/")
+let info = uploadBackup("/backups/tue", store, "tue")?
+downloadBackup(store, "tue", into = "/restore/tue")?
+```
+
+Tables are stored once under their id and checksum, so uploading a series of backups sends each table once (`tablesShared` counts those skipped). `storedBackups` lists the backups in a store and `removeStoredBackup` removes one, keeping tables other backups still use.
+
+Backups of a whole cluster, taken consistently across nodes, come with clustering.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../../LICENSE-DOCS), like the rest of Dovy-DB's documentation.
