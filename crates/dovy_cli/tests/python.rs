@@ -683,3 +683,183 @@ fn each_target_locks_its_own_wheel() {
     let out = dovy(&["fetch", "--target", "linux-x64-musl"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
 }
+
+#[test]
+fn a_python_module_exports_functions_and_values() {
+    if !python() || cfg!(windows) {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("fasttext");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::write(project.join("dovy.toml"), "[package]\nname = \"fasttext\"\n\n[lib]\ntype = \"python\"\n").unwrap();
+    std::fs::write(
+        project.join("src/lib.dovy"),
+        r#"@Export
+pub fun tokenize(text: String): List<String> = text.split(" ")
+
+@Export
+pub fun add(a: Int, b: Int): Int = a + b
+
+@Export
+pub value Span(start: Int, end: Int)
+
+@Export
+pub fun widen(s: Span, by: Int): Span = Span(s.start - by, s.end + by)
+
+@Export("first")
+pub fun firstOf(items: List<Int>): Int = items[0]
+
+@Export
+pub fun halve(x: f64): Result<f64> {
+    if x < 0.0 {
+        return Err(Invalid("negative"))
+    }
+    return Ok(x / 2.0)
+}
+
+value Invalid(pub message: String) : Error
+"#,
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .arg("build")
+        .current_dir(&project)
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let python = std::env::var("DOVY_PYTHON").unwrap_or_else(|_| "python3".into());
+    let script = r#"
+import threading
+import fasttext as f
+print(f.tokenize("a b c"))
+print(f.add(2, b=3))
+s = f.Span(1, 4)
+print(f.widen(s, 2), f.widen(s, 2) == f.Span(-1, 6), hash(s) == hash(f.Span(1, 4)))
+print(f.first([7, 8]), f.halve(3))
+for call in [lambda: f.halve(-1.0), lambda: f.add("x", 1), lambda: f.add(1), lambda: f.first([]), lambda: f.add(1, 2, 3)]:
+    try:
+        call()
+    except Exception as e:
+        print(type(e).__name__, str(e).splitlines()[0])
+try:
+    s.start = 2
+except AttributeError:
+    print("immutable")
+totals = []
+def work(i):
+    totals.append(sum(f.add(i, j) for j in range(100)))
+threads = [threading.Thread(target=work, args=(i,)) for i in range(4)]
+for t in threads:
+    t.start()
+for t in threads:
+    t.join()
+print(sorted(totals))
+"#;
+    let run =
+        Command::new(&python).args(["-c", script]).env("PYTHONPATH", project.join("target/dev")).output().unwrap();
+    assert!(run.status.success(), "{}", text(&run.stderr));
+    assert_eq!(
+        text(&run.stdout),
+        "['a', 'b', 'c']\n5\nSpan(start=-1, end=6) True True\n7 1.5\nRuntimeError negative\n\
+         TypeError add(): the argument `a` must be Int\nTypeError add() is missing the argument `b`\n\
+         RuntimeError index out of range\nTypeError add() takes 2 arguments (3 given)\nimmutable\n\
+         [4950, 5050, 5150, 5250]\n"
+    );
+}
+
+/// A relocatable interpreter's archive, as python-build-standalone names
+/// them, made of links into the installed Python: `python/bin/python3`,
+/// its shared library, standard library and headers.
+const MAKE_INTERPRETER: &str = r#"import io, os, sys, sysconfig, tarfile
+out = sys.argv[1]
+os.makedirs(out, exist_ok=True)
+v = "%d.%d" % sys.version_info[:2]
+libdir = sysconfig.get_config_var("LIBDIR")
+real = os.path.realpath(os.path.join(libdir, sysconfig.get_config_var("LDLIBRARY")))
+links = {
+    "python/bin/python3": os.path.realpath(sys.executable),
+    f"python/lib/libpython{v}.so": real,
+    f"python/lib/{os.path.basename(real)}": real,
+    f"python/lib/python{v}": sysconfig.get_paths()["stdlib"],
+    f"python/include/python{v}": sysconfig.get_paths()["include"],
+}
+for patch in [1, 7]:
+    name = f"cpython-{v}.{patch}+20990101-x86_64-unknown-linux-gnu-install_only.tar.gz"
+    with tarfile.open(os.path.join(out, name), "w:gz") as t:
+        for path, target in links.items():
+            info = tarfile.TarInfo(path)
+            info.type = tarfile.SYMTYPE
+            info.linkname = target
+            t.addfile(info)
+print(v)
+"#;
+
+#[test]
+fn a_pinned_interpreter_is_downloaded_locked_and_shipped() {
+    if !python() || !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("interpreters");
+    let python = std::env::var("DOVY_PYTHON").unwrap_or_else(|_| "python3".into());
+    let made = Command::new(&python).arg("-I").arg("-c").arg(MAKE_INTERPRETER).arg(&source).output().unwrap();
+    assert!(made.status.success(), "{}", text(&made.stderr));
+    let version = text(&made.stdout).trim().to_string();
+    let project = tmp.path().join("app");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::write(
+        project.join("dovy.toml"),
+        format!("[package]\nname = \"app\"\n\n[python]\nversion = \"{version}\"\n"),
+    )
+    .unwrap();
+    std::fs::write(project.join("src/main.dovy"), "import py \"sys\"\n\nfun main() {\n    print(sys.prefix)\n}\n")
+        .unwrap();
+    let home = tmp.path().join("dovy-home");
+    let dovy = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(args)
+            .current_dir(&project)
+            .env("NO_COLOR", "1")
+            .env("DOVY_HOME", &home)
+            .env("DOVY_PYTHON_SOURCE", format!("file://{}", source.display()))
+            .env_remove("PYTHONHOME")
+            .output()
+            .unwrap()
+    };
+    // The newest patch of the version is downloaded, locked with its hash,
+    // and found by the program at start-up.
+    let out = dovy(&["run"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let prefix = text(&out.stdout);
+    assert!(prefix.contains("dovy-home") && prefix.contains(&format!("cpython-{version}.7+")), "{prefix}");
+    let lock = std::fs::read_to_string(project.join("dovy.lock")).unwrap();
+    assert!(
+        lock.contains("kind     = \"interpreter\"") && lock.contains(&format!("version  = \"{version}.7\"")),
+        "{lock}"
+    );
+    assert!(lock.contains("{ target = \"linux-x64\", file = \"cpython-"), "{lock}");
+    // A release build ships it next to the executable.
+    let out = dovy(&["build", "--release"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(project.join("target/release/lib/cpython/lib").is_dir());
+    let run = Command::new(project.join("target/release/app")).env_remove("PYTHONHOME").output().unwrap();
+    assert!(run.status.success(), "{}", text(&run.stderr));
+    assert!(text(&run.stdout).trim().ends_with("target/release/lib/cpython"), "{}", text(&run.stdout));
+    // The lock file keeps the patch, offline too, and a changed archive is
+    // refused.
+    std::fs::remove_dir_all(&home).unwrap();
+    let archive = source.join(format!("cpython-{version}.7+20990101-x86_64-unknown-linux-gnu-install_only.tar.gz"));
+    let keep = std::fs::read(&archive).unwrap();
+    std::fs::write(&archive, b"changed").unwrap();
+    let out = dovy(&["run"]);
+    assert!(!out.status.success());
+    assert!(text(&out.stderr).contains("checksum"), "{}", text(&out.stderr));
+    std::fs::write(&archive, keep).unwrap();
+    let out = dovy(&["run"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let out = dovy(&["--offline", "run"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(std::fs::read_to_string(project.join("dovy.lock")).unwrap(), lock);
+}
