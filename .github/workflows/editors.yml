@@ -3,13 +3,14 @@
 
 name: Editors
 
-# The editor plugins against a real VS Code and a headless Android Studio.
-# They only run when the editors or what they drive change.
+# The VS Code extension inside a real VS Code. It only runs when the
+# editors or what they drive change.
 on:
   push:
     paths:
       - editors/**
       - crates/dovy_cli/src/lsp/**
+      - crates/dovy_cli/src/main.rs
       - crates/dovy_cli/src/dap.rs
       - crates/dovy_cli/src/test.rs
       - spec/01-lexical.md
@@ -26,7 +27,7 @@ env:
 
 jobs:
   editors:
-    name: VS Code and IntelliJ
+    name: VS Code
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -49,21 +50,7 @@ jobs:
         working-directory: editors/vscode
         timeout-minutes: 12
         run: xvfb-run -a npm run test:vscode
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 21
-      - uses: gradle/actions/setup-gradle@v4
-      # The Android Studio that gradle.properties names, as Google publishes
-      # it; Gradle cannot find these builds by version alone.
-      - name: Android Studio
-        working-directory: editors/intellij
-        run: |
-          v=$(grep '^platformVersion=' gradle.properties | cut -d= -f2)
-          curl -fsSL -o "$RUNNER_TEMP/studio.tar.gz" \
-            "https://redirector.gvt1.com/edgedl/android/studio/ide-zips/$v/android-studio-$v-linux.tar.gz"
-          tar -xzf "$RUNNER_TEMP/studio.tar.gz" -C "$RUNNER_TEMP"
-          rm "$RUNNER_TEMP/studio.tar.gz"
-      - name: IntelliJ plugin
-        working-directory: editors/intellij
-        run: ./gradlew "-PplatformLocalPath=$RUNNER_TEMP/android-studio" test buildPlugin
+      # The IntelliJ plugin builds against an installed Android Studio
+      # (gradle.properties): Gradle cannot download that build by version,
+      # and IntelliJ IDEA 2026.1 lacks the LSP client API it uses. Its tests
+      # run with `./gradlew test` on a machine with Android Studio.
