@@ -181,6 +181,16 @@ impl BodyCk<'_> {
     /// a value: `python.__module("module")`, a `dyn` (chapter 15.3).
     pub(super) fn python_module(&mut self, name: &str, range: TextRange) -> Option<ExprId> {
         let (target, pkg) = self.cx.pkgs.python_module(self.file, name)?;
+        // With a stub, the typed binding (`dovy` generates it).
+        let stub = format!("__stub_{}", target.replace('.', "__"));
+        if let Some(Item::Func(f)) = self.cx.pkgs.items[pkg].get(&stub).cloned() {
+            let ty = self.ret_of(f, range);
+            return Some(self.alloc(
+                ExprKind::Call { func: f, receiver: None, args: Vec::new(), defaults: Vec::new(), targs: Vec::new() },
+                ty,
+                range,
+            ));
+        }
         let Some(Item::Func(f)) = self.cx.pkgs.items[pkg].get("__module").cloned() else { return None };
         let ty = self.ret_of(f, range);
         let arg = self.alloc(ExprKind::Lit(Lit::Str(target)), Ty::Str, range);

@@ -164,6 +164,11 @@ Calls into Python run on a dedicated thread holding the interpreter lock, so the
     - `module`, `eval`, `exec`;
     - `PyObject`, whose methods (`attr`, `call`, `callWith` with keyword arguments, `invoke`, `get`, `set`, `len`, `toInt`, `toFloat`, `toList`, `toDyn`) return `Result<_, PyError>`;
     - `PyError`, which holds the exception's type name, its message and the formatted traceback.
+  - Typed bindings from stubs. When a module `import py` names has a `.pyi` stub (in the project's `stubs` directory, a directory of `DOVY_PYTHON_STUBS`, or the environment of `[python-dependencies]`, where `types-*` packages and packages with their own stubs install them), its name is a typed binding instead of `dyn`:
+    - a function whose parameters and result have Dovy types (`int`, `float`, `bool`, `str`, `bytes`, `None`, `X | None`, `list[X]`, `dict[str, X]`) is a method returning `Result<T, PyError>`, checked when the program is compiled; a parameter with a default is optional, passed by position while none before it is left out and by name after, and keyword-only parameters are passed by name;
+    - a variable is a property of its type;
+    - overloaded and `async` functions and functions with `*args` take `dyn` arguments and give `dyn`; classes and every other type are `dyn`;
+    - `pyModule` gives the module itself as `dyn`, for what the stub leaves out.
   - `[python]` and `[python-dependencies]` (12.11): see the status there.
   - The bridge is written in Dovy over CPython's C API (`@Foreign`, 15.2). It needs Python 3.12 or newer. It is linked only into programs that use it, with the flags `python3-config --ldflags --embed` gives. `DOVY_PYTHON_CONFIG` or `DOVY_PYTHON` choose another Python.
 - How the interpreter lock is handled for now:
@@ -173,7 +178,7 @@ Calls into Python run on a dedicated thread holding the interpreter lock, so the
 - Not yet:
   - tuples as Dovy tuples (they convert to `List`);
   - zero-copy buffers;
-  - typed bindings from stubs;
+  - typed classes and methods from stubs;
   - extension modules built from Dovy (`@Export`).
 
 ## 15.4 Rust

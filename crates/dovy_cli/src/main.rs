@@ -16,6 +16,7 @@ mod link;
 mod lsp;
 mod project;
 mod python;
+mod pystubs;
 mod sbom;
 mod sign;
 mod size;
