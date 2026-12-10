@@ -173,8 +173,12 @@ pub fn environment(root: &Path, graph: &Graph, triple: &str, opts: &DepOptions) 
         // The wheels of other targets stay while their version does.
         for p in &mut pins {
             if let Some(before) = locked.iter().find(|l| l.name == p.name && l.version == p.version) {
-                let kept: Vec<_> =
-                    before.artifacts.iter().filter(|a| p.artifacts.iter().all(|b| b.target != a.target)).cloned().collect();
+                let kept: Vec<_> = before
+                    .artifacts
+                    .iter()
+                    .filter(|a| p.artifacts.iter().all(|b| b.target != a.target))
+                    .cloned()
+                    .collect();
                 p.artifacts.extend(kept);
             }
         }
@@ -365,7 +369,16 @@ fn for_target(
     let old = std::fs::read_to_string(lock_path).unwrap_or_default();
     write_lock(lock_path, &old, &pins)?;
     let mut cmd = Command::new(env_python);
-    cmd.args(["-m", "pip", "install", "--disable-pip-version-check", "--quiet", "--no-input", "--no-deps", "--no-index"]);
+    cmd.args([
+        "-m",
+        "pip",
+        "install",
+        "--disable-pip-version-check",
+        "--quiet",
+        "--no-input",
+        "--no-deps",
+        "--no-index",
+    ]);
     cmd.arg("--target").arg(&site);
     platform_args(&mut cmd);
     cmd.args(&files);
@@ -582,7 +595,8 @@ pub fn add_environment(unit: &mut Unit, site: Option<&Path>) {
         unit.file_scope.push(unit.file_scope[i]);
     }
     // Typed bindings for the modules with stubs.
-    let texts: Vec<&str> = unit.files.iter().filter(|f| !f.display.starts_with("<std>")).map(|f| f.text.as_str()).collect();
+    let texts: Vec<&str> =
+        unit.files.iter().filter(|f| !f.display.starts_with("<std>")).map(|f| f.text.as_str()).collect();
     let dirs = crate::pystubs::dirs(unit.root.as_deref(), site);
     let stubs: Vec<(String, PathBuf)> = crate::pystubs::imported(&texts)
         .into_iter()

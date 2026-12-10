@@ -374,12 +374,18 @@ fun main() {
 }
 "#;
     std::fs::write(root.join("src/main.dovy"), main).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_dovy")).arg("run").current_dir(root).env("NO_COLOR", "1").output().unwrap();
+    let out =
+        Command::new(env!("CARGO_BIN_EXE_dovy")).arg("run").current_dir(root).env("NO_COLOR", "1").output().unwrap();
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_eq!(text(&out.stdout), "true\nOk(4)\nOk(true)\nOk(3)\nOk(0)\nOk(6)\nOk(20)\nValueError\n");
     // The stub's types are checked when the program is compiled.
-    std::fs::write(root.join("src/main.dovy"), "import py \"math\"\n\nfun main() {\n    print(math.sqrt(\"two\"))\n}\n").unwrap();
-    let bad = Command::new(env!("CARGO_BIN_EXE_dovy")).arg("build").current_dir(root).env("NO_COLOR", "1").output().unwrap();
+    std::fs::write(
+        root.join("src/main.dovy"),
+        "import py \"math\"\n\nfun main() {\n    print(math.sqrt(\"two\"))\n}\n",
+    )
+    .unwrap();
+    let bad =
+        Command::new(env!("CARGO_BIN_EXE_dovy")).arg("build").current_dir(root).env("NO_COLOR", "1").output().unwrap();
     assert!(!bad.status.success());
     assert!(text(&bad.stderr).contains("src/main.dovy"), "{}", text(&bad.stderr));
 }
@@ -526,7 +532,9 @@ fn each_target_gets_its_own_wheel_in_the_lock_file() {
     let index = format!("file://{}", wheels.display());
     std::fs::write(
         project.join("dovy.toml"),
-        format!("[package]\nname = \"app\"\n\n[python-dependencies]\nfast = {{ version = \"1.0\", index = \"{index}\" }}\n"),
+        format!(
+            "[package]\nname = \"app\"\n\n[python-dependencies]\nfast = {{ version = \"1.0\", index = \"{index}\" }}\n"
+        ),
     )
     .unwrap();
     std::fs::write(project.join("src/main.dovy"), "import py \"fast\"\n\nfun main() {\n    print(fast.place())\n}\n")
