@@ -91,6 +91,20 @@ pub shared class Budget(pub limit: Int, pub name: String = "budget", pub parent:
         }
     }
 
+    // Charge `bytes` with no lease, for an owner that counts what it holds
+    // itself, such as a shared cache: it gives them back with `refund`.
+    pub fun charge(bytes: Int): Result<Unit, BudgetError> {
+        let lease = reserve(bytes)?
+        lease.forget()
+        return Ok(Unit)
+    }
+
+    // Give back `bytes` taken by `charge`.
+    pub fun refund(bytes: Int) {
+        require(bytes >= 0, "a refund of $bytes bytes")
+        release(bytes)
+    }
+
     // A zeroed buffer of `size` bytes charged to the budget while its lease
     // is held.
     pub fun buffer(size: Int): Result<BudgetBuffer, BudgetError> {

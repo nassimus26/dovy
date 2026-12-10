@@ -494,9 +494,9 @@ impl Lower<'_> {
         }
         if self.is_class(ty) {
             let (id, _) = self.tys.adt_of(ty).unwrap();
-            let def = self.hir.adt(id);
+            let fields: Vec<bool> = self.hir.adt(id).fields.iter().map(|f| f.mutable).collect();
             let strong: Vec<(usize, bool)> =
-                def.fields.iter().enumerate().filter(|(_, f)| !f.weak).map(|(i, f)| (i, f.mutable)).collect();
+                fields.into_iter().enumerate().filter(|(i, _)| !self.is_weak(ty, *i)).collect();
             return strong.into_iter().map(|(i, m)| (self.field_ty(ty, i), m)).collect();
         }
         vec![(ty, false)]
