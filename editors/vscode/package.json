@@ -99,6 +99,11 @@
         "title": "Debug Current File",
         "category": "Dovy",
         "icon": "$(debug-alt)"
+      },
+      {
+        "command": "dovy.showGeneratedCode",
+        "title": "Show Generated Code",
+        "category": "Dovy"
       }
     ],
     "menus": {
@@ -116,7 +121,8 @@
       ],
       "commandPalette": [
         { "command": "dovy.runFile", "when": "editorLangId == dovy" },
-        { "command": "dovy.debugFile", "when": "editorLangId == dovy" }
+        { "command": "dovy.debugFile", "when": "editorLangId == dovy" },
+        { "command": "dovy.showGeneratedCode", "when": "editorLangId == dovy" }
       ]
     },
     "breakpoints": [
@@ -244,6 +250,7 @@
     "compile": "npm run sync && tsc -p . --noEmit && esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --outfile=out/extension.js --sourcemap --minify",
     "watch": "esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --outfile=out/extension.js --sourcemap --watch",
     "test": "npm run compile && node scripts/test-grammar.mjs && node ../test/lsp-roundtrip.mjs",
+    "test:vscode": "npm run compile && node test/run-in-vscode.mjs",
     "package": "npm run compile && vsce package --no-dependencies -o dovy.vsix",
     "vscode:prepublish": "npm run compile"
   },
@@ -253,6 +260,7 @@
   "devDependencies": {
     "@types/node": "^22.0.0",
     "@types/vscode": "~1.91.0",
+    "@vscode/test-electron": "^3.1.0",
     "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.2",
     "typescript": "^5.9.0",
