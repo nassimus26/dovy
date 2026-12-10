@@ -59,6 +59,10 @@ const ALGORITHMS: &[Algorithm] = &[
     a("aes-128-cbc", "AES-128-CBC", "block-cipher", "2.16.840.1.101.3.4.1.2", 128, 1, &["encrypt", "decrypt"]),
     a("aes-192-cbc", "AES-192-CBC", "block-cipher", "2.16.840.1.101.3.4.1.22", 192, 3, &["encrypt", "decrypt"]),
     a("aes-256-cbc", "AES-256-CBC", "block-cipher", "2.16.840.1.101.3.4.1.42", 256, 5, &["encrypt", "decrypt"]),
+    // QUIC's header protection: one block of AES, or the ChaCha20 stream.
+    a("aes-128", "AES-128-ECB", "block-cipher", "2.16.840.1.101.3.4.1.1", 128, 1, &["encrypt"]),
+    a("aes-256", "AES-256-ECB", "block-cipher", "2.16.840.1.101.3.4.1.41", 256, 5, &["encrypt"]),
+    a("chacha20", "ChaCha20", "stream-cipher", "", 256, 5, &["encrypt"]),
     a("des-ede3-cbc", "3DES-CBC", "block-cipher", "1.2.840.113549.3.7", 112, 0, &["encrypt", "decrypt"]),
     a("x25519", "X25519", "key-agree", "1.3.101.110", 128, 0, &["keygen", "keyderive"]),
     a("p-256", "ECDH-P-256", "key-agree", "1.2.840.10045.3.1.7", 128, 0, &["keygen", "keyderive"]),
