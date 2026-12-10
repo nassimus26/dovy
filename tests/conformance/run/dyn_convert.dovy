@@ -1,0 +1,37 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dyn` values converted with `as`, iterated with `for`, and closed with
+// `use` (chapter 2.15): a list of `dyn` becomes a typed list when each
+// element is of the type, an `Int` becomes an `f64`, `for` goes over the
+// elements of a list held, and `use` closes a `Closeable` held.
+
+class Door(name: String) : Closeable {
+    fun close() {
+        print("closed $name")
+    }
+}
+
+fun main() {
+    let mixed: List<dyn> = [1, 2, 3]
+    let d: dyn = mixed
+    let ints = d as List<Int>
+    print(ints.count + ints[2])
+    print((d as? List<String>) == null)
+    let wide: dyn = 7
+    print(wide as f64 / 2.0)
+    let unique: dyn = mixed
+    print((unique as Set<Int>).count)
+    var sum = 0
+    for x in d {
+        sum += x as Int
+    }
+    print(sum)
+    let empty: dyn = 5
+    for x in empty {
+        print("never")
+    }
+    let door: dyn = Door("front")
+    use opened = door
+    print("inside")
+}

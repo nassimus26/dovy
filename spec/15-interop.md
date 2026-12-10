@@ -149,31 +149,31 @@ Calls into Python run on a dedicated thread holding the interpreter lock, so the
 - Implemented:
   - `import py "module"` and `import py "module" as name`. The name is the module as `dyn`, imported when it is first used, and a missing module fails the program with Python's error.
   - Member access, calls, indexing and operators on Python objects, forwarded through `dyn` (2.15). Code that imports Python gets no `dyn` warning, because its values are dynamic by design.
+    - Operators `+ - * / %` and comparisons are applied by Python when either side is a Python object.
+    - Named arguments are passed as keyword arguments.
+    - A call that raises gives a failed `dyn`. `?` returns its error, a `PyError`. Any other use of it fails the program with the message and Python's stack, including a call left unused as a statement.
+    - `as` converts Python lists, tuples, sets and dicts to `List`, `Set` and `Map`, element by element.
+    - `for` goes over a Python iterator or generator.
+    - `use` enters a context manager and exits it at the end of the block, as Python's `with` does.
   - Conversions:
-    - `int` (within `Int`), `float`, `bool`, `str` and `None` become Dovy values;
+    - `int` (a `BigInt` past `Int`), `float`, `bool`, `str` and `None` become Dovy values;
     - `bytes` becomes `Bytes`;
     - every other object stays a Python object behind `dyn`;
-    - Dovy's `Int`, `f64`, `Bool`, `String`, `Bytes`, `null`, lists, and maps with `String` keys go the other way.
+    - Dovy's `Int`, `BigInt`, `f64`, `Bool`, `String`, `Bytes`, `null`, lists, and maps with `String` keys go the other way.
   - The `python` package for typed code:
     - `module`, `eval`, `exec`;
     - `PyObject`, whose methods (`attr`, `call`, `callWith` with keyword arguments, `invoke`, `get`, `set`, `len`, `toInt`, `toFloat`, `toList`, `toDyn`) return `Result<_, PyError>`;
     - `PyError`, which holds the exception's type name, its message and the formatted traceback.
-  - An exception raised through `dyn` fails the program with the message and Python's stack.
+  - `[python]` and `[python-dependencies]` (12.11): see the status there.
   - The bridge is written in Dovy over CPython's C API (`@Foreign`, 15.2). It needs Python 3.12 or newer. It is linked only into programs that use it, with the flags `python3-config --ldflags --embed` gives. `DOVY_PYTHON_CONFIG` or `DOVY_PYTHON` choose another Python.
 - How the interpreter lock is handled for now:
   - One fiber at a time enters Python, through a `shared` lock object, so other fibers park instead of blocking their carrier.
   - The fiber inside is pinned to its carrier and takes the interpreter lock with `PyGILState_Ensure`.
   - The dedicated thread described above, and parallel calls on a free-threaded build, are still to come.
 - Not yet:
-  - `BigInt` for large `int`s;
-  - `as` conversions from `list`, `tuple`, `dict` and `set`;
-  - named arguments as keyword arguments through `dyn`;
-  - `use` for `with`;
-  - iterators as `Iterable<dyn>`;
+  - tuples as Dovy tuples (they convert to `List`);
   - zero-copy buffers;
-  - `Result` from calls through `dyn`;
   - typed bindings from stubs;
-  - `[python-dependencies]` and the private environment;
   - extension modules built from Dovy (`@Export`).
 
 ## 15.4 Rust

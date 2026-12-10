@@ -149,6 +149,7 @@ impl BodyCk<'_> {
         if from == Ty::Error || to == Ty::Error {
             return self.error_expr(range);
         }
+        let value = self.dyn_convert(value, to, range);
         // A held value (`any`, `dyn`) is tested for a number like any type.
         let inner = self.cx.hir.inner(from).unwrap_or(from);
         let held = self.cx.hir.dyn_of(inner).is_some() || self.cx.hir.is_dyn(inner);

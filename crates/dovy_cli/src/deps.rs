@@ -197,12 +197,23 @@ pub fn update(names: &[String], offline: bool) -> Result<(), String> {
     let g = project::graph(&root, &opts)?;
     // The C libraries `dovy` builds move too.
     project::c_libraries(&root, &g, crate::targets::host_triple(), &opts)?;
+    crate::python::environment(&root, &g, &opts)?;
     let after = std::fs::read_to_string(root.join("dovy.lock")).unwrap_or_default();
     for f in dovy_pkg::lock::parse_foreign(&after)? {
         let label = |x: &dovy_pkg::lock::Foreign| {
             x.tag.clone().or(x.commit.as_ref().map(|c| c[..12.min(c.len())].to_string())).unwrap_or_default()
         };
         match foreign_before.iter().find(|o| o.name == f.name && o.source == f.source) {
+            Some(o) if f.kind == "python" && o.version != f.version => eprintln!(
+                "Updated Python package {} {} -> {}",
+                f.name,
+                o.version.as_deref().unwrap_or(""),
+                f.version.as_deref().unwrap_or("")
+            ),
+            None if f.kind == "python" => {
+                eprintln!("Added Python package {} {}", f.name, f.version.as_deref().unwrap_or(""))
+            }
+            _ if f.kind == "python" => {}
             Some(o) if o.commit != f.commit => eprintln!("Updated C library {} {} -> {}", f.name, label(o), label(&f)),
             None => eprintln!("Added C library {} {}", f.name, label(&f)),
             _ => {}

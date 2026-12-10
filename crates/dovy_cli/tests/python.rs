@@ -118,6 +118,168 @@ fn an_exception_through_dyn_fails_the_program() {
 }
 
 #[test]
+fn dyn_calls_give_results_convert_iterate_and_enter() {
+    if !python() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let out = run(
+        tmp.path(),
+        "widened.dovy",
+        r#"import py "math"
+import py "json"
+import py "collections" as col
+import py "fractions" as fr
+import py "io"
+import python
+
+fun root(x: f64): Result<f64> {
+    let r = math.sqrt(x)?
+    return Ok(r as f64)
+}
+
+fun main() {
+    // `?` on a call through `dyn`.
+    print(root(16.0))
+    match root(-1.0) {
+        Ok(v) -> print("no error")
+        Err(e) -> print("error: ${e.message}")
+    }
+    // `as` conversions of containers.
+    let xs = json.loads("[1, 2, 3]") as List<Int>
+    print(xs.count + xs[2])
+    let m = json.loads("{\"a\": 1.5, \"b\": 2}") as Map<String, f64>
+    print(m["b"])
+    let s = python.eval("{3, 1, 3}").orFail("eval").toDyn() as Set<Int>
+    print(s.count)
+    let t = python.eval("(4, 5)").orFail("eval").toDyn() as List<Int>
+    print(t)
+    // Large ints.
+    let big = math.factorial(30)
+    print(big)
+    print(math.factorial(25) == math.factorial(25))
+    // Named arguments.
+    print(json.dumps([3, 1], indent = 2))
+    print(json.dumps(["b": 1, "a": 2], sort_keys = true))
+    // Iteration.
+    var total = 0
+    for k in python.eval("range(5)").orFail("eval").toDyn() {
+        total += k as Int
+    }
+    print(total)
+    for w in col.Counter("abca").most_common(2) {
+        print(w[0])
+    }
+    // Operators on Python objects.
+    let half = fr.Fraction(1, 2)
+    let third = fr.Fraction(1, 3)
+    print(half + third)
+    print(half * 2)
+    print(1 - half)
+    print(half > third)
+    // `use` for `with`.
+    use buffer = io.StringIO("text in a buffer")
+    print(buffer.read())
+}
+"#,
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "Ok(4)\nerror: ValueError: expected a nonnegative input, got -1.0\n6\n2\n2\n[4, 5]\n\
+         265252859812191058636308480000000\ntrue\n[\n  3,\n  1\n]\n{\"a\": 2, \"b\": 1}\n10\na\nb\n\
+         5/6\n1\n1/2\ntrue\ntext in a buffer\n"
+    );
+}
+
+#[test]
+fn an_exception_as_a_statement_is_not_dropped() {
+    if !python() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let out = run(
+        tmp.path(),
+        "dropped.dovy",
+        "import py \"math\"\n\nfun main() {\n    math.sqrt(-1.0)\n    print(\"not reached\")\n}\n",
+    );
+    assert!(!out.status.success());
+    assert_eq!(text(&out.stdout), "");
+    assert!(text(&out.stderr).contains("ValueError"), "{}", text(&out.stderr));
+}
+
+/// A wheel of one module, `greet`, in a directory pip reads as an index.
+const MAKE_WHEEL: &str = r#"import zipfile, os, hashlib, base64, sys
+root = sys.argv[1]
+os.makedirs(os.path.join(root, "greet"), exist_ok=True)
+files = {
+    "greet/__init__.py": "def hello(name):\n    return 'hello ' + name\n__version__ = '1.0'\n",
+    "greet-1.0.dist-info/METADATA": "Metadata-Version: 2.1\nName: greet\nVersion: 1.0\n",
+    "greet-1.0.dist-info/WHEEL": "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+}
+rec = []
+with zipfile.ZipFile(os.path.join(root, "greet", "greet-1.0-py3-none-any.whl"), "w") as z:
+    for n, t in files.items():
+        z.writestr(n, t)
+        h = base64.urlsafe_b64encode(hashlib.sha256(t.encode()).digest()).rstrip(b"=").decode()
+        rec.append(f"{n},sha256={h},{len(t)}")
+    rec.append("greet-1.0.dist-info/RECORD,,")
+    z.writestr("greet-1.0.dist-info/RECORD", "\n".join(rec) + "\n")
+"#;
+
+#[test]
+fn python_dependencies_install_into_a_locked_environment() {
+    if !python() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let wheels = tmp.path().join("wheels");
+    let python = std::env::var("DOVY_PYTHON").unwrap_or_else(|_| "python3".into());
+    let made = Command::new(&python).arg("-I").arg("-c").arg(MAKE_WHEEL).arg(&wheels).status().unwrap();
+    assert!(made.success());
+    let project = tmp.path().join("app");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    let index = format!("file://{}", wheels.join("greet").display());
+    std::fs::write(
+        project.join("dovy.toml"),
+        format!(
+            "[package]\nname = \"app\"\n\n[python-dependencies]\ngreet = {{ version = \"1.0\", index = \"{index}\" }}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("src/main.dovy"),
+        "import py \"greet\"\n\nfun main() {\n    print(greet.hello(\"dovy\"))\n}\n",
+    )
+    .unwrap();
+    let dovy = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_dovy")).args(args).current_dir(&project).env("NO_COLOR", "1").output().unwrap()
+    };
+    let out = dovy(&["run"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "hello dovy\n");
+    // The wheel is pinned with its hash.
+    let lock = std::fs::read_to_string(project.join("dovy.lock")).unwrap();
+    assert!(lock.contains("kind     = \"python\"") && lock.contains("name     = \"greet\""), "{lock}");
+    assert!(lock.contains("version  = \"1.0\"") && lock.contains("sha256"), "{lock}");
+    // Without its environment, the lock file installs it again.
+    std::fs::remove_dir_all(project.join("target/python")).unwrap();
+    let out = dovy(&["run"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "hello dovy\n");
+    assert_eq!(std::fs::read_to_string(project.join("dovy.lock")).unwrap(), lock);
+    // A release build ships it next to the executable.
+    let out = dovy(&["build", "--release"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(project.join("target/release/lib/python/greet/__init__.py").is_file());
+    assert!(!project.join("target/release/lib/python/pip").exists());
+    std::fs::remove_dir_all(project.join("target/python")).unwrap();
+    let run = Command::new(project.join("target/release/app")).output().unwrap();
+    assert!(run.status.success(), "{}", text(&run.stderr));
+    assert_eq!(text(&run.stdout), "hello dovy\n");
+}
+
+#[test]
 fn fibers_share_the_interpreter() {
     if !python() {
         return;

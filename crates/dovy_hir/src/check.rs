@@ -1996,7 +1996,14 @@ impl<'a> BodyCk<'a> {
         match node.kind() {
             EXPR_STMT => {
                 let e = node.children().next()?;
-                let e = self.expr(&e, Expect::Discard);
+                let mut e = self.expr(&e, Expect::Discard);
+                // A `dyn` left unused, as a call made for its effect: a
+                // failure is not dropped.
+                if self.is_dyn_value(e)
+                    && let Some(checked) = self.prelude_call("__dynCheck", vec![e], self.range(e))
+                {
+                    e = checked;
+                }
                 if self.cx.hir.result_of(self.ty(e)).is_some() {
                     self.error_help(
                         self.range(e),
@@ -2053,6 +2060,35 @@ impl<'a> BodyCk<'a> {
         let closeable = self.cx.hir.closeable?;
         if ty == Ty::Error || ty == Ty::Never {
             return Some(Stmt::Expr(init));
+        }
+        // `use x = d` on a `dyn`: a scope closes it, entered and exited
+        // the way its language does (Python's `with`, chapter 15.3), and
+        // `x` is what entering gave.
+        if self.is_dyn_value(init)
+            && let Some(scope) = self.prelude_call("__dynUse", vec![init], self.range(init))
+        {
+            let scope_ty = self.ty(scope);
+            if self.scopes.in_last(&name) {
+                self.error_help(range, format!("`{name}` is already declared in this block"), "give it another name");
+            }
+            let hidden = self.add_local("<use>".into(), scope_ty, false, false);
+            let span = self.span(range);
+            let recv = self.alloc(ExprKind::Local(hidden), scope_ty, span.range);
+            let entered = self.member_of(recv, "entered", range, range);
+            let local = self.add_local(name, ty, false, false);
+            self.body.locals[local.0 as usize].def = Some(range);
+            self.pending.push(Stmt::Let { local, init: Some(entered) });
+            let func = self.cx.hir.trait_def(closeable).members[0].func;
+            let recv = self.alloc(ExprKind::Local(hidden), scope_ty, span.range);
+            let call = ExprKind::Call {
+                func,
+                receiver: Some(recv),
+                args: Vec::new(),
+                defaults: Vec::new(),
+                targs: vec![scope_ty],
+            };
+            let close = self.alloc(call, Ty::Unit, span.range);
+            return Some(Stmt::Use { local: hidden, init: scope, close });
         }
         if self.trait_args(ty, closeable).is_none() {
             let shown = self.show(ty);
@@ -2558,7 +2594,14 @@ impl<'a> BodyCk<'a> {
 
     /// `for x in list`.
     fn for_each(&mut self, node: &SyntaxNode, name: Option<String>, head: &SyntaxNode, parts: &[SyntaxNode]) -> ExprId {
-        let list = self.expr(head, Expect::Infer);
+        let mut list = self.expr(head, Expect::Infer);
+        // A `dyn` gives `dyn` elements: those of a list held, or what the
+        // value's language iterates (chapter 15.3).
+        if self.is_dyn_value(list)
+            && let Some(it) = self.prelude_call("__dynIterate", vec![list], self.range(list))
+        {
+            list = it;
+        }
         let lt = self.ty(list);
         // A map gives its entries, `(key, value)`, in insertion order.
         if self.cx.hir.adt_of(lt).is_some_and(|(a, _)| Some(a) == self.cx.hir.map) {
@@ -4142,7 +4185,14 @@ impl<'a> BodyCk<'a> {
             }
             _ => Expect::Infer,
         };
-        let value = self.expr(&inner, hint);
+        let mut value = self.expr(&inner, hint);
+        // `d?` on a `dyn`: the error of a call that failed (chapter 15.3).
+        if self.is_dyn_value(value) {
+            match self.prelude_call("__dynTry", vec![value], range) {
+                Some(e) => value = e,
+                None => return self.error_expr(range),
+            }
+        }
         let vt = self.ty(value);
         if matches!(vt, Ty::Error | Ty::Never) {
             return self.error_expr(range);
@@ -6145,7 +6195,7 @@ fn first_token(node: &SyntaxNode) -> Option<SyntaxToken> {
 /// A number written directly, possibly negated or in parentheses.
 /// The operator trait of a binary operator, and its method (2.14).
 /// The operator whose trait has the method `name`.
-fn operator_of_method(name: &str) -> Option<BinOp> {
+pub(crate) fn operator_of_method(name: &str) -> Option<BinOp> {
     [
         BinOp::Add,
         BinOp::Sub,

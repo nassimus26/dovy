@@ -5,7 +5,14 @@
 //! link the interpreter's shared library, found with `python3-config`, into
 //! the programs that use them and no others.
 
-use crate::project::Unit;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use dovy_pkg::lock::Foreign;
+use dovy_pkg::manifest::PyDep;
+use dovy_pkg::resolve::Graph;
+
+use crate::project::{DepOptions, Unit};
 
 /// Whether the unit holds the `python` package, which every use of Python
 /// imports.
@@ -62,4 +69,322 @@ pub fn link_flags() -> Result<Vec<String>, String> {
         flags.push(format!("-Wl,-rpath,{dir}"));
     }
     Ok(flags)
+}
+
+/// The interpreter `dovy` runs to make environments: `DOVY_PYTHON`, else
+/// `python3`, the one whose `python3-config` links programs.
+fn interpreter() -> String {
+    std::env::var("DOVY_PYTHON").unwrap_or_else(|_| "python3".to_string())
+}
+
+fn python_output(python: &Path, args: &[&str]) -> Result<String, String> {
+    let out = Command::new(python).args(args).output().map_err(|e| format!("cannot run {}: {e}", python.display()))?;
+    if !out.status.success() {
+        return Err(format!("{} failed: {}", python.display(), String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// The packages of every `[python-dependencies]`, the root's first, each
+/// once.
+fn requirements(graph: &Graph) -> Vec<PyDep> {
+    let mut out: Vec<PyDep> = Vec::new();
+    for p in &graph.packages {
+        for d in &p.manifest.python_dependencies {
+            if !out.iter().any(|o| normalize(&o.name) == normalize(&d.name)) {
+                out.push(d.clone());
+            }
+        }
+    }
+    out
+}
+
+/// A Python package's name as its index compares names (PEP 503).
+fn normalize(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars() {
+        let c = if matches!(c, '-' | '_' | '.') { '-' } else { c.to_ascii_lowercase() };
+        if !(c == '-' && out.ends_with('-')) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// What the lock file records of a requested package: its requirement,
+/// and its index when not PyPI.
+fn requested(d: &PyDep) -> String {
+    match &d.index {
+        Some(i) => format!("{} @ {i}", d.requirement()),
+        None => d.requirement(),
+    }
+}
+
+/// The private environment of `[python-dependencies]` (chapter 12.11):
+/// made by the interpreter's own `venv` under `target/python/<version>`,
+/// with the packages pip resolves (wheels only, unless `[python]
+/// allow-source = true`) pinned with their hashes in `dovy.lock`, and
+/// installed again from the lock file when it changes. Its
+/// `site-packages`, or none when the project has no Python packages.
+pub fn environment(root: &Path, graph: &Graph, opts: &DepOptions) -> Result<Option<PathBuf>, String> {
+    let wanted = requirements(graph);
+    if wanted.is_empty() {
+        return Ok(None);
+    }
+    let config = &graph.packages[0].manifest.python;
+    let python = PathBuf::from(interpreter());
+    let version = python_output(&python, &["-c", "import sys; print('%d.%d' % sys.version_info[:2])"])
+        .map_err(|e| format!("[python-dependencies] needs Python: {e}"))?;
+    if let Some(v) = &config.version
+        && *v != version
+        && !version.starts_with(&format!("{v}."))
+    {
+        return Err(format!(
+            "[python] version = \"{v}\", and the Python found is {version}: install Python {v} and set DOVY_PYTHON to it, \
+             or write version = \"system\" (dovy does not download interpreters yet)"
+        ));
+    }
+    let lock_path = root.join("dovy.lock");
+    let old = std::fs::read_to_string(&lock_path).unwrap_or_default();
+    let foreign = dovy_pkg::lock::parse_foreign(&old)?;
+    let locked: Vec<Foreign> = foreign.iter().filter(|f| f.kind == "python").cloned().collect();
+    let mut asked: Vec<String> = wanted.iter().map(requested).collect();
+    asked.sort();
+    let mut recorded: Vec<String> = locked.iter().flat_map(|f| f.requires.iter().cloned()).collect();
+    recorded.sort();
+    let update = opts.update.as_ref().is_some_and(|names| {
+        names.is_empty() || wanted.iter().any(|d| names.iter().any(|n| normalize(n) == normalize(&d.name)))
+    });
+    let env = root.join("target").join("python").join(&version);
+    let marker = env.join("dovy-installed");
+    let resolve = update || asked != recorded || locked.is_empty();
+    let pins = if resolve {
+        if opts.offline {
+            return Err(
+                "[python-dependencies] changed, and resolving it needs the network; run without --offline".into()
+            );
+        }
+        let pins = install(&python, &env, &wanted, config.allow_source, None)?;
+        let mut all: Vec<Foreign> = foreign.into_iter().filter(|f| f.kind != "python").collect();
+        all.extend(pins.iter().cloned());
+        let new = dovy_pkg::lock::write_all(&dovy_pkg::lock::parse(&old)?, &all);
+        if new != old {
+            std::fs::write(&lock_path, new).map_err(|e| format!("cannot write dovy.lock: {e}"))?;
+        }
+        pins
+    } else {
+        locked
+    };
+    let summary = pins
+        .iter()
+        .map(|p| format!("{}=={} {}", p.name, p.version.as_deref().unwrap_or(""), p.sha256.as_deref().unwrap_or("")))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if std::fs::read_to_string(&marker).ok().as_deref() != Some(summary.as_str()) {
+        if !resolve {
+            if opts.offline {
+                return Err("the Python packages of dovy.lock are not installed, and installing them needs the network; run without --offline".into());
+            }
+            install(&python, &env, &wanted, config.allow_source, Some(&pins))?;
+        }
+        std::fs::write(&marker, &summary).map_err(|e| format!("cannot write {}: {e}", marker.display()))?;
+    }
+    let env_python = env.join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
+    let site = python_output(&env_python, &["-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"])?;
+    Ok(Some(PathBuf::from(site)))
+}
+
+/// A new environment at `env` with the packages installed: resolved from
+/// `wanted`, or exactly `pins` with their hashes. What was installed, as
+/// lock entries.
+fn install(
+    python: &Path,
+    env: &Path,
+    wanted: &[PyDep],
+    allow_source: bool,
+    pins: Option<&[Foreign]>,
+) -> Result<Vec<Foreign>, String> {
+    if env.exists() {
+        std::fs::remove_dir_all(env).map_err(|e| format!("cannot remove {}: {e}", env.display()))?;
+    }
+    let parent = env.parent().unwrap_or(env);
+    std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    let made = Command::new(python)
+        .args(["-m", "venv"])
+        .arg(env)
+        .status()
+        .map_err(|e| format!("cannot run {}: {e}", python.display()))?;
+    if !made.success() {
+        return Err(format!("`{} -m venv` could not make the environment for [python-dependencies]", python.display()));
+    }
+    let env_python = env.join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
+    let report = env.join("dovy-report.json");
+    let mut cmd = Command::new(&env_python);
+    cmd.args(["-m", "pip", "install", "--disable-pip-version-check", "--quiet", "--no-input"]);
+    if !allow_source {
+        // Wheels only: installing them runs none of their code (12.11).
+        cmd.arg("--only-binary=:all:");
+    }
+    let mut indexes: Vec<&str> = wanted.iter().filter_map(|d| d.index.as_deref()).collect();
+    indexes.dedup();
+    // When every package names its index, PyPI is not asked at all. A
+    // `file://` index is a directory of wheels.
+    let own = wanted.iter().all(|d| d.index.is_some());
+    let local = |i: &str| i.starts_with("file://");
+    if own && indexes.iter().all(|i| local(i)) {
+        cmd.arg("--no-index");
+    }
+    let mut first = own;
+    for i in indexes {
+        if local(i) {
+            cmd.args(["--find-links", i]);
+        } else {
+            cmd.args([if first { "--index-url" } else { "--extra-index-url" }, i]);
+            first = false;
+        }
+    }
+    match pins {
+        None => {
+            cmd.arg("--report").arg(&report);
+            cmd.args(wanted.iter().map(PyDep::requirement));
+        }
+        Some(pins) => {
+            let mut text = String::new();
+            for p in pins {
+                let version = p.version.as_deref().unwrap_or_default();
+                match &p.sha256 {
+                    Some(h) => text.push_str(&format!("{}=={version} --hash=sha256:{h}\n", p.name)),
+                    None => text.push_str(&format!("{}=={version}\n", p.name)),
+                }
+            }
+            let file = env.join("dovy-requirements.txt");
+            std::fs::write(&file, text).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+            if pins.iter().all(|p| p.sha256.is_some()) {
+                cmd.arg("--require-hashes");
+            }
+            cmd.arg("--no-deps").arg("-r").arg(&file);
+        }
+    }
+    let out = cmd.output().map_err(|e| format!("cannot run pip: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let hint = if allow_source {
+            ""
+        } else {
+            "\n(only wheels are installed; `[python] allow-source = true` lets pip build source distributions)"
+        };
+        return Err(format!("pip could not install [python-dependencies]:\n{}{hint}", err.trim()));
+    }
+    if let Some(pins) = pins {
+        return Ok(pins.to_vec());
+    }
+    let text = std::fs::read_to_string(&report).map_err(|e| format!("cannot read pip's report: {e}"))?;
+    let _ = std::fs::remove_file(&report);
+    let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("pip's report is not JSON: {e}"))?;
+    let mut out = Vec::new();
+    for item in json["install"].as_array().into_iter().flatten() {
+        let name = item["metadata"]["name"].as_str().unwrap_or_default();
+        let version = item["metadata"]["version"].as_str().map(str::to_string);
+        let info = &item["download_info"];
+        let sha256 = info["archive_info"]["hashes"]["sha256"].as_str().map(str::to_string).or_else(|| {
+            info["archive_info"]["hash"].as_str().and_then(|h| h.strip_prefix("sha256=")).map(str::to_string)
+        });
+        let url = info["url"].as_str().unwrap_or_default();
+        let source = if url.starts_with("https://files.pythonhosted.org/") || url.is_empty() {
+            "pypi".to_string()
+        } else {
+            url.to_string()
+        };
+        let requires = wanted.iter().filter(|d| normalize(&d.name) == normalize(name)).map(requested).collect();
+        out.push(Foreign {
+            kind: "python".into(),
+            name: normalize(name),
+            source,
+            version,
+            tag: None,
+            branch: None,
+            commit: None,
+            baseline: None,
+            sha256,
+            requires,
+        });
+    }
+    Ok(out)
+}
+
+/// A release build ships the packages of `[python-dependencies]` next to
+/// the executable, in `lib/python`, where the program looks first, so the
+/// machine it runs on needs only the interpreter (chapter 12.11).
+pub fn ship(unit: &Unit, exe: &Path) -> Result<(), String> {
+    let Some(site) = &unit.python_env else { return Ok(()) };
+    if !used(unit) {
+        return Ok(());
+    }
+    let to = exe.parent().unwrap_or(Path::new(".")).join("lib").join("python");
+    if to.exists() {
+        std::fs::remove_dir_all(&to).map_err(|e| format!("cannot remove {}: {e}", to.display()))?;
+    }
+    copy_dir(site, &to)?;
+    // pip made the environment; the program does not need it.
+    for entry in std::fs::read_dir(&to).map_err(|e| e.to_string())?.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name == "pip" || (name.starts_with("pip-") && name.ends_with(".dist-info")) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+    Ok(())
+}
+
+fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(to).map_err(|e| format!("cannot create {}: {e}", to.display()))?;
+    for entry in std::fs::read_dir(from).map_err(|e| format!("cannot read {}: {e}", from.display()))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        let name = entry.file_name();
+        // Compiled bytecode is made again where the program runs.
+        if name == "__pycache__" {
+            continue;
+        }
+        let target = to.join(&name);
+        if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+            copy_dir(&path, &target)?;
+        } else {
+            std::fs::copy(&path, &target).map_err(|e| format!("cannot copy {}: {e}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// The generated part of the `python` package: where the program finds
+/// its Python packages, the environment of `[python-dependencies]` when
+/// the project has one (a release build also ships it next to the
+/// executable, in `lib/python`).
+pub fn add_environment(unit: &mut Unit, site: Option<&Path>) {
+    if !used(unit) {
+        return;
+    }
+    let paths = site
+        .map(|s| {
+            let text = s.display().to_string().replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$");
+            format!("\"{text}\"")
+        })
+        .unwrap_or_default();
+    let Some(i) = unit.files.iter().position(|f| f.package == "std.python" || f.package.ends_with(".std.python"))
+    else {
+        return;
+    };
+    let package = unit.files[i].package.clone();
+    if unit.file_scope.len() == unit.files.len() {
+        unit.file_scope.push(unit.file_scope[i]);
+    }
+    unit.files.push(crate::project::File {
+        display: "<std>/python/environment.dovy".into(),
+        path: PathBuf::from("<std>/python/environment.dovy"),
+        text: format!(
+            "// Generated by `dovy`: where the program's Python packages are (chapter 12.11).\n\ninternal fun environment(): List<String> = [{paths}]\n"
+        ),
+        package,
+        generated: true,
+        script: false,
+    });
 }

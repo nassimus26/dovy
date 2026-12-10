@@ -584,6 +584,9 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     }
     let exe = args.output.clone().unwrap_or(unit.executable.clone());
     emit(&unit, &program, &exe, args.release, &extra)?;
+    if args.release {
+        python::ship(&unit, &exe)?;
+    }
     eprint!("{}", timings::report(&unit.name));
     if let Some(path) = &extra.explain {
         eprintln!("explain: {}", path.display());

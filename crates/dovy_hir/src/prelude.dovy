@@ -1531,6 +1531,9 @@ fun __programArgs(): List<String> {
 // The command line after the program's name, for the `config` package.
 pub fun __arguments(): List<String> = __programArgs()
 
+// The program's name as it was started, `argv[0]`.
+pub fun __programName(): String = if __argCount() > 0 { __argAt(0) } else { "" }
+
 fun __argCount(): Int = intrinsic()
 
 fun __argAt(index: Int): String = intrinsic()
@@ -2661,6 +2664,9 @@ trait DynCalls {
 }
 
 fun __dynArity(name: String, args: List<Dynamic>, n: Int) {
+    if not args.isEmpty and args[args.count - 1].value is DynKeywords {
+        fail("`$name` is a Dovy method, which a `dyn` calls with its arguments by position")
+    }
     if args.count != n {
         let takes = if n == 1 { "1 argument" } else { "$n arguments" }
         fail("`$name` takes $takes, and was given ${args.count}")
@@ -2671,6 +2677,8 @@ fun __dynArity(name: String, args: List<Dynamic>, n: Int) {
 // they do statically; an `Int` with a float gives a float; strings join
 // with `+` and compare. Anything else fails with the values shown.
 fun __dynOp(op: String, a: Dynamic, b: Dynamic): Dynamic {
+    __dynCheck(a)
+    __dynCheck(b)
     let x = a.value
     let y = b.value
     let i = x as? Int
@@ -2693,7 +2701,41 @@ fun __dynOp(op: String, a: Dynamic, b: Dynamic): Dynamic {
             return __dynNumber(r, "$r")
         }
     }
+    let foreign = __dynForeignOp(op, a, b)
+    if foreign != null {
+        return foreign
+    }
     fail("`$op` cannot combine ${a.show()} and ${b.show()}")
+}
+
+// An operator on a value of another language (chapter 15.3): the value
+// on the left applies it, or else the one on the right; null when neither
+// is foreign.
+fun __dynForeignOp(op: String, a: Dynamic, b: Dynamic): Dynamic? {
+    let left = a.call
+    let r = left("__op__", [__dynNumber(op, op), b])
+    if r != null {
+        return __dynCheck(r)
+    }
+    let right = b.call
+    let s = right("__rop__", [__dynNumber(op, op), a])
+    if s != null {
+        return __dynCheck(s)
+    }
+    return null
+}
+
+// The truth of a comparison a foreign value made.
+fun __dynForeignTest(op: String, a: Dynamic, b: Dynamic): Bool? {
+    let r = __dynForeignOp(op, a, b)
+    if r == null {
+        return null
+    }
+    let t = r.value as? Bool
+    if t == null {
+        fail("`$op` on ${a.show()} and ${b.show()} gives ${r.show()}, which is not true or false")
+    }
+    return t
 }
 
 // A number or a string as `dyn`, made directly: they have no fields,
@@ -2740,6 +2782,8 @@ fun __dynFloat(v: (any Anything)?): f64? {
 
 // `==`, `!=`, `<`, `<=`, `>`, `>=` on `dyn`.
 fun __dynTest(op: String, a: Dynamic, b: Dynamic): Bool {
+    __dynCheck(a)
+    __dynCheck(b)
     if op == "==" {
         return __dynEq(a, b)
     }
@@ -2771,6 +2815,10 @@ fun __dynEq(a: Dynamic, b: Dynamic): Bool {
     if p != null and q != null {
         return p == q
     }
+    let foreign = __dynForeignTest("==", a, b)
+    if foreign != null {
+        return foreign
+    }
     return a.show() == b.show()
 }
 
@@ -2791,6 +2839,17 @@ fun __dynCompare(op: String, a: Dynamic, b: Dynamic): Int {
     let q = __dynFloat(y)
     if p != null and q != null {
         return if p < q { -1 } else if p > q { 1 } else { 0 }
+    }
+    let foreign = __dynForeignTest(op, a, b)
+    if foreign != null {
+        // The comparison asked for, as the order `__dynTest` reads.
+        let yes = foreign
+        return match op {
+            "<" -> if yes { -1 } else { 0 }
+            "<=" -> if yes { 0 } else { 1 }
+            ">" -> if yes { 1 } else { 0 }
+            else -> if yes { 0 } else { -1 }
+        }
     }
     fail("`$op` cannot compare ${a.show()} and ${b.show()}")
 }
@@ -2860,6 +2919,219 @@ pub fun __foreignDyn(
     item: (Dynamic) -> Dynamic?,
     call: (String, List<Dynamic>) -> Dynamic?,
 ): Dynamic = Dynamic(value, text, member, item, call)
+
+// A call through `dyn` that failed (chapter 15.3): `?` passes the error
+// on, and any other use of the value fails with it.
+// `report` is what the program fails with: the message, and what the
+// other language adds, such as Python's stack.
+pub class DynFailure(pub error: any Error, pub report: String)
+
+pub fun __dynFailed(error: any Error, report: String): Dynamic {
+    let m = report
+    return Dynamic(DynFailure(error, report), { fail(m) }, { name -> fail(m) }, { key -> fail(m) }, { name, args -> fail(m) })
+}
+
+// `d?` on a `dyn`: the error of a failed call, or the value.
+pub fun __dynTry(d: Dynamic): Result<Dynamic, any Error> {
+    let f = d.value as? DynFailure
+    if f != null {
+        return Result.Err(f.error)
+    }
+    return Result.Ok(d)
+}
+
+// The value, after failing with the error of a failed call: what a `dyn`
+// used as a statement, converted with `as`, or combined with an operator
+// goes through first.
+pub fun __dynCheck(d: Dynamic): Dynamic {
+    let f = d.value as? DynFailure
+    if f != null {
+        fail(f.report)
+    }
+    return d
+}
+
+// The value a `dyn` holds, for packages that bridge other languages.
+pub fun __dynHeld(d: Dynamic): (any Anything)? = d.value
+
+// Named arguments of a call through `dyn`, passed after the others: a
+// language with keyword arguments (15.3) takes them by name.
+pub class DynKeywords(pub names: List<String>, pub values: List<Dynamic>)
+
+// Built directly rather than through `__toDyn`, whose expansions every
+// program would check again.
+fun __dynKeywords(names: List<String>, values: List<Dynamic>): Dynamic =
+    Dynamic(DynKeywords(names, values), { "keyword arguments" }, { name -> null }, { key -> null }, { name, args -> null })
+
+// What `for x in d` goes over when `d` is a `dyn`: the elements of a list
+// held, or what the value's own language iterates (15.3).
+pub class DynIterator(step: () -> Dynamic?) {
+    pub fun next(): Dynamic? {
+        let f = step
+        return f()
+    }
+}
+
+class DynIndexer(source: Dynamic) {
+    var index: Int = 0
+
+    internal fun step(): Dynamic? {
+        let item = source.item
+        let x = item(__dynNumber(index, "$index"))
+        index += 1
+        return x
+    }
+}
+
+pub class DynIterable(source: Dynamic) {
+    pub fun iterator(): DynIterator {
+        let d = __dynCheck(source)
+        let c = d.call
+        let it = c("__dynIter__", [])
+        if it != null {
+            let i = __dynCheck(it).value as? DynIterator
+            if i != null {
+                return i
+            }
+        }
+        let indexer = DynIndexer(d)
+        return DynIterator({ indexer.step() })
+    }
+}
+
+fun __dynIterate(d: Dynamic): DynIterable = DynIterable(d)
+
+// `use x = d` on a `dyn`: what `x` is bound to, and what closes it when
+// the block ends. A value of another language enters and exits its own
+// way (Python's `with`, 15.3); a Dovy value held is closed.
+pub class DynScope(pub entered: Dynamic, exit: () -> Unit) : Closeable {
+    var open: Bool = true
+
+    fun close() {
+        if open {
+            open = false
+            let f = exit
+            f()
+        }
+    }
+}
+
+fun __dynUse(d: Dynamic): DynScope {
+    let v = __dynCheck(d)
+    let c = v.call
+    let s = c("__dynUse__", [])
+    if s != null {
+        let scope = __dynCheck(s).value as? DynScope
+        if scope != null {
+            return scope
+        }
+    }
+    // A Dovy value is closed by its `close`, found when the block ends.
+    return DynScope(v, {
+        c("close", []) ?? fail("`use` closes what it binds, and ${v.show()} has no `close`")
+    })
+}
+
+// `d as T` and `d as? T`: first the failure of a call, then for a list,
+// set or map wanted from a value that is not one, the value's elements
+// converted in turn (a Python list, tuple or dict, 15.3), and for `f64`
+// an `Int`. The cast then tests the value this gives.
+fun __dynConvert<T>(d: Dynamic): Dynamic {
+    let v = __dynCheck(d)
+    comptime if T.name == "f64" {
+        let i = __cast<Int>(v)
+        if i != null {
+            let x = f64(i)
+            return __dynNumber(x, "$x")
+        }
+    }
+    comptime if T.name == "List" {
+        if __cast<T>(v) == null {
+            let items = __dynItems(v)
+            if items != null {
+                var out: T = []
+                return __dynFillList(items, out) ?? v
+            }
+        }
+    }
+    comptime if T.name == "Set" {
+        if __cast<T>(v) == null {
+            let items = __dynItems(v)
+            if items != null {
+                var out: T = Set()
+                return __dynFillSet(items, out) ?? v
+            }
+        }
+    }
+    comptime if T.name == "Map" {
+        if __cast<T>(v) == null {
+            let c = v.call
+            let entries = c("__dynEntries__", [])
+            if entries != null {
+                let pairs = __cast<List<Dynamic>>(__dynCheck(entries))
+                if pairs != null {
+                    var out: T = Map()
+                    return __dynFillMap(pairs, out) ?? v
+                }
+            }
+        }
+    }
+    return v
+}
+
+fun __dynItems(v: Dynamic): List<Dynamic>? {
+    let held = v.value as? List<Dynamic>
+    if held != null {
+        return held
+    }
+    let c = v.call
+    let r = c("__dynItems__", [])
+    if r == null {
+        return null
+    }
+    return __dynCheck(r).value as? List<Dynamic>
+}
+
+fun __dynFillList<E>(items: List<Dynamic>, out: List<E>): Dynamic? {
+    var list = out
+    for item in items {
+        let x = __cast<E>(__dynConvert<E>(item))
+        if x == null {
+            return null
+        }
+        list.add(x)
+    }
+    return __toDyn(list)
+}
+
+fun __dynFillSet<E>(items: List<Dynamic>, out: Set<E>): Dynamic? {
+    var set = out
+    for item in items {
+        let x = __cast<E>(__dynConvert<E>(item))
+        if x == null {
+            return null
+        }
+        set.add(x)
+    }
+    return __toDyn(set)
+}
+
+fun __dynFillMap<K, V>(pairs: List<Dynamic>, out: Map<K, V>): Dynamic? {
+    var map = out
+    for pair in pairs {
+        let kv = __cast<List<Dynamic>>(pair)
+        if kv == null or kv.count != 2 {
+            return null
+        }
+        let k = __cast<K>(__dynConvert<K>(kv[0]))
+        let x = __cast<V>(__dynConvert<V>(kv[1]))
+        if k == null or x == null {
+            return null
+        }
+        map.set(k, x)
+    }
+    return __toDyn(map)
+}
 
 // Whether a `dyn` holds `null`.
 pub fun __dynIsNull(d: Dynamic): Bool = d.value == null

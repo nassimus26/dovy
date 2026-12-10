@@ -3,11 +3,9 @@ error: expected `Int`, found `dyn`
   |
 9 |     let y: Int = x
   |                  ^
-error: a method of a `dyn` value takes its arguments by position
-  --> dyn.dovy:10:17
+error: an argument by position comes before the named ones
+  --> dyn.dovy:10:28
    |
-10 |     print(x.pad(width = 4))
-   |                 ^^^^^
-   |
-help: the method is found when the program runs, so its parameters' names are not known here
+10 |     print(x.pad(width = 4, 2))
+   |                            ^
 error: could not compile `dyn`: 2 errors
