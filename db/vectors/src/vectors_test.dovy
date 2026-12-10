@@ -1,0 +1,167 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Vector search: exact results by each metric, HNSW recall against exact
+// search, filters, removal and replacement, and vectors in transactions
+// with the rest of the database.
+
+import dovydb.*
+import fs
+
+fun vectorDb(name: String): Database {
+    let dir = ".dovy-build/vectors-test-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return match Database.open(dir) {
+        Ok(db) -> db
+        Err(e) -> fail(e.message)
+    }
+}
+
+internal fun Result<T, DbError>.got<T>(): T = match self {
+    Ok(v) -> v
+    Err(e) -> fail(e.message)
+}
+
+internal fun Result<T, DbError>.sqlCode<T>(): String = match self {
+    Ok(_) -> "ok"
+    Err(e) -> e.sqlState
+}
+
+fun models(): Catalog = Catalog([Tables(), Buckets(), Vectors()])
+
+// Pseudo-random vectors, the same every run.
+internal class Points(internal var seed: Int = 12345) {
+    internal fun next(): f64 {
+        seed = seed * 48271 % 2147483647
+        return f64(seed) / 2147483647.0 - 0.5
+    }
+
+    internal fun vector(dims: Int): List<f64> {
+        var v = List<f64>()
+        for _ in 0..<dims {
+            v.add(next())
+        }
+        return v
+    }
+}
+
+fun ids(hits: List<Hit>): List<String> = hits.map { it.id }
+
+test "exact search by each metric" {
+    let db = vectorDb("exact")
+    let t = db.begin()
+    let l2 = createVectorIndex(models(), t, "l2", VectorConfig(2, Metric.L2)).got()
+    let cos = createVectorIndex(models(), t, "cos", VectorConfig(2, Metric.Cosine)).got()
+    let dotIndex = createVectorIndex(models(), t, "dot", VectorConfig(2, Metric.Dot)).got()
+    for (id, x, y) in [("a", 1.0, 0.0), ("b", 0.0, 1.0), ("c", 3.0, 3.0), ("d", -1.0, 0.1)] {
+        l2.add(t, id, [x, y], id.bytes()).got()
+        cos.add(t, id, [x, y]).got()
+        dotIndex.add(t, id, [x, y]).got()
+    }
+    assert ids(l2.exact(t, [0.9, 0.1], 2).got()) == ["a", "b"]
+    assert ids(cos.exact(t, [10.0, 9.0], 1).got()) == ["c"]
+    assert ids(dotIndex.exact(t, [1.0, 1.0], 1).got()) == ["c"]
+    let hit = l2.exact(t, [1.0, 0.0], 1).got()[0]
+    assert hit.distance == 0.0
+    assert (hit.payload.decodeUtf8() ?? "") == "a"
+    assert l2.add(t, "e", [1.0]).sqlCode() == "22000"
+    assert l2.add(t, "a/b", [1.0, 1.0]).sqlCode() == "22023"
+    assert createVectorIndex(models(), t, "l2", VectorConfig(2)).sqlCode() == "42P07"
+    t.commit().got()
+    let r = db.begin()
+    let again = vectorIndex(models(), r, "cos").got()
+    assert again.config.metric == Metric.Cosine
+    assert again.count(r).got() == 4
+    r.commit().got()
+    db.close()
+}
+
+test "HNSW finds nearly what exact search finds" {
+    let db = Db.open(".dovy-build/vectors-test-recall-${__wallNanos()}").got()
+    let t = db.begin()
+    let index = createVectorIndex(models(), t, "points", VectorConfig(16, Metric.L2, m = 8, efConstruction = 48)).got()
+    let points = Points()
+    for i in 0..<600 {
+        index.add(t, "p$i", points.vector(16)).got()
+    }
+    _ = t.commit().got()
+    let r = db.begin()
+    var found = 0
+    var wanted = 0
+    for _ in 0..<20 {
+        let q = points.vector(16)
+        let truth = ids(index.exact(r, q, 10).got())
+        let approx = ids(index.search(r, q, 10, ef = 64).got())
+        assert approx.count == 10
+        for id in approx {
+            if truth.contains(id) {
+                found += 1
+            }
+        }
+        wanted += 10
+    }
+    // Recall of at least 90% over 20 queries.
+    assert found * 10 >= wanted * 9
+    r.rollback()
+    db.close()
+}
+
+test "filters, removal and replacement" {
+    let db = Db.open(".dovy-build/vectors-test-filter-${__wallNanos()}").got()
+    let t = db.begin()
+    let index = createVectorIndex(models(), t, "items", VectorConfig(4, Metric.Cosine, m = 6, efConstruction = 32)).got()
+    let points = Points(seed = 99)
+    for i in 0..<200 {
+        index.add(t, "i$i", points.vector(4), (if i % 10 == 0 { "rare" } else { "common" }).bytes()).got()
+    }
+    let q = points.vector(4)
+    let rare = index.search(t, q, 5, filter = { id, payload -> (payload.decodeUtf8() ?? "") == "rare" }).got()
+    assert rare.count == 5
+    assert rare.all { (it.payload.decodeUtf8() ?? "") == "rare" }
+    assert ids(rare) == ids(index.exact(t, q, 5, filter = { id, payload -> (payload.decodeUtf8() ?? "") == "rare" }).got())
+    // A removed vector is never found, and its id can come back.
+    let nearest = index.search(t, q, 1).got()[0].id
+    assert index.remove(t, nearest).got()
+    assert not index.remove(t, nearest).got()
+    assert index.get(t, nearest).got() == null
+    assert not ids(index.search(t, q, 10).got()).contains(nearest)
+    assert index.count(t).got() == 199
+    index.add(t, nearest, q).got()
+    assert index.search(t, q, 1).got()[0].id == nearest
+    assert index.count(t).got() == 200
+    // Replacing a vector moves it.
+    index.add(t, "i1", q.map { -it }).got()
+    assert ids(index.exact(t, q.map { -it }, 1).got()) == ["i1"]
+    assert ids(index.search(t, q.map { -it }, 1).got()) == ["i1"]
+    _ = t.commit().got()
+    db.close()
+}
+
+test "vectors commit and roll back with the rest" {
+    let db = vectorDb("txn")
+    let setup = db.begin()
+    let index = createVectorIndex(models(), setup, "v", VectorConfig(2, Metric.L2)).got()
+    index.add(setup, "base", [0.0, 0.0]).got()
+    setup.commit().got()
+    let undone = db.begin()
+    index.add(undone, "gone", [1.0, 1.0]).got()
+    let bucket = createBucket(models(), undone, "notes").got()
+    bucket.put(undone, "k", "v".bytes()).got()
+    undone.rollback()
+    let check = db.begin(Isolation.RepeatableRead)
+    assert index.count(check).got() == 1
+    assert ids(index.search(check, [1.0, 1.0], 5).got()) == ["base"]
+    // A snapshot keeps its graph while another transaction adds to it.
+    let writer = db.begin()
+    for i in 0..<20 {
+        index.add(writer, "w$i", [f64(i), 1.0]).got()
+    }
+    writer.commit().got()
+    assert index.count(check).got() == 1
+    check.commit().got()
+    let after = db.begin()
+    assert index.count(after).got() == 21
+    assert ids(index.search(after, [19.0, 1.0], 1).got()) == ["w19"]
+    after.commit().got()
+    db.close()
+}

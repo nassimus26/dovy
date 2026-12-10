@@ -9,7 +9,7 @@ This holds at two levels: when you build this repository, and when your own proj
 | Module | Directory | What it is | Built by |
 |---|---|---|---|
 | `core` | `crates/`, `std/` | The `dovy` tool: compiler, runtime, package manager, language server, and the standard library compiled into it | Cargo |
-| `db` | `db/` | Dovy-DB ([design](first-projects/01-sharded-database.md), [docs](../db/docs/README.md)): `db/core` (storage engine, transactions, locks, catalog), `db/sql` (the relational model and the PostgreSQL server), `db/documents` (the document model) | `dovy` |
+| `db` | `db/` | Dovy-DB ([design](first-projects/01-sharded-database.md), [docs](../db/docs/README.md)): `db/core` (storage engine, transactions, locks, catalog), `db/sql` (the relational model and the PostgreSQL server), `db/documents` (the document model), `db/vectors` (vector search) | `dovy` |
 | `ui` | `ui/` | Dovy-UI ([chapter 30](../spec/30-user-interfaces.md)), Phase 8 | `dovy` |
 | `ai` | `ai/` | Dovy-AI, Phase 5 | `dovy` |
 | `drivers` | `packages/sql-*`, `packages/mongodb*` | Database drivers that are packages rather than part of the standard library | `dovy` |
@@ -67,7 +67,7 @@ Versions of a package in a subdirectory are tags such as `db/core/v0.1.0`; until
 
 Three things keep a program from paying for what it does not use, inside a module as well as between modules:
 
-- **Packages.** A module is split into packages along what people choose separately: Dovy-DB has its engine (`db/core`) apart from each data model (`db/sql` and `db/documents` today; vectors and the others later), so an embedded key-value store depends on `db/core` alone and a document store on `db/core` and `db/documents`. Dovy-UI keeps its renderer backends apart in the same way.
+- **Packages.** A module is split into packages along what people choose separately: Dovy-DB has its engine (`db/core`) apart from each data model (`db/sql`, `db/documents` and `db/vectors` today; the others later), so an embedded key-value store depends on `db/core` alone and a document store on `db/core` and `db/documents`. Dovy-UI keeps its renderer backends apart in the same way.
 - **The standard library.** A program compiles only the standard library packages it imports, and those they import. Importing `time` does not compile `http`.
 - **Linking.** Only the code a program can reach is linked. `dovy build --size-report` shows what each package added to the executable.
 
