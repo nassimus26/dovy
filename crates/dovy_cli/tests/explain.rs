@@ -365,3 +365,41 @@ fn auto_lanes_follow_the_cpu() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_vectorized_loop_without_a_source_line_is_counted() {
+    if dovy_codegen_llvm::find_clang().is_err() {
+        eprintln!("skipped: release builds need clang 15 or later");
+        return;
+    }
+    // The checked sum's blocks are loops the compiler writes: LLVM gives
+    // their remarks no line, and the report still counts and names them.
+    let dir = scratch("unplaced");
+    std::fs::write(
+        dir.join("hot.dovy"),
+        "@NoInline
+fun total(xs: List<Int>): Int {
+    var sum = 0
+    for x in xs {
+        sum += x
+    }
+    sum
+}
+
+fun main() {
+    var xs: List<Int> = []
+    for i in 0..<1000 {
+        xs.add(i % 1000 - 500)
+    }
+    print(total(xs))
+}
+",
+    )
+    .unwrap();
+    let out = dovy(&dir, &["build", "--release", "--explain", "hot.dovy"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let report = std::fs::read_to_string(dir.join("release/hot.explain.txt")).unwrap();
+    assert!(!report.contains(" 0 loops or blocks vectorized"), "{report}");
+    assert!(report.contains("vectorized: "), "{report}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

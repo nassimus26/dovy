@@ -215,6 +215,9 @@ struct Module<'p> {
     program: &'p Program,
     arch: cabi::Arch,
     darwin: bool,
+    /// x86-64 Linux, where generated code reads the thread's pool of small
+    /// blocks from its thread-local slot (`dovy_rt_pool_slot`).
+    pool_slot: bool,
     /// Declarations of external functions and data, by symbol.
     decls: BTreeMap<String, String>,
     /// Definitions of data.
@@ -252,12 +255,69 @@ struct Module<'p> {
     part: Option<(Vec<bool>, bool)>,
 }
 
+/// The thread's pool of small blocks, read from its thread-local slot on
+/// x86-64 Linux. Assembly, as in the runtime, so that the read is never
+/// merged with an earlier one: a fiber may have moved to another thread
+/// since.
+const POOL_SLOT: &str = "call ptr asm \"movq dovy_rt_pool_slot@GOTTPOFF(%rip), $0\\0Amovq %fs:($0), $0\", \"=r,~{dirflag},~{fpsr},~{flags}\"()";
+
 impl<'p> Module<'p> {
+    /// The function that allocates a block of a size class: the runtime's,
+    /// or where the thread's pool is at hand a pop from its free list, then
+    /// the next block of the class's current page, which calls the runtime
+    /// when that page is full. The pool is the runtime's `pool::Pool`: 17
+    /// list heads, then the 17 next blocks of the pages, then their ends.
+    fn pool_alloc(&mut self) -> &'static str {
+        if !self.pool_slot {
+            return "@\"dovy_rt_alloc_class\"";
+        }
+        let name = "@\"dovy.pool.alloc\"";
+        self.declare(
+            name,
+            format!(
+                "define internal ptr {name}(i64 %class) #3 {{\n\
+                 entry:\n\
+                 \x20 %h = {POOL_SLOT}\n\
+                 \x20 %none = icmp eq ptr %h, null\n\
+                 \x20 br i1 %none, label %slow, label %list\n\
+                 list:\n\
+                 \x20 %slot = getelementptr inbounds ptr, ptr %h, i64 %class\n\
+                 \x20 %head = load ptr, ptr %slot, align 8\n\
+                 \x20 %empty = icmp eq ptr %head, null\n\
+                 \x20 br i1 %empty, label %page, label %pop\n\
+                 pop:\n\
+                 \x20 %next = load ptr, ptr %head, align 8\n\
+                 \x20 store ptr %next, ptr %slot, align 8\n\
+                 \x20 ret ptr %head\n\
+                 page:\n\
+                 \x20 %ni = add i64 %class, 17\n\
+                 \x20 %ei = add i64 %class, 34\n\
+                 \x20 %np = getelementptr inbounds ptr, ptr %h, i64 %ni\n\
+                 \x20 %ep = getelementptr inbounds ptr, ptr %h, i64 %ei\n\
+                 \x20 %fresh = load ptr, ptr %np, align 8\n\
+                 \x20 %end = load ptr, ptr %ep, align 8\n\
+                 \x20 %room = icmp ult ptr %fresh, %end\n\
+                 \x20 br i1 %room, label %bump, label %slow\n\
+                 bump:\n\
+                 \x20 %bytes = shl i64 %class, 4\n\
+                 \x20 %after = getelementptr inbounds i8, ptr %fresh, i64 %bytes\n\
+                 \x20 store ptr %after, ptr %np, align 8\n\
+                 \x20 ret ptr %fresh\n\
+                 slow:\n\
+                 \x20 %p = call ptr @\"dovy_rt_alloc_class\"(i64 %class)\n\
+                 \x20 ret ptr %p\n}}"
+            ),
+        );
+        name
+    }
+
     fn new(program: &'p Program, triple: &Triple, options: &Options) -> Module<'p> {
         let mut m = Module {
             program,
             arch: dovy_codegen::c_arch(triple),
             darwin: triple.operating_system.is_like_darwin(),
+            pool_slot: triple.operating_system == target_lexicon::OperatingSystem::Linux
+                && triple.architecture == target_lexicon::Architecture::X86_64,
             decls: BTreeMap::new(),
             data: String::new(),
             code: String::new(),
@@ -381,12 +441,31 @@ impl<'p> Module<'p> {
         if rt == RuntimeFn::ReleaseExact {
             self.runtime("dovy_rt_release_into", &["ptr", "ptr"], None, false);
             self.runtime("dovy_rt_free_dead", &["ptr"], None, false);
+            self.runtime("dovy_rt_free_class", &["ptr", "i64"], None, false);
             let inner = self.counting(RuntimeFn::ReleaseInto)?;
             let name = "@\"dovy.rc.release_exact\"";
+            // Where the thread's pool is at hand, the block goes back on
+            // its free list here.
+            let push = if self.pool_slot {
+                format!(
+                    "  %h = {POOL_SLOT}\n\
+                     \x20 %noh = icmp eq ptr %h, null\n\
+                     \x20 br i1 %noh, label %call, label %push\n\
+                     push:\n\
+                     \x20 %slot = getelementptr inbounds ptr, ptr %h, i64 %class\n\
+                     \x20 %head = load ptr, ptr %slot, align 8\n\
+                     \x20 store ptr %head, ptr %p, align 8\n\
+                     \x20 store ptr %p, ptr %slot, align 8\n\
+                     \x20 ret void\n\
+                     call:\n"
+                )
+            } else {
+                String::new()
+            };
             self.declare(
                 name,
                 format!(
-                    "define internal void {name}(ptr %p, ptr %list, i64 %depth, ptr %drop) #3 {{\n\
+                    "define internal void {name}(ptr %p, ptr %list, i64 %depth, ptr %drop, i64 %class) #3 {{\n\
                      entry:\n\
                      \x20 %null = icmp eq ptr %p, null\n\
                      \x20 br i1 %null, label %done, label %load\n\
@@ -406,6 +485,13 @@ impl<'p> Module<'p> {
                      \x20 call void %drop(ptr %p, ptr %list, i64 %d)\n\
                      \x20 br label %free\n\
                      free:\n\
+                     \x20 %sized = icmp ne i64 %class, 0\n\
+                     \x20 br i1 %sized, label %pooled, label %any\n\
+                     pooled:\n\
+                     {push}\
+                     \x20 call void @\"dovy_rt_free_class\"(ptr %p, i64 %class)\n\
+                     \x20 ret void\n\
+                     any:\n\
                      \x20 call void @\"dovy_rt_free_dead\"(ptr %p)\n\
                      \x20 ret void\n\
                      generic:\n\
@@ -1624,6 +1710,22 @@ impl<'m, 'p> FnGen<'m, 'p> {
             self.m.runtime(&symbol, &ps, Some("ptr"), false);
             let f = self.ins(format!("call ptr {}({})", sym(&symbol), text.join(", ")));
             self.check_failure(&f);
+            return;
+        }
+        if rt == RuntimeFn::Alloc
+            && let Some(Operand::Const(Const::Int(size, _))) = args.first()
+            && let Ok(size) = u32::try_from(*size)
+            && dovy_mir::size_class(size) != 0
+        {
+            // A block of a size known here: its size class is passed, so
+            // the runtime neither computes nor checks it.
+            self.m.runtime("dovy_rt_alloc_class", &["i64"], Some("ptr"), false);
+            let class = dovy_mir::size_class(size);
+            let callee = self.m.pool_alloc();
+            let v = self.ins(format!("call ptr {callee}(i64 {class})"));
+            if let Some(d) = dest {
+                self.store(d, V::new(v, "ptr"));
+            }
             return;
         }
         let ps: Vec<&str> = params.iter().map(|t| ty(*t)).collect();

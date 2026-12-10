@@ -223,6 +223,11 @@ fn left_to_exit() -> bool {
     EXITING.load(Ordering::Relaxed) && EFFECTFUL.load(Ordering::Relaxed) == 0
 }
 
+/// Whether this run counts its blocks for the leak check.
+pub(crate) fn counts_live() -> bool {
+    COUNT_LIVE.load(Ordering::Relaxed)
+}
+
 /// The count word of a block, which other threads may change.
 fn count_of(h: *mut Header) -> &'static AtomicU64 {
     // SAFETY: `h` is a live block; its count is 8-byte aligned.
@@ -398,7 +403,13 @@ pub unsafe extern "C" fn dovy_rt_release_into(block: *mut u8, list: *mut u8) {
 /// # Safety
 /// As for `dovy_rt_release_into`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dovy_rt_release_exact(block: *mut u8, list: *mut u8, _depth: usize, _drop: *const u8) {
+pub unsafe extern "C" fn dovy_rt_release_exact(
+    block: *mut u8,
+    list: *mut u8,
+    _depth: usize,
+    _drop: *const u8,
+    _class: usize,
+) {
     // SAFETY: guaranteed by the caller.
     unsafe { release(block, list.cast()) }
 }
@@ -416,6 +427,21 @@ pub unsafe extern "C" fn dovy_rt_free_dead(block: *mut u8) {
     }
     // SAFETY: guaranteed by the caller.
     unsafe { pool::dealloc(block) };
+}
+
+/// `dovy_rt_free_dead` for a block whose size class the compiler knows
+/// (`dovy_mir::size_class`): it goes straight back to this thread's pool.
+///
+/// # Safety
+/// As for `dovy_rt_free_dead`; `class` is the size class of `block`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_free_class(block: *mut u8, class: usize) {
+    if COUNT_LIVE.load(Ordering::Relaxed) {
+        LIVE.fetch_sub(1, Ordering::Relaxed);
+    }
+    // SAFETY: guaranteed by the caller; a block of a size class came from
+    // the pool.
+    unsafe { pool::dealloc_class(block, class) };
 }
 
 /// # Safety
@@ -779,6 +805,20 @@ pub unsafe extern "C" fn dovy_rt_print(s: *const Str) {
         sys::write_stdout(text);
         sys::write_stdout(b"\n");
     }
+}
+
+/// `dovy_rt_alloc` for a size the compiler knows, as its size class
+/// (`dovy_mir::size_class`, never 0).
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_alloc_class(class: usize) -> *mut u8 {
+    let p = pool::alloc_class(class);
+    if p.is_null() {
+        out_of_memory();
+    }
+    if COUNT_LIVE.load(Ordering::Relaxed) {
+        LIVE.fetch_add(1, Ordering::Relaxed);
+    }
+    p
 }
 
 /// A heap block: a class instance, a boxed value or a string's bytes,
