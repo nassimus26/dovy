@@ -1352,9 +1352,10 @@ pub fun __exportCall(
     kwargs: Ptr<Unit>?,
     name: String,
     params: List<String>,
+    optional: List<String>,
     body: (List<dyn>) -> Result<dyn, PyError>,
 ): Ptr<Unit>? {
-    let outcome = catchFailure({ arguments(args, kwargs, name, params) })
+    let outcome = catchFailure({ arguments(args, kwargs, name, params, optional) })
     let values = match outcome {
         Ok(Ok(xs)) -> xs
         Ok(Err(e)) -> return answer(1, exceptionOf(e))
@@ -1370,9 +1371,21 @@ pub fun __exportCall(
     }
 }
 
+// What `arguments` gives for a parameter with a default that Python left
+// out; the glue then calls without it.
+pub value __Missing(tag: Int)
+
+pub fun __isMissing(x: dyn): Bool = (x as? __Missing) != null
+
 // The arguments of a call from Python, positional then by keyword, in
-// the order of the parameters.
-fun arguments(args: Ptr<Unit>, kwargs: Ptr<Unit>?, name: String, params: List<String>): Result<List<dyn>, PyError> {
+// the order of the parameters; `optional` names those with defaults.
+fun arguments(
+    args: Ptr<Unit>,
+    kwargs: Ptr<Unit>?,
+    name: String,
+    params: List<String>,
+    optional: List<String>,
+): Result<List<dyn>, PyError> {
     locked { unsafe { Py_IncRef(args) } }
     let items = PyObject(args).toList()?
     if items.count > params.count {
@@ -1402,7 +1415,15 @@ fun arguments(args: Ptr<Unit>, kwargs: Ptr<Unit>?, name: String, params: List<St
             }
             values.add(fromPython(items[i]))
         } else {
-            values.add(named[p] ?? return Err(PyError("TypeError", "$name() is missing the argument `$p`", "")))
+            if named.containsKey(p) {
+                let given: dyn = named[p]
+                values.add(given)
+            } else if optional.contains(p) {
+                let missing: dyn = __Missing(0)
+                values.add(missing)
+            } else {
+                return Err(PyError("TypeError", "$name() is missing the argument `$p`", ""))
+            }
         }
         i += 1
     }
