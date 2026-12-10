@@ -26,6 +26,9 @@ pub struct Manifest {
     /// `[package] migrated = true`: code `dovy migrate` produced, where
     /// `dyn` is expected and not warned about (chapter 2.15).
     pub migrated: bool,
+    /// `[package] license`: an SPDX expression, listed in the bill of
+    /// materials (chapter 18.12).
+    pub license: Option<String>,
     /// `[profile.dev] deps = "release"` (chapter 21.8): dev builds compile
     /// dependencies and the standard library with the release backend.
     pub release_deps: bool,
@@ -308,6 +311,11 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
             Some(Version::parse(s).ok_or_else(|| format!("[package] version `{s}` is not a version like `1.4.2`"))?)
         }
     };
+    let license = match package.get("license") {
+        None => None,
+        Some(toml::Value::String(s)) => Some(s.clone()),
+        Some(_) => return Err("[package] license is an SPDX expression, like \"MIT OR Apache-2.0\"".into()),
+    };
     let migrated = match package.get("migrated") {
         None => false,
         Some(toml::Value::Boolean(b)) => *b,
@@ -448,6 +456,7 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         python_dependencies,
         lib_type,
         migrated,
+        license,
         release_deps,
         size_budget,
     })

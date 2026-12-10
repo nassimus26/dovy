@@ -27,6 +27,9 @@ toml_edit = "0.23"
 # AWS-LC, built for the host: its `libcrypto` is linked into programs that
 # use the `crypto` or `tls` package (chapter 17.8). Nothing here calls it.
 aws-lc-sys = "0.47"
+# Signs and verifies builds with ML-DSA-65 and Ed25519 (`dovy sign`,
+# chapter 18.12), over the same AWS-LC.
+aws-lc-rs = "1.19"
 # Reads the built binary for `--size-report`.
 object = { version = "0.40", default-features = false, features = ["read", "std"] }
 

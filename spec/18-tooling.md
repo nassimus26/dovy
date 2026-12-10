@@ -188,6 +188,15 @@ The compiler knows every input of a build, so it writes them down.
 - **Provenance.** `dovy build --provenance` writes `<output>.provenance.json`, an in-toto statement in the SLSA format: the hash of the output, the hashes of the sources and the lock file, the compiler, and the command.
 - **Signing.** `dovy sign <output> --key <file>` signs the output, its bill of materials and its provenance together, with ML-DSA-65 and Ed25519 side by side, and writes `<output>.sig`. `dovy verify <output> --key <file>` checks all three. A key held by a signing service or a hardware token is used through `--key-command`.
 - **In the binary.** `[build] embed-sbom = true` stores the compressed bill of materials in a section of the executable that is never loaded, and `dovy sbom <binary>` prints it.
+- Status:
+  - Done:
+    - `dovy build --release` writes `<output>.sbom.json` in CycloneDX 1.6. `--sbom spdx` writes SPDX 2.3 instead, `--sbom none` writes nothing, and `--sbom` on a dev build writes one.
+    - It lists the compiler, the standard library, the runtime with the components linked (read from the binary's symbols), each package with a function the program reaches (with its version, source, commit, checksum, `[package] license` and a package URL for GitHub, GitLab and Bitbucket), the C libraries and, when the program uses Python, the Python packages of the lock file with their hashes, the system libraries linked, the target, the build mode, `--cpu`, `--pgo` and the SHA-256 of `dovy.lock`.
+    - The same build writes the same bytes. The serial number is a hash of the content, and the date comes only from `SOURCE_DATE_EPOCH` (SPDX, which requires one, otherwise says 1970-01-01).
+    - `--provenance` writes `<output>.provenance.json`, an in-toto statement with an SLSA 1.0 predicate: the output's hash, the hash of `dovy.toml`, `dovy.lock` and each source file, the compiler and the command.
+    - `dovy sign <output> --key <file>` signs the output and whichever of its bill of materials and provenance are beside it, with ML-DSA-65 and Ed25519 (AWS-LC), into `<output>.sig`. `dovy sign --new-key <file>` makes a key pair, and `--key-command` hands the text to sign to another program. `dovy verify` fails when a signed file changed, when a bill or provenance beside the output is not signed, or when either signature does not match.
+    - `dovy sbom <binary>` prints the bill beside the binary.
+  - Not yet: `embed-sbom` (the bill inside the executable), the algorithms of `crypto` in its entry, the licences of C libraries and Python packages, the hash of the C libraries as linked rather than as fetched, and a bill for C libraries built with `[lib] type = "c"`.
 
 ---
 

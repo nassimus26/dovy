@@ -297,6 +297,51 @@ fn demangle(raw: &str) -> String {
     if parts.is_empty() { raw.to_string() } else { parts.join("::") }
 }
 
+/// The components of the runtime linked into the binary at `exe`, read
+/// from its symbols as the size report reads them: what the bill of
+/// materials lists (chapter 18.12).
+pub fn runtime_components(exe: &Path) -> Result<Vec<&'static str>, String> {
+    let bytes = std::fs::read(exe).map_err(|e| format!("cannot read {}: {e}", exe.display()))?;
+    let file = object::File::parse(&*bytes).map_err(|e| format!("cannot read {}: {e}", exe.display()))?;
+    let components: HashMap<&str, &str> = COMPONENTS.iter().copied().collect();
+    let mut out: Vec<&'static str> = Vec::new();
+    for s in symbols(&file) {
+        let name = s.name.strip_prefix('_').filter(|n| components.contains_key(n)).unwrap_or(&s.name);
+        let c = match components.get(name) {
+            Some(c) => *c,
+            None => match rust_module(name) {
+                Some(m) => match m.as_str() {
+                    "fiber" => "fiber",
+                    "cycles" => "cycles",
+                    "io" => "io",
+                    "ffi" => "ffi",
+                    "unwind" => "unwind",
+                    "sys" => "sys",
+                    _ => "lib",
+                },
+                None => continue,
+            },
+        };
+        let label = match c {
+            "fiber" => "scheduler",
+            "cycles" => "cycle-collector",
+            "io" => "io",
+            "ffi" => "c-calls",
+            "unwind" => "stack-traces",
+            "sys" => "system",
+            _ => "core",
+        };
+        if !out.contains(&label) {
+            out.push(label);
+        }
+    }
+    if out.is_empty() {
+        out.push("core");
+    }
+    out.sort();
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

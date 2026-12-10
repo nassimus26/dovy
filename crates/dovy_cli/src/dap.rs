@@ -172,6 +172,8 @@ fn build_for_debugging(path: Option<&Path>) -> Result<PathBuf, String> {
         pgo: None,
         size_report: false,
         timings: false,
+        sbom: None,
+        provenance: false,
     };
     crate::build(&args, true).map(|outputs| outputs[0].clone()).map_err(|f| match f {
         crate::Failure::Reported => "the program does not compile; see the errors in the output".to_string(),

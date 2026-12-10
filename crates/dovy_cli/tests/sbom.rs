@@ -1,0 +1,160 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The bill of materials, provenance and signatures of chapter 18.12.
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn dovy(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(args)
+        .current_dir(dir)
+        .env("NO_COLOR", "1")
+        .env_remove("SOURCE_DATE_EPOCH")
+        .output()
+        .expect("dovy runs")
+}
+
+fn text(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
+}
+
+fn write_tree(root: &Path, files: &[(&str, &str)]) {
+    for (path, content) in files {
+        let p = root.join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, content).unwrap();
+    }
+}
+
+fn json(path: &Path) -> serde_json::Value {
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// An application with two path dependencies, one of which it never
+/// calls.
+fn project(t: &Path) -> std::path::PathBuf {
+    write_tree(
+        &t.join("util"),
+        &[
+            ("dovy.toml", "[package]\nname = \"util\"\nversion = \"0.3.1\"\nlicense = \"MIT\"\n"),
+            ("src/lib.dovy", "pub fun twice(x: Int): Int = x * 2\n"),
+        ],
+    );
+    write_tree(
+        &t.join("unused"),
+        &[
+            ("dovy.toml", "[package]\nname = \"unused\"\nversion = \"1.0.0\"\n"),
+            ("src/lib.dovy", "pub fun nothing(): Int = 0\n"),
+        ],
+    );
+    let app = t.join("app");
+    write_tree(
+        &app,
+        &[
+            (
+                "dovy.toml",
+                "[package]\nname = \"app\"\nversion = \"2.0.0\"\nlicense = \"Apache-2.0\"\n\n[dependencies]\nutil = { path = \"../util\" }\nunused = { path = \"../unused\" }\n",
+            ),
+            ("src/main.dovy", "import util.twice\n\nfun main() {\n    print(twice(21))\n}\n"),
+        ],
+    );
+    app
+}
+
+#[test]
+fn builds_list_what_they_contain_and_are_signed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = project(tmp.path());
+    let out = dovy(&app, &["build", "--sbom", "--provenance"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let exe = app.join(if cfg!(windows) { "target/dev/app.exe" } else { "target/dev/app" });
+    let sbom_path = std::path::PathBuf::from(format!("{}.sbom.json", exe.display()));
+    let prov_path = std::path::PathBuf::from(format!("{}.provenance.json", exe.display()));
+    let bom = json(&sbom_path);
+    assert_eq!(bom["bomFormat"], "CycloneDX");
+    assert_eq!(bom["specVersion"], "1.6");
+    assert!(bom["serialNumber"].as_str().unwrap().starts_with("urn:uuid:"));
+    // No clock without SOURCE_DATE_EPOCH.
+    assert!(bom["metadata"].get("timestamp").is_none());
+    let root = &bom["metadata"]["component"];
+    assert_eq!(root["name"], "app");
+    assert_eq!(root["version"], "2.0.0");
+    assert_eq!(root["licenses"][0]["expression"], "Apache-2.0");
+    let exe_hash = root["hashes"][0]["content"].as_str().unwrap().to_string();
+    assert_eq!(exe_hash.len(), 64);
+    let names: Vec<&str> = bom["components"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
+    assert!(names.contains(&"util") && names.contains(&"dovy-std") && names.contains(&"dovy-runtime"), "{names:?}");
+    // Only what is in the output.
+    assert!(!names.contains(&"unused"), "{names:?}");
+    let util = bom["components"].as_array().unwrap().iter().find(|c| c["name"] == "util").unwrap();
+    assert_eq!(util["licenses"][0]["expression"], "MIT");
+    let runtime = bom["components"].as_array().unwrap().iter().find(|c| c["name"] == "dovy-runtime").unwrap();
+    assert!(runtime["properties"].as_array().unwrap().iter().any(|p| p["value"] == "core"), "{runtime}");
+    let props = bom["metadata"]["properties"].as_array().unwrap();
+    assert!(props.iter().any(|p| p["name"] == "dovy:mode" && p["value"] == "dev"));
+    // The same build writes the same bill.
+    let first = std::fs::read(&sbom_path).unwrap();
+    let again = dovy(&app, &["build", "--sbom"]);
+    assert!(again.status.success(), "{}", text(&again.stderr));
+    assert_eq!(std::fs::read(&sbom_path).unwrap(), first);
+
+    // Provenance: an in-toto statement naming the output and the sources.
+    let prov = json(&prov_path);
+    assert_eq!(prov["_type"], "https://in-toto.io/Statement/v1");
+    assert_eq!(prov["predicateType"], "https://slsa.dev/provenance/v1");
+    assert_eq!(prov["subject"][0]["digest"]["sha256"], exe_hash.as_str());
+    let deps = prov["predicate"]["buildDefinition"]["resolvedDependencies"].as_array().unwrap();
+    assert!(deps.iter().any(|d| d["uri"] == "src/main.dovy"), "{deps:?}");
+    assert!(deps.iter().any(|d| d["uri"] == "dovy.lock"), "{deps:?}");
+
+    // `dovy sbom` prints it.
+    let shown = dovy(&app, &["sbom", exe.to_str().unwrap()]);
+    assert!(shown.status.success(), "{}", text(&shown.stderr));
+    assert_eq!(shown.stdout, first);
+
+    // SPDX on request.
+    let spdx = dovy(&app, &["build", "--sbom", "spdx"]);
+    assert!(spdx.status.success(), "{}", text(&spdx.stderr));
+    let doc = json(&sbom_path);
+    assert_eq!(doc["spdxVersion"], "SPDX-2.3");
+    assert!(doc["packages"].as_array().unwrap().iter().any(|p| p["name"] == "util"));
+
+    // Signing: the three files together, checked with the public key.
+    let key = tmp.path().join("release.key");
+    let made = dovy(&app, &["sign", "--new-key", key.to_str().unwrap()]);
+    assert!(made.status.success(), "{}", text(&made.stderr));
+    let signed = dovy(&app, &["sign", exe.to_str().unwrap(), "--key", key.to_str().unwrap()]);
+    assert!(signed.status.success(), "{}", text(&signed.stderr));
+    let public = tmp.path().join("release.key.pub");
+    let verified = dovy(&app, &["verify", exe.to_str().unwrap(), "--key", public.to_str().unwrap()]);
+    assert!(verified.status.success(), "{}", text(&verified.stderr));
+    assert!(text(&verified.stderr).contains("sbom.json") && text(&verified.stderr).contains("provenance.json"));
+    // A changed provenance is caught.
+    let mut changed = std::fs::read_to_string(&prov_path).unwrap();
+    changed.push(' ');
+    std::fs::write(&prov_path, changed).unwrap();
+    let broken = dovy(&app, &["verify", exe.to_str().unwrap(), "--key", public.to_str().unwrap()]);
+    assert!(!broken.status.success());
+    assert!(text(&broken.stderr).contains("changed after it was signed"), "{}", text(&broken.stderr));
+}
+
+#[test]
+fn release_builds_write_cyclonedx_and_dev_builds_do_not() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = project(tmp.path());
+    let dev = dovy(&app, &["build"]);
+    assert!(dev.status.success(), "{}", text(&dev.stderr));
+    let name = if cfg!(windows) { "app.exe" } else { "app" };
+    assert!(!app.join(format!("target/dev/{name}.sbom.json")).exists());
+    let release = dovy(&app, &["build", "--release"]);
+    assert!(release.status.success(), "{}", text(&release.stderr));
+    let bom = json(&app.join(format!("target/release/{name}.sbom.json")));
+    assert_eq!(bom["bomFormat"], "CycloneDX");
+    let props = bom["metadata"]["properties"].as_array().unwrap();
+    assert!(props.iter().any(|p| p["name"] == "dovy:mode" && p["value"] == "release"));
+    let none = dovy(&app, &["build", "--release", "--sbom", "none", "-o", "plain"]);
+    assert!(none.status.success(), "{}", text(&none.stderr));
+    assert!(!app.join("plain.sbom.json").exists());
+}
