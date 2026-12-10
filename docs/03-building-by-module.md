@@ -9,7 +9,7 @@ This holds at two levels: when you build this repository, and when your own proj
 | Module | Directory | What it is | Built by |
 |---|---|---|---|
 | `core` | `crates/`, `std/` | The `dovy` tool: compiler, runtime, package manager, language server, and the standard library compiled into it | Cargo |
-| `db` | `db/` | Dovy-DB ([design](first-projects/01-sharded-database.md), [docs](../db/docs/README.md)): `db/core` (storage engine, transactions, locks, catalog), `db/sql` (the relational model), `db/server` (the PostgreSQL server, with TLS and passwords), `db/documents` (the document model), `db/vectors` (vector search), `db/geo` (geospatial search), `db/graph` (graphs), `db/timeseries` (time series) | `dovy` |
+| `db` | `db/` | Dovy-DB ([design](first-projects/01-sharded-database.md), [docs](../db/docs/README.md)): `db/core` (storage engine, transactions, locks, catalog), `db/sql` (the relational model), `db/server` (the PostgreSQL server, with TLS and passwords), `db/documents` (the document model), `db/vectors` (vector search), `db/geo` (geospatial search), `db/graph` (graphs), `db/timeseries` (time series), `db/s3` (backups in S3 and compatible object stores) | `dovy` |
 | `ui` | `ui/` | Dovy-UI ([chapter 30](../spec/30-user-interfaces.md)), Phase 8 | `dovy` |
 | `ai` | `ai/` | Dovy-AI, Phase 5 | `dovy` |
 | `drivers` | `packages/sql-*`, `packages/mongodb*` | Database drivers that are packages rather than part of the standard library | `dovy` |
@@ -67,7 +67,7 @@ Versions of a package in a subdirectory are tags such as `db/core/v0.1.0`; until
 
 Three things keep a program from paying for what it does not use, inside a module as well as between modules:
 
-- **Packages.** A module is split into packages along what people choose separately: Dovy-DB has its engine (`db/core`) apart from each data model (`db/sql`, `db/documents`, `db/vectors`, `db/geo`, `db/graph` and `db/timeseries`), and from its server (`db/server`), so an embedded key-value store depends on `db/core` alone, a document store on `db/core` and `db/documents`, and only a program that serves PostgreSQL clients links the server and its TLS. Dovy-UI keeps its renderer backends apart in the same way.
+- **Packages.** A module is split into packages along what people choose separately: Dovy-DB has its engine (`db/core`) apart from each data model (`db/sql`, `db/documents`, `db/vectors`, `db/geo`, `db/graph` and `db/timeseries`), from its server (`db/server`) and from its object-store backups (`db/s3`), so an embedded key-value store depends on `db/core` alone, a document store on `db/core` and `db/documents`, and only a program that serves PostgreSQL clients links the server and its TLS. Dovy-UI keeps its renderer backends apart in the same way.
 - **The standard library.** A program compiles only the standard library packages it imports, and those they import. Importing `time` does not compile `http`.
 - **Linking.** Only the code a program can reach is linked. `dovy build --size-report` shows what each package added to the executable.
 

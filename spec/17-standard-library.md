@@ -46,6 +46,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `grpc` | gRPC clients and servers, generated from `import proto`; [chapter 24](24-conveniences.md#grpc) |
 | `graphql` | GraphQL servers with the schema derived from Dovy types, subscriptions over WebSocket, typed clients checked against a schema; [chapter 24](24-conveniences.md#graphql) |
 | `mail` | SMTP sending, MIME messages |
+| `objectstore` | Objects in S3 and the services that speak its protocol: put, get, list and delete, requests signed with AWS Signature Version 4 |
 | `uuid` | UUID versions 4 and 7, parsing and formatting |
 | `i18n` | Message catalogues, plural rules, locale-aware formatting of numbers, dates and money |
 | `template` | Compiled, type-checked text and HTML templates |

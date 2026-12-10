@@ -1,0 +1,194 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Backups kept off the machine: in object storage (S3 and the services
+// that speak its protocol, through the `dovydb_s3` package) or in a
+// directory of a mounted file system (`DirectoryStore`).
+//
+// A store holds:
+// - `backups/<name>/BACKUP`: the manifest, every table named by itself
+//   (no references to other backups);
+// - `backups/<name>/wal-<n>.log`: the backup's log segments;
+// - `tables/<id>-<crc>.sst`: table files, shared by every backup that
+//   holds them. Tables never change once written, so an incremental
+//   backup uploads only the tables the store does not hold yet.
+//
+// `downloadBackup` rebuilds a backup in a local directory, whole, ready for
+// `verifyBackup` and `restoreBackup`; `removeStoredBackup` deletes a
+// backup and the tables no other backup holds.
+
+import fs
+
+// Where backups are kept: names are paths with `/`.
+pub trait BackupStore {
+    fun storeList(prefix: String): Result<List<String>, DbError>
+    fun storePut(name: String, data: Bytes): Result<Unit, DbError>
+    fun storeGet(name: String): Result<Bytes?, DbError>
+    fun storeDelete(name: String): Result<Unit, DbError>
+}
+
+// A store in a directory, for a mounted network file system or a second
+// disk. Each file is written beside its place and renamed into it.
+pub class DirectoryStore(pub root: String) : BackupStore {
+    pub fun storeList(prefix: String): Result<List<String>, DbError> {
+        let out = listUnder(root, "")
+        return Ok(out.filter { it.startsWith(prefix) }.sortedWith { a, b -> if a < b { -1 } else if a > b { 1 } else { 0 } })
+    }
+
+    internal fun listUnder(dir: String, rel: String): List<String> {
+        var out = List<String>()
+        for entry in fs.list(dir).ok() ?? [] {
+            let path = "$dir/$entry"
+            let name = if rel == "" { entry } else { "$rel/$entry" }
+            if fs.isDirectory(path) {
+                out.addAll(listUnder(path, name))
+            } else if not entry.contains(".dovy-new-") {
+                out.add(name)
+            }
+        }
+        return out
+    }
+
+    pub fun storePut(name: String, data: Bytes): Result<Unit, DbError> {
+        let path = "$root/$name"
+        let parts = path.split("/")
+        if parts.count > 1 {
+            match fs.createDir(parts.take(parts.count - 1).join("/"), parents = true) {
+                Ok(_) -> {}
+                Err(e) -> return Err(io(e))
+            }
+        }
+        return writeSynced(path, data)
+    }
+
+    pub fun storeGet(name: String): Result<Bytes?, DbError> {
+        let path = "$root/$name"
+        if not fs.exists(path) {
+            return Ok(null)
+        }
+        return match fs.readBytes(path) {
+            Ok(b) -> Ok(b)
+            Err(e) -> Err(io(e))
+        }
+    }
+
+    pub fun storeDelete(name: String): Result<Unit, DbError> {
+        let path = "$root/$name"
+        if fs.exists(path) {
+            match fs.remove(path) {
+                Ok(_) -> {}
+                Err(e) -> return Err(io(e))
+            }
+        }
+        return Ok(Unit)
+    }
+}
+
+// What an upload sent.
+pub value UploadInfo(pub tablesSent: Int, pub tablesShared: Int, pub bytesSent: Int)
+
+internal fun storedTable(t: BackupTable): String = "tables/${t.id}-${t.crc}.sst"
+
+internal fun storedPrefix(name: String): String = "backups/$name/"
+
+// Uploads the backup in `dir` under `name`; the tables the store already
+// holds are not sent again. The manifest goes last, so a backup listed
+// by `storedBackups` is whole.
+pub fun uploadBackup(dir: String, store: any BackupStore, name: String): Result<UploadInfo, DbError> {
+    if name == "" or name.contains("/") {
+        return Err(backupError("a stored backup's name is a non-empty name without `/`"))
+    }
+    let m = verifyBackup(dir)?
+    if (store.storeGet("${storedPrefix(name)}BACKUP")?) != null {
+        return Err(backupError("the store already holds a backup named $name"))
+    }
+    var held = Set<String>()
+    for n in store.storeList("tables/")? {
+        held.add(n)
+    }
+    var sent = 0
+    var shared = 0
+    var bytes = 0
+    var tables = List<BackupTable>()
+    for t in m.tables {
+        let key = storedTable(t)
+        if held.contains(key) {
+            shared += 1
+        } else {
+            let data = match fs.readBytes(m.tablePath(t)) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
+            store.storePut(key, data)?
+            sent += 1
+            bytes += data.count
+        }
+        tables.add(BackupTable(t.id, t.crc, t.size, null))
+    }
+    for s in m.segments {
+        let data = match fs.readBytes(segmentName(dir, s.number)) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
+        let file = segmentName("", s.number).drop(1)
+        store.storePut("${storedPrefix(name)}$file", data)?
+        bytes += data.count
+    }
+    let manifest = BackupManifest(dir, m.clock, m.wall, m.firstSegment, m.nextId, tables, m.segments)
+    store.storePut("${storedPrefix(name)}BACKUP", manifestText(manifest).bytes())?
+    return Ok(UploadInfo(sent, shared, bytes))
+}
+
+// The names of the backups the store holds, oldest name first.
+pub fun storedBackups(store: any BackupStore): Result<List<String>, DbError> {
+    var out = List<String>()
+    for n in store.storeList("backups/")? {
+        if n.endsWith("/BACKUP") {
+            out.add(n.drop(8).take(n.charCount() - 8 - 7))
+        }
+    }
+    return Ok(out)
+}
+
+// Rebuilds the stored backup `name` in `into`, which must not exist or be
+// empty, and verifies it.
+pub fun downloadBackup(store: any BackupStore, name: String, into: String): Result<BackupManifest, DbError> {
+    let raw = store.storeGet("${storedPrefix(name)}BACKUP")? ?? return Err(backupError("the store holds no backup named $name"))
+    if fs.exists(into) and not (fs.list(into).ok() ?? []).isEmpty {
+        return Err(backupError("$into is not empty"))
+    }
+    match fs.createDir(into, parents = true) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+    writeSynced("$into/BACKUP", raw)?
+    let m = readBackup(into)?
+    for t in m.tables {
+        let data = store.storeGet(storedTable(t))? ?? return Err(DbError(DbErrorKind.Corruption, "the store lost table ${t.id} of backup $name"))
+        writeSynced(tableName(into, t.id), data)?
+    }
+    for s in m.segments {
+        let file = segmentName("", s.number).drop(1)
+        let data = store.storeGet("${storedPrefix(name)}$file")? ?? return Err(DbError(DbErrorKind.Corruption, "the store lost $file of backup $name"))
+        writeSynced(segmentName(into, s.number), data)?
+    }
+    return verifyBackup(into)
+}
+
+// Deletes the stored backup `name`, then the tables no other stored
+// backup holds.
+pub fun removeStoredBackup(store: any BackupStore, name: String): Result<Unit, DbError> {
+    let prefix = storedPrefix(name)
+    // The manifest first: a backup half removed is no longer listed.
+    store.storeDelete("${prefix}BACKUP")?
+    for n in store.storeList(prefix)? {
+        store.storeDelete(n)?
+    }
+    var used = Set<String>()
+    for other in storedBackups(store)? {
+        let raw = store.storeGet("${storedPrefix(other)}BACKUP")? ?? continue
+        for line in (raw.decodeUtf8() ?? "").split("\n") {
+            let parts = line.split(" ")
+            if parts.count >= 3 and parts[0] == "table" {
+                used.add("tables/${parts[1]}-${parts[2]}.sst")
+            }
+        }
+    }
+    for n in store.storeList("tables/")? {
+        if not used.contains(n) {
+            store.storeDelete(n)?
+        }
+    }
+    return Ok(Unit)
+}

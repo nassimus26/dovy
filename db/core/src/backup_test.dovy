@@ -273,3 +273,49 @@ test "one table comes back from a backup, as it was, beside the live data" {
     }
     db.close()
 }
+
+test "backups go to a store and come back, sharing the tables they have in common" {
+    let root = backupRoot("store")
+    let db = Database.open("$root/db", Options(memtableBytes = 1 << 30, maxTables = 100)).must()
+    for i in 0..<300 {
+        _ = putAt(db, "k$i", "v$i")
+    }
+    _ = db.flush().must()
+    _ = db.backup("$root/b1").must()
+    for i in 0..<300 {
+        _ = putAt(db, "n$i", "w$i")
+    }
+    _ = db.flush().must()
+    _ = db.backup("$root/b2", base = "$root/b1").must()
+    let store = DirectoryStore("$root/store")
+    let first = uploadBackup("$root/b1", store, "monday").must()
+    assert first.tablesSent > 0 and first.tablesShared == 0
+    // The incremental backup sends only the tables the store lacks.
+    let second = uploadBackup("$root/b2", store, "tuesday").must()
+    let reused = readBackup("$root/b2").must().tables.countWhere { it.ref != null }
+    assert reused > 0 or fail("no table reused")
+    assert second.tablesShared == reused or fail("shared ${second.tablesShared}, reused $reused, sent ${second.tablesSent}")
+    assert storedBackups(store).must() == ["monday", "tuesday"]
+    match uploadBackup("$root/b1", store, "monday") {
+        Ok(_) -> fail("uploaded over a stored backup")
+        Err(_) -> {}
+    }
+    // Removing the first keeps the tables the second needs.
+    removeStoredBackup(store, "monday").must()
+    assert storedBackups(store).must() == ["tuesday"]
+    _ = downloadBackup(store, "tuesday", "$root/back").must()
+    _ = restoreBackup("$root/back", "$root/restored").must()
+    assert restoredValue("$root/restored", "k7") == "v7"
+    assert restoredValue("$root/restored", "n299") == "w299"
+    assert restoredKeys("$root/restored", "n") == 300
+    // A damaged table in the store is found when the backup comes back.
+    let tables = store.storeList("tables/").must()
+    store.storePut(tables[0], "damaged".bytes()).must()
+    match downloadBackup(store, "tuesday", "$root/back2") {
+        Ok(_) -> fail("a damaged table passed")
+        Err(e) -> { assert e.kind == DbErrorKind.Corruption }
+    }
+    removeStoredBackup(store, "tuesday").must()
+    assert store.storeList("").must().isEmpty
+    db.close()
+}
