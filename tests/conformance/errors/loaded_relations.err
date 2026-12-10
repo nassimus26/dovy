@@ -1,0 +1,22 @@
+error: `orders` is not loaded here
+  --> loaded_relations.dovy:31:11
+   |
+31 |     print(plain.orders.value.count)
+   |           ^^^^^^^^^^^^
+   |
+help: add `@Load("orders")` to the repository method that read it, call `repo.load(x, "orders")`, or mark the parameter `@Loaded("orders")`
+error: `orders` is loaded here, so this already is its rows
+  --> loaded_relations.dovy:33:15
+   |
+33 |         print(c.orders.value.count)
+   |               ^^^^^^^^
+   |
+help: drop `.value`
+error: `lines` is not loaded here
+  --> loaded_relations.dovy:35:19
+   |
+35 |             print(o.lines.value.count)
+   |                   ^^^^^^^
+   |
+help: add `@Load("lines")` to the repository method that read it, call `repo.load(x, "lines")`, or mark the parameter `@Loaded("lines")`
+error: could not compile `loaded_relations`: 3 errors

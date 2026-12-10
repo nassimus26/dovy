@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Loading is in the type (chapter 24.6): a relation that no @Load, load()
+// or @Loaded put on the value is not read, and a loaded one already is
+// its rows.
+
+import sql
+import sql.{Crud, Rel}
+
+@Table("customers")
+value Customer(@Id id: Int, name: String, @HasMany(by = "customerId") orders: Rel<List<Order>> = Rel())
+
+@Table("orders")
+value Order(@Id id: Int, customerId: Int, @HasMany(by = "orderId") lines: Rel<List<Line>> = Rel())
+
+@Table("lines")
+value Line(@Id id: Int, orderId: Int, item: String)
+
+@Repository
+trait CustomerRepo : Crud<Customer, Int> {
+    @Load("orders")
+    fun findByName(name: String): Result<List<Customer>>
+}
+
+fun firstOrder(@Loaded("orders") c: Customer): Int = c.orders[0].lines.value.count
+
+fun main(): Result<Unit> {
+    let customers: any CustomerRepo = CustomerRepoImpl(sql.memory())
+    let plain = customers.get(1)?
+    print(plain.orders.value.count)
+    for c in customers.findByName("Ada")? {
+        print(c.orders.value.count)
+        for o in c.orders {
+            print(o.lines.value.count)
+        }
+    }
+    let loaded = customers.load(plain, "orders.lines")?
+    for o in loaded.orders {
+        print(o.lines.count)
+    }
+    return Ok(())
+}

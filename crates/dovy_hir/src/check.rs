@@ -7,6 +7,7 @@
 mod dynamic;
 mod infer;
 mod lanes;
+mod loaded;
 mod pattern;
 mod reflect;
 mod select;
@@ -540,6 +541,16 @@ struct BodyCk<'a> {
     open_inf: Option<Infer>,
     /// The locals passed `inout`, checked at the end not to be captured.
     inout_roots: Vec<(LocalId, TextRange)>,
+    /// The relation paths loaded on each row local (24.6): facts that
+    /// `let`, `for` and `@Loaded` parameters carry.
+    loaded: Vec<(LocalId, Vec<String>)>,
+    /// The paths loaded on the value of an expression: a repository's
+    /// result, or a loaded relation's rows.
+    expr_loaded: std::collections::HashMap<ExprId, Vec<String>>,
+    /// The paths loaded on each element of the list a `for` walks.
+    for_loaded: Option<Vec<String>>,
+    /// Loaded relations read as their rows, by the relation's name.
+    unwrapped: std::collections::HashMap<ExprId, String>,
     /// The variables of `comptime for` being unrolled (chapter 13.5).
     metas: Vec<(String, reflect::Meta)>,
     /// For each `comptime for` being unrolled, how many loops were open.
@@ -622,6 +633,10 @@ impl<'a> BodyCk<'a> {
             unrolled: Vec::new(),
             unsafe_blocks: Vec::new(),
             inout_roots: Vec::new(),
+            loaded: Vec::new(),
+            expr_loaded: std::collections::HashMap::new(),
+            for_loaded: None,
+            unwrapped: std::collections::HashMap::new(),
         };
         if is_method {
             let self_ty = match (self_adt, self_trait, ext_recv) {
@@ -1230,6 +1245,9 @@ impl<'a> BodyCk<'a> {
     fn loop_var(&mut self, name: String, ty: Ty) -> LocalId {
         let l = self.add_local(name, ty, false, false);
         self.body.locals[l.0 as usize].def = self.for_name.take();
+        if let Some(paths) = self.for_loaded.take() {
+            self.loaded.push((l, paths));
+        }
         l
     }
 
@@ -1743,6 +1761,7 @@ impl<'a> BodyCk<'a> {
                 self.lazy_locals.push(l);
             }
         }
+        self.loaded_params(decl);
         let Some(body) = child(decl, FUN_BODY) else { return };
         // A reflective function is checked in each of its expansions only.
         if self.cx.reflect.is_template(self.func) {
@@ -2184,6 +2203,9 @@ impl<'a> BodyCk<'a> {
         }
         let local = self.add_local(name, ty, mutable, false);
         self.body.locals[local.0 as usize].def = Some(range);
+        if !mutable && let Some(paths) = self.loaded_of(init) {
+            self.loaded.push((local, paths));
+        }
         Some(Stmt::Let { local, init: Some(init) })
     }
 
@@ -2411,6 +2433,7 @@ impl<'a> BodyCk<'a> {
 
     fn for_loop(&mut self, node: &SyntaxNode) -> ExprId {
         self.for_pat = None;
+        self.for_loaded = None;
         if child(node, LABEL).is_some() {
             self.not_yet(node.text_range(), "a labelled loop");
         }
@@ -2607,6 +2630,7 @@ impl<'a> BodyCk<'a> {
             list = it;
         }
         let lt = self.ty(list);
+        self.for_loaded = self.loaded_of(list);
         // A map gives its entries, `(key, value)`, in insertion order.
         if self.cx.hir.adt_of(lt).is_some_and(|(a, _)| Some(a) == self.cx.hir.map) {
             let range = self.range(list);
@@ -5138,7 +5162,12 @@ impl<'a> BodyCk<'a> {
                 range,
             );
         }
-        self.alloc(ExprKind::Call { func, receiver, args: written, defaults, targs }, ty, range)
+        let loads = self.repository_loads(func, &written);
+        let call = self.alloc(ExprKind::Call { func, receiver, args: written, defaults, targs }, ty, range);
+        if let Some(paths) = loads {
+            self.expr_loaded.insert(call, paths);
+        }
+        call
     }
 
     /// The storage an `inout` argument names: a `var` local and the value
@@ -6133,6 +6162,9 @@ impl<'a> BodyCk<'a> {
 
     fn member_of(&mut self, base: ExprId, name: &str, name_range: TextRange, range: TextRange) -> ExprId {
         let name = name.to_string();
+        if name == "value" && self.unloaded_relation(base) {
+            return self.error_expr(range);
+        }
         if let Err(()) = self.no_extension_applies(base, &name, name_range) {
             return self.error_expr(range);
         }
@@ -6156,7 +6188,8 @@ impl<'a> BodyCk<'a> {
                         self.check_vis(adt, &name, name_range);
                         let raw = self.field_ty(adt, index);
                         let ty = self.member_ty(bt, raw);
-                        self.alloc(ExprKind::Field { base, index }, ty, range)
+                        let field = self.alloc(ExprKind::Field { base, index }, ty, range);
+                        self.relation_read(base, field, &name, range)
                     }
                     Some(Member::Getter(f)) => {
                         self.check_vis(adt, &name, name_range);

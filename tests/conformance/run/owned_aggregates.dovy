@@ -43,8 +43,8 @@ fun count(db: sql.Database, table: String): Int =
     sql.number(db, "select count(*) from $table", []).ok() ?? -1
 
 fun show(@Loaded("lines", "note") o: Order): String {
-    let lines = o.lines.value.map { l -> "${l.item} x${l.quantity} ${l.options.value.map { it.label }}" }
-    let note = o.note.value?.text ?? "no note"
+    let lines = o.lines.map { l -> "${l.item} x${l.quantity} ${l.options.value.map { it.label }}" }
+    let note = o.note?.text ?? "no note"
     return "order ${o.id} for ${o.customer}: $lines, $note"
 }
 
@@ -66,7 +66,7 @@ fun main(): Result<Unit> {
     // Saving a changed list updates the kept line, inserts the new one,
     // and deletes the dropped one with its options.
     let read = orders.getWithLinesById(1)?
-    let tea = read.lines.value[0]
+    let tea = read.lines[0]
     let changed = read.copy(lines = sql.loaded([
         tea.copy(quantity = 3, options = sql.loaded([tea.options.value[0]])),
         Line(0, 0, "honey", 1, sql.loaded([LineOption(0, 0, "raw")])),

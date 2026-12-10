@@ -53,13 +53,13 @@ fun main(): Result<Unit> {
     tags.insertAll([Tag(1, "lang"), Tag(2, "db"), Tag(3, "web")])?
     db.execute("insert into post_tags (postId, tagId) values (1, 1), (1, 2), (2, 2), (3, 3)")?
     for p in posts.findByTitleStartingWith("Dovy")? {
-        print("${p.title}: ${p.tags.value.map { it.label }}")
+        print("${p.title}: ${p.tags.map { it.label }}")
     }
     let t = tags.getById(2)?
-    for p in t.posts.value {
-        print("db -> ${p.title} -> ${p.tags.value.map { it.label }}")
+    for p in t.posts {
+        print("db -> ${p.title} -> ${p.tags.map { it.label }}")
     }
     let lone = posts.load(posts.get(3)?, "tags")?
-    print(lone.tags.value.map { it.label })
+    print(lone.tags.map { it.label })
     return Ok(())
 }
