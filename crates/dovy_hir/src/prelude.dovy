@@ -1544,10 +1544,11 @@ fun __printError(text: String): Unit = intrinsic()
 
 // The argument of a `lazy` parameter (chapter 3.4): the call passes the
 // argument's code, and the first read of the parameter runs it, once.
-class Lazy<T>(compute: () -> T) {
+// Dependency injection gives one for a `Lazy<T>` parameter (chapter 24.4).
+pub class Lazy<T>(compute: () -> T) {
     var slot: List<T> = []
 
-    fun get(): T {
+    pub fun get(): T {
         if slot.isEmpty {
             let f = compute
             slot = [f()]
