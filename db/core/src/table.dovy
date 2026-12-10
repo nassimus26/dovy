@@ -14,6 +14,8 @@ const MAGIC: Int = 0x446F7679444231  // "DovyDB1"
 const FOOTER: Int = 40
 const BLOOM_BITS_PER_KEY: Int = 10
 const BLOOM_PROBES: Int = 7
+// Decoded blocks a table keeps, about 1 MiB.
+const BLOCK_CACHE: Int = 256
 
 // One version of a key: its value, or null for a deletion.
 internal value Entry(internal ikey: IKey, internal value: Bytes?)
@@ -179,7 +181,23 @@ internal class Sst(internal id: Int, internal path: String, internal file: File,
         return true
     }
 
+    // Decoded blocks, kept since a table never changes.
+    internal var cache = Map<Int, List<Entry>>()
+
     internal fun block(i: Int): Result<List<Entry>, any Error> {
+        let hit = cache[i]
+        if hit != null {
+            return Ok(hit)
+        }
+        let decoded = readBlock(i)?
+        if cache.count >= BLOCK_CACHE {
+            cache = Map()
+        }
+        cache[i] = decoded
+        return Ok(decoded)
+    }
+
+    internal fun readBlock(i: Int): Result<List<Entry>, any Error> {
         let h = blocks[i]
         let body = unsealBlock(ring, path, id, h.at, checked(path, file.readBytesAt(h.at, h.length)?)?)?
         let r = Reader(body)

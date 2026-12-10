@@ -203,6 +203,7 @@ impl FnLower<'_, '_> {
         }
         let elem_m = self.l.mty(elem)?;
         let place = self.elem_place(Operand::Copy(Place::local(block, MTy::Ptr)), Operand::Copy(i), elem)?;
+        self.state_elem_range(source, place);
         let mut current = self.temp(elem_m);
         self.assign(current, Rvalue::Use(Operand::Copy(place)));
         for stage in stages {

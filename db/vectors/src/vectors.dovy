@@ -39,6 +39,8 @@ pub value VectorConfig(pub dims: Int, pub metric: Metric = Metric.Cosine, pub m:
 pub shared class Vectors() : DataModel {
     pub get model: String = "vector index"
 
+    pub override fun dataPrefixes(physical: String): List<String> = ["V/$physical/"]
+
     pub fun dropData(kv: any Kv, physical: String): Result<Unit, DbError> {
         let low = "V/$physical/".bytes()
         for (k, _) in kv.kvScan(low, after(low))? {

@@ -90,8 +90,11 @@ internal value Request(internal resource: String, internal kind: Int, internal m
 // The lock table of one database, shared by the fibers of its
 // transactions. It holds no lock across a wait.
 pub shared class Locks() {
-    // In the order they were granted, so a savepoint can release the newer.
-    var grants: List<Grant> = []
+    // The grants on each resource, and each transaction's grants in the
+    // order they were granted, so a savepoint can release the newer.
+    var byResource: Map<String, List<Grant>> = Map()
+    var order: List<Grant> = []
+    var counts: Map<Int, Int> = Map()
     var waiting: Map<Int, Request> = Map()
     var victims: Set<Int> = Set()
     var deadlocks = 0
@@ -135,7 +138,7 @@ pub shared class Locks() {
     // cycle. Ok(false) with `Block` means: wait.
     internal fun tryGrant(txn: Int, resource: String, kind: Int, mode: Int, wait: LockWait): Result<Bool, LockError> {
         if free(txn, resource, kind, mode) {
-            grants.add(Grant(txn, resource, kind, mode))
+            grant(Grant(txn, resource, kind, mode))
             return Ok(true)
         }
         if wait == LockWait.NoWait {
@@ -171,9 +174,27 @@ pub shared class Locks() {
             victims.remove(txn)
             return Err(LockError(LockErrorKind.Deadlock, "transaction $txn was chosen to break a cycle"))
         }
-        grants.add(Grant(txn, r.resource, r.kind, r.mode))
+        grant(Grant(txn, r.resource, r.kind, r.mode))
         return Ok(true)
     }
+
+    // Record `g`, unless its transaction already holds the resource in
+    // that mode. Lists are taken out of their maps while they grow, so
+    // adding to them copies nothing.
+    internal fun grant(g: Grant) {
+        var on = byResource[g.resource] ?? []
+        for h in on {
+            if h.txn == g.txn and h.mode == g.mode {
+                return
+            }
+        }
+        on.add(g)
+        byResource[g.resource] = on
+        order.add(g)
+        counts[g.txn] = (counts[g.txn] ?? 0) + 1
+    }
+
+    internal fun grantsOn(resource: String): List<Grant> = byResource[resource] ?? []
 
     internal fun abandon(txn: Int) {
         waiting.remove(txn)
@@ -181,8 +202,8 @@ pub shared class Locks() {
     }
 
     internal fun free(txn: Int, resource: String, kind: Int, mode: Int): Bool {
-        for g in grants {
-            if g.txn != txn and g.resource == resource and conflicts(kind, g.mode, mode) {
+        for g in grantsOn(resource) {
+            if g.txn != txn and conflicts(kind, g.mode, mode) {
                 return false
             }
         }
@@ -197,8 +218,8 @@ pub shared class Locks() {
             return out
         }
         let r = waiting[txn] ?? return out
-        for g in grants {
-            if g.txn != txn and g.resource == r.resource and conflicts(r.kind, g.mode, r.mode) and not out.contains(g.txn) {
+        for g in grantsOn(r.resource) {
+            if g.txn != txn and conflicts(r.kind, g.mode, r.mode) and not out.contains(g.txn) {
                 out.add(g.txn)
             }
         }
@@ -237,30 +258,38 @@ pub shared class Locks() {
     }
 
     // The number of locks granted so far to `txn`: a mark for `releaseSince`.
-    pub fun mark(txn: Int): Int {
-        var n = 0
-        for g in grants {
-            if g.txn == txn {
-                n += 1
-            }
-        }
-        return n
-    }
+    pub fun mark(txn: Int): Int = counts[txn] ?? 0
 
     // Release the locks `txn` took after `mark`: rollback to a savepoint.
     pub fun releaseSince(txn: Int, mark: Int) {
+        let held = counts[txn] ?? 0
+        if mark >= held {
+            return
+        }
         var kept = List<Grant>()
         var n = 0
-        for g in grants {
+        for g in order {
             if g.txn == txn {
                 n += 1
                 if n > mark {
+                    var on = byResource[g.resource] ?? []
+                    on.removeWhere { it == g }
+                    if on.isEmpty {
+                        _ = byResource.remove(g.resource)
+                    } else {
+                        byResource[g.resource] = on
+                    }
                     continue
                 }
             }
             kept.add(g)
         }
-        grants = kept
+        order = kept
+        if mark == 0 {
+            _ = counts.remove(txn)
+        } else {
+            counts[txn] = mark
+        }
     }
 
     // Release every lock of `txn`: commit or rollback.
@@ -273,7 +302,7 @@ pub shared class Locks() {
     // for `pg_locks`.
     pub fun held(txn: Int): List<String> {
         var out = List<String>()
-        for g in grants {
+        for g in order {
             if g.txn == txn {
                 out.add("${g.resource}/${g.mode}")
             }

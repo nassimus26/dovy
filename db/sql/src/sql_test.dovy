@@ -9,6 +9,7 @@
 import dovydb.*
 import dovydb_documents
 import fs
+import crypto
 
 fun open(name: String): Database {
     let dir = ".dovy-build/sql-test-$name-${__wallNanos()}"
@@ -362,4 +363,27 @@ test "a table restored from a backup comes back with its indexes" {
     }
     assert copy.names == ["items_old", "items_old_items_name"]
     assert q(s2, "select count(*) from items_old where name = 'ink'") == ["1"]
+}
+
+test "encrypted tables and columns through SQL" {
+    let dir = ".dovy-build/sql-test-encrypted-${__wallNanos()}"
+    let master = MasterKey("m", crypto.AeadKey.generate(crypto.Aead.Aes256Gcm))
+    let db = match Database.open(dir, Options(encryption = Encryption([master], files = false))) {
+        Ok(d) -> d
+        Err(e) -> fail(e.message)
+    }
+    let s = Session(db)
+    ok(s, "create table cards (id int, owner text encrypted deterministic, pan text encrypted, note text) with (encrypted = true)")
+    ok(s, "create table plain (id int, owner text encrypted)")
+    ok(s, "insert into cards values (1, 'ada', '4970-1', 'x'), (2, 'alan', '4970-2', 'y'), (3, 'ada', '4970-3', 'z')")
+    ok(s, "insert into plain values (1, 'grace')")
+    assert q(s, "select id, pan from cards where owner = 'ada' order by id") == ["1|4970-1", "3|4970-3"]
+    assert q(s, "select count(*) from cards where pan like '4970-%'") == ["3"]
+    assert q(s, "select owner from plain") == ["grace"]
+    ok(s, "update cards set pan = '4970-9' where id = 2")
+    assert q(s, "select pan from cards where id = 2") == ["4970-9"]
+    assert code(s, "create index cards_owner on cards (owner)") == "0A000"
+    assert code(s, "create index plain_owner on plain (owner)") == "0A000"
+    ok(s, "create index plain_id on plain (id)")
+    db.close()
 }

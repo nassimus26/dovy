@@ -1335,6 +1335,17 @@ impl<'m, 'p> FnGen<'m, 'p> {
             {
                 format!(", !range !{}", self.m.count_range)
             }
+            // An element of a list whose elements all lie in a range
+            // (`Function::elem_ranges`); the end is one past, and wraps.
+            Base::Deref(l) if p.offset == dovy_mir::LIST_ELEMS && p.ty == MTy::I64 => {
+                match self.func.elem_ranges.get(&l) {
+                    Some(&(lo, hi)) => {
+                        let md = self.m.md(format!("!{{i64 {lo}, i64 {}}}", hi.wrapping_add(1)));
+                        format!(", !range !{md}")
+                    }
+                    None => String::new(),
+                }
+            }
             _ => String::new(),
         };
         V::new(self.ins(format!("load {t}, ptr {at}{align}{tag}{range}")), t)

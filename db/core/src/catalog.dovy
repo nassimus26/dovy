@@ -18,12 +18,19 @@ pub trait DataModel {
 
     // Remove every key of the object `physical`.
     fun dropData(kv: any Kv, physical: String): Result<Unit, DbError>
+
+    // The prefixes of the keys the object `physical` writes, so that an
+    // encrypted object's values are sealed; empty when the model cannot
+    // encrypt its objects.
+    fun dataPrefixes(physical: String): List<String> {
+        return []
+    }
 }
 
 // One catalog entry: the object's name, its model, the name its keys are
 // stored under (which changes when a table is converted), and the
 // model's own definition.
-pub value CatalogEntry(pub name: String, pub model: String, pub physical: String, pub definition: Bytes)
+pub value CatalogEntry(pub name: String, pub model: String, pub physical: String, pub definition: Bytes, pub encrypted: Bool = false)
 
 internal const CATALOG: String = "S/catalog/"
 
@@ -38,6 +45,9 @@ internal fun encodeEntry(e: CatalogEntry): Bytes {
     }
     putVarint(out, e.definition.count)
     out.addBytes(e.definition)
+    if e.encrypted {
+        out.add(u8(1))
+    }
     return out.toBytes()
 }
 
@@ -46,7 +56,9 @@ internal fun decodeEntry(b: Bytes): CatalogEntry {
     let name = r.take(r.varint()).decodeUtf8() ?? ""
     let model = r.take(r.varint()).decodeUtf8() ?? ""
     let physical = r.take(r.varint()).decodeUtf8() ?? ""
-    return CatalogEntry(name, model, physical, r.take(r.varint()))
+    let definition = r.take(r.varint())
+    let encrypted = r.left > 0 and r.fixed(1) == 1
+    return CatalogEntry(name, model, physical, definition, encrypted)
 }
 
 internal fun schemaError(detail: String, state: String): DbError =
@@ -55,6 +67,8 @@ internal fun schemaError(detail: String, state: String): DbError =
 // The relational model: row and column tables.
 pub shared class Tables() : DataModel {
     pub get model: String = "table"
+
+    pub override fun dataPrefixes(physical: String): List<String> = ["R/$physical/", "C/$physical/"]
 
     pub fun dropData(kv: any Kv, physical: String): Result<Unit, DbError> {
         for prefix in ["R/$physical/", "C/$physical/"] {
@@ -75,7 +89,12 @@ internal fun encodeColumns(columns: List<Column>, storage: Storage): Bytes {
         let b = c.name.bytes()
         putVarint(out, b.count)
         out.addBytes(b)
-        out.add(u8(match c.type {
+        let sealing = match c.sealing {
+            Sealing.Plain -> 0
+            Sealing.Randomized -> 16
+            Sealing.Deterministic -> 32
+        }
+        out.add(u8(sealing + match c.type {
             ColumnType.Integer -> 0
             ColumnType.Float -> 1
             ColumnType.Text -> 2
@@ -91,13 +110,15 @@ internal fun decodeColumns(b: Bytes): (List<Column>, Storage) {
     var columns = List<Column>()
     for _ in 0..<r.varint() {
         let name = r.take(r.varint()).decodeUtf8() ?? ""
-        let type = match r.fixed(1) {
+        let tag = r.fixed(1)
+        let type = match tag % 16 {
             0 -> ColumnType.Integer
             1 -> ColumnType.Float
             2 -> ColumnType.Text
             else -> ColumnType.Boolean
         }
-        columns.add(Column(name, type))
+        let sealing = if tag >= 32 { Sealing.Deterministic } else if tag >= 16 { Sealing.Randomized } else { Sealing.Plain }
+        columns.add(Column(name, type, sealing))
     }
     return (columns, storage)
 }
@@ -132,16 +153,30 @@ pub class Catalog(internal models: List<any DataModel> = [Tables(), Buckets()]) 
     }
 
     // Add an object of `model`; fails with 42P07 when the name is taken.
-    pub fun create(kv: any Kv, name: String, model: String, definition: Bytes): Result<CatalogEntry, DbError> {
-        if modelNamed(model) == null {
-            return Err(schemaError("no data model `$model` is linked into this program", "42704"))
-        }
+    // With `encrypted`, the object gets a data key of its own and its
+    // values are sealed with it (db/docs/security.md).
+    pub fun create(kv: any Kv, name: String, model: String, definition: Bytes, encrypted: Bool = false): Result<CatalogEntry, DbError> {
+        let m = modelNamed(model) ?? return Err(schemaError("no data model `$model` is linked into this program", "42704"))
         if find(kv, name)? != null {
             return Err(schemaError("`$name` already exists", "42P07"))
         }
-        let e = CatalogEntry(name, model, name, definition)
+        let e = CatalogEntry(name, model, name, definition, encrypted)
+        if encrypted {
+            createKeys(kv, m, name)?
+        }
         kv.kvPut(entryKey(name), encodeEntry(e))?
         return Ok(e)
+    }
+
+    internal fun createKeys(kv: any Kv, m: any DataModel, physical: String): Result<Unit, DbError> {
+        let prefixes = m.dataPrefixes(physical)
+        if prefixes.isEmpty {
+            return Err(schemaError("the `${m.model}` model cannot encrypt its objects yet", "0A000"))
+        }
+        for p in prefixes {
+            createObjectKey(kv, p)?
+        }
+        return Ok(Unit)
     }
 
     // Remove the object `name` and its data; fails with 42P01 when there
@@ -150,13 +185,24 @@ pub class Catalog(internal models: List<any DataModel> = [Tables(), Buckets()]) 
         let e = find(kv, name)? ?? return Err(schemaError("`$name` does not exist", "42P01"))
         let m = modelNamed(e.model) ?? return Err(schemaError("no data model `${e.model}` is linked into this program", "42704"))
         m.dropData(kv, e.physical)?
+        for p in m.dataPrefixes(e.physical) {
+            if kv.kvGet("$KEY_SPACE$p".bytes())? != null {
+                dropObjectKey(kv, p)?
+            }
+        }
+        dropFieldKeys(kv, e.physical)?
         kv.kvDelete(entryKey(name))?
         return Ok(Unit)
     }
 
     // `create table`.
-    pub fun createTable(kv: any Kv, name: String, columns: List<Column>, storage: Storage = Storage.Rows): Result<Table, DbError> {
-        _ = create(kv, name, "table", encodeColumns(columns, storage))?
+    pub fun createTable(kv: any Kv, name: String, columns: List<Column>, storage: Storage = Storage.Rows, encrypted: Bool = false): Result<Table, DbError> {
+        _ = create(kv, name, "table", encodeColumns(columns, storage), encrypted)?
+        for c in columns {
+            if c.sealing != Sealing.Plain {
+                createObjectKey(kv, fieldKeyName(name, c.name))?
+            }
+        }
         return Ok(Table(name, columns, storage))
     }
 
@@ -180,9 +226,25 @@ pub class Catalog(internal models: List<any DataModel> = [Tables(), Buckets()]) 
         if t.storage == storage {
             return Ok(t)
         }
+        let e = find(kv, name)? ?? return Err(schemaError("table `$name` does not exist", "42P01"))
         let physical = "$name~${__wallNanos()}"
+        if e.encrypted {
+            createKeys(kv, Tables(), physical)?
+        }
+        // Column keys move with the rows.
+        for c in t.columns {
+            if c.sealing != Sealing.Plain {
+                copyObjectKey(kv, fieldKeyName(e.physical, c.name), fieldKeyName(physical, c.name))?
+            }
+        }
         let converted = t.convert(kv, physical, storage)?
-        kv.kvPut(entryKey(name), encodeEntry(CatalogEntry(name, "table", physical, encodeColumns(t.columns, storage))))?
+        for p in Tables().dataPrefixes(e.physical) {
+            if kv.kvGet("$KEY_SPACE$p".bytes())? != null {
+                dropObjectKey(kv, p)?
+            }
+        }
+        dropFieldKeys(kv, e.physical)?
+        kv.kvPut(entryKey(name), encodeEntry(CatalogEntry(name, "table", physical, encodeColumns(t.columns, storage), e.encrypted)))?
         return Ok(converted)
     }
 }
@@ -190,6 +252,8 @@ pub class Catalog(internal models: List<any DataModel> = [Tables(), Buckets()]) 
 // A second model, to show the interface: named key-value buckets.
 pub shared class Buckets() : DataModel {
     pub get model: String = "bucket"
+
+    pub override fun dataPrefixes(physical: String): List<String> = ["K/$physical/"]
 
     pub fun dropData(kv: any Kv, physical: String): Result<Unit, DbError> {
         let low = "K/$physical/".bytes()

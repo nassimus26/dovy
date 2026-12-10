@@ -81,6 +81,7 @@ impl FnLower<'_, '_> {
         if let Some(place) = self.elem_place(Operand::Copy(snap), Operand::Copy(i), elem)
             && let Some(l) = self.locals[var.0 as usize]
         {
+            self.state_elem_range(list, place);
             let lty = self.func.locals[l.0 as usize];
             self.store(Place::local(l, lty), at(place));
         }
@@ -369,6 +370,21 @@ impl FnLower<'_, '_> {
 
     /// Where element `index` of the list block `p` is; `None` when the
     /// elements take no space.
+    /// Say of `place`, an element of the list `list` evaluates to, that
+    /// what is read through it lies in the range of the list's elements,
+    /// when the list is a local with one (`range`).
+    pub(super) fn state_elem_range(&mut self, list: ExprId, place: Place) {
+        let hir::ExprKind::Local(xs) = self.body.expr(list).kind else { return };
+        if self.elem_ranges.is_none() {
+            self.elem_ranges = Some(super::range::elem_ranges(self.l.hir, self.body));
+        }
+        if let Some(&r) = self.elem_ranges.as_ref().and_then(|m| m.get(&xs))
+            && let Place { base: Base::Deref(l), ty: MTy::I64, .. } = place
+        {
+            self.func.elem_ranges.insert(l, r);
+        }
+    }
+
     pub(super) fn elem_place(&mut self, p: Operand, index: Operand, elem: Ty) -> Option<Place> {
         let emty = self.l.mty(elem)?;
         let size = self.l.program.size_of(emty);

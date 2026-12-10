@@ -1,0 +1,16 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Only data crosses machines (29.3): a class instance, or a value that
+// holds one, is rejected where it would be encoded, naming the field.
+import binary
+
+class Customer(name: String)
+
+value Order(item: String, customer: Customer)
+
+fun main() {
+    let c = Customer("ada")
+    print(binary.encode(c).count)
+    print(binary.encode(Order("pen", c)).count)
+}

@@ -48,6 +48,8 @@ pub value GraphPath(pub nodes: List<String>, pub edges: List<String>)
 pub shared class Graphs() : DataModel {
     pub get model: String = "graph"
 
+    pub override fun dataPrefixes(physical: String): List<String> = ["R/$physical/"]
+
     pub fun dropData(kv: any Kv, physical: String): Result<Unit, DbError> {
         let low = "R/$physical/".bytes()
         for (k, _) in kv.kvScan(low, after(low))? {

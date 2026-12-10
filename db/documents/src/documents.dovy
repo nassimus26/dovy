@@ -29,6 +29,8 @@ import json
 pub shared class Documents() : DataModel {
     pub get model: String = "collection"
 
+    pub override fun dataPrefixes(physical: String): List<String> = ["D/$physical/", "M/$physical/"]
+
     pub fun dropData(kv: any Kv, physical: String): Result<Unit, DbError> {
         for prefix in ["D/$physical/", "M/$physical/", "X/$physical/"] {
             let low = prefix.bytes()
@@ -42,10 +44,36 @@ pub shared class Documents() : DataModel {
 
 internal fun docError(detail: String, state: String): DbError = DbError(DbErrorKind.Schema, detail, state)
 
-// Create the collection `name`.
-pub fun createCollection(catalog: Catalog, kv: any Kv, name: String): Result<Collection, DbError> {
-    let entry = catalog.create(kv, name, "collection", Bytes.empty())?
-    return Ok(Collection(entry.name, entry.physical, IdSource()))
+// A document field sealed with a key of its own; `path` is dotted.
+pub value EncryptedField(pub path: String, pub sealing: Sealing = Sealing.Randomized)
+
+internal fun encodeFields(fields: List<EncryptedField>): Bytes {
+    var lines = List<String>()
+    for f in fields {
+        lines.add("${if f.sealing == Sealing.Deterministic { "d" } else { "r" }} ${f.path}")
+    }
+    return lines.join("\n").bytes()
+}
+
+internal fun decodeFields(b: Bytes): List<EncryptedField> {
+    var out = List<EncryptedField>()
+    for line in (b.decodeUtf8() ?? "").split("\n") {
+        if line.byteCount > 2 {
+            out.add(EncryptedField(line.__slice(2, line.byteCount), if line.startsWith("d") { Sealing.Deterministic } else { Sealing.Randomized }))
+        }
+    }
+    return out
+}
+
+// Create the collection `name`. With `encrypted`, every document is sealed
+// with the collection's own key; each of `fields` is sealed with a key of
+// its own (db/docs/security.md).
+pub fun createCollection(catalog: Catalog, kv: any Kv, name: String, encrypted: Bool = false, fields: List<EncryptedField> = []): Result<Collection, DbError> {
+    let entry = catalog.create(kv, name, "collection", encodeFields(fields), encrypted)?
+    for f in fields {
+        createFieldKey(kv, entry.physical, f.path)?
+    }
+    return Ok(Collection(entry.name, entry.physical, IdSource(), fields))
 }
 
 // The collection `name`: 42P01 when there is none, 42809 when `name` is
@@ -55,7 +83,7 @@ pub fun collection(catalog: Catalog, kv: any Kv, name: String): Result<Collectio
     if entry.model != "collection" {
         return Err(docError("\"$name\" is not a collection", "42809"))
     }
-    return Ok(Collection(entry.name, entry.physical, IdSource()))
+    return Ok(Collection(entry.name, entry.physical, IdSource(), decodeFields(entry.definition)))
 }
 
 // Ids for documents inserted without one: the time, then a sequence.
@@ -75,7 +103,42 @@ pub value PathIndex(pub path: String, pub unique: Bool)
 pub value Plan(pub index: String?, pub keysRead: Int, pub documentsRead: Int)
 
 // A collection of documents.
-pub value Collection(pub name: String, pub physical: String, internal ids: IdSource) {
+pub value Collection(pub name: String, pub physical: String, internal ids: IdSource, pub fields: List<EncryptedField> = []) {
+    internal fun fieldAad(f: EncryptedField): Bytes = "$physical/${f.path}".bytes()
+
+    // `doc` as stored: each encrypted field's value sealed, as
+    // `{"$sealed": "<hex>"}`.
+    internal fun stored(kv: any Kv, doc: JsonValue): Result<JsonValue, DbError> {
+        var out = doc
+        for f in fields {
+            let parts = f.path.split(".")
+            let v = pathValue(doc, parts) ?? continue
+            let k = fieldKey(kv, physical, f.path)?
+            let sealed = k.seal(v.show().bytes(), fieldAad(f), f.sealing)
+            out = setPath(out, parts, 0, withMember(JsonValue.Object([]), "\$sealed", JsonValue.Str(sealed.hex())))
+        }
+        return Ok(out)
+    }
+
+    // A stored document with its sealed fields opened.
+    internal fun opened(kv: any Kv, doc: JsonValue): Result<JsonValue, DbError> {
+        var out = doc
+        for f in fields {
+            let parts = f.path.split(".")
+            let v = pathValue(doc, parts) ?? continue
+            let marker = v.get("\$sealed") ?? continue
+            let text = match marker {
+                JsonValue.Str(t) -> t
+                else -> continue
+            }
+            let k = fieldKey(kv, physical, f.path)?
+            let sealed = Bytes.fromHex(text) ?? return Err(docError("field \"${f.path}\" holds a value that is not sealed", "XX001"))
+            let plain = k.open(sealed, fieldAad(f), "field \"${f.path}\"")?
+            out = setPath(out, parts, 0, decodeDoc(plain))
+        }
+        return Ok(out)
+    }
+
     internal fun docKey(id: String): Bytes = "D/$physical/$id".bytes()
 
     internal fun indexPrefix(path: String): Bytes {
@@ -88,7 +151,7 @@ pub value Collection(pub name: String, pub physical: String, internal ids: IdSou
     // The document `id`, or null.
     pub fun get(kv: any Kv, id: String): Result<JsonValue?, DbError> {
         let raw = kv.kvGet(docKey(id))? ?? return Ok(null)
-        return Ok(decodeDoc(raw))
+        return Ok(opened(kv, decodeDoc(raw))?)
     }
 
     // Add `doc`, an object, with a new `_id` unless it has one; its `_id`.
@@ -111,7 +174,7 @@ pub value Collection(pub name: String, pub physical: String, internal ids: IdSou
         }
         let indexes = indexes(kv)?
         addEntries(kv, indexes, key, full)?
-        kv.kvPut(docKey(key), full.show().bytes())?
+        kv.kvPut(docKey(key), (stored(kv, full)?).show().bytes())?
         return Ok(key)
     }
 
@@ -129,7 +192,7 @@ pub value Collection(pub name: String, pub physical: String, internal ids: IdSou
                 return Err(e)
             }
         }
-        kv.kvPut(docKey(id), full.show().bytes())?
+        kv.kvPut(docKey(id), (stored(kv, full)?).show().bytes())?
         return Ok(true)
     }
 
@@ -208,6 +271,9 @@ pub value Collection(pub name: String, pub physical: String, internal ids: IdSou
     // Index `path`, over the documents already there. A unique index
     // fails with 23505 when two documents share a value.
     pub fun createIndex(kv: any Kv, path: String, unique: Bool = false): Result<Unit, DbError> {
+        if kv.kvGet("E/D/$physical/".bytes())? != null or fields.any({ it.path == path or path.startsWith("${it.path}.") }) {
+            return Err(docError("indexes on encrypted collections and fields are not supported yet: their keys would hold the values in plain", "0A000"))
+        }
         let meta = "M/$physical/index/$path".bytes()
         if kv.kvGet(meta)? != null {
             return Err(docError("index on \"$path\" already exists", "42P07"))
@@ -216,7 +282,7 @@ pub value Collection(pub name: String, pub physical: String, internal ids: IdSou
         let low = "D/$physical/".bytes()
         for (k, v) in kv.kvScan(low, after(low))? {
             let id = idFromKey(k, low.count)
-            match addEntries(kv, [index], id, decodeDoc(v)) {
+            match addEntries(kv, [index], id, opened(kv, decodeDoc(v))?) {
                 Ok(_) -> {}
                 Err(e) -> {
                     // Take back the entries written so far.
@@ -331,7 +397,7 @@ pub value Collection(pub name: String, pub physical: String, internal ids: IdSou
         let low = "D/$physical/".bytes()
         var docs = List<JsonValue>()
         for (_, v) in kv.kvScan(low, after(low))? {
-            docs.add(decodeDoc(v))
+            docs.add(opened(kv, decodeDoc(v))?)
         }
         return Ok((docs, Plan(null, 0, docs.count)))
     }
@@ -851,4 +917,13 @@ internal fun keyRanges(prefix: Bytes, condition: JsonValue): List<(Bytes, Bytes)
     let start = if l != null { prefix.add(encodeValue(l)) } else { prefix.add(kindByte) }
     let end = if h != null { after(prefix.add(encodeValue(h))) } else { after(prefix.add(kindByte)) }
     return [(start, end)]
+}
+
+// The value at `parts` of `doc`, following objects, or null.
+internal fun pathValue(doc: JsonValue, parts: List<String>): JsonValue? {
+    var at = doc
+    for p in parts {
+        at = at.get(p) ?? return null
+    }
+    return at
 }

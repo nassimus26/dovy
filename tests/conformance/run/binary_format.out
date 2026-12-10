@@ -1,0 +1,19 @@
+00
+01
+d804
+ffffffffffffffffff01
+true
+true
+true
+true
+true
+0201
+true
+true
+cannot decode the value: the data ends inside a value
+cannot decode the value: the data ends inside a value
+cannot decode the value: the data ends inside a value
+cannot decode the value: 1 bytes left after the value
+cannot decode the value: 7 is not a variant of `Color`
+cannot decode the value: a string is not UTF-8
+cannot decode the value: a length of 2097151 is more than the data left

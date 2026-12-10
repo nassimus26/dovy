@@ -27,6 +27,8 @@ pub enum Aggregate { Avg, Min, Max, Sum, Count, First, Last }
 pub shared class TimeSeriesModel() : DataModel {
     pub get model: String = "time series"
 
+    pub override fun dataPrefixes(physical: String): List<String> = ["T/$physical/"]
+
     pub fun dropData(kv: any Kv, physical: String): Result<Unit, DbError> {
         let low = "T/$physical/".bytes()
         for (k, _) in kv.kvScan(low, after(low))? {
