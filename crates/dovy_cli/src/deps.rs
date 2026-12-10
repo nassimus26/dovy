@@ -315,9 +315,20 @@ pub fn why(name: &str, offline: bool) -> Result<(), String> {
 }
 
 /// `dovy fetch`: everything in the lock file, into the cache.
-pub fn fetch(offline: bool) -> Result<(), String> {
-    let g = project::graph(&root()?, &DepOptions { offline, dev: true, ..Default::default() })?;
+pub fn fetch(targets: &[String], offline: bool) -> Result<(), String> {
+    let root = root()?;
+    let opts = DepOptions { offline, dev: true, ..Default::default() };
+    let g = project::graph(&root, &opts)?;
     eprintln!("Fetched {} package{}", g.packages.len() - 1, if g.packages.len() == 2 { "" } else { "s" });
+    let host = vec![crate::targets::host_name().to_string()];
+    for t in if targets.is_empty() { &host } else { targets } {
+        if !crate::targets::TARGETS.iter().any(|(n, _)| n == t) {
+            return Err(format!("`{t}` is not a target; `dovy targets` lists them"));
+        }
+        if crate::python::environment_for(&root, &g, &opts, t)?.is_some() {
+            eprintln!("Installed the Python packages for {t}");
+        }
+    }
     Ok(())
 }
 
