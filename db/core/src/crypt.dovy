@@ -1,0 +1,251 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Encryption at rest (db/docs/security.md): envelope keys and sealing.
+//
+// A master key comes from the program each time the database opens and
+// never reaches its files. Data keys are random AES-256-GCM keys the
+// database makes; the file `KEYS` holds each one sealed by a master key:
+//
+//     key <id> <master id> <hex nonce> <hex sealed key>
+//     current <id>
+//
+// A sealed unit (a log record, a table block, a value) is
+//
+//     [1: version 1][4: data key id][12: nonce][ciphertext and tag]
+//
+// and its additional data names where it belongs (the segment and offset
+// of a record, the table and offset of a block), so a unit moved to
+// another place does not authenticate.
+
+import fs
+import fs.{File}
+import crypto
+import crypto.{Aead, AeadKey}
+
+// A master key and the id it is known by; ids are written in `KEYS`.
+pub value MasterKey(pub id: String, pub key: AeadKey)
+
+// How a database is encrypted: `masterKeys[0]` wraps new data keys, the
+// others unwrap keys wrapped before a rotation. With `files` false only
+// the objects declared encrypted are sealed.
+pub value Encryption(pub masterKeys: List<MasterKey>, pub files: Bool = true)
+
+// How a column or field is sealed.
+pub enum Sealing {
+    Plain
+    // A fresh random nonce per value: equal values look different.
+    Randomized
+    // The nonce derived from the value: equal values seal identically, so
+    // equality lookups and unique indexes work.
+    Deterministic
+}
+
+internal fun keyError(detail: String): DbError = DbError(DbErrorKind.Schema, detail, "28000")
+
+internal fun sealError(detail: String): DbError = DbError(DbErrorKind.Corruption, detail, "XX001")
+
+internal value DataKey(internal id: Int, internal raw: Bytes, internal key: AeadKey, internal master: String, internal nonce: Bytes, internal wrapped: Bytes)
+
+internal fun wrapAad(id: Int): Bytes = "dovydb data key $id".bytes()
+
+internal fun wrapKey(master: MasterKey, id: Int, raw: Bytes): DataKey {
+    let sealed = master.key.seal(raw, wrapAad(id))
+    return DataKey(id, raw, AeadKey.from(Aead.Aes256Gcm, raw).ok() ?? fail("a data key of 32 bytes"), master.id, sealed.nonce, sealed.ciphertext)
+}
+
+// The data keys of one database.
+internal class Keyring(internal var path: String, internal var encryption: Encryption) {
+    internal var keys = List<DataKey>()
+    internal var current = 0
+    // Whether the files are sealed, as `KEYS` says.
+    internal var stored = ""
+
+    // The keyring of `dir`: read from its `KEYS`, or made when `fresh`.
+    internal static fun load(dir: String, encryption: Encryption, fresh: Bool): Result<Keyring, DbError> {
+        if encryption.masterKeys.isEmpty {
+            return Err(keyError("encryption needs at least one master key"))
+        }
+        let ring = Keyring("$dir/KEYS", encryption)
+        if not fs.exists(ring.path) {
+            if not fresh {
+                return Err(DbError(DbErrorKind.Schema, "the database in $dir is not encrypted: encrypt it by restoring a backup into an encrypted database", "55000"))
+            }
+            ring.addKey()?
+            return Ok(ring)
+        }
+        let text = match fs.readText(ring.path) {
+            Ok(t) -> t
+            Err(e) -> return Err(DbError(DbErrorKind.Io, e.message))
+        }
+        ring.parse(text)?
+        if ring.stored != "" and ring.stored != "${encryption.files}" {
+            return Err(DbError(DbErrorKind.Schema, "the database in $dir was created with files = ${ring.stored}, and is opened with files = ${encryption.files}", "55000"))
+        }
+        return Ok(ring)
+    }
+
+    internal fun parse(text: String): Result<Unit, DbError> {
+        for line in text.split("\n") {
+            let parts = line.split(" ")
+            if parts.count == 2 and parts[0] == "current" {
+                current = parts[1].toInt() ?? 0
+            } else if parts.count == 2 and parts[0] == "files" {
+                stored = parts[1]
+            } else if parts.count == 5 and parts[0] == "key" {
+                let id = parts[1].toInt() ?? return Err(sealError("a malformed key line in $path"))
+                let nonce = Bytes.fromHex(parts[3]) ?? return Err(sealError("a malformed key line in $path"))
+                let wrapped = Bytes.fromHex(parts[4]) ?? return Err(sealError("a malformed key line in $path"))
+                if keys.any({ it.id == id }) {
+                    continue
+                }
+                var master: MasterKey? = null
+                for m in encryption.masterKeys {
+                    if m.id == parts[2] {
+                        master = m
+                    }
+                }
+                let m = master ?? return Err(keyError("data key $id is wrapped by master key `${parts[2]}`, which was not given"))
+                let raw = match m.key.open(nonce, wrapped, wrapAad(id)) {
+                    Ok(r) -> r
+                    Err(_) -> return Err(keyError("master key `${parts[2]}` does not unwrap data key $id: it is not the key it was wrapped with"))
+                }
+                keys.add(DataKey(id, raw, AeadKey.from(Aead.Aes256Gcm, raw).ok() ?? fail("a data key of 32 bytes"), m.id, nonce, wrapped))
+            }
+        }
+        if not keys.any({ it.id == current }) {
+            return Err(sealError("$path names no current data key"))
+        }
+        return Ok(Unit)
+    }
+
+    // Add the keys of `text` (another `KEYS`, such as a backup's) that
+    // this keyring lacks.
+    internal fun merge(text: String): Result<Unit, DbError> {
+        let keep = current
+        parse(text)?
+        current = keep
+        return Ok(Unit)
+    }
+
+    internal fun text(): String {
+        var out = ""
+        for k in keys {
+            out = "${out}key ${k.id} ${k.master} ${k.nonce.hex()} ${k.wrapped.hex()}\n"
+        }
+        return "${out}files ${encryption.files}\ncurrent $current\n"
+    }
+
+    internal fun save(): Result<Unit, DbError> {
+        let r: Result<Unit, fs.IoError> = writeKeys(path, text())
+        return match r {
+            Ok(_) -> Ok(Unit)
+            Err(e) -> Err(DbError(DbErrorKind.Io, e.message))
+        }
+    }
+
+    // A new current data key, wrapped by the first master key.
+    internal fun addKey(): Result<Int, DbError> {
+        var id = 1
+        for k in keys {
+            if k.id >= id {
+                id = k.id + 1
+            }
+        }
+        keys.add(wrapKey(encryption.masterKeys[0], id, crypto.random(32)))
+        current = id
+        save()?
+        return Ok(id)
+    }
+
+    // Wrap every data key again with `master`, which becomes the first.
+    internal fun rewrap(master: MasterKey): Result<Unit, DbError> {
+        var again = List<DataKey>()
+        for k in keys {
+            again.add(wrapKey(master, k.id, k.raw))
+        }
+        keys = again
+        var masters = [master]
+        for m in encryption.masterKeys {
+            if m.id != master.id {
+                masters.add(m)
+            }
+        }
+        encryption = Encryption(masters, encryption.files)
+        return save()
+    }
+
+    // Forget every data key but `keep`.
+    internal fun prune(keep: List<Int>): Result<Unit, DbError> {
+        keys = keys.filter { keep.contains(it.id) or it.id == current }
+        return save()
+    }
+
+    internal fun keyOf(id: Int): DataKey? {
+        for k in keys {
+            if k.id == id {
+                return k
+            }
+        }
+        return null
+    }
+
+    // Seal `plain` with the current key.
+    internal fun seal(plain: Bytes, aad: Bytes): Bytes {
+        let k = keyOf(current) ?? fail("no current data key")
+        let sealed = k.key.seal(plain, aad)
+        return unit(k.id, sealed.nonce, sealed.ciphertext)
+    }
+
+    // Seal `plain` with key `id` and a nonce derived from the value.
+    internal fun sealDeterministic(id: Int, plain: Bytes, aad: Bytes): Bytes {
+        let k = keyOf(id) ?? fail("no data key $id")
+        let nonce = crypto.hmac(k.raw, aad.add(plain)).slice(0, 12)
+        return unit(k.id, nonce, k.key.sealWith(nonce, plain, aad))
+    }
+
+    internal fun sealWith(id: Int, plain: Bytes, aad: Bytes): Bytes {
+        let k = keyOf(id) ?? fail("no data key $id")
+        let sealed = k.key.seal(plain, aad)
+        return unit(k.id, sealed.nonce, sealed.ciphertext)
+    }
+
+    // The plaintext of a sealed unit, if it authenticates with `aad`.
+    internal fun open(unit: Bytes, aad: Bytes, what: String): Result<Bytes, DbError> {
+        if unit.count < 17 + 16 or unit[0] != u8(1) {
+            return Err(sealError("$what is not a sealed unit"))
+        }
+        let id = fixedAt(unit, 1, 4)
+        let k = keyOf(id) ?? return Err(keyError("$what is sealed with data key $id, which the keyring does not hold"))
+        return match k.key.open(unit.slice(5, 17), unit.slice(17, unit.count), aad) {
+            Ok(p) -> Ok(p)
+            Err(_) -> Err(sealError("$what does not authenticate: it was changed or damaged"))
+        }
+    }
+
+    // The data key ids sealed units of `units` name.
+    internal fun keyIdOf(unit: Bytes): Int = if unit.count >= 5 { fixedAt(unit, 1, 4) } else { 0 }
+}
+
+internal fun unit(id: Int, nonce: Bytes, ciphertext: Bytes): Bytes {
+    let out = ByteBuffer()
+    out.add(u8(1))
+    putFixed(out, id, 4)
+    out.addBytes(nonce)
+    out.addBytes(ciphertext)
+    return out.toBytes()
+}
+
+internal fun writeKeys(path: String, text: String): Result<Unit, fs.IoError> {
+    let file = File.create(path)?
+    file.write(text)?
+    file.finish()?
+    var dir = path
+    while dir.byteCount > 0 and not dir.endsWith("/") {
+        dir = dir.__slice(0, dir.byteCount - 1)
+    }
+    if dir.byteCount > 1 {
+        fs.syncDir(dir.__slice(0, dir.byteCount - 1))?
+    }
+    return Ok(Unit)
+}

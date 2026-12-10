@@ -14,7 +14,7 @@
 // once with a serialization failure, as PostgreSQL's "could not serialize
 // access due to concurrent update".
 
-internal enum Op { Stats, Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close, BackupStart, BackupEnd, Rotate, Flush }
+internal enum Op { Stats, Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close, BackupStart, BackupEnd, Rotate, Flush, RotateKey, Rewrap }
 
 internal value Call(
     internal op: Op,
@@ -24,6 +24,7 @@ internal value Call(
     internal high: Bytes? = null,
     internal value: Bytes = Bytes.empty(),
     internal point: Int = 0,
+    internal master: MasterKey? = null,
     internal reply: Channel<Answer>
 )
 
@@ -143,6 +144,26 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks) : Clo
 
     // Finish the current log segment and archive it, so the archive holds
     // every commit so far; the last commit's timestamp.
+    // Seal new log records and tables with a new data key (security.md).
+    pub fun rotateDataKey(): Result<Int, DbError> {
+        let a = ask(Call(Op.RotateKey, 0, reply = Channel<Answer>(capacity = 1)))
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        return Ok(a.number)
+    }
+
+    // Wrap the data keys with a new master key, without rewriting data.
+    pub fun rewrapKeys(master: MasterKey): Result<Unit, DbError> {
+        let a = ask(Call(Op.Rewrap, 0, master = master, reply = Channel<Answer>(capacity = 1)))
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        return Ok(Unit)
+    }
+
     pub fun rotateLog(): Result<Int, DbError> {
         let a = ask(Call(Op.Rotate, 0, reply = Channel<Answer>(capacity = 1)))
         let e = a.error
@@ -241,6 +262,21 @@ internal fun serve(db: Db, calls: Channel<Call>) {
             call.reply.send(Answer())
             continue
         }
+        if call.op == Op.RotateKey {
+            call.reply.send(match db.rotateDataKey() {
+                Ok(id) -> Answer(number = id)
+                Err(e) -> Answer(error = e)
+            })
+            continue
+        }
+        if call.op == Op.Rewrap {
+            let master = call.master ?? fail("a rewrap call without a key")
+            call.reply.send(match db.rewrapKeys(master) {
+                Ok(_) -> Answer()
+                Err(e) -> Answer(error = e)
+            })
+            continue
+        }
         if call.op == Op.Rotate {
             call.reply.send(match db.rotateLog() {
                 Ok(_) -> Answer(number = db.lastCommit)
@@ -328,7 +364,7 @@ pub value Mark(internal writes: Int, internal locks: Int)
 // may be handed to others: each call waits for its own answer.
 pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: Isolation) : Kv {
     internal fun call(op: Op, key: Bytes = Bytes.empty(), high: Bytes? = null, value: Bytes = Bytes.empty(), point: Int = 0): Answer =
-        db.ask(Call(op, id, isolation, key, high, value, point, Channel<Answer>(capacity = 1)))
+        db.ask(Call(op, id, isolation, key, high, value, point, reply = Channel<Answer>(capacity = 1)))
 
     pub fun get(key: Bytes): Result<Bytes?, DbError> {
         let a = call(Op.Get, key)

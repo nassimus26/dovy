@@ -1,0 +1,235 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// One-node benchmarks: durable commits one at a time and from many
+// fibers, a bulk load, point reads, an analytic scan on row and column
+// tables, and the same query through SQL, each on Dovy-DB and, where
+// SQLite can do the same, on SQLite with the same durability (WAL
+// journal, `synchronous = full`). Run it with a release build:
+//
+//     dovy run --release -p dovydb_bench [scale]
+//
+// `scale` multiplies the sizes (default 1).
+
+import fs
+import sql
+import sqlite
+import dovydb.{Database, Catalog, Column, ColumnType, Datum, Range, Storage, Tables, Isolation, beKey}
+import dovydb_sql.{Session}
+
+internal class Rand(var state: Int) {
+    internal fun next(bound: Int): Int {
+        state = (state * 48271) % 2147483647
+        return state % bound
+    }
+}
+
+internal value Line(internal workload: String, internal size: Int, internal dovy: Int, internal sqlite: Int?)
+
+internal fun now(): Int = __monotonicNanos()
+
+internal fun place(name: String): String {
+    let dir = ".dovy-build/bench-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return dir
+}
+
+// Operations a second, from `n` operations in `nanos`.
+internal fun rate(n: Int, nanos: Int): Int = if nanos <= 0 { 0 } else { n * 1000000000 / nanos }
+
+internal fun must<T, E: Error>(r: Result<T, E>, what: String): T = match r {
+    Ok(v) -> v
+    Err(e) -> fail("$what: ${e.message}")
+}
+
+internal fun sqliteAt(dir: String): sql.Database {
+    let db = must(sqlite.open("$dir/bench.sqlite"), "sqlite open")
+    _ = must(db.query("pragma journal_mode = wal", []), "journal")
+    _ = must(db.execute("pragma synchronous = full", []), "synchronous")
+    return db
+}
+
+internal fun commitsOneAtATime(n: Int): Line {
+    let db = must(Database.open(place("commits")), "open")
+    var start = now()
+    for i in 0..<n {
+        let t = db.begin()
+        _ = must(t.put(beKey(i), "value $i".bytes()), "put")
+        _ = must(t.commit(), "commit")
+    }
+    let dovy = rate(n, now() - start)
+    db.close()
+    let lite = sqliteAt(place("commits-sqlite"))
+    _ = must(lite.execute("create table kv (k integer primary key, v text)", []), "create")
+    start = now()
+    for i in 0..<n {
+        _ = must(lite.execute("insert into kv values (?, ?)", [sql.SqlValue.Integer(i), sql.SqlValue.Text("value $i")]), "insert")
+    }
+    let other = rate(n, now() - start)
+    return Line("Durable commits, one writer (commits/s)", n, dovy, other)
+}
+
+internal fun commitsFromFibers(fibers: Int, each: Int): Line {
+    let db = must(Database.open(place("group")), "open")
+    let start = now()
+    var tasks = List<Task<Int>>()
+    for f in 0..<fibers {
+        tasks.add(async {
+            var done = 0
+            for i in 0..<each {
+                let t = db.begin()
+                _ = t.put(beKey(f * 1000000 + i), "v".bytes())
+                match t.commit() {
+                    Ok(_) -> { done += 1 }
+                    Err(_) -> {}
+                }
+            }
+            done
+        })
+    }
+    var total = 0
+    for t in tasks {
+        total += await t
+    }
+    let dovy = rate(total, now() - start)
+    db.close()
+    return Line("Durable commits, $fibers fibers, group commit (commits/s)", fibers * each, dovy, null)
+}
+
+internal const SALES: List<Column> = [
+    Column("day", ColumnType.Integer),
+    Column("store", ColumnType.Integer),
+    Column("amount", ColumnType.Float),
+]
+
+internal fun sale(i: Int): List<Datum> = [Datum.I(i % 365), Datum.I(i % 50), Datum.F(f64(i % 1000) * 0.25)]
+
+// Bulk load into a table of `storage`; the database stays open for the
+// next workloads.
+internal fun load(storage: Storage, n: Int): (Database, Int) {
+    let db = must(Database.open(place("load-$storage")), "open")
+    let start = now()
+    let t = db.begin()
+    let table = must(Catalog([Tables()]).createTable(t, "sales", SALES, storage), "create")
+    for i in 0..<n {
+        _ = must(table.insert(t, sale(i)), "insert")
+    }
+    if storage == Storage.Columns {
+        _ = must(table.moveRows(t, n), "move rows")
+    }
+    _ = must(t.commit(), "commit")
+    return (db, now() - start)
+}
+
+internal fun sqliteLoaded(n: Int): (sql.Database, Int) {
+    let lite = sqliteAt(place("load-sqlite"))
+    _ = must(lite.execute("create table sales (id integer primary key, day integer, store integer, amount real)", []), "create")
+    let start = now()
+    _ = must(lite.execute("begin", []), "begin")
+    for i in 0..<n {
+        _ = must(lite.execute("insert into sales values (?, ?, ?, ?)", [sql.SqlValue.Integer(i + 1), sql.SqlValue.Integer(i % 365), sql.SqlValue.Integer(i % 50), sql.SqlValue.Real(f64(i % 1000) * 0.25)]), "insert")
+    }
+    _ = must(lite.execute("commit", []), "commit")
+    return (lite, now() - start)
+}
+
+// The sum of `amount` over days 100 to 199, by a scan with a range.
+internal fun scanSum(db: Database): f64 {
+    let t = db.begin(Isolation.RepeatableRead)
+    let table = must(Catalog([Tables()]).table(t, "sales"), "table")
+    let (rows, _) = must(table.scan(t, select = [0, 2], ranges = [Range(0, low = Datum.I(100), high = Datum.I(199))]), "scan")
+    var sum = 0.0
+    for r in rows {
+        match r.values[1] {
+            Datum.F(v) -> { sum += v }
+            else -> {}
+        }
+    }
+    t.rollback()
+    return sum
+}
+
+fun main(args: List<String>) {
+    let scale = if args.count > 0 { args[0].toInt() ?? 1 } else { 1 }
+    let commits = 2000 * scale
+    let rows = 100000 * scale
+    let reads = 50000 * scale
+    var lines = List<Line>()
+    lines.add(commitsOneAtATime(commits))
+    lines.add(commitsFromFibers(16, commits / 16))
+
+    let (rowDb, rowLoad) = load(Storage.Rows, rows)
+    let (colDb, colLoad) = load(Storage.Columns, rows)
+    let (lite, liteLoad) = sqliteLoaded(rows)
+    lines.add(Line("Bulk load, one transaction, row table (rows/s)", rows, rate(rows, rowLoad), rate(rows, liteLoad)))
+    lines.add(Line("Bulk load, one transaction, column table (rows/s)", rows, rate(rows, colLoad), rate(rows, liteLoad)))
+
+    // Point reads by row id.
+    let rng = Rand(42)
+    var start = now()
+    let t = rowDb.begin(Isolation.RepeatableRead)
+    let table = must(Catalog([Tables()]).table(t, "sales"), "table")
+    for _ in 0..<reads {
+        _ = must(table.get(t, 1 + rng.next(rows)), "get")
+    }
+    t.rollback()
+    let dovyReads = rate(reads, now() - start)
+    start = now()
+    for _ in 0..<reads {
+        _ = must(lite.query("select day, store, amount from sales where id = ?", [sql.SqlValue.Integer(1 + rng.next(rows))]), "select")
+    }
+    lines.add(Line("Point reads by key (reads/s)", reads, dovyReads, rate(reads, now() - start)))
+
+    // An analytic scan: 10 runs each.
+    let runs = 10
+    start = now()
+    var rowSum = 0.0
+    for _ in 0..<runs {
+        rowSum = scanSum(rowDb)
+    }
+    let rowScan = rate(runs, now() - start)
+    start = now()
+    var colSum = 0.0
+    for _ in 0..<runs {
+        colSum = scanSum(colDb)
+    }
+    let colScan = rate(runs, now() - start)
+    start = now()
+    var liteSum = 0.0
+    for _ in 0..<runs {
+        let r = must(lite.query("select sum(amount) from sales where day between 100 and 199", []), "sum")
+        liteSum = match r.rows[0][0] {
+            sql.SqlValue.Real(v) -> v
+            else -> 0.0
+        }
+    }
+    let liteScan = rate(runs, now() - start)
+    assert rowSum == colSum and colSum == liteSum or fail("sums differ: $rowSum $colSum $liteSum")
+    lines.add(Line("Range scan and sum, row table (scans/s)", rows, rowScan, liteScan))
+    lines.add(Line("Range scan and sum, column table (scans/s)", rows, colScan, liteScan))
+
+    // The same query through SQL.
+    let session = Session(colDb)
+    start = now()
+    for _ in 0..<runs {
+        _ = match session.execute("select sum(amount) from sales where day between 100 and 199") {
+            Ok(r) -> r
+            Err(e) -> fail(e.message)
+        }
+    }
+    lines.add(Line("SQL sum with a range, column table (queries/s)", rows, rate(runs, now() - start), liteScan))
+    rowDb.close()
+    colDb.close()
+
+    print("| Workload | Size | Dovy-DB | SQLite | Ratio |")
+    print("|---|---|---|---|---|")
+    for l in lines {
+        let other = l.sqlite
+        if other != null and other > 0 {
+            let tenths = l.dovy * 10 / other
+            print("| ${l.workload} | ${l.size} | ${l.dovy} | $other | ${tenths / 10}.${tenths % 10}x |")
+        } else {
+            print("| ${l.workload} | ${l.size} | ${l.dovy} | | |")
+        }
+    }
+}
