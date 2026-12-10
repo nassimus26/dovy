@@ -34,6 +34,25 @@ fn config() -> String {
 
 /// The linker flags of the embedding interpreter.
 pub fn link_flags() -> Result<Vec<String>, String> {
+    // Windows installers ship no `python3-config`: the import library is
+    // `libs/python3XY.lib` under the interpreter's base prefix, and the
+    // DLL sits beside `python.exe`, which the installer puts on the PATH.
+    if cfg!(windows) && std::env::var("DOVY_PYTHON_CONFIG").is_err() {
+        let python = interpreter();
+        let text = python_output(
+            Path::new(&python),
+            &["-c", "import sys; print(sys.base_prefix); print('%d%d' % sys.version_info[:2])"],
+        )
+        .map_err(|e| format!("this program uses Python, and {e}; install Python 3.12 or newer, or set DOVY_PYTHON"))?;
+        let mut lines = text.lines();
+        let (Some(prefix), Some(version)) = (lines.next(), lines.next()) else {
+            return Err(format!("`{python}` did not give its prefix and version"));
+        };
+        return Ok(vec![
+            format!("-L{}", Path::new(prefix.trim()).join("libs").display()),
+            format!("-lpython{}", version.trim()),
+        ]);
+    }
     let tool = config();
     let out = std::process::Command::new(&tool).args(["--ldflags", "--embed"]).output().map_err(|e| {
         format!(

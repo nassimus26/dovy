@@ -11,8 +11,11 @@ use std::process::{Command, Output};
 /// Whether a Python the bridge can embed is installed.
 fn python() -> bool {
     let config = std::env::var("DOVY_PYTHON_CONFIG").unwrap_or_else(|_| "python3-config".into());
-    let embeds = Command::new(&config).args(["--ldflags", "--embed"]).output().is_ok_and(|o| o.status.success());
-    let python = std::env::var("DOVY_PYTHON").unwrap_or_else(|_| "python3".into());
+    // Windows has no `python3-config`; `dovy` links the interpreter's
+    // `libs/python3XY.lib` instead.
+    let embeds = cfg!(windows)
+        || Command::new(&config).args(["--ldflags", "--embed"]).output().is_ok_and(|o| o.status.success());
+    let python = interpreter();
     let recent = Command::new(python)
         .args(["-c", "import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)"])
         .status()
