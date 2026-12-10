@@ -154,8 +154,15 @@ fn run_suite(mode: Mode) {
         "conformance ({label}): {} programs executed, 0 skipped, each on the default carriers and on one",
         all.len()
     );
+    // A run narrowed by `DOVY_CONFORMANCE_ONLY` says which program it is
+    // on, so that a slow or stuck one shows in the log.
+    let narrowed = std::env::var_os("DOVY_CONFORMANCE_ONLY").is_some();
+    let started = std::time::Instant::now();
     for program in all {
         let name = program.file_name().unwrap().to_str().unwrap();
+        if narrowed {
+            eprintln!("conformance ({label}): {name} at {:.0?}", started.elapsed());
+        }
         let input = std::fs::read(program.with_extension("in")).ok();
         // `name.args`: the program's command line, one argument a line.
         let extra = std::fs::read_to_string(program.with_extension("args")).unwrap_or_default();

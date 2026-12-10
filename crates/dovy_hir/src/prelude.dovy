@@ -4105,6 +4105,21 @@ pub value Bytes(internal data: List<u8>) : Add {
     // No bytes.
     pub static fun empty(): Bytes = Bytes(List())
 
+    // `size` zero bytes for a large buffer, such as a cache or a page
+    // pool (chapter 17.10). With `hugePages`, the system is asked to back
+    // the buffer with huge pages before it is first touched: transparent
+    // huge pages on Linux, where whole 2 MiB pages of it qualify; elsewhere
+    // the buffer is the same with ordinary pages.
+    pub static fun allocate(size: Int, hugePages: Bool = false): Bytes {
+        var out = List<u8>()
+        out.reserve(size)
+        if hugePages and size >= 2 << 20 {
+            _ = __fs(25, "${__address(out)} $size", "")
+        }
+        out.appendCopies(u8(0), size)
+        return Bytes(out)
+    }
+
     // `count` zero bytes.
     pub static fun zeros(count: Int): Bytes {
         var out = List<u8>()
@@ -4260,6 +4275,180 @@ pub value Bytes(internal data: List<u8>) : Add {
 
     // The 64-bit two's-complement integer at `at`.
     pub fun readI64(at: Int, bigEndian: Bool = false): Int = unsigned(at, 8, bigEndian)
+
+    // The `T` stored at `at` in its canonical layout (chapter 17.10): `T`
+    // is a value whose fields are fixed-size numbers, `Bool` or such
+    // values, and anything else is a compile-time error naming the field.
+    // `at` must be a multiple of `T`'s alignment and the bytes must hold
+    // it; both are checked once.
+    pub fun view<T>(at: Int = 0): T {
+        __viewCheck<T>(data.count, at, 1)
+        return __viewRead<T>(self, at)
+    }
+
+    // The `count` values of `T` stored one after another from `at`, as a
+    // read-only list over these bytes: nothing is copied, and each element
+    // is read when it is asked for.
+    pub fun viewList<T>(at: Int = 0, count: Int): ViewList<T> {
+        __viewCheck<T>(data.count, at, count)
+        return ViewList(self, at, count, __viewSize<T>(), { b, i -> __viewRead<T>(b, i) })
+    }
+}
+
+// A read-only list of values over bytes (`Bytes.viewList`): the bytes are
+// shared, not copied, and each element is read when asked for.
+pub value ViewList<T>(bytes: Bytes, start: Int, size: Int, stride: Int, read: (Bytes, Int) -> T) {
+    pub get count: Int = size
+
+    pub get isEmpty: Bool = size == 0
+
+    // `list[i]`: the element read from the bytes.
+    pub fun get(index: Int): T {
+        if index < 0 or index >= size {
+            fail("index $index of $size elements")
+        }
+        return read(bytes, start + index * stride)
+    }
+
+    // The elements, copied into a list.
+    pub fun toList(): List<T> {
+        var out = List<T>()
+        out.reserve(size)
+        var i = 0
+        while i < size {
+            out.add(read(bytes, start + i * stride))
+            i += 1
+        }
+        return out
+    }
+
+    pub fun show(): String = toList().show()
+}
+
+// Fails unless `count` values of `T` from `at` lie inside `length` bytes,
+// `at` aligned for `T`.
+fun __viewCheck<T>(length: Int, at: Int, count: Int) {
+    let size = __viewSize<T>()
+    let align = __viewAlign<T>()
+    if count < 0 or at < 0 or at + size * count > length {
+        fail("a view of $count × $size bytes at $at of $length bytes")
+    }
+    if at % align != 0 {
+        fail("a view at $at, which is not a multiple of ${T.name}'s alignment $align")
+    }
+}
+
+// The alignment of `T` in the canonical layout of views (17.10): a
+// number's size, and for a value the largest of its fields'.
+pub fun __viewAlign<T>(): Int {
+    comptime if T.name == "Int" or T.name == "i64" or T.name == "u64" or T.name == "f64" {
+        return 8
+    } else if T.name == "i32" or T.name == "u32" or T.name == "f32" {
+        return 4
+    } else if T.name == "i16" or T.name == "u16" {
+        return 2
+    } else if T.name == "i8" or T.name == "u8" or T.name == "Bool" {
+        return 1
+    } else if T.kind == Value {
+        var a = 1
+        comptime for f in T.fields {
+            comptime if f.type.kind != Value and f.type.kind != Primitive or f.type.name == "String" {
+                compileError("`${T.name}.${f.name}` is a `${f.type.name}`, and a view of bytes holds only fixed-size numbers, `Bool` and values of them")
+            }
+            let x = __viewAlign<f.type>()
+            if x > a {
+                a = x
+            }
+        }
+        return a
+    } else {
+        compileError("a view of bytes reads fixed-size numbers, `Bool` and values of them, and `${T.name}` is not one")
+    }
+}
+
+// The size of `T` in the canonical layout of views: each field in order at
+// the next multiple of its alignment, the whole rounded up to `T`'s.
+pub fun __viewSize<T>(): Int {
+    comptime if T.kind == Value and T.name != "Int" {
+        var off = 0
+        comptime for f in T.fields {
+            let a = __viewAlign<f.type>()
+            off = (off + a - 1) / a * a + __viewSize<f.type>()
+        }
+        let a = __viewAlign<T>()
+        return (off + a - 1) / a * a
+    } else {
+        return __viewAlign<T>()
+    }
+}
+
+// The `T` at `at` in `b`, which holds it.
+pub fun __viewRead<T>(b: Bytes, at: Int): T {
+    comptime if T.name == "Int" or T.name == "i64" {
+        return b.readI64(at)
+    } else if T.name == "u64" {
+        return u64(b.readI64(at))
+    } else if T.name == "f64" {
+        return __f64FromBits(b.readI64(at))
+    } else if T.name == "i32" {
+        return i32(b.readI32(at))
+    } else if T.name == "u32" {
+        return u32(b.readU32(at))
+    } else if T.name == "f32" {
+        return __f32FromBits(b.readU32(at))
+    } else if T.name == "i16" {
+        return i16(b.readI16(at))
+    } else if T.name == "u16" {
+        return u16(b.readU16(at))
+    } else if T.name == "i8" {
+        return i8(b.readI8(at))
+    } else if T.name == "u8" {
+        return u8(b.readU8(at))
+    } else if T.name == "Bool" {
+        return b.readU8(at) != 0
+    } else if T.kind == Value {
+        var off = 0
+        return T.construct { f ->
+            let a = __viewAlign<f.type>()
+            off = (off + a - 1) / a * a
+            let v: f.type = __viewRead<f.type>(b, at + off)
+            off += __viewSize<f.type>()
+            v
+        }
+    } else {
+        compileError("a view of bytes reads fixed-size numbers, `Bool` and values of them, and `${T.name}` is not one")
+    }
+}
+
+// Writes `value` at `at` of `buffer` in the canonical layout.
+pub fun __viewWrite<T>(buffer: ByteBuffer, at: Int, value: T) {
+    comptime if T.name == "Int" or T.name == "i64" {
+        buffer.writeI64(at, value)
+    } else if T.name == "u64" {
+        buffer.writeI64(at, Int(value))
+    } else if T.name == "f64" {
+        buffer.writeI64(at, __f64Bits(value))
+    } else if T.name == "i32" or T.name == "u32" {
+        buffer.writeU32(at, Int(value) & 0xFFFFFFFF)
+    } else if T.name == "f32" {
+        buffer.writeU32(at, __f32Bits(value))
+    } else if T.name == "i16" or T.name == "u16" {
+        buffer.writeU16(at, Int(value) & 0xFFFF)
+    } else if T.name == "i8" or T.name == "u8" {
+        buffer.writeU8(at, Int(value) & 0xFF)
+    } else if T.name == "Bool" {
+        buffer.writeU8(at, if value { 1 } else { 0 })
+    } else if T.kind == Value {
+        var off = 0
+        comptime for f in T.fields {
+            let a = __viewAlign<f.type>()
+            off = (off + a - 1) / a * a
+            __viewWrite<f.type>(buffer, at + off, value.get(f))
+            off += __viewSize<f.type>()
+        }
+    } else {
+        compileError("a view of bytes writes fixed-size numbers, `Bool` and values of them, and `${T.name}` is not one")
+    }
 }
 
 fun __hexDigit(c: Int): Int =
@@ -4374,6 +4563,17 @@ pub class ByteBuffer(capacity: Int = 0) {
             data.set(at + k, u8((v >> shift) & 0xFF))
             k += 1
         }
+    }
+
+    pub fun writeU8(at: Int, v: Int) {
+        writeInt(at, v, 1, false)
+    }
+
+    // Writes `value` at `at` in the canonical layout of views of bytes
+    // (chapter 17.10), over bytes the buffer already holds.
+    pub fun write<T>(at: Int, value: T) {
+        __viewCheck<T>(data.count, at, 1)
+        __viewWrite<T>(self, at, value)
     }
 
     pub fun writeU16(at: Int, v: Int, bigEndian: Bool = false) {
@@ -5928,3 +6128,13 @@ class __RegexVM(code: __RegexCode, text: String) {
         return matched
     }
 }
+
+// The bits of a float as an `Int`, and the float of bits (IEEE 754): what
+// views of bytes (chapter 17.10) read and write.
+pub fun __f64Bits(x: f64): Int = intrinsic()
+
+pub fun __f64FromBits(bits: Int): f64 = intrinsic()
+
+pub fun __f32Bits(x: f32): Int = intrinsic()
+
+pub fun __f32FromBits(bits: Int): f32 = intrinsic()
