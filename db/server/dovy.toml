@@ -1,0 +1,14 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Dovy-DB's server: the PostgreSQL wire protocol over the relational
+# model, with TLS and SCRAM-SHA-256 passwords. A program that embeds the
+# database without serving it does not depend on this package.
+[package]
+name = "dovydb_server"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+dovydb = { path = "../core" }
+dovydb_sql = { path = "../sql" }
