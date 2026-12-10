@@ -35,6 +35,8 @@ const FILES: &[(&str, &str, &str)] = &[
     ("crypto.x509", "crypto/x509.dovy", include_str!("../../../std/crypto/x509.dovy")),
     ("crypto.keystore", "crypto/keystore.dovy", include_str!("../../../std/crypto/keystore.dovy")),
     ("crypto.legacy", "crypto/legacy.dovy", include_str!("../../../std/crypto/legacy.dovy")),
+    ("cluster.consensus", "cluster/consensus/raft.dovy", include_str!("../../../std/cluster/consensus/raft.dovy")),
+    ("cluster.consensus", "cluster/consensus/host.dovy", include_str!("../../../std/cluster/consensus/host.dovy")),
     ("encoding.der", "encoding/der.dovy", include_str!("../../../std/encoding/der.dovy")),
     ("config", "config/config.dovy", include_str!("../../../std/config/config.dovy")),
     ("csv", "csv/csv.dovy", include_str!("../../../std/csv/csv.dovy")),

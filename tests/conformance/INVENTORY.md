@@ -299,7 +299,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 29.6 Failure | none |
 | 29.7 Channels across machines | none |
 | 29.8 Code identity and rolling upgrades | none |
-| 29.9 Agreement: leases, leaders and replicated state | none |
+| 29.9 Agreement: leases, leaders and replicated state | run/raft_consensus.dovy |
 | 29.10 Data-parallel work on a cluster | none |
 | 29.11 Observability, debugging and testing | none |
 | 29.12 WebAssembly and other targets | none |
