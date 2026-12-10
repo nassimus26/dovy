@@ -78,6 +78,10 @@ pub struct Fiber {
     ready_at: u64,
     /// The status of its last file operation (see `fs`).
     fs_status: i64,
+    /// The bytes the allocator took while this fiber ran: pages for small
+    /// blocks and large blocks, counted where the allocator leaves its
+    /// fast path (`memory.stats()`, chapter 17.10).
+    taken: u64,
     /// Its context values (chapter 11.9): the innermost frame of the
     /// prelude's `ContextFrame`, a counted object, or null. A new fiber
     /// starts with its creator's.
@@ -180,6 +184,7 @@ const fn thread_fiber() -> Fiber {
         pins: 0,
         ready_at: 0,
         fs_status: 0,
+        taken: 0,
         context: null_mut(),
         moving: null_mut(),
         home: null_mut(),
@@ -1993,6 +1998,37 @@ struct Job {
 pub fn set_fs_status(status: i64) {
     // SAFETY: the current fiber is live and only it touches this field.
     unsafe { (*current()).fs_status = status };
+}
+
+/// Count `bytes` the allocator took for the fiber running on this worker,
+/// if any.
+pub(crate) fn charge(bytes: usize) {
+    let w = worker();
+    if w.is_null() {
+        return;
+    }
+    // SAFETY: this thread's worker; only the running fiber's own count is
+    // changed, by the thread it runs on.
+    unsafe {
+        let f = (*w).current;
+        if !f.is_null() {
+            (*f).taken += bytes as u64;
+        }
+    }
+}
+
+/// The current fiber's count of bytes taken, and its stack's size (0 for
+/// a thread's own stack).
+pub(crate) fn memory_of_current() -> (u64, u64) {
+    if INIT.load(Ordering::Relaxed) != 2 || worker().is_null() {
+        return (0, 0);
+    }
+    let f = current();
+    if f.is_null() {
+        return (0, 0);
+    }
+    // SAFETY: the running fiber.
+    unsafe { ((*f).taken, if (*f).stack.is_null() { 0 } else { STACK_SIZE as u64 }) }
 }
 
 /// The status of the current fiber's last file operation.
