@@ -7,10 +7,12 @@ on:
   push:
   pull_request:
 
-# A newer push to the same branch cancels the run still going for an older one.
+# A newer push to a branch cancels the run still going for an older one.
+# On main, where several lanes push, a run finishes and only the newest
+# push waits, so main always gets complete results.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
