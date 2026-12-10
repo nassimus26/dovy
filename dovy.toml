@@ -1,15 +1,19 @@
 # Copyright (c) 2026 Nassim MOUALEK
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-# The Dovy projects of this repository (chapter 12.6). The compiler itself
-# is built by Cargo; `build.sh core|drivers|kafka|db|all` builds it, then
-# the groups named.
+# The Dovy projects of this repository (chapter 12.6), one group per
+# module (docs/03-building-by-module.md). `core`, the compiler and the
+# standard library, is built by Cargo; `build.sh db ui` builds it, then the
+# modules named. A module depends only on `core` and the modules it
+# declares.
 [workspace]
-members = ["packages/*", "db/*"]
+members = ["packages/*", "db/*", "ui/*", "ai/*"]
 
 [workspace.groups]
 drivers = ["packages/sql-*", "packages/mongodb*"]
 kafka = ["packages/kafka*"]
 keystores = ["packages/keystore-*"]
 db = ["db/*"]
+ui = ["ui/*"]
+ai = ["ai/*"]
 default = ["keystores"]

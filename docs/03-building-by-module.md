@@ -1,0 +1,78 @@
+# Building by module
+
+Dovy is one repository with several products in it: the language (the `dovy` tool and its standard library), and projects written in Dovy on top of it, such as the database (Dovy-DB), the user interface toolkit (Dovy-UI) and the AI framework (Dovy-AI). Each product is a **module** that you build only when you need it. Building the language never builds the database or the UI, and a program that uses the database never pulls in the UI.
+
+This holds at two levels: when you build this repository, and when your own project uses one of the modules.
+
+## 1. The modules of this repository
+
+| Module | Directory | What it is | Built by |
+|---|---|---|---|
+| `core` | `crates/`, `std/` | The `dovy` tool: compiler, runtime, package manager, language server, and the standard library compiled into it | Cargo |
+| `db` | `db/` | Dovy-DB ([design](first-projects/01-sharded-database.md), [docs](../db/docs/README.md)): `db/core` (storage engine, transactions, locks, catalog), `db/sql` (the relational model) | `dovy` |
+| `ui` | `ui/` | Dovy-UI ([chapter 30](../spec/30-user-interfaces.md)), Phase 8 | `dovy` |
+| `ai` | `ai/` | Dovy-AI, Phase 5 | `dovy` |
+| `drivers` | `packages/sql-*`, `packages/mongodb*` | Database drivers that are packages rather than part of the standard library | `dovy` |
+| `kafka` | `packages/kafka*` | The Kafka client | `dovy` |
+| `keystores` | `packages/keystore-*` | Key stores (Java key stores) | `dovy` |
+
+`core` is the only module everything needs. The others are ordinary Dovy packages, grouped in the repository's [`dovy.toml`](../dovy.toml) as a [workspace](../spec/12-modules-and-packages.md) with one group per module. The `dovy` tool contains none of them: it carries the standard library's sources and the runtime, nothing else. A directory that does not exist yet, such as `ui/` before Phase 8, is a module with no packages, and building it does nothing.
+
+**The rule between modules.** `core` depends on no other module. Every other module depends on `core` and on the modules it declares, through `path` dependencies in its packages' `dovy.toml`, never by reaching into another module's files. Today `db` depends on `core` only; `ai` may depend on `db`. A test (`modules_depend_only_on_what_they_declare` in `crates/dovy_cli/tests/build.rs`) fails when a package depends on a module it has not declared, so a module never grows a hidden dependency that would force someone to build more than they asked for.
+
+## 2. Building
+
+`build.sh` builds `core` with Cargo, then the modules named, with the `dovy` it just built:
+
+```bash
+./build.sh                  # core only: the dovy tool, at target/release/dovy
+./build.sh db               # core, then the database
+./build.sh db ui            # core, the database and the UI
+./build.sh all              # core and every module
+./build.sh --test db        # core, then the database's tests
+./build.sh --list           # the modules and their directories
+```
+
+`core` itself is always `cargo build --release -p dovy_cli` (or `cargo build` for a debug build), which builds nothing outside `crates/` and `std/`. Once the tool is built, `dovy` builds modules directly:
+
+```bash
+dovy build --group db       # every package of the database
+dovy test --group db,ui     # the tests of two modules
+dovy build -p dovydb_sql    # one package, and the packages it depends on
+```
+
+A package outside the group that a member depends on is built as that member's dependency, never as a target of its own: `dovy build -p dovydb_sql` builds `db/core` because the SQL package needs it, and nothing else.
+
+**Tests.** `cargo test --workspace` tests `core` and, through `crates/dovy_cli/tests/build.rs`, every module, which is what continuous integration runs. To test `core` without a module, name the modules you want in `DOVY_MODULES`:
+
+```bash
+DOVY_MODULES=core cargo test --workspace      # the language only
+DOVY_MODULES=core,db cargo test --workspace   # the language and the database
+```
+
+Without `DOVY_MODULES`, every module is tested.
+
+## 3. Using a module in your own project
+
+A module is a set of packages, so a project uses one by depending on the packages it needs, like any other dependency ([chapter 12.4](../spec/12-modules-and-packages.md)). Nothing is installed beside the `dovy` tool, and a project that does not depend on a module never downloads or compiles it.
+
+```toml
+[dependencies]
+# Dovy-DB embedded in the program: the engine and the relational model.
+dovydb     = { git = "github.com/nassimus26/dovy", dir = "db/core", version = "0.1" }
+dovydb_sql = { git = "github.com/nassimus26/dovy", dir = "db/sql", version = "0.1" }
+```
+
+Versions of a package in a subdirectory are tags such as `db/core/v0.1.0`; until the first ones are published, depend on a commit or on a local checkout (`{ path = "../dovy/db/core" }`).
+
+Three things keep a program from paying for what it does not use, inside a module as well as between modules:
+
+- **Packages.** A module is split into packages along what people choose separately: Dovy-DB has its engine (`db/core`) apart from each data model (`db/sql` today; documents, vectors and the others later) and from its server, so an embedded key-value store depends on `db/core` alone. Dovy-UI keeps its renderer backends apart in the same way.
+- **The standard library.** A program compiles only the standard library packages it imports, and those they import. Importing `time` does not compile `http`.
+- **Linking.** Only the code a program can reach is linked. `dovy build --size-report` shows what each package added to the executable.
+
+Where one package has optional parts that do not deserve packages of their own, it declares them as `[features]` ([chapter 12.7](../spec/12-modules-and-packages.md#127-features-and-conditional-compilation)) and the program enables the ones it wants, such as the Dovy-DB server's data models (`--features sql,documents`) or Dovy-UI's targets.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the specification.
