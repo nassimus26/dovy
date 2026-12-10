@@ -142,7 +142,7 @@ Values become Python classes, functions become Python functions, `Result` become
 
 - The project has `[lib] type = "python"` and is built from `src/lib.dovy`, like a C library. `dovy build` writes `<name><suffix>`, with the suffix of the Python that builds it (`fasttext.cpython-313-x86_64-linux-gnu.so`), which exports only `PyInit_<name>`. Python itself is not linked into it: the interpreter that imports the module provides it.
 - In such a project, `@Export` exports to Python, under the function's or value's name or the one the annotation gives (`@Export("first")`). Each exported function needs written parameter and result types.
-- Arguments are converted as `as` converts a `dyn` from Python, by the parameter's written type: `f64` also takes an `int`, a `T?` takes `None`, an exported value takes an instance of its class, and `List<V>` a list of them. Keyword arguments name the parameters. A wrong type, a missing or an extra argument raises `TypeError`.
+- Arguments are converted as `as` converts a `dyn` from Python, by the parameter's written type: `f64` also takes an `int`, a `T?` takes `None`, an exported value takes an instance of its class, and `List<V>` a list of them. Keyword arguments name the parameters. A parameter with a default value is optional: when Python leaves it out, the Dovy default applies, computed by the Dovy function itself (the glue calls it with the given arguments, those after a left-out one by name), so `greet("Ada", times=2)` works and `end=None` passes `null` rather than the default. At most 6 parameters of one function have defaults. A wrong type, a missing or an extra argument raises `TypeError`.
 - Results go back as 15.3's table converts Dovy values, exported values as instances of their class. A `Result`'s `Err` raises: a `PyError` with the type it had, another error a `RuntimeError` with its message. A failure of the Dovy function raises a `RuntimeError` with the failure's message instead of ending the process.
 - An exported value is a Python class with the value's fields as attributes, in `__slots__` and `__match_args__`, constructed with them in order; its instances are immutable, equal when their fields are, and hashed by them.
 - The module's C code gives the interpreter lock back (`Py_BEGIN_ALLOW_THREADS`) and the call runs on a fiber of Dovy's runtime, which takes the lock again only while it converts. Python threads calling into the module run in parallel while their Dovy code runs. Python's exceptions are kept per thread, so the fiber returns an exception object and the C code raises it on the calling thread.
@@ -191,7 +191,7 @@ Calls into Python run on a dedicated thread holding the interpreter lock, so the
   - tuples as Dovy tuples (they convert to `List`);
   - writable views for `inout`, buffers from Python taken over without a copy, and DLPack;
   - typed classes and methods from stubs;
-  - default parameter values in exported functions, and extension modules on Windows and for other targets.
+  - extension modules on Windows and for other targets.
 
 ## 15.4 Rust
 
