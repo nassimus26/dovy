@@ -1050,9 +1050,103 @@ fn the_kafka_package_passes_its_tests() {
 /// recovery, snapshots, serializable commits, compaction and model check.
 #[test]
 fn the_database_packages_pass_their_tests() {
+    if !module_selected("db") {
+        return;
+    }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let out = dovy(&root, &["test", "--group", "db"]);
     let both = stdout(&out) + &stderr(&out);
     assert!(out.status.success(), "{both}");
     assert!(both.contains("passed, 0 failed"), "{both}");
+}
+
+/// Whether `DOVY_MODULES` (`core,db,...`) asks for the module `name`'s
+/// tests; without it, every module is tested (docs/03-building-by-module.md).
+fn module_selected(name: &str) -> bool {
+    match std::env::var("DOVY_MODULES") {
+        Ok(list) => list.split(',').any(|m| m.trim() == name || m.trim() == "all"),
+        Err(_) => true,
+    }
+}
+
+/// The modules each module may depend on besides `core`
+/// (docs/03-building-by-module.md). A module not listed depends on `core`
+/// only.
+const MODULE_DEPENDENCIES: &[(&str, &[&str])] = &[("ai", &["db"])];
+
+/// The module a path of this repository is in: its first directory, or
+/// `packages` for the packaged drivers and clients.
+fn module_of(root: &Path, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(root).ok()?;
+    rel.components().next().map(|c| c.as_os_str().to_string_lossy().to_string())
+}
+
+#[test]
+fn modules_depend_only_on_what_they_declare() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    // `core` never reaches into another module (its integration tests,
+    // which test every module, aside).
+    for dir in ["crates", "std"] {
+        let mut stack = vec![root.join(dir)];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    if !p.ends_with("target")
+                        && !p.ends_with("tests")
+                        && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))
+                    {
+                        stack.push(p);
+                    }
+                    continue;
+                }
+                let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+                if !["rs", "dovy", "toml"].contains(&ext) {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&p).unwrap_or_default();
+                for module in ["db", "ui", "ai", "packages"] {
+                    for needle in [format!("../../../{module}/"), format!("../../{module}/"), format!("\"../{module}/")]
+                    {
+                        assert!(
+                            !text.contains(&needle),
+                            "{} (core) refers to the `{module}` module's files ({needle})",
+                            p.strip_prefix(&root).unwrap().display()
+                        );
+                    }
+                }
+            }
+        }
+    }
+    // Every other module's packages depend on their own module and on the
+    // modules declared for it.
+    let workspace: toml::Table = std::fs::read_to_string(root.join("dovy.toml")).unwrap().parse().unwrap();
+    let members = workspace["workspace"]["members"].as_array().unwrap();
+    for pattern in members {
+        let pattern = pattern.as_str().unwrap();
+        let parent = root.join(pattern.trim_end_matches("/*"));
+        let Ok(entries) = std::fs::read_dir(&parent) else { continue };
+        for e in entries.flatten() {
+            let manifest = e.path().join("dovy.toml");
+            let Ok(text) = std::fs::read_to_string(&manifest) else { continue };
+            let own = module_of(&root, &e.path()).unwrap();
+            let allowed: Vec<&str> =
+                MODULE_DEPENDENCIES.iter().find(|(m, _)| *m == own).map(|(_, deps)| deps.to_vec()).unwrap_or_default();
+            let table: toml::Table = text.parse().unwrap();
+            for section in ["dependencies", "dev-dependencies"] {
+                let Some(deps) = table.get(section).and_then(|d| d.as_table()) else { continue };
+                for (name, dep) in deps {
+                    let Some(path) = dep.get("path").and_then(|p| p.as_str()) else { continue };
+                    let target = e.path().join(path).canonicalize().unwrap_or_else(|_| e.path().join(path));
+                    let Some(module) = module_of(&root, &target) else { continue };
+                    assert!(
+                        module == own || allowed.contains(&module.as_str()),
+                        "{}: `{name}` is in the `{module}` module, which `{own}` does not declare \
+                         (MODULE_DEPENDENCIES in this test and docs/03-building-by-module.md)",
+                        manifest.strip_prefix(&root).unwrap().display()
+                    );
+                }
+            }
+        }
+    }
 }

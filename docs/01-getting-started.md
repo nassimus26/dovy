@@ -29,6 +29,8 @@ dovy --version
 
 `cargo build --release` gives a faster compiler in `target/release/dovy`. The programs it builds are the same either way.
 
+This builds the language only. The repository's other modules, such as the database (Dovy-DB) and the user interface toolkit (Dovy-UI), are built only when you ask for them, with `./build.sh db ui`: see [Building by module](03-building-by-module.md).
+
 ## 2. Create a project
 
 ```bash

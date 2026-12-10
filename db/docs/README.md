@@ -6,7 +6,7 @@ The documentation of the database written in Dovy, the language's first proof of
 |---|---|---|
 | Overview | What the database is: one core, data models as modules (relational, documents and key-value, vectors, geospatial, graphs, time series, in any mix), one node or a cluster | Planned |
 | Getting started | Embedding it in a Dovy program; running the server; connecting with PostgreSQL drivers and `psql` | Planned |
-| Building | Choosing the modules: what an embedding program imports, or the server's `--features`; the `full` build | Planned |
+| Building | Choosing the modules: what an embedding program imports, or the server's `--features`; the `full` build. How the repository builds Dovy-DB apart from the language: [Building by module](../../docs/03-building-by-module.md) | Planned |
 | Data models | Each model's types, indexes and queries, and mixing them in one transaction | Planned |
 | Transactions | Isolation, snapshots, conflicts and retries | Planned |
 | Backup and restore | Hot backups, incremental backups, point-in-time recovery, scheduled backups and retention, one-command restore, verification | Planned |
