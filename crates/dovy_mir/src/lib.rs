@@ -1101,6 +1101,31 @@ pub enum RuntimeFn {
     /// a type that can be part of a cycle (chapter 23.7). Without this
     /// call, which [`opt::components`] adds, the collector is left out.
     UseCycles,
+    /// `(list, index) -> value`: element `index` of a `List<Int>`'s block
+    /// read atomically, for the lock-free collections (chapter 28.4).
+    AtomicLoad,
+    /// `(list, index, value)`: an atomic store.
+    AtomicStore,
+    /// `(list, index, value) -> old`: an atomic exchange.
+    AtomicSwap,
+    /// `(list, index, expected, value) -> old`: compare and swap.
+    AtomicCas,
+    /// `(list, index, n) -> old`: an atomic add.
+    AtomicAdd,
+    /// `(block) -> word`: a reference kept in an atomic word, retained.
+    WordOf,
+    /// `(word) -> block`: the block a word names, retained.
+    WordRef,
+    /// `(word)`: give up a word's reference now.
+    WordRelease,
+    /// `(word)`: give it up once no operation can still hold the block.
+    WordRetire,
+    /// `()`: enter an operation of a lock-free collection.
+    EpochEnter,
+    /// `()`: leave it.
+    EpochLeave,
+    /// `() -> stripe`: this thread's stripe of a striped counter.
+    Stripe,
 }
 
 /// The bytes of a `shared class` instance's lock, before its fields.
@@ -1215,6 +1240,18 @@ impl RuntimeFn {
             RuntimeFn::EffectNew => "dovy_rt_effect_new",
             RuntimeFn::MainEnd => "dovy_rt_main_end",
             RuntimeFn::UseCycles => "dovy_rt_use_cycles",
+            RuntimeFn::AtomicLoad => "dovy_rt_atomic_load",
+            RuntimeFn::AtomicStore => "dovy_rt_atomic_store",
+            RuntimeFn::AtomicSwap => "dovy_rt_atomic_swap",
+            RuntimeFn::AtomicCas => "dovy_rt_atomic_cas",
+            RuntimeFn::AtomicAdd => "dovy_rt_atomic_add",
+            RuntimeFn::WordOf => "dovy_rt_word_of",
+            RuntimeFn::WordRef => "dovy_rt_word_ref",
+            RuntimeFn::WordRelease => "dovy_rt_word_release",
+            RuntimeFn::WordRetire => "dovy_rt_word_retire",
+            RuntimeFn::EpochEnter => "dovy_rt_epoch_enter",
+            RuntimeFn::EpochLeave => "dovy_rt_epoch_leave",
+            RuntimeFn::Stripe => "dovy_rt_stripe",
         }
     }
 
@@ -1282,6 +1319,15 @@ impl RuntimeFn {
             | RuntimeFn::UseCycles
             | RuntimeFn::EffectNew
             | RuntimeFn::MainEnd => (&[], None),
+            RuntimeFn::AtomicLoad => (&[I64, I64], Some(I64)),
+            RuntimeFn::AtomicStore => (&[I64, I64, I64], None),
+            RuntimeFn::AtomicSwap | RuntimeFn::AtomicAdd => (&[I64, I64, I64], Some(I64)),
+            RuntimeFn::AtomicCas => (&[I64, I64, I64, I64], Some(I64)),
+            RuntimeFn::WordOf => (&[Ptr], Some(I64)),
+            RuntimeFn::WordRef => (&[I64], Some(Ptr)),
+            RuntimeFn::WordRelease | RuntimeFn::WordRetire => (&[I64], None),
+            RuntimeFn::EpochEnter | RuntimeFn::EpochLeave => (&[], None),
+            RuntimeFn::Stripe => (&[], Some(I64)),
             RuntimeFn::TaskCancel => (&[Ptr, Ptr], None),
             RuntimeFn::TimeoutArm => (&[I64], Some(I64)),
             RuntimeFn::TimeoutDisarm => (&[I64], None),
