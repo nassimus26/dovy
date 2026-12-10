@@ -6,7 +6,7 @@
 // DOVY). VS Code is downloaded by @vscode/test-electron; on Linux without a
 // display, run it under xvfb-run.
 
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,11 +30,24 @@ writeFileSync(
   "@Data\nclass User(pub name: String, pub age: Int)\n\nfun main() {\n    print(User(\"Ada\", 36).name)\n}\n",
 );
 writeFileSync(path.join(project, "src", "broken.dovy"), "fun broken(): Int = missing\n");
-writeFileSync(path.join(project, ".vscode", "settings.json"), JSON.stringify({ "dovy.path": dovy }, null, 2));
+// Outside Windows the editor runs dovy through a script that keeps its
+// standard error, shown when the tests fail.
+const log = path.join(project, "dovy-stderr.log");
+let binary = dovy;
+if (process.platform !== "win32") {
+  binary = path.join(project, "dovy-logged");
+  writeFileSync(binary, `#!/bin/sh\nexec '${dovy}' "$@" 2>>'${log}'\n`);
+  chmodSync(binary, 0o755);
+}
+writeFileSync(path.join(project, ".vscode", "settings.json"), JSON.stringify({ "dovy.path": binary }, null, 2));
+const showLog = () => {
+  if (existsSync(log)) console.error(`dovy's standard error:\n${readFileSync(log, "utf8")}`);
+};
 
 // A test that hangs fails instead of holding the machine.
 const limit = setTimeout(() => {
   console.error("the tests inside VS Code did not finish in 8 minutes");
+  showLog();
   process.exit(1);
 }, 8 * 60 * 1000);
 limit.unref();
@@ -48,5 +61,6 @@ try {
   });
 } catch (e) {
   console.error(`the tests inside VS Code failed: ${e}`);
+  showLog();
   process.exit(1);
 }
