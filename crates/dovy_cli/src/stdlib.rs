@@ -84,6 +84,8 @@ const FILES: &[(&str, &str, &str)] = &[
     ("resilience", "resilience/resilience.dovy", include_str!("../../../std/resilience/resilience.dovy")),
     ("schedule", "schedule/cron.dovy", include_str!("../../../std/schedule/cron.dovy")),
     ("schedule", "schedule/scheduler.dovy", include_str!("../../../std/schedule/scheduler.dovy")),
+    ("binary", "binary/binary.dovy", include_str!("../../../std/binary/binary.dovy")),
+    ("cluster", "cluster/cluster.dovy", include_str!("../../../std/cluster/cluster.dovy")),
     ("sync", "sync/atomic.dovy", include_str!("../../../std/sync/atomic.dovy")),
     ("sync", "sync/collections.dovy", include_str!("../../../std/sync/collections.dovy")),
     ("sync", "sync/skiplist.dovy", include_str!("../../../std/sync/skiplist.dovy")),
