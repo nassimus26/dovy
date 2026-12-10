@@ -26,6 +26,13 @@ fn python() -> bool {
     embeds && recent
 }
 
+/// A `file://` URL of a directory, with forward slashes and three slashes
+/// before a Windows drive (`file:///C:/...`), as pip reads it.
+fn file_url(path: &Path) -> String {
+    let s = path.display().to_string().replace('\\', "/");
+    if s.starts_with('/') { format!("file://{s}") } else { format!("file:///{s}") }
+}
+
 /// The Python `dovy` uses: `DOVY_PYTHON`, else `python3` (`python` on Windows).
 fn interpreter() -> String {
     std::env::var("DOVY_PYTHON").unwrap_or_else(|_| if cfg!(windows) { "python" } else { "python3" }.into())
@@ -265,7 +272,7 @@ fn python_dependencies_install_into_a_locked_environment() {
     assert!(made.success());
     let project = tmp.path().join("app");
     std::fs::create_dir_all(project.join("src")).unwrap();
-    let index = format!("file://{}", wheels.join("greet").display());
+    let index = file_url(&wheels.join("greet"));
     std::fs::write(
         project.join("dovy.toml"),
         format!(
@@ -413,7 +420,7 @@ fun main() {
     let bad =
         Command::new(env!("CARGO_BIN_EXE_dovy")).arg("build").current_dir(root).env("NO_COLOR", "1").output().unwrap();
     assert!(!bad.status.success());
-    assert!(text(&bad.stderr).contains("src/main.dovy"), "{}", text(&bad.stderr));
+    assert!(text(&bad.stderr).replace('\\', "/").contains("src/main.dovy"), "{}", text(&bad.stderr));
 }
 
 #[test]
@@ -668,7 +675,7 @@ fn each_target_gets_its_own_wheel_in_the_lock_file() {
     assert!(made.success());
     let project = tmp.path().join("app");
     std::fs::create_dir_all(project.join("src")).unwrap();
-    let index = format!("file://{}", wheels.display());
+    let index = file_url(&wheels);
     std::fs::write(
         project.join("dovy.toml"),
         format!(
@@ -755,7 +762,7 @@ fn each_target_locks_its_own_wheel() {
     assert!(made.success());
     let project = tmp.path().join("app");
     std::fs::create_dir_all(project.join("src")).unwrap();
-    let index = format!("file://{}", wheels.display());
+    let index = file_url(&wheels);
     std::fs::write(
         project.join("dovy.toml"),
         format!(
