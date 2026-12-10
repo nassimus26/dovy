@@ -2,7 +2,7 @@
 
 > Status: specified on 2026-12-10. Built on the cluster runtime and `cluster.consensus`; it lands with Phase 4's replication and D2 rows of the [roadmap](../../spec/roadmap.md).
 
-Dovy-DB has **one** replication design, not a menu of topologies: the key space is split into ranges, each range is copied on `factor` nodes (3 by default) and kept identical by its own Raft group, and ranges balance themselves across the nodes. Everything else is a consequence of the numbers.
+Dovy-DB has **one** replication design, not a menu of topologies: the key space is split into ranges, each range is copied on as many nodes as its replication factor (3 by default, set per database and per table) and kept identical by its own Raft group, and ranges balance themselves across the nodes. Everything else is a consequence of the numbers.
 
 ## One design, every size
 
@@ -15,6 +15,15 @@ Dovy-DB has **one** replication design, not a menu of topologies: the key space 
 So "full copy" and "Cassandra-style" are not two modes to choose between: a three-node cluster with factor 3 is the full-copy case, and adding a fourth node turns it into the balanced case without any migration or configuration. Nobody declares shard keys or shard counts.
 
 Each commit is acknowledged once a majority of its ranges' replicas has it on disk, so it survives the loss of any minority of nodes. Each range's leader serves current reads under its lease; transactions are serializable across ranges and nodes. Placement rules (`zones = 3`, `region = eu`) spread replicas over failure domains. A table written in key order (timestamps, sequences) can hash-prefix its keys so its writes spread over ranges instead of landing on one.
+
+## The replication factor
+
+As in Cassandra, the replication factor says how many copies of the data exist, and it is set at two levels:
+
+- **Per database**: `create database shop with (replication = 3)`, or `Options(replication = 3)` when embedding a cluster member. Every table, collection and index inherits it.
+- **Per table or collection**: `create table audit (...) with (replication = 5)`; `alter table audit set replication = 5` changes it **online**. Raising it adds replicas to the object's ranges (seeded from table files, then caught up from the log) before they count as voters; lowering it removes replicas once the others hold every commit. Reads and writes go on throughout.
+
+An odd factor is advised, since a group of `f` voters survives `(f - 1) / 2` lost nodes and a fourth voter adds no tolerance over three. A factor larger than the number of nodes is refused, and the placement rules (zones, regions) say where the copies go. Read replicas are counted apart, per database or per table (`with (read_replicas = 2, region = us)`), since they never vote.
 
 ## Why this design
 
