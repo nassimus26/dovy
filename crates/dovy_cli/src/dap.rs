@@ -7,9 +7,9 @@
 //! run them, stop on lines, step and read variables. `dovy dap` stands in
 //! front of it: it builds the program named in the `launch` request,
 //! points the request at the executable, teaches lldb to show Dovy values
-//! (strings as text), and passes every other message through unchanged.
-//! Dovy-specific views (fibers, logical stacks) are added here as the
-//! runtime grows them.
+//! (strings as text), shows parked fibers as threads through an lldb
+//! plugin (`dap_fibers.py`), and passes every other message through
+//! unchanged. Logical stacks are added here as the runtime grows them.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -154,11 +154,31 @@ fn prepare_launch(message: &mut Value) -> Result<(), String> {
         args["program"] = json!(exe.display().to_string());
     }
     let mut commands: Vec<Value> = INIT_COMMANDS.iter().map(|c| json!(c)).collect();
+    commands.extend(fiber_commands().into_iter().map(Value::String));
     if let Some(existing) = args["initCommands"].as_array() {
         commands.extend(existing.iter().cloned());
     }
     args["initCommands"] = Value::Array(commands);
     Ok(())
+}
+
+/// The lldb plugin that lists parked fibers as threads (chapter 20.3).
+const FIBERS_PLUGIN: &str = include_str!("dap_fibers.py");
+
+/// The commands that load the fibers plugin: written to a file of
+/// `dovy`'s own, since lldb loads such plugins from a path. Threads the
+/// plugin does not list are lldb's own, so the carriers stay.
+pub fn fiber_commands() -> Vec<String> {
+    let dir = dovy_pkg::resolve::dovy_home().join("debug");
+    let file = dir.join(format!("dovy_fibers_{}.py", env!("CARGO_PKG_VERSION").replace('.', "_")));
+    let fresh = std::fs::read_to_string(&file).is_ok_and(|t| t == FIBERS_PLUGIN);
+    if !fresh && (std::fs::create_dir_all(&dir).is_err() || std::fs::write(&file, FIBERS_PLUGIN).is_err()) {
+        return Vec::new();
+    }
+    vec![
+        "settings set target.experimental.os-plugin-reports-all-threads false".into(),
+        format!("settings set target.process.python-os-plugin-path \"{}\"", file.display()),
+    ]
 }
 
 fn build_for_debugging(path: Option<&Path>) -> Result<PathBuf, String> {

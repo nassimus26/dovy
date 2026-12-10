@@ -95,6 +95,84 @@ pub struct Fiber {
     /// `ComponentScope`, a counted object, or null. A new fiber starts
     /// without one, and the fiber's end releases it, which closes it.
     scope: *mut u8,
+    /// Its number, from 1, and its neighbours in the list of live fibers
+    /// that debuggers read (`dovy_debug_fibers`, chapter 20.3).
+    id: u64,
+    listed_next: *mut Fiber,
+    listed_prev: *mut Fiber,
+}
+
+/// What a debugger reads to show parked fibers as threads (chapter 20.3):
+/// the live fibers made by `dovy_rt_fiber_start` and calls from C, and
+/// where their fields are. `dovy dap` loads an lldb plugin that walks the
+/// list when the program stops, and gives each fiber that is not on a
+/// carrier the registers its last switch saved on its stack.
+#[repr(C)]
+pub struct DebugFibers {
+    /// The layout's version: 1.
+    version: u32,
+    off_sp: u32,
+    off_stack: u32,
+    off_done: u32,
+    off_off_cpu: u32,
+    off_id: u32,
+    off_next: u32,
+    off_parked: u32,
+    stack_size: u64,
+    /// The newest live fiber, changed only with `LOCK` held.
+    head: *mut Fiber,
+}
+
+#[unsafe(no_mangle)]
+#[used]
+pub static mut dovy_debug_fibers: DebugFibers = DebugFibers {
+    version: 1,
+    off_sp: core::mem::offset_of!(Fiber, sp) as u32,
+    off_stack: core::mem::offset_of!(Fiber, stack) as u32,
+    off_done: core::mem::offset_of!(Fiber, done) as u32,
+    off_off_cpu: core::mem::offset_of!(Fiber, off_cpu) as u32,
+    off_id: core::mem::offset_of!(Fiber, id) as u32,
+    off_next: core::mem::offset_of!(Fiber, listed_next) as u32,
+    off_parked: core::mem::offset_of!(Fiber, parked) as u32,
+    stack_size: STACK_SIZE as u64,
+    head: null_mut(),
+};
+
+/// The number the next listed fiber gets.
+static mut NEXT_FIBER_ID: u64 = 1;
+
+/// Put `f` in the debuggers' list. `LOCK` is held.
+unsafe fn list_fiber(f: *mut Fiber) {
+    // SAFETY: `f` is a fresh fiber, and `LOCK` guards the list.
+    unsafe {
+        (*f).id = NEXT_FIBER_ID;
+        NEXT_FIBER_ID += 1;
+        let head = dovy_debug_fibers.head;
+        (*f).listed_next = head;
+        (*f).listed_prev = null_mut();
+        if !head.is_null() {
+            (*head).listed_prev = f;
+        }
+        dovy_debug_fibers.head = f;
+    }
+}
+
+/// Take `f` out of the debuggers' list, before it is freed.
+unsafe fn unlist_fiber(f: *mut Fiber) {
+    lock();
+    // SAFETY: `f` is listed, and `LOCK` guards the list.
+    unsafe {
+        let (prev, next) = ((*f).listed_prev, (*f).listed_next);
+        if prev.is_null() {
+            dovy_debug_fibers.head = next;
+        } else {
+            (*prev).listed_next = next;
+        }
+        if !next.is_null() {
+            (*next).listed_prev = prev;
+        }
+    }
+    unlock();
 }
 
 /// Where a fiber is parked, as far as cancelling it is concerned.
@@ -189,6 +267,9 @@ const fn thread_fiber() -> Fiber {
         moving: null_mut(),
         home: null_mut(),
         scope: null_mut(),
+        id: 0,
+        listed_next: null_mut(),
+        listed_prev: null_mut(),
     }
 }
 
@@ -316,6 +397,7 @@ pub fn run_foreign(entry: extern "C" fn(*mut u8), arg: *mut u8) {
         let arg = (&raw mut visit).cast();
         f.write(Fiber { stack, entry: visit_main, arg, worker: w, off_cpu: true, ..thread_fiber() });
         (*f).sp = initial_frame(stack, stack.add(STACK_SIZE), f);
+        list_fiber(f);
         valgrind_stack(stack, stack.add(STACK_SIZE));
         make_ready(f);
         while !core::ptr::read_volatile(&raw const visit.done) {
@@ -327,6 +409,7 @@ pub fn run_foreign(entry: extern "C" fn(*mut u8), arg: *mut u8) {
         }
         // Blocks that may be in cycles stay with the fiber's state, which
         // ends here: cycles made by one call from C are not collected.
+        unlist_fiber(f);
         sys::stack_free((*f).stack, STACK_SIZE);
         core::ptr::drop_in_place(&raw mut (*f).dying);
         core::ptr::drop_in_place(&raw mut (*f).cycles);
@@ -1180,6 +1263,7 @@ pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u
         crate::dovy_rt_retain(context);
         f.write(Fiber { stack, entry, arg, worker: w, off_cpu: true, context, ..thread_fiber() });
         (*f).sp = initial_frame(stack, stack.add(STACK_SIZE), f);
+        list_fiber(f);
         valgrind_stack(stack, stack.add(STACK_SIZE));
     }
     make_ready(f);
@@ -1238,6 +1322,7 @@ pub extern "C" fn dovy_rt_fiber_join(f: *mut Fiber) {
     // SAFETY: the fiber has finished, and its worker left its stack;
     // `wait` took over its candidates.
     unsafe {
+        unlist_fiber(f);
         sys::stack_free((*f).stack, STACK_SIZE);
         core::ptr::drop_in_place(&raw mut (*f).dying);
         core::ptr::drop_in_place(&raw mut (*f).cycles);
