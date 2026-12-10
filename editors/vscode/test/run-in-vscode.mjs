@@ -30,6 +30,13 @@ writeFileSync(
   "@Data\nclass User(pub name: String, pub age: Int)\n\nfun main() {\n    print(User(\"Ada\", 36).name)\n}\n",
 );
 writeFileSync(path.join(project, "src", "broken.dovy"), "fun broken(): Int = missing\n");
+// A second project in the folder, with tests for the Test Explorer.
+mkdirSync(path.join(project, "calc", "src"), { recursive: true });
+writeFileSync(path.join(project, "calc", "dovy.toml"), '[package]\nname = "calc"\nversion = "0.1.0"\n');
+writeFileSync(
+  path.join(project, "calc", "src", "main.dovy"),
+  'fun add(a: Int, b: Int): Int = a + b\n\nfun main() {\n    print(add(1, 2))\n}\n\ntest "adds" {\n    assert(add(1, 2) == 3)\n}\n\ntest "fails" {\n    assert(add(1, 2) == 4)\n}\n',
+);
 // Outside Windows the editor runs dovy through a script that keeps its
 // standard error, shown when the tests fail.
 const log = path.join(project, "dovy-stderr.log");

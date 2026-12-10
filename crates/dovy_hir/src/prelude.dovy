@@ -3556,6 +3556,10 @@ fun __dynItems(v: Dynamic): List<Dynamic>? {
 }
 
 fun __dynFillList<E>(items: List<Dynamic>, out: List<E>): Dynamic? {
+    // `List<dyn>`: the items as they are.
+    comptime if E.name == "dyn" {
+        return __toDyn(items)
+    }
     var list = out
     for item in items {
         let x = __cast<E>(__dynConvert<E>(item))

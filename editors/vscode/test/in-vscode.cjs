@@ -3,7 +3,8 @@
 
 // Runs inside VS Code (see run-in-vscode.mjs): the extension activates on
 // the project, `dovy lsp` reports errors, hovers, and the Show Generated
-// Code command opens what `@Data` produced.
+// Code command opens what `@Data` produced, and the Test Explorer runs a
+// project's tests.
 
 const assert = require("node:assert/strict");
 const path = require("node:path");
@@ -80,7 +81,12 @@ async function run() {
   for (const name of ["build", "run", "test", "check"]) {
     assert.ok(names.some((n) => n.includes(name)), `a ${name} task, got ${names.join(", ")}`);
   }
-  step("tasks; all passed");
+  step("tasks");
+  // The Test Explorer runs `dovy test --format teamcity` per project.
+  const summary = await ext.exports.runTests();
+  assert.deepEqual(summary.passed, ["adds"], JSON.stringify(summary));
+  assert.deepEqual(summary.failed, ["fails"], JSON.stringify(summary));
+  step("test explorer; all passed");
 }
 
 module.exports = { run };
