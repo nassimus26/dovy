@@ -1179,6 +1179,16 @@ internal fun __stubCall(m: PyObject, name: String, args: List<dyn>, named: Map<S
     return Ok(fromPython(r))
 }
 
+// `target.name(args, named...)` as the object Python returns, for results
+// the stub types as one of its classes.
+internal fun __stubObject(m: PyObject, name: String, args: List<dyn>, named: Map<String, dyn>): Result<PyObject, PyError> {
+    let f = m.attr(name)?
+    return f.callWith(args, named)
+}
+
+// A Python tuple of `items`, for parameters the stub types as tuples.
+internal fun __stubTuple(items: List<dyn>): Result<PyObject, PyError> = tupleOf(items)
+
 // `module.name` as `dyn`; a missing one fails the program.
 internal fun __stubAttr(m: PyObject, name: String): dyn = match m.attr(name) {
     Ok(a) -> fromPython(a)

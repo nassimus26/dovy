@@ -174,7 +174,9 @@ Calls into Python run on a dedicated thread holding the interpreter lock, so the
   - Typed bindings from stubs. When a module `import py` names has a `.pyi` stub (in the project's `stubs` directory, a directory of `DOVY_PYTHON_STUBS`, or the environment of `[python-dependencies]`, where `types-*` packages and packages with their own stubs install them), its name is a typed binding instead of `dyn`:
     - a function whose parameters and result have Dovy types (`int`, `float`, `bool`, `str`, `bytes`, `None`, `X | None`, `list[X]`, `dict[str, X]`) is a method returning `Result<T, PyError>`, checked when the program is compiled; a parameter with a default is optional, passed by position while none before it is left out and by name after, and keyword-only parameters are passed by name;
     - a variable is a property of its type;
-    - overloaded and `async` functions and functions with `*args` take `dyn` arguments and give `dyn`; classes and every other type are `dyn`;
+    - `tuple[A, B, ...]` whose elements have those scalar types is a Dovy tuple `(A, B, ...)` both ways, with its length and element types checked when Python returns it; `tuple[X, ...]` is `List<X>`;
+    - a class of the stub is a typed wrapper: the module gets a constructor method named like the class, whose parameters come from `__init__` and which returns `Result<Wrapper, PyError>`; the wrapper's attributes and properties are typed properties, its methods are methods returning `Result<T, PyError>`, the stub's classes in parameters and results pass the wrapped object, and `pyObject` gives the instance as `dyn`. Static and class methods, class variables and nested classes are left to `pyObject`;
+    - overloaded and `async` functions and functions with `*args` take `dyn` arguments and give `dyn`; every other type is `dyn`;
     - `pyModule` gives the module itself as `dyn`, for what the stub leaves out.
   - Buffers:
     - `python.view(list)` lends a list of integers (`u8` to `Int`) or floats (`f32`, `f64`) to Python as a read-only `memoryview` without copying it, and `python.viewBytes(bytes)` lends `Bytes`. The buffer stays counted while a view of it lives (the view holds a capsule that gives the count back), so a later change in Dovy copies first and the view never changes.
@@ -188,9 +190,8 @@ Calls into Python run on a dedicated thread holding the interpreter lock, so the
   - The fiber inside moves to the runtime's dedicated thread, a carrier outside the pool that never steals, is never stolen from and is never preempted, and takes the interpreter lock there with `PyGILState_Ensure`. It moves back to its carrier when it leaves, so a long Python call holds that thread and the pool keeps running the other fibers. A fiber that cannot move (a thread's own, such as `main`'s, or one inside a call from C) works where it is, pinned.
   - On a free-threaded build (3.13t and later), found when Python starts with `sys._is_gil_enabled()`, fibers skip the lock and call Python in parallel, each pinned to its own carrier while it holds a thread state. `python.freeThreaded()` says which.
 - Not yet:
-  - tuples as Dovy tuples (they convert to `List`);
   - writable views for `inout`, buffers from Python taken over without a copy, and DLPack;
-  - typed classes and methods from stubs;
+  - static and class methods, generic classes and protocols from stubs;
   - extension modules built for another target than the machine's.
 
 ## 15.4 Rust

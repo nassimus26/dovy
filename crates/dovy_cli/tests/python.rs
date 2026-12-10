@@ -414,6 +414,74 @@ fun main() {
 }
 
 #[test]
+fn stubs_give_classes_and_tuples_static_types() {
+    if !python() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("stubs")).unwrap();
+    std::fs::create_dir_all(root.join("py")).unwrap();
+    std::fs::write(root.join("dovy.toml"), "[package]\nname = \"shapes\"\nversion = \"0.1.0\"\n").unwrap();
+    std::fs::write(
+        root.join("py/geo.py"),
+        "import math\n\nclass Point:\n    def __init__(self, x, y=0.0):\n        self.x = x\n        self.y = y\n    def norm(self):\n        return math.hypot(self.x, self.y)\n    def moved(self, dx, dy):\n        return Point(self.x + dx, self.y + dy)\n    @property\n    def label(self):\n        return f\"({self.x:g}, {self.y:g})\"\n\ndef origin():\n    return Point(0.0)\n\ndef distance(a, b):\n    return math.hypot(a.x - b.x, a.y - b.y)\n\ndef divmod_(a, b):\n    return divmod(a, b)\n\ndef split(text):\n    return tuple(text.split(\",\"))\n\ndef swap(t):\n    return (t[1], t[0])\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("stubs/geo.pyi"),
+        "class Point:\n    x: float\n    y: float\n    def __init__(self, x: float, y: float = 0.0) -> None: ...\n    def norm(self) -> float: ...\n    def moved(self, dx: float, dy: float) -> Point: ...\n    @property\n    def label(self) -> str: ...\n\ndef origin() -> Point: ...\ndef distance(a: Point, b: Point) -> float: ...\ndef divmod_(a: int, b: int) -> tuple[int, int]: ...\ndef split(text: str) -> tuple[str, ...]: ...\ndef swap(t: tuple[int, str]) -> tuple[str, int]: ...\n",
+    )
+    .unwrap();
+    let main = r#"import py "geo"
+import python.{PyError}
+
+fun walk(): Result<f64, PyError> {
+    let p = geo.Point(3.0, 4.0)?
+    let q = p.moved(1.0, -1.0)?
+    print(q.label)
+    let x: f64 = q.x
+    print(x)
+    return geo.distance(q, geo.origin()?)
+}
+
+fun main() {
+    print(walk())
+    match geo.divmod_(17, 5) {
+        Ok((q, r)) -> print("$q rem $r")
+        Err(e) -> print(e.type)
+    }
+    print(geo.split("a,b,c"))
+    print(geo.swap((1, "one")))
+    match geo.Point(2.0) {
+        Ok(p) -> print(p.norm())
+        Err(e) -> print(e.type)
+    }
+}
+"#;
+    std::fs::write(root.join("src/main.dovy"), main).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .arg("run")
+        .current_dir(root)
+        .env("NO_COLOR", "1")
+        .env("PYTHONPATH", root.join("py"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}{}", text(&out.stdout), text(&out.stderr));
+    assert_eq!(text(&out.stdout), "(4, 3)\n4\nOk(5)\n3 rem 2\nOk([a, b, c])\nOk((one, 1))\nOk(2)\n");
+    // A wrong class or tuple is caught when the program is compiled.
+    std::fs::write(
+        root.join("src/main.dovy"),
+        "import py \"geo\"\n\nfun main() {\n    print(geo.swap((\"one\", 1)))\n}\n",
+    )
+    .unwrap();
+    let bad =
+        Command::new(env!("CARGO_BIN_EXE_dovy")).arg("build").current_dir(root).env("NO_COLOR", "1").output().unwrap();
+    assert!(!bad.status.success());
+}
+
+#[test]
 fn buffers_are_lent_without_copies_and_read_back() {
     if !python() {
         return;

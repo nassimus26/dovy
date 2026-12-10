@@ -2,15 +2,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Typed bindings from Python stubs (chapter 15.3): when a module that
-//! `import py` names has a `.pyi` stub, its functions and variables get
-//! Dovy types, so calls are checked when the program is compiled. What a
-//! stub says that has no Dovy type (`Any`, unions, classes, `*args`) stays
-//! `dyn`.
+//! `import py` names has a `.pyi` stub, its functions, variables and classes
+//! get Dovy types, so calls are checked when the program is compiled. What a
+//! stub says that has no Dovy type (`Any`, unions, `*args`) stays `dyn`.
 //!
 //! The binding is generated Dovy code in the `python` package: a class per
 //! module, `__PyStub_<module>`, whose methods call Python through the
-//! package's own `PyObject`, and a function `__stub_<module>()` that the
-//! checker calls where the module's name is used.
+//! package's own `PyObject`, a class per stubbed Python class,
+//! `__PyStub_<module>_<Class>`, wrapping an instance, and a function
+//! `__stub_<module>()` that the checker calls where the module's name is
+//! used.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -28,6 +29,11 @@ enum Ty {
     List(Box<Ty>),
     Map(Box<Ty>),
     Optional(Box<Ty>),
+    /// `tuple[A, B]` of scalar types, a Dovy tuple.
+    Tuple(Vec<Ty>),
+    /// A class the same stub declares: its wrapper's Dovy name and its
+    /// Python name.
+    Class(String, String),
 }
 
 impl Ty {
@@ -43,6 +49,8 @@ impl Ty {
             Ty::List(t) => format!("List<{}>", t.dovy()),
             Ty::Map(t) => format!("Map<String, {}>", t.dovy()),
             Ty::Optional(t) => format!("{}?", t.dovy()),
+            Ty::Tuple(ts) => format!("({})", ts.iter().map(Ty::dovy).collect::<Vec<_>>().join(", ")),
+            Ty::Class(d, _) => d.clone(),
         }
     }
 
@@ -59,7 +67,18 @@ impl Ty {
             Ty::List(t) => format!("list[{}]", t.python()),
             Ty::Map(t) => format!("dict[str, {}]", t.python()),
             Ty::Optional(t) => format!("{} | None", t.python()),
+            Ty::Tuple(ts) => format!("tuple[{}]", ts.iter().map(Ty::python).collect::<Vec<_>>().join(", ")),
+            Ty::Class(_, p) => p.clone(),
         }
+    }
+
+    fn scalar(&self) -> bool {
+        matches!(self, Ty::Int | Ty::Float | Ty::Bool | Ty::Str | Ty::Bytes)
+    }
+
+    /// Whether a value of the type passes through `dyn` as it is.
+    fn plain(&self) -> bool {
+        !matches!(self, Ty::Tuple(_) | Ty::Class(..))
     }
 }
 
@@ -85,20 +104,33 @@ enum Member {
     /// A function the binding takes `dyn` arguments for: overloads,
     /// `*args`, `async def`.
     Untyped { name: String },
-    /// A module variable.
+    /// A module variable, or an attribute or property of a class.
     Var { name: String, ty: Ty },
-    /// A class, or anything else: the attribute as `dyn`.
+    /// Anything else: the attribute as `dyn`.
     Attr { name: String },
+    /// A class: its constructor's parameters (`None` when `__init__` has no
+    /// Dovy signature), its attributes and its methods.
+    Class { name: String, init: Option<Vec<Param>>, members: Vec<Member> },
 }
 
 impl Member {
     fn name(&self) -> &str {
         match self {
-            Member::Func { name, .. } | Member::Untyped { name } | Member::Var { name, .. } | Member::Attr { name } => {
-                name
-            }
+            Member::Func { name, .. }
+            | Member::Untyped { name }
+            | Member::Var { name, .. }
+            | Member::Attr { name }
+            | Member::Class { name, .. } => name,
         }
     }
+}
+
+/// What annotations can name: the classes of the stub being read.
+#[derive(Default)]
+struct Ctx {
+    /// The module, as `mangle` writes it.
+    module: String,
+    classes: BTreeSet<String>,
 }
 
 /// The modules `import py` names in `texts`.
@@ -153,10 +185,148 @@ pub fn generate(stubs: &[(String, PathBuf)]) -> Result<String, String> {
     );
     for (module, path) in stubs {
         let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        let members = parse(&text);
+        let members = parse(module, &text);
         out.push_str(&binding(module, &path.display().to_string(), &members));
     }
     Ok(out)
+}
+
+fn quoted(t: &str) -> String {
+    t.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$")
+}
+
+/// What Python gets for the Dovy value `expr` of type `ty`.
+fn arg_expr(ty: &Ty, expr: &str) -> String {
+    match ty {
+        Ty::Class(..) => format!("{expr}.pyHandle"),
+        Ty::Tuple(ts) => {
+            let items: Vec<String> = (0..ts.len()).map(|i| format!("{expr}.{i}")).collect();
+            format!("__stubTuple([{}])?", items.join(", "))
+        }
+        _ => expr.to_string(),
+    }
+}
+
+/// The signature and body of a method calling `name` on `target`.
+fn call(target: &str, name: &str, params: &[Param], ret: &Ty, what: &str) -> (String, String) {
+    let mut sig = Vec::new();
+    let mut body = String::from("        var args: List<dyn> = []\n        var named: Map<String, dyn> = [:]\n");
+    let mut stopped = false;
+    for p in params {
+        let pn = ident(&p.name);
+        if p.default {
+            let t = match &p.ty {
+                Ty::Optional(_) | Ty::Dyn => p.ty.dovy(),
+                t => format!("{}?", t.dovy()),
+            };
+            let t = if t == "dyn" { "dyn?".to_string() } else { t };
+            sig.push(format!("{pn}: {t} = null"));
+            match p.kind {
+                Kind::Positional => {
+                    // Positional only: passed while none before it is left out.
+                    body.push_str(&format!(
+                        "        if {pn} != null and args.count == {} {{\n            args.add({pn})\n        }}\n",
+                        position(params, p)
+                    ));
+                    stopped = true;
+                }
+                // Positionally while none before it is left out, as C
+                // functions want; by name after.
+                Kind::Normal => body.push_str(&format!(
+                    "        if {pn} != null {{\n            if args.count == {} {{\n                args.add({pn})\n            }} else {{\n                named[\"{}\"] = {pn}\n            }}\n        }}\n",
+                    position(params, p),
+                    quoted(&p.name)
+                )),
+                Kind::Keyword => body.push_str(&format!(
+                    "        if {pn} != null {{\n            named[\"{}\"] = {pn}\n        }}\n",
+                    quoted(&p.name)
+                )),
+            }
+        } else {
+            sig.push(format!("{pn}: {}", p.ty.dovy()));
+            let v = arg_expr(&p.ty, &pn);
+            match p.kind {
+                Kind::Keyword => body.push_str(&format!("        named[\"{}\"] = {v}\n", quoted(&p.name))),
+                _ if stopped => body.push_str(&format!("        named[\"{}\"] = {v}\n", quoted(&p.name))),
+                _ => body.push_str(&format!("        args.add({v})\n")),
+            }
+        }
+    }
+    if let Ty::Class(d, _) = ret {
+        body.push_str(&format!("        let o = __stubObject({target}, \"{}\", args, named)?\n", quoted(name)));
+        body.push_str(&format!("        return Ok({d}(o))\n"));
+    } else {
+        body.push_str(&format!("        let r = __stubCall({target}, \"{}\", args, named)?\n", quoted(name)));
+        body.push_str(&convert(ret, what));
+    }
+    (sig.join(", "), body)
+}
+
+/// The members of a module or class binding whose Python object is
+/// `pyHandle`.
+fn members_of(owner: &str, members: &[Member], out: &mut String, classes: &mut String, m: &str) {
+    for member in members {
+        let name = member.name();
+        if name == "pyHandle" || name == "pyModule" || name == "pyObject" {
+            continue;
+        }
+        let dovy_name = ident(name);
+        match member {
+            Member::Func { params, ret, .. } => {
+                let (sig, body) = call("pyHandle", name, params, ret, &format!("{owner}.{name}"));
+                out.push_str(&format!(
+                    "    pub fun {dovy_name}({sig}): Result<{}, PyError> {{\n{body}    }}\n",
+                    ret.dovy()
+                ));
+            }
+            Member::Untyped { .. } => {
+                out.push_str(&format!(
+                    "    pub fun {dovy_name}(args: dyn...): Result<dyn, PyError> = __stubCall(pyHandle, \"{}\", args, [:])\n",
+                    quoted(name)
+                ));
+            }
+            Member::Var { ty, .. } => {
+                let v = format!("__stubAttr(pyHandle, \"{}\")", quoted(name));
+                if *ty == Ty::Dyn || !ty.plain() {
+                    out.push_str(&format!("    pub get {dovy_name}: dyn = {v}\n"));
+                } else {
+                    let t = ty.dovy();
+                    out.push_str(&format!(
+                        "    pub get {dovy_name}: {t} = ({v} as? {t}) ?? fail(\"{}.{} is not a {}\")\n",
+                        quoted(owner),
+                        quoted(name),
+                        quoted(&ty.python())
+                    ));
+                }
+            }
+            Member::Attr { .. } => {
+                out.push_str(&format!("    pub get {dovy_name}: dyn = __stubAttr(pyHandle, \"{}\")\n", quoted(name)));
+            }
+            Member::Class { init, members, .. } => {
+                let wrapper = format!("__PyStub_{m}_{name}");
+                let what = format!("{owner}.{name}");
+                // The constructor, on the module.
+                match init {
+                    Some(params) => {
+                        let (sig, body) = call("pyHandle", name, params, &Ty::Class(wrapper.clone(), name.into()), &what);
+                        out.push_str(&format!(
+                            "    pub fun {dovy_name}({sig}): Result<{wrapper}, PyError> {{\n{body}    }}\n"
+                        ));
+                    }
+                    None => out.push_str(&format!(
+                        "    pub fun {dovy_name}(args: dyn...): Result<{wrapper}, PyError> {{\n        let o = __stubObject(pyHandle, \"{}\", args, [:])?\n        return Ok({wrapper}(o))\n    }}\n",
+                        quoted(name)
+                    )),
+                }
+                // The wrapper of its instances.
+                let mut body = String::new();
+                members_of(&what, members, &mut body, classes, m);
+                classes.push_str(&format!(
+                    "\n// `{what}`.\npub class {wrapper}(internal pyHandle: PyObject) {{\n    // The instance itself, as `dyn`.\n    pub get pyObject: dyn = fromPython(pyHandle)\n{body}}}\n"
+                ));
+            }
+        }
+    }
 }
 
 fn binding(module: &str, origin: &str, members: &[Member]) -> String {
@@ -164,93 +334,10 @@ fn binding(module: &str, origin: &str, members: &[Member]) -> String {
     let mut s = format!(
         "\n// `{module}`, from {origin}.\npub class __PyStub_{m}(internal pyHandle: PyObject) {{\n    // The module itself, as `dyn`.\n    pub get pyModule: dyn = fromPython(pyHandle)\n"
     );
-    let quoted = |t: &str| t.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$");
-    for member in members {
-        let name = member.name();
-        if name == "pyHandle" || name == "pyModule" {
-            continue;
-        }
-        let dovy_name = ident(name);
-        match member {
-            Member::Func { params, ret, .. } => {
-                let mut sig = Vec::new();
-                let mut body =
-                    String::from("        var args: List<dyn> = []\n        var named: Map<String, dyn> = [:]\n");
-                let mut stopped = false;
-                for p in params {
-                    let pn = ident(&p.name);
-                    if p.default {
-                        let t = match &p.ty {
-                            Ty::Optional(_) | Ty::Dyn => p.ty.dovy(),
-                            t => format!("{}?", t.dovy()),
-                        };
-                        let t = if t == "dyn" { "dyn?".to_string() } else { t };
-                        sig.push(format!("{pn}: {t} = null"));
-                        match p.kind {
-                            Kind::Positional => {
-                                // Positional only: passed while none
-                                // before it is left out.
-                                body.push_str(&format!(
-                                    "        if {pn} != null and args.count == {} {{\n            args.add({pn})\n        }}\n",
-                                    position(params, p)
-                                ));
-                                stopped = true;
-                            }
-                            // Positionally while none before it is left
-                            // out, as C functions want; by name after.
-                            Kind::Normal => body.push_str(&format!(
-                                "        if {pn} != null {{\n            if args.count == {} {{\n                args.add({pn})\n            }} else {{\n                named[\"{}\"] = {pn}\n            }}\n        }}\n",
-                                position(params, p),
-                                quoted(&p.name)
-                            )),
-                            Kind::Keyword => body.push_str(&format!(
-                                "        if {pn} != null {{\n            named[\"{}\"] = {pn}\n        }}\n",
-                                quoted(&p.name)
-                            )),
-                        }
-                    } else {
-                        sig.push(format!("{pn}: {}", p.ty.dovy()));
-                        match p.kind {
-                            Kind::Keyword => body.push_str(&format!("        named[\"{}\"] = {pn}\n", quoted(&p.name))),
-                            _ if stopped => body.push_str(&format!("        named[\"{}\"] = {pn}\n", quoted(&p.name))),
-                            _ => body.push_str(&format!("        args.add({pn})\n")),
-                        }
-                    }
-                }
-                body.push_str(&format!("        let r = __stubCall(pyHandle, \"{}\", args, named)?\n", quoted(name)));
-                body.push_str(&convert(ret, &format!("{module}.{name}")));
-                s.push_str(&format!(
-                    "    pub fun {dovy_name}({}): Result<{}, PyError> {{\n{body}    }}\n",
-                    sig.join(", "),
-                    ret.dovy()
-                ));
-            }
-            Member::Untyped { .. } => {
-                s.push_str(&format!(
-                    "    pub fun {dovy_name}(args: dyn...): Result<dyn, PyError> = __stubCall(pyHandle, \"{}\", args, [:])\n",
-                    quoted(name)
-                ));
-            }
-            Member::Var { ty, .. } => {
-                let v = "__stubAttr(pyHandle, \"NAME\")".replace("NAME", &quoted(name));
-                let t = ty.dovy();
-                if *ty == Ty::Dyn {
-                    s.push_str(&format!("    pub get {dovy_name}: dyn = {v}\n"));
-                } else {
-                    s.push_str(&format!(
-                        "    pub get {dovy_name}: {t} = ({v} as? {t}) ?? fail(\"{}.{} is not a {}\")\n",
-                        quoted(module),
-                        quoted(name),
-                        quoted(&ty.python())
-                    ));
-                }
-            }
-            Member::Attr { .. } => {
-                s.push_str(&format!("    pub get {dovy_name}: dyn = __stubAttr(pyHandle, \"{}\")\n", quoted(name)));
-            }
-        }
-    }
+    let mut classes = String::new();
+    members_of(module, members, &mut s, &mut classes, &m);
     s.push_str("}\n");
+    s.push_str(&classes);
     s.push_str(&format!(
         "\npub fun __stub_{m}(): __PyStub_{m} = match module(\"{}\") {{\n    Ok(o) -> __PyStub_{m}(o)\n    Err(e) -> fail(\"cannot import the Python module `{}`: ${{e.message}}\")\n}}\n",
         quoted(module),
@@ -265,7 +352,7 @@ fn position(params: &[Param], p: &Param) -> usize {
 
 /// The statements that turn the `dyn` result `r` into `ret`.
 fn convert(ret: &Ty, what: &str) -> String {
-    let what = what.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$");
+    let what = quoted(what);
     match ret {
         Ty::Unit => "        return Ok(())\n".into(),
         Ty::Dyn => "        return Ok(r)\n".into(),
@@ -278,6 +365,23 @@ fn convert(ret: &Ty, what: &str) -> String {
                 "        if __dynIsNull(__dynCheck(r)) {{\n            return Ok(null)\n        }}\n        let v = (r as? {t}) ?? return Err(__stubMismatch(\"{what}\", \"{}\", r))\n        return Ok(v)\n",
                 inner.python()
             )
+        }
+        Ty::Tuple(ts) => {
+            let mismatch = format!("return Err(__stubMismatch(\"{what}\", \"{}\", r))", ret.python());
+            let mut s = format!(
+                "        let items = (r as? List<dyn>) ?? {mismatch}\n        if items.count != {} {{\n            {mismatch}\n        }}\n",
+                ts.len()
+            );
+            let parts: Vec<String> = ts
+                .iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    s.push_str(&format!("        let i{i} = (items[{i}] as? {}) ?? {mismatch}\n", t.dovy()));
+                    format!("i{i}")
+                })
+                .collect();
+            s.push_str(&format!("        return Ok(({}))\n", parts.join(", ")));
+            s
         }
         t => format!(
             "        let v = (r as? {}) ?? return Err(__stubMismatch(\"{what}\", \"{}\", r))\n        return Ok(v)\n",
@@ -295,11 +399,58 @@ fn ident(name: &str) -> String {
 // ------------------------------------------------------------- parsing
 
 /// The public top-level members a stub declares.
-fn parse(text: &str) -> Vec<Member> {
+fn parse(module: &str, text: &str) -> Vec<Member> {
+    let mut ctx = Ctx { module: mangle(module), classes: BTreeSet::new() };
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("class ") {
+            let end = rest.find(['(', ':']).unwrap_or(rest.len());
+            let name = rest[..end].trim();
+            if !name.starts_with('_') && is_name(name) {
+                ctx.classes.insert(name.to_string());
+            }
+        }
+    }
+    let bodies = class_bodies(text);
+    members(&statements(text), &ctx, &bodies, false)
+}
+
+/// The indented body of each top-level class, dedented.
+fn class_bodies(text: &str) -> std::collections::BTreeMap<String, String> {
+    let mut out = std::collections::BTreeMap::new();
+    let lines: Vec<&str> = text.lines().collect();
+    let mut i = 0;
+    while i < lines.len() {
+        let Some(rest) = lines[i].strip_prefix("class ") else {
+            i += 1;
+            continue;
+        };
+        let end = rest.find(['(', ':']).unwrap_or(rest.len());
+        let name = rest[..end].trim().to_string();
+        let mut body = Vec::new();
+        i += 1;
+        while i < lines.len() && (lines[i].trim().is_empty() || lines[i].starts_with([' ', '\t'])) {
+            body.push(lines[i]);
+            i += 1;
+        }
+        let indent =
+            body.iter().filter(|l| !l.trim().is_empty()).map(|l| l.len() - l.trim_start().len()).min().unwrap_or(0);
+        let text: Vec<&str> = body.iter().map(|l| if l.len() >= indent { &l[indent..] } else { l.trim() }).collect();
+        out.insert(name, text.join("\n"));
+    }
+    out
+}
+
+/// The members `stmts` declare, of a module or, with `in_class`, of a class.
+fn members(
+    stmts: &[String],
+    ctx: &Ctx,
+    bodies: &std::collections::BTreeMap<String, String>,
+    in_class: bool,
+) -> Vec<Member> {
     let mut members: Vec<Member> = Vec::new();
     let mut overloaded: BTreeSet<String> = BTreeSet::new();
     let mut decorators: Vec<String> = Vec::new();
-    for stmt in statements(text) {
+    for stmt in stmts {
         if let Some(d) = stmt.strip_prefix('@') {
             decorators.push(d.trim().to_string());
             continue;
@@ -312,15 +463,28 @@ fn parse(text: &str) -> Vec<Member> {
         if let Some(def) = def {
             let Some(open) = def.find('(') else { continue };
             let name = def[..open].trim().to_string();
-            if name.starts_with('_') {
+            if name.starts_with('_') && !(in_class && name == "__init__") {
                 continue;
             }
-            let overload = decos.iter().any(|d| d == "overload" || d.ends_with(".overload"));
+            let has = |d: &str| decos.iter().any(|x| x == d || x.ends_with(&format!(".{d}")));
+            // Class-level functions are reached through `pyObject`.
+            if in_class && (has("staticmethod") || has("classmethod")) {
+                continue;
+            }
+            let overload = has("overload");
             if overload {
                 overloaded.insert(name.clone());
             }
-            let f = if is_async || overload { None } else { function(&name, &def[open..]) };
+            let f = if is_async || overload { None } else { function(&name, &def[open..], ctx, in_class) };
             members.retain(|m| m.name() != name);
+            if in_class && (has("property") || has("cached_property")) {
+                let ty = match &f {
+                    Some(Member::Func { params, ret, .. }) if params.is_empty() => ret.clone(),
+                    _ => Ty::Dyn,
+                };
+                members.push(Member::Var { name, ty });
+                continue;
+            }
             members.push(f.unwrap_or(Member::Untyped { name }));
             continue;
         }
@@ -329,7 +493,13 @@ fn parse(text: &str) -> Vec<Member> {
             let name = rest[..end].trim().to_string();
             if !name.starts_with('_') && is_name(&name) {
                 members.retain(|m| m.name() != name);
-                members.push(Member::Attr { name });
+                if in_class {
+                    members.push(Member::Attr { name });
+                    continue;
+                }
+                let body = bodies.get(&name).map(String::as_str).unwrap_or("");
+                let inner = members_class(body, ctx, bodies);
+                members.push(Member::Class { name, init: inner.0, members: inner.1 });
             }
             continue;
         }
@@ -338,14 +508,16 @@ fn parse(text: &str) -> Vec<Member> {
             let name = stmt[..colon].trim();
             if is_name(name) && !name.starts_with('_') {
                 let ann = stmt[colon + 1..].split('=').next().unwrap_or("").trim();
-                if ann.starts_with("TypeAlias") {
+                if ann.starts_with("TypeAlias") || ann.starts_with("ClassVar") {
                     continue;
                 }
                 // `Final[T]` is a `T`; a bare `Final` says nothing of it.
                 let ty = match ann.strip_prefix("Final") {
-                    Some(rest) if rest.starts_with('[') && rest.ends_with(']') => annotation(&rest[1..rest.len() - 1]),
+                    Some(rest) if rest.starts_with('[') && rest.ends_with(']') => {
+                        annotation_in(&rest[1..rest.len() - 1], ctx)
+                    }
                     Some(_) => Ty::Dyn,
-                    None => annotation(ann),
+                    None => annotation_in(ann, ctx),
                 };
                 let name = name.to_string();
                 members.retain(|m| m.name() != name);
@@ -360,6 +532,24 @@ fn parse(text: &str) -> Vec<Member> {
         }
     }
     members
+}
+
+/// A class body: the parameters of its constructor, and its members.
+fn members_class(
+    body: &str,
+    ctx: &Ctx,
+    bodies: &std::collections::BTreeMap<String, String>,
+) -> (Option<Vec<Param>>, Vec<Member>) {
+    let mut all = members(&statements(body), ctx, bodies, true);
+    let init = match all.iter().position(|m| m.name() == "__init__") {
+        Some(i) => match all.remove(i) {
+            Member::Func { params, .. } => Some(params),
+            _ => None,
+        },
+        // No `__init__`: `object`'s, which takes nothing.
+        None => Some(Vec::new()),
+    };
+    (init, all)
 }
 
 fn is_name(s: &str) -> bool {
@@ -408,8 +598,8 @@ fn in_string(line: &str, at: usize) -> bool {
 }
 
 /// `(params) -> ret: ...` as a typed function, or `None` when it has no
-/// Dovy signature.
-fn function(name: &str, rest: &str) -> Option<Member> {
+/// Dovy signature. A method's first parameter, `self`, is left out.
+fn function(name: &str, rest: &str, ctx: &Ctx, method: bool) -> Option<Member> {
     let close = matching(rest, 0)?;
     let inner = &rest[1..close];
     let after = &rest[close + 1..];
@@ -418,13 +608,20 @@ fn function(name: &str, rest: &str) -> Option<Member> {
             let r = after[i + 2..].trim();
             let r = r.strip_suffix("...").unwrap_or(r).trim();
             let r = r.strip_suffix(':').unwrap_or(r).trim();
-            annotation(r)
+            annotation_in(r, ctx)
         }
         None => Ty::Dyn,
     };
     let mut params = Vec::new();
     let mut kind = Kind::Normal;
-    let parts = split_top(inner, ',');
+    let mut parts = split_top(inner, ',');
+    if method {
+        let first = parts.first().map(|p| p.split(':').next().unwrap_or("").trim().to_string());
+        if first.as_deref() != Some("self") {
+            return None;
+        }
+        parts.remove(0);
+    }
     // A `/` makes the parameters before it positional only.
     let slash = parts.iter().position(|p| p.trim() == "/");
     for (i, part) in parts.iter().enumerate() {
@@ -448,7 +645,7 @@ fn function(name: &str, rest: &str) -> Option<Member> {
             _ => return None,
         };
         let (pname, ty) = match decl.split_once(':') {
-            Some((n, t)) => (n.trim().to_string(), annotation(t.trim())),
+            Some((n, t)) => (n.trim().to_string(), annotation_in(t.trim(), ctx)),
             None => (decl.trim().to_string(), Ty::Dyn),
         };
         // Old stubs mark positional-only parameters with two underscores.
@@ -458,6 +655,9 @@ fn function(name: &str, rest: &str) -> Option<Member> {
             return None;
         }
         let ty = if ty == Ty::Unit { Ty::Dyn } else { ty };
+        // A left-out argument is `null`; a tuple or an instance has no
+        // `null` to pass, so it goes as `dyn`.
+        let ty = if default && !ty.plain() { Ty::Dyn } else { ty };
         params.push(Param { name: pname, ty, default, kind: if positional { Kind::Positional } else { kind } });
     }
     Some(Member::Func { name: name.to_string(), params, ret })
@@ -505,13 +705,20 @@ fn split_top(s: &str, sep: char) -> Vec<String> {
 }
 
 /// A type annotation as a Dovy type; what has none is `dyn`.
+#[cfg(test)]
 fn annotation(text: &str) -> Ty {
+    annotation_in(text, &Ctx::default())
+}
+
+/// A type annotation as a Dovy type, with the stub's classes; what has none
+/// is `dyn`.
+fn annotation_in(text: &str, ctx: &Ctx) -> Ty {
     let t = text.trim().trim_matches('"').trim_matches('\'').trim();
     let unions = split_top(t, '|');
     if unions.len() > 1 {
         let (none, rest): (Vec<&String>, Vec<&String>) = unions.iter().partition(|u| u.trim() == "None");
         return match (none.is_empty(), rest.as_slice()) {
-            (false, [one]) => optional(annotation(one)),
+            (false, [one]) => optional(annotation_in(one, ctx)),
             _ => Ty::Dyn,
         };
     }
@@ -520,6 +727,12 @@ fn annotation(text: &str) -> Ty {
         _ => (t, Vec::new()),
     };
     let head = head.rsplit('.').next().unwrap_or(head);
+    // Inside a list, a map or a union, only types that pass through `dyn`.
+    let inner = |x: &str| match annotation_in(x, ctx) {
+        Ty::Unit => Ty::Dyn,
+        t if !t.plain() => Ty::Dyn,
+        t => t,
+    };
     match (head, args.as_slice()) {
         ("int", []) => Ty::Int,
         ("float", []) => Ty::Float,
@@ -527,26 +740,34 @@ fn annotation(text: &str) -> Ty {
         ("str", []) => Ty::Str,
         ("bytes", []) => Ty::Bytes,
         ("None" | "NoReturn" | "Never", []) => Ty::Unit,
-        ("Optional", [x]) => optional(annotation(x)),
+        ("Optional", [x]) => optional(annotation_in(x, ctx)),
         ("Union", xs) => {
             let rest: Vec<&String> = xs.iter().filter(|x| x.trim() != "None").collect();
-            if rest.len() == 1 && rest.len() < xs.len() { optional(annotation(rest[0])) } else { Ty::Dyn }
+            if rest.len() == 1 && rest.len() < xs.len() { optional(annotation_in(rest[0], ctx)) } else { Ty::Dyn }
         }
-        ("list" | "List" | "Sequence" | "MutableSequence", [x]) => match annotation(x) {
-            Ty::Unit => Ty::Dyn,
+        ("list" | "List" | "Sequence" | "MutableSequence", [x]) => match inner(x) {
+            Ty::Dyn => Ty::List(Box::new(Ty::Dyn)),
             t => Ty::List(Box::new(t)),
         },
-        ("dict" | "Dict" | "Mapping" | "MutableMapping", [k, v]) if annotation(k) == Ty::Str => match annotation(v) {
-            Ty::Unit => Ty::Dyn,
-            t => Ty::Map(Box::new(t)),
-        },
+        // `tuple[X, ...]` is a sequence of any length.
+        ("tuple" | "Tuple", [x, dots]) if dots.trim() == "..." => Ty::List(Box::new(inner(x))),
+        ("tuple" | "Tuple", xs) if xs.len() >= 2 => {
+            let ts: Vec<Ty> = xs.iter().map(|x| annotation_in(x, ctx)).collect();
+            if ts.iter().all(Ty::scalar) { Ty::Tuple(ts) } else { Ty::Dyn }
+        }
+        ("dict" | "Dict" | "Mapping" | "MutableMapping", [k, v]) if annotation_in(k, ctx) == Ty::Str => {
+            Ty::Map(Box::new(inner(v)))
+        }
+        (name, []) if ctx.classes.contains(name) => {
+            Ty::Class(format!("__PyStub_{}_{name}", ctx.module), name.to_string())
+        }
         _ => Ty::Dyn,
     }
 }
 
 fn optional(t: Ty) -> Ty {
     match t {
-        Ty::Dyn | Ty::Unit => Ty::Dyn,
+        Ty::Dyn | Ty::Unit | Ty::Tuple(_) | Ty::Class(..) => Ty::Dyn,
         Ty::Optional(_) => t,
         t => Ty::Optional(Box::new(t)),
     }
@@ -587,28 +808,33 @@ mod tests {
         assert_eq!(annotation("typing.List[bytes]").dovy(), "List<Bytes>");
     }
 
+    fn show(m: &Member) -> String {
+        let params = |ps: &[Param]| {
+            ps.iter()
+                .map(|p| format!("{}:{}{}{:?}", p.name, p.ty.dovy(), if p.default { "=" } else { "" }, p.kind))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        match m {
+            Member::Func { name, params: ps, ret } => format!("fun {name}({}) -> {}", params(ps), ret.dovy()),
+            Member::Untyped { name } => format!("untyped {name}"),
+            Member::Var { name, ty } => format!("var {name}: {}", ty.dovy()),
+            Member::Attr { name } => format!("attr {name}"),
+            Member::Class { name, init, members } => format!(
+                "class {name}({}) {{{}}}",
+                init.as_deref().map(params).unwrap_or_else(|| "?".into()),
+                members.iter().map(show).collect::<Vec<_>>().join("; ")
+            ),
+        }
+    }
+
     #[test]
     fn stubs_give_functions_variables_and_the_rest_as_dyn() {
         let members = parse(
-            "import sys\nfrom typing import overload\n\npi: float\ne: Final = 2.7\n\ndef gcd(*integers: int) -> int: ...\ndef sqrt(x: float, /) -> float: ...\ndef isclose(\n    a: float,\n    b: float,\n    *,\n    rel_tol: float = 1e-09,\n) -> bool: ...\n@overload\ndef f(x: int) -> int: ...\n@overload\ndef f(x: str) -> str: ...\nclass Point:\n    x: int\n    def norm(self) -> float: ...\ndef _hidden() -> None: ...\nasync def fetch(url: str) -> bytes: ...\n",
+            "m",
+            "import sys\nfrom typing import overload\n\npi: float\ne: Final = 2.7\n\ndef gcd(*integers: int) -> int: ...\ndef sqrt(x: float, /) -> float: ...\ndef isclose(\n    a: float,\n    b: float,\n    *,\n    rel_tol: float = 1e-09,\n) -> bool: ...\n@overload\ndef f(x: int) -> int: ...\n@overload\ndef f(x: str) -> str: ...\ndef _hidden() -> None: ...\nasync def fetch(url: str) -> bytes: ...\n",
         );
-        let names: Vec<String> = members
-            .iter()
-            .map(|m| match m {
-                Member::Func { name, params, ret } => format!(
-                    "fun {name}({}) -> {}",
-                    params
-                        .iter()
-                        .map(|p| format!("{}:{}{}{:?}", p.name, p.ty.dovy(), if p.default { "=" } else { "" }, p.kind))
-                        .collect::<Vec<_>>()
-                        .join(","),
-                    ret.dovy()
-                ),
-                Member::Untyped { name } => format!("untyped {name}"),
-                Member::Var { name, ty } => format!("var {name}: {}", ty.dovy()),
-                Member::Attr { name } => format!("attr {name}"),
-            })
-            .collect();
+        let names: Vec<String> = members.iter().map(show).collect();
         assert_eq!(
             names,
             [
@@ -618,8 +844,27 @@ mod tests {
                 "fun sqrt(x:f64Positional) -> f64",
                 "fun isclose(a:f64Normal,b:f64Normal,rel_tol:f64=Keyword) -> Bool",
                 "untyped f",
-                "attr Point",
                 "untyped fetch",
+            ]
+        );
+    }
+
+    #[test]
+    fn classes_and_tuples_get_dovy_types() {
+        assert_eq!(annotation("tuple[int, str]").dovy(), "(Int, String)");
+        assert_eq!(annotation("tuple[float, ...]").dovy(), "List<f64>");
+        assert_eq!(annotation("tuple[int, list[int]]").dovy(), "dyn");
+        let members = parse(
+            "geo",
+            "class Point:\n    x: float\n    y: float\n    def __init__(self, x: float, y: float = 0.0) -> None: ...\n    def norm(self) -> float: ...\n    def moved(self, dx: float, dy: float) -> Point: ...\n    @property\n    def label(self) -> str: ...\n    @staticmethod\n    def parse(text: str) -> Point: ...\n\ndef origin() -> Point: ...\ndef divmod_(a: int, b: int) -> tuple[int, int]: ...\n",
+        );
+        let names: Vec<String> = members.iter().map(show).collect();
+        assert_eq!(
+            names,
+            [
+                "class Point(x:f64Normal,y:f64=Normal) {var x: f64; var y: f64; fun norm() -> f64; fun moved(dx:f64Normal,dy:f64Normal) -> __PyStub_geo_Point; var label: String}",
+                "fun origin() -> __PyStub_geo_Point",
+                "fun divmod_(a:IntNormal,b:IntNormal) -> (Int, Int)",
             ]
         );
     }

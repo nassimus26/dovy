@@ -13,6 +13,7 @@ import {
   ServerOptions,
   TransportKind,
 } from "vscode-languageclient/node";
+import { DovyTests, TestSummary } from "./testing";
 
 let client: LanguageClient | undefined;
 let output: vscode.LogOutputChannel;
@@ -23,6 +24,8 @@ export interface DovyApi {
   serverRunning(): boolean;
   /** Why the server last failed to start, if it did. */
   serverError(): string | undefined;
+  /** Runs every test in the workspace through the Test Explorer. */
+  runTests(): Promise<TestSummary>;
 }
 
 let lastError: string | undefined;
@@ -50,10 +53,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<DovyAp
     }),
   );
 
+  const tests = new DovyTests(dovyPath, extraEnv);
+  context.subscriptions.push(tests);
+  void tests.discover();
+
   await startServer(context);
   return {
     serverRunning: () => client?.isRunning() ?? false,
     serverError: () => lastError,
+    runTests: () => tests.runAll(),
   };
 }
 

@@ -43,6 +43,8 @@ jobs:
           cache-dependency-path: editors/vscode/package-lock.json
       - name: VS Code extension
         working-directory: editors/vscode
+        env:
+          DOVY: ${{ github.workspace }}/target/release/dovy
         run: |
           npm ci
           npm test
