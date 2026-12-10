@@ -45,7 +45,7 @@ Dovy becomes the host program; models stay in PyTorch through `import py` ([14.6
 - Training still calls PyTorch for gradients; native tensors and PyTorch tensors share memory through DLPack on the GPU, so mixing them costs no copies.
 - **Expected gain:** inference latency and throughput, deployment as one binary with no Python, and the custom kernels on every GPU vendor.
 
-### Stage 3. Native training (Phase 5; across machines after Phase 8)
+### Stage 3. Native training (Phase 5; across machines after Phase 9)
 
 - Losses and models are `@Differentiable` ([27.8](../../spec/27-performance.md#278-automatic-differentiation)); the `ml` package supplies layers, optimizers, mixed precision and data parallelism.
 - Distributed training over a `Mesh` with data, tensor and pipeline parallelism ([29.10](../../spec/29-distributed-execution.md#tensors-and-training-on-many-machines)), and checkpoints that restart on a different number of nodes.

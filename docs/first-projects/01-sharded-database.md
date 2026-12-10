@@ -177,7 +177,7 @@ Each milestone ends in something usable, like the roadmap's phases. D1 and D2 ar
 |---|---|---|
 | **D1. One node** | Phase 2 (it is Phase 4) | The core and its modules (2.1); storage engine with WAL, MVCC and compaction; SQL subset over the PostgreSQL protocol; documents and key-value; graphs and time series; hot backup with point-in-time recovery (2.2); exact and HNSW vector search; geo cells; embedded mode; simulation tests and benchmarks for one node |
 | **D2. Sharded and replicated** | Phase 4's cluster runtime and consensus | The cluster module: range sharding over many nodes, Raft per range on `cluster.consensus`, serializable transactions across ranges and nodes, distributed query execution, range moves, gateway nodes, hot backups consistent across nodes |
-| **D3. Complete** | Phase 8, and Phase 5 for GPU builds | Follower reads, online schema changes, IVF-PQ and GPU index builds, distributed analytics |
+| **D3. Complete** | Phase 9, and Phase 5 for GPU builds | Follower reads, online schema changes, IVF-PQ and GPU index builds, distributed analytics |
 
 The consensus work of D2 is the same work as the roadmap item "replicated state and leases", which moved into Phase 4 with the database: the database is its first and most demanding user, so building them together makes each piece count twice.
 

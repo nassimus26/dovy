@@ -19,10 +19,10 @@ The database is the flagship: it is the more convincing showcase, and it is the 
 |---|---|---|
 | Database D1: one node | Phase 2 (it is Phase 4) | LLVM release builds, `Simd`, `io_uring`, the standard library for services, the PostgreSQL driver to test against |
 | Database D2: sharded and replicated | Phase 4's cluster runtime and consensus (it is Phase 4) | The cluster runtime: membership, `Remote<T>`, cluster channels, `test.cluster`; Raft per range and transactions across ranges |
-| Database D3: complete | Phase 8 | Distributed pipelines for analytics; GPU index builds after Phase 5 |
+| Database D3: complete | Phase 9 | Distributed pipelines for analytics; GPU index builds after Phase 5 |
 | genta Stage 1: Dovy around PyTorch | Phase 2 | Python interop and DLPack |
 | genta Stage 2: native inference and kernels | Phase 5 (it is Phase 5) | The MLIR backend, native tensors, `@Kernel`, migration from Python |
-| genta Stage 3: native training | Phase 5 (it is Phase 5); training across machines after Phase 8 | Automatic differentiation, the `ml` package, training across machines |
+| genta Stage 3: native training | Phase 5 (it is Phase 5); training across machines after Phase 9 | Automatic differentiation, the `ml` package, training across machines |
 
 ## What they ask of the roadmap
 
