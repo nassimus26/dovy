@@ -63,6 +63,9 @@ pub struct PyDep {
     pub version: String,
     /// An index other than PyPI.
     pub index: Option<String>,
+    /// `targets = ["linux-x64", ...]`: the only targets it is locked and
+    /// installed for (12.11); empty for every target.
+    pub targets: Vec<String>,
 }
 
 impl PyDep {
@@ -519,17 +522,30 @@ pub fn parse_py_dep(key: &str, value: &toml::Value) -> Result<PyDep, String> {
         Ok(v.to_string())
     };
     match value {
-        toml::Value::String(v) => Ok(PyDep { name: key.to_string(), version: checked(v)?, index: None }),
+        toml::Value::String(v) => {
+            Ok(PyDep { name: key.to_string(), version: checked(v)?, index: None, targets: Vec::new() })
+        }
         toml::Value::Table(t) => {
-            if let Some(k) = t.keys().find(|k| *k != "version" && *k != "index") {
-                return Err(format!("{ctx}: unknown key `{k}`; a Python dependency takes `version` and `index`"));
+            if let Some(k) = t.keys().find(|k| !["version", "index", "targets"].contains(&k.as_str())) {
+                return Err(format!(
+                    "{ctx}: unknown key `{k}`; a Python dependency takes `version`, `index` and `targets`"
+                ));
             }
+            let targets = match t.get("targets") {
+                None => Vec::new(),
+                Some(toml::Value::Array(a)) => a
+                    .iter()
+                    .map(|v| v.as_str().map(str::to_string))
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| format!("{ctx}: `targets` is a list of target names, like [\"linux-x64\"]"))?,
+                Some(_) => return Err(format!("{ctx}: `targets` is a list of target names, like [\"linux-x64\"]")),
+            };
             let version = checked(str_field(t, "version", &ctx)?.unwrap_or(""))?;
             let index = str_field(t, "index", &ctx)?.map(str::to_string);
             if index.as_ref().is_some_and(|i| !i.starts_with("https://") && !i.starts_with("file://")) {
                 return Err(format!("{ctx}: an index is read over `https://`"));
             }
-            Ok(PyDep { name: key.to_string(), version, index })
+            Ok(PyDep { name: key.to_string(), version, index, targets })
         }
         _ => Err(format!("{ctx}: write a version requirement, like `{key} = \">=2.0\"`")),
     }
