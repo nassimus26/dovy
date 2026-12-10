@@ -111,6 +111,9 @@ enum Member {
     /// A class: its constructor's parameters (`None` when `__init__` has no
     /// Dovy signature), its attributes and its methods.
     Class { name: String, init: Option<Vec<Param>>, members: Vec<Member> },
+    /// A static or class method of a class: a `Func` or an `Untyped`,
+    /// called on the class object.
+    Static(Box<Member>),
 }
 
 impl Member {
@@ -121,6 +124,7 @@ impl Member {
             | Member::Var { name, .. }
             | Member::Attr { name }
             | Member::Class { name, .. } => name,
+            Member::Static(inner) => inner.name(),
         }
     }
 }
@@ -265,6 +269,12 @@ fn call(target: &str, name: &str, params: &[Param], ret: &Ty, what: &str) -> (St
 /// The members of a module or class binding whose Python object is
 /// `pyHandle`.
 fn members_of(owner: &str, members: &[Member], out: &mut String, classes: &mut String, m: &str) {
+    members_in(owner, None, members, out, classes, m)
+}
+
+/// The members of a binding; `class` names the Python class whose static
+/// and class methods are among them.
+fn members_in(owner: &str, class: Option<&str>, members: &[Member], out: &mut String, classes: &mut String, m: &str) {
     for member in members {
         let name = member.name();
         if name == "pyHandle" || name == "pyModule" || name == "pyObject" {
@@ -284,6 +294,24 @@ fn members_of(owner: &str, members: &[Member], out: &mut String, classes: &mut S
                     "    pub fun {dovy_name}(args: dyn...): Result<dyn, PyError> = __stubCall(pyHandle, \"{}\", args, [:])\n",
                     quoted(name)
                 ));
+            }
+            Member::Static(inner) => {
+                let Some(class) = class else { continue };
+                // The class object, from the module, for each call.
+                let cls = format!("        let cls = __stub_{m}().pyHandle.attr(\"{}\")?\n", quoted(class));
+                match &**inner {
+                    Member::Func { params, ret, .. } => {
+                        let (sig, body) = call("cls", name, params, ret, &format!("{owner}.{name}"));
+                        out.push_str(&format!(
+                            "    pub static fun {dovy_name}({sig}): Result<{}, PyError> {{\n{cls}{body}    }}\n",
+                            ret.dovy()
+                        ));
+                    }
+                    _ => out.push_str(&format!(
+                        "    pub static fun {dovy_name}(args: dyn...): Result<dyn, PyError> {{\n{cls}        return __stubCall(cls, \"{}\", args, [:])\n    }}\n",
+                        quoted(name)
+                    )),
+                }
             }
             Member::Var { ty, .. } => {
                 let v = format!("__stubAttr(pyHandle, \"{}\")", quoted(name));
@@ -320,7 +348,7 @@ fn members_of(owner: &str, members: &[Member], out: &mut String, classes: &mut S
                 }
                 // The wrapper of its instances.
                 let mut body = String::new();
-                members_of(&what, members, &mut body, classes, m);
+                members_in(&what, Some(name), members, &mut body, classes, m);
                 classes.push_str(&format!(
                     "\n// `{what}`.\npub class {wrapper}(internal pyHandle: PyObject) {{\n    // The instance itself, as `dyn`.\n    pub get pyObject: dyn = fromPython(pyHandle)\n{body}}}\n"
                 ));
@@ -467,16 +495,23 @@ fn members(
                 continue;
             }
             let has = |d: &str| decos.iter().any(|x| x == d || x.ends_with(&format!(".{d}")));
-            // Class-level functions are reached through `pyObject`.
-            if in_class && (has("staticmethod") || has("classmethod")) {
-                continue;
-            }
             let overload = has("overload");
             if overload {
                 overloaded.insert(name.clone());
             }
-            let f = if is_async || overload { None } else { function(&name, &def[open..], ctx, in_class) };
+            // Static and class methods are called on the class object.
+            let fixed = has("staticmethod") || has("classmethod");
+            let first = match () {
+                _ if !in_class || has("staticmethod") => None,
+                _ if has("classmethod") => Some("cls"),
+                _ => Some("self"),
+            };
+            let f = if is_async || overload { None } else { function(&name, &def[open..], ctx, first) };
             members.retain(|m| m.name() != name);
+            if in_class && fixed {
+                members.push(Member::Static(Box::new(f.unwrap_or(Member::Untyped { name }))));
+                continue;
+            }
             if in_class && (has("property") || has("cached_property")) {
                 let ty = match &f {
                     Some(Member::Func { params, ret, .. }) if params.is_empty() => ret.clone(),
@@ -599,7 +634,7 @@ fn in_string(line: &str, at: usize) -> bool {
 
 /// `(params) -> ret: ...` as a typed function, or `None` when it has no
 /// Dovy signature. A method's first parameter, `self`, is left out.
-fn function(name: &str, rest: &str, ctx: &Ctx, method: bool) -> Option<Member> {
+fn function(name: &str, rest: &str, ctx: &Ctx, receiver: Option<&str>) -> Option<Member> {
     let close = matching(rest, 0)?;
     let inner = &rest[1..close];
     let after = &rest[close + 1..];
@@ -615,9 +650,9 @@ fn function(name: &str, rest: &str, ctx: &Ctx, method: bool) -> Option<Member> {
     let mut params = Vec::new();
     let mut kind = Kind::Normal;
     let mut parts = split_top(inner, ',');
-    if method {
+    if let Some(receiver) = receiver {
         let first = parts.first().map(|p| p.split(':').next().unwrap_or("").trim().to_string());
-        if first.as_deref() != Some("self") {
+        if first.as_deref() != Some(receiver) {
             return None;
         }
         parts.remove(0);
@@ -825,6 +860,7 @@ mod tests {
                 init.as_deref().map(params).unwrap_or_else(|| "?".into()),
                 members.iter().map(show).collect::<Vec<_>>().join("; ")
             ),
+            Member::Static(inner) => format!("static {}", show(inner)),
         }
     }
 
@@ -856,13 +892,13 @@ mod tests {
         assert_eq!(annotation("tuple[int, list[int]]").dovy(), "dyn");
         let members = parse(
             "geo",
-            "class Point:\n    x: float\n    y: float\n    def __init__(self, x: float, y: float = 0.0) -> None: ...\n    def norm(self) -> float: ...\n    def moved(self, dx: float, dy: float) -> Point: ...\n    @property\n    def label(self) -> str: ...\n    @staticmethod\n    def parse(text: str) -> Point: ...\n\ndef origin() -> Point: ...\ndef divmod_(a: int, b: int) -> tuple[int, int]: ...\n",
+            "class Point:\n    x: float\n    y: float\n    def __init__(self, x: float, y: float = 0.0) -> None: ...\n    def norm(self) -> float: ...\n    def moved(self, dx: float, dy: float) -> Point: ...\n    @property\n    def label(self) -> str: ...\n    @staticmethod\n    def parse(text: str) -> Point: ...\n    @classmethod\n    def polar(cls, r: float, a: float) -> Point: ...\n\ndef origin() -> Point: ...\ndef divmod_(a: int, b: int) -> tuple[int, int]: ...\n",
         );
         let names: Vec<String> = members.iter().map(show).collect();
         assert_eq!(
             names,
             [
-                "class Point(x:f64Normal,y:f64=Normal) {var x: f64; var y: f64; fun norm() -> f64; fun moved(dx:f64Normal,dy:f64Normal) -> __PyStub_geo_Point; var label: String}",
+                "class Point(x:f64Normal,y:f64=Normal) {var x: f64; var y: f64; fun norm() -> f64; fun moved(dx:f64Normal,dy:f64Normal) -> __PyStub_geo_Point; var label: String; static fun parse(text:StringNormal) -> __PyStub_geo_Point; static fun polar(r:f64Normal,a:f64Normal) -> __PyStub_geo_Point}",
                 "fun origin() -> __PyStub_geo_Point",
                 "fun divmod_(a:IntNormal,b:IntNormal) -> (Int, Int)",
             ]

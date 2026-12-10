@@ -426,16 +426,19 @@ fn stubs_give_classes_and_tuples_static_types() {
     std::fs::write(root.join("dovy.toml"), "[package]\nname = \"shapes\"\nversion = \"0.1.0\"\n").unwrap();
     std::fs::write(
         root.join("py/geo.py"),
-        "import math\n\nclass Point:\n    def __init__(self, x, y=0.0):\n        self.x = x\n        self.y = y\n    def norm(self):\n        return math.hypot(self.x, self.y)\n    def moved(self, dx, dy):\n        return Point(self.x + dx, self.y + dy)\n    @property\n    def label(self):\n        return f\"({self.x:g}, {self.y:g})\"\n\ndef origin():\n    return Point(0.0)\n\ndef distance(a, b):\n    return math.hypot(a.x - b.x, a.y - b.y)\n\ndef divmod_(a, b):\n    return divmod(a, b)\n\ndef split(text):\n    return tuple(text.split(\",\"))\n\ndef swap(t):\n    return (t[1], t[0])\n",
+        "import math\n\nclass Point:\n    def __init__(self, x, y=0.0):\n        self.x = x\n        self.y = y\n    def norm(self):\n        return math.hypot(self.x, self.y)\n    def moved(self, dx, dy):\n        return Point(self.x + dx, self.y + dy)\n    @property\n    def label(self):\n        return f\"({self.x:g}, {self.y:g})\"\n    @staticmethod\n    def parse(text):\n        x, y = text.split(\",\")\n        return Point(float(x), float(y))\n    @classmethod\n    def unit(cls):\n        return cls(1.0, 0.0)\n\ndef origin():\n    return Point(0.0)\n\ndef distance(a, b):\n    return math.hypot(a.x - b.x, a.y - b.y)\n\ndef divmod_(a, b):\n    return divmod(a, b)\n\ndef split(text):\n    return tuple(text.split(\",\"))\n\ndef swap(t):\n    return (t[1], t[0])\n",
     )
     .unwrap();
     std::fs::write(
         root.join("stubs/geo.pyi"),
-        "class Point:\n    x: float\n    y: float\n    def __init__(self, x: float, y: float = 0.0) -> None: ...\n    def norm(self) -> float: ...\n    def moved(self, dx: float, dy: float) -> Point: ...\n    @property\n    def label(self) -> str: ...\n\ndef origin() -> Point: ...\ndef distance(a: Point, b: Point) -> float: ...\ndef divmod_(a: int, b: int) -> tuple[int, int]: ...\ndef split(text: str) -> tuple[str, ...]: ...\ndef swap(t: tuple[int, str]) -> tuple[str, int]: ...\n",
+        "class Point:\n    x: float\n    y: float\n    def __init__(self, x: float, y: float = 0.0) -> None: ...\n    def norm(self) -> float: ...\n    def moved(self, dx: float, dy: float) -> Point: ...\n    @property\n    def label(self) -> str: ...\n    @staticmethod\n    def parse(text: str) -> Point: ...\n    @classmethod\n    def unit(cls) -> Point: ...\n\ndef origin() -> Point: ...\ndef distance(a: Point, b: Point) -> float: ...\ndef divmod_(a: int, b: int) -> tuple[int, int]: ...\ndef split(text: str) -> tuple[str, ...]: ...\ndef swap(t: tuple[int, str]) -> tuple[str, int]: ...\n",
     )
     .unwrap();
     let main = r#"import py "geo"
 import python.{PyError}
+
+// The stub's classes are types.
+fun far(p: geo.Point, q: geo.Point): Result<f64, PyError> = geo.distance(p, q)
 
 fun walk(): Result<f64, PyError> {
     let p = geo.Point(3.0, 4.0)?
@@ -458,6 +461,15 @@ fun main() {
         Ok(p) -> print(p.norm())
         Err(e) -> print(e.type)
     }
+    // Static and class methods are called on the class.
+    match geo.Point.parse("6,8") {
+        Ok(p) -> print(far(p, geo.Point.unit().orFail("no unit point")))
+        Err(e) -> print(e.type)
+    }
+    match geo.Point.parse("nope") {
+        Ok(p) -> print(p.label)
+        Err(e) -> print(e.type)
+    }
 }
 "#;
     std::fs::write(root.join("src/main.dovy"), main).unwrap();
@@ -469,7 +481,10 @@ fun main() {
         .output()
         .unwrap();
     assert!(out.status.success(), "{}{}", text(&out.stdout), text(&out.stderr));
-    assert_eq!(text(&out.stdout), "(4, 3)\n4\nOk(5)\n3 rem 2\nOk([a, b, c])\nOk((one, 1))\nOk(2)\n");
+    assert_eq!(
+        text(&out.stdout),
+        "(4, 3)\n4\nOk(5)\n3 rem 2\nOk([a, b, c])\nOk((one, 1))\nOk(2)\nOk(9.433981132056603)\nValueError\n"
+    );
     // A wrong class or tuple is caught when the program is compiled.
     std::fs::write(
         root.join("src/main.dovy"),

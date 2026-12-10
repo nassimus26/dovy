@@ -175,7 +175,7 @@ Calls into Python run on a dedicated thread holding the interpreter lock, so the
     - a function whose parameters and result have Dovy types (`int`, `float`, `bool`, `str`, `bytes`, `None`, `X | None`, `list[X]`, `dict[str, X]`) is a method returning `Result<T, PyError>`, checked when the program is compiled; a parameter with a default is optional, passed by position while none before it is left out and by name after, and keyword-only parameters are passed by name;
     - a variable is a property of its type;
     - `tuple[A, B, ...]` whose elements have those scalar types is a Dovy tuple `(A, B, ...)` both ways, with its length and element types checked when Python returns it; `tuple[X, ...]` is `List<X>`;
-    - a class of the stub is a typed wrapper: the module gets a constructor method named like the class, whose parameters come from `__init__` and which returns `Result<Wrapper, PyError>`; the wrapper's attributes and properties are typed properties, its methods are methods returning `Result<T, PyError>`, the stub's classes in parameters and results pass the wrapped object, and `pyObject` gives the instance as `dyn`. Static and class methods, class variables and nested classes are left to `pyObject`;
+    - a class of the stub is a typed wrapper: the module gets a constructor method named like the class, whose parameters come from `__init__` and which returns `Result<Wrapper, PyError>`; the wrapper's attributes and properties are typed properties, its methods are methods returning `Result<T, PyError>`, the stub's classes in parameters and results pass the wrapped object, and `pyObject` gives the instance as `dyn`. `module.Class` names the wrapper as a type (`fun far(p: geo.Point): ...`), and static and class methods are its static methods, called on the class object (`geo.Point.parse(text)`). Class variables and nested classes are left to `pyObject`;
     - overloaded and `async` functions and functions with `*args` take `dyn` arguments and give `dyn`; every other type is `dyn`;
     - `pyModule` gives the module itself as `dyn`, for what the stub leaves out.
   - Buffers:
@@ -183,7 +183,7 @@ Calls into Python run on a dedicated thread holding the interpreter lock, so the
     - `Bytes` cross to Python with one copy from Dovy's buffer, and `bytes` and `bytearray` come back with one copy through the buffer protocol.
     - `PyObject.toBytes()`, `toInts()` and `toFloats()` read any object with the buffer protocol (`memoryview`, `array.array`, NumPy arrays) with one copy, by its format.
   - `[python]` and `[python-dependencies]` (12.11): see the status there.
-  - Extension modules from `@Export`, `[lib] type = "python"`, on macOS, Linux and Windows (with the MSVC tools: `cl.exe` compiles the module's C code and `link.exe` links the `.pyd` against the interpreter's import library; not yet run in CI), as *Exposing Dovy to Python* describes.
+  - Extension modules from `@Export`, `[lib] type = "python"`, on macOS, Linux and Windows (with the MSVC tools: `cl.exe` compiles the module's C code and `link.exe` links the `.pyd` against the interpreter's import library; not yet run in CI), as *Exposing Dovy to Python* describes. For another target (`dovy build --target linux-arm64`, 23.4) the module is compiled against the headers of the interpreter `[python] version` pins for that target, which `dovy` downloads, named with that target's `EXT_SUFFIX`, and linked with LLVM's tools and the target's sysroot; macOS and Linux targets, x64 and Arm.
   - The bridge is written in Dovy over CPython's C API (`@Foreign`, 15.2). It needs Python 3.12 or newer. It is linked only into programs that use it: with the interpreter `[python] version` pins (12.11), or with the flags `python3-config --ldflags --embed` gives for the installed one, where `DOVY_PYTHON_CONFIG` or `DOVY_PYTHON` choose another Python.
 - The interpreter lock:
   - One fiber at a time enters Python, through a `shared` lock object, so other fibers park instead of blocking their carrier.
@@ -191,8 +191,8 @@ Calls into Python run on a dedicated thread holding the interpreter lock, so the
   - On a free-threaded build (3.13t and later), found when Python starts with `sys._is_gil_enabled()`, fibers skip the lock and call Python in parallel, each pinned to its own carrier while it holds a thread state. `python.freeThreaded()` says which.
 - Not yet:
   - writable views for `inout`, buffers from Python taken over without a copy, and DLPack;
-  - static and class methods, generic classes and protocols from stubs;
-  - extension modules built for another target than the machine's.
+  - generic classes and protocols from stubs;
+  - extension modules for another target on Windows or musl (a Windows module is linked by the MSVC tools on Windows; musl builds of CPython are static and load no modules).
 
 ## 15.4 Rust
 

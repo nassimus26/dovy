@@ -4932,9 +4932,21 @@ impl<'a> BodyCk<'a> {
 
     fn static_base(&self, base: &SyntaxNode) -> Option<AdtId> {
         if base.kind() == FIELD_EXPR {
-            // `pkg.Type`, with `pkg` an imported package.
-            let pkg = self.package_base(&base.children().next()?)?;
+            let first = base.children().next()?;
             let name = child(base, NAME_REF)?.text().to_string();
+            // `module.Class`, a class of a stubbed Python module (15.3).
+            if first.kind() == PATH_EXPR {
+                let module = first.text().to_string();
+                if self.lookup_local(&module).is_none()
+                    && self.member(&module).is_none()
+                    && self.cx.lookup(self.file, &module).is_none()
+                    && let Some(Item::Adt(id)) = self.cx.pkgs.python_class(self.file, &module, &name)
+                {
+                    return Some(id);
+                }
+            }
+            // `pkg.Type`, with `pkg` an imported package.
+            let pkg = self.package_base(&first)?;
             return match self.cx.pkgs.exported(pkg, &name) {
                 Some(Item::Adt(id)) => Some(id),
                 _ => None,
