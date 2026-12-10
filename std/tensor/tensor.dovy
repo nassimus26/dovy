@@ -194,9 +194,9 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         }
         var out: List<T> = []
         out.reserve(count)
-        let index = Odometer(dims)
+        let index = Odometer(dims, steps)
         while index.more {
-            out.add(data[start + index.dot(steps)])
+            out.add(data[start + index.at])
             index.advance()
         }
         return out
@@ -323,9 +323,9 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         let b = expandedSteps(other.dims, other.steps, shape)
         var out: List<T> = []
         out.reserve(product(shape))
-        let index = Odometer(shape)
+        let index = Odometer(shape, a, b)
         while index.more {
-            out.add(f(data[start + index.dot(a)], other.data[other.start + index.dot(b)]))
+            out.add(f(data[start + index.at], other.data[other.start + index.bt]))
             index.advance()
         }
         return Tensor(out, shape, rowMajor(shape), 0, kind)
@@ -405,9 +405,9 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         outer[a] = 1
         var out: List<Int> = []
         out.reserve(product(outer))
-        let index = Odometer(outer)
+        let index = Odometer(outer, steps)
         while index.more {
-            let base = start + index.dot(steps)
+            let base = start + index.at
             var best = data[base]
             var at = 0
             for i in 1..<dims[a] {
@@ -504,7 +504,8 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
             fail("an index of ${index.count} numbers for a tensor of rank ${dims.count}")
         }
         var at = start
-        for (d, i) in index.indexed() {
+        for d in 0..<index.count {
+            let i = index[d]
             if i < 0 or i >= dims[d] {
                 fail("index ${i} is outside 0..<${dims[d]} on axis ${d}")
             }
@@ -547,9 +548,9 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         outer[a] = 1
         var out: List<T> = []
         out.reserve(product(outer))
-        let index = Odometer(outer)
+        let index = Odometer(outer, steps)
         while index.more {
-            let base = start + index.dot(steps)
+            let base = start + index.at
             var acc = if dims[a] > 0 { data[base] } else { empty }
             for i in 1..<dims[a] {
                 acc = f(acc, data[base + i * steps[a]])
@@ -619,6 +620,10 @@ fun repeated<T>(value: T, n: Int): List<T> {
 
 // Elements `from..<until` of `list`, copied.
 internal fun segment<T>(list: List<T>, from: Int, until: Int): List<T> {
+    // The whole list is shared, copy-on-write, not copied.
+    if from == 0 and until == list.count {
+        return list
+    }
     var out: List<T> = []
     out.reserve(until - from)
     for i in from..<until {
@@ -767,27 +772,34 @@ fun gemm<T: Add + Sub + Mul + Div>(
 }
 
 // Counts through every index of a shape in row-major order.
-class Odometer(dims: List<Int>) {
+// Walks the indices of `dims` in row-major order, keeping the offsets
+// they give with the steps `a` and `b` up to date as it goes, so a step
+// costs one addition per stride, not a dot product.
+class Odometer(dims: List<Int>, a: List<Int>, b: List<Int> = []) {
     internal var index: List<Int> = repeated(0, dims.count)
     internal var more: Bool = not dims.any { it == 0 }
-
-    // `index · steps`.
-    internal fun dot(steps: List<Int>): Int {
-        var at = 0
-        for (d, i) in index.indexed() {
-            at += i * steps[d]
-        }
-        return at
-    }
+    // `index · a` and `index · b`.
+    internal var at: Int = 0
+    internal var bt: Int = 0
+    let paired: Bool = b.count == dims.count
 
     internal fun advance() {
         var d = dims.count - 1
         while d >= 0 {
-            index[d] = index[d] + 1
-            if index[d] < dims[d] {
+            let i = index[d] + 1
+            if i < dims[d] {
+                index[d] = i
+                at += a[d]
+                if paired {
+                    bt += b[d]
+                }
                 return
             }
             index[d] = 0
+            at -= (dims[d] - 1) * a[d]
+            if paired {
+                bt -= (dims[d] - 1) * b[d]
+            }
             d -= 1
         }
         more = false

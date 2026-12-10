@@ -1,0 +1,167 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Three nodes, four ranges spread over them with two replicas each:
+// transactions across ranges commit atomically and stay serializable.
+
+import cluster
+import cluster.{Cluster, ClusterConfig}
+import cluster.consensus.{RaftPeer, RaftConfig}
+import fs
+import dovydb.*
+
+internal fun ck(s: String): Bytes = s.bytes()
+
+internal fun Result<T, DbError>.must<T>(): T = match self {
+    Ok(v) -> v
+    Err(e) -> fail("${e.sqlState} ${e.message}")
+}
+
+internal fun soon(ready: () -> Bool): Bool {
+    var tries = 0
+    while tries < 400 {
+        if ready() {
+            return true
+        }
+        sleep(Duration(25000000))
+        tries += 1
+    }
+    return false
+}
+
+internal fun cnum(v: Bytes?): Int = (v?.decodeUtf8() ?? "0").toInt() ?? 0
+
+internal value Ring(nodes: List<Cluster>, dbs: List<ClusterDatabase>)
+
+internal fun ring(name: String, factor: Int = 2): Ring {
+    let a = cluster.join(ClusterConfig(name = "$name-a")).ok() ?? fail("a")
+    let seed = "127.0.0.1:${a.node.port}"
+    let b = cluster.join(ClusterConfig(name = "$name-b", seeds = [seed])).ok() ?? fail("b")
+    let c = cluster.join(ClusterConfig(name = "$name-c", seeds = [seed])).ok() ?? fail("c")
+    let nodes = [a, b, c]
+    assert soon { nodes.all({ it.nodes().count == 3 }) }
+    let peers = [RaftPeer(1, a.node), RaftPeer(2, b.node), RaftPeer(3, c.node)]
+    let layout = Layout.spread([ck("g"), ck("n"), ck("t")], [1, 2, 3], factor)
+    var dbs = List<ClusterDatabase>()
+    for i in 0..2 {
+        let dir = ".dovy-build/cluster-test-$name-$i-${__wallNanos()}"
+        _ = fs.createDir(dir, parents = true)
+        dbs.add(ClusterDatabase.start(dir, nodes[i], i + 1, peers, layout, config = RaftConfig(seed = i + 1)).must())
+    }
+    for r in layout.ranges {
+        assert soon { dbs.any({ it.leads(r.id) }) }
+    }
+    return Ring(nodes, dbs)
+}
+
+internal fun stop(r: Ring) {
+    for i in 0..2 {
+        r.dbs[i].close()
+        r.nodes[i].close()
+    }
+}
+
+internal fun cv(db: ClusterDatabase, key: String): String {
+    let t = db.begin()
+    let v = t.get(ck(key)).must()?.decodeUtf8() ?? "-"
+    t.rollback()
+    return v
+}
+
+test "the layout spreads ranges evenly with the replication factor" {
+    let l = Layout.spread([ck("g"), ck("n"), ck("t")], [1, 2, 3], 2)
+    assert l.ranges.count == 4
+    assert l.rangeOf(ck("apple")).id == 1 and l.rangeOf(ck("g")).id == 2 and l.rangeOf(ck("zebra")).id == 4
+    for n in [1, 2, 3] {
+        let held = l.rangesOf(n).count
+        assert held == 2 or held == 3
+    }
+    assert l.ranges.all({ it.replicas.count == 2 })
+}
+
+test "a transaction across ranges commits on every range, from any node" {
+    let r = ring("multi")
+    let t = r.dbs[0].begin()
+    t.put(ck("apple"), ck("1"))
+    t.put(ck("hat"), ck("2"))
+    t.put(ck("orange"), ck("3"))
+    t.put(ck("zebra"), ck("4"))
+    t.commit().must()
+    for d in r.dbs {
+        assert cv(d, "apple") == "1" and cv(d, "hat") == "2" and cv(d, "orange") == "3" and cv(d, "zebra") == "4"
+    }
+    let u = r.dbs[2].begin()
+    u.delete(ck("hat"))
+    u.put(ck("apple"), ck("one"))
+    u.commit().must()
+    assert cv(r.dbs[1], "hat") == "-" and cv(r.dbs[1], "apple") == "one"
+    stop(r)
+}
+
+test "concurrent transfers across ranges keep the total" {
+    let r = ring("bank")
+    let accounts = ["ant", "bee", "hen", "jay", "owl", "pig", "yak", "zoo"]
+    let db0 = r.dbs[0]
+    _ = db0.transact<Unit> { t ->
+        for a in accounts {
+            t.put(ck(a), ck("100"))
+        }
+        Ok(Unit)
+    }.must()
+    let scope = TaskScope()
+    for f in 0..5 {
+        let db = r.dbs[f % 3]
+        scope.spawn {
+            var n = 0
+            while n < 6 {
+                let from = accounts[(f + n) % 8]
+                let to = accounts[(f * 3 + n + 1) % 8]
+                if from != to {
+                    _ = db.transact<Unit> { t ->
+                        let a = cnum(t.get(ck(from))?)
+                        let b = cnum(t.get(ck(to))?)
+                        t.put(ck(from), ck("${a - 5}"))
+                        t.put(ck(to), ck("${b + 5}"))
+                        Ok(Unit)
+                    }.must()
+                }
+                n += 1
+            }
+        }
+    }
+    scope.close()
+    var total = 0
+    for a in accounts {
+        total += cv(r.dbs[1], a).toInt() ?? 0
+    }
+    assert total == 800
+    stop(r)
+}
+
+test "write skew across ranges is refused" {
+    let r = ring("skew")
+    let db0 = r.dbs[0]
+    _ = db0.transact<Unit> { t ->
+        t.put(ck("alice"), ck("on"))
+        t.put(ck("zed"), ck("on"))
+        Ok(Unit)
+    }.must()
+    // Each reads both and turns one off, if the other is still on.
+    let t1 = r.dbs[0].begin()
+    let t2 = r.dbs[1].begin()
+    assert (t1.get(ck("alice")).must()?.decodeUtf8() ?? "") == "on" and (t1.get(ck("zed")).must()?.decodeUtf8() ?? "") == "on"
+    assert (t2.get(ck("alice")).must()?.decodeUtf8() ?? "") == "on" and (t2.get(ck("zed")).must()?.decodeUtf8() ?? "") == "on"
+    t1.put(ck("alice"), ck("off"))
+    t2.put(ck("zed"), ck("off"))
+    let first = t1.commit()
+    let second = t2.commit()
+    assert first.ok() != null
+    match second {
+        Ok(_) -> fail("write skew committed")
+        Err(e) -> {
+            assert e.sqlState == "40001"
+        }
+    }
+    assert cv(r.dbs[2], "zed") == "on"
+    stop(r)
+}
