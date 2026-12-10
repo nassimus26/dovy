@@ -1,0 +1,206 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// How a `Batch` crosses the network: a version byte, then each envelope
+// as its group, sender, receiver, a message tag and the message's fields
+// as fixed 8-byte integers, with entries and snapshots inline. Raft
+// messages are enums with fields, which the generic binary format does not
+// send yet, and this layout is also the one the consensus code tests.
+
+internal const WIRE_VERSION = 1
+
+pub fun encodeBatch(batch: Batch): Bytes {
+    let out = ByteBuffer()
+    out.add(u8(WIRE_VERSION))
+    putInt(out, batch.from)
+    putInt(out, batch.to)
+    putInt(out, batch.envelopes.count)
+    for e in batch.envelopes {
+        putInt(out, e.group)
+        putInt(out, e.from)
+        putInt(out, e.to)
+        putMessage(out, e.message)
+    }
+    return out.toBytes()
+}
+
+pub fun decodeBatch(raw: Bytes): Batch? {
+    let r = LogReader(raw)
+    if r.byte() != WIRE_VERSION {
+        return null
+    }
+    let from = r.int()
+    let to = r.int()
+    let n = r.int()
+    if n < 0 or n > raw.count {
+        return null
+    }
+    var envelopes = List<Envelope>()
+    var i = 0
+    while i < n {
+        let group = r.int()
+        let sender = r.int()
+        let receiver = r.int()
+        let m = takeMessage(r) ?? return null
+        envelopes.add(Envelope(group, sender, receiver, m))
+        i += 1
+    }
+    if r.bad or r.at != raw.count {
+        return null
+    }
+    return Batch(from, to, envelopes)
+}
+
+internal fun putBool(out: ByteBuffer, b: Bool) = out.add(u8(if b { 1 } else { 0 }))
+
+internal fun putBytes(out: ByteBuffer, b: Bytes) {
+    putInt(out, b.count)
+    out.addBytes(b)
+}
+
+internal fun putMessage(out: ByteBuffer, m: Message) {
+    match m {
+        Message.PreVote(term, lastIndex, lastTerm) -> {
+            out.add(u8(1))
+            putInt(out, term)
+            putInt(out, lastIndex)
+            putInt(out, lastTerm)
+        }
+        Message.PreVoteReply(term, granted) -> {
+            out.add(u8(2))
+            putInt(out, term)
+            putBool(out, granted)
+        }
+        Message.Vote(term, lastIndex, lastTerm, transfer) -> {
+            out.add(u8(3))
+            putInt(out, term)
+            putInt(out, lastIndex)
+            putInt(out, lastTerm)
+            putBool(out, transfer)
+        }
+        Message.VoteReply(term, granted) -> {
+            out.add(u8(4))
+            putInt(out, term)
+            putBool(out, granted)
+        }
+        Message.Append(term, prevIndex, prevTerm, entries, commit, seq) -> {
+            out.add(u8(5))
+            putInt(out, term)
+            putInt(out, prevIndex)
+            putInt(out, prevTerm)
+            putInt(out, entries.count)
+            for e in entries {
+                putInt(out, e.term)
+                putInt(out, e.index)
+                out.add(u8(match e.kind {
+                    EntryKind.Command -> 0
+                    EntryKind.Noop -> 1
+                    EntryKind.Config -> 2
+                }))
+                putBytes(out, e.data)
+            }
+            putInt(out, commit)
+            putInt(out, seq)
+        }
+        Message.AppendReply(term, success, index, seq) -> {
+            out.add(u8(6))
+            putInt(out, term)
+            putBool(out, success)
+            putInt(out, index)
+            putInt(out, seq)
+        }
+        Message.InstallSnapshot(term, snapshot, seq) -> {
+            out.add(u8(7))
+            putInt(out, term)
+            putInt(out, snapshot.index)
+            putInt(out, snapshot.term)
+            putBytes(out, snapshot.membership.encode())
+            putBytes(out, snapshot.data)
+            putInt(out, seq)
+        }
+        Message.TimeoutNow(term) -> {
+            out.add(u8(8))
+            putInt(out, term)
+        }
+        Message.Quiesce(term, commit) -> {
+            out.add(u8(9))
+            putInt(out, term)
+            putInt(out, commit)
+        }
+        Message.Alive(seq) -> {
+            out.add(u8(10))
+            putInt(out, seq)
+        }
+    }
+}
+
+internal fun takeBool(r: LogReader): Bool = r.byte() != 0
+
+internal fun takeMessage(r: LogReader): Message? {
+    let tag = r.byte()
+    if tag == 1 {
+        let term = r.int()
+        let lastIndex = r.int()
+        return Message.PreVote(term, lastIndex, r.int())
+    }
+    if tag == 2 {
+        let term = r.int()
+        return Message.PreVoteReply(term, takeBool(r))
+    }
+    if tag == 3 {
+        let term = r.int()
+        let lastIndex = r.int()
+        let lastTerm = r.int()
+        return Message.Vote(term, lastIndex, lastTerm, takeBool(r))
+    }
+    if tag == 4 {
+        let term = r.int()
+        return Message.VoteReply(term, takeBool(r))
+    }
+    if tag == 5 {
+        let term = r.int()
+        let prevIndex = r.int()
+        let prevTerm = r.int()
+        let n = r.int()
+        if n < 0 or n > r.data.count {
+            return null
+        }
+        var entries = List<Entry>()
+        var i = 0
+        while i < n {
+            let t = r.int()
+            let index = r.int()
+            let k = r.byte()
+            let kind = if k == 0 { EntryKind.Command } else if k == 1 { EntryKind.Noop } else { EntryKind.Config }
+            entries.add(Entry(t, index, kind, r.take(r.int())))
+            i += 1
+        }
+        let commit = r.int()
+        return Message.Append(term, prevIndex, prevTerm, entries, commit, r.int())
+    }
+    if tag == 6 {
+        let term = r.int()
+        let success = takeBool(r)
+        let index = r.int()
+        return Message.AppendReply(term, success, index, r.int())
+    }
+    if tag == 7 {
+        let term = r.int()
+        let index = r.int()
+        let t = r.int()
+        let m = r.take(r.int())
+        let data = r.take(r.int())
+        return Message.InstallSnapshot(term, Snapshot(index, t, Membership.decode(m), data), r.int())
+    }
+    if tag == 8 {
+        return Message.TimeoutNow(r.int())
+    }
+    if tag == 9 {
+        let term = r.int()
+        return Message.Quiesce(term, r.int())
+    }
+    if tag == 10 {
+        return Message.Alive(r.int())
+    }
+    return null
+}
