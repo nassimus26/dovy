@@ -1,0 +1,149 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `RaftHost`: the Raft groups of one node (chapter 29.9, "at database
+// scale"). A database that replicates each range of its data on its own
+// runs thousands of groups per node; the host makes that cheap:
+//
+// - The messages of all groups to one node leave as one `Batch`.
+// - Groups go quiet when they have nothing to do (`RaftConfig.quiesceAfter`)
+//   and then cost nothing per tick. In place of their heartbeats, the host
+//   sends one `Alive` per peer node, and when a peer stops answering for an
+//   election timeout it wakes every group that peer belongs to, so a group
+//   whose quiet leader died elects another.
+//
+// Like `Raft`, the host does no I/O: the program delivers batches with
+// `step`, advances time with `tick`, and takes `ready()`.
+
+// The messages of one node to another, all groups together.
+pub value Batch(pub from: Int, pub to: Int, pub envelopes: List<Envelope>)
+
+// What one group needs done; see `Ready`.
+pub value GroupReady(pub group: Int, pub ready: Ready)
+
+pub value HostReady(pub batches: List<Batch>, pub groups: List<GroupReady>) {
+    pub get isEmpty: Bool = batches.count == 0 and groups.count == 0
+}
+
+pub class RaftHost(pub node: Int, internal config: RaftConfig = RaftConfig()) {
+    var groups = Map<Int, Raft>()
+    var now = 0
+    var heard = Map<Int, Int>()
+    var down = Map<Int, Bool>()
+    var aliveElapsed = 0
+    var seq = 0
+    var outbox = List<Envelope>()
+
+    pub get groupCount: Int = groups.count
+
+    // Opens the replica of `group` held by this node on `store`.
+    pub fun open(group: Int, store: any LogStore): Raft {
+        let raft = Raft.open(node, group, store, config)
+        groups[group] = raft
+        return raft
+    }
+
+    pub fun group(id: Int): Raft? = groups.get(id)
+
+    pub fun close(group: Int) {
+        _ = groups.remove(group)
+    }
+
+    // The groups that are not quiet.
+    pub fun awake(): Int = groups.values.countWhere { not it.isQuiet }
+
+    // The peers this node shares a group with.
+    pub fun peers(): List<Int> {
+        var out = List<Int>()
+        for raft in groups.values {
+            for n in raft.status().membership.members() {
+                if n != node and not out.any({ it == n }) {
+                    out.add(n)
+                }
+            }
+        }
+        return out.sortedWith { a, b -> a - b }
+    }
+
+    // Whether the host takes `peer` for down: it has not heard from it
+    // for an election timeout.
+    pub fun isDown(peer: Int): Bool = down.getOrDefault(peer, false)
+
+    pub fun tick() {
+        now += 1
+        for raft in groups.values {
+            raft.tick()
+        }
+        aliveElapsed += 1
+        let peers = peers()
+        if aliveElapsed >= config.heartbeatTicks {
+            aliveElapsed = 0
+            seq += 1
+            for p in peers {
+                outbox.add(Envelope(0, node, p, Message.Alive(seq)))
+            }
+        }
+        for p in peers {
+            if not heard.containsKey(p) {
+                heard[p] = now
+            }
+            let silent = now - heard.getOrDefault(p, now)
+            if silent >= config.electionTicks and not isDown(p) {
+                down[p] = true
+                wakeGroupsOf(p)
+            }
+        }
+    }
+
+    internal fun wakeGroupsOf(peer: Int) {
+        for raft in groups.values {
+            if raft.status().membership.members().any({ it == peer }) {
+                raft.wake()
+            }
+        }
+    }
+
+    // Takes a batch from another node.
+    pub fun step(batch: Batch) {
+        heard[batch.from] = now
+        down[batch.from] = false
+        for e in batch.envelopes {
+            if e.group != 0 {
+                let raft = groups.get(e.group)
+                if raft != null {
+                    raft.step(e)
+                }
+            }
+        }
+    }
+
+    // What to do next: send the batches, and do what each group's
+    // `Ready` says (its messages are already in the batches).
+    pub fun ready(): HostReady {
+        var byNode = Map<Int, List<Envelope>>()
+        for e in outbox {
+            var list = byNode.getOrDefault(e.to, List())
+            list.add(e)
+            byNode[e.to] = list
+        }
+        outbox = List()
+        var out = List<GroupReady>()
+        for raft in groups.values {
+            if raft.hasReady() {
+                let r = raft.ready()
+                for e in r.messages {
+                    var list = byNode.getOrDefault(e.to, List())
+                    list.add(e)
+                    byNode[e.to] = list
+                }
+                out.add(GroupReady(raft.group, Ready([], r.committed, r.snapshot, r.reads, r.mustSync)))
+            }
+        }
+        var batches = List<Batch>()
+        let targets = byNode.keys.sortedWith { a, b -> a - b }
+        for to in targets {
+            batches.add(Batch(node, to, byNode.getOrDefault(to, List())))
+        }
+        return HostReady(batches, out)
+    }
+}
