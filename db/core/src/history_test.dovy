@@ -1,0 +1,216 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An isolation checker over recorded histories, in the manner of Adya's
+// dependency graphs: concurrent transactions read and write a few keys,
+// each write unique to its transaction, and the committed history is
+// turned into a graph of write-write, write-read and read-write
+// (anti-)dependencies, with the version order given by commit
+// timestamps. Serializable histories must have no cycle at all (G2);
+// repeatable read, which is snapshot isolation, must have no cycle
+// without read-write edges (G0, G1c) and none with exactly one (G-single,
+// read skew and lost updates), while write skew (two read-write edges)
+// may appear.
+
+import fs
+
+// One committed transaction: what it read (key to the writer it saw, 0
+// for the initial value) and what it wrote.
+value Done(id: Int, ts: Int, reads: Map<String, Int>, writes: List<String>)
+
+shared class History() {
+    var done: List<Done> = []
+
+    fun add(d: Done) {
+        done.add(d)
+    }
+
+    fun all(): List<Done> = done
+}
+
+// The edges of the dependency graph, `from -> to`, each marked with its
+// kind: 0 write-write, 1 write-read, 2 read-write.
+fun dependencies(history: List<Done>): List<(Int, Int, Int)> {
+    var edges = List<(Int, Int, Int)>()
+    // The version order of each key: its writers by commit timestamp.
+    var order = Map<String, List<Done>>()
+    for d in history {
+        for k in d.writes {
+            var list = order[k] ?? []
+            list.add(d)
+            order[k] = list
+        }
+    }
+    for (k, list) in order {
+        let sorted = list.sortedWith({ a, b -> a.ts - b.ts })
+        order[k] = sorted
+        for i in 1..<sorted.count {
+            edges.add((sorted[i - 1].id, sorted[i].id, 0))
+        }
+    }
+    for d in history {
+        for (k, writer) in d.reads {
+            if writer != 0 and writer != d.id {
+                edges.add((writer, d.id, 1))
+            }
+            // The next version after the one read overwrote what d saw.
+            let versions = order[k] ?? []
+            var next: Int? = null
+            if writer == 0 {
+                if versions.count > 0 {
+                    next = versions[0].id
+                }
+            } else {
+                for i in 0..<versions.count {
+                    if versions[i].id == writer and i + 1 < versions.count {
+                        next = versions[i + 1].id
+                    }
+                }
+            }
+            let n = next
+            if n != null and n != d.id {
+                edges.add((d.id, n, 2))
+            }
+        }
+    }
+    return edges
+}
+
+// Whether the graph has a cycle using at most `maxRw` read-write edges.
+fun hasCycle(edges: List<(Int, Int, Int)>, maxRw: Int): Bool {
+    // States are (node, read-write edges used); a cycle returns to the
+    // start node.
+    var starts = List<Int>()
+    for (a, _, _) in edges {
+        if not starts.contains(a) {
+            starts.add(a)
+        }
+    }
+    for s in starts {
+        var seen = Set<String>()
+        var stack: List<(Int, Int)> = [(s, 0)]
+        while stack.count > 0 {
+            let (n, used) = stack[stack.count - 1]
+            stack.removeAt(stack.count - 1)
+            for (a, b, kind) in edges {
+                if a != n {
+                    continue
+                }
+                let u = used + (if kind == 2 { 1 } else { 0 })
+                if u > maxRw {
+                    continue
+                }
+                if b == s {
+                    return true
+                }
+                let key = "$b/$u"
+                if not seen.contains(key) {
+                    seen.add(key)
+                    stack.add((b, u))
+                }
+            }
+        }
+    }
+    return false
+}
+
+// Run `workers` fibers of random transactions at `level` and return the
+// committed history.
+fun run(level: Isolation, name: String, workers: Int, each: Int, seed: Int): List<Done> {
+    let dir = ".dovy-build/db-test-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    let db = Database.open(dir).must()
+    let history = History()
+    var tasks = List<Task<Unit>>()
+    for w in 0..<workers {
+        tasks.add(async {
+            var s = seed + w * 7919
+            for _ in 0..<each {
+                let t = db.begin(level)
+                var reads = Map<String, Int>()
+                var writes = List<String>()
+                var ok = true
+                for _ in 0..<4 {
+                    s = (s * 48271) % 2147483647
+                    let key = "k${s % 5}"
+                    s = (s * 48271) % 2147483647
+                    if s % 2 == 0 {
+                        if writes.contains(key) or reads.containsKey(key) {
+                            continue
+                        }
+                        match t.get(key.bytes()) {
+                            Ok(v) -> {
+                                let text = v?.decodeUtf8() ?? "T0"
+                                reads[key] = text.drop(1).toInt() ?? 0
+                            }
+                            Err(_) -> {
+                                ok = false
+                            }
+                        }
+                    } else if not writes.contains(key) {
+                        match t.put(key.bytes(), "T${t.id}".bytes()) {
+                            Ok(_) -> writes.add(key)
+                            Err(_) -> {
+                                ok = false
+                            }
+                        }
+                    }
+                    if not ok {
+                        break
+                    }
+                }
+                if not ok {
+                    t.rollback()
+                    continue
+                }
+                match t.commit() {
+                    Ok(ts) -> history.add(Done(t.id, if writes.isEmpty { -1 } else { ts }, reads, writes))
+                    Err(_) -> {}
+                }
+            }
+        })
+    }
+    for task in tasks {
+        await task
+    }
+    db.close()
+    return history.all()
+}
+
+test "the checker finds the cycles it should" {
+    // Write skew: T1 reads x, writes y; T2 reads y, writes x.
+    let skew = [
+        Done(1, 10, ["x": 0], ["y"]),
+        Done(2, 11, ["y": 0], ["x"])
+    ]
+    assert hasCycle(dependencies(skew), 2)
+    assert not hasCycle(dependencies(skew), 1)
+    // Lost update: both read x at its initial value and write it.
+    let lost = [
+        Done(1, 10, ["x": 0], ["x"]),
+        Done(2, 11, ["x": 0], ["x"])
+    ]
+    assert hasCycle(dependencies(lost), 1)
+    // A serial history has no cycle.
+    let serial = [
+        Done(1, 10, ["x": 0], ["x"]),
+        Done(2, 11, ["x": 1], ["x"])
+    ]
+    assert not hasCycle(dependencies(serial), 5)
+}
+
+test "serializable histories of concurrent transactions have no cycle" {
+    for round in 0..<3 {
+        let h = run(Isolation.Serializable, "hist-ser-$round", 6, 30, 101 + round)
+        assert h.count > 20
+        assert not hasCycle(dependencies(h), 1000)
+    }
+}
+
+test "repeatable read histories are snapshot isolation: no cycle with fewer than two read-write edges" {
+    for round in 0..<3 {
+        let h = run(Isolation.RepeatableRead, "hist-rr-$round", 6, 30, 202 + round)
+        assert h.count > 20
+        assert not hasCycle(dependencies(h), 1)
+    }
+}
