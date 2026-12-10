@@ -7,9 +7,11 @@
 // the cluster entry point `raft`, time through a ticker, and proposals
 // from the program's fibers, all as commands on one channel. After each
 // command the fiber does what the host's `ready()` asks, in its order:
-// sync the logs that must be, apply committed commands with `apply`, and
-// send each batch to its node in a fiber of its own, so a slow or lost
-// node never holds up the others.
+// sync the logs that must be, hand committed commands to the program on
+// the channel `committed`, and send each batch to its node in a fiber of
+// its own, so a slow or lost node never holds up the others. The program
+// applies what arrives on the channel in its own fiber; a full channel
+// holds the service back until the program catches up.
 
 import cluster
 import cluster.{Cluster, Node, Request}
@@ -20,11 +22,15 @@ pub value RaftPeer(pub id: Int, pub node: Node)
 // A proposal's outcome: the index it was given, or why it was refused.
 pub value Proposed(pub index: Int, pub error: String? = null)
 
+// A committed command of `group`, at `index`, in the order of the group's
+// log. An entry with empty `data` from `propose` is delivered too.
+pub value Committed(pub group: Int, pub index: Int, pub data: Bytes)
+
 internal enum ServiceCommand {
     Step(batch: Batch)
     Tick
-    Propose(group: Int, data: Bytes, reply: Channel<Proposed>)
-    Leader(group: Int, reply: Channel<Proposed>)
+    Propose(group: Int, data: Bytes, term: Int, reply: Channel<Proposed>)
+    Status(group: Int, reply: Channel<RaftStatus?>)
     Stop
 }
 
@@ -32,14 +38,14 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
     let scope = TaskScope()
 
     // Run the groups `groups` of node `id` on `on`, each bootstrapped with
-    // `peers` as its voters and logs in memory, and apply each committed
-    // command with `apply(group, data)`, on the service's fiber, in order.
+    // `peers` as its voters and logs in memory, and send each committed
+    // command on `committed`, in order.
     pub static fun start(
         on: Cluster,
         id: Int,
         peers: List<RaftPeer>,
         groups: List<Int>,
-        apply: shared (Int, Bytes) -> Unit,
+        committed: Channel<Committed>,
         config: RaftConfig = RaftConfig(),
         tick: Duration = Duration(20000000),
     ): RaftService {
@@ -56,13 +62,13 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
             for g in groups {
                 _ = host.open(g, MemoryLog.bootstrap(voters))
             }
-            service.serve(on, host, peers, apply)
+            service.serve(on, host, peers, committed)
         }
         service.scope.every(tick) { _ = inbox.trySend(ServiceCommand.Tick) }
         return service
     }
 
-    internal fun serve(on: Cluster, host: RaftHost, peers: List<RaftPeer>, apply: shared (Int, Bytes) -> Unit) {
+    internal fun serve(on: Cluster, host: RaftHost, peers: List<RaftPeer>, committed: Channel<Committed>) {
         var waiting = List<(Int, Int, Channel<Proposed>)>()
         while true {
             let command = inbox.receive() ?? return
@@ -70,10 +76,12 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                 ServiceCommand.Stop -> return
                 ServiceCommand.Tick -> host.tick()
                 ServiceCommand.Step(b) -> host.step(b)
-                ServiceCommand.Propose(group, data, reply) -> {
+                ServiceCommand.Propose(group, data, term, reply) -> {
                     let raft = host.group(group)
                     if raft == null {
                         reply.send(Proposed(0, "no group $group on node $id"))
+                    } else if term != 0 and raft.status().term != term {
+                        reply.send(Proposed(0, "the term is no longer $term"))
                     } else {
                         match raft.propose(data) {
                             Ok(index) -> waiting.add((group, index, reply))
@@ -85,16 +93,13 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                         }
                     }
                 }
-                ServiceCommand.Leader(group, reply) -> {
-                    let raft = host.group(group)
-                    reply.send(Proposed(if raft == null { 0 } else { raft.status().leader }))
-                }
+                ServiceCommand.Status(group, reply) -> reply.send(host.group(group)?.status())
             }
             let ready = host.ready()
             for g in ready.groups {
                 for e in g.ready.committed {
                     if e.kind == EntryKind.Command {
-                        apply(g.group, e.data)
+                        committed.send(Committed(g.group, e.index, e.data))
                     }
                     // A proposal is answered once it is committed and applied.
                     var still = List<(Int, Int, Channel<Proposed>)>()
@@ -116,20 +121,25 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         }
     }
 
-    // Propose `data` to `group` and wait until it is committed and
-    // applied on this node; refused when this node does not lead it.
-    pub fun propose(group: Int, data: Bytes): Proposed {
+    // Propose `data` to `group` and wait until it is committed and handed
+    // to the program on this node; refused when this node does not lead it, or,
+    // when `term` is not 0, when the group's term is no longer `term`.
+    pub fun propose(group: Int, data: Bytes, term: Int = 0): Proposed {
         let reply = Channel<Proposed>(capacity = 1)
-        inbox.send(ServiceCommand.Propose(group, data, reply))
+        inbox.send(ServiceCommand.Propose(group, data, term, reply))
         return reply.receive() ?? Proposed(0, "the service stopped")
     }
 
-    // The leader of `group` as this node knows it, 0 for none yet.
-    pub fun leader(group: Int): Int {
-        let reply = Channel<Proposed>(capacity = 1)
-        inbox.send(ServiceCommand.Leader(group, reply))
-        return (reply.receive() ?? Proposed(0)).index
+    // How `group` stands on this node; null when it has no such group or
+    // the service stopped.
+    pub fun status(group: Int): RaftStatus? {
+        let reply = Channel<RaftStatus?>(capacity = 1)
+        inbox.send(ServiceCommand.Status(group, reply))
+        return reply.receive() ?? null
     }
+
+    // The leader of `group` as this node knows it, 0 for none yet.
+    pub fun leader(group: Int): Int = status(group)?.leader ?? 0
 
     pub fun close() {
         inbox.send(ServiceCommand.Stop)

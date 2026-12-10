@@ -8,7 +8,7 @@
 // new one and keep committing.
 import cluster
 import cluster.{ClusterConfig}
-import cluster.consensus.{RaftService, RaftPeer, RaftConfig}
+import cluster.consensus.{RaftService, RaftPeer, RaftConfig, Committed}
 
 fun waitFor(ready: () -> Bool): Bool {
     var tries = 0
@@ -49,9 +49,18 @@ fun main() {
     let peers = [RaftPeer(1, a.node), RaftPeer(2, b.node), RaftPeer(3, c.node)]
     let applied = [Applied(), Applied(), Applied()]
     var services = List<RaftService>()
+    let appliers = TaskScope()
+    var feeds = List<Channel<Committed>>()
     for i in 0..2 {
         let log = applied[i]
-        services.add(RaftService.start(nodes[i], i + 1, peers, [7, 8], { g, d -> log.add(g, d) }, RaftConfig(seed = i + 1)))
+        let feed = Channel<Committed>(capacity = 64)
+        feeds.add(feed)
+        appliers.spawn {
+            for c in feed {
+                log.add(c.group, c.data)
+            }
+        }
+        services.add(RaftService.start(nodes[i], i + 1, peers, [7, 8], feed, RaftConfig(seed = i + 1)))
     }
     print(waitFor { leaderOf(services, 7) != 0 and leaderOf(services, 8) != 0 })
     let first = leaderOf(services, 7)
@@ -80,4 +89,8 @@ fun main() {
         services[i].close()
         nodes[i].close()
     }
+    for f in feeds {
+        f.close()
+    }
+    appliers.close()
 }

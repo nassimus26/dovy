@@ -14,7 +14,7 @@
 // once with a serialization failure, as PostgreSQL's "could not serialize
 // access due to concurrent update".
 
-internal enum Op { Stats, Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close, BackupStart, BackupEnd, Rotate, Flush, RotateKey, Rewrap }
+internal enum Op { Stats, Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close, BackupStart, BackupEnd, Rotate, Flush, RotateKey, Rewrap, Prepare, Apply }
 
 internal value Call(
     internal op: Op,
@@ -25,6 +25,7 @@ internal value Call(
     internal value: Bytes = Bytes.empty(),
     internal point: Int = 0,
     internal master: MasterKey? = null,
+    internal changes: List<Change> = [],
     internal reply: Channel<Answer>
 )
 
@@ -34,7 +35,8 @@ internal value Answer(
     internal value: Bytes? = null,
     internal rows: List<(Bytes, Bytes)> = [],
     internal flag: Bool = false,
-    internal point: BackupPoint? = null
+    internal point: BackupPoint? = null,
+    internal changes: List<Change> = []
 )
 
 // Hands out transaction ids, which also order transactions by age.
@@ -54,8 +56,25 @@ shared class Counter() {
     internal get isClosed: Bool = closed
 }
 
+// Where the commits of a database go instead of straight to its engine:
+// a replicated database (db/replica) validates each transaction with
+// `Transaction.prepare`, has the replicas agree on its writes, and applies
+// them on every replica with `Database.applyWrites`.
+// The committer of a database; a class of its own, so that setting it
+// does not make every call of `Database` take a lock.
+shared class Hooks() {
+    var committer: (shared (Transaction) -> Result<Int, DbError>)? = null
+
+    internal fun set(c: (shared (Transaction) -> Result<Int, DbError>)?) {
+        committer = c
+    }
+
+    internal fun get(): (shared (Transaction) -> Result<Int, DbError>)? = committer
+}
+
 pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, internal encryption: Encryption? = null) : Closeable {
     let ids = Counter()
+    let hooks = Hooks()
     let scope = TaskScope()
 
     // Open the database in `dir` and start the fiber that serves it.
@@ -121,6 +140,26 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
         }
         calls.send(call)
         return call.reply.receive() ?? Answer(error = DbError(DbErrorKind.Closed, "the database is closed"))
+    }
+
+    // Send every commit through `c` from now on, or straight to the
+    // engine again when `c` is null.
+    pub fun commitThrough(c: (shared (Transaction) -> Result<Int, DbError>)?) {
+        hooks.set(c)
+    }
+
+    internal fun committer(): (shared (Transaction) -> Result<Int, DbError>)? = hooks.get()
+
+    // Commit `writes` as they are, with no validation and no row locks:
+    // the writes of a transaction prepared on the replica that ran it, in
+    // the order the replicas agreed on. Commits are grouped as usual.
+    pub fun applyWrites(writes: List<Change>): Result<Int, DbError> {
+        let a = ask(Call(Op.Apply, 0, changes = writes, reply = Channel<Answer>(capacity = 1)))
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        return Ok(a.number)
     }
 
     // How many times the log was synced: fewer than the commits when
@@ -208,7 +247,7 @@ internal fun serve(db: Db, calls: Channel<Call>) {
     while true {
         let call = carried ?? calls.receive() ?? break
         carried = null
-        if call.op == Op.Commit {
+        if call.op == Op.Commit or call.op == Op.Apply {
             // Group commit: this commit and every commit already waiting
             // are written, then made durable by one sync.
             db.deferSync = true
@@ -216,12 +255,14 @@ internal fun serve(db: Db, calls: Channel<Call>) {
             var next: Call? = call
             while true {
                 let c = next ?? break
-                if c.op != Op.Commit {
+                if c.op != Op.Commit and c.op != Op.Apply {
                     carried = c
                     break
                 }
                 let t = txns[c.txn]
-                if t == null {
+                if c.op == Op.Apply {
+                    group.add((c, answer(db.applyChanges(c.changes))))
+                } else if t == null {
                     group.add((c, gone))
                 } else {
                     let r = t.commit()
@@ -332,6 +373,10 @@ internal fun serve(db: Db, calls: Channel<Call>) {
                 }
             }
             Op.Changed -> Answer(flag = t.changedSince(call.key))
+            Op.Prepare -> match db.prepare(t) {
+                Ok(changes) -> Answer(changes = changes)
+                Err(e) -> Answer(error = e)
+            }
             Op.Savepoint -> {
                 var list = points[call.txn] ?? []
                 list.add(t.savepoint())
@@ -458,6 +503,10 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
 
     // Make the writes durable and visible, then release the locks.
     pub fun commit(): Result<Int, DbError> {
+        let hooked = commitThroughHook()
+        if hooked != null {
+            return hooked
+        }
         let a = call(Op.Commit)
         finish()
         let e = a.error
@@ -465,6 +514,28 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
             return Err(e)
         }
         return Ok(a.number)
+    }
+
+    // The commit by the database's committer, null when it has none; the
+    // transaction ends either way.
+    internal fun commitThroughHook(): Result<Int, DbError>? {
+        let f = db.committer() ?? return null
+        let r = f(self)
+        _ = call(Op.Rollback)
+        finish()
+        return r
+    }
+
+    // Validate the transaction as a commit would, and give its writes,
+    // without committing them; it stays open, holding its locks, until
+    // it is rolled back. A committer uses it (see `commitThrough`).
+    pub fun prepare(): Result<List<Change>, DbError> {
+        let a = call(Op.Prepare)
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        return Ok(a.changes)
     }
 
     pub fun kvGet(key: Bytes): Result<Bytes?, DbError> = get(key)

@@ -1,6 +1,8 @@
 # Replication and distribution
 
-> Status: specified on 2026-12-10. Built on the cluster runtime and `cluster.consensus`; it lands with Phase 4's replication and D2 rows of the [roadmap](../../spec/roadmap.md).
+> Status: specified on 2026-12-10. The full-copy case runs: `db/replica` (`ReplicatedDatabase`) keeps the whole database on 3 or 5 nodes as one Raft group over the cluster runtime, and is tested with three nodes in one process (writes reach every replica, replicas refuse writes with 25006 and name the leader, concurrent transfers keep their total on every replica, and no acknowledged commit is lost when the leader's node goes). Still to come: logs on disk and restarts, seeding a new replica from table files, read replicas, the change feed, ranges and balancing (D2). See the [roadmap](../../spec/roadmap.md).
+
+How a commit is replicated: the transaction runs on the leader's copy as on one node; at commit the leader validates it (`Transaction.prepare`), proposes its writes to the group, and once a majority holds them every replica applies them in log order (`Database.applyWrites`). Commits pass one at a time through the leader's commit gate, so each is validated against every commit agreed before it, and a new leader first commits an empty entry of its term so it never validates against a state it has not caught up to.
 
 Dovy-DB has **one** replication design, not a menu of topologies: the key space is split into ranges, each range is copied on as many nodes as its replication factor (3 by default, set per database and per table) and kept identical by its own Raft group, and ranges balance themselves across the nodes. Everything else is a consequence of the numbers.
 
