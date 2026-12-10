@@ -1,0 +1,289 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Pessimistic locks, beside the optimistic commits of MVCC: row locks in
+// the four strengths of `select ... for update | for no key update | for
+// share | for key share`, table locks in the eight modes of PostgreSQL,
+// and advisory locks on numbers. A lock is held by a transaction until it
+// ends, or until it rolls back to a savepoint taken before the lock.
+//
+// A transaction that must wait parks its fiber; `NoWait` refuses at once
+// and `SkipLocked` gives up quietly. Before it waits, the waits-for graph
+// is searched for a cycle through the new edge; when there is one, the
+// youngest transaction of the cycle (the highest id) is chosen and fails
+// with a deadlock, so every deadlock ends with exactly one abort.
+
+// Row lock strengths, weakest first.
+pub enum RowLock { KeyShare, Share, NoKeyUpdate, Update }
+
+// Table lock modes, weakest first, as PostgreSQL names them.
+pub enum TableLock {
+    AccessShare, RowShare, RowExclusive, ShareUpdateExclusive,
+    Share, ShareRowExclusive, Exclusive, AccessExclusive
+}
+
+// What to do when a lock is held in a conflicting mode.
+pub enum LockWait { Block, NoWait, SkipLocked }
+
+pub enum LockErrorKind { NotAvailable, Deadlock, Timeout }
+
+pub value LockError(pub kind: LockErrorKind, pub detail: String) : Error {
+    pub get message: String = match kind {
+        LockErrorKind.NotAvailable -> "could not obtain lock: $detail"
+        LockErrorKind.Deadlock -> "deadlock detected: $detail"
+        LockErrorKind.Timeout -> "lock timeout: $detail"
+    }
+
+    // The SQLSTATE PostgreSQL gives the same failure.
+    pub get sqlState: String = match kind {
+        LockErrorKind.NotAvailable -> "55P03"
+        LockErrorKind.Deadlock -> "40P01"
+        LockErrorKind.Timeout -> "55P03"
+    }
+
+    // A deadlock victim succeeds when its transaction runs again.
+    override get isTransient: Bool = kind == LockErrorKind.Deadlock
+}
+
+const ROW_KIND: Int = 0
+const TABLE_KIND: Int = 1
+
+// For each table mode, the modes it conflicts with, one bit per mode.
+const TABLE_CONFLICTS: List<Int> = [
+    0b10000000, 0b11000000, 0b11110000, 0b11111000,
+    0b11101100, 0b11111100, 0b11111110, 0b11111111
+]
+
+internal fun conflicts(kind: Int, a: Int, b: Int): Bool {
+    if kind == ROW_KIND {
+        // KeyShare 0, Share 1, NoKeyUpdate 2, Update 3: PostgreSQL's
+        // matrix is exactly the pairs whose strengths add up to 3 or more.
+        return a + b >= 3
+    }
+    return (TABLE_CONFLICTS[a] & (1 << b)) != 0
+}
+
+internal fun rowMode(m: RowLock): Int = match m {
+    RowLock.KeyShare -> 0
+    RowLock.Share -> 1
+    RowLock.NoKeyUpdate -> 2
+    RowLock.Update -> 3
+}
+
+internal fun tableMode(m: TableLock): Int = match m {
+    TableLock.AccessShare -> 0
+    TableLock.RowShare -> 1
+    TableLock.RowExclusive -> 2
+    TableLock.ShareUpdateExclusive -> 3
+    TableLock.Share -> 4
+    TableLock.ShareRowExclusive -> 5
+    TableLock.Exclusive -> 6
+    TableLock.AccessExclusive -> 7
+}
+
+// One lock a transaction holds.
+internal value Grant(internal txn: Int, internal resource: String, internal kind: Int, internal mode: Int)
+
+// What a waiting transaction asked for.
+internal value Request(internal resource: String, internal kind: Int, internal mode: Int)
+
+// The lock table of one database, shared by the fibers of its
+// transactions. It holds no lock across a wait.
+pub shared class Locks() {
+    // In the order they were granted, so a savepoint can release the newer.
+    var grants: List<Grant> = []
+    var waiting: Map<Int, Request> = Map()
+    var victims: Set<Int> = Set()
+    var deadlocks = 0
+
+    // Lock the row `key` of `table` for transaction `txn`: true when it
+    // is held, false when `SkipLocked` skipped it.
+    pub fun lockRow(txn: Int, table: String, key: Bytes, mode: RowLock, wait: LockWait = LockWait.Block, limit: Duration? = null): Result<Bool, LockError> =
+        acquire(txn, "r:$table:${key.hex()}", ROW_KIND, rowMode(mode), wait, limit)
+
+    pub fun lockTable(txn: Int, table: String, mode: TableLock, wait: LockWait = LockWait.Block, limit: Duration? = null): Result<Bool, LockError> =
+        acquire(txn, "t:$table", TABLE_KIND, tableMode(mode), wait, limit)
+
+    // `pg_advisory_xact_lock` and `pg_advisory_xact_lock_shared`.
+    pub fun lockAdvisory(txn: Int, id: Int, shared: Bool = false, wait: LockWait = LockWait.Block, limit: Duration? = null): Result<Bool, LockError> =
+        acquire(txn, "a:$id", TABLE_KIND, if shared { 4 } else { 6 }, wait, limit)
+
+    internal fun acquire(txn: Int, resource: String, kind: Int, mode: Int, wait: LockWait, limit: Duration?): Result<Bool, LockError> {
+        let first = tryGrant(txn, resource, kind, mode, wait)
+        match first {
+            Ok(granted) -> {
+                if granted or wait == LockWait.SkipLocked {
+                    return Ok(granted)
+                }
+            }
+            Err(e) -> return Err(e)
+        }
+        // It waits, registered in `waiting` by `tryGrant`.
+        if limit == null {
+            return awaitGrant(txn)
+        }
+        let got = timeout(limit) { awaitGrant(txn) }
+        if got == null {
+            abandon(txn)
+            return Err(LockError(LockErrorKind.Timeout, "$resource after $limit"))
+        }
+        return got
+    }
+
+    // Grant at once when nothing conflicts; otherwise refuse, skip, or
+    // register the wait, choosing a deadlock victim if the wait closes a
+    // cycle. Ok(false) with `Block` means: wait.
+    internal fun tryGrant(txn: Int, resource: String, kind: Int, mode: Int, wait: LockWait): Result<Bool, LockError> {
+        if free(txn, resource, kind, mode) {
+            grants.add(Grant(txn, resource, kind, mode))
+            return Ok(true)
+        }
+        if wait == LockWait.NoWait {
+            return Err(LockError(LockErrorKind.NotAvailable, resource))
+        }
+        if wait == LockWait.SkipLocked {
+            return Ok(false)
+        }
+        waiting[txn] = Request(resource, kind, mode)
+        let cycle = cycleThrough(txn)
+        if cycle.count > 0 {
+            var victim = txn
+            for t in cycle {
+                if t > victim {
+                    victim = t
+                }
+            }
+            deadlocks += 1
+            if victim == txn {
+                waiting.remove(txn)
+                return Err(LockError(LockErrorKind.Deadlock, "transaction $txn waits for $resource in a cycle of ${cycle.count}"))
+            }
+            victims.add(victim)
+        }
+        return Ok(false)
+    }
+
+    internal fun awaitGrant(txn: Int): Result<Bool, LockError> {
+        let r = waiting[txn] ?? return Ok(true)
+        waitUntil { victims.contains(txn) or free(txn, r.resource, r.kind, r.mode) }
+        waiting.remove(txn)
+        if victims.contains(txn) {
+            victims.remove(txn)
+            return Err(LockError(LockErrorKind.Deadlock, "transaction $txn was chosen to break a cycle"))
+        }
+        grants.add(Grant(txn, r.resource, r.kind, r.mode))
+        return Ok(true)
+    }
+
+    internal fun abandon(txn: Int) {
+        waiting.remove(txn)
+        victims.remove(txn)
+    }
+
+    internal fun free(txn: Int, resource: String, kind: Int, mode: Int): Bool {
+        for g in grants {
+            if g.txn != txn and g.resource == resource and conflicts(kind, g.mode, mode) {
+                return false
+            }
+        }
+        return true
+    }
+
+    // The transactions `txn` waits for.
+    internal fun blockers(txn: Int): List<Int> {
+        var out = List<Int>()
+        // A chosen victim is about to fail, so its waits lead nowhere.
+        if victims.contains(txn) {
+            return out
+        }
+        let r = waiting[txn] ?? return out
+        for g in grants {
+            if g.txn != txn and g.resource == r.resource and conflicts(r.kind, g.mode, r.mode) and not out.contains(g.txn) {
+                out.add(g.txn)
+            }
+        }
+        return out
+    }
+
+    // The transactions of a cycle of waits through `start`, or none.
+    internal fun cycleThrough(start: Int): List<Int> {
+        // Depth-first, with the path kept so the cycle can be named.
+        var path: List<Int> = [start]
+        var next: List<List<Int>> = [blockers(start)]
+        var seen = Set<Int>()
+        seen.add(start)
+        while path.count > 0 {
+            let top = next.count - 1
+            if next[top].isEmpty {
+                path.removeAt(path.count - 1)
+                next.removeAt(top)
+                continue
+            }
+            let t = next[top][next[top].count - 1]
+            var rest = next[top]
+            rest.removeAt(rest.count - 1)
+            next[top] = rest
+            if t == start {
+                return path
+            }
+            if seen.contains(t) {
+                continue
+            }
+            seen.add(t)
+            path.add(t)
+            next.add(blockers(t))
+        }
+        return []
+    }
+
+    // The number of locks granted so far to `txn`: a mark for `releaseSince`.
+    pub fun mark(txn: Int): Int {
+        var n = 0
+        for g in grants {
+            if g.txn == txn {
+                n += 1
+            }
+        }
+        return n
+    }
+
+    // Release the locks `txn` took after `mark`: rollback to a savepoint.
+    pub fun releaseSince(txn: Int, mark: Int) {
+        var kept = List<Grant>()
+        var n = 0
+        for g in grants {
+            if g.txn == txn {
+                n += 1
+                if n > mark {
+                    continue
+                }
+            }
+            kept.add(g)
+        }
+        grants = kept
+    }
+
+    // Release every lock of `txn`: commit or rollback.
+    pub fun releaseAll(txn: Int) {
+        releaseSince(txn, 0)
+        victims.remove(txn)
+    }
+
+    // The locks `txn` holds, as `kind:resource:mode` text, for tests and
+    // for `pg_locks`.
+    pub fun held(txn: Int): List<String> {
+        var out = List<String>()
+        for g in grants {
+            if g.txn == txn {
+                out.add("${g.resource}/${g.mode}")
+            }
+        }
+        return out
+    }
+
+    // How many deadlocks were broken.
+    pub get deadlockCount: Int = deadlocks
+
+    // How many transactions wait now.
+    pub get waitingCount: Int = waiting.count
+}
