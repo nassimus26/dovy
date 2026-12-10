@@ -14,6 +14,7 @@ import net.{UdpSocket, TcpStream, NetError}
 import tls.{TlsStream, TlsConfig}
 import http.{Client, Headers}
 import crypto
+import crypto.legacy
 import crypto.{SignatureAlgorithm, Hash}
 import encoding.der.{DerWriter}
 import math.{BigInt}
@@ -22,7 +23,7 @@ import fs
 
 // The kinds of records, with their numbers.
 pub enum RecordType {
-    A, Ns, Cname, Soa, Ptr, Mx, Txt, Aaaa, Srv, Ds, Rrsig, Dnskey, Tlsa, Svcb, Https, Caa, Any
+    A, Ns, Cname, Soa, Ptr, Mx, Txt, Aaaa, Srv, Ds, Rrsig, Nsec, Dnskey, Nsec3, Tlsa, Svcb, Https, Caa, Any
     Other(code: Int)
 
     pub get code: Int = match self {
@@ -37,7 +38,9 @@ pub enum RecordType {
         Srv -> 33
         Ds -> 43
         Rrsig -> 46
+        Nsec -> 47
         Dnskey -> 48
+        Nsec3 -> 50
         Tlsa -> 52
         Svcb -> 64
         Https -> 65
@@ -48,8 +51,8 @@ pub enum RecordType {
 
     pub static fun of(code: Int): RecordType {
         for t in [RecordType.A, RecordType.Ns, RecordType.Cname, RecordType.Soa, RecordType.Ptr, RecordType.Mx,
-                  RecordType.Txt, RecordType.Aaaa, RecordType.Srv, RecordType.Ds, RecordType.Rrsig,
-                  RecordType.Dnskey, RecordType.Tlsa, RecordType.Svcb, RecordType.Https, RecordType.Caa, RecordType.Any] {
+                  RecordType.Txt, RecordType.Aaaa, RecordType.Srv, RecordType.Ds, RecordType.Rrsig, RecordType.Nsec,
+                  RecordType.Dnskey, RecordType.Nsec3, RecordType.Tlsa, RecordType.Svcb, RecordType.Https, RecordType.Caa, RecordType.Any] {
             if t.code == code {
                 return t
             }
@@ -69,7 +72,9 @@ pub enum RecordType {
         Srv -> "SRV"
         Ds -> "DS"
         Rrsig -> "RRSIG"
+        Nsec -> "NSEC"
         Dnskey -> "DNSKEY"
+        Nsec3 -> "NSEC3"
         Tlsa -> "TLSA"
         Svcb -> "SVCB"
         Https -> "HTTPS"
@@ -112,6 +117,10 @@ pub enum RecordData {
     Ds(keyTag: Int, algorithm: Int, digestType: Int, digest: Bytes)
     Dnskey(flags: Int, protocol: Int, algorithm: Int, key: Bytes)
     Rrsig(covered: Int, algorithm: Int, labels: Int, originalTtl: Int, expiration: Int, inception: Int, keyTag: Int, signer: String, signature: Bytes)
+    // The next name of the zone, and the types at this one.
+    Nsec(next: String, types: List<Int>)
+    // The next hashed owner, and the types at this one.
+    Nsec3(hashAlgorithm: Int, flags: Int, iterations: Int, salt: Bytes, next: Bytes, types: List<Int>)
     Raw(code: Int, bytes: Bytes)
 }
 
@@ -141,6 +150,8 @@ pub value Record(pub name: String, pub recordType: RecordType, pub ttl: Int, pub
         Ds(k, a, d, digest) -> "$k $a $d ${digest.hex()}"
         Dnskey(f, p, a, key) -> "$f $p $a ${key.count} key bytes"
         Rrsig(c, a, l, o, ex, inc, k, s, _) -> "${RecordType.of(c).show()} $a $l $o $ex $inc $k $s"
+        Nsec(next, types) -> "$next ${types.map { RecordType.of(it).show() }.join(" ")}"
+        Nsec3(h, f, it, salt, next, types) -> "$h $f $it ${if salt.isEmpty { "-" } else { salt.hex() }} ${base32Hex(next)} ${types.map { RecordType.of(it).show() }.join(" ")}"
         Raw(_, b) -> "\\# ${b.count} ${b.hex()}"
     }
 
@@ -311,7 +322,9 @@ pub value Resolver(
             }
         }
         if groups.isEmpty {
-            return Ok(answer)
+            // No records: a signed zone proves that with NSEC or NSEC3.
+            let proven = proveDenial(validator, answer, name, type.code)?
+            return Ok(Answer(answer.records, answer.authority, answer.additional, answer.rcode, proven, answer.upstreamAuthenticated))
         }
         for g in groups {
             let sigs = signaturesOf(answer.records, g[0].name, g[0].recordType.code)
@@ -797,7 +810,78 @@ internal fun readData(b: Bytes, type: Int, start: Int, end: Int): Result<RecordD
             b.slice(p, end)
         ))
     }
+    if type == 47 {
+        let (next, p) = readName(b, start)?
+        return Ok(RecordData.Nsec(next, typeBitmap(b, p, end)))
+    }
+    if type == 50 and n >= 5 {
+        let saltLength = Int(b[start + 4])
+        let hashAt = start + 5 + saltLength
+        if hashAt >= end or hashAt + 1 + Int(b[hashAt]) > end {
+            return Err(malformed("an NSEC3 record cut short"))
+        }
+        let hashLength = Int(b[hashAt])
+        return Ok(RecordData.Nsec3(
+            Int(b[start]), Int(b[start + 1]), b.readU16(start + 2, true), b.slice(start + 5, hashAt),
+            b.slice(hashAt + 1, hashAt + 1 + hashLength), typeBitmap(b, hashAt + 1 + hashLength, end)
+        ))
+    }
     return Ok(RecordData.Raw(type, raw))
+}
+
+// The types of an NSEC or NSEC3 type bitmap (RFC 4034, 4.1.2).
+internal fun typeBitmap(b: Bytes, from: Int, end: Int): List<Int> {
+    var types: List<Int> = []
+    var at = from
+    while at + 2 <= end {
+        let window = Int(b[at])
+        let length = Int(b[at + 1])
+        for i in 0..<length {
+            if at + 2 + i >= end {
+                break
+            }
+            let byte = Int(b[at + 2 + i])
+            for bit in 0..<8 {
+                if (byte & (128 >> bit)) != 0 {
+                    types.add(window * 256 + i * 8 + bit)
+                }
+            }
+        }
+        at += 2 + length
+    }
+    return types
+}
+
+// Base 32 with the extended hex alphabet, lower case, without padding
+// (RFC 4648, 7), as NSEC3 owner names are written.
+pub fun base32Hex(b: Bytes): String {
+    let alphabet = "0 1 2 3 4 5 6 7 8 9 a b c d e f g h i j k l m n o p q r s t u v".split(" ")
+    var out = ""
+    var buffer = 0
+    var bits = 0
+    for i in 0..<b.count {
+        buffer = (buffer << 8) | Int(b[i])
+        bits += 8
+        while bits >= 5 {
+            bits -= 5
+            out += alphabet[(buffer >> bits) & 31]
+        }
+        buffer = buffer & 255
+    }
+    if bits > 0 {
+        let v = (buffer << (5 - bits)) & 31
+        out += alphabet[v]
+    }
+    return out
+}
+
+// The NSEC3 hash of `name` (RFC 5155, 5): SHA-1, iterated.
+pub fun nsec3Hash(name: String, salt: Bytes, iterations: Int): Bytes {
+    var h = legacy.sha1(canonicalName(name) + salt)
+    for _ in 0..<iterations {
+        h = legacy.sha1(h + salt)
+    }
+    return h
 }
 
 internal fun hexGroup(v: Int): String {
@@ -1141,4 +1225,166 @@ pub fun verifySignature(algorithm: Int, key: Bytes, data: Bytes, signature: Byte
         return crypto.verify(SignatureAlgorithm.Ed25519, spki.bytes(), data, signature)
     }
     return false
+}
+
+// Order of names in a zone (RFC 4034, 6.1): label by label from the
+// right, each in lower case; -1, 0 or 1.
+pub fun compareNames(a: String, b: String): Int {
+    let la = labelsOf(a).reversed()
+    let lb = labelsOf(b).reversed()
+    var i = 0
+    while i < la.count and i < lb.count {
+        if la[i] < lb[i] {
+            return -1
+        }
+        if la[i] > lb[i] {
+            return 1
+        }
+        i += 1
+    }
+    return if la.count < lb.count { -1 } else if la.count > lb.count { 1 } else { 0 }
+}
+
+// Whether `name` falls strictly between `owner` and `next`, the last
+// NSEC of a zone pointing back to its apex.
+internal fun covers(owner: String, next: String, name: String): Bool {
+    let afterOwner = compareNames(owner, name) < 0
+    let beforeNext = compareNames(name, next) < 0
+    if compareNames(owner, next) < 0 {
+        return afterOwner and beforeNext
+    }
+    return afterOwner or beforeNext
+}
+
+// The same for NSEC3 hashes, written in base 32.
+internal fun coversHash(owner: String, next: String, h: String): Bool {
+    if owner < next {
+        return owner < h and h < next
+    }
+    return owner < h or h < next
+}
+
+// That `name` has no `type` records, or does not exist, by the NSEC or
+// NSEC3 records of the authority section, their signatures validated:
+// true when proven, false when the zone sent no proof (unsigned), and a
+// `Bogus` error when the proof is signed but does not hold.
+internal fun proveDenial(validator: Validator, answer: Answer, name: String, type: Int): Result<Bool, DnsError> {
+    let proofs = answer.authority.filter { it.recordType.code == 47 or it.recordType.code == 50 }
+    if proofs.isEmpty {
+        return Ok(false)
+    }
+    // Each proof is a set of its own, signed by its zone.
+    for p in proofs {
+        let sigs = signaturesOf(answer.authority, p.name, p.recordType.code)
+        if sigs.isEmpty {
+            return Err(bogus("the NSEC record at `${p.name}` is not signed"))
+        }
+        let signer = match sigs[0].data {
+            Rrsig(_, _, _, _, _, _, _, sname, _) -> sname
+            _ -> "."
+        }
+        if not isAncestor(signer, p.name) {
+            return Err(bogus("the NSEC record at `${p.name}` is signed by `$signer`, outside its zone"))
+        }
+        let keys = validator.zoneKeys(signer)?
+        validator.verifySet([p], sigs, keys)?
+    }
+    let qname = canonicalText(name)
+    let nxdomain = answer.rcode == 3
+    var nsec: List<(String, String, List<Int>)> = []
+    var nsec3: List<(String, String, List<Int>, Bytes, Int, String)> = []
+    for p in proofs {
+        match p.data {
+            Nsec(next, types) -> nsec.add((canonicalText(p.name), canonicalText(next), types))
+            Nsec3(_, _, iterations, salt, next, types) -> {
+                let labels = labelsOf(p.name)
+                let zone = labels.drop(1).join(".")
+                nsec3.add((labels[0], base32Hex(next), types, salt, iterations, zone))
+            }
+            _ -> {}
+        }
+    }
+    if not nsec.isEmpty {
+        if not nxdomain {
+            for (owner, _, types) in nsec {
+                if owner == qname {
+                    if types.contains(type) or types.contains(5) {
+                        return Err(bogus("the NSEC record at `$qname` lists the type asked for"))
+                    }
+                    return Ok(true)
+                }
+            }
+            return Err(bogus("no NSEC record proves that `$qname` has no such records"))
+        }
+        var covering = false
+        var encloser = "."
+        for (owner, next, _) in nsec {
+            if covers(owner, next, qname) {
+                covering = true
+                // The closest encloser: the longest ancestor shared with
+                // either end of the gap.
+                for candidate in [commonAncestor(owner, qname), commonAncestor(next, qname)] {
+                    if labelsOf(candidate).count > labelsOf(encloser).count {
+                        encloser = candidate
+                    }
+                }
+            }
+        }
+        if not covering {
+            return Err(bogus("no NSEC record proves that `$qname` does not exist"))
+        }
+        let wildcard = canonicalText("*." + (if encloser == "." { "" } else { encloser }))
+        if not nsec.any({ covers(it.0, it.1, wildcard) }) {
+            return Err(bogus("no NSEC record proves that `$wildcard` does not exist"))
+        }
+        return Ok(true)
+    }
+    // NSEC3: names are compared by their hashes.
+    let salt = nsec3[0].3
+    let iterations = nsec3[0].4
+    let hashOf = { n: String -> base32Hex(nsec3Hash(n, salt, iterations)) }
+    let qhash = hashOf(qname)
+    if not nxdomain {
+        for (owner, _, types, _, _, _) in nsec3 {
+            if owner == qhash {
+                if types.contains(type) or types.contains(5) {
+                    return Err(bogus("the NSEC3 record for `$qname` lists the type asked for"))
+                }
+                return Ok(true)
+            }
+        }
+        return Err(bogus("no NSEC3 record proves that `$qname` has no such records"))
+    }
+    // The closest encloser proof (RFC 5155, 8.4).
+    let labels = labelsOf(qname)
+    for i in 1..<labels.count {
+        let encloser = canonicalText(labels.drop(i).join("."))
+        let ehash = hashOf(encloser)
+        if nsec3.any({ it.0 == ehash }) {
+            let nextCloser = canonicalText(labels.drop(i - 1).join("."))
+            let nhash = hashOf(nextCloser)
+            if not nsec3.any({ coversHash(it.0, it.1, nhash) }) {
+                return Err(bogus("no NSEC3 record covers `$nextCloser`"))
+            }
+            let whash = hashOf("*." + encloser)
+            if not nsec3.any({ coversHash(it.0, it.1, whash) }) {
+                return Err(bogus("no NSEC3 record covers `*.$encloser`"))
+            }
+            return Ok(true)
+        }
+    }
+    return Err(bogus("no NSEC3 record names a closest encloser of `$qname`"))
+}
+
+// The longest ancestor `a` and `b` share.
+internal fun commonAncestor(a: String, b: String): String {
+    let la = labelsOf(a).reversed()
+    let lb = labelsOf(b).reversed()
+    var shared: List<String> = []
+    var i = 0
+    while i < la.count and i < lb.count and la[i] == lb[i] {
+        shared.add(la[i])
+        i += 1
+    }
+    return canonicalText(shared.reversed().join("."))
 }

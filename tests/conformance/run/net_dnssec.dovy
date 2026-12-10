@@ -5,10 +5,11 @@
 // a fiber, serves a root and an `example.` zone signed with Ed25519 keys
 // made here, and the resolver validates from its own trust anchor down:
 // a signed answer is authenticated, a changed record is bogus, an
-// unsigned answer stays unauthenticated, and another anchor fails.
+// unsigned answer stays unauthenticated, another anchor fails, and NSEC
+// records prove that a name has no records of a type or does not exist.
 
 import net.{UdpSocket, NetError}
-import net.dns.{Resolver, RecordType, RecordData, Record, signedData, keyTagOf, dsDigest, canonicalName}
+import net.dns.{Resolver, RecordType, RecordData, Record, signedData, keyTagOf, dsDigest, canonicalName, nsec3Hash, base32Hex, compareNames}
 import crypto.{SigningKey, CryptoError}
 import time.{Instant}
 
@@ -44,6 +45,22 @@ fun rdataOf(data: RecordData): Bytes {
             out.addU16(tag, true)
             out.addBytes(canonicalName(signer))
             out.addBytes(signature)
+        }
+        Nsec(next, types) -> {
+            out.addBytes(canonicalName(next))
+            // One window: types below 256.
+            var bytes: List<Int> = []
+            for t in types {
+                while bytes.count <= t / 8 {
+                    bytes.add(0)
+                }
+                bytes[t / 8] = bytes[t / 8] | (128 >> (t % 8))
+            }
+            out.add(u8(0))
+            out.add(u8(bytes.count))
+            for v in bytes {
+                out.add(u8(v))
+            }
         }
         _ -> {}
     }
@@ -92,7 +109,11 @@ fun question(query: Bytes): (String, Int, Int) {
     return (name, query.readU16(at + 1, true), at + 5)
 }
 
-fun serve(server: UdpSocket, table: List<Record>, queries: Int): Result<Unit, NetError> {
+// What the server says for a name it has no records for: its code and
+// the authority section.
+value Denial(pub name: String, pub rcode: Int, pub authority: List<Record>)
+
+fun serve(server: UdpSocket, table: List<Record>, denials: List<Denial>, queries: Int): Result<Unit, NetError> {
     for _ in 0..<queries {
         let d = server.receive(4096)?
         let (name, type, end) = question(d.data)
@@ -102,15 +123,28 @@ fun serve(server: UdpSocket, table: List<Record>, queries: Int): Result<Unit, Ne
                 _ -> false
             })))
         }
+        var rcode = 0
+        var authority: List<Record> = []
+        if found.isEmpty {
+            for denial in denials {
+                if denial.name == name {
+                    rcode = denial.rcode
+                    authority = denial.authority
+                }
+            }
+        }
         let out = ByteBuffer()
         out.addU16(d.data.readU16(0, true), true)
-        out.addU16(0x8180, true)
+        out.addU16(0x8180 | rcode, true)
         out.addU16(1, true)
         out.addU16(found.count, true)
-        out.addU16(0, true)
+        out.addU16(authority.count, true)
         out.addU16(0, true)
         out.addBytes(d.data.slice(12, end))
         for r in found {
+            encodeRecord(out, r)
+        }
+        for r in authority {
             encodeRecord(out, r)
         }
         server.sendTo(out.toBytes(), d.sender.host, d.sender.port)?
@@ -141,8 +175,17 @@ fun main(): Result<Unit, CryptoError> {
         Ok(a) -> a.port
         Err(e) -> fail(e.message)
     }
+    // The zone's chain: example. -> plain.example. -> www.example. -> back.
+    let apexNsec = record("example.", RecordType.Nsec, RecordData.Nsec("plain.example.", [46, 47, 48]))
+    let wwwNsec = record("www.example.", RecordType.Nsec, RecordData.Nsec("example.", [1, 46, 47]))
+    let denials = [
+        Denial("www.example.", 0, [wwwNsec, sign(example, [wwwNsec])?]),
+        Denial("nope.example.", 3, [apexNsec, sign(example, [apexNsec])?]),
+        // A gap that does not hold the name.
+        Denial("gone.example.", 3, [wwwNsec, sign(example, [wwwNsec])?])
+    ]
     let served = table
-    let serving = async { serve(server, served, 13) }
+    let serving = async { serve(server, served, denials, 25) }
     let resolver = Resolver(["127.0.0.1"], port = port)
     let anchor = [RecordData.Ds(root.tag, 15, 2, dsDigest(".", root.dnskey.data, 2) ?? Bytes.empty())]
     for name in ["www.example", "bad.example", "plain.example"] {
@@ -157,6 +200,16 @@ fun main(): Result<Unit, CryptoError> {
         Ok(a) -> print("another anchor: authenticated ${a.authenticated}")
         Err(e) -> print("another anchor: ${e.kind}: ${e.reason}")
     }
+    for (name, type) in [("www.example", RecordType.Txt), ("nope.example", RecordType.A), ("gone.example", RecordType.A)] {
+        match resolver.queryValidated(name, type, anchors = anchor) {
+            Ok(a) -> print("$name ${type.show()}: code ${a.rcode}, authenticated ${a.authenticated}, ${a.records.count} records")
+            Err(e) -> print("$name ${type.show()}: ${e.kind}: ${e.reason}")
+        }
+    }
+    // NSEC3 hashes of RFC 5155's appendix A, and the order of names.
+    let salt = Bytes.fromHex("aabbccdd") ?? Bytes.empty()
+    print("nsec3 ${base32Hex(nsec3Hash("example", salt, 12))} ${base32Hex(nsec3Hash("a.example", salt, 12))}")
+    print("order ${compareNames("a.example.", "Z.a.example.")} ${compareNames("z.example.", "a.b.example.")} ${compareNames("EXAMPLE.", "example")}")
     match await serving {
         Ok(_) -> {}
         Err(e) -> print("server: ${e.message}")
