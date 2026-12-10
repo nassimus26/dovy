@@ -1,0 +1,152 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Backups through an S3 service: an in-process server that checks each
+// request's AWS Signature Version 4 and keeps objects in memory, a
+// database backed up into it twice (the second time sending only the new
+// tables), brought back and restored.
+
+import dovydb.*
+import fs
+import http.{Server, Router, Request, Response, percentDecode}
+import objectstore.{S3, Credentials, signV4, canonicalQuery}
+
+internal fun Result<T, DbError>.must<T>(): T = match self {
+    Ok(v) -> v
+    Err(e) -> fail(e.message)
+}
+
+// The objects, and how many requests came with a wrong signature.
+internal shared class Bucket() {
+    var objects = Map<String, Bytes>()
+    var refusals = 0
+
+    internal fun refused(): Int = refusals
+
+    internal fun put(key: String, data: Bytes) {
+        objects[key] = data
+    }
+
+    internal fun get(key: String): Bytes? = objects.get(key)
+
+    internal fun remove(key: String) {
+        _ = objects.remove(key)
+    }
+
+    internal fun keys(prefix: String): List<String> =
+        objects.keys.filter { it.startsWith(prefix) }.sortedWith { a, b -> if a < b { -1 } else if a > b { 1 } else { 0 } }
+
+    internal fun refuse() {
+        refusals += 1
+    }
+}
+
+internal fun creds(): Credentials = Credentials("TESTKEY", "test/secret+key")
+
+// Whether the request carries the signature the server computes for it.
+internal fun signedRight(req: Request): Bool {
+    let auth = req.header("Authorization") ?? return false
+    let date = req.header("x-amz-date") ?? return false
+    let payload = req.header("x-amz-content-sha256") ?? return false
+    var params = List<(String, String)>()
+    if req.query != "" {
+        for pair in req.query.split("&") {
+            let kv = pair.split("=")
+            params.add((percentDecode(kv[0]), percentDecode(if kv.count > 1 { kv[1] } else { "" })))
+        }
+    }
+    let expected = signV4(req.method, req.path, canonicalQuery(params),
+        [("host", req.header("Host") ?? ""), ("x-amz-content-sha256", payload), ("x-amz-date", date)],
+        payload, creds(), "us-east-1", "s3", date)
+    return expected == auth
+}
+
+internal fun keyOf(req: Request): String = percentDecode(req.path.drop("/backups/".charCount()))
+
+internal fun handle(bucket: Bucket, req: Request): Response {
+    if not signedRight(req) {
+        bucket.refuse()
+        return Response.text("<Error><Code>SignatureDoesNotMatch</Code><Message>bad signature</Message></Error>", 403)
+    }
+    if req.path == "/backups" {
+        let prefix = req.queryParam("prefix") ?? ""
+        let token = req.queryParam("continuation-token") ?? ""
+        // Two keys per page, to exercise continuation.
+        let all = bucket.keys(prefix)
+        let start = if token == "" { 0 } else { token.toInt() ?? 0 }
+        let page = all.drop(start).take(2)
+        let more = start + 2 < all.count
+        let keys = page.map { "<Contents><Key>$it</Key></Contents>" }.join("")
+        let next = if more { "<NextContinuationToken>${start + 2}</NextContinuationToken>" } else { "" }
+        return Response.text("<ListBucketResult>$keys<IsTruncated>$more</IsTruncated>$next</ListBucketResult>")
+    }
+    let key = keyOf(req)
+    if req.method == "PUT" {
+        bucket.put(key, req.body)
+        return Response.text("")
+    }
+    if req.method == "DELETE" {
+        bucket.remove(key)
+        return Response.empty()
+    }
+    let data = bucket.get(key) ?? return Response.text("<Error><Code>NoSuchKey</Code><Message>none</Message></Error>", 404)
+    return Response.bytes(data)
+}
+
+test "backups are kept in an S3 bucket, signed, and come back whole" {
+    let bucket = Bucket()
+    let router = Router()
+        .get("/backups") { req -> handle(bucket, req) }
+        .get("/backups/{key...}") { req -> handle(bucket, req) }
+        .put("/backups/{key...}") { req -> handle(bucket, req) }
+        .delete("/backups/{key...}") { req -> handle(bucket, req) }
+    let listening = match Server(host = "127.0.0.1", port = 0, workers = 2).bind() {
+        Ok(l) -> l
+        Err(e) -> fail(e.message)
+    }
+    let port = listening.port
+    let serving = async { listening.serve(router) }
+    let root = ".dovy-build/s3-test-${__wallNanos()}"
+    _ = fs.createDir(root, parents = true)
+    let db = Database.open("$root/db", Options(memtableBytes = 1 << 30, maxTables = 100)).must()
+    var t = db.begin()
+    for i in 0..<200 {
+        t.put("k$i".bytes(), "v$i".bytes()).must()
+    }
+    _ = t.commit().must()
+    _ = db.flush().must()
+    _ = db.backup("$root/b1").must()
+    t = db.begin()
+    for i in 0..<50 {
+        t.put("n$i".bytes(), "w$i".bytes()).must()
+    }
+    _ = t.commit().must()
+    _ = db.flush().must()
+    _ = db.backup("$root/b2", base = "$root/b1").must()
+    db.close()
+
+    let store = S3BackupStore(S3("http://127.0.0.1:$port", "backups", "us-east-1", creds()), prefix = "db1/")
+    let first = uploadBackup("$root/b1", store, "one").must()
+    let second = uploadBackup("$root/b2", store, "two").must()
+    assert first.tablesSent > 0
+    assert second.tablesShared > 0
+    assert storedBackups(store).must() == ["one", "two"]
+    removeStoredBackup(store, "one").must()
+    _ = downloadBackup(store, "two", "$root/back").must()
+    _ = restoreBackup("$root/back", "$root/restored").must()
+    let restored = Db.open("$root/restored").must()
+    let r = restored.begin()
+    assert (r.get("k199".bytes()).must()?.decodeUtf8() ?? "") == "v199"
+    assert (r.get("n49".bytes()).must()?.decodeUtf8() ?? "") == "w49"
+    r.rollback()
+    restored.close()
+    assert bucket.refused() == 0
+    // A wrong secret is refused by the service, and said so.
+    let wrong = S3BackupStore(S3("http://127.0.0.1:$port", "backups", "us-east-1", Credentials("TESTKEY", "nope")), prefix = "db1/")
+    match storedBackups(wrong) {
+        Ok(_) -> fail("a wrong signature was accepted")
+        Err(e) -> { assert e.message.contains("SignatureDoesNotMatch") }
+    }
+    listening.close()
+    _ = serving
+}

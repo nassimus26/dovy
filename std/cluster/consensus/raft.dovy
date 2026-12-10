@@ -1,0 +1,1226 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `cluster.consensus` (chapter 29.9): Raft, written without I/O.
+//
+// A `Raft` is one replica of one group. It never touches the network, a
+// file or the clock: the program feeds it time (`tick`), messages
+// (`step`) and requests (`propose`, `readIndex`, `changeMembership`,
+// `transferLeadership`), and takes from `ready()` what to do: messages
+// to send, entries that committed and must be applied in order, a
+// snapshot to restore, and reads that may now be served. The log is kept
+// by a `LogStore` the program chooses; `MemoryLog` keeps it in memory.
+// Because everything comes in through calls, a whole cluster can be run
+// in one process, in a fixed order, and replayed from a seed.
+//
+// What it implements:
+// - Elections with pre-vote (a node that cannot win does not disturb the
+//   group) and check-quorum (a leader that stops hearing from a majority
+//   steps down). A follower that has heard from its leader within the
+//   election timeout refuses to vote, which is what makes leases safe.
+// - Log replication with flow control (probing one message at a time,
+//   then pipelining up to `maxInflight` messages of `maxBatch` entries),
+//   and fast back-off with the follower's last index as a hint.
+// - Snapshots: the program compacts the log behind a snapshot of its
+//   state; a follower behind the log receives the snapshot.
+// - Membership changes by joint consensus: the leader appends a joint
+//   configuration (old and new voters both needed), then the new one once
+//   the joint one commits. A leader removed by the change steps down.
+//   Learners receive the log without voting.
+// - Leader leases: a leader that a majority acknowledged at tick `t`
+//   holds a lease until `t + electionTicks`, shortened by the drift bound,
+//   and serves linearizable reads without a round of messages.
+// - ReadIndex reads for when no lease is held: the read waits for a
+//   heartbeat round acknowledged by a majority.
+// - Leadership transfer (`TimeoutNow`).
+// - Quiescence: a leader whose followers hold its whole log stops sending
+//   heartbeats, and its followers stop their election timers, until
+//   anything happens. `RaftHost` runs many groups on one node, batches
+//   their messages by destination node, and replaces the heartbeats of
+//   quiet groups with one liveness heartbeat per pair of nodes, which
+//   wakes the groups of a node that stops answering.
+
+// The kinds of log entries.
+pub enum EntryKind {
+    // A command for the program's state machine.
+    Command
+    // The empty entry a new leader appends to commit what came before.
+    Noop
+    // A membership change; `data` is the encoded `Membership`.
+    Config
+}
+
+pub value Entry(pub term: Int, pub index: Int, pub kind: EntryKind, pub data: Bytes)
+
+// Who is in a group: the voters, and while a change is under way the
+// voters it is leaving (both majorities are needed then), and learners.
+pub value Membership(pub voters: List<Int> = [], pub outgoing: List<Int> = [], pub learners: List<Int> = []) {
+    pub get joint: Bool = outgoing.count > 0
+
+    // Every node that receives the log.
+    pub fun members(): List<Int> {
+        var all = List<Int>()
+        for n in voters {
+            if not has(all, n) { all.add(n) }
+        }
+        for n in outgoing {
+            if not has(all, n) { all.add(n) }
+        }
+        for n in learners {
+            if not has(all, n) { all.add(n) }
+        }
+        return all
+    }
+
+    pub fun isVoter(node: Int): Bool = has(voters, node) or has(outgoing, node)
+
+    pub fun encode(): Bytes = "${ints(voters)};${ints(outgoing)};${ints(learners)}".bytes()
+
+    pub static fun decode(raw: Bytes): Membership {
+        let parts = (raw.decodeUtf8() ?? "").split(";")
+        if parts.count != 3 {
+            return Membership()
+        }
+        return Membership(parseInts(parts[0]), parseInts(parts[1]), parseInts(parts[2]))
+    }
+}
+
+// The state a replica must keep across restarts: its term, whom it voted
+// for in that term (0: nobody), and the highest index known committed.
+pub value HardState(pub term: Int = 0, pub vote: Int = 0, pub commit: Int = 0)
+
+// A snapshot of the state machine after applying the log up to `index`.
+pub value Snapshot(pub index: Int, pub term: Int, pub membership: Membership, pub data: Bytes)
+
+// Where a replica keeps its log. Indexes start at 1. `append` may
+// replace entries from its first entry's index on; what it writes needs
+// to be durable only after `sync`, which the program calls when
+// `Ready.mustSync` says so, before sending that `Ready`'s messages.
+pub trait LogStore {
+    fun hardState(): HardState
+    fun saveHardState(state: HardState)
+    // The last snapshot, or null when the log starts at index 1.
+    fun snapshot(): Snapshot?
+    // The index of the first entry still held.
+    fun firstIndex(): Int
+    fun lastIndex(): Int
+    // The term of the entry at `index`, or of the snapshot when `index` is
+    // the snapshot's; null when the entry is not held.
+    fun termAt(index: Int): Int?
+    // The entries from `from` up to `until`, excluded.
+    fun entries(from: Int, until: Int): List<Entry>
+    fun append(entries: List<Entry>)
+    // Replaces the whole log by a snapshot received from the leader.
+    fun install(snapshot: Snapshot)
+    // Drops the entries the snapshot covers.
+    fun compact(snapshot: Snapshot)
+    fun sync()
+}
+
+// A log in memory: for tests, simulations, and state that a group can
+// rebuild from its peers.
+pub class MemoryLog() : LogStore {
+    var state = HardState()
+    var snap: Snapshot? = null
+    var log = List<Entry>()
+    var offset = 1
+    var syncs = 0
+
+    // A log for one of the first replicas of a group: its membership is
+    // the voters given, as if a snapshot at index 0 held it.
+    pub static fun bootstrap(voters: List<Int>): MemoryLog {
+        let m = MemoryLog()
+        m.install(Snapshot(0, 0, Membership(voters), Bytes.empty()))
+        return m
+    }
+
+    pub get syncCount: Int = syncs
+
+    pub fun hardState(): HardState = state
+    pub fun saveHardState(state: HardState) { self.state = state }
+    pub fun snapshot(): Snapshot? = snap
+    pub fun firstIndex(): Int = offset
+    pub fun lastIndex(): Int = offset + log.count - 1
+
+    pub fun termAt(index: Int): Int? {
+        if index >= offset and index - offset < log.count {
+            return log[index - offset].term
+        }
+        let s = snap ?? return if index == 0 { 0 } else { null }
+        if s.index == index {
+            return s.term
+        }
+        return null
+    }
+
+    pub fun entries(from: Int, until: Int): List<Entry> {
+        var out = List<Entry>()
+        var i = if from < offset { offset } else { from }
+        let end = if until > lastIndex() + 1 { lastIndex() + 1 } else { until }
+        while i < end {
+            out.add(log[i - offset])
+            i += 1
+        }
+        return out
+    }
+
+    pub fun append(entries: List<Entry>) {
+        if entries.count == 0 {
+            return
+        }
+        let first = entries[0].index
+        require(first >= offset and first <= lastIndex() + 1, "append at $first leaves a gap after ${lastIndex()}")
+        while lastIndex() >= first {
+            _ = log.removeLast()
+        }
+        log.addAll(entries)
+    }
+
+    pub fun install(snapshot: Snapshot) {
+        snap = snapshot
+        log = List()
+        offset = snapshot.index + 1
+    }
+
+    pub fun compact(snapshot: Snapshot) {
+        if snapshot.index < offset {
+            return
+        }
+        let keep = entries(snapshot.index + 1, lastIndex() + 1)
+        snap = snapshot
+        log = keep
+        offset = snapshot.index + 1
+    }
+
+    pub fun sync() { syncs += 1 }
+}
+
+// What replicas send each other. Every message carries its sender's
+// term. A heartbeat is an `Append` without entries. `seq` numbers the
+// leader's rounds of messages: replies echo it, which is how a leader
+// knows a majority heard a round sent after a read began, and when.
+pub enum Message {
+    PreVote(term: Int, lastIndex: Int, lastTerm: Int)
+    PreVoteReply(term: Int, granted: Bool)
+    Vote(term: Int, lastIndex: Int, lastTerm: Int, transfer: Bool)
+    VoteReply(term: Int, granted: Bool)
+    Append(term: Int, prevIndex: Int, prevTerm: Int, entries: List<Entry>, commit: Int, seq: Int)
+    // On success `index` is the last index the follower now matches; on
+    // failure it is the follower's last index, a hint for back-off.
+    AppendReply(term: Int, success: Bool, index: Int, seq: Int)
+    InstallSnapshot(term: Int, snapshot: Snapshot, seq: Int)
+    TimeoutNow(term: Int)
+    // The leader goes quiet: nothing to send until something happens.
+    Quiesce(term: Int, commit: Int)
+    // One per pair of nodes, from `RaftHost`, in place of the heartbeats
+    // of quiet groups.
+    Alive(seq: Int)
+}
+
+pub value Envelope(pub group: Int, pub from: Int, pub to: Int, pub message: Message)
+
+pub enum Role { Follower, PreCandidate, Candidate, Leader }
+
+pub enum RaftError {
+    // This replica does not lead; `leader` is the one it knows, or 0.
+    NotLeader(leader: Int)
+    // A membership change is already under way, or a transfer is.
+    Busy(detail: String)
+    Invalid(detail: String)
+}
+
+// A read that may be served once the state machine has applied `index`.
+pub value ReadState(pub id: Int, pub index: Int)
+
+// What the program does next, in this order: persist (`mustSync` means
+// call the log's `sync`), restore `snapshot` if there is one, apply
+// `committed` in order, send `messages`, and serve `reads` once applied.
+pub value Ready(
+    pub messages: List<Envelope>,
+    pub committed: List<Entry>,
+    pub snapshot: Snapshot?,
+    pub reads: List<ReadState>,
+    pub mustSync: Bool,
+) {
+    pub get isEmpty: Bool = messages.count == 0 and committed.count == 0 and snapshot == null and reads.count == 0 and not mustSync
+}
+
+pub value RaftConfig(
+    // Ticks without hearing from a leader before a follower stands;
+    // each replica waits a random time between this and twice this.
+    pub electionTicks: Int = 10,
+    pub heartbeatTicks: Int = 1,
+    pub maxBatch: Int = 64,
+    pub maxInflight: Int = 16,
+    // The bound on the rate drift between nodes' clocks, in parts per
+    // million (`cluster.config.maxDrift`); leases end early by it.
+    pub maxDriftPpm: Int = 500,
+    // Heartbeat rounds with nothing to do before a leader goes quiet;
+    // 0 never.
+    pub quiesceAfter: Int = 0,
+    pub seed: Int = 1,
+)
+
+pub value RaftStatus(
+    pub id: Int,
+    pub role: Role,
+    pub term: Int,
+    pub leader: Int,
+    pub commit: Int,
+    pub applied: Int,
+    pub lastIndex: Int,
+    pub membership: Membership,
+    pub quiesced: Bool,
+)
+
+internal enum Flow { Probe, Replicate, Snapshot }
+
+// What the leader knows of one follower.
+internal class Progress(internal var next: Int) {
+    internal var matched = 0
+    internal var flow = Flow.Probe
+    internal var inflight = 0
+    internal var ackSeq = 0
+    internal var active = false
+    internal var snapshotIndex = 0
+    // The tick `matched` last grew, or a snapshot was sent.
+    internal var progressedAt = 0
+}
+
+internal value PendingRead(id: Int, index: Int, seq: Int)
+
+internal fun has(list: List<Int>, n: Int): Bool = list.any({ it == n })
+
+internal fun ints(list: List<Int>): String = list.map { "$it" }.join(",")
+
+internal fun parseInts(text: String): List<Int> {
+    var out = List<Int>()
+    if text == "" {
+        return out
+    }
+    for part in text.split(",") {
+        var v = 0
+        for b in part.bytes() {
+            v = v * 10 + (Int(b) - 48)
+        }
+        out.add(v)
+    }
+    return out
+}
+
+// The value `quorum` of `voters` reach: the highest `v` such that a
+// majority of them have a value of at least `v`.
+internal fun quorumValue(voters: List<Int>, valueOf: (Int) -> Int): Int {
+    if voters.count == 0 {
+        return 9223372036854775807
+    }
+    let sorted = voters.map { valueOf(it) }.sortedWith { a, b -> b - a }
+    return sorted[voters.count / 2]
+}
+
+internal fun hasMajority(voters: List<Int>, yes: (Int) -> Bool): Bool {
+    if voters.count == 0 {
+        return true
+    }
+    return voters.countWhere { yes(it) } * 2 > voters.count
+}
+
+// Ticks are counted per replica; a round's `seq` is its tick times this,
+// plus its number within the tick, so the tick a round was sent at is
+// `seq / SEQ_PER_TICK`.
+internal const SEQ_PER_TICK = 65536
+
+// One replica of one Raft group.
+pub class Raft(pub id: Int, pub group: Int, internal store: any LogStore, internal config: RaftConfig) {
+    var term = 0
+    var vote = 0
+    var role = Role.Follower
+    var leader = 0
+    var commit = 0
+    var applied = 0
+    var membership = Membership()
+    var now = 0
+    var electionElapsed = 0
+    var heartbeatElapsed = 0
+    var timeout = 0
+    var rng = 1
+    var votes = Map<Int, Bool>()
+    var progress = Map<Int, Progress>()
+    var outbox = List<Envelope>()
+    var reads = List<ReadState>()
+    var pendingReads = List<PendingRead>()
+    var waitingReads = List<Int>()
+    var roundInTick = 0
+    var lastRound = 0
+    var pendingSnapshot: Snapshot? = null
+    var dirty = false
+    var pendingConfig = 0
+    var transferee = 0
+    var transferElapsed = 0
+    var quiet = false
+    var idleRounds = 0
+    var committedInTerm = false
+
+    // Opens a replica on a log: its term, vote and commit come from the
+    // log's hard state, its membership from the snapshot and the
+    // configuration entries after it.
+    pub static fun open(id: Int, group: Int, store: any LogStore, config: RaftConfig = RaftConfig()): Raft {
+        let r = Raft(id, group, store, config)
+        r.restart()
+        return r
+    }
+
+    internal fun restart() {
+        let hs = store.hardState()
+        term = hs.term
+        vote = hs.vote
+        commit = hs.commit
+        let snap = store.snapshot()
+        applied = (snap?.index) ?? 0
+        if commit < applied {
+            commit = applied
+        }
+        rng = (config.seed * 7919 + id * 104729 + group * 1299709) % 2147483647
+        if rng <= 0 {
+            rng += 2147483646
+        }
+        reloadMembership()
+        resetTimeout()
+    }
+
+    // --- Inspection -------------------------------------------------
+
+    pub fun status(): RaftStatus =
+        RaftStatus(id, role, term, leader, commit, applied, store.lastIndex(), membership, quiet)
+
+    pub get isLeader: Bool = role == Role.Leader
+    pub get currentLeader: Int = leader
+    pub get currentTerm: Int = term
+    pub get isQuiet: Bool = quiet
+
+    // Whether the leader holds a lease now: reads may be served from its
+    // state without a round of messages.
+    pub fun hasLease(): Bool {
+        if role != Role.Leader or not committedInTerm or transferee != 0 {
+            return false
+        }
+        return leaseUntil() > now
+    }
+
+    internal fun leaseUntil(): Int {
+        let voters = membership.voters
+        let acked = quorumValue(voters, { n -> ackTick(n) })
+        var lease = acked
+        if membership.joint {
+            let old = quorumValue(membership.outgoing, { n -> ackTick(n) })
+            if old < lease {
+                lease = old
+            }
+        }
+        let margin = (config.electionTicks * config.maxDriftPpm + 999999) / 1000000 + 1
+        return lease + config.electionTicks - margin
+    }
+
+    internal fun ackTick(node: Int): Int {
+        if node == id {
+            return now
+        }
+        let p = progress.get(node) ?? return 0
+        return p.ackSeq / SEQ_PER_TICK
+    }
+
+    // --- Requests -----------------------------------------------------
+
+    // Appends a command; it is applied once it commits. Gives its index.
+    pub fun propose(data: Bytes): Result<Int, RaftError> = proposeKind(EntryKind.Command, data)
+
+    internal fun proposeKind(kind: EntryKind, data: Bytes): Result<Int, RaftError> {
+        if role != Role.Leader {
+            return Err(RaftError.NotLeader(leader))
+        }
+        if transferee != 0 {
+            return Err(RaftError.Busy("leadership is being transferred to $transferee"))
+        }
+        wake()
+        let index = store.lastIndex() + 1
+        appendLocal([Entry(term, index, kind, data)])
+        broadcastAppend()
+        return Ok(index)
+    }
+
+    // Starts a change of the voters to `voters` (and of the learners to
+    // `learners`), by joint consensus. Gives the index of the joint entry.
+    pub fun changeMembership(voters: List<Int>, learners: List<Int> = []): Result<Int, RaftError> {
+        if role != Role.Leader {
+            return Err(RaftError.NotLeader(leader))
+        }
+        if membership.joint or pendingConfig > commit {
+            return Err(RaftError.Busy("a membership change is under way"))
+        }
+        if voters.count == 0 {
+            return Err(RaftError.Invalid("a group needs at least one voter"))
+        }
+        for n in learners {
+            if has(voters, n) {
+                return Err(RaftError.Invalid("node $n cannot be both a voter and a learner"))
+            }
+        }
+        let joint = Membership(voters, membership.voters, learners)
+        return proposeKind(EntryKind.Config, joint.encode())
+    }
+
+    // Asks for a read: once `ready()` lists it, the state machine may
+    // answer it after applying the index given. With a lease it is
+    // listed at once; otherwise after a round a majority acknowledged.
+    pub fun readIndex(id: Int): Result<Unit, RaftError> {
+        if role != Role.Leader {
+            return Err(RaftError.NotLeader(leader))
+        }
+        wake()
+        if not committedInTerm {
+            waitingReads.add(id)
+            return Ok(Unit)
+        }
+        startRead(id)
+        return Ok(Unit)
+    }
+
+    internal fun startRead(readId: Int) {
+        if hasLease() {
+            reads.add(ReadState(readId, commit))
+            return
+        }
+        if membership.voters.count == 1 and membership.voters[0] == self.id and not membership.joint {
+            reads.add(ReadState(readId, commit))
+            return
+        }
+        let seq = nextRound()
+        pendingReads.add(PendingRead(readId, commit, seq))
+        broadcastHeartbeat(seq)
+    }
+
+    // Hands leadership to `to`, which must be a voter: once it holds the
+    // whole log it is told to stand at once. Proposals are refused until
+    // it wins or an election timeout passes.
+    pub fun transferLeadership(to: Int): Result<Unit, RaftError> {
+        if role != Role.Leader {
+            return Err(RaftError.NotLeader(leader))
+        }
+        if to == id {
+            return Ok(Unit)
+        }
+        if not membership.isVoter(to) {
+            return Err(RaftError.Invalid("node $to is not a voter"))
+        }
+        wake()
+        transferee = to
+        transferElapsed = 0
+        let p = progress.get(to) ?? return Err(RaftError.Invalid("node $to is not a member"))
+        if p.matched == store.lastIndex() {
+            send(to, Message.TimeoutNow(term))
+        } else {
+            sendAppend(to, nextRound())
+        }
+        return Ok(Unit)
+    }
+
+    // Replaces the log up to `index` by a snapshot of the state machine,
+    // which must have applied that index.
+    pub fun compact(index: Int, data: Bytes): Result<Unit, RaftError> {
+        if index > applied {
+            return Err(RaftError.Invalid("index $index is not applied yet (applied: $applied)"))
+        }
+        let t = store.termAt(index) ?? return Err(RaftError.Invalid("index $index is not in the log"))
+        store.compact(Snapshot(index, t, membershipAt(index), data))
+        dirty = true
+        return Ok(Unit)
+    }
+
+    // Ends quiescence: the replica ticks again.
+    pub fun wake() {
+        quiet = false
+        idleRounds = 0
+    }
+
+    // --- Time ---------------------------------------------------------
+
+    pub fun tick() {
+        now += 1
+        roundInTick = 0
+        if quiet {
+            return
+        }
+        if role == Role.Leader {
+            tickLeader()
+        } else {
+            electionElapsed += 1
+            if electionElapsed >= timeout and membership.isVoter(id) {
+                campaign(true, false)
+            }
+        }
+    }
+
+    internal fun tickLeader() {
+        heartbeatElapsed += 1
+        electionElapsed += 1
+        if transferee != 0 {
+            transferElapsed += 1
+            if transferElapsed >= config.electionTicks {
+                transferee = 0
+            }
+        }
+        if electionElapsed >= config.electionTicks {
+            electionElapsed = 0
+            if not checkQuorum() {
+                becomeFollower(term, 0)
+                return
+            }
+        }
+        if heartbeatElapsed >= config.heartbeatTicks {
+            heartbeatElapsed = 0
+            if maybeQuiesce() {
+                return
+            }
+            broadcastHeartbeat(nextRound())
+        }
+    }
+
+    internal fun checkQuorum(): Bool {
+        let ok = hasMajority(membership.voters, { n -> n == id or ((progress.get(n)?.active) ?? false) })
+            and hasMajority(membership.outgoing, { n -> n == id or ((progress.get(n)?.active) ?? false) })
+        for n in progress.keys {
+            if n != id {
+                let p = progress.get(n) ?? continue
+                p.active = false
+            }
+        }
+        return ok
+    }
+
+    internal fun maybeQuiesce(): Bool {
+        if config.quiesceAfter <= 0 or membership.joint or transferee != 0 or pendingReads.count > 0 {
+            idleRounds = 0
+            return false
+        }
+        let last = store.lastIndex()
+        if commit != last or not committedInTerm {
+            idleRounds = 0
+            return false
+        }
+        for n in membership.members() {
+            if n != id {
+                let p = progress.get(n) ?? return false
+                if p.matched != last {
+                    idleRounds = 0
+                    return false
+                }
+            }
+        }
+        idleRounds += 1
+        if idleRounds < config.quiesceAfter {
+            return false
+        }
+        quiet = true
+        for n in membership.members() {
+            if n != id {
+                send(n, Message.Quiesce(term, commit))
+            }
+        }
+        return true
+    }
+
+    // --- Elections ------------------------------------------------------
+
+    internal fun random(bound: Int): Int {
+        rng = (rng * 48271) % 2147483647
+        return rng % bound
+    }
+
+    internal fun resetTimeout() {
+        electionElapsed = 0
+        timeout = config.electionTicks + random(config.electionTicks)
+    }
+
+    internal fun lastTerm(): Int = store.termAt(store.lastIndex()) ?? 0
+
+    internal fun campaign(pre: Bool, transfer: Bool) {
+        let voters = membership.voters
+        if pre {
+            role = Role.PreCandidate
+        } else {
+            role = Role.Candidate
+            term += 1
+            vote = id
+            saveHardState()
+        }
+        leader = 0
+        votes = Map()
+        votes[id] = true
+        resetTimeout()
+        if pollWon() {
+            if pre {
+                campaign(false, transfer)
+            } else {
+                becomeLeader()
+            }
+            return
+        }
+        let li = store.lastIndex()
+        let lt = lastTerm()
+        for n in membership.members() {
+            if n != id and membership.isVoter(n) {
+                if pre {
+                    send(n, Message.PreVote(term + 1, li, lt))
+                } else {
+                    send(n, Message.Vote(term, li, lt, transfer))
+                }
+            }
+        }
+        _ = voters
+    }
+
+    internal fun pollWon(): Bool =
+        hasMajority(membership.voters, { n -> votes.getOrDefault(n, false) })
+            and hasMajority(membership.outgoing, { n -> votes.getOrDefault(n, false) })
+
+    internal fun pollLost(): Bool {
+        return hasMajority(membership.voters, { n -> refused(n) })
+            or (membership.joint and hasMajority(membership.outgoing, { n -> refused(n) }))
+    }
+
+    internal fun refused(n: Int): Bool = votes.containsKey(n) and not votes.getOrDefault(n, false)
+
+    internal fun becomeFollower(newTerm: Int, newLeader: Int) {
+        if newTerm > term {
+            term = newTerm
+            vote = 0
+            saveHardState()
+        }
+        role = Role.Follower
+        leader = newLeader
+        transferee = 0
+        pendingReads = List()
+        waitingReads = List()
+        committedInTerm = false
+        resetTimeout()
+    }
+
+    internal fun becomeLeader() {
+        role = Role.Leader
+        leader = id
+        transferee = 0
+        heartbeatElapsed = 0
+        electionElapsed = 0
+        committedInTerm = false
+        progress = Map()
+        let last = store.lastIndex()
+        for n in membership.members() {
+            let p = Progress(last + 1)
+            if n == id {
+                p.matched = last
+            }
+            progress[n] = p
+        }
+        pendingConfig = last
+        appendLocal([Entry(term, last + 1, EntryKind.Noop, Bytes.empty())])
+        broadcastAppend()
+    }
+
+    internal fun upToDate(lastIndex: Int, lastTermOf: Int): Bool {
+        let lt = lastTerm()
+        return lastTermOf > lt or (lastTermOf == lt and lastIndex >= store.lastIndex())
+    }
+
+    // Whether this replica heard from a leader recently enough that it
+    // must not help elect another: the guarantee leases rest on.
+    internal fun hearsLeader(): Bool =
+        leader != 0 and (electionElapsed < config.electionTicks or quiet)
+
+    // --- Messages -------------------------------------------------------
+
+    internal fun send(to: Int, message: Message) {
+        outbox.add(Envelope(group, id, to, message))
+    }
+
+    internal fun nextRound(): Int {
+        roundInTick += 1
+        var seq = now * SEQ_PER_TICK + roundInTick
+        if seq <= lastRound {
+            seq = lastRound + 1
+        }
+        lastRound = seq
+        return seq
+    }
+
+    // Takes one message.
+    pub fun step(envelope: Envelope) {
+        let m = envelope.message
+        let from = envelope.from
+        match m {
+            Message.Alive(_) -> return
+            Message.Quiesce(t, c) -> {
+                // The leader quiesces only once this replica matches its
+                // whole log, so the commit it sends can be taken as is.
+                if t == term and from == leader and role == Role.Follower and c == store.lastIndex() {
+                    if c > commit {
+                        commit = c
+                        saveHardState()
+                    }
+                    quiet = true
+                }
+                return
+            }
+            else -> {}
+        }
+        // Any message wakes a quiet replica; only new work resets a
+        // leader's count of idle rounds.
+        quiet = false
+        let t = termOf(m)
+        match m {
+            Message.PreVote(mt, li, lt) -> {
+                // A pre-vote never changes the receiver's term.
+                let granted = mt > term and not hearsLeader() and upToDate(li, lt) and role != Role.Leader
+                send(from, Message.PreVoteReply(if granted { mt } else { term }, granted))
+                return
+            }
+            Message.Vote(mt, li, lt, transfer) -> {
+                if mt > term {
+                    if hearsLeader() and not transfer {
+                        send(from, Message.VoteReply(term, false))
+                        return
+                    }
+                    becomeFollower(mt, 0)
+                }
+                let granted = mt == term and (vote == 0 or vote == from) and upToDate(li, lt)
+                if granted {
+                    vote = from
+                    saveHardState()
+                    electionElapsed = 0
+                }
+                send(from, Message.VoteReply(term, granted))
+                return
+            }
+            else -> {}
+        }
+        if t > term {
+            match m {
+                Message.PreVoteReply(_, granted) -> {
+                    if granted {
+                        stepPreVoteReply(from, true)
+                        return
+                    }
+                }
+                else -> {}
+            }
+            let fromLeader = isLeaderMessage(m)
+            becomeFollower(t, if fromLeader { from } else { 0 })
+        } else if t < term {
+            // A stale leader learns the new term from the reply.
+            if isLeaderMessage(m) {
+                send(from, Message.AppendReply(term, false, store.lastIndex(), 0))
+            }
+            return
+        }
+        match m {
+            Message.PreVoteReply(_, granted) -> stepPreVoteReply(from, granted)
+            Message.VoteReply(_, granted) -> {
+                if role == Role.Candidate {
+                    votes[from] = granted
+                    if pollWon() {
+                        becomeLeader()
+                    } else if pollLost() {
+                        becomeFollower(term, 0)
+                    }
+                }
+            }
+            Message.Append(_, prevIndex, prevTerm, entries, c, seq) -> {
+                followLeader(from)
+                stepAppend(from, prevIndex, prevTerm, entries, c, seq)
+            }
+            Message.InstallSnapshot(_, snapshot, seq) -> {
+                followLeader(from)
+                stepSnapshot(from, snapshot, seq)
+            }
+            Message.AppendReply(_, success, index, seq) -> {
+                if role == Role.Leader {
+                    stepAppendReply(from, success, index, seq)
+                }
+            }
+            Message.TimeoutNow(_) -> {
+                if membership.isVoter(id) {
+                    campaign(false, true)
+                }
+            }
+            else -> {}
+        }
+    }
+
+    internal fun stepPreVoteReply(from: Int, granted: Bool) {
+        if role != Role.PreCandidate {
+            return
+        }
+        votes[from] = granted
+        if pollWon() {
+            campaign(false, false)
+        } else if pollLost() {
+            becomeFollower(term, 0)
+        }
+    }
+
+    internal fun followLeader(from: Int) {
+        if role != Role.Follower or leader != from {
+            role = Role.Follower
+            leader = from
+            transferee = 0
+        }
+        electionElapsed = 0
+    }
+
+    internal fun stepAppend(from: Int, prevIndex: Int, prevTerm: Int, entries: List<Entry>, leaderCommit: Int, seq: Int) {
+        if prevIndex < commit {
+            // Already committed here: only what lies after it matters.
+            send(from, Message.AppendReply(term, true, commit, seq))
+            return
+        }
+        let have = store.termAt(prevIndex)
+        if have == null or have != prevTerm {
+            send(from, Message.AppendReply(term, false, store.lastIndex(), seq))
+            return
+        }
+        // Skip the entries already held, truncate at the first conflict.
+        var firstNew = 0
+        while firstNew < entries.count {
+            let e = entries[firstNew]
+            let held = store.termAt(e.index)
+            if held == null or held != e.term {
+                break
+            }
+            firstNew += 1
+        }
+        if firstNew < entries.count {
+            let fresh = entries.drop(firstNew)
+            let truncates = fresh[0].index <= store.lastIndex()
+            appendLocal(fresh)
+            if truncates {
+                reloadMembership()
+            }
+        }
+        let lastNew = prevIndex + entries.count
+        let target = if leaderCommit < lastNew { leaderCommit } else { lastNew }
+        if target > commit {
+            commit = target
+            saveHardState()
+        }
+        send(from, Message.AppendReply(term, true, lastNew, seq))
+    }
+
+    internal fun stepSnapshot(from: Int, snapshot: Snapshot, seq: Int) {
+        if snapshot.index <= commit {
+            send(from, Message.AppendReply(term, true, commit, seq))
+            return
+        }
+        let held = store.termAt(snapshot.index)
+        if held != null and held == snapshot.term {
+            // The log already holds it: keep the entries after it.
+            commit = snapshot.index
+            saveHardState()
+            send(from, Message.AppendReply(term, true, snapshot.index, seq))
+            return
+        }
+        store.install(snapshot)
+        commit = snapshot.index
+        applied = snapshot.index
+        pendingSnapshot = snapshot
+        membership = snapshot.membership
+        saveHardState()
+        dirty = true
+        send(from, Message.AppendReply(term, true, snapshot.index, seq))
+    }
+
+    internal fun stepAppendReply(from: Int, success: Bool, index: Int, seq: Int) {
+        let p = progress.get(from) ?? return
+        p.active = true
+        if seq > p.ackSeq {
+            p.ackSeq = seq
+        }
+        if p.inflight > 0 {
+            p.inflight -= 1
+        }
+        if success {
+            if index > p.matched {
+                p.matched = index
+                p.progressedAt = now
+            }
+            if p.next <= index {
+                p.next = index + 1
+            }
+            if p.flow == Flow.Snapshot and p.matched >= p.snapshotIndex {
+                p.flow = Flow.Probe
+            }
+            if p.flow == Flow.Probe {
+                p.flow = Flow.Replicate
+                p.inflight = 0
+            }
+            advanceCommit()
+            if transferee == from and p.matched == store.lastIndex() {
+                send(from, Message.TimeoutNow(term))
+            }
+        } else {
+            // Back off: to the follower's last index, never below what it
+            // matches.
+            p.flow = Flow.Probe
+            p.inflight = 0
+            var next = p.next - 1
+            if index + 1 < next {
+                next = index + 1
+            }
+            if next <= p.matched {
+                next = p.matched + 1
+            }
+            if next < 1 {
+                next = 1
+            }
+            p.next = next
+        }
+        releaseReads()
+        if role == Role.Leader and p.next <= store.lastIndex() {
+            sendAppend(from, nextRound())
+        }
+    }
+
+    // --- Replication ------------------------------------------------------
+
+    internal fun appendLocal(entries: List<Entry>) {
+        store.append(entries)
+        dirty = true
+        for e in entries {
+            if e.kind == EntryKind.Config {
+                membership = Membership.decode(e.data)
+                pendingConfig = e.index
+                if role == Role.Leader {
+                    for n in membership.members() {
+                        if not progress.containsKey(n) {
+                            progress[n] = Progress(store.lastIndex() + 1)
+                        }
+                    }
+                }
+            }
+        }
+        if role == Role.Leader {
+            let me = progress.get(id)
+            if me != null {
+                me.matched = store.lastIndex()
+            }
+            advanceCommit()
+        }
+    }
+
+    internal fun broadcastAppend() {
+        let seq = nextRound()
+        for n in membership.members() {
+            if n != id {
+                sendAppend(n, seq)
+            }
+        }
+    }
+
+    internal fun broadcastHeartbeat(seq: Int) {
+        let last = store.lastIndex()
+        for n in membership.members() {
+            if n != id {
+                let p = progress.get(n) ?? continue
+                // Messages get lost: a follower that has not moved for a
+                // while is probed again from what it holds.
+                if p.matched < last and now - p.progressedAt >= config.heartbeatTicks * 3 {
+                    p.flow = Flow.Probe
+                    p.inflight = 0
+                    p.next = p.matched + 1
+                    p.progressedAt = now
+                }
+                let before = outbox.count
+                if p.next <= last {
+                    sendAppend(n, seq)
+                }
+                if outbox.count == before {
+                    let prev = p.matched
+                    let pt = store.termAt(prev)
+                    if pt == null {
+                        sendAppend(n, seq)
+                    } else {
+                        let c = if commit < p.matched { commit } else { p.matched }
+                        send(n, Message.Append(term, prev, pt, [], c, seq))
+                    }
+                }
+            }
+        }
+    }
+
+    internal fun sendAppend(to: Int, seq: Int) {
+        let p = progress.get(to) ?? return
+        if p.flow == Flow.Snapshot {
+            return
+        }
+        if p.flow == Flow.Probe and p.inflight > 0 {
+            return
+        }
+        if p.flow == Flow.Replicate and p.inflight >= config.maxInflight {
+            return
+        }
+        let prev = p.next - 1
+        let pt = store.termAt(prev)
+        if pt == null or p.next < store.firstIndex() {
+            let snap = store.snapshot() ?? return
+            p.flow = Flow.Snapshot
+            p.snapshotIndex = snap.index
+            p.inflight = 1
+            p.progressedAt = now + config.electionTicks
+            send(to, Message.InstallSnapshot(term, snap, seq))
+            return
+        }
+        let entries = store.entries(p.next, p.next + config.maxBatch)
+        send(to, Message.Append(term, prev, pt, entries, commit, seq))
+        p.inflight += 1
+        if p.flow == Flow.Replicate and entries.count > 0 {
+            p.next = entries[entries.count - 1].index + 1
+        }
+    }
+
+    internal fun advanceCommit() {
+        var c = quorumValue(membership.voters, { n -> matchOf(n) })
+        if membership.joint {
+            let old = quorumValue(membership.outgoing, { n -> matchOf(n) })
+            if old < c {
+                c = old
+            }
+        }
+        if c <= commit {
+            return
+        }
+        // Only entries of the current term commit by counting replicas.
+        if (store.termAt(c) ?? 0) != term {
+            return
+        }
+        commit = c
+        saveHardState()
+        if not committedInTerm {
+            committedInTerm = true
+            let waiting = waitingReads
+            waitingReads = List()
+            for r in waiting {
+                startRead(r)
+            }
+        }
+        // The joint configuration committed: move to the new one.
+        if membership.joint and pendingConfig <= commit {
+            let next = Membership(membership.voters, [], membership.learners)
+            let index = store.lastIndex() + 1
+            appendLocal([Entry(term, index, EntryKind.Config, next.encode())])
+            broadcastAppend()
+        } else if not membership.isVoter(id) and pendingConfig <= commit {
+            // Removed by the change that just committed.
+            becomeFollower(term, 0)
+            return
+        }
+        broadcastAppend()
+    }
+
+    internal fun matchOf(node: Int): Int {
+        if node == id and role == Role.Leader {
+            return store.lastIndex()
+        }
+        let p = progress.get(node) ?? return 0
+        return p.matched
+    }
+
+    internal fun releaseReads() {
+        if pendingReads.count == 0 {
+            return
+        }
+        var still = List<PendingRead>()
+        for r in pendingReads {
+            let acked = hasMajority(membership.voters, { n -> n == id or ackSeqOf(n) >= r.seq })
+                and hasMajority(membership.outgoing, { n -> n == id or ackSeqOf(n) >= r.seq })
+            if acked {
+                reads.add(ReadState(r.id, r.index))
+            } else {
+                still.add(r)
+            }
+        }
+        pendingReads = still
+    }
+
+    internal fun ackSeqOf(node: Int): Int {
+        let p = progress.get(node) ?? return 0
+        return p.ackSeq
+    }
+
+    // --- State ------------------------------------------------------------
+
+    internal fun saveHardState() {
+        store.saveHardState(HardState(term, vote, commit))
+        dirty = true
+    }
+
+    internal fun reloadMembership() {
+        let snap = store.snapshot()
+        membership = (snap?.membership) ?? Membership()
+        pendingConfig = 0
+        for e in store.entries(store.firstIndex(), store.lastIndex() + 1) {
+            if e.kind == EntryKind.Config {
+                membership = Membership.decode(e.data)
+                pendingConfig = e.index
+            }
+        }
+    }
+
+    internal fun membershipAt(index: Int): Membership {
+        let snap = store.snapshot()
+        var m = (snap?.membership) ?? Membership()
+        for e in store.entries(store.firstIndex(), index + 1) {
+            if e.kind == EntryKind.Config {
+                m = Membership.decode(e.data)
+            }
+        }
+        return m
+    }
+
+    // What to do next; see `Ready`. Entries listed as committed count as
+    // applied once listed.
+    pub fun ready(): Ready {
+        var committed = List<Entry>()
+        if commit > applied {
+            committed = store.entries(applied + 1, commit + 1)
+            if committed.count > 0 {
+                applied = committed[committed.count - 1].index
+            }
+        }
+        let r = Ready(outbox, committed, pendingSnapshot, reads, dirty)
+        outbox = List()
+        reads = List()
+        pendingSnapshot = null
+        dirty = false
+        return r
+    }
+
+    pub fun hasReady(): Bool = outbox.count > 0 or reads.count > 0 or commit > applied or pendingSnapshot != null or dirty
+}
+
+internal fun termOf(m: Message): Int = match m {
+    Message.PreVote(t, _, _) -> t
+    Message.PreVoteReply(t, _) -> t
+    Message.Vote(t, _, _, _) -> t
+    Message.VoteReply(t, _) -> t
+    Message.Append(t, _, _, _, _, _) -> t
+    Message.AppendReply(t, _, _, _) -> t
+    Message.InstallSnapshot(t, _, _) -> t
+    Message.TimeoutNow(t) -> t
+    Message.Quiesce(t, _) -> t
+    Message.Alive(_) -> 0
+}
+
+internal fun isLeaderMessage(m: Message): Bool = match m {
+    Message.Append(_, _, _, _, _, _) -> true
+    Message.InstallSnapshot(_, _, _) -> true
+    Message.TimeoutNow(_) -> true
+    else -> false
+}

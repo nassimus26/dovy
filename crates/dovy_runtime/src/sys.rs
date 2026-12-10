@@ -27,6 +27,12 @@ mod imp {
         #[cfg_attr(not(any(target_os = "macos", target_os = "ios")), link_name = "malloc_usable_size")]
         fn c_usable_size(p: *const c_void) -> usize;
         fn getenv(name: *const core::ffi::c_char) -> *const core::ffi::c_char;
+        fn setenv(name: *const core::ffi::c_char, value: *const core::ffi::c_char, overwrite: c_int) -> c_int;
+        fn access(path: *const core::ffi::c_char, mode: c_int) -> c_int;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        fn readlink(path: *const core::ffi::c_char, buf: *mut core::ffi::c_char, size: usize) -> isize;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        fn _NSGetExecutablePath(buf: *mut core::ffi::c_char, size: *mut u32) -> c_int;
         #[cfg_attr(any(target_os = "macos", target_os = "ios"), link_name = "__error")]
         #[cfg_attr(target_os = "linux", link_name = "__errno_location")]
         #[cfg_attr(any(target_os = "freebsd", target_os = "android"), link_name = "__error")]
@@ -123,6 +129,45 @@ mod imp {
     pub unsafe fn realloc(p: *mut u8, size: usize) -> *mut u8 {
         // SAFETY: guaranteed by the caller.
         unsafe { c_realloc(p.cast(), size.max(1)).cast() }
+    }
+
+    /// Set the environment variable `name` to `value` (both with a final
+    /// NUL) unless it is set: what the `python` package does before Python
+    /// starts (12.11). Values read before stay valid.
+    pub fn env_default(name: &[u8], value: &[u8]) {
+        // SAFETY: both end with a NUL byte.
+        unsafe { setenv(name.as_ptr().cast(), value.as_ptr().cast(), 0) };
+    }
+
+    /// Whether the file or directory `path` (with a final NUL) exists.
+    pub fn path_exists(path: &[u8]) -> bool {
+        // SAFETY: `path` ends with a NUL byte; F_OK is 0.
+        unsafe { access(path.as_ptr().cast(), 0) == 0 }
+    }
+
+    /// The path of the running executable, into `buf`: its length, or 0
+    /// when the system does not say.
+    pub fn exe_path(buf: &mut [u8]) -> usize {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            // SAFETY: `buf` is writable for its length.
+            let n = unsafe { readlink(c"/proc/self/exe".as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
+            if n > 0 && (n as usize) < buf.len() { n as usize } else { 0 }
+        }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            let mut size = buf.len() as u32;
+            // SAFETY: `buf` is writable for `size` bytes.
+            if unsafe { _NSGetExecutablePath(buf.as_mut_ptr().cast(), &mut size) } != 0 {
+                return 0;
+            }
+            buf.iter().position(|b| *b == 0).unwrap_or(0)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios")))]
+        {
+            let _ = buf;
+            0
+        }
     }
 
     /// Whether the environment variable `name` (with a final NUL) is set.
@@ -386,6 +431,8 @@ mod imp {
         fn WriteFile(file: Handle, buf: *const u8, len: u32, written: *mut u32, overlapped: *mut c_void) -> i32;
         fn ReadFile(file: Handle, buf: *mut u8, len: u32, read: *mut u32, overlapped: *mut c_void) -> i32;
         fn ExitProcess(code: u32) -> !;
+        fn GetModuleFileNameA(module: Handle, buf: *mut u8, size: u32) -> u32;
+        fn GetFileAttributesA(path: *const u8) -> u32;
     }
 
     unsafe extern "C" {
@@ -393,6 +440,7 @@ mod imp {
         fn free(p: *mut c_void);
         fn _msize(p: *mut c_void) -> usize;
         fn _aligned_malloc(size: usize, align: usize) -> *mut c_void;
+        fn _putenv_s(name: *const core::ffi::c_char, value: *const core::ffi::c_char) -> i32;
         #[link_name = "realloc"]
         fn c_realloc(p: *mut c_void, size: usize) -> *mut c_void;
         fn getenv(name: *const core::ffi::c_char) -> *const core::ffi::c_char;
@@ -478,6 +526,28 @@ mod imp {
     pub unsafe fn realloc(p: *mut u8, size: usize) -> *mut u8 {
         // SAFETY: guaranteed by the caller.
         unsafe { c_realloc(p.cast(), size.max(1)).cast() }
+    }
+
+    /// Set the environment variable `name` to `value` (both with a final
+    /// NUL) unless it is set.
+    pub fn env_default(name: &[u8], value: &[u8]) {
+        if !env_set(name) {
+            // SAFETY: both end with a NUL byte.
+            unsafe { _putenv_s(name.as_ptr().cast(), value.as_ptr().cast()) };
+        }
+    }
+
+    /// Whether the file or directory `path` (with a final NUL) exists.
+    pub fn path_exists(path: &[u8]) -> bool {
+        // SAFETY: `path` ends with a NUL byte.
+        unsafe { GetFileAttributesA(path.as_ptr()) != u32::MAX }
+    }
+
+    /// The path of the running executable, into `buf`: its length, or 0.
+    pub fn exe_path(buf: &mut [u8]) -> usize {
+        // SAFETY: `buf` is writable for its length.
+        let n = unsafe { GetModuleFileNameA(core::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        if n < buf.len() { n } else { 0 }
     }
 
     /// Whether the environment variable `name` (with a final NUL) is set.
@@ -770,3 +840,44 @@ mod worker_slot {
 }
 
 pub use worker_slot::{get as worker_get, set as worker_set};
+
+/// The free lists of the current thread's pool of small blocks, for the
+/// code the release backend generates on x86-64 Linux: it pops and pushes
+/// blocks of a known size class there itself, without a call (chapter
+/// 10.12). Null on a thread without a pool, and everywhere in a run that
+/// counts its blocks for the leak check, so that such code calls the
+/// runtime instead.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod pool_slot {
+    core::arch::global_asm!(
+        ".section .tbss,\"awT\",@nobits",
+        ".p2align 3",
+        ".globl dovy_rt_pool_slot",
+        ".hidden dovy_rt_pool_slot",
+        ".type dovy_rt_pool_slot, @object",
+        ".size dovy_rt_pool_slot, 8",
+        "dovy_rt_pool_slot:",
+        ".zero 8",
+        ".text",
+    );
+
+    pub fn set(p: *mut u8) {
+        // SAFETY: writes this thread's slot only, as `worker_slot::set`.
+        unsafe {
+            core::arch::asm!(
+                "mov {o}, qword ptr [rip + dovy_rt_pool_slot@GOTTPOFF]",
+                "mov qword ptr fs:[{o}], {p}",
+                o = out(reg) _,
+                p = in(reg) p,
+                options(nostack, preserves_flags),
+            );
+        }
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+mod pool_slot {
+    pub fn set(_: *mut u8) {}
+}
+
+pub use pool_slot::set as pool_slot_set;

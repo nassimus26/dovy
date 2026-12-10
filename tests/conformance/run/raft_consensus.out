@@ -1,0 +1,23 @@
+basics: a leader is elected: true
+basics: 20 commands applied on every replica: true
+basics: a follower refuses a proposal and names the leader: true
+chaos 1: converged true, nothing lost true, applied true, snapshots sent true
+chaos 2: converged true, nothing lost true, applied true, snapshots sent true
+chaos 3: converged true, nothing lost true, applied true, snapshots sent true
+chaos 4: converged true, nothing lost true, applied true, snapshots sent true
+chaos 5: converged true, nothing lost true, applied true, snapshots sent true
+membership: a second change waits for the first: true
+membership: node 5 votes after the change: true
+membership: the removed leader stepped down and one of the rest leads: true
+membership: the new group commits: true
+snapshots: a replica back after the log was compacted catches up: true
+snapshots: the leader's log was compacted: true
+transfer: leadership moved: true
+reads: the leader holds a lease: true
+reads: with a lease a read is served at once: true
+reads: the old lease ended before a new leader was elected: true
+reads: the isolated leader cannot serve a read: true
+reads: the new leader serves reads: true
+hosts: 600 replicas, all quiet after settling: true
+hosts: a quiet cluster sends one liveness message per pair of nodes: true
+hosts: every group led by the lost node elected another leader: true

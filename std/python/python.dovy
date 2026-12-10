@@ -133,7 +133,8 @@ unsafe fun PyBuffer_Release(view: Ptr<u8>)
 unsafe fun malloc(size: c.Size): Ptr<u8>?
 @Foreign
 unsafe fun free(p: Ptr<u8>?)
-
+@Foreign
+unsafe fun dovy_rt_python_home(dev: c.Str)
 
 // --- Errors ---
 
@@ -241,6 +242,12 @@ lazy let gilFree: Bool = detectFreeThreaded()
 pub fun freeThreaded(): Bool = gilFree
 
 fun detectFreeThreaded(): Bool {
+    // Python starts here, the first time it is used. A pinned interpreter
+    // finds its standard library through PYTHONHOME (12.11), set before;
+    // an extension module's Python has started already.
+    if not isExtension() {
+        unsafe { dovy_rt_python_home(pythonHome().toC()) }
+    }
     var enabled = true
     underLock({ enabled = gilEnabled() })
     return not enabled
@@ -306,6 +313,11 @@ fun locked(work: () -> Unit) {
 lazy let prepared: Bool = prepare()
 
 fun prepare(): Bool {
+    // In an extension module, the interpreter that imported it already
+    // has its path.
+    if isExtension() {
+        return true
+    }
     var ok = false
     let code = packages()
     holding({ ok = unsafe { PyRun_SimpleString(code.toC()) } == 0 })
@@ -536,6 +548,7 @@ pub class PyObject(internal ptr: Ptr<Unit>) : Closeable {
             "*" -> wrap({ unsafe { PyNumber_Multiply(a, b) } })
             "/" -> wrap({ unsafe { PyNumber_TrueDivide(a, b) } })
             "%" -> wrap({ unsafe { PyNumber_Remainder(a, b) } })
+            "@" -> wrap({ unsafe { PyNumber_MatrixMultiply(a, b) } })
             else -> null
         }
     }
@@ -782,6 +795,10 @@ pub fun toPython(value: dyn): Result<PyObject, PyError> {
     if f != null {
         return wrap({ unsafe { PyFloat_FromDouble(f) } })
     }
+    let single = v as? f32
+    if single != null {
+        return wrap({ unsafe { PyFloat_FromDouble(f64(single)) } })
+    }
     let s = v as? String
     if s != null {
         return wrap({ unsafe { PyUnicode_FromStringAndSize(s.toC(), s.byteCount) } })
@@ -819,6 +836,23 @@ pub fun toPython(value: dyn): Result<PyObject, PyError> {
     let objects = v as? List<PyObject>
     if objects != null {
         return listOf(asDyns(objects))
+    }
+    // Nested lists, rows of a matrix: each row converted in turn.
+    let floatRows = v as? List<List<f64>>
+    if floatRows != null {
+        return listOf(asDyns(floatRows))
+    }
+    let intRows = v as? List<List<Int>>
+    if intRows != null {
+        return listOf(asDyns(intRows))
+    }
+    let dynRows = v as? List<List<dyn>>
+    if dynRows != null {
+        return listOf(asDyns(dynRows))
+    }
+    let singles = v as? List<f32>
+    if singles != null {
+        return listOf(asDyns(singles))
     }
     let map = v as? Map<String, dyn>
     if map != null {
@@ -1167,6 +1201,16 @@ internal fun __stubCall(m: PyObject, name: String, args: List<dyn>, named: Map<S
     return Ok(fromPython(r))
 }
 
+// `target.name(args, named...)` as the object Python returns, for results
+// the stub types as one of its classes.
+internal fun __stubObject(m: PyObject, name: String, args: List<dyn>, named: Map<String, dyn>): Result<PyObject, PyError> {
+    let f = m.attr(name)?
+    return f.callWith(args, named)
+}
+
+// A Python tuple of `items`, for parameters the stub types as tuples.
+internal fun __stubTuple(items: List<dyn>): Result<PyObject, PyError> = tupleOf(items)
+
 // `module.name` as `dyn`; a missing one fails the program.
 internal fun __stubAttr(m: PyObject, name: String): dyn = match m.attr(name) {
     Ok(a) -> fromPython(a)
@@ -1320,4 +1364,189 @@ fun enter(o: PyObject): dyn? {
         }
     })
     return d
+}
+
+// --- Extension modules (15.3) ---
+
+// The glue of a project of kind `python` calls these: each `@Export`
+// function has a wrapper that the module's C code calls with the call's
+// arguments, with the GIL given back, so the wrapper takes it like any
+// other fiber. Exceptions are per thread in Python, so the wrapper does
+// not raise: it answers `(0, value)`, or `(1, exception)` for the C code
+// to raise on the caller's thread.
+
+// Run the body of an exported function on the tuple of its arguments and
+// the dictionary of its keyword arguments (borrowed references, the
+// second null when there are none), in the order of `params`: the answer
+// is a new reference, null only when Python itself cannot make one.
+pub fun __exportCall(
+    args: Ptr<Unit>,
+    kwargs: Ptr<Unit>?,
+    name: String,
+    params: List<String>,
+    optional: List<String>,
+    body: (List<dyn>) -> Result<dyn, PyError>,
+): Ptr<Unit>? {
+    let outcome = catchFailure({ arguments(args, kwargs, name, params, optional) })
+    let values = match outcome {
+        Ok(Ok(xs)) -> xs
+        Ok(Err(e)) -> return answer(1, exceptionOf(e))
+        Err(f) -> return answer(1, exceptionOf(PyError("RuntimeError", f.message, "")))
+    }
+    return match catchFailure({ body(values) }) {
+        Ok(Ok(v)) -> match toPython(v) {
+            Ok(o) -> answer(0, o)
+            Err(e) -> answer(1, exceptionOf(e))
+        }
+        Ok(Err(e)) -> answer(1, exceptionOf(e))
+        Err(f) -> answer(1, exceptionOf(PyError("RuntimeError", f.message, "")))
+    }
+}
+
+// What `arguments` gives for a parameter with a default that Python left
+// out; the glue then calls without it.
+pub value __Missing(tag: Int)
+
+pub fun __isMissing(x: dyn): Bool = (x as? __Missing) != null
+
+// The arguments of a call from Python, positional then by keyword, in
+// the order of the parameters; `optional` names those with defaults.
+fun arguments(
+    args: Ptr<Unit>,
+    kwargs: Ptr<Unit>?,
+    name: String,
+    params: List<String>,
+    optional: List<String>,
+): Result<List<dyn>, PyError> {
+    locked { unsafe { Py_IncRef(args) } }
+    let items = PyObject(args).toList()?
+    if items.count > params.count {
+        let s = if params.count == 1 { "" } else { "s" }
+        return Err(PyError("TypeError", "$name() takes ${params.count} argument$s (${items.count} given)", ""))
+    }
+    var named: Map<String, dyn> = [:]
+    if kwargs != null {
+        locked { unsafe { Py_IncRef(kwargs) } }
+        let dict = PyObject(kwargs)
+        let view = dict.invoke("keys")?
+        let keys = view.toList()?
+        for k in keys {
+            let key = k.show()
+            if not params.contains(key) {
+                return Err(PyError("TypeError", "$name() has no parameter `$key`", ""))
+            }
+            named[key] = fromPython(dict.get(key)?)
+        }
+    }
+    var values: List<dyn> = []
+    var i = 0
+    for p in params {
+        if i < items.count {
+            if named.containsKey(p) {
+                return Err(PyError("TypeError", "$name() got `$p` twice", ""))
+            }
+            values.add(fromPython(items[i]))
+        } else {
+            if named.containsKey(p) {
+                let given: dyn = named[p]
+                values.add(given)
+            } else if optional.contains(p) {
+                let missing: dyn = __Missing(0)
+                values.add(missing)
+            } else {
+                return Err(PyError("TypeError", "$name() is missing the argument `$p`", ""))
+            }
+        }
+        i += 1
+    }
+    return Ok(values)
+}
+
+// `(status, value)` as a new reference.
+fun answer(status: Int, value: PyObject?): Ptr<Unit>? {
+    let v = value ?? none()
+    return match tupleOf([status, v]) {
+        Ok(t) -> {
+            let p = t.ptr
+            locked { unsafe { Py_IncRef(p) } }
+            p
+        }
+        Err(e) -> null
+    }
+}
+
+// The exception to raise for an error: of its own type when that is one
+// of Python's built-in exceptions, else a `RuntimeError`.
+fun exceptionOf(e: PyError): PyObject? {
+    let builtins = match module("builtins") {
+        Ok(m) -> m
+        Err(x) -> return null
+    }
+    let type = if builtins.has(e.type) { e.type } else { "RuntimeError" }
+    let make = match builtins.attr(type) {
+        Ok(t) -> t
+        Err(x) -> return null
+    }
+    return match make.call(if type == e.type { e.detail } else { e.message }) {
+        Ok(x) -> x
+        Err(x) -> null
+    }
+}
+
+// The error an exported function gives for an argument of the wrong type.
+pub fun __argumentError(function: String, parameter: String, type: String): PyError =
+    PyError("TypeError", "$function(): the argument `$parameter` must be $type", "")
+
+// An error of a Dovy function, for Python: a `PyError` stays what it is.
+pub fun __errorOf(e: any Error): PyError {
+    let p = e as? PyError
+    if p != null {
+        return p
+    }
+    return PyError("RuntimeError", e.message, "")
+}
+
+// A Python number as `f64`: an `int` is accepted where a `float` is.
+pub fun __float(x: dyn): f64? {
+    let f = x as? f64
+    if f != null {
+        return f
+    }
+    let i = x as? Int
+    if i != null {
+        return f64(i)
+    }
+    return null
+}
+
+// The class `name` of the module `module`, called with `args`: how an
+// exported value goes to Python.
+pub fun __construct(moduleName: String, name: String, args: List<dyn>): Result<dyn, PyError> {
+    let m = module(moduleName)?
+    let type = m.attr(name)?
+    let o = type.callWith(args, [:])?
+    let d: dyn = o
+    return Ok(d)
+}
+
+// The attribute `name` of a Python object behind `x`, as `dyn`, or null
+// when `x` is not one of the module's values of class `type`.
+pub fun __field(x: dyn, type: String, name: String): Result<dyn, PyError> {
+    let o = (x as? PyObject) ?? return Err(PyError("TypeError", "expected a $type", ""))
+    if o.typeName != type {
+        return Err(PyError("TypeError", "expected a $type, not ${o.typeName}", ""))
+    }
+    return Ok(fromPython(o.attr(name)?))
+}
+
+// Whether `x` is Python's `None`.
+pub fun __isNone(x: dyn): Bool = __dynIsNull(x)
+
+// `x` converted by `convert`, or `None` for null.
+pub fun __orNone<T>(x: T?, convert: (T) -> Result<dyn, PyError>): Result<dyn, PyError> {
+    if x == null {
+        let none: dyn = null
+        return Ok(none)
+    }
+    return convert(x)
 }

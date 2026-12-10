@@ -140,6 +140,13 @@ from fasttext_dovy import tokenize, Span
 
 Values become Python classes, functions become Python functions, `Result` becomes a return value or a raised exception, and fibers release the interpreter lock while they run. This is the path for speeding up the hot part of a Python program without migrating the whole of it.
 
+- The project has `[lib] type = "python"` and is built from `src/lib.dovy`, like a C library. `dovy build` writes `<name><suffix>`, with the suffix of the Python that builds it (`fasttext.cpython-313-x86_64-linux-gnu.so`), which exports only `PyInit_<name>`. Python itself is not linked into it: the interpreter that imports the module provides it.
+- In such a project, `@Export` exports to Python, under the function's or value's name or the one the annotation gives (`@Export("first")`). Each exported function needs written parameter and result types.
+- Arguments are converted as `as` converts a `dyn` from Python, by the parameter's written type: `f64` also takes an `int`, a `T?` takes `None`, an exported value takes an instance of its class, and `List<V>` a list of them. Keyword arguments name the parameters. A parameter with a default value is optional: when Python leaves it out, the Dovy default applies, computed by the Dovy function itself (the glue calls it with the given arguments, those after a left-out one by name), so `greet("Ada", times=2)` works and `end=None` passes `null` rather than the default. At most 6 parameters of one function have defaults. A wrong type, a missing or an extra argument raises `TypeError`.
+- Results go back as 15.3's table converts Dovy values, exported values as instances of their class. A `Result`'s `Err` raises: a `PyError` with the type it had, another error a `RuntimeError` with its message. A failure of the Dovy function raises a `RuntimeError` with the failure's message instead of ending the process.
+- An exported value is a Python class with the value's fields as attributes, in `__slots__` and `__match_args__`, constructed with them in order; its instances are immutable, equal when their fields are, and hashed by them.
+- The module's C code gives the interpreter lock back (`Py_BEGIN_ALLOW_THREADS`) and the call runs on a fiber of Dovy's runtime, which takes the lock again only while it converts. Python threads calling into the module run in parallel while their Dovy code runs. Python's exceptions are kept per thread, so the fiber returns an exception object and the C code raises it on the calling thread.
+
 ### The interpreter lock
 
 Calls into Python run on a dedicated thread holding the interpreter lock, so they never stall the fiber scheduler. With a free-threaded Python build, they run in parallel on the fiber's own carrier thread.
@@ -167,23 +174,25 @@ Calls into Python run on a dedicated thread holding the interpreter lock, so the
   - Typed bindings from stubs. When a module `import py` names has a `.pyi` stub (in the project's `stubs` directory, a directory of `DOVY_PYTHON_STUBS`, or the environment of `[python-dependencies]`, where `types-*` packages and packages with their own stubs install them), its name is a typed binding instead of `dyn`:
     - a function whose parameters and result have Dovy types (`int`, `float`, `bool`, `str`, `bytes`, `None`, `X | None`, `list[X]`, `dict[str, X]`) is a method returning `Result<T, PyError>`, checked when the program is compiled; a parameter with a default is optional, passed by position while none before it is left out and by name after, and keyword-only parameters are passed by name;
     - a variable is a property of its type;
-    - overloaded and `async` functions and functions with `*args` take `dyn` arguments and give `dyn`; classes and every other type are `dyn`;
+    - `tuple[A, B, ...]` whose elements have those scalar types is a Dovy tuple `(A, B, ...)` both ways, with its length and element types checked when Python returns it; `tuple[X, ...]` is `List<X>`;
+    - a class of the stub is a typed wrapper: the module gets a constructor method named like the class, whose parameters come from `__init__` and which returns `Result<Wrapper, PyError>`; the wrapper's attributes and properties are typed properties, its methods are methods returning `Result<T, PyError>`, the stub's classes in parameters and results pass the wrapped object, and `pyObject` gives the instance as `dyn`. `module.Class` names the wrapper as a type (`fun far(p: geo.Point): ...`), and static and class methods are its static methods, called on the class object (`geo.Point.parse(text)`). Class variables and nested classes are left to `pyObject`;
+    - overloaded and `async` functions and functions with `*args` take `dyn` arguments and give `dyn`; every other type is `dyn`;
     - `pyModule` gives the module itself as `dyn`, for what the stub leaves out.
   - Buffers:
     - `python.view(list)` lends a list of integers (`u8` to `Int`) or floats (`f32`, `f64`) to Python as a read-only `memoryview` without copying it, and `python.viewBytes(bytes)` lends `Bytes`. The buffer stays counted while a view of it lives (the view holds a capsule that gives the count back), so a later change in Dovy copies first and the view never changes.
     - `Bytes` cross to Python with one copy from Dovy's buffer, and `bytes` and `bytearray` come back with one copy through the buffer protocol.
     - `PyObject.toBytes()`, `toInts()` and `toFloats()` read any object with the buffer protocol (`memoryview`, `array.array`, NumPy arrays) with one copy, by its format.
   - `[python]` and `[python-dependencies]` (12.11): see the status there.
-  - The bridge is written in Dovy over CPython's C API (`@Foreign`, 15.2). It needs Python 3.12 or newer. It is linked only into programs that use it, with the flags `python3-config --ldflags --embed` gives. `DOVY_PYTHON_CONFIG` or `DOVY_PYTHON` choose another Python.
+  - Extension modules from `@Export`, `[lib] type = "python"`, on macOS, Linux and Windows (with the MSVC tools: `cl.exe` compiles the module's C code and `link.exe` links the `.pyd` against the interpreter's import library; not yet run in CI), as *Exposing Dovy to Python* describes. For another target (`dovy build --target linux-arm64`, 23.4) the module is compiled against the headers of the interpreter `[python] version` pins for that target, which `dovy` downloads, named with that target's `EXT_SUFFIX`, and linked with LLVM's tools and the target's sysroot; macOS and Linux targets, x64 and Arm.
+  - The bridge is written in Dovy over CPython's C API (`@Foreign`, 15.2). It needs Python 3.12 or newer. It is linked only into programs that use it: with the interpreter `[python] version` pins (12.11), or with the flags `python3-config --ldflags --embed` gives for the installed one, where `DOVY_PYTHON_CONFIG` or `DOVY_PYTHON` choose another Python. Windows installers have no `python3-config`, so there `dovy` links `libs\python3XY.lib` under the interpreter's `sys.base_prefix`, and the program finds the DLL where the installer put it, on the PATH.
 - The interpreter lock:
   - One fiber at a time enters Python, through a `shared` lock object, so other fibers park instead of blocking their carrier.
   - The fiber inside moves to the runtime's dedicated thread, a carrier outside the pool that never steals, is never stolen from and is never preempted, and takes the interpreter lock there with `PyGILState_Ensure`. It moves back to its carrier when it leaves, so a long Python call holds that thread and the pool keeps running the other fibers. A fiber that cannot move (a thread's own, such as `main`'s, or one inside a call from C) works where it is, pinned.
   - On a free-threaded build (3.13t and later), found when Python starts with `sys._is_gil_enabled()`, fibers skip the lock and call Python in parallel, each pinned to its own carrier while it holds a thread state. `python.freeThreaded()` says which.
 - Not yet:
-  - tuples as Dovy tuples (they convert to `List`);
   - writable views for `inout`, buffers from Python taken over without a copy, and DLPack;
-  - typed classes and methods from stubs;
-  - extension modules built from Dovy (`@Export`).
+  - generic classes and protocols from stubs;
+  - extension modules for another target on Windows or musl (a Windows module is linked by the MSVC tools on Windows; musl builds of CPython are static and load no modules).
 
 ## 15.4 Rust
 

@@ -1,0 +1,153 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The write-ahead log: each committed transaction is one record, written
+// and synced before the commit returns. A record is its length and its
+// CRC-32C in 4 bytes each, then its bytes; recovery reads records until
+// one is short or fails its checksum, the mark of a write the crash tore.
+// Each time the database opens it starts a new segment, so a torn tail is
+// never written over.
+
+import fs
+import fs.{File, IoError}
+
+// One change of a commit: a key's new value, or its deletion.
+pub value Change(pub key: Bytes, pub value: Bytes?)
+
+// A committed transaction as the log keeps it.
+// `wall` is the time of the commit, in nanoseconds since 1970, for
+// point-in-time recovery.
+internal value Commit(internal ts: Int, internal changes: List<Change>, internal wall: Int = 0)
+
+internal fun encodeCommit(c: Commit): Bytes {
+    let out = ByteBuffer()
+    putFixed(out, c.ts, 8)
+    putFixed(out, c.wall, 8)
+    putVarint(out, c.changes.count)
+    for ch in c.changes {
+        let v = ch.value
+        out.add(u8(if v == null { 0 } else { 1 }))
+        putVarint(out, ch.key.count)
+        out.addBytes(ch.key)
+        if v != null {
+            putVarint(out, v.count)
+            out.addBytes(v)
+        }
+    }
+    return out.toBytes()
+}
+
+internal fun decodeCommit(data: Bytes): Commit? {
+    let r = Reader(data)
+    let ts = r.fixed(8)
+    let wall = r.fixed(8)
+    let n = r.varint()
+    var changes = List<Change>()
+    for i in 0..<n {
+        let kind = r.fixed(1)
+        let key = r.take(r.varint())
+        let value: Bytes? = if kind == 1 { r.take(r.varint()) } else { null }
+        changes.add(Change(key, value))
+    }
+    if r.bad or r.left != 0 {
+        return null
+    }
+    return Commit(ts, changes, wall)
+}
+
+internal fun segmentName(dir: String, n: Int): String {
+    var digits = "$n"
+    while digits.byteCount < 6 {
+        digits = "0$digits"
+    }
+    return "$dir/wal-$digits.log"
+}
+
+// What a segment holds: the records written whole, the bytes they take
+// from the start, and the segment's size. `whole < size` means the last
+// write was torn, or the bytes after `whole` were damaged.
+internal value SegmentScan(internal records: List<Bytes>, internal whole: Int, internal size: Int, internal offsets: List<Int> = [])
+
+internal fun scanSegment(path: String): Result<SegmentScan, IoError> {
+    let data = fs.readBytes(path)?
+    var out = List<Bytes>()
+    var offsets = List<Int>()
+    var at = 0
+    while at + 8 <= data.count {
+        let length = fixedAt(data, at, 4)
+        let sum = fixedAt(data, at + 4, 4)
+        if at + 8 + length > data.count {
+            break
+        }
+        let record = data.slice(at + 8, at + 8 + length)
+        if crc32c(record) != sum {
+            break
+        }
+        out.add(record)
+        offsets.add(at)
+        at += 8 + length
+    }
+    return Ok(SegmentScan(out, at, data.count, offsets))
+}
+
+// Cut a segment back to its first `whole` bytes, so that a torn tail is
+// gone before later segments are written: a segment that is not the last
+// and does not end on a whole record is then damage, never a torn write.
+internal fun cutSegment(path: String, whole: Int): Result<Unit, IoError> {
+    let data = fs.readBytes(path)?
+    let file = File.create(path)?
+    file.writeBytes(data.slice(0, whole))?
+    file.finish()?
+    return Ok(Unit)
+}
+
+// The segment being written.
+internal class Wal(internal file: File, internal number: Int, internal ring: Keyring? = null, internal var size: Int = 0) {
+    // The data keys this segment's records were sealed with.
+    internal var keysUsed = List<Int>()
+
+    internal static fun create(dir: String, number: Int, ring: Keyring? = null): Result<Wal, IoError> {
+        let file = File.update(segmentName(dir, number))?
+        fs.syncDir(dir)?
+        return Ok(Wal(file, number, ring))
+    }
+
+    // Write a record, and unless `sync` is false wait until it is on
+    // stable storage.
+    internal fun append(plain: Bytes, sync: Bool = true): Result<Unit, IoError> {
+        let r = ring
+        var record = plain
+        if r != null {
+            record = r.seal(plain, recordAad(number, size))
+            if not keysUsed.contains(r.current) {
+                keysUsed.add(r.current)
+            }
+        }
+        let out = ByteBuffer()
+        putFixed(out, record.count, 4)
+        putFixed(out, crc32c(record), 4)
+        out.addBytes(record)
+        let bytes = out.toBytes()
+        file.writeBytesAt(size, bytes)?
+        if sync {
+            file.syncData()?
+        }
+        size += bytes.count
+        return Ok(Unit)
+    }
+
+    // Wait until every record written is on stable storage.
+    internal fun sync(): Result<Unit, IoError> = file.syncData()
+
+    internal fun close() {
+        file.close()
+    }
+}
+
+internal fun recordAad(segment: Int, offset: Int): Bytes = "wal $segment $offset".bytes()
+
+// A record as written, opened when the log is sealed.
+internal fun unsealRecord(ring: Keyring?, segment: Int, offset: Int, record: Bytes): Result<Bytes, DbError> {
+    let r = ring ?? return Ok(record)
+    return r.open(record, recordAad(segment, offset), "log record at byte $offset of segment $segment")
+}

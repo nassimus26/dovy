@@ -2269,6 +2269,7 @@ impl<'a> BodyCk<'a> {
             STAR_EQ => Some(BinOp::Mul),
             SLASH_EQ => Some(BinOp::Div),
             PERCENT_EQ => Some(BinOp::Rem),
+            AT_EQ => Some(BinOp::MatMul),
             STAR2_EQ => Some(BinOp::Pow),
             AMP_EQ => Some(BinOp::BitAnd),
             PIPE_EQ => Some(BinOp::BitOr),
@@ -2689,6 +2690,9 @@ impl<'a> BodyCk<'a> {
         if let Some(e) = self.array_lit(node, &elems, expect) {
             return e;
         }
+        if let Some(e) = self.buildable_lit(node, expect, false) {
+            return e;
+        }
         let want = expect.hint().map(|h| self.cx.hir.inner(h).unwrap_or(h)).and_then(|h| match self.cx.hir.adt_of(h) {
             Some((a, args)) if a == list => Some(args[0]),
             _ => None,
@@ -2721,6 +2725,86 @@ impl<'a> BodyCk<'a> {
         };
         let ty = self.cx.hir.app(list, vec![elem]);
         self.alloc(ExprKind::ListLit(ids), ty, range)
+    }
+
+    /// A list or map literal where another collection is expected
+    /// (chapter 28.3): a type is built from a literal when it has a static
+    /// `of` whose first parameter is a `List` (for `[a, b]`) or a `Map`
+    /// (for `[k: v]`) and whose others have defaults. The literal becomes
+    /// that list or map, passed to `of`.
+    fn buildable_lit(&mut self, node: &SyntaxNode, expect: Expect, map: bool) -> Option<ExprId> {
+        let range = node.text_range();
+        let h = expect.hint()?;
+        let h = self.cx.hir.inner(h).unwrap_or(h);
+        let (a, args) = self.cx.hir.adt_of(h)?;
+        let args = args.to_vec();
+        let hir = &self.cx.hir;
+        if [hir.list, hir.array, hir.map].contains(&Some(a)) {
+            return None;
+        }
+        let Some(Member::Static(f)) = self.cx.members[a.0 as usize].get("of").copied() else { return None };
+        let def = &self.cx.hir.funcs[f.0 as usize];
+        let adt_generics = self.cx.hir.adts[a.0 as usize].generics.clone();
+        if def.params.is_empty()
+            || def.params[1..].iter().any(|p| p.default.is_none())
+            || def.generics.iter().any(|g| !adt_generics.contains(g))
+        {
+            return None;
+        }
+        let (first, nparams) = (def.params[0].ty, def.params.len());
+        let subst = self.cx.hir.adt_subst(h);
+        let want = self.cx.hir.subst(first, &subst);
+        let lit = if map && let Some(lit) = self.entries_lit(node, want) {
+            lit
+        } else {
+            let source = if map { self.cx.hir.map } else { self.cx.hir.list };
+            if self.cx.hir.adt_of(want).map(|(w, _)| w) != source || source.is_none() {
+                return None;
+            }
+            if map { self.map_lit(node, Expect::Ty(want)) } else { self.list_lit(node, Expect::Ty(want)) }
+        };
+        Some(self.alloc(
+            ExprKind::Call {
+                func: f,
+                receiver: None,
+                args: vec![(0, lit)],
+                defaults: (1..nparams).collect(),
+                targs: args,
+            },
+            h,
+            range,
+        ))
+    }
+
+    /// `[k: v, ...]` as a `List<(K, V)>` when that is what `want` is: the
+    /// entries become pairs, in order.
+    fn entries_lit(&mut self, node: &SyntaxNode, want: Ty) -> Option<ExprId> {
+        let range = node.text_range();
+        let (l, largs) = self.cx.hir.adt_of(want)?;
+        let pair = largs[0];
+        if Some(l) != self.cx.hir.list {
+            return None;
+        }
+        let (tuple, targs) = self.cx.hir.adt_of(pair).map(|(a, x)| (a, x.to_vec()))?;
+        if Some(tuple) != self.cx.tuple_adt(self.file, range, 2) || targs.len() != 2 {
+            return None;
+        }
+        let (kt, vt) = (targs[0], targs[1]);
+        let entries: Vec<SyntaxNode> = node.children().filter(|n| n.kind() == MAP_ENTRY).collect();
+        let mut ids = Vec::new();
+        for e in entries {
+            let mut parts = e.children();
+            let k = match parts.next() {
+                Some(k) => self.expr(&k, Expect::Ty(kt)),
+                None => self.error_expr(range),
+            };
+            let v = match parts.next() {
+                Some(v) => self.expr(&v, Expect::Ty(vt)),
+                None => self.error_expr(range),
+            };
+            ids.push(self.alloc(ExprKind::New { adt: tuple, fields: vec![k, v] }, pair, e.text_range()));
+        }
+        Some(self.alloc(ExprKind::ListLit(ids), want, range))
     }
 
     /// `[a, b, c]` where an `Array<T, N>` is expected: exactly `N`
@@ -2774,6 +2858,9 @@ impl<'a> BodyCk<'a> {
                 Some((parts.next()?, parts.next()))
             })
             .collect();
+        if let Some(e) = self.buildable_lit(node, expect, true) {
+            return e;
+        }
         let want = expect.hint().map(|h| self.cx.hir.inner(h).unwrap_or(h)).and_then(|h| match self.cx.hir.adt_of(h) {
             Some((a, args)) if a == map => Some((args[0], args[1])),
             _ => None,
@@ -3787,6 +3874,7 @@ impl<'a> BodyCk<'a> {
             STAR => BinOp::Mul,
             SLASH => BinOp::Div,
             PERCENT => BinOp::Rem,
+            AT => BinOp::MatMul,
             STAR2 => BinOp::Pow,
             AMP => BinOp::BitAnd,
             PIPE => BinOp::BitOr,
@@ -3904,6 +3992,8 @@ impl<'a> BodyCk<'a> {
                 matches!(ty, Ty::Int(_))
             }
             BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => matches!(ty, Ty::Int(_)),
+            // Numbers have no matrix product: only a `MatMul` implementation.
+            BinOp::MatMul => false,
             BinOp::Eq | BinOp::Ne => {
                 if self.cx.hir.derives_eq(ty) {
                     return if ty == Ty::Error { Ty::Error } else { Ty::Bool };
@@ -4846,9 +4936,21 @@ impl<'a> BodyCk<'a> {
 
     fn static_base(&self, base: &SyntaxNode) -> Option<AdtId> {
         if base.kind() == FIELD_EXPR {
-            // `pkg.Type`, with `pkg` an imported package.
-            let pkg = self.package_base(&base.children().next()?)?;
+            let first = base.children().next()?;
             let name = child(base, NAME_REF)?.text().to_string();
+            // `module.Class`, a class of a stubbed Python module (15.3).
+            if first.kind() == PATH_EXPR {
+                let module = first.text().to_string();
+                if self.lookup_local(&module).is_none()
+                    && self.member(&module).is_none()
+                    && self.cx.lookup(self.file, &module).is_none()
+                    && let Some(Item::Adt(id)) = self.cx.pkgs.python_class(self.file, &module, &name)
+                {
+                    return Some(id);
+                }
+            }
+            // `pkg.Type`, with `pkg` an imported package.
+            let pkg = self.package_base(&first)?;
             return match self.cx.pkgs.exported(pkg, &name) {
                 Some(Item::Adt(id)) => Some(id),
                 _ => None,
@@ -5865,14 +5967,11 @@ impl<'a> BodyCk<'a> {
             }
             // The address of an object, for the identity-keyed collections
             // of the standard library (chapter 28.3).
-            "__address" if self.in_std() => {
+            "__address" if self.in_std() || self.file == self.cx.hir.prelude_file => {
                 let e = self.expr(&exprs[0], Expect::Infer);
-                if self
-                    .cx
-                    .hir
-                    .adt_of(self.ty(e))
-                    .is_none_or(|(a, _)| self.cx.hir.adts[a.0 as usize].kind != AdtKind::Class)
-                    && !matches!(self.ty(e), Ty::Error | Ty::Param(_))
+                if self.cx.hir.adt_of(self.ty(e)).is_none_or(|(a, _)| {
+                    self.cx.hir.adts[a.0 as usize].kind != AdtKind::Class && Some(a) != self.cx.hir.list
+                }) && !matches!(self.ty(e), Ty::Error | Ty::Param(_))
                 {
                     self.error(range, "`__address` takes a class instance");
                     return self.error_expr(range);
@@ -6295,6 +6394,7 @@ pub(crate) fn operator_of_method(name: &str) -> Option<BinOp> {
         BinOp::BitXor,
         BinOp::Shl,
         BinOp::Shr,
+        BinOp::MatMul,
     ]
     .into_iter()
     .find(|k| operator_trait(*k).is_some_and(|(_, m)| m == name))
@@ -6312,6 +6412,7 @@ fn operator_symbol(kind: BinOp) -> &'static str {
         BinOp::BitOr => "|",
         BinOp::BitXor => "^",
         BinOp::Shl => "<<",
+        BinOp::MatMul => "@",
         _ => ">>",
     }
 }
@@ -6329,6 +6430,7 @@ fn operator_trait(kind: BinOp) -> Option<(&'static str, &'static str)> {
         BinOp::BitXor => ("BitXor", "bitXor"),
         BinOp::Shl => ("Shl", "shl"),
         BinOp::Shr => ("Shr", "shr"),
+        BinOp::MatMul => ("MatMul", "matmul"),
         BinOp::Lt => ("Compare", "lt"),
         BinOp::Le => ("Compare", "le"),
         BinOp::Gt => ("Compare", "gt"),

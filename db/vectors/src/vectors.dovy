@@ -1,0 +1,469 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The vector model: vector indexes in the catalog, each holding vectors of
+// one dimension under string ids, with a payload of bytes each, searched
+// for nearest neighbours exactly or through an HNSW graph (hierarchical
+// navigable small worlds), with an optional filter. The vectors and the
+// graph are keys of the core's key space, so adding a vector commits or
+// rolls back with the rows and documents around it, and a snapshot sees
+// the graph as it was.
+//
+// Keys, under the index's physical name `p`:
+// - `V/p/meta`: the entry point and the top layer.
+// - `V/p/v/<id>`: the node's layer, whether it is deleted, the vector
+//   (8 bytes a dimension) and the payload.
+// - `V/p/n/<id>/<layer>`: the node's neighbours on a layer.
+//
+// A removed vector stays in the graph as a waypoint, marked deleted, and
+// is never returned; adding the id again replaces it.
+
+import dovydb.*
+
+// How distance is measured. Smaller is nearer for each.
+pub enum Metric {
+    // The squared Euclidean distance.
+    L2
+    // One minus the cosine similarity; vectors are normalized when added.
+    Cosine
+    // The negated dot product.
+    Dot
+}
+
+// An index's settings: `m` neighbours a node keeps on each layer (twice
+// that on the bottom one), and `efConstruction` candidates considered
+// when a node is added.
+pub value VectorConfig(pub dims: Int, pub metric: Metric = Metric.Cosine, pub m: Int = 16, pub efConstruction: Int = 64)
+
+// The model, for the catalog.
+pub shared class Vectors() : DataModel {
+    pub get model: String = "vector index"
+
+    pub fun dropData(kv: any Kv, physical: String): Result<Unit, DbError> {
+        let low = "V/$physical/".bytes()
+        for (k, _) in kv.kvScan(low, after(low))? {
+            kv.kvDelete(k)?
+        }
+        return Ok(Unit)
+    }
+}
+
+internal fun vecError(detail: String, state: String): DbError = DbError(DbErrorKind.Schema, detail, state)
+
+internal fun metricName(m: Metric): String = match m {
+    Metric.L2 -> "l2"
+    Metric.Cosine -> "cosine"
+    Metric.Dot -> "dot"
+}
+
+internal fun metricNamed(s: String): Metric = if s == "l2" { Metric.L2 } else if s == "dot" { Metric.Dot } else { Metric.Cosine }
+
+// Create the vector index `name`.
+pub fun createVectorIndex(catalog: Catalog, kv: any Kv, name: String, config: VectorConfig): Result<VectorIndex, DbError> {
+    if config.dims < 1 or config.m < 2 or config.efConstruction < 1 {
+        return Err(vecError("a vector index needs dims >= 1, m >= 2 and efConstruction >= 1", "22023"))
+    }
+    let definition = "${config.dims} ${metricName(config.metric)} ${config.m} ${config.efConstruction}"
+    let entry = catalog.create(kv, name, "vector index", definition.bytes())?
+    return Ok(VectorIndex(entry.name, entry.physical, config))
+}
+
+// The vector index `name`.
+pub fun vectorIndex(catalog: Catalog, kv: any Kv, name: String): Result<VectorIndex, DbError> {
+    let entry = catalog.find(kv, name)? ?? return Err(vecError("vector index \"$name\" does not exist", "42P01"))
+    if entry.model != "vector index" {
+        return Err(vecError("\"$name\" is not a vector index", "42809"))
+    }
+    let parts = (entry.definition.decodeUtf8() ?? "").split(" ")
+    if parts.count != 4 {
+        return Err(DbError(DbErrorKind.Corruption, "the definition of vector index \"$name\""))
+    }
+    let config = VectorConfig(parts[0].toInt() ?? 1, metricNamed(parts[1]), parts[2].toInt() ?? 16, parts[3].toInt() ?? 64)
+    return Ok(VectorIndex(entry.name, entry.physical, config))
+}
+
+// A search result: the id, its distance to the query, and its payload.
+pub value Hit(pub id: String, pub distance: f64, pub payload: Bytes)
+
+// A node as stored.
+internal value Node(internal level: Int, internal deleted: Bool, internal vector: List<f64>, internal payload: Bytes)
+
+internal fun encodeNode(n: Node): Bytes {
+    let out = ByteBuffer()
+    out.add(u8(n.level))
+    out.add(u8(if n.deleted { 1 } else { 0 }))
+    for x in n.vector {
+        out.addI64(__f64Bits(x), true)
+    }
+    out.addBytes(n.payload)
+    return out.toBytes()
+}
+
+internal fun decodeNode(raw: Bytes, dims: Int): Node {
+    var v = List<f64>()
+    for i in 0..<dims {
+        v.add(__f64FromBits(raw.readI64(2 + 8 * i, true)))
+    }
+    return Node(raw.readU8(0), raw.readU8(1) == 1, v, raw.slice(2 + 8 * dims, raw.count))
+}
+
+internal fun dot(a: List<f64>, b: List<f64>): f64 {
+    var s = 0.0
+    for i in 0..<a.count {
+        s += a[i] * b[i]
+    }
+    return s
+}
+
+internal fun normalized(v: List<f64>): List<f64> {
+    let n = dot(v, v).sqrt()
+    if n == 0.0 {
+        return v
+    }
+    return v.map { it / n }
+}
+
+// A deterministic level for `id`: each layer up is taken with
+// probability 1/m, as HNSW draws it.
+internal fun levelFor(id: String, m: Int): Int {
+    var seed = 17
+    for b in id.bytes().toList() {
+        seed = (seed * 31 + Int(b)) % 2147483647
+    }
+    if seed == 0 {
+        seed = 1
+    }
+    var level = 0
+    while level < 16 {
+        seed = seed * 48271 % 2147483647
+        if seed % m != 0 {
+            break
+        }
+        level += 1
+    }
+    return level
+}
+
+internal fun passes(filter: ((String, Bytes) -> Bool)?, id: String, payload: Bytes): Bool {
+    let f = filter ?? return true
+    return f(id, payload)
+}
+
+// A candidate: an id and its distance to the query.
+internal value Near(internal id: String, internal distance: f64)
+
+internal fun insertSorted(list: List<Near>, n: Near): List<Near> {
+    var out = list
+    var at = out.count
+    while at > 0 and out[at - 1].distance > n.distance {
+        at -= 1
+    }
+    out.insert(at, n)
+    return out
+}
+
+// One operation's reads of the graph, each node and list read once.
+internal class Graph(internal index: VectorIndex, internal kv: any Kv) {
+    internal var nodes: Map<String, Node?> = Map()
+    internal var lists: Map<String, List<String>> = Map()
+
+    internal fun node(id: String): Result<Node?, DbError> {
+        if nodes.containsKey(id) {
+            return Ok(nodes[id] ?? null)
+        }
+        let raw = kv.kvGet(index.nodeKey(id))?
+        let n: Node? = if raw != null { decodeNode(raw, index.config.dims) } else { null }
+        nodes[id] = n
+        return Ok(n)
+    }
+
+    internal fun neighbours(id: String, layer: Int): Result<List<String>, DbError> {
+        let key = "$id/$layer"
+        let known = lists[key]
+        if known != null {
+            return Ok(known)
+        }
+        let raw = kv.kvGet(index.listKey(id, layer))?
+        var out = List<String>()
+        if raw != null {
+            let text = raw.decodeUtf8() ?? ""
+            if text != "" {
+                out = text.split("\n")
+            }
+        }
+        lists[key] = out
+        return Ok(out)
+    }
+
+    internal fun setNeighbours(id: String, layer: Int, list: List<String>): Result<Unit, DbError> {
+        lists["$id/$layer"] = list
+        return kv.kvPut(index.listKey(id, layer), list.join("\n").bytes())
+    }
+
+    internal fun distanceTo(q: List<f64>, id: String): Result<f64, DbError> {
+        let n = node(id)? ?? return Ok(1.0e300)
+        return Ok(index.distance(q, n.vector))
+    }
+
+    // The `ef` nodes nearest `q` on `layer`, from the entry points `eps`,
+    // nearest first.
+    internal fun searchLayer(q: List<f64>, eps: List<Near>, ef: Int, layer: Int): Result<List<Near>, DbError> {
+        var visited = Set<String>()
+        var candidates = List<Near>()
+        var results = List<Near>()
+        for e in eps {
+            visited.add(e.id)
+            candidates = insertSorted(candidates, e)
+            results = insertSorted(results, e)
+        }
+        while results.count > ef {
+            results.removeAt(results.count - 1)
+        }
+        while not candidates.isEmpty {
+            let c = candidates[0]
+            candidates.removeAt(0)
+            if results.count >= ef and c.distance > results[results.count - 1].distance {
+                break
+            }
+            for n in neighbours(c.id, layer)? {
+                if visited.contains(n) {
+                    continue
+                }
+                visited.add(n)
+                let d = distanceTo(q, n)?
+                if results.count < ef or d < results[results.count - 1].distance {
+                    let near = Near(n, d)
+                    candidates = insertSorted(candidates, near)
+                    results = insertSorted(results, near)
+                    if results.count > ef {
+                        results.removeAt(results.count - 1)
+                    }
+                }
+            }
+        }
+        return Ok(results)
+    }
+}
+
+// A vector index.
+pub value VectorIndex(pub name: String, pub physical: String, pub config: VectorConfig) {
+    internal fun nodeKey(id: String): Bytes = "V/$physical/v/$id".bytes()
+
+    internal fun listKey(id: String, layer: Int): Bytes = "V/$physical/n/$id/$layer".bytes()
+
+    internal fun metaKey(): Bytes = "V/$physical/meta".bytes()
+
+    internal fun distance(a: List<f64>, b: List<f64>): f64 = match config.metric {
+        Metric.L2 -> {
+            var s = 0.0
+            for i in 0..<a.count {
+                let d = a[i] - b[i]
+                s += d * d
+            }
+            s
+        }
+        Metric.Cosine -> 1.0 - dot(a, b)
+        Metric.Dot -> -dot(a, b)
+    }
+
+    internal fun prepared(v: List<f64>): Result<List<f64>, DbError> {
+        if v.count != config.dims {
+            return Err(vecError("expected ${config.dims} dimensions, not ${v.count}", "22000"))
+        }
+        return Ok(if config.metric == Metric.Cosine { normalized(v) } else { v })
+    }
+
+    // The entry point and the top layer, or null when the graph is empty.
+    internal fun entry(kv: any Kv): Result<(String, Int)?, DbError> {
+        let raw = kv.kvGet(metaKey())? ?? return Ok(null)
+        let parts = (raw.decodeUtf8() ?? "").split("\n")
+        return Ok((parts[0], parts[1].toInt() ?? 0))
+    }
+
+    // Add `vector` under `id`, replacing what `id` held.
+    pub fun add(kv: any Kv, id: String, vector: List<f64>, payload: Bytes = Bytes.empty()): Result<Unit, DbError> {
+        if id == "" or id.contains("/") or id.contains("\n") {
+            return Err(vecError("a vector id is a non-empty string without `/` or line breaks", "22023"))
+        }
+        let v = prepared(vector)?
+        let g = Graph(self, kv)
+        let old = g.node(id)?
+        if old != null {
+            // The node keeps its place in the graph, with the new vector:
+            // its links are made again below.
+            for layer in 0..(old.level) {
+                g.setNeighbours(id, layer, [])?
+            }
+        }
+        let level = levelFor(id, config.m)
+        let node = Node(level, false, v, payload)
+        kv.kvPut(nodeKey(id), encodeNode(node))?
+        g.nodes[id] = node
+        let top = entry(kv)?
+        if top == null {
+            for layer in 0..level {
+                g.setNeighbours(id, layer, [])?
+            }
+            kv.kvPut(metaKey(), "$id\n$level".bytes())?
+            return Ok(Unit)
+        }
+        let (entryId, maxLevel) = top
+        if entryId == id {
+            // Re-adding the entry point: it stays the entry.
+            for layer in 0..level {
+                g.setNeighbours(id, layer, [])?
+            }
+            kv.kvPut(metaKey(), "$id\n${if level > maxLevel { level } else { maxLevel }}".bytes())?
+            return Ok(Unit)
+        }
+        var eps = [Near(entryId, g.distanceTo(v, entryId)?)]
+        var layer = maxLevel
+        while layer > level {
+            eps = g.searchLayer(v, eps, 1, layer)?
+            layer -= 1
+        }
+        layer = if level < maxLevel { level } else { maxLevel }
+        while layer >= 0 {
+            let found = g.searchLayer(v, eps, config.efConstruction, layer)?
+            let most = if layer == 0 { 2 * config.m } else { config.m }
+            var chosen = List<String>()
+            for n in found {
+                if n.id != id and chosen.count < config.m {
+                    chosen.add(n.id)
+                }
+            }
+            g.setNeighbours(id, layer, chosen)?
+            for n in chosen {
+                var list = g.neighbours(n, layer)?
+                if not list.contains(id) {
+                    list.add(id)
+                }
+                if list.count > most {
+                    // Keep the nearest `most` of the neighbour's links.
+                    let nv = (g.node(n)?)?.vector ?? v
+                    var ranked = List<Near>()
+                    for x in list {
+                        let xn = g.node(x)?
+                        ranked = insertSorted(ranked, Near(x, if xn != null { distance(nv, xn.vector) } else { 1.0e300 }))
+                    }
+                    list = ranked.take(most).map { it.id }
+                }
+                g.setNeighbours(n, layer, list)?
+            }
+            eps = found
+            layer -= 1
+        }
+        for l in (maxLevel + 1)..level {
+            g.setNeighbours(id, l, [])?
+        }
+        if level > maxLevel {
+            kv.kvPut(metaKey(), "$id\n$level".bytes())?
+        }
+        return Ok(Unit)
+    }
+
+    // The vector and payload under `id`, or null.
+    pub fun get(kv: any Kv, id: String): Result<(List<f64>, Bytes)?, DbError> {
+        let raw = kv.kvGet(nodeKey(id))? ?? return Ok(null)
+        let n = decodeNode(raw, config.dims)
+        if n.deleted {
+            return Ok(null)
+        }
+        return Ok((n.vector, n.payload))
+    }
+
+    // Remove `id`; whether it was there.
+    pub fun remove(kv: any Kv, id: String): Result<Bool, DbError> {
+        let raw = kv.kvGet(nodeKey(id))? ?? return Ok(false)
+        let n = decodeNode(raw, config.dims)
+        if n.deleted {
+            return Ok(false)
+        }
+        kv.kvPut(nodeKey(id), encodeNode(Node(n.level, true, n.vector, Bytes.empty())))?
+        return Ok(true)
+    }
+
+    // How many vectors it holds.
+    pub fun count(kv: any Kv): Result<Int, DbError> {
+        let low = "V/$physical/v/".bytes()
+        var n = 0
+        for (_, raw) in kv.kvScan(low, after(low))? {
+            if raw.readU8(1) == 0 {
+                n += 1
+            }
+        }
+        return Ok(n)
+    }
+
+    // The `k` vectors nearest `query`, by reading every one: exact.
+    pub fun exact(kv: any Kv, query: List<f64>, k: Int, filter: ((String, Bytes) -> Bool)? = null): Result<List<Hit>, DbError> {
+        let q = prepared(query)?
+        let low = "V/$physical/v/".bytes()
+        var best = List<Near>()
+        var payloads: Map<String, Bytes> = Map()
+        for (key, raw) in kv.kvScan(low, after(low))? {
+            let n = decodeNode(raw, config.dims)
+            if n.deleted {
+                continue
+            }
+            let id = key.slice(low.count, key.count).decodeUtf8() ?? ""
+            if not passes(filter, id, n.payload) {
+                continue
+            }
+            let d = distance(q, n.vector)
+            if best.count < k or d < best[best.count - 1].distance {
+                best = insertSorted(best, Near(id, d))
+                payloads[id] = n.payload
+                if best.count > k {
+                    best.removeAt(best.count - 1)
+                }
+            }
+        }
+        return Ok(best.map { Hit(it.id, it.distance, payloads[it.id] ?? Bytes.empty()) })
+    }
+
+    // The `k` vectors nearest `query` through the graph: approximate, with
+    // `ef` candidates on the bottom layer (more is slower and nearer to
+    // exact). With a filter, the search widens until `k` pass it, and
+    // ends exact when few do.
+    pub fun search(kv: any Kv, query: List<f64>, k: Int, ef: Int = 64, filter: ((String, Bytes) -> Bool)? = null): Result<List<Hit>, DbError> {
+        let q = prepared(query)?
+        let top = entry(kv)? ?? return Ok([])
+        let (entryId, maxLevel) = top
+        let total = count(kv)?
+        let g = Graph(self, kv)
+        var width = if ef > k { ef } else { k }
+        while true {
+            var eps = [Near(entryId, g.distanceTo(q, entryId)?)]
+            var layer = maxLevel
+            while layer > 0 {
+                eps = g.searchLayer(q, eps, 1, layer)?
+                layer -= 1
+            }
+            let found = g.searchLayer(q, eps, width, 0)?
+            var hits = List<Hit>()
+            for n in found {
+                if hits.count >= k {
+                    break
+                }
+                let node = g.node(n.id)? ?? continue
+                if node.deleted {
+                    continue
+                }
+                if not passes(filter, n.id, node.payload) {
+                    continue
+                }
+                hits.add(Hit(n.id, n.distance, node.payload))
+            }
+            if hits.count >= k or width >= total {
+                return Ok(hits)
+            }
+            width *= 4
+            if width >= total {
+                // Few pass the filter: read them all.
+                return exact(kv, query, k, filter)
+            }
+        }
+        return Ok([])
+    }
+}

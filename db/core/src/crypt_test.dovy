@@ -1,0 +1,233 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Encryption at rest of a whole database: every file sealed, the right
+// master key needed to open it, damage detected, data keys rotated and
+// pruned by compaction, master keys rotated without rewriting data, and
+// encrypted backups and point-in-time recovery.
+
+import fs
+import crypto.{Aead, AeadKey}
+
+internal fun cryptDir(name: String): String {
+    let dir = ".dovy-build/crypt-test-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return dir
+}
+
+internal fun masterNamed(id: String): MasterKey = MasterKey(id, AeadKey.generate(Aead.Aes256Gcm))
+
+internal fun cryptPut(db: Db, key: String, value: String) {
+    let t = db.begin()
+    t.put(key.bytes(), value.bytes())
+    _ = t.commit().must()
+}
+
+internal fun cryptGet(db: Db, key: String): String {
+    let t = db.begin()
+    let v = t.get(key.bytes()).must()
+    t.rollback()
+    return v?.decodeUtf8() ?? "-"
+}
+
+// Whether any file under `dir` holds `text` in plain.
+internal fun plainIn(dir: String, text: String): Bool {
+    let needle = text.bytes()
+    for name in fs.list(dir).ok() ?? [] {
+        let data = fs.readBytes("$dir/$name").ok() ?? Bytes.empty()
+        var i = 0
+        while i + needle.count <= data.count {
+            var same = true
+            var j = 0
+            while j < needle.count and same {
+                if data[i + j] != needle[j] {
+                    same = false
+                }
+                j += 1
+            }
+            if same {
+                return true
+            }
+            i += 1
+        }
+    }
+    return false
+}
+
+internal fun openCode(dir: String, options: Options): String = match Db.open(dir, options) {
+    Ok(db) -> {
+        db.close()
+        "ok"
+    }
+    Err(e) -> e.sqlState
+}
+
+test "an encrypted database keeps no plaintext on disk and opens only with its master key" {
+    let dir = cryptDir("files")
+    let master = masterNamed("m1")
+    let options = Options(memtableBytes = 800, maxTables = 100, encryption = Encryption([master]))
+    let db = Db.open(dir, options).must()
+    for i in 0..<60 {
+        cryptPut(db, "card$i", "secret-number-$i")
+    }
+    assert db.tableCount > 0
+    db.close()
+    assert not plainIn(dir, "secret-number")
+    assert not plainIn(dir, "card1")
+    let again = Db.open(dir, options).must()
+    for i in 0..<60 {
+        assert cryptGet(again, "card$i") == "secret-number-$i"
+    }
+    again.close()
+    assert openCode(dir, Options()) == "28000"
+    assert openCode(dir, Options(encryption = Encryption([masterNamed("m1")]))) == "28000"
+    assert openCode(dir, Options(encryption = Encryption([masterNamed("other")]))) == "28000"
+    assert openCode(dir, Options(encryption = Encryption([master], files = false))) == "55000"
+    // A plain database is not opened as an encrypted one.
+    let plain = cryptDir("plain")
+    let p = Db.open(plain).must()
+    cryptPut(p, "a", "1")
+    p.close()
+    assert openCode(plain, Options(encryption = Encryption([master]))) == "55000"
+}
+
+test "a changed byte in a sealed table or log record is reported, never read" {
+    let dir = cryptDir("tamper")
+    let options = Options(memtableBytes = 1 << 30, maxTables = 100, encryption = Encryption([masterNamed("m")]))
+    let db = Db.open(dir, options).must()
+    for i in 0..<40 {
+        cryptPut(db, "k$i", "v$i")
+    }
+    _ = db.flush().must()
+    cryptPut(db, "late", "in the log")
+    db.close()
+    for name in fs.list(dir).ok() ?? [] {
+        if name.endsWith(".sst") or (name.startsWith("wal-") and (fs.size("$dir/$name").ok() ?? 0) > 0) {
+            let copy = "$dir-$name"
+            _ = fs.createDir(copy, parents = true)
+            for other in fs.list(dir).ok() ?? [] {
+                _ = fs.writeBytes("$copy/$other", fs.readBytes("$dir/$other").ok() ?? Bytes.empty())
+            }
+            let data = fs.readBytes("$dir/$name").ok() ?? Bytes.empty()
+            // Inside the first sealed unit, past its header: the checksum
+            // is computed again so only the seal can catch it.
+            let at = if name.endsWith(".sst") { 30 } else { 8 + 30 }
+            let out = ByteBuffer()
+            out.addBytes(data.slice(0, at))
+            out.add(u8((Int(data[at]) + 1) % 256))
+            out.addBytes(data.slice(at + 1, data.count))
+            var changed = out.toBytes()
+            if name.endsWith(".sst") {
+                // The first block runs to its checksum; fix the checksum up.
+                let length = blockLength(changed)
+                let fixed = ByteBuffer()
+                fixed.addBytes(changed.slice(0, length))
+                putFixed(fixed, crc32c(changed.slice(0, length)), 4)
+                fixed.addBytes(changed.slice(length + 4, changed.count))
+                changed = fixed.toBytes()
+            } else {
+                let length = fixedAt(changed, 0, 4)
+                let fixed = ByteBuffer()
+                fixed.addBytes(changed.slice(0, 4))
+                putFixed(fixed, crc32c(changed.slice(8, 8 + length)), 4)
+                fixed.addBytes(changed.slice(8, changed.count))
+                changed = fixed.toBytes()
+            }
+            _ = fs.writeBytes("$copy/$name", changed)
+            match Db.open(copy, options) {
+                Err(e) -> { assert e.sqlState == "XX001" or fail("$name: ${e.sqlState} ${e.message}") }
+                Ok(opened) -> {
+                    var caught = false
+                    for i in 0..<40 {
+                        let t = opened.begin()
+                        match t.get("k$i".bytes()) {
+                            Ok(v) -> { assert (v?.decodeUtf8() ?? "-") == "v$i" }
+                            Err(e) -> {
+                                assert e.sqlState == "XX001"
+                                caught = true
+                            }
+                        }
+                        t.rollback()
+                    }
+                    assert caught or fail("$name: a changed block was read")
+                    opened.close()
+                }
+            }
+        }
+    }
+}
+
+// The length of a table's first block, found from its index.
+internal fun blockLength(table: Bytes): Int {
+    let footer = table.slice(table.count - 40, table.count)
+    // The first block ends where the next begins, or at the index.
+    // Blocks are about 4 KiB: the first is the only one in a small table.
+    return fixedAt(footer, 0, 8) - 4
+}
+
+test "data keys rotate, compaction drops the old ones, and master keys rewrap without rewriting data" {
+    let dir = cryptDir("rotate")
+    let first = masterNamed("first")
+    let options = Options(memtableBytes = 600, maxTables = 2, encryption = Encryption([first]))
+    let db = Db.open(dir, options).must()
+    for i in 0..<30 {
+        cryptPut(db, "a$i", "old key $i")
+    }
+    let fresh = db.rotateDataKey().must()
+    assert db.dataKeys().count == 2
+    for i in 0..<30 {
+        cryptPut(db, "b$i", "new key $i")
+    }
+    // Restarting keeps both keys readable.
+    db.close()
+    let again = Db.open(dir, options).must()
+    assert cryptGet(again, "a3") == "old key 3"
+    assert cryptGet(again, "b3") == "new key 3"
+    // Enough writes to flush and compact everything under the new key.
+    for i in 0..<60 {
+        cryptPut(again, "c$i", "more $i")
+    }
+    _ = again.flush().must()
+    _ = again.compact().must()
+    assert again.dataKeys() == [fresh] or fail("keys left: ${again.dataKeys()}")
+    let second = masterNamed("second")
+    _ = again.rewrapKeys(second).must()
+    again.close()
+    assert openCode(dir, Options(encryption = Encryption([first]))) == "28000"
+    let third = Db.open(dir, Options(encryption = Encryption([second]))).must()
+    assert cryptGet(third, "a3") == "old key 3"
+    assert cryptGet(third, "c59") == "more 59"
+    third.close()
+}
+
+test "encrypted backups stay sealed and restore to a point in time with the master key" {
+    let root = cryptDir("backup")
+    let master = masterNamed("backup")
+    let options = Options(memtableBytes = 900, archive = "$root/archive", encryption = Encryption([master]))
+    let db = Database.open("$root/db", options).must()
+    for i in 0..<40 {
+        let t = db.begin()
+        t.put("one$i".bytes(), "first-secret".bytes()).must()
+        _ = t.commit().must()
+    }
+    _ = db.backup("$root/base").must()
+    _ = db.rotateDataKey().must()
+    var middle = 0
+    for i in 0..<40 {
+        let t = db.begin()
+        t.put("two$i".bytes(), "second-secret".bytes()).must()
+        middle = t.commit().must()
+    }
+    _ = db.rotateLog().must()
+    db.close()
+    assert not plainIn("$root/base", "secret")
+    assert not plainIn("$root/archive", "secret")
+    assert restoreBackup("$root/base", "$root/nokey", archive = "$root/archive").failed(DbErrorKind.Schema)
+    let info = restoreBackup("$root/base", "$root/restored", RecoveryTarget.Commit(middle), "$root/archive", Encryption([master])).must()
+    assert info.lastCommit == middle
+    assert not plainIn("$root/restored", "secret")
+    let r = Db.open("$root/restored", Options(encryption = Encryption([master]))).must()
+    assert cryptGet(r, "one5") == "first-secret"
+    assert cryptGet(r, "two39") == "second-secret"
+    r.close()
+}

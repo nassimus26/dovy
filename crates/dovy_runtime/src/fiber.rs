@@ -78,6 +78,10 @@ pub struct Fiber {
     ready_at: u64,
     /// The status of its last file operation (see `fs`).
     fs_status: i64,
+    /// The bytes the allocator took while this fiber ran: pages for small
+    /// blocks and large blocks, counted where the allocator leaves its
+    /// fast path (`memory.stats()`, chapter 17.10).
+    taken: u64,
     /// Its context values (chapter 11.9): the innermost frame of the
     /// prelude's `ContextFrame`, a counted object, or null. A new fiber
     /// starts with its creator's.
@@ -91,6 +95,84 @@ pub struct Fiber {
     /// `ComponentScope`, a counted object, or null. A new fiber starts
     /// without one, and the fiber's end releases it, which closes it.
     scope: *mut u8,
+    /// Its number, from 1, and its neighbours in the list of live fibers
+    /// that debuggers read (`dovy_debug_fibers`, chapter 20.3).
+    id: u64,
+    listed_next: *mut Fiber,
+    listed_prev: *mut Fiber,
+}
+
+/// What a debugger reads to show parked fibers as threads (chapter 20.3):
+/// the live fibers made by `dovy_rt_fiber_start` and calls from C, and
+/// where their fields are. `dovy dap` loads an lldb plugin that walks the
+/// list when the program stops, and gives each fiber that is not on a
+/// carrier the registers its last switch saved on its stack.
+#[repr(C)]
+pub struct DebugFibers {
+    /// The layout's version: 1.
+    version: u32,
+    off_sp: u32,
+    off_stack: u32,
+    off_done: u32,
+    off_off_cpu: u32,
+    off_id: u32,
+    off_next: u32,
+    off_parked: u32,
+    stack_size: u64,
+    /// The newest live fiber, changed only with `LOCK` held.
+    head: *mut Fiber,
+}
+
+#[unsafe(no_mangle)]
+#[used]
+pub static mut dovy_debug_fibers: DebugFibers = DebugFibers {
+    version: 1,
+    off_sp: core::mem::offset_of!(Fiber, sp) as u32,
+    off_stack: core::mem::offset_of!(Fiber, stack) as u32,
+    off_done: core::mem::offset_of!(Fiber, done) as u32,
+    off_off_cpu: core::mem::offset_of!(Fiber, off_cpu) as u32,
+    off_id: core::mem::offset_of!(Fiber, id) as u32,
+    off_next: core::mem::offset_of!(Fiber, listed_next) as u32,
+    off_parked: core::mem::offset_of!(Fiber, parked) as u32,
+    stack_size: STACK_SIZE as u64,
+    head: null_mut(),
+};
+
+/// The number the next listed fiber gets.
+static mut NEXT_FIBER_ID: u64 = 1;
+
+/// Put `f` in the debuggers' list. `LOCK` is held.
+unsafe fn list_fiber(f: *mut Fiber) {
+    // SAFETY: `f` is a fresh fiber, and `LOCK` guards the list.
+    unsafe {
+        (*f).id = NEXT_FIBER_ID;
+        NEXT_FIBER_ID += 1;
+        let head = dovy_debug_fibers.head;
+        (*f).listed_next = head;
+        (*f).listed_prev = null_mut();
+        if !head.is_null() {
+            (*head).listed_prev = f;
+        }
+        dovy_debug_fibers.head = f;
+    }
+}
+
+/// Take `f` out of the debuggers' list, before it is freed.
+unsafe fn unlist_fiber(f: *mut Fiber) {
+    lock();
+    // SAFETY: `f` is listed, and `LOCK` guards the list.
+    unsafe {
+        let (prev, next) = ((*f).listed_prev, (*f).listed_next);
+        if prev.is_null() {
+            dovy_debug_fibers.head = next;
+        } else {
+            (*prev).listed_next = next;
+        }
+        if !next.is_null() {
+            (*next).listed_prev = prev;
+        }
+    }
+    unlock();
 }
 
 /// Where a fiber is parked, as far as cancelling it is concerned.
@@ -180,10 +262,14 @@ const fn thread_fiber() -> Fiber {
         pins: 0,
         ready_at: 0,
         fs_status: 0,
+        taken: 0,
         context: null_mut(),
         moving: null_mut(),
         home: null_mut(),
         scope: null_mut(),
+        id: 0,
+        listed_next: null_mut(),
+        listed_prev: null_mut(),
     }
 }
 
@@ -239,6 +325,13 @@ pub fn init() {
     // SAFETY: one thread so far.
     unsafe { sys::worker_set(WORKERS.cast()) };
     INIT.store(2, Ordering::Release);
+    publish_pool();
+}
+
+/// Let generated code use this worker thread's pool directly.
+fn publish_pool() {
+    let pool = if crate::counts_live() { null_mut() } else { pool() };
+    sys::pool_slot_set(pool.cast());
 }
 
 /// 0 before the runtime is set up, 1 while a thread sets it up, 2 after.
@@ -311,6 +404,7 @@ pub fn run_foreign(entry: extern "C" fn(*mut u8), arg: *mut u8) {
         let arg = (&raw mut visit).cast();
         f.write(Fiber { stack, entry: visit_main, arg, worker: w, off_cpu: true, ..thread_fiber() });
         (*f).sp = initial_frame(stack, stack.add(STACK_SIZE), f);
+        list_fiber(f);
         valgrind_stack(stack, stack.add(STACK_SIZE));
         make_ready(f);
         while !core::ptr::read_volatile(&raw const visit.done) {
@@ -322,6 +416,7 @@ pub fn run_foreign(entry: extern "C" fn(*mut u8), arg: *mut u8) {
         }
         // Blocks that may be in cycles stay with the fiber's state, which
         // ends here: cycles made by one call from C are not collected.
+        unlist_fiber(f);
         sys::stack_free((*f).stack, STACK_SIZE);
         core::ptr::drop_in_place(&raw mut (*f).dying);
         core::ptr::drop_in_place(&raw mut (*f).cycles);
@@ -1028,6 +1123,7 @@ extern "C" fn idle_main(_: *mut u8) {
 /// A thread of the pool: it waits for fibers placed on it.
 fn worker_main(w: *mut u8) {
     sys::worker_set(w);
+    publish_pool();
     // Its own fiber is never made ready, so this never returns.
     park();
 }
@@ -1175,6 +1271,7 @@ pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u
         crate::dovy_rt_retain(context);
         f.write(Fiber { stack, entry, arg, worker: w, off_cpu: true, context, ..thread_fiber() });
         (*f).sp = initial_frame(stack, stack.add(STACK_SIZE), f);
+        list_fiber(f);
         valgrind_stack(stack, stack.add(STACK_SIZE));
     }
     make_ready(f);
@@ -1233,6 +1330,7 @@ pub extern "C" fn dovy_rt_fiber_join(f: *mut Fiber) {
     // SAFETY: the fiber has finished, and its worker left its stack;
     // `wait` took over its candidates.
     unsafe {
+        unlist_fiber(f);
         sys::stack_free((*f).stack, STACK_SIZE);
         core::ptr::drop_in_place(&raw mut (*f).dying);
         core::ptr::drop_in_place(&raw mut (*f).cycles);
@@ -1997,6 +2095,37 @@ pub fn set_fs_status(status: i64) {
     unsafe { (*current()).fs_status = status };
 }
 
+/// Count `bytes` the allocator took for the fiber running on this worker,
+/// if any.
+pub(crate) fn charge(bytes: usize) {
+    let w = worker();
+    if w.is_null() {
+        return;
+    }
+    // SAFETY: this thread's worker; only the running fiber's own count is
+    // changed, by the thread it runs on.
+    unsafe {
+        let f = (*w).current;
+        if !f.is_null() {
+            (*f).taken += bytes as u64;
+        }
+    }
+}
+
+/// The current fiber's count of bytes taken, and its stack's size (0 for
+/// a thread's own stack).
+pub(crate) fn memory_of_current() -> (u64, u64) {
+    if INIT.load(Ordering::Relaxed) != 2 || worker().is_null() {
+        return (0, 0);
+    }
+    let f = current();
+    if f.is_null() {
+        return (0, 0);
+    }
+    // SAFETY: the running fiber.
+    unsafe { ((*f).taken, if (*f).stack.is_null() { 0 } else { STACK_SIZE as u64 }) }
+}
+
 /// The status of the current fiber's last file operation.
 pub fn fs_status() -> i64 {
     // SAFETY: as in `set_fs_status`.
@@ -2222,6 +2351,9 @@ pub fn wait_fd(handle: i64, write: bool) -> FdReady {
         }
         (*me).parked = Park::Io(fd, write);
         FD_WAITING += 1;
+        // The Windows poller asks only about the sockets fibers wait on.
+        #[cfg(windows)]
+        crate::net::poll::wake(POLLER);
     }
     park_locked();
     lock();
@@ -2242,40 +2374,84 @@ pub fn wait_fd(handle: i64, write: bool) -> FdReady {
 
 /// The poller thread: it makes the fibers waiting on descriptors that
 /// became ready ready.
+#[cfg(not(windows))]
 fn poller_main(handle: *mut u8) {
     let handle = handle as usize as i64;
     let mut events = [(0usize, false, false); 64];
     loop {
         let n = crate::net::poll::wait(handle, &mut events);
+        deliver(&events[..n]);
+    }
+}
+
+/// The poller thread on Windows: each round it asks about the sockets
+/// fibers wait on, until one is ready or a fiber starts waiting.
+#[cfg(windows)]
+fn poller_main(handle: *mut u8) {
+    let handle = handle as usize as i64;
+    let mut events = [(0usize, false, false); 64];
+    let mut wants: *mut (usize, bool, bool) = null_mut();
+    let mut cap = 0usize;
+    loop {
         lock();
-        // SAFETY: `LOCK` is held.
-        unsafe {
-            for &(fd, readable, writable) in &events[..n] {
-                if fd >= FDS_LEN {
+        // SAFETY: `LOCK` is held; `wants` has room for `cap` entries.
+        let count = unsafe {
+            if cap < FDS_LEN {
+                if !wants.is_null() {
+                    crate::raw_free(wants.cast());
+                }
+                cap = FDS_LEN;
+                wants = crate::raw_alloc(cap * core::mem::size_of::<(usize, bool, bool)>()).cast();
+            }
+            let mut count = 0;
+            for fd in 0..FDS_LEN {
+                let s = &*FDS.add(fd);
+                if s.open && (!s.reader.is_null() || !s.writer.is_null()) {
+                    wants.add(count).write((fd, !s.reader.is_null(), !s.writer.is_null()));
+                    count += 1;
+                }
+            }
+            count
+        };
+        unlock();
+        // SAFETY: `count` entries were written.
+        let list = unsafe { core::slice::from_raw_parts(wants, count) };
+        let n = crate::net::poll::wait_for(handle, list, &mut events);
+        deliver(&events[..n]);
+    }
+}
+
+/// Make the fibers waiting on what became ready ready; keep readiness
+/// that came with none waiting.
+fn deliver(events: &[(usize, bool, bool)]) {
+    lock();
+    // SAFETY: `LOCK` is held.
+    unsafe {
+        for &(fd, readable, writable) in events {
+            if fd >= FDS_LEN {
+                continue;
+            }
+            let slot = FDS.add(fd);
+            for (want, waiter, flag) in [
+                (readable, &raw mut (*slot).reader, &raw mut (*slot).readable),
+                (writable, &raw mut (*slot).writer, &raw mut (*slot).writable),
+            ] {
+                if !want {
                     continue;
                 }
-                let slot = FDS.add(fd);
-                for (want, waiter, flag) in [
-                    (readable, &raw mut (*slot).reader, &raw mut (*slot).readable),
-                    (writable, &raw mut (*slot).writer, &raw mut (*slot).writable),
-                ] {
-                    if !want {
-                        continue;
-                    }
-                    let f = *waiter;
-                    if f.is_null() {
-                        *flag = true;
-                    } else {
-                        *waiter = null_mut();
-                        (*f).parked = Park::None;
-                        FD_WAITING -= 1;
-                        make_ready(f);
-                    }
+                let f = *waiter;
+                if f.is_null() {
+                    *flag = true;
+                } else {
+                    *waiter = null_mut();
+                    (*f).parked = Park::None;
+                    FD_WAITING -= 1;
+                    make_ready(f);
                 }
             }
         }
-        unlock();
     }
+    unlock();
 }
 
 // --------------------------------------------------------------- lazy let

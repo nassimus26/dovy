@@ -270,6 +270,8 @@ let balance = ledger.read { it.balance(id) }?   // reads the agreed state
 
 `cluster.replicated` is the one-group form of the same machinery.
 
+Status: the consensus core is implemented, without I/O, in `cluster.consensus`: `Raft` is one replica of one group, driven by `tick()`, `step(envelope)`, `propose`, `readIndex`, `changeMembership` and `transferLeadership`, whose `ready()` lists the messages to send, the entries to apply, a snapshot to restore and the reads that may be served; `LogStore` is the log interface, with `MemoryLog` and `FileLog`, the default, which keeps checksummed records in a directory, drops a torn tail when it opens and writes the log again by a rename after each snapshot (`run/raft_file_log.dovy`); `RaftHost` holds the groups of one node, batches their messages per destination, quiets idle groups and sends one `Alive` per pair of nodes in their place (`run/raft_consensus.dovy`). Not yet: `cluster.replicated`, `lease`, `leader` and `lock` over the cluster transport, snapshots streamed in chunks, measured clock drift, follower reads, effects and `@Since`.
+
 ## 29.10 Data-parallel work on a cluster
 
 `collection.parallel()` spreads a pipeline over the cores of one machine ([28.9](28-collections-and-streams.md#289-parallel-pipelines)); `distributed()` spreads it over the cluster with the same operators:

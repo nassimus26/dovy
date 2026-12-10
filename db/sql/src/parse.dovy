@@ -1,0 +1,882 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The SQL subset: tokens, the syntax tree, and a recursive-descent parser.
+//
+//   create table t (c type, ...) [with (storage = rows | columns)]
+//   create index i on t (c)          drop table t      drop index i
+//   alter table t set storage = rows | columns
+//   insert into t [(c, ...)] values (e, ...), ...
+//   select [distinct] items from t [a] [[left] join u [b] on e]...
+//          [where e] [group by e, ...] [having e] [order by e [asc|desc], ...]
+//          [limit n] [offset n] [for update | for no key update | for share
+//          | for key share [nowait | skip locked]]
+//   update t set c = e, ... [where e]          delete from t [where e]
+//   begin [isolation level serializable | repeatable read | read committed]
+//   commit   rollback   savepoint s   rollback to [savepoint] s   release [savepoint] s
+//   lock table t in <mode> mode [nowait]
+//
+// Types: int, bigint, integer, float, double precision, real, text,
+// varchar, boolean. Expressions: literals, $n parameters, columns
+// (`c` or `t.c`), + - * / %, ||, = <> != < <= > >=, and, or, not,
+// is [not] null, [not] in (...), between, like, and the functions
+// count, sum, avg, min, max, lower, upper, length, coalesce, abs.
+
+import dovydb.*
+
+pub value SqlError(pub detail: String, pub code: String = "42601") : Error {
+    pub get message: String = detail
+}
+
+internal enum Tok {
+    Word(text: String)        // an identifier or a keyword, lowercased
+    Quoted(text: String)      // "an identifier", as written
+    Num(text: String)
+    Str(text: String)
+    Param(n: Int)
+    Sym(text: String)
+    End
+}
+
+internal fun isWordByte(c: Int): Bool =
+    (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or (c >= 48 and c <= 57) or c == 95 or c >= 128
+
+internal fun lex(sql: String): Result<List<Tok>, SqlError> {
+    let b = sql.bytes()
+    var out = List<Tok>()
+    var i = 0
+    while i < b.count {
+        let c = Int(b[i])
+        if c == 32 or c == 9 or c == 10 or c == 13 {
+            i += 1
+            continue
+        }
+        if c == 45 and i + 1 < b.count and Int(b[i + 1]) == 45 {
+            while i < b.count and Int(b[i]) != 10 {
+                i += 1
+            }
+            continue
+        }
+        if (c >= 48 and c <= 57) or (c == 46 and i + 1 < b.count and Int(b[i + 1]) >= 48 and Int(b[i + 1]) <= 57) {
+            var j = i
+            while j < b.count and ((Int(b[j]) >= 48 and Int(b[j]) <= 57) or Int(b[j]) == 46 or Int(b[j]) == 101 or Int(b[j]) == 69) {
+                j += 1
+            }
+            out.add(Tok.Num(b.slice(i, j).decodeUtf8() ?? ""))
+            i = j
+            continue
+        }
+        if isWordByte(c) {
+            var j = i
+            while j < b.count and isWordByte(Int(b[j])) {
+                j += 1
+            }
+            out.add(Tok.Word((b.slice(i, j).decodeUtf8() ?? "").lower()))
+            i = j
+            continue
+        }
+        if c == 39 or c == 34 {
+            // 'text' with '' for a quote; "identifier" likewise.
+            let buf = ByteBuffer()
+            var j = i + 1
+            var closed = false
+            while j < b.count {
+                if Int(b[j]) == c {
+                    if j + 1 < b.count and Int(b[j + 1]) == c {
+                        buf.add(u8(c))
+                        j += 2
+                        continue
+                    }
+                    closed = true
+                    break
+                }
+                buf.add(b[j])
+                j += 1
+            }
+            if not closed {
+                return Err(SqlError("unterminated quoted text"))
+            }
+            let text = buf.toBytes().decodeUtf8() ?? ""
+            out.add(if c == 39 { Tok.Str(text) } else { Tok.Quoted(text) })
+            i = j + 1
+            continue
+        }
+        if c == 36 {
+            var j = i + 1
+            while j < b.count and Int(b[j]) >= 48 and Int(b[j]) <= 57 {
+                j += 1
+            }
+            out.add(Tok.Param((b.slice(i + 1, j).decodeUtf8() ?? "").toInt() ?? 0))
+            i = j
+            continue
+        }
+        let three = if i + 2 < b.count { b.slice(i, i + 3).decodeUtf8() ?? "" } else { "" }
+        if three == "->>" {
+            out.add(Tok.Sym(three))
+            i += 3
+            continue
+        }
+        let two = if i + 1 < b.count { b.slice(i, i + 2).decodeUtf8() ?? "" } else { "" }
+        if two == "<=" or two == ">=" or two == "<>" or two == "!=" or two == "||" or two == "->" or two == "::" {
+            out.add(Tok.Sym(two))
+            i += 2
+            continue
+        }
+        out.add(Tok.Sym(b.slice(i, i + 1).decodeUtf8() ?? ""))
+        i += 1
+    }
+    out.add(Tok.End)
+    return Ok(out)
+}
+
+// The arguments of a table function, when a name is followed by `(`.
+internal fun functionArgs(p: Parser): Result<List<Expr>?, SqlError> {
+    if not p.eatSym("(") {
+        return Ok(null)
+    }
+    var args = List<Expr>()
+    if not p.eatSym(")") {
+        args.add(expr(p)?)
+        while p.eatSym(",") {
+            args.add(expr(p)?)
+        }
+        p.expectSym(")")?
+    }
+    return Ok(args)
+}
+
+// An expression. Children are kept in lists, so the type has a size.
+pub enum Expr {
+    Lit(value: Datum)
+    Param(n: Int)
+    Col(table: String, name: String)
+    // `op` over `args`: binary operators, `not`, `neg`, `isnull`,
+    // `notnull`, `in`, `notin`, `between`, `like`.
+    Op(op: String, args: List<Expr>)
+    Call(name: String, args: List<Expr>, star: Bool)
+}
+
+pub value SelectItem(pub expr: Expr?, pub alias: String, pub star: String?)
+
+pub value Join(pub table: String, pub alias: String, pub on: Expr, pub left: Bool, pub args: List<Expr>? = null)
+
+pub value OrderBy(pub expr: Expr, pub descending: Bool)
+
+pub value Select(
+    pub items: List<SelectItem>,
+    pub distinct: Bool,
+    pub from: String?,
+    pub alias: String,
+    pub joins: List<Join>,
+    pub filter: Expr?,
+    pub groupBy: List<Expr>,
+    pub having: Expr?,
+    pub orderBy: List<OrderBy>,
+    pub limit: Expr?,
+    pub offset: Expr?,
+    pub lock: RowLock?,
+    pub wait: LockWait,
+    // The arguments when `from` names a table function.
+    pub fromArgs: List<Expr>? = null
+)
+
+pub enum Statement {
+    CreateTable(name: String, columns: List<Column>, storage: Storage)
+    CreateIndex(name: String, table: String, column: String)
+    DropTable(name: String)
+    DropIndex(name: String)
+    AlterStorage(name: String, storage: Storage)
+    Insert(table: String, columns: List<String>, rows: List<List<Expr>>)
+    Query(select: Select)
+    Update(table: String, sets: List<(String, Expr)>, filter: Expr?)
+    Delete(table: String, filter: Expr?)
+    Begin(isolation: Isolation?)
+    Commit
+    Rollback
+    Savepoint(name: String)
+    RollbackTo(name: String)
+    Release(name: String)
+    LockTable(name: String, mode: TableLock, wait: LockWait)
+}
+
+internal class Parser(internal toks: List<Tok>, internal var at: Int = 0) {
+    internal fun peek(): Tok = toks[at]
+
+    internal fun peekAt(n: Int): Tok = if at + n < toks.count { toks[at + n] } else { Tok.End }
+
+    internal fun next(): Tok {
+        let t = toks[at]
+        if at < toks.count - 1 {
+            at += 1
+        }
+        return t
+    }
+
+    internal fun isWord(w: String): Bool = match peek() {
+        Tok.Word(t) -> t == w
+        else -> false
+    }
+
+    internal fun isSym(s: String): Bool = match peek() {
+        Tok.Sym(t) -> t == s
+        else -> false
+    }
+
+    internal fun eatWord(w: String): Bool {
+        if isWord(w) {
+            _ = next()
+            return true
+        }
+        return false
+    }
+
+    internal fun eatSym(s: String): Bool {
+        if isSym(s) {
+            _ = next()
+            return true
+        }
+        return false
+    }
+
+    internal fun expectWord(w: String): Result<Unit, SqlError> {
+        if eatWord(w) {
+            return Ok(Unit)
+        }
+        return Err(SqlError("syntax error: expected ${w.upper()} at ${describe(peek())}"))
+    }
+
+    internal fun expectSym(s: String): Result<Unit, SqlError> {
+        if eatSym(s) {
+            return Ok(Unit)
+        }
+        return Err(SqlError("syntax error: expected `$s` at ${describe(peek())}"))
+    }
+
+    internal fun name(): Result<String, SqlError> = match next() {
+        Tok.Word(t) -> Ok(t)
+        Tok.Quoted(t) -> Ok(t)
+        else -> Err(SqlError("syntax error: expected a name at ${describe(toks[at - 1])}"))
+    }
+
+    internal fun ended(): Bool {
+        _ = eatSym(";")
+        return match peek() {
+            Tok.End -> true
+            else -> false
+        }
+    }
+}
+
+internal fun describe(t: Tok): String = match t {
+    Tok.Word(w) -> "`$w`"
+    Tok.Quoted(w) -> "\"$w\""
+    Tok.Num(n) -> n
+    Tok.Str(s) -> "'$s'"
+    Tok.Param(n) -> "\$$n"
+    Tok.Sym(s) -> "`$s`"
+    Tok.End -> "the end"
+}
+
+// Parse one statement.
+pub fun parse(sql: String): Result<Statement, SqlError> {
+    let p = Parser(lex(sql)?)
+    let s = statement(p)?
+    if not p.ended() {
+        return Err(SqlError("syntax error at ${describe(p.peek())}"))
+    }
+    return Ok(s)
+}
+
+internal fun statement(p: Parser): Result<Statement, SqlError> {
+    if p.eatWord("select") {
+        return Ok(Statement.Query(select(p)?))
+    }
+    if p.eatWord("insert") {
+        p.expectWord("into")?
+        let table = p.name()?
+        var columns = List<String>()
+        if p.eatSym("(") {
+            columns.add(p.name()?)
+            while p.eatSym(",") {
+                columns.add(p.name()?)
+            }
+            p.expectSym(")")?
+        }
+        p.expectWord("values")?
+        var rows = List<List<Expr>>()
+        while true {
+            p.expectSym("(")?
+            var row = List<Expr>()
+            row.add(expr(p)?)
+            while p.eatSym(",") {
+                row.add(expr(p)?)
+            }
+            p.expectSym(")")?
+            rows.add(row)
+            if not p.eatSym(",") {
+                break
+            }
+        }
+        return Ok(Statement.Insert(table, columns, rows))
+    }
+    if p.eatWord("update") {
+        let table = p.name()?
+        p.expectWord("set")?
+        var sets = List<(String, Expr)>()
+        while true {
+            let c = p.name()?
+            p.expectSym("=")?
+            sets.add((c, expr(p)?))
+            if not p.eatSym(",") {
+                break
+            }
+        }
+        let filter: Expr? = if p.eatWord("where") { expr(p)? } else { null }
+        return Ok(Statement.Update(table, sets, filter))
+    }
+    if p.eatWord("delete") {
+        p.expectWord("from")?
+        let table = p.name()?
+        let filter: Expr? = if p.eatWord("where") { expr(p)? } else { null }
+        return Ok(Statement.Delete(table, filter))
+    }
+    if p.eatWord("create") {
+        if p.eatWord("index") {
+            let name = p.name()?
+            p.expectWord("on")?
+            let table = p.name()?
+            p.expectSym("(")?
+            let column = p.name()?
+            p.expectSym(")")?
+            return Ok(Statement.CreateIndex(name, table, column))
+        }
+        p.expectWord("table")?
+        let name = p.name()?
+        p.expectSym("(")?
+        var columns = List<Column>()
+        while true {
+            let c = p.name()?
+            columns.add(Column(c, columnType(p)?))
+            // Constraints this subset accepts and ignores.
+            while p.eatWord("primary") or p.eatWord("key") or p.eatWord("not") or p.eatWord("null") {
+            }
+            if not p.eatSym(",") {
+                break
+            }
+        }
+        p.expectSym(")")?
+        var storage = Storage.Rows
+        if p.eatWord("with") {
+            p.expectSym("(")?
+            p.expectWord("storage")?
+            p.expectSym("=")?
+            storage = storageKind(p)?
+            p.expectSym(")")?
+        }
+        return Ok(Statement.CreateTable(name, columns, storage))
+    }
+    if p.eatWord("drop") {
+        if p.eatWord("index") {
+            return Ok(Statement.DropIndex(p.name()?))
+        }
+        p.expectWord("table")?
+        return Ok(Statement.DropTable(p.name()?))
+    }
+    if p.eatWord("alter") {
+        p.expectWord("table")?
+        let name = p.name()?
+        p.expectWord("set")?
+        p.expectWord("storage")?
+        _ = p.eatSym("=")
+        return Ok(Statement.AlterStorage(name, storageKind(p)?))
+    }
+    if p.eatWord("begin") or p.eatWord("start") {
+        _ = p.eatWord("transaction") or p.eatWord("work")
+        var isolation: Isolation? = null
+        if p.eatWord("isolation") {
+            p.expectWord("level")?
+            isolation = isolationLevel(p)?
+        }
+        return Ok(Statement.Begin(isolation))
+    }
+    if p.eatWord("commit") or p.eatWord("end") {
+        return Ok(Statement.Commit)
+    }
+    if p.eatWord("rollback") or p.eatWord("abort") {
+        if p.eatWord("to") {
+            _ = p.eatWord("savepoint")
+            return Ok(Statement.RollbackTo(p.name()?))
+        }
+        return Ok(Statement.Rollback)
+    }
+    if p.eatWord("savepoint") {
+        return Ok(Statement.Savepoint(p.name()?))
+    }
+    if p.eatWord("release") {
+        _ = p.eatWord("savepoint")
+        return Ok(Statement.Release(p.name()?))
+    }
+    if p.eatWord("lock") {
+        _ = p.eatWord("table")
+        let name = p.name()?
+        var mode = TableLock.AccessExclusive
+        if p.eatWord("in") {
+            mode = tableLockMode(p)?
+            p.expectWord("mode")?
+        }
+        let wait = if p.eatWord("nowait") { LockWait.NoWait } else { LockWait.Block }
+        return Ok(Statement.LockTable(name, mode, wait))
+    }
+    return Err(SqlError("syntax error at ${describe(p.peek())}"))
+}
+
+internal fun columnType(p: Parser): Result<ColumnType, SqlError> {
+    let t = p.name()?
+    if t == "int" or t == "integer" or t == "bigint" or t == "smallint" or t == "int8" or t == "int4" {
+        return Ok(ColumnType.Integer)
+    }
+    if t == "float" or t == "real" or t == "float8" or t == "numeric" {
+        return Ok(ColumnType.Float)
+    }
+    if t == "double" {
+        _ = p.eatWord("precision")
+        return Ok(ColumnType.Float)
+    }
+    if t == "text" or t == "varchar" or t == "char" {
+        if p.eatSym("(") {
+            _ = p.next()
+            p.expectSym(")")?
+        }
+        return Ok(ColumnType.Text)
+    }
+    if t == "boolean" or t == "bool" {
+        return Ok(ColumnType.Boolean)
+    }
+    return Err(SqlError("type \"$t\" does not exist", "42704"))
+}
+
+internal fun storageKind(p: Parser): Result<Storage, SqlError> {
+    let s = p.name()?
+    if s == "rows" or s == "row" {
+        return Ok(Storage.Rows)
+    }
+    if s == "columns" or s == "column" or s == "columnar" {
+        return Ok(Storage.Columns)
+    }
+    return Err(SqlError("unknown storage \"$s\": use rows or columns", "22023"))
+}
+
+internal fun isolationLevel(p: Parser): Result<Isolation, SqlError> {
+    if p.eatWord("serializable") {
+        return Ok(Isolation.Serializable)
+    }
+    if p.eatWord("repeatable") {
+        p.expectWord("read")?
+        return Ok(Isolation.RepeatableRead)
+    }
+    if p.eatWord("read") {
+        if p.eatWord("committed") or p.eatWord("uncommitted") {
+            return Ok(Isolation.ReadCommitted)
+        }
+    }
+    return Err(SqlError("syntax error: unknown isolation level"))
+}
+
+internal fun tableLockMode(p: Parser): Result<TableLock, SqlError> {
+    if p.eatWord("access") {
+        if p.eatWord("share") {
+            return Ok(TableLock.AccessShare)
+        }
+        p.expectWord("exclusive")?
+        return Ok(TableLock.AccessExclusive)
+    }
+    if p.eatWord("row") {
+        if p.eatWord("share") {
+            return Ok(TableLock.RowShare)
+        }
+        p.expectWord("exclusive")?
+        return Ok(TableLock.RowExclusive)
+    }
+    if p.eatWord("share") {
+        if p.eatWord("update") {
+            p.expectWord("exclusive")?
+            return Ok(TableLock.ShareUpdateExclusive)
+        }
+        if p.eatWord("row") {
+            p.expectWord("exclusive")?
+            return Ok(TableLock.ShareRowExclusive)
+        }
+        return Ok(TableLock.Share)
+    }
+    p.expectWord("exclusive")?
+    return Ok(TableLock.Exclusive)
+}
+
+internal fun select(p: Parser): Result<Select, SqlError> {
+    let distinct = p.eatWord("distinct")
+    var items = List<SelectItem>()
+    while true {
+        if p.eatSym("*") {
+            items.add(SelectItem(null, "*", ""))
+        } else {
+            // t.* or an expression with an optional alias.
+            var star = ""
+            match p.peek() {
+                Tok.Word(w) -> {
+                    let dot = match p.peekAt(1) {
+                        Tok.Sym(s) -> s == "."
+                        else -> false
+                    }
+                    let all = match p.peekAt(2) {
+                        Tok.Sym(s) -> s == "*"
+                        else -> false
+                    }
+                    if dot and all {
+                        star = w
+                    }
+                }
+                else -> {}
+            }
+            if star != "" {
+                _ = p.next()
+                _ = p.next()
+                _ = p.next()
+                items.add(SelectItem(null, "*", star))
+            } else {
+                let e = expr(p)?
+                var alias = ""
+                if p.eatWord("as") {
+                    alias = p.name()?
+                } else {
+                    match p.peek() {
+                        Tok.Word(w) -> {
+                            if not RESERVED.contains(w) {
+                                alias = w
+                                _ = p.next()
+                            }
+                        }
+                        Tok.Quoted(w) -> {
+                            alias = w
+                            _ = p.next()
+                        }
+                        else -> {}
+                    }
+                }
+                items.add(SelectItem(e, alias, null))
+            }
+        }
+        if not p.eatSym(",") {
+            break
+        }
+    }
+    var from: String? = null
+    var alias = ""
+    var joins = List<Join>()
+    var fromArgs: List<Expr>? = null
+    if p.eatWord("from") {
+        let table = p.name()?
+        from = table
+        fromArgs = functionArgs(p)?
+        alias = tableAlias(p, table)
+        while true {
+            var left = false
+            if p.eatWord("left") {
+                _ = p.eatWord("outer")
+                left = true
+                p.expectWord("join")?
+            } else if p.eatWord("inner") {
+                p.expectWord("join")?
+            } else if not p.eatWord("join") {
+                break
+            }
+            let t = p.name()?
+            let jargs = functionArgs(p)?
+            let a = tableAlias(p, t)
+            p.expectWord("on")?
+            joins.add(Join(t, a, expr(p)?, left, jargs))
+        }
+    }
+    let filter: Expr? = if p.eatWord("where") { expr(p)? } else { null }
+    var groupBy = List<Expr>()
+    if p.eatWord("group") {
+        p.expectWord("by")?
+        groupBy.add(expr(p)?)
+        while p.eatSym(",") {
+            groupBy.add(expr(p)?)
+        }
+    }
+    let having: Expr? = if p.eatWord("having") { expr(p)? } else { null }
+    var orderBy = List<OrderBy>()
+    if p.eatWord("order") {
+        p.expectWord("by")?
+        while true {
+            let e = expr(p)?
+            var desc = false
+            if p.eatWord("desc") {
+                desc = true
+            } else {
+                _ = p.eatWord("asc")
+            }
+            orderBy.add(OrderBy(e, desc))
+            if not p.eatSym(",") {
+                break
+            }
+        }
+    }
+    var limit: Expr? = null
+    var offset: Expr? = null
+    for _ in 0..<2 {
+        if p.eatWord("limit") {
+            limit = expr(p)?
+        }
+        if p.eatWord("offset") {
+            offset = expr(p)?
+        }
+    }
+    var lock: RowLock? = null
+    var wait = LockWait.Block
+    if p.eatWord("for") {
+        if p.eatWord("update") {
+            lock = RowLock.Update
+        } else if p.eatWord("no") {
+            p.expectWord("key")?
+            p.expectWord("update")?
+            lock = RowLock.NoKeyUpdate
+        } else if p.eatWord("share") {
+            lock = RowLock.Share
+        } else {
+            p.expectWord("key")?
+            p.expectWord("share")?
+            lock = RowLock.KeyShare
+        }
+        if p.eatWord("nowait") {
+            wait = LockWait.NoWait
+        } else if p.eatWord("skip") {
+            p.expectWord("locked")?
+            wait = LockWait.SkipLocked
+        }
+    }
+    return Ok(Select(items, distinct, from, alias, joins, filter, groupBy, having, orderBy, limit, offset, lock, wait, fromArgs))
+}
+
+const RESERVED: List<String> = [
+    "from", "where", "group", "having", "order", "limit", "offset", "for", "join", "left", "inner",
+    "on", "and", "or", "not", "as", "asc", "desc", "union", "outer", "set", "values"
+]
+
+internal fun tableAlias(p: Parser, table: String): String {
+    if p.eatWord("as") {
+        return p.name().ok() ?? table
+    }
+    match p.peek() {
+        Tok.Word(w) -> {
+            if not RESERVED.contains(w) {
+                _ = p.next()
+                return w
+            }
+        }
+        else -> {}
+    }
+    return table
+}
+
+internal fun expr(p: Parser): Result<Expr, SqlError> = orExpr(p)
+
+internal fun orExpr(p: Parser): Result<Expr, SqlError> {
+    var left = andExpr(p)?
+    while p.eatWord("or") {
+        left = Expr.Op("or", [left, andExpr(p)?])
+    }
+    return Ok(left)
+}
+
+internal fun andExpr(p: Parser): Result<Expr, SqlError> {
+    var left = notExpr(p)?
+    while p.eatWord("and") {
+        left = Expr.Op("and", [left, notExpr(p)?])
+    }
+    return Ok(left)
+}
+
+internal fun notExpr(p: Parser): Result<Expr, SqlError> {
+    if p.eatWord("not") {
+        return Ok(Expr.Op("not", [notExpr(p)?]))
+    }
+    return comparison(p)
+}
+
+internal fun comparison(p: Parser): Result<Expr, SqlError> {
+    let left = additive(p)?
+    for op in ["=", "<>", "!=", "<=", ">=", "<", ">"] {
+        if p.eatSym(op) {
+            return Ok(Expr.Op(if op == "!=" { "<>" } else { op }, [left, additive(p)?]))
+        }
+    }
+    if p.eatWord("is") {
+        let negated = p.eatWord("not")
+        p.expectWord("null")?
+        return Ok(Expr.Op(if negated { "notnull" } else { "isnull" }, [left]))
+    }
+    let negated = p.eatWord("not")
+    if p.eatWord("in") {
+        p.expectSym("(")?
+        var args: List<Expr> = [left]
+        args.add(expr(p)?)
+        while p.eatSym(",") {
+            args.add(expr(p)?)
+        }
+        p.expectSym(")")?
+        return Ok(Expr.Op(if negated { "notin" } else { "in" }, args))
+    }
+    if p.eatWord("between") {
+        let low = additive(p)?
+        p.expectWord("and")?
+        let e = Expr.Op("between", [left, low, additive(p)?])
+        return Ok(if negated { Expr.Op("not", [e]) } else { e })
+    }
+    if p.eatWord("like") {
+        let e = Expr.Op("like", [left, additive(p)?])
+        return Ok(if negated { Expr.Op("not", [e]) } else { e })
+    }
+    if negated {
+        return Err(SqlError("syntax error: expected IN, BETWEEN or LIKE after NOT"))
+    }
+    return Ok(left)
+}
+
+internal fun additive(p: Parser): Result<Expr, SqlError> {
+    var left = multiplicative(p)?
+    while true {
+        if p.eatSym("+") {
+            left = Expr.Op("+", [left, multiplicative(p)?])
+        } else if p.eatSym("-") {
+            left = Expr.Op("-", [left, multiplicative(p)?])
+        } else if p.eatSym("||") {
+            left = Expr.Op("||", [left, multiplicative(p)?])
+        } else {
+            return Ok(left)
+        }
+    }
+    return Ok(left)
+}
+
+internal fun multiplicative(p: Parser): Result<Expr, SqlError> {
+    var left = unary(p)?
+    while true {
+        if p.eatSym("*") {
+            left = Expr.Op("*", [left, unary(p)?])
+        } else if p.eatSym("/") {
+            left = Expr.Op("/", [left, unary(p)?])
+        } else if p.eatSym("%") {
+            left = Expr.Op("%", [left, unary(p)?])
+        } else {
+            return Ok(left)
+        }
+    }
+    return Ok(left)
+}
+
+internal fun unary(p: Parser): Result<Expr, SqlError> {
+    if p.eatSym("-") {
+        return Ok(Expr.Op("neg", [unary(p)?]))
+    }
+    _ = p.eatSym("+")
+    return postfix(p)
+}
+
+// JSON access, PostgreSQL's: `doc -> 'key'` is the member as JSON text,
+// `doc ->> 'key'` the member as text (a string without its quotes), and
+// an integer key indexes an array. `e::type` converts.
+internal fun postfix(p: Parser): Result<Expr, SqlError> {
+    var e = primary(p)?
+    while true {
+        if p.eatSym("->>") {
+            e = Expr.Op("->>", [e, primary(p)?])
+        } else if p.eatSym("->") {
+            e = Expr.Op("->", [e, primary(p)?])
+        } else if p.eatSym("::") {
+            var type = p.name()?
+            if type == "double" {
+                _ = p.name()?
+                type = "float"
+            }
+            e = Expr.Op("cast", [e, Expr.Lit(Datum.S(castName(type) ?? return Err(SqlError("type \"$type\" does not exist", "42704"))))])
+        } else {
+            return Ok(e)
+        }
+    }
+    return Ok(e)
+}
+
+internal fun castName(type: String): String? {
+    if type == "int" or type == "integer" or type == "bigint" or type == "int8" or type == "int4" or type == "smallint" {
+        return "integer"
+    }
+    if type == "float" or type == "real" or type == "float8" or type == "float4" or type == "numeric" {
+        return "float"
+    }
+    if type == "text" or type == "varchar" or type == "json" or type == "jsonb" {
+        return "text"
+    }
+    if type == "bool" or type == "boolean" {
+        return "boolean"
+    }
+    return null
+}
+
+internal fun primary(p: Parser): Result<Expr, SqlError> {
+    let t = p.next()
+    match t {
+        Tok.Num(n) -> {
+            let i = n.toInt()
+            if i != null {
+                return Ok(Expr.Lit(Datum.I(i)))
+            }
+            let f = n.toFloat() ?? return Err(SqlError("invalid number $n", "22P02"))
+            return Ok(Expr.Lit(Datum.F(f)))
+        }
+        Tok.Str(s) -> return Ok(Expr.Lit(Datum.S(s)))
+        Tok.Param(n) -> return Ok(Expr.Param(n))
+        Tok.Sym(s) -> {
+            if s == "(" {
+                let e = expr(p)?
+                p.expectSym(")")?
+                return Ok(e)
+            }
+            return Err(SqlError("syntax error at `$s`"))
+        }
+        Tok.Quoted(name) -> return column(p, name)
+        Tok.Word(w) -> {
+            if w == "null" {
+                return Ok(Expr.Lit(Datum.Null))
+            }
+            if w == "true" or w == "false" {
+                return Ok(Expr.Lit(Datum.B(w == "true")))
+            }
+            if p.eatSym("(") {
+                if p.eatSym("*") {
+                    p.expectSym(")")?
+                    return Ok(Expr.Call(w, [], true))
+                }
+                var args = List<Expr>()
+                if not p.eatSym(")") {
+                    args.add(expr(p)?)
+                    while p.eatSym(",") {
+                        args.add(expr(p)?)
+                    }
+                    p.expectSym(")")?
+                }
+                return Ok(Expr.Call(w, args, false))
+            }
+            return column(p, w)
+        }
+        Tok.End -> return Err(SqlError("syntax error at the end of input"))
+    }
+}
+
+internal fun column(p: Parser, first: String): Result<Expr, SqlError> {
+    if p.eatSym(".") {
+        return Ok(Expr.Col(first, p.name()?))
+    }
+    return Ok(Expr.Col("", first))
+}

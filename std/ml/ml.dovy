@@ -1,0 +1,736 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `ml` package (chapters 17.2 and 27.8), first stage: layers, losses
+// and optimizers over `Tensor<f32>` on the CPU. Until `@Differentiable` is
+// compiled, each layer writes its own backward pass: `forward` keeps what
+// `backward` reads, and `backward` adds the gradients of its parameters
+// and returns the gradient of its input. No tape is recorded; the
+// compiled derivatives of 27.8 replace these hand-written ones later,
+// behind the same layers.
+
+import tensor.{Tensor, zeros, ones, randn, uniform, tensor, tanhOf, cosOf, halfToFloat}
+import fs
+import json
+import json.{JsonValue, JsonMember}
+
+// A trained value and the gradient gathered for it.
+pub class Parameter(pub var value: Tensor<f32>) {
+    pub var grad: Tensor<f32> = zerosLike(value)
+
+    // Adds `g` to the gradient.
+    pub fun accumulate(g: Tensor<f32>) {
+        grad = grad + g
+    }
+
+    pub fun zeroGrad() {
+        grad = zerosLike(value)
+    }
+}
+
+// A step of a network.
+pub trait Layer {
+    // The output for a batch `x`, keeping what `backward` needs.
+    fun forward(x: Tensor<f32>): Tensor<f32>
+    // From the gradient of the output, the gradient of the input; the
+    // parameters' gradients grow by theirs.
+    fun backward(grad: Tensor<f32>): Tensor<f32>
+    // The parameters with their names, as checkpoints store them:
+    // `weight`, `bias`, and `0.weight` for the first layer of a
+    // `Sequential`, as PyTorch names them.
+    fun named(): List<(String, Parameter)>
+    // Training or evaluation; only `Dropout` behaves differently.
+    fun train(on: Bool) {}
+    fun parameters(): List<Parameter> = named().map { it.1 }
+}
+
+// `x @ w.t + b`, with `w` of shape `[outputs, inputs]` as in PyTorch, so
+// checkpoints move between the two unchanged; `w` is initialized for ReLU
+// networks (He: normal with variance 2 / inputs), and `b` is zero.
+pub class Linear(inputs: Int, outputs: Int, seed: Int = 0) : Layer {
+    pub let weight: Parameter = Parameter(scaledNormal([outputs, inputs], (2.0 / f64(inputs)).sqrt(), seed))
+    pub let bias: Parameter = Parameter(zeros([outputs]))
+    var input: Tensor<f32> = zeros([0])
+
+    var shape: List<Int> = []
+
+    // `x` is `[..., inputs]`: leading axes are batch axes.
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        shape = x.shape
+        input = if x.rank == 2 { x } else { x.reshaped([-1, inputs]) }
+        let y = input @ weight.value.t + bias.value
+        if x.rank == 2 {
+            return y
+        }
+        var out = shape
+        out[out.count - 1] = outputs
+        return y.reshaped(out)
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        let g = if grad.rank == 2 { grad } else { grad.reshaped([-1, outputs]) }
+        weight.accumulate(g.t @ input)
+        bias.accumulate(g.sum(0))
+        let dx = g @ weight.value
+        return if shape.count == 2 { dx } else { dx.reshaped(shape) }
+    }
+
+    pub fun named(): List<(String, Parameter)> = [("weight", weight), ("bias", bias)]
+}
+
+// `max(x, 0)`.
+pub class ReLU() : Layer {
+    var input: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        input = x
+        return x.relu()
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        let zero = f32(0)
+        return grad.zip(input, { g, x -> if x > zero { g } else { zero } })
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+// The hyperbolic tangent.
+pub class Tanh() : Layer {
+    var output: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        output = x.tanh()
+        return output
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        let one = f32(1)
+        return grad.zip(output, { g, y -> g * (one - y * y) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+// The Gaussian error linear unit, in the tanh form GPT-2 and PyTorch's
+// `approximate="tanh"` use: `x/2 (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))`.
+pub class GELU() : Layer {
+    var input: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        input = x
+        return x.map { geluOf(it) }
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = grad.zip(input, { g, x -> g * geluSlope(x) })
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+fun geluOf(x: f32): f32 {
+    let v = f64(x)
+    return f32(0.5 * v * (1.0 + tanhOf(0.7978845608028654 * (v + 0.044715 * v * v * v))))
+}
+
+fun geluSlope(x: f32): f32 {
+    let v = f64(x)
+    let u = 0.7978845608028654 * (v + 0.044715 * v * v * v)
+    let t = tanhOf(u)
+    let du = 0.7978845608028654 * (1.0 + 3.0 * 0.044715 * v * v)
+    return f32(0.5 * (1.0 + t) + 0.5 * v * (1.0 - t * t) * du)
+}
+
+// Layers one after the other.
+pub class Sequential(layers: List<any Layer>) : Layer {
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        var y = x
+        for layer in layers {
+            y = layer.forward(y)
+        }
+        return y
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        var g = grad
+        var i = layers.count - 1
+        while i >= 0 {
+            g = layers[i].backward(g)
+            i -= 1
+        }
+        return g
+    }
+
+    pub fun named(): List<(String, Parameter)> {
+        var out: List<(String, Parameter)> = []
+        for (i, layer) in layers.indexed() {
+            for (name, p) in layer.named() {
+                out.add(("${i}.${name}", p))
+            }
+        }
+        return out
+    }
+
+    pub override fun train(on: Bool) {
+        for layer in layers {
+            layer.train(on)
+        }
+    }
+}
+
+// `x + inner(x)`: a residual connection around `inner`, whose output has
+// the shape of its input. Its parameters keep `inner`'s names.
+pub class Residual(inner: any Layer) : Layer {
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = x + inner.forward(x)
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = grad + inner.backward(grad)
+
+    pub fun named(): List<(String, Parameter)> = inner.named()
+
+    pub override fun train(on: Bool) {
+        inner.train(on)
+    }
+}
+
+// A learned vector per position, added to `[batch, positions, size]`
+// inputs of at most `positions` positions.
+pub class PositionalEmbedding(positions: Int, size: Int, seed: Int = 0) : Layer {
+    pub let weight: Parameter = Parameter(scaledNormal([positions, size], 0.02, seed))
+    var used: Int = 0
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        if x.rank != 3 or x.shape[1] > positions or x.shape[2] != size {
+            fail("PositionalEmbedding takes [batch, up to ${positions}, ${size}], not ${x.shape}")
+        }
+        used = x.shape[1]
+        return x + weight.value.slice(0, 0, used)
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        var rows = grad.sum(0).toList()
+        for i in 0..<((positions - used) * size) {
+            rows.add(f32(0))
+        }
+        weight.accumulate(tensor(rows, [positions, size]))
+        return grad
+    }
+
+    pub fun named(): List<(String, Parameter)> = [("weight", weight)]
+}
+
+// A table of `count` vectors of `size`: ids in, their rows out. The input
+// holds ids as numbers, of any shape `[...]`; the output is `[..., size]`.
+// Initialized normal with variance 1, as in PyTorch.
+pub class Embedding(count: Int, size: Int, seed: Int = 0) : Layer {
+    pub let weight: Parameter = Parameter(scaledNormal([count, size], 1.0, seed))
+    var ids: List<Int> = []
+    var shape: List<Int> = []
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        ids = x.toList().map { Int(it) }
+        shape = x.shape
+        var out = shape
+        out.add(size)
+        return weight.value.rows(ids).reshaped(out)
+    }
+
+    // Each row's gradient goes to the vector it was read from; ids get no
+    // gradient, so the input's is zero.
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        let g = grad.reshaped([ids.count, size]).toList()
+        var sums: List<f32> = []
+        sums.reserve(count * size)
+        for i in 0..<(count * size) {
+            sums.add(f32(0))
+        }
+        for (r, id) in ids.indexed() {
+            for k in 0..<size {
+                sums[id * size + k] = sums[id * size + k] + g[r * size + k]
+            }
+        }
+        weight.accumulate(tensor(sums, [count, size]))
+        return zeros(shape)
+    }
+
+    pub fun named(): List<(String, Parameter)> = [("weight", weight)]
+}
+
+// Normalization over the last axis, of size `size`, to mean 0 and
+// variance 1, then scaled by `weight` and shifted by `bias`.
+pub class LayerNorm(size: Int, epsilon: f32 = f32(1e-5)) : Layer {
+    pub let weight: Parameter = Parameter(ones([size]))
+    pub let bias: Parameter = Parameter(zeros([size]))
+    var normal: Tensor<f32> = zeros([0])
+    var inverse: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        let last = x.rank - 1
+        let mean = x.mean(last, keep = true)
+        let centered = x - mean
+        let variance = (centered * centered).mean(last, keep = true)
+        inverse = (variance + epsilon).sqrt().map { f32(1) / it }
+        normal = centered * inverse
+        return normal * weight.value + bias.value
+    }
+
+    // With `n` = `size`, `d` the gradient of the normalized value:
+    // `(n * d - sum(d) - xhat * sum(d * xhat)) * inverse / n`.
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        let flat = grad.reshaped([-1, size])
+        weight.accumulate((flat * normal.reshaped([-1, size])).sum(0))
+        bias.accumulate(flat.sum(0))
+        let last = grad.rank - 1
+        let d = grad * weight.value
+        let n = f32(size)
+        let sumD = d.sum(last, keep = true)
+        let sumDX = (d * normal).sum(last, keep = true)
+        return (d * n - sumD - normal * sumDX) * inverse / n
+    }
+
+    pub fun named(): List<(String, Parameter)> = [("weight", weight), ("bias", bias)]
+}
+
+// While training, zeroes each element with probability `rate` and scales
+// the others by `1 / (1 - rate)`; in evaluation, the identity. Each call
+// draws a new mask from `seed` and a counter, so runs repeat.
+pub class Dropout(rate: f32 = f32(0.5), seed: Int = 0) : Layer {
+    var training: Bool = true
+    var calls: Int = 0
+    var mask: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        if not training or rate == f32(0) {
+            mask = zeros([0])
+            return x
+        }
+        calls += 1
+        let draw: Tensor<f32> = uniform(x.shape, seed = seed * 1000003 + calls)
+        let keep = f32(1) / (f32(1) - rate)
+        let zero = f32(0)
+        mask = draw.map { if it < rate { zero } else { keep } }
+        return x * mask
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = if mask.count == 0 { grad } else { grad * mask }
+
+    pub fun named(): List<(String, Parameter)> = []
+
+    pub override fun train(on: Bool) {
+        training = on
+    }
+}
+
+// --- Losses: the loss of a batch, and its gradient with respect to the
+// prediction. ---
+
+// A loss and the gradient of the prediction.
+pub value Loss(pub value: f32, pub grad: Tensor<f32>)
+
+// The mean of the squared differences.
+pub fun mse(prediction: Tensor<f32>, target: Tensor<f32>): Loss {
+    let diff = prediction - target
+    let n = f32(diff.count)
+    let value = (diff * diff).sum().item() / n
+    return Loss(value, diff * (f32(2) / n))
+}
+
+// Cross-entropy of the softmax of `logits` (`[batch, classes]`) against
+// the right class of each row.
+pub fun crossEntropy(logits: Tensor<f32>, labels: List<Int>): Loss {
+    let rows = logits.shape[0]
+    let classes = logits.shape[1]
+    if labels.count != rows {
+        fail("crossEntropy: ${labels.count} labels for ${rows} rows")
+    }
+    let p = logits.softmax(1)
+    var hot: List<f32> = []
+    var picked: List<f32> = []
+    for (i, label) in labels.indexed() {
+        for c in 0..<classes {
+            hot.add(if c == label { f32(1) } else { f32(0) })
+        }
+        picked.add(p.at([i, label]) + f32(1e-12))
+    }
+    let chosen: Tensor<f32> = tensor(picked, [rows])
+    let total = chosen.log().sum().item()
+    let onehot: Tensor<f32> = tensor(hot, [rows, classes])
+    return Loss(f32(0) - total / f32(rows), (p - onehot) / f32(rows))
+}
+
+// --- Optimizers ---
+
+// Gradient descent, with momentum when `momentum` > 0.
+// `rate` can change between steps, for a schedule such as `cosineRate`.
+pub class SGD(parameters: List<Parameter>, pub var rate: f32 = f32(0.01), momentum: f32 = f32(0)) {
+    var velocity: List<Tensor<f32>> = parameters.map { zerosLike(it.value) }
+
+    // Moves every parameter against its gradient, then clears it.
+    pub fun step() {
+        for (i, p) in parameters.indexed() {
+            velocity[i] = velocity[i] * momentum + p.grad
+            p.value = p.value - velocity[i] * rate
+            p.zeroGrad()
+        }
+    }
+}
+
+// Adam (Kingma and Ba), with bias correction. A `weightDecay` above 0
+// makes it AdamW (Loshchilov and Hutter): each step also shrinks the
+// parameters by `rate * weightDecay`, apart from the gradient's moments.
+// `rate` can change between steps.
+pub class Adam(
+    parameters: List<Parameter>,
+    pub var rate: f32 = f32(0.001),
+    beta1: f32 = f32(0.9),
+    beta2: f32 = f32(0.999),
+    epsilon: f32 = f32(1e-8),
+    weightDecay: f32 = f32(0),
+) {
+    var first: List<Tensor<f32>> = parameters.map { zerosLike(it.value) }
+    var second: List<Tensor<f32>> = parameters.map { zerosLike(it.value) }
+    var steps: Int = 0
+
+    pub fun step() {
+        steps += 1
+        let one = f32(1)
+        let c1 = one - power(beta1, steps)
+        let c2 = one - power(beta2, steps)
+        for (i, p) in parameters.indexed() {
+            let g = p.grad
+            first[i] = first[i] * beta1 + g * (one - beta1)
+            second[i] = second[i] * beta2 + g * g * (one - beta2)
+            let m = first[i] / c1
+            let v = second[i] / c2
+            if weightDecay > f32(0) {
+                p.value = p.value * (one - rate * weightDecay)
+            }
+            p.value = p.value - m.zip(v, { a, b -> a / (b.sqrt() + epsilon) }) * rate
+            p.zeroGrad()
+        }
+    }
+}
+
+// --- Several tasks over shared layers ---
+
+// The gradients of `model`'s parameters for one output gradient,
+// leaving the parameters' own gradients as they were. `forward` runs
+// once; each task's backward pass can then be taken from the same kept
+// values (a reusable pullback, 27.8), one call per task.
+pub fun gradients(model: any Layer, grad: Tensor<f32>): List<Tensor<f32>> {
+    let parameters = model.parameters()
+    let saved = parameters.map { it.grad }
+    for p in parameters {
+        p.zeroGrad()
+    }
+    model.backward(grad)
+    let out = parameters.map { it.grad }
+    for (i, p) in parameters.indexed() {
+        p.grad = saved[i]
+    }
+    return out
+}
+
+// PCGrad (Yu et al., gradient surgery): each task's gradient loses its
+// component along any other task's gradient it conflicts with (negative
+// dot product), then the tasks' gradients are summed into the parameters'
+// gradients. `tasks[t][i]` is task `t`'s gradient of parameter `i`, as
+// `gradients` gives it; conflicting pairs are projected in task order.
+pub fun projectConflicts(parameters: List<Parameter>, tasks: List<List<Tensor<f32>>>) {
+    var adjusted = tasks
+    for t in 0..<tasks.count {
+        for o in 0..<tasks.count {
+            if o == t {
+                continue
+            }
+            let d = dot(adjusted[t], tasks[o])
+            if d < f32(0) {
+                let scale = d / (dot(tasks[o], tasks[o]) + f32(1e-12))
+                var next: List<Tensor<f32>> = []
+                for (i, g) in adjusted[t].indexed() {
+                    next.add(g - tasks[o][i] * scale)
+                }
+                adjusted[t] = next
+            }
+        }
+    }
+    for (i, p) in parameters.indexed() {
+        for task in adjusted {
+            p.accumulate(task[i])
+        }
+    }
+}
+
+// The dot product of two gradients over all parameters.
+fun dot(a: List<Tensor<f32>>, b: List<Tensor<f32>>): f32 {
+    var total = f32(0)
+    for (i, x) in a.indexed() {
+        total = total + (x * b[i]).sum().item()
+    }
+    return total
+}
+
+// Scales the gradients of `parameters` down so that their joint L2 norm
+// is at most `maxNorm`, and gives the norm before scaling.
+pub fun clipGradients(parameters: List<Parameter>, maxNorm: f32): f32 {
+    var total = f32(0)
+    for p in parameters {
+        total = total + (p.grad * p.grad).sum().item()
+    }
+    let norm = total.sqrt()
+    if norm > maxNorm {
+        let scale = maxNorm / (norm + f32(1e-6))
+        for p in parameters {
+            p.grad = p.grad * scale
+        }
+    }
+    return norm
+}
+
+// The rate at `step` of `steps`: a linear warm-up over `warmup` steps to
+// `peak`, then a cosine decay to `floor`.
+pub fun cosineRate(step: Int, steps: Int, peak: f32, warmup: Int = 0, floor: f32 = f32(0)): f32 {
+    if step < warmup {
+        return peak * f32(step + 1) / f32(warmup)
+    }
+    let span = if steps > warmup { steps - warmup } else { 1 }
+    let done = f64(step - warmup) / f64(span)
+    let t = if done > 1.0 { 1.0 } else { done }
+    let c = f32(0.5 * (1.0 + cosOf(3.141592653589793 * t)))
+    return floor + (peak - floor) * c
+}
+
+// --- Checkpoints, in the safetensors format: an 8-byte little-endian
+// header size, a JSON header naming each tensor's dtype, shape and byte
+// range, then the data, little-endian and row-major. PyTorch, JAX and
+// Hugging Face read and write it. ---
+
+// Why a checkpoint could not be read or applied.
+pub value CheckpointError(pub reason: String) : Error {
+    pub get message: String = reason
+
+    pub fun show(): String = reason
+}
+
+// Writes `model`'s parameters to `path` under their names.
+pub fun save(model: any Layer, path: String): Result<Unit> {
+    var tensors: List<(String, Tensor<f32>)> = []
+    for (name, p) in model.named() {
+        tensors.add((name, p.value))
+    }
+    return saveTensors(tensors, path)
+}
+
+// Reads the tensors at `path` into `model`'s parameters, by name; every
+// parameter must be there with its shape.
+pub fun load(model: any Layer, path: String): Result<Unit> {
+    let tensors = loadTensors(path)?
+    for (name, p) in model.named() {
+        let t = tensors[name] ?? return Err(CheckpointError("${path} has no tensor `${name}`"))
+        if t.shape != p.value.shape {
+            return Err(CheckpointError("`${name}` has shape ${t.shape} in ${path}, and the model's is ${p.value.shape}"))
+        }
+        p.value = t
+        p.zeroGrad()
+    }
+    return Ok(())
+}
+
+// Writes `tensors` to `path` as `F32`, in their order.
+pub fun saveTensors(tensors: List<(String, Tensor<f32>)>, path: String): Result<Unit> {
+    var members: List<JsonMember> = []
+    var offset = 0
+    for (name, t) in tensors {
+        let size = t.count * 4
+        let shape = JsonValue.Array(t.shape.map { JsonValue.Integer(it) })
+        let range = JsonValue.Array([JsonValue.Integer(offset), JsonValue.Integer(offset + size)])
+        let entry = JsonValue.Object([
+            JsonMember("dtype", JsonValue.Str("F32")),
+            JsonMember("shape", shape),
+            JsonMember("data_offsets", range),
+        ])
+        members.add(JsonMember(name, entry))
+        offset += size
+    }
+    // The data starts on a multiple of 8, padded with spaces.
+    let text = StringBuilder()
+    text.append(JsonValue.Object(members).show())
+    while text.byteCount % 8 != 0 {
+        text.append(" ")
+    }
+    let header = text.build()
+    let buffer = ByteBuffer(8 + header.byteCount + offset)
+    buffer.addI64(header.byteCount)
+    buffer.addText(header)
+    for (_, t) in tensors {
+        for v in t.toList() {
+            buffer.addU32(__f32Bits(v) & 0xFFFFFFFF)
+        }
+    }
+    fs.writeBytes(path, buffer.toBytes())?
+    return Ok(())
+}
+
+// The tensors at `path` by name, in the file's order. `F32`, `F16`,
+// `BF16` and `F64` become `f32`; other dtypes fail.
+pub fun loadTensors(path: String): Result<Map<String, Tensor<f32>>> {
+    let bytes = fs.readBytes(path)?
+    if bytes.count < 8 {
+        return Err(CheckpointError("${path} is not a safetensors file"))
+    }
+    let size = bytes.readI64(0)
+    if size < 2 or 8 + size > bytes.count {
+        return Err(CheckpointError("${path} is not a safetensors file"))
+    }
+    let text = bytes.slice(8, 8 + size).decodeUtf8() ?? return Err(CheckpointError("${path}: the header is not UTF-8"))
+    let header = json.parse(text)?
+    let base = 8 + size
+    var out: Map<String, Tensor<f32>> = [:]
+    match header {
+        JsonValue.Object(members) -> {
+            for m in members {
+                if m.key == "__metadata__" {
+                    continue
+                }
+                out[m.key] = readTensor(bytes, base, m.key, m.value, path)?
+            }
+        }
+        else -> return Err(CheckpointError("${path}: the header is not an object"))
+    }
+    return Ok(out)
+}
+
+fun readTensor(bytes: Bytes, base: Int, name: String, entry: JsonValue, path: String): Result<Tensor<f32>> {
+    let bad = CheckpointError("${path}: `${name}` is not described as safetensors describes tensors")
+    let dtype = match entry.get("dtype") {
+        JsonValue.Str(v) -> v
+        else -> return Err(bad)
+    }
+    var shape: List<Int> = []
+    match entry.get("shape") {
+        JsonValue.Array(items) -> {
+            for d in items {
+                match d {
+                    JsonValue.Integer(v) -> shape.add(v)
+                    else -> return Err(bad)
+                }
+            }
+        }
+        else -> return Err(bad)
+    }
+    let from = match entry.get("data_offsets")?.at(0) {
+        JsonValue.Integer(v) -> v
+        else -> return Err(bad)
+    }
+    let until = match entry.get("data_offsets")?.at(1) {
+        JsonValue.Integer(v) -> v
+        else -> return Err(bad)
+    }
+    let width = match dtype {
+        "F32" -> 4
+        "F16" -> 2
+        "BF16" -> 2
+        "F64" -> 8
+        else -> return Err(CheckpointError("${path}: `${name}` is ${dtype}, and `ml` reads F32, F16, BF16 and F64"))
+    }
+    var n = 1
+    for d in shape {
+        n *= d
+    }
+    if until - from != n * width or from < 0 or base + until > bytes.count {
+        return Err(bad)
+    }
+    var values: List<f32> = []
+    values.reserve(n)
+    for i in 0..<n {
+        let at = base + from + i * width
+        values.add(match dtype {
+            "F32" -> __f32FromBits(bytes.readU32(at))
+            "F64" -> f32(__f64FromBits(bytes.readI64(at)))
+            "BF16" -> __f32FromBits(bytes.readU16(at) << 16)
+            else -> halfToFloat(bytes.readU16(at))
+        })
+    }
+    return Ok(tensor(values, shape))
+}
+
+// --- Batches ---
+
+// The rows of `x` and `y` in batches of `size`, in a new order each epoch
+// when `shuffle` is on (from `seed` and the epoch, so runs repeat); the
+// last batch may be smaller.
+pub class Batches(x: Tensor<f32>, y: Tensor<f32>, size: Int, shuffle: Bool = true, seed: Int = 0) {
+    var epoch: Int = 0
+
+    pub get count: Int = (x.shape[0] + size - 1) / size
+
+    // The batches of the next epoch.
+    pub fun next(): List<(Tensor<f32>, Tensor<f32>)> {
+        epoch += 1
+        let n = x.shape[0]
+        var order: List<Int> = []
+        for i in 0..<n {
+            order.add(i)
+        }
+        if shuffle {
+            // Fisher-Yates with xorshift64.
+            var state: u64 = u64(0x9e3779b97f4a7c15) ^ u64(seed & 0x7fffffffffffffff) ^ (u64(epoch) << u64(32))
+            var i = n - 1
+            while i > 0 {
+                state = state ^ (state << u64(13))
+                state = state ^ (state >> u64(7))
+                state = state ^ (state << u64(17))
+                let j = Int(state >> u64(1)) % (i + 1)
+                let t = order[i]
+                order[i] = order[j]
+                order[j] = t
+                i -= 1
+            }
+        }
+        var out: List<(Tensor<f32>, Tensor<f32>)> = []
+        var from = 0
+        while from < n {
+            let until = if from + size < n { from + size } else { n }
+            var picked: List<Int> = []
+            for k in from..<until {
+                picked.add(order[k])
+            }
+            out.add((x.rows(picked), y.rows(picked)))
+            from = until
+        }
+        return out
+    }
+
+    // Runs `body` on each batch of the next epoch while a fiber gathers
+    // the following ones, up to `prefetch` ahead, so preparing data
+    // overlaps training. The batches and their order are those of
+    // `next()`.
+    pub fun each(prefetch: Int = 2, body: (Tensor<f32>, Tensor<f32>) -> Unit) {
+        let order = next()
+        let ready = Channel<(Tensor<f32>, Tensor<f32>)>(capacity = if prefetch < 1 { 1 } else { prefetch })
+        async {
+            for batch in order {
+                ready.send((batch.0.contiguous(), batch.1.contiguous()))
+            }
+            ready.close()
+        }
+        for (bx, by) in ready {
+            body(bx, by)
+        }
+    }
+}
+
+// --- Helpers ---
+
+internal fun zerosLike(t: Tensor<f32>): Tensor<f32> = zeros(t.shape)
+
+internal fun scaledNormal(shape: List<Int>, scale: f64, seed: Int): Tensor<f32> {
+    let n: Tensor<f32> = randn(shape, seed = seed)
+    return n * f32(scale)
+}
+
+fun power(x: f32, n: Int): f32 {
+    var r = f32(1)
+    for i in 0..<n {
+        r = r * x
+    }
+    return r
+}

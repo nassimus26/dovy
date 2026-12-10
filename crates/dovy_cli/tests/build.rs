@@ -46,6 +46,15 @@ fn new_project_builds_and_prints_hello() {
     // Hello world stays small (chapter 23.7 aims for under 500 KB).
     let size = std::fs::metadata(&exe).unwrap().len();
     assert!(size < 500 * 1024, "hello world is {size} bytes");
+
+    // An IDE wizard makes the directory first; a project there is refused.
+    let made = tmp.path().join("made");
+    std::fs::create_dir_all(made.join(".idea")).unwrap();
+    let into = dovy(tmp.path(), &["new", "made"]);
+    assert!(into.status.success(), "{}", stderr(&into));
+    assert!(made.join("src/main.dovy").is_file());
+    let again = dovy(tmp.path(), &["new", "made"]);
+    assert!(stderr(&again).contains("already exists"), "{}", stderr(&again));
 }
 
 #[test]
@@ -329,6 +338,17 @@ fn git_dependencies_build_lock_and_work_offline() {
         stdout(&tree)
     );
     assert_eq!(stdout(&dovy_home(&app, &home, &["why", "util"])), "app -> lib -> util\n");
+    let json: serde_json::Value = serde_json::from_str(&stdout(&dovy_home(&app, &home, &["tree", "--json"]))).unwrap();
+    let names: Vec<(&str, &str)> = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (p["name"].as_str().unwrap(), p["version"].as_str().unwrap()))
+        .collect();
+    assert_eq!(names, [("lib", "1.2.0"), ("util", "0.3.1")], "{json}");
+    for p in json.as_array().unwrap() {
+        assert!(Path::new(p["root"].as_str().unwrap()).join("dovy.toml").is_file(), "{p}");
+    }
 
     // Offline, from the cache; then from `vendor/` alone.
     let off = dovy_home(&app, &home, &["--offline", "run"]);
@@ -395,6 +415,22 @@ fn dovy_test_runs_tests_with_test_access() {
     assert!(!err.contains("<test runner>"), "{err}");
     let xml = std::fs::read_to_string(root.join("target/test/junit.xml")).unwrap();
     assert!(xml.contains("<skipped message=\"later\"/>"), "{xml}");
+
+    // The IDE test tree: one suite per file, one node per test.
+    let tree = dovy(root, &["test", "--format", "teamcity", "--skip-tag", "slow"]);
+    let out = stdout(&tree);
+    assert!(out.starts_with("##teamcity[enteredTheMatrix]\n##teamcity[testingStarted]\n"), "{out}");
+    assert!(out.contains("testSuiteStarted nodeId='1' parentNodeId='0' name='src/"), "{out}");
+    let started = out.lines().find(|l| l.contains("testStarted") && l.contains("name='wrong on purpose'")).unwrap();
+    assert!(started.contains("locationHint='dovy://") && started.ends_with("pricing_test.dovy:8']"), "{started}");
+    assert!(
+        out.contains("message='assertion failed: double(3) == 7' details='assertion failed: double(3) == 7|n"),
+        "{out}"
+    );
+    assert!(out.contains("testIgnored") && out.contains("message='later'"), "{out}");
+    assert_eq!(out.matches("testStarted").count(), 5, "{out}");
+    assert_eq!(out.matches("testSuiteStarted").count(), out.matches("testSuiteFinished").count(), "{out}");
+    assert!(out.ends_with("##teamcity[testingFinished]\n"), "{out}");
 
     let one = dovy(root, &["test", "private members are reachable"]);
     assert!(one.status.success(), "{}", stderr(&one));
@@ -1008,4 +1044,118 @@ fn the_kafka_package_passes_its_tests() {
     assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
     let both = stdout(&out) + &stderr(&out);
     assert!(both.contains("7 passed, 0 failed"), "{both}");
+}
+
+/// Dovy-DB's packages pass their tests (Phase 4): the storage engine's
+/// recovery, snapshots, serializable commits, compaction and model check.
+#[test]
+fn the_database_packages_pass_their_tests() {
+    if !module_selected("db") {
+        return;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // These tests check the database, not the compiler: the MIR verifier,
+    // which a debug `dovy` runs on every function, would take over an
+    // hour on the database's packages, and the conformance suite runs it.
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(["test", "--group", "db"])
+        .current_dir(&root)
+        .env("NO_COLOR", "1")
+        .env("DOVY_VERIFY_MIR", "0")
+        .output()
+        .expect("dovy runs");
+    let both = stdout(&out) + &stderr(&out);
+    assert!(out.status.success(), "{both}");
+    assert!(both.contains("passed, 0 failed") && !both.contains("FAILED"), "{both}");
+}
+
+/// Whether `DOVY_MODULES` (`core,db,...`) asks for the module `name`'s
+/// tests; without it, every module is tested (docs/03-building-by-module.md).
+fn module_selected(name: &str) -> bool {
+    match std::env::var("DOVY_MODULES") {
+        Ok(list) => list.split(',').any(|m| m.trim() == name || m.trim() == "all"),
+        Err(_) => true,
+    }
+}
+
+/// The modules each module may depend on besides `core`
+/// (docs/03-building-by-module.md). A module not listed depends on `core`
+/// only.
+const MODULE_DEPENDENCIES: &[(&str, &[&str])] = &[("ai", &["db"])];
+
+/// The module a path of this repository is in: its first directory, or
+/// `packages` for the packaged drivers and clients.
+fn module_of(root: &Path, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(root).ok()?;
+    rel.components().next().map(|c| c.as_os_str().to_string_lossy().to_string())
+}
+
+#[test]
+fn modules_depend_only_on_what_they_declare() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    // `core` never reaches into another module (its integration tests,
+    // which test every module, aside).
+    for dir in ["crates", "std"] {
+        let mut stack = vec![root.join(dir)];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    if !p.ends_with("target")
+                        && !p.ends_with("tests")
+                        && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))
+                    {
+                        stack.push(p);
+                    }
+                    continue;
+                }
+                let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+                if !["rs", "dovy", "toml"].contains(&ext) {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&p).unwrap_or_default();
+                for module in ["db", "ui", "ai", "packages"] {
+                    for needle in [format!("../../../{module}/"), format!("../../{module}/"), format!("\"../{module}/")]
+                    {
+                        assert!(
+                            !text.contains(&needle),
+                            "{} (core) refers to the `{module}` module's files ({needle})",
+                            p.strip_prefix(&root).unwrap().display()
+                        );
+                    }
+                }
+            }
+        }
+    }
+    // Every other module's packages depend on their own module and on the
+    // modules declared for it.
+    let workspace: toml::Table = std::fs::read_to_string(root.join("dovy.toml")).unwrap().parse().unwrap();
+    let members = workspace["workspace"]["members"].as_array().unwrap();
+    for pattern in members {
+        let pattern = pattern.as_str().unwrap();
+        let parent = root.join(pattern.trim_end_matches("/*"));
+        let Ok(entries) = std::fs::read_dir(&parent) else { continue };
+        for e in entries.flatten() {
+            let manifest = e.path().join("dovy.toml");
+            let Ok(text) = std::fs::read_to_string(&manifest) else { continue };
+            let own = module_of(&root, &e.path()).unwrap();
+            let allowed: Vec<&str> =
+                MODULE_DEPENDENCIES.iter().find(|(m, _)| *m == own).map(|(_, deps)| deps.to_vec()).unwrap_or_default();
+            let table: toml::Table = text.parse().unwrap();
+            for section in ["dependencies", "dev-dependencies"] {
+                let Some(deps) = table.get(section).and_then(|d| d.as_table()) else { continue };
+                for (name, dep) in deps {
+                    let Some(path) = dep.get("path").and_then(|p| p.as_str()) else { continue };
+                    let target = e.path().join(path).canonicalize().unwrap_or_else(|_| e.path().join(path));
+                    let Some(module) = module_of(&root, &target) else { continue };
+                    assert!(
+                        module == own || allowed.contains(&module.as_str()),
+                        "{}: `{name}` is in the `{module}` module, which `{own}` does not declare \
+                         (MODULE_DEPENDENCIES in this test and docs/03-building-by-module.md)",
+                        manifest.strip_prefix(&root).unwrap().display()
+                    );
+                }
+            }
+        }
+    }
 }

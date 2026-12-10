@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// cluster.consensus (29.9): `FileLog`, the Raft log in files. A group of
+// three runs on file logs, one compacts behind a snapshot, every log is
+// closed and one gets a torn record at its tail; reopened, each replica
+// has kept its term, commit and entries, and the group goes on.
+
+import cluster.consensus.*
+import fs
+
+fun run(nodes: List<Raft>, logs: List<FileLog>, ticks: Int, propose: Int) {
+    var t = 0
+    var p = 0
+    while t < ticks {
+        for n in nodes { n.tick() }
+        for n in nodes {
+            if n.isLeader and p < propose {
+                _ = n.propose("c$p".bytes())
+                p += 1
+            }
+        }
+        var moving = true
+        while moving {
+            moving = false
+            var i = 0
+            while i < nodes.count {
+                let r = nodes[i].ready()
+                if r.mustSync { logs[i].sync() }
+                for e in r.messages {
+                    moving = true
+                    nodes[e.to - 1].step(e)
+                }
+                i += 1
+            }
+        }
+        t += 1
+    }
+}
+
+fun main() {
+    let base = "/tmp/dovy-raft-${__wallNanos()}"
+
+    var logs = List<FileLog>()
+    var nodes = List<Raft>()
+    for i in [1, 2, 3] {
+        let log = FileLog.open("$base/n$i", [1, 2, 3]).ok() ?? fail("open")
+        logs.add(log)
+        nodes.add(Raft.open(i, 1, log))
+    }
+    run(nodes, logs, 60, 30)
+    let before = nodes.map { it.status() }
+    _ = nodes[0].compact(nodes[0].status().applied - 5, "snap".bytes())
+    for l in logs { l.close() }
+    // Tear the tail of node 2's log.
+    _ = fs.appendText("$base/n2/log", "a torn record")
+    logs = List()
+    nodes = List()
+    for i in [1, 2, 3] {
+        let log = FileLog.open("$base/n$i").ok() ?? fail("reopen")
+        logs.add(log)
+        nodes.add(Raft.open(i, 1, log))
+    }
+    var i = 0
+    while i < 3 {
+        let a = before[i]
+        let b = nodes[i].status()
+        print("node ${i + 1}: term kept ${a.term == b.term}, commit kept ${a.commit == b.commit}, last kept ${a.lastIndex == b.lastIndex}")
+        i += 1
+    }
+    print("node 1 starts after its snapshot: ${logs[0].firstIndex() > 1}")
+    run(nodes, logs, 40, 10)
+    print("the group commits after the restart: ${nodes.all({ it.status().commit >= before[0].commit + 10 })}")
+    for l in logs { l.close() }
+    for n in [1, 2, 3] {
+        _ = fs.remove("$base/n$n/log")
+        _ = fs.remove("$base/n$n/snapshot")
+        _ = fs.removeDir("$base/n$n")
+    }
+    _ = fs.removeDir(base)
+}

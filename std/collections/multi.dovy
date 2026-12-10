@@ -16,6 +16,15 @@ pub value MultiMap<K: Hash, V>(
     free: List<Int> = [],
     total: Int = 0,
 ) {
+    // Built from a literal too (chapter 28.3): `let x: MultiMap<String, Int> = ["a": 1]`.
+    pub static fun of(entries: List<(K, V)>): MultiMap<K, V> {
+        var out = MultiMap<K, V>()
+        for (k, v) in entries {
+            out.put(k, v)
+        }
+        return out
+    }
+
     // The number of values, under all keys.
     pub get count: Int = total
 
@@ -258,6 +267,15 @@ pub value MultiSet<T: Hash>(counts: Map<T, Int> = Map(), total: Int = 0) {
 // A map that is also a map from values to keys: each value belongs to one
 // key. `inverse` is the other way round, made in O(1).
 pub value BiMap<K: Hash, V: Hash>(forward: Map<K, V> = Map(), backward: Map<V, K> = Map()) {
+    // Built from a literal too (chapter 28.3): `let x: BiMap<String, Int> = ["a": 1]`.
+    pub static fun of(entries: List<(K, V)>): BiMap<K, V> {
+        var out = BiMap<K, V>()
+        for (k, v) in entries {
+            _ = out.put(k, v)
+        }
+        return out
+    }
+
     pub get count: Int = forward.count
 
     pub get isEmpty: Bool = forward.isEmpty

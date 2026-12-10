@@ -1,0 +1,192 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a statement takes and returns, known before it runs: the types of
+// its parameters and of its result columns, for the wire protocol's
+// `Describe` and for typing results the same way every time.
+
+import dovydb.*
+
+// A statement's parameters, `$1` first (null where nothing says what the
+// parameter is: it is read as text), and its result columns.
+pub value Description(pub params: List<ColumnType?>, pub columns: List<String>, pub types: List<ColumnType>)
+
+// Infers parameter types from what they meet.
+internal class Typer(internal scope: Scope, internal types: List<ColumnType>) {
+    internal var params = List<ColumnType?>()
+
+    // The type `e` has, or null when nothing says (a null literal, a
+    // parameter nothing typed).
+    internal fun typeOf(e: Expr): ColumnType? {
+        match e {
+            Expr.Lit(d) -> return if d.isNull { null } else { datumType(d) }
+            Expr.Param(n) -> return if n >= 1 and n <= params.count { params[n - 1] } else { null }
+            Expr.Col(t, n) -> {
+                let at = scope.find(t, n).ok() ?? return null
+                return types[at]
+            }
+            Expr.Op(op, args) -> {
+                if op == "||" or op == "->" or op == "->>" {
+                    return ColumnType.Text
+                }
+                if op == "cast" {
+                    return match args[1] {
+                        Expr.Lit(Datum.S(t)) -> if t == "integer" { ColumnType.Integer } else if t == "float" { ColumnType.Float } else if t == "boolean" { ColumnType.Boolean } else { ColumnType.Text }
+                        else -> null
+                    }
+                }
+                if op == "neg" {
+                    return typeOf(args[0])
+                }
+                if op == "+" or op == "-" or op == "*" or op == "/" or op == "%" {
+                    let a = typeOf(args[0])
+                    let b = typeOf(args[1])
+                    if same(a, ColumnType.Float) or same(b, ColumnType.Float) {
+                        return ColumnType.Float
+                    }
+                    if same(a, ColumnType.Integer) and same(b, ColumnType.Integer) {
+                        return ColumnType.Integer
+                    }
+                    return a ?? b
+                }
+                return ColumnType.Boolean
+            }
+            Expr.Call(name, args, star) -> {
+                if name == "count" or name == "length" {
+                    return ColumnType.Integer
+                }
+                if name == "avg" {
+                    return ColumnType.Float
+                }
+                if name == "lower" or name == "upper" {
+                    return ColumnType.Text
+                }
+                if star or args.isEmpty {
+                    return null
+                }
+                if name == "coalesce" {
+                    for a in args {
+                        let t = typeOf(a)
+                        if t != null {
+                            return t
+                        }
+                    }
+                    return null
+                }
+                // sum, min, max, abs.
+                return typeOf(args[0])
+            }
+        }
+    }
+
+    // Note that parameter `n` has type `t`, unless something typed it.
+    internal fun note(n: Int, t: ColumnType?) {
+        while params.count < n {
+            params.add(null)
+        }
+        if t != null and params[n - 1] == null {
+            params[n - 1] = t
+        }
+    }
+
+    // Walk `e`, typing each parameter by what it is compared or combined
+    // with.
+    internal fun walk(e: Expr?) {
+        let x = e ?? return
+        match x {
+            Expr.Param(n) -> note(n, null)
+            Expr.Op(op, args) -> {
+                for a in args {
+                    walk(a)
+                }
+                if op == "and" or op == "or" or op == "not" {
+                    for a in args {
+                        typeParam(a, ColumnType.Boolean)
+                    }
+                    return
+                }
+                if op == "->" or op == "->>" or op == "cast" {
+                    typeParam(args[0], ColumnType.Text)
+                    return
+                }
+                if op == "||" or op == "like" {
+                    for a in args {
+                        typeParam(a, ColumnType.Text)
+                    }
+                    return
+                }
+                if op == "isnull" or op == "notnull" or op == "neg" {
+                    return
+                }
+                // Comparisons, `in`, `between` and arithmetic: a parameter
+                // takes the type of the first operand that has one.
+                var known: ColumnType? = null
+                for a in args {
+                    if known == null {
+                        known = typeOf(a)
+                    }
+                }
+                for a in args {
+                    typeParam(a, known)
+                }
+            }
+            Expr.Call(name, args, _) -> {
+                for a in args {
+                    walk(a)
+                }
+                if name == "lower" or name == "upper" or name == "length" {
+                    for a in args {
+                        typeParam(a, ColumnType.Text)
+                    }
+                }
+            }
+            else -> {}
+        }
+    }
+
+    internal fun typeParam(e: Expr, t: ColumnType?) {
+        match e {
+            Expr.Param(n) -> note(n, t)
+            else -> {}
+        }
+    }
+}
+
+internal fun same(a: ColumnType?, b: ColumnType): Bool {
+    let x = a ?? return false
+    return x == b
+}
+
+internal fun datumType(d: Datum): ColumnType = match d {
+    Datum.F(_) -> ColumnType.Float
+    Datum.S(_) -> ColumnType.Text
+    Datum.B(_) -> ColumnType.Boolean
+    else -> ColumnType.Integer
+}
+
+// A parameter's value from its text: by its type, or as text when it has
+// none.
+pub fun parseParam(text: String, type: ColumnType?): Datum {
+    if same(type, ColumnType.Integer) {
+        let n = text.trim().toInt()
+        if n != null {
+            return Datum.I(n)
+        }
+        let f = text.trim().toFloat() ?? return Datum.S(text)
+        return Datum.F(f)
+    }
+    if same(type, ColumnType.Float) {
+        let f = text.trim().toFloat() ?? return Datum.S(text)
+        return Datum.F(f)
+    }
+    if same(type, ColumnType.Boolean) {
+        let l = text.trim().lower()
+        if l == "t" or l == "true" or l == "1" or l == "yes" or l == "on" {
+            return Datum.B(true)
+        }
+        if l == "f" or l == "false" or l == "0" or l == "no" or l == "off" {
+            return Datum.B(false)
+        }
+    }
+    return Datum.S(text)
+}

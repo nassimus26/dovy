@@ -41,11 +41,20 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).replace("\r\n", "\n")
 }
 
+/// The suite's programs in `dir`; with `DOVY_CONFORMANCE_ONLY` set to
+/// name prefixes separated by commas, only the programs whose names start
+/// with one (the Windows sockets job runs the networking programs so).
 fn programs(dir: &Path) -> Vec<PathBuf> {
+    let only = std::env::var("DOVY_CONFORMANCE_ONLY").unwrap_or_default();
+    let prefixes: Vec<&str> = only.split(',').map(str::trim).filter(|p| !p.is_empty()).collect();
     let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().path())
         .filter(|p| p.extension().is_some_and(|e| e == "dovy"))
+        .filter(|p| {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            prefixes.is_empty() || prefixes.iter().any(|pre| name.starts_with(pre))
+        })
         .collect();
     out.sort();
     out
@@ -145,8 +154,15 @@ fn run_suite(mode: Mode) {
         "conformance ({label}): {} programs executed, 0 skipped, each on the default carriers and on one",
         all.len()
     );
+    // A run narrowed by `DOVY_CONFORMANCE_ONLY` says which program it is
+    // on, so that a slow or stuck one shows in the log.
+    let narrowed = std::env::var_os("DOVY_CONFORMANCE_ONLY").is_some();
+    let started = std::time::Instant::now();
     for program in all {
         let name = program.file_name().unwrap().to_str().unwrap();
+        if narrowed {
+            eprintln!("conformance ({label}): {name} at {:.0?}", started.elapsed());
+        }
         let input = std::fs::read(program.with_extension("in")).ok();
         // `name.args`: the program's command line, one argument a line.
         let extra = std::fs::read_to_string(program.with_extension("args")).unwrap_or_default();

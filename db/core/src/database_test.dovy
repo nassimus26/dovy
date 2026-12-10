@@ -1,0 +1,480 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Transactions on many fibers: each anomaly of each isolation level
+// (forbidden, or allowed where the level allows it), locks taken by
+// writes and by `lockRow`, savepoints, deadlocks between writers, and
+// long concurrent histories that must keep their invariants.
+
+import fs
+
+internal fun Result<T, DbError>.failed<T>(kind: DbErrorKind): Bool = match self {
+    Ok(_) -> false
+    Err(e) -> e.kind == kind
+}
+
+fun k(s: String): Bytes = s.bytes()
+
+fun str(v: Bytes?): String = v?.decodeUtf8() ?? "-"
+
+fun num(t: Transaction, key: String): Int = str(t.get(k(key)).must()).toInt() ?? 0
+
+fun open(name: String): Database {
+    let dir = ".dovy-build/db-test-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return Database.open(dir).must()
+}
+
+fun seed(db: Database, pairs: List<(String, String)>) {
+    let t = db.begin()
+    for (key, value) in pairs {
+        t.put(k(key), k(value)).must()
+    }
+    _ = t.commit().must()
+}
+
+fun value(db: Database, key: String): String {
+    let t = db.begin()
+    let v = str(t.get(k(key)).must())
+    t.rollback()
+    return v
+}
+
+fun waiting(db: Database, n: Int) {
+    while db.locks.waitingCount < n {
+        sleep(1ms)
+    }
+}
+
+const LEVELS: List<Isolation> = [Isolation.ReadCommitted, Isolation.RepeatableRead, Isolation.Serializable]
+
+test "no dirty write at any level: a second writer of a row waits" {
+    for level in LEVELS {
+        let db = open("g0")
+        seed(db, [("x", "0")])
+        let t1 = db.begin(level)
+        let t2 = db.begin(level)
+        t1.put(k("x"), k("1")).must()
+        assert t2.put(k("x"), k("2"), LockWait.NoWait).failed(DbErrorKind.Locked)
+        t1.rollback()
+        t2.put(k("x"), k("2"), LockWait.NoWait).must()
+        _ = t2.commit().must()
+        assert value(db, "x") == "2"
+        db.close()
+    }
+}
+
+test "no dirty read at any level, of a write in flight or rolled back" {
+    for level in LEVELS {
+        let db = open("g1")
+        seed(db, [("x", "0")])
+        let writer = db.begin()
+        writer.put(k("x"), k("1")).must()
+        let reader = db.begin(level)
+        assert num(reader, "x") == 0
+        writer.rollback()
+        assert num(reader, "x") == 0
+        _ = reader.commit().must()
+        assert value(db, "x") == "0"
+        db.close()
+    }
+}
+
+test "a non-repeatable read: read committed sees the new value, the others keep their snapshot" {
+    for level in LEVELS {
+        let db = open("fuzzy")
+        seed(db, [("x", "0")])
+        let t1 = db.begin(level)
+        assert num(t1, "x") == 0
+        seed(db, [("x", "5")])
+        let again = num(t1, "x")
+        if level == Isolation.ReadCommitted {
+            assert again == 5
+        } else {
+            assert again == 0
+        }
+        _ = t1.commit().must()
+        db.close()
+    }
+}
+
+test "a lost update: refused at repeatable read and serializable, possible at read committed" {
+    for level in LEVELS {
+        let db = open("lost")
+        seed(db, [("n", "10")])
+        let t1 = db.begin(level)
+        let t2 = db.begin(level)
+        let a = num(t1, "n")
+        let b = num(t2, "n")
+        t1.put(k("n"), k("${a + 1}")).must()
+        // t2 waits for t1's row lock, then finds the row changed.
+        let second = async { t2.put(k("n"), k("${b + 1}")) }
+        waiting(db, 1)
+        _ = t1.commit().must()
+        let r = await second
+        if level == Isolation.ReadCommitted {
+            r.must()
+            _ = t2.commit().must()
+            assert value(db, "n") == "11"
+        } else {
+            assert r.failed(DbErrorKind.Conflict)
+            match r {
+                Ok(_) -> {}
+                Err(e) -> {
+                    assert e.sqlState == "40001"
+                    assert e.isTransient
+                }
+            }
+            t2.rollback()
+            assert value(db, "n") == "11"
+        }
+        db.close()
+    }
+}
+
+test "read skew: only read committed sees half of another transaction" {
+    for level in LEVELS {
+        let db = open("skew-read")
+        seed(db, [("a", "50"), ("b", "50")])
+        let reader = db.begin(level)
+        let a = num(reader, "a")
+        let move = db.begin()
+        move.put(k("a"), k("0")).must()
+        move.put(k("b"), k("100")).must()
+        _ = move.commit().must()
+        let b = num(reader, "b")
+        if level == Isolation.ReadCommitted {
+            assert a + b == 150
+        } else {
+            assert a + b == 100
+        }
+        _ = reader.commit().must()
+        db.close()
+    }
+}
+
+test "write skew: allowed below serializable, refused at serializable" {
+    for level in LEVELS {
+        let db = open("skew-write")
+        seed(db, [("alice", "on"), ("bob", "on")])
+        let t1 = db.begin(level)
+        let t2 = db.begin(level)
+        assert str(t1.get(k("bob")).must()) == "on"
+        assert str(t2.get(k("alice")).must()) == "on"
+        t1.put(k("alice"), k("off")).must()
+        t2.put(k("bob"), k("off")).must()
+        _ = t1.commit().must()
+        let r = t2.commit()
+        if level == Isolation.Serializable {
+            assert r.failed(DbErrorKind.Conflict)
+            assert value(db, "bob") == "on"
+        } else {
+            _ = r.must()
+            assert value(db, "bob") == "off"
+        }
+        db.close()
+    }
+}
+
+test "phantoms: a scanned range is stable below read committed, and serializable refuses the predicate's write skew" {
+    for level in LEVELS {
+        let db = open("phantom")
+        seed(db, [("task-1", "x")])
+        let t1 = db.begin(level)
+        assert t1.scan(k("task-"), k("task.")).must().count == 1
+        let t2 = db.begin(level)
+        t2.put(k("task-2"), k("y")).must()
+        _ = t2.commit().must()
+        let again = t1.scan(k("task-"), k("task.")).must().count
+        assert again == (if level == Isolation.ReadCommitted { 2 } else { 1 })
+        t1.put(k("tasks"), k("$again")).must()
+        let r = t1.commit()
+        assert (r.failed(DbErrorKind.Conflict)) == (level == Isolation.Serializable)
+        db.close()
+    }
+}
+
+test "a read-only transaction never waits and never fails" {
+    let db = open("readonly")
+    seed(db, [("x", "1")])
+    let writer = db.begin()
+    writer.put(k("x"), k("2")).must()
+    let reader = db.begin()
+    assert num(reader, "x") == 1
+    _ = writer.commit().must()
+    assert num(reader, "x") == 1
+    _ = reader.commit().must()
+    db.close()
+}
+
+test "select for update: a writer waits for the row's lock, and sees the committed value" {
+    let db = open("for-update")
+    seed(db, [("stock", "3")])
+    let t1 = db.begin(Isolation.ReadCommitted)
+    assert t1.lockRow("", k("stock"), RowLock.Update).must()
+    let t2 = db.begin(Isolation.ReadCommitted)
+    let second = async {
+        let held = t2.lockRow("", k("stock"), RowLock.Update)
+        let n = num(t2, "stock")
+        t2.put(k("stock"), k("${n - 1}")).must()
+        _ = t2.commit().must()
+        held
+    }
+    waiting(db, 1)
+    let n = num(t1, "stock")
+    t1.put(k("stock"), k("${n - 1}")).must()
+    _ = t1.commit().must()
+    assert (await second).must()
+    assert value(db, "stock") == "1"
+    db.close()
+}
+
+test "for share admits other sharers and keeps writers out" {
+    let db = open("for-share")
+    seed(db, [("parent", "p")])
+    let t1 = db.begin()
+    let t2 = db.begin()
+    let t3 = db.begin()
+    assert t1.lockRow("", k("parent"), RowLock.Share).must()
+    assert t2.lockRow("", k("parent"), RowLock.KeyShare, LockWait.NoWait).must()
+    assert t3.put(k("parent"), k("q"), LockWait.NoWait).failed(DbErrorKind.Locked)
+    assert t3.lockRow("", k("parent"), RowLock.Share, LockWait.SkipLocked).must()
+    assert t3.delete(k("parent"), LockWait.Block, 10ms).failed(DbErrorKind.LockTimeout)
+    t1.rollback()
+    t2.rollback()
+    t3.rollback()
+    db.close()
+}
+
+test "skip locked hands each job to one worker" {
+    let db = open("queue")
+    var jobs = List<(String, String)>()
+    for i in 0..<20 {
+        jobs.add(("job-${i + 10}", "todo"))
+    }
+    seed(db, jobs)
+    var workers = List<Task<Int>>()
+    for w in 0..<4 {
+        workers.add(async {
+            var done = 0
+            while true {
+                let t = db.begin(Isolation.ReadCommitted)
+                var claimed: Bytes? = null
+                for (key, v) in t.scan(k("job-"), k("job.")).must() {
+                    if str(v) == "todo" and t.lockRow("", key, RowLock.Update, LockWait.SkipLocked).must() {
+                        // Read again under the lock: another worker may have
+                        // finished it since the scan.
+                        if str(t.get(key).must()) == "todo" {
+                            claimed = key
+                            break
+                        }
+                    }
+                }
+                let key = claimed
+                if key == null {
+                    t.rollback()
+                    break
+                }
+                t.put(key, k("done by $w")).must()
+                _ = t.commit().must()
+                done += 1
+            }
+            done
+        })
+    }
+    var total = 0
+    for w in workers {
+        total += await w
+    }
+    assert total == 20
+    db.close()
+}
+
+test "rolling back to a savepoint undoes the writes and frees the locks taken after it" {
+    let db = open("savepoint")
+    seed(db, [("a", "1"), ("b", "1")])
+    let t1 = db.begin()
+    t1.put(k("a"), k("2")).must()
+    let mark = t1.savepoint()
+    t1.put(k("b"), k("2")).must()
+    assert num(t1, "b") == 2
+    t1.rollbackTo(mark)
+    assert num(t1, "b") == 1
+    let t2 = db.begin()
+    t2.put(k("b"), k("3"), LockWait.NoWait).must()
+    assert t2.put(k("a"), k("3"), LockWait.NoWait).failed(DbErrorKind.Locked)
+    _ = t1.commit().must()
+    _ = t2.commit().must()
+    assert value(db, "a") == "2"
+    assert value(db, "b") == "3"
+    db.close()
+}
+
+test "two writers in opposite orders deadlock; one fails with 40P01 and runs again" {
+    let db = open("deadlock")
+    seed(db, [("a", "0"), ("b", "0")])
+    let t1 = db.begin(Isolation.ReadCommitted)
+    let t2 = db.begin(Isolation.ReadCommitted)
+    t1.put(k("a"), k("1")).must()
+    t2.put(k("b"), k("2")).must()
+    let first = async { t1.put(k("b"), k("1")) }
+    waiting(db, 1)
+    let r = t2.put(k("a"), k("2"))
+    assert r.failed(DbErrorKind.Deadlock)
+    match r {
+        Ok(_) -> {}
+        Err(e) -> {
+            assert e.sqlState == "40P01"
+        }
+    }
+    t2.rollback()
+    (await first).must()
+    _ = t1.commit().must()
+    assert value(db, "a") == "1"
+    assert value(db, "b") == "1"
+    assert db.locks.deadlockCount == 1
+    db.close()
+}
+
+// Transfers between accounts on many fibers: the total never changes, in
+// any snapshot, at any level that forbids lost updates.
+fun bank(level: Isolation, name: String) {
+    let db = open(name)
+    var accounts = List<(String, String)>()
+    for i in 0..<5 {
+        accounts.add(("acct-$i", "100"))
+    }
+    seed(db, accounts)
+    var tasks = List<Task<Int>>()
+    for w in 0..<6 {
+        tasks.add(async {
+            var s = 7 + w * 104729
+            var bad = 0
+            for _ in 0..<15 {
+                s = (s * 48271) % 2147483647
+                let from = "acct-${s % 5}"
+                s = (s * 48271) % 2147483647
+                let to = "acct-${s % 5}"
+                if from == to {
+                    let t = db.begin(level)
+                    var sum = 0
+                    for (_, v) in t.scan(k("acct-"), k("acct.")).must() {
+                        sum += str(v).toInt() ?? 0
+                    }
+                    if sum != 500 {
+                        bad += 1
+                    }
+                    _ = t.commit().must()
+                    continue
+                }
+                let amount = 1 + s % 20
+                _ = db.transact<Unit>(level) { t ->
+                    let a = num(t, from)
+                    let b = num(t, to)
+                    t.put(k(from), k("${a - amount}"))?
+                    t.put(k(to), k("${b + amount}"))?
+                    Ok(Unit)
+                }.must()
+            }
+            bad
+        })
+    }
+    var bad = 0
+    for t in tasks {
+        bad += await t
+    }
+    assert bad == 0
+    let t = db.begin()
+    var sum = 0
+    for (_, v) in t.scan(k("acct-")).must() {
+        sum += str(v).toInt() ?? 0
+    }
+    t.rollback()
+    assert sum == 500
+    db.close()
+}
+
+test "concurrent transfers keep the total: serializable" {
+    bank(Isolation.Serializable, "bank-ser")
+}
+
+test "concurrent transfers keep the total: repeatable read" {
+    bank(Isolation.RepeatableRead, "bank-rr")
+}
+
+test "concurrent increments under select for update lose nothing at read committed" {
+    let db = open("counter")
+    seed(db, [("hits", "0")])
+    var tasks = List<Task<Unit>>()
+    for _ in 0..<5 {
+        tasks.add(async {
+            for _ in 0..<20 {
+                _ = db.transact<Unit>(Isolation.ReadCommitted) { t ->
+                    _ = t.lockRow("", k("hits"), RowLock.Update)?
+                    let n = num(t, "hits")
+                    t.put(k("hits"), k("${n + 1}"))?
+                    Ok(Unit)
+                }.must()
+            }
+        })
+    }
+    for t in tasks {
+        await t
+    }
+    assert value(db, "hits") == "100"
+    db.close()
+}
+
+test "what concurrent transactions committed survives a reopen" {
+    let dir = ".dovy-build/db-test-reopen-many-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    let db = Database.open(dir).must()
+    var tasks = List<Task<Unit>>()
+    for w in 0..<4 {
+        tasks.add(async {
+            for i in 0..<10 {
+                _ = db.transact<Unit> { t ->
+                    t.put(k("w$w-$i"), k("v$i"))?
+                    Ok(Unit)
+                }.must()
+            }
+        })
+    }
+    for t in tasks {
+        await t
+    }
+    db.close()
+    let again = Database.open(dir).must()
+    let t = again.begin()
+    assert t.scan(k("w")).must().count == 40
+    t.rollback()
+    again.close()
+}
+
+test "group commit: concurrent commits share log syncs, and all survive a reopen" {
+    let dir = ".dovy-build/db-test-group-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    let db = Database.open(dir).must()
+    var tasks = List<Task<Unit>>()
+    for w in 0..<16 {
+        tasks.add(async {
+            for i in 0..<10 {
+                _ = db.transact<Unit> { t ->
+                    t.put(k("g$w-$i"), k("v"))?
+                    Ok(Unit)
+                }.must()
+            }
+        })
+    }
+    for t in tasks {
+        await t
+    }
+    let syncs = db.syncs()
+    db.close()
+    assert syncs < 160
+    let again = Database.open(dir).must()
+    let t = again.begin()
+    assert t.scan(k("g")).must().count == 160
+    t.rollback()
+    again.close()
+}

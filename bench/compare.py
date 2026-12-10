@@ -50,6 +50,10 @@ CLANG, RUSTC, GO, JAVAC, JAVA, NODE, PHP, PYTHON = (
 LANGUAGES = [
     ("main.dovy", "Dovy", None, None),  # built by `dovy build --release`, below
     ("reference.c", "C", [CLANG, "-O3", "-ffp-contract=off", "{src}", "-o", "{out}", "-lm"], ["{out}"]),
+    # The C reference with the overflow checks Dovy's arithmetic makes,
+    # where a benchmark has one: it tells the cost of the checks from the
+    # cost of the code around them.
+    ("reference_checked.c", "C, checked", [CLANG, "-O3", "-ffp-contract=off", "{src}", "-o", "{out}", "-lm"], ["{out}"]),
     ("main.rs", "Rust", [RUSTC, "-C", "opt-level=3", "-C", "codegen-units=1", "-C", "panic=abort", "{src}", "-o", "{out}"], ["{out}"]),
     ("main.go", "Go", [GO, "build", "-o", "{out}", "{src}"], ["{out}"]),
     ("Main.java", "Java", [JAVAC, "-d", "{dir}", "{src}"], [JAVA, "-cp", "{dir}", "Main"]),
@@ -87,10 +91,17 @@ def versions(dovy):
     }
 
 
+INTEGER = re.compile(r"[+-]?\d+")
+
+
 def numbers(text):
-    """The output as a list of tokens, numbers parsed."""
+    """The output as a list of tokens, numbers parsed: an integer stays
+    an integer of any size, so that it is compared exactly."""
     out = []
     for tok in text.split():
+        if INTEGER.fullmatch(tok):
+            out.append(int(tok))
+            continue
         try:
             out.append(float(tok))
         except ValueError:
@@ -99,12 +110,26 @@ def numbers(text):
 
 
 def same(a, b, relative):
+    """Whether two outputs agree: integers and text exactly, floats within
+    the benchmark's relative precision. A number that is not finite agrees
+    only with the same one (NaN with NaN, an infinity with itself)."""
     a, b = numbers(a), numbers(b)
     if len(a) != len(b):
         return False
     for x, y in zip(a, b):
-        if isinstance(x, float) and isinstance(y, float):
-            if x != y and abs(x - y) > relative * max(abs(x), abs(y)):
+        if isinstance(x, float) or isinstance(y, float):
+            if isinstance(x, str) or isinstance(y, str):
+                return False
+            if isinstance(x, int) and isinstance(y, int):
+                return False
+            x, y = float(x), float(y)
+            if math.isnan(x) or math.isnan(y):
+                if not (math.isnan(x) and math.isnan(y)):
+                    return False
+            elif math.isinf(x) or math.isinf(y):
+                if x != y:
+                    return False
+            elif x != y and abs(x - y) > relative * max(abs(x), abs(y)):
                 return False
         elif x != y:
             return False
@@ -198,7 +223,8 @@ def main():
         VERSIONS.update({k: (v["version"], v["build"]) for k, v in old["versions"].items()})
         rows = [(b["name"], b["size"], [(r["language"], r["seconds"], r["mib"], r["note"]) for r in b["results"]])
                 for b in old["benchmarks"]]
-        report = render(rows, {}, old["runs"], old.get("date"), old.get("machine"))
+        keep_samples(old, set())
+        report = render(rows, {}, old["runs"], old.get("date"), old.get("machine"), old.get("commit"))
         if args.out:
             with open(args.out, "w") as f:
                 f.write(report)
@@ -221,6 +247,7 @@ def main():
         os.makedirs(out_dir, exist_ok=True)
         results = []
         expected = None
+        ready = []  # (label, command), built and checked
         for file, label, build, run in LANGUAGES:
             src = os.path.join(src_dir, file)
             if not os.path.exists(src):
@@ -251,8 +278,8 @@ def main():
                 elif not same(expected, out, relative):
                     results.append((label, None, None, "different result: " + " ".join(out.split())[:80]))
                     continue
-                times = [run_once(cmd, out_dir)[0] for _ in range(runs)]
-                results.append((label, min(times), peak_memory(cmd, out_dir, work), ""))
+                ready.append((label, cmd))
+                continue
             except RuntimeError as e:
                 if "more than" in str(e):
                     results.append((label, None, None, str(e)))
@@ -261,7 +288,28 @@ def main():
             except subprocess.CalledProcessError as e:
                 detail = getattr(e, "stderr", b"") or b""
                 results.append((label, None, None, "failed: " + (detail.decode(errors="replace") or str(e))[:120].replace("\n", " ")))
-            print(f"{name}: {label}: {results[-1][1] if results else ''}", file=sys.stderr)
+            print(f"{name}: {label}: {results[-1][3] if results else ''}", file=sys.stderr)
+        # The timed runs take turns, one run of each language a round, so
+        # that a slow minute of a shared machine falls on all of them.
+        times = {label: [] for label, _ in ready}
+        failed = {}
+        for _ in range(runs):
+            for label, cmd in ready:
+                if label in failed:
+                    continue
+                try:
+                    times[label].append(run_once(cmd, out_dir)[0])
+                except RuntimeError as e:
+                    failed[label] = str(e) if "more than" in str(e) else "failed: " + str(e)[:120].replace("\n", " ")
+        for label, cmd in ready:
+            if label in failed:
+                results.append((label, None, None, failed[label]))
+                continue
+            SAMPLES[(name, label)] = times[label]
+            results.append((label, min(times[label]), peak_memory(cmd, out_dir, work), ""))
+            print(f"{name}: {label}: {min(times[label]):.3f} s", file=sys.stderr)
+        order = [l for _, l, _, _ in LANGUAGES]
+        results.sort(key=lambda r: order.index(r[0]))
         rows.append((name, size, results))
 
     if args.merge:
@@ -270,6 +318,7 @@ def main():
         fresh = {name for name, _, _ in rows}
         kept = [(b["name"], b["size"], [(r["language"], r["seconds"], r["mib"], r["note"]) for r in b["results"]])
                 for b in old["benchmarks"] if b["name"] not in fresh]
+        keep_samples(old, fresh)
         order = [b["name"] for b in old["benchmarks"]]
         rows = sorted(kept + rows, key=lambda r: order.index(r[0]) if r[0] in order else len(order))
     report = render(rows, skipped, runs)
@@ -279,13 +328,51 @@ def main():
     print(report)
     if args.json:
         import json
+        # `seconds` is the best run; `samples` are all the timed runs, in
+        # the order they ran, and `median` their median.
         data = {"date": str(datetime.date.today()), "machine": machine_name(), "runs": runs,
+                "commit": commit(),
                 "versions": {k: {"version": v, "build": b} for k, (v, b) in VERSIONS.items()},
                 "benchmarks": [{"name": n, "size": s, "results": [
-                    {"language": l, "seconds": t, "mib": m, "note": note} for l, t, m, note in res]}
+                    {"language": l, "seconds": t, "mib": m, "note": note,
+                     **({"samples": SAMPLES[(n, l)], "median": median(SAMPLES[(n, l)])} if (n, l) in SAMPLES else {})}
+                    for l, t, m, note in res]}
                     for n, s, res in rows]}
         with open(args.json, "w") as f:
             json.dump(data, f, indent=1)
+
+
+# Every timed run of each program: (benchmark, language) -> seconds.
+SAMPLES = {}
+
+
+def median(xs):
+    xs = sorted(xs)
+    mid = len(xs) // 2
+    return xs[mid] if len(xs) % 2 else (xs[mid - 1] + xs[mid]) / 2
+
+
+def keep_samples(old, fresh):
+    """The samples of an earlier run's JSON, for the benchmarks not run now."""
+    for b in old["benchmarks"]:
+        if b["name"] in fresh:
+            continue
+        for r in b["results"]:
+            if r.get("samples"):
+                SAMPLES[(b["name"], r["language"])] = r["samples"]
+
+
+def commit():
+    """The commit of the compiler that ran, marked when the tree differs."""
+    try:
+        head = subprocess.run(["git", "-C", REPO, "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=30)
+        dirty = subprocess.run(["git", "-C", REPO, "status", "--porcelain", "--untracked-files=no"],
+                               capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return "?"
+    if head.returncode != 0:
+        return "?"
+    return head.stdout.strip() + (" with local changes" if dirty.stdout.strip() else "")
 
 
 def machine_name():
@@ -303,15 +390,18 @@ def machine_name():
 VERSIONS = {}
 
 
-def render(rows, skipped, runs, date=None, machine=None):
+def render(rows, skipped, runs, date=None, machine=None, at=None):
     machine = machine or machine_name()
+    at = at or commit()
     date = date or datetime.date.today()
     lines = [
         f"# Benchmarks across languages",
         "",
         f"Measured on {date} ({machine}), best of {runs} runs after a warm-up run,"
         " wall time including start-up. Each program does the same work in each language and every"
-        " language printed the same results as Dovy. Peak memory is the resident set of one run."
+        " language printed the same results as Dovy (integers exactly, floats within each benchmark's precision)."
+        " The timed runs take turns, one of each language a round. Peak memory is the resident set of one run."
+        f" Dovy's compiler is at commit {at}."
         " Generated by `bench/compare.py`; the programs are in `bench/`.",
         "",
         "Toolchains (the versions installed on the machine of the run):",
@@ -320,7 +410,7 @@ def render(rows, skipped, runs, date=None, machine=None):
     labels = []
     for _, _, results in rows:
         for label, *_ in results:
-            if label not in labels:
+            if label not in labels and label != "C, checked":
                 labels.append(label)
     head = lambda l: f"{l} ({VERSIONS[l][0]})" if l in VERSIONS and l != "Dovy" else l
     # Programs written in only one other language (C) are shown apart:
@@ -358,12 +448,18 @@ def render(rows, skipped, runs, date=None, machine=None):
     )
     lines += ["", "A figure above 1.00x means that language took longer than Dovy."]
     if alone:
-        lines += ["", "Programs measured against C only:", "", "| Benchmark | Dovy | " + head("C") + " |", "|---|---|---|"]
+        checked = any(r[0] == "C, checked" for _, _, results in alone for r in results)
+        lines += ["", "Programs measured against C only:", "",
+                  "| Benchmark | Dovy | " + head("C") + " |" + (" C with overflow checks |" if checked else ""),
+                  "|---|---|---|" + ("---|" if checked else "")]
         for name, size, results in alone:
             by = {r[0]: r for r in results}
-            d, c = by.get("Dovy"), by.get("C")
+            d, c, k = by.get("Dovy"), by.get("C"), by.get("C, checked")
             if d and c and d[1] and c[1]:
-                lines.append(f"| {name} ({size}) | {d[1]:.3f} s | {c[1]:.3f} s ({c[1] / d[1]:.2f}x) |")
+                last = ""
+                if checked:
+                    last = f" {k[1]:.3f} s ({k[1] / d[1]:.2f}x) |" if k and k[1] else " |"
+                lines.append(f"| {name} ({size}) | {d[1]:.3f} s | {c[1]:.3f} s ({c[1] / d[1]:.2f}x) |{last}")
     lines += ["", "Peak memory (MiB):", ""]
     lines.append("| Benchmark | " + " | ".join(labels) + " |")
     lines.append("|---|" + "---|" * len(labels))
@@ -371,7 +467,24 @@ def render(rows, skipped, runs, date=None, machine=None):
         by = {r[0]: r for r in results}
         lines.append(f"| {name} | " + " | ".join(
             (f"{by[l][2]:.1f}" if by.get(l) and by[l][2] is not None else "") for l in labels) + " |")
-    notes = [f"- {name}, {r[0]}: {r[3]}" for name, _, results in rows for r in results if r[3]]
+    if SAMPLES:
+        # The tables above give the best run; these give the middle one
+        # and how far the runs of one program were apart.
+        lines += ["", "Median of the timed runs, with their spread (slowest less fastest, as a share of the median):", ""]
+        every = labels + [l for l in ["C, checked"] if l not in labels and any((n, l) in SAMPLES for n, _, _ in alone)]
+        lines.append("| Benchmark | " + " | ".join(every) + " |")
+        lines.append("|---|" + "---|" * len(every))
+        for name, size, results in rows + alone:
+            cells = []
+            for l in every:
+                xs = SAMPLES.get((name, l))
+                if not xs:
+                    cells.append("")
+                    continue
+                m = median(xs)
+                cells.append(f"{m:.3f} s ({(max(xs) - min(xs)) / m * 100:.0f}%)" if m else "")
+            lines.append(f"| {name} | " + " | ".join(cells) + " |")
+    notes = [f"- {name}, {r[0]}: {r[3]}" for name, _, results in rows + alone for r in results if r[3]]
     if notes or skipped:
         lines += ["", "Notes:", ""] + notes + [f"- {l} skipped: {why}" for l, why in skipped.items()]
     return "\n".join(lines) + "\n"

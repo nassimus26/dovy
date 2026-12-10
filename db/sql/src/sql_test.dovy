@@ -1,0 +1,365 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The SQL subset end to end: definitions, queries with joins and
+// aggregates, writes kept in step with indexes, row and column tables,
+// transaction blocks and savepoints, locking clauses on concurrent
+// sessions, isolation levels, and PostgreSQL's error codes.
+
+import dovydb.*
+import dovydb_documents
+import fs
+
+fun open(name: String): Database {
+    let dir = ".dovy-build/sql-test-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return match Database.open(dir) {
+        Ok(db) -> db
+        Err(e) -> fail(e.message)
+    }
+}
+
+fun show(d: Datum): String = match d {
+    Datum.Null -> "null"
+    Datum.I(v) -> "$v"
+    Datum.F(v) -> "$v"
+    Datum.S(v) -> v
+    Datum.B(v) -> if v { "t" } else { "f" }
+}
+
+// Run `sql` and give its rows as text, `a|b` per row, or its error code.
+fun q(s: Session, sql: String, params: List<Datum> = []): List<String> = match s.execute(sql, params) {
+    Ok(rs) -> {
+        var out = List<String>()
+        for r in rs.rows {
+            var parts = List<String>()
+            for v in r {
+                parts.add(show(v))
+            }
+            out.add(parts.join("|"))
+        }
+        out
+    }
+    Err(e) -> ["error ${e.code}"]
+}
+
+fun ok(s: Session, sql: String) {
+    match s.execute(sql) {
+        Ok(_) -> {}
+        Err(e) -> fail("$sql: ${e.code} ${e.message}")
+    }
+}
+
+fun code(s: Session, sql: String): String = match s.execute(sql) {
+    Ok(_) -> "ok"
+    Err(e) -> e.code
+}
+
+fun shop(s: Session) {
+    ok(s, "create table customers (id int, name text, city text)")
+    ok(s, "create table orders (id int, customer int, amount float, paid boolean)")
+    ok(s, "insert into customers values (1, 'Ada', 'Paris'), (2, 'Brahim', 'Oran'), (3, 'Chen', 'Paris'), (4, 'Dina', null)")
+    ok(s, "insert into orders values (10, 1, 20.5, true), (11, 1, 10, false), (12, 2, 99.9, true), (13, 3, 5, true), (14, 9, 1, false)")
+}
+
+test "select with filters, expressions, ordering, limits and null logic" {
+    let db = open("basic")
+    let s = Session(db)
+    shop(s)
+    assert q(s, "select name from customers where city = 'Paris' order by name") == ["Ada", "Chen"]
+    assert q(s, "select id * 10 + 1 as x from customers order by x desc limit 2") == ["41", "31"]
+    assert q(s, "select name from customers where city is null") == ["Dina"]
+    // `city <> 'Paris'` is unknown for a null city, so Dina is left out.
+    assert q(s, "select name from customers where city <> 'Paris'") == ["Brahim"]
+    assert q(s, "select name from customers where not (city = 'Paris') or city is null order by 1") == ["Brahim", "Dina"]
+    assert q(s, "select name from customers where id in (2, 4) order by id") == ["Brahim", "Dina"]
+    assert q(s, "select name from customers where id between 2 and 3 order by id") == ["Brahim", "Chen"]
+    assert q(s, "select upper(name) || '!' from customers where name like '_h%'") == ["CHEN!"]
+    assert q(s, "select coalesce(city, 'nowhere') from customers where id = 4") == ["nowhere"]
+    assert q(s, "select name from customers order by city, name") == ["Brahim", "Ada", "Chen", "Dina"]
+    assert q(s, "select name from customers order by id offset 1 limit 2") == ["Brahim", "Chen"]
+    assert q(s, "select distinct city from customers where city is not null order by city") == ["Oran", "Paris"]
+    assert q(s, "select 1 + 2, 'a' || 'b', 7 / 2, 7.0 / 2") == ["3|ab|3|3.5"]
+    assert q(s, "select name from customers where id = \$1", [Datum.I(3)]) == ["Chen"]
+    db.close()
+}
+
+test "aggregates, group by and having" {
+    let db = open("aggregates")
+    let s = Session(db)
+    shop(s)
+    assert q(s, "select count(*), count(city), min(id), max(name) from customers") == ["4|3|1|Dina"]
+    assert q(s, "select customer, count(*), sum(amount) from orders group by customer order by customer") ==
+        ["1|2|30.5", "2|1|99.9", "3|1|5", "9|1|1"]
+    assert q(s, "select customer from orders group by customer having count(*) > 1") == ["1"]
+    assert q(s, "select paid, avg(customer) from orders group by paid order by paid") == ["f|5", "t|2"]
+    assert q(s, "select sum(amount) from orders where amount > 1000") == ["null"]
+    assert q(s, "select count(*) from orders where amount > 1000") == ["0"]
+    db.close()
+}
+
+test "inner, left and non-equality joins" {
+    let db = open("joins")
+    let s = Session(db)
+    shop(s)
+    assert q(s, "select c.name, o.amount from orders o join customers c on o.customer = c.id where o.paid order by o.id") ==
+        ["Ada|20.5", "Brahim|99.9", "Chen|5"]
+    assert q(s, "select c.name, count(o.id) from customers c left join orders o on o.customer = c.id group by c.name order by c.name") ==
+        ["Ada|2", "Brahim|1", "Chen|1", "Dina|0"]
+    assert q(s, "select o.id from orders o left join customers c on c.id = o.customer where c.id is null") == ["14"]
+    assert q(s, "select count(*) from customers a join customers b on a.id < b.id") == ["6"]
+    assert code(s, "select id from customers c join orders o on o.customer = c.id") == "42702"
+    db.close()
+}
+
+test "updates and deletes keep the indexes in step" {
+    let db = open("indexes")
+    let s = Session(db)
+    shop(s)
+    ok(s, "create index orders_customer on orders (customer)")
+    assert q(s, "select id from orders where customer = 1 order by id") == ["10", "11"]
+    ok(s, "update orders set customer = 2 where id = 11")
+    assert q(s, "select id from orders where customer = 1") == ["10"]
+    assert q(s, "select id from orders where customer = 2 order by id") == ["11", "12"]
+    ok(s, "delete from orders where customer = 2 and amount < 50")
+    assert q(s, "select id from orders where customer = 2") == ["12"]
+    ok(s, "insert into orders values (15, 2, 3, false)")
+    assert q(s, "select id from orders where customer = \$1 order by id", [Datum.I(2)]) == ["12", "15"]
+    // The same answers without the index.
+    ok(s, "drop index orders_customer")
+    assert q(s, "select id from orders where customer = 2 order by id") == ["12", "15"]
+    assert q(s, "update orders set amount = amount * 2 where paid") == []
+    assert q(s, "select sum(amount) from orders where paid") == ["250.8"]
+    db.close()
+}
+
+test "column tables through SQL, and alter table set storage" {
+    let db = open("columns")
+    let s = Session(db)
+    ok(s, "create table events (at int, kind text, value float) with (storage = columns)")
+    for i in 0..<300 {
+        ok(s, "insert into events values ($i, '${if i % 2 == 0 { "click" } else { "view" }}', ${i}.5)")
+    }
+    assert q(s, "select kind, count(*) from events group by kind order by kind") == ["click|150", "view|150"]
+    assert q(s, "select count(*) from events where at between 100 and 149") == ["50"]
+    ok(s, "create table people (id int, name text)")
+    ok(s, "insert into people values (1, 'Ada'), (2, 'Brahim')")
+    ok(s, "alter table people set storage = columns")
+    assert q(s, "select name from people order by id") == ["Ada", "Brahim"]
+    ok(s, "update people set name = 'Brahima' where id = 2")
+    ok(s, "alter table people set storage = rows")
+    assert q(s, "select name from people order by id") == ["Ada", "Brahima"]
+    assert code(s, "create index e_at on events (at)") == "0A000"
+    db.close()
+}
+
+test "transaction blocks, savepoints and the failed state" {
+    let db = open("blocks")
+    let s = Session(db)
+    ok(s, "create table t (n int)")
+    ok(s, "begin")
+    assert s.status == "T"
+    ok(s, "insert into t values (1)")
+    ok(s, "savepoint a")
+    ok(s, "insert into t values (2)")
+    ok(s, "rollback to savepoint a")
+    ok(s, "insert into t values (3)")
+    ok(s, "commit")
+    assert s.status == "I"
+    assert q(s, "select n from t order by n") == ["1", "3"]
+    ok(s, "begin")
+    assert code(s, "select nothing from t") == "42703"
+    assert s.status == "E"
+    assert code(s, "select n from t") == "25P02"
+    ok(s, "rollback")
+    assert q(s, "select count(*) from t") == ["2"]
+    ok(s, "begin")
+    ok(s, "insert into t values (9)")
+    ok(s, "rollback")
+    assert q(s, "select count(*) from t") == ["2"]
+    // A schema change is transactional too.
+    ok(s, "begin")
+    ok(s, "drop table t")
+    ok(s, "rollback")
+    assert q(s, "select count(*) from t") == ["2"]
+    db.close()
+}
+
+test "errors carry PostgreSQL's codes" {
+    let db = open("errors")
+    let s = Session(db)
+    ok(s, "create table t (n int)")
+    assert code(s, "selec 1") == "42601"
+    assert code(s, "select * from nowhere") == "42P01"
+    assert code(s, "select m from t") == "42703"
+    assert code(s, "select 1 / 0") == "22012"
+    assert code(s, "insert into t values ('x')") == "22P02"
+    assert code(s, "create table t (n int)") == "42P07"
+    assert code(s, "create table u (n money)") == "42704"
+    assert code(s, "rollback to savepoint nope") == "25P01"
+    db.close()
+}
+
+test "select for update makes a concurrent update wait, and it sees the committed row" {
+    let db = open("for-update")
+    let schema = Schema()
+    let a = Session(db, schema)
+    ok(a, "create table stock (item text, n int)")
+    ok(a, "insert into stock values ('pen', 5)")
+    ok(a, "begin")
+    assert q(a, "select n from stock where item = 'pen' for update") == ["5"]
+    let other = async {
+        let b = Session(db, schema)
+        ok(b, "update stock set n = n - 1 where item = 'pen'")
+        q(b, "select n from stock")
+    }
+    while db.locks.waitingCount == 0 {
+        sleep(1ms)
+    }
+    ok(a, "update stock set n = n - 2 where item = 'pen'")
+    ok(a, "commit")
+    assert await other == ["2"]
+    db.close()
+}
+
+test "for update skip locked and nowait" {
+    let db = open("skip")
+    let schema = Schema()
+    let a = Session(db, schema)
+    let b = Session(db, schema)
+    ok(a, "create table jobs (id int, state text)")
+    ok(a, "insert into jobs values (1, 'todo'), (2, 'todo'), (3, 'todo')")
+    ok(a, "begin")
+    assert q(a, "select id from jobs where state = 'todo' order by id limit 1 for update skip locked") == ["1"]
+    ok(b, "begin")
+    assert q(b, "select id from jobs where state = 'todo' and id <> 1 order by id limit 1 for update skip locked") == ["2"]
+    assert q(b, "select id from jobs where id = 1 for update nowait") == ["error 55P03"]
+    ok(b, "rollback")
+    ok(a, "commit")
+    db.close()
+}
+
+test "two sessions updating rows in opposite orders deadlock, and one gets 40P01" {
+    let db = open("deadlock")
+    let schema = Schema()
+    let b = Session(db, schema)
+    ok(b, "create table acct (id int, n int)")
+    ok(b, "insert into acct values (1, 0), (2, 0)")
+    let ready = Channel<Int>(capacity = 1)
+    let go = Channel<Int>(capacity = 1)
+    let first = async {
+        let a = Session(db, schema)
+        ok(a, "begin")
+        ok(a, "update acct set n = 1 where id = 1")
+        ready.send(1)
+        _ = go.receive()
+        let r = code(a, "update acct set n = 1 where id = 2")
+        ok(a, if r == "ok" { "commit" } else { "rollback" })
+        r
+    }
+    _ = ready.receive()
+    ok(b, "begin")
+    ok(b, "update acct set n = 2 where id = 2")
+    go.send(1)
+    while db.locks.waitingCount == 0 {
+        sleep(1ms)
+    }
+    let second = code(b, "update acct set n = 2 where id = 1")
+    ok(b, if second == "ok" { "commit" } else { "rollback" })
+    let one = await first
+    assert [one, second].sorted() == ["40P01", "ok"]
+    db.close()
+}
+
+test "isolation levels through begin: write skew refused only at serializable" {
+    for level in ["repeatable read", "serializable"] {
+        let db = open("skew")
+        let schema = Schema()
+        let a = Session(db, schema)
+        let b = Session(db, schema)
+        ok(a, "create table doctors (name text, on_call boolean)")
+        ok(a, "insert into doctors values ('alice', true), ('bob', true)")
+        ok(a, "begin isolation level $level")
+        ok(b, "begin isolation level $level")
+        assert q(a, "select count(*) from doctors where on_call") == ["2"]
+        assert q(b, "select count(*) from doctors where on_call") == ["2"]
+        ok(a, "update doctors set on_call = false where name = 'alice'")
+        ok(b, "update doctors set on_call = false where name = 'bob'")
+        ok(a, "commit")
+        let r = code(b, "commit")
+        assert r == (if level == "serializable" { "40001" } else { "ok" })
+        db.close()
+    }
+}
+
+
+test "collections of documents read and written through SQL, with JSON operators and casts" {
+    let db = open("documents")
+    let setup = db.begin()
+    let catalog = Catalog([Tables(), Buckets(), dovydb_documents.Documents()])
+    _ = match dovydb_documents.createCollection(catalog, setup, "people") {
+        Ok(c) -> c
+        Err(e) -> fail(e.message)
+    }
+    match setup.commit() {
+        Ok(_) -> {}
+        Err(e) -> fail(e.message)
+    }
+    let s = Session(db)
+    ok(s, "insert into people (doc) values ('{\"_id\": \"ada\", \"name\": \"Ada\", \"age\": 36, \"tags\": [\"math\", \"code\"]}'), ('{\"_id\": \"alan\", \"name\": \"Alan\", \"age\": 41}')")
+    ok(s, "insert into people values ('{\"_id\": \"grace\", \"name\": \"Grace\", \"age\": 85, \"address\": {\"city\": \"New York\"}}')")
+    assert q(s, "select id, doc->>'name' from people where (doc->>'age')::int > 40 order by id") == ["alan|Alan", "grace|Grace"]
+    assert q(s, "select doc->'address'->>'city' from people where id = 'grace'") == ["New York"]
+    assert q(s, "select doc->'tags'->>1 from people where doc->>'name' = 'Ada'") == ["code"]
+    assert q(s, "select count(*), sum((doc->>'age')::int) from people") == ["3|162"]
+    assert q(s, "select doc->>'missing' is null from people where id = 'ada'") == ["t"]
+    assert q(s, "select id from people where doc->>'name' like 'A%' order by id desc limit 1") == ["alan"]
+    assert q(s, "select '12'::int + 1, 2::text || 'x', 'yes'::boolean") == ["13|2x|t"]
+    // A join with a table, the collection first.
+    ok(s, "create table cities (person text, country text)")
+    ok(s, "insert into cities values ('grace', 'US'), ('ada', 'UK')")
+    assert q(s, "select p.doc->>'name', c.country from people p join cities c on c.person = p.id order by c.country") == ["Ada|UK", "Grace|US"]
+    // Documents written in SQL are documents: rolled back with the block.
+    ok(s, "begin")
+    ok(s, "insert into people values ('{\"_id\": \"temp\"}')")
+    assert q(s, "select count(*) from people") == ["4"]
+    ok(s, "rollback")
+    assert q(s, "select count(*) from people") == ["3"]
+    assert code(s, "insert into people values ('not json')") == "22P02"
+    assert code(s, "insert into people values ('[1, 2]')") == "22023"
+    assert code(s, "insert into people (name) values ('x')") == "42703"
+    assert code(s, "select doc from people for update") == "0A000"
+    assert code(s, "select 'x'::int") == "22P02"
+    assert code(s, "select 1::money") == "42704"
+}
+
+test "a table restored from a backup comes back with its indexes" {
+    let db = open("restore-table")
+    let s = Session(db)
+    ok(s, "create table items (id int, name text)")
+    ok(s, "create index items_name on items (name)")
+    ok(s, "insert into items values (1, 'pen'), (2, 'ink'), (3, 'cap')")
+    let dir = ".dovy-build/sql-test-restore-${__wallNanos()}"
+    match db.backup("$dir/full") {
+        Ok(_) -> {}
+        Err(e) -> fail(e.message)
+    }
+    ok(s, "drop table items")
+    assert code(s, "select * from items") == "42P01"
+    let back = match restoreObject("$dir/full", db, "items", "$dir/scratch") {
+        Ok(r) -> r
+        Err(e) -> fail(e.message)
+    }
+    assert back.names == ["items", "items_name"]
+    let s2 = Session(db)
+    assert q(s2, "select id from items where name = 'ink'") == ["2"]
+    ok(s2, "insert into items values (4, 'ink')")
+    assert q(s2, "select id from items where name = 'ink' order by id") == ["2", "4"]
+    // Renamed beside the live table, with its index renamed too.
+    let copy = match restoreObject("$dir/full", db, "items", "$dir/scratch2", rename = "items_old") {
+        Ok(r) -> r
+        Err(e) -> fail(e.message)
+    }
+    assert copy.names == ["items_old", "items_old_items_name"]
+    assert q(s2, "select count(*) from items_old where name = 'ink'") == ["1"]
+}

@@ -1,0 +1,6 @@
+AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/iam/aws4_request, SignedHeaders=content-type;host;x-amz-date, Signature=5d672d79c15b13162d9279b0855cfba6789a8edb4c82c400e06b5924a6f2b5d7
+continuation-token=a%2Bb%3D&list-type=2&prefix=db%2F2026%2012
+backups/db1/tables/12-34.sst
+a%20b/%C3%BCn%C3%AFcode
+20150830T123600Z
+false

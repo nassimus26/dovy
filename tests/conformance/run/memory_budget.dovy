@@ -4,9 +4,17 @@
 // Memory budgets (chapters 10.10 and 17.10): reservations that fail past
 // the limit, nested budgets charged together, leases given back by
 // `close`, by `use` and when their last reference goes away, and buffers
-// paid for by a budget.
+// paid for by a budget; each budget's use as a tree, from `stats()` and
+// from `memory.stats()`, where a budget no one holds is no longer listed;
+// and the calling fiber's share of the allocator's memory.
 
-import memory.{Budget, BudgetError}
+import memory
+import memory.{Budget, BudgetError, BudgetStats}
+
+fun show(s: BudgetStats): String {
+    let kids = s.children.map { show(it) }
+    return "${s.name} ${s.used}/${s.limit} peak ${s.peak} refused ${s.refusals}" + (if kids.isEmpty { "" } else { " $kids" })
+}
 
 
 fun holdWhile(query: Budget): Result<Unit, BudgetError> {
@@ -57,5 +65,24 @@ fun main(): Result<Unit, BudgetError> {
     print("${buf.bytes.count} ${buf.bytes[63]} ${cache.usedBytes}")
     buf.close()
     print(cache.usedBytes)
+
+    print(show(process.stats()))
+    if true {
+        let scratch = query.child(100, "scratch")
+        let held = scratch.reserve(10)?
+        print(show(process.stats()))
+    }
+    let listed = memory.stats().budgets.filter { it.name == "process" }
+    print(listed.map { show(it) })
+
+    // The calling fiber's share only grows (the reference interpreter,
+    // with no pool, reports none).
+    let before = memory.stats().fiber
+    var blocks: List<Bytes> = []
+    for i in 0..<1000 {
+        blocks.add(Bytes.zeros(512))
+    }
+    let after = memory.stats().fiber
+    print("${blocks.count} ${after.takenBytes >= before.takenBytes} ${after.stackBytes == before.stackBytes}")
     return Ok(Unit)
 }

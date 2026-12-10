@@ -151,7 +151,7 @@ impl Lower<'_> {
     /// `close()`: that class's drop function, which is `None` when its
     /// instances hold nothing. A drop function destroys such a field's
     /// instance in place when it holds the last reference.
-    fn exact_plain_class(&mut self, ty: Ty) -> Option<Option<FuncId>> {
+    fn exact_plain_class(&mut self, ty: Ty) -> Option<(Option<FuncId>, u32)> {
         let class = match ty {
             Ty::Nullable(_) if self.niche(ty) => self.tys.inner(ty)?,
             Ty::Nullable(_) => return None,
@@ -160,7 +160,14 @@ impl Lower<'_> {
         if !self.is_class(class) || self.in_line(class) || self.close_method(class).is_some() || self.is_task(class) {
             return None;
         }
-        Some(self.drop_fn(class))
+        // Only the runtime makes a `Failure`, with a layout and a drop
+        // function of its own.
+        if self.tys.adt_of(class).map(|(a, _)| a) == self.hir.failure {
+            return None;
+        }
+        let layout = self.layout(class);
+        let size = OBJECT_HEADER + self.program.layout(layout).size;
+        Some((self.drop_fn(class), crate::size_class(size)))
     }
 
     /// The function made by `Work::Drop(ty)`: takes the block's address,
@@ -213,14 +220,18 @@ impl Lower<'_> {
                 let Some((off, mty)) = self.field(ty, i) else { continue };
                 if self.is_weak(ty, i) {
                     b.call(RuntimeFn::WeakRelease, vec![Operand::Copy(block.field(off, mty))]);
-                } else if let Some(drop) = self.exact_plain_class(fty) {
+                } else if let Some((drop, class)) = self.exact_plain_class(fty) {
                     let drop = match drop {
                         Some(f) => Operand::Const(Const::FuncAddr(f)),
                         None => Operand::Const(Const::Int(0, MTy::Ptr)),
                     };
                     let list = Operand::Copy(Place::local(LocalId(1), MTy::Ptr));
                     let depth = Operand::Copy(Place::local(LocalId(2), MTy::I64));
-                    b.call(RuntimeFn::ReleaseExact, vec![Operand::Copy(block.field(off, mty)), list, depth, drop]);
+                    let class = Operand::Const(Const::Int(i64::from(class), MTy::I64));
+                    b.call(
+                        RuntimeFn::ReleaseExact,
+                        vec![Operand::Copy(block.field(off, mty)), list, depth, drop, class],
+                    );
                 } else {
                     self.rc(&mut b, at(block.field(off, mty)), fty, true);
                 }
@@ -494,9 +505,9 @@ impl Lower<'_> {
         }
         if self.is_class(ty) {
             let (id, _) = self.tys.adt_of(ty).unwrap();
-            let def = self.hir.adt(id);
+            let fields: Vec<bool> = self.hir.adt(id).fields.iter().map(|f| f.mutable).collect();
             let strong: Vec<(usize, bool)> =
-                def.fields.iter().enumerate().filter(|(_, f)| !f.weak).map(|(i, f)| (i, f.mutable)).collect();
+                fields.into_iter().enumerate().filter(|(i, _)| !self.is_weak(ty, *i)).collect();
             return strong.into_iter().map(|(i, m)| (self.field_ty(ty, i), m)).collect();
         }
         vec![(ty, false)]

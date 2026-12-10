@@ -71,17 +71,27 @@ struct ChunkHead {
     classes: [u8; PAGES],
 }
 
+#[repr(C)]
 pub(crate) struct Pool {
     /// Per size class, a list of free blocks linked through their first
-    /// word.
+    /// word. First in the pool: generated code pops and pushes blocks
+    /// here (`sys::pool_slot`).
     heads: [*mut u8; CLASSES],
     /// Per size class, the part of its current page not yet handed out.
+    /// Generated code takes blocks from here too, so `next` and `end`
+    /// stay the second and third arrays of the pool.
     next: [*mut u8; CLASSES],
     end: [*mut u8; CLASSES],
     /// The chunk pages are taken from, and its next free page.
     chunk: *mut u8,
     page: usize,
 }
+
+// The layout generated code relies on.
+const _: () = assert!(CLASSES == 17 && STEP == 16);
+const _: () = assert!(core::mem::offset_of!(Pool, heads) == 0);
+const _: () = assert!(core::mem::offset_of!(Pool, next) == 17 * 8);
+const _: () = assert!(core::mem::offset_of!(Pool, end) == 34 * 8);
 
 impl Pool {
     pub(crate) const fn new() -> Self {
@@ -183,6 +193,7 @@ unsafe fn refill(pool: *mut Pool, class: usize) -> *mut u8 {
         (*(*pool).chunk.cast::<ChunkHead>()).classes[(*pool).page] = class as u8;
         (*pool).page += 1;
         PAGES_OF[class].fetch_add(1, Ordering::Relaxed);
+        crate::fiber::charge(PAGE);
         let size = class * STEP;
         (*pool).next[class] = page.add(size);
         (*pool).end[class] = page.add(PAGE - PAGE % size);
@@ -190,35 +201,108 @@ unsafe fn refill(pool: *mut Pool, class: usize) -> *mut u8 {
     }
 }
 
-/// A block of at least `size` bytes.
+/// The pool of the threads that have none: threads that are not workers,
+/// and every thread before the runtime is set up. `SHARED_BUSY` guards it.
+static mut SHARED: Pool = Pool::new();
+static SHARED_BUSY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// A block of `class` from `pool`, null if no memory could be had.
+///
+/// # Safety
+/// `pool` is a pool only this thread uses now; `class` is a size class.
+#[inline(always)]
+unsafe fn take(pool: *mut Pool, class: usize) -> *mut u8 {
+    // SAFETY: guaranteed by the caller; the blocks on the pool's lists are
+    // free and `class * STEP` bytes long, and `next..end` is unused memory
+    // of a page of this class.
+    unsafe {
+        let head = (*pool).heads[class];
+        if !head.is_null() {
+            (*pool).heads[class] = head.cast::<*mut u8>().read();
+            return head;
+        }
+        let next = (*pool).next[class];
+        if next < (*pool).end[class] {
+            (*pool).next[class] = next.add(class * STEP);
+            return next;
+        }
+        refill(pool, class)
+    }
+}
+
+/// A block of `class` for a thread without a pool.
+#[cold]
+fn take_shared(class: usize) -> *mut u8 {
+    while SHARED_BUSY.swap(true, Ordering::Acquire) {
+        core::hint::spin_loop();
+    }
+    // SAFETY: `SHARED_BUSY` is held, so only this thread uses `SHARED`.
+    let p = unsafe { take(&raw mut SHARED, class) };
+    SHARED_BUSY.store(false, Ordering::Release);
+    p
+}
+
+/// A block of the size class `class`, 1 to `CLASSES - 1`; null if no
+/// memory could be had. Every block of up to `LARGEST` bytes comes from
+/// here, so it lies in a chunk, and whoever knows its size can free it
+/// with `dealloc_class` (chapter 10.12).
+#[inline]
+pub(crate) fn alloc_class(class: usize) -> *mut u8 {
+    let pool = crate::fiber::pool();
+    if pool.is_null() {
+        return take_shared(class);
+    }
+    // SAFETY: this thread's own pool.
+    unsafe { take(pool, class) }
+}
+
+/// A block of at least `size` bytes; null if no memory could be had.
 #[inline]
 pub(crate) fn alloc(size: usize) -> *mut u8 {
     if size <= LARGEST {
-        let pool = crate::fiber::pool();
+        alloc_class(size.div_ceil(STEP).max(1))
+    } else {
+        crate::fiber::charge(size);
+        sys::alloc(size)
+    }
+}
+
+/// Give back a block of the size class `class`, which `alloc_class` or
+/// `alloc` with a size of that class made.
+///
+/// # Safety
+/// As for `dealloc`; `class` is the block's size class.
+#[inline]
+pub(crate) unsafe fn dealloc_class(p: *mut u8, class: usize) {
+    let pool = crate::fiber::pool();
+    // SAFETY: `p` is a free block of `class`, at least a word long; the
+    // pool is this thread's own.
+    unsafe {
         if !pool.is_null() {
-            let class = size.div_ceil(STEP).max(1);
-            // SAFETY: this thread's own pool; the blocks on its lists are
-            // free and `class * STEP` bytes long, and `next..end` is
-            // unused memory of a page of this class.
-            unsafe {
-                let head = (*pool).heads[class];
-                if !head.is_null() {
-                    (*pool).heads[class] = head.cast::<*mut u8>().read();
-                    return head;
-                }
-                let next = (*pool).next[class];
-                if next < (*pool).end[class] {
-                    (*pool).next[class] = next.add(class * STEP);
-                    return next;
-                }
-                let p = refill(pool, class);
-                if !p.is_null() {
-                    return p;
-                }
-            }
+            p.cast::<*mut u8>().write((*pool).heads[class]);
+            (*pool).heads[class] = p;
+            return;
+        }
+        orphan(p, class);
+    }
+}
+
+/// Put a free block of `class` on the list any pool refills from.
+///
+/// # Safety
+/// `p` is a free block of `class`.
+#[cold]
+unsafe fn orphan(p: *mut u8, class: usize) {
+    let list = &ORPHANS[class];
+    let mut head = list.load(Ordering::Relaxed);
+    loop {
+        // SAFETY: guaranteed by the caller.
+        unsafe { p.cast::<*mut u8>().write(head) };
+        match list.compare_exchange_weak(head, p, Ordering::Release, Ordering::Relaxed) {
+            Ok(_) => return,
+            Err(now) => head = now,
         }
     }
-    sys::alloc(size)
 }
 
 /// Give back a block that `alloc` made.
@@ -250,15 +334,7 @@ pub(crate) unsafe fn dealloc_in(pool: *mut Pool, p: *mut u8) {
             (*pool).heads[class] = p;
             return;
         }
-        let list = &ORPHANS[class];
-        let mut head = list.load(Ordering::Relaxed);
-        loop {
-            p.cast::<*mut u8>().write(head);
-            match list.compare_exchange_weak(head, p, Ordering::Release, Ordering::Relaxed) {
-                Ok(_) => return,
-                Err(now) => head = now,
-            }
-        }
+        orphan(p, class);
     }
 }
 

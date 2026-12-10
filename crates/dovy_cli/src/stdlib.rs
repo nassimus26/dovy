@@ -18,6 +18,7 @@ use crate::project::{File, Unit};
 /// path under `std/`.
 const FILES: &[(&str, &str, &str)] = &[
     ("collections", "collections/bitset.dovy", include_str!("../../../std/collections/bitset.dovy")),
+    ("collections", "collections/caches.dovy", include_str!("../../../std/collections/caches.dovy")),
     ("collections", "collections/deque.dovy", include_str!("../../../std/collections/deque.dovy")),
     ("collections", "collections/keys.dovy", include_str!("../../../std/collections/keys.dovy")),
     ("collections", "collections/multi.dovy", include_str!("../../../std/collections/multi.dovy")),
@@ -34,6 +35,13 @@ const FILES: &[(&str, &str, &str)] = &[
     ("crypto.x509", "crypto/x509.dovy", include_str!("../../../std/crypto/x509.dovy")),
     ("crypto.keystore", "crypto/keystore.dovy", include_str!("../../../std/crypto/keystore.dovy")),
     ("crypto.legacy", "crypto/legacy.dovy", include_str!("../../../std/crypto/legacy.dovy")),
+    ("cluster.consensus", "cluster/consensus/raft.dovy", include_str!("../../../std/cluster/consensus/raft.dovy")),
+    ("cluster.consensus", "cluster/consensus/host.dovy", include_str!("../../../std/cluster/consensus/host.dovy")),
+    (
+        "cluster.consensus",
+        "cluster/consensus/filelog.dovy",
+        include_str!("../../../std/cluster/consensus/filelog.dovy"),
+    ),
     ("encoding.der", "encoding/der.dovy", include_str!("../../../std/encoding/der.dovy")),
     ("config", "config/config.dovy", include_str!("../../../std/config/config.dovy")),
     ("csv", "csv/csv.dovy", include_str!("../../../std/csv/csv.dovy")),
@@ -51,6 +59,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("memory", "memory/budget.dovy", include_str!("../../../std/memory/budget.dovy")),
     ("net.dns", "net/dns.dovy", include_str!("../../../std/net/dns.dovy")),
     ("net", "net/net.dovy", include_str!("../../../std/net/net.dovy")),
+    ("objectstore", "objectstore/objectstore.dovy", include_str!("../../../std/objectstore/objectstore.dovy")),
     ("math", "math/bigint.dovy", include_str!("../../../std/math/bigint.dovy")),
     ("math", "math/decimal.dovy", include_str!("../../../std/math/decimal.dovy")),
     ("cache", "cache/cache.dovy", include_str!("../../../std/cache/cache.dovy")),
@@ -68,12 +77,18 @@ const FILES: &[(&str, &str, &str)] = &[
     ("postgres", "postgres/postgres.dovy", include_str!("../../../std/postgres/postgres.dovy")),
     ("postgres", "postgres/scram.dovy", include_str!("../../../std/postgres/scram.dovy")),
     ("postgres", "postgres/wire.dovy", include_str!("../../../std/postgres/wire.dovy")),
+    ("ml", "ml/ml.dovy", include_str!("../../../std/ml/ml.dovy")),
+    ("ml", "ml/conv.dovy", include_str!("../../../std/ml/conv.dovy")),
+    ("ml", "ml/attention.dovy", include_str!("../../../std/ml/attention.dovy")),
     ("python", "python/python.dovy", include_str!("../../../std/python/python.dovy")),
     ("resilience", "resilience/resilience.dovy", include_str!("../../../std/resilience/resilience.dovy")),
     ("schedule", "schedule/cron.dovy", include_str!("../../../std/schedule/cron.dovy")),
     ("schedule", "schedule/scheduler.dovy", include_str!("../../../std/schedule/scheduler.dovy")),
     ("sync", "sync/atomic.dovy", include_str!("../../../std/sync/atomic.dovy")),
     ("sync", "sync/collections.dovy", include_str!("../../../std/sync/collections.dovy")),
+    ("sync", "sync/skiplist.dovy", include_str!("../../../std/sync/skiplist.dovy")),
+    ("tensor", "tensor/tensor.dovy", include_str!("../../../std/tensor/tensor.dovy")),
+    ("tensor", "tensor/npy.dovy", include_str!("../../../std/tensor/npy.dovy")),
     ("tls", "tls/x509.dovy", include_str!("../../../std/tls/x509.dovy")),
     ("tls", "tls/tls.dovy", include_str!("../../../std/tls/tls.dovy")),
     ("tls", "tls/quic_handshake.dovy", include_str!("../../../std/tls/quic_handshake.dovy")),
@@ -144,7 +159,7 @@ pub fn add(unit: &mut Unit) {
     let deps: Vec<(String, String)> = wanted.iter().map(|m| (m.to_string(), format!("std.{m}"))).collect();
     // A single file has no projects yet: it becomes the first.
     if unit.scopes.is_empty() {
-        unit.scopes.push(dovy_hir::ProjectScope { prefix: String::new(), deps: Vec::new(), migrated: false });
+        unit.scopes.push(dovy_hir::ProjectScope { prefix: String::new(), deps: Vec::new(), ..Default::default() });
         unit.file_scope = vec![0; unit.files.len()];
     }
     for scope in &mut unit.scopes {
@@ -154,8 +169,15 @@ pub fn add(unit: &mut Unit) {
             }
         }
     }
+    // `tensor` calls the C math library, separate from libc on Linux.
+    if wanted.contains("tensor")
+        && crate::targets::current().contains("linux")
+        && !unit.c_libs.link.iter().any(|l| l == "-lm")
+    {
+        unit.c_libs.link.push("-lm".into());
+    }
     let std_scope = unit.scopes.len();
-    unit.scopes.push(dovy_hir::ProjectScope { prefix: "std".into(), deps, migrated: false });
+    unit.scopes.push(dovy_hir::ProjectScope { prefix: "std".into(), deps, ..Default::default() });
     for (pkg, path, text) in FILES {
         if !pkg.split('.').next().is_some_and(|m| wanted.contains(m)) {
             continue;

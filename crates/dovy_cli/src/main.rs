@@ -86,7 +86,12 @@ enum Command {
     /// Serve the Debug Adapter Protocol on standard input and output, for editors.
     Dap,
     /// Serve the Language Server Protocol on standard input and output, for editors.
-    Lsp,
+    Lsp {
+        /// Accepted for clients that name the transport (`vscode-languageclient`
+        /// adds it); standard input and output are the only one.
+        #[arg(long)]
+        stdio: bool,
+    },
     /// Add a dependency: `dovy add github.com/acme/orm@0.9`.
     Add(deps::AddArgs),
     /// Remove a dependency.
@@ -97,11 +102,23 @@ enum Command {
     /// Show newer versions of the dependencies.
     Outdated,
     /// Show the dependency graph.
-    Tree,
+    Tree {
+        /// Every package of the graph but the root as JSON, one object
+        /// each with its `name`, `version` and source directory `root`, for
+        /// editors that show dependencies as libraries.
+        #[arg(long)]
+        json: bool,
+    },
     /// Show why a package is in the dependency graph.
     Why { name: String },
-    /// Download every locked dependency into the cache.
-    Fetch,
+    /// Download every locked dependency into the cache, and lock and
+    /// install the foreign packages of each `--target` (12.11).
+    Fetch {
+        /// A target to lock and install Python packages for; the machine's
+        /// own when none is given. May be repeated.
+        #[arg(long)]
+        target: Vec<String>,
+    },
     /// Copy every dependency's source into `vendor/`.
     Vendor,
     /// Sign a build's output, its bill of materials and its provenance
@@ -289,16 +306,16 @@ fn command(cli: Cli) -> ExitCode {
         Command::Fmt(args) => fmt::run(&args),
         Command::Test(args) => test::run(&args, cli.offline),
         Command::Dap => dap::run().map(|()| ExitCode::SUCCESS).map_err(Failure::from),
-        Command::Lsp => {
+        Command::Lsp { stdio: _ } => {
             lsp::run().map(|clean| if clean { ExitCode::SUCCESS } else { ExitCode::from(1) }).map_err(Failure::from)
         }
         Command::Add(args) => done(deps::add(&args, cli.offline)),
         Command::Remove { name } => done(deps::remove(&name, cli.offline)),
         Command::Update { names } => done(deps::update(&names, cli.offline)),
         Command::Outdated => done(deps::outdated()),
-        Command::Tree => done(deps::tree(cli.offline)),
+        Command::Tree { json } => done(deps::tree(json, cli.offline)),
         Command::Why { name } => done(deps::why(&name, cli.offline)),
-        Command::Fetch => done(deps::fetch(cli.offline)),
+        Command::Fetch { target } => done(deps::fetch(&target, cli.offline)),
         Command::Vendor => done(deps::vendor(cli.offline)),
         Command::Cache { action: CacheAction::Clean } => done(deps::cache_clean()),
         Command::Db { action } => done(db::run(&action)),
@@ -757,6 +774,18 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
         }
         let out = args.output.clone().unwrap_or(unit.out_dir.clone());
         let libs = link_libs(&unit)?;
+        if let Some(ext) = &unit.python_module {
+            return Ok(python::build_extension(
+                unit.python_home.as_ref(),
+                ext,
+                &object,
+                &runtime,
+                &unit.name,
+                &out,
+                &libs,
+            )
+            .map_err(|e| format!("{}{}", e.trim_end(), unit.c_libs.hints(None)))?);
+        }
         return Ok(clib::build(&object, &runtime, &unit.name, &program, &unit.files, &out, &libs)
             .map_err(|e| format!("{}{}", e.trim_end(), unit.c_libs.hints(None)))?);
     }
@@ -764,6 +793,9 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     emit(&unit, &program, &exe, args.release, &extra)?;
     if args.release {
         python::ship(&unit, &exe)?;
+        if let Some(p) = unit.python_home.as_ref().filter(|_| python::used(&unit)) {
+            python::ship_interpreter(p, &exe)?;
+        }
     }
     if !for_run {
         record(args, &unit, &program, &exe)?;
@@ -876,8 +908,12 @@ fn release_paths(unit: &mut project::Unit) {
 /// package.
 fn link_libs(unit: &project::Unit) -> Result<Vec<String>, Failure> {
     let mut libs = unit.c_libs.link.clone();
-    if python::used(unit) {
-        libs.extend(python::link_flags()?);
+    // An extension module is loaded by Python, which has the interpreter.
+    if python::used(unit) && unit.python_module.is_none() {
+        match &unit.python_home {
+            Some(p) => libs.extend(python::pinned_link_flags(p)),
+            None => libs.extend(python::link_flags()?),
+        }
     }
     // The `sqlite` package calls the system's SQLite (24.6).
     if unit.files.iter().any(|f| f.package == "std.sqlite" || f.package.ends_with(".std.sqlite")) {

@@ -169,7 +169,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 16.12 The porting kit | none |
 | 16.13 What Dovy maintains | none |
 | 17.1 Principles | none |
-| 17.2 Modules | run/fs_files.dovy, run/fs_open_files.dovy, run/net_sockets.dovy |
+| 17.2 Modules | run/fs_files.dovy, run/fs_open_files.dovy, run/net_sockets.dovy, run/objectstore_sigv4.dovy |
 | 17.3 Collections | run/list_helpers.dovy, run/sort_radix.dovy |
 | 17.4 Strings | run/regex.dovy, run/regex_runtime_pattern.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_parse.dovy, run/unicode_text.dovy, errors/regex_literal.dovy |
 | 17.5 A web service | run/http2.dovy, run/http3.dovy, run/http_client_pool.dovy, run/http_middleware.dovy, run/http_server.dovy, run/http_timeout.dovy, run/https.dovy, run/server_events.dovy, run/websocket.dovy |
@@ -299,7 +299,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 29.6 Failure | none |
 | 29.7 Channels across machines | none |
 | 29.8 Code identity and rolling upgrades | none |
-| 29.9 Agreement: leases, leaders and replicated state | none |
+| 29.9 Agreement: leases, leaders and replicated state | run/raft_consensus.dovy, run/raft_file_log.dovy |
 | 29.10 Data-parallel work on a cluster | none |
 | 29.11 Observability, debugging and testing | none |
 | 29.12 WebAssembly and other targets | none |

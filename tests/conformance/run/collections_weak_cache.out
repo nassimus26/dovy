@@ -1,0 +1,17 @@
+2 1 2
+still held: 2
+after temporaries: 2 [a, b]
+1 2 1 false
+a -> 1
+b -> 2
+-1
+2 entries, 62 bytes
+[a, c, d] 93 bytes, 1 evicted
+too large kept: false
+e
+Cache(4 entries, 95 of 100 bytes)
+[1, 2, 3, 4] budget 80, 1 evicted
+freed 60, budget 20, [4]
+other reservation: true
+budget 0 after remove
+budget 0 after clear

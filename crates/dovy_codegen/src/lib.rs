@@ -206,6 +206,12 @@ pub fn c_arch(triple: &Triple) -> cabi::Arch {
 /// The function the runtime's `main` calls, which runs `fun main`.
 pub const ENTRY_SYMBOL: &str = "dovy_entry";
 
+/// Where a list block's elements start on a 64-bit target: after its
+/// header (count and type) and its length and capacity, as the runtime's
+/// `LIST_HEAD`. The atomic operations of the lock-free collections
+/// address elements from it (chapter 28.4).
+pub const LIST_HEAD: i64 = 32;
+
 /// The runtime's preemption flag (chapter 11.1).
 pub const PREEMPT_SYMBOL: &str = "dovy_rt_preempt";
 

@@ -1,0 +1,137 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Byte encodings the engine shares: CRC-32C for checksums, variable-length
+// and fixed-width integers, and the order of internal keys.
+
+// CRC-32C (Castagnoli), the checksum of log records and table blocks.
+lazy let CRC_TABLE: List<Int> = crcTable()
+
+fun crcTable(): List<Int> {
+    var table = List<Int>()
+    for n in 0..<256 {
+        var c = n
+        for k in 0..<8 {
+            c = if (c & 1) != 0 { 0x82F63B78 ^ (c >> 1) } else { c >> 1 }
+        }
+        table.add(c)
+    }
+    return table
+}
+
+// The CRC-32C of `data`, continuing from `seed`.
+pub fun crc32c(data: Bytes, seed: Int = 0): Int {
+    let table = CRC_TABLE
+    var c = seed ^ 0xFFFFFFFF
+    for i in 0..<data.count {
+        c = table[(c ^ Int(data[i])) & 0xFF] ^ (c >> 8)
+    }
+    return c ^ 0xFFFFFFFF
+}
+
+internal fun putVarint(out: ByteBuffer, v: Int) {
+    var rest = v
+    while rest >= 128 {
+        out.add(u8((rest & 127) | 128))
+        rest = rest >> 7
+    }
+    out.add(u8(rest))
+}
+
+internal fun putFixed(out: ByteBuffer, v: Int, n: Int) {
+    for i in 0..<n {
+        out.add(u8((v >> (8 * (n - 1 - i))) & 0xFF))
+    }
+}
+
+internal fun fixedAt(data: Bytes, at: Int, n: Int): Int {
+    var v = 0
+    for i in 0..<n {
+        v = (v << 8) | Int(data[at + i])
+    }
+    return v
+}
+
+// A cursor over encoded bytes; a read past the end sets `bad`.
+internal class Reader(internal data: Bytes, internal var at: Int = 0) {
+    internal var bad = false
+
+    internal get left: Int = data.count - at
+
+    internal fun varint(): Int {
+        var v = 0
+        var shift = 0
+        while true {
+            if at >= data.count or shift > 56 {
+                bad = true
+                return 0
+            }
+            let b = Int(data[at])
+            at += 1
+            v = v | ((b & 127) << shift)
+            if (b & 128) == 0 {
+                return v
+            }
+            shift += 7
+        }
+        return v
+    }
+
+    internal fun fixed(n: Int): Int {
+        if at + n > data.count {
+            bad = true
+            at = data.count
+            return 0
+        }
+        let v = fixedAt(data, at, n)
+        at += n
+        return v
+    }
+
+    internal fun take(n: Int): Bytes {
+        if n < 0 or at + n > data.count {
+            bad = true
+            at = data.count
+            return Bytes.empty()
+        }
+        let b = data.slice(at, at + n)
+        at += n
+        return b
+    }
+}
+
+// Bytes in order, byte by byte, a shorter prefix first.
+pub fun compareBytes(a: Bytes, b: Bytes): Int {
+    let n = if a.count < b.count { a.count } else { b.count }
+    for i in 0..<n {
+        let x = Int(a[i])
+        let y = Int(b[i])
+        if x != y {
+            return if x < y { -1 } else { 1 }
+        }
+    }
+    return if a.count == b.count { 0 } else if a.count < b.count { -1 } else { 1 }
+}
+
+// An internal key: a user key and the timestamp of one of its versions.
+// Versions of one key sort newest first.
+internal value IKey(internal key: Bytes, internal ts: Int)
+
+internal fun compareIKeys(a: IKey, b: IKey): Int {
+    let c = compareBytes(a.key, b.key)
+    if c != 0 {
+        return c
+    }
+    return if a.ts == b.ts { 0 } else if a.ts > b.ts { -1 } else { 1 }
+}
+
+// The bytes of an internal key: the user key, then the timestamp in 8
+// bytes; tables keep them so and compare them with `compareIKeys`.
+internal fun encodeIKey(k: IKey): Bytes {
+    let out = ByteBuffer()
+    out.addBytes(k.key)
+    putFixed(out, k.ts, 8)
+    return out.toBytes()
+}
+
+internal fun decodeIKey(b: Bytes): IKey = IKey(b.slice(0, b.count - 8), fixedAt(b, b.count - 8, 8))

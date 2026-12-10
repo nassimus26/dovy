@@ -1,0 +1,95 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A small decoder-only transformer from the `ml` package (14.9): token
+// and positional embeddings, pre-norm residual blocks of causal attention
+// and a GELU feed-forward, trained with AdamW, gradient clipping and a
+// cosine schedule with warm-up, to continue a sequence that depends on
+// position.
+
+import tensor.{Tensor, tensor, randn}
+import ml.{Layer, Sequential, Linear, GELU, Residual, LayerNorm, Embedding, PositionalEmbedding, MultiHeadAttention}
+import ml.{Adam, crossEntropy, clipGradients, cosineRate}
+
+// The largest difference between `layer`'s input gradient and central
+// differences of `sum(layer(x) * r)`, with a small step: normalization
+// after attention curves sharply.
+fun worstGradient(layer: any Layer, x: Tensor<f32>): f32 {
+    let r: Tensor<f32> = randn(layer.forward(x).shape, seed = 11)
+    layer.forward(x)
+    let dx = layer.backward(r).toList()
+    let flat = x.toList()
+    let h = f32(0.002)
+    var worst = f32(0)
+    for i in 0..<flat.count {
+        var up = flat
+        up[i] = up[i] + h
+        var down = flat
+        down[i] = down[i] - h
+        let fu = (layer.forward(tensor(up, x.shape)) * r).sum().item()
+        let fd = (layer.forward(tensor(down, x.shape)) * r).sum().item()
+        var d = (fu - fd) / (h * f32(2)) - dx[i]
+        if d < f32(0) {
+            d = f32(0) - d
+        }
+        if d > worst {
+            worst = d
+        }
+    }
+    return worst
+}
+
+fun block(size: Int, seed: Int): List<any Layer> = [
+    Residual(Sequential([LayerNorm(size), MultiHeadAttention(size, 2, seed = seed)])),
+    Residual(Sequential([LayerNorm(size), Linear(size, 4 * size, seed = seed + 1), GELU(), Linear(4 * size, size, seed = seed + 2)])),
+]
+
+fun main() {
+    let x: Tensor<f32> = randn([2, 3, 4], seed = 3)
+    print(worstGradient(GELU(), x) < f32(0.02))
+    print(worstGradient(Sequential(block(4, 1)), x) < f32(0.02))
+    print(worstGradient(PositionalEmbedding(5, 4, seed = 2), x) < f32(0.02))
+
+    // The schedule: warm-up, peak, decay to the floor.
+    print([cosineRate(0, 10, f32(1), warmup = 2), cosineRate(2, 10, f32(1), warmup = 2), cosineRate(10, 10, f32(1), warmup = 2)])
+
+    // Token t of each row is (row + t * t) % 4: the next token depends on
+    // the position as well as on the current token.
+    let rows = 4
+    let length = 6
+    var ids: List<f32> = []
+    var next: List<Int> = []
+    for b in 0..<rows {
+        for t in 0..<length {
+            ids.add(f32((b + t * t) % 4))
+            next.add((b + (t + 1) * (t + 1)) % 4)
+        }
+    }
+    let tokens: Tensor<f32> = tensor(ids, [rows, length])
+    var layers: List<any Layer> = [Embedding(4, 16, seed = 1), PositionalEmbedding(length, 16, seed = 2)]
+    layers.addAll(block(16, 10))
+    layers.addAll(block(16, 20))
+    layers.add(LayerNorm(16))
+    layers.add(Linear(16, 4, seed = 30))
+    let model = Sequential(layers)
+    let parameters = model.parameters()
+    let optimizer = Adam(parameters, weightDecay = f32(0.01))
+    let steps = 120
+    var loss = f32(0)
+    var largest = f32(0)
+    for step in 0..<steps {
+        optimizer.rate = cosineRate(step, steps, f32(0.01), warmup = 10)
+        let l = crossEntropy(model.forward(tokens).reshaped([rows * length, 4]), next)
+        loss = l.value
+        model.backward(l.grad.reshaped([rows, length, 4]))
+        let norm = clipGradients(parameters, f32(1))
+        if norm > largest {
+            largest = norm
+        }
+        optimizer.step()
+    }
+    print(loss < f32(0.1))
+    print(model.forward(tokens).reshaped([rows * length, 4]).argmax(1).toList() == next)
+    print(largest > f32(0))
+    print(model.named().count)
+}

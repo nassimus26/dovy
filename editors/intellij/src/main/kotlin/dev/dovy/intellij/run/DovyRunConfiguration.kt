@@ -3,7 +3,9 @@
 
 package dev.dovy.intellij.run
 
+import com.intellij.execution.DefaultExecutionResult
 import com.intellij.execution.ExecutionException
+import com.intellij.execution.ExecutionResult
 import com.intellij.execution.Executor
 import com.intellij.execution.configuration.EnvironmentVariablesData
 import com.intellij.execution.configurations.CommandLineState
@@ -18,6 +20,8 @@ import com.intellij.execution.process.KillableColoredProcessHandler
 import com.intellij.execution.process.ProcessHandler
 import com.intellij.execution.process.ProcessTerminatedListener
 import com.intellij.execution.runners.ExecutionEnvironment
+import com.intellij.execution.runners.ProgramRunner
+import com.intellij.execution.testframework.sm.SMTestRunnerConnectionUtil
 import com.intellij.openapi.options.SettingsEditor
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.NotNullLazyValue
@@ -112,7 +116,11 @@ class DovyRunConfiguration(project: Project, factory: ConfigurationFactory, name
         if (release) args += "--release"
         val extra = ParametersListUtil.parse(arguments)
         when (command) {
-            DovyCommand.TEST -> args += extra
+            // The results as TeamCity service messages, for the test tree.
+            DovyCommand.TEST -> {
+                args += listOf("--format", "teamcity")
+                args += extra
+            }
             DovyCommand.RUN -> {
                 if (target.isNotEmpty()) args += target
                 if (extra.isNotEmpty()) {
@@ -140,6 +148,20 @@ class DovyRunConfiguration(project: Project, factory: ConfigurationFactory, name
         object : CommandLineState(environment) {
             init {
                 addConsoleFilters(DovyFileLinkFilter(project, effectiveWorkingDirectory()))
+            }
+
+            @Throws(ExecutionException::class)
+            override fun execute(executor: Executor, runner: ProgramRunner<*>): ExecutionResult {
+                if (command != DovyCommand.TEST) return super.execute(executor, runner)
+                val handler = startProcess()
+                val properties = DovyTestConsoleProperties(this@DovyRunConfiguration, executor)
+                val console = SMTestRunnerConnectionUtil.createAndAttachConsole(
+                    DovyTestConsoleProperties.FRAMEWORK,
+                    handler,
+                    properties,
+                )
+                console.addMessageFilter(DovyFileLinkFilter(project, effectiveWorkingDirectory()))
+                return DefaultExecutionResult(console, handler, *createActions(console, handler, executor))
             }
 
             @Throws(ExecutionException::class)

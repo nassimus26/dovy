@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Data loading on fibers (14.9): `Batches.each` gathers the next batches
+// on a fiber while the body trains, in the order `next()` gives, and
+// tensors cross fibers (14.7) like other values.
+
+import tensor.{Tensor, arange, randn}
+import ml.{Sequential, Linear, Tanh, Adam, Batches, mse}
+
+fun train(prefetched: Bool): List<f32> {
+    let steps: Tensor<f32> = arange(40)
+    let xs = (steps / f32(40)).reshaped([20, 2])
+    let ys = xs.sum(1, keep = true)
+    let data = Batches(xs, ys, 6, seed = 5)
+    let net = Sequential([Linear(2, 8, seed = 1), Tanh(), Linear(8, 1, seed = 2)])
+    let adam = Adam(net.parameters(), rate = f32(0.01))
+    for epoch in 0..<20 {
+        if prefetched {
+            data.each(prefetch = 2) { bx, by ->
+                let loss = mse(net.forward(bx), by)
+                net.backward(loss.grad)
+                adam.step()
+            }
+        } else {
+            for (bx, by) in data.next() {
+                let loss = mse(net.forward(bx), by)
+                net.backward(loss.grad)
+                adam.step()
+            }
+        }
+    }
+    return net.forward(xs).toList()
+}
+
+fun main() {
+    // The same batches in the same order: the same weights.
+    print(train(true) == train(false))
+
+    // Products computed on other fibers.
+    let a: Tensor<f32> = randn([16, 16], seed = 1)
+    let b: Tensor<f32> = randn([16, 16], seed = 2)
+    let left = async { a @ b }
+    let right = async { b @ a }
+    let ab = await left
+    let ba = await right
+    print(ab.toList() == (a @ b).toList())
+    print(ba.toList() == (b @ a).toList())
+    print(ab.shape)
+}

@@ -1,0 +1,13 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Dovy-DB's one-node benchmarks: the same workloads on Dovy-DB and on
+# SQLite, driven by one Dovy program, printed as a Markdown table.
+[package]
+name = "dovydb_bench"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+dovydb = { path = "../core" }
+dovydb_sql = { path = "../sql" }

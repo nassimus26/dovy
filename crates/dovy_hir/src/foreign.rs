@@ -217,7 +217,11 @@ pub(crate) fn collect(cx: &mut Cx) {
     check_c_structs(cx);
     for i in 0..cx.hir.funcs.len() {
         let Source::Fun { file, node } = &cx.sources[i] else { continue };
-        if has_annotation(node, "Export") {
+        // In a Python extension module, `@Export` exports to Python, and
+        // the generated glue's `__py` wrappers to C (15.3).
+        let python = cx.pkgs.in_python_module(*file)
+            && !cx.hir.funcs[i].name.rsplit('.').next().is_some_and(|n| n.starts_with("__py"));
+        if has_annotation(node, "Export") && !python {
             let (file, node) = (*file, node.clone());
             export(cx, crate::FuncId(i as u32), file, &node);
         }

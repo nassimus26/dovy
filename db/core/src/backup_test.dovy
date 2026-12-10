@@ -1,0 +1,321 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Hot backups while commits go on, incremental backups, verification,
+// point-in-time recovery from the log archive, files kept for a backup
+// in progress, and scheduled backups with retention.
+
+import fs
+
+fun backupRoot(name: String): String {
+    let dir = ".dovy-build/backup-test-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return dir
+}
+
+// Commit `key` = `value`; the commit's timestamp.
+fun putAt(db: Database, key: String, value: String): Int {
+    let t = db.begin()
+    t.put(key.bytes(), value.bytes()).must()
+    return t.commit().must()
+}
+
+// The value of `key` in the database restored in `dir`, "-" for none.
+fun restoredValue(dir: String, key: String): String {
+    let db = Db.open(dir).must()
+    let t = db.begin()
+    let v = t.get(key.bytes()).must()
+    t.rollback()
+    db.close()
+    return v?.decodeUtf8() ?? "-"
+}
+
+fun restoredKeys(dir: String, prefix: String): Int {
+    let db = Db.open(dir).must()
+    let t = db.begin()
+    let low = prefix.bytes()
+    let n = t.scan(low, after(low)).must().count
+    t.rollback()
+    db.close()
+    return n
+}
+
+test "a hot backup holds what was committed when it started, while commits go on" {
+    let root = backupRoot("hot")
+    let db = Database.open("$root/db", Options(memtableBytes = 2000)).must()
+    for i in 0..<200 {
+        _ = putAt(db, "a$i", "v$i")
+    }
+    // A writer keeps committing during the backup.
+    let started = Channel<Int>(capacity = 1)
+    let writer = async {
+        var stamps = List<Int>()
+        started.send(0)
+        for i in 0..<200 {
+            stamps.add(putAt(db, "c$i", "w$i"))
+        }
+        stamps
+    }
+    _ = started.receive()
+    let m = db.backup("$root/full").must()
+    let stamps = await writer
+    db.close()
+    assert m.tables.count > 0
+    let info = restoreBackup("$root/full", "$root/restored").must()
+    assert info.lastCommit == m.clock
+    assert restoredKeys("$root/restored", "a") == 200
+    assert restoredValue("$root/restored", "a17") == "v17"
+    var expected = 0
+    for ts in stamps {
+        if ts <= m.clock {
+            expected += 1
+        }
+    }
+    assert restoredKeys("$root/restored", "c") == expected
+}
+
+test "an incremental backup copies only new tables" {
+    let root = backupRoot("incremental")
+    let db = Database.open("$root/db", Options(memtableBytes = 1 << 30, maxTables = 100)).must()
+    for i in 0..<300 {
+        _ = putAt(db, "k$i", "first $i")
+    }
+    _ = db.flush().must()
+    let full = db.backup("$root/full").must()
+    for i in 0..<20 {
+        _ = putAt(db, "k$i", "second $i")
+    }
+    _ = db.flush().must()
+    let inc = db.backup("$root/inc", base = "$root/full").must()
+    db.close()
+    assert inc.tables.count == 2
+    assert inc.tables.any { it.ref != null }
+    assert inc.copiedBytes < full.copiedBytes
+    _ = verifyBackup("$root/inc").must()
+    _ = restoreBackup("$root/inc", "$root/restored").must()
+    assert restoredValue("$root/restored", "k5") == "second 5"
+    assert restoredValue("$root/restored", "k250") == "first 250"
+    // The base cannot go while the incremental backup needs it.
+    assert removeBackup("$root/full", others = ["$root/inc"]).ok() == null
+}
+
+test "verification finds damaged and unfinished backups" {
+    let root = backupRoot("verify")
+    let db = Database.open("$root/db", Options(memtableBytes = 1000)).must()
+    for i in 0..<100 {
+        _ = putAt(db, "k$i", "v$i")
+    }
+    let m = db.backup("$root/b").must()
+    db.close()
+    _ = verifyBackup("$root/b").must()
+    // Flip a byte of a table.
+    let path = m.tablePath(m.tables[0])
+    var bytes = fs.readBytes(path).ok()?.toList() ?? []
+    bytes[10] = u8(255 - Int(bytes[10]))
+    _ = fs.writeBytes(path, Bytes(bytes))
+    assert verifyBackup("$root/b").failed(DbErrorKind.Corruption)
+    assert restoreBackup("$root/b", "$root/r").failed(DbErrorKind.Corruption)
+    // A manifest without its last line is a backup that did not finish.
+    let text = fs.readText("$root/b/BACKUP").ok() ?? ""
+    _ = fs.writeText("$root/b/BACKUP", text.replace("end\n", ""))
+    assert readBackup("$root/b").failed(DbErrorKind.Io)
+}
+
+test "point-in-time recovery replays the archive to a commit or a time" {
+    let root = backupRoot("pitr")
+    let db = Database.open("$root/db", Options(memtableBytes = 1500, archive = "$root/archive")).must()
+    for i in 0..<50 {
+        _ = putAt(db, "one$i", "x")
+    }
+    let base = db.backup("$root/base").must()
+    var middle = 0
+    for i in 0..<50 {
+        middle = putAt(db, "two$i", "y")
+    }
+    sleep(Duration(nanos = 2000000))
+    let between = __wallNanos()
+    sleep(Duration(nanos = 2000000))
+    for i in 0..<50 {
+        _ = putAt(db, "three$i", "z")
+    }
+    _ = putAt(db, "two0", "changed later")
+    _ = db.rotateLog().must()
+    db.close()
+    assert base.clock < middle
+    let r1 = restoreBackup("$root/base", "$root/to-commit", RecoveryTarget.Commit(middle), "$root/archive").must()
+    assert r1.lastCommit == middle
+    assert restoredKeys("$root/to-commit", "two") == 50
+    assert restoredKeys("$root/to-commit", "three") == 0
+    assert restoredValue("$root/to-commit", "two0") == "y"
+    _ = restoreBackup("$root/base", "$root/to-time", RecoveryTarget.Time(between), "$root/archive").must()
+    assert restoredKeys("$root/to-time", "two") == 50
+    assert restoredKeys("$root/to-time", "three") == 0
+    let latest = restoreBackup("$root/base", "$root/latest", archive = "$root/archive").must()
+    assert restoredKeys("$root/latest", "three") == 50
+    assert restoredValue("$root/latest", "two0") == "changed later"
+    assert latest.replayed > 100
+    // A target before the backup needs an older backup.
+    assert restoreBackup("$root/base", "$root/too-early", RecoveryTarget.Commit(1), "$root/archive").ok() == null
+    // A restored database takes new commits after the old ones.
+    let again = Db.open("$root/latest").must()
+    let t = again.begin()
+    t.put("after".bytes(), "1".bytes())
+    assert t.commit().must() > latest.lastCommit
+    again.close()
+}
+
+test "files a backup copies outlive a compaction during it" {
+    let root = backupRoot("pins")
+    let db = Db.open("$root/db", Options(memtableBytes = 1 << 30, maxTables = 2)).must()
+    for round in 0..<2 {
+        let t = db.begin()
+        for i in 0..<50 {
+            t.put("k$i".bytes(), "r$round".bytes())
+        }
+        _ = t.commit().must()
+        db.flush().must()
+    }
+    let point = db.startBackup().must()
+    // Another flush passes `maxTables`, so the tables named are merged
+    // and the old files would be removed.
+    let t = db.begin()
+    t.put("late".bytes(), "x".bytes())
+    _ = t.commit().must()
+    db.flush().must()
+    for (_, path) in point.tables {
+        assert fs.exists(path)
+    }
+    _ = writeBackup(point, "$root/b").must()
+    db.endBackup()
+    for (_, path) in point.tables {
+        assert not fs.exists(path)
+    }
+    db.close()
+    _ = restoreBackup("$root/b", "$root/r").must()
+    assert restoredValue("$root/r", "k3") == "r1"
+    assert restoredValue("$root/r", "late") == "-"
+}
+
+test "scheduled backups keep the newest" {
+    let root = backupRoot("schedule")
+    let db = Database.open("$root/db").must()
+    let failures = Channel<String>(capacity = 8)
+    let schedule = BackupSchedule.start(db, "$root/backups", Duration(nanos = 3600000000000), keep = 2, alert = { e -> _ = failures.trySend(e.message) })
+    for i in 0..<4 {
+        _ = putAt(db, "k$i", "v")
+        _ = schedule.runOnce().must()
+    }
+    let kept = schedule.backups()
+    assert kept.count == 2
+    _ = restoreBackup(kept[1], "$root/r").must()
+    assert restoredKeys("$root/r", "k") == 4
+    schedule.close()
+    db.close()
+    assert failures.tryReceive() == null
+}
+
+internal fun tableRows(db: Database, name: String): List<String> {
+    let t = db.begin()
+    let tbl = Catalog([Tables(), Buckets()]).table(t, name).must()
+    let (rows, _) = tbl.scan(t).must()
+    t.rollback()
+    return rows.map { it.values.map { v -> match v {
+        Datum.S(s) -> s
+        Datum.I(i) -> "$i"
+        else -> "?"
+    } }.join(":") }
+}
+
+test "one table comes back from a backup, as it was, beside the live data" {
+    let root = backupRoot("object")
+    let db = Database.open("$root/db").must()
+    let catalog = Catalog([Tables(), Buckets()])
+    let setup = db.begin()
+    let people = catalog.createTable(setup, "people", [Column("name", ColumnType.Text), Column("age", ColumnType.Integer)], Storage.Columns).must()
+    _ = people.insert(setup, [Datum.S("Ada"), Datum.I(36)]).must()
+    _ = people.insert(setup, [Datum.S("Alan"), Datum.I(41)]).must()
+    let notes = createBucket(catalog, setup, "notes").must()
+    notes.put(setup, "a", "first".bytes()).must()
+    _ = setup.commit().must()
+    _ = db.backup("$root/full").must()
+    // After the backup: one more row, a note changed, then the table lost.
+    let later = db.begin()
+    _ = catalog.table(later, "people").must().insert(later, [Datum.S("Grace"), Datum.I(85)]).must()
+    notes.put(later, "a", "second".bytes()).must()
+    _ = later.commit().must()
+    let drop = db.begin()
+    catalog.drop(drop, "people").must()
+    _ = drop.commit().must()
+    // Back as it was in the backup, the bucket untouched.
+    let back = restoreObject("$root/full", db, "people", "$root/scratch").must()
+    assert back.names == ["people"]
+    assert back.keys > 0
+    assert tableRows(db, "people") == ["Ada:36", "Alan:41"]
+    assert not fs.exists("$root/scratch")
+    let check = db.begin()
+    assert (notes.get(check, "a").must()?.decodeUtf8() ?? "") == "second"
+    // Rows added to the restored table get fresh ids.
+    let more = catalog.table(check, "people").must()
+    _ = more.insert(check, [Datum.S("Edsger"), Datum.I(72)]).must()
+    _ = check.commit().must()
+    assert tableRows(db, "people").count == 3
+    // Under another name beside the live one; the name must be free.
+    let copy = restoreObject("$root/full", db, "people", "$root/scratch2", rename = "people_then").must()
+    assert copy.names == ["people_then"]
+    assert tableRows(db, "people_then") == ["Ada:36", "Alan:41"]
+    match restoreObject("$root/full", db, "people", "$root/scratch3") {
+        Ok(_) -> fail("restored over a live table")
+        Err(e) -> { assert e.code == "42P07" }
+    }
+    match restoreObject("$root/full", db, "nothing", "$root/scratch4") {
+        Ok(_) -> fail("restored a missing table")
+        Err(e) -> { assert e.code == "42P01" }
+    }
+    db.close()
+}
+
+test "backups go to a store and come back, sharing the tables they have in common" {
+    let root = backupRoot("store")
+    let db = Database.open("$root/db", Options(memtableBytes = 1 << 30, maxTables = 100)).must()
+    for i in 0..<300 {
+        _ = putAt(db, "k$i", "v$i")
+    }
+    _ = db.flush().must()
+    _ = db.backup("$root/b1").must()
+    for i in 0..<300 {
+        _ = putAt(db, "n$i", "w$i")
+    }
+    _ = db.flush().must()
+    _ = db.backup("$root/b2", base = "$root/b1").must()
+    let store = DirectoryStore("$root/store")
+    let first = uploadBackup("$root/b1", store, "monday").must()
+    assert first.tablesSent > 0 and first.tablesShared == 0
+    // The incremental backup sends only the tables the store lacks.
+    let second = uploadBackup("$root/b2", store, "tuesday").must()
+    let reused = readBackup("$root/b2").must().tables.countWhere { it.ref != null }
+    assert reused > 0 or fail("no table reused")
+    assert second.tablesShared == reused or fail("shared ${second.tablesShared}, reused $reused, sent ${second.tablesSent}")
+    assert storedBackups(store).must() == ["monday", "tuesday"]
+    match uploadBackup("$root/b1", store, "monday") {
+        Ok(_) -> fail("uploaded over a stored backup")
+        Err(_) -> {}
+    }
+    // Removing the first keeps the tables the second needs.
+    removeStoredBackup(store, "monday").must()
+    assert storedBackups(store).must() == ["tuesday"]
+    _ = downloadBackup(store, "tuesday", "$root/back").must()
+    _ = restoreBackup("$root/back", "$root/restored").must()
+    assert restoredValue("$root/restored", "k7") == "v7"
+    assert restoredValue("$root/restored", "n299") == "w299"
+    assert restoredKeys("$root/restored", "n") == 300
+    // A damaged table in the store is found when the backup comes back.
+    let tables = store.storeList("tables/").must()
+    store.storePut(tables[0], "damaged".bytes()).must()
+    match downloadBackup(store, "tuesday", "$root/back2") {
+        Ok(_) -> fail("a damaged table passed")
+        Err(e) -> { assert e.kind == DbErrorKind.Corruption }
+    }
+    removeStoredBackup(store, "tuesday").must()
+    assert store.storeList("").must().isEmpty
+    db.close()
+}

@@ -1,0 +1,289 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Crashes and disk faults on one node: a crash at any byte of the log
+// loses only commits that were never acknowledged and never half of one;
+// damage to what was synced is reported, never read as data; files a
+// crash left half written are removed.
+
+import fs
+import collections.*
+
+internal class CrashRng(var state: Int) {
+    internal fun next(bound: Int): Int {
+        state = (state * 48271) % 2147483647
+        return state % bound
+    }
+}
+
+// One commit of the workload: keys set to a value, or removed.
+internal value CrashCommit(internal changes: List<(String, String?)>)
+
+internal fun crashDir(name: String): String {
+    let dir = ".dovy-build/crash-test-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return dir
+}
+
+internal fun crashCopy(from: String, to: String) {
+    _ = fs.createDir(to, parents = true)
+    for name in fs.list(from).ok() ?? [] {
+        let data = fs.readBytes("$from/$name").ok() ?? fail("cannot read $from/$name")
+        assert fs.writeBytes("$to/$name", data).ok() != null
+    }
+}
+
+// The state after the first `k` commits, as `key=value` lines.
+internal fun crashModel(commits: List<CrashCommit>, k: Int): List<String> {
+    var state = SortedMap<String, String>()
+    for i in 0..<k {
+        for (key, value) in commits[i].changes {
+            if value != null {
+                state.set(key, value)
+            } else {
+                state.remove(key)
+            }
+        }
+    }
+    var out = List<String>()
+    for (key, value) in state.entries {
+        out.add("$key=$value")
+    }
+    return out
+}
+
+internal fun crashState(db: Db): List<String> {
+    let t = db.begin()
+    let rows = match t.scan(Bytes.empty()) {
+        Ok(r) -> r
+        Err(e) -> fail(e.message)
+    }
+    t.rollback()
+    var out = List<String>()
+    for (k, v) in rows {
+        out.add("${k.decodeUtf8()}=${v.decodeUtf8()}")
+    }
+    return out
+}
+
+internal fun crashOpen(dir: String, options: Options = Options()): Db = match Db.open(dir, options) {
+    Ok(db) -> db
+    Err(e) -> fail("${e.sqlState} ${e.message}")
+}
+
+// Run `count` random commits on `db`, returning them.
+internal fun crashWorkload(db: Db, rng: CrashRng, count: Int, tag: String): List<CrashCommit> {
+    var commits = List<CrashCommit>()
+    for step in 0..<count {
+        let t = db.begin()
+        var changes = List<(String, String?)>()
+        for _ in 0..<(1 + rng.next(4)) {
+            let key = "k${rng.next(40)}"
+            if rng.next(5) == 0 {
+                _ = t.delete(key.bytes())
+                changes.add((key, null))
+            } else {
+                let value = "$tag$step"
+                _ = t.put(key.bytes(), value.bytes())
+                changes.add((key, value))
+            }
+        }
+        match t.commit() {
+            Ok(_) -> {}
+            Err(e) -> fail(e.message)
+        }
+        commits.add(CrashCommit(changes))
+    }
+    return commits
+}
+
+internal fun crashNewestSegment(dir: String): String {
+    var newest = ""
+    for name in fs.list(dir).ok() ?? [] {
+        if name.startsWith("wal-") and name.endsWith(".log") and (fs.size("$dir/$name").ok() ?? 0) != 0 and name > newest {
+            newest = name
+        }
+    }
+    return "$dir/$newest"
+}
+
+test "a crash at any byte of the newest log segment keeps every whole commit and no part of a torn one" {
+    let dir = crashDir("torn")
+    let options = Options(memtableBytes = 1500, maxTables = 3)
+    let db = crashOpen(dir, options)
+    let rng = CrashRng(20261210)
+    let commits = crashWorkload(db, rng, 300, "v")
+    // The database is never closed: this is the crash.
+    let log = crashNewestSegment(dir)
+    let scan = scanSegment(log).ok() ?? fail("cannot read $log")
+    assert scan.whole == scan.size
+    let base = commits.count - scan.records.count
+    assert base > 0 and scan.records.count > 0
+    let bytes = fs.readBytes(log).ok() ?? fail("cannot read $log")
+    var ends = List<Int>()
+    var at = 0
+    for r in scan.records {
+        at += 8 + r.count
+        ends.add(at)
+    }
+    for seed in 0..<24 {
+        let copy = "$dir-crash-$seed"
+        crashCopy(dir, copy)
+        let cut = if seed == 0 { 0 } else if seed == 1 { bytes.count } else { rng.next(bytes.count + 1) }
+        let torn = ByteBuffer()
+        torn.addBytes(bytes.slice(0, cut))
+        // What a crash leaves after the last whole write: nothing, a
+        // header promising more than follows, or noise.
+        let kind = seed % 3
+        if kind == 1 {
+            torn.add(u8(40))
+            torn.add(u8(0))
+            torn.add(u8(0))
+            torn.add(u8(0))
+            torn.add(u8(rng.next(256)))
+        } else if kind == 2 {
+            for _ in 0..<(1 + rng.next(30)) {
+                torn.add(u8(rng.next(256)))
+            }
+        }
+        let path = "$copy/${log.__slice(dir.byteCount + 1, log.byteCount)}"
+        assert fs.writeBytes(path, torn.toBytes()).ok() != null
+        var whole = 0
+        for e in ends {
+            if e <= cut {
+                whole += 1
+            }
+        }
+        let recovered = crashOpen(copy, options)
+        assert crashState(recovered) == crashModel(commits, base + whole) or fail("seed $seed: cut at $cut of ${bytes.count}, expected ${base + whole} commits")
+        // Writing on after the cut, then crashing again, must not read
+        // the noise back, nor call the cut segment damaged.
+        var after = List<CrashCommit>()
+        for i in 0..<(base + whole) {
+            after.add(commits[i])
+        }
+        for c in crashWorkload(recovered, rng, 5, "w$seed-") {
+            after.add(c)
+        }
+        let again = crashOpen(copy, options)
+        assert crashState(again) == crashModel(after, after.count)
+        again.close()
+        recovered.close()
+    }
+    db.close()
+}
+
+test "damage inside a log segment that later segments follow is reported, not skipped" {
+    let dir = crashDir("damaged-log")
+    let db = crashOpen(dir)
+    let rng = CrashRng(7)
+    _ = crashWorkload(db, rng, 10, "a")
+    match db.rotateLog() {
+        Ok(_) -> {}
+        Err(e) -> fail(e.message)
+    }
+    _ = crashWorkload(db, rng, 10, "b")
+    db.close()
+    var first = ""
+    for name in (fs.list(dir).ok() ?? []).sortedWith({ a, b -> if a < b { -1 } else if a > b { 1 } else { 0 } }) {
+        if first == "" and name.startsWith("wal-") and (fs.size("$dir/$name").ok() ?? 0) != 0 {
+            first = "$dir/$name"
+        }
+    }
+    let data = fs.readBytes(first).ok() ?? fail("cannot read $first")
+    let at = data.count / 2
+    let damaged = ByteBuffer()
+    damaged.addBytes(data.slice(0, at))
+    damaged.add(u8((Int(data[at]) + 1) % 256))
+    damaged.addBytes(data.slice(at + 1, data.count))
+    assert fs.writeBytes(first, damaged.toBytes()).ok() != null
+    match Db.open(dir) {
+        Ok(_) -> fail("a damaged segment followed by others was replayed")
+        Err(e) -> {
+            assert e.kind == DbErrorKind.Corruption
+        }
+    }
+}
+
+test "a damaged table is reported on open or on read, and never read as data" {
+    let dir = crashDir("damaged-table")
+    let options = Options(memtableBytes = 1 << 30, maxTables = 100)
+    let db = crashOpen(dir, options)
+    let rng = CrashRng(99)
+    let commits = crashWorkload(db, rng, 200, "t")
+    match db.flush() {
+        Ok(_) -> {}
+        Err(e) -> fail(e.message)
+    }
+    db.close()
+    let want = crashModel(commits, commits.count)
+    var table = ""
+    for name in fs.list(dir).ok() ?? [] {
+        if name.endsWith(".sst") {
+            table = name
+        }
+    }
+    assert table != ""
+    let data = fs.readBytes("$dir/$table").ok() ?? fail("cannot read the table")
+    var reported = 0
+    for seed in 0..<16 {
+        let copy = "$dir-flip-$seed"
+        crashCopy(dir, copy)
+        let at = rng.next(data.count)
+        let flipped = ByteBuffer()
+        flipped.addBytes(data.slice(0, at))
+        flipped.add(u8(Int(data[at]) ^ (1 << rng.next(8))))
+        flipped.addBytes(data.slice(at + 1, data.count))
+        assert fs.writeBytes("$copy/$table", flipped.toBytes()).ok() != null
+        match Db.open(copy, options) {
+            Err(e) -> {
+                assert e.kind == DbErrorKind.Corruption
+                reported += 1
+            }
+            Ok(opened) -> {
+                // Each key reads its value, or fails as corrupt.
+                var failed = false
+                for line in want {
+                    let parts = line.split("=")
+                    let t = opened.begin()
+                    match t.get(parts[0].bytes()) {
+                        Ok(v) -> {
+                            assert (v?.decodeUtf8() ?? "-") == parts[1] or fail("seed $seed: byte $at flipped, ${parts[0]} read wrong")
+                        }
+                        Err(e) -> {
+                            assert e.kind == DbErrorKind.Corruption
+                            failed = true
+                        }
+                    }
+                    t.rollback()
+                }
+                if failed {
+                    reported += 1
+                }
+                opened.close()
+            }
+        }
+    }
+    assert reported > 0
+}
+
+test "files a crash left half written are removed when the database opens" {
+    let dir = crashDir("half-written")
+    let options = Options(memtableBytes = 600, maxTables = 3)
+    let db = crashOpen(dir, options)
+    let rng = CrashRng(5)
+    let commits = crashWorkload(db, rng, 80, "h")
+    db.close()
+    // A flush cut short before the manifest named its table, and files
+    // still under the names they get before their rename.
+    assert fs.writeBytes("$dir/009999.sst", "half a table".bytes()).ok() != null
+    assert fs.writeBytes("$dir/MANIFEST.dovy-new-12345", "next 1".bytes()).ok() != null
+    assert fs.writeBytes("$dir/009998.sst.dovy-new-6789", "half".bytes()).ok() != null
+    let again = crashOpen(dir, options)
+    assert crashState(again) == crashModel(commits, commits.count)
+    for name in fs.list(dir).ok() ?? [] {
+        let left = name.contains("dovy-new") or name == "009999.sst"
+        assert not left or fail("$name was left")
+    }
+    again.close()
+}

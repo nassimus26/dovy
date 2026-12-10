@@ -34,6 +34,25 @@ fn config() -> String {
 
 /// The linker flags of the embedding interpreter.
 pub fn link_flags() -> Result<Vec<String>, String> {
+    // Windows installers ship no `python3-config`: the import library is
+    // `libs/python3XY.lib` under the interpreter's base prefix, and the
+    // DLL sits beside `python.exe`, which the installer puts on the PATH.
+    if cfg!(windows) && std::env::var("DOVY_PYTHON_CONFIG").is_err() {
+        let python = interpreter();
+        let text = python_output(
+            Path::new(&python),
+            &["-c", "import sys; print(sys.base_prefix); print('%d%d' % sys.version_info[:2])"],
+        )
+        .map_err(|e| format!("this program uses Python, and {e}; install Python 3.12 or newer, or set DOVY_PYTHON"))?;
+        let mut lines = text.lines();
+        let (Some(prefix), Some(version)) = (lines.next(), lines.next()) else {
+            return Err(format!("`{python}` did not give its prefix and version"));
+        };
+        return Ok(vec![
+            format!("-L{}", Path::new(prefix.trim()).join("libs").display()),
+            format!("-lpython{}", version.trim()),
+        ]);
+    }
     let tool = config();
     let out = std::process::Command::new(&tool).args(["--ldflags", "--embed"]).output().map_err(|e| {
         format!(
@@ -72,9 +91,10 @@ pub fn link_flags() -> Result<Vec<String>, String> {
 }
 
 /// The interpreter `dovy` runs to make environments: `DOVY_PYTHON`, else
-/// `python3`, the one whose `python3-config` links programs.
+/// `python3`, the one whose `python3-config` links programs (`python` on
+/// Windows, whose installers name it so).
 fn interpreter() -> String {
-    std::env::var("DOVY_PYTHON").unwrap_or_else(|_| "python3".to_string())
+    std::env::var("DOVY_PYTHON").unwrap_or_else(|_| if cfg!(windows) { "python" } else { "python3" }.to_string())
 }
 
 fn python_output(python: &Path, args: &[&str]) -> Result<String, String> {
@@ -121,283 +141,286 @@ fn requested(d: &PyDep) -> String {
 }
 
 /// The private environment of `[python-dependencies]` (chapter 12.11):
-/// made by the interpreter's own `venv` under `target/python/<version>`,
-/// with the packages pip resolves (wheels only, unless `[python]
-/// allow-source = true`) pinned with their hashes in `dovy.lock`, and
-/// installed again from the lock file when it changes. Its
-/// `site-packages`, or none when the project has no Python packages.
-///
-/// For another target than the host, each package's wheel for that target
-/// is also downloaded, recorded in the lock file next to the host's, and
-/// unpacked into `target/python/<version>-<target>`, whose folder is the
-/// one returned (chapter 12.11, *Targets and cross-compilation*).
+/// made by the interpreter's own `venv` under `target/python/<version>`
+/// (for another target, a plain directory,
+/// `target/python/<version>-<target>/site`), with the packages pip resolves
+/// (wheels only, unless `[python] allow-source = true`) pinned in
+/// `dovy.lock` with one wheel and its hash per target, and installed again
+/// from the lock file when it changes. Its `site-packages`, or none when
+/// the project has no Python packages for the target.
 pub fn environment(root: &Path, graph: &Graph, triple: &str, opts: &DepOptions) -> Result<Option<PathBuf>, String> {
-    let wanted = requirements(graph);
-    if wanted.is_empty() {
+    environment_for(root, graph, opts, crate::targets::name_of(triple))
+}
+
+/// The environment of `[python-dependencies]` for the target named
+/// `target`, locked for it first when the lock file has no wheels for it.
+pub fn environment_for(root: &Path, graph: &Graph, opts: &DepOptions, target: &str) -> Result<Option<PathBuf>, String> {
+    let all = requirements(graph);
+    if all.is_empty() {
         return Ok(None);
     }
+    let host = crate::targets::host_name().to_string();
+    let target = target.to_string();
+    for d in &all {
+        if let Some(t) = d.targets.iter().find(|t| !crate::targets::TARGETS.iter().any(|(n, _)| n == t)) {
+            return Err(format!("Python dependency `{}`: `{t}` is not a target (chapter 23.2)", d.name));
+        }
+    }
     let config = &graph.packages[0].manifest.python;
-    let python = PathBuf::from(interpreter());
+    // pip runs on this machine: the pinned interpreter for it, or the
+    // installed one.
+    let pin = pinned(root, graph, opts, &host)?;
+    let python = pin.as_ref().map_or_else(|| PathBuf::from(interpreter()), Pinned::python);
     let version = python_output(&python, &["-c", "import sys; print('%d.%d' % sys.version_info[:2])"])
         .map_err(|e| format!("[python-dependencies] needs Python: {e}"))?;
-    if let Some(v) = &config.version
-        && *v != version
-        && !version.starts_with(&format!("{v}."))
-    {
-        return Err(format!(
-            "[python] version = \"{v}\", and the Python found is {version}: install Python {v} and set DOVY_PYTHON to it, \
-             or write version = \"system\" (dovy does not download interpreters yet)"
-        ));
-    }
     let lock_path = root.join("dovy.lock");
     let old = std::fs::read_to_string(&lock_path).unwrap_or_default();
     let foreign = dovy_pkg::lock::parse_foreign(&old)?;
-    let locked: Vec<Foreign> = foreign.iter().filter(|f| f.kind == "python").cloned().collect();
-    let mut asked: Vec<String> = wanted.iter().map(requested).collect();
+    let mut pins: Vec<Foreign> = foreign.iter().filter(|f| f.kind == "python").cloned().collect();
+    let mut asked: Vec<String> = all.iter().map(requested).collect();
     asked.sort();
-    let mut recorded: Vec<String> = locked.iter().flat_map(|f| f.requires.iter().cloned()).collect();
+    let mut recorded: Vec<String> = pins.iter().flat_map(|f| f.requires.iter().cloned()).collect();
     recorded.sort();
     let update = opts.update.as_ref().is_some_and(|names| {
-        names.is_empty() || wanted.iter().any(|d| names.iter().any(|n| normalize(n) == normalize(&d.name)))
+        names.is_empty() || all.iter().any(|d| names.iter().any(|n| normalize(n) == normalize(&d.name)))
     });
-    let env = root.join("target").join("python").join(&version);
-    let marker = env.join("dovy-installed");
-    let resolve = update || asked != recorded || locked.is_empty();
-    let pins = if resolve {
+    let mut locked = locked_targets(&pins, &host);
+    let full = update || asked != recorded || pins.is_empty();
+    // A wheel recorded for `any` target fits them all.
+    let missing =
+        !locked.contains(&target) && !locked.iter().any(|t| t == "any") && !for_target(&all, &target).is_empty();
+    if full || missing {
         if opts.offline {
-            return Err(
-                "[python-dependencies] changed, and resolving it needs the network; run without --offline".into()
-            );
+            return Err(format!(
+                "[python-dependencies] {}, and resolving it needs the network; run without --offline",
+                if full { "changed".to_string() } else { format!("is not locked for {target}") }
+            ));
         }
-        let mut pins = install(&python, &env, &wanted, config.allow_source, None)?;
-        // The wheels of other targets stay while their version does.
-        for p in &mut pins {
-            if let Some(before) = locked.iter().find(|l| l.name == p.name && l.version == p.version) {
-                let kept: Vec<_> = before
-                    .artifacts
-                    .iter()
-                    .filter(|a| p.artifacts.iter().all(|b| b.target != a.target))
-                    .cloned()
-                    .collect();
-                p.artifacts.extend(kept);
+        let tool = tool_python(&python, &root.join("target").join("python").join(format!("pip-{version}")))?;
+        let targets: Vec<String> = if full {
+            locked.extend([host.clone(), target.clone()]);
+            locked.sort();
+            locked.dedup();
+            pins.clear();
+            locked.clone()
+        } else {
+            vec![target.clone()]
+        };
+        for t in &targets {
+            let wanted = for_target(&all, t);
+            if wanted.is_empty() {
+                continue;
+            }
+            let found = resolve(&tool, &wanted, t, *t == host, &version, config.allow_source)?;
+            for (name, ver, source, artifact) in found {
+                let entry = match pins.iter().position(|p| p.name == name && p.version == ver && p.source == source) {
+                    Some(i) => &mut pins[i],
+                    None => {
+                        pins.push(Foreign {
+                            kind: "python".into(),
+                            name: name.clone(),
+                            source,
+                            version: ver,
+                            requires: all.iter().filter(|d| normalize(&d.name) == name).map(requested).collect(),
+                            ..Default::default()
+                        });
+                        pins.last_mut().unwrap()
+                    }
+                };
+                entry.sha256 = None;
+                entry.artifacts.retain(|a| a.target != *t);
+                entry.artifacts.push(artifact);
             }
         }
-        write_lock(&lock_path, &old, &pins)?;
-        pins
-    } else {
-        locked
-    };
-    let host = crate::targets::host_name();
-    let summary = pins
+        let mut entries: Vec<Foreign> = foreign.into_iter().filter(|f| f.kind != "python").collect();
+        entries.extend(pins.iter().cloned());
+        let new = dovy_pkg::lock::write_all(&dovy_pkg::lock::parse(&old)?, &entries);
+        if new != old {
+            std::fs::write(&lock_path, new).map_err(|e| format!("cannot write dovy.lock: {e}"))?;
+        }
+    }
+    // What the target installs: each package with its wheel's hash.
+    let chosen: Vec<(String, String, Option<String>)> = pins
         .iter()
-        .map(|p| format!("{}=={} {}", p.name, p.version.as_deref().unwrap_or(""), wheel_hash(p, host).unwrap_or("")))
+        .filter_map(|p| {
+            let hash = match p.artifact(&target) {
+                Some(a) => Some(a.sha256.clone()),
+                None if p.artifacts.is_empty() && target == host => p.sha256.clone(),
+                None => return None,
+            };
+            Some((p.name.clone(), p.version.clone().unwrap_or_default(), hash))
+        })
+        .collect();
+    if chosen.is_empty() {
+        return Ok(None);
+    }
+    let summary = chosen
+        .iter()
+        .map(|(n, v, h)| format!("{n}=={v} {}", h.as_deref().unwrap_or("")))
         .collect::<Vec<_>>()
         .join("\n");
-    if std::fs::read_to_string(&marker).ok().as_deref() != Some(summary.as_str()) {
-        if !resolve {
-            if opts.offline {
+    let wanted = for_target(&all, &target);
+    if target == host {
+        let env = root.join("target").join("python").join(&version);
+        let marker = env.join("dovy-installed");
+        if std::fs::read_to_string(&marker).ok().as_deref() != Some(summary.as_str()) {
+            if opts.offline && !local_only(&wanted) {
                 return Err("the Python packages of dovy.lock are not installed, and installing them needs the network; run without --offline".into());
             }
-            install(&python, &env, &wanted, config.allow_source, Some(&pins))?;
+            install(&python, &env, &wanted, config.allow_source, &chosen)?;
+            std::fs::write(&marker, &summary).map_err(|e| format!("cannot write {}: {e}", marker.display()))?;
         }
+        let env_python = env.join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
+        let site = python_output(&env_python, &["-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"])?;
+        return Ok(Some(PathBuf::from(site)));
+    }
+    let dir = root.join("target").join("python").join(format!("{version}-{target}"));
+    let site = dir.join("site");
+    let marker = dir.join("dovy-installed");
+    if !site.is_dir() || std::fs::read_to_string(&marker).ok().as_deref() != Some(summary.as_str()) {
+        if opts.offline && !local_only(&wanted) {
+            return Err(format!(
+                "the Python packages of dovy.lock are not installed for {target}, and installing them needs the network; run without --offline"
+            ));
+        }
+        let tool = tool_python(&python, &root.join("target").join("python").join(format!("pip-{version}")))?;
+        if site.exists() {
+            std::fs::remove_dir_all(&site).map_err(|e| format!("cannot remove {}: {e}", site.display()))?;
+        }
+        std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        let mut cmd = pip(&tool, Some(&target), &version);
+        cmd.arg("install").args(QUIET).arg("--only-binary=:all:").arg("--target").arg(&site);
+        platform_args(&mut cmd, &target, &version)?;
+        index_args(&mut cmd, &wanted);
+        requirements_file(&mut cmd, &dir, &chosen)?;
+        run_pip(cmd, std::slice::from_ref(&target), false)?;
         std::fs::write(&marker, &summary).map_err(|e| format!("cannot write {}: {e}", marker.display()))?;
     }
-    let env_python = env.join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
-    if triple != crate::targets::host_triple() {
-        let target = crate::targets::name_of(triple);
-        let dir = root.join("target").join("python").join(format!("{version}-{target}"));
-        let site = for_target(&env_python, &version, &wanted, pins, target, &dir, opts.offline, &lock_path)?;
-        return Ok(Some(site));
+    Ok(Some(site))
+}
+
+/// The packages that apply to `target`: those without `targets`, and those
+/// that name it.
+fn for_target(all: &[PyDep], target: &str) -> Vec<PyDep> {
+    all.iter().filter(|d| d.targets.is_empty() || d.targets.iter().any(|t| t == target)).cloned().collect()
+}
+
+/// The targets the lock file has wheels for. An entry from before wheels
+/// were locked per target holds the machine's own.
+fn locked_targets(pins: &[Foreign], host: &str) -> Vec<String> {
+    let mut out: Vec<String> = pins
+        .iter()
+        .flat_map(|p| {
+            if p.artifacts.is_empty() && p.sha256.is_some() {
+                vec![host.to_string()]
+            } else {
+                p.artifacts.iter().map(|a| a.target.clone()).collect()
+            }
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Whether every package comes from a `file://` index, which needs no
+/// network.
+fn local_only(wanted: &[PyDep]) -> bool {
+    wanted.iter().all(|d| d.index.as_deref().is_some_and(|i| i.starts_with("file://")))
+}
+
+const QUIET: &[&str] = &["--disable-pip-version-check", "--quiet", "--no-input"];
+
+/// Runs pip with the environment markers of `target` (`sys_platform`,
+/// `platform_machine`, ...) in place of the machine's, so that the
+/// dependencies a package declares for that platform only are resolved
+/// too: pip's `--platform` changes the wheels it accepts, not the markers.
+const PIP: &str = r#"import json, os, sys
+markers = os.environ.get("DOVY_PIP_MARKERS")
+if markers:
+    import pip._vendor.packaging.markers as m
+    base = m.default_environment
+    values = json.loads(markers)
+    m.default_environment = lambda: {**base(), **values}
+from pip._internal.cli.main import main
+sys.exit(main())
+"#;
+
+fn pip(tool: &Path, target: Option<&str>, version: &str) -> Command {
+    let mut cmd = Command::new(tool);
+    cmd.arg("-I").arg("-c").arg(PIP);
+    match target.and_then(markers) {
+        Some(m) => {
+            let mut values: Vec<String> = m.iter().map(|(k, v)| format!("\"{k}\": \"{v}\"")).collect();
+            values.push(format!("\"python_version\": \"{version}\""));
+            cmd.env("DOVY_PIP_MARKERS", format!("{{{}}}", values.join(", ")));
+        }
+        None => {
+            cmd.env_remove("DOVY_PIP_MARKERS");
+        }
     }
-    let site = python_output(&env_python, &["-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"])?;
-    Ok(Some(PathBuf::from(site)))
+    cmd
 }
 
-/// Write the Python entries of the lock file, keeping the others.
-fn write_lock(lock_path: &Path, old: &str, pins: &[Foreign]) -> Result<(), String> {
-    let foreign = dovy_pkg::lock::parse_foreign(old)?;
-    let mut all: Vec<Foreign> = foreign.into_iter().filter(|f| f.kind != "python").collect();
-    all.extend(pins.iter().cloned());
-    let new = dovy_pkg::lock::write_all(&dovy_pkg::lock::parse(old)?, &all);
-    if new != old {
-        std::fs::write(lock_path, new).map_err(|e| format!("cannot write dovy.lock: {e}"))?;
-    }
-    Ok(())
-}
-
-/// The hash of a package's wheel for `target`: its artifact's, or, in a
-/// lock file written before wheels were kept per target, its own.
-fn wheel_hash<'a>(p: &'a Foreign, target: &str) -> Option<&'a str> {
-    p.artifact(target).map(|a| a.sha256.as_str()).or(p.sha256.as_deref())
-}
-
-/// The platform tags pip is given for a target's wheels, most specific
-/// first, or none for a target Python packages cannot reach.
-fn platforms(target: &str) -> Option<&'static [&'static str]> {
-    Some(match target {
-        "linux-x64" => &["manylinux_2_28_x86_64", "manylinux_2_17_x86_64", "manylinux2014_x86_64"],
-        "linux-arm64" => &["manylinux_2_28_aarch64", "manylinux_2_17_aarch64", "manylinux2014_aarch64"],
-        "linux-x64-musl" => &["musllinux_1_2_x86_64", "musllinux_1_1_x86_64"],
-        "linux-arm64-musl" => &["musllinux_1_2_aarch64", "musllinux_1_1_aarch64"],
-        "macos-arm64" => &["macosx_11_0_arm64", "macosx_11_0_universal2"],
-        "macos-x64" => &["macosx_11_0_x86_64", "macosx_10_9_x86_64", "macosx_10_9_universal2"],
-        "windows-x64" | "windows-x64-gnu" => &["win_amd64"],
-        "windows-arm64" => &["win_arm64"],
+/// The environment markers of a target (PEP 508).
+fn markers(target: &str) -> Option<[(&'static str, &'static str); 4]> {
+    let (os, sys, system, machine) = match target {
+        "linux-x64" | "linux-x64-musl" => ("posix", "linux", "Linux", "x86_64"),
+        "linux-arm64" | "linux-arm64-musl" => ("posix", "linux", "Linux", "aarch64"),
+        "macos-arm64" => ("posix", "darwin", "Darwin", "arm64"),
+        "macos-x64" => ("posix", "darwin", "Darwin", "x86_64"),
+        "windows-x64" | "windows-x64-gnu" => ("nt", "win32", "Windows", "AMD64"),
+        "windows-arm64" => ("nt", "win32", "Windows", "ARM64"),
+        "wasm32-wasi" => ("posix", "wasi", "", "wasm32"),
         _ => return None,
+    };
+    Some([("os_name", os), ("sys_platform", sys), ("platform_system", system), ("platform_machine", machine)])
+}
+
+/// The wheel platform tags a target accepts (12.11): glibc 2.17 to 2.28
+/// on Linux, musl 1.1 and 1.2, macOS 11 and older, and pure-Python wheels
+/// only on WASI.
+fn platform_tags(target: &str) -> Result<Vec<String>, String> {
+    let glibc = |arch: &str| {
+        let mut tags: Vec<String> = (17..=28).rev().map(|v| format!("manylinux_2_{v}_{arch}")).collect();
+        tags.push(format!("manylinux2014_{arch}"));
+        if arch == "x86_64" {
+            tags.extend(
+                ["manylinux_2_12_x86_64", "manylinux2010_x86_64", "manylinux_2_5_x86_64", "manylinux1_x86_64"]
+                    .map(String::from),
+            );
+        }
+        tags
+    };
+    let musl = |arch: &str| vec![format!("musllinux_1_2_{arch}"), format!("musllinux_1_1_{arch}")];
+    Ok(match target {
+        "linux-x64" => glibc("x86_64"),
+        "linux-arm64" => glibc("aarch64"),
+        "linux-x64-musl" => musl("x86_64"),
+        "linux-arm64-musl" => musl("aarch64"),
+        // pip adds the older macOS versions and the universal wheels.
+        "macos-arm64" => vec!["macosx_11_0_arm64".into()],
+        "macos-x64" => vec!["macosx_11_0_x86_64".into()],
+        "windows-x64" | "windows-x64-gnu" => vec!["win_amd64".into()],
+        "windows-arm64" => vec!["win_arm64".into()],
+        "wasm32-wasi" => vec!["any".into()],
+        _ => return Err(format!("Python packages are not available on {target} (12.11)")),
     })
 }
 
-/// The target a wheel is recorded for: `any` when its file says it fits
-/// every platform.
-fn wheel_target(file: &str, target: &str) -> String {
-    if file.ends_with("-any.whl") { "any".into() } else { target.into() }
+fn platform_args(cmd: &mut Command, target: &str, version: &str) -> Result<(), String> {
+    for tag in platform_tags(target)? {
+        cmd.args(["--platform", &tag]);
+    }
+    cmd.args(["--python-version", version, "--implementation", "cp"]);
+    Ok(())
 }
 
-/// The packages of `pins` for another target: each one's wheel for it,
-/// downloaded by the host's pip (checked against the lock file's hash when
-/// it has one, and recorded there when it has not), then unpacked into
-/// `dir/site`, which is returned.
-#[allow(clippy::too_many_arguments)]
-fn for_target(
-    env_python: &Path,
-    version: &str,
-    wanted: &[PyDep],
-    mut pins: Vec<Foreign>,
-    target: &str,
-    dir: &Path,
-    offline: bool,
-    lock_path: &Path,
-) -> Result<PathBuf, String> {
-    let Some(tags) = platforms(target) else {
-        return Err(format!(
-            "[python-dependencies] cannot be built for {target}: Python packages need a native target \
-             (restrict them with `targets` and `@When`)"
-        ));
-    };
-    let site = dir.join("site");
-    let marker = dir.join("dovy-installed");
-    let summary = |pins: &[Foreign]| {
-        pins.iter()
-            .map(|p| {
-                let hash = p.artifact(target).map_or("", |a| a.sha256.as_str());
-                format!("{}=={} {hash}", p.name, p.version.as_deref().unwrap_or(""))
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    if pins.iter().all(|p| p.artifact(target).is_some())
-        && site.is_dir()
-        && std::fs::read_to_string(&marker).ok().as_deref() == Some(summary(&pins).as_str())
-    {
-        return Ok(site);
-    }
-    if offline {
-        return Err(format!(
-            "the wheels of [python-dependencies] for {target} are not downloaded, and that needs the network; \
-             run without --offline"
-        ));
-    }
-    let wheels = dir.join("wheels");
-    for d in [&wheels, &site] {
-        if d.exists() {
-            std::fs::remove_dir_all(d).map_err(|e| format!("cannot remove {}: {e}", d.display()))?;
-        }
-    }
-    std::fs::create_dir_all(&wheels).map_err(|e| format!("cannot create {}: {e}", wheels.display()))?;
-    let platform_args = |cmd: &mut Command| {
-        for t in tags {
-            cmd.args(["--platform", t]);
-        }
-        let short = version.replace('.', "");
-        cmd.args(["--python-version", &short, "--implementation", "cp", "--only-binary=:all:"]);
-    };
-    // The packages with a hash for this target are checked; the others
-    // are fetched once and their hash recorded.
-    let mut text = String::new();
-    for p in &pins {
-        let v = p.version.as_deref().unwrap_or_default();
-        match p.artifact(target) {
-            Some(a) => text.push_str(&format!("{}=={v} --hash=sha256:{}\n", p.name, a.sha256)),
-            None => text.push_str(&format!("{}=={v}\n", p.name)),
-        }
-    }
-    let file = dir.join("dovy-requirements.txt");
-    std::fs::write(&file, text).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
-    let mut cmd = Command::new(env_python);
-    cmd.args(["-m", "pip", "download", "--disable-pip-version-check", "--quiet", "--no-input", "--no-deps", "--dest"]);
-    cmd.arg(&wheels);
-    platform_args(&mut cmd);
-    index_args(&mut cmd, wanted);
-    if pins.iter().all(|p| p.artifact(target).is_some()) {
-        cmd.arg("--require-hashes");
-    }
-    cmd.arg("-r").arg(&file);
-    let out = cmd.output().map_err(|e| format!("cannot run pip: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "[python-dependencies] has no wheel for {target} ({}):\n{}",
-            tags.join(", "),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    let mut files = Vec::new();
-    for entry in std::fs::read_dir(&wheels).map_err(|e| e.to_string())?.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        let mut parts = name.split('-');
-        let (Some(dist), Some(v)) = (parts.next(), parts.next()) else { continue };
-        let Some(p) = pins.iter_mut().find(|p| p.name == normalize(dist) && p.version.as_deref() == Some(v)) else {
-            continue;
-        };
-        let bytes = std::fs::read(entry.path()).map_err(|e| format!("cannot read {name}: {e}"))?;
-        let sha256 = dovy_pkg::hex_digest(&bytes);
-        match p.artifact(target) {
-            Some(a) if a.sha256 != sha256 => {
-                return Err(format!("the wheel {name} does not have the hash dovy.lock records for {target}"));
-            }
-            Some(_) => {}
-            None => p.artifacts.push(dovy_pkg::lock::Artifact {
-                target: wheel_target(&name, target),
-                file: name.clone(),
-                sha256,
-            }),
-        }
-        files.push(entry.path());
-    }
-    if let Some(p) = pins.iter().find(|p| p.artifact(target).is_none()) {
-        return Err(format!("[python-dependencies]: pip gave no wheel of {} for {target}", p.name));
-    }
-    let old = std::fs::read_to_string(lock_path).unwrap_or_default();
-    write_lock(lock_path, &old, &pins)?;
-    let mut cmd = Command::new(env_python);
-    cmd.args([
-        "-m",
-        "pip",
-        "install",
-        "--disable-pip-version-check",
-        "--quiet",
-        "--no-input",
-        "--no-deps",
-        "--no-index",
-    ]);
-    cmd.arg("--target").arg(&site);
-    platform_args(&mut cmd);
-    cmd.args(&files);
-    let out = cmd.output().map_err(|e| format!("cannot run pip: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "pip could not unpack the wheels of [python-dependencies] for {target}:\n{}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    std::fs::write(&marker, summary(&pins)).map_err(|e| format!("cannot write {}: {e}", marker.display()))?;
-    Ok(site)
-}
-
-/// The index options pip is given for the packages' indexes: when every
-/// package names its index, PyPI is not asked at all; a `file://` index is
-/// a directory of wheels.
+/// The indexes of the packages: when every package names its index, PyPI
+/// is not asked at all; a `file://` index is a directory of wheels.
 fn index_args(cmd: &mut Command, wanted: &[PyDep]) {
     let mut indexes: Vec<&str> = wanted.iter().filter_map(|d| d.index.as_deref()).collect();
+    indexes.sort();
     indexes.dedup();
     let own = wanted.iter().all(|d| d.index.is_some());
     let local = |i: &str| i.starts_with("file://");
@@ -415,16 +438,67 @@ fn index_args(cmd: &mut Command, wanted: &[PyDep]) {
     }
 }
 
-/// A new environment at `env` with the packages installed: resolved from
-/// `wanted`, or exactly `pins` with their hashes. What was installed, as
-/// lock entries.
-fn install(
-    python: &Path,
-    env: &Path,
-    wanted: &[PyDep],
-    allow_source: bool,
-    pins: Option<&[Foreign]>,
-) -> Result<Vec<Foreign>, String> {
+/// Exactly the pinned packages, each with its hash.
+fn requirements_file(cmd: &mut Command, dir: &Path, chosen: &[(String, String, Option<String>)]) -> Result<(), String> {
+    let mut text = String::new();
+    for (name, version, hash) in chosen {
+        match hash {
+            Some(h) => text.push_str(&format!("{name}=={version} --hash=sha256:{h}\n")),
+            None => text.push_str(&format!("{name}=={version}\n")),
+        }
+    }
+    let file = dir.join("dovy-requirements.txt");
+    std::fs::write(&file, text).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    if chosen.iter().all(|c| c.2.is_some()) {
+        cmd.arg("--require-hashes");
+    }
+    cmd.arg("--no-deps").arg("-r").arg(&file);
+    Ok(())
+}
+
+/// Runs pip; a failure names the packages that have no wheel for the
+/// targets, with the two fixes (12.11, *Clear failure*).
+fn run_pip(mut cmd: Command, targets: &[String], allow_source: bool) -> Result<(), String> {
+    let out = cmd.output().map_err(|e| format!("cannot run pip: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let err = String::from_utf8_lossy(&out.stderr);
+    let missing: Vec<&str> =
+        err.lines().filter_map(|l| l.trim().strip_prefix("ERROR: No matching distribution found for ")).collect();
+    if !missing.is_empty() {
+        let mut table = String::from("  dependency            target            reason\n");
+        for m in &missing {
+            for t in targets {
+                table.push_str(&format!("  {m:<21} {t:<17} no wheel for this target's platform\n"));
+            }
+        }
+        return Err(format!(
+            "[python-dependencies] cannot be resolved for every target:\n{table}\
+             fix: restrict the package with `targets = [...]` in [python-dependencies] and the code that uses it with @When, \
+             or choose another `index`"
+        ));
+    }
+    let hint = if allow_source {
+        ""
+    } else {
+        "\n(only wheels are installed; `[python] allow-source = true` lets pip build source distributions)"
+    };
+    Err(format!("pip could not install [python-dependencies]:\n{}{hint}", err.trim()))
+}
+
+/// The interpreter of an environment of `dovy`'s own that holds pip, made
+/// once, which resolves and installs packages for every target.
+fn tool_python(python: &Path, env: &Path) -> Result<PathBuf, String> {
+    let env_python = env.join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
+    if env_python.exists() {
+        return Ok(env_python);
+    }
+    make_venv(python, env)?;
+    Ok(env_python)
+}
+
+fn make_venv(python: &Path, env: &Path) -> Result<(), String> {
     if env.exists() {
         std::fs::remove_dir_all(env).map_err(|e| format!("cannot remove {}: {e}", env.display()))?;
     }
@@ -438,95 +512,84 @@ fn install(
     if !made.success() {
         return Err(format!("`{} -m venv` could not make the environment for [python-dependencies]", python.display()));
     }
-    let env_python = env.join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
-    let report = env.join("dovy-report.json");
-    let mut cmd = Command::new(&env_python);
-    cmd.args(["-m", "pip", "install", "--disable-pip-version-check", "--quiet", "--no-input"]);
-    if !allow_source {
+    Ok(())
+}
+
+/// What pip resolves `wanted` to for `target`, without installing it:
+/// each package's normalized name, version, source and wheel.
+type Resolved = (String, Option<String>, String, dovy_pkg::lock::Artifact);
+
+fn resolve(
+    tool: &Path,
+    wanted: &[PyDep],
+    target: &str,
+    host: bool,
+    version: &str,
+    allow_source: bool,
+) -> Result<Vec<Resolved>, String> {
+    // The report goes in the tool's environment: `<env>/bin/python`.
+    let env = tool.parent().and_then(Path::parent).unwrap_or(Path::new("."));
+    let report = env.join(format!("dovy-report-{target}.json"));
+    let mut cmd = pip(tool, (!host).then_some(target), version);
+    cmd.args(["install", "--dry-run", "--ignore-installed"]).args(QUIET).arg("--report").arg(&report);
+    if !host {
+        platform_args(&mut cmd, target, version)?;
+    }
+    if !(host && allow_source) {
         // Wheels only: installing them runs none of their code (12.11).
         cmd.arg("--only-binary=:all:");
     }
     index_args(&mut cmd, wanted);
-    match pins {
-        None => {
-            cmd.arg("--report").arg(&report);
-            cmd.args(wanted.iter().map(PyDep::requirement));
-        }
-        Some(pins) => {
-            let mut text = String::new();
-            let host = crate::targets::host_name();
-            for p in pins {
-                let version = p.version.as_deref().unwrap_or_default();
-                match wheel_hash(p, host) {
-                    Some(h) => text.push_str(&format!("{}=={version} --hash=sha256:{h}\n", p.name)),
-                    None => text.push_str(&format!("{}=={version}\n", p.name)),
-                }
-            }
-            let file = env.join("dovy-requirements.txt");
-            std::fs::write(&file, text).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
-            if pins.iter().all(|p| wheel_hash(p, host).is_some()) {
-                cmd.arg("--require-hashes");
-            }
-            cmd.arg("--no-deps").arg("-r").arg(&file);
-        }
-    }
-    let out = cmd.output().map_err(|e| format!("cannot run pip: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        let hint = if allow_source {
-            ""
-        } else {
-            "\n(only wheels are installed; `[python] allow-source = true` lets pip build source distributions)"
-        };
-        return Err(format!("pip could not install [python-dependencies]:\n{}{hint}", err.trim()));
-    }
-    if let Some(pins) = pins {
-        return Ok(pins.to_vec());
-    }
+    cmd.args(wanted.iter().map(PyDep::requirement));
+    run_pip(cmd, &[target.to_string()], allow_source)?;
     let text = std::fs::read_to_string(&report).map_err(|e| format!("cannot read pip's report: {e}"))?;
     let _ = std::fs::remove_file(&report);
     let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("pip's report is not JSON: {e}"))?;
     let mut out = Vec::new();
     for item in json["install"].as_array().into_iter().flatten() {
-        let name = item["metadata"]["name"].as_str().unwrap_or_default();
-        let version = item["metadata"]["version"].as_str().map(str::to_string);
+        let name = normalize(item["metadata"]["name"].as_str().unwrap_or_default());
+        let ver = item["metadata"]["version"].as_str().map(str::to_string);
         let info = &item["download_info"];
-        let sha256 = info["archive_info"]["hashes"]["sha256"].as_str().map(str::to_string).or_else(|| {
-            info["archive_info"]["hash"].as_str().and_then(|h| h.strip_prefix("sha256=")).map(str::to_string)
-        });
+        let sha256 = info["archive_info"]["hashes"]["sha256"]
+            .as_str()
+            .map(str::to_string)
+            .or_else(|| {
+                info["archive_info"]["hash"].as_str().and_then(|h| h.strip_prefix("sha256=")).map(str::to_string)
+            })
+            .ok_or_else(|| format!("pip gave no sha256 hash for the Python package {name}"))?;
         let url = info["url"].as_str().unwrap_or_default();
-        let file = url.rsplit('/').next().unwrap_or_default().split(['#', '?']).next().unwrap_or_default().to_string();
-        let artifacts = match &sha256 {
-            Some(h) if file.ends_with(".whl") => vec![dovy_pkg::lock::Artifact {
-                target: wheel_target(&file, crate::targets::host_name()),
-                file,
-                sha256: h.clone(),
-            }],
-            _ => Vec::new(),
-        };
+        let url = url.split(['#', '?']).next().unwrap_or_default();
+        let (dir, file) = url.rsplit_once('/').unwrap_or(("", url));
         let source = if url.starts_with("https://files.pythonhosted.org/") || url.is_empty() {
             "pypi".to_string()
         } else {
-            url.to_string()
+            dir.to_string()
         };
-        let requires = wanted.iter().filter(|d| normalize(&d.name) == normalize(name)).map(requested).collect();
-        out.push(Foreign {
-            kind: "python".into(),
-            name: normalize(name),
-            source,
-            version,
-            tag: None,
-            branch: None,
-            commit: None,
-            baseline: None,
-            // A wheel's hash is its artifact's; a source distribution,
-            // which has none, keeps its own.
-            sha256: if artifacts.is_empty() { sha256 } else { None },
-            requires,
-            artifacts,
-        });
+        let artifact = dovy_pkg::lock::Artifact { target: target.to_string(), file: file.to_string(), sha256 };
+        out.push((name, ver, source, artifact));
     }
     Ok(out)
+}
+
+/// A new environment at `env` with exactly the pinned packages, checked
+/// against their hashes.
+fn install(
+    python: &Path,
+    env: &Path,
+    wanted: &[PyDep],
+    allow_source: bool,
+    chosen: &[(String, String, Option<String>)],
+) -> Result<(), String> {
+    make_venv(python, env)?;
+    let env_python = env.join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
+    let mut cmd = Command::new(&env_python);
+    cmd.args(["-m", "pip", "install"]).args(QUIET);
+    if !allow_source {
+        cmd.arg("--only-binary=:all:");
+    }
+    index_args(&mut cmd, wanted);
+    requirements_file(&mut cmd, env, chosen)?;
+    run_pip(cmd, &[crate::targets::host_name().to_string()], allow_source)
 }
 
 /// A release build ships the packages of `[python-dependencies]` next to
@@ -577,6 +640,11 @@ fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
 /// the project has one (a release build also ships it next to the
 /// executable, in `lib/python`).
 pub fn add_environment(unit: &mut Unit, site: Option<&Path>) {
+    let home = unit
+        .python_home
+        .as_ref()
+        .map(|p| p.prefix.display().to_string().replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$"))
+        .unwrap_or_default();
     if !used(unit) {
         return;
     }
@@ -620,10 +688,872 @@ pub fn add_environment(unit: &mut Unit, site: Option<&Path>) {
         display: "<std>/python/environment.dovy".into(),
         path: PathBuf::from("<std>/python/environment.dovy"),
         text: format!(
-            "// Generated by `dovy`: where the program's Python packages are (chapter 12.11).\n\ninternal fun environment(): List<String> = [{paths}]\n"
+            "// Generated by `dovy`: where the program's Python packages are (chapter 12.11).\n\ninternal fun environment(): List<String> = [{paths}]\n\n// Whether the program is an extension module, which Python loads (15.3).\ninternal fun isExtension(): Bool = {}\n\n// The pinned interpreter in dovy's cache, or empty (12.11).\ninternal fun pythonHome(): String = \"{home}\"\n",
+            unit.python_module.is_some()
         ),
         package,
         generated: true,
         script: false,
     });
+}
+
+// --- Extension modules, `[lib] type = "python"` (chapter 15.3) ---
+
+/// A type as an exported signature writes it.
+#[derive(Debug, Clone, PartialEq)]
+enum PyTy {
+    Named(String, Vec<PyTy>),
+    Nullable(Box<PyTy>),
+    Other(String),
+}
+
+impl PyTy {
+    fn of(node: &dovy_syntax::SyntaxNode) -> PyTy {
+        use dovy_syntax::SyntaxKind::*;
+        match node.kind() {
+            NULLABLE_TYPE => match node.children().next() {
+                Some(inner) => PyTy::Nullable(Box::new(PyTy::of(&inner))),
+                None => PyTy::Other(node.text().to_string()),
+            },
+            PATH_TYPE => {
+                let name = node.children().find(|n| n.kind() == PATH).map(|p| p.text().to_string()).unwrap_or_default();
+                let args = node
+                    .children()
+                    .find(|n| n.kind() == TYPE_ARGS)
+                    .map(|a| a.children().map(|t| PyTy::of(&t)).collect())
+                    .unwrap_or_default();
+                PyTy::Named(name.split_whitespace().collect(), args)
+            }
+            _ => PyTy::Other(node.text().to_string()),
+        }
+    }
+
+    fn show(&self) -> String {
+        match self {
+            PyTy::Named(n, args) if args.is_empty() => n.clone(),
+            PyTy::Named(n, args) => format!("{n}<{}>", args.iter().map(PyTy::show).collect::<Vec<_>>().join(", ")),
+            PyTy::Nullable(t) => format!("{}?", t.show()),
+            PyTy::Other(t) => t.split_whitespace().collect::<Vec<_>>().join(" "),
+        }
+    }
+}
+
+/// An exported function or value: its Dovy name, its Python name, and its
+/// parameters or fields.
+#[derive(Debug, Clone)]
+struct Exported {
+    name: String,
+    python: String,
+    params: Vec<(String, PyTy)>,
+    /// Which parameters have a default value.
+    optional: Vec<bool>,
+    ret: Option<PyTy>,
+}
+
+/// The most parameters with defaults an exported function can have: the
+/// glue calls it once for each combination Python can pass.
+const MAX_OPTIONAL: usize = 6;
+
+/// The `@Export` functions and values of the module's own files.
+fn exported(files: &[&crate::project::File]) -> Result<(Vec<Exported>, Vec<Exported>), String> {
+    use dovy_syntax::SyntaxKind::*;
+    let mut funs = Vec::new();
+    let mut values = Vec::new();
+    for f in files {
+        let parse = dovy_syntax::parse(&f.text);
+        for decl in parse.syntax().children() {
+            let export = decl
+                .children()
+                .filter(|n| n.kind() == ANNOTATION)
+                .find(|a| a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "Export"));
+            let Some(export) = export else { continue };
+            let name = decl.children().find(|n| n.kind() == NAME).map(|n| n.text().to_string()).unwrap_or_default();
+            let python = export
+                .descendants_with_tokens()
+                .find(|t| t.kind() == STR_TEXT)
+                .map(|t| t.to_string())
+                .unwrap_or_else(|| name.clone());
+            let typed = |n: &dovy_syntax::SyntaxNode| -> Option<(String, PyTy)> {
+                let pname = n.children().find(|c| c.kind() == NAME)?.text().to_string();
+                let ty = n.children().find(|c| c.kind() != NAME && c.kind() != ANNOTATION && c.kind() != LITERAL)?;
+                Some((pname, PyTy::of(&ty)))
+            };
+            match decl.kind() {
+                FUN_DECL => {
+                    let mut params = Vec::new();
+                    let mut optional = Vec::new();
+                    if let Some(list) = decl.children().find(|n| n.kind() == PARAM_LIST) {
+                        for p in list.children().filter(|n| n.kind() == PARAM) {
+                            optional.push(p.children_with_tokens().any(|t| t.kind() == EQ));
+                            params.push(typed(&p).ok_or_else(|| {
+                                format!(
+                                    "{}: the exported function `{name}` needs a written type for each parameter",
+                                    f.display
+                                )
+                            })?);
+                        }
+                    }
+                    let ret = decl
+                        .children()
+                        .find(|n| n.kind() == RET_TYPE)
+                        .and_then(|r| r.children().next())
+                        .map(|t| PyTy::of(&t));
+                    if optional.iter().filter(|o| **o).count() > MAX_OPTIONAL {
+                        return Err(format!(
+                            "{}: the exported function `{name}` has more than {MAX_OPTIONAL} parameters with defaults",
+                            f.display
+                        ));
+                    }
+                    funs.push(Exported { name, python, params, optional, ret });
+                }
+                VALUE_DECL => {
+                    let mut params = Vec::new();
+                    if let Some(header) = decl.children().find(|n| n.kind() == HEADER) {
+                        for p in header.children().filter(|n| n.kind() == FIELD) {
+                            params.push(typed(&p).ok_or_else(|| {
+                                format!(
+                                    "{}: the exported value `{name}` needs a written type for each field",
+                                    f.display
+                                )
+                            })?);
+                        }
+                    }
+                    let optional = vec![false; params.len()];
+                    values.push(Exported { name, python, params, optional, ret: None });
+                }
+                _ => {
+                    return Err(format!(
+                        "{}: `@Export` in a Python extension module goes on functions and values (chapter 15.3)",
+                        f.display
+                    ));
+                }
+            }
+        }
+    }
+    Ok((funs, values))
+}
+
+/// What a project of kind `python` adds to its own files: the glue in
+/// Dovy, the module's C code, and the Python name of the module.
+#[derive(Debug, Clone)]
+pub struct Extension {
+    pub c: String,
+}
+
+/// The module's Dovy glue (a file of the root package) and its C code.
+pub fn add_extension(unit: &mut Unit) -> Result<Extension, String> {
+    let module = unit.name.clone();
+    let own: Vec<&crate::project::File> =
+        unit.files.iter().zip(&unit.file_scope).filter(|(f, s)| **s == 0 && !f.generated).map(|(f, _)| f).collect();
+    let package = own.iter().find(|f| f.path.ends_with("lib.dovy")).map(|f| f.package.clone()).unwrap_or_default();
+    let (funs, values) = exported(&own)?;
+    if funs.is_empty() && values.is_empty() {
+        eprintln!("warning: the Python module `{module}` exports nothing; mark what Python calls `@Export`");
+    }
+    let value_names: Vec<&str> = values.iter().map(|v| v.name.as_str()).collect();
+    let mut dovy = format!(
+        "// Generated by `dovy`: the Python module `{module}` (chapter 15.3). Do not edit.\n\nimport python\nimport python.{{PyError}}\n\n"
+    );
+    // Values: Dovy to Python, and back.
+    for v in &values {
+        let n = &v.name;
+        let p = &v.python;
+        dovy.push_str(&format!("fun __pyOut_{n}(x: {n}): Result<dyn, PyError> {{\n    var args: List<dyn> = []\n"));
+        for (f, t) in &v.params {
+            dovy.push_str(&format!("    args.add({})\n", out_expr(t, &format!("x.{f}"), &value_names)));
+        }
+        dovy.push_str(&format!("    return python.__construct(\"{module}\", \"{p}\", args)\n}}\n\n"));
+        dovy.push_str(&format!("fun __pyIn_{n}(x: dyn): {n}? {{\n"));
+        for (f, t) in &v.params {
+            dovy.push_str(&format!(
+                "    let d_{f} = match python.__field(x, \"{p}\", \"{f}\") {{\n        Ok(d) -> d\n        Err(e) -> return null\n    }}\n"
+            ));
+            dovy.push_str(&format!("    let {f} = {}\n", in_expr(t, &format!("d_{f}"), &value_names, "return null")));
+        }
+        let fields: Vec<&str> = v.params.iter().map(|(f, _)| f.as_str()).collect();
+        dovy.push_str(&format!("    return {n}({})\n}}\n\n", fields.join(", ")));
+        dovy.push_str(&format!(
+            "fun __pyOutList_{n}(xs: List<{n}>): Result<dyn, PyError> {{\n    var out: List<dyn> = []\n    for x in xs {{\n        out.add(__pyOut_{n}(x)?)\n    }}\n    let d: dyn = out\n    return Ok(d)\n}}\n\n"
+        ));
+        dovy.push_str(&format!(
+            "fun __pyInList_{n}(x: dyn): List<{n}>? {{\n    let items = (x as? List<dyn>) ?? return null\n    var out: List<{n}> = []\n    for i in items {{\n        out.add(__pyIn_{n}(i) ?? return null)\n    }}\n    return out\n}}\n\n"
+        ));
+    }
+    // Functions: the body that converts and calls, and the wrapper C calls.
+    let mut c_decls = String::new();
+    let mut c_methods = String::new();
+    for (i, f) in funs.iter().enumerate() {
+        let n = &f.name;
+        dovy.push_str(&format!("fun __pyCall_{i}(__args: List<dyn>): Result<dyn, PyError> {{\n"));
+        let convert = |k: usize, p: &str, t: &PyTy| {
+            let err = format!("return Err(python.__argumentError(\"{}\", \"{p}\", \"{}\"))", f.python, t.show());
+            format!("let {p} = {}\n", in_expr(t, &format!("__args[{k}]"), &value_names, &err))
+        };
+        let optional: Vec<usize> = (0..f.params.len()).filter(|k| f.optional[*k]).collect();
+        for (k, (p, t)) in f.params.iter().enumerate() {
+            if f.optional[k] {
+                dovy.push_str(&format!("    let __has_{k} = not python.__isMissing(__args[{k}])\n"));
+            } else {
+                dovy.push_str(&format!("    {}", convert(k, p, t)));
+            }
+        }
+        // One call for each set of defaulted parameters Python passed, the
+        // others left to their defaults: arguments after a skipped one go
+        // by name.
+        for set in (0..1usize << optional.len()).rev() {
+            let present = |k: usize| optional.iter().position(|o| *o == k).is_none_or(|j| set & (1 << j) != 0);
+            let mut by_name = false;
+            let mut args = Vec::new();
+            for (k, (p, _)) in f.params.iter().enumerate() {
+                if !present(k) {
+                    by_name = true;
+                } else if by_name {
+                    args.push(format!("{p} = {p}"));
+                } else {
+                    args.push(p.clone());
+                }
+            }
+            let call = format!("{n}({})", args.join(", "));
+            let last = set == 0;
+            let indent = if last { "    " } else { "        " };
+            if !last {
+                let conds: Vec<String> = optional
+                    .iter()
+                    .enumerate()
+                    .map(|(j, k)| if set & (1 << j) != 0 { format!("__has_{k}") } else { format!("not __has_{k}") })
+                    .collect();
+                dovy.push_str(&format!("    if {} {{\n", conds.join(" and ")));
+            }
+            for (j, k) in optional.iter().enumerate() {
+                if set & (1 << j) != 0 {
+                    let (p, t) = &f.params[*k];
+                    dovy.push_str(&format!("{indent}{}", convert(*k, p, t)));
+                }
+            }
+            dovy.push_str(&call_tail(&f.ret, &call, &value_names, indent));
+            if !last {
+                dovy.push_str("    }\n");
+            }
+        }
+        dovy.push_str("}\n\n");
+        let names: Vec<String> = f.params.iter().map(|(p, _)| format!("\"{p}\"")).collect();
+        let defaults: Vec<String> = optional.iter().map(|k| format!("\"{}\"", f.params[*k].0)).collect();
+        let symbol = format!("dovy_py_{}_{i}", c_ident(&module));
+        dovy.push_str(&format!(
+            "@Export(\"{symbol}\")\nfun __py_{i}(args: Ptr<Unit>, kwargs: Ptr<Unit>?): Ptr<Unit>? =\n    python.__exportCall(args, kwargs, \"{}\", [{}], [{}], {{ a -> __pyCall_{i}(a) }})\n\n",
+            f.python,
+            names.join(", "),
+            defaults.join(", ")
+        ));
+        c_decls.push_str(&format!(
+            "extern PyObject *{symbol}(PyObject *args, PyObject *kwargs);\nstatic PyObject *w_{i}(PyObject *self, PyObject *args, PyObject *kwargs) {{\n    (void)self;\n    return dovy_call({symbol}, args, kwargs);\n}}\n\n"
+        ));
+        c_methods.push_str(&format!(
+            "    {{\"{}\", (PyCFunction)(void (*)(void))w_{i}, METH_VARARGS | METH_KEYWORDS, NULL}},\n",
+            f.python
+        ));
+    }
+    unit.files.push(crate::project::File {
+        display: format!("<python>/{module}.dovy"),
+        path: PathBuf::from(format!("<python>/{module}.dovy")),
+        text: dovy,
+        package,
+        generated: true,
+        script: false,
+    });
+    unit.file_scope.push(0);
+    let classes = class_source(&values);
+    let c = format!(
+        r#"/* The Python module `{module}`, generated by dovy from its `@Export` functions and values. */
+#define PY_SSIZE_T_CLEAN
+#include <Python.h>
+
+typedef PyObject *(*dovy_fn)(PyObject *, PyObject *);
+
+/* The Dovy function runs on a fiber, with the GIL given back; it answers
+   (0, value), or (1, exception), which is raised here, on the caller's
+   thread, where Python keeps its exceptions. */
+static PyObject *dovy_call(dovy_fn f, PyObject *args, PyObject *kwargs) {{
+    PyObject *r;
+    Py_BEGIN_ALLOW_THREADS
+    r = f(args, kwargs);
+    Py_END_ALLOW_THREADS
+    if (r == NULL) {{
+        PyErr_SetString(PyExc_SystemError, "the Dovy function gave no answer");
+        return NULL;
+    }}
+    long status = PyLong_AsLong(PyTuple_GetItem(r, 0));
+    PyObject *v = PyTuple_GetItem(r, 1);
+    Py_INCREF(v);
+    Py_DECREF(r);
+    if (status == 0) {{
+        return v;
+    }}
+    if (PyExceptionInstance_Check(v)) {{
+        PyErr_SetObject((PyObject *)Py_TYPE(v), v);
+    }} else {{
+        PyErr_SetString(PyExc_RuntimeError, "the Dovy function failed");
+    }}
+    Py_DECREF(v);
+    return NULL;
+}}
+
+{c_decls}static PyMethodDef methods[] = {{
+{c_methods}    {{NULL, NULL, 0, NULL}}
+}};
+
+static struct PyModuleDef module = {{PyModuleDef_HEAD_INIT, "{module}", NULL, -1, methods}};
+
+static const char *classes = {classes};
+
+PyMODINIT_FUNC PyInit_{module}(void) {{
+    PyObject *m = PyModule_Create(&module);
+    if (m == NULL) {{
+        return NULL;
+    }}
+    PyObject *d = PyModule_GetDict(m);
+    PyObject *r = PyRun_String(classes, Py_file_input, d, d);
+    if (r == NULL) {{
+        Py_DECREF(m);
+        return NULL;
+    }}
+    Py_DECREF(r);
+    return m;
+}}
+"#
+    );
+    Ok(Extension { c })
+}
+
+/// The end of an exported function's glue: the call, and its answer as
+/// `dyn` or as the Python error of its `Err`.
+fn call_tail(ret: &Option<PyTy>, call: &str, values: &[&str], indent: &str) -> String {
+    let none = "let none: dyn = null\n{i}return Ok(none)\n";
+    let body = match ret {
+        None => format!("{call}\n{{i}}{none}"),
+        Some(PyTy::Named(r, targs)) if r == "Result" => {
+            let head = format!(
+                "let v = match {call} {{\n{{i}}    Ok(x) -> x\n{{i}}    Err(e) -> return Err(python.__errorOf(e))\n{{i}}}}\n"
+            );
+            match targs.first() {
+                Some(PyTy::Named(u, a)) if u == "Unit" && a.is_empty() => format!("{head}{{i}}{none}"),
+                Some(t) => format!("{head}{{i}}let d: dyn = {}\n{{i}}return Ok(d)\n", out_expr(t, "v", values)),
+                None => format!("{head}{{i}}{none}"),
+            }
+        }
+        Some(PyTy::Named(u, a)) if u == "Unit" && a.is_empty() => format!("{call}\n{{i}}{none}"),
+        Some(t) => format!("let v = {call}\n{{i}}let d: dyn = {}\n{{i}}return Ok(d)\n", out_expr(t, "v", values)),
+    };
+    format!("{indent}{}", body.replace("{i}", indent))
+}
+
+/// A name as a C identifier.
+fn c_ident(name: &str) -> String {
+    name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect()
+}
+
+/// Dovy code that converts the `dyn` `expr`, from Python, to `ty`, or runs
+/// `fail` (a `return`) when it is not one.
+fn in_expr(ty: &PyTy, expr: &str, values: &[&str], fail: &str) -> String {
+    match ty {
+        PyTy::Nullable(inner) => {
+            format!("if python.__isNone({expr}) {{ null }} else {{ {} }}", in_expr(inner, expr, values, fail))
+        }
+        PyTy::Named(n, args) if args.is_empty() && values.contains(&n.as_str()) => {
+            format!("__pyIn_{n}({expr}) ?? {fail}")
+        }
+        PyTy::Named(l, args)
+            if l == "List"
+                && args.len() == 1
+                && matches!(&args[0], PyTy::Named(n, a) if a.is_empty() && values.contains(&n.as_str())) =>
+        {
+            let PyTy::Named(n, _) = &args[0] else { unreachable!() };
+            format!("__pyInList_{n}({expr}) ?? {fail}")
+        }
+        PyTy::Named(n, args) if args.is_empty() && n == "f64" => format!("python.__float({expr}) ?? {fail}"),
+        t => format!("({expr} as? {}) ?? {fail}", t.show()),
+    }
+}
+
+/// Dovy code that converts `expr` of `ty` to what goes back to Python, as
+/// `dyn`.
+fn out_expr(ty: &PyTy, expr: &str, values: &[&str]) -> String {
+    match ty {
+        PyTy::Named(n, args) if args.is_empty() && values.contains(&n.as_str()) => format!("__pyOut_{n}({expr})?"),
+        PyTy::Named(l, args)
+            if l == "List"
+                && args.len() == 1
+                && matches!(&args[0], PyTy::Named(n, a) if a.is_empty() && values.contains(&n.as_str())) =>
+        {
+            let PyTy::Named(n, _) = &args[0] else { unreachable!() };
+            format!("__pyOutList_{n}({expr})?")
+        }
+        PyTy::Nullable(inner) if matches!(&**inner, PyTy::Named(n, a) if a.is_empty() && values.contains(&n.as_str())) =>
+        {
+            let PyTy::Named(n, _) = &**inner else { unreachable!() };
+            format!("python.__orNone({expr}, {{ x -> __pyOut_{n}(x) }})?")
+        }
+        _ => expr.to_string(),
+    }
+}
+
+/// The Python classes of the exported values, as a C string literal: each
+/// immutable, compared and hashed by its fields.
+fn class_source(values: &[Exported]) -> String {
+    let mut py = String::new();
+    for v in values {
+        let fields: Vec<&str> = v.params.iter().map(|(f, _)| f.as_str()).collect();
+        let tuple = |o: &str| {
+            if fields.is_empty() {
+                "()".to_string()
+            } else {
+                format!("({},)", fields.iter().map(|f| format!("{o}.{f}")).collect::<Vec<_>>().join(", "))
+            }
+        };
+        let names = if fields.is_empty() {
+            "()".to_string()
+        } else {
+            format!("({},)", fields.iter().map(|f| format!("'{f}'")).collect::<Vec<_>>().join(", "))
+        };
+        let p = &v.python;
+        py.push_str(&format!("class {p}:\n    __slots__ = {names}\n    __match_args__ = {names}\n"));
+        let params: String = fields.iter().map(|f| format!(", {f}")).collect();
+        py.push_str(&format!("    def __init__(self{params}):\n"));
+        for f in &fields {
+            py.push_str(&format!("        object.__setattr__(self, '{f}', {f})\n"));
+        }
+        if fields.is_empty() {
+            py.push_str("        pass\n");
+        }
+        py.push_str(&format!(
+            "    def __setattr__(self, name, value):\n        raise AttributeError('{p} is a value: its fields do not change')\n"
+        ));
+        py.push_str(&format!(
+            "    def __eq__(self, other):\n        return type(other) is type(self) and {} == {}\n",
+            tuple("self"),
+            tuple("other")
+        ));
+        py.push_str(&format!("    def __hash__(self):\n        return hash({})\n", tuple("self")));
+        let shown: Vec<String> = fields.iter().map(|f| format!("{f}={{self.{f}!r}}")).collect();
+        py.push_str(&format!("    def __repr__(self):\n        return f'{p}({})'\n\n", shown.join(", ")));
+    }
+    let mut c = String::from("\"\"");
+    for line in py.lines() {
+        let escaped = line.replace('\\', "\\\\").replace('"', "\\\"");
+        c.push_str(&format!("\n    \"{escaped}\\n\""));
+    }
+    c
+}
+
+/// Build the extension module: the C code compiled against the Python
+/// headers and linked with the Dovy object and runtime into
+/// `<name><EXT_SUFFIX>`, which exports only `PyInit_<name>`. Python
+/// itself is not linked: the interpreter that imports the module has it.
+pub fn build_extension(
+    pin: Option<&Pinned>,
+    ext: &Extension,
+    object: &Path,
+    runtime: &Path,
+    name: &str,
+    out: &Path,
+    libs: &[String],
+) -> Result<Vec<PathBuf>, String> {
+    let target = crate::targets::name_of(crate::targets::current()).to_string();
+    let (suffix, include) = if crate::targets::cross() {
+        // Another target: the headers of the pinned interpreter downloaded
+        // for it, and the suffix its Python imports.
+        let Some(p) = pin else {
+            return Err(format!(
+                "a Python extension module for {target} needs that target's Python headers: pin the interpreter \
+                 with `[python] version` in dovy.toml, and dovy downloads its build for {target}"
+            ));
+        };
+        if target.starts_with("windows") {
+            return Err(
+                "a Python extension module for Windows is built on Windows, where the MSVC tools link it against \
+                 the interpreter's import library"
+                    .into(),
+            );
+        }
+        let suffix = ext_suffix(&target, &p.minor)
+            .ok_or_else(|| format!("dovy builds no Python extension modules for {target}"))?;
+        (suffix, p.prefix.join("include").join(format!("python{}", p.minor)).display().to_string())
+    } else {
+        let python = pin.map_or_else(|| PathBuf::from(interpreter()), Pinned::python);
+        if cfg!(windows) {
+            return build_extension_msvc(&python, ext, object, runtime, name, out, libs);
+        }
+        let info = python_output(
+            &python,
+            &[
+                "-c",
+                "import sysconfig; print(sysconfig.get_config_var('EXT_SUFFIX')); print(sysconfig.get_paths()['include'])",
+            ],
+        )
+        .map_err(|e| format!("a Python extension module needs Python: {e}"))?;
+        let mut lines = info.lines();
+        let suffix = lines.next().unwrap_or(".so").trim().to_string();
+        let include = lines.next().unwrap_or_default().trim().to_string();
+        (suffix, include)
+    };
+    std::fs::create_dir_all(out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
+    let c_file = out.join(format!("{name}-python.c"));
+    std::fs::write(&c_file, &ext.c).map_err(|e| format!("cannot write {}: {e}", c_file.display()))?;
+    let module = out.join(format!("{name}{suffix}"));
+    let tc = crate::toolchain::current()?;
+    let mut cmd = tc.linker();
+    cmd.arg("-shared").arg("-fPIC").arg(format!("-I{include}")).arg(&c_file);
+    if target.starts_with("macos") {
+        let list = out.join(format!("{name}.exports"));
+        std::fs::write(&list, format!("_PyInit_{name}\n")).map_err(|e| e.to_string())?;
+        cmd.arg("-Wl,-undefined,dynamic_lookup")
+            .arg(format!("-Wl,-exported_symbols_list,{}", list.display()))
+            .arg("-Wl,-dead_strip");
+    } else {
+        let list = out.join(format!("{name}.exports"));
+        std::fs::write(&list, format!("{{\n  global: PyInit_{name};\n  local: *;\n}};\n"))
+            .map_err(|e| e.to_string())?;
+        cmd.arg(format!("-Wl,--version-script={}", list.display())).arg("-Wl,--gc-sections");
+    }
+    cmd.arg(object).arg(runtime).arg("-o").arg(&module).args(libs);
+    let shown = format!("{cmd:?}");
+    let done =
+        cmd.output().map_err(|e| format!("linking the Python module failed: cannot run the C compiler ({e})"))?;
+    if !done.status.success() {
+        return Err(format!(
+            "linking the Python module failed\n  command: {shown}\n{}{}",
+            String::from_utf8_lossy(&done.stdout),
+            String::from_utf8_lossy(&done.stderr)
+        ));
+    }
+    Ok(vec![module])
+}
+
+/// The `EXT_SUFFIX` CPython `minor` (`3.13`) imports extension modules
+/// with on `target`, for modules built on another machine; free-threaded
+/// builds are not pinned, so the ABI tag has no `t`.
+fn ext_suffix(target: &str, minor: &str) -> Option<String> {
+    let tag = minor.replace('.', "");
+    Some(match target {
+        "linux-x64" => format!(".cpython-{tag}-x86_64-linux-gnu.so"),
+        "linux-arm64" => format!(".cpython-{tag}-aarch64-linux-gnu.so"),
+        "macos-x64" | "macos-arm64" => format!(".cpython-{tag}-darwin.so"),
+        _ => return None,
+    })
+}
+
+/// The module on Windows: the C code compiled with `cl.exe`, and a DLL
+/// named `<name><EXT_SUFFIX>` (`fasttext.cp313-win_amd64.pyd`) linked with
+/// `link.exe` against the interpreter's import library, exporting only
+/// `PyInit_<name>`.
+fn build_extension_msvc(
+    python: &Path,
+    ext: &Extension,
+    object: &Path,
+    runtime: &Path,
+    name: &str,
+    out: &Path,
+    libs: &[String],
+) -> Result<Vec<PathBuf>, String> {
+    let info = python_output(
+        python,
+        &[
+            "-c",
+            "import os, sys, sysconfig; print(sysconfig.get_config_var('EXT_SUFFIX')); \
+             print(sysconfig.get_paths()['include']); print(os.path.join(sys.base_prefix, 'libs'))",
+        ],
+    )
+    .map_err(|e| format!("a Python extension module needs Python: {e}"))?;
+    let mut lines = info.lines().map(str::trim);
+    let suffix = lines.next().filter(|s| !s.is_empty()).unwrap_or(".pyd").to_string();
+    let include = lines.next().unwrap_or_default().to_string();
+    let libs_dir = lines.next().unwrap_or_default().to_string();
+    std::fs::create_dir_all(out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
+    let c_file = out.join(format!("{name}-python.c"));
+    std::fs::write(&c_file, &ext.c).map_err(|e| format!("cannot write {}: {e}", c_file.display()))?;
+    let triple = crate::targets::current();
+    let c_object = out.join(format!("{name}-python.obj"));
+    let mut cl = crate::clib::find_msvc_tool(triple, "cl.exe")?;
+    cl.args(["/nologo", "/c", "/O2", "/MD"])
+        .arg(format!("/I{include}"))
+        .arg(&c_file)
+        .arg(format!("/Fo{}", c_object.display()));
+    run_tool(&mut cl, "compiling the Python module's C code")?;
+    let module = out.join(format!("{name}{suffix}"));
+    let mut link = match std::env::var_os("DOVY_LINKER") {
+        Some(l) => Command::new(l),
+        None => crate::clib::find_msvc_tool(triple, "link.exe")?,
+    };
+    link.args(["/NOLOGO", "/DLL", "/INCREMENTAL:NO", "/OPT:REF"])
+        .arg(format!("/EXPORT:PyInit_{name}"))
+        .arg(format!("/OUT:{}", module.display()))
+        .arg(format!("/LIBPATH:{libs_dir}"))
+        .arg(&c_object)
+        .arg(object)
+        .arg(runtime)
+        .args(crate::clib::MSVC_SYSTEM_LIBS);
+    for l in libs {
+        if let Some(dir) = l.strip_prefix("-L") {
+            link.arg(format!("/LIBPATH:{dir}"));
+        } else if let Some(n) = l.strip_prefix("-l") {
+            link.arg(format!("{n}.lib"));
+        } else {
+            link.arg(l);
+        }
+    }
+    run_tool(&mut link, "linking the Python module")?;
+    // link.exe also writes an import library and an export file.
+    for extra in ["lib", "exp"] {
+        let _ = std::fs::remove_file(module.with_extension(extra));
+    }
+    Ok(vec![module])
+}
+
+fn run_tool(cmd: &mut Command, what: &str) -> Result<(), String> {
+    let shown = format!("{cmd:?}");
+    let done = cmd.output().map_err(|e| format!("{what} failed: cannot run it ({e})"))?;
+    if !done.status.success() {
+        return Err(format!(
+            "{what} failed\n  command: {shown}\n{}{}",
+            String::from_utf8_lossy(&done.stdout),
+            String::from_utf8_lossy(&done.stderr)
+        ));
+    }
+    Ok(())
+}
+
+// --- The pinned interpreter, `[python] version` (chapter 12.11) ---
+
+/// A relocatable CPython that `dovy` provides: where it is unpacked, and
+/// its `major.minor`.
+#[derive(Debug, Clone)]
+pub struct Pinned {
+    pub prefix: PathBuf,
+    pub minor: String,
+    /// The Dovy name of the target it runs on.
+    pub target: String,
+}
+
+impl Pinned {
+    /// Its interpreter.
+    pub fn python(&self) -> PathBuf {
+        if self.target.starts_with("windows") {
+            self.prefix.join("python.exe")
+        } else {
+            self.prefix.join("bin").join("python3")
+        }
+    }
+}
+
+/// The interpreters `dovy` downloads by default: the relocatable builds of
+/// python-build-standalone, from one release, with the newest patch of
+/// each version in it. `DOVY_PYTHON_SOURCE` names another place with the
+/// same files, a `file://` directory included.
+const STANDALONE: &str = "https://github.com/astral-sh/python-build-standalone/releases/download/20241206";
+const STANDALONE_TAG: &str = "20241206";
+const STANDALONE_VERSIONS: &[&str] = &["3.13.1", "3.12.8", "3.11.11", "3.10.16", "3.9.21"];
+
+/// The platform of a target, as the relocatable builds name it.
+fn standalone_triple(target: &str) -> Option<&'static str> {
+    Some(match target {
+        "macos-arm64" => "aarch64-apple-darwin",
+        "macos-x64" => "x86_64-apple-darwin",
+        "linux-x64" => "x86_64-unknown-linux-gnu",
+        "linux-arm64" => "aarch64-unknown-linux-gnu",
+        "linux-x64-musl" => "x86_64-unknown-linux-musl",
+        "windows-x64" | "windows-x64-gnu" => "x86_64-pc-windows-msvc",
+        "windows-arm64" => "aarch64-pc-windows-msvc",
+        _ => return None,
+    })
+}
+
+/// The archive of `version` (`3.13` or `3.13.1`) for `triple` at `source`:
+/// a `file://` directory is listed, and the newest matching patch taken;
+/// another source has the default release's files.
+fn standalone_file(source: &str, version: &str, triple: &str) -> Result<(String, String), String> {
+    let suffix = format!("-{triple}-install_only.tar.gz");
+    let parse = |name: &str| -> Option<(Vec<u32>, String)> {
+        let rest = name.strip_prefix("cpython-")?.strip_suffix(&suffix)?;
+        let full = rest.split('+').next()?;
+        let parts: Option<Vec<u32>> = full.split('.').map(|p| p.parse().ok()).collect();
+        Some((parts?, full.to_string()))
+    };
+    let wanted = |full: &str| full == version || full.starts_with(&format!("{version}."));
+    if let Some(dir) = source.strip_prefix("file://") {
+        let mut found: Vec<(Vec<u32>, String, String)> = std::fs::read_dir(dir)
+            .map_err(|e| format!("cannot read {dir}: {e}"))?
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().to_string();
+                let (parts, full) = parse(&name)?;
+                wanted(&full).then_some((parts, full, name))
+            })
+            .collect();
+        found.sort();
+        let (_, full, name) = found.pop().ok_or_else(|| {
+            format!("{dir} has no interpreter for Python {version} on this target (cpython-{version}.*{suffix})")
+        })?;
+        return Ok((name, full));
+    }
+    let full = STANDALONE_VERSIONS.iter().find(|v| wanted(v)).ok_or_else(|| {
+        format!(
+            "[python] version = \"{version}\": dovy provides Python {}; write one of them, or \"system\"",
+            STANDALONE_VERSIONS.iter().map(|v| v.rsplit_once('.').map_or(*v, |p| p.0)).collect::<Vec<_>>().join(", ")
+        )
+    })?;
+    Ok((format!("cpython-{full}+{STANDALONE_TAG}{suffix}"), full.to_string()))
+}
+
+/// The interpreter `[python] version` pins for `target`, downloaded into
+/// `dovy`'s cache and recorded in the lock file with one archive and its
+/// hash per target, or none for `"system"`.
+pub fn pinned(root: &Path, graph: &Graph, opts: &DepOptions, target: &str) -> Result<Option<Pinned>, String> {
+    let Some(version) = graph.packages[0].manifest.python.version.clone() else { return Ok(None) };
+    let triple = standalone_triple(target)
+        .ok_or_else(|| format!("[python] version = \"{version}\": dovy provides no interpreter for {target}"))?;
+    let source = std::env::var("DOVY_PYTHON_SOURCE").unwrap_or_else(|_| STANDALONE.to_string());
+    let source = source.trim_end_matches('/').to_string();
+    let lock_path = root.join("dovy.lock");
+    let old = std::fs::read_to_string(&lock_path).unwrap_or_default();
+    let mut foreign = dovy_pkg::lock::parse_foreign(&old)?;
+    let at = foreign.iter().position(|f| f.kind == "interpreter" && f.name == "cpython");
+    let matches =
+        |f: &Foreign| f.version.as_deref().is_some_and(|v| v == version || v.starts_with(&format!("{version}.")));
+    let update =
+        opts.update.as_ref().is_some_and(|n| n.is_empty() || n.iter().any(|x| x == "python" || x == "cpython"));
+    let locked = at.map(|i| &foreign[i]).filter(|f| matches(f) && !update).and_then(|f| {
+        f.artifact(target)
+            .map(|a| (f.source.clone(), a.file.clone(), a.sha256.clone(), f.version.clone().unwrap_or_default()))
+    });
+    let cache = dovy_pkg::resolve::dovy_home().join("cache");
+    let (file, full) = match &locked {
+        Some((src, file, sha, full)) => {
+            let url = format!("{src}/{file}");
+            let (_, sum) = dovy_pkg::archive::fetch(&url, &cache, opts.offline)?;
+            if sum != format!("sha256:{sha}") {
+                dovy_pkg::archive::forget(&url, &cache);
+                return Err(format!(
+                    "{url} has the checksum {sum}, but dovy.lock requires sha256:{sha}; the interpreter changed"
+                ));
+            }
+            (file.clone(), full.clone())
+        }
+        None => {
+            if opts.offline {
+                return Err(format!(
+                    "the Python {version} interpreter for {target} is not in dovy.lock, and fetching it needs the network; run without --offline"
+                ));
+            }
+            let (file, full) = standalone_file(&source, &version, triple)?;
+            let url = format!("{source}/{file}");
+            let (_, sum) = dovy_pkg::archive::fetch(&url, &cache, false)?;
+            let sha = sum.trim_start_matches("sha256:").to_string();
+            let artifact = dovy_pkg::lock::Artifact { target: target.to_string(), file: file.clone(), sha256: sha };
+            match at {
+                Some(i) if foreign[i].version.as_deref() == Some(full.as_str()) && foreign[i].source == source => {
+                    foreign[i].artifacts.retain(|a| a.target != target);
+                    foreign[i].artifacts.push(artifact);
+                }
+                _ => {
+                    foreign.retain(|f| !(f.kind == "interpreter" && f.name == "cpython"));
+                    foreign.push(Foreign {
+                        kind: "interpreter".into(),
+                        name: "cpython".into(),
+                        source: source.clone(),
+                        version: Some(full.clone()),
+                        artifacts: vec![artifact],
+                        ..Default::default()
+                    });
+                }
+            }
+            let new = dovy_pkg::lock::write_all(&dovy_pkg::lock::parse(&old)?, &foreign);
+            if new != old {
+                std::fs::write(&lock_path, new).map_err(|e| format!("cannot write dovy.lock: {e}"))?;
+            }
+            (file, full)
+        }
+    };
+    let prefix = cache.join("python").join(file.trim_end_matches(".tar.gz"));
+    let marker = prefix.join(".dovy-unpacked");
+    if !marker.exists() {
+        let url = format!("{}/{file}", locked.as_ref().map_or(source.as_str(), |l| l.0.as_str()));
+        let (bytes, _) = dovy_pkg::archive::fetch(&url, &cache, opts.offline)?;
+        if prefix.exists() {
+            std::fs::remove_dir_all(&prefix).map_err(|e| format!("cannot remove {}: {e}", prefix.display()))?;
+        }
+        dovy_pkg::archive::unpack(&url, &bytes, &prefix)?;
+        std::fs::write(&marker, &full).map_err(|e| format!("cannot write {}: {e}", marker.display()))?;
+    }
+    let minor = full.split('.').take(2).collect::<Vec<_>>().join(".");
+    Ok(Some(Pinned { prefix, minor, target: target.to_string() }))
+}
+
+/// The linker flags of a pinned interpreter: its shared library, found at
+/// run time next to the executable, where a release build ships it
+/// (`lib/cpython`), or in `dovy`'s cache.
+pub fn pinned_link_flags(p: &Pinned) -> Vec<String> {
+    let lib = p.prefix.join("lib");
+    if p.target.starts_with("windows") {
+        return vec![format!("-L{}", p.prefix.join("libs").display()), format!("-lpython{}", p.minor.replace('.', ""))];
+    }
+    let here = if p.target.starts_with("macos") { "@executable_path" } else { "$ORIGIN" };
+    vec![
+        format!("-L{}", lib.display()),
+        format!("-lpython{}", p.minor),
+        format!("-Wl,-rpath,{here}/lib/cpython/lib"),
+        format!("-Wl,-rpath,{}", lib.display()),
+    ]
+}
+
+/// A release build ships the pinned interpreter next to the executable,
+/// in `lib/cpython`, without its headers and its own tests.
+pub fn ship_interpreter(p: &Pinned, exe: &Path) -> Result<(), String> {
+    let dir = exe.parent().unwrap_or(Path::new("."));
+    let to = dir.join("lib").join("cpython");
+    if to.exists() {
+        std::fs::remove_dir_all(&to).map_err(|e| format!("cannot remove {}: {e}", to.display()))?;
+    }
+    copy_tree(&p.prefix, &to, &|rel: &Path| {
+        let s = rel.to_string_lossy().replace('\\', "/");
+        s == "include"
+            || s == "share"
+            || s == ".dovy-unpacked"
+            || s.ends_with("/test")
+            || s.ends_with("/idlelib")
+            || s.ends_with("/tkinter")
+            || s.ends_with("__pycache__")
+    })?;
+    // Windows finds a DLL next to the executable.
+    if p.target.starts_with("windows") {
+        for name in [format!("python{}.dll", p.minor.replace('.', "")), "python3.dll".to_string()] {
+            let from = p.prefix.join(&name);
+            if from.exists() {
+                std::fs::copy(&from, dir.join(&name)).map_err(|e| format!("cannot copy {}: {e}", from.display()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Copy `from` to `to`, following links, leaving out what `skip` says (by
+/// the path relative to `from`).
+fn copy_tree(from: &Path, to: &Path, skip: &dyn Fn(&Path) -> bool) -> Result<(), String> {
+    fn walk(base: &Path, dir: &Path, to: &Path, skip: &dyn Fn(&Path) -> bool) -> Result<(), String> {
+        std::fs::create_dir_all(to).map_err(|e| format!("cannot create {}: {e}", to.display()))?;
+        for entry in std::fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?.flatten() {
+            let path = entry.path();
+            let rel = path.strip_prefix(base).unwrap_or(&path);
+            if skip(rel) {
+                continue;
+            }
+            let target = to.join(entry.file_name());
+            if path.is_dir() {
+                walk(base, &path, &target, skip)?;
+            } else if path.exists() {
+                std::fs::copy(&path, &target).map_err(|e| format!("cannot copy {}: {e}", path.display()))?;
+            }
+        }
+        Ok(())
+    }
+    walk(from, from, to, skip)
 }

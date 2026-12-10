@@ -1,0 +1,131 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The catalog: transactional creates, drops and storage changes, models
+// that plug in, and the errors PostgreSQL gives.
+
+import fs
+
+fun folder(name: String): String {
+    let dir = ".dovy-build/db-test-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return dir
+}
+
+const PEOPLE: List<Column> = [Column("name", ColumnType.Text), Column("age", ColumnType.Integer)]
+
+fun Result<T, DbError>.state<T>(): String = match self {
+    Ok(_) -> "ok"
+    Err(e) -> e.sqlState
+}
+
+test "tables are created, found, listed and dropped in transactions" {
+    let db = Db.open(folder("catalog")).must()
+    let catalog = Catalog()
+    let t = db.begin()
+    let people = catalog.createTable(t, "people", PEOPLE).must()
+    _ = people.insert(t, [Datum.S("Ada"), Datum.I(36)]).must()
+    assert catalog.createTable(t, "people", PEOPLE).state() == "42P07"
+    _ = t.commit().must()
+    let r = db.begin()
+    let found = catalog.table(r, "people").must()
+    assert found.columns.count == 2
+    assert found.scan(r).must().0.count == 1
+    assert catalog.list(r).must().count == 1
+    assert catalog.table(r, "nobody").state() == "42P01"
+    r.rollback()
+    let d = db.begin()
+    catalog.drop(d, "people").must()
+    assert catalog.drop(d, "people").state() == "42P01"
+    _ = d.commit().must()
+    let after = db.begin()
+    assert catalog.list(after).must().isEmpty
+    // Its rows went with it.
+    assert after.scan("R/".bytes(), "S".bytes()).must().isEmpty
+    after.rollback()
+    db.close()
+}
+
+test "a schema change rolls back with its transaction, and snapshots see the old catalog" {
+    let db = Db.open(folder("ddl")).must()
+    let catalog = Catalog()
+    let t = db.begin()
+    _ = catalog.createTable(t, "draft", PEOPLE).must()
+    t.rollback()
+    let r = db.begin()
+    assert catalog.find(r, "draft").must() == null
+    r.rollback()
+    let c = db.begin()
+    _ = catalog.createTable(c, "kept", PEOPLE).must()
+    _ = c.commit().must()
+    let old = db.begin()
+    let d = db.begin()
+    catalog.drop(d, "kept").must()
+    _ = d.commit().must()
+    assert catalog.find(old, "kept").must() != null
+    old.rollback()
+    db.close()
+}
+
+test "two transactions creating one table: the second fails to commit" {
+    let db = Db.open(folder("race")).must()
+    let catalog = Catalog()
+    let a = db.begin()
+    let b = db.begin()
+    _ = catalog.createTable(a, "jobs", PEOPLE).must()
+    _ = catalog.createTable(b, "jobs", PEOPLE).must()
+    _ = a.commit().must()
+    assert b.commit().state() == "40001"
+    db.close()
+}
+
+test "alter table set storage moves the rows and keeps the name" {
+    let dir = folder("alter")
+    var db = Db.open(dir).must()
+    let catalog = Catalog()
+    let t = db.begin()
+    let people = catalog.createTable(t, "people", PEOPLE).must()
+    for i in 0..<50 {
+        _ = people.insert(t, [Datum.S("p$i"), Datum.I(i)]).must()
+    }
+    _ = t.commit().must()
+    let a = db.begin()
+    let cols = catalog.setStorage(a, "people", Storage.Columns).must()
+    assert cols.storage == Storage.Columns
+    _ = a.commit().must()
+    db.close()
+    db = Db.open(dir).must()
+    let r = db.begin()
+    let again = catalog.table(r, "people").must()
+    assert again.storage == Storage.Columns
+    let (rows, stats) = again.scan(r, null, [Range(1, Datum.I(10), Datum.I(19))]).must()
+    assert rows.count == 10
+    assert stats.chunksRead == 1
+    // New rows continue after the old ids.
+    let id = again.insert(r, [Datum.S("new"), Datum.I(99)]).must()
+    assert id == 51
+    _ = r.commit().must()
+    db.close()
+}
+
+test "data models plug in: buckets live beside tables, and an unknown model is refused" {
+    let db = Db.open(folder("models")).must()
+    let catalog = Catalog()
+    let t = db.begin()
+    let sessions = createBucket(catalog, t, "sessions").must()
+    sessions.put(t, "abc", "user-1".bytes()).must()
+    _ = catalog.createTable(t, "users", PEOPLE).must()
+    assert catalog.create(t, "points", "vector", Bytes.empty()).state() == "42704"
+    assert catalog.table(t, "sessions").state() == "42809"
+    _ = t.commit().must()
+    let d = db.begin()
+    assert sessions.count(d).must() == 1
+    catalog.drop(d, "sessions").must()
+    assert sessions.count(d).must() == 0
+    _ = d.commit().must()
+    let only = Catalog([Tables()])
+    let r = db.begin()
+    assert only.create(r, "more", "bucket", Bytes.empty()).state() == "42704"
+    r.rollback()
+    db.close()
+}
