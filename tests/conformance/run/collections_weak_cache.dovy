@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `WeakMap` and the memory-bounded `Cache` of the `collections` package
+// (chapter 28.3): a weak map loses an entry once its key is freed and
+// keeps value semantics when copied; a cache evicts its least recently
+// used entries past `maxBytes`, and with a budget (17.10) evicts while
+// the budget refuses it more, giving its bytes back as it shrinks.
+
+import collections.{Cache, WeakMap}
+import memory.{Budget}
+
+class Node(pub let name: String)
+
+fun weakMaps() {
+    var m = WeakMap<Node, Int>()
+    let a = Node("a")
+    var b: Node? = Node("b")
+    m[a] = 1
+    let kept = b ?? a
+    m[kept] = 2
+    print("${m.count} ${m[a] ?? -1} ${m[kept] ?? -1}")
+    b = null
+    print("still held: ${m.count}")
+    for i in 0..<100 {
+        m[Node("t$i")] = i
+    }
+    print("after temporaries: ${m.count} ${m.keys.map { it.name }}")
+    let copy = m
+    _ = m.remove(a)
+    print("${m.count} ${copy.count} ${copy[a] ?? -1} ${m.containsKey(a)}")
+    for (k, v) in copy {
+        print("${k.name} -> $v")
+    }
+    // Another instance is another key, even with the same name.
+    print(m[Node("a")] ?? -1)
+}
+
+fun caches() {
+    let c = Cache<String, String>(maxBytes = 100, sizeOf = { k, v -> k.byteCount + v.byteCount })
+    c["a"] = "x".repeat(30)
+    c["b"] = "y".repeat(30)
+    print("${c.count} entries, ${c.usedBytes} bytes")
+    _ = c.get("a")
+    c["c"] = "z".repeat(30)
+    c["d"] = "w".repeat(30)
+    print("${c.keys} ${c.usedBytes} bytes, ${c.evictions} evicted")
+    c["huge"] = "h".repeat(200)
+    print("too large kept: ${c.containsKey("huge")}")
+    print(c.getOrPut("e") { "e" })
+    print(c)
+
+    let budget = Budget(80, "cache")
+    let d = Cache<Int, String>(budget = budget, sizeOf = { k, v -> v.byteCount })
+    for i in 0..<5 {
+        d[i] = "v".repeat(20)
+    }
+    print("${d.keys} budget ${budget.usedBytes}, ${d.evictions} evicted")
+    print("freed ${d.shrink(20)}, budget ${budget.usedBytes}, ${d.keys}")
+    print("other reservation: ${budget.reserve(50).ok() != null}")
+    _ = d.remove(4)
+    print("budget ${budget.usedBytes} after remove")
+    d[7] = "v".repeat(20)
+    d.clear()
+    print("budget ${budget.usedBytes} after clear")
+}
+
+fun main() {
+    weakMaps()
+    caches()
+}

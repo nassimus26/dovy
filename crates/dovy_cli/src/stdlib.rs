@@ -18,6 +18,7 @@ use crate::project::{File, Unit};
 /// path under `std/`.
 const FILES: &[(&str, &str, &str)] = &[
     ("collections", "collections/bitset.dovy", include_str!("../../../std/collections/bitset.dovy")),
+    ("collections", "collections/caches.dovy", include_str!("../../../std/collections/caches.dovy")),
     ("collections", "collections/deque.dovy", include_str!("../../../std/collections/deque.dovy")),
     ("collections", "collections/keys.dovy", include_str!("../../../std/collections/keys.dovy")),
     ("collections", "collections/multi.dovy", include_str!("../../../std/collections/multi.dovy")),

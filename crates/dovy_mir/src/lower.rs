@@ -771,8 +771,17 @@ impl<'a> Lower<'a> {
     }
 
     /// Whether field `index` of the class `ty` is `weak`.
-    fn is_weak(&self, ty: Ty, index: usize) -> bool {
-        self.tys.adt_of(ty).is_some_and(|(id, _)| self.hir.adt(id).fields.get(index).is_some_and(|f| f.weak))
+    /// A `weak` field of a type parameter's type holds weakly only where
+    /// the parameter is a class: elsewhere it holds its value as any field.
+    fn is_weak(&mut self, ty: Ty, index: usize) -> bool {
+        let declared =
+            self.tys.adt_of(ty).is_some_and(|(id, _)| self.hir.adt(id).fields.get(index).is_some_and(|f| f.weak));
+        if !declared {
+            return false;
+        }
+        let field = self.field_ty(ty, index);
+        let inner = self.tys.inner(field).unwrap_or(field);
+        self.is_class(inner)
     }
 
     /// The element type of a `List`.
