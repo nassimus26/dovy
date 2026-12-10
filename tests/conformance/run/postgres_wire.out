@@ -1,0 +1,12 @@
+password authentication failed [28P01]
+secure: true, version: 17.0 (dovy test)
+1 2 bread's crust
+[eggs, milk]
+[1, 2]
+0
+1
+Todo(id=1, title=oat milk, done=true, score=2.25)
+Err(Constraint: `todos` has a row with the key 1 already [23502])
+Err(Schema: no table `nowhere` [42P01])
+Err(no)
+3

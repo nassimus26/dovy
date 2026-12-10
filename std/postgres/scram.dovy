@@ -1,0 +1,95 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// SCRAM-SHA-256 (RFC 5802 and 7677), the password exchange PostgreSQL
+// asks for by default: the password never crosses the wire, and the
+// server proves it knows it too. The client nonce is random unless given.
+
+import crypto
+import crypto.{Hash}
+
+// PBKDF2 with HMAC-SHA-256, one block of 32 bytes (RFC 8018).
+internal fun pbkdf2(password: Bytes, salt: Bytes, iterations: Int): Bytes {
+    let first = ByteBuffer()
+    first.addBytes(salt)
+    first.addU32(1, true)
+    var u = crypto.hmac(password, first.toBytes(), Hash.Sha256)
+    var out = u.toList().map { it }
+    var i = 1
+    while i < iterations {
+        u = crypto.hmac(password, u, Hash.Sha256)
+        var j = 0
+        while j < out.count {
+            out[j] = u8(Int(out[j]) ^ Int(u[j]))
+            j += 1
+        }
+        i += 1
+    }
+    return Bytes.of(out)
+}
+
+internal fun xor(a: Bytes, b: Bytes): Bytes {
+    var out = List<u8>()
+    var i = 0
+    while i < a.count {
+        out.add(u8(Int(a[i]) ^ Int(b[i])))
+        i += 1
+    }
+    return Bytes.of(out)
+}
+
+// The client's side of one exchange.
+internal class Scram(password: String, nonce: String) {
+    var serverSignature: Bytes = Bytes.empty()
+
+    internal get firstBare: String = "n=,r=$nonce"
+
+    // `client-first-message`, with no channel binding.
+    internal fun first(): String = "n,,$firstBare"
+
+    // `client-final-message`, for the server's first message.
+    internal fun final(serverFirst: String): Result<String, String> {
+        var serverNonce = ""
+        var salt: Bytes? = null
+        var iterations = 0
+        for part in serverFirst.split(",") {
+            if part.startsWith("r=") {
+                serverNonce = part.slice(StrIndex(2))
+            } else if part.startsWith("s=") {
+                salt = unbase64(part.slice(StrIndex(2)))
+            } else if part.startsWith("i=") {
+                iterations = part.slice(StrIndex(2)).toInt() ?? 0
+            }
+        }
+        if not serverNonce.startsWith(nonce) {
+            return Err("the server's nonce does not extend ours")
+        }
+        let s = salt ?? return Err("the server sent no salt")
+        if iterations <= 0 {
+            return Err("the server sent no iteration count")
+        }
+        let salted = pbkdf2(password.bytes(), s, iterations)
+        let clientKey = crypto.hmac(salted, "Client Key".bytes(), Hash.Sha256)
+        let storedKey = crypto.sha256(clientKey)
+        let withoutProof = "c=biws,r=$serverNonce"
+        let auth = "$firstBare,$serverFirst,$withoutProof"
+        let signature = crypto.hmac(storedKey, auth.bytes(), Hash.Sha256)
+        let proof = xor(clientKey, signature)
+        let serverKey = crypto.hmac(salted, "Server Key".bytes(), Hash.Sha256)
+        serverSignature = crypto.hmac(serverKey, auth.bytes(), Hash.Sha256)
+        return Ok("$withoutProof,p=${base64(proof)}")
+    }
+
+    // Whether the server's final message proves it knows the password.
+    internal fun verify(serverFinal: String): Bool {
+        for part in serverFinal.split(",") {
+            if part.startsWith("v=") {
+                let given = unbase64(part.slice(StrIndex(2))) ?? return false
+                return crypto.equal(given, serverSignature)
+            }
+        }
+        return false
+    }
+}
+
+internal fun nonce(): String = base64(crypto.random(18))

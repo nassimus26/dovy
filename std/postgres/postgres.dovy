@@ -1,0 +1,780 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The PostgreSQL driver (chapters 17 and 24.6), written in Dovy over the
+// frontend/backend protocol 3.0: TLS when the server offers it or the
+// configuration requires it, SCRAM-SHA-256 or a cleartext password,
+// statements prepared once per connection and run with the extended
+// protocol, every message of a statement sent in one write, a pool of
+// connections shared by fibers, and `LISTEN`/`NOTIFY`.
+//
+// `connect` gives a `sql.Database`, so repositories, migrations and
+// `@Transactional` work on PostgreSQL as on the database in memory: `?`
+// parameters become `$1`, `$2`..., a list parameter stands for its items,
+// and an `insert` that must give its key asks for it with `returning`.
+// Results are read in the text format and typed by their column's type:
+// booleans, integers, reals and text.
+
+import net.{TcpStream}
+import tls.{TlsConfig}
+import sql
+import sql.{Database, Driver, DbError, DbErrorKind, Exec, Rows, SqlValue}
+
+// When to use TLS.
+pub enum TlsMode {
+    // Never.
+    Disable
+    // When the server offers it.
+    Prefer
+    // Always: a server without TLS is an error.
+    Require
+}
+
+// Where and how to connect.
+pub value Config(
+    pub host: String = "127.0.0.1",
+    pub port: Int = 5432,
+    pub user: String = "postgres",
+    @Hidden pub password: String = "",
+    pub database: String = "",
+    pub tls: TlsMode = TlsMode.Prefer,
+    pub tlsConfig: TlsConfig = TlsConfig(),
+    pub applicationName: String = "dovy",
+) {
+    // A configuration from a URL:
+    // `postgres://user:password@host:port/database?sslmode=require`.
+    pub static fun url(text: String): Result<Config, DbError> {
+        var rest = text
+        for scheme in ["postgres://", "postgresql://"] {
+            if rest.startsWith(scheme) {
+                rest = rest.slice(StrIndex(scheme.bytes().count))
+            }
+        }
+        var mode = TlsMode.Prefer
+        let q = rest.indexOf("?")
+        if q != null {
+            for pair in rest.slice(StrIndex(q.byte + 1)).split("&") {
+                if pair == "sslmode=disable" {
+                    mode = TlsMode.Disable
+                } else if pair == "sslmode=require" or pair == "sslmode=verify-full" {
+                    mode = TlsMode.Require
+                }
+            }
+            rest = rest.slice(StrIndex(0), q)
+        }
+        var user = "postgres"
+        var password = ""
+        let at = rest.lastIndexOf("@")
+        if at != null {
+            let credentials = rest.slice(StrIndex(0), at)
+            rest = rest.slice(StrIndex(at.byte + 1))
+            let colon = credentials.indexOf(":")
+            if colon != null {
+                user = credentials.slice(StrIndex(0), colon)
+                password = credentials.slice(StrIndex(colon.byte + 1))
+            } else {
+                user = credentials
+            }
+        }
+        var database = ""
+        let slash = rest.indexOf("/")
+        if slash != null {
+            database = rest.slice(StrIndex(slash.byte + 1))
+            rest = rest.slice(StrIndex(0), slash)
+        }
+        var host = rest
+        var port = 5432
+        let colon = rest.lastIndexOf(":")
+        if colon != null {
+            host = rest.slice(StrIndex(0), colon)
+            port = rest.slice(StrIndex(colon.byte + 1)).toInt() ?? return Err(
+                DbError(DbErrorKind.Driver, "`$text` has no valid port"),
+            )
+        }
+        if host == "" {
+            host = "127.0.0.1"
+        }
+        return Ok(
+            Config(host, port, user, password, if database == "" { user } else { database }, mode),
+        )
+    }
+}
+
+// A message sent with `NOTIFY` on a channel this connection listens to.
+pub value Notification(pub channel: String, pub payload: String, pub processId: Int)
+
+// A connection to a server. It belongs to the fiber that opened it.
+pub class Connection(internal transport: Transport, internal config: Config) : Closeable {
+    // Prepared statements by their SQL text.
+    var prepared: Map<String, String> = Map()
+    // The types of the columns each prepared statement returns.
+    var columnTypes: Map<String, List<Int>> = Map()
+    var columnNames: Map<String, List<String>> = Map()
+    var waiting: List<Notification> = []
+    var alive = true
+    var named = 0
+    // `ParameterStatus` values: `server_version`, `TimeZone`...
+    pub var parameters: Map<String, String> = Map()
+    pub var processId = 0
+    var secretKey = 0
+    // In a transaction block, as the last `ReadyForQuery` said.
+    pub var inTransaction = false
+
+    // Whether the connection is encrypted.
+    pub get isSecure: Bool = transport.isSecure
+
+    // Open a connection, authenticate and wait until the server is ready.
+    pub static fun open(config: Config): Result<Connection, DbError> {
+        let tcp = match TcpStream.connect(config.host, config.port) {
+            Ok(t)  -> t
+            Err(e) -> return Err(netError(e))
+        }
+        let transport = Transport(tcp)
+        if config.tls != TlsMode.Disable {
+            // SSLRequest: a length of 8 and the code 80877103.
+            let request = ByteBuffer()
+            request.addU32(8, true)
+            request.addU32(80877103, true)
+            transport.write(request.toBytes())?
+            let answer = transport.readByte()?
+            if answer == 83 {
+                transport.startTls(config.host, config.tlsConfig)?
+            } else if config.tls == TlsMode.Require {
+                return Err(
+                    driverError(
+                        "the server at ${config.host}:${config.port} does not offer TLS, which the configuration requires",
+                    ),
+                )
+            }
+        }
+        let c = Connection(transport, config)
+        c.startup()?
+        return Ok(c)
+    }
+
+    fun startup(): Result<Unit, DbError> {
+        let body = ByteBuffer()
+        body.addU32(196608, true)
+        cstr(body, "user")
+        cstr(body, config.user)
+        if config.database != "" {
+            cstr(body, "database")
+            cstr(body, config.database)
+        }
+        cstr(body, "application_name")
+        cstr(body, config.applicationName)
+        cstr(body, "client_encoding")
+        cstr(body, "UTF8")
+        body.add(u8(0))
+        transport.write(frame(0, body.toBytes()))?
+        var scram: Scram? = null
+        while true {
+            let m = transport.message()?
+            let f = Fields(m.body)
+            match m.type {
+                'R'  -> {
+                    let code = f.int32()
+                    if code == 0 {
+                        // AuthenticationOk.
+                    } else if code == 3 {
+                        let out = ByteBuffer()
+                        cstr(out, config.password)
+                        transport.write(frame(112, out.toBytes()))?
+                    } else if code == 10 {
+                        var mechanisms: List<String> = []
+                        while not f.done {
+                            let name = f.cstring()
+                            if name != "" {
+                                mechanisms.add(name)
+                            }
+                        }
+                        if not mechanisms.contains("SCRAM-SHA-256") {
+                            return Err(DbError(DbErrorKind.Driver, "the server asks for ${mechanisms.join(", ")}, and this driver has SCRAM-SHA-256"))
+                        }
+                        let s = Scram(config.password, nonce())
+                        scram = s
+                        let first = s.first().bytes()
+                        let out = ByteBuffer()
+                        cstr(out, "SCRAM-SHA-256")
+                        out.addU32(first.count, true)
+                        out.addBytes(first)
+                        transport.write(frame(112, out.toBytes()))?
+                    } else if code == 11 {
+                        let s = scram ?? return Err(driverError("SASLContinue before SASL"))
+                        let serverFirst = f.rest().decodeUtf8() ?? ""
+                        let final = match s.final(serverFirst) {
+                            Ok(x)    -> x
+                            Err(why) -> return Err(driverError("SCRAM: $why"))
+                        }
+                        transport.write(frame(112, final.bytes()))?
+                    } else if code == 12 {
+                        let s = scram ?? return Err(driverError("SASLFinal before SASL"))
+                        if not s.verify(f.rest().decodeUtf8() ?? "") {
+                            return Err(driverError("SCRAM: the server did not prove it knows the password"))
+                        }
+                    } else if code == 5 {
+                        return Err(driverError("the server asks for an MD5 password, which this driver does not send: use SCRAM-SHA-256"))
+                    } else {
+                        return Err(driverError("the server asks for authentication method $code, which this driver does not have"))
+                    }
+                }
+                'S'  -> {
+                    let name = f.cstring()
+                    parameters[name] = f.cstring()
+                }
+                'K'  -> {
+                    processId = f.int32()
+                    secretKey = f.int32()
+                }
+                'Z'  -> {
+                    inTransaction = f.byte() != 73
+                    return Ok(())
+                }
+                'E'  -> return Err(serverError(m.body))
+                'N'  -> {
+                }
+                else -> return Err(driverError("unexpected message `${m.type}` while starting"))
+            }
+        }
+        return Ok(())
+    }
+
+    // Run `text` with `params`: the rows it returns, and its command tag.
+    pub fun run(text: String, params: List<SqlValue>): Result<Outcome, DbError> {
+        if not alive {
+            return Err(driverError("the connection is closed"))
+        }
+        let (sqlText, values) = numbered(text, params)
+        let out = ByteBuffer()
+        var name = prepared.get(sqlText)
+        let fresh = name == null
+        if fresh {
+            named += 1
+            let n = "s$named"
+            name = n
+            let parse = ByteBuffer()
+            cstr(parse, n)
+            cstr(parse, sqlText)
+            parse.addU16(0, true)
+            out.addBytes(frame(80, parse.toBytes()))
+            // Describe the statement, for its columns.
+            let describe = ByteBuffer()
+            describe.add(u8(83))
+            cstr(describe, n)
+            out.addBytes(frame(68, describe.toBytes()))
+        }
+        let statement = name ?? ""
+        let bind = ByteBuffer()
+        cstr(bind, "")
+        cstr(bind, statement)
+        bind.addU16(0, true)
+        bind.addU16(values.count, true)
+        for v in values {
+            match v {
+                SqlValue.Null -> bind.addU32(0xFFFFFFFF, true)
+                else          -> {
+                    let b = parameterText(v).bytes()
+                    bind.addU32(b.count, true)
+                    bind.addBytes(b)
+                }
+            }
+        }
+        bind.addU16(0, true)
+        out.addBytes(frame(66, bind.toBytes()))
+        let execute = ByteBuffer()
+        cstr(execute, "")
+        execute.addU32(0, true)
+        out.addBytes(frame(69, execute.toBytes()))
+        out.addBytes(frame(83, Bytes.empty()))
+        transport.write(out.toBytes())?
+
+        var failure: DbError? = null
+        var types: List<Int> = columnTypes.get(sqlText) ?? []
+        var names: List<String> = columnNames.get(sqlText) ?? []
+        var rows: List<List<SqlValue>> = []
+        var tag = ""
+        while true {
+            let m = transport.message()?
+            let f = Fields(m.body)
+            match m.type {
+                '1'  -> {
+                    prepared[sqlText] = statement
+                }
+                't'  -> {
+                }
+                'T'  -> {
+                    let count = f.int16()
+                    var ts: List<Int> = []
+                    var ns: List<String> = []
+                    var i = 0
+                    while i < count {
+                        ns.add(f.cstring())
+                        f.int32()
+                        f.int16()
+                        ts.add(f.int32())
+                        f.int16()
+                        f.int32()
+                        f.int16()
+                        i += 1
+                    }
+                    types = ts
+                    names = ns
+                    columnTypes[sqlText] = ts
+                    columnNames[sqlText] = ns
+                }
+                'n'  -> {
+                    columnTypes[sqlText] = []
+                    columnNames[sqlText] = []
+                }
+                '2'  -> {
+                }
+                'D'  -> {
+                    let count = f.int16()
+                    var row: List<SqlValue> = []
+                    var i = 0
+                    while i < count {
+                        let length = f.int32()
+                        if length < 0 {
+                            row.add(SqlValue.Null)
+                        } else {
+                            let raw = f.bytes(length).decodeUtf8() ?? ""
+                            row.add(typed(raw, if i < types.count { types[i] } else { 25 }))
+                        }
+                        i += 1
+                    }
+                    rows.add(row)
+                }
+                'C'  -> {
+                    tag = f.cstring()
+                }
+                'I'  -> {
+                }
+                's'  -> {
+                }
+                'E'  -> {
+                    if failure == null {
+                        failure = serverError(m.body)
+                    }
+                    // A statement that failed to parse is not kept.
+                    if fresh {
+                        prepared.remove(sqlText)
+                    }
+                }
+                'N'  -> {
+                }
+                'S'  -> {
+                    let pname = f.cstring()
+                    parameters[pname] = f.cstring()
+                }
+                'A'  -> waiting.add(notification(f))
+                'Z'  -> {
+                    inTransaction = f.byte() != 73
+                    let e = failure
+                    if e != null {
+                        return Err(e)
+                    }
+                    return Ok(Outcome(tag, Rows(names, rows)))
+                }
+                else -> return Err(driverError("unexpected message `${m.type}`"))
+            }
+        }
+        return Err(driverError("unreachable"))
+    }
+
+    // Listen to `channel`: `NOTIFY` on it reaches `notifications` and
+    // `nextNotification`.
+    pub fun listen(channel: String): Result<Unit, DbError> {
+        run("listen ${quoteName(channel)}", [])?
+        return Ok(())
+    }
+
+    pub fun unlisten(channel: String): Result<Unit, DbError> {
+        run("unlisten ${quoteName(channel)}", [])?
+        return Ok(())
+    }
+
+    // Send `payload` to the listeners of `channel`.
+    pub fun notify(channel: String, payload: String = ""): Result<Unit, DbError> {
+        run("select pg_notify(?, ?)", [SqlValue.Text(channel), SqlValue.Text(payload)])?
+        return Ok(())
+    }
+
+    // The notifications received so far, and no longer kept.
+    pub fun notifications(): List<Notification> {
+        let out = waiting
+        waiting = []
+        return out
+    }
+
+    // The next notification, waiting for one if none has arrived.
+    pub fun nextNotification(): Result<Notification, DbError> {
+        if waiting.count > 0 {
+            let n = waiting[0]
+            waiting = waiting.drop(1)
+            return Ok(n)
+        }
+        while true {
+            let m = transport.message()?
+            match m.type {
+                'A'  -> return Ok(notification(Fields(m.body)))
+                'E'  -> return Err(serverError(m.body))
+                'S'  -> {
+                    let f = Fields(m.body)
+                    let pname = f.cstring()
+                    parameters[pname] = f.cstring()
+                }
+                else -> {
+                }
+            }
+        }
+        return Err(driverError("unreachable"))
+    }
+
+    pub fun close() {
+        if alive {
+            alive = false
+            let _ = transport.write(frame(88, Bytes.empty()))
+            transport.close()
+        }
+    }
+}
+
+fun notification(f: Fields): Notification {
+    let pid = f.int32()
+    let channel = f.cstring()
+    return Notification(channel, f.cstring(), pid)
+}
+
+// What a statement gave: its command tag (`INSERT 0 1`, `SELECT 3`) and
+// its rows.
+pub value Outcome(pub tag: String, pub rows: Rows) {
+    // The rows it changed, from the tag.
+    pub get changed: Int {
+        let parts = tag.split(" ")
+        if parts.count == 0 {
+            return 0
+        }
+        return parts[parts.count - 1].toInt() ?? 0
+    }
+}
+
+fun quoteName(name: String): String = "\"${name.replace("\"", "\"\"")}\""
+
+fun parameterText(v: SqlValue): String = match v {
+    SqlValue.Integer(n) -> "$n"
+    SqlValue.Real(x)    -> "$x"
+    SqlValue.Text(s)    -> s
+    SqlValue.Boolean(b) -> if b { "true" } else { "false" }
+    else                -> ""
+}
+
+// A column's text as a value of its type: bool, the integers, the reals
+// and numeric, else text.
+fun typed(raw: String, oid: Int): SqlValue {
+    if oid == 16 {
+        return SqlValue.Boolean(raw == "t")
+    }
+    if oid == 20 or oid == 21 or oid == 23 or oid == 26 or oid == 28 {
+        return SqlValue.Integer(raw.toInt() ?? 0)
+    }
+    if oid == 700 or oid == 701 or oid == 1700 {
+        return SqlValue.Real(raw.toFloat() ?? 0.0)
+    }
+    return SqlValue.Text(raw)
+}
+
+// `text` with its `?` numbered `$1`, `$2`..., outside quotes, and the
+// items of a list parameter each a parameter of their own.
+internal fun numbered(text: String, params: List<SqlValue>): (String, List<SqlValue>) {
+    let out = StringBuilder()
+    var values: List<SqlValue> = []
+    var next = 0
+    var quote: Char? = null
+    for c in text.chars() {
+        let q = quote
+        if q != null {
+            out.appendChar(c)
+            if c == q {
+                quote = null
+            }
+        } else if c == '\'' or c == '"' {
+            quote = c
+            out.appendChar(c)
+        } else if c == '?' and next < params.count {
+            let p = params[next]
+            next += 1
+            match p {
+                SqlValue.Many(items) -> {
+                    if items.count == 0 {
+                        // `in ()` is not SQL; nothing is in an empty list.
+                        out.append("null")
+                    }
+                    var i = 0
+                    while i < items.count {
+                        if i > 0 {
+                            out.append(", ")
+                        }
+                        values.add(items[i])
+                        out.append("\$${values.count}")
+                        i += 1
+                    }
+                }
+                else                 -> {
+                    values.add(p)
+                    out.append("\$${values.count}")
+                }
+            }
+        } else {
+            out.appendChar(c)
+        }
+    }
+    return (out.build(), values)
+}
+
+// An `ErrorResponse` as a `DbError`, by its SQLSTATE class.
+fun serverError(body: Bytes): DbError {
+    let f = Fields(body)
+    var code = ""
+    var message = ""
+    var detail = ""
+    while not f.done {
+        let field = f.byte()
+        if field == 0 {
+            break
+        }
+        let value = f.cstring()
+        if field == 67 {
+            code = value
+        } else if field == 77 {
+            message = value
+        } else if field == 68 {
+            detail = value
+        }
+    }
+    let kind = if code == "23505" {
+        DbErrorKind.NotUnique
+    } else if code.startsWith("23") {
+        DbErrorKind.Constraint
+    } else if code == "42601" {
+        DbErrorKind.Syntax
+    } else if code.startsWith("42") {
+        DbErrorKind.Schema
+    } else if code == "40001" or code == "40P01" {
+        DbErrorKind.Conflict
+    } else {
+        DbErrorKind.Driver
+    }
+    let more = if detail == "" { "" } else { " ($detail)" }
+    return DbError(kind, "$message$more [$code]")
+}
+
+// ------------------------------------------------------------- driver
+
+// A `sql.Driver` over one connection.
+pub class PgDriver(pub connection: Connection) : Driver {
+    pub fun execute(text: String, params: List<SqlValue>): Result<Exec, DbError> {
+        let o = connection.run(text, params)?
+        var last: Int? = null
+        if o.rows.count > 0 and o.rows.columns.count > 0 {
+            match o.rows.rows[0][0] {
+                SqlValue.Integer(n) -> {
+                    last = n
+                }
+                else                -> {
+                }
+            }
+        }
+        return Ok(Exec(o.changed, last))
+    }
+
+    pub fun query(text: String, params: List<SqlValue>): Result<Rows, DbError> {
+        let o = connection.run(text, params)?
+        return Ok(o.rows)
+    }
+
+    pub fun returnsKeys(): Bool = true
+}
+
+// A database over one connection, which belongs to the fiber that opens
+// it.
+pub fun connect(config: Config): Result<Database, DbError> {
+    let c = Connection.open(config)?
+    return Ok(Database(PgDriver(c)))
+}
+
+// ------------------------------------------------------------- pool
+
+// A statement for a pooled connection, and where its answer goes.
+value Job(text: String, params: List<SqlValue>, reply: Channel<Result<Outcome, DbError>>)
+
+// The connections of a pool, each run by a fiber of its own that takes
+// statements from its channel.
+shared class Slots(size: Int) {
+    var idle: List<Int> = []
+    var started = 0
+
+    // A connection's number, waiting until one is idle; -1 to start one.
+    internal fun take(): Int {
+        if idle.count == 0 and started < size {
+            started += 1
+            return -1
+        }
+        waitUntil { idle.count > 0 }
+        let n = idle[idle.count - 1]
+        idle = idle.take(idle.count - 1)
+        return n
+    }
+
+    internal fun give(n: Int) {
+        idle.add(n)
+    }
+
+    internal fun lost() {
+        started -= 1
+    }
+
+    internal fun count(): Int = started
+
+    internal fun free(): Int = idle.count
+}
+
+// The job channels of the connections started, by number.
+shared class Lines() {
+    var lines: List<Channel<Job>> = []
+
+    internal fun add(line: Channel<Job>): Int {
+        lines.add(line)
+        return lines.count - 1
+    }
+
+    internal fun get(n: Int): Channel<Job> = lines[n]
+
+    internal fun all(): List<Channel<Job>> = lines
+}
+
+// A pool of up to `size` connections, shared by every fiber: each
+// statement takes an idle connection and gives it back, and a transaction
+// keeps one from `begin` to `commit` or `rollback`. Connections are opened
+// when first needed.
+pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
+    let slots = Slots(size)
+    let lines = Lines()
+    let scope = TaskScope()
+
+    // A database over the pool, for the fiber that calls it.
+    pub fun database(): Database = Database(PooledDriver(self))
+
+    // The connections open, and those idle.
+    pub get open: Int = slots.count()
+
+    pub get idle: Int = slots.free()
+
+    internal fun acquire(): Result<Int, DbError> {
+        let n = slots.take()
+        if n >= 0 {
+            return Ok(n)
+        }
+        let line = Channel<Job>(capacity = 1)
+        let ready = Channel<Result<Outcome, DbError>>(capacity = 1)
+        let settings = config
+        scope.spawn {
+            match Connection.open(settings) {
+                Ok(c)  -> {
+                    ready.send(Ok(Outcome("", Rows([], []))))
+                    while true {
+                        let job = line.receive() ?? break
+                        job.reply.send(c.run(job.text, job.params))
+                    }
+                    c.close()
+                }
+                Err(e) -> ready.send(Err(e))
+            }
+        }
+        match ready.receive() {
+            Ok(_)  -> {
+            }
+            Err(e) -> {
+                slots.lost()
+                return Err(e)
+            }
+            null   -> {
+                slots.lost()
+                return Err(driverError("the pool's connection did not start"))
+            }
+        }
+        return Ok(lines.add(line))
+    }
+
+    internal fun run(n: Int, text: String, params: List<SqlValue>): Result<Outcome, DbError> {
+        let reply = Channel<Result<Outcome, DbError>>(capacity = 1)
+        lines.get(n).send(Job(text, params, reply))
+        return reply.receive() ?? Err(driverError("the pool's connection stopped"))
+    }
+
+    internal fun release(n: Int) {
+        slots.give(n)
+    }
+
+    // Close every connection.
+    pub fun close() {
+        for line in lines.all() {
+            line.close()
+        }
+        scope.close()
+    }
+}
+
+// A `sql.Driver` over a pool: a connection per statement, or the same one
+// for the whole of a transaction.
+class PooledDriver(pool: Pool) : Driver {
+    var held: Int? = null
+
+    fun send(text: String, params: List<SqlValue>): Result<Outcome, DbError> {
+        let word = text.trim().lower()
+        let h = held
+        if h != null {
+            let out = pool.run(h, text, params)
+            if word == "commit" or word == "rollback" or word == "end" {
+                held = null
+                pool.release(h)
+            }
+            return out
+        }
+        let n = pool.acquire()?
+        let out = pool.run(n, text, params)
+        if word == "begin" or word.startsWith("begin ") or word.startsWith("start transaction") {
+            match out {
+                Ok(_)  -> {
+                    held = n
+                    return out
+                }
+                Err(_) -> {
+                }
+            }
+        }
+        pool.release(n)
+        return out
+    }
+
+    pub fun execute(text: String, params: List<SqlValue>): Result<Exec, DbError> {
+        let o = send(text, params)?
+        var last: Int? = null
+        if o.rows.count > 0 and o.rows.columns.count > 0 {
+            match o.rows.rows[0][0] {
+                SqlValue.Integer(k) -> {
+                    last = k
+                }
+                else                -> {
+                }
+            }
+        }
+        return Ok(Exec(o.changed, last))
+    }
+
+    pub fun query(text: String, params: List<SqlValue>): Result<Rows, DbError> {
+        let o = send(text, params)?
+        return Ok(o.rows)
+    }
+
+    pub fun returnsKeys(): Bool = true
+}

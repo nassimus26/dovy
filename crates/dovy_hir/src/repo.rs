@@ -1094,7 +1094,7 @@ fn crud_methods(row: &str, key: &str, table: &str, fields: &[Field], k: usize) -
     };
     let insert = if fields[k].generated {
         format!(
-            "let v = sql.values(x)\n        let key = sql.inserted(db, \"insert into {table} ({}) values ({})\", [{}])?\n        return Ok(sql.exactlyOne<{row}>(db, \"{by_id}\", [sql.SqlValue.Integer(key)])?)",
+            "let v = sql.values(x)\n        let key = sql.inserted(db, \"insert into {table} ({}) values ({})\", [{}], \"{id}\")?\n        return Ok(sql.exactlyOne<{row}>(db, \"{by_id}\", [sql.SqlValue.Integer(key)])?)",
             other_cols.join(", "),
             marks(others.len()),
             other_vals.join(", ")
