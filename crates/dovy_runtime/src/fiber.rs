@@ -82,6 +82,11 @@ pub struct Fiber {
     /// prelude's `ContextFrame`, a counted object, or null. A new fiber
     /// starts with its creator's.
     context: *mut u8,
+    /// The worker it moves to once it is off its carrier: set by
+    /// `dovy_rt_dedicated_enter` and `_leave` (chapter 15.3).
+    moving: *mut Worker,
+    /// The worker it left for the dedicated thread, which it goes back to.
+    home: *mut Worker,
 }
 
 /// Where a fiber is parked, as far as cancelling it is concerned.
@@ -172,6 +177,8 @@ const fn thread_fiber() -> Fiber {
         ready_at: 0,
         fs_status: 0,
         context: null_mut(),
+        moving: null_mut(),
+        home: null_mut(),
     }
 }
 
@@ -340,28 +347,7 @@ fn make_workers() {
     // SAFETY: one thread so far; `workers` has room for `n` workers.
     unsafe {
         for i in 0..n {
-            let w = workers.add(i);
-            w.write(Worker {
-                base: thread_fiber(),
-                current: null_mut(),
-                ready_head: null_mut(),
-                ready_tail: null_mut(),
-                sleepers: null_mut(),
-                ready_len: 0,
-                idle: false,
-                cond: sys::cond_new(),
-                zombie: null_mut(),
-                previous: null_mut(),
-                idler: null_mut(),
-                timers: null_mut(),
-                slice_start: 0,
-                preempt: false,
-                ffi_stack: null_mut(),
-                ffi_depth: 0,
-                pool: crate::pool::Pool::new(),
-            });
-            (*w).base.worker = w;
-            (*w).current = &raw mut (*w).base;
+            new_worker(workers.add(i));
         }
         WORKERS = workers;
         COUNT = n;
@@ -370,6 +356,102 @@ fn make_workers() {
         TICK_COND = sys::cond_new();
         FOREIGN = sys::tls_new();
     }
+}
+
+/// Lay out a worker at `w`, with its thread not started.
+///
+/// # Safety
+/// `w` must have room for a `Worker`.
+unsafe fn new_worker(w: *mut Worker) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        w.write(Worker {
+            base: thread_fiber(),
+            current: null_mut(),
+            ready_head: null_mut(),
+            ready_tail: null_mut(),
+            sleepers: null_mut(),
+            ready_len: 0,
+            idle: false,
+            cond: sys::cond_new(),
+            zombie: null_mut(),
+            previous: null_mut(),
+            idler: null_mut(),
+            timers: null_mut(),
+            slice_start: 0,
+            preempt: false,
+            ffi_stack: null_mut(),
+            ffi_depth: 0,
+            pool: crate::pool::Pool::new(),
+        });
+        (*w).base.worker = w;
+        (*w).current = &raw mut (*w).base;
+    }
+}
+
+// ------------------------------------------------------- dedicated thread
+//
+// One thread outside the pool that fibers move to for work that must stay
+// on one thread and may hold it long, such as calls into Python (chapter
+// 15.3): its carrier is never stolen from, never steals and is never
+// preempted, so the pool's carriers keep running the other fibers.
+
+/// The dedicated thread's worker, made at its first use.
+static mut DEDICATED: *mut Worker = null_mut();
+
+/// Move the running fiber to the dedicated thread: 1 when it moved, and
+/// must call `dovy_rt_dedicated_leave`; 0 when it stays where it is (it
+/// is a thread's own fiber, inside a call from C, already there, or no
+/// thread could be started).
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_dedicated_enter() -> u8 {
+    if INIT.load(Ordering::Acquire) != 2 {
+        return 0;
+    }
+    let w = worker();
+    if w.is_null() {
+        return 0;
+    }
+    lock();
+    // SAFETY: `LOCK` is held; `me` is this thread's running fiber.
+    unsafe {
+        let me = (*w).current;
+        if me.is_null() || (*me).stack.is_null() || (*me).pins > 0 || w == DEDICATED {
+            unlock();
+            return 0;
+        }
+        if DEDICATED.is_null() {
+            let d = crate::raw_alloc(core::mem::size_of::<Worker>()).cast::<Worker>();
+            new_worker(d);
+            if !sys::thread_spawn(worker_main, d.cast()) {
+                unlock();
+                return 0;
+            }
+            RUNNING += 1;
+            DEDICATED = d;
+        }
+        (*me).home = w;
+        (*me).moving = DEDICATED;
+    }
+    // `after_switch` on this carrier queues it there.
+    park_locked();
+    1
+}
+
+/// Move the running fiber back from the dedicated thread to the carrier it
+/// came from.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_dedicated_leave() {
+    let w = worker();
+    lock();
+    // SAFETY: `LOCK` is held; `me` is this thread's running fiber.
+    unsafe {
+        let me = (*w).current;
+        let home = if (*me).home.is_null() { WORKERS } else { (*me).home };
+        (*me).home = null_mut();
+        (*me).moving = home;
+    }
+    park_locked();
 }
 
 /// `DOVY_THREADS`, or the number of cores.
@@ -534,7 +616,8 @@ fn make_ready_here(f: *mut Fiber) {
     let w = worker();
     // SAFETY: `LOCK` is held; `f` is a live fiber in no queue.
     unsafe {
-        if !w.is_null() && (*f).worker != w && (*f).off_cpu && !(*f).stack.is_null() && (*f).pins == 0 {
+        if !w.is_null() && w != DEDICATED && (*f).worker != w && (*f).off_cpu && !(*f).stack.is_null() && (*f).pins == 0
+        {
             (*f).worker = w;
         }
     }
@@ -793,8 +876,9 @@ fn park_locked() {
         let mut spun = false;
         loop {
             let mut next = pop_ready(w);
-            if next.is_null() && (*me).done {
-                // Not wait on the stack of a finished fiber.
+            if next.is_null() && ((*me).done || !(*me).moving.is_null()) {
+                // Not wait on the stack of a finished fiber, nor of one
+                // that moves to another carrier.
                 next = idler(w);
             }
             if !next.is_null() {
@@ -815,7 +899,7 @@ fn park_locked() {
                 return;
             }
             let due = wake_sleepers(w);
-            if !(*w).ready_head.is_null() || steal(w) {
+            if !(*w).ready_head.is_null() || (w != DEDICATED && steal(w)) {
                 continue;
             }
             // Once per park: a queue with only fibers that cannot move
@@ -891,6 +975,12 @@ fn after_switch(w: *mut Worker) {
             (*w).previous = null_mut();
             lock();
             (*p).off_cpu = true;
+            let to = (*p).moving;
+            if !to.is_null() {
+                (*p).moving = null_mut();
+                (*p).worker = to;
+                make_ready(p);
+            }
             unlock();
         }
         let z = (*w).zombie;
@@ -1068,8 +1158,10 @@ pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u
     unsafe {
         start_pool();
         // On its creator's carrier; an idle one steals it (chapter 11.1).
+        // The dedicated thread runs only fibers that moved there.
         let w = worker();
         let me = (*w).current;
+        let w = if w == DEDICATED { WORKERS } else { w };
         let context = if me.is_null() { null_mut() } else { (*me).context };
         crate::dovy_rt_retain(context);
         f.write(Fiber { stack, entry, arg, worker: w, off_cpu: true, context, ..thread_fiber() });

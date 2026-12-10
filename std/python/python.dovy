@@ -10,10 +10,11 @@
 // `PyError`s with the exception's type, message and traceback.
 //
 // The interpreter lock: one fiber at a time works in Python. It takes the
-// interpreter's Dovy lock (a fiber waiting for it parks), pins itself to
-// its carrier thread, and takes the GIL there, so the GIL is taken and
-// given back on the same thread even if the fiber is preempted between
-// two C calls.
+// interpreter's Dovy lock (a fiber waiting for it parks), moves to the
+// runtime's dedicated thread, pins itself there and takes the GIL, so the
+// GIL is taken and given back on the same thread, and a long call holds
+// that thread rather than a carrier. A free-threaded Python is entered in
+// parallel, on each fiber's own carrier.
 
 // --- The C API (the stable ABI, functions only: no macros) ---
 
@@ -154,7 +155,13 @@ pub value PyError(pub type: String, pub detail: String, pub traceback: String) :
 
 // --- The interpreter ---
 
-// The interpreter's lock: Python runs for one fiber at a time.
+// The interpreter's lock: Python runs for one fiber at a time, on the
+// runtime's dedicated thread (chapter 15.3). A fiber moves there for its
+// work and back after it, so a long Python call holds that thread and
+// not one of the carriers that run the other fibers. A fiber that cannot
+// move (one inside a call from C, or a thread's own) works where it is.
+// On a free-threaded Python, fibers skip this lock and run Python in
+// parallel on their own carriers (see `inPython`).
 shared class Interpreter() {
     var depth: Int = 0
     var started: Bool = false
@@ -169,6 +176,7 @@ shared class Interpreter() {
         }
         depth = 1
         unsafe {
+            let moved = __dedicatedEnter()
             __pinEnter()
             if not started {
                 if Py_IsInitialized() == 0 {
@@ -183,8 +191,79 @@ shared class Interpreter() {
             work()
             PyGILState_Release(state)
             __pinLeave()
+            if Int(moved) == 1 {
+                __dedicatedLeave()
+            }
         }
         depth = 0
+    }
+
+}
+
+// `sys._is_gil_enabled()`, true before Python 3.13. Interpreter held.
+fun gilEnabled(): Bool {
+    var enabled = true
+    unsafe {
+        let module = PyImport_ImportModule("sys".toC())
+        if module == null {
+            PyErr_Clear()
+        } else {
+            let f = PyObject_GetAttrString(module, "_is_gil_enabled".toC())
+            if f == null {
+                PyErr_Clear()
+            } else {
+                let args = PyTuple_New(0)
+                if args != null {
+                    let r = PyObject_Call(f, args, null)
+                    if r == null {
+                        PyErr_Clear()
+                    } else {
+                        enabled = PyObject_IsTrue(r) != 0
+                        Py_DecRef(r)
+                    }
+                    Py_DecRef(args)
+                }
+                Py_DecRef(f)
+            }
+            Py_DecRef(module)
+        }
+    }
+    return enabled
+}
+
+// Whether Python runs without the global interpreter lock (a free-
+// threaded build, 3.13t and later), found once, under the lock.
+lazy let gilFree: Bool = detectFreeThreaded()
+
+// Whether the embedded Python is free-threaded and runs without its
+// global interpreter lock: then fibers call it in parallel, each on its
+// own carrier, instead of one at a time on the dedicated thread.
+pub fun freeThreaded(): Bool = gilFree
+
+fun detectFreeThreaded(): Bool {
+    var enabled = true
+    underLock({ enabled = gilEnabled() })
+    return not enabled
+}
+
+fun underLock(work: () -> Unit) {
+    interpreter.run(work)
+}
+
+// Run `work` holding Python: under the interpreter's lock, or, on a
+// free-threaded Python, in parallel with other fibers on this carrier,
+// pinned there while it holds a thread state.
+fun inPython(work: () -> Unit) {
+    if not gilFree {
+        interpreter.run(work)
+        return
+    }
+    unsafe {
+        __pinEnter()
+        let state = PyGILState_Ensure()
+        work()
+        PyGILState_Release(state)
+        __pinLeave()
     }
 }
 
@@ -221,7 +300,7 @@ fun locked(work: () -> Unit) {
     if not prepared {
         fail("Python's packages could not be added to its path")
     }
-    interpreter.run(work)
+    inPython(work)
 }
 
 lazy let prepared: Bool = prepare()
@@ -234,7 +313,7 @@ fun prepare(): Bool {
 }
 
 fun holding(work: () -> Unit) {
-    interpreter.run(work)
+    inPython(work)
 }
 
 // The exception Python has raised, taken and cleared. Interpreter held.
