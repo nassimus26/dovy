@@ -50,6 +50,45 @@ pub extern "C" fn dovy_rt_run_foreign(entry: extern "C" fn(*mut u8), slots: *mut
     fiber::run_foreign(entry, slots);
 }
 
+/// Before Python starts in a program with a pinned interpreter (12.11):
+/// `PYTHONHOME`, unless it is set, becomes `lib/cpython` next to the
+/// executable, where a release build ships the interpreter, or else
+/// `dev`, the interpreter `dovy` keeps in its cache (a C string, empty
+/// when there is none).
+///
+/// # Safety
+/// `dev` must be a C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_python_home(dev: *const u8) {
+    const NAME: &[u8] = b"PYTHONHOME\0";
+    if crate::sys::env_set(NAME) {
+        return;
+    }
+    let mut buf = [0u8; 4096];
+    let n = crate::sys::exe_path(&mut buf[..4000]);
+    if n > 0 {
+        let sep = if cfg!(windows) { b'\\' } else { b'/' };
+        if let Some(dir) = buf[..n].iter().rposition(|b| *b == sep || *b == b'/') {
+            let tail: &[u8] = if cfg!(windows) { b"\\lib\\cpython\0" } else { b"/lib/cpython\0" };
+            buf[dir..dir + tail.len()].copy_from_slice(tail);
+            if crate::sys::path_exists(&buf[..dir + tail.len()]) {
+                crate::sys::env_default(NAME, &buf[..dir + tail.len()]);
+                return;
+            }
+        }
+    }
+    // SAFETY: `dev` is a C string, by the caller.
+    if unsafe { *dev } != 0 {
+        let mut len = 0;
+        while unsafe { *dev.add(len) } != 0 {
+            len += 1;
+        }
+        // SAFETY: the string and its NUL.
+        let value = unsafe { core::slice::from_raw_parts(dev, len + 1) };
+        crate::sys::env_default(NAME, value);
+    }
+}
+
 /// The Dovy function C called returns.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_callback_leave() {
