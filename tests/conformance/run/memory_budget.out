@@ -14,3 +14,4 @@ cache kept 200
 process 0/1000 peak 900 refused 0 [cache 0/600 peak 400 refused 1, query 0/600 peak 500 refused 2]
 process 10/1000 peak 900 refused 0 [cache 0/600 peak 400 refused 1, query 10/600 peak 500 refused 2 [scratch 10/100 peak 10 refused 0]]
 [process 0/1000 peak 900 refused 0 [cache 0/600 peak 400 refused 1, query 0/600 peak 500 refused 2]]
+1000 true true

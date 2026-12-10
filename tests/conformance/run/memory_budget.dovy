@@ -5,7 +5,8 @@
 // the limit, nested budgets charged together, leases given back by
 // `close`, by `use` and when their last reference goes away, and buffers
 // paid for by a budget; each budget's use as a tree, from `stats()` and
-// from `memory.stats()`, where a budget no one holds is no longer listed.
+// from `memory.stats()`, where a budget no one holds is no longer listed;
+// and the calling fiber's share of the allocator's memory.
 
 import memory
 import memory.{Budget, BudgetError, BudgetStats}
@@ -73,5 +74,15 @@ fun main(): Result<Unit, BudgetError> {
     }
     let listed = memory.stats().budgets.filter { it.name == "process" }
     print(listed.map { show(it) })
+
+    // The calling fiber's share only grows (the reference interpreter,
+    // with no pool, reports none).
+    let before = memory.stats().fiber
+    var blocks: List<Bytes> = []
+    for i in 0..<1000 {
+        blocks.add(Bytes.zeros(512))
+    }
+    let after = memory.stats().fiber
+    print("${blocks.count} ${after.takenBytes >= before.takenBytes} ${after.stackBytes == before.stackBytes}")
     return Ok(Unit)
 }

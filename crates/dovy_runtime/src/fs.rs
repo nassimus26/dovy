@@ -242,7 +242,12 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
     if a.contains(&0) || (matches!(op, RENAME) && b.contains(&0)) {
         job.status = INVALID_DATA * 10000;
     } else if op == MEMORY {
-        let mut first = true;
+        let (taken, stack) = fiber::memory_of_current();
+        job.push(b"fiber ");
+        job.push_int(taken as i64);
+        job.push(b" ");
+        job.push_int(stack as i64);
+        let mut first = false;
         crate::pool::stats(&mut |label: &[u8], v: i64| {
             if label != b" " && !first {
                 job.push(b"\n");

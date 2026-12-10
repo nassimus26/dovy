@@ -274,29 +274,45 @@ pub class BudgetBuffer(pub bytes: Bytes, pub lease: Lease) : Closeable {
 // given to them.
 pub value SizeClass(pub blockSize: Int, pub bytes: Int)
 
+// The calling fiber's share: the bytes the allocator took while it ran
+// (pages for small blocks and whole large blocks, counted where the
+// allocator leaves its fast path, so a fiber reusing freed blocks takes
+// nothing), and its stack. A program's first thread has no stack of its
+// own here.
+pub value FiberMemory(pub takenBytes: Int, pub stackBytes: Int)
+
 // What the allocator has taken from the system for small blocks: the
 // bytes of its chunks, and how its pages are shared out among the size
 // classes, in the order of their sizes (17.10). Larger blocks come from
 // the system's allocator and are not counted here.
-pub value MemoryStats(pub chunkBytes: Int, pub classes: List<SizeClass>, pub budgets: List<BudgetStats> = []) {
+pub value MemoryStats(
+    pub chunkBytes: Int,
+    pub classes: List<SizeClass>,
+    pub budgets: List<BudgetStats> = [],
+    pub fiber: FiberMemory = FiberMemory(0, 0),
+) {
     // The bytes of pages given to size classes.
     pub get pageBytes: Int = classes.sumOf { it.bytes }
 }
 
-// The allocator's use now, and the use of each budget alive, as a tree
+// The allocator's use now, the calling fiber's share, and the use of
+// each budget alive, as a tree
 // from the budgets without a parent. Counting is done per page, never per
 // block, so it costs nothing on the paths that allocate and free.
 pub fun stats(): MemoryStats {
     let text = __fs(24, "", "")
     var chunk = 0
     var classes: List<SizeClass> = []
+    var fiber = FiberMemory(0, 0)
     for line in text.split("\n") {
         let parts = line.split(" ")
         if parts.count == 2 and parts[0] == "chunk" {
             chunk = parts[1].toInt() ?? 0
         } else if parts.count == 3 and parts[0] == "class" {
             classes.add(SizeClass(parts[1].toInt() ?? 0, parts[2].toInt() ?? 0))
+        } else if parts.count == 3 and parts[0] == "fiber" {
+            fiber = FiberMemory(parts[1].toInt() ?? 0, parts[2].toInt() ?? 0)
         }
     }
-    return MemoryStats(chunk, classes, roots.live().map { it.stats() })
+    return MemoryStats(chunk, classes, roots.live().map { it.stats() }, fiber)
 }
