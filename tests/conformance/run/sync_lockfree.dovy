@@ -1,0 +1,148 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The lock-free collections of the `sync` package (chapter 28.4) under
+// contention: producers and consumers on the queues at once, readers of
+// the copy-on-write list and of a `SeqLock` while writers replace them,
+// `ConcurrentMap` bins written from every fiber, and `Atomic`, `Counter`
+// totals. Nothing is lost or seen twice, and every element removed is
+// freed (the suite runs with the leak check). Only the main fiber prints.
+
+import sync.*
+
+shared class Item(pub let n: Int)
+
+fun queues() {
+    let queue = ConcurrentQueue<Item>()
+    let ring = ConcurrentQueue<Int>(capacity = 8)
+    let taken = Counter()
+    let ringTaken = Counter()
+    let sum = Atomic<Int>(0)
+    var tasks: List<Task<Unit>> = []
+    for p in 0..<4 {
+        tasks.add(async {
+            for i in 0..<2000 {
+                queue.push(Item(i))
+                while not ring.push(i) {
+                    if ring.pop() != null {
+                        ringTaken.increment()
+                    }
+                }
+            }
+        })
+    }
+    for c in 0..<4 {
+        tasks.add(async {
+            var got = 0
+            var spins = 0
+            while got < 2000 and spins < 10000000 {
+                let x = queue.pop()
+                if x == null {
+                    spins += 1
+                } else {
+                    got += 1
+                    _ = sum.add(x.n)
+                }
+            }
+            taken.add(got)
+        })
+    }
+    for t in tasks {
+        await t
+    }
+    var rest = 0
+    while ring.pop() != null {
+        rest += 1
+    }
+    print("queue ${taken.sum()} ${sum.load()} ${queue.count} ${queue.peek()?.n}")
+    print("ring ${ringTaken.sum() + rest}")
+    queue.push(Item(1))
+    queue.push(Item(2))
+    print("${queue.snapshot().map { it.n }} ${queue.peek()?.n}")
+    let spsc = SpscQueue<Int>(4)
+    let producer = async {
+        for i in 0..<5000 {
+            while not spsc.push(i) {}
+        }
+    }
+    var expected = 0
+    var ordered = true
+    while expected < 5000 {
+        let x = spsc.pop() ?? continue
+        if x != expected {
+            ordered = false
+        }
+        expected += 1
+    }
+    await producer
+    print("spsc $ordered ${spsc.isEmpty}")
+}
+
+fun readers() {
+    let list = CopyOnWriteList<Int>()
+    let state = SeqLock<(Int, Int)>((0, 0))
+    let torn = Atomic<Int>(0)
+    var tasks: List<Task<Unit>> = []
+    for w in 0..<2 {
+        tasks.add(async {
+            for i in 0..<500 {
+                list.add(i)
+                _ = state.update { p -> (p.0 + 1, p.1 + 1) }
+            }
+        })
+    }
+    for r in 0..<4 {
+        tasks.add(async {
+            for i in 0..<2000 {
+                let (a, b) = state.read()
+                if a != b {
+                    torn.increment()
+                }
+                let snap = list.snapshot()
+                if snap.count > 1000 {
+                    torn.increment()
+                }
+            }
+        })
+    }
+    for t in tasks {
+        await t
+    }
+    print("readers ${list.count} ${state.read()} ${state.version} ${torn.load()}")
+}
+
+fun maps() {
+    let map = ConcurrentMap<Int, Item>()
+    let set = ConcurrentSet<String>()
+    var tasks: List<Task<Unit>> = []
+    for w in 0..<8 {
+        tasks.add(async {
+            for i in 0..<500 {
+                _ = map.getOrPut(i) { Item(i) }
+                set.add("s${i % 100}")
+                if i % 3 == 0 {
+                    _ = map.remove(i)
+                }
+            }
+        })
+    }
+    for t in tasks {
+        await t
+    }
+    var missing = 0
+    for i in 0..<500 {
+        if i % 3 != 0 and (map[i]?.n ?? -1) != i {
+            missing += 1
+        }
+    }
+    print("map ${map.count <= 500} $missing ${set.count} ${set.contains("s42")}")
+    print(map.removeIf { k, v -> k < 100 } > 0)
+    map.clear()
+    print("${map.isEmpty} ${map.snapshot().count}")
+}
+
+fun main() {
+    queues()
+    readers()
+    maps()
+}

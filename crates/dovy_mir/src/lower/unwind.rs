@@ -55,6 +55,18 @@ pub(super) fn runtime_intrinsic(name: &str) -> Option<RuntimeFn> {
         "__fiberScopeGet" => RuntimeFn::FiberScopeGet,
         "__fiberScopeSwap" => RuntimeFn::FiberScopeSwap,
         "__cancelTask" => RuntimeFn::TaskCancel,
+        "__atomicLoad" => RuntimeFn::AtomicLoad,
+        "__atomicStore" => RuntimeFn::AtomicStore,
+        "__atomicSwap" => RuntimeFn::AtomicSwap,
+        "__atomicCas" => RuntimeFn::AtomicCas,
+        "__atomicAdd" => RuntimeFn::AtomicAdd,
+        "__wordOf" => RuntimeFn::WordOf,
+        "__wordRef" => RuntimeFn::WordRef,
+        "__wordRelease" => RuntimeFn::WordRelease,
+        "__wordRetire" => RuntimeFn::WordRetire,
+        "__epochEnter" => RuntimeFn::EpochEnter,
+        "__epochLeave" => RuntimeFn::EpochLeave,
+        "__stripe" => RuntimeFn::Stripe,
         _ => return None,
     })
 }

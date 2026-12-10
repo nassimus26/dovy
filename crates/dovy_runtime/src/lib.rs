@@ -18,6 +18,7 @@
 mod blocks;
 mod crypto;
 mod cycles;
+mod epoch;
 mod ffi;
 mod fiber;
 mod fs;
@@ -46,6 +47,7 @@ pub extern "C" fn dovy_rt_main(argc: c_int, argv: *const *const c_char, entry: e
     entry();
     fiber::release_main_scope();
     fiber::release_onces();
+    epoch::flush();
     // Cycles still alive at the end are freed, so that the leak check sees
     // only real leaks.
     cycles::collect_if_linked();
