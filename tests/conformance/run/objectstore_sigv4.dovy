@@ -1,0 +1,23 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `objectstore` (17.2): AWS Signature Version 4 gives the signature of the
+// example in AWS's documentation, and the pieces a request is built from
+// (the canonical query, encoded paths, the date) are written as S3 wants.
+
+import objectstore.*
+import time.{Instant}
+
+fun main() {
+    let creds = Credentials("AKIDEXAMPLE", "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY")
+    let empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    print(signV4("GET", "/", "Action=ListUsers&Version=2010-05-08",
+        [("Content-Type", "application/x-www-form-urlencoded; charset=utf-8"), ("Host", "iam.amazonaws.com"), ("X-Amz-Date", "20150830T123600Z")],
+        empty, creds, "us-east-1", "iam", "20150830T123600Z"))
+    print(canonicalQuery([("prefix", "db/2026 12"), ("list-type", "2"), ("continuation-token", "a+b=")]))
+    print(encodePath("backups/db1/tables/12-34.sst"))
+    print(encodePath("a b/ünïcode"))
+    print(amzDateOf(Instant(1440938160000000000)))
+    // Credentials keep their secret out of what they show.
+    print("${creds}".contains("wJalr"))
+}

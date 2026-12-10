@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Backups in S3 and the object stores that speak its protocol: a
+// `BackupStore` over the standard library's `objectstore.S3`, so
+// `uploadBackup`, `downloadBackup`, `storedBackups` and
+// `removeStoredBackup` keep backups in a bucket, under a prefix. A program
+// that does not keep backups there does not link it, nor `http`.
+//
+//     let store = S3BackupStore(S3(endpoint, "backups", "eu-west-3", credentials), prefix = "db1/")
+//     uploadBackup(dir, store, "2026-12-10")?
+
+import dovydb.*
+import objectstore.{S3, StoreError}
+
+pub class S3BackupStore(pub bucket: S3, pub prefix: String = "") : BackupStore {
+    pub fun storeList(prefix: String): Result<List<String>, DbError> {
+        let names = lift(bucket.list("${self.prefix}$prefix"))?
+        return Ok(names.map { it.drop(self.prefix.charCount()) })
+    }
+
+    pub fun storePut(name: String, data: Bytes): Result<Unit, DbError> = lift(bucket.put("$prefix$name", data))
+
+    pub fun storeGet(name: String): Result<Bytes?, DbError> = lift(bucket.get("$prefix$name"))
+
+    pub fun storeDelete(name: String): Result<Unit, DbError> = lift(bucket.delete("$prefix$name"))
+}
+
+internal fun lift<T>(r: Result<T, StoreError>): Result<T, DbError> = match r {
+    Ok(v) -> Ok(v)
+    Err(e) -> Err(DbError(DbErrorKind.Io, e.message))
+}
