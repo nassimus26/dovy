@@ -18,6 +18,7 @@ object DovyTokens {
     @JvmField val CHAR = DovyTokenType("CHAR")
     @JvmField val NUMBER = DovyTokenType("NUMBER")
     @JvmField val IDENTIFIER = DovyTokenType("IDENTIFIER")
+    @JvmField val KEYWORD = DovyTokenType("KEYWORD")
     @JvmField val ANNOTATION = DovyTokenType("ANNOTATION")
     @JvmField val LBRACE = DovyTokenType("{")
     @JvmField val RBRACE = DovyTokenType("}")
@@ -33,11 +34,15 @@ object DovyTokens {
 }
 
 /**
- * A small lexer for the structure of Dovy text: comments (block comments
- * nest), strings with their interpolations, characters, numbers, words and
- * brackets. Colours come from the TextMate grammar and the language server;
- * this lexer gives the PSI tree its comments, words and brackets, which
- * commenting, brace matching, word selection and the run gutter use.
+ * The lexer of Dovy text: comments (block comments nest), strings with their
+ * interpolations, characters, numbers, annotations, reserved words, other
+ * words, brackets and operators. The reserved words and the operators come
+ * from [DovyGrammar], generated from chapter 22 of the specification, so the
+ * plugin and the compiler read the same tokens. Contextual words stay
+ * identifiers: the language server's semantic tokens mark them where they act
+ * as keywords. Colours come from the TextMate grammar and the language server;
+ * this lexer gives the PSI tree its tokens, which commenting, brace matching,
+ * word selection and the run gutter use.
  */
 class DovyLexer : LexerBase() {
     private var buffer: CharSequence = ""
@@ -125,10 +130,11 @@ class DovyLexer : LexerBase() {
             }
             c.isLetter() || c == '_' -> {
                 while (i < end && (buffer[i].isLetterOrDigit() || buffer[i] == '_')) i++
-                DovyTokens.IDENTIFIER
+                if (buffer.subSequence(start, i).toString() in DovyGrammar.KEYWORDS) DovyTokens.KEYWORD
+                else DovyTokens.IDENTIFIER
             }
             else -> {
-                i++
+                i += operatorLength(i)
                 when (c) {
                     '{' -> DovyTokens.LBRACE
                     '}' -> DovyTokens.RBRACE
@@ -141,6 +147,14 @@ class DovyLexer : LexerBase() {
             }
         }
         tokenEnd = i
+    }
+
+    /** The length of the longest operator at [at], or 1 for any other character. */
+    private fun operatorLength(at: Int): Int {
+        for (op in DovyGrammar.OPERATORS) {
+            if (at + op.length <= end && op.indices.all { buffer[at + it] == op[it] }) return op.length
+        }
+        return 1
     }
 
     /** The end of the string starting at the quote at [quote]. */
