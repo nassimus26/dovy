@@ -197,7 +197,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 19.4 Fallible tests | none |
 | 19.5 Parameterized and table tests | none |
 | 19.6 Fixtures, setup and cleanup | none |
-| 19.7 Mocks, stubs, spies and fakes | none |
+| 19.7 Mocks, stubs, spies and fakes | run/test_clock.dovy |
 | 19.8 Property tests and fuzzing | none |
 | 19.9 Concurrency in tests | none |
 | 19.10 Snapshot tests | none |
@@ -249,7 +249,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 24.5 HTTP endpoints and clients | run/controllers.dovy, run/controllers_wire.dovy, run/http_clients.dovy, errors/controllers.dovy |
 | 24.6 Databases | run/mongo_bson.dovy, run/mysql_wire.dovy, run/object_mapping.dovy, run/paging.dovy, run/postgres_wire.dovy, run/relations.dovy, run/repositories.dovy, run/sql.dovy, run/sqlite_driver.dovy, run/transactional.dovy, errors/object_mapping.dovy, errors/paging.dovy, errors/relations.dovy, errors/repositories.dovy, errors/transactional.dovy |
 | 24.7 Caching, scheduling and resilience | run/cache.dovy, run/resilience.dovy, run/schedule.dovy, run/wrapping.dovy |
-| 24.8 Observability | run/observability.dovy, run/wrapping.dovy |
+| 24.8 Observability | run/observability.dovy, run/otel_export.dovy, run/wrapping.dovy |
 | 24.9 Events | run/events.dovy, run/events_on.dovy |
 | 24.10 Testing these features | none |
 | 25.1 Normative sources | none |
@@ -306,4 +306,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 29.13 Performance requirements | none |
 | 29.14 What is deliberately not done | none |
 
-75 of 299 sections named; 65 programs name no section.
+76 of 299 sections named; 65 programs name no section.

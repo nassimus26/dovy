@@ -1,0 +1,177 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// OpenTelemetry export (chapter 24.8): spans, metrics and log records sent
+// over OTLP/HTTP in its JSON encoding, through `http.Client`, to a
+// collector written here, which reads each document back as JSON. A
+// `TestClock` fixes the times, so the documents are the same on every run.
+
+import http.{Server, Router, Response}
+import json
+import json.{JsonValue}
+import otel
+import trace
+import metrics
+import log
+import log.{Level}
+import sync.{CopyOnWriteList}
+
+// What the collector received: the path, then the document.
+shared class Received {
+    var posts: List<(String, String)> = []
+
+    pub fun add(path: String, body: String) {
+        posts.add((path, body))
+    }
+
+    pub fun all(): List<(String, String)> = posts
+}
+
+fun str(v: JsonValue?): String = match v {
+    JsonValue.Str(s) -> s
+    JsonValue.Integer(n) -> "$n"
+    JsonValue.Number(x) -> "$x"
+    null -> "-"
+    JsonValue.Bool(b) -> "$b"
+    else -> "?"
+}
+
+fun path(v: JsonValue, steps: List<String>): JsonValue? {
+    var cur: JsonValue? = v
+    for s in steps {
+        let c = cur ?? return null
+        cur = match s.toInt() {
+            null -> c.get(s)
+            i -> c.at(i)
+        }
+    }
+    return cur
+}
+
+fun attrs(v: JsonValue?): String {
+    var out: List<String> = []
+    var i = 0
+    while true {
+        let a = v?.at(i) ?? break
+        out.add("${str(a.get("key"))}=${str(path(a, ["value", "stringValue"]))}")
+        i += 1
+    }
+    return out.join(" ")
+}
+
+fun items(v: JsonValue?): List<JsonValue> = match v {
+    JsonValue.Array(xs) -> xs
+    else -> []
+}
+
+fun describe(path0: String, body: String) {
+    let doc = match json.parse(body) {
+        Ok(d) -> d
+        Err(e) -> {
+            print("$path0: not JSON: ${e.message}")
+            return
+        }
+    }
+    print(path0)
+    if path0 == "/v1/traces" {
+        let rs = path(doc, ["resourceSpans", "0"]) ?? return
+        print("  resource ${attrs(path(rs, ["resource", "attributes"]))}")
+        for s in items(path(rs, ["scopeSpans", "0", "spans"])) {
+            let parent = if s.get("parentSpanId") == null { "root" } else { "child" }
+            let ids = "${str(s.get("traceId")).byteCount}/${str(s.get("spanId")).byteCount}"
+            let start = str(s.get("startTimeUnixNano")).toInt() ?? 0
+            let end = str(s.get("endTimeUnixNano")).toInt() ?? 0
+            let ms = (end - start) / 1000000
+            print("  span ${str(s.get("name"))} $parent ids $ids ${ms}ms status ${str(path(s, ["status", "code"]))} ${str(path(s, ["status", "message"]))} [${attrs(s.get("attributes"))}]")
+        }
+    } else if path0 == "/v1/metrics" {
+        let rm = path(doc, ["resourceMetrics", "0"]) ?? return
+        for m in items(path(rm, ["scopeMetrics", "0", "metrics"])) {
+            let name = str(m.get("name"))
+            if m.get("sum") != null {
+                for p in items(path(m, ["sum", "dataPoints"])) {
+                    print("  sum $name [${attrs(p.get("attributes"))}] ${str(p.get("asInt"))} monotonic ${str(path(m, ["sum", "isMonotonic"]))}")
+                }
+            } else if m.get("gauge") != null {
+                for p in items(path(m, ["gauge", "dataPoints"])) {
+                    print("  gauge $name ${str(p.get("asDouble"))}")
+                }
+            } else {
+                for p in items(path(m, ["histogram", "dataPoints"])) {
+                    let counts = items(p.get("bucketCounts")).map { str(it) }
+                    let bounds = items(p.get("explicitBounds")).map { str(it) }
+                    print("  histogram $name count ${str(p.get("count"))} sum ${str(p.get("sum"))} buckets $counts bounds $bounds")
+                }
+            }
+        }
+    } else {
+        let rl = path(doc, ["resourceLogs", "0"]) ?? return
+        for r in items(path(rl, ["scopeLogs", "0", "logRecords"])) {
+            print("  log ${str(r.get("severityText"))} ${str(r.get("severityNumber"))} ${str(path(r, ["body", "stringValue"]))} [${attrs(r.get("attributes"))}]")
+        }
+    }
+}
+
+fun main() {
+    let received = Received()
+    let router = Router()
+        .post("/v1/traces") { req ->
+            received.add("/v1/traces", req.bodyText().ok() ?? "")
+            Response.jsonText("{}")
+        }
+        .post("/v1/metrics") { req ->
+            received.add("/v1/metrics", req.bodyText().ok() ?? "")
+            Response.jsonText("{}")
+        }
+        .post("/v1/logs") { req ->
+            received.add("/v1/logs", req.bodyText().ok() ?? "")
+            Response.text("collector full", 503)
+        }
+    let server = match Server(host = "127.0.0.1", port = 0, workers = 1).bind() {
+        Ok(s) -> s
+        Err(e) -> fail(e.message)
+    }
+    let port = server.port
+    let serving = async { server.serve(router, connections = 2) }
+
+    let clock = TestClock()
+    clock.run {
+        let pipeline = otel.install("http://127.0.0.1:$port", serviceName = "orders", attributes = [("deployment.environment", "test")], logs = true, interval = 1h)
+        trace.span("checkout") { s ->
+            s.set("orderId", 42)
+            clock.advance(30ms)
+            trace.span("charge \"card\"") { c ->
+                clock.advance(120ms)
+                c.fail("declined")
+            }
+        }
+        metrics.counter("orders_total", "Orders placed", labels = [("region", "eu")]).add(3)
+        metrics.counter("orders_total", labels = [("region", "us")]).increment()
+        metrics.gauge("queue_depth").set(2.5)
+        let h = metrics.histogram("charge_seconds", buckets = [0.1, 0.5, 1.0])
+        h.observe(0.05)
+        h.observe(0.3)
+        h.observe(0.4)
+        h.observe(2.0)
+        log.logger("orders").info("placed", [log.field("orderId", 42)])
+        log.warn("slow\ncharge")
+        match pipeline.flush() {
+            Ok(_) -> print("flushed")
+            Err(e) -> print(e.message)
+        }
+        print(pipeline.dropped)
+        // Nothing waits any more: a second flush sends only the metrics.
+        let _ = pipeline.flush()
+    }
+    (await serving).ok()
+    for (p, body) in received.all() {
+        describe(p, body)
+    }
+
+    // An exporter on its own, to a collector that is not there.
+    use none = otel.Exporter("http://127.0.0.1:1", serviceName = "x")
+    match none.exportSpans(trace.recent()) {
+        Ok(_) -> print("sent?")
+        Err(e) -> print("${e.signal} transient ${e.isTransient}")
+    }
+}

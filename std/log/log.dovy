@@ -211,36 +211,36 @@ pub value Logger(pub name: String, pub fields: List<Field> = []) {
         if not enabled(level, name) {
             return
         }
-        emit(Record(level, name, message, joined(fields, extra), __wallNanos()))
+        emit(Record(level, name, message, joined(fields, extra), __clockWallNanos()))
     }
 
     pub fun trace(message: lazy String, extra: List<Field> = []) {
         if enabled(Level.Trace, name) {
-            emit(Record(Level.Trace, name, message, joined(fields, extra), __wallNanos()))
+            emit(Record(Level.Trace, name, message, joined(fields, extra), __clockWallNanos()))
         }
     }
 
     pub fun debug(message: lazy String, extra: List<Field> = []) {
         if enabled(Level.Debug, name) {
-            emit(Record(Level.Debug, name, message, joined(fields, extra), __wallNanos()))
+            emit(Record(Level.Debug, name, message, joined(fields, extra), __clockWallNanos()))
         }
     }
 
     pub fun info(message: lazy String, extra: List<Field> = []) {
         if enabled(Level.Info, name) {
-            emit(Record(Level.Info, name, message, joined(fields, extra), __wallNanos()))
+            emit(Record(Level.Info, name, message, joined(fields, extra), __clockWallNanos()))
         }
     }
 
     pub fun warn(message: lazy String, extra: List<Field> = []) {
         if enabled(Level.Warn, name) {
-            emit(Record(Level.Warn, name, message, joined(fields, extra), __wallNanos()))
+            emit(Record(Level.Warn, name, message, joined(fields, extra), __clockWallNanos()))
         }
     }
 
     pub fun error(message: lazy String, extra: List<Field> = []) {
         if enabled(Level.Error, name) {
-            emit(Record(Level.Error, name, message, joined(fields, extra), __wallNanos()))
+            emit(Record(Level.Error, name, message, joined(fields, extra), __clockWallNanos()))
         }
     }
 }
@@ -262,31 +262,31 @@ pub fun logger(name: String): Logger = Logger(name)
 
 pub fun trace(message: lazy String, fields: List<Field> = []) {
     if enabled(Level.Trace, "app") {
-        emit(Record(Level.Trace, "app", message, fields, __wallNanos()))
+        emit(Record(Level.Trace, "app", message, fields, __clockWallNanos()))
     }
 }
 
 pub fun debug(message: lazy String, fields: List<Field> = []) {
     if enabled(Level.Debug, "app") {
-        emit(Record(Level.Debug, "app", message, fields, __wallNanos()))
+        emit(Record(Level.Debug, "app", message, fields, __clockWallNanos()))
     }
 }
 
 pub fun info(message: lazy String, fields: List<Field> = []) {
     if enabled(Level.Info, "app") {
-        emit(Record(Level.Info, "app", message, fields, __wallNanos()))
+        emit(Record(Level.Info, "app", message, fields, __clockWallNanos()))
     }
 }
 
 pub fun warn(message: lazy String, fields: List<Field> = []) {
     if enabled(Level.Warn, "app") {
-        emit(Record(Level.Warn, "app", message, fields, __wallNanos()))
+        emit(Record(Level.Warn, "app", message, fields, __clockWallNanos()))
     }
 }
 
 pub fun error(message: lazy String, fields: List<Field> = []) {
     if enabled(Level.Error, "app") {
-        emit(Record(Level.Error, "app", message, fields, __wallNanos()))
+        emit(Record(Level.Error, "app", message, fields, __clockWallNanos()))
     }
 }
 

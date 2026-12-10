@@ -107,6 +107,23 @@ fun zeros(n: Int): List<Int> {
     return out
 }
 
+// The kind of a metric.
+pub enum MetricKind { Counter, Gauge, Histogram }
+
+// One metric at one moment: a counter's `count`, a gauge's `value`, or a
+// histogram's `count`, sum (`value`), bucket `bounds` and the
+// `cumulative` count at or below each bound.
+pub value MetricSnapshot(
+    pub kind: MetricKind,
+    pub name: String,
+    pub help: String,
+    pub labels: List<(String, String)>,
+    pub count: Int = 0,
+    pub value: f64 = 0.0,
+    pub bounds: List<f64> = [],
+    pub cumulative: List<Int> = [],
+)
+
 // The metrics of a program, by name and labels.
 pub shared class Registry() {
     var counters: Map<String, Counter> = Map()
@@ -222,6 +239,40 @@ pub shared class Registry() {
         "counter" -> counters.get(key)?.help ?? ""
         "gauge" -> gauges.get(key)?.help ?? ""
         _ -> histograms.get(key)?.help ?? ""
+    }
+
+    // Every metric as it is now, in the order they were registered, for
+    // exporters such as OpenTelemetry's.
+    pub fun snapshot(): List<MetricSnapshot> {
+        var out: List<MetricSnapshot> = []
+        for (key, kind) in order {
+            match kind {
+                "counter" -> {
+                    let c = counters.get(key) ?? continue
+                    out.add(MetricSnapshot(MetricKind.Counter, c.name, c.help, c.labels, count = c.value))
+                }
+                "gauge" -> {
+                    let g = gauges.get(key) ?? continue
+                    out.add(MetricSnapshot(MetricKind.Gauge, g.name, g.help, g.labels, value = g.value))
+                }
+                _ -> {
+                    let h = histograms.get(key) ?? continue
+                    out.add(
+                        MetricSnapshot(
+                            MetricKind.Histogram,
+                            h.name,
+                            h.help,
+                            h.labels,
+                            count = h.count,
+                            value = h.sumOfValues,
+                            bounds = h.buckets,
+                            cumulative = h.cumulative,
+                        ),
+                    )
+                }
+            }
+        }
+        return out
     }
 
     // Forgets every metric.

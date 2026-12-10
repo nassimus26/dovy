@@ -56,6 +56,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("events", "events/events.dovy", include_str!("../../../std/events/events.dovy")),
     ("log", "log/log.dovy", include_str!("../../../std/log/log.dovy")),
     ("metrics", "metrics/metrics.dovy", include_str!("../../../std/metrics/metrics.dovy")),
+    ("otel", "otel/otel.dovy", include_str!("../../../std/otel/otel.dovy")),
     ("trace", "trace/trace.dovy", include_str!("../../../std/trace/trace.dovy")),
     ("mongo", "mongo/mongo.dovy", include_str!("../../../std/mongo/mongo.dovy")),
     ("mongo", "mongo/bson.dovy", include_str!("../../../std/mongo/bson.dovy")),

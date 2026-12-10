@@ -1799,7 +1799,16 @@ fun __secondsText(ns: Int): String {
 }
 
 // Parks the current fiber for `duration`; other fibers run meanwhile.
-pub fun sleep(duration: Duration): Unit = intrinsic()
+// Under a `TestClock`, it waits until the test moves the clock past it.
+pub fun sleep(duration: Duration) {
+    match __testClock.get() {
+        null -> __sleepFor(duration)
+        c -> c.sleepUntil(c.now + duration.nanos)
+    }
+}
+
+// Parks the current fiber for `duration` of real time.
+fun __sleepFor(duration: Duration): Unit = intrinsic()
 
 // The next line of the standard input, without its line ending, or null
 // at its end. Only the calling fiber waits for the input.
@@ -2091,10 +2100,31 @@ lazy let __currentScope: ContextKey<TaskScope> = ContextKey<TaskScope>()
 pub fun checkCancelled(): Unit = intrinsic()
 
 // Runs `body`, cancelling it once `limit` has passed; null if it was.
+// Under a `TestClock`, the limit is on that clock.
 pub fun timeout<T>(limit: Duration, body: () -> T): T? {
+    let clock = __testClock.get()
+    if clock != null {
+        return __timeoutOnClock(clock, limit, body)
+    }
     var out = List<T>()
     let timer = armTimeout(limit.nanos)
     let failure = runCaught { out.add(body()) }
+    disarmTimeout(timer)
+    let f = failure ?? return out[0]
+    if not isTimeout(f, timer) {
+        raise(f)
+    }
+    return null
+}
+
+// `timeout` on a test clock: the timer is armed far ahead, and the clock
+// fires it when it is moved to the limit.
+fun __timeoutOnClock<T>(clock: ClockState, limit: Duration, body: () -> T): T? {
+    var out = List<T>()
+    let timer = armTimeout(1 << 62)
+    clock.addTimer(timer, clock.now + limit.nanos)
+    let failure = runCaught { out.add(body()) }
+    clock.removeTimer(timer)
     disarmTimeout(timer)
     let f = failure ?? return out[0]
     if not isTimeout(f, timer) {
@@ -2108,6 +2138,10 @@ fun armTimeout(nanos: Int): Int = intrinsic()
 fun disarmTimeout(timer: Int): Unit = intrinsic()
 
 fun isTimeout(failure: Failure, timer: Int): Bool = intrinsic()
+
+// Fires the timeout `timer` now, whichever fiber armed it; nothing if it
+// was disarmed.
+fun fireTimeout(timer: Int): Unit = intrinsic()
 
 // Raises a caught failure again.
 fun raise(failure: Failure): Unit = intrinsic()
@@ -2153,12 +2187,150 @@ fun nowNanos(): Int = intrinsic()
 
 // The time on a clock that only goes forward, in nanoseconds, for the
 // packages that measure durations and wait (`resilience`, `schedule`,
-// `cache`, `metrics`, `trace`).
-pub fun __monotonicNanos(): Int = nowNanos()
+// `cache`, `metrics`, `trace`); the test clock's when one is set.
+pub fun __monotonicNanos(): Int = match __testClock.get() {
+    null -> nowNanos()
+    c -> c.now
+}
 
 // Nanoseconds since 1970-01-01 UTC on the system's clock, for the `time`
 // package (17.6).
 pub fun __wallNanos(): Int = intrinsic()
+
+// `__wallNanos()`, or the test clock's when one is set: what
+// `Instant.now()` reads.
+pub fun __clockWallNanos(): Int = match __testClock.get() {
+    null -> __wallNanos()
+    c -> c.wallBase + c.now
+}
+
+// A clock that moves only when a test moves it (19.7). Inside `run { }`,
+// and in every task started there, `sleep`, `timeout`, `Instant.now()`
+// and the clock of `cache`, `schedule`, `resilience`, `metrics` and
+// `trace` read it, so a test of an expiry, a retry with backoff, a rate
+// limit or a scheduled job runs without waiting:
+//
+//     let clock = TestClock()
+//     clock.run {
+//         val job = async { retrying() }
+//         clock.advance(5.seconds)
+//         ...
+//     }
+//
+// It starts at `startNanos` on the wall clock, 2026-01-01T00:00:00Z unless
+// given.
+pub shared class TestClock(startNanos: Int = 1_767_225_600_000_000_000) {
+    let state: ClockState = ClockState(1_000_000_000, startNanos - 1_000_000_000)
+
+    // Runs `body` with this clock in place of the real one.
+    pub fun run<R>(body: () -> R): R = __testClock.with(state, body)
+
+    // The monotonic time, in nanoseconds.
+    pub get nanos: Int = state.now
+
+    // The wall time, in nanoseconds since 1970-01-01 UTC.
+    pub get wallNanos: Int = state.wallBase + state.now
+
+    // Moves the clock forward by `by`, one deadline at a time: each fiber
+    // whose sleep or timeout ends on the way wakes at its own time, and
+    // runs until it waits again before the clock moves on.
+    pub fun advance(by: Duration) {
+        let target = state.now + by.nanos
+        settle()
+        while true {
+            let next = state.nextDeadline(target)
+            if next < 0 {
+                break
+            }
+            state.moveTo(next)
+            settle()
+        }
+        state.moveTo(target)
+        settle()
+    }
+
+    // Lets the fibers woken by a move run until none has touched the
+    // clock for a while of real time.
+    fun settle() {
+        var quiet = 0
+        while quiet < 4 {
+            let v = state.version
+            __sleepFor(Duration(250_000))
+            quiet = if state.version == v { quiet + 1 } else { 0 }
+        }
+    }
+}
+
+// The state of a `TestClock`, behind its lock.
+shared class ClockState(start: Int, base: Int) {
+    var mono = start
+    var waiting: List<Int> = []
+    var changes = 0
+    var timers: Map<Int, Int> = [:]
+
+    // Fires timeout `timer` when the clock reaches `deadline`.
+    internal fun addTimer(timer: Int, deadline: Int) {
+        if deadline <= mono {
+            fireTimeout(timer)
+            return
+        }
+        timers[timer] = deadline
+        waiting.add(deadline)
+        changes += 1
+    }
+
+    internal fun removeTimer(timer: Int) {
+        let _ = timers.remove(timer)
+    }
+
+    internal get now: Int = mono
+
+    internal get wallBase: Int = base
+
+    internal get version: Int = changes
+
+    // Parks until the clock reaches `deadline`.
+    internal fun sleepUntil(deadline: Int) {
+        changes += 1
+        if deadline <= mono {
+            return
+        }
+        waiting.add(deadline)
+        waitUntil { mono >= deadline }
+        changes += 1
+    }
+
+    // The earliest deadline still ahead, up to `limit`; -1 if none.
+    internal fun nextDeadline(limit: Int): Int {
+        var best = -1
+        for d in waiting {
+            if d > mono and d <= limit and (best < 0 or d < best) {
+                best = d
+            }
+        }
+        return best
+    }
+
+    internal fun moveTo(t: Int) {
+        if t > mono {
+            mono = t
+        }
+        waiting.removeWhere { it <= mono }
+        var due: List<Int> = []
+        for (timer, deadline) in timers {
+            if deadline <= mono {
+                due.add(timer)
+            }
+        }
+        for timer in due {
+            let _ = timers.remove(timer)
+            fireTimeout(timer)
+        }
+        changes += 1
+    }
+}
+
+lazy let __testClock: ContextKey<ClockState> = ContextKey<ClockState>()
 
 // A file operation for the `fs` package (17.2): `op` names it, `a` is a
 // path, `b` a second path or the text to write. The text result is

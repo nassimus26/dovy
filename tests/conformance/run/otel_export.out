@@ -1,0 +1,21 @@
+OTLP logs export failed: status 503 collector full
+0
+/v1/traces
+  resource service.name=orders deployment.environment=test
+  span charge "card" child ids 32/16 120ms status 2 declined []
+  span checkout root ids 32/16 150ms status 1 - [orderId=42]
+/v1/logs
+  log INFO 9 placed [logger=orders orderId=42]
+  log WARN 13 slow
+charge [logger=app]
+/v1/metrics
+  sum orders_total [region=eu] 3 monotonic true
+  sum orders_total [region=us] 1 monotonic true
+  gauge queue_depth 2.5
+  histogram charge_seconds count 4 sum 2.75 buckets [1, 2, 0, 1] bounds [0.1, 0.5, 1]
+/v1/metrics
+  sum orders_total [region=eu] 3 monotonic true
+  sum orders_total [region=us] 1 monotonic true
+  gauge queue_depth 2.5
+  histogram charge_seconds count 4 sum 2.75 buckets [1, 2, 0, 1] bounds [0.1, 0.5, 1]
+traces transient true

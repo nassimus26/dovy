@@ -108,7 +108,7 @@ lazy let tracer: Tracer = Tracer()
 // A span being recorded. It belongs to the fiber running its body.
 pub class Span(pub name: String, pub traceId: String, pub parentId: String) : Closeable {
     pub let spanId: String = tracer.newId(16)
-    let start = __wallNanos()
+    let start = __clockWallNanos()
     let started = __monotonicNanos()
     var fields: List<(String, String)> = []
     var failure = ""

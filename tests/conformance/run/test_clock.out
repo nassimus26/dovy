@@ -1,0 +1,21 @@
+2026-01-01T00:00:00Z
+b at 2026-01-01T00:00:01Z
+b again at 2026-01-01T00:00:02Z
+a at 2026-01-01T00:00:03Z
+null
+finished
+Ok(42)
+7
+null
+Ok(done)
+[0ms, 200ms, 600ms, 1400ms]
+Open
+Open
+HalfOpen
+true true false
+true
+true
+report: 6 runs
+[10min, 20min, 30min, 40min, 50min, 60min]
+2026-01-01T01:12:49Z
+true

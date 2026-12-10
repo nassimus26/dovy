@@ -994,6 +994,8 @@ pub enum RuntimeFn {
     TimeoutArm,
     /// `(timer)`: disarm a timer, forgetting the cancellation it caused.
     TimeoutDisarm,
+    /// Fire a timeout now, from any fiber.
+    TimeoutFire,
     /// `(failure, timer) -> Bool`: whether the failure is that timer's.
     IsTimeout,
     /// `() -> nanos` on a clock that only goes forward.
@@ -1142,6 +1144,7 @@ impl RuntimeFn {
             RuntimeFn::TaskCancel => "dovy_rt_task_cancel",
             RuntimeFn::TimeoutArm => "dovy_rt_timeout_arm",
             RuntimeFn::TimeoutDisarm => "dovy_rt_timeout_disarm",
+            RuntimeFn::TimeoutFire => "dovy_rt_timeout_fire",
             RuntimeFn::IsTimeout => "dovy_rt_is_timeout",
             RuntimeFn::Now => "dovy_rt_now",
             RuntimeFn::WallNow => "dovy_rt_wall_now",
@@ -1230,6 +1233,7 @@ impl RuntimeFn {
             RuntimeFn::TaskCancel => (&[Ptr, Ptr], None),
             RuntimeFn::TimeoutArm => (&[I64], Some(I64)),
             RuntimeFn::TimeoutDisarm => (&[I64], None),
+            RuntimeFn::TimeoutFire => (&[I64], None),
             RuntimeFn::IsTimeout => (&[Ptr, I64], Some(I8)),
             RuntimeFn::Now | RuntimeFn::WallNow => (&[], Some(I64)),
             RuntimeFn::ReadLine => (&[Ptr], Some(I8)),

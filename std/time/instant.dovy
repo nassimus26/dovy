@@ -6,7 +6,7 @@
 
 pub value Instant(pub nanos: Int) : Add<Duration, Instant>, Sub<Duration, Instant>, Sub<Instant, Duration>, Ord {
     // The system's clock now.
-    pub static fun now(): Instant = Instant(__wallNanos())
+    pub static fun now(): Instant = Instant(__clockWallNanos())
 
     // The instant written in ISO 8601 with a zone: `2026-12-09T10:15:30Z`,
     // `2026-12-09T11:15:30.5+01:00`; null for anything else.

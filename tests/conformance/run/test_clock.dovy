@@ -1,0 +1,129 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `TestClock` (chapter 19.7): inside `clock.run { }`, `sleep`, `timeout`,
+// `Instant.now()`, cache expiry, retry backoff, rate limits, circuit
+// breakers and scheduled jobs read a clock that moves only when the test
+// advances it. Hours of simulated time pass in a few milliseconds, and
+// what happens is the same on every run.
+
+import time.{Instant}
+import cache.{Cache}
+import resilience
+import resilience.{Breaker, RateLimiter}
+import schedule.{Scheduler}
+import sync.{CopyOnWriteList}
+
+value Flaky(message: String) : Error {
+    pub fun show(): String = message
+
+    override get isTransient: Bool = true
+}
+
+fun main() {
+    let clock = TestClock()
+    let realStart = __wallNanos()
+    clock.run {
+        print(Instant.now())
+
+        // Sleepers wake in the order of their deadlines, each at its own
+        // time.
+        let woke = CopyOnWriteList<String>()
+        let a = async {
+            sleep(3s)
+            woke.add("a at ${Instant.now()}")
+        }
+        let b = async {
+            sleep(1s)
+            woke.add("b at ${Instant.now()}")
+            sleep(1s)
+            woke.add("b again at ${Instant.now()}")
+        }
+        clock.advance(10s)
+        await a
+        await b
+        for w in woke.snapshot() {
+            print(w)
+        }
+
+        // A timeout on the clock.
+        let slow = async {
+            timeout(5s) {
+                sleep(1h)
+                "finished"
+            }
+        }
+        clock.advance(5s)
+        print(await slow)
+        let quick = async {
+            timeout(5s) {
+                sleep(1s)
+                "finished"
+            }
+        }
+        clock.advance(2s)
+        print(await quick)
+        print(resilience.withTimeout<Int>(1min) { Ok(42) })
+
+        // Cache expiry.
+        let cache = Cache<String, Int>(ttl = 10min)
+        cache["rate"] = 7
+        clock.advance(9min)
+        print(cache["rate"])
+        clock.advance(2min)
+        print(cache["rate"])
+
+        // Retry with backoff: 200ms, 400ms, 800ms between four attempts.
+        let attempts = CopyOnWriteList<String>()
+        let start = clock.nanos
+        let retried = async {
+            resilience.retry<String, Flaky>(times = 4, delay = 200ms) {
+                attempts.add("${(clock.nanos - start) / 1000000}ms")
+                if attempts.snapshot().count < 4 {
+                    return Err(Flaky("not yet"))
+                }
+                Ok("done")
+            }
+        }
+        clock.advance(2s)
+        print(await retried)
+        print(attempts.snapshot())
+
+        // A circuit breaker half-opens after its reset time.
+        let breaker = Breaker(failures = 2, reset = 30s)
+        for _ in 0..<2 {
+            let failed: Result<Int> = Err(Flaky("down"))
+            let _ = breaker.call<Int> { failed }
+        }
+        print(breaker.state)
+        clock.advance(29s)
+        print(breaker.state)
+        clock.advance(1s)
+        print(breaker.state)
+
+        // A rate limiter refills with the clock.
+        let limiter = RateLimiter(permits = 2, per = 1min)
+        print("${limiter.tryAcquire()} ${limiter.tryAcquire()} ${limiter.tryAcquire()}")
+        clock.advance(30s)
+        print(limiter.tryAcquire())
+        clock.advance(30s)
+        print(limiter.tryAcquire())
+
+        // Scheduled jobs: an hour at a fixed rate of ten minutes.
+        let runs = CopyOnWriteList<String>()
+        var plan = Scheduler()
+        let from = clock.nanos
+        plan.every(10min, name = "report", times = 6) {
+            runs.add("${(clock.nanos - from) / 60000000000}min")
+        }
+        let s = plan
+        let done = async { s.run() }
+        clock.advance(1h)
+        let reports = await done
+        print("${reports[0].name}: ${reports[0].runs} runs")
+        print(runs.snapshot())
+        print(Instant.now())
+    }
+    // Real time barely moved.
+    print((__wallNanos() - realStart) < 60_000_000_000)
+}

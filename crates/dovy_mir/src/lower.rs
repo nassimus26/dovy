@@ -1320,7 +1320,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 FuncKind::Trait { trait_, .. } if Some(trait_) == f.l.hir.hash_trait => f.hash_intrinsic(),
                 FuncKind::Trait { trait_, .. } if Some(trait_) == f.l.hir.show_trait => f.show_intrinsic(),
                 FuncKind::Trait { trait_, .. } if Some(trait_) == f.l.hir.ord_trait => f.compare_intrinsic(),
-                FuncKind::Free if def.name == "sleep" => f.sleep_intrinsic(),
+                FuncKind::Free if def.name == "__sleepFor" => f.sleep_intrinsic(),
                 FuncKind::Free if def.name == "runCaught" => f.run_caught_intrinsic(),
                 FuncKind::Free if def.name == "raise" => f.raise_intrinsic(),
                 FuncKind::Free if def.name == "readLine" => f.read_line_intrinsic(),
