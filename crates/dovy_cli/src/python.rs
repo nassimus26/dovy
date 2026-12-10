@@ -72,9 +72,10 @@ pub fn link_flags() -> Result<Vec<String>, String> {
 }
 
 /// The interpreter `dovy` runs to make environments: `DOVY_PYTHON`, else
-/// `python3`, the one whose `python3-config` links programs.
+/// `python3`, the one whose `python3-config` links programs (`python` on
+/// Windows, whose installers name it so).
 fn interpreter() -> String {
-    std::env::var("DOVY_PYTHON").unwrap_or_else(|_| "python3".to_string())
+    std::env::var("DOVY_PYTHON").unwrap_or_else(|_| if cfg!(windows) { "python" } else { "python3" }.to_string())
 }
 
 fn python_output(python: &Path, args: &[&str]) -> Result<String, String> {
@@ -1141,10 +1142,10 @@ pub fn build_extension(
     if crate::targets::cross() {
         return Err("a Python extension module is built on the machine it is for, with its Python".into());
     }
-    if cfg!(windows) {
-        return Err("Python extension modules are built on macOS and Linux for now (chapter 15.3)".into());
-    }
     let python = pin.map_or_else(|| PathBuf::from(interpreter()), Pinned::python);
+    if cfg!(windows) {
+        return build_extension_msvc(&python, ext, object, runtime, name, out, libs);
+    }
     let info = python_output(
         &python,
         &[
@@ -1187,6 +1188,86 @@ pub fn build_extension(
         ));
     }
     Ok(vec![module])
+}
+
+/// The module on Windows: the C code compiled with `cl.exe`, and a DLL
+/// named `<name><EXT_SUFFIX>` (`fasttext.cp313-win_amd64.pyd`) linked with
+/// `link.exe` against the interpreter's import library, exporting only
+/// `PyInit_<name>`.
+fn build_extension_msvc(
+    python: &Path,
+    ext: &Extension,
+    object: &Path,
+    runtime: &Path,
+    name: &str,
+    out: &Path,
+    libs: &[String],
+) -> Result<Vec<PathBuf>, String> {
+    let info = python_output(
+        python,
+        &[
+            "-c",
+            "import os, sys, sysconfig; print(sysconfig.get_config_var('EXT_SUFFIX')); \
+             print(sysconfig.get_paths()['include']); print(os.path.join(sys.base_prefix, 'libs'))",
+        ],
+    )
+    .map_err(|e| format!("a Python extension module needs Python: {e}"))?;
+    let mut lines = info.lines().map(str::trim);
+    let suffix = lines.next().filter(|s| !s.is_empty()).unwrap_or(".pyd").to_string();
+    let include = lines.next().unwrap_or_default().to_string();
+    let libs_dir = lines.next().unwrap_or_default().to_string();
+    std::fs::create_dir_all(out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
+    let c_file = out.join(format!("{name}-python.c"));
+    std::fs::write(&c_file, &ext.c).map_err(|e| format!("cannot write {}: {e}", c_file.display()))?;
+    let triple = crate::targets::current();
+    let c_object = out.join(format!("{name}-python.obj"));
+    let mut cl = crate::clib::find_msvc_tool(triple, "cl.exe")?;
+    cl.args(["/nologo", "/c", "/O2", "/MD"])
+        .arg(format!("/I{include}"))
+        .arg(&c_file)
+        .arg(format!("/Fo{}", c_object.display()));
+    run_tool(&mut cl, "compiling the Python module's C code")?;
+    let module = out.join(format!("{name}{suffix}"));
+    let mut link = match std::env::var_os("DOVY_LINKER") {
+        Some(l) => Command::new(l),
+        None => crate::clib::find_msvc_tool(triple, "link.exe")?,
+    };
+    link.args(["/NOLOGO", "/DLL", "/INCREMENTAL:NO", "/OPT:REF"])
+        .arg(format!("/EXPORT:PyInit_{name}"))
+        .arg(format!("/OUT:{}", module.display()))
+        .arg(format!("/LIBPATH:{libs_dir}"))
+        .arg(&c_object)
+        .arg(object)
+        .arg(runtime)
+        .args(crate::clib::MSVC_SYSTEM_LIBS);
+    for l in libs {
+        if let Some(dir) = l.strip_prefix("-L") {
+            link.arg(format!("/LIBPATH:{dir}"));
+        } else if let Some(n) = l.strip_prefix("-l") {
+            link.arg(format!("{n}.lib"));
+        } else {
+            link.arg(l);
+        }
+    }
+    run_tool(&mut link, "linking the Python module")?;
+    // link.exe also writes an import library and an export file.
+    for extra in ["lib", "exp"] {
+        let _ = std::fs::remove_file(module.with_extension(extra));
+    }
+    Ok(vec![module])
+}
+
+fn run_tool(cmd: &mut Command, what: &str) -> Result<(), String> {
+    let shown = format!("{cmd:?}");
+    let done = cmd.output().map_err(|e| format!("{what} failed: cannot run it ({e})"))?;
+    if !done.status.success() {
+        return Err(format!(
+            "{what} failed\n  command: {shown}\n{}{}",
+            String::from_utf8_lossy(&done.stdout),
+            String::from_utf8_lossy(&done.stderr)
+        ));
+    }
+    Ok(())
 }
 
 // --- The pinned interpreter, `[python] version` (chapter 12.11) ---
