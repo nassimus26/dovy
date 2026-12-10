@@ -214,6 +214,7 @@ The rule: **Dovy writes its own code wherever behaviour must be identical everyw
 | Compression | Audited binding | gzip and deflate, zstd, brotli | Mature implementations, tuned and fuzzed for years. Rewriting them adds risk for no gain |
 | Cryptography | Audited binding | Below | Below |
 | Databases | Native | PostgreSQL, MySQL and MongoDB wire protocols; SQLite as an audited binding | Network protocols are parsing; SQLite is an embedded engine best used as it is |
+| Kafka | Binding, outside the core | The package `kafka`: librdkafka's C API, its event queues polled by parked fibers in place of its callbacks | The clients of every other language wrap librdkafka; its protocol, batching, idempotence and transactions are years of work, and a binding gets them whole |
 | Time-zone data | Embedded, or host | 17.6 | |
 
 ### Cryptography

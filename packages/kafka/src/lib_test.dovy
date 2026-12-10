@@ -1,0 +1,149 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+fun Result<T, KafkaError>.mustOk<T>(): T = match self {
+    Ok(v) -> v
+    Err(e) -> fail("${e.name}: ${e.detail}")
+}
+
+// Against librdkafka's mock cluster, in this process: no broker needed.
+
+fun settings(cluster: MockCluster): Map<String, String> {
+    var s: Map<String, String> = Map()
+    s["bootstrap.servers"] = cluster.bootstrap
+    return s
+}
+
+fun consumer(cluster: MockCluster, group: String, autoCommit: Bool = true): Consumer {
+    var s = settings(cluster)
+    s["group.id"] = group
+    s["auto.offset.reset"] = "earliest"
+    s["enable.auto.commit"] = if autoCommit { "true" } else { "false" }
+    s["session.timeout.ms"] = "6000"
+    s["heartbeat.interval.ms"] = "500"
+    return Consumer.open(s).mustOk()
+}
+
+// The records of `c` until none comes for a while.
+fun drain(c: Consumer, want: Int): List<Record> {
+    var out: List<Record> = []
+    while out.count < want {
+        let r = c.poll(30s).mustOk() ?? break
+        out.add(r)
+    }
+    return out
+}
+
+test "the version is librdkafka's" {
+    assert version().startsWith("2.")
+}
+
+test "a producer's records reach a consumer group, keyed and in order" {
+    let cluster = MockCluster.start().mustOk()
+    cluster.createTopic("orders", 1).mustOk()
+    let p = Producer.open(settings(cluster)).mustOk()
+    let first = p.send("orders", "tea", key = "ada").mustOk()
+    assert first.topic == "orders"
+    assert first.offset == 0
+    let rest = p.sendAll([Outgoing("orders", "cake".bytes(), "bob"), Outgoing("orders", "jam".bytes())]).mustOk()
+    assert rest.map { it.offset } == [1, 2]
+    let c = consumer(cluster, "shop")
+    c.subscribe(["orders"]).mustOk()
+    let got = drain(c, 3)
+    assert got.map { it.text ?? "?" } == ["tea", "cake", "jam"]
+    assert got.map { it.key ?? "-" } == ["ada", "bob", "-"]
+    assert got.map { it.offset } == [0, 1, 2]
+    assert got[0].timestamp != null
+    c.close()
+    p.close()
+    cluster.close()
+}
+
+test "committed offsets let the next member of the group resume" {
+    let cluster = MockCluster.start().mustOk()
+    cluster.createTopic("events", 1).mustOk()
+    let p = Producer.open(settings(cluster)).mustOk()
+    for i in 0..<4 {
+        p.send("events", "e$i").mustOk()
+    }
+    let a = consumer(cluster, "audit", autoCommit = false)
+    a.subscribe(["events"]).mustOk()
+    let firstTwo = drain(a, 2)
+    assert firstTwo.map { it.text ?? "?" } == ["e0", "e1"]
+    a.commit().mustOk()
+    a.close()
+    let b = consumer(cluster, "audit", autoCommit = false)
+    b.subscribe(["events"]).mustOk()
+    let next = drain(b, 2)
+    assert next.map { it.text ?? "?" } == ["e2", "e3"]
+    b.close()
+    p.close()
+    cluster.close()
+}
+
+test "a transaction stores its records only when it commits" {
+    let cluster = MockCluster.start(3).mustOk()
+    cluster.createTopic("ledger", 1, 3).mustOk()
+    var s = settings(cluster)
+    s["transactional.id"] = "ledger-writer"
+    let p = Producer.open(s).mustOk()
+    let kept: Result<Int, KafkaError> = p.transaction {
+        p.send("ledger", "credit 10")?
+        p.send("ledger", "debit 4")?
+        Ok(2)
+    }
+    assert kept.mustOk() == 2
+    let dropped: Result<Int, KafkaError> = p.transaction {
+        p.send("ledger", "credit 1000")?
+        Err(KafkaError(-143, "_APPLICATION", "refused"))
+    }
+    assert dropped.ok() == null
+    var cs = settings(cluster)
+    cs["group.id"] = "reader"
+    cs["auto.offset.reset"] = "earliest"
+    cs["isolation.level"] = "read_committed"
+    let c = Consumer.open(cs).mustOk()
+    c.subscribe(["ledger"]).mustOk()
+    let got = drain(c, 2)
+    assert got.map { it.text ?? "?" } == ["credit 10", "debit 4"]
+    c.close()
+    p.close()
+    cluster.close()
+}
+
+test "a producer without a transactional id refuses transactions" {
+    let cluster = MockCluster.start().mustOk()
+    let p = Producer.open(settings(cluster)).mustOk()
+    let r: Result<Int, KafkaError> = p.transaction { Ok(1) }
+    let refused = match r {
+        Ok(_) -> ""
+        Err(e) -> e.name
+    }
+    assert refused == "_NOT_CONFIGURED"
+    p.close()
+    cluster.close()
+}
+
+// The mock cluster answers no CreateTopics or DeleteTopics requests, so
+// admin lists here what the cluster made.
+test "admin lists the topics of the cluster with their partitions" {
+    let cluster = MockCluster.start().mustOk()
+    cluster.createTopic("alpha", 3).mustOk()
+    cluster.createTopic("beta").mustOk()
+    let admin = Admin.open(settings(cluster)).mustOk()
+    let names = admin.topics().mustOk().map { "${it.name}/${it.partitions}" }
+    assert names.contains("alpha/3")
+    assert names.contains("beta/1")
+    admin.close()
+    cluster.close()
+}
+
+test "settings librdkafka does not know are refused by name" {
+    var s: Map<String, String> = Map()
+    s["no.such.setting"] = "1"
+    let refused = match Producer.open(s) {
+        Ok(_) -> ""
+        Err(e) -> e.detail
+    }
+    assert refused.contains("no.such.setting")
+}

@@ -986,3 +986,26 @@ fn the_keystore_packages_pass_their_tests() {
     assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
     assert!(stdout(&out).contains("passed") || stderr(&out).contains("passed"), "{}{}", stdout(&out), stderr(&out));
 }
+
+/// The Kafka client passes its tests against librdkafka's mock cluster
+/// (Phase 2 step 9) where librdkafka is installed; elsewhere `build.sh
+/// --test kafka` runs them.
+#[test]
+fn the_kafka_package_passes_its_tests() {
+    let installed = [
+        "/usr/include/librdkafka/rdkafka.h",
+        "/opt/homebrew/include/librdkafka/rdkafka.h",
+        "/usr/local/include/librdkafka/rdkafka.h",
+    ]
+    .iter()
+    .any(|h| Path::new(h).is_file());
+    if !installed {
+        eprintln!("librdkafka is not installed: the kafka package's tests are skipped");
+        return;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let out = dovy(&root, &["test", "--group", "kafka"]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+    let both = stdout(&out) + &stderr(&out);
+    assert!(both.contains("7 passed, 0 failed"), "{both}");
+}
