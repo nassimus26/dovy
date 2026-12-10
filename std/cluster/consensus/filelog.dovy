@@ -27,8 +27,8 @@ internal const RECORD_STATE = 2
 pub class FileLog(pub dir: String, internal mem: MemoryLog, internal var file: File, internal var size: Int) : LogStore {
     // Opens the log in `dir`, creating the directory if needed. With
     // `voters`, a log that holds nothing yet starts as one of the first
-    // replicas of a group with those voters.
-    pub static fun open(dir: String, voters: List<Int> = []): Result<FileLog, IoError> {
+    // replicas of a group with those voters (and learners).
+    pub static fun open(dir: String, voters: List<Int> = [], learners: List<Int> = []): Result<FileLog, IoError> {
         if not fs.exists(dir) {
             fs.createDir(dir, parents = true)?
         }
@@ -48,7 +48,7 @@ pub class FileLog(pub dir: String, internal mem: MemoryLog, internal var file: F
             }
         }
         if fresh and voters.count > 0 {
-            mem = MemoryLog.bootstrap(voters)
+            mem = MemoryLog.bootstrap(voters, learners)
             writeSnapshot(dir, mem.snapshot() ?? fail("bootstrap has a snapshot"))?
         }
         let (file, size) = rewrite(dir, mem)?

@@ -231,3 +231,61 @@ test "a replica that restarts keeps its copy, skips what it applied and catches 
         }
     }
 }
+
+test "a read replica (learner) gets every commit, never takes writes or leads, and serves read-your-writes" {
+    let a = cluster.join(ClusterConfig(name = "learn-a")).ok() ?? fail("a")
+    let seed = "127.0.0.1:${a.node.port}"
+    let b = cluster.join(ClusterConfig(name = "learn-b", seeds = [seed])).ok() ?? fail("b")
+    let c = cluster.join(ClusterConfig(name = "learn-c", seeds = [seed])).ok() ?? fail("c")
+    let r = cluster.join(ClusterConfig(name = "learn-r", seeds = [seed])).ok() ?? fail("r")
+    let nodes = [a, b, c, r]
+    assert eventually { nodes.all({ it.nodes().count == 4 }) }
+    let peers = [RaftPeer(1, a.node), RaftPeer(2, b.node), RaftPeer(3, c.node), RaftPeer(4, r.node, learner = true)]
+    var dbs = List<ReplicatedDatabase>()
+    for i in 0..3 {
+        let dir = ".dovy-build/replica-test-learn-$i-${__wallNanos()}"
+        _ = fs.createDir(dir, parents = true)
+        dbs.add(ReplicatedDatabase.start(dir, nodes[i], i + 1, peers, config = RaftConfig(seed = i + 1)).must())
+    }
+    let reader = dbs[3]
+    assert eventually { dbs.take(3).any({ it.isLeader() }) }
+    var leader = dbs[0]
+    for d in dbs.take(3) {
+        if d.isLeader() {
+            leader = d
+        }
+    }
+    let w = leader.begin()
+    w.put(rk("x"), rk("1")).must()
+    let token = w.commit().must()
+    // Read-your-writes on the read replica: wait for the token, then read.
+    assert reader.waitFor(token)
+    assert rv(reader, "x") == "1"
+    let refused = reader.begin()
+    refused.put(rk("x"), rk("2")).must()
+    match refused.commit() {
+        Ok(_) -> fail("a read replica took a write")
+        Err(e) -> {
+            assert e.sqlState == "25006"
+        }
+    }
+    // The leader goes; a voter leads next, never the learner.
+    let gone = leader.id - 1
+    leader.close()
+    nodes[gone].close()
+    let voters = [0, 1, 2].filter { it != gone }
+    assert eventually { dbs[voters[0]].isLeader() or dbs[voters[1]].isLeader() }
+    assert not reader.isLeader()
+    let next = if dbs[voters[0]].isLeader() { dbs[voters[0]] } else { dbs[voters[1]] }
+    let w2 = next.begin()
+    w2.put(rk("y"), rk("2")).must()
+    let t2 = w2.commit().must()
+    assert reader.waitFor(t2)
+    assert rv(reader, "y") == "2" and reader.behind() == 0
+    for i in 0..3 {
+        if i != gone {
+            dbs[i].close()
+            nodes[i].close()
+        }
+    }
+}
