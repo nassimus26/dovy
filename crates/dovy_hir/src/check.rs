@@ -5951,14 +5951,11 @@ impl<'a> BodyCk<'a> {
             }
             // The address of an object, for the identity-keyed collections
             // of the standard library (chapter 28.3).
-            "__address" if self.in_std() => {
+            "__address" if self.in_std() || self.file == self.cx.hir.prelude_file => {
                 let e = self.expr(&exprs[0], Expect::Infer);
-                if self
-                    .cx
-                    .hir
-                    .adt_of(self.ty(e))
-                    .is_none_or(|(a, _)| self.cx.hir.adts[a.0 as usize].kind != AdtKind::Class)
-                    && !matches!(self.ty(e), Ty::Error | Ty::Param(_))
+                if self.cx.hir.adt_of(self.ty(e)).is_none_or(|(a, _)| {
+                    self.cx.hir.adts[a.0 as usize].kind != AdtKind::Class && Some(a) != self.cx.hir.list
+                }) && !matches!(self.ty(e), Ty::Error | Ty::Param(_))
                 {
                     self.error(range, "`__address` takes a class instance");
                     return self.error_expr(range);
