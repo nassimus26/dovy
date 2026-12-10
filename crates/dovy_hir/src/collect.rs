@@ -1873,7 +1873,9 @@ fn weak_field_ok(cx: &Cx, ty: Ty, mutable: bool) -> bool {
         .inner(ty)
         .and_then(|t| cx.hir.adt_of(t))
         .is_some_and(|(id, _)| cx.hir.adts[id.0 as usize].kind == AdtKind::Class);
-    mutable && (class || ty == Ty::Error)
+    // A type parameter's type: weak where the parameter is a class.
+    let param = cx.hir.inner(ty).is_some_and(|t| matches!(t, Ty::Param(_)));
+    mutable && (class || param || ty == Ty::Error)
 }
 
 /// The type parameters a declaration introduces: `<T, U>`.
