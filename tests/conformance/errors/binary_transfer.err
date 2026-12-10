@@ -1,0 +1,25 @@
+error: `encode` does not compile for `Customer`
+  --> binary_transfer.dovy:14:11
+   |
+14 |     print(binary.encode(c).count)
+   |           ^^^^^^^^^^^^^^^^
+   |
+help: its body, expanded for these types, has the errors reported with it
+error: `encode` does not compile for `Order`
+  --> binary_transfer.dovy:15:11
+   |
+15 |     print(binary.encode(Order("pen", c)).count)
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: its body, expanded for these types, has the errors reported with it
+error: `Order` cannot cross machines: field `customer` is a `Customer`, a class
+   --> <std>/binary/binary.dovy:120:17
+    |
+120 |                 compileError("`${T.name}` cannot cross machines: field `${f.name}` is a `${f.type.name}`, a class")
+    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+error: `Customer` cannot cross machines: it is a class; send a value instead
+   --> <std>/binary/binary.dovy:126:9
+    |
+126 |         compileError("`${T.name}` cannot cross machines: it is a class; send a value instead")
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+error: could not compile `binary_transfer`: 4 errors
