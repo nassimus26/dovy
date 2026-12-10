@@ -14,7 +14,7 @@
 // once with a serialization failure, as PostgreSQL's "could not serialize
 // access due to concurrent update".
 
-internal enum Op { Stats, Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close, BackupStart, BackupEnd, Rotate, Flush, RotateKey, Rewrap, Prepare, Apply }
+internal enum Op { Stats, Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close, BackupStart, BackupEnd, Rotate, Flush, RotateKey, Rewrap, Prepare, Apply, Follow }
 
 internal value Call(
     internal op: Op,
@@ -26,6 +26,7 @@ internal value Call(
     internal point: Int = 0,
     internal master: MasterKey? = null,
     internal changes: List<Change> = [],
+    internal feed: Channel<ChangeEvent>? = null,
     internal reply: Channel<Answer>
 )
 
@@ -36,7 +37,8 @@ internal value Answer(
     internal rows: List<(Bytes, Bytes)> = [],
     internal flag: Bool = false,
     internal point: BackupPoint? = null,
-    internal changes: List<Change> = []
+    internal changes: List<Change> = [],
+    internal events: List<ChangeEvent> = []
 )
 
 // Hands out transaction ids, which also order transactions by age.
@@ -162,6 +164,23 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
         return Ok(a.number)
     }
 
+    // Every commit after the commit token `since` (0 for all the log
+    // holds), in commit order, then each new one as it commits.
+    pub fun changes(since: Int = 0, capacity: Int = 1024): Result<ChangeFeed, DbError> {
+        let feed = ChangeFeed(self, since, capacity)
+        feed.subscribe()?
+        return Ok(feed)
+    }
+
+    internal fun follow(since: Int, live: Channel<ChangeEvent>): Result<List<ChangeEvent>, DbError> {
+        let a = ask(Call(Op.Follow, 0, point = since, feed = live, reply = Channel<Answer>(capacity = 1)))
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        return Ok(a.events)
+    }
+
     // How many times the log was synced: fewer than the commits when
     // concurrent commits were grouped.
     pub fun syncs(): Int = ask(Call(Op.Stats, 0, reply = Channel<Answer>(capacity = 1))).number
@@ -227,8 +246,12 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
         if ids.isClosed {
             return
         }
-        _ = ask(Call(Op.Close, 0, reply = Channel<Answer>(capacity = 1)))
+        // Closed first, so a call made while the engine stops (a change
+        // feed starting again) is refused instead of waiting forever.
         ids.close()
+        let reply = Channel<Answer>(capacity = 1)
+        calls.send(Call(Op.Close, 0, reply = reply))
+        _ = reply.receive()
         scope.close()
     }
 }
@@ -329,6 +352,17 @@ internal fun serve(db: Db, calls: Channel<Call>) {
             call.reply.send(match db.flush() {
                 Ok(_) -> Answer(number = db.tableCount)
                 Err(e) -> Answer(error = e)
+            })
+            continue
+        }
+        if call.op == Op.Follow {
+            let live = call.feed ?? fail("a follow call without a channel")
+            call.reply.send(match db.follow(call.point, live) {
+                Ok(events) -> Answer(events = events)
+                Err(e) -> {
+                    live.close()
+                    Answer(error = e)
+                }
             })
             continue
         }
@@ -564,5 +598,64 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
             return Err(e)
         }
         return Ok(Unit)
+    }
+}
+
+// A change feed (`Database.changes`): for caches, search indexes and event
+// pipelines. Read by one fiber. When it falls too far behind the commits,
+// the engine drops it, and it starts again from the log after the last
+// commit it gave, so a reader sees each commit once, in order.
+pub class ChangeFeed(internal db: Database, internal var last: Int, internal capacity: Int) : Closeable {
+    internal var backlog = List<ChangeEvent>()
+    internal var at = 0
+    internal var live = Channel<ChangeEvent>(capacity = 1)
+    internal var stopped = false
+
+    internal fun subscribe(): Result<Unit, DbError> {
+        live = Channel<ChangeEvent>(capacity = capacity)
+        backlog = db.follow(last, live)?
+        at = 0
+        return Ok(Unit)
+    }
+
+    // The commit token of the last commit given.
+    pub get token: Int = last
+
+    // The next commit, waiting for one; null once the feed or the database
+    // is closed, or an error when the feed cannot go on.
+    pub fun next(): Result<ChangeEvent, DbError>? {
+        while not stopped {
+            if at < backlog.count {
+                let e = backlog[at]
+                at += 1
+                if e.commit > last {
+                    last = e.commit
+                    return Ok(e)
+                }
+                continue
+            }
+            let e = live.receive()
+            if e != null {
+                if e.commit > last {
+                    last = e.commit
+                    return Ok(e)
+                }
+                continue
+            }
+            if stopped {
+                return null
+            }
+            // Dropped for lagging, or the database closed.
+            match subscribe() {
+                Ok(_) -> {}
+                Err(err) -> return if err.kind == DbErrorKind.Closed { null } else { Err(err) }
+            }
+        }
+        return null
+    }
+
+    pub fun close() {
+        stopped = true
+        live.close()
     }
 }

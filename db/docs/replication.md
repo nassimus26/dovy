@@ -46,6 +46,8 @@ The one addition: a **read replica** is a non-voting member (a Raft learner) of 
 
 `changes(since = token)` streams every committed change, with its commit token, in commit order, for caches, search indexes and event pipelines. It reads the same log the replicas do.
 
+Done on one node and on each replica: `Database.changes(since = token, capacity = 1024)` gives a `ChangeFeed` whose `next()` returns each commit (`ChangeEvent`: commit token, wall-clock time, writes with values as written, decrypted) once, in commit order: first what the log still holds after the token, then each new commit. A reader that falls a channel's worth behind is dropped by the engine and starts again from the log after its last token, so a slow consumer never slows commits and never misses or repeats one. A token older than the log (segments are dropped after a flush unless an archive keeps them) fails with SQLSTATE 55000: start again from a backup. Tokens are per replica for now; one token for the whole group comes with ranges.
+
 ## Later, if needed
 
 Delayed replicas (a copy kept an hour behind to undo mistakes; point-in-time restore from backups covers this today), logical replication of chosen tables into another database (the change feed is its building block), and cascading replicas. They fall out of the same log and are left for when someone needs them.

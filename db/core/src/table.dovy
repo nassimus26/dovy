@@ -14,8 +14,6 @@ const MAGIC: Int = 0x446F7679444231  // "DovyDB1"
 const FOOTER: Int = 40
 const BLOOM_BITS_PER_KEY: Int = 10
 const BLOOM_PROBES: Int = 7
-// Decoded blocks a table keeps, about 1 MiB.
-const BLOCK_CACHE: Int = 256
 
 // One version of a key: its value, or null for a deletion.
 internal value Entry(internal ikey: IKey, internal value: Bytes?)
@@ -141,8 +139,49 @@ pub value Corruption(pub path: String, pub detail: String) : Error {
 internal value BlockHandle(internal last: IKey, internal at: Int, internal length: Int)
 
 // An open table.
-internal class Sst(internal id: Int, internal path: String, internal file: File, internal blocks: List<BlockHandle>, internal filter: Bytes, internal ring: Keyring? = null) {
-    internal static fun open(id: Int, path: String, ring: Keyring? = null): Result<Sst, any Error> {
+// Decoded blocks of every table of a database, up to a budget in bytes of
+// the blocks as stored; the oldest decoded block goes first. Tables never
+// change and their ids are never reused, so an entry never goes stale.
+internal class BlockCache(internal budget: Int) {
+    internal var blocks = Map<Int, List<Entry>>()
+    internal var sizes = Map<Int, Int>()
+    internal var order = List<Int>()
+    internal var head = 0
+    internal var bytes = 0
+
+    internal fun get(key: Int): List<Entry>? = blocks[key]
+
+    internal fun put(key: Int, entries: List<Entry>, size: Int) {
+        if budget <= 0 {
+            return
+        }
+        blocks[key] = entries
+        sizes[key] = size
+        order.add(key)
+        bytes += size
+        while bytes > budget and head < order.count {
+            let old = order[head]
+            head += 1
+            bytes -= sizes.remove(old) ?? 0
+            _ = blocks.remove(old)
+        }
+        if head >= 1024 and head * 2 >= order.count {
+            order = order.drop(head)
+            head = 0
+        }
+    }
+}
+
+internal class Sst(
+    internal id: Int,
+    internal path: String,
+    internal file: File,
+    internal blocks: List<BlockHandle>,
+    internal filter: Bytes,
+    internal ring: Keyring? = null,
+    internal cache: BlockCache = BlockCache(1048576),
+) {
+    internal static fun open(id: Int, path: String, ring: Keyring? = null, cache: BlockCache = BlockCache(1048576)): Result<Sst, any Error> {
         let file = File.open(path)?
         let size = file.size()?
         if size < FOOTER {
@@ -165,7 +204,7 @@ internal class Sst(internal id: Int, internal path: String, internal file: File,
         if r.bad {
             return Err(Corruption(path, "a malformed index"))
         }
-        return Ok(Sst(id, path, file, blocks, filter, ring))
+        return Ok(Sst(id, path, file, blocks, filter, ring, cache))
     }
 
     // Whether the table may hold `key`.
@@ -181,19 +220,14 @@ internal class Sst(internal id: Int, internal path: String, internal file: File,
         return true
     }
 
-    // Decoded blocks, kept since a table never changes.
-    internal var cache = Map<Int, List<Entry>>()
-
     internal fun block(i: Int): Result<List<Entry>, any Error> {
-        let hit = cache[i]
+        let key = id * 4294967296 + i
+        let hit = cache.get(key)
         if hit != null {
             return Ok(hit)
         }
         let decoded = readBlock(i)?
-        if cache.count >= BLOCK_CACHE {
-            cache = Map()
-        }
-        cache[i] = decoded
+        cache.put(key, decoded, blocks[i].length)
         return Ok(decoded)
     }
 
@@ -236,23 +270,49 @@ internal class Sst(internal id: Int, internal path: String, internal file: File,
         if i >= blocks.count {
             return Ok(null)
         }
-        for e in block(i)? {
-            if compareIKeys(e.ikey, target) >= 0 {
-                return Ok(if compareBytes(e.ikey.key, key) == 0 { e } else { null })
+        // The first entry at or after `target`, by bisection.
+        let entries = block(i)?
+        var low = 0
+        var high = entries.count
+        while low < high {
+            let mid = (low + high) / 2
+            if compareIKeys(entries[mid].ikey, target) < 0 {
+                low = mid + 1
+            } else {
+                high = mid
             }
         }
-        return Ok(null)
+        if low >= entries.count {
+            return Ok(null)
+        }
+        let e = entries[low]
+        return Ok(if compareBytes(e.ikey.key, key) == 0 { e } else { null })
     }
 
     // Every version of the keys in `low..<high` (no upper bound when null).
     internal fun range(low: Bytes, high: Bytes?): Result<List<Entry>, any Error> {
         var out = List<Entry>()
-        var i = firstBlock(IKey(low, 9223372036854775807))
+        let start = IKey(low, 9223372036854775807)
+        var i = firstBlock(start)
+        var first = true
         while i < blocks.count {
-            for e in block(i)? {
-                if compareBytes(e.ikey.key, low) < 0 {
-                    continue
+            let entries = block(i)?
+            var j = 0
+            if first {
+                var hi = entries.count
+                while j < hi {
+                    let mid = (j + hi) / 2
+                    if compareIKeys(entries[mid].ikey, start) < 0 {
+                        j = mid + 1
+                    } else {
+                        hi = mid
+                    }
                 }
+                first = false
+            }
+            while j < entries.count {
+                let e = entries[j]
+                j += 1
                 if high != null and compareBytes(e.ikey.key, high) >= 0 {
                     return Ok(out)
                 }
