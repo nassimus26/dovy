@@ -1465,19 +1465,23 @@ pub extern "C" fn dovy_rt_timeout_arm(nanos: i64) -> i64 {
 pub extern "C" fn dovy_rt_timeout_disarm(id: i64) {
     let me = current();
     lock();
-    // SAFETY: `LOCK` is held.
+    // SAFETY: `LOCK` is held; the workers live for the program. The timer
+    // stays on the worker that armed it, which is not this fiber's own
+    // once another carrier stole it, so every worker's list is searched.
     unsafe {
-        let w = (*me).worker;
-        let mut link = &raw mut (*w).timers;
-        while !(*link).is_null() {
-            let t = *link;
-            if (*t).id == id as u64 {
-                *link = (*t).next;
-                TIMERS -= 1;
-                crate::raw_free(t.cast());
-                break;
+        'found: for i in 0..COUNT {
+            let w = WORKERS.add(i);
+            let mut link = &raw mut (*w).timers;
+            while !(*link).is_null() {
+                let t = *link;
+                if (*t).id == id as u64 {
+                    *link = (*t).next;
+                    TIMERS -= 1;
+                    crate::raw_free(t.cast());
+                    break 'found;
+                }
+                link = &raw mut (*t).next;
             }
-            link = &raw mut (*t).next;
         }
         if (*me).cancel == id as u64 {
             (*me).cancel = 0;
