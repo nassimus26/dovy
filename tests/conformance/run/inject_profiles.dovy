@@ -7,7 +7,8 @@
 // of them fallible, `List<any T>` receiving every implementation by
 // `@Order`, `@Named` choosing among several, and `Lazy<T>` building its
 // value at the first `get()`, `Map<String, any T>` keyed by name, and
-// `with = [...]` replacing bindings, as tests do.
+// `with = [...]` replacing bindings, as tests do, and `wireClosing`, whose
+// `Wired` runs `@Destroy` methods and closes `Closeable` parts backwards.
 
 trait Mailer {
     fun send(to: String): String
@@ -89,6 +90,23 @@ class Job(builder: Lazy<Builder>, cache: Cache, byName: Map<String, any Exporter
     }
 }
 
+class Connection(pub name: String) : Closeable {
+    fun close() {
+        print("connection $name closed")
+    }
+}
+
+@Provides
+fun connection(): Connection = Connection("db")
+
+@Component
+class Flusher(connection: Connection) {
+    @Destroy
+    pub fun flush() {
+        print("flushed before ${connection.name} closes")
+    }
+}
+
 class TestMailer() : Mailer {
     pub fun send(to: String): String = "test mail to $to"
 }
@@ -100,6 +118,11 @@ fun main(): Result<Unit> {
     print(report.run())
     let replaced = wire<Report>(with = [TestMailer(), fake<Cache>(Cache())])
     print(replaced.run())
+    let wired = wireClosing<Flusher>()
+    let _ = wired.value
+    print("wired, now closing twice")
+    wired.close()
+    wired.close()
     let job = wire<Job>()?
     print(job.run())
     print(job.run())
