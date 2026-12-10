@@ -1,0 +1,110 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// crypto.x509 (chapter 17.11): a certificate parses as a description,
+// weak or not, and only `verify` turns a chain into trust.
+
+import crypto.x509.{Certificate, verify}
+import encoding.der.{DerError}
+import time.{Instant}
+
+const ROOT = """
+-----BEGIN CERTIFICATE-----
+MIIBvTCCAWOgAwIBAgIUSjbkcEuIvLykMvlx8bLXNCin2f0wCgYIKoZIzj0EAwIw
+OjELMAkGA1UEBhMCRlIxEjAQBgNVBAoMCURvdnkgVGVzdDEXMBUGA1UEAwwORG92
+eSBUZXN0IFJvb3QwIBcNMjYxMjEwMDE0NDE4WhgPMjEyNjExMTYwMTQ0MThaMDox
+CzAJBgNVBAYTAkZSMRIwEAYDVQQKDAlEb3Z5IFRlc3QxFzAVBgNVBAMMDkRvdnkg
+VGVzdCBSb290MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEWyFkWXo9xt9pSdyP
+0XoJCzf+ln2wWzXg7sWy+eK+WMNElMLJwvW3g/PCEELYtCT2b9NcPLlbhdhHT4F9
+N52bh6NFMEMwHQYDVR0OBBYEFGl3ZlGhWeaRy+SNtOIqahtk9jRvMBIGA1UdEwEB
+/wQIMAYBAf8CAQEwDgYDVR0PAQH/BAQDAgEGMAoGCCqGSM49BAMCA0gAMEUCIQC4
+SbwGJQSIDFF9l56WjSSWa8QTNwooB9ZtBp1LTf+WzwIgN7+CHY3aZjnoPp1jx/Au
+swpwGryf+2OXJ9UjHLHvPoA=
+-----END CERTIFICATE-----
+"""
+
+const LEAF = """
+-----BEGIN CERTIFICATE-----
+MIIBrjCCAVWgAwIBAgIKASNFZ4mrze8BIzAKBggqhkjOPQQDAjA6MQswCQYDVQQG
+EwJGUjESMBAGA1UECgwJRG92eSBUZXN0MRcwFQYDVQQDDA5Eb3Z5IFRlc3QgUm9v
+dDAgFw0yNjEyMTAwMTQ0MThaGA8yMTI1MDcwNDAxNDQxOFowFzEVMBMGA1UEAwwM
+ZXhhbXBsZS50ZXN0MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE/wPruYSEP41w
+H+gFGwRx8azEeaEnlHASXnWbk4E+w4AE6kGCl0HAwt9ikd212wlte324xkXXDoJF
+CaDCL9X7a6NkMGIwLQYDVR0RBCYwJIIMZXhhbXBsZS50ZXN0gg4qLmV4YW1wbGUu
+dGVzdIcECgAAATAOBgNVHQ8BAf8EBAMCB4AwEwYDVR0lBAwwCgYIKwYBBQUHAwEw
+DAYDVR0TAQH/BAIwADAKBggqhkjOPQQDAgNHADBEAiBqbglgDdVHgw3BebN6MXVG
+LVuRVZy0rK/V7nJT8kP1awIgT/G5XEUtvTOOHKGHTxtF/FVzQos2yJcP2U63QM++
+pQg=
+-----END CERTIFICATE-----
+"""
+
+const OLD = """
+-----BEGIN CERTIFICATE-----
+MIIB2TCCAUKgAwIBAgIUXXqrTqPAz6bD4AF4ZER56bvKBU4wDQYJKoZIhvcNAQEF
+BQAwDzENMAsGA1UEAwwEd2VhazAeFw0yNjEyMTAwMTQ0MThaFw0yNjEyMTEwMTQ0
+MThaMA8xDTALBgNVBAMMBHdlYWswgZ8wDQYJKoZIhvcNAQEBBQADgY0AMIGJAoGB
+AK5jaeG9dVZ+2973qwnz1oI2jG0Qy9Pj9t3wvrhGMWLz9hHUqXj2AtO8E5uWPQnL
+lFIfQrd0jK4aMIYPH6sKGJ+TYQA4em7ADlMmqzTNgxUsJtdjDNX2//ngRZ1xihbP
+jlCWp9//KSke11Df0+pQkm0M7a1DCQ687xY6kDkoVx/TAgMBAAGjMjAwMB0GA1Ud
+DgQWBBQwfPGZ08BnvpQ+lmS+pvmA6PTJwjAPBgNVHRMBAf8EBTADAQH/MA0GCSqG
+SIb3DQEBBQUAA4GBAJrQw2Z5Bt7Cc6CR3EYMe/N1jEPk0q9wpKcP5slUH+MnCFKg
+GKLy78vWKAInxEgAiFPVqZYq/l8oHae+3j2ZDqEXAwj5fFs9Pjln1fSH4Jswm96+
+i7xVSENvzrERuqSOoP+CmKSFxKEg7tsSMU7CtyoCwQHgMMwdPC1BW3m6Wc/s
+-----END CERTIFICATE-----
+"""
+
+fun describe(c: Certificate) {
+    print("v${c.version} serial ${c.serial.toBytes().hex()} ${c.signatureAlgorithm.name} ${c.signatureAlgorithm.status}")
+    print("subject ${c.subject.show()}; issuer ${c.issuer.show()}; CN ${c.subject.commonName ?? "-"}")
+    let key = match c.publicKey.key {
+        Rsa(n, e) -> "RSA ${n.bitLength} bits, e = ${e.show()}"
+        Ec(curve, point) -> "EC ${curve.name}, ${point.count} bytes"
+        _ -> c.publicKey.algorithm.name
+    }
+    print("key $key, quantum safe ${c.publicKey.algorithm.quantumSafe}")
+    print("extensions ${c.extensions.map { "${it.name}${if it.critical { "!" } else { "" }}" }.join(" ")}")
+    let sans = c.subjectAltNames
+    if sans != null {
+        print("names ${sans.map { it.show() }.join(", ")}")
+    }
+    let bc = c.basicConstraints
+    if bc != null {
+        print("ca ${bc.ca} path ${bc.pathLength ?? -1}")
+    }
+    let ku = c.keyUsage
+    if ku != null {
+        print("usage ${ku.show()}")
+    }
+    print("self-issued ${c.selfIssued}, fingerprint ${c.fingerprint().count} bytes")
+}
+
+fun main(): Result<Unit, DerError> {
+    let root = Certificate.parse(ROOT.bytes())?
+    let leaf = Certificate.parse(LEAF.bytes())?
+    let old = Certificate.parse(OLD.bytes())?
+    describe(root)
+    describe(leaf)
+    describe(old)
+    print("matches ${leaf.matches("example.test")} ${leaf.matches("a.example.test")} ${leaf.matches("10.0.0.1")} ${leaf.matches("other.test")}")
+    let now = Instant.parse("2030-01-01T00:00:00Z") ?? Instant(0)
+    match verify([leaf], [root], now, "www.example.test") {
+        Ok(chain) -> print("trusted: ${chain.leaf.subject.show()} up to ${chain.root.subject.show()}")
+        Err(e) -> print("not trusted: $e")
+    }
+    for (name, result) in [
+        ("wrong host", verify([leaf], [root], now, "other.test")),
+        ("no root", verify([leaf], [old], now)),
+        ("expired", verify([leaf], [root], Instant.parse("2200-01-01T00:00:00Z") ?? Instant(0))),
+        ("broken chain", verify([leaf, leaf], [old], now))
+    ] {
+        match result {
+            Ok(_) -> print("$name: trusted")
+            Err(e) -> print("$name: $e")
+        }
+    }
+    match Certificate.parse(Bytes.fromHex("3003020101") ?? Bytes.empty()) {
+        Ok(_) -> print("parsed")
+        Err(e) -> print("bad: $e")
+    }
+    return Ok(Unit)
+}
