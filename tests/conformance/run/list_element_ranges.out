@@ -1,0 +1,48 @@
+3583628000000000000
+followed: no failure
+3583628000000000000
+9592955
+tooLarge: integer overflow
+-1
+throughInout: integer overflow
+-1
+byAddAll: integer overflow
+-1
+inLambda: integer overflow
+-1
+setFromCall: integer overflow
+-1
+numberThroughInout: integer overflow
+-1
+fromCall: integer overflow
+-1
+copyFirst: no failure
+12
+copySecond: integer overflow
+-1
+goingDown: integer overflow
+-1
+goingDownLess: no failure
+-180
+bothSigns: no failure
+-251250
+bothSignsTooLarge: integer overflow
+-1
+newLiteral: integer overflow
+-1
+newLiteralTooLarge: integer overflow
+-1
+setByIndex: no failure
+-9223372036854775806
+setByIndexTooLarge: integer overflow
+-1
+compound: no failure
+308836698142002
+shifted: no failure
+18014398509481968
+nested: no failure
+768900000000000000
+negatedInside: no failure
+-9223372036854775808
+negated: integer overflow
+-1
