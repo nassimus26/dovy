@@ -8,12 +8,10 @@
 //
 // `ConcurrentMap`, `ConcurrentSet`, the copy-on-write types, the queues,
 // the sorted collections (a skip list, `skiplist.dovy`) and the
-// work-stealing deque keep their state behind atomic words (see
-// `atomic.dovy`): readers take no lock, and most writers none either.
-// `ConcurrentDeque` is still a `shared class` around a `Deque`, holding the
-// object's lock for a few steps.
+// deques keep their state behind atomic words (see `atomic.dovy`):
+// readers take no lock, and most writers none either.
 
-import collections.{Deque, ListCursor, PersistentMap, SortedMap}
+import collections.{ListCursor, PersistentList, PersistentMap, SortedMap}
 
 // One of the 16 bins of a `ConcurrentMap`: a word refers to a persistent
 // map of the bin's entries. Readers load the word and read that map, with
@@ -940,8 +938,48 @@ pub shared class SpscQueue<T>(capacity: Int) : Closeable {
     }
 }
 
-// A double-ended queue for many fibers.
-pub shared class ConcurrentDeque<T>() {
+// The contents of a `ConcurrentDeque`: two persistent lists, the front
+// one holding the first elements in reverse, so that both ends are the
+// end of a list. Never changed: each change makes the next state.
+internal value DequeState<T>(front: PersistentList<T> = PersistentList(), back: PersistentList<T> = PersistentList()) {
+    internal get count: Int = front.count + back.count
+
+    internal get first: T? = if front.count > 0 { front.last } else { back.first }
+
+    internal get last: T? = if back.count > 0 { back.last } else { front.first }
+
+    // The elements first to last.
+    internal fun toList(): List<T> {
+        var out = front.toList().reversed()
+        out.addAll(back.toList())
+        return out
+    }
+
+    // The same elements with half at each end, when one end ran out.
+    internal fun balanced(): DequeState<T> {
+        let all = toList()
+        let half = all.count / 2
+        var f: PersistentList<T> = PersistentList()
+        var i = half - 1
+        while i >= 0 {
+            f.add(all[i])
+            i -= 1
+        }
+        var b: PersistentList<T> = PersistentList()
+        for j in half..<all.count {
+            b.add(all[j])
+        }
+        return DequeState(f, b)
+    }
+}
+
+// A double-ended queue for many fibers: a word refers to its contents,
+// two persistent lists, and each change publishes the next contents with
+// one compare-and-swap, so every operation is lock-free and readers never
+// wait. Adding at either end and removing are O(1) amortized: taking from
+// an end that ran out splits the other in two, O(n), at most once per n
+// removals.
+pub shared class ConcurrentDeque<T>() : Closeable {
     // Built from a literal too (chapter 28.3): `let x: ConcurrentDeque<Int> = [1, 2]`.
     pub static fun of(elements: List<T>): ConcurrentDeque<T> {
         let out = ConcurrentDeque<T>()
@@ -951,37 +989,100 @@ pub shared class ConcurrentDeque<T>() {
         return out
     }
 
-    var items: Deque<T> = Deque()
+    let words: List<Int> = zeroWords(1)
 
-    pub get count: Int = items.count
+    init {
+        __atomicStore(__address(words), 0, __wordOf(Boxed(DequeState<T>())))
+    }
 
-    pub get isEmpty: Bool = items.isEmpty
+    fun box(): Boxed<DequeState<T>> = loadRef(words, 0)
 
-    pub get first: T? = items.first
+    pub get count: Int = box().value.count
 
-    pub get last: T? = items.last
+    pub get isEmpty: Bool = box().value.count == 0
+
+    pub get first: T? = box().value.first
+
+    pub get last: T? = box().value.last
 
     pub fun addFirst(element: T) {
-        items.addFirst(element)
+        while true {
+            let old = box()
+            var next = old.value
+            next.front.add(element)
+            if casRef(words, 0, old, Boxed(next)) {
+                return
+            }
+        }
     }
 
     pub fun addLast(element: T) {
-        items.addLast(element)
+        while true {
+            let old = box()
+            var next = old.value
+            next.back.add(element)
+            if casRef(words, 0, old, Boxed(next)) {
+                return
+            }
+        }
     }
 
-    pub fun removeFirst(): T? = items.removeFirst()
+    pub fun removeFirst(): T? {
+        while true {
+            let old = box()
+            if old.value.count == 0 {
+                return null
+            }
+            var next = if old.value.front.count == 0 { old.value.balanced() } else { old.value }
+            if next.front.count == 0 {
+                // One element, at the back.
+                let x = next.back.removeLast()
+                if casRef(words, 0, old, Boxed(next)) {
+                    return x
+                }
+                continue
+            }
+            let x = next.front.removeLast()
+            if casRef(words, 0, old, Boxed(next)) {
+                return x
+            }
+        }
+    }
 
-    pub fun removeLast(): T? = items.removeLast()
+    pub fun removeLast(): T? {
+        while true {
+            let old = box()
+            if old.value.count == 0 {
+                return null
+            }
+            var next = if old.value.back.count == 0 { old.value.balanced() } else { old.value }
+            if next.back.count == 0 {
+                let x = next.front.removeLast()
+                if casRef(words, 0, old, Boxed(next)) {
+                    return x
+                }
+                continue
+            }
+            let x = next.back.removeLast()
+            if casRef(words, 0, old, Boxed(next)) {
+                return x
+            }
+        }
+    }
 
     pub fun clear() {
-        items.clear()
+        _ = swapRef(words, 0, Boxed(DequeState<T>()))
     }
 
-    pub fun snapshot(): List<T> = items.toList()
+    pub fun snapshot(): List<T> = box().value.toList()
 
-    pub fun iterator(): ListCursor<T> = ListCursor(items.toList(), 0)
+    pub fun iterator(): ListCursor<T> = ListCursor(snapshot(), 0)
 
-    pub fun show(): String = items.show()
+    pub fun close() {
+        __wordRelease(__atomicSwap(__address(words), 0, 0))
+    }
+
+    pub fun show(): String = snapshot().show()
 }
 
 // The ring of a `WorkStealingDeque`: a word per slot, each referring to

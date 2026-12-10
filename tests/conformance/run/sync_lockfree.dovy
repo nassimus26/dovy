@@ -246,10 +246,51 @@ fun stealing() {
     print("stealing ${own + stolen.sum()} ${ownSum + stolenSum.sum()} ${deque.isEmpty}")
 }
 
+fun deques() {
+    let deque = ConcurrentDeque<Item>()
+    let taken = Counter()
+    let sum = Counter()
+    var tasks: List<Task<Unit>> = []
+    for w in 0..<4 {
+        tasks.add(async {
+            for i in 0..<1000 {
+                if (i + w) % 2 == 0 {
+                    deque.addFirst(Item(i))
+                } else {
+                    deque.addLast(Item(i))
+                }
+                if i % 3 == 0 {
+                    let x = if w % 2 == 0 { deque.removeFirst() } else { deque.removeLast() }
+                    if x != null {
+                        taken.increment()
+                        sum.add(x.n)
+                    }
+                }
+            }
+        })
+    }
+    for t in tasks {
+        await t
+    }
+    var rest = 0
+    var restSum = 0
+    while true {
+        let x = deque.removeLast() ?? break
+        rest += 1
+        restSum += x.n
+    }
+    print("deque ${taken.sum() + rest} ${sum.sum() + restSum} ${deque.isEmpty}")
+    deque.addLast(Item(2))
+    deque.addFirst(Item(1))
+    deque.addLast(Item(3))
+    print("${deque.snapshot().map { it.n }} ${deque.first?.n} ${deque.last?.n} ${deque.removeFirst()?.n}")
+}
+
 fun main() {
     queues()
     readers()
     maps()
     sorted()
     stealing()
+    deques()
 }
