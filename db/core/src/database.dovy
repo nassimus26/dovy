@@ -14,7 +14,7 @@
 // once with a serialization failure, as PostgreSQL's "could not serialize
 // access due to concurrent update".
 
-internal enum Op { Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close }
+internal enum Op { Stats, Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close }
 
 internal value Call(
     internal op: Op,
@@ -121,6 +121,10 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks) : Clo
         return call.reply.receive() ?? Answer(error = DbError(DbErrorKind.Closed, "the database is closed"))
     }
 
+    // How many times the log was synced: fewer than the commits when
+    // concurrent commits were grouped.
+    pub fun syncs(): Int = ask(Call(Op.Stats, 0, reply = Channel<Answer>(capacity = 1))).number
+
     // Stop the engine once the calls sent are served, and close its files.
     pub fun close() {
         if ids.isClosed {
@@ -142,8 +146,43 @@ internal fun serve(db: Db, calls: Channel<Call>) {
     var txns = Map<Int, Txn>()
     var points = Map<Int, List<Savepoint>>()
     let gone = Answer(error = DbError(DbErrorKind.Closed, "the transaction has ended"))
+    var carried: Call? = null
     while true {
-        let call = calls.receive() ?? break
+        let call = carried ?? calls.receive() ?? break
+        carried = null
+        if call.op == Op.Commit {
+            // Group commit: this commit and every commit already waiting
+            // are written, then made durable by one sync.
+            db.deferSync = true
+            var group = List<(Call, Answer)>()
+            var next: Call? = call
+            while true {
+                let c = next ?? break
+                if c.op != Op.Commit {
+                    carried = c
+                    break
+                }
+                let t = txns[c.txn]
+                if t == null {
+                    group.add((c, gone))
+                } else {
+                    let r = t.commit()
+                    txns.remove(c.txn)
+                    points.remove(c.txn)
+                    group.add((c, answer(r)))
+                }
+                next = calls.tryReceive()
+            }
+            db.deferSync = false
+            let synced = db.syncLog()
+            for (c, a) in group {
+                match synced {
+                    Ok(_) -> c.reply.send(a)
+                    Err(e) -> c.reply.send(if a.error == null { Answer(error = e) } else { a })
+                }
+            }
+            continue
+        }
         if call.op == Op.Close {
             for (_, t) in txns {
                 t.rollback()
@@ -152,6 +191,10 @@ internal fun serve(db: Db, calls: Channel<Call>) {
             call.reply.send(Answer())
             calls.close()
             break
+        }
+        if call.op == Op.Stats {
+            call.reply.send(Answer(number = db.syncCount))
+            continue
         }
         if call.op == Op.Begin {
             txns[call.txn] = db.begin(call.isolation)

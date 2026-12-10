@@ -21,9 +21,9 @@ import fs
 import fs.{File, IoError}
 import collections.*
 
-pub enum DbErrorKind { Io, Corruption, Conflict, Deadlock, Locked, LockTimeout, Closed }
+pub enum DbErrorKind { Io, Corruption, Conflict, Deadlock, Locked, LockTimeout, Schema, Closed }
 
-pub value DbError(pub kind: DbErrorKind, pub detail: String) : Error {
+pub value DbError(pub kind: DbErrorKind, pub detail: String, pub code: String = "") : Error {
     pub get message: String = match kind {
         DbErrorKind.Io -> "database I/O failed: $detail"
         DbErrorKind.Corruption -> "database corrupt: $detail"
@@ -31,19 +31,21 @@ pub value DbError(pub kind: DbErrorKind, pub detail: String) : Error {
         DbErrorKind.Deadlock -> "deadlock detected: $detail"
         DbErrorKind.Locked -> "could not obtain lock: $detail"
         DbErrorKind.LockTimeout -> "lock timeout: $detail"
+        DbErrorKind.Schema -> detail
         DbErrorKind.Closed -> "database closed: $detail"
     }
 
     // The SQLSTATE PostgreSQL gives the same failure.
-    pub get sqlState: String = match kind {
+    pub get sqlState: String = if code != "" { code } else { match kind {
         DbErrorKind.Io -> "58030"
         DbErrorKind.Corruption -> "XX001"
         DbErrorKind.Conflict -> "40001"
         DbErrorKind.Deadlock -> "40P01"
         DbErrorKind.Locked -> "55P03"
         DbErrorKind.LockTimeout -> "55P03"
+        DbErrorKind.Schema -> "42000"
         DbErrorKind.Closed -> "08003"
-    }
+    } }
 
     // A serialization failure or a deadlock goes away when the transaction
     // is run again.
@@ -101,6 +103,12 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // the keys it wrote.
     internal var recent = List<(Int, List<Bytes>)>()
     internal var closed = false
+    // Group commit: while set, commits write their records without
+    // waiting, and `syncLog` makes the whole group durable with one sync.
+    internal var deferSync = false
+    internal var unsynced = false
+    // How many times the log was synced, for tests and statistics.
+    pub var syncCount = 0
 
     // Open the database in `dir`, creating it when empty, and recover what
     // the log holds.
@@ -366,7 +374,12 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             keys.add(k)
         }
         let c = Commit(clock + 1, changes)
-        match wal.append(encodeCommit(c)) {
+        if not deferSync {
+            syncCount += 1
+        } else {
+            unsynced = true
+        }
+        match wal.append(encodeCommit(c), sync = not deferSync) {
             Ok(_) -> {}
             Err(e) -> {
                 return Err(io(e))
@@ -380,6 +393,19 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             flush()?
         }
         return Ok(c.ts)
+    }
+
+    // Make the records written under `deferSync` durable.
+    pub fun syncLog(): Result<Unit, DbError> {
+        if not unsynced {
+            return Ok(Unit)
+        }
+        unsynced = false
+        syncCount += 1
+        return match wal.sync() {
+            Ok(_) -> Ok(Unit)
+            Err(e) -> Err(io(e))
+        }
     }
 
     // Write the memtable out as a table, and start a new log segment.
@@ -396,6 +422,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         let path = tableName(dir, id)
         match writeTable(path, entries) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
         let table = match Sst.open(id, path) { Ok(v) -> v, Err(e) -> return Err(failed(e)) }
+        syncLog()?
         let old = wal
         let fresh = match Wal.create(dir, old.number + 1) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
         tables.insert(0, table)

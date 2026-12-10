@@ -450,3 +450,31 @@ test "what concurrent transactions committed survives a reopen" {
     t.rollback()
     again.close()
 }
+
+test "group commit: concurrent commits share log syncs, and all survive a reopen" {
+    let dir = ".dovy-build/db-test-group-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    let db = Database.open(dir).must()
+    var tasks = List<Task<Unit>>()
+    for w in 0..<16 {
+        tasks.add(async {
+            for i in 0..<10 {
+                _ = db.transact<Unit> { t ->
+                    t.put(k("g$w-$i"), k("v"))?
+                    Ok(Unit)
+                }.must()
+            }
+        })
+    }
+    for t in tasks {
+        await t
+    }
+    let syncs = db.syncs()
+    db.close()
+    assert syncs < 160
+    let again = Database.open(dir).must()
+    let t = again.begin()
+    assert t.scan(k("g")).must().count == 160
+    t.rollback()
+    again.close()
+}
