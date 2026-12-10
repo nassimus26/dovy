@@ -1,0 +1,351 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `FileLog`: the default `LogStore` (29.9), a Raft log in a directory.
+//
+// - `log` holds records, each its length and CRC-32C in 4 bytes, then a
+//   type byte and its fields: entries appended from an index (replacing
+//   what followed it), or the hard state. Records are written as they
+//   come and made durable by `sync`, which the program calls when
+//   `Ready.mustSync` says so.
+// - `snapshot` holds the last snapshot, with its checksum.
+// - Opening replays the records up to the first torn or corrupt one,
+//   then writes the log again into a fresh file put in place by a rename,
+//   so nothing is ever appended after a torn record. Compaction and
+//   installing a snapshot write the snapshot, then the log, the same way.
+//
+// The entries are also kept in memory, for reads. A write that fails
+// fails the program: a replica whose log cannot be written must not go
+// on voting or acknowledging.
+
+import fs
+import fs.{File, IoError, IoErrorKind}
+
+internal const RECORD_ENTRIES = 1
+internal const RECORD_STATE = 2
+
+pub class FileLog(pub dir: String, internal mem: MemoryLog, internal var file: File, internal var size: Int) : LogStore {
+    // Opens the log in `dir`, creating the directory if needed. With
+    // `voters`, a log that holds nothing yet starts as one of the first
+    // replicas of a group with those voters.
+    pub static fun open(dir: String, voters: List<Int> = []): Result<FileLog, IoError> {
+        if not fs.exists(dir) {
+            fs.createDir(dir, parents = true)?
+        }
+        var mem = MemoryLog()
+        var fresh = true
+        let snapPath = "$dir/snapshot"
+        if fs.exists(snapPath) {
+            let snap = decodeSnapshot(fs.readBytes(snapPath)?) ?? return Err(IoError(IoErrorKind.InvalidData, snapPath))
+            mem.install(snap)
+            fresh = false
+        }
+        let logPath = "$dir/log"
+        if fs.exists(logPath) {
+            for record in readRecords(fs.readBytes(logPath)?) {
+                replay(mem, record)
+                fresh = false
+            }
+        }
+        if fresh and voters.count > 0 {
+            mem = MemoryLog.bootstrap(voters)
+            writeSnapshot(dir, mem.snapshot() ?? fail("bootstrap has a snapshot"))?
+        }
+        let (file, size) = rewrite(dir, mem)?
+        return Ok(FileLog(dir, mem, file, size))
+    }
+
+    pub fun hardState(): HardState = mem.hardState()
+
+    pub fun saveHardState(state: HardState) {
+        mem.saveHardState(state)
+        let out = ByteBuffer()
+        out.add(u8(RECORD_STATE))
+        putInt(out, state.term)
+        putInt(out, state.vote)
+        putInt(out, state.commit)
+        write(out.toBytes())
+    }
+
+    pub fun snapshot(): Snapshot? = mem.snapshot()
+    pub fun firstIndex(): Int = mem.firstIndex()
+    pub fun lastIndex(): Int = mem.lastIndex()
+    pub fun termAt(index: Int): Int? = mem.termAt(index)
+    pub fun entries(from: Int, until: Int): List<Entry> = mem.entries(from, until)
+
+    pub fun append(entries: List<Entry>) {
+        if entries.count == 0 {
+            return
+        }
+        mem.append(entries)
+        write(encodeEntries(entries))
+    }
+
+    pub fun install(snapshot: Snapshot) {
+        mem.install(snapshot)
+        persistSnapshot(snapshot)
+    }
+
+    pub fun compact(snapshot: Snapshot) {
+        mem.compact(snapshot)
+        persistSnapshot(snapshot)
+    }
+
+    pub fun sync() {
+        sure(file.syncData())
+    }
+
+    pub fun close() {
+        file.close()
+    }
+
+    internal fun persistSnapshot(snapshot: Snapshot) {
+        sure(writeSnapshot(dir, snapshot))
+        file.close()
+        let (f, s) = sure(rewrite(dir, mem))
+        file = f
+        size = s
+    }
+
+    internal fun write(payload: Bytes) {
+        let record = frame(payload)
+        sure(file.writeBytesAt(size, record))
+        size += record.count
+    }
+}
+
+internal fun sure<T>(r: Result<T, IoError>): T = match r {
+    Ok(v) -> v
+    Err(e) -> fail("the Raft log cannot be written: ${e.message}")
+}
+
+// Writes the whole of `mem` (hard state, then entries) into a new log
+// file put in place by a rename, and opens it for appending.
+internal fun rewrite(dir: String, mem: MemoryLog): Result<(File, Int), IoError> {
+    let path = "$dir/log"
+    let out = ByteBuffer()
+    let hs = mem.hardState()
+    let state = ByteBuffer()
+    state.add(u8(RECORD_STATE))
+    putInt(state, hs.term)
+    putInt(state, hs.vote)
+    putInt(state, hs.commit)
+    out.addBytes(frame(state.toBytes()))
+    let all = mem.entries(mem.firstIndex(), mem.lastIndex() + 1)
+    if all.count > 0 {
+        out.addBytes(frame(encodeEntries(all)))
+    }
+    let tmp = File.create(path)?
+    tmp.writeBytes(out.toBytes())?
+    tmp.finish()?
+    fs.syncDir(dir)?
+    let file = File.update(path)?
+    return Ok((file, out.count))
+}
+
+internal fun writeSnapshot(dir: String, snapshot: Snapshot): Result<Unit, IoError> {
+    let out = ByteBuffer()
+    putInt(out, snapshot.index)
+    putInt(out, snapshot.term)
+    let m = snapshot.membership.encode()
+    putInt(out, m.count)
+    out.addBytes(m)
+    putInt(out, snapshot.data.count)
+    out.addBytes(snapshot.data)
+    let f = File.create("$dir/snapshot")?
+    f.writeBytes(frame(out.toBytes()))?
+    f.finish()?
+    fs.syncDir(dir)?
+    return Ok(Unit)
+}
+
+internal fun decodeSnapshot(raw: Bytes): Snapshot? {
+    let records = readRecords(raw)
+    if records.count != 1 {
+        return null
+    }
+    let r = LogReader(records[0])
+    let index = r.int()
+    let term = r.int()
+    let m = r.take(r.int())
+    let data = r.take(r.int())
+    if r.bad {
+        return null
+    }
+    return Snapshot(index, term, Membership.decode(m), data)
+}
+
+internal fun encodeEntries(entries: List<Entry>): Bytes {
+    let out = ByteBuffer()
+    out.add(u8(RECORD_ENTRIES))
+    putInt(out, entries.count)
+    for e in entries {
+        putInt(out, e.term)
+        putInt(out, e.index)
+        out.add(u8(match e.kind {
+            EntryKind.Command -> 0
+            EntryKind.Noop -> 1
+            EntryKind.Config -> 2
+        }))
+        putInt(out, e.data.count)
+        out.addBytes(e.data)
+    }
+    return out.toBytes()
+}
+
+internal fun replay(mem: MemoryLog, record: Bytes) {
+    let r = LogReader(record)
+    let kind = r.byte()
+    if kind == RECORD_STATE {
+        let term = r.int()
+        let vote = r.int()
+        let commit = r.int()
+        if not r.bad {
+            mem.saveHardState(HardState(term, vote, commit))
+        }
+        return
+    }
+    if kind != RECORD_ENTRIES {
+        return
+    }
+    let n = r.int()
+    var entries = List<Entry>()
+    var i = 0
+    while i < n and not r.bad {
+        let term = r.int()
+        let index = r.int()
+        let k = r.byte()
+        let data = r.take(r.int())
+        let kindOf = if k == 0 { EntryKind.Command } else if k == 1 { EntryKind.Noop } else { EntryKind.Config }
+        entries.add(Entry(term, index, kindOf, data))
+        i += 1
+    }
+    if r.bad or entries.count == 0 {
+        return
+    }
+    // Entries a later snapshot covers are skipped.
+    let first = mem.firstIndex()
+    var keep = List<Entry>()
+    for e in entries {
+        if e.index >= first {
+            keep.add(e)
+        }
+    }
+    if keep.count > 0 and keep[0].index <= mem.lastIndex() + 1 {
+        mem.append(keep)
+    }
+}
+
+// The records of a log file written whole, in order.
+internal fun readRecords(data: Bytes): List<Bytes> {
+    var out = List<Bytes>()
+    var at = 0
+    while at + 8 <= data.count {
+        let length = fixedAt(data, at, 4)
+        let sum = fixedAt(data, at + 4, 4)
+        if at + 8 + length > data.count {
+            break
+        }
+        let record = data.slice(at + 8, at + 8 + length)
+        if crc32c(record) != sum {
+            break
+        }
+        out.add(record)
+        at += 8 + length
+    }
+    return out
+}
+
+internal fun frame(payload: Bytes): Bytes {
+    let out = ByteBuffer()
+    putFixed(out, payload.count, 4)
+    putFixed(out, crc32c(payload), 4)
+    out.addBytes(payload)
+    return out.toBytes()
+}
+
+internal fun putInt(out: ByteBuffer, v: Int) = putFixed(out, v, 8)
+
+internal fun putFixed(out: ByteBuffer, v: Int, n: Int) {
+    var i = 0
+    while i < n {
+        out.add(u8((v >> (8 * (n - 1 - i))) & 0xFF))
+        i += 1
+    }
+}
+
+internal fun fixedAt(data: Bytes, at: Int, n: Int): Int {
+    var v = 0
+    var i = 0
+    while i < n {
+        v = (v << 8) | Int(data[at + i])
+        i += 1
+    }
+    return v
+}
+
+internal lazy let CRC_TABLE: List<Int> = crcTable()
+
+internal fun crcTable(): List<Int> {
+    var table = List<Int>()
+    var n = 0
+    while n < 256 {
+        var c = n
+        var k = 0
+        while k < 8 {
+            c = if (c & 1) != 0 { 0x82F63B78 ^ (c >> 1) } else { c >> 1 }
+            k += 1
+        }
+        table.add(c)
+        n += 1
+    }
+    return table
+}
+
+internal fun crc32c(data: Bytes): Int {
+    let table = CRC_TABLE
+    var c = 0xFFFFFFFF
+    var i = 0
+    while i < data.count {
+        c = table[(c ^ Int(data[i])) & 0xFF] ^ (c >> 8)
+        i += 1
+    }
+    return c ^ 0xFFFFFFFF
+}
+
+internal class LogReader(internal data: Bytes) {
+    internal var at = 0
+    internal var bad = false
+
+    internal fun int(): Int {
+        if at + 8 > data.count {
+            bad = true
+            at = data.count
+            return 0
+        }
+        let v = fixedAt(data, at, 8)
+        at += 8
+        return v
+    }
+
+    internal fun byte(): Int {
+        if at >= data.count {
+            bad = true
+            return 0
+        }
+        let v = Int(data[at])
+        at += 1
+        return v
+    }
+
+    internal fun take(n: Int): Bytes {
+        if n < 0 or at + n > data.count {
+            bad = true
+            at = data.count
+            return Bytes.empty()
+        }
+        let b = data.slice(at, at + n)
+        at += n
+        return b
+    }
+}

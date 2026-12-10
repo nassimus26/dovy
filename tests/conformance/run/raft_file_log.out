@@ -1,0 +1,5 @@
+node 1: term kept true, commit kept true, last kept true
+node 2: term kept true, commit kept true, last kept true
+node 3: term kept true, commit kept true, last kept true
+node 1 starts after its snapshot: true
+the group commits after the restart: true
