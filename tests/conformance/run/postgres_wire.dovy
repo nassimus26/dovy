@@ -1,0 +1,518 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The PostgreSQL driver (chapter 24.6) against a server written here that
+// speaks the protocol as PostgreSQL does: SCRAM-SHA-256 with the proofs
+// checked both ways, the extended protocol with statements parsed once,
+// TLS with the server's chain checked, typed rows, errors with their
+// SQLSTATE, and transactions. The server
+// runs the SQL on the database held in memory. A test against a real
+// server, when one runs, is in crates/dovy_cli/tests/postgres.rs.
+
+import crypto
+import crypto.{Hash}
+import crypto.{SigningKey, SignatureAlgorithm}
+import net.{TcpListener, TcpStream}
+import postgres
+import postgres.{Config, TlsMode}
+import sql
+import sql.{Crud, Migration, SqlValue, MemoryDriver, DbError, DbErrorKind}
+import tls.{TlsStream, TlsConfig, TlsServerConfig, TrustStore, Certificate}
+
+@Table("todos")
+value Todo(@Id(generated = true) id: Int, title: String, done: Bool, score: f64? = null)
+
+@Repository
+trait TodoRepo : Crud<Todo, Int> {
+    fun findByDoneFalseOrderByIdDesc(): Result<List<Todo>>
+
+    fun findByIdIn(ids: List<Int>): Result<List<Todo>>
+
+    fun countByTitleContaining(part: String): Result<Int>
+}
+
+// ------------------------------------------------------------- the server
+
+const PASSWORD = "s3cret"
+
+// A root and a leaf for 127.0.0.1 with P-256 keys, as in run/tls.dovy.
+const CA =
+    "308201643082010aa00302010202144e56b323d5edd56de0cec785a066d867f7a0df3d300a06082a8648ce3d04030230173115301306035504030c0c446f767920546573742043413020170d3236313230393138333235365a180f32313236313131353138333235365a30173115301306035504030c0c446f767920546573742043413059301306072a8648ce3d020106082a8648ce3d03010703420004113458ab8865e1d063e75d4ad63a6b7660bd5aacb8f2073eedd0c66589b1752ade409b8f5d0dba91a6963bfd4ed01d123dbb262f25cad6d7055c18ce54c23043a3323030301d0603551d0e0416041451afc21db204322607f9320b3fa59bfb4e597486300f0603551d130101ff040530030101ff300a06082a8648ce3d0403020348003045022100ee0eff8108b8e87e661cdd77e8055482da7f855f76bb2e67ab626f0cc3ca99890220248fd9b1d17763153791515fa1f4d46eade13f615ae6620d4718b832f9833710"
+const LEAF = "308201653082010ba0030201020214547451ef44cc9faa338bcfd7d7e42c24aa547c91300a06082a8648ce3d04030230173115301306035504030c0c446f767920546573742043413020170d3236313230393138333235365a180f32313236313131353138333235365a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d030107034200044cc9c3b5f74c22fa01d429240199522dcfd4a04fc00c46d42bdec058ffe3b106870369166f23b11ece75836c2e1a8406ed100395e626a49767c0ea5130209321a336303430090603551d130402300030270603551d110420301e82096c6f63616c686f7374820b2a2e646f76792e7465737487047f000001300a06082a8648ce3d04030203480030450221008f133f73925d2caf94730249107e99878269392c3c40b235218e8dc005df5103022020f9608b8525f4b553c07a434ebac8fbc0fa0b9d4418d11d24095dc9c715eef5"
+const LEAF_KEY = "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b020101042081533b2526444487bb208372178aa458b9984c47fe576041cb23970f5d4f645ea144034200044cc9c3b5f74c22fa01d429240199522dcfd4a04fc00c46d42bdec058ffe3b106870369166f23b11ece75836c2e1a8406ed100395e626a49767c0ea5130209321"
+
+fun hex(text: String): Bytes = Bytes.fromHex(text) ?? Bytes.empty()
+
+fun b64(data: Bytes): String {
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let out = StringBuilder()
+    var i = 0
+    while i < data.count {
+        let n = (Int(data[i]) << 16) | ((if i + 1 < data.count { Int(data[i + 1]) } else { 0 }) << 8) | (if i + 2 < data.count { Int(data[i + 2]) } else { 0 })
+        var k = 0
+        while k < 4 {
+            if i + k - 1 < data.count {
+                let at = (n >> (18 - 6 * k)) & 63
+                out.append(alphabet.slice(StrIndex(at), StrIndex(at + 1)))
+            } else {
+                out.append("=")
+            }
+            k += 1
+        }
+        i += 3
+    }
+    return out.build()
+}
+
+fun unb64(text: String): Bytes {
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    var out = List<u8>()
+    var acc = 0
+    var bits = 0
+    for c in text.chars() {
+        if c == '=' {
+            break
+        }
+        let at = alphabet.indexOf("$c") ?? return Bytes.of(out)
+        acc = (acc << 6) | at.byte
+        bits += 6
+        if bits >= 8 {
+            bits -= 8
+            out.add(u8((acc >> bits) & 255))
+        }
+    }
+    return Bytes.of(out)
+}
+
+fun xorBytes(a: Bytes, b: Bytes): Bytes {
+    var out = List<u8>()
+    var i = 0
+    while i < a.count {
+        out.add(u8(Int(a[i]) ^ Int(b[i])))
+        i += 1
+    }
+    return Bytes.of(out)
+}
+
+fun salted(password: String, salt: Bytes, iterations: Int): Bytes {
+    let first = ByteBuffer()
+    first.addBytes(salt)
+    first.addU32(1, true)
+    var u = crypto.hmac(password.bytes(), first.toBytes(), Hash.Sha256)
+    var out = u
+    var i = 1
+    while i < iterations {
+        u = crypto.hmac(password.bytes(), u, Hash.Sha256)
+        out = xorBytes(out, u)
+        i += 1
+    }
+    return out
+}
+
+class Peer(stream: TcpStream) {
+    var buffer = Bytes.empty()
+    internal var secure: TlsStream? = null
+
+    internal fun need(n: Int): Bool {
+        while buffer.count < n {
+            let t = secure
+            let got = if t != null { t.read(65536).ok() ?? Bytes.empty() } else { stream.read(65536).ok() ?? Bytes.empty() }
+            if got.count == 0 {
+                return false
+            }
+            buffer = buffer.add(got)
+        }
+        return true
+    }
+
+    internal fun take(n: Int): Bytes {
+        let b = buffer.take(n)
+        buffer = buffer.drop(n)
+        return b
+    }
+
+    // A message after startup: its type and body, or null at the end.
+    internal fun message(): (Int, Bytes)? {
+        if not need(5) {
+            return null
+        }
+        let kind = buffer.readU8(0)
+        let length = buffer.readU32(1, true)
+        if not need(1 + length) {
+            return null
+        }
+        let all = take(1 + length)
+        return (kind, all.drop(5))
+    }
+
+    // The startup packet's body, which has no type byte.
+    internal fun startup(): Bytes? {
+        if not need(4) {
+            return null
+        }
+        let length = buffer.readU32(0, true)
+        if not need(length) {
+            return null
+        }
+        return take(length).drop(4)
+    }
+
+    internal fun send(kind: Char, body: Bytes) {
+        let out = ByteBuffer()
+        out.add(u8(Int(kind)))
+        out.addU32(body.count + 4, true)
+        out.addBytes(body)
+        let t = secure
+        if t != null {
+            let _ = t.write(out.toBytes())
+        } else {
+            let _ = stream.write(out.toBytes())
+        }
+    }
+}
+
+fun cstring(text: String): Bytes = text.bytes().add(Bytes.of([u8(0)]))
+
+class Reader(body: Bytes) {
+    var at = 0
+
+    internal fun cstr(): String {
+        let end = body.indexOf(u8(0), at) ?? body.count
+        let s = body.slice(at, end).decodeUtf8() ?? ""
+        at = end + 1
+        return s
+    }
+
+    internal fun i16(): Int {
+        let v = body.readI16(at, true)
+        at += 2
+        return v
+    }
+
+    internal fun i32(): Int {
+        let v = body.readI32(at, true)
+        at += 4
+        return v
+    }
+
+    internal fun bytes(n: Int): Bytes {
+        let b = body.slice(at, at + n)
+        at += n
+        return b
+    }
+}
+
+fun auth(code: Int, data: Bytes = Bytes.empty()): Bytes {
+    let out = ByteBuffer()
+    out.addU32(code, true)
+    out.addBytes(data)
+    return out.toBytes()
+}
+
+// A parameter's text as the value it most likely is.
+fun guess(text: String): SqlValue {
+    let n = text.toInt()
+    if n != null {
+        return SqlValue.Integer(n)
+    }
+    if text == "true" {
+        return SqlValue.Boolean(true)
+    }
+    if text == "false" {
+        return SqlValue.Boolean(false)
+    }
+    if text.contains(".") {
+        let x = text.toFloat()
+        if x != null {
+            return SqlValue.Real(x)
+        }
+    }
+    return SqlValue.Text(text)
+}
+
+fun cell(v: SqlValue): String = match v {
+    SqlValue.Integer(n) -> "$n"
+    SqlValue.Real(x)    -> "$x"
+    SqlValue.Boolean(b) -> if b { "t" } else { "f" }
+    SqlValue.Text(s)    -> s
+    else                -> ""
+}
+
+fun oid(rows: List<List<SqlValue>>, column: Int): Int {
+    for r in rows {
+        match r[column] {
+            SqlValue.Integer(_) -> return 20
+            SqlValue.Real(_)    -> return 701
+            SqlValue.Boolean(_) -> return 16
+            SqlValue.Text(_)    -> return 25
+            else                -> {
+            }
+        }
+    }
+    return 25
+}
+
+fun sqlstate(e: DbError): String = match e.kind {
+    DbErrorKind.NotUnique  -> "23505"
+    DbErrorKind.Constraint -> "23502"
+    DbErrorKind.Syntax     -> "42601"
+    DbErrorKind.Schema     -> "42P01"
+    else                   -> "XX000"
+}
+
+// `$1`, `$2`... back to `?`, with the parameters in the order they appear.
+fun unnumbered(text: String, values: List<SqlValue>): (String, List<SqlValue>) {
+    let out = StringBuilder()
+    var ordered: List<SqlValue> = []
+    var cs: List<Char> = []
+    for ch in text.chars() {
+        cs.add(ch)
+    }
+    var i = 0
+    while i < cs.count {
+        if cs[i] == '$' {
+            var j = i + 1
+            var n = 0
+            while j < cs.count and cs[j] >= '0' and cs[j] <= '9' {
+                n = n * 10 + (Int(cs[j]) - 48)
+                j += 1
+            }
+            ordered.add(values[n - 1])
+            out.append("?")
+            i = j
+        } else {
+            out.appendChar(cs[i])
+            i += 1
+        }
+    }
+    return (out.build(), ordered)
+}
+
+fun serve(stream: TcpStream, db: MemoryDriver, secure: TlsServerConfig?) {
+    let peer = Peer(stream)
+    var start = peer.startup() ?? return
+    if start.readU32(0, true) == 80877103 {
+        // `S` and a TLS handshake when this server has a certificate, else `N`.
+        if secure != null {
+            let _ = stream.write(Bytes.of([u8(83)]))
+            peer.secure = TlsStream.accept(stream, secure).ok() ?? return
+        } else {
+            let _ = stream.write(Bytes.of([u8(78)]))
+        }
+        start = peer.startup() ?? return
+    }
+    // SCRAM-SHA-256, with the client's proof checked.
+    peer.send('R', auth(10, cstring("SCRAM-SHA-256").add(Bytes.of([u8(0)]))))
+    let (_, initial) = peer.message() ?? return
+    let r = Reader(initial)
+    r.cstr()
+    let clientFirst = r.bytes(r.i32()).decodeUtf8() ?? ""
+    let clientFirstBare = clientFirst.slice(StrIndex(3))
+    let clientNonce = clientFirstBare.slice(StrIndex(5))
+    let salt = "fixed-salt-1234".bytes()
+    let serverFirst = "r=${clientNonce}srv,s=${b64(salt)},i=4096"
+    peer.send('R', auth(11, serverFirst.bytes()))
+    let (_, finalBody) = peer.message() ?? return
+    let clientFinal = finalBody.decodeUtf8() ?? ""
+    let comma = clientFinal.lastIndexOf(",p=") ?? return
+    let withoutProof = clientFinal.slice(StrIndex(0), comma)
+    let proof = unb64(clientFinal.slice(StrIndex(comma.byte + 3)))
+    let key = salted(PASSWORD, salt, 4096)
+    let storedKey = crypto.sha256(crypto.hmac(key, "Client Key".bytes(), Hash.Sha256))
+    let message = "$clientFirstBare,$serverFirst,$withoutProof"
+    let signature = crypto.hmac(storedKey, message.bytes(), Hash.Sha256)
+    if not crypto.equal(crypto.sha256(xorBytes(proof, signature)), storedKey) {
+        peer.send('E', cstring("SFATAL").add(cstring("C28P01")).add(cstring("Mpassword authentication failed")).add(Bytes.of([u8(0)])))
+        return
+    }
+    let serverKey = crypto.hmac(key, "Server Key".bytes(), Hash.Sha256)
+    peer.send('R', auth(12, "v=${b64(crypto.hmac(serverKey, message.bytes(), Hash.Sha256))}".bytes()))
+    peer.send('R', auth(0))
+    peer.send('S', cstring("server_version").add(cstring("17.0 (dovy test)")))
+    peer.send('Z', Bytes.of([u8(73)]))
+
+    var statements: Map<String, String> = Map()
+    var portal = ""
+    var params: List<SqlValue> = []
+    var failed = false
+    var inBlock = false
+    while true {
+        let (kind, body) = peer.message() ?? return
+        let m = Reader(body)
+        if kind == 88 {
+            return
+        }
+        if kind == 83 {
+            failed = false
+            peer.send('Z', Bytes.of([u8(if inBlock { 84 } else { 73 })]))
+            continue
+        }
+        if failed {
+            continue
+        }
+        if kind == 80 {
+            let name = m.cstr()
+            statements[name] = m.cstr()
+            peer.send('1', Bytes.empty())
+        } else if kind == 68 {
+            peer.send('t', Bytes.of([u8(0), u8(0)]))
+        } else if kind == 66 {
+            m.cstr()
+            portal = statements.get(m.cstr()) ?? ""
+            let formats = m.i16()
+            var f = 0
+            while f < formats {
+                m.i16()
+                f += 1
+            }
+            params = []
+            let count = m.i16()
+            var p = 0
+            while p < count {
+                let length = m.i32()
+                params.add(if length < 0 { SqlValue.Null } else { guess(m.bytes(length).decodeUtf8() ?? "") })
+                p += 1
+            }
+            peer.send('2', Bytes.empty())
+        } else if kind == 69 {
+            var (text, values) = unnumbered(portal, params)
+            let lower = text.trim().lower()
+            var returning = false
+            let at = lower.indexOf(" returning ")
+            if at != null {
+                text = text.slice(StrIndex(0), at)
+                returning = true
+            }
+            if lower == "begin" {
+                inBlock = true
+            } else if lower == "commit" or lower == "rollback" {
+                inBlock = false
+            }
+            if lower.startsWith("select") {
+                match db.query(text, values) {
+                    Ok(rows) -> {
+                        let desc = ByteBuffer()
+                        desc.addU16(rows.columns.count, true)
+                        var c = 0
+                        while c < rows.columns.count {
+                            desc.addBytes(cstring(rows.columns[c]))
+                            desc.addU32(0, true)
+                            desc.addU16(0, true)
+                            desc.addU32(oid(rows.rows, c), true)
+                            desc.addU16(0, true)
+                            desc.addU32(0, true)
+                            desc.addU16(0, true)
+                            c += 1
+                        }
+                        peer.send('T', desc.toBytes())
+                        for row in rows.rows {
+                            let d = ByteBuffer()
+                            d.addU16(row.count, true)
+                            for v in row {
+                                match v {
+                                    SqlValue.Null -> d.addU32(0xFFFFFFFF, true)
+                                    else          -> {
+                                        let b = cell(v).bytes()
+                                        d.addU32(b.count, true)
+                                        d.addBytes(b)
+                                    }
+                                }
+                            }
+                            peer.send('D', d.toBytes())
+                        }
+                        peer.send('C', cstring("SELECT ${rows.count}"))
+                    }
+                    Err(e)   -> {
+                        peer.send('E', cstring("SERROR").add(cstring("C${sqlstate(e)}")).add(cstring("M${e.detail}")).add(Bytes.of([u8(0)])))
+                        failed = true
+                    }
+                }
+            } else {
+                match db.execute(text, values) {
+                    Ok(done) -> {
+                        if returning {
+                            let desc = ByteBuffer()
+                            desc.addU16(1, true)
+                            desc.addBytes(cstring("id"))
+                            desc.addU32(0, true)
+                            desc.addU16(0, true)
+                            desc.addU32(20, true)
+                            desc.addU16(8, true)
+                            desc.addU32(0, true)
+                            desc.addU16(0, true)
+                            peer.send('T', desc.toBytes())
+                            let d = ByteBuffer()
+                            d.addU16(1, true)
+                            let b = "${done.lastId ?? 0}".bytes()
+                            d.addU32(b.count, true)
+                            d.addBytes(b)
+                            peer.send('D', d.toBytes())
+                        }
+                        let word = lower.split(" ")[0].upper()
+                        peer.send('C', cstring(if word == "INSERT" { "INSERT 0 ${done.rows}" } else { "$word ${done.rows}" }))
+                    }
+                    Err(e)   -> {
+                        peer.send('E', cstring("SERROR").add(cstring("C${sqlstate(e)}")).add(cstring("M${e.detail}")).add(Bytes.of([u8(0)])))
+                        failed = true
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------- the client
+
+fun main(): Result<Unit> {
+    let listener = TcpListener.bind("127.0.0.1", 0).ok() ?? return Err(DbError(DbErrorKind.Driver, "no port"))
+    let port = (listener.localAddress().ok()?.port) ?? 0
+    let key = SigningKey.fromDer(SignatureAlgorithm.EcdsaSha256, hex(LEAF_KEY)).ok() ?? return Err(DbError(DbErrorKind.Driver, "no key"))
+    let tlsServer = TlsServerConfig([hex(LEAF), hex(CA)], key)
+    let ca = Certificate.parse(hex(CA)).ok() ?? return Err(DbError(DbErrorKind.Driver, "no root"))
+    let server = async {
+        let db = MemoryDriver()
+        for i in 0..<3 {
+            let stream = listener.accept().ok() ?? break
+            serve(stream, db, if i == 1 { tlsServer } else { null })
+            stream.close()
+        }
+    }
+    let config = Config(port = port, user = "dovy", password = PASSWORD, database = "dovy")
+
+    match postgres.connect(Config(port = port, user = "dovy", password = "wrong", database = "dovy", tls = TlsMode.Disable)) {
+        Ok(_)  -> print("unexpected")
+        Err(e) -> print(e.message)
+    }
+
+    // TLS required, and the server's chain checked against the root.
+    let c = postgres.Connection.open(Config(port = port, user = "dovy", password = PASSWORD, database = "dovy", tls = TlsMode.Require, tlsConfig = TlsConfig(roots = TrustStore([ca]))))?
+    print("secure: ${c.isSecure}, version: ${c.parameters["server_version"] ?? "?"}")
+    c.close()
+
+    let conn = postgres.Connection.open(config)?
+    let db = sql.Database(postgres.PgDriver(conn))
+    db.apply([Migration("0001_todos.sql", "create table todos (id integer primary key, title text not null, done boolean not null, score real)")])?
+    let repo: any TodoRepo = TodoRepoImpl(db)
+    let a = repo.insert(Todo(0, "milk", false, 1.5))?
+    let b = repo.insert(Todo(0, "bread's crust", true))?
+    repo.insert(Todo(0, "eggs", false))?
+    print("${a.id} ${b.id} ${b.title}")
+    print((repo.findByDoneFalseOrderByIdDesc()?).map { it.title })
+    print((repo.findByIdIn([a.id, b.id])?).map { it.id })
+    print((repo.findByIdIn([])?).count)
+    print(repo.countByTitleContaining("r")?)
+    repo.update(Todo(a.id, "oat milk", true, 2.25))?
+    print(repo.get(a.id)?)
+    print(db.execute("insert into todos (id, title, done) values (?, ?, ?)", [SqlValue.Integer(a.id), SqlValue.Text("dup"), SqlValue.Boolean(false)]))
+    print(db.query("select title from nowhere", []))
+    let r: Result<Unit> = db.transaction {
+        repo.insert(Todo(0, "rolled back", false))?
+        let e: Result<Unit> = Err(DbError(DbErrorKind.Constraint, "no"))
+        e
+    }
+    print(r)
+    print(repo.count()?)
+    conn.close()
+    await server
+    return Ok(())
+}

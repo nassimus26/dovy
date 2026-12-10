@@ -904,6 +904,8 @@ fun isIntegerKey(c: ColumnDef): Bool = c.primary and (c.type == "integer" or c.t
 // ------------------------------------------------------------- driver
 
 pub class MemoryDriver() : Driver {
+    pub fun returnsKeys(): Bool = false
+
     var tables: List<Table> = []
     // The tables as they were at `begin`, to go back to at `rollback`.
     var saved: List<List<Table>> = []

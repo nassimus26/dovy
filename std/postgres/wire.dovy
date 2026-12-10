@@ -1,0 +1,247 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The bytes of a PostgreSQL connection (protocol 3.0): the transport,
+// plain TCP or TLS over it, and the messages read from it whole, each a
+// type byte and a big-endian length that counts itself.
+
+import net.{TcpStream, NetError}
+import sql.{DbError, DbErrorKind}
+import tls.{TlsStream, TlsConfig, TlsError}
+
+internal fun driverError(detail: String): DbError = DbError(DbErrorKind.Driver, detail)
+
+internal fun netError(e: NetError): DbError = driverError("network: ${e.message}")
+
+internal fun tlsError(e: TlsError): DbError = driverError("tls: ${e.message}")
+
+// The connection's bytes, over TCP, or TLS once the server accepts it.
+internal class Transport(internal tcp: TcpStream) {
+    var secure: TlsStream? = null
+    var buffer: Bytes = Bytes.empty()
+    var at = 0
+
+    internal get isSecure: Bool = secure != null
+
+    // Start TLS over the TCP connection.
+    internal fun startTls(serverName: String, config: TlsConfig): Result<Unit, DbError> {
+        match TlsStream.over(tcp, serverName, config) {
+            Ok(s)  -> {
+                secure = s
+                return Ok(())
+            }
+            Err(e) -> return Err(tlsError(e))
+        }
+    }
+
+    internal fun write(data: Bytes): Result<Unit, DbError> {
+        let s = secure
+        if s != null {
+            match s.write(data) {
+                Ok(_)  -> return Ok(())
+                Err(e) -> return Err(tlsError(e))
+            }
+        }
+        match tcp.write(data) {
+            Ok(_)  -> return Ok(())
+            Err(e) -> return Err(netError(e))
+        }
+    }
+
+    // Read until `count` bytes past `at` are buffered.
+    internal fun fill(count: Int): Result<Unit, DbError> {
+        while buffer.count - at < count {
+            let s = secure
+            var got = Bytes.empty()
+            if s != null {
+                match s.read(65536) {
+                    Ok(b)  -> {
+                        got = b
+                    }
+                    Err(e) -> return Err(tlsError(e))
+                }
+            } else {
+                match tcp.read(65536) {
+                    Ok(b)  -> {
+                        got = b
+                    }
+                    Err(e) -> return Err(netError(e))
+                }
+            }
+            if got.count == 0 {
+                return Err(driverError("the server closed the connection"))
+            }
+            if at > 0 {
+                buffer = buffer.drop(at)
+                at = 0
+            }
+            buffer = buffer.add(got)
+        }
+        return Ok(())
+    }
+
+    // One byte, for the answer to `SSLRequest`.
+    internal fun readByte(): Result<Int, DbError> {
+        fill(1)?
+        let b = buffer.readU8(at)
+        at += 1
+        return Ok(b)
+    }
+
+    // The next message: its type and its body.
+    internal fun message(): Result<Message, DbError> {
+        fill(5)?
+        let kind = buffer.readU8(at)
+        let length = buffer.readU32(at + 1, true)
+        fill(1 + length)?
+        let body = buffer.slice(at + 5, at + 1 + length)
+        at += 1 + length
+        return Ok(Message(kind, body))
+    }
+
+    internal fun close() {
+        let s = secure
+        if s != null {
+            s.close()
+        } else {
+            tcp.close()
+        }
+    }
+}
+
+// A message from the server.
+internal value Message(internal kind: Int, internal body: Bytes) {
+    internal get type: Char = Char(kind)
+}
+
+// Reading the fields of a message body in order.
+internal class Fields(body: Bytes) {
+    var at = 0
+
+    internal get done: Bool = at >= body.count
+
+    internal fun int32(): Int {
+        let v = body.readI32(at, true)
+        at += 4
+        return v
+    }
+
+    internal fun int16(): Int {
+        let v = body.readI16(at, true)
+        at += 2
+        return v
+    }
+
+    internal fun byte(): Int {
+        let v = body.readU8(at)
+        at += 1
+        return v
+    }
+
+    // A string ended by a zero byte.
+    internal fun cstring(): String {
+        let end = body.indexOf(u8(0), at) ?? body.count
+        let s = body.slice(at, end).decodeUtf8() ?? ""
+        at = end + 1
+        return s
+    }
+
+    internal fun bytes(count: Int): Bytes {
+        let b = body.slice(at, at + count)
+        at += count
+        return b
+    }
+
+    internal fun rest(): Bytes {
+        let b = body.slice(at, body.count)
+        at = body.count
+        return b
+    }
+}
+
+// A message to the server: a type byte, unless 0, then the length.
+internal fun frame(kind: Int, body: Bytes): Bytes {
+    let out = ByteBuffer()
+    if kind != 0 {
+        out.add(u8(kind))
+    }
+    out.addU32(body.count + 4, true)
+    out.addBytes(body)
+    return out.toBytes()
+}
+
+internal fun cstr(out: ByteBuffer, text: String) {
+    out.addBytes(text.bytes())
+    out.add(u8(0))
+}
+
+// ------------------------------------------------------------- base64
+
+const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+internal fun base64(data: Bytes): String {
+    var out = List<u8>()
+    var i = 0
+    while i < data.count {
+        let b0 = Int(data[i])
+        let b1 = if i + 1 < data.count { Int(data[i + 1]) } else { 0 }
+        let b2 = if i + 2 < data.count { Int(data[i + 2]) } else { 0 }
+        out.add(u8(ALPHABET.__byte(b0 >> 2)))
+        out.add(u8(ALPHABET.__byte(((b0 & 3) << 4) | (b1 >> 4))))
+        out.add(
+            u8(
+                if i + 1 < data.count { ALPHABET.__byte(
+                    ((b1 & 15) << 2) | (b2 >> 6),
+                ) } else { 0x3D },
+            ),
+        )
+        out.add(u8(if i + 2 < data.count { ALPHABET.__byte(b2 & 63) } else { 0x3D }))
+        i += 3
+    }
+    return __string(out)
+}
+
+fun sextet(c: Int): Int {
+    if c >= 65 and c <= 90 {
+        return c - 65
+    }
+    if c >= 97 and c <= 122 {
+        return c - 71
+    }
+    if c >= 48 and c <= 57 {
+        return c + 4
+    }
+    if c == 43 {
+        return 62
+    }
+    if c == 47 {
+        return 63
+    }
+    return -1
+}
+
+internal fun unbase64(text: String): Bytes? {
+    let raw = text.bytes()
+    var out = List<u8>()
+    var acc = 0
+    var bits = 0
+    var i = 0
+    while i < raw.count {
+        let c = Int(raw[i])
+        i += 1
+        if c == 61 {
+            break
+        }
+        let v = sextet(c)
+        if v < 0 {
+            return null
+        }
+        acc = (acc << 6) | v
+        bits += 6
+        if bits >= 8 {
+            bits -= 8
+            out.add(u8((acc >> bits) & 255))
+        }
+    }
+    return Bytes.of(out)
+}

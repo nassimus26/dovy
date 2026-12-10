@@ -85,6 +85,10 @@ pub trait Driver {
     fun execute(text: String, params: List<SqlValue>): Result<Exec, DbError>
 
     fun query(text: String, params: List<SqlValue>): Result<Rows, DbError>
+
+    // Whether an `insert` gives the key it made through `returning`, as
+    // PostgreSQL does, rather than in `Exec.lastId`.
+    fun returnsKeys(): Bool
 }
 
 // A migration: a name that orders it, and its SQL.
@@ -120,6 +124,14 @@ pub class Database(driver: any Driver) {
             Err(_) -> driver.execute("rollback", [])?
         }
         return out
+    }
+
+    // Run an `insert`, with the key it made in `lastId`.
+    pub fun insert(text: String, params: List<SqlValue>, key: String): Result<Exec, DbError> {
+        if driver.returnsKeys() {
+            return execute("$text returning $key", params)
+        }
+        return execute(text, params)
     }
 
     // Whether a transaction is open.
@@ -726,8 +738,8 @@ pub fun exists(db: Database, text: String, params: List<SqlValue>): Result<Bool,
 }
 
 // The key of a row just inserted.
-pub fun inserted(db: Database, text: String, params: List<SqlValue>): Result<Int, DbError> {
-    let e = db.execute(text, params)?
+pub fun inserted(db: Database, text: String, params: List<SqlValue>, key: String = "id"): Result<Int, DbError> {
+    let e = db.insert(text, params, key)?
     return Ok(e.lastId ?? return Err(DbError(DbErrorKind.Driver, "the database gave no key for the row inserted")))
 }
 
