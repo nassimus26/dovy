@@ -45,7 +45,7 @@ Status of `main` on 2026-12-10, read from the compiler's code, its conformance t
 
 **How the percentages are weighted.** Each phase counts in proportion to its share of the work, in the units of the first estimates (Phase 0: 1, Phase 1: 12, Phase 2: 8.7, Phase 3: 0.8, Phase 4: 16.5, Phase 5: 15.3, Phase 6: 5, Phase 7: 11.7, Phase 8: 12, Phase 9: 10; 93 in all; Phase 3 was split out of Phase 2 with the weight of its steps, and Phase 5 out of the old Phases 6 and 7 with the weight of its items). Inside a phase, each step carries the weight shown, which is its share of the phase's effort. The Done column gives the share of each step that is on `main` with its conformance tests passing, so the figures never run ahead of the code, and a phase's percentage is the average of its steps' Done, weighted by their Weight.
 
-**Overall: about 33%** (30.5 of 93 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 20% (19.0 of 93).
+**Overall: about 33%** (30.7 of 93 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 20% (19.0 of 93).
 
 ### Phase 0. Foundation: 100%
 
@@ -107,7 +107,7 @@ Status of `main` on 2026-12-10, read from the compiler's code, its conformance t
 | 🔄 | Hot backup and restore: online snapshots that never block, continuous log archiving with point-in-time recovery, incremental backups, scheduled backups with retention and alerts, cluster backups consistent at one timestamp, to disk and object storage; restore of a database, a cluster or one table in one command, verified in tests. Done in `db/core`: hot backups copied outside the engine while it serves commits (files kept until the copy ends, even through compaction), incremental backups that refer to their base's tables, CRC-32C per file with `verifyBackup`, log archiving (`Options.archive`, `rotateLog`) and restore in one call to the latest commit, a commit timestamp or a wall-clock time, `BackupSchedule` with retention and an alert on failure. Left: cluster backups, object storage, restoring one table | 60% | 5% |
 | ⬜ | Simulated cluster tests with injected crashes, partitions and disk faults, replayable from a seed; benchmarks for one node and for the cluster, published; the database's own documentation in `db/docs/`, under CC BY-NC-SA 4.0 like the specification | 0% | 4% |
 
-### Phase 5. AI proof of concept: Dovy-AI: 1%
+### Phase 5. AI proof of concept: Dovy-AI: 2%
 
 Dovy-AI is the second proof of concept, for the AI half as the database is for the systems half: a deep-learning stack written in Dovy, not a binding to PyTorch. It can be built alongside Phase 4, since neither needs the other.
 
