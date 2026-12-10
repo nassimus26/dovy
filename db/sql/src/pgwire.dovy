@@ -1,0 +1,765 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Dovy-DB as a server: the PostgreSQL frontend/backend protocol 3.0, so
+// PostgreSQL drivers and `psql` connect to it. One fiber per connection,
+// each with its own `Session` over the shared `Database`.
+//
+// Both query protocols: the simple one (`Q`, several statements separated
+// by `;`) and the extended one (`Parse`, `Bind`, `Describe`, `Execute`,
+// `Close`, `Flush`, `Sync`), with parameters and results in the text or
+// the binary format. Statements between two `Sync`s outside a transaction
+// block run in one implicit transaction, as PostgreSQL does. No TLS and no
+// password yet: a server listens on the loopback interface by default.
+
+import dovydb.*
+import net.{TcpListener, TcpStream}
+
+// Type oids: int8, float8, text, bool.
+const INT8 = 20
+const FLOAT8 = 701
+const TEXT = 25
+const BOOL = 16
+
+// A running server.
+pub shared class PgServer(internal listener: TcpListener, internal db: Database, internal host: String) : Closeable {
+    let scope = TaskScope()
+    let open = Connections()
+
+    // The port it listens on.
+    pub get port: Int = (listener.localAddress().ok()?.port) ?? 0
+
+    // Serve `db` on `host`:`port` (0 picks a free port).
+    pub static fun start(db: Database, host: String = "127.0.0.1", port: Int = 0): Result<PgServer, SqlError> {
+        let listener = match TcpListener.bind(host, port) {
+            Ok(l) -> l
+            Err(e) -> return Err(SqlError("could not listen on $host:$port: ${e.message}", "08000"))
+        }
+        let server = PgServer(listener, db, host)
+        server.scope.spawn { server.acceptAll() }
+        return Ok(server)
+    }
+
+    internal fun acceptAll() {
+        let schema = Schema()
+        while true {
+            match listener.accept() {
+                Ok(tcp) -> {
+                    if not open.add(tcp) {
+                        tcp.close()
+                        return
+                    }
+                    let connections = open
+                    let database = db
+                    scope.spawn {
+                        serveClient(tcp, database, schema)
+                        connections.remove(tcp)
+                        tcp.close()
+                    }
+                }
+                Err(_) -> return
+            }
+        }
+    }
+
+    // Stop accepting, close the connections, and wait for their fibers.
+    pub fun close() {
+        if not open.close() {
+            return
+        }
+        // Wake the fiber waiting in `accept`.
+        let local = if host == "0.0.0.0" or host == "::" { "127.0.0.1" } else { host }
+        match TcpStream.connect(local, port) {
+            Ok(t) -> t.close()
+            Err(_) -> {}
+        }
+        listener.close()
+        for c in open.all() {
+            _ = c.shutdownWrite()
+        }
+        scope.close()
+    }
+}
+
+// The open connections, and whether the server is closing.
+internal shared class Connections() {
+    var list = List<TcpStream>()
+    var closed = false
+
+    internal fun add(t: TcpStream): Bool {
+        if closed {
+            return false
+        }
+        list.add(t)
+        return true
+    }
+
+    internal fun remove(t: TcpStream) {
+        list = list.filter { it !== t }
+    }
+
+    internal fun all(): List<TcpStream> = list
+
+    // Whether this call closed it.
+    internal fun close(): Bool {
+        if closed {
+            return false
+        }
+        closed = true
+        return true
+    }
+}
+
+// The bytes of one connection: messages read whole, answers buffered until
+// the client waits for them.
+internal class Wire(internal tcp: TcpStream) {
+    var buffer: Bytes = Bytes.empty()
+    var at = 0
+    internal let out = ByteBuffer()
+
+    // Read until `count` bytes past `at` are buffered; false when the
+    // client has gone.
+    internal fun fill(count: Int): Bool {
+        while buffer.count - at < count {
+            let got = match tcp.read(65536) {
+                Ok(b) -> b
+                Err(_) -> return false
+            }
+            if got.count == 0 {
+                return false
+            }
+            if at > 0 {
+                buffer = buffer.drop(at)
+                at = 0
+            }
+            buffer = buffer.add(got)
+        }
+        return true
+    }
+
+    // The start-up packet's body (no type byte), or null.
+    internal fun startup(): Bytes? {
+        if not fill(4) {
+            return null
+        }
+        let length = buffer.readU32(at, true)
+        if length < 8 or not fill(length) {
+            return null
+        }
+        let body = buffer.slice(at + 4, at + length)
+        at += length
+        return body
+    }
+
+    // The next message's type and body, or null when the client has gone.
+    internal fun message(): (Int, Bytes)? {
+        if not fill(5) {
+            return null
+        }
+        let kind = buffer.readU8(at)
+        let length = buffer.readU32(at + 1, true)
+        if length < 4 or not fill(1 + length) {
+            return null
+        }
+        let body = buffer.slice(at + 5, at + 1 + length)
+        at += 1 + length
+        return (kind, body)
+    }
+
+    internal fun send(kind: Int, body: Bytes) {
+        out.add(u8(kind))
+        out.addU32(body.count + 4, true)
+        out.addBytes(body)
+    }
+
+    internal fun raw(b: Bytes) {
+        out.addBytes(b)
+    }
+
+    // Write what is buffered; false when the client has gone.
+    internal fun flush(): Bool {
+        if out.count == 0 {
+            return true
+        }
+        let b = out.toBytes()
+        out.clear()
+        return tcp.write(b).ok() != null
+    }
+}
+
+// Reading the fields of a message body in order.
+internal class Reader(internal body: Bytes) {
+    var at = 0
+
+    internal fun int32(): Int {
+        if at + 4 > body.count {
+            at = body.count
+            return 0
+        }
+        let v = body.readI32(at, true)
+        at += 4
+        return v
+    }
+
+    internal fun int16(): Int {
+        if at + 2 > body.count {
+            at = body.count
+            return 0
+        }
+        let v = body.readI16(at, true)
+        at += 2
+        return v
+    }
+
+    internal fun byte(): Int {
+        if at >= body.count {
+            return 0
+        }
+        let v = body.readU8(at)
+        at += 1
+        return v
+    }
+
+    internal fun cstring(): String {
+        let end = body.indexOf(u8(0), at) ?? body.count
+        let s = body.slice(at, end).decodeUtf8() ?? ""
+        at = if end < body.count { end + 1 } else { body.count }
+        return s
+    }
+
+    internal fun bytes(count: Int): Bytes {
+        let end = if at + count > body.count { body.count } else { at + count }
+        let b = body.slice(at, end)
+        at = end
+        return b
+    }
+}
+
+internal fun cstr(out: ByteBuffer, text: String) {
+    out.addBytes(text.bytes())
+    out.add(u8(0))
+}
+
+internal fun oidOf(t: ColumnType?): Int = match t {
+    ColumnType.Integer -> INT8
+    ColumnType.Float -> FLOAT8
+    ColumnType.Boolean -> BOOL
+    else -> TEXT
+}
+
+// The type a client named for a parameter, or null for "unspecified".
+internal fun typeOfOid(oid: Int): ColumnType? {
+    if oid == 20 or oid == 21 or oid == 23 or oid == 26 {
+        return ColumnType.Integer
+    }
+    if oid == 700 or oid == 701 or oid == 1700 {
+        return ColumnType.Float
+    }
+    if oid == 16 {
+        return ColumnType.Boolean
+    }
+    if oid == 25 or oid == 1043 or oid == 1042 {
+        return ColumnType.Text
+    }
+    return null
+}
+
+// A statement prepared by `Parse`: null for an empty query.
+internal class Prepared(internal statement: Statement?, internal given: List<ColumnType?>) {
+    internal var described: Description? = null
+}
+
+// A statement bound to its parameters by `Bind`.
+internal class Portal(internal prepared: Prepared, internal params: List<Datum>, internal formats: List<Int>) {
+    // Whether its row description was sent by `Describe`.
+    internal var done = false
+}
+
+internal fun errorBody(e: SqlError): Bytes {
+    let b = ByteBuffer()
+    b.add(u8(83))
+    cstr(b, "ERROR")
+    b.add(u8(86))
+    cstr(b, "ERROR")
+    b.add(u8(67))
+    cstr(b, if e.code == "" { "XX000" } else { e.code })
+    b.add(u8(77))
+    cstr(b, e.detail)
+    b.add(u8(0))
+    return b.toBytes()
+}
+
+internal fun rowDescription(columns: List<String>, types: List<ColumnType>, formats: List<Int>): Bytes {
+    let b = ByteBuffer()
+    b.addU16(columns.count, true)
+    for i in 0..<columns.count {
+        cstr(b, columns[i])
+        b.addU32(0, true)
+        b.addU16(0, true)
+        b.addU32(oidOf(types[i]), true)
+        b.addU16(if same(types[i], ColumnType.Text) { 0xFFFF } else { 8 }, true)
+        b.addU32(0xFFFFFFFF, true)
+        b.addU16(formatOf(formats, i), true)
+    }
+    return b.toBytes()
+}
+
+// The format code of column `i`: one code for all, or one per column.
+internal fun formatOf(formats: List<Int>, i: Int): Int {
+    if formats.isEmpty {
+        return 0
+    }
+    if formats.count == 1 {
+        return formats[0]
+    }
+    return if i < formats.count { formats[i] } else { 0 }
+}
+
+// A value as text: PostgreSQL's spelling of booleans and reals.
+internal fun textOf(d: Datum): String = match d {
+    Datum.I(v) -> "$v"
+    Datum.F(v) -> "$v"
+    Datum.B(v) -> if v { "t" } else { "f" }
+    Datum.S(v) -> v
+    else -> ""
+}
+
+internal fun asInt(d: Datum): Int? = match d {
+    Datum.I(v) -> v
+    Datum.F(v) -> Int(v)
+    Datum.B(v) -> if v { 1 } else { 0 }
+    Datum.S(v) -> v.trim().toInt()
+    else -> null
+}
+
+internal fun asReal(d: Datum): f64? = match d {
+    Datum.I(v) -> f64(v)
+    Datum.F(v) -> v
+    Datum.S(v) -> v.trim().toFloat()
+    else -> null
+}
+
+internal fun dataRow(row: List<Datum>, types: List<ColumnType>, formats: List<Int>): Bytes {
+    let b = ByteBuffer()
+    b.addU16(row.count, true)
+    for i in 0..<row.count {
+        let d = row[i]
+        if d.isNull {
+            b.addU32(0xFFFFFFFF, true)
+            continue
+        }
+        let type = if i < types.count { types[i] } else { ColumnType.Text }
+        if formatOf(formats, i) == 1 {
+            if same(type, ColumnType.Integer) {
+                let n = asInt(d)
+                if n != null {
+                    b.addU32(8, true)
+                    b.addI64(n, true)
+                    continue
+                }
+            } else if same(type, ColumnType.Float) {
+                let x = asReal(d)
+                if x != null {
+                    b.addU32(8, true)
+                    b.addI64(__f64Bits(x), true)
+                    continue
+                }
+            } else if same(type, ColumnType.Boolean) {
+                b.addU32(1, true)
+                b.add(u8(if textOf(d) == "t" { 1 } else { 0 }))
+                continue
+            }
+        }
+        let t = textOf(d).bytes()
+        b.addU32(t.count, true)
+        b.addBytes(t)
+    }
+    return b.toBytes()
+}
+
+// A parameter sent in the binary format, by its type.
+internal fun binaryParam(raw: Bytes, type: ColumnType?): Datum {
+    if same(type, ColumnType.Boolean) and raw.count == 1 {
+        return Datum.B(raw.readU8(0) != 0)
+    }
+    if same(type, ColumnType.Float) and raw.count == 8 {
+        return Datum.F(__f64FromBits(raw.readI64(0, true)))
+    }
+    if raw.count == 8 {
+        return Datum.I(raw.readI64(0, true))
+    }
+    if raw.count == 4 {
+        return Datum.I(raw.readI32(0, true))
+    }
+    if raw.count == 2 {
+        return Datum.I(raw.readI16(0, true))
+    }
+    return Datum.S(raw.decodeUtf8() ?? "")
+}
+
+// Split a simple query into its statements, at `;` outside quotes.
+pub fun splitStatements(text: String): List<String> {
+    var out = List<String>()
+    let b = text.bytes()
+    var start = 0
+    var quote = 0
+    var i = 0
+    while i < b.count {
+        let c = Int(b[i])
+        if quote != 0 {
+            if c == quote {
+                quote = 0
+            }
+        } else if c == 39 or c == 34 {
+            quote = c
+        } else if c == 59 {
+            let piece = b.slice(start, i).decodeUtf8() ?? ""
+            if piece.trim() != "" {
+                out.add(piece)
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    let last = b.slice(start, b.count).decodeUtf8() ?? ""
+    if last.trim() != "" {
+        out.add(last)
+    }
+    return out
+}
+
+internal fun isControl(s: Statement): Bool = match s {
+    Statement.Begin(_) | Statement.Commit | Statement.Rollback | Statement.Savepoint(_) |
+        Statement.RollbackTo(_) | Statement.Release(_) -> true
+    else -> false
+}
+
+// One connection's state: its session and its statements and portals.
+internal class Client(internal wire: Wire, internal session: Session) {
+    internal var statements: Map<String, Prepared> = Map()
+    internal var portals: Map<String, Portal> = Map()
+    // Whether the statements since the last `Sync` run in a transaction
+    // this connection opened for them.
+    internal var implicit = false
+
+    internal fun status(): Int {
+        let s = if implicit { "I" } else { session.status }
+        return if s == "I" { 73 } else if s == "T" { 84 } else { 69 }
+    }
+
+    internal fun ready() {
+        let b = ByteBuffer()
+        b.add(u8(status()))
+        wire.send(90, b.toBytes())
+    }
+
+    internal fun fail(e: SqlError) {
+        wire.send(69, errorBody(e))
+    }
+
+    // Run `statement` in the implicit transaction when outside a block.
+    internal fun run(statement: Statement, params: List<Datum>): Result<ResultSet, SqlError> {
+        if session.status == "I" and not isControl(statement) {
+            _ = session.run(Statement.Begin(null))?
+            implicit = true
+        } else if implicit {
+            match statement {
+                // An explicit block takes over the implicit one.
+                Statement.Begin(_) -> {
+                    implicit = false
+                    return Ok(ResultSet([], [], [], "BEGIN"))
+                }
+                Statement.Commit | Statement.Rollback -> {
+                    implicit = false
+                }
+                else -> {}
+            }
+        }
+        return session.run(statement, params)
+    }
+
+    // End the implicit transaction: commit, or roll back after an error.
+    // An error from the commit is sent.
+    internal fun settle(failed: Bool) {
+        if not implicit {
+            return
+        }
+        implicit = false
+        if failed or session.status == "E" {
+            _ = session.run(Statement.Rollback)
+            return
+        }
+        match session.run(Statement.Commit) {
+            Ok(rs) -> {
+                if rs.tag == "ROLLBACK" {
+                    fail(SqlError("the transaction was rolled back", "40001"))
+                }
+            }
+            Err(e) -> fail(e)
+        }
+    }
+
+    internal fun complete(tag: String) {
+        let b = ByteBuffer()
+        cstr(b, tag)
+        wire.send(67, b.toBytes())
+    }
+
+    // `Q`: each statement in turn, until one fails.
+    internal fun simple(text: String) {
+        let pieces = splitStatements(text)
+        if pieces.isEmpty {
+            wire.send(73, Bytes.empty())
+        }
+        var failed = false
+        for piece in pieces {
+            let statement = match parse(piece) {
+                Ok(s) -> s
+                Err(e) -> {
+                    fail(e)
+                    failed = true
+                    break
+                }
+            }
+            match run(statement, []) {
+                Ok(rs) -> {
+                    if not rs.columns.isEmpty or rs.tag.startsWith("SELECT") {
+                        wire.send(84, rowDescription(rs.columns, rs.types, []))
+                        for r in rs.rows {
+                            wire.send(68, dataRow(r, rs.types, []))
+                        }
+                    }
+                    complete(rs.tag)
+                }
+                Err(e) -> {
+                    fail(e)
+                    failed = true
+                    break
+                }
+            }
+        }
+        settle(failed)
+        ready()
+    }
+
+    internal fun describeOf(p: Prepared): Result<Description, SqlError> {
+        let known = p.described
+        if known != null {
+            return Ok(known)
+        }
+        let s = p.statement ?? return Ok(Description([], [], []))
+        let d = session.describe(s)?
+        // The types the client gave come first.
+        var params = d.params
+        for i in 0..<p.given.count {
+            while params.count <= i {
+                params.add(null)
+            }
+            let g = p.given[i]
+            if g != null {
+                params[i] = g
+            }
+        }
+        let full = Description(params, d.columns, d.types)
+        p.described = full
+        return Ok(full)
+    }
+
+    // One message of the extended protocol; an error skips the rest until
+    // `Sync`.
+    internal fun extended(kind: Int, body: Bytes): Result<Unit, SqlError> {
+        let r = Reader(body)
+        if kind == 80 {
+            // Parse.
+            let name = r.cstring()
+            let text = r.cstring()
+            let count = r.int16()
+            var given = List<ColumnType?>()
+            for _ in 0..<count {
+                given.add(typeOfOid(r.int32()))
+            }
+            let pieces = splitStatements(text)
+            if pieces.count > 1 {
+                return Err(SqlError("cannot insert multiple commands into a prepared statement", "42601"))
+            }
+            let statement: Statement? = if pieces.isEmpty { null } else { parse(pieces[0])? }
+            statements[name] = Prepared(statement, given)
+            wire.send(49, Bytes.empty())
+        } else if kind == 66 {
+            // Bind.
+            let portal = r.cstring()
+            let name = r.cstring()
+            let p = statements[name] ?? return Err(SqlError("prepared statement \"$name\" does not exist", "26000"))
+            let d = describeOf(p)?
+            let codeCount = r.int16()
+            var codes = List<Int>()
+            for _ in 0..<codeCount {
+                codes.add(r.int16())
+            }
+            let count = r.int16()
+            var params = List<Datum>()
+            for i in 0..<count {
+                let length = r.int32()
+                let type = if i < d.params.count { d.params[i] } else { null }
+                if length < 0 {
+                    params.add(Datum.Null)
+                } else {
+                    let raw = r.bytes(length)
+                    if formatOf(codes, i) == 1 {
+                        params.add(binaryParam(raw, type))
+                    } else {
+                        params.add(parseParam(raw.decodeUtf8() ?? "", type))
+                    }
+                }
+            }
+            let formatCount = r.int16()
+            var formats = List<Int>()
+            for _ in 0..<formatCount {
+                formats.add(r.int16())
+            }
+            portals[portal] = Portal(p, params, formats)
+            wire.send(50, Bytes.empty())
+        } else if kind == 68 {
+            // Describe.
+            let what = r.byte()
+            let name = r.cstring()
+            if what == 83 {
+                let p = statements[name] ?? return Err(SqlError("prepared statement \"$name\" does not exist", "26000"))
+                let d = describeOf(p)?
+                let b = ByteBuffer()
+                b.addU16(d.params.count, true)
+                for t in d.params {
+                    b.addU32(oidOf(t), true)
+                }
+                wire.send(116, b.toBytes())
+                if d.columns.isEmpty {
+                    wire.send(110, Bytes.empty())
+                } else {
+                    wire.send(84, rowDescription(d.columns, d.types, []))
+                }
+            } else {
+                let portal = portals[name] ?? return Err(SqlError("portal \"$name\" does not exist", "34000"))
+                let d = describeOf(portal.prepared)?
+                if d.columns.isEmpty {
+                    wire.send(110, Bytes.empty())
+                } else {
+                    wire.send(84, rowDescription(d.columns, d.types, portal.formats))
+                }
+            }
+        } else if kind == 69 {
+            // Execute: every row (a row limit is not kept between calls).
+            let name = r.cstring()
+            let portal = portals[name] ?? return Err(SqlError("portal \"$name\" does not exist", "34000"))
+            let statement = portal.prepared.statement
+            if statement == null {
+                wire.send(73, Bytes.empty())
+                return Ok(Unit)
+            }
+            let d = describeOf(portal.prepared)?
+            let rs = run(statement, portal.params)?
+            // The described types, so binary values match what the client
+            // was told.
+            let types = if d.types.count == rs.columns.count { d.types } else { rs.types }
+            for row in rs.rows {
+                wire.send(68, dataRow(row, types, portal.formats))
+            }
+            complete(rs.tag)
+        } else if kind == 67 {
+            // Close.
+            let what = r.byte()
+            let name = r.cstring()
+            if what == 83 {
+                statements.remove(name)
+            } else {
+                portals.remove(name)
+            }
+            wire.send(51, Bytes.empty())
+        } else {
+            return Err(SqlError("unexpected message type ${kind}", "08P01"))
+        }
+        return Ok(Unit)
+    }
+}
+
+// Serve one client until it leaves.
+internal fun serveClient(tcp: TcpStream, db: Database, schema: Schema) {
+    _ = tcp.setNoDelay(true)
+    let wire = Wire(tcp)
+    // Start-up: refuse TLS and GSS encryption, then the start-up message.
+    while true {
+        let body = wire.startup() ?? return
+        let code = body.readI32(0, true)
+        if code == 80877103 or code == 80877104 {
+            wire.raw(ByteBuffer().add(u8(78)).toBytes())
+            if not wire.flush() {
+                return
+            }
+            continue
+        }
+        if code == 196608 {
+            break
+        }
+        // A cancel request, or an unknown protocol.
+        return
+    }
+    wire.send(82, ByteBuffer().addU32(0, true).toBytes())
+    for (name, value) in [
+        ("server_version", "16.0 (Dovy-DB)"),
+        ("server_encoding", "UTF8"),
+        ("client_encoding", "UTF8"),
+        ("DateStyle", "ISO, MDY"),
+        ("integer_datetimes", "on"),
+        ("standard_conforming_strings", "on"),
+        ("TimeZone", "UTC"),
+    ] {
+        let b = ByteBuffer()
+        cstr(b, name)
+        cstr(b, value)
+        wire.send(83, b.toBytes())
+    }
+    wire.send(75, ByteBuffer().addU32(1, true).addU32(0, true).toBytes())
+    let client = Client(wire, Session(db, schema))
+    client.ready()
+    if not wire.flush() {
+        return
+    }
+    var skipping = false
+    var failed = false
+    while true {
+        let (kind, body) = wire.message() ?? break
+        if kind == 88 {
+            break
+        }
+        if kind == 81 {
+            client.simple(Reader(body).cstring())
+            skipping = false
+        } else if kind == 83 {
+            // Sync.
+            client.settle(failed)
+            client.ready()
+            skipping = false
+            failed = false
+        } else if kind == 72 {
+            // Flush.
+        } else if not skipping {
+            match client.extended(kind, body) {
+                Ok(_) -> {}
+                Err(e) -> {
+                    client.fail(e)
+                    skipping = true
+                    failed = true
+                    if not client.implicit and client.session.status == "T" {
+                        client.session.failed = true
+                    }
+                }
+            }
+        }
+        if kind == 81 or kind == 83 or kind == 72 or wire.out.count > 65536 {
+            if not wire.flush() {
+                break
+            }
+        }
+    }
+    // A transaction left open by a client that left is rolled back.
+    _ = client.session.run(Statement.Rollback)
+}

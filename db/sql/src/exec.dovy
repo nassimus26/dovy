@@ -465,6 +465,138 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
         return run(statement, params)
     }
 
+    // The types of `statement`'s parameters and result columns, before it
+    // runs (the wire protocol's `Describe`).
+    pub fun describe(statement: Statement): Result<Description, SqlError> {
+        let open = txn
+        let t = open ?? db.begin(isolation)
+        let r = describeIn(t, statement)
+        if open == null {
+            t.rollback()
+        }
+        return r
+    }
+
+    internal fun describeIn(t: Transaction, statement: Statement): Result<Description, SqlError> {
+        match statement {
+            Statement.Query(s) -> {
+                var names = List<(String, String)>()
+                var types = List<ColumnType>()
+                let from = s.from
+                if from != null {
+                    for c in (tableNamed(t, from)?).columns {
+                        names.add((s.alias, c.name))
+                        types.add(c.type)
+                    }
+                }
+                for j in s.joins {
+                    for c in (tableNamed(t, j.table)?).columns {
+                        names.add((j.alias, c.name))
+                        types.add(c.type)
+                    }
+                }
+                let typer = Typer(Scope(names), types)
+                typer.walk(s.filter)
+                for j in s.joins {
+                    typer.walk(j.on)
+                }
+                for g in s.groupBy {
+                    typer.walk(g)
+                }
+                typer.walk(s.having)
+                for o in s.orderBy {
+                    typer.walk(o.expr)
+                }
+                for e in [s.limit, s.offset] {
+                    if e != null {
+                        typer.typeParam(e, ColumnType.Integer)
+                        typer.walk(e)
+                        typer.typeParam(e, ColumnType.Integer)
+                    }
+                }
+                var labels = List<String>()
+                var outTypes = List<ColumnType>()
+                for item in s.items {
+                    let star = item.star
+                    if star != null {
+                        for i in 0..<names.count {
+                            if star == "" or star == names[i].0 {
+                                labels.add(names[i].1)
+                                outTypes.add(types[i])
+                            }
+                        }
+                    } else {
+                        typer.walk(item.expr)
+                        labels.add(label(item))
+                        let e = item.expr
+                        outTypes.add((if e != null { typer.typeOf(e) } else { null }) ?? ColumnType.Text)
+                    }
+                }
+                return Ok(Description(typer.params, labels, outTypes))
+            }
+            Statement.Insert(name, columns, rows) -> {
+                let tbl = tableNamed(t, name)?
+                var targets = List<ColumnType>()
+                if columns.isEmpty {
+                    for c in tbl.columns {
+                        targets.add(c.type)
+                    }
+                } else {
+                    for n in columns {
+                        for c in tbl.columns {
+                            if c.name == n {
+                                targets.add(c.type)
+                            }
+                        }
+                    }
+                }
+                let typer = Typer(Scope([]), [])
+                for exprs in rows {
+                    for i in 0..<exprs.count {
+                        if i < targets.count {
+                            typer.typeParam(exprs[i], targets[i])
+                        }
+                        typer.walk(exprs[i])
+                    }
+                }
+                return Ok(Description(typer.params, [], []))
+            }
+            Statement.Update(name, sets, filter) -> {
+                let tbl = tableNamed(t, name)?
+                var names = List<(String, String)>()
+                var types = List<ColumnType>()
+                for c in tbl.columns {
+                    names.add((name, c.name))
+                    types.add(c.type)
+                }
+                let typer = Typer(Scope(names), types)
+                for (column, e) in sets {
+                    for c in tbl.columns {
+                        if c.name == column {
+                            typer.typeParam(e, c.type)
+                        }
+                    }
+                    typer.walk(e)
+                }
+                typer.walk(filter)
+                return Ok(Description(typer.params, [], []))
+            }
+            Statement.Delete(name, filter) -> {
+                let tbl = tableNamed(t, name)?
+                var names = List<(String, String)>()
+                var types = List<ColumnType>()
+                for c in tbl.columns {
+                    names.add((name, c.name))
+                    types.add(c.type)
+                }
+                let typer = Typer(Scope(names), types)
+                typer.walk(filter)
+                return Ok(Description(typer.params, [], []))
+            }
+            else -> return Ok(Description([], [], []))
+        }
+    }
+
     pub fun run(statement: Statement, params: List<Datum> = []): Result<ResultSet, SqlError> {
         match statement {
             Statement.Begin(level) -> {
@@ -1094,10 +1226,18 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
                     }
                 }
                 else -> {
-                    for r in output {
-                        if not r[i].isNull {
-                            type = typeOf(r[i])
-                            break
+                    // As `describe` types it, so a column has one type
+                    // whatever the rows; from the values when nothing says.
+                    let e = items[i].expr
+                    let known = if e != null { Typer(scope, types).typeOf(e) } else { null }
+                    if known != null {
+                        type = known
+                    } else {
+                        for r in output {
+                            if not r[i].isNull {
+                                type = typeOf(r[i])
+                                break
+                            }
                         }
                     }
                 }
