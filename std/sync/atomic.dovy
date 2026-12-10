@@ -4,10 +4,9 @@
 // Atomics (chapter 28.4): `Atomic<T>`, `AtomicArray<T>`, `Counter` and
 // `SeqLock<T>`.
 // Every operation takes effect at one instant, as if the fibers using it
-// took turns. `Atomic`, `Counter` and the reads of `SeqLock` use the
+// took turns. `Atomic`, `AtomicArray`, `Counter` and the reads of `SeqLock` use the
 // processor's atomic instructions on words kept in a `List<Int>` that
-// only the prelude's `__atomic` functions change; `AtomicArray` still
-// holds its lock for a few steps.
+// only the prelude's `__atomic` functions change.
 
 // The object a word of an `AtomicRef` refers to: one value, never
 // changed, so readers share it without a lock.
@@ -149,47 +148,66 @@ pub fun Atomic<Int>.max(n: Int): Int = update { if it > n { it } else { n } }
 // Keeps the smaller of the value and `n`; returns the new value.
 pub fun Atomic<Int>.min(n: Int): Int = update { if it < n { it } else { n } }
 
-// A fixed number of values, each changed atomically on its own.
-pub shared class AtomicArray<T>(size: Int, initial: T) {
-    var items: List<T> = []
+// A fixed number of values, each changed atomically on its own: a word
+// per element refers to its value, as in `Atomic`, so loads are wait-free
+// and changes are compare-and-swap loops.
+pub shared class AtomicArray<T>(size: Int, initial: T) : Closeable {
+    let words: List<Int> = zeroWords(size)
+
+    init {
+        let at = __address(words)
+        for i in 0..<size {
+            __atomicStore(at, i, __wordOf(Boxed(initial)))
+        }
+    }
 
     pub get count: Int = size
 
-    pub fun load(index: Int): T {
-        fill()
-        return items[index]
+    fun box(index: Int): Boxed<T> {
+        if index < 0 or index >= size {
+            fail("index $index is out of range for an AtomicArray of $size")
+        }
+        return loadRef(words, index)
     }
 
+    pub fun load(index: Int): T = box(index).value
+
     pub fun store(index: Int, value: T) {
-        fill()
-        items[index] = value
+        _ = box(index)
+        _ = swapRef(words, index, Boxed(value))
     }
 
     // Stores `value` at `index` and returns the value it replaces.
     pub fun swap(index: Int, value: T): T {
-        fill()
-        let old = items[index]
-        items[index] = value
-        return old
+        _ = box(index)
+        return swapRef(words, index, Boxed(value)).value
     }
 
-    // Replaces the value at `index` with `change(value)` and returns it.
+    // Replaces the value at `index` with `change(value)` and returns it;
+    // `change` may run more than once.
     pub fun update(index: Int, change: (T) -> T): T {
-        fill()
-        let next = change(items[index])
-        items[index] = next
-        return next
+        while true {
+            let old = box(index)
+            let next = change(old.value)
+            if casRef(words, index, old, Boxed(next)) {
+                return next
+            }
+        }
     }
 
-    // The values at one instant.
+    // The values, each as it was when read.
     pub fun snapshot(): List<T> {
-        fill()
-        return items
+        var out: List<T> = []
+        for i in 0..<size {
+            out.add(load(i))
+        }
+        return out
     }
 
-    fun fill() {
-        while items.count < size {
-            items.add(initial)
+    pub fun close() {
+        let at = __address(words)
+        for i in 0..<size {
+            __wordRelease(__atomicSwap(at, i, 0))
         }
     }
 }
