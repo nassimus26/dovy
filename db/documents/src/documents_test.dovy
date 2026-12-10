@@ -265,6 +265,35 @@ test "encrypted collections and fields are sealed on disk and read back whole" {
         Ok(c) -> c
         Err(e) -> fail(e.message)
     }
+    // Blind indexes: on a deterministic field and on an encrypted
+    // collection, found by equality, never holding values in plain.
+    match p.createIndex(r, "contact.email", unique = true) {
+        Ok(_) -> {}
+        Err(e) -> fail(e.message)
+    }
+    match v.createIndex(r, "secret") {
+        Ok(_) -> {}
+        Err(e) -> fail(e.message)
+    }
+    let byMail = p.find(r, json.parse("{\"contact.email\": {\"\$in\": [\"user1@mail.example\", \"user4@mail.example\"]}}").ok() ?? fail("json")).ok() ?? fail("find")
+    assert byMail.count == 2
+    match p.insert(r, json.parse("{\"_id\": \"dup\", \"contact\": {\"email\": \"user2@mail.example\"}}").ok() ?? fail("json")) {
+        Ok(_) -> fail("a duplicate of a unique blind index")
+        Err(e) -> { assert e.code == "23505" }
+    }
+    let bySecret = v.find(r, json.parse("{\"secret\": \"vault-secret-text\"}").ok() ?? fail("json")).ok() ?? fail("find")
+    assert bySecret.count == 1
+    let ranged = v.find(r, json.parse("{\"secret\": {\"\$gt\": \"a\"}}").ok() ?? fail("json")).ok() ?? fail("find")
+    assert ranged.count == 1
+    let xs = r.scan("X/".bytes(), "X0".bytes()).ok() ?? []
+    assert xs.count > 0
+    for (k, _) in xs {
+        assert not k.hex().contains("mail.example".bytes().hex()) and not k.hex().contains("vault-secret".bytes().hex())
+    }
+    match p.dropIndex(r, "contact.email") {
+        Ok(_) -> {}
+        Err(e) -> fail(e.message)
+    }
     let secret = match v.get(r, "v") {
         Ok(d) -> d ?? fail("missing")
         Err(e) -> fail(e.message)

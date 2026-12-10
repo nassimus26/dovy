@@ -97,7 +97,11 @@ internal shared class IdSource() {
 }
 
 // An index of a collection.
-pub value PathIndex(pub path: String, pub unique: Bool)
+// An index on a path; `blind` holds the key of a blind index, which an
+// encrypted collection or field gets: its keys hold tokens of the values
+// (`FieldKey.token`), so it finds documents by equality (`$eq`, `$in`, a
+// plain value) without holding the values in plain, and never by range.
+pub value PathIndex(pub path: String, pub unique: Bool, internal blind: FieldKey? = null)
 
 // How `find` reads: through an index, or every document.
 pub value Plan(pub index: String?, pub keysRead: Int, pub documentsRead: Int)
@@ -271,14 +275,20 @@ pub value Collection(pub name: String, pub physical: String, internal ids: IdSou
     // Index `path`, over the documents already there. A unique index
     // fails with 23505 when two documents share a value.
     pub fun createIndex(kv: any Kv, path: String, unique: Bool = false): Result<Unit, DbError> {
-        if kv.kvGet("E/D/$physical/".bytes())? != null or fields.any({ it.path == path or path.startsWith("${it.path}.") }) {
-            return Err(docError("indexes on encrypted collections and fields are not supported yet: their keys would hold the values in plain", "0A000"))
-        }
         let meta = "M/$physical/index/$path".bytes()
         if kv.kvGet(meta)? != null {
             return Err(docError("index on \"$path\" already exists", "42P07"))
         }
-        let index = PathIndex(path, unique)
+        // A field sealed with random nonces promises that equal values look
+        // different, which an index would break.
+        if fields.any({ (it.path == path or path.startsWith("${it.path}.")) and it.sealing == Sealing.Randomized }) {
+            return Err(docError("field \"$path\" is encrypted randomized, so equal values must not be findable: seal it deterministic to index it", "0A000"))
+        }
+        var index = PathIndex(path, unique)
+        if needsBlind(kv, path)? {
+            createFieldKey(kv, physical, blindKeyName(path))?
+            index = PathIndex(path, unique, fieldKey(kv, physical, blindKeyName(path))?)
+        }
         let low = "D/$physical/".bytes()
         for (k, v) in kv.kvScan(low, after(low))? {
             let id = idFromKey(k, low.count)
@@ -308,7 +318,23 @@ pub value Collection(pub name: String, pub physical: String, internal ids: IdSou
             kv.kvDelete(k)?
         }
         kv.kvDelete(meta)?
+        // A blind index's key goes with it.
+        kv.kvDelete("E/col:$physical/${blindKeyName(path)}".bytes())?
         return Ok(Unit)
+    }
+
+    // Whether an index on `path` must be blind: the collection or the
+    // field at or above `path` is encrypted.
+    internal fun needsBlind(kv: any Kv, path: String): Result<Bool, DbError> =
+        Ok(kv.kvGet("E/D/$physical/".bytes())? != null or fields.any({ it.path == path or path.startsWith("${it.path}.") }))
+
+    internal fun blindKeyName(path: String): String = "index:$path"
+
+    // How `value` appears in the keys of `index`.
+    internal fun entryPart(index: PathIndex, value: JsonValue): Bytes {
+        let plain = encodeValue(value)
+        let blind = index.blind
+        return if blind == null { plain } else { blind.token(plain, "index $physical ${index.path}".bytes()) }
     }
 
     // The collection's indexes.
@@ -317,7 +343,11 @@ pub value Collection(pub name: String, pub physical: String, internal ids: IdSou
         var out = List<PathIndex>()
         for (k, v) in kv.kvScan(low, after(low))? {
             let path = k.slice(low.count, k.count).decodeUtf8() ?? ""
-            out.add(PathIndex(path, v.count > 0))
+            if needsBlind(kv, path)? {
+                out.add(PathIndex(path, v.count > 0, fieldKey(kv, physical, blindKeyName(path))?))
+            } else {
+                out.add(PathIndex(path, v.count > 0))
+            }
         }
         return Ok(out)
     }
@@ -330,7 +360,7 @@ pub value Collection(pub name: String, pub physical: String, internal ids: IdSou
                 continue
             }
             for value in indexValues(doc, index.path) {
-                let prefix = indexPrefix(index.path).add(encodeValue(value))
+                let prefix = indexPrefix(index.path).add(entryPart(index, value))
                 for (_, other) in kv.kvScan(prefix, after(prefix))? {
                     if (other.decodeUtf8() ?? "") != id {
                         return Err(docError(
@@ -343,7 +373,7 @@ pub value Collection(pub name: String, pub physical: String, internal ids: IdSou
         }
         for index in indexes {
             for value in indexValues(doc, index.path) {
-                kv.kvPut(indexPrefix(index.path).add(encodeValue(value)).add(id.bytes()), id.bytes())?
+                kv.kvPut(indexPrefix(index.path).add(entryPart(index, value)).add(id.bytes()), id.bytes())?
             }
         }
         return Ok(Unit)
@@ -352,7 +382,7 @@ pub value Collection(pub name: String, pub physical: String, internal ids: IdSou
     internal fun removeEntries(kv: any Kv, indexes: List<PathIndex>, id: String, doc: JsonValue): Result<Unit, DbError> {
         for index in indexes {
             for value in indexValues(doc, index.path) {
-                kv.kvDelete(indexPrefix(index.path).add(encodeValue(value)).add(id.bytes()))?
+                kv.kvDelete(indexPrefix(index.path).add(entryPart(index, value)).add(id.bytes()))?
             }
         }
         return Ok(Unit)
@@ -362,16 +392,14 @@ pub value Collection(pub name: String, pub physical: String, internal ids: IdSou
     internal fun candidates(kv: any Kv, filter: JsonValue): Result<(List<JsonValue>, Plan), DbError> {
         let indexes = indexes(kv)?
         for (path, condition) in conditions(filter) {
-            var indexed = false
+            var chosen: PathIndex? = null
             for i in indexes {
                 if i.path == path {
-                    indexed = true
+                    chosen = i
                 }
             }
-            if not indexed {
-                continue
-            }
-            let ranges = keyRanges(indexPrefix(path), condition) ?? continue
+            let index = chosen ?? continue
+            let ranges = keyRanges(indexPrefix(path), condition, { v -> entryPart(index, v) }, index.blind != null) ?? continue
             var seen = Set<String>()
             var ids = List<String>()
             var keys = 0
@@ -863,12 +891,15 @@ pub fun encodeValue(v: JsonValue): Bytes {
 
 // The key ranges of an index on a path holding the entries `condition`
 // may match, or null when the index cannot narrow it.
-internal fun keyRanges(prefix: Bytes, condition: JsonValue): List<(Bytes, Bytes)>? {
+// The key ranges of an index that hold the values `condition` may match;
+// `part` gives a value as the index's keys hold it, and an index that only
+// knows equality (`exact`, a blind one) gives null for a range.
+internal fun keyRanges(prefix: Bytes, condition: JsonValue, part: (JsonValue) -> Bytes, exact: Bool): List<(Bytes, Bytes)>? {
     if not isOperators(condition) {
         if not isScalar(condition) {
             return null
         }
-        let at = prefix.add(encodeValue(condition))
+        let at = prefix.add(part(condition))
         return [(at, after(at))]
     }
     let ops = match condition {
@@ -877,7 +908,7 @@ internal fun keyRanges(prefix: Bytes, condition: JsonValue): List<(Bytes, Bytes)
     }
     for op in ops {
         if op.key == "\$eq" and isScalar(op.value) {
-            let at = prefix.add(encodeValue(op.value))
+            let at = prefix.add(part(op.value))
             return [(at, after(at))]
         }
         if op.key == "\$in" {
@@ -890,11 +921,14 @@ internal fun keyRanges(prefix: Bytes, condition: JsonValue): List<(Bytes, Bytes)
                 if not isScalar(x) {
                     return null
                 }
-                let at = prefix.add(encodeValue(x))
+                let at = prefix.add(part(x))
                 out.add((at, after(at)))
             }
             return out
         }
+    }
+    if exact {
+        return null
     }
     // A range within one kind: from the lowest bound to the highest.
     var low: JsonValue? = null
