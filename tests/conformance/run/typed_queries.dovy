@@ -3,7 +3,8 @@
 
 // Typed queries (chapter 24.6): `query()` builds a query from lambdas
 // that are never run. The compiler reads each one and writes its SQL,
-// fields becoming columns and the values taken from outside parameters.
+// fields becoming columns and the values taken from outside parameters;
+// a relation becomes an `exists` over the related rows.
 
 import sql
 import sql.{Crud, Migration, Rel}
@@ -69,6 +70,16 @@ fun main(): Result<Unit> {
     print((picked.limit(2).list()?).map { it.name })
     print((picked.offset(1).limit(1).first()?)?.name ?? "none")
     print("${picked.count()?} picked, any in Paris: ${customers.query().filter { it.address.city == "Paris" }.exists()?}")
+
+    // A relation inside the lambda is an `exists` over the related rows:
+    // customers with an order over the limit, and those whose orders all
+    // stay under it (no orders at all included).
+    let small = 15
+    let big = customers.query().filter { it.orders.value.any { o -> o.total > small } }
+    print(big.text())
+    print((big.list()?).map { it.name })
+    let modest = customers.query().filter { it.orders.value.all { o -> o.total <= small } and it.credit > 60 }.orderBy { it.id }
+    print((modest.list()?).map { it.name })
 
     // Relations named by `load` are read for every row at once.
     let withOrders = customers.query().filter { it.address.city == city }.orderBy { it.id }.load("orders").list()?

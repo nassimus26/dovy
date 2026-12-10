@@ -124,10 +124,21 @@ enum Expr {
     Lit(value: SqlValue)
     Param(index: Int)
     Col(name: String)
+    // `table.column`: a column of the row of `table`, this query's or an
+    // enclosing one's.
+    QCol(table: String, name: String)
     // An operator or function over its operands: `=`, `and`, `not`,
     // `isnull`, `between`, `in`, `like`, `lower`, `neg`, `count`, ...
     Op(op: String, args: List<Expr>)
+    // `exists (select ...)`, which may read the enclosing row.
+    Exists(sub: SubQuery)
 }
+
+// A query inside an expression, held by reference.
+class SubQuery(internal q: SelectStmt)
+
+// The row an `exists` is evaluated for, as its query's rows read it.
+class Outer(internal scope: Scope)
 
 value ColumnDef(internal name: String, internal type: String, internal primary: Bool, internal notNull: Bool, internal default: Expr?)
 
@@ -553,6 +564,17 @@ class SqlParser(tokens: List<Token>) {
         if accept("null") {
             return Ok(Expr.Lit(SqlValue.Null))
         }
+        if isWord("exists") {
+            i += 1
+            expect("(")?
+            expect("select")?
+            let q = match select()? {
+                Stmt.Select(q) -> q
+                else -> return Err(here("expected a `select`"))
+            }
+            expect(")")?
+            return Ok(Expr.Exists(SubQuery(q)))
+        }
         if accept("true") {
             return Ok(Expr.Lit(SqlValue.Boolean(true)))
         }
@@ -584,9 +606,9 @@ class SqlParser(tokens: List<Token>) {
                 }
                 return Ok(Expr.Op(t.text, args))
             }
-            // `table.column` reads the column.
+            // `table.column` reads the column of that table's row.
             if accept(".") {
-                return Ok(Expr.Col(name()?))
+                return Ok(Expr.QCol(t.text, name()?))
             }
             return Ok(Expr.Col(t.text))
         }
@@ -728,8 +750,15 @@ value Table(internal name: String, internal columns: List<ColumnDef>, internal r
     }
 }
 
-// What an expression reads: the row and its table, and the parameters.
-value Scope(internal table: Table, internal row: List<SqlValue>, internal params: List<SqlValue>)
+// What an expression reads: the row and its table, the parameters, the
+// enclosing query's row inside an `exists`, and the tables it may read.
+value Scope(
+    internal table: Table,
+    internal row: List<SqlValue>,
+    internal params: List<SqlValue>,
+    internal outer: Outer? = null,
+    internal tables: List<Table> = [],
+)
 
 fun eval(e: Expr, s: Scope): Result<SqlValue, DbError> {
     match e {
@@ -741,10 +770,44 @@ fun eval(e: Expr, s: Scope): Result<SqlValue, DbError> {
             return Ok(s.params[k])
         }
         Expr.Col(n) -> {
-            let at = s.table.column(n) ?? return Err(DbError(DbErrorKind.Schema, "`${s.table.name}` has no column `$n`"))
-            return Ok(s.row[at])
+            let at = s.table.column(n)
+            if at != null {
+                return Ok(s.row[at])
+            }
+            let o = s.outer
+            if o != null {
+                return eval(e, o.scope)
+            }
+            return Err(DbError(DbErrorKind.Schema, "`${s.table.name}` has no column `$n`"))
+        }
+        Expr.QCol(tn, n) -> {
+            if tn == s.table.name {
+                let at = s.table.column(n) ?? return Err(DbError(DbErrorKind.Schema, "`$tn` has no column `$n`"))
+                return Ok(s.row[at])
+            }
+            let o = s.outer
+            if o != null {
+                return eval(e, o.scope)
+            }
+            return Err(DbError(DbErrorKind.Schema, "no table `$tn` in this query"))
         }
         Expr.Op(op, args) -> return operator(op, args, s)
+        Expr.Exists(sub) -> {
+            let q = sub.q
+            let f = q.filter
+            for t in s.tables {
+                if t.name == q.table {
+                    for row in t.rows {
+                        let inner = Scope(t, row, s.params, Outer(s), s.tables)
+                        if f == null or truth(eval(f, inner)?) {
+                            return Ok(SqlValue.Boolean(true))
+                        }
+                    }
+                    return Ok(SqlValue.Boolean(false))
+                }
+            }
+            return Err(DbError(DbErrorKind.Schema, "no table `${q.table}`"))
+        }
     }
 }
 
@@ -973,7 +1036,7 @@ pub class MemoryDriver() : Driver {
                 if t.column(column.name) != null {
                     return Err(DbError(DbErrorKind.Schema, "`$name` has a column `${column.name}` already"))
                 }
-                let empty = Scope(t, [], params)
+                let empty = Scope(t, [], params, null, tables)
                 let fill = if column.default == null { SqlValue.Null } else { eval(column.default ?? Expr.Lit(SqlValue.Null), empty)? }
                 if column.notNull and isNull(fill) and t.rows.count > 0 {
                     return Err(DbError(DbErrorKind.Constraint, "`${column.name}` is `not null` and has no default"))
@@ -996,7 +1059,7 @@ pub class MemoryDriver() : Driver {
                 var kept: List<List<SqlValue>> = []
                 var removed = 0
                 for row in t.rows {
-                    if matches(filter, Scope(t, row, params))? {
+                    if matches(filter, Scope(t, row, params, null, tables))? {
                         removed += 1
                     } else {
                         kept.add(row)
@@ -1093,7 +1156,7 @@ pub class MemoryDriver() : Driver {
             if exprs.count != names.count {
                 return Err(syntax("${exprs.count} values for ${names.count} columns"))
             }
-            let empty = Scope(t, [], params)
+            let empty = Scope(t, [], params, null, tables)
             var row: List<SqlValue> = []
             for col in t.columns {
                 var v = SqlValue.Null
@@ -1155,7 +1218,7 @@ pub class MemoryDriver() : Driver {
         var r = 0
         while r < t.rows.count {
             let row = t.rows[r]
-            let s = Scope(t, row, params)
+            let s = Scope(t, row, params, null, tables)
             if matches(filter, s)? {
                 var next: List<SqlValue> = []
                 var c = 0
@@ -1198,7 +1261,7 @@ pub class MemoryDriver() : Driver {
         let t = tables[find(name)?]
         var picked: List<List<SqlValue>> = []
         for row in t.rows {
-            if matches(filter, Scope(t, row, params))? {
+            if matches(filter, Scope(t, row, params, null, tables))? {
                 picked.add(row)
             }
         }
@@ -1221,7 +1284,7 @@ pub class MemoryDriver() : Driver {
             for row in picked {
                 var keys: List<SqlValue> = []
                 for o in order {
-                    keys.add(eval(o.expr, Scope(t, row, params))?)
+                    keys.add(eval(o.expr, Scope(t, row, params, null, tables))?)
                 }
                 keyed.add((keys, row))
             }
@@ -1242,7 +1305,7 @@ pub class MemoryDriver() : Driver {
             }
             picked = sorted.map { it.1 }
         }
-        let empty = Scope(t, [], params)
+        let empty = Scope(t, [], params, null, tables)
         let skip = if offset == null { 0 } else { Int(numeric(eval(offset, empty)?) ?? 0.0) }
         let most = if limit == null { picked.count } else { Int(numeric(eval(limit, empty)?) ?? 0.0) }
         var window: List<List<SqlValue>> = []
@@ -1258,7 +1321,7 @@ pub class MemoryDriver() : Driver {
         for row in window {
             var cells: List<SqlValue> = []
             for item in items {
-                cells.add(eval(item.expr, Scope(t, row, params))?)
+                cells.add(eval(item.expr, Scope(t, row, params, null, tables))?)
             }
             out.add(cells)
         }
