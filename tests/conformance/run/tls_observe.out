@@ -8,4 +8,4 @@ trusted up to CN=Dovy Test CA
 other name: certificate 0 of the chain: the certificate is not for `example.com`
 offered one suite and one group: TLS_CHACHA20_POLY1305_SHA256 over secp256r1
 served `localhost` with ecdsa_secp256r1_sha256
-TLS 1.2 offer: TLS: this library does not implement TLS 1.2; write that handshake over a TcpStream
+SSL 3.0 offer: TLS: this library does not implement SSL 3.0; write that handshake over a TcpStream
