@@ -432,3 +432,53 @@ fun main() {
         "d\ntrue\n[1.5, 2.5, 4.0]\n[1.5, 2.5, 4.0]\n[100, 2.5, 4]\n[1, -2, 3000000000]\n[1, 2, 255]\n2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824\n[]\ntrue\nOk([0.25, 0.5])\nOk([-3, 7])\nOk(Bytes(fdff0700))\ntrue\n32\n"
     );
 }
+
+#[test]
+fn python_runs_on_a_dedicated_thread_and_leaves_the_carriers_free() {
+    if !python() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("dedicated.dovy");
+    std::fs::write(
+        &file,
+        r#"import py "time" as pytime
+import py "threading"
+import python
+import time.{Instant}
+
+fun main() {
+    // One carrier: a Python call that held it would stop the ticks.
+    let start = Instant.now()
+    let slow = async { pytime.sleep(0.6) }
+    var ticks = 0
+    while ticks < 5 {
+        sleep(10ms)
+        ticks += 1
+    }
+    print(start.elapsed() < 400ms)
+    await slow
+    // The main thread's own fiber works where it is; others move.
+    let here = threading.get_ident() as Int
+    let there = await async { threading.get_ident() as Int }
+    print(here != there)
+    print(python.freeThreaded())
+}
+"#,
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(["run", "dedicated.dovy"])
+        .current_dir(tmp.path())
+        .env("NO_COLOR", "1")
+        .env("DOVY_CHECK_LEAKS", "1")
+        .env("DOVY_THREADS", "1")
+        .output()
+        .expect("dovy runs");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let free = Command::new(std::env::var("DOVY_PYTHON").unwrap_or_else(|_| "python3".into()))
+        .args(["-c", "import sys; print(str(not getattr(sys, '_is_gil_enabled', lambda: True)()).lower())"])
+        .output()
+        .unwrap();
+    assert_eq!(text(&out.stdout), format!("true\ntrue\n{}", text(&free.stdout)));
+}

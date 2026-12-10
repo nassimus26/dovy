@@ -868,6 +868,10 @@ pub enum RuntimeFn {
     BufferHold,
     /// `(data: *u8)`: give back the count `BufferHold` took.
     BufferRelease,
+    /// `() -> I8`: move the fiber to the dedicated thread; 1 if it moved.
+    DedicatedEnter,
+    /// `()`: move it back to its carrier.
+    DedicatedLeave,
     /// `(mark: i64)`: free the C strings made since the mark.
     CRelease,
     /// `() -> I8`: C calls a Dovy function. 1 on a thread of Dovy's: it
@@ -1076,6 +1080,8 @@ impl RuntimeFn {
             RuntimeFn::CMark => "dovy_rt_c_mark",
             RuntimeFn::BufferHold => "dovy_rt_buffer_hold",
             RuntimeFn::BufferRelease => "dovy_rt_buffer_release",
+            RuntimeFn::DedicatedEnter => "dovy_rt_dedicated_enter",
+            RuntimeFn::DedicatedLeave => "dovy_rt_dedicated_leave",
             RuntimeFn::CRelease => "dovy_rt_c_release",
             RuntimeFn::CallbackEnter => "dovy_rt_callback_enter",
             RuntimeFn::RunForeign => "dovy_rt_run_foreign",
@@ -1174,6 +1180,8 @@ impl RuntimeFn {
             RuntimeFn::CMark => (&[], Some(I64)),
             RuntimeFn::BufferHold => (&[Ptr], Some(Ptr)),
             RuntimeFn::BufferRelease => (&[Ptr], None),
+            RuntimeFn::DedicatedEnter => (&[], Some(I8)),
+            RuntimeFn::DedicatedLeave => (&[], None),
             RuntimeFn::CRelease => (&[I64], None),
             RuntimeFn::CallbackEnter => (&[], Some(I8)),
             RuntimeFn::CallbackLeave => (&[], None),

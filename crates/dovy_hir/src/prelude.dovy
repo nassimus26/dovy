@@ -2411,6 +2411,11 @@ pub unsafe fun __bufferHold<T>(list: List<T>): Ptr<u8>? = intrinsic()
 // `__pinLeave`; 1 on a thread of Dovy's.
 pub unsafe fun __pinEnter(): u8 = intrinsic()
 pub unsafe fun __pinLeave(): Unit = intrinsic()
+// Move the fiber to the runtime's dedicated thread, outside the pool, for
+// work that holds a thread (chapter 15.3); 1 when it moved, and then
+// `__dedicatedLeave` moves it back.
+pub unsafe fun __dedicatedEnter(): u8 = intrinsic()
+pub unsafe fun __dedicatedLeave(): Unit = intrinsic()
 // Give back the count `__bufferHold` took.
 pub unsafe fun __bufferRelease(data: Ptr<u8>?): Unit = intrinsic()
 fun __cRelease(mark: Int): Unit = intrinsic()

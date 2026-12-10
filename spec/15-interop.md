@@ -175,10 +175,10 @@ Calls into Python run on a dedicated thread holding the interpreter lock, so the
     - `PyObject.toBytes()`, `toInts()` and `toFloats()` read any object with the buffer protocol (`memoryview`, `array.array`, NumPy arrays) with one copy, by its format.
   - `[python]` and `[python-dependencies]` (12.11): see the status there.
   - The bridge is written in Dovy over CPython's C API (`@Foreign`, 15.2). It needs Python 3.12 or newer. It is linked only into programs that use it, with the flags `python3-config --ldflags --embed` gives. `DOVY_PYTHON_CONFIG` or `DOVY_PYTHON` choose another Python.
-- How the interpreter lock is handled for now:
+- The interpreter lock:
   - One fiber at a time enters Python, through a `shared` lock object, so other fibers park instead of blocking their carrier.
-  - The fiber inside is pinned to its carrier and takes the interpreter lock with `PyGILState_Ensure`.
-  - The dedicated thread described above, and parallel calls on a free-threaded build, are still to come.
+  - The fiber inside moves to the runtime's dedicated thread, a carrier outside the pool that never steals, is never stolen from and is never preempted, and takes the interpreter lock there with `PyGILState_Ensure`. It moves back to its carrier when it leaves, so a long Python call holds that thread and the pool keeps running the other fibers. A fiber that cannot move (a thread's own, such as `main`'s, or one inside a call from C) works where it is, pinned.
+  - On a free-threaded build (3.13t and later), found when Python starts with `sys._is_gil_enabled()`, fibers skip the lock and call Python in parallel, each pinned to its own carrier while it holds a thread state. `python.freeThreaded()` says which.
 - Not yet:
   - tuples as Dovy tuples (they convert to `List`);
   - writable views for `inout`, buffers from Python taken over without a copy, and DLPack;

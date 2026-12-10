@@ -41,6 +41,8 @@ pub(super) fn runtime_intrinsic(name: &str) -> Option<RuntimeFn> {
         "__cMark" => RuntimeFn::CMark,
         "__bufferHold" => RuntimeFn::BufferHold,
         "__pinEnter" => RuntimeFn::CallbackEnter,
+        "__dedicatedEnter" => RuntimeFn::DedicatedEnter,
+        "__dedicatedLeave" => RuntimeFn::DedicatedLeave,
         "__pinLeave" => RuntimeFn::CallbackLeave,
         "__bufferRelease" => RuntimeFn::BufferRelease,
         "__cRelease" => RuntimeFn::CRelease,
