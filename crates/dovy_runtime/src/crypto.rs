@@ -30,6 +30,8 @@ const ED25519_KEYPAIR: i64 = 69;
 const SIGN: i64 = 70;
 const VERIFY: i64 = 71;
 const PUBLIC_KEY: i64 = 72;
+const PBKDF2: i64 = 73;
+const CIPHER: i64 = 74;
 
 /// What failed: data that does not authenticate or parse, or an algorithm
 /// this build does not have.
@@ -150,6 +152,19 @@ mod imp {
         fn EVP_PKEY_CTX_set_rsa_padding(pctx: *mut c_void, padding: c_int) -> c_int;
         fn EVP_PKEY_CTX_set_rsa_pss_saltlen(pctx: *mut c_void, len: c_int) -> c_int;
         fn OPENSSL_free(p: *mut c_void);
+        fn PKCS5_PBKDF2_HMAC(password: *const u8, password_len: usize, salt: *const u8, salt_len: usize, iterations: u32, md: *const Md, key_len: usize, out: *mut u8) -> c_int;
+        fn EVP_aes_128_cbc() -> *const c_void;
+        fn EVP_aes_192_cbc() -> *const c_void;
+        fn EVP_aes_256_cbc() -> *const c_void;
+        fn EVP_des_ede3_cbc() -> *const c_void;
+        fn EVP_CIPHER_key_length(cipher: *const c_void) -> u32;
+        fn EVP_CIPHER_iv_length(cipher: *const c_void) -> u32;
+        fn EVP_CIPHER_block_size(cipher: *const c_void) -> u32;
+        fn EVP_CIPHER_CTX_new() -> *mut c_void;
+        fn EVP_CIPHER_CTX_free(ctx: *mut c_void);
+        fn EVP_CipherInit_ex(ctx: *mut c_void, cipher: *const c_void, engine: *mut c_void, key: *const u8, iv: *const u8, enc: c_int) -> c_int;
+        fn EVP_CipherUpdate(ctx: *mut c_void, out: *mut u8, out_len: *mut c_int, input: *const u8, in_len: c_int) -> c_int;
+        fn EVP_CipherFinal_ex(ctx: *mut c_void, out: *mut u8, out_len: *mut c_int) -> c_int;
     }
 
     const EVP_PKEY_ED25519: c_int = 949;
@@ -238,6 +253,61 @@ mod imp {
                         return bad();
                     }
                     job.push(&out[..n]);
+                }
+                PBKDF2 => {
+                    let m = md(alg)?;
+                    let number = |b: &[u8]| core::str::from_utf8(b).ok().and_then(|s| s.parse::<usize>().ok());
+                    let iterations = number(f[2]).ok_or(INVALID_DATA)?;
+                    let n = number(f[3]).ok_or(INVALID_DATA)?;
+                    if iterations == 0 || iterations > u32::MAX as usize || n == 0 || n > 1024 {
+                        return bad();
+                    }
+                    job.reserve(n);
+                    if PKCS5_PBKDF2_HMAC(f[0].as_ptr(), f[0].len(), f[1].as_ptr(), f[1].len(), iterations as u32, m, n, job.out) != 1 {
+                        return bad();
+                    }
+                    job.len = n;
+                }
+                CIPHER => {
+                    // `aes-256-cbc-decrypt`: a block cipher in CBC mode with
+                    // PKCS#7 padding, for the formats that still use one.
+                    let (base, enc) = if let Some(b) = alg.strip_suffix(b"-encrypt") {
+                        (b, 1)
+                    } else if let Some(b) = alg.strip_suffix(b"-decrypt") {
+                        (b, 0)
+                    } else {
+                        return Err(UNSUPPORTED);
+                    };
+                    let cipher = match base {
+                        b"aes-128-cbc" => EVP_aes_128_cbc(),
+                        b"aes-192-cbc" => EVP_aes_192_cbc(),
+                        b"aes-256-cbc" => EVP_aes_256_cbc(),
+                        b"des-ede3-cbc" => EVP_des_ede3_cbc(),
+                        _ => return Err(UNSUPPORTED),
+                    };
+                    let (key, iv, input) = (f[0], f[1], f[2]);
+                    if key.len() != EVP_CIPHER_key_length(cipher) as usize
+                        || iv.len() != EVP_CIPHER_iv_length(cipher) as usize
+                        || input.len() > i32::MAX as usize / 2
+                    {
+                        return bad();
+                    }
+                    let ctx = EVP_CIPHER_CTX_new();
+                    if ctx.is_null() {
+                        return bad();
+                    }
+                    let block = EVP_CIPHER_block_size(cipher) as usize;
+                    job.reserve(input.len() + block);
+                    let mut written: c_int = 0;
+                    let mut last: c_int = 0;
+                    let ok = EVP_CipherInit_ex(ctx, cipher, core::ptr::null_mut(), key.as_ptr(), iv.as_ptr(), enc) == 1
+                        && EVP_CipherUpdate(ctx, job.out, &mut written, input.as_ptr(), input.len() as c_int) == 1
+                        && EVP_CipherFinal_ex(ctx, job.out.add(written as usize), &mut last) == 1;
+                    EVP_CIPHER_CTX_free(ctx);
+                    if !ok {
+                        return bad();
+                    }
+                    job.len = (written + last) as usize;
                 }
                 HKDF_EXPAND => {
                     let m = md(alg)?;

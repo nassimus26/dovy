@@ -3,7 +3,8 @@
 
 // Obsolete algorithms (chapter 17.8), for protocols and data that still
 // name them, never for new security: SHA-1, which the WebSocket handshake
-// uses as a checksum.
+// uses as a checksum, and block ciphers in CBC mode, which key stores
+// and old files are protected with.
 
 // The SHA-1 digest of `data`.
 pub fun sha1(data: Bytes): Bytes {
@@ -17,6 +18,30 @@ pub fun sha1(data: Bytes): Bytes {
     let out = __fs(60, "sha1", __string(packed))
     if __fsStatus() != 0 {
         fail("sha1 is not available")
+    }
+    return out.bytes()
+}
+
+// A block cipher in CBC mode with PKCS#7 padding: `aes-128-cbc`,
+// `aes-192-cbc`, `aes-256-cbc` or `des-ede3-cbc`. Unauthenticated: a
+// wrong key or altered data may decrypt to garbage instead of failing.
+pub fun cbcDecrypt(cipher: String, key: Bytes, iv: Bytes, data: Bytes): Bytes? = cbc("$cipher-decrypt", key, iv, data)
+
+pub fun cbcEncrypt(cipher: String, key: Bytes, iv: Bytes, data: Bytes): Bytes? = cbc("$cipher-encrypt", key, iv, data)
+
+internal fun cbc(name: String, key: Bytes, iv: Bytes, data: Bytes): Bytes? {
+    var packed = List<u8>()
+    for input in [key, iv, data] {
+        let n = input.count
+        packed.add(u8((n >> 24) & 255))
+        packed.add(u8((n >> 16) & 255))
+        packed.add(u8((n >> 8) & 255))
+        packed.add(u8(n & 255))
+        packed.addAll(input.toList())
+    }
+    let out = __fs(74, name, __string(packed))
+    if __fsStatus() != 0 {
+        return null
     }
     return out.bytes()
 }
