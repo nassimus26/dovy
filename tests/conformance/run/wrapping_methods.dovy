@@ -1,0 +1,55 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Annotations that wrap methods (chapter 13.6): `@Cached`, `@Retry`,
+// `@Traced` and `@Timed` on the methods of a class, each reading the
+// instance's fields through `call.proceed()`.
+
+import cache.{Cached}
+import resilience.{Retry}
+import metrics.{Timed}
+import trace.{Traced}
+import trace
+
+class Pricing(rate: Int) {
+    var calls = 0
+    var failures = 2
+
+    @Cached
+    pub fun price(item: Int): Int {
+        calls += 1
+        return item * rate
+    }
+
+    @Retry(times = 5, delay = 1ms)
+    pub fun flaky(): Result<Int, Transient> {
+        if failures > 0 {
+            failures -= 1
+            return Err(Transient("not yet"))
+        }
+        return Ok(rate)
+    }
+
+    @Traced(fields = ["n"])
+    @Timed
+    pub fun traced(n: Int): Int = n + rate
+
+    pub fun callCount(): Int = calls
+}
+
+fun main() {
+    let p = Pricing(3)
+    print(p.price(2))
+    print(p.price(2))
+    print(p.price(5))
+    print(p.callCount())
+    print(p.flaky())
+    print(p.traced(4))
+    for r in trace.recent() {
+        print("${r.name} ${r.fields}")
+    }
+}
+value Transient(message: String) : Error {
+    pub fun show(): String = message
+    override get isTransient: Bool = true
+}

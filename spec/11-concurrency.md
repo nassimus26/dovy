@@ -84,7 +84,7 @@ shared class Mailer(scope: TaskScope) {
 
 A `TaskScope` is closed like any `Closeable`; closing it cancels and awaits its tasks. The program's root scope lives as long as `main`.
 
-**Status:** `TaskScope` is in the prelude (`run/scopes.dovy`): `spawn`, `after` and `every` start tasks the scope owns, `join` waits for them, `close` cancels and awaits them, `active`, `failed` and `lastFailure` say how they are doing, and a failing task's message goes to the standard error without stopping the others. `TaskScope.root` lives as long as `main`, and `TaskScope.current` is the scope of the innermost `within`, else the root. The check that a `Task` is not stored or returned is not written yet.
+**Status:** `TaskScope` is in the prelude (`run/scopes.dovy`): `spawn`, `after` and `every` start tasks the scope owns, `join` waits for them, `close` cancels and awaits them, `active`, `failed` and `lastFailure` say how they are doing, and a failing task's message goes to the standard error without stopping the others. `TaskScope.root` lives as long as `main`, and `TaskScope.current` is the scope of the innermost `within`, else the root. A field holding a `Task`, or a function returning one, is a compile error that points to `TaskScope.spawn` (`errors/tasks.dovy`).
 
 ## 11.4 Cancellation and timeouts
 

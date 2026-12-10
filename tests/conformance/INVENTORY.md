@@ -107,7 +107,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 10.13 Objects and other machines | none |
 | 11.1 Fibers | run/preemption.dovy, run/read_line.dovy, run/threads.dovy |
 | 11.2 `async` and `await` | none |
-| 11.3 Structured concurrency | run/scopes.dovy |
+| 11.3 Structured concurrency | run/scopes.dovy, errors/tasks.dovy |
 | 11.4 Cancellation and timeouts | run/cancellation.dovy |
 | 11.5 What may cross fibers | run/http_server.dovy |
 | 11.6 `shared class` | run/channels.dovy, run/locked.dovy, errors/locks.dovy |
@@ -134,7 +134,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 13.3 Declaring an annotation | none |
 | 13.4 Compile-time evaluation | run/comptime.dovy, errors/comptime.dovy |
 | 13.5 Reflection | run/reflection.dovy, run/reflection_construct.dovy, errors/reflection.dovy, errors/reflection_construct.dovy |
-| 13.6 Annotations that act | run/wrapping.dovy, errors/wrapping.dovy |
+| 13.6 Annotations that act | run/wrapping.dovy, run/wrapping_methods.dovy, errors/wrapping.dovy |
 | 13.7 `@Derive` | none |
 | 13.8 Migration mapping | none |
 | 14.1 Goals | none |
@@ -250,7 +250,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 24.6 Databases | run/paging.dovy, run/relations.dovy, run/repositories.dovy, run/sql.dovy, run/transactional.dovy, errors/paging.dovy, errors/relations.dovy, errors/repositories.dovy, errors/transactional.dovy |
 | 24.7 Caching, scheduling and resilience | run/cache.dovy, run/resilience.dovy, run/schedule.dovy, run/wrapping.dovy |
 | 24.8 Observability | run/observability.dovy, run/wrapping.dovy |
-| 24.9 Events | run/events.dovy |
+| 24.9 Events | run/events.dovy, run/events_on.dovy |
 | 24.10 Testing these features | none |
 | 25.1 Normative sources | none |
 | 25.2 Names and scopes | none |

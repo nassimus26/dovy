@@ -648,8 +648,14 @@ fun __orderOf<K: Ord>(keys: List<K>): List<Int> {
 // generic function, so the path not taken is dead code.
 fun __sameType<A, B>(): Bool = intrinsic()
 
-// `value` as a `B`; only on a path where `__sameType<A, B>()` holds.
-fun __as<A, B>(value: A): B = intrinsic()
+// `value` as a `B`; only on a path where `__sameType<A, B>()` holds, or
+// where `A` and `B` are instances of one class whose layout does not
+// depend on the type argument (the `events` package's topics by type).
+pub fun __as<A, B>(value: A): B = intrinsic()
+
+// A text naming `T`, the same for one type and different for two: a key
+// for tables by type.
+pub fun __typeKey<T>(): String = intrinsic()
 
 // Radix sorts for `Int`, which `sorted()` and `sortedBy` with `Int` keys
 // use from 256 elements: least significant byte first, stable, O(n). A

@@ -245,9 +245,20 @@ impl<'l, 'a> FnLower<'l, 'a> {
         } else {
             format!("{}<{}>.<lambda:{}>", def.name, shown.join(", "), loc.line)
         };
+        let symbol = mangle(&l.package_path(package, def.span.file), &format!("{}$$lambda{}$${plain}", def.name, e.0));
+        // Two functions of one name (generated ones can share it) number
+        // their lambdas apart, as their own symbols are.
+        let symbol = {
+            let users = l.symbols.entry(symbol.clone()).or_default();
+            let k = users.iter().position(|(f, t)| *f == owner && t.as_slice() == targs).unwrap_or_else(|| {
+                users.push((owner, targs.to_vec()));
+                users.len() - 1
+            });
+            if k == 0 { symbol } else { format!("{symbol}${k}") }
+        };
         let func = Function {
             name,
-            symbol: mangle(&l.package_path(package, def.span.file), &format!("{}$$lambda{}$${plain}", def.name, e.0)),
+            symbol,
             locals: Vec::new(),
             params: Vec::new(),
             ret,

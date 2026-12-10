@@ -338,6 +338,9 @@ fn bind(cx: &mut Cx, file: usize, name: String, f: FuncId) -> String {
 struct Shape {
     file: usize,
     node: SyntaxNode,
+    /// The class or value whose method it is.
+    method: Option<crate::AdtId>,
+    /// As written: a method's own name, without its type's.
     name: String,
     qualified: String,
     params: Vec<(String, String)>,
@@ -350,12 +353,29 @@ fn shape(cx: &mut Cx, f: FuncId, at: (usize, TextRange), wrap: bool) -> Option<S
         cx.not_yet(at.0, at.1, "an annotation that acts on a function the compiler wrote");
         return None;
     };
-    if def.kind != FuncKind::Free || child(&node, RECEIVER).is_some() {
-        cx.not_yet(at.0, at.1, "an annotation that acts on a method or an extension");
-        return None;
-    }
+    let method = match def.kind {
+        _ if child(&node, RECEIVER).is_some() => {
+            cx.not_yet(at.0, at.1, "an annotation that acts on an extension");
+            return None;
+        }
+        FuncKind::Free => None,
+        FuncKind::Method { adt, mutates: false } if wrap => Some(adt),
+        FuncKind::Method { mutates: true, .. } => {
+            cx.not_yet(at.0, at.1, "an annotation that acts on a `mut fun`");
+            return None;
+        }
+        FuncKind::Method { .. } => {
+            cx.not_yet(at.0, at.1, "an annotation that registers a method");
+            return None;
+        }
+        _ => {
+            cx.not_yet(at.0, at.1, "an annotation that acts on a static function or a trait member");
+            return None;
+        }
+    };
     if !def.generics.is_empty() {
-        cx.not_yet(at.0, at.1, "an annotation that acts on a generic function");
+        let what = if method.is_some() { "a method of a generic type" } else { "a generic function" };
+        cx.not_yet(at.0, at.1, &format!("an annotation that acts on {what}"));
         return None;
     }
     if def.params.iter().any(|p| p.inout || p.lazy || p.variadic) {
@@ -385,7 +405,8 @@ fn shape(cx: &mut Cx, f: FuncId, at: (usize, TextRange), wrap: bool) -> Option<S
     };
     let pkg = cx.pkgs.names[cx.pkgs.pkg_of(file)].clone();
     let qualified = if pkg.is_empty() { def.name.clone() } else { format!("{pkg}.{}", def.name) };
-    Some(Shape { file, node, name: def.name.clone(), qualified, params, ret })
+    let name = def.name.rsplit('.').next().unwrap_or(&def.name).to_string();
+    Some(Shape { file, node, method, name, qualified, params, ret })
 }
 
 fn target_text(s: &Shape) -> String {
@@ -464,7 +485,17 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
     for (level, ((k, u), m)) in list.iter().zip(&made).enumerate().rev() {
         let at = u.span.range;
         let template = bind(cx, uf, format!("__dovy_wrap{}", cx.applies[*k].ann.0), m.template);
-        let inner = bind(cx, uf, format!("__dovy_next{}_{level}", f.0), next);
+        let inner = match s.method {
+            // A method calls the next level as a method of its own type,
+            // under a name only generated code uses.
+            Some(adt) => {
+                let name = format!("__dovy_next{}_{level}", f.0);
+                cx.members[adt.0 as usize].insert(name.clone(), crate::collect::Member::Method(next));
+                cx.member_vis[adt.0 as usize].insert(name.clone(), crate::collect::Vis::Private);
+                format!("self.{name}")
+            }
+            None => bind(cx, uf, format!("__dovy_next{}_{level}", f.0), next),
+        };
         let annargs = args_text(cx, uf, &u.args);
         let mut states = String::new();
         for (j, (sname, init)) in m.states.iter().enumerate() {
@@ -552,17 +583,40 @@ fn registry(cx: &mut Cx, r: &RegistryDecl, uses: &[crate::AnnotationUse]) {
             format!("{{ {0} -> {reference}({0}) }}", names.join(", "))
         };
         let text = text.replace(&format!("{}.reference", a.target), &lambda);
+        // The arguments' type, as in a wrap: one parameter's type, a tuple
+        // of several, or `Unit`.
+        let atext = match s.params.len() {
+            0 => "Unit".to_string(),
+            1 => s.params[0].1.clone(),
+            _ => format!("({})", s.params.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join(", ")),
+        };
+        let typed = text.contains(&format!("{}.argsType", a.target));
         let params: String = a.params.iter().map(|(p, t)| format!(", {p}: {t}")).collect();
         let n = cx.hir.annotations.iter().position(|x| x.span == u.span && x.ann == u.ann).unwrap_or(0);
         let fname = format!("__dovy_entry{n}");
-        let ftext = format!("fun {fname}({}: WrapTarget{params}): {} = {text}\n", a.target, r.elem);
-        let Some(ef) = generated_fun(cx, a.file, entry.text_range(), &format!("@{}", ann_name(cx, a.ann)), &ftext)
-        else {
+        let label = format!("@{}", ann_name(cx, a.ann));
+        if !typed {
+            let ftext = format!("fun {fname}({}: WrapTarget{params}): {} = {text}\n", a.target, r.elem);
+            let Some(ef) = generated_fun(cx, a.file, entry.text_range(), &label, &ftext) else { continue };
+            let call = bind(cx, r.file, fname, ef);
+            let annargs = args_text(cx, r.file, &u.args);
+            entries.push(format!("{call}({}{annargs})", target_text(&s)));
             continue;
-        };
-        let call = bind(cx, r.file, fname, ef);
-        let annargs = args_text(cx, r.file, &u.args);
-        entries.push(format!("{call}({}{annargs})", target_text(&s)));
+        }
+        // An entry naming the function's argument types: generic over them,
+        // expanded for the function, and called from the function's file,
+        // where the types have their names.
+        let text = text.replace(&format!("{}.argsType", a.target), &format!("{}_argsType", a.target));
+        let ftext = format!("fun {fname}<{0}_argsType>({0}: WrapTarget{params}): {1} = {text}\n", a.target, r.elem);
+        let Some(ef) = generated_fun(cx, a.file, entry.text_range(), &label, &ftext) else { continue };
+        cx.reflect.reflective.insert(ef);
+        let entry_name = bind(cx, s.file, fname.clone(), ef);
+        let annargs = args_text(cx, s.file, &u.args);
+        let cname = format!("__dovy_entrycall{n}");
+        let ctext = format!("fun {cname}() = {entry_name}<{atext}>({}{annargs})\n", target_text(&s));
+        let Some(cf) = generated_fun(cx, s.file, u.span.range, &label, &ctext) else { continue };
+        let call = bind(cx, r.file, cname, cf);
+        entries.push(format!("{call}()"));
     }
     let list = format!("fun __dovy_registry_{}(): List<{}> = [{}]\n", r.name, r.elem, entries.join(", "));
     let Some(all) = generated_fun(cx, r.file, r.range, &format!("{}.all", r.name), &list) else { return };
