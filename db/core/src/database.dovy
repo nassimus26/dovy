@@ -220,7 +220,7 @@ pub value Mark(internal writes: Int, internal locks: Int)
 
 // A transaction of a `Database`. It is usually used by one fiber, and
 // may be handed to others: each call waits for its own answer.
-pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: Isolation) {
+pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: Isolation) : Kv {
     internal fun call(op: Op, key: Bytes = Bytes.empty(), high: Bytes? = null, value: Bytes = Bytes.empty(), point: Int = 0): Answer =
         db.ask(Call(op, id, isolation, key, high, value, point, Channel<Answer>(capacity = 1)))
 
@@ -315,6 +315,14 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
         }
         return Ok(a.number)
     }
+
+    pub fun kvGet(key: Bytes): Result<Bytes?, DbError> = get(key)
+
+    pub fun kvPut(key: Bytes, value: Bytes): Result<Unit, DbError> = put(key, value)
+
+    pub fun kvDelete(key: Bytes): Result<Unit, DbError> = delete(key)
+
+    pub fun kvScan(low: Bytes, high: Bytes?): Result<List<(Bytes, Bytes)>, DbError> = scan(low, high)
 
     // Drop the writes and release the locks; nothing when it has ended.
     pub fun rollback() {

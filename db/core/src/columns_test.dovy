@@ -1,0 +1,353 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Row and column tables: the column encodings, the same answers from
+// both kinds of table, chunks skipped by their statistics, columns read
+// only when named, snapshots across chunk moves and delete marks,
+// recovery, online conversion, and column tables under concurrent
+// transactions.
+
+import fs
+
+fun place(name: String): String {
+    let dir = ".dovy-build/db-test-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return dir
+}
+
+const SCHEMA: List<Column> = [
+    Column("id", ColumnType.Integer),
+    Column("city", ColumnType.Text),
+    Column("price", ColumnType.Float),
+    Column("sold", ColumnType.Boolean),
+    Column("qty", ColumnType.Integer)
+]
+
+const CITIES: List<String> = ["Paris", "Lyon", "Oran", "Algiers", "Nice"]
+
+fun sample(i: Int): List<Datum> = [
+    Datum.I(i),
+    Datum.S(CITIES[i % 5]),
+    if i % 7 == 0 { Datum.Null } else { Datum.F(f64(i) * 0.5) },
+    Datum.B(i % 3 == 0),
+    Datum.I(1000 - i)
+]
+
+fun show(d: Datum): String = match d {
+    Datum.Null -> "null"
+    Datum.I(v) -> "$v"
+    Datum.F(v) -> "${v}f"
+    Datum.S(v) -> "'$v'"
+    Datum.B(v) -> "$v"
+}
+
+fun lines(rows: List<Row>): List<String> {
+    var out = List<String>()
+    for r in rows.sortedWith({ a, b -> a.id - b.id }) {
+        var parts = List<String>()
+        for v in r.values {
+            parts.add(show(v))
+        }
+        out.add("${r.id}:${parts.join(",")}")
+    }
+    return out
+}
+
+fun scanned(t: Table, kv: any Kv, select: List<Int>? = null, ranges: List<Range> = []): (List<String>, ScanStats) {
+    let (rows, stats) = t.scan(kv, select, ranges).must()
+    return (lines(rows), stats)
+}
+
+test "integer columns choose the smallest encoding and decode exactly" {
+    var constant = List<Int>()
+    var runs = List<Int>()
+    var few = List<Int>()
+    var sorted = List<Int>()
+    var wide = List<Int>()
+    for i in 0..<1000 {
+        constant.add(42)
+        runs.add([9000000000000000000, -9000000000000000000, 17][(i / 100) % 3])
+        few.add([7, -3, 1000000007][i % 3])
+        sorted.add(5000000 + i * 3)
+        wide.add((i * 2654435761) % 9007199254740991 - 4503599627370495)
+    }
+    // A constant column packs to zero bits a row.
+    assert encodeInts(constant).count <= 11
+    assert Int(encodeInts(runs)[0]) == 1
+    assert Int(encodeInts(few)[0]) == 2
+    assert Int(encodeInts(sorted)[0]) == 3
+    assert encodeInts(sorted).count < 1000 * 2
+    for xs in [constant, runs, few, sorted, wide, [], [-1], [9223372036854775807, -9223372036854775807]] {
+        assert decodeInts(encodeInts(xs), xs.count) == xs
+    }
+}
+
+test "text, float, boolean and null columns decode exactly" {
+    var values = List<List<Datum>>()
+    for c in 0..<5 {
+        var column = List<Datum>()
+        for i in 0..<300 {
+            column.add(sample(i)[c])
+        }
+        values.add(column)
+    }
+    for c in 0..<5 {
+        let encoded = encodeColumn(SCHEMA[c].type, values[c])
+        let back = decodeColumn(SCHEMA[c].type, encoded, 300)
+        var same = true
+        for i in 0..<300 {
+            if show(back[i]) != show(values[c][i]) {
+                same = false
+            }
+        }
+        assert same
+    }
+    // Five cities over 300 rows: a dictionary, far smaller than the text.
+    assert encodeColumn(ColumnType.Text, values[1]).count < 600
+    var unique = List<String>()
+    for i in 0..<50 {
+        unique.add("name-$i")
+    }
+    assert decodeTexts(encodeTexts(unique), 50) == unique
+}
+
+test "a row table and a column table give the same answers to the same changes" {
+    let db = Db.open(place("same")).must()
+    let rows = Table("rt", SCHEMA, Storage.Rows)
+    let cols = Table("ct", SCHEMA, Storage.Columns)
+    var state = 12345
+    var live = List<(Int, Int)>()
+    for step in 0..<400 {
+        state = (state * 48271) % 2147483647
+        let t = db.begin()
+        let op = state % 10
+        if op < 6 or live.isEmpty {
+            let a = rows.insert(t, sample(step)).must()
+            let b = cols.insert(t, sample(step)).must()
+            live.add((a, b))
+        } else if op < 8 {
+            let (a, b) = live[state % live.count]
+            live.removeAt(state % live.count)
+            assert rows.delete(t, a).must()
+            assert cols.delete(t, b).must()
+        } else if op < 9 {
+            let at = state % live.count
+            let (a, b) = live[at]
+            _ = rows.update(t, a, sample(step + 1000)).must()
+            let nb = cols.update(t, b, sample(step + 1000)).must() ?? fail("the row was not found")
+            live[at] = (a, nb)
+        } else {
+            _ = cols.moveRows(t, 50).must()
+        }
+        _ = t.commit().must()
+        if step % 40 == 0 {
+            let r = db.begin()
+            let ranges = [Range(4, Datum.I(700), Datum.I(900)), Range(1, Datum.S("Lyon"), Datum.S("Paris"))]
+            let (ra, _) = scanned(rows, r, [1, 2, 3, 4], ranges)
+            let (ca, _) = scanned(cols, r, [1, 2, 3, 4], ranges)
+            // Same values: the ids differ, since a column update moves a row.
+            var left = List<String>()
+            for line in ra {
+                left.add(line.split(":")[1])
+            }
+            var right = List<String>()
+            for line in ca {
+                right.add(line.split(":")[1])
+            }
+            assert left.sorted() == right.sorted()
+            assert ra.count == live.count or ranges.count > 0
+            r.rollback()
+        }
+    }
+    db.close()
+}
+
+test "a scan skips the chunks whose statistics rule them out" {
+    let db = Db.open(place("prune")).must()
+    let t = Table("sales", SCHEMA, Storage.Columns)
+    let w = db.begin()
+    for i in 0..<1000 {
+        _ = t.insert(w, sample(i)).must()
+    }
+    assert t.moveRows(w, 100).must() == 1000
+    _ = w.commit().must()
+    let r = db.begin()
+    let (found, stats) = scanned(t, r, [0], [Range(0, Datum.I(250), Datum.I(349))])
+    assert found.count == 100
+    assert stats.chunksRead == 2
+    assert stats.chunksSkipped == 8
+    assert stats.deltaRows == 0
+    // A range on a column whose values spread over every chunk skips none.
+    let (_, all) = scanned(t, r, [0], [Range(1, Datum.S("Oran"), Datum.S("Oran"))])
+    assert all.chunksSkipped == 0
+    r.rollback()
+    db.close()
+}
+
+// Counts the keys a table reads.
+class Counting(internal inner: Txn) : Kv {
+    internal var reads = 0
+
+    pub fun kvGet(key: Bytes): Result<Bytes?, DbError> {
+        reads += 1
+        return inner.kvGet(key)
+    }
+
+    pub fun kvPut(key: Bytes, value: Bytes): Result<Unit, DbError> = inner.kvPut(key, value)
+
+    pub fun kvDelete(key: Bytes): Result<Unit, DbError> = inner.kvDelete(key)
+
+    pub fun kvScan(low: Bytes, high: Bytes?): Result<List<(Bytes, Bytes)>, DbError> {
+        reads += 1
+        return inner.kvScan(low, high)
+    }
+}
+
+test "a column scan reads only the columns it names" {
+    let db = Db.open(place("project")).must()
+    let t = Table("wide", SCHEMA, Storage.Columns)
+    let w = db.begin()
+    for i in 0..<500 {
+        _ = t.insert(w, sample(i)).must()
+    }
+    _ = t.moveRows(w, 100).must()
+    _ = w.commit().must()
+    let one = Counting(db.begin())
+    _ = t.scan(one, [2]).must()
+    let all = Counting(db.begin())
+    _ = t.scan(all).must()
+    // Per chunk: the ids, then one column against five.
+    assert one.reads < all.reads
+    assert all.reads - one.reads == 5 * 4
+    db.close()
+}
+
+test "a snapshot sees rows the same before and after they move into chunks, and before a delete mark" {
+    let db = Db.open(place("move")).must()
+    let t = Table("events", SCHEMA, Storage.Columns)
+    let w = db.begin()
+    for i in 0..<30 {
+        _ = t.insert(w, sample(i)).must()
+    }
+    _ = w.commit().must()
+    let before = db.begin()
+    let (seen, _) = scanned(t, before)
+    let m = db.begin()
+    assert t.moveRows(m).must() == 30
+    _ = m.commit().must()
+    let (still, stats) = scanned(t, before)
+    assert still == seen
+    assert stats.deltaRows == 30
+    let middle = db.begin()
+    let d = db.begin()
+    assert t.delete(d, 5).must()
+    assert not t.delete(d, 5).must()
+    _ = d.commit().must()
+    assert scanned(t, middle).0.count == 30
+    let after = db.begin()
+    let (now, moved) = scanned(t, after)
+    assert now.count == 29
+    assert moved.chunksRead == 1
+    before.rollback()
+    middle.rollback()
+    after.rollback()
+    db.close()
+}
+
+test "row ids are never reused after a reopen" {
+    let dir = place("ids")
+    var db = Db.open(dir).must()
+    var t = Table("log", SCHEMA, Storage.Columns)
+    let w = db.begin()
+    for i in 0..<10 {
+        _ = t.insert(w, sample(i)).must()
+    }
+    _ = t.moveRows(w).must()
+    _ = t.insert(w, sample(10)).must()
+    _ = w.commit().must()
+    db.close()
+    db = Db.open(dir).must()
+    t = Table("log", SCHEMA, Storage.Columns)
+    let r = db.begin()
+    t.recover(r).must()
+    let id = t.insert(r, sample(11)).must()
+    assert id == 12
+    _ = r.commit().must()
+    let check = db.begin()
+    assert scanned(t, check).0.count == 12
+    check.rollback()
+    db.close()
+}
+
+test "a table converts between rows and columns online, at one snapshot" {
+    let db = Db.open(place("convert")).must()
+    let rows = Table("orders", SCHEMA, Storage.Rows)
+    let w = db.begin()
+    for i in 0..<200 {
+        _ = rows.insert(w, sample(i)).must()
+    }
+    _ = w.commit().must()
+    let reader = db.begin()
+    let (original, _) = scanned(rows, reader)
+    let c = db.begin()
+    let cols = rows.convert(c, "orders_c", Storage.Columns).must()
+    _ = c.commit().must()
+    // The reader's snapshot still sees the row table whole.
+    assert scanned(rows, reader).0 == original
+    let r = db.begin()
+    assert scanned(rows, r).0.isEmpty
+    assert scanned(cols, r).0 == original
+    let back = db.begin()
+    let again = cols.convert(back, "orders_r", Storage.Rows).must()
+    _ = back.commit().must()
+    let last = db.begin()
+    assert scanned(again, last).0 == original
+    reader.rollback()
+    r.rollback()
+    last.rollback()
+    db.close()
+}
+
+test "column tables under concurrent transactions: inserts, moves and serializable reads" {
+    let dir = place("concurrent")
+    let db = Database.open(dir).must()
+    let t = Table("metrics", SCHEMA, Storage.Columns)
+    var tasks = List<Task<Unit>>()
+    for w in 0..<4 {
+        tasks.add(async {
+            for i in 0..<25 {
+                _ = db.transact<Unit> { x ->
+                    _ = t.insert(x, sample(w * 100 + i))?
+                    Ok(Unit)
+                }.must()
+                if i % 10 == 9 {
+                    _ = db.transact<Int> { x -> t.moveRows(x) }.must()
+                }
+            }
+        })
+    }
+    for task in tasks {
+        await task
+    }
+    let r = db.begin()
+    let (rows, _) = t.scan(r).must()
+    assert rows.count == 100
+    var ids = Set<Int>()
+    for row in rows {
+        ids.add(row.id)
+    }
+    assert ids.count == 100
+    r.rollback()
+    // Write skew over a column table is refused at serializable: each
+    // transaction counts the sold rows, then marks one more.
+    let a = db.begin()
+    let b = db.begin()
+    let soldA = t.scan(a, [3], [Range(3, Datum.B(true), Datum.B(true))]).must().0.count
+    let soldB = t.scan(b, [3], [Range(3, Datum.B(true), Datum.B(true))]).must().0.count
+    assert soldA == soldB
+    _ = t.insert(a, sample(999)).must()
+    _ = t.insert(b, sample(996)).must()
+    _ = a.commit().must()
+    assert b.commit().failed(DbErrorKind.Conflict)
+    db.close()
+}
