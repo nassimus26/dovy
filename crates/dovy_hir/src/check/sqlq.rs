@@ -98,7 +98,9 @@ impl BodyCk<'_> {
             return self.error_expr(range);
         }
         let mut out = Out::default();
-        if let Err(NoSql(at, message)) = self.sqlify(body, row_local, start, &mut out) {
+        let table = self.cx.hir.adt_of(row).and_then(|(a, _)| self.sql_table(a)).unwrap_or_default();
+        let ctx = vec![(row_local, table)];
+        if let Err(NoSql(at, message)) = self.sqlify(body, &ctx, start, &mut out) {
             self.error_help(
                 at,
                 message,
@@ -175,24 +177,137 @@ impl BodyCk<'_> {
     /// The column a field path of the row stands for: `it.title` is
     /// `title`, and `it.address.city`, through an `@Embedded` value,
     /// `addressCity`.
-    fn sql_column(&self, e: ExprId, row: LocalId) -> Option<String> {
+    fn sql_column(&self, e: ExprId, ctx: &[(LocalId, String)]) -> Option<String> {
         match &self.body.exprs[e.0 as usize].kind {
             ExprKind::Field { base, index } => {
                 let base_ty = self.ty(*base);
                 let (adt, _) = self.cx.hir.adt_of(base_ty)?;
                 let name = self.cx.hir.adt(adt).fields.get(*index)?.name.clone();
-                if matches!(self.body.exprs[base.0 as usize].kind, ExprKind::Local(l) if l == row) {
-                    return Some(name);
+                if let ExprKind::Local(l) = self.body.exprs[base.0 as usize].kind
+                    && let Some((_, table)) = ctx.iter().find(|(r, _)| *r == l)
+                {
+                    return Some(if table.is_empty() { name } else { format!("{table}.{name}") });
                 }
-                let prefix = self.sql_column(*base, row)?;
+                let prefix = self.sql_column(*base, ctx)?;
                 Some(format!("{prefix}{}", crate::repo::upper_first(&name)))
             }
-            ExprKind::NonNull(x) | ExprKind::Lift(x) => self.sql_column(*x, row),
+            ExprKind::NonNull(x) | ExprKind::Lift(x) => self.sql_column(*x, ctx),
             _ => None,
         }
     }
 
-    fn sqlify(&mut self, e: ExprId, row: LocalId, start: u32, out: &mut Out) -> Result<(), NoSql> {
+    /// The declaration of a value or class, from its constructor.
+    fn sql_decl(&self, adt: crate::AdtId) -> Option<SyntaxNode> {
+        let ctor = self.cx.hir.adt(adt).ctor;
+        match self.cx.sources.get(ctor.0 as usize)? {
+            crate::collect::Source::Ctor { node, .. } => Some(node.clone()),
+            _ => None,
+        }
+    }
+
+    /// The table of a row type: its `@Table("name")`.
+    fn sql_table(&self, adt: crate::AdtId) -> Option<String> {
+        let decl = self.sql_decl(adt)?;
+        let a = crate::web::annotation_named(&decl, "Table")?;
+        crate::web::annotation_string(&a)
+    }
+
+    /// The field of `adt` named `name` as declared, with its annotations.
+    fn sql_field_decl(&self, adt: crate::AdtId, name: &str) -> Option<SyntaxNode> {
+        let decl = self.sql_decl(adt)?;
+        let header = decl.children().find(|n| n.kind() == HEADER)?;
+        header
+            .children()
+            .filter(|n| matches!(n.kind(), FIELD | PARAM))
+            .find(|f| crate::repo::name_of(f).as_deref() == Some(name))
+    }
+
+    /// The key column of a row type: its `@Id` field.
+    fn sql_key(&self, adt: crate::AdtId) -> Option<String> {
+        let fields = self.cx.hir.adt(adt).fields.clone();
+        fields
+            .iter()
+            .find(|f| {
+                self.sql_field_decl(adt, &f.name).is_some_and(|d| crate::web::annotation_named(&d, "Id").is_some())
+            })
+            .map(|f| f.name.clone())
+    }
+
+    /// `it.orders.value.any { o -> ... }` (or `all`): an `exists` over the
+    /// related rows, joined by the relation's key.
+    fn sql_relation(
+        &mut self,
+        list: ExprId,
+        lambda: ExprId,
+        all: bool,
+        ctx: &[(LocalId, String)],
+        start: u32,
+        out: &mut Out,
+        at: TextRange,
+    ) -> Result<(), NoSql> {
+        let not_relation = || {
+            NoSql(
+                at,
+                "`any` and `all` in a typed query are for a relation of the row: `it.orders.value.any { ... }`".into(),
+            )
+        };
+        // `x.value`, the related rows, with `x` a relation of a row.
+        let ExprKind::Call { func, receiver: Some(rel), .. } = self.body.exprs[list.0 as usize].kind.clone() else {
+            return Err(not_relation());
+        };
+        if !self.cx.hir.funcs[func.0 as usize].name.ends_with("value") {
+            return Err(not_relation());
+        }
+        let ExprKind::Field { base, index } = self.body.exprs[rel.0 as usize].kind.clone() else {
+            return Err(not_relation());
+        };
+        let ExprKind::Local(owner_row) = self.body.exprs[base.0 as usize].kind else { return Err(not_relation()) };
+        let Some((_, owner_table)) = ctx.iter().find(|(r, _)| *r == owner_row).cloned() else {
+            return Err(not_relation());
+        };
+        let Some((owner, _)) = self.cx.hir.adt_of(self.ty(base)) else { return Err(not_relation()) };
+        let field = self.cx.hir.adt(owner).fields[index].name.clone();
+        let decl = self.sql_field_decl(owner, &field).ok_or_else(not_relation)?;
+        let Some(a) = ["HasMany", "HasOne"].iter().find_map(|k| crate::web::annotation_named(&decl, k)) else {
+            return Err(NoSql(
+                at,
+                format!("`{field}` is not a `@HasMany` or `@HasOne` relation, which a typed query reads with `exists`"),
+            ));
+        };
+        let by = crate::repo::arg_named(&a, "by").unwrap_or_default();
+        // The related type: `T` of the `List<T>` or `T?` the relation holds.
+        let held = self.ty(list);
+        let held = self.cx.hir.inner(held).unwrap_or(held);
+        let target = match self.cx.hir.adt_of(held) {
+            Some((l, args)) if Some(l) == self.cx.hir.list && args.len() == 1 => {
+                self.cx.hir.adt_of(args[0]).map(|(x, _)| x)
+            }
+            Some((x, _)) => Some(x),
+            None => None,
+        };
+        let target = target.ok_or_else(not_relation)?;
+        let (Some(table), Some(key)) = (self.sql_table(target), self.sql_key(owner)) else {
+            return Err(NoSql(at, format!("`{field}` relates rows without a `@Table` or an `@Id`")));
+        };
+        let ExprKind::Lambda { params, body, .. } = self.body.exprs[lambda.0 as usize].kind.clone() else {
+            return Err(NoSql(at, "`any` and `all` take a lambda here".into()));
+        };
+        let [p] = params.as_slice() else { return Err(NoSql(at, "the lambda takes one row".into())) };
+        let mut inner = ctx.to_vec();
+        inner.push((*p, table.clone()));
+        let key_col = if owner_table.is_empty() { key } else { format!("{owner_table}.{key}") };
+        out.text.push_str(if all { "not exists (select 1 from " } else { "exists (select 1 from " });
+        out.text.push_str(&format!("{table} where {table}.{by} = {key_col} and "));
+        if all {
+            out.text.push_str("not ");
+        }
+        out.text.push('(');
+        self.sqlify(body, &inner, start, out)?;
+        out.text.push_str("))");
+        Ok(())
+    }
+
+    fn sqlify(&mut self, e: ExprId, ctx: &[(LocalId, String)], start: u32, out: &mut Out) -> Result<(), NoSql> {
         if !self.reads_row(e, start) {
             if matches!(self.body.exprs[e.0 as usize].kind, ExprKind::Lit(Lit::Null)) {
                 out.text.push_str("null");
@@ -203,7 +318,7 @@ impl BodyCk<'_> {
             return Ok(());
         }
         let at = self.range_of(e);
-        if let Some(c) = self.sql_column(e, row) {
+        if let Some(c) = self.sql_column(e, ctx) {
             let ty = self.ty(e);
             let shown = self.show(ty);
             if shown.starts_with("Rel<") {
@@ -214,31 +329,33 @@ impl BodyCk<'_> {
         }
         let kind = self.body.exprs[e.0 as usize].kind.clone();
         match kind {
-            ExprKind::Block { stmts, tail: Some(t) } if stmts.is_empty() => self.sqlify(t, row, start, out),
-            ExprKind::NonNull(x) | ExprKind::Lift(x) => self.sqlify(x, row, start, out),
-            ExprKind::Local(l) if l == row => Err(NoSql(at, "a typed query compares the row's fields, not the row".into())),
+            ExprKind::Block { stmts, tail: Some(t) } if stmts.is_empty() => self.sqlify(t, ctx, start, out),
+            ExprKind::NonNull(x) | ExprKind::Lift(x) => self.sqlify(x, ctx, start, out),
+            ExprKind::Local(l) if ctx.iter().any(|(r, _)| *r == l) => {
+                Err(NoSql(at, "a typed query compares the row's fields, not the row".into()))
+            }
             ExprKind::Logic(op, a, b) => {
                 out.text.push('(');
-                self.sqlify(a, row, start, out)?;
+                self.sqlify(a, ctx, start, out)?;
                 out.text.push_str(if op == Logic::And { " and " } else { " or " });
-                self.sqlify(b, row, start, out)?;
+                self.sqlify(b, ctx, start, out)?;
                 out.text.push(')');
                 Ok(())
             }
             ExprKind::Unary(UnOp::Not, x) => {
                 out.text.push_str("not (");
-                self.sqlify(x, row, start, out)?;
+                self.sqlify(x, ctx, start, out)?;
                 out.text.push(')');
                 Ok(())
             }
             ExprKind::Unary(UnOp::Neg, x) => {
                 out.text.push_str("-(");
-                self.sqlify(x, row, start, out)?;
+                self.sqlify(x, ctx, start, out)?;
                 out.text.push(')');
                 Ok(())
             }
             ExprKind::IsNull { value, negated } => {
-                self.sqlify(value, row, start, out)?;
+                self.sqlify(value, ctx, start, out)?;
                 out.text.push_str(if negated { " is not null" } else { " is null" });
                 Ok(())
             }
@@ -259,9 +376,9 @@ impl BodyCk<'_> {
                     _ => return Err(NoSql(at, "this operator has no SQL in a typed query".into())),
                 };
                 out.text.push('(');
-                self.sqlify(a, row, start, out)?;
+                self.sqlify(a, ctx, start, out)?;
                 out.text.push_str(&format!(" {text_op} "));
-                self.sqlify(b, row, start, out)?;
+                self.sqlify(b, ctx, start, out)?;
                 out.text.push(')');
                 Ok(())
             }
@@ -280,7 +397,7 @@ impl BodyCk<'_> {
                             "startsWith" => (false, true),
                             _ => (true, false),
                         };
-                        self.sqlify(r, row, start, out)?;
+                        self.sqlify(r, ctx, start, out)?;
                         out.text.push_str(" like ? escape '\\'");
                         let p = self.sql_pattern(a, before, after, at)?;
                         out.params.push(p);
@@ -288,23 +405,27 @@ impl BodyCk<'_> {
                     }
                     (Some(r), "lower" | "upper", None) if self.ty(r) == Ty::Str => {
                         out.text.push_str(&format!("{name}("));
-                        self.sqlify(r, row, start, out)?;
+                        self.sqlify(r, ctx, start, out)?;
                         out.text.push(')');
                         Ok(())
                     }
                     // `ids.contains(it.id)`: `id in (...)`.
                     (Some(r), "contains", Some(a)) if !self.reads_row(r, start) => {
-                        self.sqlify(a, row, start, out)?;
+                        self.sqlify(a, ctx, start, out)?;
                         out.text.push_str(" in (?)");
                         out.params.push(r);
                         Ok(())
                     }
+                    // `it.orders.value.any { o -> ... }`: `exists`.
+                    (Some(r), "any" | "all", Some(a)) if self.reads_row(r, start) => {
+                        self.sql_relation(r, a, name == "all", ctx, start, out, at)
+                    }
                     // `==` on values that compare by `equals`.
                     (Some(r), "equals" | "eq", Some(a)) => {
                         out.text.push('(');
-                        self.sqlify(r, row, start, out)?;
+                        self.sqlify(r, ctx, start, out)?;
                         out.text.push_str(" = ");
-                        self.sqlify(a, row, start, out)?;
+                        self.sqlify(a, ctx, start, out)?;
                         out.text.push(')');
                         Ok(())
                     }

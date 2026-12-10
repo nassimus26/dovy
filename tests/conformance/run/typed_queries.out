@@ -1,6 +1,6 @@
-select id, name, addressStreet, addressCity, vip, credit, nickname from customers where (((addressCity = ?) and (credit > ?))) order by name
+select id, name, addressStreet, addressCity, vip, credit, nickname from customers where (((customers.addressCity = ?) and (customers.credit > ?))) order by customers.name
 [Ada]
-select id, name, addressStreet, addressCity, vip, credit, nickname from customers where ((vip or ((credit * ?) >= ?))) and (not (nickname is null)) order by credit desc
+select id, name, addressStreet, addressCity, vip, credit, nickname from customers where ((customers.vip or ((customers.credit * ?) >= ?))) and (not (customers.nickname is null)) order by customers.credit desc
 [Ada, Edsger]
 [Grace]
 [Ada, Alan]
@@ -8,5 +8,8 @@ select id, name, addressStreet, addressCity, vip, credit, nickname from customer
 [Edsger, Alan]
 Alan
 3 picked, any in Paris: false
+select id, name, addressStreet, addressCity, vip, credit, nickname from customers where (exists (select 1 from orders where orders.customerId = customers.id and ((orders.total > ?))))
+[Ada]
+[Grace, Alan]
 Ada: [10, 20]
 Alan: [5]

@@ -71,7 +71,7 @@ impl RowType {
 
 /// The string given to an annotation for `name`, or its first string when
 /// `name` is not written.
-fn arg_named(a: &SyntaxNode, name: &str) -> Option<String> {
+pub(crate) fn arg_named(a: &SyntaxNode, name: &str) -> Option<String> {
     let list = a.children().find(|n| n.kind() == ARG_LIST)?;
     for arg in list.children().filter(|n| n.kind() == ARG) {
         let named = arg.children().find(|n| n.kind() == NAME).map(|n| n.text().to_string());
