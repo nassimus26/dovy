@@ -53,8 +53,9 @@ struct Client {
 
 impl Client {
     fn start(dir: &Path) -> Client {
+        // `--stdio`, as vscode-languageclient starts servers.
         let mut child = Command::new(env!("CARGO_BIN_EXE_dovy"))
-            .arg("lsp")
+            .args(["lsp", "--stdio"])
             .current_dir(dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
