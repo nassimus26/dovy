@@ -22,7 +22,8 @@ import fs.{IoError}
 pub value RaftPeer(pub id: Int, pub node: Node, pub learner: Bool = false)
 
 // A proposal's outcome: the index it was given, or why it was refused.
-pub value Proposed(pub index: Int, pub error: String? = null)
+// `unknown` means no answer came in time: the entry may still commit.
+pub value Proposed(pub index: Int, pub error: String? = null, pub unknown: Bool = false)
 
 // A committed command of `group`, at `index`, in the order of the group's
 // log. An entry with empty `data` from `propose` is delivered too.
@@ -35,6 +36,7 @@ internal enum ServiceCommand {
     Status(group: Int, reply: Channel<RaftStatus?>)
     Members(group: Int, voters: List<Int>, learners: List<Int>, reply: Channel<Proposed>)
     Peers(peers: List<RaftPeer>)
+    Cut(ids: List<Int>)
     Stop
 }
 
@@ -95,13 +97,20 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
 
     internal fun serve(on: Cluster, host: RaftHost, first: List<RaftPeer>, committed: Channel<Committed>) {
         var peers = first
+        // Nodes cut off by `partition`, for fault-injection tests.
+        var cut = List<Int>()
         var waiting = List<(Int, Int, Channel<Proposed>)>()
         while true {
             let command = inbox.receive() ?? return
             match command {
                 ServiceCommand.Stop -> return
                 ServiceCommand.Tick -> host.tick()
-                ServiceCommand.Step(b) -> host.step(b)
+                ServiceCommand.Step(b) -> {
+                    if not cut.contains(b.from) {
+                        host.step(b)
+                    }
+                }
+                ServiceCommand.Cut(ids) -> { cut = ids }
                 ServiceCommand.Propose(group, data, term, reply) -> {
                     let raft = host.group(group)
                     if raft == null {
@@ -165,6 +174,9 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                 }
             }
             for b in ready.batches {
+                if cut.contains(b.to) {
+                    continue
+                }
                 let peer = peers.find { it.id == b.to } ?? continue
                 let bytes = encodeBatch(b)
                 let target = current(on, peer.node)
@@ -176,10 +188,21 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
     // Propose `data` to `group` and wait until it is committed and handed
     // to the program on this node; refused when this node does not lead it, or,
     // when `term` is not 0, when the group's term is no longer `term`.
-    pub fun propose(group: Int, data: Bytes, term: Int = 0): Proposed {
+    // With `limit`, gives up waiting after it, with an unknown outcome.
+    pub fun propose(group: Int, data: Bytes, term: Int = 0, limit: Duration? = null): Proposed {
         let reply = Channel<Proposed>(capacity = 1)
         inbox.send(ServiceCommand.Propose(group, data, term, reply))
-        return reply.receive() ?? Proposed(0, "the service stopped")
+        if limit == null {
+            return reply.receive() ?? Proposed(0, "the service stopped")
+        }
+        let got = timeout(limit) { reply.receive() ?? Proposed(0, "the service stopped") }
+        return got ?? Proposed(0, "no agreement within $limit", unknown = true)
+    }
+
+    // Fault injection for tests: drop every message to and from the nodes
+    // `ids` (empty heals), as a network partition would.
+    pub fun partition(ids: List<Int>) {
+        inbox.send(ServiceCommand.Cut(ids))
     }
 
     // How `group` stands on this node; null when it has no such group or

@@ -347,3 +347,64 @@ test "the members' nodes encode and decode" {
     assert decodePeers(encodeWrites([])) == null
     a.close()
 }
+
+test "a partitioned leader cannot commit; the majority elects another; after healing every replica converges" {
+    let a = cluster.join(ClusterConfig(name = "split-a")).ok() ?? fail("a")
+    let seed = "127.0.0.1:${a.node.port}"
+    let b = cluster.join(ClusterConfig(name = "split-b", seeds = [seed])).ok() ?? fail("b")
+    let c = cluster.join(ClusterConfig(name = "split-c", seeds = [seed])).ok() ?? fail("c")
+    let nodes = [a, b, c]
+    assert eventually { nodes.all({ it.nodes().count == 3 }) }
+    let peers = [RaftPeer(1, a.node), RaftPeer(2, b.node), RaftPeer(3, c.node)]
+    var dbs = List<ReplicatedDatabase>()
+    for i in 0..2 {
+        let dir = ".dovy-build/replica-test-split-$i-${__wallNanos()}"
+        _ = fs.createDir(dir, parents = true)
+        dbs.add(ReplicatedDatabase.start(dir, nodes[i], i + 1, peers, config = RaftConfig(seed = i + 1), commitTimeout = Duration(800000000)).must())
+    }
+    assert eventually { dbs.any({ it.isLeader() }) }
+    var old = dbs[0]
+    for d in dbs {
+        if d.isLeader() {
+            old = d
+        }
+    }
+    let w = old.begin()
+    w.put(rk("x"), rk("before")).must()
+    _ = w.commit().must()
+    let others = dbs.filter { it.id != old.id }
+    old.partition(others.map { it.id })
+    for o in others {
+        o.partition([old.id])
+    }
+    // The old leader cannot reach a majority: its commit's outcome is unknown.
+    let lost = old.begin()
+    lost.put(rk("x"), rk("lost")).must()
+    match lost.commit() {
+        Ok(_) -> fail("a minority committed")
+        Err(e) -> {
+            assert e.sqlState == "08007" or e.sqlState == "40001" or e.sqlState == "25006"
+        }
+    }
+    // The majority side elects a leader and commits.
+    assert eventually { others.any({ it.isLeader() }) }
+    let next = if others[0].isLeader() { others[0] } else { others[1] }
+    let w2 = next.begin()
+    w2.put(rk("x"), rk("after")).must()
+    let token = w2.commit().must()
+    // Heal: the old leader steps down, drops what was never agreed, catches up.
+    old.partition([])
+    for o in others {
+        o.partition([])
+    }
+    assert old.waitFor(token)
+    assert eventually { rv(old, "x") == "after" }
+    for d in dbs {
+        assert rv(d, "x") == "after"
+    }
+    assert not old.isLeader() or next.isLeader() == false
+    for i in 0..2 {
+        dbs[i].close()
+        nodes[i].close()
+    }
+}
