@@ -161,6 +161,56 @@ pub fun halfToFloat(h: Int): f32 {
     return __f32FromBits(bits)
 }
 
+// The bits of the IEEE half nearest to `x`, ties to even; beyond the
+// largest half, infinity; NaN stays NaN.
+pub fun floatToHalf(x: f32): Int {
+    let bits = __f32Bits(x) & 0xFFFFFFFF
+    let sign = (bits >> 16) & 0x8000
+    let exponent = (bits >> 23) & 0xFF
+    let mantissa = bits & 0x7FFFFF
+    if exponent == 0xFF {
+        return sign | 0x7C00 | (if mantissa != 0 { 0x200 } else { 0 })
+    }
+    let e = exponent - 127 + 15
+    if e >= 31 {
+        return sign | 0x7C00
+    }
+    if e <= 0 {
+        // A subnormal half, or zero: shift the full mantissa into place.
+        if e < -10 {
+            return sign
+        }
+        let full = mantissa | 0x800000
+        let shift = 14 - e
+        let half = full >> shift
+        let rest = full & ((1 << shift) - 1)
+        let midpoint = 1 << (shift - 1)
+        let rounded = if rest > midpoint or (rest == midpoint and (half & 1) == 1) { half + 1 } else { half }
+        return sign | rounded
+    }
+    let half = (e << 10) | (mantissa >> 13)
+    let rest = mantissa & 0x1FFF
+    // A carry out of the mantissa raises the exponent, up to infinity.
+    let rounded = if rest > 0x1000 or (rest == 0x1000 and (half & 1) == 1) { half + 1 } else { half }
+    return sign | rounded
+}
+
+// The bits of the bfloat16 nearest to `x`, ties to even; NaN stays NaN.
+pub fun floatToBf16(x: f32): Int {
+    let bits = __f32Bits(x) & 0xFFFFFFFF
+    if (bits & 0x7F800000) == 0x7F800000 and (bits & 0x7FFFFF) != 0 {
+        return ((bits >> 16) | 0x40) & 0xFFFF
+    }
+    return ((bits + 0x7FFF + ((bits >> 16) & 1)) >> 16) & 0xFFFF
+}
+
+// `t` with each element rounded to the nearest half, as a computation in
+// `f16` stores it.
+pub fun roundedToHalf(t: Tensor<f32>): Tensor<f32> = t.map { halfToFloat(floatToHalf(it)) }
+
+// `t` with each element rounded to the nearest bfloat16.
+pub fun roundedToBf16(t: Tensor<f32>): Tensor<f32> = t.map { __f32FromBits(floatToBf16(it) << 16) }
+
 // The text between the quotes after `key` in `header`.
 fun quoted(header: String, key: String): String? {
     let parts = header.split(key)

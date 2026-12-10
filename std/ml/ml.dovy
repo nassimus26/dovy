@@ -9,7 +9,7 @@
 // compiled derivatives of 27.8 replace these hand-written ones later,
 // behind the same layers.
 
-import tensor.{Tensor, zeros, ones, randn, uniform, tensor, tanhOf, cosOf, halfToFloat}
+import tensor.{Tensor, zeros, ones, randn, uniform, tensor, tanhOf, cosOf, halfToFloat, floatToHalf, floatToBf16}
 import fs
 import json
 import json.{JsonValue, JsonMember}
@@ -409,6 +409,47 @@ pub class Adam(
     }
 }
 
+// --- Mixed precision ---
+
+// Dynamic loss scaling for training in `f16`, whose small gradients
+// would round to zero: the loss's gradient is multiplied by `scale`
+// before the backward pass, and the parameters' gradients divided by it
+// after. When a gradient overflows, the step is skipped and the scale
+// halved; after `interval` good steps in a row it doubles.
+pub class LossScaler(pub var scale: f32 = f32(65536), interval: Int = 2000) {
+    var good: Int = 0
+
+    // The gradient to pass to `backward`.
+    pub fun scaled(grad: Tensor<f32>): Tensor<f32> = grad * scale
+
+    // Divides the gradients by the scale and tells whether they are all
+    // finite, so the optimizer may step; otherwise they are cleared.
+    pub fun unscale(parameters: List<Parameter>): Bool {
+        var finite = true
+        for p in parameters {
+            p.grad = p.grad / scale
+            let ok = p.grad.toList().all { it == it and it - it == f32(0) }
+            if not ok {
+                finite = false
+            }
+        }
+        if finite {
+            good += 1
+            if good >= interval {
+                scale = scale * f32(2)
+                good = 0
+            }
+        } else {
+            scale = scale / f32(2)
+            good = 0
+            for p in parameters {
+                p.zeroGrad()
+            }
+        }
+        return finite
+    }
+}
+
 // --- Several tasks over shared layers ---
 
 // The gradients of `model`'s parameters for one output gradient,
@@ -510,13 +551,14 @@ pub value CheckpointError(pub reason: String) : Error {
     pub fun show(): String = reason
 }
 
-// Writes `model`'s parameters to `path` under their names.
-pub fun save(model: any Layer, path: String): Result<Unit> {
+// Writes `model`'s parameters to `path` under their names, as `dtype`:
+// `F32`, or `F16` and `BF16` (rounded to nearest, half the size).
+pub fun save(model: any Layer, path: String, dtype: String = "F32"): Result<Unit> {
     var tensors: List<(String, Tensor<f32>)> = []
     for (name, p) in model.named() {
         tensors.add((name, p.value))
     }
-    return saveTensors(tensors, path)
+    return saveTensors(tensors, path, dtype)
 }
 
 // Reads the tensors at `path` into `model`'s parameters, by name; every
@@ -534,16 +576,23 @@ pub fun load(model: any Layer, path: String): Result<Unit> {
     return Ok(())
 }
 
-// Writes `tensors` to `path` as `F32`, in their order.
-pub fun saveTensors(tensors: List<(String, Tensor<f32>)>, path: String): Result<Unit> {
+// Writes `tensors` to `path` as `dtype` (`F32`, `F16` or `BF16`), in
+// their order.
+pub fun saveTensors(tensors: List<(String, Tensor<f32>)>, path: String, dtype: String = "F32"): Result<Unit> {
+    let width = match dtype {
+        "F32" -> 4
+        "F16" -> 2
+        "BF16" -> 2
+        else -> return Err(CheckpointError("checkpoints are written as F32, F16 or BF16, not ${dtype}"))
+    }
     var members: List<JsonMember> = []
     var offset = 0
     for (name, t) in tensors {
-        let size = t.count * 4
+        let size = t.count * width
         let shape = JsonValue.Array(t.shape.map { JsonValue.Integer(it) })
         let range = JsonValue.Array([JsonValue.Integer(offset), JsonValue.Integer(offset + size)])
         let entry = JsonValue.Object([
-            JsonMember("dtype", JsonValue.Str("F32")),
+            JsonMember("dtype", JsonValue.Str(dtype)),
             JsonMember("shape", shape),
             JsonMember("data_offsets", range),
         ])
@@ -562,7 +611,11 @@ pub fun saveTensors(tensors: List<(String, Tensor<f32>)>, path: String): Result<
     buffer.addText(header)
     for (_, t) in tensors {
         for v in t.toList() {
-            buffer.addU32(__f32Bits(v) & 0xFFFFFFFF)
+            match dtype {
+                "F16" -> buffer.addU16(floatToHalf(v))
+                "BF16" -> buffer.addU16(floatToBf16(v))
+                else -> buffer.addU32(__f32Bits(v) & 0xFFFFFFFF)
+            }
         }
     }
     fs.writeBytes(path, buffer.toBytes())?
