@@ -1,0 +1,13 @@
+example.test. 300 IN A 192.0.2.7
+example.test. 300 IN AAAA 2001:db8::1
+example.test. 3600 IN MX 10 mail.example.test.
+example.test. 60 IN TXT "v=spf1 -all" "two"
+example.test. 86400 IN CAA 0 issue "letsencrypt.org"
+example.test. 300 IN HTTPS 1 . alpn=h3,h2 port=8443
+example.test. 600 IN SRV 5 1 5060 example.test.
+example.test. 10 IN TYPE99 \# 3 010203
+exists true, authenticated false
+alpn [h3, h2]
+a malformed DNS message: a loop of name pointers
+a malformed DNS message: a message of 3 bytes
+TimedOut: transient true
