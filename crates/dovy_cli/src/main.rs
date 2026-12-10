@@ -78,7 +78,12 @@ enum Command {
     /// Serve the Debug Adapter Protocol on standard input and output, for editors.
     Dap,
     /// Serve the Language Server Protocol on standard input and output, for editors.
-    Lsp,
+    Lsp {
+        /// Accepted for clients that name the transport (`vscode-languageclient`
+        /// adds it); standard input and output are the only one.
+        #[arg(long)]
+        stdio: bool,
+    },
     /// Add a dependency: `dovy add github.com/acme/orm@0.9`.
     Add(deps::AddArgs),
     /// Remove a dependency.
@@ -292,7 +297,7 @@ fn command(cli: Cli) -> ExitCode {
         Command::Fmt(args) => fmt::run(&args),
         Command::Test(args) => test::run(&args, cli.offline),
         Command::Dap => dap::run().map(|()| ExitCode::SUCCESS).map_err(Failure::from),
-        Command::Lsp => {
+        Command::Lsp { stdio: _ } => {
             lsp::run().map(|clean| if clean { ExitCode::SUCCESS } else { ExitCode::from(1) }).map_err(Failure::from)
         }
         Command::Add(args) => done(deps::add(&args, cli.offline)),
