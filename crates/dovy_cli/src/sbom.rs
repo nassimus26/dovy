@@ -567,8 +567,10 @@ pub fn section_object(bill: &[u8], object: &Path) -> Result<std::path::PathBuf, 
     let section = if triple.contains("apple") {
         format!(".section __DOVY,{SECTION_MACHO},regular,no_dead_strip")
     } else {
-        // No flags: the section is in the file and in no segment.
-        format!(".section {SECTION_ELF},\"\",@progbits")
+        // Not allocated, so the section is in the file and in no segment;
+        // `R` (retain) keeps `--gc-sections` from dropping it, and the
+        // empty GNU-stack note keeps the stack non-executable.
+        format!(".section .note.GNU-stack,\"\",@progbits\n.section {SECTION_ELF},\"R\",@progbits")
     };
     let path = data.to_string_lossy().replace('\\', "/").replace('"', "\\\"");
     std::fs::write(&asm, format!("{section}\n.incbin \"{path}\"\n"))
