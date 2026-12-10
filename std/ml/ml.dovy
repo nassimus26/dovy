@@ -9,7 +9,7 @@
 // compiled derivatives of 27.8 replace these hand-written ones later,
 // behind the same layers.
 
-import tensor.{Tensor, zeros, ones, randn, uniform, tensor, tanhOf, cosOf, halfToFloat, floatToHalf, floatToBf16}
+import tensor.{Tensor, zeros, ones, randn, uniform, tensor, tanhOf, cosOf, halfToFloat, floatToHalf, floatToBf16, openNpy}
 import fs
 import json
 import json.{JsonValue, JsonMember}
@@ -719,25 +719,7 @@ pub class Batches(x: Tensor<f32>, y: Tensor<f32>, size: Int, shuffle: Bool = tru
     pub fun next(): List<(Tensor<f32>, Tensor<f32>)> {
         epoch += 1
         let n = x.shape[0]
-        var order: List<Int> = []
-        for i in 0..<n {
-            order.add(i)
-        }
-        if shuffle {
-            // Fisher-Yates with xorshift64.
-            var state: u64 = u64(0x9e3779b97f4a7c15) ^ u64(seed & 0x7fffffffffffffff) ^ (u64(epoch) << u64(32))
-            var i = n - 1
-            while i > 0 {
-                state = state ^ (state << u64(13))
-                state = state ^ (state >> u64(7))
-                state = state ^ (state << u64(17))
-                let j = Int(state >> u64(1)) % (i + 1)
-                let t = order[i]
-                order[i] = order[j]
-                order[j] = t
-                i -= 1
-            }
-        }
+        let order = if shuffle { shuffled(n, seed, epoch) } else { identity(n) }
         var out: List<(Tensor<f32>, Tensor<f32>)> = []
         var from = 0
         while from < n {
@@ -769,6 +751,78 @@ pub class Batches(x: Tensor<f32>, y: Tensor<f32>, size: Int, shuffle: Bool = tru
             body(bx, by)
         }
     }
+}
+
+// Batches read from two `.npy` files, inputs and targets with the same
+// number of rows, a batch at a time, so the dataset need not fit in
+// memory. Each batch is a contiguous run of rows; with `shuffle`, the
+// order of the batches changes each epoch (from `seed`), and the rows of
+// a batch stay together.
+pub class FileBatches(pub inputs: String, pub targets: String, size: Int, shuffle: Bool = true, seed: Int = 0) {
+    var epoch: Int = 0
+
+    // Runs `body` on each batch of the next epoch while a fiber reads the
+    // following ones, up to `prefetch` ahead. A read that fails after the
+    // files were opened fails the program.
+    pub fun each(prefetch: Int = 2, body: (Tensor<f32>, Tensor<f32>) -> Unit): Result<Unit> {
+        epoch += 1
+        let x = openNpy(inputs)?
+        let y = openNpy(targets)?
+        if x.count != y.count {
+            return Err(CheckpointError("${inputs} has ${x.count} rows and ${targets} has ${y.count}"))
+        }
+        let n = x.count
+        let batches = (n + size - 1) / size
+        let order = if shuffle { shuffled(batches, seed, epoch) } else { identity(batches) }
+        let ready = Channel<(Tensor<f32>, Tensor<f32>)>(capacity = if prefetch < 1 { 1 } else { prefetch })
+        let step = size
+        let xs = inputs
+        let ys = targets
+        async {
+            let fx = openNpy(xs).orFail("cannot read ${xs}")
+            let fy = openNpy(ys).orFail("cannot read ${ys}")
+            for b in order {
+                let from = b * step
+                let until = if from + step < n { from + step } else { n }
+                let bx: Tensor<f32> = fx.rows<f32>(from, until).orFail("cannot read ${xs}")
+                let by: Tensor<f32> = fy.rows<f32>(from, until).orFail("cannot read ${ys}")
+                ready.send((bx, by))
+            }
+            ready.close()
+        }
+        for (bx, by) in ready {
+            body(bx, by)
+        }
+        return Ok(())
+    }
+}
+
+// 0..<n in an order from `seed` and `epoch` (Fisher-Yates over
+// xorshift64), the same everywhere.
+fun shuffled(n: Int, seed: Int, epoch: Int): List<Int> {
+    var order = identity(n)
+    var state: u64 = u64(0x9e3779b97f4a7c15) ^ u64(seed & 0x7fffffffffffffff) ^ (u64(epoch) << u64(32))
+    var i = n - 1
+    while i > 0 {
+        state = state ^ (state << u64(13))
+        state = state ^ (state >> u64(7))
+        state = state ^ (state << u64(17))
+        let j = Int(state >> u64(1)) % (i + 1)
+        let t = order[i]
+        order[i] = order[j]
+        order[j] = t
+        i -= 1
+    }
+    return order
+}
+
+fun identity(n: Int): List<Int> {
+    var out: List<Int> = []
+    out.reserve(n)
+    for i in 0..<n {
+        out.add(i)
+    }
+    return out
 }
 
 // --- Helpers ---

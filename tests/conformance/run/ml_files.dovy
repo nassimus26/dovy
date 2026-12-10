@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Datasets read from files a batch at a time (14.7, 14.9): `.npy` rows
+// read on demand, and `FileBatches` training from them with prefetching.
+
+import fs
+import tensor.{Tensor, arange, saveNpy, openNpy}
+import ml.{Sequential, Linear, Tanh, Adam, Batches, FileBatches, mse}
+
+fun main(): Result<Unit> {
+    let dir = fs.join("/tmp", "dovy-files-${__wallNanos()}")
+    fs.createDir(dir, parents = true)?
+    let xPath = fs.join(dir, "x.npy")
+    let yPath = fs.join(dir, "y.npy")
+    let steps: Tensor<f32> = arange(60)
+    let x = (steps / f32(60)).reshaped([20, 3])
+    let y = x.sum(1, keep = true)
+    saveNpy(x, xPath)?
+    saveNpy(y, yPath)?
+
+    // Rows on demand.
+    let rows = openNpy(xPath)?
+    print(rows.count)
+    print(rows.rowShape)
+    let some: Tensor<f32> = rows.rows(2, 4)?
+    print(some.toList() == x.slice(0, 2, 4).toList())
+    let cube: Tensor<Int> = arange(24)
+    let cubePath = fs.join(dir, "cube.npy")
+    saveNpy(cube.reshaped([4, 2, 3]), cubePath)?
+    let cubeRows = openNpy(cubePath)?
+    let last: Tensor<Int> = cubeRows.rows(3, 4)?
+    print(last)
+    let outside: Result<Tensor<Int>> = cubeRows.rows(3, 5)
+    match outside {
+        Ok(_) -> print("read")
+        Err(e) -> print(e.message.endsWith("rows 3..<5 are outside 0..<4"))
+    }
+
+    // In order, the batches are those of the tensors in memory.
+    var fromFile: List<f32> = []
+    let ordered = FileBatches(xPath, yPath, 6, shuffle = false)
+    ordered.each { bx, by ->
+        fromFile.addAll(bx.toList())
+        fromFile.addAll(by.toList())
+    }?
+    var inMemory: List<f32> = []
+    for (bx, by) in Batches(x, y, 6, shuffle = false).next() {
+        inMemory.addAll(bx.toList())
+        inMemory.addAll(by.toList())
+    }
+    print(fromFile == inMemory)
+
+    // Shuffled batches still cover every row once per epoch, and train.
+    let data = FileBatches(xPath, yPath, 6, seed = 3)
+    var seen = 0
+    data.each { bx, by ->
+        seen += bx.shape[0]
+    }?
+    print(seen)
+    let net = Sequential([Linear(3, 8, seed = 1), Tanh(), Linear(8, 1, seed = 2)])
+    let adam = Adam(net.parameters(), rate = f32(0.02))
+    for epoch in 0..<60 {
+        data.each(prefetch = 3) { bx, by ->
+            let loss = mse(net.forward(bx), by)
+            net.backward(loss.grad)
+            adam.step()
+        }?
+    }
+    print(mse(net.forward(x), y).value < f32(0.01))
+    let mismatched = FileBatches(xPath, cubePath, 6).each { bx, by -> }
+    match mismatched {
+        Ok(_) -> print("read")
+        Err(e) -> print(e.message.endsWith("has 20 rows and ${cubePath} has 4"))
+    }
+    fs.remove(xPath)?
+    fs.remove(yPath)?
+    fs.remove(cubePath)?
+    fs.removeDir(dir)?
+    return Ok(())
+}
