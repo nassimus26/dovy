@@ -1,0 +1,441 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The geospatial model: geo indexes in the catalog, holding points on the
+// Earth under string ids, each with a payload of bytes, found by distance
+// (great-circle, on a sphere of the Earth's mean radius), by box, by
+// polygon and as the nearest to a point.
+//
+// Each point is stored under its cell id: latitude and longitude, each
+// quantized to 26 bits, interleaved bit by bit (a Z-order curve), so that
+// points close on the Earth are mostly close in the key space and a cell
+// of any level is one range of keys. A query covers its region with a few
+// cells of a level fitted to the region's size, reads those key ranges,
+// and checks each point it finds exactly.
+//
+// Keys, under the index's physical name `p`:
+// - `G/p/c/<cell id, 8 bytes>/<id>`: the point's id.
+// - `G/p/o/<id>`: the point and the payload.
+
+import dovydb.*
+
+const BITS: Int = 26
+const EARTH_RADIUS: f64 = 6371008.8
+const PI: f64 = 3.141592653589793
+
+// A point: degrees of latitude (-90 to 90) and longitude (-180 to 180).
+pub value GeoPoint(pub lat: f64, pub lng: f64)
+
+// A box between two latitudes and two longitudes. When `minLng` is more
+// than `maxLng` the box crosses the 180th meridian.
+pub value GeoBox(pub minLat: f64, pub minLng: f64, pub maxLat: f64, pub maxLng: f64) {
+    pub fun contains(p: GeoPoint): Bool {
+        if p.lat < minLat or p.lat > maxLat {
+            return false
+        }
+        if minLng <= maxLng {
+            return p.lng >= minLng and p.lng <= maxLng
+        }
+        return p.lng >= minLng or p.lng <= maxLng
+    }
+}
+
+// A result: the id, the point, its distance in meters from the query's
+// point (0 for boxes and polygons), and the payload.
+pub value GeoHit(pub id: String, pub point: GeoPoint, pub distance: f64, pub payload: Bytes)
+
+// ---------------------------------------------------------------- math
+
+// The largest integer at most `x` (the language has no float-to-integer
+// truncation yet), for `x` within the range of `Int`.
+internal fun floorOf(x: f64): Int {
+    var lo = -1
+    while f64(lo) > x {
+        lo = lo * 2
+    }
+    var hi = 1
+    while f64(hi) <= x {
+        hi = hi * 2
+    }
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2
+        if f64(mid) <= x {
+            lo = mid
+        } else {
+            hi = mid
+        }
+    }
+    return lo
+}
+
+internal fun absOf(x: f64): f64 = if x < 0.0 { -x } else { x }
+
+// The sine, by its series on [-pi/2, pi/2] after reduction.
+pub fun sine(x: f64): f64 {
+    var a = x
+    let turn = 2.0 * PI
+    let turns = f64(floorOf(a / turn))
+    a = a - turns * turn
+    if a > PI {
+        a -= turn
+    }
+    if a < -PI {
+        a += turn
+    }
+    if a > PI / 2.0 {
+        a = PI - a
+    } else if a < -PI / 2.0 {
+        a = -PI - a
+    }
+    var term = a
+    var sum = a
+    let sq = a * a
+    var n = 1
+    while n < 12 {
+        term = -term * sq / f64((2 * n) * (2 * n + 1))
+        sum += term
+        n += 1
+    }
+    return sum
+}
+
+pub fun cosine(x: f64): f64 = sine(x + PI / 2.0)
+
+// The arc tangent, by its series after reducing the argument below
+// tan(pi/8).
+pub fun arcTangent(x: f64): f64 {
+    if x < 0.0 {
+        return -arcTangent(-x)
+    }
+    if x > 1.0 {
+        return PI / 2.0 - arcTangent(1.0 / x)
+    }
+    if x > 0.41421356237309503 {
+        return PI / 4.0 + arcTangent((x - 1.0) / (x + 1.0))
+    }
+    var term = x
+    var sum = x
+    let sq = x * x
+    var n = 1
+    var power = x
+    while n < 40 {
+        power = -power * sq
+        term = power / f64(2 * n + 1)
+        sum += term
+        n += 1
+    }
+    return sum
+}
+
+pub fun arcSine(x: f64): f64 {
+    if x >= 1.0 {
+        return PI / 2.0
+    }
+    if x <= -1.0 {
+        return -PI / 2.0
+    }
+    return arcTangent(x / (1.0 - x * x).sqrt())
+}
+
+internal fun radians(d: f64): f64 = d * PI / 180.0
+
+// The great-circle distance between two points, in meters (haversine).
+pub fun distanceMeters(a: GeoPoint, b: GeoPoint): f64 {
+    let dLat = radians(b.lat - a.lat)
+    let dLng = radians(b.lng - a.lng)
+    let s1 = sine(dLat / 2.0)
+    let s2 = sine(dLng / 2.0)
+    var h = s1 * s1 + cosine(radians(a.lat)) * cosine(radians(b.lat)) * s2 * s2
+    if h > 1.0 {
+        h = 1.0
+    }
+    return 2.0 * EARTH_RADIUS * arcSine(h.sqrt())
+}
+
+// The box around `center` holding every point within `meters` of it.
+pub fun boxAround(center: GeoPoint, meters: f64): GeoBox {
+    let dLat = meters / EARTH_RADIUS * 180.0 / PI
+    let minLat = center.lat - dLat
+    let maxLat = center.lat + dLat
+    if minLat <= -90.0 or maxLat >= 90.0 {
+        // A pole is inside: every longitude.
+        return GeoBox(if minLat < -90.0 { -90.0 } else { minLat }, -180.0, if maxLat > 90.0 { 90.0 } else { maxLat }, 180.0)
+    }
+    // The widest the circle gets, at the latitude farther from the equator.
+    let far = if absOf(minLat) > absOf(maxLat) { absOf(minLat) } else { absOf(maxLat) }
+    let c = cosine(radians(far))
+    let dLng = if c <= 0.0 { 180.0 } else { dLat / c }
+    if dLng >= 180.0 {
+        return GeoBox(minLat, -180.0, maxLat, 180.0)
+    }
+    var minLng = center.lng - dLng
+    var maxLng = center.lng + dLng
+    if minLng < -180.0 {
+        minLng += 360.0
+    }
+    if maxLng > 180.0 {
+        maxLng -= 360.0
+    }
+    return GeoBox(minLat, minLng, maxLat, maxLng)
+}
+
+// ------------------------------------------------------------- cell ids
+
+internal fun quantize(v: f64, low: f64, span: f64): Int {
+    var q = floorOf((v - low) / span * f64(1 << BITS))
+    if q < 0 {
+        q = 0
+    }
+    if q >= (1 << BITS) {
+        q = (1 << BITS) - 1
+    }
+    return q
+}
+
+internal fun interleave(a: Int, b: Int): Int {
+    var out = 0
+    for i in 0..<BITS {
+        out = out | (((a >> i) & 1) << (2 * i + 1)) | (((b >> i) & 1) << (2 * i))
+    }
+    return out
+}
+
+// The cell id of a point at the finest level.
+pub fun cellOf(p: GeoPoint): Int = interleave(quantize(p.lat, -90.0, 180.0), quantize(p.lng, -180.0, 360.0))
+
+// The key ranges, as cell ids from `low` to `high` excluded, covering the
+// box (which does not cross the 180th meridian), with cells of a level at
+// which at most about 64 cover it.
+internal fun cover(minLat: f64, minLng: f64, maxLat: f64, maxLng: f64): List<(Int, Int)> {
+    let la = quantize(minLat, -90.0, 180.0)
+    let lb = quantize(maxLat, -90.0, 180.0)
+    let ga = quantize(minLng, -180.0, 360.0)
+    let gb = quantize(maxLng, -180.0, 360.0)
+    var shift = 0
+    while ((lb >> shift) - (la >> shift) + 1) * ((gb >> shift) - (ga >> shift) + 1) > 64 {
+        shift += 1
+    }
+    var cells = List<Int>()
+    for x in (la >> shift)..(lb >> shift) {
+        for y in (ga >> shift)..(gb >> shift) {
+            cells.add(interleave(x << shift, y << shift))
+        }
+    }
+    cells = cells.sortedWith { a, b -> if a < b { -1 } else if a > b { 1 } else { 0 } }
+    let size = 1 << (2 * shift)
+    var out = List<(Int, Int)>()
+    for c in cells {
+        if not out.isEmpty and out[out.count - 1].1 == c {
+            let (low, _) = out[out.count - 1]
+            out[out.count - 1] = (low, c + size)
+        } else {
+            out.add((c, c + size))
+        }
+    }
+    return out
+}
+
+internal fun coverBox(box: GeoBox): List<(Int, Int)> {
+    if box.minLng <= box.maxLng {
+        return cover(box.minLat, box.minLng, box.maxLat, box.maxLng)
+    }
+    var out = cover(box.minLat, box.minLng, box.maxLat, 180.0)
+    out.addAll(cover(box.minLat, -180.0, box.maxLat, box.maxLng))
+    return out
+}
+
+// Whether `p` is inside the polygon `ring` (its corners in order), by
+// counting the crossings of a ray, in degrees as on a flat map.
+pub fun insidePolygon(p: GeoPoint, ring: List<GeoPoint>): Bool {
+    var inside = false
+    var j = ring.count - 1
+    for i in 0..<ring.count {
+        let a = ring[i]
+        let b = ring[j]
+        if (a.lat > p.lat) != (b.lat > p.lat) {
+            let x = (b.lng - a.lng) * (p.lat - a.lat) / (b.lat - a.lat) + a.lng
+            if p.lng < x {
+                inside = not inside
+            }
+        }
+        j = i
+    }
+    return inside
+}
+
+// ---------------------------------------------------------------- model
+
+// The model, for the catalog.
+pub shared class Places() : DataModel {
+    pub get model: String = "geo index"
+
+    pub fun dropData(kv: any Kv, physical: String): Result<Unit, DbError> {
+        let low = "G/$physical/".bytes()
+        for (k, _) in kv.kvScan(low, after(low))? {
+            kv.kvDelete(k)?
+        }
+        return Ok(Unit)
+    }
+}
+
+internal fun geoError(detail: String, state: String): DbError = DbError(DbErrorKind.Schema, detail, state)
+
+pub fun createGeoIndex(catalog: Catalog, kv: any Kv, name: String): Result<GeoIndex, DbError> {
+    let entry = catalog.create(kv, name, "geo index", Bytes.empty())?
+    return Ok(GeoIndex(entry.name, entry.physical))
+}
+
+pub fun geoIndex(catalog: Catalog, kv: any Kv, name: String): Result<GeoIndex, DbError> {
+    let entry = catalog.find(kv, name)? ?? return Err(geoError("geo index \"$name\" does not exist", "42P01"))
+    if entry.model != "geo index" {
+        return Err(geoError("\"$name\" is not a geo index", "42809"))
+    }
+    return Ok(GeoIndex(entry.name, entry.physical))
+}
+
+internal fun encodePlace(p: GeoPoint, payload: Bytes): Bytes {
+    let out = ByteBuffer()
+    out.addI64(__f64Bits(p.lat), true)
+    out.addI64(__f64Bits(p.lng), true)
+    out.addBytes(payload)
+    return out.toBytes()
+}
+
+internal fun decodePlace(raw: Bytes): (GeoPoint, Bytes) =
+    (GeoPoint(__f64FromBits(raw.readI64(0, true)), __f64FromBits(raw.readI64(8, true))), raw.slice(16, raw.count))
+
+// What a query read, to test that cells narrow it.
+pub value GeoScan(pub ranges: Int, pub keysRead: Int)
+
+// A geo index.
+pub value GeoIndex(pub name: String, pub physical: String) {
+    internal fun cellKey(cell: Int): Bytes = "G/$physical/c/".bytes().add(beKey(cell))
+
+    internal fun placeKey(id: String): Bytes = "G/$physical/o/$id".bytes()
+
+    // Put `id` at `point`, moving it when it was elsewhere.
+    pub fun put(kv: any Kv, id: String, point: GeoPoint, payload: Bytes = Bytes.empty()): Result<Unit, DbError> {
+        if point.lat < -90.0 or point.lat > 90.0 or point.lng < -180.0 or point.lng > 180.0 {
+            return Err(geoError("latitude must be within [-90, 90] and longitude within [-180, 180]", "22003"))
+        }
+        if id == "" {
+            return Err(geoError("an id is a non-empty string", "22023"))
+        }
+        _ = remove(kv, id)?
+        kv.kvPut(cellKey(cellOf(point)).add("/$id".bytes()), id.bytes())?
+        kv.kvPut(placeKey(id), encodePlace(point, payload))?
+        return Ok(Unit)
+    }
+
+    pub fun get(kv: any Kv, id: String): Result<(GeoPoint, Bytes)?, DbError> {
+        let raw = kv.kvGet(placeKey(id))? ?? return Ok(null)
+        return Ok(decodePlace(raw))
+    }
+
+    pub fun remove(kv: any Kv, id: String): Result<Bool, DbError> {
+        let raw = kv.kvGet(placeKey(id))? ?? return Ok(false)
+        let (p, _) = decodePlace(raw)
+        kv.kvDelete(cellKey(cellOf(p)).add("/$id".bytes()))?
+        kv.kvDelete(placeKey(id))?
+        return Ok(true)
+    }
+
+    pub fun count(kv: any Kv): Result<Int, DbError> {
+        let low = "G/$physical/o/".bytes()
+        return Ok((kv.kvScan(low, after(low))?).count)
+    }
+
+    // The points in the cells covering `box`, each once, and what was read.
+    internal fun candidates(kv: any Kv, box: GeoBox): Result<(List<GeoHit>, GeoScan), DbError> {
+        let ranges = coverBox(box)
+        var out = List<GeoHit>()
+        var keys = 0
+        for (low, high) in ranges {
+            for (_, v) in kv.kvScan(cellKey(low), cellKey(high))? {
+                keys += 1
+                let id = v.decodeUtf8() ?? ""
+                let raw = kv.kvGet(placeKey(id))? ?? continue
+                let (p, payload) = decodePlace(raw)
+                out.add(GeoHit(id, p, 0.0, payload))
+            }
+        }
+        return Ok((out, GeoScan(ranges.count, keys)))
+    }
+
+    // The points within `meters` of `center`, nearest first.
+    pub fun within(kv: any Kv, center: GeoPoint, meters: f64, limit: Int? = null): Result<List<GeoHit>, DbError> {
+        let (found, _) = candidates(kv, boxAround(center, meters))?
+        var out = List<GeoHit>()
+        for h in found {
+            let d = distanceMeters(center, h.point)
+            if d <= meters {
+                out.add(GeoHit(h.id, h.point, d, h.payload))
+            }
+        }
+        out = out.sortedWith { a, b -> if a.distance < b.distance { -1 } else if a.distance > b.distance { 1 } else { 0 } }
+        let most = limit
+        if most != null {
+            out = out.take(most)
+        }
+        return Ok(out)
+    }
+
+    // What `within` reads for that circle.
+    pub fun scanWithin(kv: any Kv, center: GeoPoint, meters: f64): Result<GeoScan, DbError> {
+        let (_, scan) = candidates(kv, boxAround(center, meters))?
+        return Ok(scan)
+    }
+
+    // The points inside `box`.
+    pub fun inBox(kv: any Kv, box: GeoBox): Result<List<GeoHit>, DbError> {
+        let (found, _) = candidates(kv, box)?
+        return Ok(found.filter { box.contains(it.point) })
+    }
+
+    // The points inside the polygon `ring`, which does not cross the 180th
+    // meridian.
+    pub fun inPolygon(kv: any Kv, ring: List<GeoPoint>): Result<List<GeoHit>, DbError> {
+        if ring.count < 3 {
+            return Err(geoError("a polygon has at least three corners", "22023"))
+        }
+        var minLat = 90.0
+        var maxLat = -90.0
+        var minLng = 180.0
+        var maxLng = -180.0
+        for p in ring {
+            if p.lat < minLat {
+                minLat = p.lat
+            }
+            if p.lat > maxLat {
+                maxLat = p.lat
+            }
+            if p.lng < minLng {
+                minLng = p.lng
+            }
+            if p.lng > maxLng {
+                maxLng = p.lng
+            }
+        }
+        let (found, _) = candidates(kv, GeoBox(minLat, minLng, maxLat, maxLng))?
+        return Ok(found.filter { insidePolygon(it.point, ring) })
+    }
+
+    // The `k` points nearest `center`, nearest first: circles that double
+    // until `k` points are inside, then the circle reaching the k-th.
+    pub fun nearest(kv: any Kv, center: GeoPoint, k: Int): Result<List<GeoHit>, DbError> {
+        let total = count(kv)?
+        let want = if k < total { k } else { total }
+        if want == 0 {
+            return Ok([])
+        }
+        var radius = 1000.0
+        while true {
+            let found = within(kv, center, radius)?
+            if found.count >= want or radius > 2.1e7 {
+                return Ok(found.take(want))
+            }
+            radius *= 4.0
+        }
+        return Ok([])
+    }
+}
