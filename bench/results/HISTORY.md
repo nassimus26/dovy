@@ -49,3 +49,14 @@ Not a new run of the comparison: one new benchmark, `quantized-dot` (the dot pro
 | the machine's own (`--cpu native`, `-march=native`, AVX-512 VNNI) | 0.053 s | 0.068 s |
 
 Before, `dotAccumulate` was only the method as written, one lane at a time through arrays: 8.3 s with `--cpu native`. Now the release backend computes it with `vpdpbusd`, `sdot` or multiply-and-add (27.5), and falls back to the written lanes when an accumulator is within 65536 of an end of `i32`, which keeps the overflow failure. `dovy bench-gate --filter quantized`: 0.91x of the reference, target 1.05x.
+
+## 2026-12-10, the other checked sums
+
+Not a run of the comparison either. The block scheme of `int-sum` now covers sums of terms (products, widening), `i32` sums, `sum()` and `sumOf`, and loops over indices (14.5). One program with a dot product of two `List<Int>` (`for i in 0..<n { s += xs[i] * ys[i] }`), `xs.sumOf { it * it }` and `s += Int(z)` over a `List<i32>`, 4000 elements, 75000 times, best of three on the same machine:
+
+| build | before | now | C, wrapping |
+|---|---|---|---|
+| baseline | 0.432 s | 0.378 s | 0.299 s |
+| `--cpu native` / `-march=native` (AVX-512) | 0.434 s | 0.187 s | 0.136 s |
+
+At the baseline a 64-bit multiply has no vector instruction, so only the `i32` sum gains there. `--explain` also counts the loops vectorized in `main` when `main` was inlined into the program's entry (it said none).

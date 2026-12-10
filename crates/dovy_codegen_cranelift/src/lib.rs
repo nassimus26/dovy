@@ -1539,6 +1539,8 @@ impl<'c, 'b> FnGen<'c, 'b> {
                     BinOp::Or => self.b.ins().bor(a, b),
                     BinOp::Xor => self.b.ins().bxor(a, b),
                     BinOp::AddWrap => self.b.ins().iadd(a, b),
+                    BinOp::SubWrap => self.b.ins().isub(a, b),
+                    BinOp::MulWrap => self.b.ins().imul(a, b),
                     BinOp::Eq => self.b.ins().icmp(IntCC::Equal, a, b),
                     BinOp::Ne => self.b.ins().icmp(IntCC::NotEqual, a, b),
                     BinOp::Lt => {

@@ -185,7 +185,13 @@ pub(crate) fn report(program: &Program, record: &str, residues: &[Residue], modu
             && matches!(r.pass.as_str(), "loop-vectorize" | "slp-vectorizer")
             && (r.line == 0 || !known(r.file.as_str()))
         {
-            if names.contains_key(r.function.trim_start_matches('_')) || names.contains_key(r.function.as_str()) {
+            // `main` inlined into the generated `dovy_entry` takes its
+            // loops there.
+            let entry = r.function == "dovy_entry";
+            if entry
+                || names.contains_key(r.function.trim_start_matches('_'))
+                || names.contains_key(r.function.as_str())
+            {
                 vectorized += 1;
                 let mut message = String::from("vectorized: ");
                 for (k, v) in &r.args {
@@ -194,9 +200,10 @@ pub(crate) fn report(program: &Program, record: &str, residues: &[Residue], modu
                         _ => message += v,
                     }
                 }
-                let entry = unplaced.entry(name_of(&r.function)).or_default();
-                if !entry.contains(&message) {
-                    entry.push(message);
+                let function = if entry { "main".to_string() } else { name_of(&r.function) };
+                let listed = unplaced.entry(function).or_default();
+                if !listed.contains(&message) {
+                    listed.push(message);
                 }
             }
             continue;

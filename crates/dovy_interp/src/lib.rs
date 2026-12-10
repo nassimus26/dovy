@@ -1883,6 +1883,8 @@ fn binary(op: BinOp, num: Num, a: u64, b: u64) -> Result<u64, TrapKind> {
                 BinOp::Or => Ok(trunc(a | b, bits)),
                 BinOp::Xor => Ok(trunc(a ^ b, bits)),
                 BinOp::AddWrap => Ok(trunc(a.wrapping_add(b), bits)),
+                BinOp::SubWrap => Ok(trunc(a.wrapping_sub(b), bits)),
+                BinOp::MulWrap => Ok(trunc(a.wrapping_mul(b), bits)),
                 BinOp::Eq => Ok(u64::from(x == y)),
                 BinOp::Ne => Ok(u64::from(x != y)),
                 BinOp::Lt => Ok(u64::from(x < y)),

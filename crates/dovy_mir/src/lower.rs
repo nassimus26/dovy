@@ -3436,6 +3436,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
     }
 
     fn for_range(&mut self, var: hir::LocalId, start: ExprId, end: ExprId, inclusive: bool, body: ExprId) {
+        if !inclusive && self.int_sum_range(var, start, end, body) {
+            return;
+        }
         let ty = self.ty(start);
         let num = self.l.num(ty);
         let mty = num.mty();
