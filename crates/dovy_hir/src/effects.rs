@@ -370,7 +370,7 @@ impl Pass<'_> {
             ExprKind::Call { func: f, receiver, args, defaults, .. } => {
                 let name = &self.hir.funcs[f.0 as usize].name;
                 let prelude = self.hir.funcs[f.0 as usize].span.file == self.hir.prelude_file;
-                if prelude && matches!(name.as_str(), "sleep" | "readLine" | "__fs") {
+                if prelude && matches!(name.as_str(), "sleep" | "__sleepFor" | "readLine" | "__fs") {
                     facts.parks.get_or_insert(Why::Here(format!("`{name}`")));
                 }
                 if Some(*f) == self.locked_fn {
@@ -691,13 +691,16 @@ impl Walk<'_, '_> {
                     // callee makes; any other lock held stays held.
                     let only_reentered = held_here && held.len() == 1;
                     let table = if only_reentered { &self.pass.strict } else { &self.pass.any };
-                    if table.contains_key(&Node::Func(g)) {
+                    // `sleep` is reported as itself below, not through the
+                    // test clock it consults.
+                    let leaf = gname == "sleep" && self.hir().funcs[g.0 as usize].span.file == self.hir().prelude_file;
+                    if table.contains_key(&Node::Func(g)) && !leaf {
                         let path = self.pass.park_path(Node::Func(g), only_reentered);
                         self.park(held, span, format!("`{gname}`"), Some(path));
                     }
                 }
                 let prelude = self.hir().funcs[f.0 as usize].span.file == self.hir().prelude_file;
-                if prelude && matches!(name.as_str(), "sleep" | "readLine" | "__fs") {
+                if prelude && matches!(name.as_str(), "sleep" | "__sleepFor" | "readLine" | "__fs") {
                     self.park(held, span, format!("`{name}`"), None);
                 }
                 // A lambda given to a method that holds a lock runs under it.

@@ -33,6 +33,7 @@ pub(super) fn runtime_intrinsic(name: &str) -> Option<RuntimeFn> {
         "checkCancelled" => RuntimeFn::CheckCancelled,
         "armTimeout" => RuntimeFn::TimeoutArm,
         "disarmTimeout" => RuntimeFn::TimeoutDisarm,
+        "fireTimeout" => RuntimeFn::TimeoutFire,
         "isTimeout" => RuntimeFn::IsTimeout,
         "nowNanos" => RuntimeFn::Now,
         "__wallNanos" => RuntimeFn::WallNow,

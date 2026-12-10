@@ -449,6 +449,14 @@ impl Machine<'_> {
         id
     }
 
+    /// Fire the timeout `id` now, whichever fiber armed it.
+    pub(crate) fn timeout_fire(&mut self, id: u64) {
+        if let Some(k) = self.sched.timers.iter().position(|t| t.id == id) {
+            let t = self.sched.timers.remove(k);
+            self.cancel_fiber(t.fiber, t.id);
+        }
+    }
+
     pub(crate) fn timeout_disarm(&mut self, id: u64) {
         self.sched.timers.retain(|t| t.id != id);
         let me = self.sched.cur;

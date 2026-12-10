@@ -195,6 +195,8 @@ The standard library reads time, randomness, the file system, the network, the e
 
 A test that needs the real thing asks for it: `test.realClock()`, `test.realFs(root = tmp)`. Outgoing network access is refused by default in tests, so a test can never call a production service by accident.
 
+**Status (clock):** the clock exists as `TestClock` in the prelude: `clock.run { }` sets it as a context value, so the block and every task started in it read it, and `clock.advance(d)` moves it one deadline at a time, letting the fibers woken at each deadline run until they wait again (no fiber has touched the clock for a millisecond of real time) before moving on. `sleep`, `timeout`, `Instant.now()`, log records, span start times and the clocks of `cache`, `resilience` and `schedule` read it; a `timeout` arms its runtime timer far ahead and the clock fires it, from whichever fiber moves the clock, when it reaches the limit (`run/test_clock.dovy`, in every build and the reference interpreter). Not yet: `test.clock` given fresh to each test by `dovy test`, `test.realClock()`, the deadlines of `select`, and the other fakes of the table.
+
 ## 19.8 Property tests and fuzzing
 
 ```kotlin dovy

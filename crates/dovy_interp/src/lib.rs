@@ -1520,6 +1520,10 @@ impl<'p> Machine<'p> {
                 self.timeout_disarm(arg(0)?);
                 None
             }
+            R::TimeoutFire => {
+                self.timeout_fire(arg(0)?);
+                None
+            }
             R::IsTimeout => Some(u64::from(self.load(arg(0)? + 40, MTy::I64)? == arg(1)?)),
             R::Now => Some(self.now()),
             // The reference interpreter runs on virtual time: the wall

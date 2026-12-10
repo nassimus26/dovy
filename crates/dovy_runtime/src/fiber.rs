@@ -1354,6 +1354,32 @@ pub extern "C" fn dovy_rt_timeout_disarm(id: i64) {
     unlock();
 }
 
+/// Fire the timeout `id` now, whichever fiber armed it and on whichever
+/// worker; nothing if it was disarmed (a test clock reaching a limit).
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_timeout_fire(id: i64) {
+    lock();
+    // SAFETY: `LOCK` is held; the workers live for the program.
+    unsafe {
+        'found: for i in 0..COUNT {
+            let w = WORKERS.add(i);
+            let mut link = &raw mut (*w).timers;
+            while !(*link).is_null() {
+                let t = *link;
+                if (*t).id == id as u64 {
+                    *link = (*t).next;
+                    TIMERS -= 1;
+                    cancel_locked((*t).fiber, (*t).id);
+                    crate::raw_free(t.cast());
+                    break 'found;
+                }
+                link = &raw mut (*t).next;
+            }
+        }
+    }
+    unlock();
+}
+
 /// Cancel a task's fiber, if the task was started: a scope failing ends
 /// the tasks it started (chapter 11.3).
 ///

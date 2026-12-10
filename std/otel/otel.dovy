@@ -1,0 +1,375 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// OpenTelemetry export (chapters 17.7 and 24.8): spans of `trace`,
+// metrics of `metrics` and records of `log` sent to a collector over
+// OTLP/HTTP, in its JSON encoding, through `http.Client`.
+//
+//     let pipeline = otel.install("http://collector:4318", serviceName = "orders")
+//     ...
+//     pipeline.flush()?
+//
+// `install` sends every finished span, the program's metrics and, with
+// `logs = true`, its log records, every `interval` in a task of the
+// current scope, and `flush` sends what is waiting at once. An
+// `Exporter` sends what it is given, for code that batches on its own.
+// Times are nanoseconds since 1970 on the clock `Instant.now()` reads, so
+// a `TestClock` gives the same document on every run.
+
+import http.{Client, Headers}
+import trace
+import trace.{SpanRecord}
+import metrics
+import metrics.{Registry, MetricKind, MetricSnapshot}
+import log
+import log.{Record, Level}
+import json.{JsonValue}
+
+// A collector refused or could not be reached.
+pub value OtlpError(pub signal: String, pub detail: String) : Error {
+    pub get message: String = "OTLP $signal export failed: $detail"
+
+    pub fun show(): String = message
+
+    // A collector that is down or busy may take the next batch.
+    override get isTransient: Bool = true
+}
+
+// Sends spans, metrics and log records to the collector at `endpoint`
+// (`http://host:4318`), to `/v1/traces`, `/v1/metrics` and `/v1/logs`,
+// as the resource `serviceName` with `attributes`, and with `headers`
+// such as an API key. It keeps one connection to the collector until it
+// is closed, and belongs to the fiber that made it, as its `Client` does.
+pub class Exporter(
+    pub endpoint: String,
+    pub serviceName: String,
+    pub attributes: List<(String, String)> = [],
+    pub headers: List<(String, String)> = [],
+) : Closeable {
+    // When the metrics' counts started, for their cumulative points.
+    let started: Int = __clockWallNanos()
+    let client: Client = Client()
+
+    pub fun close() {
+        client.close()
+    }
+
+    pub fun exportSpans(spans: List<SpanRecord>): Result<Unit, OtlpError> {
+        if spans.isEmpty {
+            return Ok(Unit)
+        }
+        return post("traces", tracesJson(spans, resource()))
+    }
+
+    // The metrics of `registry` now, counted since `since`, the time the
+    // exporter was made unless given.
+    pub fun exportMetrics(registry: Registry = metrics.global(), since: Int? = null): Result<Unit, OtlpError> {
+        let points = registry.snapshot()
+        if points.isEmpty {
+            return Ok(Unit)
+        }
+        return post("metrics", metricsJson(points, resource(), since ?? started, __clockWallNanos()))
+    }
+
+    pub fun exportLogs(records: List<Record>): Result<Unit, OtlpError> {
+        if records.isEmpty {
+            return Ok(Unit)
+        }
+        return post("logs", logsJson(records, resource()))
+    }
+
+    // The resource's attributes: the service, then the others.
+    fun resource(): List<(String, String)> {
+        var out = [("service.name", serviceName)]
+        out.addAll(attributes)
+        return out
+    }
+
+    fun post(signal: String, body: String): Result<Unit, OtlpError> {
+        var h = Headers().with("Content-Type", "application/json")
+        for (k, v) in headers {
+            h = h.with(k, v)
+        }
+        let base = if endpoint.endsWith("/") { endpoint.dropLast(1) } else { endpoint }
+        let response = match client.send("POST", "$base/v1/$signal", body.bytes(), h) {
+            Ok(r) -> r
+            Err(e) -> return Err(OtlpError(signal, e.message))
+        }
+        if not response.isSuccess {
+            let text = response.bodyText().ok() ?? ""
+            return Err(OtlpError(signal, "status ${response.status} $text".trim()))
+        }
+        return Ok(Unit)
+    }
+}
+
+// What waits to be sent, under a lock: spans and records arrive from
+// every fiber.
+shared class Waiting(limit: Int) {
+    var spans: List<SpanRecord> = []
+    var records: List<Record> = []
+    var dropped = 0
+
+    internal fun addSpan(s: SpanRecord) {
+        if spans.count >= limit {
+            dropped += 1
+            return
+        }
+        spans.add(s)
+    }
+
+    internal fun addRecord(r: Record) {
+        if records.count >= limit {
+            dropped += 1
+            return
+        }
+        records.add(r)
+    }
+
+    internal fun takeSpans(): List<SpanRecord> {
+        let out = spans
+        spans = []
+        return out
+    }
+
+    internal fun takeRecords(): List<Record> {
+        let out = records
+        records = []
+        return out
+    }
+
+    internal get droppedCount: Int = dropped
+}
+
+// An installed export: what it has gathered, and how to send it.
+pub shared class Pipeline(
+    endpoint: String,
+    serviceName: String,
+    attributes: List<(String, String)>,
+    headers: List<(String, String)>,
+    exportMetrics: Bool,
+    limit: Int,
+) {
+    let waiting: Waiting = Waiting(limit)
+    let started: Int = __clockWallNanos()
+
+    // Sends the spans and records gathered so far, and the metrics now;
+    // the first failure, after trying every signal.
+    pub fun flush(): Result<Unit, OtlpError> {
+        use exporter = Exporter(endpoint, serviceName, attributes, headers)
+        let spans = exporter.exportSpans(waiting.takeSpans())
+        let logs = exporter.exportLogs(waiting.takeRecords())
+        let points = if exportMetrics { exporter.exportMetrics(since = started) } else { Ok(Unit) }
+        spans?
+        logs?
+        points?
+        return Ok(Unit)
+    }
+
+    // Spans and records dropped because `limit` were already waiting.
+    pub get dropped: Int = waiting.droppedCount
+
+    internal fun span(s: SpanRecord) {
+        waiting.addSpan(s)
+    }
+
+    internal fun record(r: Record) {
+        waiting.addRecord(r)
+    }
+}
+
+// Exports to the collector at `endpoint` from now on: every finished
+// span, the program's metrics and, with `logs = true`, every log record
+// (which then go to the collector instead of the standard error), sent
+// every `interval` by a task of `scope`. At most `limit` spans and as
+// many records wait between two sends; more are dropped and counted.
+pub fun install(
+    endpoint: String,
+    serviceName: String,
+    attributes: List<(String, String)> = [],
+    headers: List<(String, String)> = [],
+    interval: Duration = 10s,
+    logs: Bool = false,
+    exportMetrics: Bool = true,
+    limit: Int = 10000,
+    scope: TaskScope = TaskScope.current,
+): Pipeline {
+    let p = Pipeline(endpoint, serviceName, attributes, headers, exportMetrics, limit)
+    trace.addExporter { s -> p.span(s) }
+    if logs {
+        log.setSink { r -> p.record(r) }
+    }
+    scope.every(interval) {
+        match p.flush() {
+            Ok(_) -> {}
+            Err(e) -> log.logger("otel").warn(e.message)
+        }
+    }
+    return p
+}
+
+// ------------------------------------------------------------ encoding
+
+// The OTLP JSON document of `spans` under a resource with `resource`.
+pub fun tracesJson(spans: List<SpanRecord>, resource: List<(String, String)>): String {
+    let out = StringBuilder()
+    out.append("{\"resourceSpans\":[{\"resource\":")
+    resourceJson(resource, out)
+    out.append(",\"scopeSpans\":[{\"scope\":{\"name\":\"dovy.trace\"},\"spans\":[")
+    var first = true
+    for s in spans {
+        if not first {
+            out.append(",")
+        }
+        first = false
+        out.append("{\"traceId\":${quote(s.traceId)},\"spanId\":${quote(s.spanId)}")
+        if not s.parentId.isEmpty {
+            out.append(",\"parentSpanId\":${quote(s.parentId)}")
+        }
+        out.append(",\"name\":${quote(s.name)},\"kind\":1")
+        out.append(",\"startTimeUnixNano\":\"${s.start}\",\"endTimeUnixNano\":\"${s.start + s.duration.nanos}\"")
+        out.append(",\"attributes\":")
+        attributesJson(s.fields, out)
+        if s.ok {
+            out.append(",\"status\":{\"code\":1}}")
+        } else {
+            out.append(",\"status\":{\"code\":2,\"message\":${quote(s.error)}}}")
+        }
+    }
+    out.append("]}]}]}")
+    return out.build()
+}
+
+// The OTLP JSON document of `points`, cumulative since `start`, as of
+// `now`.
+pub fun metricsJson(points: List<MetricSnapshot>, resource: List<(String, String)>, start: Int, now: Int): String {
+    let out = StringBuilder()
+    out.append("{\"resourceMetrics\":[{\"resource\":")
+    resourceJson(resource, out)
+    out.append(",\"scopeMetrics\":[{\"scope\":{\"name\":\"dovy.metrics\"},\"metrics\":[")
+    // One metric per name, with a point per set of labels.
+    var names: List<String> = []
+    for p in points {
+        if not names.contains(p.name) {
+            names.add(p.name)
+        }
+    }
+    var firstMetric = true
+    for name in names {
+        let group = points.filter { it.name == name }
+        let head = group[0]
+        if not firstMetric {
+            out.append(",")
+        }
+        firstMetric = false
+        out.append("{\"name\":${quote(name)}")
+        var help = ""
+        for p in group {
+            if not p.help.isEmpty {
+                help = p.help
+            }
+        }
+        if not help.isEmpty {
+            out.append(",\"description\":${quote(help)}")
+        }
+        match head.kind {
+            MetricKind.Counter -> out.append(",\"sum\":{\"aggregationTemporality\":2,\"isMonotonic\":true,\"dataPoints\":[")
+            MetricKind.Gauge -> out.append(",\"gauge\":{\"dataPoints\":[")
+            MetricKind.Histogram -> out.append(",\"histogram\":{\"aggregationTemporality\":2,\"dataPoints\":[")
+        }
+        var firstPoint = true
+        for p in group {
+            if not firstPoint {
+                out.append(",")
+            }
+            firstPoint = false
+            out.append("{\"attributes\":")
+            attributesJson(p.labels, out)
+            out.append(",\"startTimeUnixNano\":\"$start\",\"timeUnixNano\":\"$now\"")
+            match p.kind {
+                MetricKind.Counter -> out.append(",\"asInt\":\"${p.count}\"}")
+                MetricKind.Gauge -> out.append(",\"asDouble\":${number(p.value)}}")
+                MetricKind.Histogram -> {
+                    out.append(",\"count\":\"${p.count}\",\"sum\":${number(p.value)},\"bucketCounts\":[")
+                    // OTLP counts each bucket on its own, with one more
+                    // past the last bound.
+                    var below = 0
+                    for i in 0..<p.cumulative.count {
+                        out.append("\"${p.cumulative[i] - below}\",")
+                        below = p.cumulative[i]
+                    }
+                    out.append("\"${p.count - below}\"],\"explicitBounds\":[")
+                    out.append(p.bounds.map { number(it) }.join(","))
+                    out.append("]}")
+                }
+            }
+        }
+        out.append("]}}")
+    }
+    out.append("]}]}]}")
+    return out.build()
+}
+
+// The OTLP JSON document of log `records`.
+pub fun logsJson(records: List<Record>, resource: List<(String, String)>): String {
+    let out = StringBuilder()
+    out.append("{\"resourceLogs\":[{\"resource\":")
+    resourceJson(resource, out)
+    out.append(",\"scopeLogs\":[{\"scope\":{\"name\":\"dovy.log\"},\"logRecords\":[")
+    var first = true
+    for r in records {
+        if not first {
+            out.append(",")
+        }
+        first = false
+        out.append("{\"timeUnixNano\":\"${r.time}\",\"severityNumber\":${severity(r.level)}")
+        out.append(",\"severityText\":${quote(log.levelName(r.level).upper())}")
+        out.append(",\"body\":{\"stringValue\":${quote(r.message)}},\"attributes\":")
+        var attrs = [("logger", r.logger)]
+        for f in r.fields {
+            attrs.add((f.name, f.value))
+        }
+        attributesJson(attrs, out)
+        out.append("}")
+    }
+    out.append("]}]}]}")
+    return out.build()
+}
+
+// OTLP's severity numbers: the first of each range.
+fun severity(level: Level): Int = match level {
+    Level.Trace -> 1
+    Level.Debug -> 5
+    Level.Info -> 9
+    Level.Warn -> 13
+    Level.Error -> 17
+    Level.Off -> 0
+}
+
+fun resourceJson(attrs: List<(String, String)>, out: StringBuilder) {
+    out.append("{\"attributes\":")
+    attributesJson(attrs, out)
+    out.append("}")
+}
+
+fun attributesJson(attrs: List<(String, String)>, out: StringBuilder) {
+    out.append("[")
+    var first = true
+    for (k, v) in attrs {
+        if not first {
+            out.append(",")
+        }
+        first = false
+        out.append("{\"key\":${quote(k)},\"value\":{\"stringValue\":${quote(v)}}}")
+    }
+    out.append("]")
+}
+
+// A number as JSON writes it: whole numbers without a fraction.
+fun number(v: f64): String {
+    let text = "$v"
+    return if text.endsWith(".0") { text.dropLast(2) } else { text }
+}
+
+// `text` as a JSON string.
+fun quote(text: String): String = JsonValue.Str(text).show()

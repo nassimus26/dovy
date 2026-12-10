@@ -71,9 +71,13 @@ shared class Store<K: Hash, V>(capacity: Int, ttlNanos: Int) {
     internal fun lifetime(): Int = ttlNanos
 
     // Whether the caller is to load `key`: true when no fiber is loading
-    // it, after marking it as loading; otherwise waits for that load to
-    // end and gives false.
+    // it and no fiber has loaded it since the caller missed, after marking
+    // it as loading; otherwise waits for that load to end and gives false.
     internal fun claim(key: K): Bool {
+        let e = map.peek(key)
+        if e != null and (e.expires == 0 or __monotonicNanos() < e.expires) {
+            return false
+        }
         if not loading.contains(key) {
             loading.add(key)
             return true
