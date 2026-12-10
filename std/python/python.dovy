@@ -118,11 +118,21 @@ unsafe fun PyRun_String(code: c.Str, start: c.Int, globals: Ptr<Unit>, locals: P
 @Foreign
 unsafe fun PyModule_GetDict(m: Ptr<Unit>): Ptr<Unit>?
 
-// The pin of chapter 15.8: the fiber stays on this carrier until unpinned.
 @Foreign
-unsafe fun dovy_rt_callback_enter(): u8
+unsafe fun PyCapsule_New(pointer: Ptr<u8>?, name: c.Str?, destructor: @Convention(C) (Ptr<Unit>?) -> Unit): Ptr<Unit>?
 @Foreign
-unsafe fun dovy_rt_callback_leave()
+unsafe fun PyCapsule_GetPointer(capsule: Ptr<Unit>?, name: c.Str?): Ptr<u8>?
+@Foreign("PyBytes_FromStringAndSize")
+unsafe fun bytesFromMemory(data: Ptr<u8>?, n: c.SSize): Ptr<Unit>?
+@Foreign
+unsafe fun PyObject_GetBuffer(o: Ptr<Unit>, view: Ptr<u8>, flags: c.Int): c.Int
+@Foreign
+unsafe fun PyBuffer_Release(view: Ptr<u8>)
+@Foreign
+unsafe fun malloc(size: c.Size): Ptr<u8>?
+@Foreign
+unsafe fun free(p: Ptr<u8>?)
+
 
 // --- Errors ---
 
@@ -159,7 +169,7 @@ shared class Interpreter() {
         }
         depth = 1
         unsafe {
-            dovy_rt_callback_enter()
+            __pinEnter()
             if not started {
                 if Py_IsInitialized() == 0 {
                     Py_InitializeEx(0)
@@ -172,7 +182,7 @@ shared class Interpreter() {
             let state = PyGILState_Ensure()
             work()
             PyGILState_Release(state)
-            dovy_rt_callback_leave()
+            __pinLeave()
         }
         depth = 0
     }
@@ -354,6 +364,21 @@ pub class PyObject(internal ptr: Ptr<Unit>) : Closeable {
         locked { out = attrText(me, "__class__", "__name__") }
         return out
     }
+
+    // The bytes of an object with the buffer protocol (`bytes`,
+    // `bytearray`, `memoryview`, `array.array`, NumPy arrays), copied
+    // once from its buffer.
+    pub fun toBytes(): Result<Bytes, PyError> {
+        let b = buffer(ptr)?
+        return Ok(Bytes.of(b.bytes))
+    }
+
+    // The integers of a buffer of integers (`array('q')`, `int64` arrays).
+    pub fun toInts(): Result<List<Int>, PyError> = integers(buffer(ptr)?)
+
+    // The floats of a buffer of floats (`array('d')`, `float64` and
+    // `float32` arrays).
+    pub fun toFloats(): Result<List<f64>, PyError> = floats(buffer(ptr)?)
 
     // `self.name`.
     pub fun attr(name: String): Result<PyObject, PyError> {
@@ -739,16 +764,194 @@ pub fun toPython(value: dyn): Result<PyObject, PyError> {
     return Err(PyError("TypeError", "${value.show()} has no Python equivalent", ""))
 }
 
-// `bytes(list)`: a list of the byte values, made bytes by Python.
+// `bytes` with a copy of `data`, made from its buffer.
 fun bytesOf(data: List<u8>): Result<PyObject, PyError> {
-    var ints: List<dyn> = []
-    for b in data {
-        ints.add(Int(b))
+    let n = data.count
+    return wrap({
+        unsafe {
+            let p = __bufferHold(data)
+            let o = bytesFromMemory(p, n)
+            __bufferRelease(p)
+            o
+        }
+    })
+}
+
+// --- Buffers (chapter 15.3) ---
+
+// A read-only `memoryview` of `items`, without copying them: Python reads
+// Dovy's own buffer, which stays counted as long as a view of it lives,
+// so a later change in Dovy copies first and the view never changes.
+// Lists of integers (`u8` to `Int`) and floats (`f32`, `f64`) have a
+// buffer format; NumPy takes the view with `numpy.frombuffer` or
+// `numpy.asarray`.
+pub fun view<T>(items: List<T>): Result<PyObject, PyError> {
+    let (format, size) = match T.name {
+        "u8" -> ("B", 1)
+        "i8" -> ("b", 1)
+        "u16" -> ("H", 2)
+        "i16" -> ("h", 2)
+        "u32" -> ("I", 4)
+        "i32" -> ("i", 4)
+        "u64" -> ("Q", 8)
+        "Int" -> ("q", 8)
+        "i64" -> ("q", 8)
+        "f32" -> ("f", 4)
+        "f64" -> ("d", 8)
+        _ -> return Err(PyError("TypeError", "a list of ${T.name} has no buffer format; `view` takes lists of integers and floats", ""))
     }
-    let list = listOf(ints)?
-    let builtins = module("builtins")?
-    let make = builtins.attr("bytes")?
-    return make.call(list)
+    let n = items.count
+    let made = viewMaker()?
+    if n == 0 {
+        let empty = eval("memoryview(b'').cast('$format')")?
+        return Ok(empty)
+    }
+    let data = unsafe { __bufferHold(items) }
+    let capsule = match wrap({ unsafe { PyCapsule_New(data, null, giveBack) } }) {
+        Ok(c) -> c
+        Err(e) -> {
+            unsafe { __bufferRelease(data) }
+            return Err(e)
+        }
+    }
+    var address = 0
+    if data != null {
+        address = data.address
+    }
+    return made.call(address, n * size, format, capsule)
+}
+
+// The bytes of `data` as a read-only `memoryview`, without a copy.
+pub fun viewBytes(data: Bytes): Result<PyObject, PyError> = view(data.toList())
+
+// What Python calls when the last view of a lent buffer goes: Dovy's
+// count is given back.
+fun giveBack(capsule: Ptr<Unit>?) {
+    unsafe {
+        if capsule != null {
+            let p = PyCapsule_GetPointer(capsule, null)
+            if p != null {
+                __bufferRelease(p)
+            } else {
+                PyErr_Clear()
+            }
+        }
+    }
+}
+
+// The Python function that makes a view: a ctypes array over the address,
+// holding the capsule that gives the buffer back, seen read-only.
+fun viewMaker(): Result<PyObject, PyError> = eval(
+    "(lambda ctypes: lambda addr, n, fmt, owner: (lambda a: (setattr(a, '_dovy_owner', owner), " +
+        "memoryview(a).cast('B').cast(fmt).toreadonly())[1])((ctypes.c_char * n).from_address(addr)))(__import__('ctypes'))"
+)
+
+// What the buffer protocol gives of an object: its bytes, copied once,
+// the size of an item and its format (`B`, `q`, `d`).
+value Buffer(bytes: List<u8>, itemSize: Int, format: String)
+
+// PyBUF_FORMAT | PyBUF_C_CONTIGUOUS (PyBUF_STRIDES | PyBUF_ND).
+const BUFFER_FLAGS: Int = 0x3C
+// The size of `Py_buffer` and where its fields are, on 64-bit machines.
+const PY_BUFFER_SIZE: Int = 80
+
+fun buffer(o: Ptr<Unit>): Result<Buffer, PyError> {
+    var out: Buffer? = null
+    var failed: PyError? = null
+    locked {
+        unsafe {
+            let view = malloc(u64(PY_BUFFER_SIZE))
+            if view == null {
+                failed = PyError("MemoryError", "no memory for a buffer", "")
+            } else if PyObject_GetBuffer(o, view, i32(BUFFER_FLAGS)) != 0 {
+                failed = raised()
+                free(view)
+            } else {
+                let data = view.cast<Ptr<u8>?>().read()
+                let len = view.offset(16).cast<i64>().read()
+                let itemSize = view.offset(24).cast<i64>().read()
+                let fmt = view.offset(40).cast<Ptr<u8>?>().read()
+                var bytes: List<u8> = []
+                if data != null {
+                    for i in 0..<len {
+                        bytes.add(data.offset(i).read())
+                    }
+                }
+                let format = if fmt == null { "B" } else { String.fromC(fmt) }
+                PyBuffer_Release(view)
+                free(view)
+                out = Buffer(bytes, itemSize, format)
+            }
+        }
+    }
+    let f = failed
+    if f != null {
+        return Err(f)
+    }
+    return Ok(out ?? fail("no buffer"))
+}
+
+// The format without its byte order mark, which is native here.
+fun bare(format: String): String {
+    if format.startsWith("@") or format.startsWith("=") or format.startsWith("<") or format.startsWith(">") or format.startsWith("!") {
+        return format.drop(1)
+    }
+    return format
+}
+
+fun integers(b: Buffer): Result<List<Int>, PyError> {
+    let f = bare(b.format)
+    let signed = match f {
+        "b" -> true
+        "h" -> true
+        "i" -> true
+        "l" -> true
+        "q" -> true
+        "n" -> true
+        "B" -> false
+        "H" -> false
+        "I" -> false
+        "L" -> false
+        "Q" -> false
+        "N" -> false
+        "c" -> false
+        "?" -> false
+        _ -> return Err(PyError("TypeError", "a buffer of format '${b.format}' does not hold integers", ""))
+    }
+    let size = b.itemSize
+    let raw = Bytes.of(b.bytes)
+    var out: List<Int> = []
+    var at = 0
+    while at + size <= raw.count {
+        out.add(match size {
+            1 -> if signed { raw.readI8(at) } else { raw.readU8(at) }
+            2 -> if signed { raw.readI16(at) } else { raw.readU16(at) }
+            4 -> if signed { raw.readI32(at) } else { raw.readU32(at) }
+            _ -> raw.readI64(at)
+        })
+        at += size
+    }
+    return Ok(out)
+}
+
+fun floats(b: Buffer): Result<List<f64>, PyError> {
+    let f = bare(b.format)
+    if f != "d" and f != "f" {
+        return Err(PyError("TypeError", "a buffer of format '${b.format}' does not hold floats", ""))
+    }
+    var out: List<f64> = []
+    let n = b.bytes.count / b.itemSize
+    if n == 0 {
+        return Ok(out)
+    }
+    unsafe {
+        let p = __bufferHold(b.bytes) ?? return Ok(out)
+        for i in 0..<n {
+            out.add(if b.itemSize == 4 { f64(p.offset(i * 4).cast<f32>().read()) } else { p.offset(i * 8).cast<f64>().read() })
+        }
+        __bufferRelease(p)
+    }
+    return Ok(out)
 }
 
 fun asDyns<T>(items: List<T>): List<dyn> {
@@ -862,14 +1065,8 @@ pub fun fromPython(o: PyObject): dyn {
         return o.show()
     }
     if type == "bytes" or type == "bytearray" {
-        match o.toList() {
-            Ok(items) -> {
-                var data: List<u8> = []
-                for x in items {
-                    data.add(u8(x.toInt().orFail("a byte is an int")))
-                }
-                return Bytes.of(data)
-            }
+        match o.toBytes() {
+            Ok(b) -> return b
             Err(e) -> {}
         }
     }
