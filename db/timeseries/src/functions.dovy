@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Time series in SQL, as relations to join with tables:
+// - `series_range(store, series, from, to)`: the points of a series in
+//   `[from, to)` (`to` excluded), as `ts` and `value`.
+// - `series_buckets(store, series, from, to, bucket, fn)`: one row per
+//   bucket of `bucket` time units, `fn` one of avg, min, max, sum, count,
+//   first and last.
+
+import dovydb.*
+
+internal fun pointRows(points: List<(Int, f64)>): List<List<Datum>> = points.map { [Datum.I(it.0), Datum.F(it.1)] }
+
+internal fun pointColumns(): List<Column> = [Column("ts", ColumnType.Integer), Column("value", ColumnType.Float)]
+
+pub class SeriesRange() : TableFunction {
+    pub fun functionName(): String = "series_range"
+    pub fun functionColumns(): List<Column> = pointColumns()
+
+    pub fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
+        let name = functionName()
+        argCount(name, args, 4, 4)?
+        let store = timeSeries(catalog, kv, argText(name, args, 0)?)?
+        return Ok(pointRows(store.range(kv, argText(name, args, 1)?, argInt(name, args, 2)?, argInt(name, args, 3)?)?))
+    }
+}
+
+pub class SeriesBuckets() : TableFunction {
+    pub fun functionName(): String = "series_buckets"
+    pub fun functionColumns(): List<Column> = pointColumns()
+
+    pub fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
+        let name = functionName()
+        argCount(name, args, 6, 6)?
+        let store = timeSeries(catalog, kv, argText(name, args, 0)?)?
+        let f = argText(name, args, 5)?
+        let fn = if f == "avg" { Aggregate.Avg } else if f == "min" { Aggregate.Min } else if f == "max" { Aggregate.Max }
+            else if f == "sum" { Aggregate.Sum } else if f == "count" { Aggregate.Count } else if f == "first" { Aggregate.First }
+            else if f == "last" { Aggregate.Last } else {
+                return Err(DbError(DbErrorKind.Schema, "$name: no aggregate \"$f\"", "22023"))
+            }
+        let points = store.aggregate(kv, argText(name, args, 1)?, argInt(name, args, 2)?, argInt(name, args, 3)?, argInt(name, args, 4)?, fn)?
+        return Ok(pointRows(points))
+    }
+}

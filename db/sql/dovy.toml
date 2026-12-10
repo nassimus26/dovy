@@ -11,3 +11,10 @@ license = "MIT OR Apache-2.0"
 [dependencies]
 dovydb = { path = "../core" }
 dovydb_documents = { path = "../documents" }
+
+# The other models, to test queries that mix them with tables.
+[dev-dependencies]
+dovydb_vectors = { path = "../vectors" }
+dovydb_geo = { path = "../geo" }
+dovydb_graph = { path = "../graph" }
+dovydb_timeseries = { path = "../timeseries" }

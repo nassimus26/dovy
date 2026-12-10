@@ -7,3 +7,19 @@ source   = "path+/home/user/dovy/db/sql/../core"
 [[package]]
 name     = "dovydb_documents"
 source   = "path+/home/user/dovy/db/sql/../documents"
+
+[[package]]
+name     = "dovydb_geo"
+source   = "path+/home/user/dovy/db/sql/../geo"
+
+[[package]]
+name     = "dovydb_graph"
+source   = "path+/home/user/dovy/db/sql/../graph"
+
+[[package]]
+name     = "dovydb_timeseries"
+source   = "path+/home/user/dovy/db/sql/../timeseries"
+
+[[package]]
+name     = "dovydb_vectors"
+source   = "path+/home/user/dovy/db/sql/../vectors"
