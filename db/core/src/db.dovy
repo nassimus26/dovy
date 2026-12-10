@@ -84,8 +84,15 @@ pub value Options(
     // (backup.dovy); null keeps none.
     pub archive: String? = null,
     // Encryption at rest (crypt.dovy); null keeps the files plain.
-    pub encryption: Encryption? = null
+    pub encryption: Encryption? = null,
+    // Decoded table blocks kept in memory, in bytes of the blocks as
+    // stored, for every table together.
+    pub blockCacheBytes: Int = 33554432
 )
+
+// A commit as the change feed gives it: its timestamp (the commit token),
+// its wall-clock time in nanoseconds, and its writes, values as written.
+pub value ChangeEvent(pub commit: Int, pub wall: Int, pub writes: List<Change>)
 
 // A value, or a deletion, as the memtable keeps it.
 internal value Slot(internal value: Bytes?)
@@ -99,6 +106,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     internal var memBytes = 0
     // Newest first.
     internal var tables = List<Sst>()
+    internal var blockCache = BlockCache(0)
     internal var nextId = 1
     internal var clock = 0
     internal var firstSegment = 1
@@ -108,6 +116,9 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // the keys it wrote.
     internal var recent = List<(Int, List<Bytes>)>()
     internal var closed = false
+    // The live change feeds; one that falls a channel's worth behind is
+    // closed, and its reader starts again from the log.
+    internal var feeds = List<Channel<ChangeEvent>>()
     // Group commit: while set, commits write their records without
     // waiting, and `syncLog` makes the whole group durable with one sync.
     internal var deferSync = false
@@ -174,8 +185,9 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         }
         let fileRing = if encryption != null and encryption.files { ring } else { null }
         var tables = List<Sst>()
+        let blockCache = BlockCache(options.blockCacheBytes)
         for id in tableIds {
-            match Sst.open(id, tableName(dir, id), fileRing) {
+            match Sst.open(id, tableName(dir, id), fileRing, blockCache) {
                 Ok(t) -> tables.insert(0, t)
                 Err(e) -> {
                     return Err(failed(e))
@@ -238,6 +250,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         db.keyring = ring
         db.fileRing = fileRing
         db.tables = tables
+        db.blockCache = blockCache
         db.nextId = nextId
         db.clock = clock
         db.firstSegment = segment
@@ -287,6 +300,62 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         let e = objectKeys.find(key) ?? return Ok(value)
         let k = e.1 ?? return Err(keyError("`${e.0.decodeUtf8() ?? ""}` is encrypted and no master key given unwraps its key"))
         return openValue(k, value, key, "the value of a key under `${e.0.decodeUtf8() ?? ""}`")
+    }
+
+    internal fun publish(e: ChangeEvent) {
+        var kept = List<Channel<ChangeEvent>>()
+        for f in feeds {
+            if f.trySend(e) {
+                kept.add(f)
+            } else {
+                f.close()
+            }
+        }
+        feeds = kept
+    }
+
+    // The commits after `since` that the log still holds, then every later
+    // one on `live`, in commit order. The log keeps the segments since the
+    // last flush (and the archive, when set, keeps the rest): a feed
+    // further behind starts again from a backup.
+    pub fun follow(since: Int, live: Channel<ChangeEvent>): Result<List<ChangeEvent>, DbError> {
+        let past = history(since)?
+        feeds.add(live)
+        return Ok(past)
+    }
+
+    internal fun history(since: Int): Result<List<ChangeEvent>, DbError> {
+        var out = List<ChangeEvent>()
+        if since >= clock {
+            return Ok(out)
+        }
+        for n in firstSegment..wal.number {
+            let path = segmentName(dir, n)
+            if not fs.exists(path) {
+                continue
+            }
+            let scan = match scanSegment(path) {
+                Ok(r) -> r
+                Err(e) -> return Err(io(e))
+            }
+            for (i, sealed) in scan.records.indexed() {
+                let record = unsealRecord(fileRing, n, scan.offsets[i], sealed)?
+                let c = decodeCommit(record) ?? return Err(DbError(DbErrorKind.Corruption, "a log record that does not decode"))
+                if c.ts > since {
+                    var writes = List<Change>()
+                    for ch in c.changes {
+                        let v = ch.value
+                        writes.add(Change(ch.key, if v == null { null } else { opened(ch.key, v)? }))
+                    }
+                    out.add(ChangeEvent(c.ts, c.wall, writes))
+                }
+            }
+        }
+        let first = out.first
+        if first == null or first.commit != since + 1 {
+            return Err(DbError(DbErrorKind.Schema, "the log no longer holds the commits after $since; start the feed again from a backup", "55000"))
+        }
+        return Ok(out)
     }
 
     // The last timestamp a commit received.
@@ -558,6 +627,13 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         if not active.isEmpty {
             recent.add((c.ts, keys))
         }
+        if feeds.count > 0 {
+            var writes = List<Change>()
+            for (k, s) in txn.writes.entries {
+                writes.add(Change(k, s.value))
+            }
+            publish(ChangeEvent(c.ts, c.wall, writes))
+        }
         if memBytes >= options.memtableBytes {
             flush()?
         }
@@ -590,7 +666,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         }
         let path = tableName(dir, id)
         match writeTable(path, entries, id, fileRing) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
-        let table = match Sst.open(id, path, fileRing) { Ok(v) -> v, Err(e) -> return Err(failed(e)) }
+        let table = match Sst.open(id, path, fileRing, blockCache) { Ok(v) -> v, Err(e) -> return Err(failed(e)) }
         syncLog()?
         let old = wal
         let fresh = match Wal.create(dir, old.number + 1, fileRing) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
@@ -656,7 +732,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         nextId += 1
         let path = tableName(dir, id)
         match writeTable(path, kept, id, fileRing) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
-        let table = match Sst.open(id, path, fileRing) { Ok(v) -> v, Err(e) -> return Err(failed(e)) }
+        let table = match Sst.open(id, path, fileRing, blockCache) { Ok(v) -> v, Err(e) -> return Err(failed(e)) }
         let old = tables
         tables = [table]
         writeManifest()?
@@ -811,6 +887,10 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             return
         }
         closed = true
+        for f in feeds {
+            f.close()
+        }
+        feeds = List()
         wal.close()
         for t in tables {
             t.close()
