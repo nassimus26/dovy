@@ -24,6 +24,16 @@ pub value RecencyMap<K: Hash, V>(
     oldest: Int = -1,
     newest: Int = -1,
 ) {
+    // Built from a literal too (chapter 28.3): `let x: RecencyMap<String, Int> = ["a": 1]`.
+    // The first entry is the least recently used; the map has no bound.
+    pub static fun of(entries: List<(K, V)>): RecencyMap<K, V> {
+        var out = RecencyMap<K, V>()
+        for (k, v) in entries {
+            _ = out.put(k, v)
+        }
+        return out
+    }
+
     pub get count: Int = ks.count
 
     pub get isEmpty: Bool = ks.count == 0

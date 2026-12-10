@@ -14,6 +14,15 @@ pub value EnumMap<E, V>(
     ks: List<E> = [],
     vs: List<V> = [],
 ) {
+    // Built from a literal too (chapter 28.3): `let x: EnumMap<Color, Int> = [Color.Red: 1]`.
+    pub static fun of(entries: List<(E, V)>): EnumMap<E, V> {
+        var out = EnumMap<E, V>()
+        for (k, v) in entries {
+            _ = out.put(k, v)
+        }
+        return out
+    }
+
     pub get count: Int = ks.count
 
     pub get isEmpty: Bool = ks.count == 0
@@ -286,6 +295,15 @@ fun variantOf<E>(e: E): Int {
 // `==` says. The map holds its keys, so an instance stays alive while it
 // is a key and its address names it. Iteration is in insertion order.
 pub value IdentityMap<K, V>(map: Map<Int, (K, V)> = Map()) {
+    // Built from a literal too (chapter 28.3): `let x: IdentityMap<Node, Int> = [a: 1]`.
+    pub static fun of(entries: List<(K, V)>): IdentityMap<K, V> {
+        var out = IdentityMap<K, V>()
+        for (k, v) in entries {
+            _ = out.put(k, v)
+        }
+        return out
+    }
+
     pub get count: Int = map.count
 
     pub get isEmpty: Bool = map.isEmpty
@@ -346,6 +364,15 @@ pub value IdentityMap<K, V>(map: Map<Int, (K, V)> = Map()) {
 
 // A set of class instances by identity (`===`), in insertion order.
 pub value IdentitySet<T>(map: IdentityMap<T, Bool> = IdentityMap()) {
+    // Built from a literal too (chapter 28.3): `let x: IdentitySet<Node> = [a, b]`.
+    pub static fun of(elements: List<T>): IdentitySet<T> {
+        var out = IdentitySet<T>()
+        for e in elements {
+            _ = out.add(e)
+        }
+        return out
+    }
+
     pub get count: Int = map.count
 
     pub get isEmpty: Bool = map.isEmpty

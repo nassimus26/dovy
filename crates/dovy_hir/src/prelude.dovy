@@ -1544,6 +1544,15 @@ fun mapSlot(keyHash: Int, at: Int): Int = (((keyHash >> 32) & 2147483647) << 32)
 
 // A hash set that keeps insertion order (chapter 28.3).
 pub value Set<T: Hash>(map: Map<T, Bool> = Map()) {
+    // Built from a literal too (chapter 28.3): `let x: Set<Int> = [1, 2]`.
+    pub static fun of(elements: List<T>): Set<T> {
+        var out = Set<T>()
+        for e in elements {
+            _ = out.add(e)
+        }
+        return out
+    }
+
 
     pub get count: Int = map.count
 
