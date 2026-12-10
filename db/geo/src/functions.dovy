@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Places and shapes in SQL, as relations to join with tables:
+// - `geo_within(index, lat, lng, meters)`: the points within `meters` of
+//   a point, as `id`, `lat`, `lng` and `distance` (meters), nearest first.
+// - `geo_nearest(index, lat, lng, k)`: the `k` nearest points, the same.
+// - `shapes_containing(index, lat, lng)`: the shapes holding a point.
+// - `shapes_in_box(index, min_lat, min_lng, max_lat, max_lng)`: the
+//   shapes that share a point with a box.
+
+import dovydb.*
+
+internal fun placeRows(hits: List<GeoHit>): List<List<Datum>> =
+    hits.map { [Datum.S(it.id), Datum.F(it.point.lat), Datum.F(it.point.lng), Datum.F(it.distance)] }
+
+internal fun placeColumns(): List<Column> =
+    [Column("id", ColumnType.Text), Column("lat", ColumnType.Float), Column("lng", ColumnType.Float), Column("distance", ColumnType.Float)]
+
+pub class GeoWithin() : TableFunction {
+    pub fun functionName(): String = "geo_within"
+    pub fun functionColumns(): List<Column> = placeColumns()
+
+    pub fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
+        let name = functionName()
+        argCount(name, args, 4, 4)?
+        let index = geoIndex(catalog, kv, argText(name, args, 0)?)?
+        let center = GeoPoint(argFloat(name, args, 1)?, argFloat(name, args, 2)?)
+        return Ok(placeRows(index.within(kv, center, argFloat(name, args, 3)?)?))
+    }
+}
+
+pub class GeoNearest() : TableFunction {
+    pub fun functionName(): String = "geo_nearest"
+    pub fun functionColumns(): List<Column> = placeColumns()
+
+    pub fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
+        let name = functionName()
+        argCount(name, args, 4, 4)?
+        let index = geoIndex(catalog, kv, argText(name, args, 0)?)?
+        let center = GeoPoint(argFloat(name, args, 1)?, argFloat(name, args, 2)?)
+        return Ok(placeRows(index.nearest(kv, center, argInt(name, args, 3)?)?))
+    }
+}
+
+pub class ShapesContaining() : TableFunction {
+    pub fun functionName(): String = "shapes_containing"
+    pub fun functionColumns(): List<Column> = [Column("id", ColumnType.Text)]
+
+    pub fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
+        let name = functionName()
+        argCount(name, args, 3, 3)?
+        let index = shapeIndex(catalog, kv, argText(name, args, 0)?)?
+        let hits = index.containing(kv, GeoPoint(argFloat(name, args, 1)?, argFloat(name, args, 2)?))?
+        return Ok(hits.map { [Datum.S(it.id)] })
+    }
+}
+
+pub class ShapesInBox() : TableFunction {
+    pub fun functionName(): String = "shapes_in_box"
+    pub fun functionColumns(): List<Column> = [Column("id", ColumnType.Text)]
+
+    pub fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
+        let name = functionName()
+        argCount(name, args, 5, 5)?
+        let index = shapeIndex(catalog, kv, argText(name, args, 0)?)?
+        let box = GeoBox(argFloat(name, args, 1)?, argFloat(name, args, 2)?, argFloat(name, args, 3)?, argFloat(name, args, 4)?)
+        let hits = index.intersecting(kv, Shape.Box(box))?
+        return Ok(hits.map { [Datum.S(it.id)] })
+    }
+}

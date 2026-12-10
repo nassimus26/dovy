@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Graphs in SQL, as relations to join with tables:
+// - `graph_neighbours(graph, node[, type[, direction]])`: the nodes one
+//   edge away (`out`, `in` or `both`), as `id`.
+// - `graph_match(graph, start, pattern)`: every path from `start` that
+//   follows a pattern of steps, as `start`, `end`, `path` (the nodes
+//   joined by `/`) and `length`. A step is an edge type with its
+//   direction, `knows>` out, `<knows` in, `knows` either way (an empty
+//   type is any edge), followed by `:Label` for each label the node
+//   reached must have; steps are separated by commas:
+//
+//       select c.name
+//       from graph_match('social', 'ada', 'knows>, works_at>:Company') m
+//       join companies c on c.id = m.end
+
+import dovydb.*
+
+pub class GraphNeighbours() : TableFunction {
+    pub fun functionName(): String = "graph_neighbours"
+    pub fun functionColumns(): List<Column> = [Column("id", ColumnType.Text)]
+
+    pub fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
+        let name = functionName()
+        argCount(name, args, 2, 4)?
+        let g = graph(catalog, kv, argText(name, args, 0)?)?
+        let type = if args.count > 2 { argText(name, args, 2)? } else { "" }
+        let dir = if args.count > 3 { argText(name, args, 3)? } else { "out" }
+        let direction = if dir == "in" { Direction.In } else if dir == "both" { Direction.Both } else if dir == "out" { Direction.Out } else {
+            return Err(DbError(DbErrorKind.Schema, "$name: a direction is out, in or both", "22023"))
+        }
+        let ids = g.neighbours(kv, argText(name, args, 1)?, direction, type)?
+        return Ok(ids.map { [Datum.S(it)] })
+    }
+}
+
+pub class GraphMatch() : TableFunction {
+    pub fun functionName(): String = "graph_match"
+
+    pub fun functionColumns(): List<Column> =
+        [Column("start", ColumnType.Text), Column("end", ColumnType.Text), Column("path", ColumnType.Text), Column("length", ColumnType.Integer)]
+
+    pub fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
+        let name = functionName()
+        argCount(name, args, 3, 3)?
+        let g = graph(catalog, kv, argText(name, args, 0)?)?
+        let start = argText(name, args, 1)?
+        let steps = parsePattern(argText(name, args, 2)?)?
+        let paths = g.follow(kv, start, steps)?
+        return Ok(paths.map { [Datum.S(start), Datum.S(it.nodes[it.nodes.count - 1]), Datum.S(it.nodes.join("/")), Datum.I(it.edges.count)] })
+    }
+}
+
+// `knows>, <likes, works_at>:Company:Public`.
+pub fun parsePattern(text: String): Result<List<Step>, DbError> {
+    var steps = List<Step>()
+    for raw in text.split(",") {
+        let parts = raw.trim().split(":")
+        var edge = parts[0].trim()
+        var labels = List<String>()
+        for i in 1..<parts.count {
+            let l = parts[i].trim()
+            if l == "" {
+                return Err(DbError(DbErrorKind.Schema, "graph_match: an empty label in \"$raw\"", "22023"))
+            }
+            labels.add(l)
+        }
+        let into = edge.startsWith("<")
+        let out = edge.endsWith(">")
+        if into {
+            edge = edge.drop(1)
+        }
+        if out {
+            edge = edge.take(edge.charCount() - 1)
+        }
+        let direction = if into and not out { Direction.In } else if out and not into { Direction.Out } else { Direction.Both }
+        steps.add(Step(edge, direction, labels))
+    }
+    return Ok(steps)
+}

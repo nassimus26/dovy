@@ -129,6 +129,22 @@ internal fun lex(sql: String): Result<List<Tok>, SqlError> {
     return Ok(out)
 }
 
+// The arguments of a table function, when a name is followed by `(`.
+internal fun functionArgs(p: Parser): Result<List<Expr>?, SqlError> {
+    if not p.eatSym("(") {
+        return Ok(null)
+    }
+    var args = List<Expr>()
+    if not p.eatSym(")") {
+        args.add(expr(p)?)
+        while p.eatSym(",") {
+            args.add(expr(p)?)
+        }
+        p.expectSym(")")?
+    }
+    return Ok(args)
+}
+
 // An expression. Children are kept in lists, so the type has a size.
 pub enum Expr {
     Lit(value: Datum)
@@ -142,7 +158,7 @@ pub enum Expr {
 
 pub value SelectItem(pub expr: Expr?, pub alias: String, pub star: String?)
 
-pub value Join(pub table: String, pub alias: String, pub on: Expr, pub left: Bool)
+pub value Join(pub table: String, pub alias: String, pub on: Expr, pub left: Bool, pub args: List<Expr>? = null)
 
 pub value OrderBy(pub expr: Expr, pub descending: Bool)
 
@@ -159,7 +175,9 @@ pub value Select(
     pub limit: Expr?,
     pub offset: Expr?,
     pub lock: RowLock?,
-    pub wait: LockWait
+    pub wait: LockWait,
+    // The arguments when `from` names a table function.
+    pub fromArgs: List<Expr>? = null
 )
 
 pub enum Statement {
@@ -554,9 +572,11 @@ internal fun select(p: Parser): Result<Select, SqlError> {
     var from: String? = null
     var alias = ""
     var joins = List<Join>()
+    var fromArgs: List<Expr>? = null
     if p.eatWord("from") {
         let table = p.name()?
         from = table
+        fromArgs = functionArgs(p)?
         alias = tableAlias(p, table)
         while true {
             var left = false
@@ -570,9 +590,10 @@ internal fun select(p: Parser): Result<Select, SqlError> {
                 break
             }
             let t = p.name()?
+            let jargs = functionArgs(p)?
             let a = tableAlias(p, t)
             p.expectWord("on")?
-            joins.add(Join(t, a, expr(p)?, left))
+            joins.add(Join(t, a, expr(p)?, left, jargs))
         }
     }
     let filter: Expr? = if p.eatWord("where") { expr(p)? } else { null }
@@ -635,7 +656,7 @@ internal fun select(p: Parser): Result<Select, SqlError> {
             wait = LockWait.SkipLocked
         }
     }
-    return Ok(Select(items, distinct, from, alias, joins, filter, groupBy, having, orderBy, limit, offset, lock, wait))
+    return Ok(Select(items, distinct, from, alias, joins, filter, groupBy, having, orderBy, limit, offset, lock, wait, fromArgs))
 }
 
 const RESERVED: List<String> = [

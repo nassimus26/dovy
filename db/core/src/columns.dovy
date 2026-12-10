@@ -35,6 +35,53 @@ pub enum Datum {
 
 pub enum Storage { Rows, Columns }
 
+// Rows that SQL reads as a relation, written `from name(args) alias` or
+// joined: how the other data models (vectors, places, shapes, graphs,
+// time series) meet tables in one query. Each model's package provides
+// its functions; a SQL session is given the ones the program links.
+pub trait TableFunction {
+    fun functionName(): String
+    fun functionColumns(): List<Column>
+    fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError>
+}
+
+internal fun argError(function: String, detail: String): DbError =
+    DbError(DbErrorKind.Schema, "$function: $detail", "22023")
+
+// The arguments of table functions, checked.
+pub fun argCount(function: String, args: List<Datum>, least: Int, most: Int): Result<Unit, DbError> {
+    if args.count < least or args.count > most {
+        let expected = if least == most { "$least" } else { "$least to $most" }
+        return Err(DbError(DbErrorKind.Schema, "function $function takes $expected arguments, not ${args.count}", "42883"))
+    }
+    return Ok(Unit)
+}
+
+pub fun argText(function: String, args: List<Datum>, i: Int): Result<String, DbError> = match args[i] {
+    Datum.S(v) -> Ok(v)
+    Datum.I(v) -> Ok("$v")
+    else -> Err(argError(function, "argument ${i + 1} must be text"))
+}
+
+pub fun argInt(function: String, args: List<Datum>, i: Int): Result<Int, DbError> = match args[i] {
+    Datum.I(v) -> Ok(v)
+    Datum.S(v) -> match v.trim().toInt() {
+        null -> Err(argError(function, "argument ${i + 1} must be an integer"))
+        else -> Ok(v.trim().toInt() ?? 0)
+    }
+    else -> Err(argError(function, "argument ${i + 1} must be an integer"))
+}
+
+pub fun argFloat(function: String, args: List<Datum>, i: Int): Result<f64, DbError> = match args[i] {
+    Datum.F(v) -> Ok(v)
+    Datum.I(v) -> Ok(f64(v))
+    Datum.S(v) -> match v.trim().toFloat() {
+        null -> Err(argError(function, "argument ${i + 1} must be a number"))
+        else -> Ok(v.trim().toFloat() ?? 0.0)
+    }
+    else -> Err(argError(function, "argument ${i + 1} must be a number"))
+}
+
 // The operations of a transaction that tables need, from the engine's
 // own transactions (`Txn`) and from those of a shared `Database`.
 pub trait Kv {

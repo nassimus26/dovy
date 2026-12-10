@@ -520,7 +520,7 @@ internal fun typeOf(d: Datum): ColumnType = match d {
 }
 
 // One connection's session.
-pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation: Isolation = Isolation.ReadCommitted) {
+pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation: Isolation = Isolation.ReadCommitted, pub functions: List<any TableFunction> = []) {
     internal var txn: Transaction? = null
     internal var failed = false
     internal var savepoints = List<(String, Mark)>()
@@ -572,13 +572,15 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
                 var types = List<ColumnType>()
                 let from = s.from
                 if from != null {
-                    for c in relationColumns(t, from)? {
+                    let cols = if s.fromArgs != null { (function(from)?).functionColumns() } else { relationColumns(t, from)? }
+                    for c in cols {
                         names.add((s.alias, c.name))
                         types.add(c.type)
                     }
                 }
                 for j in s.joins {
-                    for c in (tableNamed(t, j.table)?).columns {
+                    let jcols = if j.args != null { (function(j.table)?).functionColumns() } else { (tableNamed(t, j.table)?).columns }
+                    for c in jcols {
                         names.add((j.alias, c.name))
                         types.add(c.type)
                     }
@@ -775,6 +777,27 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
                 return Err(e)
             }
         }
+    }
+
+    internal fun function(name: String): Result<any TableFunction, SqlError> {
+        for f in functions {
+            if f.functionName() == name {
+                return Ok(f)
+            }
+        }
+        return Err(SqlError("function $name does not exist", "42883"))
+    }
+
+    // Runs a table function with its arguments, which may not name
+    // columns.
+    internal fun callFunction(t: Transaction, name: String, args: List<Expr>, params: List<Datum>): Result<(List<Column>, List<List<Datum>>), SqlError> {
+        let f = function(name)?
+        var values = List<Datum>()
+        for a in args {
+            values.add(eval(a, [], Scope([]), params)?)
+        }
+        let rows = lift(f.functionRows(catalog, t, values))?
+        return Ok((f.functionColumns(), rows))
     }
 
     // The collection of documents named `name`, or null when it names
@@ -1109,6 +1132,19 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
         if from == null {
             rows.add([])
             ids.add(0)
+        } else if s.fromArgs != null {
+            if s.lock != null {
+                return Err(SqlError("row locks are not supported on a table function", "0A000"))
+            }
+            let (cols, frows) = callFunction(t, from, s.fromArgs ?? [], params)?
+            for c in cols {
+                names.add((s.alias, c.name))
+                types.add(c.type)
+            }
+            for r in frows {
+                rows.add(r)
+                ids.add(0)
+            }
         } else if (collectionNamed(t, from)?) != null {
             // A collection of documents reads as rows of `id` and `doc`.
             let coll = collectionNamed(t, from)? ?? return Err(SqlError("relation \"$from\" does not exist", "42P01"))
@@ -1139,10 +1175,23 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
             }
         }
         for j in s.joins {
-            let right = tableNamed(t, j.table)?
-            let (rightRows, _) = lift(right.scan(t))?
+            var rightColumns = List<Column>()
+            var rightRows = List<List<Datum>>()
+            let jargs = j.args
+            if jargs != null {
+                let (cols, frows) = callFunction(t, j.table, jargs, params)?
+                rightColumns = cols
+                rightRows = frows
+            } else {
+                let right = tableNamed(t, j.table)?
+                let (scanned, _) = lift(right.scan(t))?
+                rightColumns = right.columns
+                for rr in scanned {
+                    rightRows.add(rr.values)
+                }
+            }
             var joinedNames = names
-            for c in right.columns {
+            for c in rightColumns {
                 joinedNames.add((j.alias, c.name))
                 types.add(c.type)
             }
@@ -1151,16 +1200,16 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
             var outIds = List<Int>()
             // A hash join on `left = right` column equality, else a nested
             // loop.
-            let keys = joinKeys(j.on, Scope(names), j.alias, right)
+            let keys = joinKeys(j.on, Scope(names), j.alias, rightColumns)
             for i in 0..<rows.count {
                 var matched = false
                 if keys != null {
                     let (leftCol, rightCol) = keys
                     let key = rows[i][leftCol]
                     for rr in rightRows {
-                        if (compareValues(key, rr.values[rightCol]) ?? 1) == 0 {
+                        if (compareValues(key, rr[rightCol]) ?? 1) == 0 {
                             var combined = rows[i]
-                            combined.addAll(rr.values)
+                            combined.addAll(rr)
                             out.add(combined)
                             outIds.add(ids[i])
                             matched = true
@@ -1169,7 +1218,7 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
                 } else {
                     for rr in rightRows {
                         var combined = rows[i]
-                        combined.addAll(rr.values)
+                        combined.addAll(rr)
                         if truth(eval(j.on, combined, scope, params)?) {
                             out.add(combined)
                             outIds.add(ids[i])
@@ -1179,7 +1228,7 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
                 }
                 if not matched and j.left {
                     var combined = rows[i]
-                    for _ in right.columns {
+                    for _ in rightColumns {
                         combined.add(Datum.Null)
                     }
                     out.add(combined)
@@ -1508,14 +1557,16 @@ internal fun flatten(e: Expr, out: inout List<Expr>) {
     out.add(e)
 }
 
-internal fun columnOf(e: Expr, tbl: Table, alias: String): Int? {
+internal fun columnOf(e: Expr, tbl: Table, alias: String): Int? = columnIn(e, tbl.columns, alias)
+
+internal fun columnIn(e: Expr, columns: List<Column>, alias: String): Int? {
     match e {
         Expr.Col(t, n) -> {
             if t != "" and t != alias {
                 return null
             }
-            for i in 0..<tbl.columns.count {
-                if tbl.columns[i].name == n {
+            for i in 0..<columns.count {
+                if columns[i].name == n {
                     return i
                 }
             }
@@ -1606,7 +1657,7 @@ internal fun sameType(t: ColumnType, v: Datum): Bool = match v {
 
 // The columns of a join's `left.x = right.y`, as positions in the left
 // rows and in the right table.
-internal fun joinKeys(on: Expr, left: Scope, alias: String, right: Table): (Int, Int)? {
+internal fun joinKeys(on: Expr, left: Scope, alias: String, right: List<Column>): (Int, Int)? {
     match on {
         Expr.Op(op, args) -> {
             if op != "=" {
@@ -1615,7 +1666,7 @@ internal fun joinKeys(on: Expr, left: Scope, alias: String, right: Table): (Int,
             for flip in [false, true] {
                 let a = if flip { args[1] } else { args[0] }
                 let b = if flip { args[0] } else { args[1] }
-                let rc = columnOf(b, right, alias) ?? continue
+                let rc = columnIn(b, right, alias) ?? continue
                 match b {
                     Expr.Col(t, _) -> {
                         if t != alias {
