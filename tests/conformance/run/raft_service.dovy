@@ -60,7 +60,7 @@ fun main() {
                 log.add(c.group, c.data)
             }
         }
-        services.add(RaftService.start(nodes[i], i + 1, peers, [7, 8], feed, RaftConfig(seed = i + 1)))
+        services.add(RaftService.start(nodes[i], i + 1, peers, [7, 8], feed, RaftConfig(seed = i + 1)).ok() ?? fail("start"))
     }
     print(waitFor { leaderOf(services, 7) != 0 and leaderOf(services, 8) != 0 })
     let first = leaderOf(services, 7)
