@@ -88,18 +88,24 @@ internal class Wal(internal file: File, internal number: Int, internal var size:
         return Ok(Wal(file, number))
     }
 
-    // Write a record and wait until it is on stable storage.
-    internal fun append(record: Bytes): Result<Unit, IoError> {
+    // Write a record, and unless `sync` is false wait until it is on
+    // stable storage.
+    internal fun append(record: Bytes, sync: Bool = true): Result<Unit, IoError> {
         let out = ByteBuffer()
         putFixed(out, record.count, 4)
         putFixed(out, crc32c(record), 4)
         out.addBytes(record)
         let bytes = out.toBytes()
         file.writeBytesAt(size, bytes)?
-        file.syncData()?
+        if sync {
+            file.syncData()?
+        }
         size += bytes.count
         return Ok(Unit)
     }
+
+    // Wait until every record written is on stable storage.
+    internal fun sync(): Result<Unit, IoError> = file.syncData()
 
     internal fun close() {
         file.close()

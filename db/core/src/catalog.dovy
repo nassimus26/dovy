@@ -1,0 +1,223 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The catalog: every database object (a table, a key-value bucket, and
+// later a document collection, a vector index...) with the data model
+// that owns it. Entries are versioned keys like any other, so creating,
+// altering and dropping objects is transactional: a schema change
+// commits or rolls back with the data changes around it, and a snapshot
+// sees the catalog as it was at its time.
+//
+// A data model plugs in through `DataModel`: the catalog names it in each
+// entry and asks it to remove an object's data on drop. Models are
+// ordinary packages, so a program links only those it imports.
+
+pub trait DataModel {
+    // The name stored in catalog entries.
+    get model: String
+
+    // Remove every key of the object `physical`.
+    fun dropData(kv: any Kv, physical: String): Result<Unit, DbError>
+}
+
+// One catalog entry: the object's name, its model, the name its keys are
+// stored under (which changes when a table is converted), and the
+// model's own definition.
+pub value CatalogEntry(pub name: String, pub model: String, pub physical: String, pub definition: Bytes)
+
+const CATALOG: String = "S/catalog/"
+
+internal fun entryKey(name: String): Bytes = "$CATALOG$name".bytes()
+
+internal fun encodeEntry(e: CatalogEntry): Bytes {
+    let out = ByteBuffer()
+    for s in [e.name, e.model, e.physical] {
+        let b = s.bytes()
+        putVarint(out, b.count)
+        out.addBytes(b)
+    }
+    putVarint(out, e.definition.count)
+    out.addBytes(e.definition)
+    return out.toBytes()
+}
+
+internal fun decodeEntry(b: Bytes): CatalogEntry {
+    let r = Reader(b)
+    let name = r.take(r.varint()).decodeUtf8() ?? ""
+    let model = r.take(r.varint()).decodeUtf8() ?? ""
+    let physical = r.take(r.varint()).decodeUtf8() ?? ""
+    return CatalogEntry(name, model, physical, r.take(r.varint()))
+}
+
+internal fun schemaError(detail: String, state: String): DbError =
+    DbError(DbErrorKind.Schema, detail, state)
+
+// The relational model: row and column tables.
+pub shared class Tables() : DataModel {
+    pub get model: String = "table"
+
+    pub fun dropData(kv: any Kv, physical: String): Result<Unit, DbError> {
+        for prefix in ["R/$physical/", "C/$physical/"] {
+            let low = prefix.bytes()
+            for (k, _) in kv.kvScan(low, after(low))? {
+                kv.kvDelete(k)?
+            }
+        }
+        return Ok(Unit)
+    }
+}
+
+internal fun encodeColumns(columns: List<Column>, storage: Storage): Bytes {
+    let out = ByteBuffer()
+    out.add(u8(if storage == Storage.Rows { 0 } else { 1 }))
+    putVarint(out, columns.count)
+    for c in columns {
+        let b = c.name.bytes()
+        putVarint(out, b.count)
+        out.addBytes(b)
+        out.add(u8(match c.type {
+            ColumnType.Integer -> 0
+            ColumnType.Float -> 1
+            ColumnType.Text -> 2
+            ColumnType.Boolean -> 3
+        }))
+    }
+    return out.toBytes()
+}
+
+internal fun decodeColumns(b: Bytes): (List<Column>, Storage) {
+    let r = Reader(b)
+    let storage = if r.fixed(1) == 0 { Storage.Rows } else { Storage.Columns }
+    var columns = List<Column>()
+    for _ in 0..<r.varint() {
+        let name = r.take(r.varint()).decodeUtf8() ?? ""
+        let type = match r.fixed(1) {
+            0 -> ColumnType.Integer
+            1 -> ColumnType.Float
+            2 -> ColumnType.Text
+            else -> ColumnType.Boolean
+        }
+        columns.add(Column(name, type))
+    }
+    return (columns, storage)
+}
+
+// The catalog of one database, with the models it knows.
+// One per program or per fiber: it holds the models, which need not be
+// shareable.
+pub class Catalog(internal models: List<any DataModel> = [Tables(), Buckets()]) {
+    internal fun modelNamed(name: String): (any DataModel)? {
+        for m in models {
+            if m.model == name {
+                return m
+            }
+        }
+        return null
+    }
+
+    // The entry for `name`, as `kv` sees it.
+    pub fun find(kv: any Kv, name: String): Result<CatalogEntry?, DbError> {
+        let raw = kv.kvGet(entryKey(name))? ?? return Ok(null)
+        return Ok(decodeEntry(raw))
+    }
+
+    // Every object, by name.
+    pub fun list(kv: any Kv): Result<List<CatalogEntry>, DbError> {
+        var out = List<CatalogEntry>()
+        let low = CATALOG.bytes()
+        for (_, v) in kv.kvScan(low, after(low))? {
+            out.add(decodeEntry(v))
+        }
+        return Ok(out)
+    }
+
+    // Add an object of `model`; fails with 42P07 when the name is taken.
+    pub fun create(kv: any Kv, name: String, model: String, definition: Bytes): Result<CatalogEntry, DbError> {
+        if modelNamed(model) == null {
+            return Err(schemaError("no data model `$model` is linked into this program", "42704"))
+        }
+        if find(kv, name)? != null {
+            return Err(schemaError("`$name` already exists", "42P07"))
+        }
+        let e = CatalogEntry(name, model, name, definition)
+        kv.kvPut(entryKey(name), encodeEntry(e))?
+        return Ok(e)
+    }
+
+    // Remove the object `name` and its data; fails with 42P01 when there
+    // is none.
+    pub fun drop(kv: any Kv, name: String): Result<Unit, DbError> {
+        let e = find(kv, name)? ?? return Err(schemaError("`$name` does not exist", "42P01"))
+        let m = modelNamed(e.model) ?? return Err(schemaError("no data model `${e.model}` is linked into this program", "42704"))
+        m.dropData(kv, e.physical)?
+        kv.kvDelete(entryKey(name))?
+        return Ok(Unit)
+    }
+
+    // `create table`.
+    pub fun createTable(kv: any Kv, name: String, columns: List<Column>, storage: Storage = Storage.Rows): Result<Table, DbError> {
+        _ = create(kv, name, "table", encodeColumns(columns, storage))?
+        return Ok(Table(name, columns, storage))
+    }
+
+    // The table `name`, ready for use: its row ids recovered.
+    pub fun table(kv: any Kv, name: String): Result<Table, DbError> {
+        let e = find(kv, name)? ?? return Err(schemaError("table `$name` does not exist", "42P01"))
+        if e.model != "table" {
+            return Err(schemaError("`$name` is not a table", "42809"))
+        }
+        let (columns, storage) = decodeColumns(e.definition)
+        let t = Table(e.physical, columns, storage)
+        t.recover(kv)?
+        return Ok(t)
+    }
+
+    // `alter table ... set storage = rows | columns`: the rows rewritten
+    // in the other kind in this transaction, the old keys removed, and
+    // the entry pointed at the new ones.
+    pub fun setStorage(kv: any Kv, name: String, storage: Storage): Result<Table, DbError> {
+        let t = table(kv, name)?
+        if t.storage == storage {
+            return Ok(t)
+        }
+        let physical = "$name~${__wallNanos()}"
+        let converted = t.convert(kv, physical, storage)?
+        kv.kvPut(entryKey(name), encodeEntry(CatalogEntry(name, "table", physical, encodeColumns(t.columns, storage))))?
+        return Ok(converted)
+    }
+}
+
+// A second model, to show the interface: named key-value buckets.
+pub shared class Buckets() : DataModel {
+    pub get model: String = "bucket"
+
+    pub fun dropData(kv: any Kv, physical: String): Result<Unit, DbError> {
+        let low = "K/$physical/".bytes()
+        for (k, _) in kv.kvScan(low, after(low))? {
+            kv.kvDelete(k)?
+        }
+        return Ok(Unit)
+    }
+}
+
+// A bucket's keys, under `K/<name>/`.
+pub value Bucket(pub name: String) {
+    internal fun key(k: String): Bytes = "K/$name/$k".bytes()
+
+    pub fun get(kv: any Kv, k: String): Result<Bytes?, DbError> = kv.kvGet(key(k))
+
+    pub fun put(kv: any Kv, k: String, v: Bytes): Result<Unit, DbError> = kv.kvPut(key(k), v)
+
+    pub fun delete(kv: any Kv, k: String): Result<Unit, DbError> = kv.kvDelete(key(k))
+
+    pub fun count(kv: any Kv): Result<Int, DbError> {
+        let low = "K/$name/".bytes()
+        let all = kv.kvScan(low, after(low))?
+        return Ok(all.count)
+    }
+}
+
+pub fun createBucket(catalog: Catalog, kv: any Kv, name: String): Result<Bucket, DbError> {
+    _ = catalog.create(kv, name, "bucket", Bytes.empty())?
+    return Ok(Bucket(name))
+}
