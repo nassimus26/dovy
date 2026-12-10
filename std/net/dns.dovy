@@ -11,6 +11,8 @@
 // a plain transport is reported apart, as `upstreamAuthenticated`.
 
 import net.{UdpSocket, TcpStream, NetError}
+import tls.{TlsStream, TlsConfig}
+import http.{Client, Headers}
 import crypto
 import fs
 
@@ -220,7 +222,11 @@ pub value DnsError(pub kind: DnsErrorKind, pub reason: String) : Error {
     pub fun show(): String = reason
 }
 
-pub enum Transport { Udp, Tcp }
+// How queries travel: in the clear over UDP (falling back to TCP for a
+// truncated answer) or TCP, or encrypted over TLS (RFC 7858, port 853)
+// or HTTPS (RFC 8484, where each server is a URL such as
+// `https://dns.example/dns-query`).
+pub enum Transport { Udp, Tcp, Tls, Https }
 
 // Sends queries to `servers`, one after another until one answers.
 pub value Resolver(
@@ -230,8 +236,19 @@ pub value Resolver(
     // How long to wait for each server, in milliseconds.
     pub waitMillis: Int = 3000,
     // Ask for DNSSEC records (the DO bit).
-    pub dnssec: Bool = false
+    pub dnssec: Bool = false,
+    // How TLS and HTTPS servers are checked.
+    pub tls: TlsConfig = TlsConfig()
 ) {
+    // Queries over TLS to `servers`, by name so their certificates can be
+    // checked, on port 853.
+    pub static fun overTls(servers: List<String>, tls: TlsConfig = TlsConfig(), port: Int = 853): Resolver =
+        Resolver(servers, transport = Transport.Tls, port = port, tls = tls)
+
+    // Queries over HTTPS to `urls`, each the URL of a server's endpoint.
+    pub static fun overHttps(urls: List<String>, tls: TlsConfig = TlsConfig()): Resolver =
+        Resolver(urls, transport = Transport.Https, tls = tls)
+
     // The servers of `/etc/resolv.conf`, IPv4 first.
     pub static fun system(): Resolver {
         var v4: List<String> = []
@@ -263,12 +280,14 @@ pub value Resolver(
         }
         var last = DnsError(DnsErrorKind.NoServers, "no DNS server answered")
         for server in servers {
-            let id = (crypto.random(2)).readU16(0, true)
+            // RFC 8484 asks for ID 0 over HTTPS, so answers can be cached.
+            let id = if transport == Transport.Https { 0 } else { (crypto.random(2)).readU16(0, true) }
             let message = encodeQuery(id, name, type.code, dnssec)
-            let reply = if transport == Transport.Tcp {
-                exchangeTcp(server, port, message, waitMillis)
-            } else {
-                exchangeUdp(server, port, id, message, waitMillis)
+            let reply = match transport {
+                Transport.Tcp -> exchangeTcp(server, port, message, waitMillis)
+                Transport.Tls -> exchangeTls(server, port, message, waitMillis, tls)
+                Transport.Https -> exchangeHttps(server, message, waitMillis, tls)
+                Transport.Udp -> exchangeUdp(server, port, id, message, waitMillis)
             }
             match reply {
                 Ok(bytes) -> {
@@ -342,6 +361,71 @@ internal fun exchangeTcp(server: String, port: Int, message: Bytes, waitMillis: 
         tcpRoundTrip(server, port, message)
     }
     return got ?? Err(DnsError(DnsErrorKind.TimedOut, "no answer from $server over TCP within $waitMillis ms"))
+}
+
+internal fun exchangeTls(server: String, port: Int, message: Bytes, waitMillis: Int, config: TlsConfig): Result<Bytes, DnsError> {
+    let got = timeout(Duration(waitMillis * 1000000)) {
+        tlsRoundTrip(server, port, message, config)
+    }
+    return got ?? Err(DnsError(DnsErrorKind.TimedOut, "no answer from $server over TLS within $waitMillis ms"))
+}
+
+internal fun tlsRoundTrip(server: String, port: Int, message: Bytes, config: TlsConfig): Result<Bytes, DnsError> {
+    let conn = match TlsStream.connect(server, port, config) {
+        Ok(v) -> v
+        Err(e) -> return Err(DnsError(DnsErrorKind.Network, "$server over TLS: ${e.message}"))
+    }
+    let framed = ByteBuffer()
+    framed.addU16(message.count, true)
+    framed.addBytes(message)
+    match conn.write(framed.toBytes()) {
+        Ok(_) -> {}
+        Err(e) -> return Err(DnsError(DnsErrorKind.Network, "$server over TLS: ${e.message}"))
+    }
+    let buf = ByteBuffer()
+    var need = 2
+    var length = -1
+    while buf.count < need {
+        let chunk = match conn.read() {
+            Ok(v) -> v
+            Err(e) -> return Err(DnsError(DnsErrorKind.Network, "$server over TLS: ${e.message}"))
+        }
+        if chunk.isEmpty {
+            conn.close()
+            return Err(DnsError(DnsErrorKind.Network, "$server closed the connection"))
+        }
+        buf.addBytes(chunk)
+        if length < 0 and buf.count >= 2 {
+            length = buf.toBytes().readU16(0, true)
+            need = 2 + length
+        }
+    }
+    conn.close()
+    return Ok(buf.toBytes().slice(2, 2 + length))
+}
+
+internal fun exchangeHttps(url: String, message: Bytes, waitMillis: Int, config: TlsConfig): Result<Bytes, DnsError> {
+    let got = timeout(Duration(waitMillis * 1000000)) {
+        httpsRoundTrip(url, message, config)
+    }
+    return got ?? Err(DnsError(DnsErrorKind.TimedOut, "no answer from $url within $waitMillis ms"))
+}
+
+internal fun httpsRoundTrip(url: String, message: Bytes, config: TlsConfig): Result<Bytes, DnsError> {
+    let client = Client(tls = config, maxBody = 65535)
+    let headers = Headers().with("Content-Type", "application/dns-message").with("Accept", "application/dns-message")
+    let response = match client.send("POST", url, message, headers) {
+        Ok(v) -> v
+        Err(e) -> {
+            client.close()
+            return Err(DnsError(DnsErrorKind.Network, "$url: ${e.message}"))
+        }
+    }
+    client.close()
+    if response.status != 200 {
+        return Err(DnsError(DnsErrorKind.ServerFailure, "$url answered HTTP ${response.status}"))
+    }
+    return Ok(response.body)
 }
 
 internal fun tcpRoundTrip(server: String, port: Int, message: Bytes): Result<Bytes, DnsError> {
