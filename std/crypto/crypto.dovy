@@ -19,6 +19,7 @@ const ED25519_KEYPAIR: Int = 69
 const SIGN: Int = 70
 const VERIFY: Int = 71
 const PUBLIC_KEY: Int = 72
+const PBKDF2: Int = 73
 
 pub enum CryptoErrorKind {
     // A ciphertext or signature that does not authenticate, or a key or
@@ -107,6 +108,11 @@ pub fun hkdfExtract(salt: Bytes, ikm: Bytes, hash: Hash = Hash.Sha256): Bytes =
 // HKDF: `length` bytes from a pseudorandom key and context.
 pub fun hkdfExpand(prk: Bytes, info: Bytes, length: Int, hash: Hash = Hash.Sha256): Result<Bytes, CryptoError> =
     call(HKDF_EXPAND, hash.name, [prk, info, "$length".bytes()], "hkdf expand of $length bytes")
+
+// PBKDF2 (RFC 8018): `length` bytes derived from a password, as key
+// stores and password files use it.
+pub fun pbkdf2(password: Bytes, salt: Bytes, iterations: Int, length: Int, hash: Hash = Hash.Sha256): Result<Bytes, CryptoError> =
+    call(PBKDF2, hash.name, [password, salt, "$iterations".bytes(), "$length".bytes()], "pbkdf2 with $iterations iterations")
 
 // `count` bytes from the operating system's secure source.
 pub fun random(count: Int): Bytes = must(RANDOM, "", ["$count".bytes()], "random")
