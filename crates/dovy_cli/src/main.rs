@@ -92,8 +92,14 @@ enum Command {
     Tree,
     /// Show why a package is in the dependency graph.
     Why { name: String },
-    /// Download every locked dependency into the cache.
-    Fetch,
+    /// Download every locked dependency into the cache, and lock and
+    /// install the foreign packages of each `--target` (12.11).
+    Fetch {
+        /// A target to lock and install Python packages for; the machine's
+        /// own when none is given. May be repeated.
+        #[arg(long)]
+        target: Vec<String>,
+    },
     /// Copy every dependency's source into `vendor/`.
     Vendor,
     /// Sign a build's output, its bill of materials and its provenance
@@ -289,7 +295,7 @@ fn command(cli: Cli) -> ExitCode {
         Command::Outdated => done(deps::outdated()),
         Command::Tree => done(deps::tree(cli.offline)),
         Command::Why { name } => done(deps::why(&name, cli.offline)),
-        Command::Fetch => done(deps::fetch(cli.offline)),
+        Command::Fetch { target } => done(deps::fetch(&target, cli.offline)),
         Command::Vendor => done(deps::vendor(cli.offline)),
         Command::Cache { action: CacheAction::Clean } => done(deps::cache_clean()),
         Command::Db { action } => done(db::run(&action)),

@@ -114,7 +114,12 @@ fn an_exception_through_dyn_fails_the_program() {
     let tmp = tempfile::tempdir().unwrap();
     let out = run(tmp.path(), "fails.dovy", "import py \"math\"\n\nfun main() {\n    print(math.sqrt(-1.0))\n}\n");
     assert!(!out.status.success());
-    assert!(text(&out.stderr).contains("ValueError: expected a nonnegative input"), "{}", text(&out.stderr));
+    let err = text(&out.stderr);
+    // Python before 3.14 words the error differently.
+    assert!(
+        err.contains("ValueError: expected a nonnegative input") || err.contains("ValueError: math domain error"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -185,7 +190,8 @@ fun main() {
     );
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_eq!(
-        text(&out.stdout),
+        // Python before 3.14 words the error differently.
+        text(&out.stdout).replace("math domain error", "expected a nonnegative input, got -1.0"),
         "Ok(4)\nerror: ValueError: expected a nonnegative input, got -1.0\n6\n2\n2\n[4, 5]\n\
          265252859812191058636308480000000\ntrue\n[\n  3,\n  1\n]\n{\"a\": 2, \"b\": 1}\n10\na\nb\n\
          5/6\n1\n1/2\ntrue\ntext in a buffer\n"
@@ -547,10 +553,11 @@ fn each_target_gets_its_own_wheel_in_the_lock_file() {
     assert!(!text(&out.stdout).contains(tag), "{}", text(&out.stdout));
     let lock = std::fs::read_to_string(project.join("dovy.lock")).unwrap();
     assert!(lock.contains("artifacts = [") && !lock.contains(tag), "{lock}");
-    // A build for another target adds that target's wheel next to this
-    // machine's, and unpacks it for that target. Whether the rest of the
-    // cross build links depends on the toolchains installed.
-    let _ = dovy(&["build", "--target", target]);
+    // Another target (a build for it, or `dovy fetch --target`) adds that
+    // target's wheel next to this machine's, and unpacks it for that
+    // target.
+    let out = dovy(&["fetch", "--target", target]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
     let lock = std::fs::read_to_string(project.join("dovy.lock")).unwrap();
     let line = format!("{{ target = \"{target}\", file = \"fast-1.0-py3-none-{tag}.whl\", sha256 = ");
     assert!(lock.contains(&line), "{lock}");
@@ -562,7 +569,8 @@ fn each_target_gets_its_own_wheel_in_the_lock_file() {
     assert!(module.contains(tag), "{module}");
     // Locked, the wheel is checked against its hash and unpacked again.
     std::fs::remove_dir_all(&site).unwrap();
-    let _ = dovy(&["build", "--target", target]);
+    let out = dovy(&["fetch", "--target", target]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(site.join("fast/__init__.py").is_file());
     assert_eq!(std::fs::read_to_string(project.join("dovy.lock")).unwrap(), lock);
     // The machine's own environment still installs from the lock file.
@@ -570,4 +578,108 @@ fn each_target_gets_its_own_wheel_in_the_lock_file() {
     let out = dovy(&["run"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(!text(&out.stdout).contains(tag), "{}", text(&out.stdout));
+}
+
+/// Wheels of `fast` for three platforms, the Windows one needing `helper`
+/// there only, in a directory pip reads as an index.
+const MAKE_MARKER_WHEELS: &str = r#"import zipfile, os, hashlib, base64, sys
+root = sys.argv[1]
+os.makedirs(root, exist_ok=True)
+def wheel(name, tag, meta=""):
+    files = {
+        f"{name}/__init__.py": f"TAG = {tag!r}\n",
+        f"{name}-1.0.dist-info/METADATA": f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n{meta}",
+        f"{name}-1.0.dist-info/WHEEL": f"Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: false\nTag: {tag}\n",
+    }
+    rec = []
+    with zipfile.ZipFile(os.path.join(root, f"{name}-1.0-{tag}.whl"), "w") as z:
+        for n, t in files.items():
+            z.writestr(n, t)
+            h = base64.urlsafe_b64encode(hashlib.sha256(t.encode()).digest()).rstrip(b"=").decode()
+            rec.append(f"{n},sha256={h},{len(t)}")
+        rec.append(f"{name}-1.0.dist-info/RECORD,,")
+        z.writestr(f"{name}-1.0.dist-info/RECORD", "\n".join(rec) + "\n")
+needs = "Requires-Dist: helper; sys_platform == 'win32'\n"
+v = "cp%d%d" % sys.version_info[:2]
+import sysconfig
+host = sysconfig.get_platform().replace("-", "_").replace(".", "_")
+if host.startswith("linux_"):
+    host = "manylinux_2_17_" + host[len("linux_"):]
+for tag in [host, "win_amd64", "macosx_11_0_arm64"]:
+    wheel("fast", f"{v}-{v}-{tag}", needs)
+wheel("helper", "py3-none-any")
+"#;
+
+#[test]
+fn each_target_locks_its_own_wheel() {
+    if !python() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let wheels = tmp.path().join("wheels");
+    let python = std::env::var("DOVY_PYTHON").unwrap_or_else(|_| "python3".into());
+    let made = Command::new(&python).arg("-I").arg("-c").arg(MAKE_MARKER_WHEELS).arg(&wheels).status().unwrap();
+    assert!(made.success());
+    let project = tmp.path().join("app");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    let index = format!("file://{}", wheels.display());
+    std::fs::write(
+        project.join("dovy.toml"),
+        format!(
+            "[package]\nname = \"app\"\n\n[python-dependencies]\nfast = {{ version = \"1.0\", index = \"{index}\" }}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(project.join("src/main.dovy"), "import py \"fast\"\n\nfun main() {\n    print(fast.TAG)\n}\n")
+        .unwrap();
+    let dovy = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_dovy")).args(args).current_dir(&project).env("NO_COLOR", "1").output().unwrap()
+    };
+    let out = dovy(&["run"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let lock = std::fs::read_to_string(project.join("dovy.lock")).unwrap();
+    assert!(lock.contains("artifacts = [\n    { target = "), "{lock}");
+    if !cfg!(windows) {
+        assert!(!lock.contains("helper"), "helper is for Windows only: {lock}");
+    }
+    // Other targets add their wheels, with the dependencies their markers
+    // ask for, and install them in a directory of their own.
+    let out = dovy(&["fetch", "--target", "windows-x64", "--target", "macos-arm64"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let lock = std::fs::read_to_string(project.join("dovy.lock")).unwrap();
+    assert!(lock.contains("{ target = \"windows-x64\", file = \"fast-1.0-"), "{lock}");
+    assert!(lock.contains("win_amd64.whl\", sha256 = \""), "{lock}");
+    assert!(lock.contains("{ target = \"macos-arm64\", file = \"fast-1.0-"), "{lock}");
+    assert!(lock.contains("{ target = \"windows-x64\", file = \"helper-1.0-py3-none-any.whl\""), "{lock}");
+    let windows = std::fs::read_dir(project.join("target/python"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.to_string_lossy().ends_with("-windows-x64"))
+        .unwrap();
+    let init = std::fs::read_to_string(windows.join("site/fast/__init__.py")).unwrap();
+    assert!(init.contains("win_amd64"), "{init}");
+    assert!(windows.join("site/helper/__init__.py").is_file());
+    // Locked targets install offline from the lock file, unchanged.
+    std::fs::remove_dir_all(project.join("target")).unwrap();
+    let out = dovy(&["--offline", "fetch", "--target", "windows-x64"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let out = dovy(&["--offline", "run"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(std::fs::read_to_string(project.join("dovy.lock")).unwrap(), lock);
+    // A target with no wheel is named before anything is compiled.
+    let out = dovy(&["fetch", "--target", "linux-x64-musl"]);
+    assert!(!out.status.success());
+    let err = text(&out.stderr);
+    assert!(err.contains("linux-x64-musl") && err.contains("no wheel") && err.contains("targets = [...]"), "{err}");
+    // `targets` restricts a package to some targets.
+    std::fs::write(
+        project.join("dovy.toml"),
+        format!(
+            "[package]\nname = \"app\"\n\n[python-dependencies]\nfast = {{ version = \"1.0\", index = \"{index}\", targets = [\"linux-x64\", \"linux-arm64\", \"macos-arm64\", \"macos-x64\", \"windows-x64\", \"windows-arm64\"] }}\n"
+        ),
+    )
+    .unwrap();
+    let out = dovy(&["fetch", "--target", "linux-x64-musl"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
 }
