@@ -56,6 +56,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: IntelliJ plugin
         working-directory: editors/intellij
-        # No local Android Studio here: the platform named in
-        # gradle.properties is downloaded.
-        run: ./gradlew -PplatformLocalPath=/none test buildPlugin
+        # No local Android Studio here, and its builds are not published
+        # where Gradle finds them: the same platform (build 261) comes from
+        # IntelliJ IDEA 2026.1.
+        run: ./gradlew -PplatformLocalPath=/none -PplatformType=IU -PplatformVersion=2026.1 test buildPlugin
