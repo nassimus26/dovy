@@ -46,6 +46,15 @@ fn new_project_builds_and_prints_hello() {
     // Hello world stays small (chapter 23.7 aims for under 500 KB).
     let size = std::fs::metadata(&exe).unwrap().len();
     assert!(size < 500 * 1024, "hello world is {size} bytes");
+
+    // An IDE wizard makes the directory first; a project there is refused.
+    let made = tmp.path().join("made");
+    std::fs::create_dir_all(made.join(".idea")).unwrap();
+    let into = dovy(tmp.path(), &["new", "made"]);
+    assert!(into.status.success(), "{}", stderr(&into));
+    assert!(made.join("src/main.dovy").is_file());
+    let again = dovy(tmp.path(), &["new", "made"]);
+    assert!(stderr(&again).contains("already exists"), "{}", stderr(&again));
 }
 
 #[test]
@@ -395,6 +404,22 @@ fn dovy_test_runs_tests_with_test_access() {
     assert!(!err.contains("<test runner>"), "{err}");
     let xml = std::fs::read_to_string(root.join("target/test/junit.xml")).unwrap();
     assert!(xml.contains("<skipped message=\"later\"/>"), "{xml}");
+
+    // The IDE test tree: one suite per file, one node per test.
+    let tree = dovy(root, &["test", "--format", "teamcity", "--skip-tag", "slow"]);
+    let out = stdout(&tree);
+    assert!(out.starts_with("##teamcity[enteredTheMatrix]\n##teamcity[testingStarted]\n"), "{out}");
+    assert!(out.contains("testSuiteStarted nodeId='1' parentNodeId='0' name='src/"), "{out}");
+    let started = out.lines().find(|l| l.contains("testStarted") && l.contains("name='wrong on purpose'")).unwrap();
+    assert!(started.contains("locationHint='dovy://") && started.ends_with("pricing_test.dovy:8']"), "{started}");
+    assert!(
+        out.contains("message='assertion failed: double(3) == 7' details='assertion failed: double(3) == 7|n"),
+        "{out}"
+    );
+    assert!(out.contains("testIgnored") && out.contains("message='later'"), "{out}");
+    assert_eq!(out.matches("testStarted").count(), 5, "{out}");
+    assert_eq!(out.matches("testSuiteStarted").count(), out.matches("testSuiteFinished").count(), "{out}");
+    assert!(out.ends_with("##teamcity[testingFinished]\n"), "{out}");
 
     let one = dovy(root, &["test", "private members are reachable"]);
     assert!(one.status.success(), "{}", stderr(&one));
