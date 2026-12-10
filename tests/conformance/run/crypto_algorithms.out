@@ -1,0 +1,11 @@
+md5WithRSAEncryption (1.2.840.113549.1.1.4) Signature Broken quantumSafe=false bits=0
+sha256WithRSAEncryption (1.2.840.113549.1.1.11) Signature Current quantumSafe=false bits=112
+ML-DSA-65 (2.16.840.1.101.3.4.3.18) Signature Current quantumSafe=true bits=192
+1.2.3.4.5 (1.2.3.4.5) PublicKey Unknown quantumSafe=false bits=0
+2.16.840.1.101.3.4.2.1
+TLS_AES_128_GCM_SHA256 Current
+TLS_RSA_WITH_RC4_128_SHA Broken
+TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 Current
+unknown cipher suite 0xffff Unknown
+X25519MLKEM768 true
+rsa_pkcs1_sha1 Broken

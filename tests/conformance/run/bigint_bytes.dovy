@@ -1,0 +1,20 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// BigInt to and from big-endian bytes, unsigned and two's complement.
+
+import math.{BigInt}
+
+fun main() {
+    let x = BigInt.parse("123456789012345678901234567890") ?? BigInt.of(0)
+    let b = x.toBytes()
+    print(b.hex())
+    print(BigInt.fromBytes(b).show())
+    print(x.bitLength)
+    print(BigInt.of(-129).toSignedBytes().hex())
+    print(BigInt.fromSignedBytes(Bytes.fromHex("ff7f") ?? Bytes.empty()).show())
+    print(BigInt.of(128).toSignedBytes().hex())
+    print(BigInt.of(0).toSignedBytes().hex())
+    print(BigInt.fromSignedBytes(Bytes.fromHex("80") ?? Bytes.empty()).show())
+    print(BigInt.of(-128).toSignedBytes().hex())
+}

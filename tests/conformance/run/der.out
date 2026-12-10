@@ -1,0 +1,14 @@
+303602030100010202ff7f06092a864886f70d01010b0101ff0c0668c3a96c6c6f170d3233313131343232313332305aa0020500030205a0
+65537 -129 1.2.840.113549.1.1.11 true héllo 1700000000 3 true false true
+020200ff: read 255
+0281017f: at byte 1: a length of 1 written in the long form
+0101ff00: at byte 0: tag 0x02 was expected, not 0x01
+030207ff: at byte 0: tag 0x02 was expected, not 0x03
+060188: at byte 0: tag 0x02 was expected, not 0x06
+3080: at byte 1: an indefinite length, which DER forbids
+0203010000: read 65536
+02020001: at byte 2: an INTEGER that is not in its shortest form
+0202ff80: at byte 2: an INTEGER that is not in its shortest form
+127
+030207ff: at byte 3: a BIT STRING whose unused bits are not zero
+060188: at byte 2: an OBJECT IDENTIFIER that ends inside an arc

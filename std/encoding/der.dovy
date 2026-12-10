@@ -1,0 +1,589 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// ASN.1 DER (chapter 17.11): a reader and a writer of the distinguished
+// encoding, public so that certificates, keys, requests, OCSP, CMS, SNMP
+// and LDAP need no second one. The reader is strict: an encoding DER
+// forbids is an error with its byte offset. `lenient = true` accepts the
+// BER of old files: lengths and integers that are not minimal, and
+// booleans other than 0 and 0xFF.
+
+import math.{BigInt}
+import time.{Instant}
+
+// Why the input could not be read, and where.
+pub value DerError(pub offset: Int, pub reason: String) : Error {
+    pub get message: String = "at byte $offset: $reason"
+
+    pub fun show(): String = message
+}
+
+// The universal tags, as the first byte of an element.
+pub const BOOLEAN: Int = 0x01
+pub const INTEGER: Int = 0x02
+pub const BIT_STRING: Int = 0x03
+pub const OCTET_STRING: Int = 0x04
+pub const NULL: Int = 0x05
+pub const OID: Int = 0x06
+pub const ENUMERATED: Int = 0x0A
+pub const UTF8_STRING: Int = 0x0C
+pub const NUMERIC_STRING: Int = 0x12
+pub const PRINTABLE_STRING: Int = 0x13
+pub const T61_STRING: Int = 0x14
+pub const IA5_STRING: Int = 0x16
+pub const UTC_TIME: Int = 0x17
+pub const GENERALIZED_TIME: Int = 0x18
+pub const VISIBLE_STRING: Int = 0x1A
+pub const UNIVERSAL_STRING: Int = 0x1C
+pub const BMP_STRING: Int = 0x1E
+pub const SEQUENCE: Int = 0x30
+pub const SET: Int = 0x31
+
+// The tag of `[n]` written EXPLICIT, which is constructed.
+pub fun contextTag(n: Int): Int = 0xA0 + n
+
+// The tag of `[n]` written IMPLICIT over a primitive type.
+pub fun contextPrimitive(n: Int): Int = 0x80 + n
+
+// One element: its tag, where its contents start and end, and where its
+// header starts.
+pub value Tlv(pub tag: Int, pub start: Int, pub end: Int, pub headerStart: Int) {
+    pub get length: Int = end - start
+
+    pub get constructed: Bool = (tag & 0x20) != 0
+}
+
+// A BIT STRING: its bytes and the count of unused bits in the last one.
+pub value BitString(pub bytes: Bytes, pub unusedBits: Int) {
+    // The bits as a count.
+    pub get bitCount: Int = bytes.count * 8 - unusedBits
+
+    // Bit `i`, counting from the most significant bit of the first byte,
+    // as X.509 numbers the flags of key usage.
+    pub fun bit(i: Int): Bool {
+        if i < 0 or i >= bitCount {
+            return false
+        }
+        return (Int(bytes[i / 8]) & (128 >> (i % 8))) != 0
+    }
+}
+
+// Reads the elements of `data[start..<end]` one after another.
+pub class DerReader(pub data: Bytes, internal var at: Int = 0, internal var limit: Int = -1, pub lenient: Bool = false) {
+    init {
+        if limit < 0 {
+            limit = data.count
+        }
+    }
+
+    // Whether every element has been read.
+    pub get done: Bool = at >= limit
+
+    // The offset of the next element.
+    pub get offset: Int = at
+
+    // The tag of the next element, or null at the end.
+    pub fun peekTag(): Int? = if at < limit { Int(data[at]) } else { null }
+
+    // The next element's header, read and checked, with the reader moved
+    // past the whole element.
+    pub fun next(): Result<Tlv, DerError> {
+        let headerStart = at
+        if at >= limit {
+            return Err(DerError(at, "an element was expected, and the input ends"))
+        }
+        let tag = Int(data[at])
+        if (tag & 0x1F) == 0x1F {
+            return Err(DerError(at, "a tag number above 30 is not supported"))
+        }
+        if at + 1 >= limit {
+            return Err(DerError(at, "the input ends inside a header"))
+        }
+        var n = Int(data[at + 1])
+        var p = at + 2
+        if n == 0x80 {
+            return Err(DerError(at + 1, "an indefinite length, which DER forbids"))
+        }
+        if n > 0x80 {
+            let count = n - 0x80
+            if count > 4 {
+                return Err(DerError(at + 1, "a length of $count bytes"))
+            }
+            if p + count > limit {
+                return Err(DerError(at + 1, "the input ends inside a length"))
+            }
+            n = 0
+            for i in 0..<count {
+                n = n * 256 + Int(data[p + i])
+            }
+            if not lenient {
+                if Int(data[p]) == 0 {
+                    return Err(DerError(at + 1, "a length with a leading zero byte"))
+                }
+                if n < 0x80 {
+                    return Err(DerError(at + 1, "a length of $n written in the long form"))
+                }
+            }
+            p += count
+        }
+        if p + n > limit {
+            return Err(DerError(headerStart, "an element of $n bytes, and only ${limit - p} remain"))
+        }
+        at = p + n
+        return Ok(Tlv(tag, p, p + n, headerStart))
+    }
+
+    // The next element, which must have `tag`.
+    pub fun expect(tag: Int): Result<Tlv, DerError> {
+        let start = at
+        let e = next()?
+        if e.tag != tag {
+            at = start
+            return Err(DerError(start, "tag 0x${hexByte(tag)} was expected, not 0x${hexByte(e.tag)}"))
+        }
+        return Ok(e)
+    }
+
+    // The next element if it has `tag`, else null with nothing read.
+    pub fun optional(tag: Int): Result<Tlv?, DerError> {
+        if (peekTag() ?? -1) != tag {
+            return Ok(null)
+        }
+        let e = next()?
+        return Ok(e)
+    }
+
+    // The next element's whole encoding, header included.
+    pub fun raw(): Result<Bytes, DerError> {
+        let e = next()?
+        return Ok(data.slice(e.headerStart, e.end))
+    }
+
+    // The contents of an element.
+    pub fun contents(e: Tlv): Bytes = data.slice(e.start, e.end)
+
+    // A reader over the contents of an element.
+    pub fun inside(e: Tlv): DerReader = DerReader(data, e.start, e.end, lenient)
+
+    // Fails unless every element has been read.
+    pub fun finish(): Result<Unit, DerError> {
+        if at < limit {
+            return Err(DerError(at, "${limit - at} bytes follow the last element"))
+        }
+        return Ok(Unit)
+    }
+
+    // A reader over the contents of the next element, which must be a
+    // SEQUENCE; call `finish()` on it to check nothing is left.
+    pub fun sequence(): Result<DerReader, DerError> = nested(SEQUENCE)
+
+    // A reader over a SET.
+    pub fun set(): Result<DerReader, DerError> = nested(SET)
+
+    // A reader over `[n] EXPLICIT`.
+    pub fun explicit(n: Int): Result<DerReader, DerError> = nested(contextTag(n))
+
+    // A reader over the contents of an element with `tag`.
+    pub fun nested(tag: Int): Result<DerReader, DerError> {
+        let e = expect(tag)?
+        return Ok(inside(e))
+    }
+
+    pub fun boolean(): Result<Bool, DerError> {
+        let e = expect(BOOLEAN)?
+        if e.length != 1 {
+            return Err(DerError(e.headerStart, "a BOOLEAN of ${e.length} bytes"))
+        }
+        let b = Int(data[e.start])
+        if not lenient and b != 0 and b != 0xFF {
+            return Err(DerError(e.start, "a BOOLEAN that is neither 0x00 nor 0xFF"))
+        }
+        return Ok(b != 0)
+    }
+
+    pub fun nullValue(): Result<Unit, DerError> {
+        let e = expect(NULL)?
+        if e.length != 0 {
+            return Err(DerError(e.headerStart, "a NULL with contents"))
+        }
+        return Ok(Unit)
+    }
+
+    // An INTEGER of any size.
+    pub fun integer(): Result<BigInt, DerError> = integerTagged(INTEGER)
+
+    // An INTEGER under another tag, as `[n] IMPLICIT INTEGER`.
+    pub fun integerTagged(tag: Int): Result<BigInt, DerError> {
+        let e = expect(tag)?
+        checkInteger(e)?
+        return Ok(BigInt.fromSignedBytes(contents(e)))
+    }
+
+    // An INTEGER that fits in an `Int`.
+    pub fun smallInteger(): Result<Int, DerError> {
+        let e = expect(INTEGER)?
+        checkInteger(e)?
+        if e.length > 8 {
+            return Err(DerError(e.headerStart, "an INTEGER of ${e.length} bytes where a small one was expected"))
+        }
+        var v = if Int(data[e.start]) >= 128 { -1 } else { 0 }
+        for i in e.start..<e.end {
+            v = v * 256 + Int(data[i])
+        }
+        return Ok(v)
+    }
+
+    internal fun checkInteger(e: Tlv): Result<Unit, DerError> {
+        if e.length == 0 {
+            return Err(DerError(e.headerStart, "an INTEGER with no contents"))
+        }
+        if not lenient and e.length > 1 {
+            let a = Int(data[e.start])
+            let b = Int(data[e.start + 1])
+            if (a == 0 and b < 128) or (a == 0xFF and b >= 128) {
+                return Err(DerError(e.start, "an INTEGER that is not in its shortest form"))
+            }
+        }
+        return Ok(Unit)
+    }
+
+    pub fun octetString(): Result<Bytes, DerError> {
+        let e = expect(OCTET_STRING)?
+        return Ok(contents(e))
+    }
+
+    pub fun bitString(): Result<BitString, DerError> {
+        let e = expect(BIT_STRING)?
+        if e.length == 0 {
+            return Err(DerError(e.headerStart, "a BIT STRING with no contents"))
+        }
+        let unused = Int(data[e.start])
+        if unused > 7 or (e.length == 1 and unused != 0) {
+            return Err(DerError(e.start, "a BIT STRING with $unused unused bits"))
+        }
+        let bytes = data.slice(e.start + 1, e.end)
+        if not lenient and unused > 0 and (Int(bytes[bytes.count - 1]) & ((1 << unused) - 1)) != 0 {
+            return Err(DerError(e.end - 1, "a BIT STRING whose unused bits are not zero"))
+        }
+        return Ok(BitString(bytes, unused))
+    }
+
+    // An OBJECT IDENTIFIER in dotted form, `1.2.840.113549.1.1.11`.
+    pub fun oid(): Result<String, DerError> {
+        let e = expect(OID)?
+        return decodeOid(data, e)
+    }
+
+    // Any of the string types, decoded to text.
+    pub fun string(): Result<String, DerError> {
+        let tag = peekTag() ?? return Err(DerError(at, "a string was expected, and the input ends"))
+        if not isStringTag(tag) {
+            return Err(DerError(at, "a string was expected, not tag 0x${hexByte(tag)}"))
+        }
+        let e = next()?
+        return decodeString(data, e)
+    }
+
+    pub fun utf8String(): Result<String, DerError> {
+        let e = expect(UTF8_STRING)?
+        return decodeString(data, e)
+    }
+
+    pub fun printableString(): Result<String, DerError> {
+        let e = expect(PRINTABLE_STRING)?
+        return decodeString(data, e)
+    }
+
+    pub fun ia5String(): Result<String, DerError> {
+        let e = expect(IA5_STRING)?
+        return decodeString(data, e)
+    }
+
+    // A UTCTime or a GeneralizedTime.
+    pub fun time(): Result<Instant, DerError> {
+        let tag = peekTag() ?? -1
+        if tag != UTC_TIME and tag != GENERALIZED_TIME {
+            return Err(DerError(at, "a time was expected"))
+        }
+        let e = next()?
+        let text = contents(e).decodeUtf8() ?? return Err(DerError(e.start, "a time that is not text"))
+        let seconds = parseTime(text, e.tag == UTC_TIME, lenient) ?? return Err(DerError(e.start, "the time `$text`"))
+        return Ok(Instant(seconds * 1000000000))
+    }
+}
+
+// Whether `tag` is one of the string types.
+pub fun isStringTag(tag: Int): Bool =
+    tag == UTF8_STRING or tag == PRINTABLE_STRING or tag == IA5_STRING or tag == T61_STRING or
+    tag == VISIBLE_STRING or tag == NUMERIC_STRING or tag == BMP_STRING or tag == UNIVERSAL_STRING
+
+internal fun hexByte(b: Int): String {
+    let digits = "0123456789abcdef"
+    return "${digits.__slice(b / 16, b / 16 + 1)}${digits.__slice(b % 16, b % 16 + 1)}"
+}
+
+internal fun decodeOid(data: Bytes, e: Tlv): Result<String, DerError> {
+    if e.length == 0 {
+        return Err(DerError(e.headerStart, "an OBJECT IDENTIFIER with no contents"))
+    }
+    var parts: List<String> = []
+    var v = 0
+    var first = true
+    var fresh = true
+    for i in e.start..<e.end {
+        let c = Int(data[i])
+        if fresh and c == 0x80 {
+            return Err(DerError(i, "an OBJECT IDENTIFIER arc with a leading zero"))
+        }
+        if v > 0x00FFFFFFFFFFFFFF {
+            return Err(DerError(i, "an OBJECT IDENTIFIER arc too large"))
+        }
+        v = v * 128 + (c & 127)
+        fresh = false
+        if c < 128 {
+            if first {
+                if v < 80 {
+                    parts.add("${v / 40}")
+                    parts.add("${v % 40}")
+                } else {
+                    parts.add("2")
+                    parts.add("${v - 80}")
+                }
+                first = false
+            } else {
+                parts.add("$v")
+            }
+            v = 0
+            fresh = true
+        }
+    }
+    if not fresh {
+        return Err(DerError(e.end - 1, "an OBJECT IDENTIFIER that ends inside an arc"))
+    }
+    return Ok(parts.join("."))
+}
+
+internal fun decodeString(data: Bytes, e: Tlv): Result<String, DerError> {
+    let b = data.slice(e.start, e.end)
+    if e.tag == BMP_STRING or e.tag == UNIVERSAL_STRING {
+        let width = if e.tag == BMP_STRING { 2 } else { 4 }
+        if b.count % width != 0 {
+            return Err(DerError(e.start, "a string of ${b.count} bytes in units of $width"))
+        }
+        let out = StringBuilder(b.count)
+        var i = 0
+        while i < b.count {
+            var c = 0
+            for k in 0..<width {
+                c = c * 256 + Int(b[i + k])
+            }
+            if c > 0x10FFFF or (c >= 0xD800 and c < 0xE000) {
+                return Err(DerError(e.start + i, "a character that is not a Unicode scalar"))
+            }
+            out.appendChar(Char(c))
+            i += width
+        }
+        return Ok(out.build())
+    }
+    if e.tag == T61_STRING {
+        // Read as Latin-1, as most tools do.
+        let out = StringBuilder(b.count)
+        for i in 0..<b.count {
+            out.appendChar(Char(Int(b[i])))
+        }
+        return Ok(out.build())
+    }
+    let text = b.decodeUtf8() ?? return Err(DerError(e.start, "a string that is not UTF-8"))
+    return Ok(text)
+}
+
+// Seconds since 1970 for `YYMMDDHHMMSSZ` or `YYYYMMDDHHMMSS[.fff]Z`.
+internal fun parseTime(text: String, utc: Bool, lenient: Bool): Int? {
+    var s = text
+    if utc {
+        if s.byteCount != 13 and not lenient {
+            return null
+        }
+        let yy = s.__slice(0, 2).toInt() ?? return null
+        s = "${if yy >= 50 { 19 } else { 20 }}$s"
+    }
+    if s.byteCount < 15 or not s.endsWith("Z") {
+        return null
+    }
+    let y = s.__slice(0, 4).toInt() ?? return null
+    let mo = s.__slice(4, 6).toInt() ?? return null
+    let d = s.__slice(6, 8).toInt() ?? return null
+    let h = s.__slice(8, 10).toInt() ?? return null
+    let mi = s.__slice(10, 12).toInt() ?? return null
+    let sec = s.__slice(12, 14).toInt() ?? return null
+    if mo < 1 or mo > 12 or d < 1 or d > 31 or h > 23 or mi > 59 or sec > 60 {
+        return null
+    }
+    return civilDays(y, mo, d) * 86400 + h * 3600 + mi * 60 + sec
+}
+
+internal fun civilDays(year: Int, month: Int, day: Int): Int {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = (if y >= 0 { y } else { y - 399 }) / 400
+    let yoe = y - era * 400
+    let mp = (month + 9) % 12
+    let doy = (153 * mp + 2) / 5 + day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    return era * 146097 + doe - 719468
+}
+
+// ------------------------------------------------------------- writing
+
+// Writes DER. Each method returns the writer, so calls chain; nested
+// elements are written by a function given a writer of their own.
+pub class DerWriter() {
+    internal let out = ByteBuffer()
+
+    pub fun bytes(): Bytes = out.toBytes()
+
+    // An element with `tag` and these contents.
+    pub fun element(tag: Int, contents: Bytes): DerWriter {
+        out.add(u8(tag))
+        let n = contents.count
+        if n < 0x80 {
+            out.add(u8(n))
+        } else {
+            var len: List<u8> = []
+            var rest = n
+            while rest > 0 {
+                len.add(u8(rest % 256))
+                rest = rest / 256
+            }
+            out.add(u8(0x80 + len.count))
+            out.addList(len.reversed())
+        }
+        out.addBytes(contents)
+        return self
+    }
+
+    // An element whose contents another writer gives.
+    pub fun nested(tag: Int, body: (DerWriter) -> Unit): DerWriter {
+        let inner = DerWriter()
+        body(inner)
+        return element(tag, inner.bytes())
+    }
+
+    pub fun sequence(body: (DerWriter) -> Unit): DerWriter = nested(SEQUENCE, body)
+
+    // A SET OF, with its elements sorted by their encodings as DER asks.
+    pub fun setOf(items: List<Bytes>): DerWriter {
+        var sorted = items.sortedWith { a, b -> compareBytes(a, b) }
+        let all = ByteBuffer()
+        for item in sorted {
+            all.addBytes(item)
+        }
+        return element(SET, all.toBytes())
+    }
+
+    pub fun explicit(n: Int, body: (DerWriter) -> Unit): DerWriter = nested(contextTag(n), body)
+
+    // Bytes already encoded, written as they are.
+    pub fun raw(encoded: Bytes): DerWriter {
+        out.addBytes(encoded)
+        return self
+    }
+
+    pub fun boolean(v: Bool): DerWriter = element(BOOLEAN, Bytes.of([u8(if v { 0xFF } else { 0 })]))
+
+    pub fun nullValue(): DerWriter = element(NULL, Bytes.empty())
+
+    pub fun integer(v: BigInt): DerWriter = element(INTEGER, v.toSignedBytes())
+
+    pub fun smallInteger(v: Int): DerWriter = integer(BigInt.of(v))
+
+    pub fun octetString(b: Bytes): DerWriter = element(OCTET_STRING, b)
+
+    pub fun bitString(b: Bytes, unusedBits: Int = 0): DerWriter = element(BIT_STRING, Bytes.of([u8(unusedBits)]) + b)
+
+    pub fun utf8String(s: String): DerWriter = element(UTF8_STRING, s.bytes())
+
+    pub fun printableString(s: String): DerWriter = element(PRINTABLE_STRING, s.bytes())
+
+    pub fun ia5String(s: String): DerWriter = element(IA5_STRING, s.bytes())
+
+    // An OBJECT IDENTIFIER from its dotted form; fails on a malformed one.
+    pub fun oid(dotted: String): DerWriter {
+        let enc = encodeOid(dotted)
+        require(enc != null, "`$dotted` is not an object identifier")
+        return element(OID, enc ?? Bytes.empty())
+    }
+
+    // A time: UTCTime for the years 1950 to 2049, GeneralizedTime
+    // otherwise, as X.509 asks.
+    pub fun time(at: Instant): DerWriter {
+        let secs = if at.nanos >= 0 { at.nanos / 1000000000 } else { (at.nanos - 999999999) / 1000000000 }
+        var days = if secs >= 0 { secs / 86400 } else { (secs - 86399) / 86400 }
+        let rest = secs - days * 86400
+        let (y, m, d) = civilFromDays(days)
+        let hms = "${pad2(rest / 3600)}${pad2(rest % 3600 / 60)}${pad2(rest % 60)}Z"
+        if y >= 1950 and y < 2050 {
+            return element(UTC_TIME, "${pad2(y % 100)}${pad2(m)}${pad2(d)}$hms".bytes())
+        }
+        return element(GENERALIZED_TIME, "${"$y".padStart(4, '0')}${pad2(m)}${pad2(d)}$hms".bytes())
+    }
+}
+
+internal fun pad2(n: Int): String = "$n".padStart(2, '0')
+
+internal fun civilFromDays(days: Int): (Int, Int, Int) {
+    let z = days + 719468
+    let era = (if z >= 0 { z } else { z - 146096 }) / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 }
+    return (y, m, d)
+}
+
+internal fun compareBytes(a: Bytes, b: Bytes): Int {
+    var i = 0
+    while i < a.count and i < b.count {
+        if a[i] != b[i] {
+            return if Int(a[i]) < Int(b[i]) { -1 } else { 1 }
+        }
+        i += 1
+    }
+    return a.count - b.count
+}
+
+// The contents of an OBJECT IDENTIFIER, or null for a malformed one.
+pub fun encodeOid(dotted: String): Bytes? {
+    let parts = dotted.split(".")
+    if parts.count < 2 {
+        return null
+    }
+    var arcs: List<Int> = []
+    for p in parts {
+        let v = p.toInt() ?? return null
+        if v < 0 {
+            return null
+        }
+        arcs.add(v)
+    }
+    if arcs[0] > 2 or (arcs[0] < 2 and arcs[1] >= 40) {
+        return null
+    }
+    var out: List<u8> = []
+    var values: List<Int> = [arcs[0] * 40 + arcs[1]]
+    for i in 2..<arcs.count {
+        values.add(arcs[i])
+    }
+    for v in values {
+        var groups: List<u8> = [u8(v % 128)]
+        var rest = v / 128
+        while rest > 0 {
+            groups.add(u8(rest % 128 + 128))
+            rest = rest / 128
+        }
+        out.addAll(groups.reversed())
+    }
+    return Bytes.of(out)
+}

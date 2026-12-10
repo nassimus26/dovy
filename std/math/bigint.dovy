@@ -193,6 +193,106 @@ pub value BigInt(internal negative: Bool, internal limbs: List<Int>)
         return a
     }
 
+    // The unsigned integer whose big-endian bytes are `bytes`.
+    pub static fun fromBytes(bytes: Bytes): BigInt {
+        var limbs = List<Int>()
+        // Three bytes at a time keep each step one small multiplication.
+        var i = 0
+        let lead = bytes.count % 3
+        var chunk = 0
+        while i < lead {
+            chunk = chunk * 256 + Int(bytes[i])
+            i += 1
+        }
+        if chunk > 0 {
+            limbs.add(chunk)
+        }
+        while i < bytes.count {
+            let c = (Int(bytes[i]) * 256 + Int(bytes[i + 1])) * 256 + Int(bytes[i + 2])
+            limbs = bigMulSmall(limbs, 16777216)
+            limbs = bigAddMagnitudes(limbs, if c == 0 { List<Int>() } else { [c] })
+            i += 3
+        }
+        return BigInt.make(false, limbs)
+    }
+
+    // The integer whose two's-complement big-endian bytes are `bytes`, as
+    // DER and Java write signed integers.
+    pub static fun fromSignedBytes(bytes: Bytes): BigInt {
+        if bytes.isEmpty or Int(bytes[0]) < 128 {
+            return BigInt.fromBytes(bytes)
+        }
+        // -(2^(8n) - x)
+        var full = List<Int>()
+        full.add(1)
+        var k = 0
+        while k < bytes.count {
+            full = bigMulSmall(full, 256)
+            k += 1
+        }
+        let magnitude = BigInt.make(false, full) - BigInt.fromBytes(bytes)
+        return -magnitude
+    }
+
+    // The magnitude's big-endian bytes, with no leading zero byte; zero
+    // gives no bytes.
+    pub fun toBytes(): Bytes {
+        var rest = limbs
+        var out = List<u8>()
+        while not rest.isEmpty {
+            let (q, r) = bigDivSmall(rest, 256)
+            out.add(u8(r))
+            rest = trimmed(q)
+        }
+        return Bytes.of(out.reversed())
+    }
+
+    // Two's-complement big-endian bytes in the fewest bytes that hold the
+    // sign, as DER writes an INTEGER.
+    pub fun toSignedBytes(): Bytes {
+        if not negative {
+            let b = toBytes()
+            if b.isEmpty {
+                return Bytes.of([u8(0)])
+            }
+            return if Int(b[0]) >= 128 { Bytes.of([u8(0)]) + b } else { b }
+        }
+        // 2^(8n) - |x| for the smallest n whose top bit is set.
+        let m = abs().toBytes()
+        var n = m.count
+        var full = List<Int>()
+        full.add(1)
+        var k = 0
+        while k < n {
+            full = bigMulSmall(full, 256)
+            k += 1
+        }
+        var b = (BigInt.make(false, full) - abs()).toBytes()
+        while b.count < n {
+            b = Bytes.of([u8(0)]) + b
+        }
+        if Int(b[0]) < 128 {
+            return Bytes.of([u8(255)]) + b
+        }
+        return b
+    }
+
+    // The number of bits of the magnitude: 0 for zero, 2048 for an RSA
+    // modulus of 2048 bits.
+    pub get bitLength: Int {
+        let b = toBytes()
+        if b.isEmpty {
+            return 0
+        }
+        var top = Int(b[0])
+        var bits = 0
+        while top > 0 {
+            bits += 1
+            top = top / 2
+        }
+        return (b.count - 1) * 8 + bits
+    }
+
     // Decimal digits, with `-` when negative.
     pub fun show(): String {
         if limbs.isEmpty {
@@ -359,4 +459,23 @@ internal fun trimmed(l: List<Int>): List<Int> {
         out.removeLast()
     }
     return out
+}
+
+// The magnitude divided by a small number below 10^9, and the remainder.
+internal fun bigDivSmall(a: List<Int>, d: Int): (List<Int>, Int) {
+    var out = List<Int>()
+    var k = 0
+    while k < a.count {
+        out.add(0)
+        k += 1
+    }
+    var r = 0
+    var i = a.count - 1
+    while i >= 0 {
+        let t = r * 1000000000 + a[i]
+        out[i] = t / d
+        r = t % d
+        i -= 1
+    }
+    return (out, r)
 }
