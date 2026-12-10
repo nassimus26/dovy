@@ -863,6 +863,11 @@ pub enum RuntimeFn {
     FromC,
     /// `() -> i64`: where the fiber's C strings are now.
     CMark,
+    /// `(list: *u8) -> *u8`: the address of a list's elements, its block
+    /// counted once more until `BufferRelease` (15.3); null when empty.
+    BufferHold,
+    /// `(data: *u8)`: give back the count `BufferHold` took.
+    BufferRelease,
     /// `(mark: i64)`: free the C strings made since the mark.
     CRelease,
     /// `() -> I8`: C calls a Dovy function. 1 on a thread of Dovy's: it
@@ -1069,6 +1074,8 @@ impl RuntimeFn {
             RuntimeFn::ToC => "dovy_rt_to_c",
             RuntimeFn::FromC => "dovy_rt_from_c",
             RuntimeFn::CMark => "dovy_rt_c_mark",
+            RuntimeFn::BufferHold => "dovy_rt_buffer_hold",
+            RuntimeFn::BufferRelease => "dovy_rt_buffer_release",
             RuntimeFn::CRelease => "dovy_rt_c_release",
             RuntimeFn::CallbackEnter => "dovy_rt_callback_enter",
             RuntimeFn::RunForeign => "dovy_rt_run_foreign",
@@ -1165,6 +1172,8 @@ impl RuntimeFn {
             RuntimeFn::FfiCall | RuntimeFn::FromC => (&[Ptr, Ptr], None),
             RuntimeFn::ToC => (&[Ptr], Some(Ptr)),
             RuntimeFn::CMark => (&[], Some(I64)),
+            RuntimeFn::BufferHold => (&[Ptr], Some(Ptr)),
+            RuntimeFn::BufferRelease => (&[Ptr], None),
             RuntimeFn::CRelease => (&[I64], None),
             RuntimeFn::CallbackEnter => (&[], Some(I8)),
             RuntimeFn::CallbackLeave => (&[], None),

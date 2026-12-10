@@ -169,6 +169,10 @@ Calls into Python run on a dedicated thread holding the interpreter lock, so the
     - a variable is a property of its type;
     - overloaded and `async` functions and functions with `*args` take `dyn` arguments and give `dyn`; classes and every other type are `dyn`;
     - `pyModule` gives the module itself as `dyn`, for what the stub leaves out.
+  - Buffers:
+    - `python.view(list)` lends a list of integers (`u8` to `Int`) or floats (`f32`, `f64`) to Python as a read-only `memoryview` without copying it, and `python.viewBytes(bytes)` lends `Bytes`. The buffer stays counted while a view of it lives (the view holds a capsule that gives the count back), so a later change in Dovy copies first and the view never changes.
+    - `Bytes` cross to Python with one copy from Dovy's buffer, and `bytes` and `bytearray` come back with one copy through the buffer protocol.
+    - `PyObject.toBytes()`, `toInts()` and `toFloats()` read any object with the buffer protocol (`memoryview`, `array.array`, NumPy arrays) with one copy, by its format.
   - `[python]` and `[python-dependencies]` (12.11): see the status there.
   - The bridge is written in Dovy over CPython's C API (`@Foreign`, 15.2). It needs Python 3.12 or newer. It is linked only into programs that use it, with the flags `python3-config --ldflags --embed` gives. `DOVY_PYTHON_CONFIG` or `DOVY_PYTHON` choose another Python.
 - How the interpreter lock is handled for now:
@@ -177,7 +181,7 @@ Calls into Python run on a dedicated thread holding the interpreter lock, so the
   - The dedicated thread described above, and parallel calls on a free-threaded build, are still to come.
 - Not yet:
   - tuples as Dovy tuples (they convert to `List`);
-  - zero-copy buffers;
+  - writable views for `inout`, buffers from Python taken over without a copy, and DLPack;
   - typed classes and methods from stubs;
   - extension modules built from Dovy (`@Export`).
 

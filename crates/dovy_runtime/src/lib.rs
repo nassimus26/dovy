@@ -560,7 +560,7 @@ struct ListHead {
     cap: usize,
 }
 
-const LIST_HEAD: usize = core::mem::size_of::<ListHead>();
+pub(crate) const LIST_HEAD: usize = core::mem::size_of::<ListHead>();
 
 /// Retains the elements of a list block.
 type ElemFn = Option<unsafe extern "C" fn(*mut u8)>;

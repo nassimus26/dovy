@@ -91,6 +91,39 @@ pub unsafe extern "C" fn dovy_rt_to_c(s: *const Str) -> *mut u8 {
     }
 }
 
+/// The address of the elements of the list block `list`, which is counted
+/// once more until [`dovy_rt_buffer_release`]: a buffer lent to foreign
+/// code (chapter 15.3). Null for an empty list.
+///
+/// # Safety
+/// `list` must be null or a list block.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_buffer_hold(list: *mut u8) -> *mut u8 {
+    if list.is_null() {
+        return core::ptr::null_mut();
+    }
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        // Foreign code may give it back on another thread.
+        crate::make_atomic(list);
+        crate::dovy_rt_retain(list);
+        list.add(crate::LIST_HEAD)
+    }
+}
+
+/// Give back the count [`dovy_rt_buffer_hold`] took.
+///
+/// # Safety
+/// `data` must be null or what `dovy_rt_buffer_hold` gave, once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_buffer_release(data: *mut u8) {
+    if data.is_null() {
+        return;
+    }
+    // SAFETY: guaranteed by the caller.
+    unsafe { crate::dovy_rt_release(data.sub(crate::LIST_HEAD)) }
+}
+
 /// Where the fiber's C strings are now, for `dovy_rt_c_release`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_c_mark() -> i64 {
