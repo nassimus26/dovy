@@ -264,8 +264,24 @@ fn label(g: &Graph, i: usize) -> String {
 }
 
 /// `dovy tree`.
-pub fn tree(offline: bool) -> Result<(), String> {
+pub fn tree(json: bool, offline: bool) -> Result<(), String> {
     let g = project::graph(&root()?, &DepOptions { offline, ..Default::default() })?;
+    if json {
+        let packages: Vec<serde_json::Value> = g
+            .packages
+            .iter()
+            .skip(1)
+            .map(|p| {
+                serde_json::json!({
+                    "name": p.name,
+                    "version": p.locked.as_ref().and_then(|l| l.version.clone()),
+                    "root": p.root.to_string_lossy(),
+                })
+            })
+            .collect();
+        println!("{}", serde_json::Value::Array(packages));
+        return Ok(());
+    }
     fn walk(g: &Graph, i: usize, prefix: &str, seen: &mut Vec<usize>, out: &mut String) {
         let deps = &g.packages[i].deps;
         for (n, (_, d)) in deps.iter().enumerate() {
