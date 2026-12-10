@@ -26,8 +26,14 @@ internal class Typer(internal scope: Scope, internal types: List<ColumnType>) {
                 return types[at]
             }
             Expr.Op(op, args) -> {
-                if op == "||" {
+                if op == "||" or op == "->" or op == "->>" {
                     return ColumnType.Text
+                }
+                if op == "cast" {
+                    return match args[1] {
+                        Expr.Lit(Datum.S(t)) -> if t == "integer" { ColumnType.Integer } else if t == "float" { ColumnType.Float } else if t == "boolean" { ColumnType.Boolean } else { ColumnType.Text }
+                        else -> null
+                    }
                 }
                 if op == "neg" {
                     return typeOf(args[0])
@@ -97,6 +103,10 @@ internal class Typer(internal scope: Scope, internal types: List<ColumnType>) {
                     for a in args {
                         typeParam(a, ColumnType.Boolean)
                     }
+                    return
+                }
+                if op == "->" or op == "->>" or op == "cast" {
+                    typeParam(args[0], ColumnType.Text)
                     return
                 }
                 if op == "||" or op == "like" {

@@ -7,6 +7,7 @@
 // sessions, isolation levels, and PostgreSQL's error codes.
 
 import dovydb.*
+import dovydb_documents
 import fs
 
 fun open(name: String): Database {
@@ -291,3 +292,43 @@ test "isolation levels through begin: write skew refused only at serializable" {
     }
 }
 
+
+test "collections of documents read and written through SQL, with JSON operators and casts" {
+    let db = open("documents")
+    let setup = db.begin()
+    let catalog = Catalog([Tables(), Buckets(), dovydb_documents.Documents()])
+    _ = match dovydb_documents.createCollection(catalog, setup, "people") {
+        Ok(c) -> c
+        Err(e) -> fail(e.message)
+    }
+    match setup.commit() {
+        Ok(_) -> {}
+        Err(e) -> fail(e.message)
+    }
+    let s = Session(db)
+    ok(s, "insert into people (doc) values ('{\"_id\": \"ada\", \"name\": \"Ada\", \"age\": 36, \"tags\": [\"math\", \"code\"]}'), ('{\"_id\": \"alan\", \"name\": \"Alan\", \"age\": 41}')")
+    ok(s, "insert into people values ('{\"_id\": \"grace\", \"name\": \"Grace\", \"age\": 85, \"address\": {\"city\": \"New York\"}}')")
+    assert q(s, "select id, doc->>'name' from people where (doc->>'age')::int > 40 order by id") == ["alan|Alan", "grace|Grace"]
+    assert q(s, "select doc->'address'->>'city' from people where id = 'grace'") == ["New York"]
+    assert q(s, "select doc->'tags'->>1 from people where doc->>'name' = 'Ada'") == ["code"]
+    assert q(s, "select count(*), sum((doc->>'age')::int) from people") == ["3|162"]
+    assert q(s, "select doc->>'missing' is null from people where id = 'ada'") == ["t"]
+    assert q(s, "select id from people where doc->>'name' like 'A%' order by id desc limit 1") == ["alan"]
+    assert q(s, "select '12'::int + 1, 2::text || 'x', 'yes'::boolean") == ["13|2x|t"]
+    // A join with a table, the collection first.
+    ok(s, "create table cities (person text, country text)")
+    ok(s, "insert into cities values ('grace', 'US'), ('ada', 'UK')")
+    assert q(s, "select p.doc->>'name', c.country from people p join cities c on c.person = p.id order by c.country") == ["Ada|UK", "Grace|US"]
+    // Documents written in SQL are documents: rolled back with the block.
+    ok(s, "begin")
+    ok(s, "insert into people values ('{\"_id\": \"temp\"}')")
+    assert q(s, "select count(*) from people") == ["4"]
+    ok(s, "rollback")
+    assert q(s, "select count(*) from people") == ["3"]
+    assert code(s, "insert into people values ('not json')") == "22P02"
+    assert code(s, "insert into people values ('[1, 2]')") == "22023"
+    assert code(s, "insert into people (name) values ('x')") == "42703"
+    assert code(s, "select doc from people for update") == "0A000"
+    assert code(s, "select 'x'::int") == "22P02"
+    assert code(s, "select 1::money") == "42704"
+}

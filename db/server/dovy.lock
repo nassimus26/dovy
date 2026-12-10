@@ -5,5 +5,9 @@ name     = "dovydb"
 source   = "path+/home/user/dovy/db/server/../core"
 
 [[package]]
+name     = "dovydb_documents"
+source   = "path+/home/user/dovy/db/server/../documents"
+
+[[package]]
 name     = "dovydb_sql"
 source   = "path+/home/user/dovy/db/server/../sql"
