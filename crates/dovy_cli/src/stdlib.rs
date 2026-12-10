@@ -74,6 +74,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("sync", "sync/collections.dovy", include_str!("../../../std/sync/collections.dovy")),
     ("tls", "tls/x509.dovy", include_str!("../../../std/tls/x509.dovy")),
     ("tls", "tls/tls.dovy", include_str!("../../../std/tls/tls.dovy")),
+    ("tls", "tls/quic_handshake.dovy", include_str!("../../../std/tls/quic_handshake.dovy")),
     ("sqlite", "sqlite/sqlite.dovy", include_str!("../../../std/sqlite/sqlite.dovy")),
     ("sql", "sql/sql.dovy", include_str!("../../../std/sql/sql.dovy")),
     ("sql", "sql/memory.dovy", include_str!("../../../std/sql/memory.dovy")),
