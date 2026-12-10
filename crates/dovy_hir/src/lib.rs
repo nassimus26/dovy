@@ -1518,6 +1518,13 @@ pub enum Stmt {
 /// package checker adds it after the package's own files.
 pub const PRELUDE: &str = concat!(include_str!("prelude.dovy"), "\n", include_str!("unicode.dovy"));
 
+/// The statements that bring the schema of `migrations` to the `@Table`
+/// types of `files` (`dovy db diff`).
+pub fn schema_diff(files: &[Parse], migrations: &[(String, String)]) -> Result<Vec<String>, String> {
+    let schema = schema::build(migrations)?;
+    Ok(repo::diff(files, &schema))
+}
+
 /// Every `@Repository` of `files`, with each method and the SQL it runs.
 pub fn repository_queries(files: &[Parse]) -> Vec<(String, Vec<(String, Vec<String>)>)> {
     repo::queries(files)

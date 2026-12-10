@@ -152,3 +152,33 @@ fn db_commands_manage_migrations_and_show_queries() {
     assert!(out.contains("  findByDoneFalse\n    select id, title, done from todos where done = false\n"), "{out}");
     assert!(out.contains("  titled\n    select id, title, done from todos where title like ? order by id\n"), "{out}");
 }
+
+#[test]
+fn db_diff_writes_the_next_migration() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_tree(root, PROJECT);
+    assert_eq!(stdout(&dovy(root, &["db", "diff"])), "the migrations match the mapped types\n");
+
+    let model = MAIN
+        .replace(
+            "value Todo(@Id(generated = true) id: Int, title: String, done: Bool)",
+            "value Todo(@Id(generated = true) id: Int, @Renamed(\"title\") label: String, done: Bool, due: Int?, @Embedded owner: Owner, @ManyToMany(through = \"todo_tags\") tags: Rel<List<Tag>> = Rel())\n\nvalue Owner(name: String, email: String?)\n\n@Table(\"tags\")\nvalue Tag(@Id id: Int, label: String)",
+        )
+        .replace("import sql.{Crud}", "import sql.{Crud, Rel}");
+    write_tree(root, &[("src/main.dovy", &model)]);
+    let diff = dovy(root, &["db", "diff", "tags and owners"]);
+    assert!(diff.status.success(), "{}", stderr(&diff));
+    let written = std::fs::read_to_string(root.join("migrations/0003_tags_and_owners.sql")).unwrap();
+    assert_eq!(
+        written,
+        "-- tags and owners\n\
+         alter table todos rename column title to label;\n\
+         alter table todos add column due integer;\n\
+         alter table todos add column ownerName text;\n\
+         alter table todos add column ownerEmail text;\n\
+         create table todo_tags (todoId integer not null, tagId integer not null);\n\
+         create table tags (id integer primary key, label text not null);\n"
+    );
+    assert_eq!(stdout(&dovy(root, &["db", "diff"])), "the migrations match the mapped types\n");
+}

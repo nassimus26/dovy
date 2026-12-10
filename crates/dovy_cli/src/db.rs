@@ -22,6 +22,13 @@ pub enum DbAction {
     Status,
     /// List every repository method with the SQL it runs.
     Queries,
+    /// Write the next migration, for what the mapped types have that the
+    /// migrations do not.
+    Diff {
+        /// The migration's name.
+        #[arg(default_value = "update schema")]
+        name: String,
+    },
 }
 
 fn root() -> Result<PathBuf, String> {
@@ -57,6 +64,7 @@ pub fn run(action: &DbAction) -> Result<(), String> {
         DbAction::Migrate => migrate(&root),
         DbAction::Status => status(&root),
         DbAction::Queries => queries(&root),
+        DbAction::Diff { name } => diff(&root, name),
     }
 }
 
@@ -143,6 +151,30 @@ fn status(root: &Path) -> Result<(), String> {
     println!();
     for t in &s.tables {
         println!("table {} ({})", t.name, t.columns.join(", "));
+    }
+    Ok(())
+}
+
+fn diff(root: &Path, name: &str) -> Result<(), String> {
+    let unit = crate::project::load(Some(root), crate::targets::current(), &std::env::temp_dir(), &Default::default())?;
+    let parses: Vec<_> = unit.files.iter().map(|f| f.parse()).collect();
+    let statements = dovy_hir::schema_diff(&parses, &unit.migrations)
+        .map_err(|e| format!("the migrations do not build a schema: {e}"))?;
+    if statements.is_empty() {
+        println!("the migrations match the mapped types");
+        return Ok(());
+    }
+    new(root, name)?;
+    let latest = crate::project::migrations(root)?.pop().map(|(n, _)| n).unwrap_or_default();
+    let file = root.join(&latest);
+    let mut text = std::fs::read_to_string(&file).unwrap_or_default();
+    for s in &statements {
+        text.push_str(s);
+        text.push('\n');
+    }
+    std::fs::write(&file, text).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    for s in &statements {
+        println!("  {s}");
     }
     Ok(())
 }

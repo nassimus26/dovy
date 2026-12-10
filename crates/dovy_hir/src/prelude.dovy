@@ -2577,6 +2577,18 @@ pub annotation HasOne(by: String) on Field
 
 pub annotation BelongsTo(by: String) on Field
 
+// Rows related through a table of links: its column `by` holds this row's
+// key and `to` the related row's (by default `<row>Id` and `<related>Id`).
+pub annotation ManyToMany(through: String, by: String = "", to: String = "") on Field
+
+// A value whose fields are columns of the row's table, each named after
+// the field and then the value's field: `address.city` is `addressCity`.
+pub annotation Embedded on Field
+
+// The column this field had before it was renamed, so that `dovy db diff`
+// renames the column instead of adding one.
+pub annotation Renamed(from: String) on Field
+
 // A field counting the updates of a row: an update needs the count it
 // read and adds one, so two writers do not overwrite each other.
 pub annotation Version on Field

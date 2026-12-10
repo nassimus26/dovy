@@ -357,6 +357,30 @@ pub fun fromValue<T>(v: SqlValue, column: String): Result<T, DbError> {
     }
 }
 
+// Whether two values are the same key: integers, reals, text and booleans
+// compare by value, and null is never the same as anything.
+pub fun same(a: SqlValue, b: SqlValue): Bool {
+    match a {
+        SqlValue.Integer(x) -> match b {
+            SqlValue.Integer(y) -> return x == y
+            else -> return false
+        }
+        SqlValue.Text(x) -> match b {
+            SqlValue.Text(y) -> return x == y
+            else -> return false
+        }
+        SqlValue.Real(x) -> match b {
+            SqlValue.Real(y) -> return x == y
+            else -> return false
+        }
+        SqlValue.Boolean(x) -> match b {
+            SqlValue.Boolean(y) -> return x == y
+            else -> return false
+        }
+        else -> return false
+    }
+}
+
 fun mismatch(v: SqlValue, column: String, wanted: String): DbError =
     DbError(DbErrorKind.Mapping, "`$column`: expected $wanted, found ${v.show()}")
 
@@ -365,9 +389,15 @@ fun mismatch(v: SqlValue, column: String, wanted: String): DbError =
 pub fun values<T>(x: T): List<SqlValue> {
     var out: List<SqlValue> = []
     comptime for f in T.fields {
-        let c = column(x.get(f))
-        if c != null {
-            out.add(c)
+        comptime if f.annotation<Embedded>() != null {
+            for v in values(x.get(f)) {
+                out.add(v)
+            }
+        } else {
+            let c = column(x.get(f))
+            if c != null {
+                out.add(c)
+            }
         }
     }
     return out
@@ -384,8 +414,26 @@ fun column<F>(v: F): SqlValue? {
 // Row `i` of `rows` as a `T`, each field read from the column of its
 // name, and each relation not loaded.
 pub fun decodeRow<T>(rows: Rows, i: Int): Result<T, DbError> {
-    let row = rows.rows[i]
-    return Ok(T.construct { f -> cell(rows, row, f.name)? })
+    return decodeAt(rows, rows.rows[i], "")
+}
+
+// A row as a `T` whose columns are named after `prefix`: the fields of an
+// `@Embedded` value.
+fun decodeAt<T>(rows: Rows, row: List<SqlValue>, prefix: String): Result<T, DbError> {
+    return Ok(T.construct { f ->
+        comptime if f.annotation<Embedded>() != null {
+            decodeAt<f.type>(rows, row, columnName(prefix, f.name))?
+        } else {
+            cell<f.type>(rows, row, columnName(prefix, f.name))?
+        }
+    })
+}
+
+fun columnName(prefix: String, name: String): String {
+    if prefix.isEmpty {
+        return name
+    }
+    return prefix + name.slice(StrIndex(0), StrIndex(1)).upper() + name.slice(StrIndex(1))
 }
 
 fun cell<F>(rows: Rows, row: List<SqlValue>, name: String): Result<F, DbError> {
