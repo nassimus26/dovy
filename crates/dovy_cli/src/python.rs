@@ -377,6 +377,27 @@ pub fn add_environment(unit: &mut Unit, site: Option<&Path>) {
     if unit.file_scope.len() == unit.files.len() {
         unit.file_scope.push(unit.file_scope[i]);
     }
+    // Typed bindings for the modules with stubs.
+    let texts: Vec<&str> = unit.files.iter().filter(|f| !f.display.starts_with("<std>")).map(|f| f.text.as_str()).collect();
+    let dirs = crate::pystubs::dirs(unit.root.as_deref(), site);
+    let stubs: Vec<(String, PathBuf)> = crate::pystubs::imported(&texts)
+        .into_iter()
+        .filter_map(|m| crate::pystubs::find(&m, &dirs).map(|p| (m, p)))
+        .collect();
+    if !stubs.is_empty() {
+        let text = crate::pystubs::generate(&stubs).unwrap_or_else(|e| format!("// {e}\n"));
+        if unit.file_scope.len() == unit.files.len() {
+            unit.file_scope.push(unit.file_scope[i]);
+        }
+        unit.files.push(crate::project::File {
+            display: "<std>/python/stubs.dovy".into(),
+            path: PathBuf::from("<std>/python/stubs.dovy"),
+            text,
+            package: package.clone(),
+            generated: true,
+            script: false,
+        });
+    }
     unit.files.push(crate::project::File {
         display: "<std>/python/environment.dovy".into(),
         path: PathBuf::from("<std>/python/environment.dovy"),

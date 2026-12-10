@@ -882,6 +882,25 @@ pub fun fromPython(o: PyObject): dyn {
     )
 }
 
+// --- Typed bindings (generated from stubs, chapter 15.3) ---
+
+// `module.name(args, named...)`, its result as `dyn`.
+internal fun __stubCall(m: PyObject, name: String, args: List<dyn>, named: Map<String, dyn>): Result<dyn, PyError> {
+    let f = m.attr(name)?
+    let r = f.callWith(args, named)?
+    return Ok(fromPython(r))
+}
+
+// `module.name` as `dyn`; a missing one fails the program.
+internal fun __stubAttr(m: PyObject, name: String): dyn = match m.attr(name) {
+    Ok(a) -> fromPython(a)
+    Err(e) -> fail("the stub declares `$name`, and Python says: ${e.message}")
+}
+
+// A result that is not of the type the stub declares.
+internal fun __stubMismatch(what: String, type: String, got: dyn): PyError =
+    PyError("TypeError", "$what returned ${got.show()}, and its stub says $type", "")
+
 // A Python exception as a failed `dyn`: `?` returns it as an error, and
 // any other use fails with its message and Python's stack.
 fun failed(e: PyError): dyn = __dynFailed(e, e.report())

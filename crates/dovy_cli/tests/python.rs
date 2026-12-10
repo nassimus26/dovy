@@ -334,3 +334,52 @@ fn programs_without_python_do_not_link_it() {
         assert!(!text(&libs.stdout).contains("Python"), "{}", text(&libs.stdout));
     }
 }
+
+#[test]
+fn stubs_give_modules_static_types() {
+    if !python() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("stubs")).unwrap();
+    std::fs::write(root.join("dovy.toml"), "[package]\nname = \"typed\"\nversion = \"0.1.0\"\n").unwrap();
+    std::fs::write(
+        root.join("stubs/math.pyi"),
+        "from typing import SupportsIndex, overload\n\npi: float\n\ndef gcd(*integers: SupportsIndex) -> int: ...\ndef sqrt(x: float, /) -> float: ...\ndef isclose(a: float, b: float, *, rel_tol: float = 1e-09, abs_tol: float = 0.0) -> bool: ...\ndef log(x: float, base: float = ...) -> float: ...\ndef comb(n: int, k: int, /) -> int: ...\nclass Fraction: ...\n",
+    )
+    .unwrap();
+    let main = r#"import py "math"
+import python.{PyError}
+
+fun pairs(): Result<Int, PyError> {
+    let n: Int = math.comb(5, 2)?
+    return Ok(n * 2)
+}
+
+fun main() {
+    let pi: f64 = math.pi
+    print(pi > 3.14)
+    print(math.sqrt(16.0))
+    print(math.isclose(1.0, 1.0000001, rel_tol = 0.001))
+    print(math.log(8.0, base = 2.0))
+    print(math.log(1.0))
+    print(math.gcd(12, 18))
+    print(pairs())
+    match math.sqrt(-1.0) {
+        Ok(x) -> print("no error: $x")
+        Err(e) -> print(e.type)
+    }
+}
+"#;
+    std::fs::write(root.join("src/main.dovy"), main).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy")).arg("run").current_dir(root).env("NO_COLOR", "1").output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "true\nOk(4)\nOk(true)\nOk(3)\nOk(0)\nOk(6)\nOk(20)\nValueError\n");
+    // The stub's types are checked when the program is compiled.
+    std::fs::write(root.join("src/main.dovy"), "import py \"math\"\n\nfun main() {\n    print(math.sqrt(\"two\"))\n}\n").unwrap();
+    let bad = Command::new(env!("CARGO_BIN_EXE_dovy")).arg("build").current_dir(root).env("NO_COLOR", "1").output().unwrap();
+    assert!(!bad.status.success());
+    assert!(text(&bad.stderr).contains("src/main.dovy"), "{}", text(&bad.stderr));
+}
