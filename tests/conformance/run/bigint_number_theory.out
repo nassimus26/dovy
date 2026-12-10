@@ -1,0 +1,21 @@
+500000004
+569906095026763074711233
+333333336
+true
+3
+12345678901234567890123
+9999999999
+jacobi -1 1 -1 0
+[2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59]
+561 (Carmichael): false
+2047 (strong pseudoprime to 2): false
+3215031751: false
+3825123056546413051: false
+2^127 - 1: true
+2^521 - 1: true
+2^128 + 1: false
+(2^127 - 1)^2: false
+(2^61 - 1)(2^89 - 1): false
+300! has 615 digits, 2042 bits
+quotient back: true, remainder back: true
+square root of a^2: true, of a^2 - 1: true

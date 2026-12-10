@@ -124,7 +124,7 @@ pub value BigInt(internal negative: Bool, internal limbs: List<Int>)
         if limbs.isEmpty or other.limbs.isEmpty {
             return BigInt(false, List())
         }
-        return BigInt.make(negative != other.negative, bigMulMagnitudes(limbs, other.limbs))
+        return BigInt.make(negative != other.negative, bigMulFast(limbs, other.limbs))
     }
 
     // Division rounds toward zero, as on `Int`; dividing by zero fails.
@@ -159,7 +159,7 @@ pub value BigInt(internal negative: Bool, internal limbs: List<Int>)
         if bigCompareMagnitudes(limbs, divisor.limbs) < 0 {
             return (BigInt(false, List()), self)
         }
-        let (q, r) = bigDivMagnitudes(limbs, divisor.limbs)
+        let (q, r) = bigDivKnuth(limbs, divisor.limbs)
         return (BigInt.make(negative != divisor.negative, q), BigInt.make(negative, r))
     }
 
@@ -291,6 +291,232 @@ pub value BigInt(internal negative: Bool, internal limbs: List<Int>)
             top = top / 2
         }
         return (b.count - 1) * 8 + bits
+    }
+
+    // The remainder that is never negative, for a positive `modulus`.
+    pub fun mod(modulus: BigInt): BigInt {
+        require(modulus.sign > 0, "a BigInt modulus must be positive")
+        let r = self % modulus
+        return if r.negative { r + modulus } else { r }
+    }
+
+    // `self` to the power `exponent` modulo `modulus`, by squaring.
+    pub fun modPow(exponent: BigInt, modulus: BigInt): BigInt {
+        require(not exponent.negative, "modPow takes an exponent that is not negative")
+        require(modulus.sign > 0, "a BigInt modulus must be positive")
+        if modulus == BigInt.of(1) {
+            return BigInt.of(0)
+        }
+        var result = BigInt.of(1)
+        var base = mod(modulus)
+        let bits = exponent.toBytes()
+        for i in 0..<bits.count {
+            let byte = Int(bits[i])
+            var mask = 128
+            while mask > 0 {
+                result = (result * result).mod(modulus)
+                if (byte & mask) != 0 {
+                    result = (result * base).mod(modulus)
+                }
+                mask = mask / 2
+            }
+        }
+        return result
+    }
+
+    // The inverse modulo `modulus`, or null when they share a factor.
+    pub fun modInverse(modulus: BigInt): BigInt? {
+        require(modulus.sign > 0, "a BigInt modulus must be positive")
+        var oldR = mod(modulus)
+        var r = modulus
+        var oldS = BigInt.of(1)
+        var s = BigInt.of(0)
+        while not r.isZero {
+            let (q, rem) = oldR.divRem(r)
+            oldR = r
+            r = rem
+            let t = oldS - q * s
+            oldS = s
+            s = t
+        }
+        if oldR != BigInt.of(1) {
+            return null
+        }
+        return oldS.mod(modulus)
+    }
+
+    // The integer square root, rounded down; the number must not be
+    // negative.
+    pub fun sqrt(): BigInt {
+        require(not negative, "the square root of a negative BigInt")
+        if limbs.isEmpty {
+            return self
+        }
+        // Start above the root and come down by Newton's method.
+        var x = BigInt.of(2).pow((bitLength + 1) / 2)
+        while true {
+            let y = (x + self / x) / BigInt.of(2)
+            if y >= x {
+                return x
+            }
+            x = y
+        }
+        return x
+    }
+
+    // Whether the number is prime: certain below 2^64, and otherwise the
+    // Baillie-PSW test, for which no composite is known, followed by
+    // `rounds` Miller-Rabin tests with random bases when asked.
+    pub fun isProbablePrime(rounds: Int = 0): Bool {
+        if negative or self < BigInt.of(2) {
+            return false
+        }
+        for p in SMALL_PRIMES {
+            let bp = BigInt.of(p)
+            if self == bp {
+                return true
+            }
+            if (self % bp).isZero {
+                return false
+            }
+        }
+        if self < BigInt.of(SMALL_PRIMES[SMALL_PRIMES.count - 1] * SMALL_PRIMES[SMALL_PRIMES.count - 1]) {
+            return true
+        }
+        if not millerRabin(BigInt.of(2)) {
+            return false
+        }
+        if not strongLucas() {
+            return false
+        }
+        var k = 0
+        var a = BigInt.of(3)
+        while k < rounds {
+            // Bases spread over the range without a random source.
+            a = (a * BigInt.of(1103515245) + BigInt.of(12345)).mod(self - BigInt.of(3)) + BigInt.of(2)
+            if not millerRabin(a) {
+                return false
+            }
+            k += 1
+        }
+        return true
+    }
+
+    // The strong probable-prime test to base `a`, for an odd number.
+    internal fun millerRabin(a: BigInt): Bool {
+        let one = BigInt.of(1)
+        let minusOne = self - one
+        var d = minusOne
+        var s = 0
+        while (d % BigInt.of(2)).isZero {
+            d = d / BigInt.of(2)
+            s += 1
+        }
+        var x = a.modPow(d, self)
+        if x == one or x == minusOne {
+            return true
+        }
+        for _ in 1..<s {
+            x = (x * x).mod(self)
+            if x == minusOne {
+                return true
+            }
+        }
+        return false
+    }
+
+    // The strong Lucas test with Selfridge's parameters, for an odd number
+    // that is not a perfect square.
+    internal fun strongLucas(): Bool {
+        let root = sqrt()
+        if root * root == self {
+            return false
+        }
+        var dd = 5
+        while true {
+            let j = jacobi(BigInt.of(dd), self)
+            if j == -1 {
+                break
+            }
+            if j == 0 and BigInt.of(if dd < 0 { -dd } else { dd }) != self {
+                return false
+            }
+            dd = if dd > 0 { -(dd + 2) } else { -dd + 2 }
+        }
+        let n = self
+        let d = BigInt.of(dd)
+        let p = BigInt.of(1)
+        let q = BigInt.of((1 - dd) / 4)
+        // n + 1 = k * 2^s with k odd.
+        var k = n + BigInt.of(1)
+        var s = 0
+        while (k % BigInt.of(2)).isZero {
+            k = k / BigInt.of(2)
+            s += 1
+        }
+        var u = BigInt.of(1)
+        var v = p
+        var qk = q.mod(n)
+        let bits = k.toBytes()
+        var started = false
+        for i in 0..<bits.count {
+            let byte = Int(bits[i])
+            var mask = 128
+            while mask > 0 {
+                let bit = (byte & mask) != 0
+                mask = mask / 2
+                if not started {
+                    // The leading bit is U_1 = 1, V_1 = P.
+                    if bit {
+                        started = true
+                    }
+                    continue
+                }
+                u = (u * v).mod(n)
+                v = (v * v - qk * BigInt.of(2)).mod(n)
+                qk = (qk * qk).mod(n)
+                if bit {
+                    let u2 = half(p * u + v, n)
+                    let v2 = half(d * u + p * v, n)
+                    u = u2
+                    v = v2
+                    qk = (qk * q).mod(n)
+                }
+            }
+        }
+        if u.isZero or v.isZero {
+            return true
+        }
+        for _ in 1..<s {
+            v = (v * v - qk * BigInt.of(2)).mod(n)
+            if v.isZero {
+                return true
+            }
+            qk = (qk * qk).mod(n)
+        }
+        return false
+    }
+
+    // The product of `numbers`, multiplied as a balanced tree so that the
+    // large multiplications are few.
+    pub static fun product(numbers: List<BigInt>): BigInt {
+        if numbers.isEmpty {
+            return BigInt.of(1)
+        }
+        var level = numbers
+        while level.count > 1 {
+            var next: List<BigInt> = []
+            var i = 0
+            while i + 1 < level.count {
+                next.add(level[i] * level[i + 1])
+                i += 2
+            }
+            if i < level.count {
+                next.add(level[i])
+            }
+            level = next
+        }
+        return level[0]
     }
 
     // Decimal digits, with `-` when negative.
@@ -478,4 +704,149 @@ internal fun bigDivSmall(a: List<Int>, d: Int): (List<Int>, Int) {
         i -= 1
     }
     return (out, r)
+}
+
+internal const SMALL_PRIMES: List<Int> = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97]
+
+// `x / 2` modulo the odd `n`.
+internal fun half(x: BigInt, n: BigInt): BigInt {
+    let r = x.mod(n)
+    let even = (r % BigInt.of(2)).isZero
+    return (if even { r } else { r + n }) / BigInt.of(2)
+}
+
+// The Jacobi symbol (a / n) for an odd positive `n`.
+pub fun jacobi(a: BigInt, n: BigInt): Int {
+    require(n.sign > 0 and not (n % BigInt.of(2)).isZero, "the Jacobi symbol takes an odd positive n")
+    var x = a.mod(n)
+    var m = n
+    var result = 1
+    let two = BigInt.of(2)
+    let eight = BigInt.of(8)
+    let four = BigInt.of(4)
+    while not x.isZero {
+        while (x % two).isZero {
+            x = x / two
+            let r = (m % eight).toInt() ?? 0
+            if r == 3 or r == 5 {
+                result = -result
+            }
+        }
+        let t = x
+        x = m
+        m = t
+        if ((x % four).toInt() ?? 0) == 3 and ((m % four).toInt() ?? 0) == 3 {
+            result = -result
+        }
+        x = x % m
+    }
+    return if m == BigInt.of(1) { result } else { 0 }
+}
+
+// Below this many limbs, schoolbook multiplication is faster.
+internal const KARATSUBA_LIMBS: Int = 32
+
+// Karatsuba's multiplication above a size, schoolbook below it.
+internal fun bigMulFast(a: List<Int>, b: List<Int>): List<Int> {
+    if a.count < KARATSUBA_LIMBS or b.count < KARATSUBA_LIMBS {
+        return trimmed(bigMulMagnitudes(a, b))
+    }
+    let m = (if a.count > b.count { a.count } else { b.count }) / 2
+    let a0 = trimmed(a.take(m))
+    let a1 = trimmed(a.drop(m))
+    let b0 = trimmed(b.take(m))
+    let b1 = trimmed(b.drop(m))
+    let z0 = bigMulFast(a0, b0)
+    let z2 = bigMulFast(a1, b1)
+    let mid = bigMulFast(trimmed(bigAddMagnitudes(a0, a1)), trimmed(bigAddMagnitudes(b0, b1)))
+    let z1 = trimmed(bigSubMagnitudes(trimmed(bigSubMagnitudes(mid, z0)), z2))
+    var out = List<Int>()
+    for _ in 0..<(a.count + b.count + 1) {
+        out.add(0)
+    }
+    out = addShifted(out, z0, 0)
+    out = addShifted(out, z1, m)
+    out = addShifted(out, z2, 2 * m)
+    return trimmed(out)
+}
+
+// `out += x * BASE^shift`, with room in `out`.
+internal fun addShifted(into: List<Int>, x: List<Int>, shift: Int): List<Int> {
+    var out = into
+    var carry = 0
+    var i = 0
+    while i < x.count or carry > 0 {
+        let t = out[shift + i] + carry + (if i < x.count { x[i] } else { 0 })
+        out[shift + i] = t % 1000000000
+        carry = t / 1000000000
+        i += 1
+    }
+    return out
+}
+
+// Knuth's long division (algorithm D) in base 10^9: one estimated
+// quotient limb per step, corrected at most twice.
+internal fun bigDivKnuth(a: List<Int>, b: List<Int>): (List<Int>, List<Int>) {
+    let base = 1000000000
+    let n = b.count
+    if n == 1 {
+        let (q, r) = bigDivSmall(a, b[0])
+        return (q, if r == 0 { List<Int>() } else { [r] })
+    }
+    // Scale so the divisor's top limb is at least half the base.
+    let d = base / (b[n - 1] + 1)
+    var u = bigMulSmall(a, d)
+    while u.count < a.count + 1 {
+        u.add(0)
+    }
+    let v = trimmed(bigMulSmall(b, d))
+    let m = a.count - n
+    var q = List<Int>()
+    for _ in 0..(m) {
+        q.add(0)
+    }
+    var j = m
+    while j >= 0 {
+        let num = u[j + n] * base + u[j + n - 1]
+        var qhat = num / v[n - 1]
+        var rhat = num % v[n - 1]
+        while qhat >= base or qhat * v[n - 2] > rhat * base + u[j + n - 2] {
+            qhat -= 1
+            rhat += v[n - 1]
+            if rhat >= base {
+                break
+            }
+        }
+        // u[j..j+n] -= qhat * v
+        var borrow = 0
+        var carry = 0
+        for i in 0..<n {
+            let p = qhat * v[i] + carry
+            carry = p / base
+            var t = u[i + j] - (p % base) - borrow
+            borrow = 0
+            if t < 0 {
+                t += base
+                borrow = 1
+            }
+            u[i + j] = t
+        }
+        var top = u[j + n] - carry - borrow
+        if top < 0 {
+            // Too far: add the divisor back once.
+            qhat -= 1
+            var c = 0
+            for i in 0..<n {
+                let t = u[i + j] + v[i] + c
+                u[i + j] = t % base
+                c = t / base
+            }
+            top += c
+        }
+        u[j + n] = top
+        q[j] = qhat
+        j -= 1
+    }
+    let (r, _) = bigDivSmall(trimmed(u.take(n)), d)
+    return (trimmed(q), trimmed(r))
 }
