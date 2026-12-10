@@ -174,7 +174,8 @@ fn binding(module: &str, origin: &str, members: &[Member]) -> String {
         match member {
             Member::Func { params, ret, .. } => {
                 let mut sig = Vec::new();
-                let mut body = String::from("        var args: List<dyn> = []\n        var named: Map<String, dyn> = [:]\n");
+                let mut body =
+                    String::from("        var args: List<dyn> = []\n        var named: Map<String, dyn> = [:]\n");
                 let mut stopped = false;
                 for p in params {
                     let pn = ident(&p.name);
@@ -210,9 +211,7 @@ fn binding(module: &str, origin: &str, members: &[Member]) -> String {
                     } else {
                         sig.push(format!("{pn}: {}", p.ty.dovy()));
                         match p.kind {
-                            Kind::Keyword => {
-                                body.push_str(&format!("        named[\"{}\"] = {pn}\n", quoted(&p.name)))
-                            }
+                            Kind::Keyword => body.push_str(&format!("        named[\"{}\"] = {pn}\n", quoted(&p.name))),
                             _ if stopped => body.push_str(&format!("        named[\"{}\"] = {pn}\n", quoted(&p.name))),
                             _ => body.push_str(&format!("        args.add({pn})\n")),
                         }

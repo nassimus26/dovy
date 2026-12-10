@@ -218,7 +218,10 @@ fn derive(name: &str, row: &str, fields: &[DocField], params: &[Param]) -> Resul
             if field.path == "_id" { format!("docs.key({p})") } else { format!("docs.value({p})") }
         };
         if ignore && field.ty != "String" {
-            return Err(format!("`{name}`: `IgnoreCase` is for a `String` field, and `{}` is a `{}`", field.word, field.ty));
+            return Err(format!(
+                "`{name}`: `IgnoreCase` is for a `String` field, and `{}` is a `{}`",
+                field.word, field.ty
+            ));
         }
         let group = groups.last_mut().unwrap();
         match *op {
@@ -252,11 +255,7 @@ fn derive(name: &str, row: &str, fields: &[DocField], params: &[Param]) -> Resul
             "In" | "NotIn" => {
                 let p = take(&format!("List<{}>", field.ty))?;
                 let m = if *op == "In" { "in" } else { "nin" };
-                let v = if field.path == "_id" {
-                    format!("docs.keys({p})")
-                } else {
-                    format!("docs.value({p})")
-                };
+                let v = if field.path == "_id" { format!("docs.keys({p})") } else { format!("docs.value({p})") };
                 group.push(format!("docs.compare(\"{path}\", \"{m}\", {v})"));
             }
             "Containing" | "NotContaining" if field.elem.is_some() => {
@@ -353,12 +352,15 @@ pub(crate) fn repository(
     for pkg in ["docs", "mongo"] {
         if !text.lines().any(|l| {
             let l = l.trim();
-            l == format!("import {pkg}") || l.starts_with(&format!("import {pkg}.")) || l.starts_with(&format!("import {pkg} "))
+            l == format!("import {pkg}")
+                || l.starts_with(&format!("import {pkg}."))
+                || l.starts_with(&format!("import {pkg} "))
         }) {
-            return Err(format!("import `docs` and `mongo`, whose functions its generated code calls"));
+            return Err("import `docs` and `mongo`, whose functions its generated code calls".to_string());
         }
     }
-    let rd = decl_named(files, row).ok_or_else(|| format!("its document type `{row}` is not a value or class of this program"))?;
+    let rd = decl_named(files, row)
+        .ok_or_else(|| format!("its document type `{row}` is not a value or class of this program"))?;
     if annotation_named(&rd, "Table").is_some() {
         return Err(format!("`{row}` is a `@Table` type, and a `DocumentRepository` is for a `@Collection` type"));
     }
@@ -424,7 +426,12 @@ pub(crate) fn repository(
             }};
         }
         if annotation_named(&fun, "Query").is_some() {
-            fail!((at, format!("`{fname}`: `@Query` on a document repository is not supported yet; name the method for its query")));
+            fail!((
+                at,
+                format!(
+                    "`{fname}`: `@Query` on a document repository is not supported yet; name the method for its query"
+                )
+            ));
         }
         let Some(ok) = result_ok(&ret) else {
             fail!((at, format!("`{fname}` returns a `Result`, since a query can fail")));

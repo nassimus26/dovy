@@ -251,7 +251,8 @@ mod tests {
         let text = write_all(&[], &[c.clone(), z]);
         assert!(text.contains("requires = [\n    \"zstd/1.5.6#a1b2%1700000000.0\",\n]"), "{text}");
         assert_eq!(parse_foreign(&text).unwrap()[1], c);
-        let wheel = |target: &str, file: &str| Artifact { target: target.into(), file: file.into(), sha256: "ab".into() };
+        let wheel =
+            |target: &str, file: &str| Artifact { target: target.into(), file: file.into(), sha256: "ab".into() };
         let py = Foreign {
             kind: "python".into(),
             name: "numpy".into(),
