@@ -63,6 +63,8 @@ let kept = scores[mask]
 if (a == b).all() { ... }             // whole-tensor equality is a method
 ```
 
+**Status:** `@` and `@=` are implemented through the prelude's `MatMul` trait, with several right operands as for the other operators (4.7); numbers have no `@`, and on `dyn` values it calls Python's `__matmul__` (`run/matmul_operator.dovy`). `Compare` and element-wise comparisons of tensors are not compiled yet.
+
 ## 14.3 Indexing and slicing
 
 ```kotlin dovy
@@ -170,6 +172,8 @@ let y = (x @ w).softmax(axis = 1)                // vendor matmul, then one fuse
 - Tensors share memory with NumPy and PyTorch through the buffer protocol and DLPack, on the CPU and the GPU.
 
 Details are in [27.6](27-performance.md#276-tensors).
+
+**Status:** the `tensor` package (`std/tensor`) has `Tensor<T>` for `f32`, `f64` and `Int` on the CPU: row-major storage shared copy-on-write, views that copy nothing (`t`, `transposed`, `slice`, `row`, `reshaped` of contiguous data), NumPy's broadcasting for `+ - * /` (with a scalar on the right too) and `zip`, `map`, `exp`, `log`, `tanh`, `sqrt`, `relu`, `softmax`, `sum`, `mean`, `max` and `min` of everything or along an axis (`keep` leaves it with size 1), `argmax`, and `@` for vectors, matrices and stacks of matrices whose leading dimensions broadcast. Contiguous element-wise work, sums and the matrix product (i-k-j order) run on `Simd<T, 8>`; a 512 x 512 `f32` product takes about 40 ms on one core. Tensors are made by the package's functions (`tensor`, `vector`, `matrix`, `scalar`, `full`, `zeros`, `ones`, `arange`, `eye`, `randn` and `uniform` with a seed that gives the same values everywhere), which know the element type and give each tensor its `Kind`; they become `Tensor.zeros(...)` once compile-time reflection is compiled inside generic types. Not yet: devices and GPUs, fusion, `RaggedTensor`, indexing with `[]`, element-wise comparisons and masks, BLAS for large products, and sharing memory with NumPy and PyTorch (a tensor reaches NumPy as nested lists, or through `python.view` of `toList()`).
 
 ## 14.8 Shapes in types *(research)*
 

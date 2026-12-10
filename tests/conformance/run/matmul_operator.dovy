@@ -1,0 +1,21 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `a @ b` calls `MatMul` (14.2), with `@=` as `a = a @ b` and a second
+// implementation for another right operand; `@` binds like `*`.
+
+value M2(a: f64, b: f64, c: f64, d: f64) : MatMul, MatMul<f64, M2>, Mul<f64, M2> {
+    pub fun mul(k: f64): M2 = M2(a * k, b * k, c * k, d * k)
+    pub fun matmul(o: M2): M2 = M2(a * o.a + b * o.c, a * o.b + b * o.d, c * o.a + d * o.c, c * o.b + d * o.d)
+    pub fun matmul(k: f64): M2 = M2(a * k, b * k, c * k, d * k)
+}
+
+fun main() {
+    let m = M2(1.0, 2.0, 3.0, 4.0)
+    var p = m @ m
+    print(p)
+    p @= m
+    print(p)
+    print(m @ 2.0)
+    print(m @ m * 2.0 == (m @ m) * 2.0)
+}

@@ -497,6 +497,36 @@ fun main() {
 }
 
 #[test]
+fn matrices_cross_as_nested_lists_and_multiply_with_at() {
+    if !python() {
+        return;
+    }
+    let has_numpy = Command::new(interpreter()).args(["-c", "import numpy"]).status().is_ok_and(|s| s.success());
+    if !has_numpy {
+        eprintln!("skipped: no NumPy");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(
+        dir.path(),
+        "m.dovy",
+        r#"import py "numpy" as np
+
+fun main() {
+    let a: dyn = np.array([[1.0, 2.0], [3.0, 4.0]])
+    let b: dyn = np.array([[1, 0], [0, 1]])
+    let p = a @ b @ a
+    print(p.tolist() as List<List<f64>>)
+    let singles: List<f32> = [f32(0.5), f32(1.5)]
+    print(np.array(singles).sum())
+}
+"#,
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "[[7, 10], [15, 22]]\n2.0\n");
+}
+
+#[test]
 fn buffers_are_lent_without_copies_and_read_back() {
     if !python() {
         return;
