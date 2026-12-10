@@ -54,13 +54,16 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@v4
-      - name: IDE releases
+      # The Android Studio that gradle.properties names, as Google publishes
+      # it; Gradle cannot find these builds by version alone.
+      - name: Android Studio
         working-directory: editors/intellij
-        continue-on-error: true
-        run: ./gradlew -q -PplatformLocalPath=/none printProductsReleases | head -40
+        run: |
+          v=$(grep '^platformVersion=' gradle.properties | cut -d= -f2)
+          curl -fsSL -o "$RUNNER_TEMP/studio.tar.gz" \
+            "https://redirector.gvt1.com/edgedl/android/studio/ide-zips/$v/android-studio-$v-linux.tar.gz"
+          tar -xzf "$RUNNER_TEMP/studio.tar.gz" -C "$RUNNER_TEMP"
+          rm "$RUNNER_TEMP/studio.tar.gz"
       - name: IntelliJ plugin
         working-directory: editors/intellij
-        # No local Android Studio here, and its builds are not published
-        # where Gradle finds them: the same platform (build 261) comes from
-        # IntelliJ IDEA 2026.1.
-        run: ./gradlew -PplatformLocalPath=/none -PplatformType=IU -PplatformVersion=2026.1 test buildPlugin
+        run: ./gradlew "-PplatformLocalPath=$RUNNER_TEMP/android-studio" test buildPlugin
