@@ -1,0 +1,336 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The graph model: graphs in the catalog, each holding nodes (an id,
+// labels and JSON properties) and directed edges (a type, two nodes and
+// JSON properties). Each edge is indexed from both ends, so following
+// edges out of a node or into it reads one key range, and nodes are
+// indexed by label. Everything is keys of the core's key space, so a
+// graph changes in the same transactions as rows, documents and vectors.
+//
+// Keys, under the graph's physical name `p` (ids may not hold `/`):
+// - `R/p/n/<node>`: the node's labels and properties.
+// - `R/p/l/<label>/<node>`: the label index.
+// - `R/p/e/<edge>`: the edge's ends, type and properties.
+// - `R/p/o/<from>/<type>/<edge>`: the edge, from its start.
+// - `R/p/i/<to>/<type>/<edge>`: the edge, from its end.
+//
+// Traversals: `neighbours` one step, `reachable` breadth first to a
+// depth, `shortestPath`, and `follow`, which follows a pattern of steps
+// (an edge type and direction, then a test on the node reached) and gives
+// every path that fits it.
+
+import dovydb.*
+import json
+import json.{JsonValue}
+
+// Which way to follow edges.
+pub enum Direction { Out, In, Both }
+
+pub value GraphNode(pub id: String, pub labels: List<String>, pub properties: JsonValue)
+
+pub value GraphEdge(pub id: String, pub from: String, pub type: String, pub to: String, pub properties: JsonValue)
+
+// One step of a pattern: an edge of `type` (any type when empty) in
+// `direction`, to a node with every label of `labels` whose properties
+// pass `where`.
+pub class Step(
+    pub type: String = "",
+    pub direction: Direction = Direction.Out,
+    pub labels: List<String> = [],
+    pub test: ((GraphNode) -> Bool)? = null,
+)
+
+// A path: its nodes, and the edges between them.
+pub value GraphPath(pub nodes: List<String>, pub edges: List<String>)
+
+// The model, for the catalog.
+pub shared class Graphs() : DataModel {
+    pub get model: String = "graph"
+
+    pub fun dropData(kv: any Kv, physical: String): Result<Unit, DbError> {
+        let low = "R/$physical/".bytes()
+        for (k, _) in kv.kvScan(low, after(low))? {
+            kv.kvDelete(k)?
+        }
+        return Ok(Unit)
+    }
+}
+
+internal fun passes(test: ((GraphNode) -> Bool)?, n: GraphNode): Bool {
+    let f = test ?? return true
+    return f(n)
+}
+
+internal fun graphError(detail: String, state: String): DbError = DbError(DbErrorKind.Schema, detail, state)
+
+pub fun createGraph(catalog: Catalog, kv: any Kv, name: String): Result<Graph, DbError> {
+    let entry = catalog.create(kv, name, "graph", Bytes.empty())?
+    return Ok(Graph(entry.name, entry.physical, EdgeIds()))
+}
+
+pub fun graph(catalog: Catalog, kv: any Kv, name: String): Result<Graph, DbError> {
+    let entry = catalog.find(kv, name)? ?? return Err(graphError("graph \"$name\" does not exist", "42P01"))
+    if entry.model != "graph" {
+        return Err(graphError("\"$name\" is not a graph", "42809"))
+    }
+    return Ok(Graph(entry.name, entry.physical, EdgeIds()))
+}
+
+// Ids for edges added without one.
+internal shared class EdgeIds() {
+    var next = 0
+
+    internal fun take(): String {
+        next += 1
+        return "e${__wallNanos()}-$next"
+    }
+}
+
+internal fun checkId(id: String, what: String): Result<Unit, DbError> {
+    if id == "" or id.contains("/") {
+        return Err(graphError("a $what id is a non-empty string without `/`", "22023"))
+    }
+    return Ok(Unit)
+}
+
+internal fun parseJson(raw: Bytes): JsonValue = json.parse(raw.decodeUtf8() ?? "").ok() ?? JsonValue.Null
+
+internal fun encodeNode(labels: List<String>, properties: JsonValue): Bytes =
+    "${labels.join(",")}\n${properties.show()}".bytes()
+
+internal fun decodeNode(id: String, raw: Bytes): GraphNode {
+    let parts = (raw.decodeUtf8() ?? "").split("\n")
+    let head = parts[0]
+    let rest = if parts.count > 1 { parts.drop(1).join("\n") } else { "null" }
+    let labels: List<String> = if head == "" { [] } else { head.split(",") }
+    return GraphNode(id, labels, json.parse(rest).ok() ?? JsonValue.Null)
+}
+
+internal fun decodeEdge(id: String, raw: Bytes): GraphEdge {
+    let text = raw.decodeUtf8() ?? ""
+    let parts = text.split("\n")
+    let props = if parts.count > 3 { parts.drop(3).join("\n") } else { "null" }
+    return GraphEdge(id, parts[0], parts[1], parts[2], json.parse(props).ok() ?? JsonValue.Null)
+}
+
+// A graph.
+pub value Graph(pub name: String, pub physical: String, internal ids: EdgeIds) {
+    internal fun key(text: String): Bytes = "R/$physical/$text".bytes()
+
+    // Add the node `id`, or replace its labels and properties.
+    pub fun addNode(kv: any Kv, id: String, labels: List<String> = [], properties: JsonValue = JsonValue.Object([])): Result<Unit, DbError> {
+        checkId(id, "node")?
+        for l in labels {
+            if l == "" or l.contains("/") or l.contains(",") or l.contains("\n") {
+                return Err(graphError("a label is a non-empty string without `/`, `,` or line breaks", "22023"))
+            }
+        }
+        let old = node(kv, id)?
+        if old != null {
+            for l in old.labels {
+                kv.kvDelete(key("l/$l/$id"))?
+            }
+        }
+        kv.kvPut(key("n/$id"), encodeNode(labels, properties))?
+        for l in labels {
+            kv.kvPut(key("l/$l/$id"), Bytes.empty())?
+        }
+        return Ok(Unit)
+    }
+
+    pub fun node(kv: any Kv, id: String): Result<GraphNode?, DbError> {
+        let raw = kv.kvGet(key("n/$id"))? ?? return Ok(null)
+        return Ok(decodeNode(id, raw))
+    }
+
+    // Remove a node and every edge at it; whether it was there.
+    pub fun removeNode(kv: any Kv, id: String): Result<Bool, DbError> {
+        let old = node(kv, id)? ?? return Ok(false)
+        for e in edges(kv, id, Direction.Both)? {
+            _ = removeEdge(kv, e.id)?
+        }
+        for l in old.labels {
+            kv.kvDelete(key("l/$l/$id"))?
+        }
+        kv.kvDelete(key("n/$id"))?
+        return Ok(true)
+    }
+
+    // Add an edge of `type` from `from` to `to`, both nodes of the graph;
+    // its id.
+    pub fun addEdge(kv: any Kv, from: String, type: String, to: String, properties: JsonValue = JsonValue.Object([]), id: String? = null): Result<String, DbError> {
+        checkId(type, "edge type")?
+        if type.contains("\n") {
+            return Err(graphError("an edge type has no line breaks", "22023"))
+        }
+        if node(kv, from)? == null or node(kv, to)? == null {
+            return Err(graphError("an edge joins two nodes of the graph: ${if node(kv, from)? == null { from } else { to }} is not one", "23503"))
+        }
+        let edgeId = id ?? ids.take()
+        checkId(edgeId, "edge")?
+        if kv.kvGet(key("e/$edgeId"))? != null {
+            return Err(graphError("edge \"$edgeId\" already exists", "23505"))
+        }
+        kv.kvPut(key("e/$edgeId"), "$from\n$type\n$to\n${properties.show()}".bytes())?
+        kv.kvPut(key("o/$from/$type/$edgeId"), to.bytes())?
+        kv.kvPut(key("i/$to/$type/$edgeId"), from.bytes())?
+        return Ok(edgeId)
+    }
+
+    pub fun edge(kv: any Kv, id: String): Result<GraphEdge?, DbError> {
+        let raw = kv.kvGet(key("e/$id"))? ?? return Ok(null)
+        return Ok(decodeEdge(id, raw))
+    }
+
+    pub fun removeEdge(kv: any Kv, id: String): Result<Bool, DbError> {
+        let e = edge(kv, id)? ?? return Ok(false)
+        kv.kvDelete(key("o/${e.from}/${e.type}/$id"))?
+        kv.kvDelete(key("i/${e.to}/${e.type}/$id"))?
+        kv.kvDelete(key("e/$id"))?
+        return Ok(true)
+    }
+
+    // The edges at `id` in `direction`, of `type` (any when empty).
+    pub fun edges(kv: any Kv, id: String, direction: Direction = Direction.Out, type: String = ""): Result<List<GraphEdge>, DbError> {
+        var out = List<GraphEdge>()
+        var seen = Set<String>()
+        for side in ["o", "i"] {
+            if (side == "o" and direction == Direction.In) or (side == "i" and direction == Direction.Out) {
+                continue
+            }
+            let low = if type == "" { key("$side/$id/") } else { key("$side/$id/$type/") }
+            for (k, _) in kv.kvScan(low, after(low))? {
+                let parts = (k.decodeUtf8() ?? "").split("/")
+                let edgeId = parts[parts.count - 1]
+                if seen.contains(edgeId) {
+                    continue
+                }
+                seen.add(edgeId)
+                let e = edge(kv, edgeId)? ?? continue
+                out.add(e)
+            }
+        }
+        return Ok(out)
+    }
+
+    // The nodes one edge away from `id`.
+    pub fun neighbours(kv: any Kv, id: String, direction: Direction = Direction.Out, type: String = ""): Result<List<String>, DbError> {
+        var out = List<String>()
+        var seen = Set<String>()
+        for e in edges(kv, id, direction, type)? {
+            let other = if e.from == id { e.to } else { e.from }
+            if not seen.contains(other) {
+                seen.add(other)
+                out.add(other)
+            }
+        }
+        return Ok(out)
+    }
+
+    // The nodes with `label`.
+    pub fun withLabel(kv: any Kv, label: String): Result<List<String>, DbError> {
+        let low = key("l/$label/")
+        var out = List<String>()
+        for (k, _) in kv.kvScan(low, after(low))? {
+            out.add(k.slice(low.count, k.count).decodeUtf8() ?? "")
+        }
+        return Ok(out)
+    }
+
+    // The nodes reachable from `start` in at most `depth` steps, with
+    // their distance, breadth first (`start` itself at 0).
+    pub fun reachable(kv: any Kv, start: String, depth: Int, direction: Direction = Direction.Out, type: String = ""): Result<List<(String, Int)>, DbError> {
+        var out = [(start, 0)]
+        var seen = Set<String>()
+        seen.add(start)
+        var frontier = [start]
+        var level = 0
+        while level < depth and not frontier.isEmpty {
+            level += 1
+            var next = List<String>()
+            for n in frontier {
+                for m in neighbours(kv, n, direction, type)? {
+                    if not seen.contains(m) {
+                        seen.add(m)
+                        next.add(m)
+                        out.add((m, level))
+                    }
+                }
+            }
+            frontier = next
+        }
+        return Ok(out)
+    }
+
+    // A path with the fewest edges from `from` to `to`, or null.
+    pub fun shortestPath(kv: any Kv, from: String, to: String, direction: Direction = Direction.Out, type: String = "", maxDepth: Int = 64): Result<GraphPath?, DbError> {
+        if from == to {
+            return Ok(GraphPath([from], []))
+        }
+        // Each node reached, with the node and edge it was reached by.
+        var parent: Map<String, (String, String)> = Map()
+        var seen = Set<String>()
+        seen.add(from)
+        var frontier = [from]
+        var level = 0
+        while level < maxDepth and not frontier.isEmpty {
+            level += 1
+            var next = List<String>()
+            for n in frontier {
+                for e in edges(kv, n, direction, type)? {
+                    let m = if e.from == n { e.to } else { e.from }
+                    if seen.contains(m) {
+                        continue
+                    }
+                    seen.add(m)
+                    parent[m] = (n, e.id)
+                    if m == to {
+                        var nodes = [to]
+                        var edgeIds = List<String>()
+                        var at = to
+                        while at != from {
+                            let (p, via) = parent[at] ?? break
+                            nodes.insert(0, p)
+                            edgeIds.insert(0, via)
+                            at = p
+                        }
+                        return Ok(GraphPath(nodes, edgeIds))
+                    }
+                    next.add(m)
+                }
+            }
+            frontier = next
+        }
+        return Ok(null)
+    }
+
+    // Every path from `start` that follows `steps`, without visiting a
+    // node twice.
+    pub fun follow(kv: any Kv, start: String, steps: List<Step>): Result<List<GraphPath>, DbError> {
+        var paths = [GraphPath([start], [])]
+        for step in steps {
+            var next = List<GraphPath>()
+            for p in paths {
+                let last = p.nodes[p.nodes.count - 1]
+                for e in edges(kv, last, step.direction, step.type)? {
+                    let m = if e.from == last { e.to } else { e.from }
+                    if p.nodes.contains(m) {
+                        continue
+                    }
+                    let n = node(kv, m)? ?? continue
+                    if not step.labels.all({ n.labels.contains(it) }) or not passes(step.test, n) {
+                        continue
+                    }
+                    var nodes = p.nodes
+                    nodes.add(m)
+                    var es = p.edges
+                    es.add(e.id)
+                    next.add(GraphPath(nodes, es))
+                }
+            }
+            paths = next
+        }
+        return Ok(paths)
+    }
+}
