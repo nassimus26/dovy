@@ -123,10 +123,19 @@ pub fn verify_function(program: &Program, func: &Function, pass: &str, report: &
         return;
     }
     let mut prover = Prover::new(program, func, pass);
+    if std::env::var_os("DOVY_VERIFY_STATS").is_some() {
+        eprintln!("verify {pass} `{}`: starting", func.name);
+    }
     let start = std::time::Instant::now();
     let result = prover.run();
     if std::env::var_os("DOVY_VERIFY_STATS").is_some() {
-        eprintln!("verify {pass} `{}`: {} states, {:?}", func.name, prover.explored, start.elapsed());
+        eprintln!(
+            "verify {pass} `{}`: {} states of weight {}, {:?}",
+            func.name,
+            prover.explored,
+            prover.weight,
+            start.elapsed()
+        );
     }
     report.states += prover.explored;
     match result {
@@ -773,6 +782,11 @@ struct Canon {
 
 /// How many states one function may explore before the proof gives up.
 const STATE_LIMIT: usize = 200_000;
+/// How much state one function may keep, summed over the states it
+/// explored (memory cells, symbols and facts of each), before the proof
+/// gives up: a function with large states stops long before
+/// `STATE_LIMIT`, instead of holding gigabytes of them.
+const WEIGHT_LIMIT: usize = 1_000_000;
 /// A count the frame owns beyond this grows with each iteration of a loop.
 const COUNT_LIMIT: i32 = 32;
 /// The frame owning more distinct references than this makes them in a loop.
@@ -785,6 +799,8 @@ struct Prover<'a> {
     func: &'a Function,
     pass: &'a str,
     explored: usize,
+    /// The sizes of the states explored, summed (`WEIGHT_LIMIT`).
+    weight: usize,
     params: HashSet<u32>,
     /// Per block, the locals read on some path from its start before
     /// being overwritten: what the state must remember there.
@@ -824,7 +840,7 @@ impl<'a> Prover<'a> {
             })
             .sum();
         let owned_limit = OWNED_LIMIT + slots;
-        Prover { program, func, pass, explored: 0, params, live_in, dead_after, owned_limit }
+        Prover { program, func, pass, explored: 0, weight: 0, params, live_in, dead_after, owned_limit }
     }
 
     fn fail<T>(&self, pos: &Pos, message: String) -> Res<T> {
@@ -884,7 +900,8 @@ impl<'a> Prover<'a> {
                     c.facts
                 );
             }
-            if self.explored > STATE_LIMIT {
+            self.weight += st.mem.len() + st.syms.len() + st.facts.len();
+            if self.explored > STATE_LIMIT || self.weight > WEIGHT_LIMIT {
                 return Ok(false);
             }
             path.push(b);
@@ -1885,6 +1902,19 @@ impl<'a> Prover<'a> {
                     {
                         Av::Cmp { a: s, k, eq: *op == BinOp::Eq }
                     }
+                    // Bitwise operations on known numbers, and the negation
+                    // of a comparison (`x != null` flipped by `xor 1`, as
+                    // `not` lowers): what a branch tests stays known.
+                    (BinOp::And | BinOp::Or | BinOp::Xor, Av::Int(x), Av::Int(y)) if int => Av::Int(match op {
+                        BinOp::And => x & y,
+                        BinOp::Or => x | y,
+                        _ => x ^ y,
+                    }),
+                    (BinOp::Xor, Av::Cmp { a, k, eq }, Av::Int(1)) | (BinOp::Xor, Av::Int(1), Av::Cmp { a, k, eq })
+                        if int =>
+                    {
+                        Av::Cmp { a, k, eq: !eq }
+                    }
                     // An address into a local stays one; an address into a
                     // block computed by arithmetic (a list's elements) is any
                     // address, so that a loop walking a block converges.
@@ -2712,6 +2742,8 @@ mod tests {
                     "sqlite",
                     "mongo",
                     "docs",
+                    "binary",
+                    "cluster",
                 ]
                 .iter()
                 .any(|p| src.contains(&format!("\nimport {p}\n")))
