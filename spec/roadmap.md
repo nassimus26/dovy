@@ -43,7 +43,7 @@ Status of `main` on 2026-12-09, read from the compiler's code, its conformance t
 
 **How the percentages are weighted.** Each phase counts in proportion to its share of the work, in the units of the first estimates (Phase 0: 1, Phase 1: 12, Phase 2: 8.7, Phase 3: 0.8, Phase 4: 16.5, Phase 5: 15.3, Phase 6: 5, Phase 7: 11.7, Phase 8: 10; 81 in all; Phase 3 was split out of Phase 2 with the weight of its steps, and Phase 5 out of the old Phases 6 and 7 with the weight of its items). Inside a phase, each step carries the weight shown, which is its share of the phase's effort. The Done column gives the share of each step that is on `main` with its conformance tests passing, so the figures never run ahead of the code, and a phase's percentage is the average of its steps' Done, weighted by their Weight.
 
-**Overall: about 24%** (19.8 of 81 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 16% (13 of 81).
+**Overall: about 25%** (20.1 of 81 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 16% (13 of 81).
 
 ### Phase 0. Foundation: 100%
 
@@ -68,7 +68,7 @@ Status of `main` on 2026-12-09, read from the compiler's code, its conformance t
 | ✅ | 8. C interop; `@Foreign` functions, `Ptr<T>`, `c.Str`, C calls on the carrier's stack, `import c`, system libraries, C callbacks, C function pointers, `@Export`, C libraries with their header, calls from C threads, structs by value (`@Layout(C)`), C enums with enum backing values, variadic C functions, inline C functions through shims, and C libraries from Git, archives, vcpkg and Conan are done, for the host and for other targets (`--target`, with LLVM's tools and the target's sysroot, 23.4) and on Windows with MSVC | 100% | 6% |
 | ✅ | 9. The rest of the core language, with the checks of the 2026-12-07 design audit. Done: the MIR verifier, the lock proofs of 11.6, guaranteed preemption and work stealing; lambdas, closures, function types and the List operations taking lambdas; extensions; tuples with destructuring; class inheritance; `inout`; lazy and variadic parameters; `main` with arguments and a result; `lazy let`; `some` types; type tests and casts; range patterns with open ends and constants; scripts, files without `main` run with `dovy run` (18.7); `dyn`, with method calls and operators on it; list patterns with `...rest`; the query graph of 21.3 for the front end: `parse`, `items`, `check`, `effects` and `lockOrder`, each with early cut-off and checked against checks from scratch after random edits | 100% | 10% |
 
-### Phase 2. Services: 75%
+### Phase 2. Services: 79%
 
 | | Step | Done | Weight |
 |---|---|---|---|

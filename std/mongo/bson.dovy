@@ -1,0 +1,574 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// BSON, the documents MongoDB stores and speaks: a value of each type of
+// the specification that a driver meets, documents whose fields keep
+// their order, their bytes both ways, and the bridge to Dovy values
+// through JSON's reflection, so any type `json` encodes is a document.
+
+import json
+import json.{JsonValue, JsonMember}
+import crypto
+
+// A BSON value.
+pub enum Bson {
+    Double(value: f64)
+    Str(value: String)
+    Doc(value: Document)
+    Array(items: List<Bson>)
+    // Binary data and its subtype: 0 generic, 4 a UUID.
+    Binary(subtype: Int, data: Bytes)
+    // The 12 bytes of an ObjectId.
+    ObjectId(id: Bytes)
+    Bool(value: Bool)
+    // Milliseconds since 1970-01-01 UTC.
+    DateTime(millis: Int)
+    Null
+    Int32(value: Int)
+    Int64(value: Int)
+    // The oplog's time: seconds in the high half, an increment in the low.
+    Timestamp(value: Int)
+    // The 16 bytes of a Decimal128, kept as they are.
+    Decimal128(bytes: Bytes)
+    Regex(pattern: String, options: String)
+    MinKey
+    MaxKey
+
+    // The value as a whole number, from any numeric type.
+    pub get asInt: Int? = match self {
+        Bson.Int32(n)  -> n
+        Bson.Int64(n)  -> n
+        Bson.Double(x) -> Int(x)
+        else           -> null
+    }
+
+    pub get asString: String? = match self {
+        Bson.Str(s) -> s
+        else        -> null
+    }
+
+    pub get asDocument: Document? = match self {
+        Bson.Doc(d) -> d
+        else        -> null
+    }
+
+    pub get asList: List<Bson>? = match self {
+        Bson.Array(items) -> items
+        else              -> null
+    }
+
+    pub get asBool: Bool? = match self {
+        Bson.Bool(b) -> b
+        else         -> null
+    }
+
+    // As MongoDB's Extended JSON writes it, relaxed.
+    pub fun show(): String = json.encode(toJsonValue(self))
+}
+
+// A field of a document.
+pub value Field(pub key: String, pub value: Bson)
+
+// A document: fields in order.
+pub value Document(pub fields: List<Field> = []) {
+    // The value of `key`, or null.
+    pub fun get(key: String): Bson? {
+        for f in fields {
+            if f.key == key {
+                return f.value
+            }
+        }
+        return null
+    }
+
+    // The value at a dotted path: `cursor.firstBatch`.
+    pub fun at(path: String): Bson? {
+        var current: Bson? = Bson.Doc(self)
+        for part in path.split(".") {
+            let c = current ?? return null
+            match c {
+                Bson.Doc(d) -> {
+                    current = d.get(part)
+                }
+                else        -> return null
+            }
+        }
+        return current
+    }
+
+    pub fun has(key: String): Bool = get(key) != null
+
+    // This document with `key` set to `value`, in place if present, else
+    // last. A `Bson` or `Document` is kept as it is; any other value is
+    // converted as `toBson` does.
+    pub fun with<T>(key: String, value: T): Document {
+        let v = toBson(value)
+        var out: List<Field> = []
+        var found = false
+        for f in fields {
+            if f.key == key {
+                out.add(Field(key, v))
+                found = true
+            } else {
+                out.add(f)
+            }
+        }
+        if not found {
+            out.add(Field(key, v))
+        }
+        return Document(out)
+    }
+
+    // This document without `key`.
+    pub fun without(key: String): Document = Document(fields.filter { it.key != key })
+
+    pub get keys: List<String> = fields.map { it.key }
+
+    pub get count: Int = fields.count
+
+    pub fun show(): String = json.encode(toJsonValue(Bson.Doc(self)))
+
+    // A document from Extended JSON text, relaxed or canonical:
+    // `{"_id": {"$oid": "..."}, "n": 1}`.
+    pub static fun parse(text: String): Result<Document, MongoError> {
+        match json.parse(text) {
+            Ok(v)  -> {
+                match fromJsonValue(v) {
+                    Bson.Doc(d) -> return Ok(d)
+                    else        -> return Err(
+                        MongoError(2, "BadValue", "`$text` is not a document"),
+                    )
+                }
+            }
+            Err(e) -> return Err(MongoError(2, "BadValue", e.message))
+        }
+    }
+}
+
+// An error from the server or the driver: its code and name as MongoDB
+// gives them (11000 for a duplicate key), or 0 and the driver's reason.
+pub value MongoError(pub code: Int, pub name: String, pub detail: String) : Error {
+    pub get message: String = if name == "" { detail } else { "$name: $detail" }
+
+    pub get isDuplicateKey: Bool = code == 11000 or code == 11001
+
+    pub fun show(): String = if code == 0 { detail } else { "$detail [$code $name]" }
+}
+
+internal fun driverError(detail: String): MongoError = MongoError(0, "", detail)
+
+// ------------------------------------------------------------- values
+
+// A Dovy value as BSON: a `Bson` or `Document` as it is, anything else
+// through its JSON form, whole numbers as 64-bit integers.
+pub fun toBson<T>(x: T): Bson {
+    comptime if T.name == "Bson" {
+        return x
+    } else if T.name == "Document" {
+        return Bson.Doc(x)
+    } else if T.name == "ObjectId" {
+        return Bson.ObjectId(x.bytes)
+    } else {
+        return fromJsonValue(json.toJson(x))
+    }
+}
+
+// A document as a `T`, through its JSON form: ObjectIds become their hex
+// text, dates their milliseconds.
+pub fun fromBson<T>(b: Bson): Result<T, MongoError> {
+    match json.fromJson<T>(toJsonValue(b)) {
+        Ok(v)  -> return Ok(v)
+        Err(e) -> return Err(
+            MongoError(0, "", "cannot read the document as a `${T.name}`: ${e.message}"),
+        )
+    }
+}
+
+fun hexOf(b: Bytes): String = b.hex()
+
+// The relaxed Extended JSON of a value.
+pub fun toJsonValue(b: Bson): JsonValue = match b {
+    Bson.Double(x)         -> JsonValue.Number(x)
+    Bson.Str(s)            -> JsonValue.Str(s)
+    Bson.Doc(d)            -> JsonValue.Object(
+        d.fields.map { JsonMember(it.key, toJsonValue(it.value)) },
+    )
+    Bson.Array(items)      -> JsonValue.Array(items.map { toJsonValue(it) })
+    Bson.Binary(_, data)   -> JsonValue.Str(data.hex())
+    Bson.ObjectId(id)      -> JsonValue.Str(hexOf(id))
+    Bson.Bool(v)           -> JsonValue.Bool(v)
+    Bson.DateTime(ms)      -> JsonValue.Integer(ms)
+    Bson.Null              -> JsonValue.Null
+    Bson.Int32(n)          -> JsonValue.Integer(n)
+    Bson.Int64(n)          -> JsonValue.Integer(n)
+    Bson.Timestamp(t)      -> JsonValue.Integer(t)
+    Bson.Decimal128(bytes) -> JsonValue.Str(bytes.hex())
+    Bson.Regex(pattern, _) -> JsonValue.Str(pattern)
+    Bson.MinKey            -> JsonValue.Null
+    Bson.MaxKey            -> JsonValue.Null
+}
+
+// A JSON value as BSON, reading the canonical wrappers `$oid`, `$date`,
+// `$numberLong`, `$numberInt` and `$numberDouble`.
+pub fun fromJsonValue(v: JsonValue): Bson {
+    match v {
+        JsonValue.Null            -> return Bson.Null
+        JsonValue.Bool(b)         -> return Bson.Bool(b)
+        JsonValue.Integer(n)      -> return Bson.Int64(n)
+        JsonValue.Number(x)       -> return Bson.Double(x)
+        JsonValue.Str(s)          -> return Bson.Str(s)
+        JsonValue.Array(items)    -> return Bson.Array(items.map { fromJsonValue(it) })
+        JsonValue.Object(members) -> {
+            if members.count == 1 {
+                let m = members[0]
+                match m.value {
+                    JsonValue.Str(s)        -> {
+                        if m.key == "\$oid" {
+                            let id = Bytes.fromHex(s)
+                            if id != null and id.count == 12 {
+                                return Bson.ObjectId(id)
+                            }
+                        } else if m.key == "\$numberLong" or m.key == "\$numberInt" {
+                            let n = s.toInt()
+                            if n != null {
+                                return if m.key == "\$numberInt" { Bson.Int32(n) } else { Bson.Int64(n) }
+                            }
+                        } else if m.key == "\$numberDouble" {
+                            let x = s.toFloat()
+                            if x != null {
+                                return Bson.Double(x)
+                            }
+                        }
+                    }
+                    JsonValue.Integer(n)    -> {
+                        if m.key == "\$date" {
+                            return Bson.DateTime(n)
+                        }
+                    }
+                    JsonValue.Object(inner) -> {
+                        if m.key == "\$date" and inner.count == 1 and inner[0].key == "\$numberLong" {
+                            match inner[0].value {
+                                JsonValue.Str(s) -> return Bson.DateTime(s.toInt() ?? 0)
+                                else             -> {
+                                }
+                            }
+                        }
+                    }
+                    else                    -> {
+                    }
+                }
+            }
+            return Bson.Doc(Document(members.map { Field(it.key, fromJsonValue(it.value)) }))
+        }
+    }
+}
+
+// An ObjectId: 4 bytes of seconds, 5 random, 3 of a counter.
+pub value ObjectId(pub bytes: Bytes) {
+    pub get hex: String = bytes.hex()
+
+    pub fun show(): String = bytes.hex()
+
+    pub static fun fromHex(text: String): ObjectId? {
+        let b = Bytes.fromHex(text) ?? return null
+        return if b.count == 12 { ObjectId(b) } else { null }
+    }
+
+    // A new ObjectId, unique to this process.
+    pub static fun generate(): ObjectId {
+        let out = ByteBuffer()
+        out.addU32(__wallNanos() / 1000000000, true)
+        out.addBytes(crypto.random(8))
+        return ObjectId(out.toBytes())
+    }
+}
+
+// ------------------------------------------------------------- bytes
+
+// 2 to the power `e`, by squaring.
+fun power(e: Int): f64 {
+    var result = 1.0
+    var base = if e < 0 { 0.5 } else { 2.0 }
+    var n = if e < 0 { -e } else { e }
+    while n > 0 {
+        if n & 1 == 1 {
+            result = result * base
+        }
+        base = base * base
+        n = n >> 1
+    }
+    return result
+}
+
+// The bits of a double (IEEE 754), since the prelude has no bit casts.
+internal fun doubleBits(x: f64): Int {
+    if x != x {
+        return 0x7FF8000000000000
+    }
+    let negative = x < 0.0 or (x == 0.0 and 1.0 / x < 0.0)
+    var m = if x < 0.0 { -x } else { x }
+    let sign = if negative { 1 << 63 } else { 0 }
+    if m == 0.0 {
+        return sign
+    }
+    if m > 1.7976931348623157e308 {
+        return sign | 0x7FF0000000000000
+    }
+    var e = 0
+    while m >= 2.0 {
+        m = m / 2.0
+        e += 1
+    }
+    while m < 1.0 and e > -1022 {
+        m = m * 2.0
+        e -= 1
+    }
+    var fraction = 0
+    var f = if m >= 1.0 { m - 1.0 } else { m }
+    var i = 0
+    while i < 52 {
+        f = f * 2.0
+        fraction = fraction << 1
+        if f >= 1.0 {
+            fraction = fraction | 1
+            f = f - 1.0
+        }
+        i += 1
+    }
+    let biased = if m >= 1.0 { e + 1023 } else { 0 }
+    return sign | (biased << 52) | fraction
+}
+
+internal fun doubleFromBits(bits: Int): f64 {
+    let negative = ((bits >> 63) & 1) == 1
+    let exponent = (bits >> 52) & 0x7FF
+    let fraction = bits & 0xFFFFFFFFFFFFF
+    var value = 0.0
+    if exponent == 0x7FF {
+        value = if fraction == 0 { 1.0 / 0.0 } else { 0.0 / 0.0 }
+    } else if exponent == 0 {
+        value = f64(fraction) * power(-1074)
+    } else {
+        value = (f64(fraction) * power(-52) + 1.0) * power(exponent - 1023)
+    }
+    return if negative { -value } else { value }
+}
+
+fun cstring(out: ByteBuffer, text: String) {
+    out.addBytes(text.bytes())
+    out.add(u8(0))
+}
+
+fun string(out: ByteBuffer, text: String) {
+    let b = text.bytes()
+    out.addU32(b.count + 1)
+    out.addBytes(b)
+    out.add(u8(0))
+}
+
+fun element(out: ByteBuffer, key: String, v: Bson) {
+    let kind = match v {
+        Bson.Double(_)     -> 0x01
+        Bson.Str(_)        -> 0x02
+        Bson.Doc(_)        -> 0x03
+        Bson.Array(_)      -> 0x04
+        Bson.Binary(_, _)  -> 0x05
+        Bson.ObjectId(_)   -> 0x07
+        Bson.Bool(_)       -> 0x08
+        Bson.DateTime(_)   -> 0x09
+        Bson.Null          -> 0x0A
+        Bson.Regex(_, _)   -> 0x0B
+        Bson.Int32(_)      -> 0x10
+        Bson.Timestamp(_)  -> 0x11
+        Bson.Int64(_)      -> 0x12
+        Bson.Decimal128(_) -> 0x13
+        Bson.MinKey        -> 0xFF
+        Bson.MaxKey        -> 0x7F
+    }
+    out.add(u8(kind))
+    cstring(out, key)
+    match v {
+        Bson.Double(x)         -> out.addI64(doubleBits(x))
+        Bson.Str(s)            -> string(out, s)
+        Bson.Doc(d)            -> out.addBytes(encode(d))
+        Bson.Array(items)      -> {
+            var fs: List<Field> = []
+            var i = 0
+            while i < items.count {
+                fs.add(Field("$i", items[i]))
+                i += 1
+            }
+            out.addBytes(encode(Document(fs)))
+        }
+        Bson.Binary(sub, data) -> {
+            out.addU32(data.count)
+            out.add(u8(sub))
+            out.addBytes(data)
+        }
+        Bson.ObjectId(id)      -> out.addBytes(id)
+        Bson.Bool(b)           -> out.add(u8(if b { 1 } else { 0 }))
+        Bson.DateTime(ms)      -> out.addI64(ms)
+        Bson.Regex(p, o)       -> {
+            cstring(out, p)
+            cstring(out, o)
+        }
+        Bson.Int32(n)          -> out.addU32(n & 0xFFFFFFFF)
+        Bson.Timestamp(t)      -> out.addI64(t)
+        Bson.Int64(n)          -> out.addI64(n)
+        Bson.Decimal128(b)     -> out.addBytes(b)
+        else                   -> {
+        }
+    }
+}
+
+// The bytes of a document.
+pub fun encode(d: Document): Bytes {
+    let body = ByteBuffer()
+    body.addU32(0)
+    for f in d.fields {
+        element(body, f.key, f.value)
+    }
+    body.add(u8(0))
+    let b = body.toBytes()
+    let out = ByteBuffer()
+    out.addU32(b.count)
+    out.addBytes(b.drop(4))
+    return out.toBytes()
+}
+
+// A document from its bytes, starting at `at`.
+pub fun decode(data: Bytes, at: Int = 0): Result<Document, MongoError> {
+    let r = BsonReader(data, at)
+    return r.document()
+}
+
+class BsonReader(data: Bytes, internal var at: Int) {
+    fun fail(why: String): MongoError = driverError("malformed BSON at byte $at: $why")
+
+    fun need(n: Int): Result<Unit, MongoError> {
+        if at + n > data.count {
+            return Err(fail("it ends early"))
+        }
+        return Ok(())
+    }
+
+    fun i32(): Result<Int, MongoError> {
+        need(4)?
+        let v = data.readI32(at)
+        at += 4
+        return Ok(v)
+    }
+
+    fun i64(): Result<Int, MongoError> {
+        need(8)?
+        let v = data.readI64(at)
+        at += 8
+        return Ok(v)
+    }
+
+    fun cstr(): Result<String, MongoError> {
+        let end = data.indexOf(u8(0), at) ?? return Err(fail("a name has no end"))
+        let s = data.slice(at, end).decodeUtf8() ?? return Err(fail("a name is not UTF-8"))
+        at = end + 1
+        return Ok(s)
+    }
+
+    internal fun document(): Result<Document, MongoError> {
+        let start = at
+        let length = i32()?
+        if length < 5 or start + length > data.count {
+            return Err(fail("a document of $length bytes"))
+        }
+        let end = start + length - 1
+        if data.readU8(end) != 0 {
+            return Err(fail("a document does not end with a zero byte"))
+        }
+        var fields: List<Field> = []
+        while at < end {
+            let kind = data.readU8(at)
+            at += 1
+            let key = cstr()?
+            fields.add(Field(key, value(kind)?))
+        }
+        if at != end {
+            return Err(fail("a value runs past the end of its document"))
+        }
+        at = end + 1
+        return Ok(Document(fields))
+    }
+
+    fun value(kind: Int): Result<Bson, MongoError> {
+        if kind == 0x01 {
+            return Ok(Bson.Double(doubleFromBits(i64()?)))
+        }
+        if kind == 0x02 or kind == 0x0D or kind == 0x0E {
+            let n = i32()?
+            need(n)?
+            let s = data.slice(at, at + n - 1).decodeUtf8() ?? return Err(fail("a string is not UTF-8"))
+            at += n
+            return Ok(Bson.Str(s))
+        }
+        if kind == 0x03 {
+            return Ok(Bson.Doc(document()?))
+        }
+        if kind == 0x04 {
+            let d = document()?
+            return Ok(Bson.Array(d.fields.map { it.value }))
+        }
+        if kind == 0x05 {
+            let n = i32()?
+            need(n + 1)?
+            let sub = data.readU8(at)
+            let b = data.slice(at + 1, at + 1 + n)
+            at += n + 1
+            return Ok(Bson.Binary(sub, b))
+        }
+        if kind == 0x06 {
+            return Ok(Bson.Null)
+        }
+        if kind == 0x07 {
+            need(12)?
+            let id = data.slice(at, at + 12)
+            at += 12
+            return Ok(Bson.ObjectId(id))
+        }
+        if kind == 0x08 {
+            need(1)?
+            let b = data.readU8(at) == 1
+            at += 1
+            return Ok(Bson.Bool(b))
+        }
+        if kind == 0x09 {
+            return Ok(Bson.DateTime(i64()?))
+        }
+        if kind == 0x0A {
+            return Ok(Bson.Null)
+        }
+        if kind == 0x0B {
+            let p = cstr()?
+            return Ok(Bson.Regex(p, cstr()?))
+        }
+        if kind == 0x10 {
+            return Ok(Bson.Int32(i32()?))
+        }
+        if kind == 0x11 {
+            return Ok(Bson.Timestamp(i64()?))
+        }
+        if kind == 0x12 {
+            return Ok(Bson.Int64(i64()?))
+        }
+        if kind == 0x13 {
+            need(16)?
+            let b = data.slice(at, at + 16)
+            at += 16
+            return Ok(Bson.Decimal128(b))
+        }
+        if kind == 0xFF {
+            return Ok(Bson.MinKey)
+        }
+        if kind == 0x7F {
+            return Ok(Bson.MaxKey)
+        }
+        return Err(fail("the type $kind is not read by this driver"))
+    }
+}

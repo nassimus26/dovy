@@ -1,0 +1,274 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The bytes of a MySQL or MariaDB connection: the transport, plain TCP or
+// TLS over it, packets of a three-byte little-endian length and a
+// sequence number, and the length-encoded integers and strings inside
+// them.
+
+import net.{TcpStream, NetError}
+import sql.{DbError, DbErrorKind}
+import tls.{TlsStream, TlsConfig, TlsError}
+
+internal fun driverError(detail: String): DbError = DbError(DbErrorKind.Driver, detail)
+
+internal fun netError(e: NetError): DbError = driverError("network: ${e.message}")
+
+internal fun tlsError(e: TlsError): DbError = driverError("tls: ${e.message}")
+
+// The largest payload of one packet; a longer one continues in the next.
+internal const MAX_PAYLOAD = 16777215
+
+internal class Transport(internal tcp: TcpStream) {
+    var secure: TlsStream? = null
+    var buffer: Bytes = Bytes.empty()
+    var at = 0
+    // The sequence number of the next packet.
+    internal var sequence = 0
+
+    internal get isSecure: Bool = secure != null
+
+    internal fun startTls(serverName: String, config: TlsConfig): Result<Unit, DbError> {
+        match TlsStream.over(tcp, serverName, config) {
+            Ok(s)  -> {
+                secure = s
+                return Ok(())
+            }
+            Err(e) -> return Err(tlsError(e))
+        }
+    }
+
+    fun raw(data: Bytes): Result<Unit, DbError> {
+        let s = secure
+        if s != null {
+            match s.write(data) {
+                Ok(_)  -> return Ok(())
+                Err(e) -> return Err(tlsError(e))
+            }
+        }
+        match tcp.write(data) {
+            Ok(_)  -> return Ok(())
+            Err(e) -> return Err(netError(e))
+        }
+    }
+
+    // Send `payload` as the next packets of the sequence.
+    internal fun send(payload: Bytes): Result<Unit, DbError> {
+        let out = ByteBuffer()
+        var from = 0
+        while true {
+            let n =
+                if payload.count - from > MAX_PAYLOAD { MAX_PAYLOAD } else { payload.count - from }
+            out.addU16(n & 0xFFFF)
+            out.add(u8(n >> 16))
+            out.add(u8(sequence & 255))
+            sequence += 1
+            out.addBytes(payload.slice(from, from + n))
+            from += n
+            if n < MAX_PAYLOAD {
+                break
+            }
+        }
+        return raw(out.toBytes())
+    }
+
+    // Send the first packet of a command.
+    internal fun command(payload: Bytes): Result<Unit, DbError> {
+        sequence = 0
+        return send(payload)
+    }
+
+    fun fill(count: Int): Result<Unit, DbError> {
+        while buffer.count - at < count {
+            let s = secure
+            var got = Bytes.empty()
+            if s != null {
+                match s.read(65536) {
+                    Ok(b)  -> {
+                        got = b
+                    }
+                    Err(e) -> return Err(tlsError(e))
+                }
+            } else {
+                match tcp.read(65536) {
+                    Ok(b)  -> {
+                        got = b
+                    }
+                    Err(e) -> return Err(netError(e))
+                }
+            }
+            if got.count == 0 {
+                return Err(driverError("the server closed the connection"))
+            }
+            if at > 0 {
+                buffer = buffer.drop(at)
+                at = 0
+            }
+            buffer = buffer.add(got)
+        }
+        return Ok(())
+    }
+
+    // The next packet's payload, joined with those that continue it.
+    internal fun packet(): Result<Bytes, DbError> {
+        var out = Bytes.empty()
+        while true {
+            fill(4)?
+            let n = buffer.readU16(at) | (buffer.readU8(at + 2) << 16)
+            sequence = buffer.readU8(at + 3) + 1
+            fill(4 + n)?
+            out = out.add(buffer.slice(at + 4, at + 4 + n))
+            at += 4 + n
+            if n < MAX_PAYLOAD {
+                break
+            }
+        }
+        return Ok(out)
+    }
+
+    internal fun close() {
+        let s = secure
+        if s != null {
+            s.close()
+        } else {
+            tcp.close()
+        }
+    }
+}
+
+// Reading the fields of a payload in order.
+internal class Reader(internal body: Bytes) {
+    internal var at = 0
+
+    internal get done: Bool = at >= body.count
+
+    internal fun byte(): Int {
+        let v = body.readU8(at)
+        at += 1
+        return v
+    }
+
+    internal fun int(size: Int): Int {
+        var v = 0
+        var i = size - 1
+        while i >= 0 {
+            v = (v << 8) | body.readU8(at + i)
+            i -= 1
+        }
+        at += size
+        return v
+    }
+
+    // A length-encoded integer; null for the `NULL` of a text row (0xFB).
+    internal fun lenenc(): Int? {
+        let first = byte()
+        if first < 0xFB {
+            return first
+        }
+        if first == 0xFB {
+            return null
+        }
+        if first == 0xFC {
+            return int(2)
+        }
+        if first == 0xFD {
+            return int(3)
+        }
+        return int(8)
+    }
+
+    internal fun bytes(count: Int): Bytes {
+        let b = body.slice(at, at + count)
+        at += count
+        return b
+    }
+
+    internal fun lenencBytes(): Bytes? {
+        let n = lenenc() ?? return null
+        return bytes(n)
+    }
+
+    internal fun lenencText(): String = (lenencBytes() ?? Bytes.empty()).decodeUtf8() ?? ""
+
+    internal fun cstring(): String {
+        let end = body.indexOf(u8(0), at) ?? body.count
+        let s = body.slice(at, end).decodeUtf8() ?? ""
+        at = end + 1
+        return s
+    }
+
+    internal fun rest(): Bytes {
+        let b = body.slice(at, body.count)
+        at = body.count
+        return b
+    }
+}
+
+internal fun addLenenc(out: ByteBuffer, n: Int) {
+    if n < 0xFB {
+        out.add(u8(n))
+    } else if n < 0x10000 {
+        out.add(u8(0xFC))
+        out.addU16(n)
+    } else if n < 0x1000000 {
+        out.add(u8(0xFD))
+        out.addU16(n & 0xFFFF)
+        out.add(u8(n >> 16))
+    } else {
+        out.add(u8(0xFE))
+        out.addI64(n)
+    }
+}
+
+internal fun addLenencBytes(out: ByteBuffer, b: Bytes) {
+    addLenenc(out, b.count)
+    out.addBytes(b)
+}
+
+internal fun cstr(out: ByteBuffer, text: String) {
+    out.addBytes(text.bytes())
+    out.add(u8(0))
+}
+
+internal fun xor(a: Bytes, b: Bytes): Bytes {
+    var out = List<u8>()
+    var i = 0
+    while i < a.count {
+        out.add(u8(Int(a[i]) ^ Int(b[i % b.count])))
+        i += 1
+    }
+    return Bytes.of(out)
+}
+
+// 2 to the power `e`, by squaring.
+fun power(e: Int): f64 {
+    var result = 1.0
+    var base = if e < 0 { 0.5 } else { 2.0 }
+    var n = if e < 0 { -e } else { e }
+    while n > 0 {
+        if n & 1 == 1 {
+            result = result * base
+        }
+        base = base * base
+        n = n >> 1
+    }
+    return result
+}
+
+// An IEEE 754 number from its bits: 64 with 11 bits of exponent, or 32
+// with 8.
+internal fun fromBits(bits: Int, size: Int): f64 {
+    let exponentBits = if size == 8 { 11 } else { 8 }
+    let fractionBits = if size == 8 { 52 } else { 23 }
+    let bias = if size == 8 { 1023 } else { 127 }
+    let negative = ((bits >> (exponentBits + fractionBits)) & 1) == 1
+    let exponent = (bits >> fractionBits) & ((1 << exponentBits) - 1)
+    let fraction = bits & ((1 << fractionBits) - 1)
+    var value = 0.0
+    if exponent == 0 {
+        value = f64(fraction) * power(1 - bias - fractionBits)
+    } else {
+        value = (f64(fraction) * power(-fractionBits) + 1.0) * power(exponent - bias)
+    }
+    return if negative { -value } else { value }
+}

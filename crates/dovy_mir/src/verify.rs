@@ -2691,9 +2691,23 @@ mod tests {
                 || src.contains("\nimport http")
                 || src.contains("\nimport crypto")
                 || src.contains("\nimport tls")
-                || ["json", "toml", "yaml", "csv", "xml", "validation", "config", "web", "sql"]
-                    .iter()
-                    .any(|p| src.contains(&format!("\nimport {p}\n")))
+                || [
+                    "json",
+                    "toml",
+                    "yaml",
+                    "csv",
+                    "xml",
+                    "validation",
+                    "config",
+                    "web",
+                    "sql",
+                    "postgres",
+                    "mysql",
+                    "sqlite",
+                    "mongo",
+                ]
+                .iter()
+                .any(|p| src.contains(&format!("\nimport {p}\n")))
             {
                 continue;
             }

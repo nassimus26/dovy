@@ -768,12 +768,17 @@ fn release_paths(unit: &mut project::Unit) {
     }
 }
 
-/// The libraries to link: the unit's C libraries, and the Python
-/// interpreter when the program uses it (chapter 15.3).
+/// The libraries to link: the unit's C libraries, the Python interpreter
+/// when the program uses it (chapter 15.3), and SQLite for the `sqlite`
+/// package.
 fn link_libs(unit: &project::Unit) -> Result<Vec<String>, Failure> {
     let mut libs = unit.c_libs.link.clone();
     if python::used(unit) {
         libs.extend(python::link_flags()?);
+    }
+    // The `sqlite` package calls the system's SQLite (24.6).
+    if unit.files.iter().any(|f| f.package == "std.sqlite" || f.package.ends_with(".std.sqlite")) {
+        libs.push("-lsqlite3".to_string());
     }
     Ok(libs)
 }

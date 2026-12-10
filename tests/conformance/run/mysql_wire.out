@@ -1,0 +1,15 @@
+Access denied for user 'dovy'@'localhost' (using password: YES) [1045 28000]
+server: dovy to dovy with caching_sha2_password over TLS
+secure: true, version: 8.4.0-dovy-test, id 41
+server: dovy to dovy with caching_sha2_password
+1 2 bread's crust
+[eggs -0.375, milk 1.5]
+[1, 2]
+0
+1
+Todo(id=1, title=oat milk, done=true, score=2.25)
+Err(Constraint: `todos` has a row with the key 1 already [1048 23000])
+Err(Schema: no table `nowhere` [1146 42S02])
+[['oat milk', 2.25], ['bread's crust', null], ['eggs', -0.375]]
+Err(no)
+3

@@ -1,0 +1,842 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The MySQL and MariaDB driver (chapters 17 and 24.6), written in Dovy
+// over their client/server protocol: TLS when the server offers it or the
+// configuration requires it; `caching_sha2_password` (MySQL 8's default,
+// with the full exchange over TLS) and `mysql_native_password` (MariaDB's),
+// switching when the server asks; statements prepared once per connection
+// and run with the binary protocol; a pool of connections shared by
+// fibers.
+//
+// `connect` gives a `sql.Database`, so repositories, migrations and
+// `@Transactional` work on MySQL as on the database in memory: a list
+// parameter stands for its items, and an `insert` gives its key through
+// the server's last insert id. Values come typed by their column:
+// integers, reals (`float`, `double` and `decimal`), and text for the
+// rest, dates and times as MySQL writes them.
+
+import crypto
+import crypto.legacy
+import net.{TcpStream}
+import tls.{TlsConfig}
+import sql.{Database, Driver, DbError, DbErrorKind, Exec, Rows, SqlValue}
+
+// When to use TLS.
+pub enum TlsMode {
+    Disable
+    Prefer
+    Require
+}
+
+pub value Config(
+    pub host: String = "127.0.0.1",
+    pub port: Int = 3306,
+    pub user: String = "root",
+    @Hidden pub password: String = "",
+    pub database: String = "",
+    pub tls: TlsMode = TlsMode.Prefer,
+    pub tlsConfig: TlsConfig = TlsConfig(),
+) {
+    // A configuration from a URL: `mysql://user:password@host:port/database`,
+    // with `?ssl-mode=disabled` or `?ssl-mode=required`.
+    pub static fun url(text: String): Result<Config, DbError> {
+        var rest = text
+        for scheme in ["mysql://", "mariadb://"] {
+            if rest.startsWith(scheme) {
+                rest = rest.slice(StrIndex(scheme.bytes().count))
+            }
+        }
+        var mode = TlsMode.Prefer
+        let q = rest.indexOf("?")
+        if q != null {
+            for pair in rest.slice(StrIndex(q.byte + 1)).split("&") {
+                let p = pair.lower()
+                if p == "ssl-mode=disabled" {
+                    mode = TlsMode.Disable
+                } else if p == "ssl-mode=required" or p == "ssl-mode=verify_identity" {
+                    mode = TlsMode.Require
+                }
+            }
+            rest = rest.slice(StrIndex(0), q)
+        }
+        var user = "root"
+        var password = ""
+        let at = rest.lastIndexOf("@")
+        if at != null {
+            let credentials = rest.slice(StrIndex(0), at)
+            rest = rest.slice(StrIndex(at.byte + 1))
+            let colon = credentials.indexOf(":")
+            if colon != null {
+                user = credentials.slice(StrIndex(0), colon)
+                password = credentials.slice(StrIndex(colon.byte + 1))
+            } else {
+                user = credentials
+            }
+        }
+        var database = ""
+        let slash = rest.indexOf("/")
+        if slash != null {
+            database = rest.slice(StrIndex(slash.byte + 1))
+            rest = rest.slice(StrIndex(0), slash)
+        }
+        var host = rest
+        var port = 3306
+        let colon = rest.lastIndexOf(":")
+        if colon != null {
+            host = rest.slice(StrIndex(0), colon)
+            port = rest.slice(StrIndex(colon.byte + 1)).toInt() ?? return Err(
+                driverError("`$text` has no valid port"),
+            )
+        }
+        if host == "" {
+            host = "127.0.0.1"
+        }
+        return Ok(Config(host, port, user, password, database, mode))
+    }
+}
+
+// The capability flags this driver uses.
+const LONG_PASSWORD = 1
+const FOUND_ROWS = 2
+const CONNECT_WITH_DB = 8
+const PROTOCOL_41 = 0x200
+const SSL = 0x800
+const TRANSACTIONS = 0x2000
+const SECURE_CONNECTION = 0x8000
+const MULTI_RESULTS = 0x20000
+const PLUGIN_AUTH = 0x80000
+const PLUGIN_AUTH_LENENC = 0x200000
+
+// `mysql_native_password`: SHA1(password) xor SHA1(nonce, SHA1(SHA1(password))).
+internal fun nativeScramble(password: String, nonce: Bytes): Bytes {
+    if password == "" {
+        return Bytes.empty()
+    }
+    let one = legacy.sha1(password.bytes())
+    let two = legacy.sha1(one)
+    return xor(one, legacy.sha1(nonce.add(two)))
+}
+
+// `caching_sha2_password`: SHA256(password) xor SHA256(SHA256(SHA256(password)), nonce).
+internal fun sha2Scramble(password: String, nonce: Bytes): Bytes {
+    if password == "" {
+        return Bytes.empty()
+    }
+    let one = crypto.sha256(password.bytes())
+    let two = crypto.sha256(one)
+    return xor(one, crypto.sha256(two.add(nonce)))
+}
+
+fun scramble(plugin: String, password: String, nonce: Bytes): Result<Bytes, DbError> {
+    if plugin == "mysql_native_password" {
+        return Ok(nativeScramble(password, nonce))
+    }
+    if plugin == "caching_sha2_password" {
+        return Ok(sha2Scramble(password, nonce))
+    }
+    if plugin == "mysql_clear_password" {
+        return Ok(password.bytes().add(Bytes.of([u8(0)])))
+    }
+    return Err(
+        driverError(
+            "the server asks for the authentication plugin `$plugin`, which this driver does not have",
+        ),
+    )
+}
+
+// A column of a result: its name, type and flags.
+value Column(name: String, kind: Int, unsigned: Bool)
+
+// A statement prepared on the connection.
+value Prepared(id: Int, params: Int, columns: List<Column>)
+
+// What a statement gave: the rows it changed, the key it made, its rows.
+pub value Outcome(pub changed: Int, pub lastId: Int?, pub rows: Rows)
+
+// A connection to a server. It belongs to the fiber that opened it.
+pub class Connection(internal transport: Transport, internal config: Config) : Closeable {
+    var prepared: Map<String, Prepared> = Map()
+    var alive = true
+    pub var serverVersion = ""
+    pub var connectionId = 0
+    // In a transaction, as the server's last status said.
+    pub var inTransaction = false
+
+    pub get isSecure: Bool = transport.isSecure
+
+    // Open a connection, negotiate TLS and authenticate.
+    pub static fun open(config: Config): Result<Connection, DbError> {
+        let tcp = match TcpStream.connect(config.host, config.port) {
+            Ok(t)  -> t
+            Err(e) -> return Err(netError(e))
+        }
+        let c = Connection(Transport(tcp), config)
+        c.handshake()?
+        return Ok(c)
+    }
+
+    fun handshake(): Result<Unit, DbError> {
+        let hello = transport.packet()?
+        if hello.count > 0 and hello.readU8(0) == 0xFF {
+            return Err(serverError(hello))
+        }
+        let r = Reader(hello)
+        let protocol = r.byte()
+        if protocol != 10 {
+            return Err(driverError("the server speaks protocol $protocol, and this driver 10"))
+        }
+        serverVersion = r.cstring()
+        connectionId = r.int(4)
+        var nonce = r.bytes(8)
+        r.byte()
+        var capabilities = r.int(2)
+        r.byte()
+        r.int(2)
+        capabilities = capabilities | (r.int(2) << 16)
+        let nonceLength = r.byte()
+        r.bytes(10)
+        if capabilities & SECURE_CONNECTION != 0 {
+            let more = if nonceLength > 8 { nonceLength - 8 } else { 13 }
+            let part = r.bytes(more)
+            // The second part ends with a zero byte that is not the nonce's.
+            nonce = nonce.add(if part.count > 0 and part.readU8(part.count - 1) == 0 { part.take(part.count - 1) } else { part })
+        }
+        var plugin = if capabilities & PLUGIN_AUTH != 0 and not r.done { r.cstring() } else { "mysql_native_password" }
+        if plugin == "" {
+            plugin = "mysql_native_password"
+        }
+        if capabilities & PROTOCOL_41 == 0 {
+            return Err(driverError("the server does not speak protocol 4.1"))
+        }
+        var mine = LONG_PASSWORD | FOUND_ROWS | PROTOCOL_41 | TRANSACTIONS | SECURE_CONNECTION | MULTI_RESULTS | PLUGIN_AUTH | PLUGIN_AUTH_LENENC
+        if config.database != "" {
+            mine = mine | CONNECT_WITH_DB
+        }
+        mine = mine & (capabilities | CONNECT_WITH_DB)
+        if config.tls != TlsMode.Disable {
+            if capabilities & SSL != 0 {
+                mine = mine | SSL
+                let request = ByteBuffer()
+                request.addU32(mine)
+                request.addU32(MAX_PAYLOAD)
+                request.add(u8(45))
+                request.addBytes(Bytes.zeros(23))
+                transport.send(request.toBytes())?
+                transport.startTls(config.host, config.tlsConfig)?
+            } else if config.tls == TlsMode.Require {
+                return Err(driverError("the server at ${config.host}:${config.port} does not offer TLS, which the configuration requires"))
+            }
+        }
+        let response = ByteBuffer()
+        response.addU32(mine)
+        response.addU32(MAX_PAYLOAD)
+        // utf8mb4.
+        response.add(u8(45))
+        response.addBytes(Bytes.zeros(23))
+        cstr(response, config.user)
+        addLenencBytes(response, scramble(plugin, config.password, nonce)?)
+        if mine & CONNECT_WITH_DB != 0 {
+            cstr(response, config.database)
+        }
+        cstr(response, plugin)
+        transport.send(response.toBytes())?
+        while true {
+            let p = transport.packet()?
+            let first = if p.count > 0 { p.readU8(0) } else { 0 }
+            if first == 0x00 {
+                return Ok(())
+            }
+            if first == 0xFF {
+                return Err(serverError(p))
+            }
+            if first == 0xFE {
+                // AuthSwitchRequest: another plugin, with a nonce of its own.
+                let s = Reader(p)
+                s.byte()
+                plugin = s.cstring()
+                let data = s.rest()
+                nonce = if data.count > 0 and data.readU8(data.count - 1) == 0 { data.take(data.count - 1) } else { data }
+                transport.send(scramble(plugin, config.password, nonce)?)?
+            } else if first == 0x01 {
+                // AuthMoreData of caching_sha2_password: 3 is a fast success,
+                // 4 asks for the password, which is sent only over TLS.
+                let status = if p.count > 1 { p.readU8(1) } else { 0 }
+                if status == 4 {
+                    if not transport.isSecure {
+                        return Err(driverError("the server asks for the whole password, which this driver sends only over TLS: connect with TLS, or log in once over TLS to fill the server's cache"))
+                    }
+                    transport.send(config.password.bytes().add(Bytes.of([u8(0)])))?
+                }
+            } else {
+                return Err(driverError("unexpected packet $first while authenticating"))
+            }
+        }
+        return Ok(())
+    }
+
+    // Run `text` with `params`: prepared once, then executed.
+    pub fun run(text: String, params: List<SqlValue>): Result<Outcome, DbError> {
+        if not alive {
+            return Err(driverError("the connection is closed"))
+        }
+        let (sqlText, values) = expanded(text, params)
+        if values.count == 0 and not sqlText.trim().lower().startsWith("select") {
+            return simple(sqlText)
+        }
+        let statement = prepare(sqlText)?
+        if statement.params != values.count {
+            return Err(DbError(DbErrorKind.Syntax, "the statement has ${statement.params} parameters, given ${values.count}"))
+        }
+        let out = ByteBuffer()
+        out.add(u8(0x17))
+        out.addU32(statement.id)
+        out.add(u8(0))
+        out.addU32(1)
+        if values.count > 0 {
+            var nulls = Bytes.zeros((values.count + 7) / 8).toList()
+            var i = 0
+            while i < values.count {
+                match values[i] {
+                    SqlValue.Null -> {
+                        nulls[i / 8] = u8(Int(nulls[i / 8]) | (1 << (i % 8)))
+                    }
+                    else          -> {
+                    }
+                }
+                i += 1
+            }
+            out.addList(nulls)
+            out.add(u8(1))
+            for v in values {
+                match v {
+                    SqlValue.Null       -> out.addU16(6)
+                    SqlValue.Integer(_) -> out.addU16(8)
+                    SqlValue.Boolean(_) -> out.addU16(1)
+                    else                -> out.addU16(253)
+                }
+            }
+            for v in values {
+                match v {
+                    SqlValue.Null       -> {
+                    }
+                    SqlValue.Integer(n) -> out.addI64(n)
+                    SqlValue.Boolean(b) -> out.add(u8(if b { 1 } else { 0 }))
+                    SqlValue.Real(x)    -> addLenencBytes(out, "$x".bytes())
+                    SqlValue.Text(s)    -> addLenencBytes(out, s.bytes())
+                    else                -> addLenencBytes(out, Bytes.empty())
+                }
+            }
+        }
+        transport.command(out.toBytes())?
+        return result(true)
+    }
+
+    // A statement without parameters, as text.
+    fun simple(text: String): Result<Outcome, DbError> {
+        let out = ByteBuffer()
+        out.add(u8(0x03))
+        out.addBytes(text.bytes())
+        transport.command(out.toBytes())?
+        return result(false)
+    }
+
+    fun prepare(text: String): Result<Prepared, DbError> {
+        let known = prepared.get(text)
+        if known != null {
+            return Ok(known)
+        }
+        let out = ByteBuffer()
+        out.add(u8(0x16))
+        out.addBytes(text.bytes())
+        transport.command(out.toBytes())?
+        let p = transport.packet()?
+        if p.readU8(0) == 0xFF {
+            return Err(serverError(p))
+        }
+        let r = Reader(p)
+        r.byte()
+        let id = r.int(4)
+        let columnCount = r.int(2)
+        let paramCount = r.int(2)
+        if paramCount > 0 {
+            var i = 0
+            while i < paramCount {
+                transport.packet()?
+                i += 1
+            }
+            skipEof()?
+        }
+        var columns: List<Column> = []
+        if columnCount > 0 {
+            var i = 0
+            while i < columnCount {
+                columns.add(column(transport.packet()?))
+                i += 1
+            }
+            skipEof()?
+        }
+        let s = Prepared(id, paramCount, columns)
+        prepared[text] = s
+        return Ok(s)
+    }
+
+    fun skipEof(): Result<Unit, DbError> {
+        let p = transport.packet()?
+        if p.count > 0 and p.readU8(0) == 0xFF {
+            return Err(serverError(p))
+        }
+        return Ok(())
+    }
+
+    // The answer to a command: an OK packet, an error, or a result set,
+    // with rows in the binary format after `COM_STMT_EXECUTE`.
+    fun result(binary: Bool): Result<Outcome, DbError> {
+        let p = transport.packet()?
+        let first = p.readU8(0)
+        if first == 0x00 {
+            let r = Reader(p)
+            r.byte()
+            let changed = r.lenenc() ?? 0
+            let last = r.lenenc() ?? 0
+            let status = r.int(2)
+            inTransaction = status & 1 != 0
+            if status & 8 != 0 {
+                // More results follow; this driver keeps the first.
+                drain()?
+            }
+            return Ok(Outcome(changed, if last > 0 { last } else { null }, Rows([], [])))
+        }
+        if first == 0xFF {
+            return Err(serverError(p))
+        }
+        let count = Reader(p).lenenc() ?? 0
+        var columns: List<Column> = []
+        var i = 0
+        while i < count {
+            columns.add(column(transport.packet()?))
+            i += 1
+        }
+        skipEof()?
+        var rows: List<List<SqlValue>> = []
+        while true {
+            let row = transport.packet()?
+            let head = row.readU8(0)
+            if head == 0xFE and row.count < 9 {
+                let r = Reader(row)
+                r.byte()
+                r.int(2)
+                let status = r.int(2)
+                inTransaction = status & 1 != 0
+                if status & 8 != 0 {
+                    drain()?
+                }
+                break
+            }
+            if head == 0xFF {
+                return Err(serverError(row))
+            }
+            rows.add(if binary { binaryRow(row, columns) } else { textRow(row, columns) })
+        }
+        return Ok(Outcome(rows.count, null, Rows(columns.map { it.name }, rows)))
+    }
+
+    // Read and drop the further results of a call.
+    fun drain(): Result<Unit, DbError> {
+        while true {
+            let p = transport.packet()?
+            let first = p.readU8(0)
+            if first == 0x00 or (first == 0xFE and p.count < 9) {
+                let r = Reader(p)
+                r.byte()
+                if first == 0x00 {
+                    r.lenenc()
+                    r.lenenc()
+                } else {
+                    r.int(2)
+                }
+                if r.int(2) & 8 == 0 {
+                    return Ok(())
+                }
+            } else if first == 0xFF {
+                return Err(serverError(p))
+            }
+        }
+        return Ok(())
+    }
+
+    pub fun close() {
+        if alive {
+            alive = false
+            let _ = transport.command(Bytes.of([u8(0x01)]))
+            transport.close()
+        }
+    }
+}
+
+fun column(p: Bytes): Column {
+    let r = Reader(p)
+    r.lenencBytes()
+    r.lenencBytes()
+    r.lenencBytes()
+    r.lenencBytes()
+    let name = r.lenencText()
+    r.lenencBytes()
+    r.lenenc()
+    r.int(2)
+    r.int(4)
+    let kind = r.byte()
+    let flags = r.int(2)
+    return Column(name, kind, flags & 32 != 0)
+}
+
+fun isInteger(kind: Int): Bool = kind == 1 or kind == 2 or kind == 3 or kind == 8 or kind == 9 or kind == 13
+
+fun isReal(kind: Int): Bool = kind == 4 or kind == 5 or kind == 0 or kind == 246
+
+fun typedText(raw: String, kind: Int): SqlValue {
+    if isInteger(kind) {
+        return SqlValue.Integer(raw.toInt() ?? 0)
+    }
+    if isReal(kind) {
+        return SqlValue.Real(raw.toFloat() ?? 0.0)
+    }
+    return SqlValue.Text(raw)
+}
+
+fun textRow(p: Bytes, columns: List<Column>): List<SqlValue> {
+    let r = Reader(p)
+    var row: List<SqlValue> = []
+    for c in columns {
+        let b = r.lenencBytes()
+        if b == null {
+            row.add(SqlValue.Null)
+        } else {
+            row.add(typedText(b.decodeUtf8() ?? "", c.kind))
+        }
+    }
+    return row
+}
+
+fun two(n: Int): String = if n < 10 { "0$n" } else { "$n" }
+
+fun binaryRow(p: Bytes, columns: List<Column>): List<SqlValue> {
+    let r = Reader(p)
+    r.byte()
+    let nulls = r.bytes((columns.count + 9) / 8)
+    var row: List<SqlValue> = []
+    var i = 0
+    while i < columns.count {
+        let c = columns[i]
+        let bit = i + 2
+        if (Int(nulls[bit / 8]) >> (bit % 8)) & 1 == 1 {
+            row.add(SqlValue.Null)
+        } else if c.kind == 1 {
+            let v = r.int(1)
+            row.add(SqlValue.Integer(if c.unsigned or v < 128 { v } else { v - 256 }))
+        } else if c.kind == 2 or c.kind == 13 {
+            let v = r.int(2)
+            row.add(SqlValue.Integer(if c.unsigned or v < 32768 { v } else { v - 65536 }))
+        } else if c.kind == 3 or c.kind == 9 {
+            let v = r.int(4)
+            row.add(SqlValue.Integer(if c.unsigned or v < 2147483648 { v } else { v - 4294967296 }))
+        } else if c.kind == 8 {
+            row.add(SqlValue.Integer(r.int(8)))
+        } else if c.kind == 4 {
+            row.add(SqlValue.Real(fromBits(r.int(4), 4)))
+        } else if c.kind == 5 {
+            row.add(SqlValue.Real(fromBits(r.int(8), 8)))
+        } else if c.kind == 7 or c.kind == 10 or c.kind == 12 {
+            let n = r.byte()
+            var text = "0000-00-00"
+            if n >= 4 {
+                text = "${r.int(2)}-${two(r.byte())}-${two(r.byte())}"
+            }
+            if c.kind != 10 {
+                if n >= 7 {
+                    text = "$text ${two(r.byte())}:${two(r.byte())}:${two(r.byte())}"
+                } else {
+                    text = "$text 00:00:00"
+                }
+                if n >= 11 {
+                    let micro = r.int(4)
+                    if micro > 0 {
+                        let digits = "${1000000 + micro}"
+                        text = "$text.${digits.slice(StrIndex(1))}"
+                    }
+                }
+            }
+            row.add(SqlValue.Text(text))
+        } else if c.kind == 11 {
+            let n = r.byte()
+            var text = "00:00:00"
+            if n >= 8 {
+                let negative = r.byte() == 1
+                let days = r.int(4)
+                let hours = days * 24 + r.byte()
+                text = "${if negative { "-" } else { "" }}${two(hours)}:${two(r.byte())}:${two(r.byte())}"
+                if n >= 12 {
+                    r.int(4)
+                }
+            }
+            row.add(SqlValue.Text(text))
+        } else {
+            let raw = r.lenencText()
+            row.add(if c.kind == 246 { SqlValue.Real(raw.toFloat() ?? 0.0) } else { SqlValue.Text(raw) })
+        }
+        i += 1
+    }
+    return row
+}
+
+// `text` with each list parameter's `?` written once per item, and the
+// parameters flattened; an empty list is `null`, which nothing is in.
+internal fun expanded(text: String, params: List<SqlValue>): (String, List<SqlValue>) {
+    let out = StringBuilder()
+    var values: List<SqlValue> = []
+    var next = 0
+    var quote: Char? = null
+    for c in text.chars() {
+        let q = quote
+        if q != null {
+            out.appendChar(c)
+            if c == q {
+                quote = null
+            }
+        } else if c == '\'' or c == '"' or c == '`' {
+            quote = c
+            out.appendChar(c)
+        } else if c == '?' and next < params.count {
+            let p = params[next]
+            next += 1
+            match p {
+                SqlValue.Many(items) -> {
+                    if items.count == 0 {
+                        out.append("null")
+                    }
+                    var i = 0
+                    while i < items.count {
+                        if i > 0 {
+                            out.append(", ")
+                        }
+                        values.add(items[i])
+                        out.append("?")
+                        i += 1
+                    }
+                }
+                else                 -> {
+                    values.add(p)
+                    out.append("?")
+                }
+            }
+        } else {
+            out.appendChar(c)
+        }
+    }
+    return (out.build(), values)
+}
+
+// An ERR packet as a `DbError`, by its error number and SQLSTATE.
+fun serverError(p: Bytes): DbError {
+    let r = Reader(p)
+    r.byte()
+    let code = r.int(2)
+    var state = ""
+    if not r.done and r.body.readU8(r.at) == 35 {
+        r.byte()
+        state = r.bytes(5).decodeUtf8() ?? ""
+    }
+    let message = r.rest().decodeUtf8() ?? ""
+    let kind = if code == 1062 or code == 1586 {
+        DbErrorKind.NotUnique
+    } else if state.startsWith("23") {
+        DbErrorKind.Constraint
+    } else if code == 1064 {
+        DbErrorKind.Syntax
+    } else if state.startsWith("42") {
+        DbErrorKind.Schema
+    } else if code == 1213 or code == 1205 or state == "40001" {
+        DbErrorKind.Conflict
+    } else {
+        DbErrorKind.Driver
+    }
+    return DbError(kind, "$message [$code $state]")
+}
+
+// ------------------------------------------------------------- driver
+
+// A `sql.Driver` over one connection.
+pub class MySqlDriver(pub connection: Connection) : Driver {
+    pub fun execute(text: String, params: List<SqlValue>): Result<Exec, DbError> {
+        let o = connection.run(text, params)?
+        return Ok(Exec(o.changed, o.lastId))
+    }
+
+    pub fun query(text: String, params: List<SqlValue>): Result<Rows, DbError> {
+        let o = connection.run(text, params)?
+        return Ok(o.rows)
+    }
+
+    pub fun returnsKeys(): Bool = false
+}
+
+// A database over one connection, which belongs to the fiber that opens it.
+pub fun connect(config: Config): Result<Database, DbError> {
+    let c = Connection.open(config)?
+    return Ok(Database(MySqlDriver(c)))
+}
+
+// ------------------------------------------------------------- pool
+
+value Job(text: String, params: List<SqlValue>, reply: Channel<Result<Outcome, DbError>>)
+
+shared class Slots(size: Int) {
+    var idle: List<Int> = []
+    var started = 0
+
+    internal fun take(): Int {
+        if idle.count == 0 and started < size {
+            started += 1
+            return -1
+        }
+        waitUntil { idle.count > 0 }
+        let n = idle[idle.count - 1]
+        idle = idle.take(idle.count - 1)
+        return n
+    }
+
+    internal fun give(n: Int) {
+        idle.add(n)
+    }
+
+    internal fun lost() {
+        started -= 1
+    }
+
+    internal fun count(): Int = started
+
+    internal fun free(): Int = idle.count
+}
+
+shared class Lines() {
+    var lines: List<Channel<Job>> = []
+
+    internal fun add(line: Channel<Job>): Int {
+        lines.add(line)
+        return lines.count - 1
+    }
+
+    internal fun get(n: Int): Channel<Job> = lines[n]
+
+    internal fun all(): List<Channel<Job>> = lines
+}
+
+// A pool of up to `size` connections, shared by every fiber, each on a
+// fiber of its own; a transaction keeps one from `begin` to its end.
+pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
+    let slots = Slots(size)
+    let lines = Lines()
+    let scope = TaskScope()
+
+    pub fun database(): Database = Database(PooledDriver(self))
+
+    pub get open: Int = slots.count()
+
+    pub get idle: Int = slots.free()
+
+    internal fun acquire(): Result<Int, DbError> {
+        let n = slots.take()
+        if n >= 0 {
+            return Ok(n)
+        }
+        let line = Channel<Job>(capacity = 1)
+        let ready = Channel<Result<Outcome, DbError>>(capacity = 1)
+        let settings = config
+        scope.spawn {
+            match Connection.open(settings) {
+                Ok(c)  -> {
+                    ready.send(Ok(Outcome(0, null, Rows([], []))))
+                    while true {
+                        let job = line.receive() ?? break
+                        job.reply.send(c.run(job.text, job.params))
+                    }
+                    c.close()
+                }
+                Err(e) -> ready.send(Err(e))
+            }
+        }
+        match ready.receive() {
+            Ok(_)  -> {
+            }
+            Err(e) -> {
+                slots.lost()
+                return Err(e)
+            }
+            null   -> {
+                slots.lost()
+                return Err(driverError("the pool's connection did not start"))
+            }
+        }
+        return Ok(lines.add(line))
+    }
+
+    internal fun run(n: Int, text: String, params: List<SqlValue>): Result<Outcome, DbError> {
+        let reply = Channel<Result<Outcome, DbError>>(capacity = 1)
+        lines.get(n).send(Job(text, params, reply))
+        return reply.receive() ?? Err(driverError("the pool's connection stopped"))
+    }
+
+    internal fun release(n: Int) {
+        slots.give(n)
+    }
+
+    pub fun close() {
+        for line in lines.all() {
+            line.close()
+        }
+        scope.close()
+    }
+}
+
+class PooledDriver(pool: Pool) : Driver {
+    var held: Int? = null
+
+    fun send(text: String, params: List<SqlValue>): Result<Outcome, DbError> {
+        let word = text.trim().lower()
+        let h = held
+        if h != null {
+            let out = pool.run(h, text, params)
+            if word == "commit" or word == "rollback" {
+                held = null
+                pool.release(h)
+            }
+            return out
+        }
+        let n = pool.acquire()?
+        let out = pool.run(n, text, params)
+        if word == "begin" or word.startsWith("start transaction") {
+            match out {
+                Ok(_)  -> {
+                    held = n
+                    return out
+                }
+                Err(_) -> {
+                }
+            }
+        }
+        pool.release(n)
+        return out
+    }
+
+    pub fun execute(text: String, params: List<SqlValue>): Result<Exec, DbError> {
+        let o = send(text, params)?
+        return Ok(Exec(o.changed, o.lastId))
+    }
+
+    pub fun query(text: String, params: List<SqlValue>): Result<Rows, DbError> {
+        let o = send(text, params)?
+        return Ok(o.rows)
+    }
+
+    pub fun returnsKeys(): Bool = false
+}

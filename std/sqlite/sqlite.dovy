@@ -1,0 +1,337 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The SQLite driver (chapters 15.2 and 24.6): the system's SQLite library
+// through C interop, linked into the programs that import this package.
+// `open` gives a `sql.Database` over a file, or over a database in memory
+// for `":memory:"`, so repositories, migrations and `@Transactional`
+// work on SQLite as on the database in memory. Statements are prepared
+// once per connection and kept; a list parameter stands for its items;
+// values come typed as SQLite stores them: integers, reals, text, and
+// blobs as text.
+
+import sql.{Database, Driver, DbError, DbErrorKind, Exec, Rows, SqlValue}
+
+@Foreign
+unsafe fun malloc(size: c.Size): Ptr<u8>?
+
+@Foreign
+unsafe fun free(p: Ptr<u8>?)
+
+@Foreign
+unsafe fun sqlite3_libversion(): c.Str
+
+@Foreign
+unsafe fun sqlite3_open_v2(name: c.Str, db: Ptr<Ptr<Unit>?>, flags: c.Int, vfs: c.Str?): c.Int
+
+@Foreign
+unsafe fun sqlite3_close_v2(db: Ptr<Unit>?): c.Int
+
+@Foreign
+unsafe fun sqlite3_errmsg(db: Ptr<Unit>?): c.Str
+
+@Foreign
+unsafe fun sqlite3_extended_errcode(db: Ptr<Unit>?): c.Int
+
+@Foreign
+unsafe fun sqlite3_busy_timeout(db: Ptr<Unit>?, ms: c.Int): c.Int
+
+@Foreign
+unsafe fun sqlite3_prepare_v2(
+    db: Ptr<Unit>?,
+    text: c.Str,
+    bytes: c.Int,
+    statement: Ptr<Ptr<Unit>?>,
+    tail: Ptr<Unit>?,
+): c.Int
+
+@Foreign
+unsafe fun sqlite3_finalize(statement: Ptr<Unit>?): c.Int
+
+@Foreign
+unsafe fun sqlite3_reset(statement: Ptr<Unit>?): c.Int
+
+@Foreign
+unsafe fun sqlite3_clear_bindings(statement: Ptr<Unit>?): c.Int
+
+@Foreign
+unsafe fun sqlite3_bind_parameter_count(statement: Ptr<Unit>?): c.Int
+
+@Foreign
+unsafe fun sqlite3_bind_null(statement: Ptr<Unit>?, index: c.Int): c.Int
+
+@Foreign
+unsafe fun sqlite3_bind_int64(statement: Ptr<Unit>?, index: c.Int, value: i64): c.Int
+
+@Foreign
+unsafe fun sqlite3_bind_double(statement: Ptr<Unit>?, index: c.Int, value: f64): c.Int
+
+@Foreign
+unsafe fun sqlite3_bind_text(
+    statement: Ptr<Unit>?,
+    index: c.Int,
+    text: c.Str,
+    bytes: c.Int,
+    destructor: Ptr<Unit>?,
+): c.Int
+
+@Foreign
+unsafe fun sqlite3_step(statement: Ptr<Unit>?): c.Int
+
+@Foreign
+unsafe fun sqlite3_column_count(statement: Ptr<Unit>?): c.Int
+
+@Foreign
+unsafe fun sqlite3_column_name(statement: Ptr<Unit>?, index: c.Int): c.Str
+
+@Foreign
+unsafe fun sqlite3_column_type(statement: Ptr<Unit>?, index: c.Int): c.Int
+
+@Foreign
+unsafe fun sqlite3_column_int64(statement: Ptr<Unit>?, index: c.Int): i64
+
+@Foreign
+unsafe fun sqlite3_column_double(statement: Ptr<Unit>?, index: c.Int): f64
+
+@Foreign
+unsafe fun sqlite3_column_text(statement: Ptr<Unit>?, index: c.Int): Ptr<u8>?
+
+@Foreign
+unsafe fun sqlite3_changes(db: Ptr<Unit>?): c.Int
+
+@Foreign
+unsafe fun sqlite3_last_insert_rowid(db: Ptr<Unit>?): i64
+
+@Foreign
+unsafe fun sqlite3_get_autocommit(db: Ptr<Unit>?): c.Int
+
+const ROW = 100
+const DONE = 101
+
+// The version of the SQLite library linked, as `3.45.1`.
+pub fun version(): String = unsafe { String.fromC(sqlite3_libversion()) }
+
+// An error of SQLite as a `DbError`, by its extended code.
+fun failure(handle: Ptr<Unit>?, code: Int): DbError {
+    let message = unsafe { String.fromC(sqlite3_errmsg(handle)) }
+    let kind = if code == 2067 or code == 1555 {
+        DbErrorKind.NotUnique
+    } else if code & 255 == 19 {
+        DbErrorKind.Constraint
+    } else if code & 255 == 5 or code & 255 == 6 {
+        DbErrorKind.Conflict
+    } else if message.startsWith("no such table") or message.startsWith("no such column") or message.contains("has no column") {
+        DbErrorKind.Schema
+    } else if message.contains("syntax error") {
+        DbErrorKind.Syntax
+    } else {
+        DbErrorKind.Driver
+    }
+    return DbError(kind, "$message [$code]")
+}
+
+// A connection to a database file. It belongs to the fiber that opened
+// it; `close` finalizes its statements and closes it.
+pub class Connection(internal handle: Ptr<Unit>?, pub path: String) : Closeable {
+    var statements: Map<String, Ptr<Unit>?> = Map()
+    var alive = true
+
+    // Open `path`, creating it if needed; `":memory:"` is a database in
+    // memory that lives as long as the connection.
+    pub static fun open(path: String, busyTimeoutMillis: Int = 5000): Result<Connection, DbError> {
+        unsafe {
+            let slot = malloc(8) ?? return Err(DbError(DbErrorKind.Driver, "out of memory"))
+            let p = slot.cast<Ptr<Unit>?>()
+            p.write(null)
+            // SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_URI.
+            let rc = Int(sqlite3_open_v2(path.toC(), p, 0x46, null))
+            let handle = p.read()
+            free(slot)
+            if rc != 0 {
+                let e = failure(handle, rc)
+                sqlite3_close_v2(handle)
+                return Err(e)
+            }
+            sqlite3_busy_timeout(handle, i32(busyTimeoutMillis))
+            return Ok(Connection(handle, path))
+        }
+    }
+
+    // Whether no transaction is open.
+    pub get autocommit: Bool = unsafe { sqlite3_get_autocommit(handle) != 0 }
+
+    fun prepare(text: String): Result<Ptr<Unit>?, DbError> {
+        let known = statements.get(text)
+        if known != null {
+            return Ok(known)
+        }
+        unsafe {
+            let slot = malloc(8) ?? return Err(DbError(DbErrorKind.Driver, "out of memory"))
+            let p = slot.cast<Ptr<Unit>?>()
+            p.write(null)
+            let rc = Int(sqlite3_prepare_v2(handle, text.toC(), -1, p, null))
+            let s = p.read()
+            free(slot)
+            if rc != 0 {
+                return Err(failure(handle, Int(sqlite3_extended_errcode(handle))))
+            }
+            statements[text] = s
+            return Ok(s)
+        }
+    }
+
+    // Run `text` with `params`: its rows, the rows it changed and the
+    // last key it made.
+    pub fun run(text: String, params: List<SqlValue>): Result<(Rows, Exec), DbError> {
+        if not alive {
+            return Err(DbError(DbErrorKind.Driver, "the connection is closed"))
+        }
+        let (sqlText, values) = expanded(text, params)
+        let s = prepare(sqlText)?
+        unsafe {
+            let wanted = Int(sqlite3_bind_parameter_count(s))
+            if wanted != values.count {
+                return Err(DbError(DbErrorKind.Syntax, "the statement has $wanted parameters, given ${values.count}"))
+            }
+            // The text bound lives until the end of this block, past the
+            // last step and the reset.
+            var i = 0
+            while i < values.count {
+                let at = i32(i + 1)
+                match values[i] {
+                    SqlValue.Integer(n) -> sqlite3_bind_int64(s, at, n)
+                    SqlValue.Real(x)    -> sqlite3_bind_double(s, at, x)
+                    SqlValue.Boolean(b) -> sqlite3_bind_int64(s, at, if b { 1 } else { 0 })
+                    SqlValue.Text(t)    -> sqlite3_bind_text(s, at, t.toC(), i32(t.bytes().count), null)
+                    else                -> sqlite3_bind_null(s, at)
+                }
+                i += 1
+            }
+            let columns = Int(sqlite3_column_count(s))
+            var names: List<String> = []
+            var c = 0
+            while c < columns {
+                names.add(String.fromC(sqlite3_column_name(s, i32(c))))
+                c += 1
+            }
+            var rows: List<List<SqlValue>> = []
+            var failed: DbError? = null
+            while true {
+                let rc = Int(sqlite3_step(s))
+                if rc == DONE {
+                    break
+                }
+                if rc != ROW {
+                    failed = failure(handle, Int(sqlite3_extended_errcode(handle)))
+                    break
+                }
+                var row: List<SqlValue> = []
+                c = 0
+                while c < columns {
+                    let kind = Int(sqlite3_column_type(s, i32(c)))
+                    if kind == 1 {
+                        row.add(SqlValue.Integer(sqlite3_column_int64(s, i32(c))))
+                    } else if kind == 2 {
+                        row.add(SqlValue.Real(sqlite3_column_double(s, i32(c))))
+                    } else if kind == 5 {
+                        row.add(SqlValue.Null)
+                    } else {
+                        let t = sqlite3_column_text(s, i32(c))
+                        row.add(if t != null { SqlValue.Text(String.fromC(t)) } else { SqlValue.Null })
+                    }
+                    c += 1
+                }
+                rows.add(row)
+            }
+            sqlite3_reset(s)
+            sqlite3_clear_bindings(s)
+            let e = failed
+            if e != null {
+                return Err(e)
+            }
+            let changed = if columns == 0 { Int(sqlite3_changes(handle)) } else { rows.count }
+            let last = sqlite3_last_insert_rowid(handle)
+            return Ok((Rows(names, rows), Exec(changed, if last > 0 { last } else { null })))
+        }
+    }
+
+    pub fun close() {
+        if alive {
+            alive = false
+            unsafe {
+                for (_, s) in statements {
+                    sqlite3_finalize(s)
+                }
+                sqlite3_close_v2(handle)
+            }
+        }
+    }
+}
+
+// `text` with each list parameter's `?` written once per item; an empty
+// list is `null`, which nothing is in.
+fun expanded(text: String, params: List<SqlValue>): (String, List<SqlValue>) {
+    let out = StringBuilder()
+    var values: List<SqlValue> = []
+    var next = 0
+    var quote: Char? = null
+    for c in text.chars() {
+        let q = quote
+        if q != null {
+            out.appendChar(c)
+            if c == q {
+                quote = null
+            }
+        } else if c == '\'' or c == '"' {
+            quote = c
+            out.appendChar(c)
+        } else if c == '?' and next < params.count {
+            let p = params[next]
+            next += 1
+            match p {
+                SqlValue.Many(items) -> {
+                    if items.count == 0 {
+                        out.append("null")
+                    }
+                    var i = 0
+                    while i < items.count {
+                        if i > 0 {
+                            out.append(", ")
+                        }
+                        values.add(items[i])
+                        out.append("?")
+                        i += 1
+                    }
+                }
+                else                 -> {
+                    values.add(p)
+                    out.append("?")
+                }
+            }
+        } else {
+            out.appendChar(c)
+        }
+    }
+    return (out.build(), values)
+}
+
+// A `sql.Driver` over one connection.
+pub class SqliteDriver(pub connection: Connection) : Driver {
+    pub fun execute(text: String, params: List<SqlValue>): Result<Exec, DbError> {
+        let (_, e) = connection.run(text, params)?
+        return Ok(e)
+    }
+
+    pub fun query(text: String, params: List<SqlValue>): Result<Rows, DbError> {
+        let (r, _) = connection.run(text, params)?
+        return Ok(r)
+    }
+
+    pub fun returnsKeys(): Bool = false
+}
+
+// A database over the file at `path`, or in memory for `":memory:"`.
+pub fun open(path: String): Result<Database, DbError> {
+    let c = Connection.open(path)?
+    return Ok(Database(SqliteDriver(c)))
+}

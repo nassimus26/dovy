@@ -1,0 +1,115 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// BSON for the MongoDB driver (chapter 24.6): the bytes of the
+// specification's examples, doubles through their bits both ways, every
+// type read back as written, Extended JSON, and Dovy values as documents
+// with `@Id` as `_id`. A test against a real server, when one runs, is in
+// crates/dovy_cli/tests/mongo.rs.
+
+import mongo
+import mongo.{Bson, Document, Field, ObjectId}
+
+value Address(city: String, zip: String)
+
+value Person(
+    @Id id: String = "",
+    name: String,
+    age: Int,
+    score: f64?,
+    tags: List<String>,
+    address: Address,
+)
+
+fun main(): Result<Unit, mongo.MongoError> {
+    let hello = mongo.encode(Document().with("hello", "world"))
+    print(hello.hex())
+    let awesome = mongo.encode(
+        Document().with(
+            "BSON",
+            Bson.Array([Bson.Str("awesome"), Bson.Double(5.05), Bson.Int32(1986)]),
+        ),
+    )
+    print(awesome.hex())
+    print(mongo.decode(awesome)?)
+
+    var same = 0
+    let xs = [
+        0.0,
+        -0.0,
+        1.0,
+        -2.5,
+        0.1,
+        1.0e300,
+        -1.0e-300,
+        5.0e-324,
+        2.2250738585072014e-308,
+        1.7976931348623157e308,
+        123456.789,
+    ]
+    for x in xs {
+        let back = mongo.decode(mongo.encode(Document().with("x", Bson.Double(x))))?
+        match back.get("x") ?? Bson.Null {
+            Bson.Double(y) -> {
+                if x == y and (1.0 / x < 0.0) == (1.0 / y < 0.0) {
+                    same += 1
+                } else {
+                    print("$x differs: $y")
+                }
+            }
+            else           -> print("not a double")
+        }
+    }
+
+    print("$same of ${xs.count} doubles read back the same")
+    let id =
+        ObjectId.fromHex("507f1f77bcf86cd799439011") ?? return Err(mongo.MongoError(0, "", "no id"))
+    let all = Document([
+        Field("double", Bson.Double(-1.25)),
+        Field("string", Bson.Str("héllo")),
+        Field("doc", Bson.Doc(Document().with("a", Bson.Int32(1)))),
+        Field("array", Bson.Array([Bson.Bool(true), Bson.Null])),
+        Field(
+            "binary",
+            Bson.Binary(4, Bytes.fromHex("00112233445566778899aabbccddeeff") ?? Bytes.empty()),
+        ),
+        Field("oid", Bson.ObjectId(id.bytes)),
+        Field("bool", Bson.Bool(false)),
+        Field("date", Bson.DateTime(1700000000123)),
+        Field("null", Bson.Null),
+        Field("regex", Bson.Regex("^a.*", "i")),
+        Field("int32", Bson.Int32(-7)),
+        Field("timestamp", Bson.Timestamp((1700000000 << 32) | 3)),
+        Field("int64", Bson.Int64(-9007199254740993)),
+        Field("min", Bson.MinKey),
+        Field("max", Bson.MaxKey),
+    ])
+    let bytes = mongo.encode(all)
+    let read = mongo.decode(bytes)?
+    print("${bytes.count} bytes, same bytes again: ${mongo.encode(read).hex() == bytes.hex()}")
+    print(read)
+    print(read.at("doc.a")?.asInt)
+
+    let parsed = Document.parse(
+        "{\"_id\": {\"\$oid\": \"507f1f77bcf86cd799439011\"}, \"n\": {\"\$numberLong\": \"42\"}, \"when\": {\"\$date\": 1700000000000}, \"x\": 1.5}",
+    )?
+    print(mongo.encode(parsed).hex())
+
+    let p = Person(name = "Ada", age = 36, score = 9.5, tags = ["math"], address = Address("London", "N1"))
+    let d = mongo.toDocument(p)
+    print(d)
+    let withId = Person(id = "507f1f77bcf86cd799439011", name = "Ada", age = 36, score = null, tags = [], address = Address("London", "N1"))
+    let stored = mongo.toDocument(withId)
+    match stored.get("_id") ?? Bson.Null {
+        Bson.ObjectId(b) -> print("_id is the ObjectId ${b.hex()}")
+        else             -> print("_id is not an ObjectId")
+    }
+    let back: Person = mongo.fromDocument(stored)?
+    print(back)
+    match mongo.decode(Bytes.fromHex("0500000001") ?? Bytes.empty()) {
+        Ok(_)  -> print("unexpected")
+        Err(e) -> print(e)
+    }
+    print(Document.parse("[1]"))
+    return Ok(())
+}
