@@ -63,20 +63,15 @@ internal fun segmentName(dir: String, n: Int): String {
     return "$dir/wal-$digits.log"
 }
 
-// The records of a segment that were written whole, in order.
-internal fun readSegment(path: String): Result<List<Bytes>, IoError> {
-    let scan = scanSegment(path)?
-    return Ok(scan.records)
-}
-
 // What a segment holds: the records written whole, the bytes they take
 // from the start, and the segment's size. `whole < size` means the last
 // write was torn, or the bytes after `whole` were damaged.
-internal value SegmentScan(internal records: List<Bytes>, internal whole: Int, internal size: Int)
+internal value SegmentScan(internal records: List<Bytes>, internal whole: Int, internal size: Int, internal offsets: List<Int> = [])
 
 internal fun scanSegment(path: String): Result<SegmentScan, IoError> {
     let data = fs.readBytes(path)?
     var out = List<Bytes>()
+    var offsets = List<Int>()
     var at = 0
     while at + 8 <= data.count {
         let length = fixedAt(data, at, 4)
@@ -89,9 +84,10 @@ internal fun scanSegment(path: String): Result<SegmentScan, IoError> {
             break
         }
         out.add(record)
+        offsets.add(at)
         at += 8 + length
     }
-    return Ok(SegmentScan(out, at, data.count))
+    return Ok(SegmentScan(out, at, data.count, offsets))
 }
 
 // Cut a segment back to its first `whole` bytes, so that a torn tail is
@@ -106,16 +102,27 @@ internal fun cutSegment(path: String, whole: Int): Result<Unit, IoError> {
 }
 
 // The segment being written.
-internal class Wal(internal file: File, internal number: Int, internal var size: Int = 0) {
-    internal static fun create(dir: String, number: Int): Result<Wal, IoError> {
+internal class Wal(internal file: File, internal number: Int, internal ring: Keyring? = null, internal var size: Int = 0) {
+    // The data keys this segment's records were sealed with.
+    internal var keysUsed = List<Int>()
+
+    internal static fun create(dir: String, number: Int, ring: Keyring? = null): Result<Wal, IoError> {
         let file = File.update(segmentName(dir, number))?
         fs.syncDir(dir)?
-        return Ok(Wal(file, number))
+        return Ok(Wal(file, number, ring))
     }
 
     // Write a record, and unless `sync` is false wait until it is on
     // stable storage.
-    internal fun append(record: Bytes, sync: Bool = true): Result<Unit, IoError> {
+    internal fun append(plain: Bytes, sync: Bool = true): Result<Unit, IoError> {
+        let r = ring
+        var record = plain
+        if r != null {
+            record = r.seal(plain, recordAad(number, size))
+            if not keysUsed.contains(r.current) {
+                keysUsed.add(r.current)
+            }
+        }
         let out = ByteBuffer()
         putFixed(out, record.count, 4)
         putFixed(out, crc32c(record), 4)
@@ -135,4 +142,12 @@ internal class Wal(internal file: File, internal number: Int, internal var size:
     internal fun close() {
         file.close()
     }
+}
+
+internal fun recordAad(segment: Int, offset: Int): Bytes = "wal $segment $offset".bytes()
+
+// A record as written, opened when the log is sealed.
+internal fun unsealRecord(ring: Keyring?, segment: Int, offset: Int, record: Bytes): Result<Bytes, DbError> {
+    let r = ring ?? return Ok(record)
+    return r.open(record, recordAad(segment, offset), "log record at byte $offset of segment $segment")
 }

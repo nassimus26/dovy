@@ -39,15 +39,30 @@ internal fun readEntry(r: Reader): Entry {
     return Entry(k, value)
 }
 
-internal fun sealBlock(out: ByteBuffer, body: Bytes) {
+internal fun sealBlock(out: ByteBuffer, plain: Bytes, ring: Keyring? = null, id: Int = 0) {
+    var body = plain
+    if ring != null {
+        body = ring.seal(plain, blockAad(id, out.count))
+    }
     out.addBytes(body)
     putFixed(out, crc32c(body), 4)
+}
+
+internal fun blockAad(id: Int, at: Int): Bytes = "sst $id $at".bytes()
+
+// A checked block's body, opened when the table is sealed.
+internal fun unsealBlock(ring: Keyring?, path: String, id: Int, at: Int, body: Bytes): Result<Bytes, any Error> {
+    let r = ring ?? return Ok(body)
+    return match r.open(body, blockAad(id, at), "block at byte $at of $path") {
+        Ok(p) -> Ok(p)
+        Err(e) -> Err(e)
+    }
 }
 
 internal fun bloomHashes(key: Bytes): (Int, Int) = (crc32c(key), crc32c(key, 0x9E3779B9) | 1)
 
 // Write `entries`, in internal-key order, as table `path`.
-internal fun writeTable(path: String, entries: List<Entry>): Result<Unit, IoError> {
+internal fun writeTable(path: String, entries: List<Entry>, id: Int = 0, ring: Keyring? = null): Result<Unit, IoError> {
     let out = ByteBuffer()
     var index = ByteBuffer()
     var block = ByteBuffer()
@@ -61,7 +76,7 @@ internal fun writeTable(path: String, entries: List<Entry>): Result<Unit, IoErro
         last = e
         if block.count >= BLOCK {
             let at = out.count
-            sealBlock(out, block.toBytes())
+            sealBlock(out, block.toBytes(), ring, id)
             let k = encodeIKey(e.ikey)
             putVarint(index, k.count)
             index.addBytes(k)
@@ -73,7 +88,7 @@ internal fun writeTable(path: String, entries: List<Entry>): Result<Unit, IoErro
     let tail = last
     if block.count > 0 and tail != null {
         let at = out.count
-        sealBlock(out, block.toBytes())
+        sealBlock(out, block.toBytes(), ring, id)
         let k = encodeIKey(tail.ikey)
         putVarint(index, k.count)
         index.addBytes(k)
@@ -81,7 +96,7 @@ internal fun writeTable(path: String, entries: List<Entry>): Result<Unit, IoErro
         putVarint(index, out.count - at)
     }
     let indexAt = out.count
-    sealBlock(out, index.toBytes())
+    sealBlock(out, index.toBytes(), ring, id)
     let indexLength = out.count - indexAt
     var bits = keys.count * BLOOM_BITS_PER_KEY
     if bits < 64 {
@@ -101,7 +116,7 @@ internal fun writeTable(path: String, entries: List<Entry>): Result<Unit, IoErro
         }
     }
     let bloomAt = out.count
-    sealBlock(out, Bytes(filter))
+    sealBlock(out, Bytes(filter), ring, id)
     let bloomLength = out.count - bloomAt
     putFixed(out, indexAt, 8)
     putFixed(out, indexLength, 8)
@@ -124,8 +139,8 @@ pub value Corruption(pub path: String, pub detail: String) : Error {
 internal value BlockHandle(internal last: IKey, internal at: Int, internal length: Int)
 
 // An open table.
-internal class Sst(internal id: Int, internal path: String, internal file: File, internal blocks: List<BlockHandle>, internal filter: Bytes) {
-    internal static fun open(id: Int, path: String): Result<Sst, any Error> {
+internal class Sst(internal id: Int, internal path: String, internal file: File, internal blocks: List<BlockHandle>, internal filter: Bytes, internal ring: Keyring? = null) {
+    internal static fun open(id: Int, path: String, ring: Keyring? = null): Result<Sst, any Error> {
         let file = File.open(path)?
         let size = file.size()?
         if size < FOOTER {
@@ -135,8 +150,8 @@ internal class Sst(internal id: Int, internal path: String, internal file: File,
         if fixedAt(footer, 32, 8) != MAGIC {
             return Err(Corruption(path, "no table magic"))
         }
-        let index = checked(path, file.readBytesAt(fixedAt(footer, 0, 8), fixedAt(footer, 8, 8))?)?
-        let filter = checked(path, file.readBytesAt(fixedAt(footer, 16, 8), fixedAt(footer, 24, 8))?)?
+        let index = unsealBlock(ring, path, id, fixedAt(footer, 0, 8), checked(path, file.readBytesAt(fixedAt(footer, 0, 8), fixedAt(footer, 8, 8))?)?)?
+        let filter = unsealBlock(ring, path, id, fixedAt(footer, 16, 8), checked(path, file.readBytesAt(fixedAt(footer, 16, 8), fixedAt(footer, 24, 8))?)?)?
         var blocks = List<BlockHandle>()
         let r = Reader(index)
         while r.left > 0 {
@@ -148,7 +163,7 @@ internal class Sst(internal id: Int, internal path: String, internal file: File,
         if r.bad {
             return Err(Corruption(path, "a malformed index"))
         }
-        return Ok(Sst(id, path, file, blocks, filter))
+        return Ok(Sst(id, path, file, blocks, filter, ring))
     }
 
     // Whether the table may hold `key`.
@@ -166,7 +181,7 @@ internal class Sst(internal id: Int, internal path: String, internal file: File,
 
     internal fun block(i: Int): Result<List<Entry>, any Error> {
         let h = blocks[i]
-        let body = checked(path, file.readBytesAt(h.at, h.length)?)?
+        let body = unsealBlock(ring, path, id, h.at, checked(path, file.readBytesAt(h.at, h.length)?)?)?
         let r = Reader(body)
         var out = List<Entry>()
         while r.left > 0 {

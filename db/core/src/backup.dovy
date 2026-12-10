@@ -40,6 +40,8 @@ pub value BackupPoint(
     pub nextId: Int,
     pub tables: List<(Int, String)>,
     pub segments: List<(Int, String, Int)>,
+    // The text of `KEYS`, when the database is encrypted.
+    pub keys: String? = null,
 )
 
 // A backup's table: in this backup, or in the backup `ref`.
@@ -131,6 +133,10 @@ pub fun writeBackup(point: BackupPoint, to: String, base: String? = null): Resul
         segments.add(BackupSegment(n, crc32c(data), data.count))
     }
     let m = BackupManifest(to, point.clock, point.wall, point.firstSegment, point.nextId, tables, segments)
+    let keys = point.keys
+    if keys != null {
+        writeSynced("$to/KEYS", keys.bytes())?
+    }
     writeSynced("$to/BACKUP", manifestText(m).bytes())?
     match fs.syncDir(to) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
     return Ok(m)
@@ -232,8 +238,28 @@ pub fun restoreBackup(
     into: String,
     target: RecoveryTarget = RecoveryTarget.Latest,
     archive: String? = null,
+    encryption: Encryption? = null,
 ): Result<RestoreInfo, DbError> {
     let m = verifyBackup(backup)?
+    // An encrypted backup's keys: its own, those of the backups it refers
+    // to, and the archive's.
+    var ring: Keyring? = null
+    if fs.exists("$backup/KEYS") {
+        let enc = encryption ?? return Err(keyError("the backup in $backup is encrypted: restore it with its master key"))
+        let r = Keyring.load(backup, enc, false)?
+        for t in m.tables {
+            let ref = t.ref
+            if ref != null and fs.exists("$ref/KEYS") {
+                r.merge(fs.readText("$ref/KEYS").ok() ?? "")?
+            }
+        }
+        if archive != null and fs.exists("$archive/KEYS") {
+            r.merge(fs.readText("$archive/KEYS").ok() ?? "")?
+        }
+        r.path = "$into/KEYS"
+        ring = r
+    }
+    let fileRing = if encryption != null and encryption.files { ring } else { null }
     match target {
         RecoveryTarget.Commit(ts) -> {
             if ts < m.clock {
@@ -251,6 +277,10 @@ pub fun restoreBackup(
         return Err(backupError("$into is not empty"))
     }
     match fs.createDir(into, parents = true) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+    let keysOut = ring
+    if keysOut != null {
+        keysOut.save()?
+    }
     var maxId = 0
     for t in m.tables {
         let data = match fs.readBytes(m.tablePath(t)) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
@@ -260,9 +290,9 @@ pub fun restoreBackup(
         }
     }
     // The commits: the backup's segments, then the archive's later ones.
-    var sources = List<String>()
+    var sources = List<(String, Int)>()
     for s in m.segments {
-        sources.add(segmentName(backup, s.number))
+        sources.add((segmentName(backup, s.number), s.number))
     }
     if archive != null {
         var numbers = List<Int>()
@@ -276,19 +306,20 @@ pub fun restoreBackup(
         }
         let ordered = numbers.sortedWith { a, b -> a - b }
         for n in ordered {
-            sources.add(segmentName(archive, n))
+            sources.add((segmentName(archive, n), n))
         }
     }
-    let wal = match Wal.create(into, m.firstSegment) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
+    let wal = match Wal.create(into, m.firstSegment, fileRing) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
     var last = 0
     var replayed = 0
     var done = false
-    for path in sources {
+    for (path, number) in sources {
         if done {
             break
         }
-        let records = match readSegment(path) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
-        for record in records {
+        let scan = match scanSegment(path) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
+        for (i, sealed) in scan.records.indexed() {
+            let record = unsealRecord(fileRing, number, scan.offsets[i], sealed)?
             let c = decodeCommit(record) ?? return Err(DbError(DbErrorKind.Corruption, "a log record in $path that does not decode"))
             if c.ts <= last {
                 continue
@@ -354,9 +385,10 @@ pub fun restoreObject(
     rename: String? = null,
     target: RecoveryTarget = RecoveryTarget.Latest,
     archive: String? = null,
+    encryption: Encryption? = null,
 ): Result<ObjectRestore, DbError> {
-    restoreBackup(backup, scratch, target, archive)?
-    let old = Database.open(scratch)?
+    restoreBackup(backup, scratch, target, archive, encryption)?
+    let old = Database.open(scratch, Options(encryption = encryption))?
     let r = old.begin(Isolation.RepeatableRead)
     let result = copyObject(r, db, name, rename ?? name)
     r.rollback()

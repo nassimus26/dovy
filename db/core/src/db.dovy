@@ -82,7 +82,9 @@ pub value Options(
     pub maxTables: Int = 4,
     // Where finished log segments are copied, for point-in-time recovery
     // (backup.dovy); null keeps none.
-    pub archive: String? = null
+    pub archive: String? = null,
+    // Encryption at rest (crypt.dovy); null keeps the files plain.
+    pub encryption: Encryption? = null
 )
 
 // A value, or a deletion, as the memtable keeps it.
@@ -117,6 +119,10 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // them whole.
     internal var pins = 0
     internal var graveyard = List<String>()
+    // The data keys, when the database is encrypted.
+    internal var keyring: Keyring? = null
+    // The same, when the files are sealed with them.
+    internal var fileRing: Keyring? = null
 
     // Open the database in `dir`, creating it when empty, and recover what
     // the log holds.
@@ -153,9 +159,19 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 }
             }
         }
+        // The keys, before any sealed file is read.
+        var ring: Keyring? = null
+        let fresh = not fs.exists(manifest) and not (fs.list(dir).ok() ?? []).any { it.startsWith("wal-") }
+        let encryption = options.encryption
+        if encryption != null {
+            ring = Keyring.load(dir, encryption, fresh)?
+        } else if fs.exists("$dir/KEYS") {
+            return Err(keyError("the database in $dir is encrypted: open it with its master key"))
+        }
+        let fileRing = if encryption != null and encryption.files { ring } else { null }
         var tables = List<Sst>()
         for id in tableIds {
-            match Sst.open(id, tableName(dir, id)) {
+            match Sst.open(id, tableName(dir, id), fileRing) {
                 Ok(t) -> tables.insert(0, t)
                 Err(e) -> {
                     return Err(failed(e))
@@ -208,13 +224,15 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 Err(e) -> return Err(io(e))
             }
         }
-        let wal = match Wal.create(dir, last + 1) {
+        let wal = match Wal.create(dir, last + 1, fileRing) {
             Ok(w) -> w
             Err(e) -> {
                 return Err(io(e))
             }
         }
         let db = Db(dir, options, wal)
+        db.keyring = ring
+        db.fileRing = fileRing
         db.tables = tables
         db.nextId = nextId
         db.clock = clock
@@ -233,7 +251,8 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 // give a state that never existed.
                 return Err(DbError(DbErrorKind.Corruption, "log segment $n is damaged at byte ${scan.whole} of ${scan.size}, and later segments follow it"))
             }
-            for record in scan.records {
+            for (i, sealed) in scan.records.indexed() {
+                let record = unsealRecord(fileRing, n, scan.offsets[i], sealed)?
                 let c = decodeCommit(record) ?? return Err(DbError(DbErrorKind.Corruption, "a log record that does not decode"))
                 db.apply(c)
             }
@@ -450,11 +469,11 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             entries.add(Entry(k, s.value))
         }
         let path = tableName(dir, id)
-        match writeTable(path, entries) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
-        let table = match Sst.open(id, path) { Ok(v) -> v, Err(e) -> return Err(failed(e)) }
+        match writeTable(path, entries, id, fileRing) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+        let table = match Sst.open(id, path, fileRing) { Ok(v) -> v, Err(e) -> return Err(failed(e)) }
         syncLog()?
         let old = wal
-        let fresh = match Wal.create(dir, old.number + 1) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
+        let fresh = match Wal.create(dir, old.number + 1, fileRing) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
         tables.insert(0, table)
         wal = fresh
         // Segments finished by `rotateLog` before this one are in the
@@ -516,14 +535,20 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         let id = nextId
         nextId += 1
         let path = tableName(dir, id)
-        match writeTable(path, kept) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
-        let table = match Sst.open(id, path) { Ok(v) -> v, Err(e) -> return Err(failed(e)) }
+        match writeTable(path, kept, id, fileRing) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+        let table = match Sst.open(id, path, fileRing) { Ok(v) -> v, Err(e) -> return Err(failed(e)) }
         let old = tables
         tables = [table]
         writeManifest()?
         for t in old {
             t.close()
             discard(t.path)
+        }
+        // Every table is under the current key now; drop the keys nothing
+        // live was sealed with.
+        let ring = fileRing
+        if ring != null and firstSegment == wal.number {
+            ring.prune(wal.keysUsed)?
         }
         return Ok(Unit)
     }
@@ -544,6 +569,24 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         if not fs.exists(archive) {
             match fs.createDir(archive, parents = true) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
         }
+        let ring = keyring
+        if ring != null {
+            // The archive keeps the keys its segments were sealed with.
+            // Every key it ever held, since pruning the database's keys
+            // must not make archived segments unreadable.
+            var lines = List<String>()
+            for line in (fs.readText("$archive/KEYS").ok() ?? "").split("\n") {
+                if line.startsWith("key ") {
+                    lines.add(line)
+                }
+            }
+            for line in ring.text().split("\n") {
+                if line != "" and not lines.contains(line) {
+                    lines.add(line)
+                }
+            }
+            match writeKeys("$archive/KEYS", lines.join("\n") + "\n") { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+        }
         let data = match fs.readBytes(segmentName(dir, n)) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
         let file = match File.create(segmentName(archive, n)) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
         match file.writeBytes(data) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
@@ -559,12 +602,29 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         syncLog()?
         match wal.sync() { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
         let old = wal
-        let fresh = match Wal.create(dir, old.number + 1) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
+        let fresh = match Wal.create(dir, old.number + 1, fileRing) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
         wal = fresh
         old.close()
         archiveSegment(old.number)?
         return Ok(Unit)
     }
+
+    // Start sealing with a new data key. Files sealed with older keys stay
+    // readable; compaction rewrites them under the new one, after which
+    // the old keys are dropped.
+    pub fun rotateDataKey(): Result<Int, DbError> {
+        let ring = keyring ?? return Err(keyError("the database is not encrypted"))
+        return ring.addKey()
+    }
+
+    // Wrap every data key with `master`, without rewriting any data.
+    pub fun rewrapKeys(master: MasterKey): Result<Unit, DbError> {
+        let ring = keyring ?? return Err(keyError("the database is not encrypted"))
+        return ring.rewrap(master)
+    }
+
+    // The ids of the data keys the keyring holds.
+    pub fun dataKeys(): List<Int> = (keyring?.keys ?? []).map { it.id }
 
     // Start a backup: the files that hold every commit so far, with the
     // length of each log segment to copy. They stay on disk until
@@ -585,7 +645,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             }
         }
         segments.add((wal.number, segmentName(dir, wal.number), wal.size))
-        return Ok(BackupPoint(clock, __wallNanos(), firstSegment, nextId, tableFiles, segments))
+        return Ok(BackupPoint(clock, __wallNanos(), firstSegment, nextId, tableFiles, segments, keyring?.text()))
     }
 
     // Back up into `to` (see backup.dovy), all at once: the engine waits

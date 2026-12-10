@@ -1,6 +1,6 @@
 # Security: encryption at rest
 
-> Status: specified on 2026-12-10; being built. This page says which parts work as they land.
+> Status: specified on 2026-12-10. **Database level works** (every file sealed, master and data keys, rotation, pruning by compaction, rewrapping, encrypted backups and point-in-time recovery; `db/core/src/crypt_test.dovy`). Table, collection, column and field levels are being built.
 
 Dovy-DB encrypts data at rest at three levels, which can be combined:
 
