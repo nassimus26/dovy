@@ -41,6 +41,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("http", "http/client.dovy", include_str!("../../../std/http/client.dovy")),
     ("http", "http/events.dovy", include_str!("../../../std/http/events.dovy")),
     ("http", "http/h2.dovy", include_str!("../../../std/http/h2.dovy")),
+    ("http", "http/h3.dovy", include_str!("../../../std/http/h3.dovy")),
     ("http", "http/hpack.dovy", include_str!("../../../std/http/hpack.dovy")),
     ("http", "http/message.dovy", include_str!("../../../std/http/message.dovy")),
     ("http", "http/server.dovy", include_str!("../../../std/http/server.dovy")),

@@ -1,6 +1,9 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+// Generated `==` on a recursive enum (chapter 4.8) compares its values
+// all the way down.
+
 enum V {
     I(n: Int)
     Many(items: List<V>)

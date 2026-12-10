@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// QUIC's key schedule and header protection, against RFC 9001's
+// QUIC's key schedule and header protection (chapter 17.8), against RFC 9001's
 // Appendix A vectors.
 import tls
 import tls.{QuicKeys}

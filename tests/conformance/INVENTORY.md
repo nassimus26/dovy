@@ -172,10 +172,10 @@ with no program is a gap of the suite (chapter 25.10).
 | 17.2 Modules | run/fs_files.dovy, run/fs_open_files.dovy, run/net_sockets.dovy |
 | 17.3 Collections | run/list_helpers.dovy, run/sort_radix.dovy |
 | 17.4 Strings | run/regex.dovy, run/regex_runtime_pattern.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_parse.dovy, run/unicode_text.dovy, errors/regex_literal.dovy |
-| 17.5 A web service | run/http2.dovy, run/http_client_pool.dovy, run/http_middleware.dovy, run/http_server.dovy, run/http_timeout.dovy, run/https.dovy, run/server_events.dovy, run/websocket.dovy |
+| 17.5 A web service | run/http2.dovy, run/http3.dovy, run/http_client_pool.dovy, run/http_middleware.dovy, run/http_server.dovy, run/http_timeout.dovy, run/https.dovy, run/server_events.dovy, run/websocket.dovy |
 | 17.6 Time | run/time_calendar.dovy, run/time_format.dovy, run/time_zones.dovy, errors/time_literals.dovy |
 | 17.7 Logging and observability | run/observability.dovy |
-| 17.8 What is written in Dovy, and what is bound | run/crypto.dovy, run/https.dovy, run/tls.dovy |
+| 17.8 What is written in Dovy, and what is bound | run/crypto.dovy, run/https.dovy, run/quic.dovy, run/quic_keys.dovy, run/tls.dovy |
 | 17.9 Stability | none |
 | 17.10 Files, bytes and memory for systems software | run/bytes.dovy, run/fs_open_files.dovy, run/fs_walk.dovy, run/memory_budget.dovy |
 | 17.11 Reading what is not trusted | run/crypto_algorithms.dovy, run/der.dovy, run/keystore.dovy, run/net_dns.dovy, run/net_dns_encrypted.dovy, run/net_dnssec.dovy, run/tls_observe.dovy, run/x509_describe.dovy |
@@ -247,7 +247,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 24.3 Configuration | run/config.dovy |
 | 24.4 Dependency injection | run/inject.dovy, run/inject_profiles.dovy, errors/inject.dovy, errors/inject_profiles.dovy |
 | 24.5 HTTP endpoints and clients | run/controllers.dovy, run/controllers_wire.dovy, run/http_clients.dovy, errors/controllers.dovy |
-| 24.6 Databases | run/object_mapping.dovy, run/mongo_bson.dovy, run/mysql_wire.dovy, run/paging.dovy, run/postgres_wire.dovy, run/relations.dovy, run/repositories.dovy, run/sql.dovy, run/sqlite_driver.dovy, run/transactional.dovy, errors/document_repositories.dovy, errors/object_mapping.dovy, errors/paging.dovy, errors/relations.dovy, errors/repositories.dovy, errors/transactional.dovy |
+| 24.6 Databases | run/mongo_bson.dovy, run/mysql_wire.dovy, run/object_mapping.dovy, run/paging.dovy, run/postgres_wire.dovy, run/relations.dovy, run/repositories.dovy, run/sql.dovy, run/sqlite_driver.dovy, run/transactional.dovy, errors/document_repositories.dovy, errors/object_mapping.dovy, errors/paging.dovy, errors/relations.dovy, errors/repositories.dovy, errors/transactional.dovy |
 | 24.7 Caching, scheduling and resilience | run/cache.dovy, run/resilience.dovy, run/schedule.dovy, run/wrapping.dovy |
 | 24.8 Observability | run/observability.dovy, run/otel_export.dovy, run/wrapping.dovy |
 | 24.9 Events | run/events.dovy, run/events_on.dovy |
