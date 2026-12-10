@@ -1,0 +1,103 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import collections.{ListCursor}
+
+/// A bounded queue for one producer and one consumer: a ring with the
+/// consumer's position and the producer's, each written by its own side
+/// only, so `push` and `pop` are wait-free.
+pub shared class SpscQueue<T>(capacity: Int) : Closeable, Queue<T> {
+    // The pop position, the push position, then a word per slot.
+    let words: List<Int> = zeroWords(2 + capacity)
+
+    /// The number of elements.
+    pub get count: Int {
+        let at = __address(words)
+        let popped = __atomicLoad(at, 0)
+        return __atomicLoad(at, 1) - popped
+    }
+
+    /// Whether there are no elements.
+    pub get isEmpty: Bool = count == 0
+
+    /// Adds `element`; false when full.
+    pub fun push(element: T): Bool {
+        let at = __address(words)
+        let end = __atomicLoad(at, 1)
+        if end - __atomicLoad(at, 0) >= capacity {
+            return false
+        }
+        __atomicStore(at, 2 + end % capacity, __wordOf(Boxed(element)))
+        __atomicStore(at, 1, end + 1)
+        return true
+    }
+
+    /// Removes and returns the next element, or `null` when empty.
+    pub fun pop(): T? {
+        let at = __address(words)
+        let start = __atomicLoad(at, 0)
+        if start == __atomicLoad(at, 1) {
+            return null
+        }
+        let w = __atomicSwap(at, 2 + start % capacity, 0)
+        __atomicStore(at, 0, start + 1)
+        let box = __wordRef<Boxed<T>>(w)
+        __wordRetire(w)
+        return box.value
+    }
+
+    /// The element `pop()` would return, without removing it.
+    pub fun peek(): T? {
+        let at = __address(words)
+        let start = __atomicLoad(at, 0)
+        if start == __atomicLoad(at, 1) {
+            return null
+        }
+        __epochEnter()
+        let w = __atomicLoad(at, 2 + start % capacity)
+        let found: T? = if w == 0 { null } else { __wordRef<Boxed<T>>(w).value }
+        __epochLeave()
+        return found
+    }
+
+    /// Releases what the collection still holds; called when the last reference goes.
+    pub fun close() {
+        while true {
+            pop() ?? break
+        }
+    }
+
+    /// The queue name of `push`.
+    pub fun offer(element: T): Bool = push(element)
+
+    /// Removes every element. Like `pop`, only the consumer calls it.
+    pub fun clear() {
+        while true {
+            pop() ?? break
+        }
+    }
+
+    /// `for x in queue` goes over a snapshot, front to back.
+    pub fun iterator(): ListCursor<T> = ListCursor(snapshot(), 0)
+
+    /// The contents as text.
+    pub fun show(): String = snapshot().show()
+
+    /// The elements at one instant, front to back.
+    pub fun snapshot(): List<T> {
+        var out: List<T> = []
+        let at = __address(words)
+        __epochEnter()
+        var pos = __atomicLoad(at, 0)
+        let end = __atomicLoad(at, 1)
+        while pos < end {
+            let w = __atomicLoad(at, 2 + pos % capacity)
+            if w != 0 {
+                out.add(__wordRef<Boxed<T>>(w).value)
+            }
+            pos += 1
+        }
+        __epochLeave()
+        return out
+    }
+}

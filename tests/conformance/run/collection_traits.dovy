@@ -1,0 +1,232 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The collection traits of chapter 28.2: one generic function per level
+// of the tree, used with every collection that implements it, plain and
+// thread-safe alike.
+
+import collections.{Deque, BitSet, EnumMap, EnumSet, IdentityMap, IdentitySet, BiMap, PersistentList, PersistentMap, PersistentSet, PriorityQueue, RecencyMap, SmallList, SortedMap, SortedSet, Trie}
+import sync.{ConcurrentDeque, ConcurrentMap, ConcurrentPriorityQueue, ConcurrentQueue, ConcurrentSet, ConcurrentSortedMap, ConcurrentSortedSet, CopyOnWriteList, CopyOnWriteSet, SpscQueue}
+
+enum Color { Red, Green, Blue }
+
+class Node(let id: Int)
+
+// Iterable: anything a `for` loop goes over.
+fun total<C: Iterable<Int>>(xs: C): Int {
+    var sum = 0
+    for x in xs {
+        sum += x
+    }
+    return sum
+}
+
+// Collection: the size, through a trait object.
+fun describe(c: any Collection<Int>): String = "${c.count} empty=${c.isEmpty}"
+
+// Indexed, read-only: works on any list-like collection.
+fun ends<L: Indexed<Int>>(xs: L): String = "${xs[0]}..${xs[xs.count - 1]} first=${xs.first} last=${xs.last}"
+
+// MutableIndexed: changes the caller's collection through `inout`.
+fun doubleAll<L: MutableIndexed<Int>>(xs: inout L) {
+    for i in 0..<xs.count {
+        xs[i] = xs[i] * 2
+    }
+    xs.add(-1)
+    _ = xs.removeLast()
+}
+
+// Distinct and MutableDistinct.
+fun addTwice<S: MutableDistinct<Int>>(s: inout S): String {
+    let first = s.add(7)
+    let second = s.add(7)
+    let gone = s.remove(7)
+    return "$first $second $gone ${s.contains(7)} ${s.count}"
+}
+
+// SortedDistinct: navigation.
+fun around<S: SortedDistinct<Int>>(s: S, x: Int): String =
+    "${s.first} ${s.last} ${s.floor(x)} ${s.ceiling(x)} ${s.lower(x)} ${s.higher(x)}"
+
+// Keyed and MutableKeyed.
+fun bump<M: MutableKeyed<String, Int>>(m: inout M, key: String) {
+    m[key] = (m[key] ?? 0) + 1
+}
+
+fun keysOf(m: any Keyed<String, Int>): String = "${m.keys} ${m.values} ${m.containsKey("a")}"
+
+// SortedKeyed and MutableSortedKeyed.
+fun sortedEnds<M: MutableSortedKeyed<Int, String>>(m: inout M): String {
+    let low = m.floor(15)
+    let first = m.pollFirst()
+    return "$low $first ${m.firstKey} ${m.lastKey} ${m.higher(20)}"
+}
+
+// ConcurrentKeyed: the atomic read-and-change steps.
+fun once<M: ConcurrentKeyed<String, Int>>(m: M): String {
+    let a = m.putIfAbsent("k", 1)
+    let b = m.putIfAbsent("k", 2)
+    let c = m.getOrPut("j") { 3 }
+    return "$a $b $c ${m["k"]}"
+}
+
+// Queue: offer, peek and pop in the queue's own order.
+fun drain<Q: Queue<Int>>(q: inout Q): List<Int> {
+    _ = q.offer(5)
+    _ = q.offer(1)
+    _ = q.offer(3)
+    var out: List<Int> = []
+    out.add(q.peek() ?? -1)
+    while true {
+        out.add(q.pop() ?? break)
+    }
+    return out
+}
+
+// DoubleEnded: both ends.
+fun ends2<D: DoubleEnded<Int>>(d: inout D): String {
+    d.addLast(2)
+    d.addFirst(1)
+    d.addLast(3)
+    return "${d.first} ${d.last} ${d.removeFirst()} ${d.removeLast()} ${d.count}"
+}
+
+fun main() {
+    // Iterable and Collection.
+    print(total([1, 2, 3]))
+    let ints: Set<Int> = [4, 5]
+    print(total(ints))
+    print(total(SortedSet.of([3, 1, 2])))
+    print(total(Deque.of([1, 1])))
+    print(describe([1, 2, 3]))
+    print(describe(PriorityQueue.of([1])))
+    print(describe(ConcurrentSet<Int>()))
+
+    // Indexed.
+    print(ends([1, 2, 3]))
+    print(ends(Deque.of([4, 5, 6])))
+    print(ends(PersistentList.of([7, 8])))
+    print(ends(SmallList<Int, 4>.of([9, 10])))
+    print(ends(CopyOnWriteList.of([11, 12])))
+
+    // MutableIndexed: values change only the variable passed.
+    var list = [1, 2]
+    let before = list
+    doubleAll(&list)
+    print("$list $before")
+    var deque = Deque.of([3])
+    doubleAll(&deque)
+    print(deque)
+    var persistent = PersistentList.of([4])
+    doubleAll(&persistent)
+    print(persistent.toList())
+    var small = SmallList<Int, 2>.of([5])
+    doubleAll(&small)
+    print(small)
+    var shared = CopyOnWriteList.of([6])
+    doubleAll(&shared)
+    print(shared)
+
+    // Sets.
+    var set: Set<Int> = [1]
+    print(addTwice(&set))
+    var sortedSet = SortedSet.of([1])
+    print(addTwice(&sortedSet))
+    var bits = BitSet()
+    print(addTwice(&bits))
+    var pset = PersistentSet.of([1])
+    print(addTwice(&pset))
+    var cset = ConcurrentSet<Int>()
+    print(addTwice(&cset))
+    var cowSet = CopyOnWriteSet<Int>()
+    print(addTwice(&cowSet))
+    var csorted = ConcurrentSortedSet<Int>()
+    print(addTwice(&csorted))
+    let colors = EnumSet.of([Color.Red])
+    print(colors.contains(Color.Red))
+    var nodes = IdentitySet<Node>()
+    let n = Node(1)
+    print("${nodes.add(n)} ${nodes.add(Node(1))} ${nodes.count}")
+
+    // Sorted sets.
+    print(around(SortedSet.of([10, 20, 30]), 20))
+    print(around(ConcurrentSortedSet.of([10, 20, 30]), 25))
+
+    // Maps.
+    var map: Map<String, Int> = ["a": 1]
+    bump(&map, "a")
+    bump(&map, "b")
+    print("$map ${keysOf(map)}")
+    var sortedMap: SortedMap<String, Int> = SortedMap()
+    bump(&sortedMap, "z")
+    bump(&sortedMap, "a")
+    print(keysOf(sortedMap))
+    var pmap = PersistentMap<String, Int>()
+    bump(&pmap, "a")
+    print(keysOf(pmap))
+    var bimap = BiMap<String, Int>()
+    bump(&bimap, "a")
+    print(keysOf(bimap))
+    var trie = Trie<Int>()
+    bump(&trie, "b")
+    bump(&trie, "a")
+    print(keysOf(trie))
+    var cmap = ConcurrentMap<String, Int>()
+    bump(&cmap, "a")
+    print(keysOf(cmap))
+    var csmap = ConcurrentSortedMap<String, Int>()
+    bump(&csmap, "b")
+    bump(&csmap, "a")
+    print(keysOf(csmap))
+    var enumMap = EnumMap<Color, Int>()
+    enumMap[Color.Blue] = 3
+    print(enumMap.keys)
+    var idMap = IdentityMap<Node, Int>()
+    idMap[n] = 1
+    print(idMap.containsKey(n))
+
+    // Sorted maps.
+    var sm: SortedMap<Int, String> = [10: "a", 20: "b", 30: "c"]
+    print(sortedEnds(&sm))
+    var csm: ConcurrentSortedMap<Int, String> = [10: "a", 20: "b", 30: "c"]
+    print(sortedEnds(&csm))
+
+    // Concurrent maps.
+    print(once(ConcurrentMap<String, Int>()))
+    print(once(ConcurrentSortedMap<String, Int>()))
+
+    // Queues: first in first out, or smallest first.
+    var dq = Deque<Int>()
+    print(drain(&dq))
+    var pq = PriorityQueue<Int>()
+    print(drain(&pq))
+    var cq = ConcurrentQueue<Int>()
+    print(drain(&cq))
+    var bounded = ConcurrentQueue<Int>(capacity = 2)
+    print(drain(&bounded))
+    var spsc = SpscQueue<Int>(4)
+    print(drain(&spsc))
+    var cdq = ConcurrentDeque<Int>()
+    print(drain(&cdq))
+    var cpq = ConcurrentPriorityQueue<Int>()
+    print(drain(&cpq))
+
+    // Deques.
+    var d2 = Deque<Int>()
+    print(ends2(&d2))
+    var cd2 = ConcurrentDeque<Int>()
+    print(ends2(&cd2))
+
+    // The cursor of a trait object, and of a map's entries.
+    let anyList: any Iterable<Int> = [1, 2]
+    for x in anyList {
+        print(x)
+    }
+    let entries: any Iterable<(String, Int)> = map
+    for (k, v) in entries {
+        print("$k=$v")
+    }
+    var recent = RecencyMap<String, Int>()
+    recent["x"] = 1
+    print(recent.count)
+}

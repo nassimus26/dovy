@@ -1,0 +1,117 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import collections.{ListCursor}
+
+/// A list that many fibers read without waiting, each reading a snapshot,
+/// and that writers replace whole. For lists read far more often than
+/// changed, such as listeners. A word refers to the list now: readers load
+/// it, with no lock; writers take turns, copy it and publish the copy.
+pub shared class CopyOnWriteList<T>() : Closeable, MutableIndexed<T> {
+    /// Built from a literal too (chapter 28.3): `let x: CopyOnWriteList<Int> = [1, 2]`.
+    pub static fun of(elements: List<T>): CopyOnWriteList<T> {
+        let out = CopyOnWriteList<T>()
+        out.addAll(elements)
+        return out
+    }
+
+    let words: List<Int> = zeroWords(1)
+    var turns = 0
+
+    init {
+        __atomicStore(__address(words), 0, __wordOf(Boxed<List<T>>([])))
+    }
+
+    fun list(): List<T> = loadRef<Boxed<List<T>>>(words, 0).value
+
+    fun publish(next: List<T>) {
+        _ = swapRef(words, 0, Boxed(next))
+    }
+
+    /// The number of elements.
+    pub get count: Int = list().count
+
+    /// Whether there are no elements.
+    pub get isEmpty: Bool = list().isEmpty
+
+    /// `list[index]`. Fails when the index is out of range.
+    pub fun get(index: Int): T = list()[index]
+
+    /// `list[index] = element`.
+    pub fun set(index: Int, element: T) {
+        turns += 1
+        var copy = list()
+        copy[index] = element
+        publish(copy)
+    }
+
+    /// Adds the element.
+    pub fun add(element: T) {
+        turns += 1
+        var copy = list()
+        copy.add(element)
+        publish(copy)
+    }
+
+    /// Adds every element of the argument, in order.
+    pub fun addAll(elements: List<T>) {
+        turns += 1
+        var copy = list()
+        copy.addAll(elements)
+        publish(copy)
+    }
+
+    /// The first element, or `null` when empty.
+    pub get first: T? = list().first
+
+    /// The last element, or `null` when empty.
+    pub get last: T? = list().last
+
+    /// Removes the last element and returns it, or null when empty.
+    pub fun removeLast(): T? {
+        turns += 1
+        var copy = list()
+        let removed = copy.removeLast()
+        publish(copy)
+        return removed
+    }
+
+    /// Removes and returns the element at `index`, moving the later elements down: O(n).
+    pub fun removeAt(index: Int): T {
+        turns += 1
+        var copy = list()
+        let removed = copy.removeAt(index)
+        publish(copy)
+        return removed
+    }
+
+    /// Removes the elements `remove` accepts and returns how many.
+    pub fun removeWhere(remove: (T) -> Bool): Int {
+        turns += 1
+        var copy = list()
+        let before = copy.count
+        copy.removeWhere(remove)
+        publish(copy)
+        return before - copy.count
+    }
+
+    /// Removes every element.
+    pub fun clear() {
+        turns += 1
+        publish([])
+    }
+
+    /// The elements at one instant.
+    pub fun snapshot(): List<T> = list()
+
+    /// `for x in list` goes over a snapshot.
+    pub fun iterator(): ListCursor<T> = ListCursor(list(), 0)
+
+    /// Releases what the collection still holds; called when the last reference goes.
+    pub fun close() {
+        __wordRelease(__atomicSwap(__address(words), 0, 0))
+    }
+
+    /// The contents as text.
+    pub fun show(): String = list().show()
+}

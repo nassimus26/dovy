@@ -1,0 +1,62 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import collections.{ListCursor}
+
+/// A priority queue for many fibers, smallest first by the element type's
+/// `Ord`.
+pub shared class ConcurrentPriorityQueue<T>() : Queue<T> {
+    /// Built from a literal too (chapter 28.3): `let x: ConcurrentPriorityQueue<Int> = [3, 1]`.
+    pub static fun of(elements: List<T>): ConcurrentPriorityQueue<T> {
+        let out = ConcurrentPriorityQueue<T>()
+        for e in elements {
+            out.push(e)
+        }
+        return out
+    }
+
+    // Keyed by the element and its arrival, so equal elements leave in
+    // the order they came; the arrivals are counted in `words`.
+    let list: SkipList<(T, Int), Bool> = SkipList()
+    let words: List<Int> = zeroWords(1)
+
+    /// The number of elements.
+    pub get count: Int = list.count
+
+    /// Whether there are no elements.
+    pub get isEmpty: Bool = list.count == 0
+
+    /// The first element, or null when empty.
+    pub fun peek(): T? = list.first()?.0?.0
+
+    /// Adds `element`.
+    pub fun push(element: T) {
+        let arrival = __atomicAdd(__address(words), 0, 1)
+        _ = list.put(order(), (element, arrival), true, true)
+    }
+
+    /// Removes the first element and returns it, or null when empty.
+    pub fun pop(): T? = list.pollFirst(order())?.0?.0
+
+    /// The queue name of `push`: always true, the queue has no bound.
+    pub fun offer(element: T): Bool {
+        push(element)
+        return true
+    }
+
+    /// `for x in queue` goes over a snapshot, first to last.
+    pub fun iterator(): ListCursor<T> = ListCursor(snapshot(), 0)
+
+    /// Removes every element.
+    pub fun clear() {
+        while list.pollFirst(order()) != null {}
+    }
+
+    /// The elements, first to last.
+    pub fun snapshot(): List<T> = list.entries().map { it.0.0 }
+
+    fun order(): ((T, Int), (T, Int)) -> Int = { a, b ->
+        let c = __compare(a.0, b.0)
+        if c != 0 { c } else { __compare(a.1, b.1) }
+    }
+}

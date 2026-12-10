@@ -299,6 +299,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             expr_tys,
             local_tys,
             ret_ty,
+            ret_dyn: None,
             owner,
             targs: targs.to_vec(),
             params: params.clone(),

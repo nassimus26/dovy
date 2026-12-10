@@ -51,7 +51,9 @@ Rules:
 
 - A trait cannot be instantiated.
 - A type lists the traits it implements after `:`, and may implement any number.
-- A trait may extend other traits: `trait Sortable<T> : Eq, Ord`.
+- A trait may extend other traits: `trait Sortable<T> : Eq, Ord`. Implementing it implements them too, so the type provides their required members as well; a bound or an `any` of the trait reaches every inherited member, and an `any` of a trait converts to an `any` of a trait it extends. A trait extends another at most once, and never itself.
+- A required method that changes its receiver is declared `mut fun`. A value type implements it with a `mut fun`, so calling it needs a `var` or an `inout` parameter; a class implements it with a plain method. A member declared without `mut` cannot be implemented by a `mut fun`, since code holding the trait may call it on a `let`.
+- A trait member that returns `any T` may be implemented by a method returning a concrete type that implements `T`: `fun iterator(): any Iterator<T>` is met by `fun iterator(): ListIterator<T>`, so code using the concrete type keeps the concrete result and pays no box.
 - A trait may have type parameters: `trait Repository<T, Id>`.
 - A member that must not be replaced is written as an extension function on the types that implement the trait, `fun T.id<T: Shape>() = name.lower()`, which is dispatched statically ([3.8](03-bindings-and-functions.md#38-extension-functions)).
 
@@ -295,6 +297,7 @@ fun largest<T: Shape>(shapes: List<T>): T? { ... }    // one concrete type; stat
 - As a bound on a type parameter, a trait costs nothing at run time.
 - As a type, written `any Shape`, it accepts any implementing type and dispatches through a method table. A value stored as `any Shape` is boxed. The bare trait name is never a type, so the cost is always visible ([2.14](02-types.md#214-traits)).
 - `x is Circle` narrows, `x as Circle` fails on mismatch, `x as? Circle` gives null.
+- An `any` is read-only: its `mut` members cannot be called through it. Copies of an `any` share one box, so changing a value inside it would change every copy, which value semantics forbids. Code that changes a value through a trait takes a type parameter, `fun fill<L: MutableIndexed<Int>>(xs: inout L)`, which is also faster. The cursor a `for` loop makes for itself is the one exception, since nothing else holds it.
 
 ## 5.10 Cost
 

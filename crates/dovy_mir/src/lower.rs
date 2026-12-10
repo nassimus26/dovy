@@ -134,8 +134,8 @@ pub fn lower(
     while let Some(work) = l.queue.pop_front() {
         let id = FuncId(l.program.functions.len() as u32);
         let mut func = match work {
-            Work::Hir(f, targs) => FnLower::lower(&mut l, f, &targs, package, false),
-            Work::Boxed(f, targs) => FnLower::lower(&mut l, f, &targs, package, true),
+            Work::Hir(f, targs) => FnLower::lower(&mut l, f, &targs, package, Shim::default()),
+            Work::Boxed(f, targs, shim) => FnLower::lower(&mut l, f, &targs, package, shim),
             Work::Drop(ty) => l.drop_glue(ty, id, package),
             Work::RetainElems(ty) => l.retain_elems_glue(ty, id, package),
             Work::Trace(ty) => l.trace_glue(ty, id, package),
@@ -206,12 +206,22 @@ struct AdtLayout {
     closed: Option<u32>,
 }
 
+/// How a trait object's table entry differs from the method it calls.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+struct Shim {
+    /// A method of a scalar type (a number, `Bool`, `Char`): its receiver
+    /// by the address of the box.
+    recv: bool,
+    /// A member the trait declares returning this trait type, implemented
+    /// returning a concrete type: the result boxed into it.
+    ret: Option<Ty>,
+}
+
 /// A function to make, in the order of the ids given out.
 enum Work {
     Hir(hir::FuncId, Vec<Ty>),
-    /// A method of a scalar type (a number, `Bool`, `Char`) as a trait
-    /// object's table calls it: its receiver by the address of the box.
-    Boxed(hir::FuncId, Vec<Ty>),
+    /// A method as a trait object's table calls it (see [`Shim`]).
+    Boxed(hir::FuncId, Vec<Ty>, Shim),
     /// What releases the contents of a heap block holding this type.
     Drop(Ty),
     /// What retains the elements of a copied block of this list type.
@@ -261,7 +271,7 @@ struct Lower<'a> {
     /// The function made for each function and list of type arguments.
     funcs: HashMap<(hir::FuncId, Vec<Ty>), FuncId>,
     /// The [`Work::Boxed`] versions of methods.
-    boxed_funcs: HashMap<(hir::FuncId, Vec<Ty>), FuncId>,
+    boxed_funcs: HashMap<(hir::FuncId, Vec<Ty>, Shim), FuncId>,
     /// Functions given an id and not made yet, in the order of their ids.
     queue: VecDeque<Work>,
     next_func: u32,
@@ -444,7 +454,14 @@ impl<'a> Lower<'a> {
                     _ => true,
                 }),
                 ExprKind::Call { func, receiver: Some(r), .. } => {
-                    !matches!(hir.func(*func).kind, FuncKind::Method { mutates: true, .. }) || local(*r)
+                    let mutates = match hir.func(*func).kind {
+                        FuncKind::Method { mutates, .. } => mutates,
+                        FuncKind::Trait { trait_, index } => {
+                            hir.trait_def(trait_).members.get(index).is_some_and(|m| m.mutates)
+                        }
+                        _ => false,
+                    };
+                    !mutates || local(*r)
                 }
                 _ => true,
             });
@@ -618,21 +635,43 @@ impl<'a> Lower<'a> {
         let tr = self.tys.dyn_of(dyn_ty).expect("a trait type").clone();
         let next = self.type_ids.len() as u64 + 1;
         let type_id = *self.type_ids.entry(concrete).or_insert(next);
-        let members: Vec<hir::FuncId> = self.hir.trait_def(tr.trait_).members.iter().map(|m| m.func).collect();
+        // The trait's members, then those of the traits it extends, in the
+        // order `with_supers` gives (`dyn_slot` counts the same way).
+        let mut members: Vec<(hir::FuncId, Vec<Ty>)> = Vec::new();
+        let tys = &mut self.tys;
+        for t in hir::Hir::supers_in(&self.hir.traits, &tr, None, &mut |t, sb| tys.subst(t, sb)) {
+            for m in &self.hir.trait_def(t.trait_).members {
+                members.push((m.func, t.args.clone()));
+            }
+        }
         let mut funcs = Vec::new();
         // A scalar is boxed, and its methods take it by value: the table
         // has versions that read it from the box.
         let scalar = !self.by_ref(concrete) && self.mty(concrete).is_some_and(|m| !m.is_agg());
-        for m in members {
-            let mut targs = tr.args.clone();
+        for (m, args) in members {
+            let mut targs = args;
             targs.push(concrete);
+            // The return the trait declares, against the implementation's.
+            let declared = {
+                let mdef = self.hir.func(m);
+                let sub: Vec<(hir::ParamId, Ty)> = mdef.generics.iter().copied().zip(targs.iter().copied()).collect();
+                self.tys.subst(mdef.ret, &sub)
+            };
             let (f, t) = self.resolve(m, targs);
-            if scalar {
-                let key = (f, t);
+            let actual = {
+                let fdef = self.hir.func(f);
+                let sub: Vec<(hir::ParamId, Ty)> = fdef.generics.iter().copied().zip(t.iter().copied()).collect();
+                self.tys.subst(fdef.ret, &sub)
+            };
+            let ret = (declared != actual && self.tys.dyn_of(declared).is_some() && self.tys.dyn_of(actual).is_none())
+                .then_some(declared);
+            let shim = Shim { recv: scalar, ret };
+            if shim != Shim::default() {
+                let key = (f, t, shim);
                 let id = match self.boxed_funcs.get(&key) {
                     Some(id) => *id,
                     None => {
-                        let id = self.new_func(Work::Boxed(key.0, key.1.clone()));
+                        let id = self.new_func(Work::Boxed(key.0, key.1.clone(), shim));
                         self.boxed_funcs.insert(key, id);
                         id
                     }
@@ -1208,6 +1247,8 @@ struct FnLower<'l, 'a> {
     /// The type of each expression and local, in this instance.
     expr_tys: Vec<Ty>,
     ret_ty: Ty,
+    /// The trait type the result is boxed into (see [`Shim::ret`]).
+    ret_dyn: Option<Ty>,
     local_tys: Vec<Ty>,
     /// The function instance being lowered, or the one whose lambda is.
     owner: hir::FuncId,
@@ -1265,16 +1306,38 @@ impl<'a> Lower<'a> {
     }
 }
 
+impl Lower<'_> {
+    /// Whether `func` takes `self` by address: a `mut fun` of a value, or
+    /// a trait's `mut fun` default run on a value.
+    fn self_by_ref(&self, func: hir::FuncId, targs: &[Ty]) -> bool {
+        let def = self.hir.func(func);
+        match def.kind {
+            FuncKind::Method { adt, mutates: true } => self.hir.adt(adt).kind.is_value(),
+            FuncKind::Trait { trait_, index } => {
+                let t = self.hir.trait_def(trait_);
+                if !t.members.get(index).is_some_and(|m| m.mutates) {
+                    return false;
+                }
+                let at = def.generics.iter().position(|p| *p == t.self_param);
+                at.and_then(|i| targs.get(i))
+                    .and_then(|ty| self.tys.adt_of(*ty))
+                    .is_some_and(|(a, _)| self.hir.adt(a).kind.is_value())
+            }
+            _ => false,
+        }
+    }
+}
+
 impl<'l, 'a> FnLower<'l, 'a> {
-    fn lower(l: &'l mut Lower<'a>, id: hir::FuncId, targs: &[Ty], package: &[&str], boxed: bool) -> Function {
+    fn lower(l: &'l mut Lower<'a>, id: hir::FuncId, targs: &[Ty], package: &[&str], shim: Shim) -> Function {
         let def: &'a hir::FuncDef = l.hir.func(id);
         let body = def.body.as_ref().expect("checked functions have bodies");
-        let self_by_ref = matches!(def.kind, FuncKind::Method { adt, mutates: true } if l.hir.adt(adt).kind.is_value());
+        let self_by_ref = l.self_by_ref(id, targs);
         let subst: Vec<(hir::ParamId, Ty)> = def.generics.iter().copied().zip(targs.iter().copied()).collect();
         let expr_tys: Vec<Ty> = body.exprs.iter().map(|e| l.tys.subst(e.ty, &subst)).collect();
         let local_tys: Vec<Ty> = body.locals.iter().map(|x| l.tys.subst(x.ty, &subst)).collect();
         let ret_ty = l.tys.subst(def.ret, &subst);
-        let ret = l.mty(ret_ty);
+        let ret = l.mty(shim.ret.unwrap_or(ret_ty));
         let path = l.package_path(package, def.span.file);
         let package = path.as_slice();
         // A parent-construction function shares its class's name in messages, not its symbol.
@@ -1300,7 +1363,12 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 users.len() - 1
             });
             let symbol = if k == 0 { symbol } else { format!("{symbol}${k}") };
-            if boxed { format!("{symbol}$boxed") } else { symbol }
+            match (shim.recv, shim.ret.is_some()) {
+                (false, false) => symbol,
+                (true, false) => format!("{symbol}$boxed"),
+                (false, true) => format!("{symbol}$dyn"),
+                (true, true) => format!("{symbol}$boxed$dyn"),
+            }
         };
         let func = Function {
             name,
@@ -1344,6 +1412,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             expr_tys,
             local_tys,
             ret_ty,
+            ret_dyn: None,
             owner: id,
             targs: targs.to_vec(),
             params: body.params.clone(),
@@ -1370,10 +1439,14 @@ impl<'l, 'a> FnLower<'l, 'a> {
         if let Some(t) = ret {
             let r = f.new_local(t);
             f.func.ret_local = Some(r);
-            f.func.ret_refs = f.l.refs_of(f.ret_ty);
-            f.note_refs(r, f.ret_ty);
+            let rt = shim.ret.unwrap_or(f.ret_ty);
+            f.func.ret_refs = f.l.refs_of(rt);
+            f.note_refs(r, rt);
         }
-        if boxed && let Some(&recv) = f.func.params.first() {
+        f.ret_dyn = shim.ret;
+        if shim.recv
+            && let Some(&recv) = f.func.params.first()
+        {
             // The receiver is read from the box whose address is given.
             let mty = f.func.locals[recv.0 as usize];
             let addr = f.new_local(MTy::Ptr);
@@ -1445,10 +1518,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             let v = f.expr(root);
             // The implicit return stops at the end of the body.
             f.loc = f.l.end_loc(f.body.expr(root).span);
-            if let Some(r) = f.func.ret_local {
-                let v = f.take(v, f.ret_ty);
-                f.store(Place::local(r, ret.unwrap()), v);
-            }
+            f.store_ret(v);
             f.unwind(0, 0);
             f.term(Terminator::Return);
             if let FuncKind::Method { adt, .. } = def.kind {
@@ -1955,11 +2025,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             ExprKind::Return(value) => {
                 if let Some(v) = value {
                     let v = self.expr(*v);
-                    if let Some(r) = self.func.ret_local {
-                        let t = self.func.ret.unwrap();
-                        let v = self.take(v, self.ret_ty);
-                        self.store(Place::local(r, t), v);
-                    }
+                    self.store_ret(v);
                 }
                 self.unwind(0, 0);
                 self.term(Terminator::Return);
@@ -2271,7 +2337,22 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let dyn_slot = match self.l.hir.func(func).kind {
             FuncKind::Trait { trait_, index } => {
                 let g = self.l.hir.trait_def(trait_).generics.len();
-                self.l.tys.dyn_of(targs[g]).map(|_| index)
+                match self.l.tys.dyn_of(targs[g]).cloned() {
+                    // A member of a trait the trait type's trait extends
+                    // comes after the members of the traits before it.
+                    Some(tr) => {
+                        let mut at = 0;
+                        let tys = &mut self.l.tys;
+                        for t in hir::Hir::supers_in(&self.l.hir.traits, &tr, None, &mut |t, sb| tys.subst(t, sb)) {
+                            if t.trait_ == trait_ {
+                                break;
+                            }
+                            at += self.l.hir.trait_def(t.trait_).members.len();
+                        }
+                        Some(at + index)
+                    }
+                    None => None,
+                }
             }
             _ => None,
         };
@@ -2297,7 +2378,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let mut indirect = None;
         let def = self.l.hir.func(func);
         let callee_subst: Vec<(hir::ParamId, Ty)> = def.generics.iter().copied().zip(targs.iter().copied()).collect();
-        let by_ref = matches!(def.kind, FuncKind::Method { adt, mutates: true } if self.l.hir.adt(adt).kind.is_value());
+        let by_ref = self.l.self_by_ref(func, &targs);
         let mut operands = Vec::new();
         let mut exprs: Vec<ExprId> = Vec::new();
         if let Some(r) = receiver {
@@ -2399,6 +2480,12 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 operands.push(self.arg(v.unwrap_or(Val::None), mty));
             }
         }
+        // A member declared to return `any Trait`, implemented by a method
+        // returning its own type: boxed here, for the caller through the
+        // trait (chapter 5.2).
+        let actual = if indirect.is_none() { self.l.tys.subst(def.ret, &callee_subst) } else { ret_ty };
+        let reboxed = actual != ret_ty && self.l.tys.dyn_of(ret_ty).is_some() && self.l.tys.dyn_of(actual).is_none();
+        let (ret_ty, boxed_as) = if reboxed { (actual, Some(ret_ty)) } else { (ret_ty, None) };
         let dest = self.l.mty(ret_ty).map(|t| self.temp(t));
         // `close()` on a class of a line runs at most once (chapter 10.12).
         let once = match receiver {
@@ -2429,7 +2516,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
             self.term_to(Terminator::Goto(join), join);
         }
         let v = self.result_of(dest);
-        self.own(v, ret_ty)
+        let v = self.own(v, ret_ty);
+        match boxed_as {
+            Some(t) => self.box_val(v, ret_ty, t),
+            None => v,
+        }
     }
 
     /// Box a value as the trait type `ty`: a class instance is already a
@@ -2438,6 +2529,22 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let concrete = self.ty(x);
         let v = self.expr(x);
         self.box_val(v, concrete, ty)
+    }
+
+    /// Store the value returned, boxed into the trait type a table entry
+    /// returns (see [`Shim::ret`]).
+    fn store_ret(&mut self, v: Val) {
+        if let Some(r) = self.func.ret_local {
+            let t = self.func.ret.unwrap();
+            let v = match self.ret_dyn {
+                Some(d) => {
+                    let b = self.box_val(v, self.ret_ty, d);
+                    self.take(b, d)
+                }
+                None => self.take(v, self.ret_ty),
+            };
+            self.store(Place::local(r, t), v);
+        }
     }
 
     fn box_val(&mut self, v: Val, concrete: Ty, ty: Ty) -> Val {
@@ -2634,9 +2741,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let err = if self.l.tys.dyn_of(want).is_some() { self.box_val(err, got, want) } else { err };
                 self.make_variant(adt, rt, 1, vec![(0, err)])
             };
-            let t = self.func.ret.unwrap();
-            let out = self.take(out, rt);
-            self.store(Place::local(r, t), out);
+            let _ = r;
+            self.store_ret(out);
         }
         self.unwind(0, 0);
         self.term_to(Terminator::Return, cont);
