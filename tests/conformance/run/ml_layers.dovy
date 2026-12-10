@@ -1,0 +1,129 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `ml` package (17.2): backward passes checked against finite
+// differences, `Embedding`, `LayerNorm` and `Dropout`, shuffled batches,
+// and checkpoints in safetensors (written, read back, and read from F16
+// and BF16 data).
+
+import fs
+import tensor.{Tensor, tensor, randn, arange}
+import ml.{Layer, Sequential, Linear, ReLU, Tanh, Embedding, LayerNorm, Dropout, Adam, Batches, mse}
+import ml.{save, load, loadTensors}
+
+// The largest difference between `layer`'s input gradient and central
+// differences of `sum(layer(x) * r)`.
+fun worstGradient(layer: any Layer, x: Tensor<f32>): f32 {
+    let r: Tensor<f32> = randn(layer.forward(x).shape, seed = 11)
+    layer.forward(x)
+    let dx = layer.backward(r).toList()
+    let flat = x.toList()
+    let h = f32(0.01)
+    var worst = f32(0)
+    for i in 0..<flat.count {
+        var up = flat
+        up[i] = up[i] + h
+        var down = flat
+        down[i] = down[i] - h
+        let fu = (layer.forward(tensor(up, x.shape)) * r).sum().item()
+        let fd = (layer.forward(tensor(down, x.shape)) * r).sum().item()
+        var d = (fu - fd) / (h * f32(2)) - dx[i]
+        if d < f32(0) {
+            d = f32(0) - d
+        }
+        if d > worst {
+            worst = d
+        }
+    }
+    return worst
+}
+
+fun main(): Result<Unit> {
+    // Backward passes.
+    let x: Tensor<f32> = randn([3, 5], seed = 5)
+    print(worstGradient(LayerNorm(5), x) < f32(0.02))
+    print(worstGradient(Linear(5, 4, seed = 2), x) < f32(0.02))
+    let stack = Sequential([Linear(5, 6, seed = 3), LayerNorm(6), Tanh(), Linear(6, 2, seed = 4)])
+    print(worstGradient(stack, x) < f32(0.02))
+
+    // Names as PyTorch gives them, and PyTorch's weight layout.
+    let net = Sequential([Linear(1, 4, seed = 1), LayerNorm(4), ReLU(), Dropout(f32(0.1), seed = 2), Linear(4, 1, seed = 3)])
+    print(net.named().map { it.0 })
+    print(net.named()[0].1.value.shape)
+
+    // Shuffled batches; `y = 2x` is learned.
+    let steps: Tensor<f32> = arange(12)
+    let xs = (steps / f32(12)).reshaped([12, 1])
+    let ys = xs * f32(2)
+    let data = Batches(xs, ys, 5, seed = 7)
+    print(data.count)
+    let first = data.next()
+    print(first.map { it.0.shape[0] })
+    print(first.map { it.0 }.map { (it * f32(24)).toList() }.flatMap { it } == first.map { it.1 }.map { (it * f32(12)).toList() }.flatMap { it })
+    let adam = Adam(net.parameters(), rate = f32(0.02))
+    for epoch in 0..<200 {
+        for (bx, by) in data.next() {
+            let loss = mse(net.forward(bx), by)
+            net.backward(loss.grad)
+            adam.step()
+        }
+    }
+    net.train(false)
+    print(mse(net.forward(xs), ys).value < f32(0.01))
+
+    // Dropout: the identity in evaluation, scaled survivors in training.
+    let drop = Dropout(f32(0.5), seed = 9)
+    let ones: Tensor<f32> = tensor([f32(1), f32(1), f32(1), f32(1), f32(1), f32(1), f32(1), f32(1)], [8])
+    print(drop.forward(ones).toList().all { it == f32(0) or it == f32(2) })
+    drop.train(false)
+    print(drop.forward(ones).toList())
+
+    // Embedding rows, and gradients added to the rows read.
+    let emb = Embedding(5, 3, seed = 4)
+    let ids: Tensor<f32> = tensor([f32(1), f32(4), f32(1)], [3])
+    let e = emb.forward(ids)
+    print(e.shape)
+    emb.backward(e)
+    print(emb.weight.grad.row(1).toList() == (e.row(0) * f32(2)).toList())
+    print(emb.weight.grad.row(0).toList())
+
+    // Checkpoints.
+    let dir = fs.join("/tmp", "dovy-ml-${__wallNanos()}")
+    fs.createDir(dir, parents = true)?
+    let path = fs.join(dir, "model.safetensors")
+    save(net, path)?
+    let copy = Sequential([Linear(1, 4), LayerNorm(4), ReLU(), Dropout(), Linear(4, 1)])
+    copy.train(false)
+    load(copy, path)?
+    print(copy.forward(xs).toList() == net.forward(xs).toList())
+    let bytes = fs.readBytes(path)?
+    print(bytes.readI64(0) % 8)
+    match load(Sequential([Linear(2, 4)]), path) {
+        Ok(_) -> print("loaded")
+        Err(e) -> print(e.message.endsWith("has shape [4, 1] in ${path}, and the model's is [4, 2]"))
+    }
+
+    // F16 and BF16 data become f32: 1, -2, 0.5 and 65504 in F16; 1 and
+    // -3 in BF16.
+    let header = "{\"h\":{\"dtype\":\"F16\",\"shape\":[2,2],\"data_offsets\":[0,8]},\"b\":{\"dtype\":\"BF16\",\"shape\":[2],\"data_offsets\":[8,12]}}"
+    var padded = header
+    while padded.byteCount % 8 != 0 {
+        padded = padded + " "
+    }
+    let buffer = ByteBuffer()
+    buffer.addI64(padded.byteCount)
+    buffer.addText(padded)
+    for half in [0x3C00, 0xC000, 0x3800, 0x7BFF, 0x3F80, 0xC040] {
+        buffer.addU16(half)
+    }
+    let mixed = fs.join(dir, "mixed.safetensors")
+    fs.writeBytes(mixed, buffer.toBytes())?
+    let read = loadTensors(mixed)?
+    print(read.keys)
+    print(read["h"]?.toList())
+    print(read["b"]?.toList())
+    fs.remove(path)?
+    fs.remove(mixed)?
+    fs.removeDir(dir)?
+    return Ok(())
+}
