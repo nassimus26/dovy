@@ -71,8 +71,42 @@ pub value TlsConfig(
     // The groups offered, first preferred. The ClientHello carries a key
     // share for the first and, after the hybrid, for X25519; a server
     // that wants another asks for it with a HelloRetryRequest.
-    pub groups: List<TlsGroup> = allGroups()
+    pub groups: List<TlsGroup> = allGroups(),
+    // The cipher suites offered, by their codes, first preferred; empty
+    // offers every suite the library implements.
+    pub suites: List<Int> = []
 )
+
+// What `observe` offers, among what the library implements: the
+// versions (only "TLS 1.3" so far), the cipher suites by their codes
+// (empty for all) and the groups, first preferred. A scanner that wants
+// to offer what the library does not implement writes that handshake
+// over a `TcpStream`.
+pub value TlsOffer(
+    pub versions: List<String> = ["TLS 1.3"],
+    pub suites: List<Int> = [],
+    pub groups: List<TlsGroup> = allGroups()
+) {
+    // The client configuration this offer makes, with validation off,
+    // or why the library cannot make it.
+    internal fun config(alpn: List<String>): Result<TlsConfig, TlsError> {
+        for v in versions {
+            if v != "TLS 1.3" {
+                return Err(TlsError(TlsErrorKind.Protocol, "this library does not implement $v; write that handshake over a TcpStream"))
+            }
+        }
+        if versions.isEmpty or groups.isEmpty {
+            return Err(TlsError(TlsErrorKind.Protocol, "an offer needs at least one version and one group"))
+        }
+        let implemented = implementedSuiteCodes()
+        for code in suites {
+            if not implemented.contains(code) {
+                return Err(TlsError(TlsErrorKind.Protocol, "this library does not implement cipher suite $code"))
+            }
+        }
+        return Ok(TlsConfig(alpn = alpn, verify = false, groups = groups, suites = suites))
+    }
+}
 
 // What a server presents: its chain, leaf first, as DER, and the leaf's key.
 pub value TlsServerConfig(
@@ -257,6 +291,22 @@ internal fun messageHash(hash: Hash, clientHello: List<u8>): List<u8> {
 // The roots used when a config names none, read once.
 lazy let systemRoots: TrustStore = TrustStore.system()
 
+// The system's roots as `crypto.x509` reads them, for `x509.verify`.
+lazy let systemRootsDescribed: List<described.Certificate> = describedRoots(systemRoots)
+
+// A store's roots read again by `crypto.x509`, leniently, as old roots
+// may bend DER; a root it cannot read is left out.
+internal fun describedRoots(store: TrustStore): List<described.Certificate> {
+    var out: List<described.Certificate> = []
+    for r in store.roots {
+        match described.Certificate.parse(r.der, lenient = true) {
+            Ok(c) -> out.add(c)
+            Err(_) -> {}
+        }
+    }
+    return out
+}
+
 // Record content types and handshake message types.
 const CHANGE_CIPHER_SPEC: Int = 20
 const ALERT: Int = 21
@@ -276,6 +326,8 @@ const MAX_RECORD: Int = 16384
 
 // A cipher suite: its code, AEAD and hash.
 internal value Suite(code: Int, aead: Aead, hash: Hash)
+
+internal fun implementedSuiteCodes(): List<Int> = suites().map { it.code }
 
 internal fun suites(): List<Suite> = [
     Suite(0x1301, Aead.Aes128Gcm, Hash.Sha256),
@@ -437,11 +489,64 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
     var plain = List<u8>()
     pub var alpn: String? = null
     pub var peerCertificates: List<Certificate> = []
+    // The chain `x509.verify` checked, leaf to root; null when
+    // validation was off.
+    pub var verifiedChain: described.VerifiedChain? = null
+    // What the server attached to its leaf: an OCSP response and signed
+    // certificate timestamps (RFC 6962), as sent.
+    var ocspStaple: Bytes? = null
+    var certificateTimestamps: List<Bytes> = []
     // The chain as the peer sent it, and what the handshake settled.
     var peerDer: List<Bytes> = []
     var schemeCode = 0
     var groupCode = 0
     var serverName = ""
+
+    // Read the extensions of the leaf's CertificateEntry: status_request
+    // (5) carries a CertificateStatus of type ocsp, and
+    // signed_certificate_timestamp (18) a list of timestamps.
+    fun leafExtensions(data: Bytes) {
+        let e = In(data)
+        while e.left > 0 and not e.bad {
+            let kind = e.get16()
+            let body = In(e.vec16())
+            if kind == 5 and body.get8() == 1 {
+                let response = body.vec24()
+                if not body.bad {
+                    ocspStaple = response
+                }
+            } else if kind == 18 {
+                let list = In(body.vec16())
+                var out: List<Bytes> = []
+                while list.left > 0 and not list.bad {
+                    out.add(list.vec16())
+                }
+                if not list.bad {
+                    certificateTimestamps = out
+                }
+            }
+        }
+    }
+
+    // Check the chain the server sent with `x509.verify`, against the
+    // configured roots or the system's, for the name asked for.
+    fun verifyChain(config: TlsConfig): Result<described.VerifiedChain, TlsError> {
+        var chain: List<described.Certificate> = []
+        for der in peerDer {
+            match described.Certificate.parse(der) {
+                Ok(c) -> chain.add(c)
+                Err(e) -> {
+                    return Err(TlsError(TlsErrorKind.Certificate, "a certificate of the chain does not parse: ${e.message}"))
+                }
+            }
+        }
+        let given = config.roots
+        let roots = if given == null { systemRootsDescribed } else { describedRoots(given) }
+        return match described.verify(chain, roots, host = serverName) {
+            Ok(v) -> Ok(v)
+            Err(e) -> Err(TlsError(TlsErrorKind.Certificate, e.message))
+        }
+    }
 
     // What the handshake negotiated, and what the peer presented.
     pub get session: TlsSession {
@@ -464,8 +569,9 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
             serverName,
             false,
             false,
-            null,
-            []
+            ocspStaple,
+            certificateTimestamps,
+            verifiedChain
         )
     }
 
@@ -701,8 +807,14 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
         hello.bytes(random)
         hello.vec8(sessionId)
         let cs = Out()
-        for s in suites() {
-            cs.put16(s.code)
+        if config.suites.isEmpty {
+            for s in suites() {
+                cs.put16(s.code)
+            }
+        } else {
+            for code in config.suites {
+                cs.put16(code)
+            }
         }
         hello.vec16(cs.done())
         hello.vec8(Bytes.of([u8(0)]))
@@ -738,6 +850,10 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
             a.vec16(protocols.done())
             extension(ext, 16, a.done())
         }
+        // An OCSP staple (status_request, of type ocsp with no responder
+        // ids or extensions) and the leaf's certificate timestamps.
+        extension(ext, 5, Bytes.of([u8(1), u8(0), u8(0), u8(0), u8(0)]))
+        extension(ext, 18, Bytes.empty())
         extension(ext, 43, Bytes.of([u8(2), u8(3), u8(4)]))
         let entries = Out()
         for share in shares {
@@ -879,7 +995,10 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
         var chain: List<Certificate> = []
         while list.left > 0 and not list.bad {
             let der = list.vec24()
-            list.vec16()
+            let entryExtensions = list.vec16()
+            if peerDer.isEmpty {
+                leafExtensions(entryExtensions)
+            }
             peerDer.add(der)
             // Observing reads only the leaf this way, to check the
             // handshake's signature; the session describes the rest.
@@ -897,11 +1016,7 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
         }
         peerCertificates = chain
         if config.verify {
-            let roots = config.roots ?? systemRoots
-            let problem = roots.verify(chain, serverName, __wallNanos() / 1000000000)
-            if problem != null {
-                return Err(TlsError(TlsErrorKind.Certificate, problem))
-            }
+            verifiedChain = verifyChain(config)?
         }
         let signedTranscript = crypto.digest(transcriptBytes(), hash)
         let (k3, cv) = readHandshake()?
@@ -1236,7 +1351,9 @@ pub value TlsSession(
     pub resumed: Bool,
     pub encryptedClientHello: Bool,
     pub ocspStaple: Bytes?,
-    pub certificateTimestamps: List<Bytes>
+    pub certificateTimestamps: List<Bytes>,
+    // The chain `x509.verify` checked, when the connection validated it.
+    pub verifiedChain: described.VerifiedChain? = null
 )
 
 // A connection made to look, not to talk: the handshake completes with
@@ -1255,13 +1372,13 @@ pub class ObservedTlsStream(internal stream: TlsStream) : Closeable {
 
 // Connect to `host` with validation off and return what the server
 // presented and negotiated.
-pub fun observe(host: String, port: Int = 443, alpn: List<String> = []): Result<ObservedTlsStream, TlsError> {
-    let stream = TlsStream.connect(host, port, TlsConfig(alpn = alpn, verify = false))?
+pub fun observe(host: String, port: Int = 443, alpn: List<String> = [], offer: TlsOffer = TlsOffer()): Result<ObservedTlsStream, TlsError> {
+    let stream = TlsStream.connect(host, port, offer.config(alpn)?)?
     return Ok(ObservedTlsStream(stream))
 }
 
 // Observe a handshake over a connected stream, sending `serverName`.
-pub fun observeOver(tcp: TcpStream, serverName: String, alpn: List<String> = []): Result<ObservedTlsStream, TlsError> {
-    let stream = TlsStream.over(tcp, serverName, TlsConfig(alpn = alpn, verify = false))?
+pub fun observeOver(tcp: TcpStream, serverName: String, alpn: List<String> = [], offer: TlsOffer = TlsOffer()): Result<ObservedTlsStream, TlsError> {
+    let stream = TlsStream.over(tcp, serverName, offer.config(alpn)?)?
     return Ok(ObservedTlsStream(stream))
 }

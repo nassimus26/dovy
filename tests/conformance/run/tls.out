@@ -3,12 +3,14 @@ signed by the root: true; self-signed root: true; root by leaf: false
 true true false true false
 valid true until true
 localhost: echo: hello over TLS (2 certificates, alpn http/1.1)
+verified by x509.verify: 2 certificates, CN=localhost to CN=Dovy Test CA; session has it: true, staple false
 served, alpn http/1.1
 127.0.0.1: echo: hello over TLS (2 certificates, alpn http/1.1)
+verified by x509.verify: 2 certificates, CN=localhost to CN=Dovy Test CA; session has it: true, staple false
 served, alpn http/1.1
-client: TLS certificate: the certificate is not signed by a trusted root
+client: TLS certificate: the chain does not lead to a trusted root
 server: TLS alert from the peer: bad_certificate
-client: TLS certificate: the certificate is not for `example.com`
+client: TLS certificate: certificate 0 of the chain: the certificate is not for `example.com`
 server: TLS alert from the peer: bad_certificate
 X25519MLKEM768 (quantum-safe true): echo: hi
 x25519 (quantum-safe false): echo: hi

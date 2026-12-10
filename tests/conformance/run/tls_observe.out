@@ -1,4 +1,4 @@
-TLS 1.3 TLS_AES_128_GCM_SHA256 (Current) over x25519, quantum safe false
+TLS 1.3 TLS_AES_128_GCM_SHA256 (Current) over X25519MLKEM768, quantum safe true
 signed with ecdsa_secp256r1_sha256, alpn h2, name localhost, resumed false
 CN=localhost <- CN=Dovy Test CA, ecPublicKey
 CN=Dovy Test CA <- CN=Dovy Test CA, ecPublicKey
@@ -6,3 +6,6 @@ served `localhost` with ecdsa_secp256r1_sha256
 no roots: the chain does not lead to a trusted root
 trusted up to CN=Dovy Test CA
 other name: certificate 0 of the chain: the certificate is not for `example.com`
+offered one suite and one group: TLS_CHACHA20_POLY1305_SHA256 over secp256r1
+served `localhost` with ecdsa_secp256r1_sha256
+TLS 1.2 offer: TLS: this library does not implement TLS 1.2; write that handshake over a TcpStream
