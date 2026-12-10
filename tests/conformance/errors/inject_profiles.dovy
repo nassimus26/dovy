@@ -3,7 +3,8 @@
 
 // Every profile's graph is checked, not only the one built (chapter
 // 24.4): with no profile chosen the wiring below works, but in `prod`
-// nothing provides the mailer, and in `test` two components do.
+// nothing provides the mailer, and in `test` two components do. A
+// replacement in `with` must show its type.
 
 trait Mailer {
     fun send(): String
@@ -24,4 +25,6 @@ class Notifier(mailer: any Mailer)
 
 fun main() {
     let _ = wire<Notifier>()
+    let mailer = ConsoleMailer()
+    let _ = wire<Notifier>(with = [mailer])
 }

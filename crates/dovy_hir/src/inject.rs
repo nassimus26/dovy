@@ -101,12 +101,15 @@ fn named(cx: &Cx, owner: Annotated) -> Option<String> {
 pub(crate) struct Wire {
     pub file: usize,
     pub ty: Ty,
+    /// For a call with `with = [...]`, the call: its function takes the
+    /// replacements, in order.
+    pub call: Option<TextRange>,
     /// None when the graph has an error, reported already.
     pub func: Option<FuncId>,
 }
 
 pub(crate) fn wire(cx: &mut Cx, files: &[Parse]) {
-    let mut calls: Vec<(usize, SyntaxNode, TextRange)> = Vec::new();
+    let mut calls: Vec<(usize, SyntaxNode, TextRange, Vec<SyntaxNode>)> = Vec::new();
     for (file, parse) in files.iter().enumerate() {
         for call in parse.syntax().descendants().filter(|n| n.kind() == CALL_EXPR) {
             let Some(callee) = call.children().next() else { continue };
@@ -115,7 +118,7 @@ pub(crate) fn wire(cx: &mut Cx, files: &[Parse]) {
             }
             let Some(targs) = crate::collect::type_args(&call) else { continue };
             if targs.len() == 1 {
-                calls.push((file, targs[0].clone(), call.text_range()));
+                calls.push((file, targs[0].clone(), call.text_range(), with_items(&call)));
             }
         }
     }
@@ -134,14 +137,39 @@ pub(crate) fn wire(cx: &mut Cx, files: &[Parse]) {
             (p, g)
         })
         .collect();
-    for (file, targ, range) in calls {
+    for (file, targ, range, items) in calls {
         let ty = cx.resolve_type(file, &targ, None);
-        if ty == Ty::Error || cx.wires.iter().any(|w| w.file == file && w.ty == ty) {
+        if ty == Ty::Error {
+            continue;
+        }
+        if !items.is_empty() {
+            // Replacements: each binds its type and the traits it implements.
+            let mut seeds = Vec::new();
+            for item in &items {
+                match replacement_type(cx, file, item) {
+                    Some(t) => seeds.push(t),
+                    None => {
+                        cx.error(
+                            file,
+                            item.text_range(),
+                            "`with` needs to see the type of each replacement: write a constructor call such as `FakeClock()`, or a call with its type, such as `mock<Mailer>()`".to_string(),
+                            None,
+                        );
+                        seeds.push(Ty::Error);
+                    }
+                }
+            }
+            let func =
+                if seeds.contains(&Ty::Error) { None } else { generate_with(cx, &graph, file, ty, range, &seeds) };
+            cx.wires.push(Wire { file, ty, call: Some(range), func });
+            continue;
+        }
+        if cx.wires.iter().any(|w| w.file == file && w.ty == ty && w.call.is_none()) {
             continue;
         }
         let func = generate(cx, &graph, file, ty, range);
         let ok = func.is_some();
-        cx.wires.push(Wire { file, ty, func });
+        cx.wires.push(Wire { file, ty, call: None, func });
         if !ok {
             continue;
         }
@@ -167,6 +195,49 @@ pub(crate) fn wire(cx: &mut Cx, files: &[Parse]) {
             }
         }
     }
+}
+
+/// The elements of a `with = [...]` argument.
+fn with_items(call: &SyntaxNode) -> Vec<SyntaxNode> {
+    let Some(list) = call.children().find(|n| n.kind() == ARG_LIST) else { return Vec::new() };
+    for arg in list.children().filter(|n| n.kind() == ARG) {
+        let named = arg.children().find(|n| n.kind() == NAME).is_some_and(|n| n.text() == "with");
+        if !named {
+            continue;
+        }
+        if let Some(e) = arg.children().find(|n| n.kind() != NAME)
+            && e.kind() == LIST_EXPR
+        {
+            return e.children().collect();
+        }
+    }
+    Vec::new()
+}
+
+/// The type of a replacement written as `Type(...)` or `f<Type>(...)`.
+fn replacement_type(cx: &mut Cx, file: usize, item: &SyntaxNode) -> Option<Ty> {
+    if item.kind() != CALL_EXPR {
+        return None;
+    }
+    let callee = item.children().next()?;
+    let targs = crate::collect::type_args(item).or_else(|| crate::collect::type_args(&callee));
+    if let Some(targs) = targs
+        && targs.len() == 1
+    {
+        let t = cx.resolve_type(file, &targs[0], None);
+        return (t != Ty::Error).then_some(t);
+    }
+    if callee.kind() != PATH_EXPR {
+        return None;
+    }
+    let name = callee.text().to_string();
+    if !name.chars().next().is_some_and(char::is_uppercase) {
+        return None;
+    }
+    let parse = dovy_syntax::parse(&format!("fun __replacement(x: {name}) {{}}\n"));
+    let node = parse.syntax().descendants().find(|n| crate::collect::is_type_node(n.kind()))?;
+    let t = cx.resolve_type(file, &node, None);
+    (t != Ty::Error).then_some(t)
 }
 
 /// The profiles that `profile = ...` arguments name, `!` removed.
@@ -548,18 +619,31 @@ impl Plan<'_> {
 }
 
 fn generate(cx: &mut Cx, graph: &Graph, file: usize, ty: Ty, range: TextRange) -> Option<FuncId> {
+    generate_with(cx, graph, file, ty, range, &[])
+}
+
+/// `generate`, the function taking the replacements `seeds`, in order.
+fn generate_with(cx: &mut Cx, graph: &Graph, file: usize, ty: Ty, range: TextRange, seeds: &[Ty]) -> Option<FuncId> {
     let shown = cx.hir.show(ty);
     let n = cx.wires.len();
-    let mut plan = Plan {
-        cx,
-        graph,
-        file,
-        lines: Vec::new(),
-        made: HashMap::new(),
-        making: Vec::new(),
-        fallible: false,
-        named: 0,
-    };
+    let mut made = HashMap::new();
+    let mut params = Vec::new();
+    for (i, &seed) in seeds.iter().enumerate() {
+        let v = format!("with{i}");
+        params.push(format!("{v}: {}", cx.hir.show(seed)));
+        made.insert(seed, v.clone());
+        if let Some((adt, args)) = cx.hir.adt_of(seed)
+            && args.is_empty()
+        {
+            let impls: Vec<crate::TraitRef> =
+                cx.hir.adts[adt.0 as usize].impls.iter().map(|i| i.trait_ref.clone()).collect();
+            for tr in impls {
+                let t = cx.hir.dyn_(tr);
+                made.insert(t, v.clone());
+            }
+        }
+    }
+    let mut plan = Plan { cx, graph, file, lines: Vec::new(), made, making: Vec::new(), fallible: false, named: 0 };
     let root = match plan.resolve(ty) {
         Ok(v) => v,
         Err(message) => {
@@ -570,7 +654,7 @@ fn generate(cx: &mut Cx, graph: &Graph, file: usize, ty: Ty, range: TextRange) -
     let (lines, fallible) = (plan.lines.join("\n"), plan.fallible);
     let (ret, tail) =
         if fallible { (format!("Result<{shown}>"), format!("Ok({root})")) } else { (shown.clone(), root) };
-    let text = format!("fun __wire{n}(): {ret} {{\n{lines}\n    return {tail}\n}}\n");
+    let text = format!("fun __wire{n}({}): {ret} {{\n{lines}\n    return {tail}\n}}\n", params.join(", "));
     let parse = dovy_syntax::parse(&text);
     if !parse.errors().is_empty() {
         cx.not_yet(file, range, &format!("wiring `{shown}`, whose generated code is\n{text}"));
