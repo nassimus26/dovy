@@ -2,7 +2,7 @@
 
 [Back to the index](../SPEC.md)
 
-Dovy-UI is the `ui` package: one declarative toolkit that draws the same interface, pixel for pixel, on macOS, Windows, Linux, iOS, Android and the web, and adapts its layout to every screen size, from a phone held upright to a desktop window on a wide monitor. It is **Locked**. It is scheduled as Phase 8 of the [roadmap](roadmap.md), after WebAssembly and the mobile targets it needs, and before the stable release.
+Dovy-UI is the `ui` package: one declarative toolkit that draws the same interface, pixel for pixel, on macOS, Windows, Linux, iOS, Android and the web, and adapts its layout to every screen size, from a phone held upright to a desktop window on a wide monitor. It is **Locked**. It is scheduled as Phase 8 of the [roadmap](roadmap.md), after WebAssembly and before the stable release, in two stages: the desktop and the web first, then iOS and Android, which bring their application targets with them.
 
 ## 30.1 Principles
 
