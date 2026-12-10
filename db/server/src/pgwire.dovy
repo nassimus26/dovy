@@ -9,11 +9,20 @@
 // by `;`) and the extended one (`Parse`, `Bind`, `Describe`, `Execute`,
 // `Close`, `Flush`, `Sync`), with parameters and results in the text or
 // the binary format. Statements between two `Sync`s outside a transaction
-// block run in one implicit transaction, as PostgreSQL does. No TLS and no
-// password yet: a server listens on the loopback interface by default.
+// block run in one implicit transaction, as PostgreSQL does.
+//
+// TLS when the client asks for it (`SSLRequest`) and the server has a
+// certificate, required with `requireTls`; passwords with SCRAM-SHA-256
+// when users are given, the server keeping only each password's salted
+// keys. Without users, anyone who can reach the port connects, so a
+// server listens on the loopback interface by default.
 
 import dovydb.*
+import dovydb_sql.*
 import net.{TcpListener, TcpStream}
+import tls.{TlsStream, TlsServerConfig}
+import crypto
+import crypto.{Hash}
 
 // Type oids: int8, float8, text, bool.
 const INT8 = 20
@@ -21,21 +30,50 @@ const FLOAT8 = 701
 const TEXT = 25
 const BOOL = 16
 
+// A user and their password, for `PgServer.start`.
+pub value PgUser(pub name: String, @Hidden pub password: String)
+
+// What the server keeps of a password (RFC 5802): the salt, and the keys
+// derived from it, never the password.
+internal value Verifier(internal user: String, internal salt: Bytes, internal iterations: Int, internal storedKey: Bytes, internal serverKey: Bytes)
+
+internal fun verifierFor(u: PgUser, iterations: Int): Verifier {
+    let salt = crypto.random(16)
+    let salted = pbkdf2(u.password.bytes(), salt, iterations)
+    let clientKey = crypto.hmac(salted, "Client Key".bytes(), Hash.Sha256)
+    return Verifier(u.name, salt, iterations, crypto.sha256(clientKey), crypto.hmac(salted, "Server Key".bytes(), Hash.Sha256))
+}
+
+// How connections are let in.
+internal value Access(internal users: List<Verifier>, internal tls: TlsServerConfig?, internal requireTls: Bool)
+
 // A running server.
-pub shared class PgServer(internal listener: TcpListener, internal db: Database, internal host: String) : Closeable {
+pub shared class PgServer(internal listener: TcpListener, internal db: Database, internal host: String, internal access: Access) : Closeable {
     let scope = TaskScope()
     let open = Connections()
 
     // The port it listens on.
     pub get port: Int = (listener.localAddress().ok()?.port) ?? 0
 
-    // Serve `db` on `host`:`port` (0 picks a free port).
-    pub static fun start(db: Database, host: String = "127.0.0.1", port: Int = 0): Result<PgServer, SqlError> {
+    // Serve `db` on `host`:`port` (0 picks a free port). With `users`,
+    // clients authenticate with SCRAM-SHA-256; with `tls`, they may
+    // encrypt, and must when `requireTls` is set.
+    pub static fun start(
+        db: Database,
+        host: String = "127.0.0.1",
+        port: Int = 0,
+        users: List<PgUser> = [],
+        tls: TlsServerConfig? = null,
+        requireTls: Bool = false,
+    ): Result<PgServer, SqlError> {
+        if requireTls and tls == null {
+            return Err(SqlError("requireTls needs a TLS configuration", "22023"))
+        }
         let listener = match TcpListener.bind(host, port) {
             Ok(l) -> l
             Err(e) -> return Err(SqlError("could not listen on $host:$port: ${e.message}", "08000"))
         }
-        let server = PgServer(listener, db, host)
+        let server = PgServer(listener, db, host, Access(users.map { verifierFor(it, 4096) }, tls, requireTls))
         server.scope.spawn { server.acceptAll() }
         return Ok(server)
     }
@@ -51,8 +89,9 @@ pub shared class PgServer(internal listener: TcpListener, internal db: Database,
                     }
                     let connections = open
                     let database = db
+                    let rules = access
                     scope.spawn {
-                        serveClient(tcp, database, schema)
+                        serveClient(tcp, database, schema, rules)
                         connections.remove(tcp)
                         tcp.close()
                     }
@@ -113,6 +152,7 @@ internal shared class Connections() {
 // The bytes of one connection: messages read whole, answers buffered until
 // the client waits for them.
 internal class Wire(internal tcp: TcpStream) {
+    internal var secure: TlsStream? = null
     var buffer: Bytes = Bytes.empty()
     var at = 0
     internal let out = ByteBuffer()
@@ -121,9 +161,17 @@ internal class Wire(internal tcp: TcpStream) {
     // client has gone.
     internal fun fill(count: Int): Bool {
         while buffer.count - at < count {
-            let got = match tcp.read(65536) {
-                Ok(b) -> b
-                Err(_) -> return false
+            let s = secure
+            let got = if s != null {
+                match s.read(65536) {
+                    Ok(b) -> b
+                    Err(_) -> return false
+                }
+            } else {
+                match tcp.read(65536) {
+                    Ok(b) -> b
+                    Err(_) -> return false
+                }
             }
             if got.count == 0 {
                 return false
@@ -183,13 +231,17 @@ internal class Wire(internal tcp: TcpStream) {
         }
         let b = out.toBytes()
         out.clear()
+        let s = secure
+        if s != null {
+            return s.write(b).ok() != null
+        }
         return tcp.write(b).ok() != null
     }
 }
 
 // Reading the fields of a message body in order.
 internal class Reader(internal body: Bytes) {
-    var at = 0
+    internal var at = 0
 
     internal fun int32(): Int {
         if at + 4 > body.count {
@@ -682,14 +734,37 @@ internal class Client(internal wire: Wire, internal session: Session) {
 }
 
 // Serve one client until it leaves.
-internal fun serveClient(tcp: TcpStream, db: Database, schema: Schema) {
+internal fun serveClient(tcp: TcpStream, db: Database, schema: Schema, access: Access) {
     _ = tcp.setNoDelay(true)
     let wire = Wire(tcp)
-    // Start-up: refuse TLS and GSS encryption, then the start-up message.
+    // Start-up: TLS when asked for and offered, no GSS encryption, then
+    // the start-up message and its parameters.
+    var user = ""
     while true {
         let body = wire.startup() ?? return
         let code = body.readI32(0, true)
-        if code == 80877103 or code == 80877104 {
+        if code == 80877103 {
+            let config = access.tls
+            if config != null and wire.secure == null {
+                wire.raw(ByteBuffer().add(u8(83)).toBytes())
+                if not wire.flush() {
+                    return
+                }
+                match TlsStream.accept(tcp, config) {
+                    Ok(t) -> {
+                        wire.secure = t
+                    }
+                    Err(_) -> return
+                }
+                continue
+            }
+            wire.raw(ByteBuffer().add(u8(78)).toBytes())
+            if not wire.flush() {
+                return
+            }
+            continue
+        }
+        if code == 80877104 {
             wire.raw(ByteBuffer().add(u8(78)).toBytes())
             if not wire.flush() {
                 return
@@ -697,10 +772,37 @@ internal fun serveClient(tcp: TcpStream, db: Database, schema: Schema) {
             continue
         }
         if code == 196608 {
+            let r = Reader(body)
+            r.at = 4
+            while r.at < body.count {
+                let name = r.cstring()
+                if name == "" {
+                    break
+                }
+                let value = r.cstring()
+                if name == "user" {
+                    user = value
+                }
+            }
             break
         }
         // A cancel request, or an unknown protocol.
         return
+    }
+    if access.requireTls and wire.secure == null {
+        wire.send(69, errorBody(SqlError("this server accepts only connections over TLS", "28000")))
+        _ = wire.flush()
+        return
+    }
+    if not access.users.isEmpty {
+        match authenticate(wire, access.users, user) {
+            Ok(_) -> {}
+            Err(e) -> {
+                wire.send(69, errorBody(e))
+                _ = wire.flush()
+                return
+            }
+        }
     }
     wire.send(82, ByteBuffer().addU32(0, true).toBytes())
     for (name, value) in [
@@ -749,7 +851,7 @@ internal fun serveClient(tcp: TcpStream, db: Database, schema: Schema) {
                     skipping = true
                     failed = true
                     if not client.implicit and client.session.status == "T" {
-                        client.session.failed = true
+                        client.session.abortBlock()
                     }
                 }
             }
@@ -762,4 +864,176 @@ internal fun serveClient(tcp: TcpStream, db: Database, schema: Schema) {
     }
     // A transaction left open by a client that left is rolled back.
     _ = client.session.run(Statement.Rollback)
+}
+
+// ------------------------------------------------------------- SCRAM
+
+// SCRAM-SHA-256 (RFC 7677) as PostgreSQL runs it: the client proves it
+// knows the password without sending it, and the server proves it holds
+// the password's keys.
+internal fun authenticate(wire: Wire, users: List<Verifier>, user: String): Result<Unit, SqlError> {
+    let refused = SqlError("password authentication failed for user \"$user\"", "28P01")
+    let offer = ByteBuffer().addU32(10, true)
+    cstr(offer, "SCRAM-SHA-256")
+    offer.add(u8(0))
+    wire.send(82, offer.toBytes())
+    if not wire.flush() {
+        return Err(refused)
+    }
+    let (k1, first) = wire.message() ?? return Err(refused)
+    if k1 != 112 {
+        return Err(SqlError("expected a SASL response", "08P01"))
+    }
+    let r1 = Reader(first)
+    if r1.cstring() != "SCRAM-SHA-256" {
+        return Err(SqlError("only SCRAM-SHA-256 is offered", "28000"))
+    }
+    let length = r1.int32()
+    let clientFirst = r1.bytes(length).decodeUtf8() ?? ""
+    // `n,,n=<name>,r=<nonce>`: no channel binding.
+    let parts = clientFirst.split(",")
+    if parts.count < 4 or parts[0] != "n" {
+        return Err(SqlError("unsupported SCRAM channel binding", "28000"))
+    }
+    let clientFirstBare = parts.drop(2).join(",")
+    var clientNonce = ""
+    for part in parts.drop(2) {
+        if part.startsWith("r=") {
+            clientNonce = part.__slice(2, part.byteCount)
+        }
+    }
+    var found: Verifier? = null
+    for v in users {
+        if v.user == user {
+            found = v
+        }
+    }
+    // An unknown user goes through the same exchange with made-up keys,
+    // so a client cannot tell which users exist.
+    let v = found ?? verifierFor(PgUser(user, base64(crypto.random(18))), 4096)
+    let nonce = clientNonce + base64(crypto.random(18))
+    let serverFirst = "r=$nonce,s=${base64(v.salt)},i=${v.iterations}"
+    let challenge = ByteBuffer().addU32(11, true)
+    challenge.addBytes(serverFirst.bytes())
+    wire.send(82, challenge.toBytes())
+    if not wire.flush() {
+        return Err(refused)
+    }
+    let (k2, final) = wire.message() ?? return Err(refused)
+    if k2 != 112 {
+        return Err(SqlError("expected a SASL response", "08P01"))
+    }
+    let clientFinal = final.decodeUtf8() ?? ""
+    let cut = clientFinal.split(",p=")
+    if cut.count != 2 {
+        return Err(refused)
+    }
+    let withoutProof = cut[0]
+    if not withoutProof.contains("r=$nonce") {
+        return Err(refused)
+    }
+    let proof = unbase64(cut[1]) ?? return Err(refused)
+    let auth = "$clientFirstBare,$serverFirst,$withoutProof"
+    let signature = crypto.hmac(v.storedKey, auth.bytes(), Hash.Sha256)
+    if proof.count != signature.count {
+        return Err(refused)
+    }
+    let clientKey = xorBytes(proof, signature)
+    if found == null or not crypto.equal(crypto.sha256(clientKey), v.storedKey) {
+        return Err(refused)
+    }
+    let serverSignature = crypto.hmac(v.serverKey, auth.bytes(), Hash.Sha256)
+    let done = ByteBuffer().addU32(12, true)
+    done.addBytes("v=${base64(serverSignature)}".bytes())
+    wire.send(82, done.toBytes())
+    return Ok(Unit)
+}
+
+internal fun pbkdf2(password: Bytes, salt: Bytes, iterations: Int): Bytes {
+    let first = ByteBuffer()
+    first.addBytes(salt)
+    first.addU32(1, true)
+    var u = crypto.hmac(password, first.toBytes(), Hash.Sha256)
+    var out = u.toList()
+    for _ in 1..<iterations {
+        u = crypto.hmac(password, u, Hash.Sha256)
+        for j in 0..<out.count {
+            out[j] = u8(Int(out[j]) ^ Int(u[j]))
+        }
+    }
+    return Bytes.of(out)
+}
+
+internal fun xorBytes(a: Bytes, b: Bytes): Bytes {
+    var out = List<u8>()
+    for i in 0..<a.count {
+        out.add(u8(Int(a[i]) ^ Int(b[i])))
+    }
+    return Bytes.of(out)
+}
+
+const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+internal fun base64(data: Bytes): String {
+    var out = List<u8>()
+    var i = 0
+    while i < data.count {
+        let b0 = Int(data[i])
+        let b1 = if i + 1 < data.count { Int(data[i + 1]) } else { 0 }
+        let b2 = if i + 2 < data.count { Int(data[i + 2]) } else { 0 }
+        out.add(u8(ALPHABET.__byte(b0 >> 2)))
+        out.add(u8(ALPHABET.__byte(((b0 & 3) << 4) | (b1 >> 4))))
+        out.add(u8(if i + 1 < data.count { ALPHABET.__byte(((b1 & 15) << 2) | (b2 >> 6)) } else { 61 }))
+        out.add(u8(if i + 2 < data.count { ALPHABET.__byte(b2 & 63) } else { 61 }))
+        i += 3
+    }
+    return __string(out)
+}
+
+internal fun sextet(c: Int): Int {
+    if c >= 65 and c <= 90 {
+        return c - 65
+    }
+    if c >= 97 and c <= 122 {
+        return c - 71
+    }
+    if c >= 48 and c <= 57 {
+        return c + 4
+    }
+    if c == 43 {
+        return 62
+    }
+    if c == 47 {
+        return 63
+    }
+    return -1
+}
+
+internal fun unbase64(text: String): Bytes? {
+    let raw = text.bytes()
+    var out = List<u8>()
+    var acc = 0
+    var bits = 0
+    for i in 0..<raw.count {
+        let c = Int(raw[i])
+        if c == 61 {
+            break
+        }
+        let v = sextet(c)
+        if v < 0 {
+            return null
+        }
+        acc = ((acc << 6) | v) & 0xFFFFFF
+        bits += 6
+        if bits >= 8 {
+            bits -= 8
+            out.add(u8((acc >> bits) & 255))
+        }
+    }
+    return Bytes.of(out)
+}
+
+internal fun same(a: ColumnType?, b: ColumnType): Bool {
+    let x = a ?? return false
+    return x == b
 }

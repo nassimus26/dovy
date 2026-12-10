@@ -8,10 +8,13 @@
 // the simple query protocol over a raw socket.
 
 import dovydb.*
+import dovydb_sql.*
 import fs
 import net.{TcpStream}
 import postgres
 import sql
+import tls.{TlsServerConfig, TlsConfig, TrustStore}
+import crypto.{SigningKey, SignatureAlgorithm}
 
 fun serverFor(name: String): (Database, PgServer) {
     let dir = ".dovy-build/pgwire-test-$name-${__wallNanos()}"
@@ -25,6 +28,30 @@ fun serverFor(name: String): (Database, PgServer) {
         Err(e) -> fail(e.detail)
     }
     return (db, server)
+}
+
+fun hexBytes(text: String): Bytes = Bytes.fromHex(text) ?? Bytes.empty()
+
+// A test certificate authority and a certificate for `localhost` signed
+// by it, with its key.
+const CA = "308201643082010aa00302010202144e56b323d5edd56de0cec785a066d867f7a0df3d300a06082a8648ce3d04030230173115301306035504030c0c446f767920546573742043413020170d3236313230393138333235365a180f32313236313131353138333235365a30173115301306035504030c0c446f767920546573742043413059301306072a8648ce3d020106082a8648ce3d03010703420004113458ab8865e1d063e75d4ad63a6b7660bd5aacb8f2073eedd0c66589b1752ade409b8f5d0dba91a6963bfd4ed01d123dbb262f25cad6d7055c18ce54c23043a3323030301d0603551d0e0416041451afc21db204322607f9320b3fa59bfb4e597486300f0603551d130101ff040530030101ff300a06082a8648ce3d0403020348003045022100ee0eff8108b8e87e661cdd77e8055482da7f855f76bb2e67ab626f0cc3ca99890220248fd9b1d17763153791515fa1f4d46eade13f615ae6620d4718b832f9833710"
+const LEAF = "308201653082010ba0030201020214547451ef44cc9faa338bcfd7d7e42c24aa547c91300a06082a8648ce3d04030230173115301306035504030c0c446f767920546573742043413020170d3236313230393138333235365a180f32313236313131353138333235365a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d030107034200044cc9c3b5f74c22fa01d429240199522dcfd4a04fc00c46d42bdec058ffe3b106870369166f23b11ece75836c2e1a8406ed100395e626a49767c0ea5130209321a336303430090603551d130402300030270603551d110420301e82096c6f63616c686f7374820b2a2e646f76792e7465737487047f000001300a06082a8648ce3d04030203480030450221008f133f73925d2caf94730249107e99878269392c3c40b235218e8dc005df5103022020f9608b8525f4b553c07a434ebac8fbc0fa0b9d4418d11d24095dc9c715eef5"
+const LEAF_KEY = "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b020101042081533b2526444487bb208372178aa458b9984c47fe576041cb23970f5d4f645ea144034200044cc9c3b5f74c22fa01d429240199522dcfd4a04fc00c46d42bdec058ffe3b106870369166f23b11ece75836c2e1a8406ed100395e626a49767c0ea5130209321"
+
+fun serverTls(): TlsServerConfig {
+    let key = match SigningKey.fromDer(SignatureAlgorithm.EcdsaSha256, hexBytes(LEAF_KEY)) {
+        Ok(k) -> k
+        Err(e) -> fail(e.message)
+    }
+    return TlsServerConfig([hexBytes(LEAF), hexBytes(CA)], key)
+}
+
+fun clientTls(): TlsConfig {
+    let roots = match TrustStore.of([hexBytes(CA)]) {
+        Ok(r) -> r
+        Err(e) -> fail(e)
+    }
+    return TlsConfig(roots = roots)
 }
 
 fun client(server: PgServer): sql.Database =
@@ -214,4 +241,36 @@ fun readKinds(tcp: TcpStream, last: Int): String {
         }
     }
     return kinds
+}
+
+test "TLS and SCRAM-SHA-256 passwords" {
+    let dir = ".dovy-build/pgwire-test-secure-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    let db = match Database.open(dir) {
+        Ok(d) -> d
+        Err(e) -> fail(e.message)
+    }
+    let server = match PgServer.start(db, users = [PgUser("app", "s3cret!")], tls = serverTls(), requireTls = true) {
+        Ok(s) -> s
+        Err(e) -> fail(e.detail)
+    }
+    let good = postgres.Config(host = "localhost", port = server.port, user = "app", password = "s3cret!", tls = postgres.TlsMode.Require, tlsConfig = clientTls())
+    let c = match postgres.connect(good) {
+        Ok(c) -> c
+        Err(e) -> fail(e.message)
+    }
+    _ = run(c, "create table t (n int)")
+    assert run(c, "insert into t values (?)", [sql.SqlValue.Integer(5)]) == 1
+    assert rowsOf(c, "select n from t") == ["i5"]
+    // A wrong password, an unknown user, and no TLS are refused.
+    assert connectError(good.copy(password = "guess")).contains("28P01")
+    assert connectError(good.copy(user = "mallory")).contains("28P01")
+    assert connectError(good.copy(tls = postgres.TlsMode.Disable)).contains("28000")
+    server.close()
+    db.close()
+}
+
+fun connectError(config: postgres.Config): String = match postgres.connect(config) {
+    Ok(_) -> "connected"
+    Err(e) -> e.message
 }

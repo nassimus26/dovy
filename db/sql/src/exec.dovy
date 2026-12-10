@@ -451,6 +451,15 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
     // it has failed.
     pub get status: String = if txn == null { "I" } else if failed { "E" } else { "T" }
 
+    // Mark an open transaction block failed, as an error outside a
+    // statement does (the wire protocol's, for one): it refuses statements
+    // until it ends.
+    pub fun abortBlock() {
+        if txn != null {
+            failed = true
+        }
+    }
+
     // Run one statement with its parameters.
     pub fun execute(sql: String, params: List<Datum> = []): Result<ResultSet, SqlError> {
         let statement = match parse(sql) {
