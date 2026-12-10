@@ -316,12 +316,20 @@ internal fun serve(db: Db, calls: Channel<Call>) {
                 Err(e) -> Answer(error = e)
             }
             Op.Put -> {
-                t.put(call.key, call.value)
-                Answer()
+                if call.point == 1 and t.changedSince(call.key) {
+                    Answer(error = DbError(DbErrorKind.Conflict, "the row was changed by a concurrent update"))
+                } else {
+                    t.put(call.key, call.value)
+                    Answer()
+                }
             }
             Op.Delete -> {
-                t.delete(call.key)
-                Answer()
+                if call.point == 1 and t.changedSince(call.key) {
+                    Answer(error = DbError(DbErrorKind.Conflict, "the row was changed by a concurrent update"))
+                } else {
+                    t.delete(call.key)
+                    Answer()
+                }
             }
             Op.Changed -> Answer(flag = t.changedSince(call.key))
             Op.Savepoint -> {
@@ -389,22 +397,23 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
     // Write `key`, after locking its row.
     pub fun put(key: Bytes, value: Bytes, wait: LockWait = LockWait.Block, limit: Duration? = null): Result<Unit, DbError> {
         writable(key, RowLock.NoKeyUpdate, wait, limit)?
-        return check(call(Op.Put, key, value = value))
+        return check(call(Op.Put, key, value = value, point = changeCheck()))
     }
 
     // Delete `key`, after locking its row.
     pub fun delete(key: Bytes, wait: LockWait = LockWait.Block, limit: Duration? = null): Result<Unit, DbError> {
         writable(key, RowLock.Update, wait, limit)?
-        return check(call(Op.Delete, key))
+        return check(call(Op.Delete, key, point = changeCheck()))
     }
+
+    // Under snapshot isolation a write to a row changed since the snapshot
+    // fails at once; the engine checks it with the write, in one call.
+    internal fun changeCheck(): Int = if isolation == Isolation.ReadCommitted { 0 } else { 1 }
 
     internal fun writable(key: Bytes, mode: RowLock, wait: LockWait, limit: Duration?): Result<Unit, DbError> {
         let got = lockRow("", key, mode, wait, limit)?
         if not got {
             return Err(DbError(DbErrorKind.Locked, "the row is locked"))
-        }
-        if isolation != Isolation.ReadCommitted and call(Op.Changed, key).flag {
-            return Err(DbError(DbErrorKind.Conflict, "the row was changed by a concurrent update"))
         }
         return Ok(Unit)
     }
