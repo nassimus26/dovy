@@ -1326,30 +1326,42 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
             return Err(SqlError("FOR UPDATE is not allowed with GROUP BY, DISTINCT or aggregate functions", "0A000"))
         }
         if grouped {
-            var groups = List<(List<Datum>, List<List<Datum>>)>()
+            // Groups in the order they first appear, found through buckets
+            // of a hash of their key; each group's rows grow in place.
+            var keys = List<List<Datum>>()
+            var memberLists = List<List<List<Datum>>>()
+            var buckets = Map<String, List<Int>>()
             for r in rows {
                 var key = List<Datum>()
                 for g in s.groupBy {
                     key.add(eval(g, r, scope, params)?)
                 }
-                var placed = false
-                for gi in 0..<groups.count {
-                    if sameKey(groups[gi].0, key) {
-                        var members = groups[gi].1
-                        members.add(r)
-                        groups[gi] = (key, members)
-                        placed = true
+                let h = keyHash(key)
+                var at = -1
+                for gi in buckets[h] ?? [] {
+                    if sameKey(keys[gi], key) {
+                        at = gi
                         break
                     }
                 }
-                if not placed {
-                    groups.add((key, [r]))
+                if at < 0 {
+                    at = keys.count
+                    keys.add(key)
+                    memberLists.add([])
+                    var bucket = buckets.remove(h) ?? []
+                    bucket.add(at)
+                    buckets[h] = bucket
                 }
+                var members = memberLists[at]
+                memberLists[at] = []
+                members.add(r)
+                memberLists[at] = members
             }
-            if groups.isEmpty and s.groupBy.isEmpty {
-                groups.add(([], []))
+            if keys.isEmpty and s.groupBy.isEmpty {
+                keys.add([])
+                memberLists.add([])
             }
-            for (_, members) in groups {
+            for members in memberLists {
                 let first = if members.isEmpty { nulls(names.count) } else { members[0] }
                 let having = s.having
                 if having != null and not truth(eval(having, first, scope, params, members)?) {
@@ -1402,15 +1414,20 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
         }
         if s.distinct {
             var unique = List<List<Datum>>()
+            var buckets = Map<String, List<Int>>()
             for r in output {
+                let h = keyHash(r)
                 var seen = false
-                for u in unique {
-                    if sameKey(u, r) {
+                for u in buckets[h] ?? [] {
+                    if sameKey(unique[u], r) {
                         seen = true
                         break
                     }
                 }
                 if not seen {
+                    var bucket = buckets.remove(h) ?? []
+                    bucket.add(unique.count)
+                    buckets[h] = bucket
                     unique.add(r)
                 }
             }
@@ -1510,6 +1527,22 @@ internal fun nulls(n: Int): List<Datum> {
     var out = List<Datum>()
     for _ in 0..<n {
         out.add(Datum.Null)
+    }
+    return out
+}
+
+// A hash of a key that keys `sameKey` finds equal share: numbers by their
+// value as a float, so 1 and 1.0 land together.
+internal fun keyHash(key: List<Datum>): String {
+    var out = ""
+    for d in key {
+        out = out + match d {
+            Datum.Null -> "n|"
+            Datum.I(v) -> if v == 0 { "#0|" } else { "#${f64(v)}|" }
+            Datum.F(v) -> if v == 0.0 { "#0|" } else { "#$v|" }
+            Datum.S(v) -> "s${v.byteCount}:$v|"
+            Datum.B(v) -> if v { "t|" } else { "f|" }
+        }
     }
     return out
 }

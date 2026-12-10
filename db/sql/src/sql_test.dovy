@@ -407,3 +407,23 @@ test "encrypted tables and columns through SQL" {
     assert q(s, "select id from cards where owner = 'ada' order by id") == ["4"]
     db.close()
 }
+
+test "group by and distinct treat equal numbers as one key, at scale" {
+    let dir = ".dovy-build/sql-test-groups-${__wallNanos()}"
+    let db = match Database.open(dir) {
+        Ok(d) -> d
+        Err(e) -> fail(e.message)
+    }
+    let s = Session(db)
+    ok(s, "create table g (k int, f float, v int)")
+    ok(s, "insert into g values (1, 1.0, 10), (1, -0.0, 20), (2, 0.0, 30), (2, 2.0, 40), (null, null, 50)")
+    assert q(s, "select k, sum(v) from g group by k order by k") == ["1|30", "2|70", "null|50"]
+    assert q(s, "select distinct f from g").count == 4
+    var values = List<String>()
+    for i in 0..<3000 {
+        values.add("($i, ${i % 7}.0, 1)")
+    }
+    ok(s, "insert into g values ${values.join(", ")}")
+    assert q(s, "select count(*) from g") == ["3005"]
+    assert q(s, "select count(*) from g group by k having count(*) > 1 order by k").count == 2
+}
