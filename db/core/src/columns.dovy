@@ -58,7 +58,7 @@ pub value ScanStats(pub chunksRead: Int, pub chunksSkipped: Int, pub deltaRows: 
 
 // ------------------------------------------------------------ encoding
 
-internal fun beKey(n: Int, width: Int = 8): Bytes {
+pub fun beKey(n: Int, width: Int = 8): Bytes {
     let out = ByteBuffer()
     putFixed(out, n, width)
     return out.toBytes()
@@ -447,7 +447,7 @@ internal fun decodeColumn(type: ColumnType, b: Bytes, count: Int): List<Datum> {
 }
 
 // Compare two non-null values of one column type.
-internal fun compareDatums(a: Datum, b: Datum): Int = match a {
+pub fun compareDatums(a: Datum, b: Datum): Int = match a {
     Datum.I(x) -> match b {
         Datum.I(y) -> if x < y { -1 } else if x > y { 1 } else { 0 }
         else -> 0
@@ -519,6 +519,12 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
         let part = if storage == Storage.Rows { "" } else { "d/" }
         kv.kvPut(prefix(part).add(beKey(id)), encodeRow(values))?
         return Ok(id)
+    }
+
+    // The row `id` of a row table, or null.
+    pub fun get(kv: any Kv, id: Int): Result<List<Datum>?, DbError> {
+        let raw = kv.kvGet(prefix("").add(beKey(id)))? ?? return Ok(null)
+        return Ok(decodeRow(raw))
     }
 
     // Delete the row `id`; whether it was there.
@@ -797,7 +803,7 @@ shared class RowIds() {
 }
 
 // The first key after every key that starts with `p`.
-internal fun after(p: Bytes): Bytes {
+pub fun after(p: Bytes): Bytes {
     var bytes = p.toList()
     bytes[bytes.count - 1] = u8(Int(bytes[bytes.count - 1]) + 1)
     return Bytes(bytes)
