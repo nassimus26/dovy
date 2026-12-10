@@ -372,6 +372,8 @@ pub unsafe extern "C" fn dovy_rt_failure_text(failure: *mut u8, part: u32, out: 
 /// `slot` must be a task's failure slot, the task being dropped.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_task_drop_failure(slot: *mut usize) {
+    // The task is gone: its owner waited for it.
+    crate::effect_gone();
     // SAFETY: guaranteed by the caller.
     unsafe {
         let word = *slot;

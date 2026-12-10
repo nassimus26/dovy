@@ -1484,6 +1484,8 @@ impl<'p> Machine<'p> {
             }
             // The interpreter always has its collector.
             R::UseCycles => None,
+            // The interpreter frees everything, at the end of `main` too.
+            R::EffectNew | R::MainEnd => None,
             R::FiberStart => Some(self.fiber_start(arg(0)?, arg(1)?)?),
             R::FiberWait => {
                 self.fiber_wait(arg(0)?, true)?;

@@ -746,12 +746,38 @@ pub fun jacobi(a: BigInt, n: BigInt): Int {
 // Below this many limbs, schoolbook multiplication is faster.
 internal const KARATSUBA_LIMBS: Int = 32
 
-// Karatsuba's multiplication above a size, schoolbook below it.
+// From this many limbs, the number-theoretic transform is faster.
+internal const TRANSFORM_LIMBS: Int = 384
+
+// The longest transform: the three primes all have a 2^21st root of one.
+internal const TRANSFORM_MAX: Int = 2097152
+
+// Multiplication of magnitudes, by the method that suits their sizes:
+// schoolbook, Karatsuba, then the number-theoretic transform; a product
+// too long for the transform is split by Karatsuba into products that fit.
+// Operands of very different sizes are multiplied piece by piece, so that
+// each product has operands of the same size.
 internal fun bigMulFast(a: List<Int>, b: List<Int>): List<Int> {
-    if a.count < KARATSUBA_LIMBS or b.count < KARATSUBA_LIMBS {
+    if a.count < b.count {
+        return bigMulFast(b, a)
+    }
+    if b.count < KARATSUBA_LIMBS {
         return trimmed(bigMulMagnitudes(a, b))
     }
-    let m = (if a.count > b.count { a.count } else { b.count }) / 2
+    if a.count >= 2 * b.count {
+        var out = bigZeros(a.count + b.count + 1)
+        var at = 0
+        while at < a.count {
+            let piece = trimmed(a.drop(at).take(b.count))
+            out = addShifted(out, bigMulFast(b, piece), at)
+            at += b.count
+        }
+        return trimmed(out)
+    }
+    if b.count >= TRANSFORM_LIMBS and a.count + b.count <= TRANSFORM_MAX {
+        return bigMulTransform(a, b)
+    }
+    let m = a.count / 2
     let a0 = trimmed(a.take(m))
     let a1 = trimmed(a.drop(m))
     let b0 = trimmed(b.take(m))
@@ -760,13 +786,168 @@ internal fun bigMulFast(a: List<Int>, b: List<Int>): List<Int> {
     let z2 = bigMulFast(a1, b1)
     let mid = bigMulFast(trimmed(bigAddMagnitudes(a0, a1)), trimmed(bigAddMagnitudes(b0, b1)))
     let z1 = trimmed(bigSubMagnitudes(trimmed(bigSubMagnitudes(mid, z0)), z2))
-    var out = List<Int>()
-    for _ in 0..<(a.count + b.count + 1) {
-        out.add(0)
-    }
+    var out = bigZeros(a.count + b.count + 1)
     out = addShifted(out, z0, 0)
     out = addShifted(out, z1, m)
     out = addShifted(out, z2, 2 * m)
+    return trimmed(out)
+}
+
+internal fun bigZeros(count: Int): List<Int> {
+    var out = List<Int>()
+    for _ in 0..<count {
+        out.add(0)
+    }
+    return out
+}
+
+// Three primes below 2^30 of the form c * 2^k + 1 with k >= 21, each with
+// the primitive root 3. Their product is above 4 * 10^26, and a
+// coefficient of the product of two numbers of 2^20 limbs is below 2^20 *
+// 10^18, so the three remainders name it.
+internal const TRANSFORM_P0: Int = 998244353
+internal const TRANSFORM_P1: Int = 1004535809
+internal const TRANSFORM_P2: Int = 469762049
+
+internal fun modPowInt(base: Int, exponent: Int, p: Int): Int {
+    var result = 1
+    var b = base % p
+    var e = exponent
+    while e > 0 {
+        if e % 2 == 1 {
+            result = result * b % p
+        }
+        b = b * b % p
+        e = e / 2
+    }
+    return result
+}
+
+// The transform of `values` modulo `p`, in place of a copy; its count is
+// a power of two. The inverse transform divides by the count.
+internal fun bigTransform(values: List<Int>, p: Int, inverse: Bool): List<Int> {
+    var x = values
+    let n = x.count
+    var j = 0
+    var i = 1
+    while i < n {
+        var bit = n / 2
+        while j >= bit {
+            j -= bit
+            bit = bit / 2
+        }
+        j += bit
+        if i < j {
+            let t = x[i]
+            x[i] = x[j]
+            x[j] = t
+        }
+        i += 1
+    }
+    var len = 2
+    while len <= n {
+        var step = modPowInt(3, (p - 1) / len, p)
+        if inverse {
+            step = modPowInt(step, p - 2, p)
+        }
+        let half = len / 2
+        // The powers of the root once for this length.
+        var roots = List<Int>()
+        var w = 1
+        for _ in 0..<half {
+            roots.add(w)
+            w = w * step % p
+        }
+        var start = 0
+        while start < n {
+            var q = 0
+            while q < half {
+                let u = x[start + q]
+                let v = x[start + q + half] * roots[q] % p
+                let sum = u + v
+                x[start + q] = if sum >= p { sum - p } else { sum }
+                let diff = u - v
+                x[start + q + half] = if diff < 0 { diff + p } else { diff }
+                q += 1
+            }
+            start += len
+        }
+        len = len * 2
+    }
+    if inverse {
+        let scale = modPowInt(n, p - 2, p)
+        var k = 0
+        while k < n {
+            x[k] = x[k] * scale % p
+            k += 1
+        }
+    }
+    return x
+}
+
+// The cyclic product of `a` and `b` modulo `p`, both padded to `size`.
+internal fun bigConvolve(a: List<Int>, b: List<Int>, size: Int, p: Int): List<Int> {
+    var fa = a
+    var fb = b
+    while fa.count < size {
+        fa.add(0)
+    }
+    while fb.count < size {
+        fb.add(0)
+    }
+    fa = bigTransform(fa, p, false)
+    fb = bigTransform(fb, p, false)
+    var k = 0
+    while k < size {
+        fa[k] = fa[k] * fb[k] % p
+        k += 1
+    }
+    return bigTransform(fa, p, true)
+}
+
+// Multiplication by the number-theoretic transform: the product's
+// coefficients modulo three primes, each rebuilt by Garner's algorithm
+// and added in base 10^9, then one pass of carries.
+internal fun bigMulTransform(a: List<Int>, b: List<Int>): List<Int> {
+    var size = 1
+    while size < a.count + b.count {
+        size = size * 2
+    }
+    let (p0, p1, p2) = (TRANSFORM_P0, TRANSFORM_P1, TRANSFORM_P2)
+    let c0 = bigConvolve(a, b, size, p0)
+    let c1 = bigConvolve(a, b, size, p1)
+    let c2 = bigConvolve(a, b, size, p2)
+    let inv01 = modPowInt(p0, p1 - 2, p1)
+    let inv012 = modPowInt(p0 % p2 * (p1 % p2) % p2, p2 - 2, p2)
+    let base = 1000000000
+    // p0 * p1 in base 10^9.
+    let pp = p0 * p1
+    let (pp0, pp1, pp2) = (pp % base, pp / base % base, pp / base / base)
+    var out = bigZeros(a.count + b.count + 4)
+    var k = 0
+    while k < a.count + b.count {
+        // The coefficient is v0 + v1 * p0 + v2 * p0 * p1.
+        let v0 = c0[k]
+        let v1 = (c1[k] - v0 % p1 + p1) % p1 * inv01 % p1
+        let known = (v0 + v1 % p2 * (p0 % p2)) % p2
+        let v2 = (c2[k] - known + p2) % p2 * inv012 % p2
+        let t0 = v0 + v1 * p0 + v2 * pp0
+        let t1 = t0 / base + v2 * pp1
+        let t2 = t1 / base + v2 * pp2
+        out[k] = out[k] + t0 % base
+        out[k + 1] = out[k + 1] + t1 % base
+        out[k + 2] = out[k + 2] + t2 % base
+        out[k + 3] = out[k + 3] + t2 / base
+        k += 1
+    }
+    var carry = 0
+    k = 0
+    while k < out.count {
+        let t = out[k] + carry
+        out[k] = t % base
+        carry = t / base
+        k += 1
+    }
     return trimmed(out)
 }
 

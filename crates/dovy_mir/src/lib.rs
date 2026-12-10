@@ -1090,6 +1090,13 @@ pub enum RuntimeFn {
     /// (chapter 11.1). Backends read the runtime's flag inline and call
     /// the slow path only when it is set; it may run other fibers.
     Poll,
+    /// `()`: an object whose destruction does more than free memory was
+    /// made, a `Closeable` class instance (chapter 10.12).
+    EffectNew,
+    /// `()`: the program's `main`, which nothing calls, reached the end of
+    /// its body, where only the release of its variables is left (chapter
+    /// 10.12).
+    MainEnd,
     /// `()`: link the cycle collector, at the start of a program that has
     /// a type that can be part of a cycle (chapter 23.7). Without this
     /// call, which [`opt::components`] adds, the collector is left out.
@@ -1205,6 +1212,8 @@ impl RuntimeFn {
             RuntimeFn::CloseFailed => "dovy_rt_close_failed",
             RuntimeFn::Suppress => "dovy_rt_suppress",
             RuntimeFn::Poll => "dovy_rt_preempt_poll",
+            RuntimeFn::EffectNew => "dovy_rt_effect_new",
+            RuntimeFn::MainEnd => "dovy_rt_main_end",
             RuntimeFn::UseCycles => "dovy_rt_use_cycles",
         }
     }
@@ -1268,7 +1277,11 @@ impl RuntimeFn {
             RuntimeFn::Suppress => (&[Ptr, Ptr], None),
             RuntimeFn::TaskFailure => (&[Ptr], Some(Ptr)),
             RuntimeFn::FailureText => (&[Ptr, I32, Ptr], None),
-            RuntimeFn::CheckCancelled | RuntimeFn::Poll | RuntimeFn::UseCycles => (&[], None),
+            RuntimeFn::CheckCancelled
+            | RuntimeFn::Poll
+            | RuntimeFn::UseCycles
+            | RuntimeFn::EffectNew
+            | RuntimeFn::MainEnd => (&[], None),
             RuntimeFn::TaskCancel => (&[Ptr, Ptr], None),
             RuntimeFn::TimeoutArm => (&[I64], Some(I64)),
             RuntimeFn::TimeoutDisarm => (&[I64], None),

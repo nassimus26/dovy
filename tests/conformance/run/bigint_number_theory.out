@@ -19,3 +19,6 @@ jacobi -1 1 -1 0
 300! has 615 digits, 2042 bits
 quotient back: true, remainder back: true
 square root of a^2: true, of a^2 - 1: true
+transform, all nines: true
+transform, 2000 by 500 limbs: true
+transform, quotient back: true, remainder back: true, digits 10319

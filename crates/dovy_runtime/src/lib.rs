@@ -182,6 +182,45 @@ pub(crate) fn start_counting() {
     COUNT_LIVE.store(sys::env_set(b"DOVY_CHECK_LEAKS\0"), Ordering::Relaxed);
 }
 
+/// Live objects whose destruction does more than free memory: instances
+/// of `Closeable` classes and tasks, which their owner waits for.
+static EFFECTFUL: AtomicUsize = AtomicUsize::new(0);
+
+/// `main` reached the end of its body: the process is about to end.
+static EXITING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// An object that must be closed or waited for was made.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_effect_new() {
+    EFFECTFUL.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Such an object was destroyed.
+pub(crate) fn effect_gone() {
+    EFFECTFUL.fetch_sub(1, Ordering::Relaxed);
+}
+
+/// The program's `main` reached the end of its body; only the release of
+/// its variables is left. The compiler calls this only in a `main` that
+/// the program itself never calls. The memory of what dies from here on
+/// is left to the operating system, which takes it back at once when the
+/// process ends (chapter 10.12). A run that counts its blocks for the
+/// leak check frees them all.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_main_end() {
+    if !COUNT_LIVE.load(Ordering::Relaxed) {
+        EXITING.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Whether a block that died needs no destruction: the program is ending
+/// and no live object has a `close()` to run or a task to wait for, so
+/// destroying it would only free memory.
+#[inline]
+fn left_to_exit() -> bool {
+    EXITING.load(Ordering::Relaxed) && EFFECTFUL.load(Ordering::Relaxed) == 0
+}
+
 /// The count word of a block, which other threads may change.
 fn count_of(h: *mut Header) -> &'static AtomicU64 {
     // SAFETY: `h` is a live block; its count is 8-byte aligned.
@@ -268,6 +307,9 @@ fn retained_dying() -> ! {
 /// # Safety
 /// `block` must be a block whose strong count just reached zero.
 unsafe fn destroy(block: *mut u8) {
+    if left_to_exit() {
+        return;
+    }
     let Some((list, busy, _)) = fiber::dying() else {
         // SAFETY: guaranteed by the caller.
         unsafe { destroy_one(block, None, None) };
@@ -299,6 +341,7 @@ unsafe fn destroy_one(block: *mut u8, list: Option<*mut cycles::Blocks>, mut poo
         if !info.is_null() {
             if let Some(close) = (*info).close {
                 close(h);
+                effect_gone();
                 // `close` may park the fiber (on a lock, on I/O), and it may
                 // resume on another carrier: free into that carrier's pool,
                 // never the one this destruction began on.
