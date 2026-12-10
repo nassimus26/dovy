@@ -25,7 +25,7 @@ pub trait DataModel {
 // model's own definition.
 pub value CatalogEntry(pub name: String, pub model: String, pub physical: String, pub definition: Bytes)
 
-const CATALOG: String = "S/catalog/"
+internal const CATALOG: String = "S/catalog/"
 
 internal fun entryKey(name: String): Bytes = "$CATALOG$name".bytes()
 

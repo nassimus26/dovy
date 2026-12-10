@@ -213,3 +213,63 @@ test "scheduled backups keep the newest" {
     db.close()
     assert failures.tryReceive() == null
 }
+
+internal fun tableRows(db: Database, name: String): List<String> {
+    let t = db.begin()
+    let tbl = Catalog([Tables(), Buckets()]).table(t, name).must()
+    let (rows, _) = tbl.scan(t).must()
+    t.rollback()
+    return rows.map { it.values.map { v -> match v {
+        Datum.S(s) -> s
+        Datum.I(i) -> "$i"
+        else -> "?"
+    } }.join(":") }
+}
+
+test "one table comes back from a backup, as it was, beside the live data" {
+    let root = backupRoot("object")
+    let db = Database.open("$root/db").must()
+    let catalog = Catalog([Tables(), Buckets()])
+    let setup = db.begin()
+    let people = catalog.createTable(setup, "people", [Column("name", ColumnType.Text), Column("age", ColumnType.Integer)], Storage.Columns).must()
+    _ = people.insert(setup, [Datum.S("Ada"), Datum.I(36)]).must()
+    _ = people.insert(setup, [Datum.S("Alan"), Datum.I(41)]).must()
+    let notes = createBucket(catalog, setup, "notes").must()
+    notes.put(setup, "a", "first".bytes()).must()
+    _ = setup.commit().must()
+    _ = db.backup("$root/full").must()
+    // After the backup: one more row, a note changed, then the table lost.
+    let later = db.begin()
+    _ = catalog.table(later, "people").must().insert(later, [Datum.S("Grace"), Datum.I(85)]).must()
+    notes.put(later, "a", "second".bytes()).must()
+    _ = later.commit().must()
+    let drop = db.begin()
+    catalog.drop(drop, "people").must()
+    _ = drop.commit().must()
+    // Back as it was in the backup, the bucket untouched.
+    let back = restoreObject("$root/full", db, "people", "$root/scratch").must()
+    assert back.names == ["people"]
+    assert back.keys > 0
+    assert tableRows(db, "people") == ["Ada:36", "Alan:41"]
+    assert not fs.exists("$root/scratch")
+    let check = db.begin()
+    assert (notes.get(check, "a").must()?.decodeUtf8() ?? "") == "second"
+    // Rows added to the restored table get fresh ids.
+    let more = catalog.table(check, "people").must()
+    _ = more.insert(check, [Datum.S("Edsger"), Datum.I(72)]).must()
+    _ = check.commit().must()
+    assert tableRows(db, "people").count == 3
+    // Under another name beside the live one; the name must be free.
+    let copy = restoreObject("$root/full", db, "people", "$root/scratch2", rename = "people_then").must()
+    assert copy.names == ["people_then"]
+    assert tableRows(db, "people_then") == ["Ada:36", "Alan:41"]
+    match restoreObject("$root/full", db, "people", "$root/scratch3") {
+        Ok(_) -> fail("restored over a live table")
+        Err(e) -> { assert e.code == "42P07" }
+    }
+    match restoreObject("$root/full", db, "nothing", "$root/scratch4") {
+        Ok(_) -> fail("restored a missing table")
+        Err(e) -> { assert e.code == "42P01" }
+    }
+    db.close()
+}
