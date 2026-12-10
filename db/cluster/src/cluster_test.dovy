@@ -165,3 +165,57 @@ test "write skew across ranges is refused" {
     assert cv(r.dbs[2], "zed") == "on"
     stop(r)
 }
+
+internal fun quickRing(name: String): Ring {
+    let a = cluster.join(ClusterConfig(name = "$name-a")).ok() ?? fail("a")
+    let seed = "127.0.0.1:${a.node.port}"
+    let b = cluster.join(ClusterConfig(name = "$name-b", seeds = [seed])).ok() ?? fail("b")
+    let c = cluster.join(ClusterConfig(name = "$name-c", seeds = [seed])).ok() ?? fail("c")
+    let nodes = [a, b, c]
+    assert soon { nodes.all({ it.nodes().count == 3 }) }
+    let peers = [RaftPeer(1, a.node), RaftPeer(2, b.node), RaftPeer(3, c.node)]
+    let layout = Layout.spread([ck("g"), ck("n"), ck("t")], [1, 2, 3], 2)
+    var dbs = List<ClusterDatabase>()
+    for i in 0..2 {
+        let dir = ".dovy-build/cluster-test-$name-$i-${__wallNanos()}"
+        _ = fs.createDir(dir, parents = true)
+        dbs.add(ClusterDatabase.start(dir, nodes[i], i + 1, peers, layout, config = RaftConfig(seed = i + 1), resolveAfter = Duration(300000000)).must())
+    }
+    for r in layout.ranges {
+        assert soon { dbs.any({ it.leads(r.id) }) }
+    }
+    return Ring(nodes, dbs)
+}
+
+internal fun tryWrite(db: ClusterDatabase, key: String, value: String): Bool {
+    let t = db.begin()
+    t.put(ck(key), ck(value))
+    return t.commit().ok() != null
+}
+
+test "intents a coordinator lost after the prepares are aborted, and free their keys" {
+    let r = quickRing("lost1")
+    let t = r.dbs[0].begin()
+    t.put(ck("apple"), ck("ghost"))
+    t.put(ck("zebra"), ck("ghost"))
+    t.crashAfter = 1
+    assert t.commit().ok() == null
+    // The intents hold the keys for a while, then are settled.
+    assert not tryWrite(r.dbs[1], "apple", "real")
+    assert soon { tryWrite(r.dbs[1], "apple", "real") }
+    assert soon { tryWrite(r.dbs[2], "zebra", "real") }
+    assert cv(r.dbs[0], "apple") == "real" and cv(r.dbs[0], "zebra") == "real"
+    stop(r)
+}
+
+test "a transaction its anchor committed is committed everywhere after its coordinator is lost" {
+    let r = quickRing("lost2")
+    let t = r.dbs[0].begin()
+    t.put(ck("apple"), ck("kept"))
+    t.put(ck("zebra"), ck("kept"))
+    t.crashAfter = 2
+    assert t.commit().ok() == null
+    assert soon { cv(r.dbs[1], "zebra") == "kept" }
+    assert cv(r.dbs[2], "apple") == "kept"
+    stop(r)
+}
