@@ -190,6 +190,8 @@ Both are part of 1.0.
 - **GPU kernels.** A function marked `@Kernel` is written in ordinary Dovy and compiled for CUDA, ROCm, Metal, Vulkan and WebGPU by the same compiler. Existing GPU libraries are bound through the C interop and their device buffers are used directly. See [27.7](27-performance.md#277-gpu-programming).
 - **Automatic differentiation.** `@Differentiable` on a function makes the compiler generate its derivative as a source transformation, optimized with the rest of the code. `grad`, `valueAndGrad`, `vjp` and `jvp` are in `math.diff`, and the `ml` package provides layers, optimizers and training on top. See [27.8](27-performance.md#278-automatic-differentiation).
 
+**Status:** a first `ml` package (`std/ml`) trains small networks on the CPU over `Tensor<f32>`: `Linear` (He initialization from a seed), `ReLU`, `Tanh` and `Sequential` behind a `Layer` trait, `mse` and `crossEntropy` (softmax of the logits) returning the loss with the gradient of the prediction, and the `SGD` (with momentum) and `Adam` optimizers over `Parameter`s. Until `@Differentiable` is compiled, each layer writes its own backward pass: `forward` keeps what `backward` reads, and `backward` adds its parameters' gradients and returns its input's, so the compiled derivatives of 27.8 replace them later behind the same layers (`run/ml_xor.dovy` learns XOR with each loss). Not yet: `@Differentiable` and `math.diff`, convolutions, attention, normalization, mixed precision, data loading, checkpoints.
+
 PyTorch and other frameworks remain usable through 14.6, for existing models and checkpoints; they are not required to train or serve a model.
 
 ---
