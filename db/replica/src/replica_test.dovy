@@ -289,3 +289,122 @@ test "a read replica (learner) gets every commit, never takes writes or leads, a
         }
     }
 }
+
+test "a replica added online catches up and votes; a read replica is promoted; a replica is removed" {
+    let t = trio("grow")
+    let leader = leaderIn(t)
+    let w = leader.begin()
+    w.put(rk("old"), rk("1")).must()
+    _ = w.commit().must()
+    let seed = "127.0.0.1:${t.nodes[0].node.port}"
+    let d = cluster.join(ClusterConfig(name = "grow-d", seeds = [seed])).ok() ?? fail("d")
+    let e = cluster.join(ClusterConfig(name = "grow-e", seeds = [seed])).ok() ?? fail("e")
+    assert eventually { leader.isLeader() and d.nodes().count == 5 }
+    var dirs = List<String>()
+    for name in ["d", "e"] {
+        let dir = ".dovy-build/replica-test-grow-$name-${__wallNanos()}"
+        _ = fs.createDir(dir, parents = true)
+        dirs.add(dir)
+    }
+    var peersNow = t.peers
+    peersNow.add(RaftPeer(4, d.node))
+    peersNow.add(RaftPeer(5, e.node, learner = true))
+    let dd = ReplicatedDatabase.start(dirs[0], d, 4, peersNow, config = RaftConfig(seed = 4), join = true).must()
+    let ee = ReplicatedDatabase.start(dirs[1], e, 5, peersNow, config = RaftConfig(seed = 5), join = true).must()
+    _ = leader.addReplica(RaftPeer(4, d.node)).must()
+    assert eventually { rv(dd, "old") == "1" }
+    // A change waits while the previous one finishes its joint phase.
+    assert eventually { leader.addReplica(RaftPeer(5, e.node, learner = true)).ok() != null }
+    assert eventually { rv(ee, "old") == "1" }
+    let w2 = leader.begin()
+    w2.put(rk("new"), rk("2")).must()
+    let token = w2.commit().must()
+    assert dd.waitFor(token) and ee.waitFor(token)
+    assert rv(dd, "new") == "2" and rv(ee, "new") == "2"
+    assert eventually { leader.promote(5).ok() != null }
+    let other = t.dbs.find { it.id != leader.id } ?? fail("other")
+    assert eventually { leader.removeReplica(other.id).ok() != null }
+    let w3 = leader.begin()
+    w3.put(rk("last"), rk("3")).must()
+    let t3 = w3.commit().must()
+    assert dd.waitFor(t3) and ee.waitFor(t3)
+    dd.close()
+    ee.close()
+    d.close()
+    e.close()
+    for i in 0..2 {
+        t.dbs[i].close()
+        t.nodes[i].close()
+    }
+}
+
+test "the members' nodes encode and decode" {
+    let a = cluster.join(ClusterConfig(name = "codec")).ok() ?? fail("a")
+    let peers = [RaftPeer(1, a.node), RaftPeer(7, a.node, learner = true)]
+    let back = decodePeers(encodePeers(peers)) ?? fail("did not decode")
+    assert back == peers
+    assert decodeWrites(encodePeers(peers)) == null
+    assert decodePeers(encodeWrites([])) == null
+    a.close()
+}
+
+test "a partitioned leader cannot commit; the majority elects another; after healing every replica converges" {
+    let a = cluster.join(ClusterConfig(name = "split-a")).ok() ?? fail("a")
+    let seed = "127.0.0.1:${a.node.port}"
+    let b = cluster.join(ClusterConfig(name = "split-b", seeds = [seed])).ok() ?? fail("b")
+    let c = cluster.join(ClusterConfig(name = "split-c", seeds = [seed])).ok() ?? fail("c")
+    let nodes = [a, b, c]
+    assert eventually { nodes.all({ it.nodes().count == 3 }) }
+    let peers = [RaftPeer(1, a.node), RaftPeer(2, b.node), RaftPeer(3, c.node)]
+    var dbs = List<ReplicatedDatabase>()
+    for i in 0..2 {
+        let dir = ".dovy-build/replica-test-split-$i-${__wallNanos()}"
+        _ = fs.createDir(dir, parents = true)
+        dbs.add(ReplicatedDatabase.start(dir, nodes[i], i + 1, peers, config = RaftConfig(seed = i + 1), commitTimeout = Duration(800000000)).must())
+    }
+    assert eventually { dbs.any({ it.isLeader() }) }
+    var old = dbs[0]
+    for d in dbs {
+        if d.isLeader() {
+            old = d
+        }
+    }
+    let w = old.begin()
+    w.put(rk("x"), rk("before")).must()
+    _ = w.commit().must()
+    let others = dbs.filter { it.id != old.id }
+    old.partition(others.map { it.id })
+    for o in others {
+        o.partition([old.id])
+    }
+    // The old leader cannot reach a majority: its commit's outcome is unknown.
+    let lost = old.begin()
+    lost.put(rk("x"), rk("lost")).must()
+    match lost.commit() {
+        Ok(_) -> fail("a minority committed")
+        Err(e) -> {
+            assert e.sqlState == "08007" or e.sqlState == "40001" or e.sqlState == "25006"
+        }
+    }
+    // The majority side elects a leader and commits.
+    assert eventually { others.any({ it.isLeader() }) }
+    let next = if others[0].isLeader() { others[0] } else { others[1] }
+    let w2 = next.begin()
+    w2.put(rk("x"), rk("after")).must()
+    let token = w2.commit().must()
+    // Heal: the old leader steps down, drops what was never agreed, catches up.
+    old.partition([])
+    for o in others {
+        o.partition([])
+    }
+    assert old.waitFor(token)
+    assert eventually { rv(old, "x") == "after" }
+    for d in dbs {
+        assert rv(d, "x") == "after"
+    }
+    assert not old.isLeader() or next.isLeader() == false
+    for i in 0..2 {
+        dbs[i].close()
+        nodes[i].close()
+    }
+}

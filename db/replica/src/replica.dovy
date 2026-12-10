@@ -19,7 +19,7 @@
 // serve reads of what they have applied, and refuse writes with SQLSTATE
 // 25006, naming the leader.
 
-import cluster.{Cluster}
+import cluster.{Cluster, Node}
 import cluster.consensus.{RaftService, RaftPeer, RaftConfig, Proposed, Committed}
 import dovydb.*
 
@@ -38,6 +38,7 @@ pub shared class ReplicatedDatabase(
     pub id: Int,
     internal progress: Applied,
     internal feed: Channel<Committed>,
+    internal gate: CommitGate,
 ) : Closeable {
     let applier = TaskScope()
 
@@ -51,25 +52,40 @@ pub shared class ReplicatedDatabase(
         peers: List<RaftPeer>,
         options: Options = Options(),
         config: RaftConfig = RaftConfig(),
+        // A replica added to a running group (`addReplica` on the leader):
+        // it starts empty and catches up from the leader's log.
+        join: Bool = false,
+        // How long a commit waits for a majority before it fails with
+        // 08007, its outcome unknown.
+        commitTimeout: Duration = Duration(10000000000),
     ): Result<ReplicatedDatabase, DbError> {
         let db = Database.open(dir, options)?
         let feed = Channel<Committed>(capacity = 256)
         let progress = Applied()
         progress.reached(appliedIn(db)?)
-        let service = match RaftService.start(on, id, peers, [WHOLE], feed, config, logs = "$dir/raft") {
+        let service = match RaftService.start(on, id, peers, [WHOLE], feed, config, logs = "$dir/raft", join = join) {
             Ok(s) -> s
             Err(e) -> {
                 db.close()
                 return Err(DbError(DbErrorKind.Io, "the replica's Raft log: ${e.message}"))
             }
         }
-        let gate = CommitGate(db, service, id, progress)
+        let members = Members(peers)
+        let gate = CommitGate(db, service, id, progress, members, commitTimeout)
         db.commitThrough { t -> gate.commit(t) }
-        let replica = ReplicatedDatabase(db, service, id, progress, feed)
+        let replica = ReplicatedDatabase(db, service, id, progress, feed, gate)
         replica.applier.spawn {
             for c in feed {
                 if c.index > progress.index() {
-                    applyEntry(db, c.index, c.data)
+                    // A list of the members' nodes, agreed like a commit.
+                    let known = decodePeers(c.data)
+                    if known != null {
+                        members.set(known)
+                        service.setPeers(known)
+                        applyEntry(db, c.index, Bytes.empty())
+                    } else {
+                        applyEntry(db, c.index, c.data)
+                    }
                     progress.reached(c.index)
                 }
             }
@@ -80,6 +96,12 @@ pub shared class ReplicatedDatabase(
     // The node that leads the group as this node knows it, 0 while there
     // is none.
     pub fun leader(): Int = service.leader(WHOLE)
+
+    // Fault injection for tests: cut this replica off from the replicas
+    // `ids` (empty heals).
+    pub fun partition(ids: List<Int>) {
+        service.partition(ids)
+    }
 
     pub fun isLeader(): Bool = leader() == id
 
@@ -103,7 +125,20 @@ pub shared class ReplicatedDatabase(
         return done != null
     }
 
-        pub fun begin(isolation: Isolation = Isolation.Serializable): Transaction = database.begin(isolation)
+        // Add `peer` to the group, as a voter or a learner, from the leader:
+    // its node is agreed by every replica first, then the membership
+    // changes by joint consensus. The new replica starts with
+    // `join = true` and catches up from the log. Raises the replication
+    // factor by one when it votes.
+    pub fun addReplica(peer: RaftPeer): Result<Int, DbError> = gate.change(peer, null, false)
+
+    // Take replica `id` out of the group, from the leader.
+    pub fun removeReplica(id: Int): Result<Int, DbError> = gate.change(null, id, false)
+
+    // Make the read replica `id` a voter, from the leader.
+    pub fun promote(id: Int): Result<Int, DbError> = gate.change(null, id, true)
+
+    pub fun begin(isolation: Isolation = Isolation.Serializable): Transaction = database.begin(isolation)
 
     pub fun transact<T>(isolation: Isolation = Isolation.Serializable, attempts: Int = 50, body: (Transaction) -> Result<T, DbError>): Result<T, DbError> =
         database.transact(isolation, attempts, body)
@@ -133,13 +168,78 @@ shared class Applied() {
     }
 }
 
+// The nodes of the group's members, as last agreed.
+shared class Members(first: List<RaftPeer>) {
+    var list = first
+
+    internal fun set(peers: List<RaftPeer>) {
+        list = peers
+    }
+
+    internal fun get(): List<RaftPeer> = list
+}
+
 // The leader's commits, one at a time: each waits for agreement and for
 // this replica to apply it while holding the gate, so the next one is
 // validated against it.
-shared class CommitGate(internal db: Database, internal service: RaftService, internal id: Int, internal progress: Applied) {
+shared class CommitGate(
+    internal db: Database,
+    internal service: RaftService,
+    internal id: Int,
+    internal progress: Applied,
+    internal members: Members,
+    internal limit: Duration,
+) {
     // The term in which this node, as leader, has applied every entry of
     // earlier terms.
     var caughtUp = 0
+
+    // A change of members: `add` joins, or `target` leaves (or becomes a
+    // voter when `promote`). Agreed between commits, through the gate.
+    @ParksLocked
+    internal fun change(add: RaftPeer?, target: Int?, promote: Bool): Result<Int, DbError> {
+        let status = service.status(WHOLE) ?? return Err(DbError(DbErrorKind.Closed, "the replica stopped"))
+        if status.leader != id {
+            return Err(notLeader(status.leader))
+        }
+        var peers = List<RaftPeer>()
+        for p in members.get() {
+            if add != null and p.id == add.id {
+                // Listed by an earlier attempt that did not finish.
+                continue
+            }
+            if target != null and p.id == target {
+                if promote {
+                    peers.add(RaftPeer(p.id, p.node))
+                }
+            } else {
+                peers.add(p)
+            }
+        }
+        if add != null {
+            if status.membership.members().contains(add.id) {
+                return Err(DbError(DbErrorKind.Schema, "replica ${add.id} is already a member", "42710"))
+            }
+            peers.add(add)
+        }
+        if target != null and not status.membership.members().contains(target) {
+            return Err(DbError(DbErrorKind.Schema, "replica $target is not a member", "42704"))
+        }
+        // Every replica learns the nodes first, so the new member can be
+        // reached by whoever leads.
+        let listed = service.propose(WHOLE, encodePeers(peers), term = status.term)
+        if listed.error != null {
+            return Err(refused(listed, status.leader))
+        }
+        progress.waitFor(listed.index)
+        let voters = peers.filter { not it.learner }.map { it.id }
+        let learners = peers.filter { it.learner }.map { it.id }
+        let changed = service.changeMembers(WHOLE, voters, learners)
+        if changed.error != null {
+            return Err(refused(changed, status.leader))
+        }
+        return Ok(changed.index)
+    }
 
     @ParksLocked
     internal fun commit(txn: Transaction): Result<Int, DbError> {
@@ -154,7 +254,7 @@ shared class CommitGate(internal db: Database, internal service: RaftService, in
             return Err(notLeader(status.leader))
         }
         if caughtUp != status.term {
-            let p = service.propose(WHOLE, Bytes.empty(), term = status.term)
+            let p = service.propose(WHOLE, Bytes.empty(), term = status.term, limit = limit)
             if p.error != null {
                 return Err(refused(p, status.leader))
             }
@@ -165,7 +265,13 @@ shared class CommitGate(internal db: Database, internal service: RaftService, in
         if writes.count == 0 {
             return Ok(0)
         }
-        let p = service.propose(WHOLE, encodeWrites(writes), term = status.term)
+        let p = service.propose(WHOLE, encodeWrites(writes), term = status.term, limit = limit)
+        if p.unknown {
+            // The entry may still commit, after the next commit was
+            // validated without it: the next one waits for a barrier.
+            caughtUp = 0
+            return Err(DbError(DbErrorKind.Io, "no majority agreed in time; the commit may or may not have happened", "08007"))
+        }
         if p.error != null {
             return Err(refused(p, status.leader))
         }
@@ -202,6 +308,65 @@ internal fun applyEntry(db: Database, index: Int, data: Bytes) {
         // stops, and is replaced or restored.
         Err(e) -> fail("the replica cannot apply an agreed commit: ${e.message}")
     }
+}
+
+// The members' nodes as a Raft entry: version byte 2, the count, then
+// each id, learner flag, node id, host and port.
+pub fun encodePeers(peers: List<RaftPeer>): Bytes {
+    let out = ByteBuffer()
+    out.add(u8(2))
+    putFixed(out, peers.count)
+    for p in peers {
+        putFixed(out, p.id)
+        out.add(u8(if p.learner { 1 } else { 0 }))
+        for text in [p.node.id, p.node.host] {
+            let b = text.bytes()
+            putFixed(out, b.count)
+            out.addBytes(b)
+        }
+        putFixed(out, p.node.port)
+    }
+    return out.toBytes()
+}
+
+pub fun decodePeers(data: Bytes): List<RaftPeer>? {
+    if data.count < 9 or Int(data[0]) != 2 {
+        return null
+    }
+    var at = 1
+    let n = fixedAt(data, at)
+    at += 8
+    var out = List<RaftPeer>()
+    var i = 0
+    while i < n {
+        if at + 9 > data.count {
+            return null
+        }
+        let id = fixedAt(data, at)
+        let learner = Int(data[at + 8]) == 1
+        at += 9
+        var texts = List<String>()
+        for _ in 0..<2 {
+            if at + 8 > data.count {
+                return null
+            }
+            let len = fixedAt(data, at)
+            at += 8
+            if len < 0 or at + len > data.count {
+                return null
+            }
+            texts.add(data.slice(at, at + len).decodeUtf8() ?? "")
+            at += len
+        }
+        if at + 8 > data.count {
+            return null
+        }
+        let port = fixedAt(data, at)
+        at += 8
+        out.add(RaftPeer(id, Node(texts[0], texts[1], port), learner))
+        i += 1
+    }
+    return if at == data.count { out } else { null }
 }
 
 // Writes as a Raft entry: a version byte, the count, then each key and,
