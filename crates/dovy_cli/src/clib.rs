@@ -155,7 +155,7 @@ fn msvc(
 
 /// What a DLL links besides its own code: the C runtime, and what the
 /// Dovy runtime calls in Windows.
-const MSVC_SYSTEM_LIBS: &[&str] = &[
+pub(crate) const MSVC_SYSTEM_LIBS: &[&str] = &[
     "kernel32.lib",
     "msvcrt.lib",
     "ucrt.lib",
@@ -169,7 +169,7 @@ const MSVC_SYSTEM_LIBS: &[&str] = &[
 ];
 
 #[cfg(windows)]
-fn find_msvc_tool(triple: &str, exe: &str) -> Result<Command, String> {
+pub(crate) fn find_msvc_tool(triple: &str, exe: &str) -> Result<Command, String> {
     cc::windows_registry::find_tool(triple, exe).map(|t| t.to_command()).ok_or_else(|| {
         format!(
             "{exe} was not found; install Visual Studio Build Tools with the \"Desktop development with C++\" workload"
@@ -178,7 +178,7 @@ fn find_msvc_tool(triple: &str, exe: &str) -> Result<Command, String> {
 }
 
 #[cfg(not(windows))]
-fn find_msvc_tool(_triple: &str, exe: &str) -> Result<Command, String> {
+pub(crate) fn find_msvc_tool(_triple: &str, exe: &str) -> Result<Command, String> {
     Err(format!("{exe} is the MSVC toolchain's, which runs on Windows"))
 }
 
