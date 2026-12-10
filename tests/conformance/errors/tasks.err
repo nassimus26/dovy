@@ -1,0 +1,22 @@
+error: the field `task` of `Holder` holds a `Task` (`Task<Int>?`): a task cannot outlive the block that started it
+ --> tasks.dovy:7:18
+  |
+7 | class Holder(var task: Task<Int>?)
+  |                  ^^^^
+  |
+help: await it in the block that started it, or start long-lived work with `TaskScope.spawn`
+error: the field `tasks` of `Pending` holds a `Task` (`List<Task<Int>>`): a task cannot outlive the block that started it
+ --> tasks.dovy:9:19
+  |
+9 | value Pending(pub tasks: List<Task<Int>>)
+  |                   ^^^^^
+  |
+help: await it in the block that started it, or start long-lived work with `TaskScope.spawn`
+error: `startLater` returns a `Task` (`Task<Int>`): a task cannot outlive the block that started it
+  --> tasks.dovy:11:5
+   |
+11 | fun startLater(): Task<Int> = async { 1 }
+   |     ^^^^^^^^^^
+   |
+help: await it in the block that started it, or start long-lived work with `TaskScope.spawn`
+error: could not compile `tasks`: 3 errors

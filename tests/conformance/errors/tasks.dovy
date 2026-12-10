@@ -1,0 +1,20 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A task belongs to the block that started it (chapter 11.3): it is not
+// stored in a field, nor returned.
+
+class Holder(var task: Task<Int>?)
+
+value Pending(pub tasks: List<Task<Int>>)
+
+fun startLater(): Task<Int> = async { 1 }
+
+fun main() {
+    // A local list of tasks awaited in the block is fine.
+    var tasks: List<Task<Int>> = []
+    tasks.add(async { 2 })
+    for t in tasks {
+        print(await t)
+    }
+}

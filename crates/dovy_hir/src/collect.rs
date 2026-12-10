@@ -1685,6 +1685,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     if let Some(Item::Adt(id)) = &cx.prelude_item("TypeKind") {
         cx.hir.type_kind = Some(*id);
     }
+    check_tasks(&mut cx, &adts);
     crate::foreign::collect(&mut cx);
     crate::web::controllers(&mut cx);
     crate::tx::transactional(&mut cx);
@@ -1733,6 +1734,83 @@ fn check_shared(cx: &mut Cx, adts: &[AdtSyntax]) {
 }
 
 /// The syntax of the field `name` of a type declaration.
+/// A `Task` belongs to the block that started it: it is not stored in a
+/// field nor returned (chapter 11.3). Long-lived work
+/// goes to a `TaskScope`. The prelude's scope keeps its own tasks.
+fn check_tasks(cx: &mut Cx, adts: &[AdtSyntax]) {
+    let Some(task) = cx.hir.task else { return };
+    let prelude = cx.hir.prelude_file;
+    let help = "await it in the block that started it, or start long-lived work with `TaskScope.spawn`";
+    for a in adts {
+        if a.file == prelude {
+            continue;
+        }
+        let def = &cx.hir.adts[a.id.0 as usize];
+        let name = def.name.clone();
+        let fields: Vec<(String, Ty)> = def
+            .fields
+            .iter()
+            .chain(def.variants.iter().flat_map(|v| v.fields.iter()))
+            .map(|f| (f.name.clone(), f.ty))
+            .collect();
+        for (field, ty) in fields {
+            if !holds_task(cx, task, ty, &mut Vec::new()) {
+                continue;
+            }
+            let node = field_node(&a.node, &field).unwrap_or_else(|| a.node.clone());
+            let range = name_of(&node).map(|n| n.1).unwrap_or(node.text_range());
+            let shown = cx.hir.show(ty);
+            cx.error(
+                a.file,
+                range,
+                format!("the field `{field}` of `{name}` holds a `Task` (`{shown}`): a task cannot outlive the block that started it"),
+                Some(help.into()),
+            );
+        }
+    }
+    // A `lazy let` is read from any fiber: its type is checked as shared.
+    let lazy: Vec<FuncId> = cx.hir.lazy_lets.iter().flat_map(|(g, i)| [*g, *i]).collect();
+    let funcs: Vec<(String, Ty, crate::Span)> = cx
+        .hir
+        .funcs
+        .iter()
+        .enumerate()
+        .filter(|(i, f)| {
+            f.span.file != prelude && !matches!(f.kind, FuncKind::Ctor { .. }) && !lazy.contains(&FuncId(*i as u32))
+        })
+        .map(|(_, f)| (f.name.clone(), f.ret, f.span))
+        .collect();
+    for (name, ret, span) in funcs {
+        if !holds_task(cx, task, ret, &mut Vec::new()) {
+            continue;
+        }
+        let shown = cx.hir.show(ret);
+        cx.error(
+            span.file,
+            span.range,
+            format!("`{name}` returns a `Task` (`{shown}`): a task cannot outlive the block that started it"),
+            Some(help.into()),
+        );
+    }
+}
+
+/// Whether a value of `ty` holds a `Task`: the task, or a value, list,
+/// map or nullable type holding one.
+fn holds_task(cx: &mut Cx, task: AdtId, ty: Ty, seen: &mut Vec<Ty>) -> bool {
+    if seen.contains(&ty) {
+        return false;
+    }
+    seen.push(ty);
+    if let Some(inner) = cx.hir.tys.inner(ty) {
+        return holds_task(cx, task, inner, seen);
+    }
+    let Some((id, args)) = cx.hir.tys.adt_of(ty).map(|(a, x)| (a, x.to_vec())) else { return false };
+    if id == task {
+        return true;
+    }
+    args.into_iter().any(|t| holds_task(cx, task, t, seen))
+}
+
 fn field_node(decl: &SyntaxNode, name: &str) -> Option<SyntaxNode> {
     decl.descendants()
         .filter(|n| matches!(n.kind(), FIELD | BODY_FIELD))

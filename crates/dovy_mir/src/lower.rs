@@ -1350,6 +1350,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 FuncKind::Free if def.name == "__hex" => f.hex_intrinsic(),
                 FuncKind::Free if def.name == "__sameType" => f.same_type_intrinsic(),
                 FuncKind::Free if def.name == "__as" => f.as_intrinsic(),
+                FuncKind::Free if def.name == "__typeKey" => f.type_key_intrinsic(),
                 FuncKind::Free | FuncKind::Extension { .. }
                     if matches!(
                         def.name.as_str(),
@@ -3052,6 +3053,19 @@ impl<'l, 'a> FnLower<'l, 'a> {
         if let Some(ret) = self.func.ret_local {
             let v = self.int(i64::from(same), MTy::I8);
             self.assign(Place::local(ret, MTy::I8), Rvalue::Use(v));
+        }
+        self.term(Terminator::Return);
+    }
+
+    /// The prelude's `__typeKey<T>()`: a text naming the type argument of
+    /// this instance, the same for one type and different for two.
+    fn type_key_intrinsic(&mut self) {
+        let ty = self.targs[0];
+        let key = format!("{}#{ty:?}", self.l.show(ty));
+        if let Some(ret) = self.func.ret_local {
+            let s = self.str_lit(&key);
+            let m = self.func.locals[ret.0 as usize];
+            self.store(Place::local(ret, m), rc::at(s));
         }
         self.term(Terminator::Return);
     }

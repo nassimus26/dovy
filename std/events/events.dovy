@@ -12,6 +12,14 @@
 //
 // Events stay inside the process; messaging between services uses a
 // broker client.
+//
+// Functions marked `@On` handle the events of their parameter's type,
+// published with `events.publish(event)` (chapter 24.9):
+//
+//     @On
+//     fun sendConfirmation(e: OrderPlaced) { ... }
+//
+//     events.publish(OrderPlaced(order.id, order.total))
 
 // The handlers of a topic, under its lock.
 shared class Handlers<T>() {
@@ -132,3 +140,59 @@ pub shared class Topic<T>() {
         handlers.clear()
     }
 }
+
+// The program's topics, one per event type, for `@On` handlers and
+// `events.publish`. Topics of every type are kept as `Topic<Unit>`: a
+// topic's layout does not depend on its event type.
+shared class Bus() {
+    var topics: Map<String, Topic<Unit>> = [:]
+
+    internal fun topic<T>(key: String): Topic<T> {
+        let found = topics[key]
+        if found != null {
+            return __as<Topic<Unit>, Topic<T>>(found)
+        }
+        let made = Topic<T>()
+        topics[key] = __as<Topic<T>, Topic<Unit>>(made)
+        return made
+    }
+}
+
+// An `@On` function, subscribing itself to the topic of its event type.
+value OnHandler(install: shared (Bus) -> Unit)
+
+// Every `@On` function of the program, in source order.
+comptime let handlers = Registry<OnHandler>()
+
+lazy let bus: Bus = makeBus()
+
+fun makeBus(): Bus {
+    let b = Bus()
+    for h in handlers.all() {
+        h.install(b)
+    }
+    return b
+}
+
+// Runs the function, on a fiber of its own, for each event of its
+// parameter's type published with `events.publish` (chapter 24.9).
+pub annotation On on Function {
+    comptime fun apply(target: FunctionDecl) = handlers.add(
+        OnHandler { b -> b.topic<target.argsType>(__typeKey<target.argsType>()).subscribe(target.reference) },
+    )
+}
+
+// The program's topic for events of type `T`, which `@On` functions of a
+// `T` parameter subscribe to.
+pub fun topic<T>(): Topic<T> = bus.topic<T>(__typeKey<T>())
+
+// Runs every handler of events of `event`'s type (its `@On` functions and
+// the subscribers of `topic<T>()`) on its own fiber, in the current task
+// scope, and returns at once.
+pub fun publish<T>(event: T) {
+    topic<T>().publish(event)
+}
+
+// As `publish`, but returns when every handler has finished, with the
+// first failure if any failed.
+pub fun publishAndWait<T>(event: T): Result<Unit, Failure> = topic<T>().publishAndWait(event)

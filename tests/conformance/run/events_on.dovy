@@ -1,0 +1,45 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@On` handlers (chapter 24.9): functions registered at compile time
+// for the events of their parameter's type, run by `events.publish` and
+// `events.publishAndWait`, with one topic per event type.
+
+import events
+import events.{On}
+import sync.{Counter, CopyOnWriteList}
+
+value OrderPlaced(pub orderId: Int, pub total: Int)
+value OrderShipped(pub orderId: Int)
+
+lazy let seen: CopyOnWriteList<String> = CopyOnWriteList<String>()
+lazy let revenue: Counter = Counter()
+
+@On
+fun confirm(e: OrderPlaced) {
+    seen.add("confirm ${e.orderId}")
+}
+
+@On
+fun account(e: OrderPlaced) {
+    revenue.add(e.total)
+}
+
+@On
+fun ship(e: OrderShipped) {
+    seen.add("shipped ${e.orderId}")
+}
+
+fun main() {
+    print(events.publishAndWait(OrderPlaced(1, 30)).ok() != null)
+    print(events.publishAndWait(OrderShipped(1)).ok() != null)
+    let scope = TaskScope()
+    scope.within {
+        events.publish(OrderPlaced(2, 12))
+    }
+    scope.join()
+    print(seen.snapshot().sorted())
+    print(revenue.sum())
+    print(events.topic<OrderPlaced>().subscribers)
+    print(events.topic<Int>().subscribers)
+}
