@@ -1,0 +1,854 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The document model: collections of JSON documents, each with an `_id`,
+// queried by filters on paths and sped up by indexes on paths. A
+// collection is a catalog object like a table, and its documents are keys
+// of the core's key space, so one transaction may change documents, rows
+// and buckets together and commits or rolls them back as one.
+//
+// Keys, under the collection's physical name `p`:
+// - `D/p/<id>`: a document, as JSON text.
+// - `M/p/index/<path>`: an index on `path` (value `u` when unique).
+// - `X/p/<path>` 0 `<value>` `<id>`: an index entry, the value in an
+//   order-preserving encoding, so ranges are key ranges.
+//
+// Filters are JSON objects, as in document databases: `{"city": "Oslo"}`,
+// `{"age": {"$gte": 18, "$lt": 65}}`, `{"tags": "red"}` (an array matches
+// when an element does), `$eq`, `$ne`, `$gt`, `$gte`, `$lt`, `$lte`,
+// `$in`, `$nin`, `$exists`, and `$and` / `$or` lists. Comparisons hold
+// between values of the same kind (numbers with numbers, strings with
+// strings); sorting orders kinds null, booleans, numbers, strings, arrays,
+// objects.
+
+import dovydb.*
+import json.{JsonValue, JsonMember}
+import json
+
+// The model, for the catalog.
+pub shared class Documents() : DataModel {
+    pub get model: String = "collection"
+
+    pub fun dropData(kv: any Kv, physical: String): Result<Unit, DbError> {
+        for prefix in ["D/$physical/", "M/$physical/", "X/$physical/"] {
+            let low = prefix.bytes()
+            for (k, _) in kv.kvScan(low, after(low))? {
+                kv.kvDelete(k)?
+            }
+        }
+        return Ok(Unit)
+    }
+}
+
+internal fun docError(detail: String, state: String): DbError = DbError(DbErrorKind.Schema, detail, state)
+
+// Create the collection `name`.
+pub fun createCollection(catalog: Catalog, kv: any Kv, name: String): Result<Collection, DbError> {
+    let entry = catalog.create(kv, name, "collection", Bytes.empty())?
+    return Ok(Collection(entry.name, entry.physical, IdSource()))
+}
+
+// The collection `name`: 42P01 when there is none, 42809 when `name` is
+// another kind of object.
+pub fun collection(catalog: Catalog, kv: any Kv, name: String): Result<Collection, DbError> {
+    let entry = catalog.find(kv, name)? ?? return Err(docError("collection \"$name\" does not exist", "42P01"))
+    if entry.model != "collection" {
+        return Err(docError("\"$name\" is not a collection", "42809"))
+    }
+    return Ok(Collection(entry.name, entry.physical, IdSource()))
+}
+
+// Ids for documents inserted without one: the time, then a sequence.
+internal shared class IdSource() {
+    var next = 0
+
+    internal fun take(): String {
+        next += 1
+        return "${__wallNanos()}-$next"
+    }
+}
+
+// An index of a collection.
+pub value PathIndex(pub path: String, pub unique: Bool)
+
+// How `find` reads: through an index, or every document.
+pub value Plan(pub index: String?, pub keysRead: Int, pub documentsRead: Int)
+
+// A collection of documents.
+pub value Collection(pub name: String, pub physical: String, internal ids: IdSource) {
+    internal fun docKey(id: String): Bytes = "D/$physical/$id".bytes()
+
+    internal fun indexPrefix(path: String): Bytes {
+        let b = ByteBuffer()
+        b.addBytes("X/$physical/$path".bytes())
+        b.add(u8(0))
+        return b.toBytes()
+    }
+
+    // The document `id`, or null.
+    pub fun get(kv: any Kv, id: String): Result<JsonValue?, DbError> {
+        let raw = kv.kvGet(docKey(id))? ?? return Ok(null)
+        return Ok(decodeDoc(raw))
+    }
+
+    // Add `doc`, an object, with a new `_id` unless it has one; its `_id`.
+    // 23505 when the `_id` or a unique index's value is taken.
+    pub fun insert(kv: any Kv, doc: JsonValue): Result<String, DbError> {
+        var full = doc
+        var id = idOf(doc)
+        match doc {
+            JsonValue.Object(_) -> {}
+            else -> return Err(docError("a document is a JSON object", "22023"))
+        }
+        if id == null {
+            let fresh = ids.take()
+            id = fresh
+            full = withMember(doc, "_id", JsonValue.Str(fresh))
+        }
+        let key = id ?? ""
+        if kv.kvGet(docKey(key))? != null {
+            return Err(docError("duplicate key value violates unique constraint \"${name}__id\": $key", "23505"))
+        }
+        let indexes = indexes(kv)?
+        addEntries(kv, indexes, key, full)?
+        kv.kvPut(docKey(key), full.show().bytes())?
+        return Ok(key)
+    }
+
+    // Replace the document `id` by `doc` (which keeps `id`); whether there
+    // was one.
+    pub fun replace(kv: any Kv, id: String, doc: JsonValue): Result<Bool, DbError> {
+        let old = get(kv, id)? ?? return Ok(false)
+        let full = withMember(doc, "_id", old.get("_id") ?? JsonValue.Str(id))
+        let indexes = indexes(kv)?
+        removeEntries(kv, indexes, id, old)?
+        match addEntries(kv, indexes, id, full) {
+            Ok(_) -> {}
+            Err(e) -> {
+                addEntries(kv, indexes, id, old)?
+                return Err(e)
+            }
+        }
+        kv.kvPut(docKey(id), full.show().bytes())?
+        return Ok(true)
+    }
+
+    // Remove the document `id`; whether there was one.
+    pub fun delete(kv: any Kv, id: String): Result<Bool, DbError> {
+        let old = get(kv, id)? ?? return Ok(false)
+        removeEntries(kv, indexes(kv)?, id, old)?
+        kv.kvDelete(docKey(id))?
+        return Ok(true)
+    }
+
+    // The documents matching `filter`, sorted by `sort` (paths, each
+    // ascending or not), after skipping `skip`, at most `limit`.
+    pub fun find(
+        kv: any Kv,
+        filter: JsonValue = JsonValue.Object([]),
+        sort: List<(String, Bool)> = [],
+        skip: Int = 0,
+        limit: Int? = null,
+    ): Result<List<JsonValue>, DbError> {
+        let (docs, _) = candidates(kv, filter)?
+        var out = List<JsonValue>()
+        for d in docs {
+            if matches(d, filter) {
+                out.add(d)
+            }
+        }
+        if not sort.isEmpty {
+            out = out.sortedWith { a, b -> compareBy(a, b, sort) }
+        }
+        out = out.drop(skip)
+        let most = limit
+        if most != null {
+            out = out.take(most)
+        }
+        return Ok(out)
+    }
+
+    // How many documents match `filter`.
+    pub fun count(kv: any Kv, filter: JsonValue = JsonValue.Object([])): Result<Int, DbError> =
+        Ok((find(kv, filter)?).count)
+
+    // How `find` would read for `filter`.
+    pub fun explain(kv: any Kv, filter: JsonValue): Result<Plan, DbError> {
+        let (_, plan) = candidates(kv, filter)?
+        return Ok(plan)
+    }
+
+    // Apply `changes` (`$set`, `$unset`, `$inc`, `$push`) to every
+    // document matching `filter`; how many changed.
+    pub fun update(kv: any Kv, filter: JsonValue, changes: JsonValue): Result<Int, DbError> {
+        let matched = find(kv, filter)?
+        var n = 0
+        for d in matched {
+            let changed = applyChanges(d, changes)?
+            let id = idOf(d) ?? continue
+            replace(kv, id, changed)?
+            n += 1
+        }
+        return Ok(n)
+    }
+
+    // Remove every document matching `filter`; how many.
+    pub fun deleteWhere(kv: any Kv, filter: JsonValue): Result<Int, DbError> {
+        let matched = find(kv, filter)?
+        var n = 0
+        for d in matched {
+            let id = idOf(d) ?? continue
+            if delete(kv, id)? {
+                n += 1
+            }
+        }
+        return Ok(n)
+    }
+
+    // Index `path`, over the documents already there. A unique index
+    // fails with 23505 when two documents share a value.
+    pub fun createIndex(kv: any Kv, path: String, unique: Bool = false): Result<Unit, DbError> {
+        let meta = "M/$physical/index/$path".bytes()
+        if kv.kvGet(meta)? != null {
+            return Err(docError("index on \"$path\" already exists", "42P07"))
+        }
+        let index = PathIndex(path, unique)
+        let low = "D/$physical/".bytes()
+        for (k, v) in kv.kvScan(low, after(low))? {
+            let id = idFromKey(k, low.count)
+            match addEntries(kv, [index], id, decodeDoc(v)) {
+                Ok(_) -> {}
+                Err(e) -> {
+                    // Take back the entries written so far.
+                    let entries = indexPrefix(path)
+                    for (written, _) in kv.kvScan(entries, after(entries))? {
+                        kv.kvDelete(written)?
+                    }
+                    return Err(e)
+                }
+            }
+        }
+        kv.kvPut(meta, (if unique { "u" } else { "" }).bytes())?
+        return Ok(Unit)
+    }
+
+    pub fun dropIndex(kv: any Kv, path: String): Result<Unit, DbError> {
+        let meta = "M/$physical/index/$path".bytes()
+        if kv.kvGet(meta)? == null {
+            return Err(docError("index on \"$path\" does not exist", "42704"))
+        }
+        let low = indexPrefix(path)
+        for (k, _) in kv.kvScan(low, after(low))? {
+            kv.kvDelete(k)?
+        }
+        kv.kvDelete(meta)?
+        return Ok(Unit)
+    }
+
+    // The collection's indexes.
+    pub fun indexes(kv: any Kv): Result<List<PathIndex>, DbError> {
+        let low = "M/$physical/index/".bytes()
+        var out = List<PathIndex>()
+        for (k, v) in kv.kvScan(low, after(low))? {
+            let path = k.slice(low.count, k.count).decodeUtf8() ?? ""
+            out.add(PathIndex(path, v.count > 0))
+        }
+        return Ok(out)
+    }
+
+    // Add `doc`'s index entries, once every unique index has room for
+    // them, so a refused write leaves nothing behind.
+    internal fun addEntries(kv: any Kv, indexes: List<PathIndex>, id: String, doc: JsonValue): Result<Unit, DbError> {
+        for index in indexes {
+            if not index.unique {
+                continue
+            }
+            for value in indexValues(doc, index.path) {
+                let prefix = indexPrefix(index.path).add(encodeValue(value))
+                for (_, other) in kv.kvScan(prefix, after(prefix))? {
+                    if (other.decodeUtf8() ?? "") != id {
+                        return Err(docError(
+                            "duplicate key value violates unique constraint on \"${index.path}\": ${value.show()}",
+                            "23505",
+                        ))
+                    }
+                }
+            }
+        }
+        for index in indexes {
+            for value in indexValues(doc, index.path) {
+                kv.kvPut(indexPrefix(index.path).add(encodeValue(value)).add(id.bytes()), id.bytes())?
+            }
+        }
+        return Ok(Unit)
+    }
+
+    internal fun removeEntries(kv: any Kv, indexes: List<PathIndex>, id: String, doc: JsonValue): Result<Unit, DbError> {
+        for index in indexes {
+            for value in indexValues(doc, index.path) {
+                kv.kvDelete(indexPrefix(index.path).add(encodeValue(value)).add(id.bytes()))?
+            }
+        }
+        return Ok(Unit)
+    }
+
+    // The documents `filter` may match, through an index when one applies.
+    internal fun candidates(kv: any Kv, filter: JsonValue): Result<(List<JsonValue>, Plan), DbError> {
+        let indexes = indexes(kv)?
+        for (path, condition) in conditions(filter) {
+            var indexed = false
+            for i in indexes {
+                if i.path == path {
+                    indexed = true
+                }
+            }
+            if not indexed {
+                continue
+            }
+            let ranges = keyRanges(indexPrefix(path), condition) ?? continue
+            var seen = Set<String>()
+            var ids = List<String>()
+            var keys = 0
+            for (low, high) in ranges {
+                for (_, v) in kv.kvScan(low, high)? {
+                    keys += 1
+                    let id = v.decodeUtf8() ?? ""
+                    if not seen.contains(id) {
+                        seen.add(id)
+                        ids.add(id)
+                    }
+                }
+            }
+            var docs = List<JsonValue>()
+            for id in ids {
+                let d = get(kv, id)?
+                if d != null {
+                    docs.add(d)
+                }
+            }
+            return Ok((docs, Plan(path, keys, docs.count)))
+        }
+        let low = "D/$physical/".bytes()
+        var docs = List<JsonValue>()
+        for (_, v) in kv.kvScan(low, after(low))? {
+            docs.add(decodeDoc(v))
+        }
+        return Ok((docs, Plan(null, 0, docs.count)))
+    }
+}
+
+internal fun decodeDoc(raw: Bytes): JsonValue = json.parse(raw.decodeUtf8() ?? "").ok() ?? JsonValue.Null
+
+internal fun idFromKey(k: Bytes, from: Int): String = k.slice(from, k.count).decodeUtf8() ?? ""
+
+// A document's `_id` as text, or null.
+pub fun idOf(doc: JsonValue): String? = match doc.get("_id") {
+    JsonValue.Str(s) -> s
+    JsonValue.Integer(n) -> "$n"
+    else -> null
+}
+
+// `doc` with its member `key` set to `value` (added at the end when new).
+pub fun withMember(doc: JsonValue, key: String, value: JsonValue): JsonValue {
+    match doc {
+        JsonValue.Object(members) -> {
+            var out = List<JsonMember>()
+            var found = false
+            for m in members {
+                if m.key == key {
+                    out.add(JsonMember(key, value))
+                    found = true
+                } else {
+                    out.add(m)
+                }
+            }
+            if not found {
+                out.add(JsonMember(key, value))
+            }
+            return JsonValue.Object(out)
+        }
+        else -> return JsonValue.Object([JsonMember(key, value)])
+    }
+}
+
+internal fun withoutMember(doc: JsonValue, key: String): JsonValue = match doc {
+    JsonValue.Object(members) -> JsonValue.Object(members.filter { it.key != key })
+    else -> doc
+}
+
+// ------------------------------------------------------------- paths
+
+// The value at `path` (`a.b.0.c`): members of objects, elements of
+// arrays by number, or the elements' values when an array has no such
+// member, as document databases read `tags.name` over a list.
+internal fun valuesAt(doc: JsonValue, parts: List<String>, at: Int): List<JsonValue> {
+    if at >= parts.count {
+        return [doc]
+    }
+    let part = parts[at]
+    match doc {
+        JsonValue.Object(_) -> {
+            let next = doc.get(part) ?? return []
+            return valuesAt(next, parts, at + 1)
+        }
+        JsonValue.Array(items) -> {
+            let n = part.toInt()
+            if n != null {
+                let next = doc.at(n) ?? return []
+                return valuesAt(next, parts, at + 1)
+            }
+            var out = List<JsonValue>()
+            for item in items {
+                out.addAll(valuesAt(item, parts, at))
+            }
+            return out
+        }
+        else -> return []
+    }
+}
+
+pub fun valuesAtPath(doc: JsonValue, path: String): List<JsonValue> = valuesAt(doc, path.split("."), 0)
+
+// The values an index on `path` keeps for `doc`: each scalar, and each
+// element of an array.
+internal fun indexValues(doc: JsonValue, path: String): List<JsonValue> {
+    var out = List<JsonValue>()
+    var shown = Set<String>()
+    for v in valuesAtPath(doc, path) {
+        match v {
+            JsonValue.Array(items) -> {
+                for item in items {
+                    if isScalar(item) and not shown.contains(item.show()) {
+                        shown.add(item.show())
+                        out.add(item)
+                    }
+                }
+            }
+            else -> {
+                if isScalar(v) and not shown.contains(v.show()) {
+                    shown.add(v.show())
+                    out.add(v)
+                }
+            }
+        }
+    }
+    return out
+}
+
+internal fun isScalar(v: JsonValue): Bool = match v {
+    JsonValue.Array(_) | JsonValue.Object(_) -> false
+    else -> true
+}
+
+// Set `value` at `path`, making the objects on the way.
+internal fun setPath(doc: JsonValue, parts: List<String>, at: Int, value: JsonValue): JsonValue {
+    let part = parts[at]
+    if at == parts.count - 1 {
+        return withMember(doc, part, value)
+    }
+    let inner = doc.get(part) ?? JsonValue.Object([])
+    return withMember(doc, part, setPath(inner, parts, at + 1, value))
+}
+
+internal fun unsetPath(doc: JsonValue, parts: List<String>, at: Int): JsonValue {
+    let part = parts[at]
+    if at == parts.count - 1 {
+        return withoutMember(doc, part)
+    }
+    let inner = doc.get(part) ?? return doc
+    return withMember(doc, part, unsetPath(inner, parts, at + 1))
+}
+
+internal fun applyChanges(doc: JsonValue, changes: JsonValue): Result<JsonValue, DbError> {
+    var out = doc
+    let members = match changes {
+        JsonValue.Object(ms) -> ms
+        else -> return Err(docError("an update is an object of operators", "22023"))
+    }
+    for op in members {
+        let fields = match op.value {
+            JsonValue.Object(ms) -> ms
+            else -> return Err(docError("${op.key} takes an object", "22023"))
+        }
+        for f in fields {
+            if f.key == "_id" {
+                return Err(docError("_id cannot be changed", "22023"))
+            }
+            let parts = f.key.split(".")
+            if op.key == "\$set" {
+                out = setPath(out, parts, 0, f.value)
+            } else if op.key == "\$unset" {
+                out = unsetPath(out, parts, 0)
+            } else if op.key == "\$inc" {
+                let current = valuesAt(out, parts, 0)
+                let old = if current.isEmpty { JsonValue.Integer(0) } else { current[0] }
+                let sum = match old {
+                    JsonValue.Integer(a) -> match f.value {
+                        JsonValue.Integer(b) -> JsonValue.Integer(a + b)
+                        JsonValue.Number(b) -> JsonValue.Number(f64(a) + b)
+                        else -> return Err(docError("\$inc takes a number", "22023"))
+                    }
+                    JsonValue.Number(a) -> match f.value {
+                        JsonValue.Integer(b) -> JsonValue.Number(a + f64(b))
+                        JsonValue.Number(b) -> JsonValue.Number(a + b)
+                        else -> return Err(docError("\$inc takes a number", "22023"))
+                    }
+                    else -> return Err(docError("\$inc on a value that is not a number: ${f.key}", "22023"))
+                }
+                out = setPath(out, parts, 0, sum)
+            } else if op.key == "\$push" {
+                let current = valuesAt(out, parts, 0)
+                var items = List<JsonValue>()
+                if not current.isEmpty {
+                    match current[0] {
+                        JsonValue.Array(xs) -> {
+                            items = xs
+                        }
+                        else -> return Err(docError("\$push on a value that is not an array: ${f.key}", "22023"))
+                    }
+                }
+                items.add(f.value)
+                out = setPath(out, parts, 0, JsonValue.Array(items))
+            } else {
+                return Err(docError("unknown update operator ${op.key}", "22023"))
+            }
+        }
+    }
+    return Ok(out)
+}
+
+// ------------------------------------------------------------ filters
+
+// The kind of a value, in sort order.
+internal fun kindOf(v: JsonValue): Int = match v {
+    JsonValue.Null -> 0
+    JsonValue.Bool(_) -> 1
+    JsonValue.Integer(_) | JsonValue.Number(_) -> 2
+    JsonValue.Str(_) -> 3
+    JsonValue.Array(_) -> 4
+    JsonValue.Object(_) -> 5
+}
+
+internal fun numberOf(v: JsonValue): f64 = match v {
+    JsonValue.Integer(n) -> f64(n)
+    JsonValue.Number(x) -> x
+    else -> 0.0
+}
+
+// Order two values: by kind, then within the kind.
+pub fun compareJson(a: JsonValue, b: JsonValue): Int {
+    let ka = kindOf(a)
+    let kb = kindOf(b)
+    if ka != kb {
+        return if ka < kb { -1 } else { 1 }
+    }
+    match a {
+        JsonValue.Bool(x) -> {
+            let y = match b {
+                JsonValue.Bool(v) -> v
+                else -> false
+            }
+            return if x == y { 0 } else if x { 1 } else { -1 }
+        }
+        JsonValue.Integer(x) -> match b {
+            JsonValue.Integer(y) -> return if x < y { -1 } else if x > y { 1 } else { 0 }
+            else -> {}
+        }
+        JsonValue.Str(x) -> {
+            let y = match b {
+                JsonValue.Str(v) -> v
+                else -> ""
+            }
+            return if x < y { -1 } else if x > y { 1 } else { 0 }
+        }
+        JsonValue.Array(xs) -> {
+            let ys = match b {
+                JsonValue.Array(v) -> v
+                else -> []
+            }
+            for i in 0..<xs.count {
+                if i >= ys.count {
+                    return 1
+                }
+                let c = compareJson(xs[i], ys[i])
+                if c != 0 {
+                    return c
+                }
+            }
+            return if xs.count < ys.count { -1 } else { 0 }
+        }
+        JsonValue.Object(_) -> {
+            let x = a.show()
+            let y = b.show()
+            return if x < y { -1 } else if x > y { 1 } else { 0 }
+        }
+        else -> {}
+    }
+    if ka == 2 {
+        let x = numberOf(a)
+        let y = numberOf(b)
+        return if x < y { -1 } else if x > y { 1 } else { 0 }
+    }
+    return 0
+}
+
+internal fun compareBy(a: JsonValue, b: JsonValue, sort: List<(String, Bool)>): Int {
+    for (path, ascending) in sort {
+        let va = valuesAtPath(a, path)
+        let vb = valuesAtPath(b, path)
+        let x = if va.isEmpty { JsonValue.Null } else { va[0] }
+        let y = if vb.isEmpty { JsonValue.Null } else { vb[0] }
+        let c = compareJson(x, y)
+        if c != 0 {
+            return if ascending { c } else { -c }
+        }
+    }
+    return 0
+}
+
+// Whether a condition object has operators (`{"$gt": 1}`) rather than
+// being a value to equal.
+internal fun isOperators(v: JsonValue): Bool = match v {
+    JsonValue.Object(members) -> not members.isEmpty and members.all { it.key.startsWith("\$") }
+    else -> false
+}
+
+// Whether `doc` matches `filter`.
+pub fun matches(doc: JsonValue, filter: JsonValue): Bool {
+    let members = match filter {
+        JsonValue.Object(ms) -> ms
+        else -> return false
+    }
+    for m in members {
+        if m.key == "\$and" {
+            let all = match m.value {
+                JsonValue.Array(items) -> items
+                else -> []
+            }
+            for f in all {
+                if not matches(doc, f) {
+                    return false
+                }
+            }
+        } else if m.key == "\$or" {
+            let any = match m.value {
+                JsonValue.Array(items) -> items
+                else -> []
+            }
+            var hit = false
+            for f in any {
+                if matches(doc, f) {
+                    hit = true
+                    break
+                }
+            }
+            if not hit {
+                return false
+            }
+        } else if not holds(valuesAtPath(doc, m.key), m.value) {
+            return false
+        }
+    }
+    return true
+}
+
+// The values to test at a path: each value, and the elements of arrays.
+internal fun spread(values: List<JsonValue>): List<JsonValue> {
+    var out = List<JsonValue>()
+    for v in values {
+        out.add(v)
+        match v {
+            JsonValue.Array(items) -> out.addAll(items)
+            else -> {}
+        }
+    }
+    return out
+}
+
+internal fun equalsAny(values: List<JsonValue>, target: JsonValue): Bool {
+    if values.isEmpty {
+        return target.isNull
+    }
+    for v in spread(values) {
+        if compareJson(v, target) == 0 {
+            return true
+        }
+    }
+    return false
+}
+
+// Whether the values at a path satisfy `condition`.
+internal fun holds(values: List<JsonValue>, condition: JsonValue): Bool {
+    if not isOperators(condition) {
+        return equalsAny(values, condition)
+    }
+    let ops = match condition {
+        JsonValue.Object(ms) -> ms
+        else -> []
+    }
+    for op in ops {
+        let ok = if op.key == "\$eq" {
+            equalsAny(values, op.value)
+        } else if op.key == "\$ne" {
+            not equalsAny(values, op.value)
+        } else if op.key == "\$in" {
+            match op.value {
+                JsonValue.Array(items) -> items.any { equalsAny(values, it) }
+                else -> false
+            }
+        } else if op.key == "\$nin" {
+            match op.value {
+                JsonValue.Array(items) -> not items.any { equalsAny(values, it) }
+                else -> true
+            }
+        } else if op.key == "\$exists" {
+            let want = match op.value {
+                JsonValue.Bool(b) -> b
+                else -> true
+            }
+            (not values.isEmpty) == want
+        } else if op.key == "\$gt" or op.key == "\$gte" or op.key == "\$lt" or op.key == "\$lte" {
+            var hit = false
+            for v in spread(values) {
+                if kindOf(v) == kindOf(op.value) {
+                    let c = compareJson(v, op.value)
+                    if (op.key == "\$gt" and c > 0) or (op.key == "\$gte" and c >= 0) or (op.key == "\$lt" and c < 0) or
+                        (op.key == "\$lte" and c <= 0) {
+                        hit = true
+                    }
+                }
+            }
+            hit
+        } else {
+            false
+        }
+        if not ok {
+            return false
+        }
+    }
+    return true
+}
+
+// The conditions on paths every match must meet: the filter's own, and
+// those of `$and`.
+internal fun conditions(filter: JsonValue): List<(String, JsonValue)> {
+    var out = List<(String, JsonValue)>()
+    let members = match filter {
+        JsonValue.Object(ms) -> ms
+        else -> return out
+    }
+    for m in members {
+        if m.key == "\$and" {
+            match m.value {
+                JsonValue.Array(items) -> {
+                    for f in items {
+                        out.addAll(conditions(f))
+                    }
+                }
+                else -> {}
+            }
+        } else if not m.key.startsWith("\$") {
+            out.add((m.key, m.value))
+        }
+    }
+    return out
+}
+
+// ----------------------------------------------------- index encoding
+
+// A scalar in an encoding whose byte order is the values' order within
+// their kind: a kind byte, then numbers as 8 bytes, strings with zero
+// bytes escaped and two zero bytes at the end.
+pub fun encodeValue(v: JsonValue): Bytes {
+    let out = ByteBuffer()
+    match v {
+        JsonValue.Null -> out.add(u8(1))
+        JsonValue.Bool(b) -> out.add(u8(if b { 3 } else { 2 }))
+        JsonValue.Integer(_) | JsonValue.Number(_) -> {
+            out.add(u8(4))
+            var x = numberOf(v)
+            if x == 0.0 {
+                x = 0.0
+            }
+            let raw = ByteBuffer().addI64(__f64Bits(x), true).toBytes().toList()
+            var bytes = List<u8>()
+            let negative = Int(raw[0]) >= 128
+            for i in 0..<8 {
+                let b = Int(raw[i])
+                bytes.add(u8(if negative { 255 - b } else if i == 0 { b + 128 } else { b }))
+            }
+            out.addBytes(Bytes(bytes))
+        }
+        JsonValue.Str(s) -> {
+            out.add(u8(5))
+            for b in s.bytes().toList() {
+                out.add(b)
+                if Int(b) == 0 {
+                    out.add(u8(255))
+                }
+            }
+            out.add(u8(0))
+            out.add(u8(0))
+        }
+        else -> out.add(u8(6))
+    }
+    return out.toBytes()
+}
+
+// The key ranges of an index on a path holding the entries `condition`
+// may match, or null when the index cannot narrow it.
+internal fun keyRanges(prefix: Bytes, condition: JsonValue): List<(Bytes, Bytes)>? {
+    if not isOperators(condition) {
+        if not isScalar(condition) {
+            return null
+        }
+        let at = prefix.add(encodeValue(condition))
+        return [(at, after(at))]
+    }
+    let ops = match condition {
+        JsonValue.Object(ms) -> ms
+        else -> return null
+    }
+    for op in ops {
+        if op.key == "\$eq" and isScalar(op.value) {
+            let at = prefix.add(encodeValue(op.value))
+            return [(at, after(at))]
+        }
+        if op.key == "\$in" {
+            let items = match op.value {
+                JsonValue.Array(xs) -> xs
+                else -> return null
+            }
+            var out = List<(Bytes, Bytes)>()
+            for x in items {
+                if not isScalar(x) {
+                    return null
+                }
+                let at = prefix.add(encodeValue(x))
+                out.add((at, after(at)))
+            }
+            return out
+        }
+    }
+    // A range within one kind: from the lowest bound to the highest.
+    var low: JsonValue? = null
+    var high: JsonValue? = null
+    for op in ops {
+        if (op.key == "\$gt" or op.key == "\$gte") and isScalar(op.value) {
+            low = op.value
+        }
+        if (op.key == "\$lt" or op.key == "\$lte") and isScalar(op.value) {
+            high = op.value
+        }
+    }
+    let l = low
+    let h = high
+    if l == null and h == null {
+        return null
+    }
+    let kindValue = l ?? h ?? JsonValue.Null
+    let kindByte = encodeValue(kindValue).slice(0, 1)
+    let start = if l != null { prefix.add(encodeValue(l)) } else { prefix.add(kindByte) }
+    let end = if h != null { after(prefix.add(encodeValue(h))) } else { after(prefix.add(kindByte)) }
+    return [(start, end)]
+}
