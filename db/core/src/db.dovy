@@ -91,7 +91,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     internal var memtable = memtableOrder()
     internal var memBytes = 0
     // Newest first.
-    internal var tables = List<Table>()
+    internal var tables = List<Sst>()
     internal var nextId = 1
     internal var clock = 0
     internal var firstSegment = 1
@@ -137,9 +137,9 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 }
             }
         }
-        var tables = List<Table>()
+        var tables = List<Sst>()
         for id in tableIds {
-            match Table.open(id, tableName(dir, id)) {
+            match Sst.open(id, tableName(dir, id)) {
                 Ok(t) -> tables.insert(0, t)
                 Err(e) -> {
                     return Err(failed(e))
@@ -395,7 +395,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         }
         let path = tableName(dir, id)
         match writeTable(path, entries) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
-        let table = match Table.open(id, path) { Ok(v) -> v, Err(e) -> return Err(failed(e)) }
+        let table = match Sst.open(id, path) { Ok(v) -> v, Err(e) -> return Err(failed(e)) }
         let old = wal
         let fresh = match Wal.create(dir, old.number + 1) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
         tables.insert(0, table)
@@ -451,7 +451,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         nextId += 1
         let path = tableName(dir, id)
         match writeTable(path, kept) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
-        let table = match Table.open(id, path) { Ok(v) -> v, Err(e) -> return Err(failed(e)) }
+        let table = match Sst.open(id, path) { Ok(v) -> v, Err(e) -> return Err(failed(e)) }
         let old = tables
         tables = [table]
         writeManifest()?
@@ -503,7 +503,7 @@ pub value Savepoint(internal writes: SortedMap<Bytes, Slot>, internal reads: Int
 
 // A transaction: reads see the snapshot it began on and its own writes;
 // writes stay in it until `commit`.
-pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isolation.Serializable) {
+pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isolation.Serializable) : Kv {
     internal var writes = SortedMap<Bytes, Slot>(order = { a, b -> compareBytes(a, b) })
     internal var reads = List<Bytes>()
     internal var scans = List<(Bytes, Bytes?)>()
@@ -611,6 +611,20 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
         db.finished(readTs)
         return result
     }
+
+    pub fun kvGet(key: Bytes): Result<Bytes?, DbError> = get(key)
+
+    pub fun kvPut(key: Bytes, value: Bytes): Result<Unit, DbError> {
+        put(key, value)
+        return Ok(Unit)
+    }
+
+    pub fun kvDelete(key: Bytes): Result<Unit, DbError> {
+        delete(key)
+        return Ok(Unit)
+    }
+
+    pub fun kvScan(low: Bytes, high: Bytes?): Result<List<(Bytes, Bytes)>, DbError> = scan(low, high)
 
     // Drop the writes.
     pub fun rollback() {

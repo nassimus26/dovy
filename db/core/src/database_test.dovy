@@ -8,7 +8,7 @@
 
 import fs
 
-fun Result<T, DbError>.failed<T>(kind: DbErrorKind): Bool = match self {
+internal fun Result<T, DbError>.failed<T>(kind: DbErrorKind): Bool = match self {
     Ok(_) -> false
     Err(e) -> e.kind == kind
 }

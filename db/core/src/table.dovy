@@ -124,8 +124,8 @@ pub value Corruption(pub path: String, pub detail: String) : Error {
 internal value BlockHandle(internal last: IKey, internal at: Int, internal length: Int)
 
 // An open table.
-internal class Table(internal id: Int, internal path: String, internal file: File, internal blocks: List<BlockHandle>, internal filter: Bytes) {
-    internal static fun open(id: Int, path: String): Result<Table, any Error> {
+internal class Sst(internal id: Int, internal path: String, internal file: File, internal blocks: List<BlockHandle>, internal filter: Bytes) {
+    internal static fun open(id: Int, path: String): Result<Sst, any Error> {
         let file = File.open(path)?
         let size = file.size()?
         if size < FOOTER {
@@ -148,7 +148,7 @@ internal class Table(internal id: Int, internal path: String, internal file: Fil
         if r.bad {
             return Err(Corruption(path, "a malformed index"))
         }
-        return Ok(Table(id, path, file, blocks, filter))
+        return Ok(Sst(id, path, file, blocks, filter))
     }
 
     // Whether the table may hold `key`.
