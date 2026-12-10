@@ -1322,6 +1322,9 @@ impl<'a> Prover<'a> {
         pos: &Pos,
         born: (u32, u32),
     ) -> Res<()> {
+        // Two variants with a reference at the same offset hold one value
+        // (see `make_owned`): it is given once, whichever variant is live.
+        let mut given: Vec<u32> = Vec::new();
         for slot in refs {
             let mut skip = false;
             for g in &slot.guards {
@@ -1330,9 +1333,10 @@ impl<'a> Prover<'a> {
                     skip = true;
                 }
             }
-            if skip {
+            if skip || (!slot.guards.is_empty() && given.contains(&slot.offset)) {
                 continue;
             }
+            given.push(slot.offset);
             let v = self.read(st, r, off + slot.offset, MTy::Ptr, born);
             self.give(st, v, slot.kind, to_heap, pos)?;
         }
