@@ -76,6 +76,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("sync", "sync/atomic.dovy", include_str!("../../../std/sync/atomic.dovy")),
     ("sync", "sync/collections.dovy", include_str!("../../../std/sync/collections.dovy")),
     ("sync", "sync/skiplist.dovy", include_str!("../../../std/sync/skiplist.dovy")),
+    ("tensor", "tensor/tensor.dovy", include_str!("../../../std/tensor/tensor.dovy")),
     ("tls", "tls/x509.dovy", include_str!("../../../std/tls/x509.dovy")),
     ("tls", "tls/tls.dovy", include_str!("../../../std/tls/tls.dovy")),
     ("tls", "tls/quic_handshake.dovy", include_str!("../../../std/tls/quic_handshake.dovy")),
@@ -155,6 +156,13 @@ pub fn add(unit: &mut Unit) {
                 scope.deps.push((k.clone(), v.clone()));
             }
         }
+    }
+    // `tensor` calls the C math library, separate from libc on Linux.
+    if wanted.contains("tensor")
+        && crate::targets::current().contains("linux")
+        && !unit.c_libs.link.iter().any(|l| l == "-lm")
+    {
+        unit.c_libs.link.push("-lm".into());
     }
     let std_scope = unit.scopes.len();
     unit.scopes.push(dovy_hir::ProjectScope { prefix: "std".into(), deps, ..Default::default() });

@@ -2269,6 +2269,7 @@ impl<'a> BodyCk<'a> {
             STAR_EQ => Some(BinOp::Mul),
             SLASH_EQ => Some(BinOp::Div),
             PERCENT_EQ => Some(BinOp::Rem),
+            AT_EQ => Some(BinOp::MatMul),
             STAR2_EQ => Some(BinOp::Pow),
             AMP_EQ => Some(BinOp::BitAnd),
             PIPE_EQ => Some(BinOp::BitOr),
@@ -3873,6 +3874,7 @@ impl<'a> BodyCk<'a> {
             STAR => BinOp::Mul,
             SLASH => BinOp::Div,
             PERCENT => BinOp::Rem,
+            AT => BinOp::MatMul,
             STAR2 => BinOp::Pow,
             AMP => BinOp::BitAnd,
             PIPE => BinOp::BitOr,
@@ -3990,6 +3992,8 @@ impl<'a> BodyCk<'a> {
                 matches!(ty, Ty::Int(_))
             }
             BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => matches!(ty, Ty::Int(_)),
+            // Numbers have no matrix product: only a `MatMul` implementation.
+            BinOp::MatMul => false,
             BinOp::Eq | BinOp::Ne => {
                 if self.cx.hir.derives_eq(ty) {
                     return if ty == Ty::Error { Ty::Error } else { Ty::Bool };
@@ -6390,6 +6394,7 @@ pub(crate) fn operator_of_method(name: &str) -> Option<BinOp> {
         BinOp::BitXor,
         BinOp::Shl,
         BinOp::Shr,
+        BinOp::MatMul,
     ]
     .into_iter()
     .find(|k| operator_trait(*k).is_some_and(|(_, m)| m == name))
@@ -6407,6 +6412,7 @@ fn operator_symbol(kind: BinOp) -> &'static str {
         BinOp::BitOr => "|",
         BinOp::BitXor => "^",
         BinOp::Shl => "<<",
+        BinOp::MatMul => "@",
         _ => ">>",
     }
 }
@@ -6424,6 +6430,7 @@ fn operator_trait(kind: BinOp) -> Option<(&'static str, &'static str)> {
         BinOp::BitXor => ("BitXor", "bitXor"),
         BinOp::Shl => ("Shl", "shl"),
         BinOp::Shr => ("Shr", "shr"),
+        BinOp::MatMul => ("MatMul", "matmul"),
         BinOp::Lt => ("Compare", "lt"),
         BinOp::Le => ("Compare", "le"),
         BinOp::Gt => ("Compare", "gt"),

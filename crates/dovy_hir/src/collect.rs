@@ -1652,6 +1652,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         ("Mul", Operator::Bin(BinOp::Mul)),
         ("Div", Operator::Bin(BinOp::Div)),
         ("Rem", Operator::Bin(BinOp::Rem)),
+        ("MatMul", Operator::Bin(BinOp::MatMul)),
         ("Pow", Operator::Bin(BinOp::Pow)),
         ("BitAnd", Operator::Bin(BinOp::BitAnd)),
         ("BitOr", Operator::Bin(BinOp::BitOr)),
@@ -3709,7 +3710,7 @@ fn adt_impls(
 /// The methods of the prelude's operator traits, which a type may
 /// implement several times with different right operands (4.7).
 pub(crate) const OPERATOR_METHODS: &[&str] =
-    &["add", "sub", "mul", "div", "rem", "pow", "bitAnd", "bitOr", "bitXor", "shl", "shr"];
+    &["add", "sub", "mul", "div", "rem", "pow", "bitAnd", "bitOr", "bitXor", "shl", "shr", "matmul"];
 
 fn implements_member(cx: &Cx, imp: &Impl, name: &str) -> bool {
     cx.hir.traits[imp.trait_ref.trait_.0 as usize].members.iter().any(|m| m.name == name)

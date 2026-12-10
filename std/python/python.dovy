@@ -548,6 +548,7 @@ pub class PyObject(internal ptr: Ptr<Unit>) : Closeable {
             "*" -> wrap({ unsafe { PyNumber_Multiply(a, b) } })
             "/" -> wrap({ unsafe { PyNumber_TrueDivide(a, b) } })
             "%" -> wrap({ unsafe { PyNumber_Remainder(a, b) } })
+            "@" -> wrap({ unsafe { PyNumber_MatrixMultiply(a, b) } })
             else -> null
         }
     }
@@ -794,6 +795,10 @@ pub fun toPython(value: dyn): Result<PyObject, PyError> {
     if f != null {
         return wrap({ unsafe { PyFloat_FromDouble(f) } })
     }
+    let single = v as? f32
+    if single != null {
+        return wrap({ unsafe { PyFloat_FromDouble(f64(single)) } })
+    }
     let s = v as? String
     if s != null {
         return wrap({ unsafe { PyUnicode_FromStringAndSize(s.toC(), s.byteCount) } })
@@ -831,6 +836,23 @@ pub fun toPython(value: dyn): Result<PyObject, PyError> {
     let objects = v as? List<PyObject>
     if objects != null {
         return listOf(asDyns(objects))
+    }
+    // Nested lists, rows of a matrix: each row converted in turn.
+    let floatRows = v as? List<List<f64>>
+    if floatRows != null {
+        return listOf(asDyns(floatRows))
+    }
+    let intRows = v as? List<List<Int>>
+    if intRows != null {
+        return listOf(asDyns(intRows))
+    }
+    let dynRows = v as? List<List<dyn>>
+    if dynRows != null {
+        return listOf(asDyns(dynRows))
+    }
+    let singles = v as? List<f32>
+    if singles != null {
+        return listOf(asDyns(singles))
     }
     let map = v as? Map<String, dyn>
     if map != null {

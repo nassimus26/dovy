@@ -1254,6 +1254,8 @@ pub enum BinOp {
     BitXor,
     Shl,
     Shr,
+    /// `@`: the matrix product, only through the `MatMul` trait (14.2).
+    MatMul,
     Eq,
     Ne,
     Lt,
