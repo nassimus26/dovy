@@ -272,6 +272,86 @@ Status: a trait marked `@HttpClient` gets a generated class `<Trait>Client(base,
 
 The implementation is generated at compile time. Clients honour `@Timeout`, `@Retry` and `@CircuitBreaker` (24.7), and propagate trace context.
 
+### What a service speaks
+
+| Style | How it is declared | Wire format |
+|---|---|---|
+| REST | `@Controller` classes and `@HttpClient` traits (above) | JSON by default; any format with a derive (24.2): CBOR, MessagePack, XML, form data, chosen by `Content-Type` and `Accept` |
+| OpenAPI | Generated from controllers; `import openapi` turns a document into client traits or controller traits to implement (18.8) | OpenAPI 3.1 |
+| GraphQL | `@GraphQL` classes and `@GraphQLClient` traits (below) | GraphQL over HTTP, subscriptions over WebSocket |
+| gRPC | `import proto`: messages become values, services become traits (below) | Protocol Buffers over HTTP/2, gRPC-Web for browsers |
+| Streams | `WebSocket` and server-sent events in `http` (17.5) | As written |
+
+One service may serve all of them from the same components: `Server(...).serve(todos, todoGraph, orderService)`.
+
+### GraphQL
+
+```kotlin dovy
+@Derive(GraphQL)
+value Todo(id: Int, title: String, done: Bool, authorId: Int)
+
+@GraphQL
+@Component
+class TodoGraph(repo: any TodoRepo, users: any UserRepo) {
+    /// All todos, newest first.
+    @Query
+    fun todos(done: Bool? = null, @Range(1..200) first: Int = 50): Result<List<Todo>> =
+        repo.all(done, first)
+
+    @Mutation
+    @Auth(role = "editor")
+    fun addTodo(input: NewTodo): Result<Todo> = repo.add(input)
+
+    @Subscription
+    fun todoAdded(): Seq<Todo> = repo.added()
+
+    /// A field of `Todo` computed here; the calls of one request are batched.
+    @Field(of = Todo)
+    @Batch
+    fun author(todos: List<Todo>): Result<Map<Int, User>> =
+        users.byIds(todos.map { it.authorId })
+}
+
+fun main(): Result<Unit> = Server(port = 8080, graphql = "/graphql").serve(wire<TodoGraph>()?)
+```
+
+- **The schema comes from the types.** A type with `@Derive(GraphQL)` is an object type, its fields are fields, `T?` is nullable and `T` is non-null, an enum is an enum, a sum type is a union, and a trait implemented by such types is an interface. Inputs are the parameters' types. Documentation comments become descriptions, `@Deprecated` becomes `@deprecated`. The schema is built at compile time; nothing is read by reflection while serving.
+- **Root fields** are the methods marked `@Query`, `@Mutation` and `@Subscription`. On a method of a `@GraphQL` class `@Query` declares a query field; on a parameter of a controller it binds a query parameter, as above. A subscription returns a `Seq<T>` and is served over WebSocket (the `graphql-transport-ws` protocol) or server-sent events; the stream ends when the client unsubscribes or the request scope closes.
+- **Arguments are validated** by the constraints of 24.1 before the method runs; violations are GraphQL errors with their paths and an `extensions.code`.
+- **No N+1 queries.** `@Field(of = T)` adds a computed field to `T`. With `@Batch`, the method receives every parent of one request at that level in one call and returns a map by key, so a list of 50 todos costs one query for their authors.
+- **Queries are bounded.** `Server(graphql = ...)` rejects queries deeper or costlier than its limits (`maxDepth`, `maxCost`, each field costing 1 unless `@Cost(n)` says otherwise), supports persisted queries by hash, and turns off introspection in production profiles unless asked.
+- **Errors.** An `Err` becomes an entry of `errors` with the field's path, its value `null`; an `Err` of an error implementing `GraphQLError` sets its message and extensions. Other errors are logged and reported as an internal error, without their text.
+- **The schema as a file.** `dovy doc --graphql` writes the SDL, and a test can compare it with the committed one, so a breaking change to the schema fails the build.
+- **Typed clients.** A trait marked `@GraphQLClient(schema = "api/shop.graphql")` declares operations as methods, each with its query as an annotation; the compiler checks every query against the schema, and the result types against the selected fields:
+
+```kotlin dovy
+@GraphQLClient(schema = "api/shop.graphql")
+trait Shop {
+    @Operation(r"query($id: ID!) { order(id: $id) { id total lines { sku quantity } } }")
+    fun order(id: String): Result<Order?>
+}
+```
+
+Status: not yet. The `graphql` package is Phase 2, step 10 of the [roadmap](roadmap.md).
+
+### gRPC
+
+```kotlin dovy
+import proto "proto/orders.proto"
+
+@Component
+class Orders(repo: any OrderRepo) : orders.OrderService {
+    override fun place(request: orders.PlaceOrder): Result<orders.OrderPlaced> = repo.place(request)
+    override fun watch(request: orders.Watch): Seq<orders.OrderEvent> = repo.events(request.customer)
+}
+```
+
+- `import proto` compiles the `.proto` file at build time: each message is a value type with its binary encoding and its JSON mapping, each enum an enum, each `oneof` a sum type, and each service a trait with one method per call. Unary, server-streaming, client-streaming (`Seq<T>` as a parameter) and bidirectional calls are supported.
+- `Server(...).serve(orders)` serves the service over HTTP/2 with deadlines, cancellation, metadata, compression and status codes; gRPC-Web is served on the same port for browsers, and reflection and health checking are on by default.
+- `grpc.client<orders.OrderService>(target)` gives a typed client with deadlines, retries (24.7), load balancing over the addresses DNS returns, and trace context.
+
+Status: not yet. The `grpc` package is Phase 2, step 10 of the [roadmap](roadmap.md), with OpenAPI generation and `import openapi`.
+
 ## 24.6 Databases
 
 ### Checked queries
