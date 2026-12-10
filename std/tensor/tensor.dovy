@@ -26,10 +26,12 @@ unsafe fun cos(x: f64): f64
 @Foreign
 unsafe fun sin(x: f64): f64
 
-// The C library's functions under names no method hides.
-fun expOf(x: f64): f64 = unsafe { exp(x) }
-fun logOf(x: f64): f64 = unsafe { log(x) }
-fun tanhOf(x: f64): f64 = unsafe { tanh(x) }
+// The C library's functions under names no method hides; `ml` uses them
+// too, since a foreign function is declared once per program.
+pub fun expOf(x: f64): f64 = unsafe { exp(x) }
+pub fun logOf(x: f64): f64 = unsafe { log(x) }
+pub fun tanhOf(x: f64): f64 = unsafe { tanh(x) }
+pub fun cosOf(x: f64): f64 = unsafe { cos(x) }
 
 // The lanes of the vector loops: `Simd<T, 8>`.
 const LANES = 8
