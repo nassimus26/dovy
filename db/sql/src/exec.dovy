@@ -16,6 +16,10 @@
 // column tables skip chunks by their statistics instead.
 
 import dovydb.*
+import dovydb_documents
+import dovydb_documents.{Documents, Collection}
+import json
+import json.{JsonValue}
 
 pub value ResultSet(pub columns: List<String>, pub types: List<ColumnType>, pub rows: List<List<Datum>>, pub tag: String)
 
@@ -47,6 +51,8 @@ pub shared class Schema() {
 internal value IndexDef(name: String, table: String, column: Int)
 
 internal fun sqlErr(e: DbError): SqlError = SqlError(e.message, e.sqlState)
+
+internal fun documentColumns(): List<Column> = [Column("id", ColumnType.Text), Column("doc", ColumnType.Text)]
 
 internal fun lift<T>(r: Result<T, DbError>): Result<T, SqlError> = match r {
     Ok(v) -> Ok(v)
@@ -283,6 +289,12 @@ internal fun eval(e: Expr, row: List<Datum>, scope: Scope, params: List<Datum>, 
             if op == "not" {
                 return Ok(if v[0].isNull { Datum.Null } else { Datum.B(not truth(v[0])) })
             }
+            if op == "->" or op == "->>" {
+                return jsonMember(v[0], v[1], op == "->>")
+            }
+            if op == "cast" {
+                return castTo(v[0], text(v[1]))
+            }
             if op == "neg" {
                 return arith("-", Datum.I(0), v[0])
             }
@@ -330,6 +342,73 @@ internal fun eval(e: Expr, row: List<Datum>, scope: Scope, params: List<Datum>, 
                 ))
             }
             return arith(op, v[0], v[1])
+        }
+    }
+}
+
+// `json -> key` and `json ->> key`: null when the value is not JSON, or
+// has no such member.
+internal fun jsonMember(doc: Datum, key: Datum, asText: Bool): Result<Datum, SqlError> {
+    if doc.isNull or key.isNull {
+        return Ok(Datum.Null)
+    }
+    let parsed = json.parse(text(doc)).ok() ?? return Ok(Datum.Null)
+    let member: JsonValue? = match key {
+        Datum.I(i) -> match parsed {
+            JsonValue.Array(items) -> if i >= 0 and i < items.count { items[i] } else { null }
+            else -> null
+        }
+        else -> parsed.get(text(key))
+    }
+    let m = member ?? return Ok(Datum.Null)
+    if not asText {
+        return Ok(Datum.S(m.show()))
+    }
+    return Ok(match m {
+        JsonValue.Null -> Datum.Null
+        JsonValue.Str(s) -> Datum.S(s)
+        else -> Datum.S(m.show())
+    })
+}
+
+internal fun castTo(v: Datum, type: String): Result<Datum, SqlError> {
+    if v.isNull {
+        return Ok(Datum.Null)
+    }
+    if type == "text" {
+        return Ok(Datum.S(text(v)))
+    }
+    if type == "integer" {
+        return match v {
+            Datum.I(_) -> Ok(v)
+            Datum.B(b) -> Ok(Datum.I(if b { 1 } else { 0 }))
+            else -> {
+                let i = text(v).trim().toInt() ?? return Err(SqlError("invalid input syntax for type integer: \"${text(v)}\"", "22P02"))
+                Ok(Datum.I(i))
+            }
+        }
+    }
+    if type == "float" {
+        return match v {
+            Datum.F(_) -> Ok(v)
+            Datum.I(i) -> Ok(Datum.F(f64(i)))
+            else -> {
+                let f = text(v).trim().toFloat() ?? return Err(SqlError("invalid input syntax for type double precision: \"${text(v)}\"", "22P02"))
+                Ok(Datum.F(f))
+            }
+        }
+    }
+    return match v {
+        Datum.B(_) -> Ok(v)
+        else -> {
+            let t = text(v).trim().lower()
+            if t == "true" or t == "t" or t == "1" or t == "yes" or t == "on" {
+                Ok(Datum.B(true))
+            } else if t == "false" or t == "f" or t == "0" or t == "no" or t == "off" {
+                Ok(Datum.B(false))
+            } else {
+                Err(SqlError("invalid input syntax for type boolean: \"${text(v)}\"", "22P02"))
+            }
         }
     }
 }
@@ -445,7 +524,7 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
     internal var txn: Transaction? = null
     internal var failed = false
     internal var savepoints = List<(String, Mark)>()
-    internal let catalog = Catalog([Tables(), Buckets(), Indexes()])
+    internal let catalog = Catalog([Tables(), Buckets(), Indexes(), Documents()])
 
     // Whether a transaction block is open: PostgreSQL's `T`, or `E` when
     // it has failed.
@@ -493,7 +572,7 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
                 var types = List<ColumnType>()
                 let from = s.from
                 if from != null {
-                    for c in (tableNamed(t, from)?).columns {
+                    for c in relationColumns(t, from)? {
                         names.add((s.alias, c.name))
                         types.add(c.type)
                     }
@@ -544,15 +623,15 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
                 return Ok(Description(typer.params, labels, outTypes))
             }
             Statement.Insert(name, columns, rows) -> {
-                let tbl = tableNamed(t, name)?
+                let cols = relationColumns(t, name)?
                 var targets = List<ColumnType>()
                 if columns.isEmpty {
-                    for c in tbl.columns {
+                    for c in cols {
                         targets.add(c.type)
                     }
                 } else {
                     for n in columns {
-                        for c in tbl.columns {
+                        for c in cols {
                             if c.name == n {
                                 targets.add(c.type)
                             }
@@ -698,6 +777,53 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
         }
     }
 
+    // The collection of documents named `name`, or null when it names
+    // something else.
+    // `insert into collection (doc) values ('{...}')`: each value is a JSON
+    // object, stored as a document; an `_id` member is kept as its id.
+    internal fun insertDocuments(t: Transaction, coll: Collection, name: String, columns: List<String>, rows: List<List<Expr>>, params: List<Datum>): Result<ResultSet, SqlError> {
+        if not (columns.isEmpty or (columns.count == 1 and columns[0] == "doc")) {
+            return Err(SqlError("a collection of documents takes one column, doc", "42703"))
+        }
+        let empty = Scope([])
+        var count = 0
+        for exprs in rows {
+            if exprs.count != 1 {
+                return Err(SqlError("a collection of documents takes one value per row, the document", "42601"))
+            }
+            let v = eval(exprs[0], [], empty, params)?
+            if v.isNull {
+                return Err(SqlError("null value in column \"doc\" of relation \"$name\" violates not-null constraint", "23502"))
+            }
+            let doc = json.parse(text(v)).ok() ?? return Err(SqlError("invalid input syntax for type json", "22P02"))
+            match doc {
+                JsonValue.Object(_) -> {}
+                else -> return Err(SqlError("a document is a JSON object", "22023"))
+            }
+            _ = lift(coll.insert(t, doc))?
+            count += 1
+        }
+        return Ok(ResultSet([], [], [], "INSERT 0 $count"))
+    }
+
+    internal fun collectionNamed(t: Transaction, name: String): Result<Collection?, SqlError> {
+        let entry = lift(catalog.find(t, name))? ?? return Ok(null)
+        if entry.model != "collection" {
+            return Ok(null)
+        }
+        let c = lift(dovydb_documents.collection(catalog, t, name))?
+        return Ok(c)
+    }
+
+    // The columns `name` shows to SQL: a table's, or for a collection of
+    // documents `id` and `doc`, the document as JSON text.
+    internal fun relationColumns(t: Transaction, name: String): Result<List<Column>, SqlError> {
+        if (collectionNamed(t, name)?) != null {
+            return Ok(documentColumns())
+        }
+        return Ok((tableNamed(t, name)?).columns)
+    }
+
     internal fun tableNamed(t: Transaction, name: String): Result<Table, SqlError> {
         let entry = lift(catalog.find(t, name))? ?? return Err(SqlError("relation \"$name\" does not exist", "42P01"))
         if entry.model != "table" {
@@ -824,6 +950,10 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
     }
 
     internal fun insert(t: Transaction, name: String, columns: List<String>, rows: List<List<Expr>>, params: List<Datum>): Result<ResultSet, SqlError> {
+        let coll = collectionNamed(t, name)?
+        if coll != null {
+            return insertDocuments(t, coll, name, columns, rows, params)
+        }
         let tbl = tableNamed(t, name)?
         let indexes = indexesOf(t, name)?
         var positions = List<Int>()
@@ -979,6 +1109,20 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
         if from == null {
             rows.add([])
             ids.add(0)
+        } else if (collectionNamed(t, from)?) != null {
+            // A collection of documents reads as rows of `id` and `doc`.
+            let coll = collectionNamed(t, from)? ?? return Err(SqlError("relation \"$from\" does not exist", "42P01"))
+            if s.lock != null {
+                return Err(SqlError("row locks are not supported on a collection of documents", "0A000"))
+            }
+            for c in documentColumns() {
+                names.add((s.alias, c.name))
+                types.add(c.type)
+            }
+            for d in lift(coll.find(t))? {
+                rows.add([Datum.S(dovydb_documents.idOf(d) ?? ""), Datum.S(d.show())])
+                ids.add(0)
+            }
         } else {
             let tbl = tableNamed(t, from)?
             base = tbl

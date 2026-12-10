@@ -8,7 +8,7 @@
 // the simple query protocol over a raw socket.
 
 import dovydb.*
-import dovydb_sql.*
+import dovydb_documents
 import fs
 import net.{TcpStream}
 import postgres
@@ -273,4 +273,31 @@ test "TLS and SCRAM-SHA-256 passwords" {
 fun connectError(config: postgres.Config): String = match postgres.connect(config) {
     Ok(_) -> "connected"
     Err(e) -> e.message
+}
+
+test "a PostgreSQL driver queries a collection of documents with JSON operators" {
+    let (db, server) = serverFor("documents")
+    let setup = db.begin()
+    _ = match dovydb_documents.createCollection(Catalog([Tables(), Buckets(), dovydb_documents.Documents()]), setup, "events") {
+        Ok(c) -> c
+        Err(e) -> fail(e.message)
+    }
+    match setup.commit() {
+        Ok(_) -> {}
+        Err(e) -> fail(e.message)
+    }
+    let c = client(server)
+    assert run(c, "insert into events (doc) values (?)", [sql.SqlValue.Text("{\"_id\": \"e1\", \"kind\": \"click\", \"ms\": 120}")]) == 1
+    assert run(c, "insert into events (doc) values (?), (?)", [
+        sql.SqlValue.Text("{\"_id\": \"e2\", \"kind\": \"view\", \"ms\": 40}"),
+        sql.SqlValue.Text("{\"_id\": \"e3\", \"kind\": \"click\", \"ms\": 300}"),
+    ]) == 2
+    for _ in 0..<2 {
+        assert rowsOf(c, "select id, (doc->>'ms')::int from events where doc->>'kind' = ? order by id", [sql.SqlValue.Text("click")]) ==
+            ["se1|i120", "se3|i300"]
+    }
+    assert rowsOf(c, "select count(*) from events where (doc->>'ms')::int > ?", [sql.SqlValue.Integer(100)]) == ["i2"]
+    assert refused(c, "insert into events values ('[]')").contains("JSON object")
+    server.close()
+    db.close()
 }

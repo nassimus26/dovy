@@ -110,8 +110,14 @@ internal fun lex(sql: String): Result<List<Tok>, SqlError> {
             i = j
             continue
         }
+        let three = if i + 2 < b.count { b.slice(i, i + 3).decodeUtf8() ?? "" } else { "" }
+        if three == "->>" {
+            out.add(Tok.Sym(three))
+            i += 3
+            continue
+        }
         let two = if i + 1 < b.count { b.slice(i, i + 2).decodeUtf8() ?? "" } else { "" }
-        if two == "<=" or two == ">=" or two == "<>" or two == "!=" or two == "||" {
+        if two == "<=" or two == ">=" or two == "<>" or two == "!=" or two == "||" or two == "->" or two == "::" {
             out.add(Tok.Sym(two))
             i += 2
             continue
@@ -754,7 +760,47 @@ internal fun unary(p: Parser): Result<Expr, SqlError> {
         return Ok(Expr.Op("neg", [unary(p)?]))
     }
     _ = p.eatSym("+")
-    return primary(p)
+    return postfix(p)
+}
+
+// JSON access, PostgreSQL's: `doc -> 'key'` is the member as JSON text,
+// `doc ->> 'key'` the member as text (a string without its quotes), and
+// an integer key indexes an array. `e::type` converts.
+internal fun postfix(p: Parser): Result<Expr, SqlError> {
+    var e = primary(p)?
+    while true {
+        if p.eatSym("->>") {
+            e = Expr.Op("->>", [e, primary(p)?])
+        } else if p.eatSym("->") {
+            e = Expr.Op("->", [e, primary(p)?])
+        } else if p.eatSym("::") {
+            var type = p.name()?
+            if type == "double" {
+                _ = p.name()?
+                type = "float"
+            }
+            e = Expr.Op("cast", [e, Expr.Lit(Datum.S(castName(type) ?? return Err(SqlError("type \"$type\" does not exist", "42704"))))])
+        } else {
+            return Ok(e)
+        }
+    }
+    return Ok(e)
+}
+
+internal fun castName(type: String): String? {
+    if type == "int" or type == "integer" or type == "bigint" or type == "int8" or type == "int4" or type == "smallint" {
+        return "integer"
+    }
+    if type == "float" or type == "real" or type == "float8" or type == "float4" or type == "numeric" {
+        return "float"
+    }
+    if type == "text" or type == "varchar" or type == "json" or type == "jsonb" {
+        return "text"
+    }
+    if type == "bool" or type == "boolean" {
+        return "boolean"
+    }
+    return null
 }
 
 internal fun primary(p: Parser): Result<Expr, SqlError> {
