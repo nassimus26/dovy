@@ -1,0 +1,170 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Shapes in an R-tree: the exact tests on lines, polygons (concave ones
+// too) and boxes; thousands of shapes queried and compared with testing
+// every shape, before and after removing half of them; the tree staying
+// balanced and reading few nodes for a small query; and shapes changing
+// in transactions with the rest of the database.
+
+import dovydb.*
+
+internal fun shapeModels(): Catalog = Catalog([Tables(), Buckets(), Places(), Shapes()])
+
+internal class Lcg(internal var state: Int) {
+    internal fun next(bound: Int): Int {
+        state = (state * 48271) % 2147483647
+        return state % bound
+    }
+
+    internal fun coordinate(low: f64, span: f64): f64 = low + span * f64(next(1000000)) / 1000000.0
+}
+
+internal fun randomShape(r: Lcg): Shape {
+    let lat = r.coordinate(-60.0, 120.0)
+    let lng = r.coordinate(-170.0, 340.0)
+    let size = r.coordinate(0.01, 2.0)
+    let kind = r.next(4)
+    if kind == 0 {
+        return Shape.Point(GeoPoint(lat, lng))
+    }
+    if kind == 1 {
+        return Shape.Line([GeoPoint(lat, lng), GeoPoint(lat + size, lng + size / 2.0), GeoPoint(lat + size / 3.0, lng + size)])
+    }
+    if kind == 2 {
+        return Shape.Polygon([GeoPoint(lat, lng), GeoPoint(lat, lng + size), GeoPoint(lat + size, lng + size / 2.0)])
+    }
+    return Shape.Box(GeoBox(lat, lng, lat + size / 2.0, lng + size))
+}
+
+internal fun idList(hits: List<ShapeHit>): List<String> = hits.map { it.id }
+
+test "lines, polygons and boxes are tested exactly" {
+    // An L-shaped (concave) polygon.
+    let ell = Shape.Polygon([GeoPoint(0.0, 0.0), GeoPoint(0.0, 4.0), GeoPoint(1.0, 4.0), GeoPoint(1.0, 1.0), GeoPoint(4.0, 1.0), GeoPoint(4.0, 0.0)])
+    assert shapesIntersect(ell, Shape.Point(GeoPoint(0.5, 3.0)))
+    assert not shapesIntersect(ell, Shape.Point(GeoPoint(3.0, 3.0)))
+    assert shapesIntersect(ell, Shape.Point(GeoPoint(1.0, 2.0)))
+    // A line crossing the notch without touching the polygon.
+    assert not shapesIntersect(ell, Shape.Line([GeoPoint(2.0, 2.0), GeoPoint(3.0, 3.0)]))
+    assert shapesIntersect(ell, Shape.Line([GeoPoint(2.0, 2.0), GeoPoint(0.5, 0.5)]))
+    // A box inside, one around, one apart.
+    assert shapesIntersect(ell, Shape.Box(GeoBox(0.2, 0.2, 0.4, 0.4)))
+    assert shapesIntersect(Shape.Box(GeoBox(-1.0, -1.0, 5.0, 5.0)), ell)
+    assert not shapesIntersect(ell, Shape.Box(GeoBox(2.0, 2.0, 3.0, 3.0)))
+    // Within: the notch makes a segment between two inside points leave.
+    assert shapeWithin(Shape.Line([GeoPoint(0.5, 0.5), GeoPoint(0.5, 3.5)]), ell)
+    assert not shapeWithin(Shape.Line([GeoPoint(0.5, 3.5), GeoPoint(3.5, 0.5)]), ell)
+    assert shapeWithin(ell, Shape.Box(GeoBox(0.0, 0.0, 4.0, 4.0)))
+    assert not shapeWithin(ell, Shape.Line([GeoPoint(0.0, 0.0), GeoPoint(4.0, 4.0)]))
+}
+
+test "thousands of shapes answer as testing each one, before and after removals" {
+    let db = geoDb("rtree")
+    let t = db.begin()
+    let index = createShapeIndex(shapeModels(), t, "areas").done()
+    let r = Lcg(42)
+    var all = List<(String, Shape)>()
+    for i in 0..<1500 {
+        let s = randomShape(r)
+        index.put(t, "s$i", s, "$i".bytes()).done()
+        all.add(("s$i", s))
+    }
+    let stats = index.stats(t).done()
+    assert stats.shapes == 1500
+    assert stats.height >= 3 and stats.height <= 5
+    var queries = List<Shape>()
+    for _ in 0..<40 {
+        queries.add(randomShape(r))
+    }
+    queries.add(Shape.Box(GeoBox(-10.0, -20.0, 10.0, 20.0)))
+    for round in 0..<2 {
+        for q in queries {
+            var expected = List<String>()
+            for (id, s) in all {
+                if shapesIntersect(s, q) {
+                    expected.add(id)
+                }
+            }
+            let sorted = expected.sortedWith { a, b -> if a < b { -1 } else if a > b { 1 } else { 0 } }
+            assert idList(index.intersecting(t, q).done()) == sorted
+        }
+        let area = Shape.Polygon([GeoPoint(-30.0, -60.0), GeoPoint(-30.0, 60.0), GeoPoint(40.0, 0.0)])
+        var inside = List<String>()
+        for (id, s) in all {
+            if shapeWithin(s, area) {
+                inside.add(id)
+            }
+        }
+        assert idList(index.within(t, area).done()) == inside.sortedWith { a, b -> if a < b { -1 } else if a > b { 1 } else { 0 } }
+        if round == 0 {
+            // Remove every other shape and ask again.
+            var kept = List<(String, Shape)>()
+            var i = 0
+            for (id, s) in all {
+                if i % 2 == 0 {
+                    assert index.remove(t, id).done()
+                } else {
+                    kept.add((id, s))
+                }
+                i += 1
+            }
+            all = kept
+            assert not index.remove(t, "s0").done()
+            assert index.stats(t).done().shapes == 750
+        }
+    }
+    // A small query reads a few nodes of the hundreds.
+    let small = index.scan(t, Shape.Box(GeoBox(10.0, 10.0, 10.5, 10.5))).done()
+    let total = index.stats(t).done().nodes
+    assert total > 50
+    assert small.nodesRead * 10 < total
+    // The payload comes back with the shape.
+    let (_, payload) = index.get(t, "s1").done() ?? fail("s1")
+    assert (payload.decodeUtf8() ?? "") == "1"
+    t.rollback()
+    db.close()
+}
+
+test "removing everything empties the tree, and it grows again" {
+    let db = geoDb("rtree-empty")
+    let t = db.begin()
+    let index = createShapeIndex(shapeModels(), t, "spots").done()
+    let r = Lcg(7)
+    for i in 0..<200 {
+        index.put(t, "p$i", randomShape(r)).done()
+    }
+    for i in 0..<200 {
+        assert index.remove(t, "p$i").done()
+    }
+    let empty = index.stats(t).done()
+    assert empty.shapes == 0 and empty.nodes == 0 and empty.height == 0
+    index.put(t, "again", Shape.Point(GeoPoint(1.0, 2.0))).done()
+    assert idList(index.containing(t, GeoPoint(1.0, 2.0)).done()) == ["again"]
+    t.rollback()
+    db.close()
+}
+
+test "shapes change in transactions, are replaced by id, and bad shapes are refused" {
+    let db = geoDb("shapes-txn")
+    let setup = db.begin()
+    let index = createShapeIndex(shapeModels(), setup, "zones").done()
+    index.put(setup, "park", Shape.Polygon([GeoPoint(48.86, 2.33), GeoPoint(48.86, 2.34), GeoPoint(48.87, 2.335)])).done()
+    setup.commit().done()
+    let t = db.begin()
+    index.put(t, "lake", Shape.Box(GeoBox(48.80, 2.30, 48.81, 2.31))).done()
+    t.rollback()
+    let check = db.begin()
+    assert idList(index.containing(check, GeoPoint(48.805, 2.305)).done()).isEmpty
+    assert idList(index.containing(check, GeoPoint(48.862, 2.335)).done()) == ["park"]
+    // Moving `park` by putting it again.
+    index.put(check, "park", Shape.Point(GeoPoint(10.0, 10.0))).done()
+    assert idList(index.containing(check, GeoPoint(48.862, 2.335)).done()).isEmpty
+    assert index.count(check).done() == 1
+    assert index.put(check, "bad", Shape.Polygon([GeoPoint(0.0, 0.0), GeoPoint(1.0, 1.0)])).stateOf() == "22023"
+    assert index.put(check, "far", Shape.Point(GeoPoint(91.0, 0.0))).stateOf() == "22003"
+    assert index.within(check, Shape.Point(GeoPoint(0.0, 0.0))).stateOf() == "22023"
+    assert shapeIndex(shapeModels(), check, "zones").done().name == "zones"
+    check.rollback()
+    db.close()
+}

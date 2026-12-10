@@ -1,0 +1,726 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Shapes: points, lines, polygons and boxes under string ids, indexed by
+// an R-tree kept in the core's key space, so the tree changes in the same
+// transactions as everything else. Queries find the shapes that
+// intersect a shape, the shapes inside an area, and the shapes that
+// contain a point; the tree narrows each query to the boxes that overlap
+// it, and every candidate is then tested exactly.
+//
+// Shapes are planar in degrees of latitude and longitude: a shape may not
+// cross the 180th meridian (split it in two).
+//
+// The tree is Guttman's: nodes of at most 16 entries, each a bounding box
+// and a reference (a child node, or a shape id in a leaf); an insert goes
+// down the child whose box grows least and splits a full node
+// quadratically; a delete removes the entry, dissolves nodes left with
+// fewer than 6 entries and inserts their shapes again.
+//
+// Keys, under the index's physical name `p`:
+// - `S/p/m`: the root's node number, the next node number, the height.
+// - `S/p/n/<node>`: a node.
+// - `S/p/o/<id>`: the shape and its payload.
+
+import dovydb.*
+
+internal const MAX_ENTRIES: Int = 16
+internal const MIN_ENTRIES: Int = 6
+
+pub enum Shape {
+    Point(at: GeoPoint)
+    // A path through two points or more.
+    Line(points: List<GeoPoint>)
+    // A ring of three points or more; the last joins the first.
+    Polygon(ring: List<GeoPoint>)
+    Box(box: GeoBox)
+}
+
+pub value ShapeHit(pub id: String, pub shape: Shape, pub payload: Bytes)
+
+// What a query read, to test that the tree narrows it.
+pub value ShapeScan(pub nodesRead: Int, pub candidates: Int, pub hits: Int)
+
+pub value RTreeStats(pub height: Int, pub nodes: Int, pub shapes: Int)
+
+// ------------------------------------------------------------ geometry
+
+internal value Rect(minLat: f64, minLng: f64, maxLat: f64, maxLng: f64) {
+    internal fun area(): f64 = (maxLat - minLat) * (maxLng - minLng)
+
+    internal fun union(o: Rect): Rect = Rect(
+        if o.minLat < minLat { o.minLat } else { minLat },
+        if o.minLng < minLng { o.minLng } else { minLng },
+        if o.maxLat > maxLat { o.maxLat } else { maxLat },
+        if o.maxLng > maxLng { o.maxLng } else { maxLng },
+    )
+
+    internal fun overlaps(o: Rect): Bool =
+        minLat <= o.maxLat and o.minLat <= maxLat and minLng <= o.maxLng and o.minLng <= maxLng
+
+    internal fun grows(o: Rect): f64 = union(o).area() - area()
+}
+
+internal fun pointsOf(s: Shape): List<GeoPoint> = match s {
+    Shape.Point(p) -> [p]
+    Shape.Line(points) -> points
+    Shape.Polygon(ring) -> ring
+    Shape.Box(b) -> [GeoPoint(b.minLat, b.minLng), GeoPoint(b.minLat, b.maxLng), GeoPoint(b.maxLat, b.maxLng), GeoPoint(b.maxLat, b.minLng)]
+}
+
+internal fun isArea(s: Shape): Bool = match s {
+    Shape.Polygon(_) -> true
+    Shape.Box(_) -> true
+    else -> false
+}
+
+// The shape's edges, each as two points; a point is one edge of length 0.
+internal fun edgesOf(s: Shape): List<(GeoPoint, GeoPoint)> {
+    let pts = pointsOf(s)
+    var out = List<(GeoPoint, GeoPoint)>()
+    if pts.count == 1 {
+        out.add((pts[0], pts[0]))
+        return out
+    }
+    for i in 0..<(pts.count - 1) {
+        out.add((pts[i], pts[i + 1]))
+    }
+    if isArea(s) {
+        out.add((pts[pts.count - 1], pts[0]))
+    }
+    return out
+}
+
+internal fun boundsOf(s: Shape): Rect {
+    let pts = pointsOf(s)
+    var r = Rect(pts[0].lat, pts[0].lng, pts[0].lat, pts[0].lng)
+    for p in pts {
+        r = r.union(Rect(p.lat, p.lng, p.lat, p.lng))
+    }
+    return r
+}
+
+internal fun orient(a: GeoPoint, b: GeoPoint, c: GeoPoint): Int {
+    let v = (b.lng - a.lng) * (c.lat - a.lat) - (b.lat - a.lat) * (c.lng - a.lng)
+    return if v > 0.0 { 1 } else if v < 0.0 { -1 } else { 0 }
+}
+
+internal fun onSegment(a: GeoPoint, b: GeoPoint, p: GeoPoint): Bool {
+    let loLat = if a.lat < b.lat { a.lat } else { b.lat }
+    let hiLat = if a.lat > b.lat { a.lat } else { b.lat }
+    let loLng = if a.lng < b.lng { a.lng } else { b.lng }
+    let hiLng = if a.lng > b.lng { a.lng } else { b.lng }
+    return p.lat >= loLat and p.lat <= hiLat and p.lng >= loLng and p.lng <= hiLng
+}
+
+// Whether segments ab and cd share a point, touching included.
+internal fun segmentsMeet(a: GeoPoint, b: GeoPoint, c: GeoPoint, d: GeoPoint): Bool {
+    let o1 = orient(a, b, c)
+    let o2 = orient(a, b, d)
+    let o3 = orient(c, d, a)
+    let o4 = orient(c, d, b)
+    if o1 != o2 and o3 != o4 {
+        return true
+    }
+    if o1 == 0 and onSegment(a, b, c) { return true }
+    if o2 == 0 and onSegment(a, b, d) { return true }
+    if o3 == 0 and onSegment(c, d, a) { return true }
+    if o4 == 0 and onSegment(c, d, b) { return true }
+    return false
+}
+
+// Whether a point lies inside an area shape or on its border.
+internal fun covers(area: Shape, p: GeoPoint): Bool {
+    match area {
+        Shape.Box(b) -> return p.lat >= b.minLat and p.lat <= b.maxLat and p.lng >= b.minLng and p.lng <= b.maxLng
+        Shape.Polygon(ring) -> {
+            if insidePolygon(p, ring) {
+                return true
+            }
+            for (a, b) in edgesOf(area) {
+                if orient(a, b, p) == 0 and onSegment(a, b, p) {
+                    return true
+                }
+            }
+            return false
+        }
+        else -> return false
+    }
+}
+
+// Whether two shapes share a point.
+pub fun shapesIntersect(a: Shape, b: Shape): Bool {
+    if not boundsOf(a).overlaps(boundsOf(b)) {
+        return false
+    }
+    let ea = edgesOf(a)
+    let eb = edgesOf(b)
+    for (p, q) in ea {
+        for (r, s) in eb {
+            if segmentsMeet(p, q, r, s) {
+                return true
+            }
+        }
+    }
+    // No borders cross: one may hold the other whole.
+    if isArea(a) and covers(a, pointsOf(b)[0]) {
+        return true
+    }
+    if isArea(b) and covers(b, pointsOf(a)[0]) {
+        return true
+    }
+    return false
+}
+
+// Whether `inner` lies inside the area `outer`, borders included.
+pub fun shapeWithin(inner: Shape, outer: Shape): Bool {
+    if not isArea(outer) {
+        return false
+    }
+    for p in pointsOf(inner) {
+        if not covers(outer, p) {
+            return false
+        }
+    }
+    // Every vertex is inside; an edge may still leave a concave polygon:
+    // its midpoints must stay inside too.
+    for (p, q) in edgesOf(inner) {
+        let mid = GeoPoint((p.lat + q.lat) / 2.0, (p.lng + q.lng) / 2.0)
+        if not covers(outer, mid) {
+            return false
+        }
+    }
+    return true
+}
+
+internal fun checkShape(s: Shape): Result<Unit, DbError> {
+    let pts = pointsOf(s)
+    let least = match s {
+        Shape.Point(_) -> 1
+        Shape.Line(_) -> 2
+        Shape.Polygon(_) -> 3
+        Shape.Box(_) -> 4
+    }
+    if pts.count < least {
+        return Err(geoError("a ${shapeKind(s)} needs at least $least points", "22023"))
+    }
+    for p in pts {
+        if p.lat < -90.0 or p.lat > 90.0 or p.lng < -180.0 or p.lng > 180.0 {
+            return Err(geoError("latitude must be within [-90, 90] and longitude within [-180, 180]", "22003"))
+        }
+    }
+    match s {
+        Shape.Box(b) -> {
+            if b.minLat > b.maxLat or b.minLng > b.maxLng {
+                return Err(geoError("a box of shapes may not cross the 180th meridian or have its corners swapped", "22023"))
+            }
+        }
+        else -> {}
+    }
+    return Ok(Unit)
+}
+
+internal fun shapeKind(s: Shape): String = match s {
+    Shape.Point(_) -> "point"
+    Shape.Line(_) -> "line"
+    Shape.Polygon(_) -> "polygon"
+    Shape.Box(_) -> "box"
+}
+
+// ------------------------------------------------------------ encoding
+
+internal fun putF(out: ByteBuffer, v: f64) {
+    out.addI64(__f64Bits(v), true)
+}
+
+internal fun getF(raw: Bytes, at: Int): f64 = __f64FromBits(raw.readI64(at, true))
+
+internal fun encodeShape(s: Shape, payload: Bytes): Bytes {
+    let out = ByteBuffer()
+    out.add(u8(match s {
+        Shape.Point(_) -> 0
+        Shape.Line(_) -> 1
+        Shape.Polygon(_) -> 2
+        Shape.Box(_) -> 3
+    }))
+    let pts = match s {
+        Shape.Box(b) -> [GeoPoint(b.minLat, b.minLng), GeoPoint(b.maxLat, b.maxLng)]
+        else -> pointsOf(s)
+    }
+    out.addI64(pts.count, true)
+    for p in pts {
+        putF(out, p.lat)
+        putF(out, p.lng)
+    }
+    out.addBytes(payload)
+    return out.toBytes()
+}
+
+internal fun decodeShape(raw: Bytes): (Shape, Bytes) {
+    let kind = Int(raw[0])
+    let n = raw.readI64(1, true)
+    var pts = List<GeoPoint>()
+    var at = 9
+    for _ in 0..<n {
+        pts.add(GeoPoint(getF(raw, at), getF(raw, at + 8)))
+        at += 16
+    }
+    let payload = raw.slice(at, raw.count)
+    let shape = if kind == 0 { Shape.Point(pts[0]) } else if kind == 1 { Shape.Line(pts) } else if kind == 2 { Shape.Polygon(pts) } else {
+        Shape.Box(GeoBox(pts[0].lat, pts[0].lng, pts[1].lat, pts[1].lng))
+    }
+    return (shape, payload)
+}
+
+internal value Slot(rect: Rect, ref: String)
+
+internal value Node(leaf: Bool, slots: List<Slot>) {
+    internal fun bounds(): Rect {
+        var r = slots[0].rect
+        for s in slots {
+            r = r.union(s.rect)
+        }
+        return r
+    }
+}
+
+internal fun encodeNode(n: Node): Bytes {
+    let out = ByteBuffer()
+    out.add(u8(if n.leaf { 1 } else { 0 }))
+    out.addI64(n.slots.count, true)
+    for s in n.slots {
+        putF(out, s.rect.minLat)
+        putF(out, s.rect.minLng)
+        putF(out, s.rect.maxLat)
+        putF(out, s.rect.maxLng)
+        let ref = s.ref.bytes()
+        out.addI64(ref.count, true)
+        out.addBytes(ref)
+    }
+    return out.toBytes()
+}
+
+internal fun decodeNode(raw: Bytes): Node {
+    let leaf = Int(raw[0]) == 1
+    let n = raw.readI64(1, true)
+    var slots = List<Slot>()
+    var at = 9
+    for _ in 0..<n {
+        let r = Rect(getF(raw, at), getF(raw, at + 8), getF(raw, at + 16), getF(raw, at + 24))
+        let len = raw.readI64(at + 32, true)
+        let ref = raw.slice(at + 40, at + 40 + len).decodeUtf8() ?? ""
+        slots.add(Slot(r, ref))
+        at += 40 + len
+    }
+    return Node(leaf, slots)
+}
+
+// The tree's root, its next node number and its height (1: the root is
+// a leaf; 0: empty).
+internal value Meta(root: Int, next: Int, height: Int)
+
+// ------------------------------------------------------------ the model
+
+pub shared class Shapes() : DataModel {
+    pub get model: String = "shape index"
+
+    pub fun dropData(kv: any Kv, physical: String): Result<Unit, DbError> {
+        let low = "S/$physical/".bytes()
+        for (k, _) in kv.kvScan(low, after(low))? {
+            kv.kvDelete(k)?
+        }
+        return Ok(Unit)
+    }
+}
+
+pub fun createShapeIndex(catalog: Catalog, kv: any Kv, name: String): Result<ShapeIndex, DbError> {
+    let entry = catalog.create(kv, name, "shape index", Bytes.empty())?
+    return Ok(ShapeIndex(entry.name, entry.physical))
+}
+
+pub fun shapeIndex(catalog: Catalog, kv: any Kv, name: String): Result<ShapeIndex, DbError> {
+    let entry = catalog.find(kv, name)? ?? return Err(geoError("shape index \"$name\" does not exist", "42P01"))
+    if entry.model != "shape index" {
+        return Err(geoError("\"$name\" is not a shape index", "42809"))
+    }
+    return Ok(ShapeIndex(entry.name, entry.physical))
+}
+
+pub value ShapeIndex(pub name: String, pub physical: String) {
+    internal fun metaKey(): Bytes = "S/$physical/m".bytes()
+    internal fun nodeKey(n: Int): Bytes = "S/$physical/n/$n".bytes()
+    internal fun shapeKey(id: String): Bytes = "S/$physical/o/$id".bytes()
+
+    internal fun meta(kv: any Kv): Result<Meta, DbError> {
+        let raw = kv.kvGet(metaKey())? ?? return Ok(Meta(0, 1, 0))
+        return Ok(Meta(raw.readI64(0, true), raw.readI64(8, true), raw.readI64(16, true)))
+    }
+
+    internal fun saveMeta(kv: any Kv, m: Meta): Result<Unit, DbError> {
+        let out = ByteBuffer()
+        out.addI64(m.root, true)
+        out.addI64(m.next, true)
+        out.addI64(m.height, true)
+        kv.kvPut(metaKey(), out.toBytes())?
+        return Ok(Unit)
+    }
+
+    internal fun node(kv: any Kv, n: Int): Result<Node, DbError> {
+        let raw = kv.kvGet(nodeKey(n))? ?? return Err(DbError(DbErrorKind.Corruption, "shape index \"$name\": node $n is missing"))
+        return Ok(decodeNode(raw))
+    }
+
+    internal fun saveNode(kv: any Kv, n: Int, node: Node): Result<Unit, DbError> {
+        kv.kvPut(nodeKey(n), encodeNode(node))?
+        return Ok(Unit)
+    }
+
+    // Puts `shape` under `id`, replacing what `id` held.
+    pub fun put(kv: any Kv, id: String, shape: Shape, payload: Bytes = Bytes.empty()): Result<Unit, DbError> {
+        if id == "" {
+            return Err(geoError("an id is a non-empty string", "22023"))
+        }
+        checkShape(shape)?
+        _ = remove(kv, id)?
+        kv.kvPut(shapeKey(id), encodeShape(shape, payload))?
+        insertSlot(kv, Slot(boundsOf(shape), id))?
+        return Ok(Unit)
+    }
+
+    pub fun get(kv: any Kv, id: String): Result<(Shape, Bytes)?, DbError> {
+        let raw = kv.kvGet(shapeKey(id))? ?? return Ok(null)
+        return Ok(decodeShape(raw))
+    }
+
+    pub fun count(kv: any Kv): Result<Int, DbError> {
+        let low = "S/$physical/o/".bytes()
+        return Ok((kv.kvScan(low, after(low))?).count)
+    }
+
+    internal fun insertSlot(kv: any Kv, slot: Slot): Result<Unit, DbError> {
+        var m = meta(kv)?
+        if m.height == 0 {
+            saveNode(kv, m.next, Node(true, [slot]))?
+            saveMeta(kv, Meta(m.next, m.next + 1, 1))?
+            return Ok(Unit)
+        }
+        // Down to the leaf whose box grows least.
+        var path = List<(Int, Node)>()
+        var at = m.root
+        var current = node(kv, at)?
+        while not current.leaf {
+            path.add((at, current))
+            var best = 0
+            var bestGrow = 0.0
+            var bestArea = 0.0
+            for i in 0..<current.slots.count {
+                let r = current.slots[i].rect
+                let g = r.grows(slot.rect)
+                if i == 0 or g < bestGrow or (g == bestGrow and r.area() < bestArea) {
+                    best = i
+                    bestGrow = g
+                    bestArea = r.area()
+                }
+            }
+            at = current.slots[best].ref.toInt() ?? 0
+            current = node(kv, at)?
+        }
+        var slots = current.slots
+        slots.add(slot)
+        var leaf = true
+        var number = at
+        var changed = Node(leaf, slots)
+        var next = m.next
+        // Up the path: split what overflows, widen the parents' boxes.
+        var sibling: (Int, Node)? = null
+        while true {
+            sibling = null
+            var nodeNow = changed
+            if nodeNow.slots.count > MAX_ENTRIES {
+                let (a, b) = split(nodeNow)
+                nodeNow = a
+                saveNode(kv, next, b)?
+                sibling = (next, b)
+                next += 1
+            }
+            saveNode(kv, number, nodeNow)?
+            if path.isEmpty {
+                let grown = sibling
+                if grown != null {
+                    let (bn, bnode) = grown
+                    let root = Node(false, [Slot(nodeNow.bounds(), "$number"), Slot(bnode.bounds(), "$bn")])
+                    saveNode(kv, next, root)?
+                    saveMeta(kv, Meta(next, next + 1, m.height + 1))?
+                } else {
+                    saveMeta(kv, Meta(m.root, next, m.height))?
+                }
+                return Ok(Unit)
+            }
+            let (pn, parent) = path.removeLast() ?? fail("path")
+            var ps = List<Slot>()
+            for ss in parent.slots {
+                if ss.ref == "$number" {
+                    ps.add(Slot(nodeNow.bounds(), ss.ref))
+                } else {
+                    ps.add(ss)
+                }
+            }
+            let grown = sibling
+            if grown != null {
+                let (bn, bnode) = grown
+                ps.add(Slot(bnode.bounds(), "$bn"))
+            }
+            sibling = null
+            changed = Node(false, ps)
+            number = pn
+            leaf = false
+        }
+        return Ok(Unit)
+    }
+
+    // Removes `id`; whether it was there.
+    pub fun remove(kv: any Kv, id: String): Result<Bool, DbError> {
+        let held = get(kv, id)? ?? return Ok(false)
+        let (shape, _) = held
+        kv.kvDelete(shapeKey(id))?
+        let m = meta(kv)?
+        if m.height == 0 {
+            return Ok(true)
+        }
+        let rect = boundsOf(shape)
+        let path = findLeaf(kv, m.root, rect, id)? ?? return Err(DbError(DbErrorKind.Corruption, "shape index \"$name\": \"$id\" is not in the tree"))
+        // `path` runs from the root to the leaf.
+        var orphans = List<Slot>()
+        var i = path.count - 1
+        var number = path[i].0
+        var current = path[i].1
+        var kept = current.slots.filter { not (current.leaf and it.ref == id) }
+        while true {
+            if i == 0 {
+                // The root: a root with one child gives way to it.
+                if kept.isEmpty {
+                    kv.kvDelete(nodeKey(number))?
+                    saveMeta(kv, Meta(0, m.next, 0))?
+                } else if not current.leaf and kept.count == 1 {
+                    kv.kvDelete(nodeKey(number))?
+                    saveMeta(kv, Meta(kept[0].ref.toInt() ?? 0, m.next, m.height - 1))?
+                } else {
+                    saveNode(kv, number, Node(current.leaf, kept))?
+                }
+                break
+            }
+            let (pn, parent) = path[i - 1]
+            var ps = List<Slot>()
+            if kept.count < MIN_ENTRIES {
+                // Dissolve the node: its shapes go in again below.
+                orphans.addAll(collect(kv, Node(current.leaf, kept))?)
+                deleteSubtreeNode(kv, number)?
+                for s in parent.slots {
+                    if s.ref != "$number" {
+                        ps.add(s)
+                    }
+                }
+            } else {
+                saveNode(kv, number, Node(current.leaf, kept))?
+                let bounds = Node(current.leaf, kept).bounds()
+                for s in parent.slots {
+                    ps.add(if s.ref == "$number" { Slot(bounds, s.ref) } else { s })
+                }
+            }
+            i -= 1
+            number = pn
+            current = parent
+            kept = ps
+        }
+        for o in orphans {
+            insertSlot(kv, o)?
+        }
+        return Ok(true)
+    }
+
+    // Every leaf entry under `n`, deleting the inner nodes on the way.
+    internal fun collect(kv: any Kv, n: Node): Result<List<Slot>, DbError> {
+        if n.leaf {
+            return Ok(n.slots)
+        }
+        var out = List<Slot>()
+        for s in n.slots {
+            let child = s.ref.toInt() ?? 0
+            out.addAll(collect(kv, node(kv, child)?)?)
+            kv.kvDelete(nodeKey(child))?
+        }
+        return Ok(out)
+    }
+
+    internal fun deleteSubtreeNode(kv: any Kv, n: Int): Result<Unit, DbError> {
+        kv.kvDelete(nodeKey(n))?
+        return Ok(Unit)
+    }
+
+    // The path from `at` down to the leaf holding `id`.
+    internal fun findLeaf(kv: any Kv, at: Int, rect: Rect, id: String): Result<List<(Int, Node)>?, DbError> {
+        let n = node(kv, at)?
+        if n.leaf {
+            for s in n.slots {
+                if s.ref == id {
+                    return Ok([(at, n)])
+                }
+            }
+            return Ok(null)
+        }
+        for s in n.slots {
+            if s.rect.overlaps(rect) {
+                let below = findLeaf(kv, s.ref.toInt() ?? 0, rect, id)?
+                if below != null {
+                    var path: List<(Int, Node)> = [(at, n)]
+                    path.addAll(below)
+                    return Ok(path)
+                }
+            }
+        }
+        return Ok(null)
+    }
+
+    // The ids whose boxes overlap `rect`, and how many nodes were read.
+    internal fun search(kv: any Kv, rect: Rect): Result<(List<String>, Int), DbError> {
+        let m = meta(kv)?
+        var out = List<String>()
+        if m.height == 0 {
+            return Ok((out, 0))
+        }
+        var stack = [m.root]
+        var read = 0
+        while not stack.isEmpty {
+            let n = node(kv, stack.removeLast() ?? 0)?
+            read += 1
+            for s in n.slots {
+                if s.rect.overlaps(rect) {
+                    if n.leaf {
+                        out.add(s.ref)
+                    } else {
+                        stack.add(s.ref.toInt() ?? 0)
+                    }
+                }
+            }
+        }
+        return Ok((out, read))
+    }
+
+    internal fun matching(kv: any Kv, query: Shape, test: (Shape) -> Bool): Result<(List<ShapeHit>, ShapeScan), DbError> {
+        let (ids, read) = search(kv, boundsOf(query))?
+        var hits = List<ShapeHit>()
+        for id in ids {
+            let held = get(kv, id)?
+            if held != null {
+                let (shape, payload) = held
+                if test(shape) {
+                    hits.add(ShapeHit(id, shape, payload))
+                }
+            }
+        }
+        let sorted = hits.sortedWith { a, b -> if a.id < b.id { -1 } else if a.id > b.id { 1 } else { 0 } }
+        return Ok((sorted, ShapeScan(read, ids.count, hits.count)))
+    }
+
+    // The shapes that share a point with `shape`, by id.
+    pub fun intersecting(kv: any Kv, shape: Shape): Result<List<ShapeHit>, DbError> {
+        checkShape(shape)?
+        let (hits, _) = matching(kv, shape, { s -> shapesIntersect(s, shape) })?
+        return Ok(hits)
+    }
+
+    // The shapes inside `area` (a polygon or a box), borders included.
+    pub fun within(kv: any Kv, area: Shape): Result<List<ShapeHit>, DbError> {
+        checkShape(area)?
+        if not isArea(area) {
+            return Err(geoError("`within` takes a polygon or a box", "22023"))
+        }
+        let (hits, _) = matching(kv, area, { s -> shapeWithin(s, area) })?
+        return Ok(hits)
+    }
+
+    // The shapes that hold `point`: areas around it, lines and points
+    // through it.
+    pub fun containing(kv: any Kv, point: GeoPoint): Result<List<ShapeHit>, DbError> {
+        let p = Shape.Point(point)
+        checkShape(p)?
+        let (hits, _) = matching(kv, p, { s -> shapesIntersect(s, p) })?
+        return Ok(hits)
+    }
+
+    // What `intersecting` reads for `shape`.
+    pub fun scan(kv: any Kv, shape: Shape): Result<ShapeScan, DbError> {
+        let (_, scan) = matching(kv, shape, { s -> shapesIntersect(s, shape) })?
+        return Ok(scan)
+    }
+
+    pub fun stats(kv: any Kv): Result<RTreeStats, DbError> {
+        let m = meta(kv)?
+        let low = "S/$physical/n/".bytes()
+        let nodes = (kv.kvScan(low, after(low))?).count
+        return Ok(RTreeStats(m.height, nodes, count(kv)?))
+    }
+}
+
+// Guttman's quadratic split: the two entries that would waste the most
+// area together seed two groups, then each remaining entry joins the
+// group it enlarges least, while each group can still reach the minimum.
+internal fun split(n: Node): (Node, Node) {
+    let slots = n.slots
+    var seedA = 0
+    var seedB = 1
+    var worst = -1.0
+    for i in 0..<slots.count {
+        for j in (i + 1)..<slots.count {
+            let waste = slots[i].rect.union(slots[j].rect).area() - slots[i].rect.area() - slots[j].rect.area()
+            if waste > worst {
+                worst = waste
+                seedA = i
+                seedB = j
+            }
+        }
+    }
+    var a = [slots[seedA]]
+    var b = [slots[seedB]]
+    var ra = slots[seedA].rect
+    var rb = slots[seedB].rect
+    var rest = List<Slot>()
+    for i in 0..<slots.count {
+        if i != seedA and i != seedB {
+            rest.add(slots[i])
+        }
+    }
+    while not rest.isEmpty {
+        if a.count + rest.count == MIN_ENTRIES {
+            a.addAll(rest)
+            break
+        }
+        if b.count + rest.count == MIN_ENTRIES {
+            b.addAll(rest)
+            break
+        }
+        // The entry with the strongest preference goes first.
+        var pick = 0
+        var gap = -1.0
+        for i in 0..<rest.count {
+            let da = ra.grows(rest[i].rect)
+            let db = rb.grows(rest[i].rect)
+            let d = if da > db { da - db } else { db - da }
+            if d > gap {
+                gap = d
+                pick = i
+            }
+        }
+        let s = rest.removeAt(pick)
+        let da = ra.grows(s.rect)
+        let db = rb.grows(s.rect)
+        if da < db or (da == db and ra.area() < rb.area()) or (da == db and ra.area() == rb.area() and a.count <= b.count) {
+            a.add(s)
+            ra = ra.union(s.rect)
+        } else {
+            b.add(s)
+            rb = rb.union(s.rect)
+        }
+    }
+    return (Node(n.leaf, a), Node(n.leaf, b))
+}
