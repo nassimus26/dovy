@@ -326,7 +326,7 @@ internal fun textOf(d: Datum): String = match d {
 
 internal fun asInt(d: Datum): Int? = match d {
     Datum.I(v) -> v
-    Datum.F(v) -> Int(v)
+    Datum.F(_) -> null
     Datum.B(v) -> if v { 1 } else { 0 }
     Datum.S(v) -> v.trim().toInt()
     else -> null
