@@ -1,0 +1,140 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The full exchange of MySQL's caching_sha2_password without TLS (chapter
+// 24.6): the password, xored with the nonce, goes encrypted with RSA-OAEP
+// under the server's key (17.8), given in the configuration or, when
+// `fetchPublicKey` allows it, asked of the server; with neither, the
+// driver refuses to send it. The server here checks what arrives.
+
+import crypto
+import mysql
+import mysql.{Config, TlsMode}
+import net.{TcpListener, TcpStream}
+
+const PASSWORD = "s3cret-pass"
+const PUBLIC_KEY = "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzfTDJX+A3bNluV5HLW6Q\nlLJYSFTUCCAfWuxJP4EmXOyz1QZRrahBJ7IBJX3LFg0+38qsKy9YJVz0IBYT5AJr\nPfRbDGmUjuUvyMG7Tdn5I4/PYvMQuW8B+ERgl+ESMS2aQA+/ApeSaXZcg3FCeK9n\ngJlOL0aL0+xi3CLJlBUE2+J/xrAxsIkVAKY1ixM6MNmQNlJSH9zdGh5uhVsjPd6o\nwtRzJQI2kbR3gf8HU/9/Yl6R/uYf4UGtlCTkmPe4REZjk0gdGKXZwUn1kaRnU03U\nZHk0K092Hohi/wjL4bm8+3ML3jORtorkoa4PJYQi5Hb4BIKEjLa2+DUlQ1eKv1e8\nRQIDAQAB\n-----END PUBLIC KEY-----"
+const PRIVATE_KEY = "308204a20201000282010100cdf4c3257f80ddb365b95e472d6e9094b2584854d408201f5aec493f81265cecb3d50651ada84127b201257dcb160d3edfcaac2b2f58255cf4201613e4026b3df45b0c69948ee52fc8c1bb4dd9f9238fcf62f310b96f01f8446097e112312d9a400fbf02979269765c83714278af6780994e2f468bd3ec62dc22c9941504dbe27fc6b031b0891500a6358b133a30d9903652521fdcdd1a1e6e855b233ddea8c2d47325023691b47781ff0753ff7f625e91fee61fe141ad9424e498f7b844466393481d18a5d9c149f591a467534dd46479342b4f761e8862ff08cbe1b9bcfb730bde3391b68ae4a1ae0f258422e476f80482848cb6b6f8352543578abf57bc4502030100010282010015a87050146b2d0535448bc340e6105aaeb18573b433618b629097f84f60c523581ae5f5f764caeb3d770ce60052029512cc199455ff773861ecb0dda91bcf02be1c47ff1f51f28c769856d5ce3efa8c203327dbe1a0288d1ec5a89b10c26ea8faa51d414cc6a703fd210e6b3ecd353d6b01b38b7fdf4a8bafda11a81a98bef58f886820db253d768c2c94908e25d0db51eda0b7b25b8f3f94ca2c0ca267453aa9ce70d4203fae27da2d273c41901af20a948bd1c0386e0dbfddf3bff48e114a95ddd61d5a761510e6a3150a4bbc3b0bcd109781996d5158ff20803f618e8fad2cd6c89223a124376b529f14c94dfa58cbf1040b260a3b349b5b29bb1a29339102818100ed107daeaca7a058a25cf4c35aa88596ab19dc70fa3bc855625cdeb3f05435776c6d3db2ae6b06f32c21ff21689e8205a1a471db857ae36b8987cdc8e17138bd791c3d39cf4e431268c6e6f953cf3002d21d382d0ff28236ecb53c4d712a44df98390cb7fae03148c9a40360f632dedbe2ba67389561927bd7d2ce0fc2c484d502818100de682a9bc801dc8626c6e7f8dea2f3c0ae76f162a8bf54531942dff96c18c9d40bcb991dbc24d7b6a31ba7687c790da8f0d9ff8b2f55859247d05e62dc22ac01585da1cfae030964d51ff6ed3d7fdb839731f8810efc031d50fb76fe38b204bb3c008d70e4064ed8cb15605c329e32cb2bcf0af69343b03050c830520beed1b10281807d568cbcbfb858c4c40355bdbbbf01f269406116b296cd12a7d0e64648b89d14291590db59f0685a45692c1523d53a7573c31817b27908a8a0ac5696f0eb05ced7aba08b6219c4c884f134c97a103f181eb328325b0e22de9b442f3fdaa73886e75ab268cb91a13d14af4cc205295c3ef19f10581052e839e62024a69c997e89028180794c3888d3d16813664caf3185433c4bc71b29d554115d8d20c6df5eaa3ceebe8e5c513aed64ee9d36621bb099ca6fcfc6e42e421be3b9c0a9181492385b54923b3e7dc4c5b3f448a11018dd14e089b94019c9dda16d82c957647e6672476cdb2d036420c0cc4bee62fc5a9c8e22c7b315468b4525d611de9800469248ddcc510281804fc85f5324b99a24e27ac1099b425d90b192c45305a2e2f862f390420ff2b932cda74c913cb994ec3f9d9face595695b1559de54d3864659811e9b658cfa41d87accebecdc52ea8f5752d868e8b1a73842830fd316e3d3b92f6a9a51f2c7ebd2b7894275d0ad8752c1412de40bbf6a432ee90d4417aac1d9987172d7c6c9d0ce"
+
+class Peer(stream: TcpStream) {
+    var buffer = Bytes.empty()
+    internal var sequence = 0
+
+    internal fun need(n: Int): Bool {
+        while buffer.count < n {
+            let got = stream.read(65536).ok() ?? Bytes.empty()
+            if got.count == 0 {
+                return false
+            }
+            buffer = buffer.add(got)
+        }
+        return true
+    }
+
+    internal fun packet(): Bytes? {
+        if not need(4) {
+            return null
+        }
+        let n = buffer.readU16(0) | (buffer.readU8(2) << 16)
+        sequence = buffer.readU8(3) + 1
+        if not need(4 + n) {
+            return null
+        }
+        let p = buffer.slice(4, 4 + n)
+        buffer = buffer.drop(4 + n)
+        return p
+    }
+
+    internal fun send(payload: Bytes) {
+        let out = ByteBuffer()
+        out.addU16(payload.count & 0xFFFF)
+        out.add(u8(payload.count >> 16))
+        out.add(u8(sequence))
+        sequence += 1
+        out.addBytes(payload)
+        let _ = stream.write(out.toBytes())
+    }
+}
+
+// A server that asks for the whole password, as MySQL does when its cache
+// of the user is empty, and says what it received.
+fun serve(stream: TcpStream) {
+    let peer = Peer(stream)
+    let nonce = "abcdefgh".bytes().add("ijklmnopqrst".bytes())
+    let hello = ByteBuffer()
+    hello.add(u8(10))
+    hello.addText("8.4.0-dovy-test")
+    hello.add(u8(0))
+    hello.addU32(7)
+    hello.addBytes(nonce.take(8))
+    hello.add(u8(0))
+    let caps = 0x200 | 0x8000 | 0x80000 | 0x200000 | 0x2000 | 8 | 1 | 2 | 0x20000
+    hello.addU16(caps & 0xFFFF)
+    hello.add(u8(45))
+    hello.addU16(2)
+    hello.addU16(caps >> 16)
+    hello.add(u8(21))
+    hello.addBytes(Bytes.zeros(10))
+    hello.addBytes(nonce.drop(8))
+    hello.add(u8(0))
+    hello.addText("caching_sha2_password")
+    hello.add(u8(0))
+    peer.send(hello.toBytes())
+    let _ = peer.packet() ?? return
+    peer.send(Bytes.of([u8(1), u8(4)]))
+    var answer = peer.packet() ?? return
+    if answer.count == 1 and answer.readU8(0) == 2 {
+        print("server: sends its public key")
+        peer.send(Bytes.of([u8(1)]).add(PUBLIC_KEY.bytes()))
+        answer = peer.packet() ?? return
+    }
+    let key = Bytes.fromHex(PRIVATE_KEY) ?? return
+    let opened = crypto.rsaDecrypt(key, answer, crypto.RsaOaep.Sha1).ok() ?? return
+    var plain = List<u8>()
+    var i = 0
+    while i < opened.count {
+        plain.add(opened.get(i) ^ nonce.get(i % nonce.count))
+        i += 1
+    }
+    let right = (Bytes.of(plain).decodeUtf8() ?? "") == "$PASSWORD\u{0}"
+    print("server: ${answer.count} encrypted bytes, password ${if right { "right" } else { "wrong" }}")
+    let done = ByteBuffer()
+    done.add(u8(0))
+    done.add(u8(0))
+    done.add(u8(0))
+    done.addU16(2)
+    done.addU16(0)
+    peer.send(done.toBytes())
+}
+
+fun main() {
+    let listener = TcpListener.bind("127.0.0.1", 0).ok() ?? return
+    let port = (listener.localAddress().ok()?.port) ?? 0
+    let server = async {
+        for _ in 0..<3 {
+            let stream = listener.accept().ok() ?? break
+            serve(stream)
+            stream.close()
+        }
+    }
+    let base = Config(port = port, user = "dovy", password = PASSWORD, tls = TlsMode.Disable)
+    match mysql.Connection.open(base) {
+        Ok(_) -> print("unexpected")
+        Err(e) -> print(e.message)
+    }
+    match mysql.Connection.open(base.copy(serverPublicKey = PUBLIC_KEY)) {
+        Ok(c) -> {
+            print("pinned key: connected, secure ${c.isSecure}")
+            c.close()
+        }
+        Err(e) -> print(e.message)
+    }
+    match mysql.Connection.open(base.copy(fetchPublicKey = true)) {
+        Ok(c) -> {
+            print("fetched key: connected")
+            c.close()
+        }
+        Err(e) -> print(e.message)
+    }
+    await server
+}

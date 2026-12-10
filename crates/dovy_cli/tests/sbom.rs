@@ -202,3 +202,31 @@ fn embed_sbom_stores_the_bill_inside_the_program() {
     assert!(!refused.status.success());
     assert!(text(&refused.stderr).contains("embed-sbom"), "{}", text(&refused.stderr));
 }
+
+#[test]
+fn the_bill_lists_the_cryptography_the_program_reaches() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = project(tmp.path());
+    let release = dovy(&app, &["build", "--release"]);
+    assert!(release.status.success(), "{}", text(&release.stderr));
+    let name = if cfg!(windows) { "app.exe" } else { "app" };
+    let bom = json(&app.join(format!("target/release/{name}.sbom.json")));
+    let components = bom["components"].as_array().unwrap();
+    assert!(!components.iter().any(|c| c["type"] == "cryptographic-asset"), "{bom:#}");
+    std::fs::write(
+        app.join("src/main.dovy"),
+        "import crypto\n\nfun main() {\n    print(crypto.sha256(\"hi\".bytes()).count)\n}\n",
+    )
+    .unwrap();
+    let release = dovy(&app, &["build", "--release"]);
+    assert!(release.status.success(), "{}", text(&release.stderr));
+    let bom = json(&app.join(format!("target/release/{name}.sbom.json")));
+    let assets: Vec<&serde_json::Value> =
+        bom["components"].as_array().unwrap().iter().filter(|c| c["type"] == "cryptographic-asset").collect();
+    let sha = assets.iter().find(|c| c["name"] == "SHA-256").expect("SHA-256 is listed");
+    assert_eq!(sha["cryptoProperties"]["algorithmProperties"]["primitive"], "hash");
+    assert_eq!(sha["cryptoProperties"]["oid"], "2.16.840.1.101.3.4.2.1");
+    assert!(!assets.iter().any(|c| c["name"] == "TLS 1.3"), "TLS is not reached");
+    let depends = bom["dependencies"][0]["dependsOn"].as_array().unwrap();
+    assert!(depends.iter().any(|d| d == "crypto-SHA-256"));
+}

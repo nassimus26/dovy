@@ -35,6 +35,8 @@ const CIPHER: i64 = 74;
 const ENCAPSULATE: i64 = 75;
 const DECAPSULATE: i64 = 76;
 const HEADER_MASK: i64 = 77;
+const ENCRYPT: i64 = 78;
+const DECRYPT: i64 = 79;
 
 /// What failed: data that does not authenticate or parse, or an algorithm
 /// this build does not have.
@@ -199,6 +201,12 @@ mod imp {
         fn EVP_PKEY_kem_new_raw_secret_key(nid: c_int, input: *const u8, len: usize) -> *mut Pkey;
         fn EVP_PKEY_encapsulate(ctx: *mut c_void, ct: *mut u8, ct_len: *mut usize, ss: *mut u8, ss_len: *mut usize) -> c_int;
         fn EVP_PKEY_decapsulate(ctx: *mut c_void, ss: *mut u8, ss_len: *mut usize, ct: *const u8, ct_len: usize) -> c_int;
+        fn EVP_PKEY_encrypt_init(ctx: *mut c_void) -> c_int;
+        fn EVP_PKEY_encrypt(ctx: *mut c_void, out: *mut u8, out_len: *mut usize, input: *const u8, in_len: usize) -> c_int;
+        fn EVP_PKEY_decrypt_init(ctx: *mut c_void) -> c_int;
+        fn EVP_PKEY_decrypt(ctx: *mut c_void, out: *mut u8, out_len: *mut usize, input: *const u8, in_len: usize) -> c_int;
+        fn EVP_PKEY_CTX_set_rsa_oaep_md(ctx: *mut c_void, md: *const Md) -> c_int;
+        fn EVP_PKEY_CTX_set_rsa_mgf1_md(ctx: *mut c_void, md: *const Md) -> c_int;
     }
 
     const NID_X9_62_PRIME256V1: c_int = 415;
@@ -367,6 +375,62 @@ mod imp {
         Err(INVALID_DATA)
     }
 
+    const RSA_PKCS1_OAEP_PADDING: c_int = 4;
+
+    /// RSA-OAEP with a hash for both the label and MGF1: `rsa-oaep-sha1`
+    /// (what MySQL's `caching_sha2_password` uses) or `rsa-oaep-sha256`.
+    /// `public` encrypts with a DER SubjectPublicKeyInfo, otherwise the
+    /// private key's DER decrypts.
+    unsafe fn rsa_oaep(job: &mut Job, alg: &[u8], key: &[u8], input: &[u8], public: bool) -> Result<(), i64> {
+        let hash = alg.strip_prefix(b"rsa-oaep-").ok_or(UNSUPPORTED)?;
+        let m = md(hash)?;
+        // SAFETY: the buffers are valid for their lengths, and each AWS-LC
+        // object made here is freed here.
+        unsafe {
+            let pkey = if public {
+                let mut p = key.as_ptr();
+                d2i_PUBKEY(core::ptr::null_mut(), &mut p, key.len() as _)
+            } else {
+                private_key(b"rsa", key)?
+            };
+            if pkey.is_null() {
+                return bad();
+            }
+            let ctx = EVP_PKEY_CTX_new(pkey, core::ptr::null_mut());
+            let mut ok = !ctx.is_null()
+                && (if public { EVP_PKEY_encrypt_init(ctx) } else { EVP_PKEY_decrypt_init(ctx) }) == 1
+                && EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_PKCS1_OAEP_PADDING) == 1
+                && EVP_PKEY_CTX_set_rsa_oaep_md(ctx, m) == 1
+                && EVP_PKEY_CTX_set_rsa_mgf1_md(ctx, m) == 1;
+            let mut n = 0usize;
+            if ok {
+                let size = |ctx, out: *mut u8, n: &mut usize| {
+                    if public {
+                        EVP_PKEY_encrypt(ctx, out, n, input.as_ptr(), input.len())
+                    } else {
+                        EVP_PKEY_decrypt(ctx, out, n, input.as_ptr(), input.len())
+                    }
+                };
+                ok = size(ctx, core::ptr::null_mut(), &mut n) == 1;
+                if ok {
+                    job.reserve(n.max(1));
+                    ok = size(ctx, job.out, &mut n) == 1;
+                    if ok {
+                        job.len = n;
+                    }
+                }
+            }
+            if !ctx.is_null() {
+                EVP_PKEY_CTX_free(ctx);
+            }
+            EVP_PKEY_free(pkey);
+            if !ok {
+                return bad();
+            }
+        }
+        Ok(())
+    }
+
     pub fn run(job: &mut Job, alg: &[u8], f: [&[u8]; 4]) -> Result<(), i64> {
         // SAFETY: every buffer passed is valid for the length given with it.
         unsafe {
@@ -410,7 +474,17 @@ mod imp {
                         return bad();
                     }
                     job.reserve(n);
-                    if PKCS5_PBKDF2_HMAC(f[0].as_ptr(), f[0].len(), f[1].as_ptr(), f[1].len(), iterations as u32, m, n, job.out) != 1 {
+                    if PKCS5_PBKDF2_HMAC(
+                        f[0].as_ptr(),
+                        f[0].len(),
+                        f[1].as_ptr(),
+                        f[1].len(),
+                        iterations as u32,
+                        m,
+                        n,
+                        job.out,
+                    ) != 1
+                    {
                         return bad();
                     }
                     job.len = n;
@@ -551,6 +625,8 @@ mod imp {
                 X25519_KEYPAIR if alg.starts_with(b"ml-kem-") => kem_keypair(job, kem(alg)?)?,
                 X25519_AGREE if alg == b"p-256" => p256_agree(job, f[0], f[1])?,
                 X25519_KEYPAIR | X25519_AGREE if !alg.is_empty() && alg != b"x25519" => return Err(UNSUPPORTED),
+                ENCRYPT => rsa_oaep(job, alg, f[0], f[1], true)?,
+                DECRYPT => rsa_oaep(job, alg, f[0], f[1], false)?,
                 ENCAPSULATE => {
                     // A random secret for the holder of the encapsulation
                     // key: the ciphertext, then the secret.

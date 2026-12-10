@@ -23,6 +23,8 @@ const PBKDF2: Int = 73
 const ENCAPSULATE: Int = 75
 const DECAPSULATE: Int = 76
 const HEADER_MASK: Int = 77
+const ENCRYPT: Int = 78
+const DECRYPT: Int = 79
 
 pub enum CryptoErrorKind {
     // A ciphertext or signature that does not authenticate, or a key or
@@ -343,3 +345,29 @@ pub value SigningKey(pub algorithm: SignatureAlgorithm, @Hidden internal der: By
     pub fun publicKeyInfo(): Result<Bytes, CryptoError> =
         call(PUBLIC_KEY, algorithm.name, [der], "the ${algorithm.name} private key")
 }
+
+// RSA-OAEP (RFC 8017), whose hash serves both the label and MGF1: SHA-256
+// for new uses, SHA-1 where a protocol fixes it, as MySQL's
+// `caching_sha2_password` does.
+pub enum RsaOaep {
+    Sha1
+    Sha256
+
+    pub get name: String = match self {
+        RsaOaep.Sha1 -> "rsa-oaep-sha1"
+        RsaOaep.Sha256 -> "rsa-oaep-sha256"
+    }
+}
+
+// `message` encrypted for the holder of the RSA key in `publicKeyInfo`, a
+// DER SubjectPublicKeyInfo (`x509.pemBlocks(text, "PUBLIC KEY")` reads one
+// from PEM). The message must be shorter than the key's size less
+// twice the hash's and two bytes.
+pub fun rsaEncrypt(publicKeyInfo: Bytes, message: Bytes, padding: RsaOaep = RsaOaep.Sha256): Result<Bytes, CryptoError> =
+    call(ENCRYPT, padding.name, [publicKeyInfo, message], "an RSA public key, or a message too long for it")
+
+// The message `rsaEncrypt` encrypted, with the RSA private key `der`
+// (PKCS #8 or PKCS #1).
+pub fun rsaDecrypt(der: Bytes, ciphertext: Bytes, padding: RsaOaep = RsaOaep.Sha256): Result<Bytes, CryptoError> =
+    call(DECRYPT, padding.name, [der, ciphertext], "an RSA private key, or a ciphertext it does not open")
+
