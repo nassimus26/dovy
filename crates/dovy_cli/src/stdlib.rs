@@ -88,6 +88,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("sync", "sync/collections.dovy", include_str!("../../../std/sync/collections.dovy")),
     ("sync", "sync/skiplist.dovy", include_str!("../../../std/sync/skiplist.dovy")),
     ("tensor", "tensor/tensor.dovy", include_str!("../../../std/tensor/tensor.dovy")),
+    ("tensor", "tensor/npy.dovy", include_str!("../../../std/tensor/npy.dovy")),
     ("tls", "tls/x509.dovy", include_str!("../../../std/tls/x509.dovy")),
     ("tls", "tls/tls.dovy", include_str!("../../../std/tls/tls.dovy")),
     ("tls", "tls/quic_handshake.dovy", include_str!("../../../std/tls/quic_handshake.dovy")),

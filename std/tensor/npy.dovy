@@ -1,0 +1,185 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// NumPy's `.npy` files (14.7): one array, a short text header giving its
+// dtype, order and shape, then the raw elements. `loadNpy` reads what
+// `numpy.save` writes, of versions 1 to 3, little- or big-endian, in C or
+// Fortran order; `saveNpy` writes version 1, little-endian, C order.
+
+import fs
+
+// Why an `.npy` file could not be read.
+pub value NpyError(pub reason: String) : Error {
+    pub get message: String = reason
+
+    pub fun show(): String = reason
+}
+
+// The array at `path` as a `Tensor<T>`. Floats (`f2`, `f4`, `f8`),
+// signed and unsigned integers up to 64 bits and booleans are read;
+// an integer array read as `Tensor<Int>` keeps its exact values.
+pub fun loadNpy<T: Add + Sub + Mul + Div + Ord>(path: String): Result<Tensor<T>> {
+    let bytes = fs.readBytes(path)?
+    return Ok(decodeNpy(bytes, path)?)
+}
+
+// The array of `.npy` bytes; `name` names it in errors.
+pub fun decodeNpy<T: Add + Sub + Mul + Div + Ord>(bytes: Bytes, name: String = "the array"): Result<Tensor<T>> {
+    if bytes.count < 10 or bytes.readU8(0) != 0x93 or (bytes.slice(1, 6).decodeUtf8() ?? "") != "NUMPY" {
+        return Err(NpyError("${name} is not an .npy file"))
+    }
+    let major = bytes.readU8(6)
+    let (size, start) = if major == 1 { (bytes.readU16(8), 10) } else { (bytes.readU32(8), 12) }
+    if start + size > bytes.count {
+        return Err(NpyError("${name}: the header runs past the end"))
+    }
+    let header = bytes.slice(start, start + size).decodeUtf8() ?? return Err(NpyError("${name}: the header is not text"))
+    let descr = quoted(header, "'descr':") ?? return Err(NpyError("${name}: the header has no dtype"))
+    let fortran = header.contains("'fortran_order': True")
+    var shape: List<Int> = []
+    let afterShape = header.split("'shape':")
+    if afterShape.count < 2 {
+        return Err(NpyError("${name}: the header has no shape"))
+    }
+    let inside = afterShape[1].split("(")
+    if inside.count < 2 {
+        return Err(NpyError("${name}: the header has no shape"))
+    }
+    for part in inside[1].split(")")[0].split(",") {
+        let p = part.trim()
+        if p != "" {
+            shape.add(p.toInt() ?? return Err(NpyError("${name}: the shape has `${p}`")))
+        }
+    }
+    let big = descr.startsWith(">")
+    let code = descr.replace("<", "").replace(">", "").replace("|", "").replace("=", "")
+    let width = match code {
+        "f2" -> 2
+        "f4" -> 4
+        "f8" -> 8
+        "i1" -> 1
+        "u1" -> 1
+        "b1" -> 1
+        "i2" -> 2
+        "u2" -> 2
+        "i4" -> 4
+        "u4" -> 4
+        "i8" -> 8
+        "u8" -> 8
+        else -> return Err(NpyError("${name} holds `${descr}`, and .npy files are read with float, integer and boolean dtypes"))
+    }
+    var n = 1
+    for d in shape {
+        n *= d
+    }
+    let base = start + size
+    if base + n * width > bytes.count {
+        return Err(NpyError("${name}: ${n} elements of ${width} bytes run past the end"))
+    }
+    let float = code.startsWith("f")
+    let kind: Kind<T> = kindOf()
+    var values: List<T> = []
+    values.reserve(n)
+    for i in 0..<n {
+        let at = base + i * width
+        if float {
+            values.add(kind.fromFloat(readFloat(bytes, at, width, big)))
+        } else {
+            let v = readInteger(bytes, at, width, big, code.startsWith("i"))
+            comptime if T.name == "Int" {
+                values.add(v)
+            } else {
+                values.add(kind.fromFloat(f64(v)))
+            }
+        }
+    }
+    let t = tensor(values, if fortran { shape.reversed() } else { shape })
+    // Fortran order is the C order of the reversed shape: transposing
+    // gives the array, as a view.
+    return Ok(if fortran and shape.count > 1 { t.t.contiguous() } else { t })
+}
+
+// Writes `t` to `path` as an `.npy` file: `<f4` for `f32`, `<f8` for
+// `f64`, `<i8` for `Int`.
+pub fun saveNpy<T: Add + Sub + Mul + Div + Ord>(t: Tensor<T>, path: String): Result<Unit> {
+    fs.writeBytes(path, encodeNpy(t))?
+    return Ok(())
+}
+
+// The `.npy` bytes of `t`.
+pub fun encodeNpy<T: Add + Sub + Mul + Div + Ord>(t: Tensor<T>): Bytes {
+    let descr = match t.kind.name {
+        "f32" -> "<f4"
+        "f64" -> "<f8"
+        else -> "<i8"
+    }
+    let dims = t.shape.map { "${it}" }
+    let shape = if dims.count == 1 { "(${dims[0]},)" } else { "(${dims.join(", ")})" }
+    let text = StringBuilder()
+    text.append("{'descr': '${descr}', 'fortran_order': False, 'shape': ${shape}, }")
+    // The header, with its newline, ends on a multiple of 64.
+    while (10 + text.byteCount + 1) % 64 != 0 {
+        text.append(" ")
+    }
+    text.append("\n")
+    let header = text.build()
+    let width = if t.kind.name == "f32" { 4 } else { 8 }
+    let buffer = ByteBuffer(10 + header.byteCount + t.count * width)
+    buffer.add(u8(0x93))
+    buffer.addText("NUMPY")
+    buffer.add(u8(1))
+    buffer.add(u8(0))
+    buffer.addU16(header.byteCount)
+    buffer.addText(header)
+    for v in t.toList() {
+        comptime if T.name == "f32" {
+            buffer.addU32(__f32Bits(v) & 0xFFFFFFFF)
+        } else if T.name == "f64" {
+            buffer.addI64(__f64Bits(v))
+        } else {
+            buffer.addI64(Int(t.kind.toFloat(v)))
+        }
+    }
+    return buffer.toBytes()
+}
+
+// An IEEE half as `f32`, subnormals, infinities and NaN included.
+pub fun halfToFloat(h: Int): f32 {
+    let sign = (h >> 15) & 1
+    let exponent = (h >> 10) & 0x1F
+    let mantissa = h & 0x3FF
+    if exponent == 0 {
+        // Subnormal: mantissa * 2^-24.
+        let v = f32(f64(mantissa) / 16777216.0)
+        return if sign == 1 { f32(0) - v } else { v }
+    }
+    let bits = if exponent == 31 {
+        (sign << 31) | 0x7F800000 | (mantissa << 13)
+    } else {
+        (sign << 31) | ((exponent - 15 + 127) << 23) | (mantissa << 13)
+    }
+    return __f32FromBits(bits)
+}
+
+// The text between the quotes after `key` in `header`.
+fun quoted(header: String, key: String): String? {
+    let parts = header.split(key)
+    if parts.count < 2 {
+        return null
+    }
+    let q = parts[1].split("'")
+    return if q.count < 3 { null } else { q[1] }
+}
+
+fun readFloat(bytes: Bytes, at: Int, width: Int, big: Bool): f64 = match width {
+    2 -> f64(halfToFloat(bytes.readU16(at, bigEndian = big)))
+    4 -> f64(__f32FromBits(bytes.readU32(at, bigEndian = big)))
+    else -> __f64FromBits(bytes.readI64(at, bigEndian = big))
+}
+
+fun readInteger(bytes: Bytes, at: Int, width: Int, big: Bool, signed: Bool): Int = match width {
+    1 -> if signed { bytes.readI8(at) } else { bytes.readU8(at) }
+    2 -> if signed { bytes.readI16(at, bigEndian = big) } else { bytes.readU16(at, bigEndian = big) }
+    4 -> if signed { bytes.readI32(at, bigEndian = big) } else { bytes.readU32(at, bigEndian = big) }
+    else -> bytes.readI64(at, bigEndian = big)
+}
