@@ -43,7 +43,8 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `inject` | `@Component`, `@Provides`, `wire`; [chapter 24](24-conveniences.md#244-dependency-injection) |
 | `cache`, `schedule`, `resilience` | `@Cached`, `@Every`, `@Cron`, `@Retry`, `@Timeout`, `@CircuitBreaker`, `@RateLimit`; [chapter 24](24-conveniences.md#247-caching-scheduling-and-resilience) |
 | `events` | In-process events with `@On`; [chapter 24](24-conveniences.md#249-events) |
-| `grpc` | gRPC clients and servers, generated from `import proto` |
+| `grpc` | gRPC clients and servers, generated from `import proto`; [chapter 24](24-conveniences.md#grpc) |
+| `graphql` | GraphQL servers with the schema derived from Dovy types, subscriptions over WebSocket, typed clients checked against a schema; [chapter 24](24-conveniences.md#graphql) |
 | `mail` | SMTP sending, MIME messages |
 | `uuid` | UUID versions 4 and 7, parsing and formatting |
 | `i18n` | Message catalogues, plural rules, locale-aware formatting of numbers, dates and money |
