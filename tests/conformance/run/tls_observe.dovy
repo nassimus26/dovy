@@ -92,9 +92,9 @@ fun main(): Result<Unit, TlsError> {
     print("offered one suite and one group: ${o.session.cipherSuite.name} over ${o.session.group.name}")
     o.close()
     print((await narrowed)?)
-    match tls.observe("127.0.0.1", port, offer = tls.TlsOffer(versions = ["TLS 1.2"])) {
+    match tls.observe("127.0.0.1", port, offer = tls.TlsOffer(versions = ["SSL 3.0"])) {
         Ok(_) -> print("unexpected")
-        Err(e) -> print("TLS 1.2 offer: ${e.message}")
+        Err(e) -> print("SSL 3.0 offer: ${e.message}")
     }
     return Ok(Unit)
 }

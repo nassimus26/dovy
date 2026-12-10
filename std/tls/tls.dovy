@@ -74,16 +74,20 @@ pub value TlsConfig(
     pub groups: List<TlsGroup> = allGroups(),
     // The cipher suites offered, by their codes, first preferred; empty
     // offers every suite the library implements.
-    pub suites: List<Int> = []
+    pub suites: List<Int> = [],
+    // The versions offered. TLS 1.2 is kept for servers that have nothing
+    // newer, with ECDHE and AEAD suites only and the extended master
+    // secret; a server that could speak 1.3 cannot push the client down.
+    pub versions: List<String> = ["TLS 1.3", "TLS 1.2"]
 )
 
 // What `observe` offers, among what the library implements: the
-// versions (only "TLS 1.3" so far), the cipher suites by their codes
+// versions ("TLS 1.3" and "TLS 1.2"), the cipher suites by their codes
 // (empty for all) and the groups, first preferred. A scanner that wants
 // to offer what the library does not implement writes that handshake
 // over a `TcpStream`.
 pub value TlsOffer(
-    pub versions: List<String> = ["TLS 1.3"],
+    pub versions: List<String> = ["TLS 1.3", "TLS 1.2"],
     pub suites: List<Int> = [],
     pub groups: List<TlsGroup> = allGroups()
 ) {
@@ -91,7 +95,7 @@ pub value TlsOffer(
     // or why the library cannot make it.
     internal fun config(alpn: List<String>): Result<TlsConfig, TlsError> {
         for v in versions {
-            if v != "TLS 1.3" {
+            if v != "TLS 1.3" and v != "TLS 1.2" {
                 return Err(TlsError(TlsErrorKind.Protocol, "this library does not implement $v; write that handshake over a TcpStream"))
             }
         }
@@ -104,7 +108,7 @@ pub value TlsOffer(
                 return Err(TlsError(TlsErrorKind.Protocol, "this library does not implement cipher suite $code"))
             }
         }
-        return Ok(TlsConfig(alpn = alpn, verify = false, groups = groups, suites = suites))
+        return Ok(TlsConfig(alpn = alpn, verify = false, groups = groups, suites = suites, versions = versions))
     }
 }
 
@@ -327,7 +331,126 @@ const MAX_RECORD: Int = 16384
 // A cipher suite: its code, AEAD and hash.
 internal value Suite(code: Int, aead: Aead, hash: Hash)
 
-internal fun implementedSuiteCodes(): List<Int> = suites().map { it.code }
+internal fun implementedSuiteCodes(): List<Int> {
+    var out = suites().map { it.code }
+    out.addAll(suites12().map { it.code })
+    return out
+}
+
+// A TLS 1.2 suite (RFC 5289, 7905): ECDHE with an ECDSA or RSA
+// signature, and an AEAD; its hash is the PRF's.
+internal value Suite12(code: Int, aead: Aead, hash: Hash, ecdsa: Bool) {
+    // The implicit part of the nonce: 4 bytes of salt for AES-GCM, the
+    // whole 12-byte IV for ChaCha20-Poly1305.
+    internal get ivLength: Int = if aead == Aead.ChaCha20Poly1305 { 12 } else { 4 }
+}
+
+internal fun suites12(): List<Suite12> = [
+    Suite12(0xC02B, Aead.Aes128Gcm, Hash.Sha256, true),
+    Suite12(0xC02F, Aead.Aes128Gcm, Hash.Sha256, false),
+    Suite12(0xCCA9, Aead.ChaCha20Poly1305, Hash.Sha256, true),
+    Suite12(0xCCA8, Aead.ChaCha20Poly1305, Hash.Sha256, false),
+    Suite12(0xC02C, Aead.Aes256Gcm, Hash.Sha384, true),
+    Suite12(0xC030, Aead.Aes256Gcm, Hash.Sha384, false)
+]
+
+// The TLS 1.2 PRF (RFC 5246, 5): P_hash over HMAC with the suite's hash.
+internal fun prf(hash: Hash, secret: Bytes, label: String, seed: Bytes, length: Int): Bytes {
+    let labelled = label.bytes() + seed
+    var out = List<u8>()
+    var a = labelled
+    while out.count < length {
+        a = crypto.hmac(secret, a, hash)
+        out.addAll(crypto.hmac(secret, a + labelled, hash).toList())
+    }
+    return Bytes(out.take(length))
+}
+
+// The version a ServerHello selects with supported_versions, or 0.
+internal fun selectedVersion(body: Bytes): Int {
+    let sh = In(body)
+    sh.take(34)
+    sh.vec8()
+    sh.take(3)
+    let exts = In(sh.vec16())
+    while exts.left > 0 and not exts.bad {
+        let t = exts.get16()
+        let data = In(exts.vec16())
+        if t == 43 {
+            return data.get16()
+        }
+    }
+    return 0
+}
+
+// The last 8 bytes of a ServerHello random from a server that speaks
+// TLS 1.3 but answers with 1.2 (RFC 8446, 4.1.3): the client refuses it.
+const DOWNGRADE_12: String = "444f574e47524401"
+
+// TLS 1.2 record protection: the sequence number, type, version and
+// length as associated data; AES-GCM with its salt and an explicit 8-byte
+// nonce sent before the ciphertext, ChaCha20-Poly1305 with its IV mixed
+// with the sequence number.
+internal class Protection12(aead: Aead, keyBytes: Bytes, internal iv: Bytes) {
+    internal let key = match AeadKey.from(aead, keyBytes) {
+        Ok(k) -> k
+        Err(e) -> fail(e.message)
+    }
+    internal let explicitNonce = aead != Aead.ChaCha20Poly1305
+    var sequence = 0
+
+    internal fun sequenceBytes(): Bytes {
+        let o = Out()
+        o.put16((sequence >> 48) & 0xFFFF)
+        o.put16((sequence >> 32) & 0xFFFF)
+        o.put16((sequence >> 16) & 0xFFFF)
+        o.put16(sequence & 0xFFFF)
+        return o.done()
+    }
+
+    internal fun mixed(seq: Bytes): Bytes {
+        var out = iv.toList()
+        for i in 0..<8 {
+            out[4 + i] = u8(Int(out[4 + i]) ^ Int(seq[i]))
+        }
+        return Bytes(out)
+    }
+
+    internal fun additional(seq: Bytes, kind: Int, length: Int): Bytes {
+        let o = Out()
+        o.bytes(seq)
+        o.put8(kind)
+        o.put16(0x0303)
+        o.put16(length)
+        return o.done()
+    }
+
+    internal fun seal(kind: Int, plaintext: Bytes): Bytes {
+        let seq = sequenceBytes()
+        sequence += 1
+        let nonce = if explicitNonce { iv + seq } else { mixed(seq) }
+        let sealed = key.sealWith(nonce, plaintext, additional(seq, kind, plaintext.count))
+        return if explicitNonce { seq + sealed } else { sealed }
+    }
+
+    // The plaintext, or null when the record does not authenticate.
+    internal fun open(kind: Int, record: Bytes): Bytes? {
+        let seq = sequenceBytes()
+        sequence += 1
+        if explicitNonce and record.count < 8 + 16 {
+            return null
+        }
+        let nonce = if explicitNonce { iv + record.take(8) } else { mixed(seq) }
+        let body = if explicitNonce { record.drop(8) } else { record }
+        if body.count < 16 {
+            return null
+        }
+        return match key.open(nonce, body, additional(seq, kind, body.count - 16)) {
+            Ok(b) -> b
+            Err(_) -> null
+        }
+    }
+}
 
 internal fun suites(): List<Suite> = [
     Suite(0x1301, Aead.Aes128Gcm, Hash.Sha256),
@@ -345,6 +468,15 @@ internal fun schemeOf(code: Int): SignatureAlgorithm? = match code {
     0x0806 -> SignatureAlgorithm.RsaPssSha512
     0x0807 -> SignatureAlgorithm.Ed25519
     _ -> null
+}
+
+// TLS 1.2 also signs with RSA PKCS#1 v1.5, which 1.3 keeps for
+// certificates only.
+internal fun schemeOf12(code: Int): SignatureAlgorithm? = match code {
+    0x0401 -> SignatureAlgorithm.RsaPkcs1Sha256
+    0x0501 -> SignatureAlgorithm.RsaPkcs1Sha384
+    0x0601 -> SignatureAlgorithm.RsaPkcs1Sha512
+    else -> schemeOf(code)
 }
 
 internal fun codeOf(a: SignatureAlgorithm): Int = match a {
@@ -481,6 +613,13 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
     var reader: Protection? = null
     var writer: Protection? = null
     var suite: Suite? = null
+    // TLS 1.2: the protections, the reader's waiting for the peer's
+    // ChangeCipherSpec, and the suite's code.
+    var version12 = false
+    var reader12: Protection12? = null
+    var writer12: Protection12? = null
+    var pendingReader12: Protection12? = null
+    var suiteCode12 = 0
     // Handshake messages read but not yet taken.
     var handshakeBuffer = List<u8>()
     var transcript = List<u8>()
@@ -528,6 +667,123 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
         }
     }
 
+    // The rest of a TLS 1.2 handshake (RFC 5246, 8422), once the server
+    // chose 1.2 with the extended master secret: its chain, its signed
+    // ECDHE share, our share, and Finished both ways.
+    fun clientHandshake12(clientRandom: Bytes, serverRandom: Bytes, s: Suite12, config: TlsConfig): Result<Unit, TlsError> {
+        version12 = true
+        suiteCode12 = s.code
+        let hash = s.hash
+        let (k1, certMsg) = readHandshake()?
+        if k1 != CERTIFICATE {
+            return Err(protocol("the server sent no certificate"))
+        }
+        let list = In(In(certMsg).vec24())
+        var chain: List<Certificate> = []
+        while list.left > 0 and not list.bad {
+            let der = list.vec24()
+            peerDer.add(der)
+            if config.verify or chain.isEmpty {
+                match Certificate.parse(der) {
+                    Ok(c) -> chain.add(c)
+                    Err(e) -> {
+                        return Err(TlsError(TlsErrorKind.Certificate, e))
+                    }
+                }
+            }
+        }
+        if list.bad or chain.isEmpty {
+            return Err(TlsError(TlsErrorKind.Certificate, "the server sent no certificate"))
+        }
+        peerCertificates = chain
+        if config.verify {
+            verifiedChain = verifyChain(config)?
+        }
+        var message = readHandshake()?
+        var kind = message.0
+        var body = message.1
+        if kind == 22 {
+            // CertificateStatus: an OCSP response.
+            let st = In(body)
+            if st.get8() == 1 {
+                let response = st.vec24()
+                if not st.bad {
+                    ocspStaple = response
+                }
+            }
+            message = readHandshake()?
+            kind = message.0
+            body = message.1
+        }
+        if kind != 12 {
+            return Err(protocol("expected a ServerKeyExchange"))
+        }
+        let ske = In(body)
+        if ske.get8() != 3 {
+            return Err(protocol("the server's key exchange is not over a named curve"))
+        }
+        let curve = ske.get16()
+        let point = ske.vec8()
+        let params = body.take(4 + point.count)
+        schemeCode = ske.get16()
+        let signature = ske.vec16()
+        if ske.bad {
+            return Err(protocol("a malformed ServerKeyExchange"))
+        }
+        let scheme = schemeOf12(schemeCode) ?? return Err(protocol("an unknown signature scheme"))
+        if not crypto.verify(scheme, chain[0].publicKeyInfo, clientRandom + serverRandom + params, signature) {
+            return Err(TlsError(TlsErrorKind.Certificate, "the server's signature over its key exchange does not verify"))
+        }
+        let g = groupOf(curve) ?? return Err(protocol("the server chose curve $curve, which the client did not offer"))
+        if g == TlsGroup.X25519MlKem768 or not config.groups.contains(g) {
+            return Err(protocol("the server chose curve $curve, which the client did not offer"))
+        }
+        groupCode = curve
+        let mine = KeyShare.make(g)
+        let premaster = mine.finish(point)?
+        message = readHandshake()?
+        kind = message.0
+        body = message.1
+        var asked = false
+        if kind == 13 {
+            // No client certificate is configured: an empty Certificate.
+            asked = true
+            message = readHandshake()?
+            kind = message.0
+            body = message.1
+        }
+        if kind != 14 {
+            return Err(protocol("expected a ServerHelloDone"))
+        }
+        if asked {
+            sendHandshake(CERTIFICATE, Bytes.of([u8(0), u8(0), u8(0)]))?
+        }
+        let ckx = Out()
+        ckx.vec8(mine.share())
+        sendHandshake(16, ckx.done())?
+        let master = prf(hash, premaster, "extended master secret", crypto.digest(transcriptBytes(), hash), 48)
+        let kl = s.aead.keyLength
+        let il = s.ivLength
+        let block = prf(hash, master, "key expansion", serverRandom + clientRandom, 2 * kl + 2 * il)
+        sendRecord(CHANGE_CIPHER_SPEC, Bytes.of([u8(1)]))?
+        writer12 = Protection12(s.aead, block.slice(0, kl), block.slice(2 * kl, 2 * kl + il))
+        pendingReader12 = Protection12(s.aead, block.slice(kl, 2 * kl), block.slice(2 * kl + il, 2 * kl + 2 * il))
+        sendHandshake(FINISHED, prf(hash, master, "client finished", crypto.digest(transcriptBytes(), hash), 12))?
+        let expected = prf(hash, master, "server finished", crypto.digest(transcriptBytes(), hash), 12)
+        message = readHandshake()?
+        kind = message.0
+        body = message.1
+        if kind == NEW_SESSION_TICKET {
+            message = readHandshake()?
+            kind = message.0
+            body = message.1
+        }
+        if reader12 == null or kind != FINISHED or not crypto.equal(body, expected) {
+            return Err(protocol("the server's Finished does not verify"))
+        }
+        return Ok(Unit)
+    }
+
     // Check the chain the server sent with `x509.verify`, against the
     // configured roots or the system's, for the name asked for.
     fun verifyChain(config: TlsConfig): Result<described.VerifiedChain, TlsError> {
@@ -559,8 +815,8 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
         }
         let s = suite
         return TlsSession(
-            "TLS 1.3",
-            algorithms.cipherSuite(if s == null { 0 } else { s.code }),
+            if version12 { "TLS 1.2" } else { "TLS 1.3" },
+            algorithms.cipherSuite(if version12 { suiteCode12 } else if s == null { 0 } else { s.code }),
             algorithms.group(groupCode),
             algorithms.signatureScheme(schemeCode),
             chain,
@@ -685,6 +941,11 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
             body.add(incoming[inAt + 5 + i])
         }
         inAt += 5 + length
+        let r12 = reader12
+        if r12 != null and kind != CHANGE_CIPHER_SPEC {
+            let opened = r12.open(kind, Bytes(body)) ?? return Err(protocol("a record that does not authenticate"))
+            return Ok((kind, opened))
+        }
         let r = reader
         // A change_cipher_spec is never encrypted; a peer that fails before
         // it has keys sends its alert in the clear.
@@ -719,7 +980,12 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
             at += n
             let record = Out()
             let w = if kind == CHANGE_CIPHER_SPEC { null } else { writer }
-            if w == null {
+            let w12 = if kind == CHANGE_CIPHER_SPEC { null } else { writer12 }
+            if w12 != null {
+                record.put8(kind)
+                record.put16(0x0303)
+                record.vec16(w12.seal(kind, piece))
+            } else if w == null {
                 record.put8(kind)
                 record.put16(0x0303)
                 record.vec16(piece)
@@ -776,7 +1042,13 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
                 handshakeBuffer.addAll(data.toList())
             } else if kind == ALERT {
                 return Err(alertError(data))
-            } else if kind != CHANGE_CIPHER_SPEC {
+            } else if kind == CHANGE_CIPHER_SPEC {
+                let pending = pendingReader12
+                if pending != null {
+                    reader12 = pending
+                    pendingReader12 = null
+                }
+            } else {
                 return Err(protocol("a record of type $kind during the handshake"))
             }
         }
@@ -807,9 +1079,18 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
         hello.bytes(random)
         hello.vec8(sessionId)
         let cs = Out()
+        let offers13 = config.versions.contains("TLS 1.3")
+        let offers12 = config.versions.contains("TLS 1.2")
         if config.suites.isEmpty {
-            for s in suites() {
-                cs.put16(s.code)
+            if offers13 {
+                for s in suites() {
+                    cs.put16(s.code)
+                }
+            }
+            if offers12 {
+                for s in suites12() {
+                    cs.put16(s.code)
+                }
             }
         } else {
             for code in config.suites {
@@ -854,7 +1135,23 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
         // ids or extensions) and the leaf's certificate timestamps.
         extension(ext, 5, Bytes.of([u8(1), u8(0), u8(0), u8(0), u8(0)]))
         extension(ext, 18, Bytes.empty())
-        extension(ext, 43, Bytes.of([u8(2), u8(3), u8(4)]))
+        if offers12 {
+            // Uncompressed points, the extended master secret (RFC 7627)
+            // and a first handshake without renegotiation (RFC 5746).
+            extension(ext, 11, Bytes.of([u8(1), u8(0)]))
+            extension(ext, 23, Bytes.empty())
+            extension(ext, 0xFF01, Bytes.of([u8(0)]))
+        }
+        let versions = Out()
+        if offers13 {
+            versions.put16(0x0304)
+        }
+        if offers12 {
+            versions.put16(0x0303)
+        }
+        let v = Out()
+        v.vec8(versions.done())
+        extension(ext, 43, v.done())
         let entries = Out()
         for share in shares {
             entries.put16(share.group.code)
@@ -899,11 +1196,36 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
                 return Err(protocol("expected a ServerHello"))
             }
             let sh = In(body)
-            sh.get16()
-            let retry = sh.take(32).hex() == RETRY_RANDOM
+            let legacyVersion = sh.get16()
+            let serverRandom = sh.take(32)
+            let retry = serverRandom.hex() == RETRY_RANDOM
             sh.vec8()
             let code = sh.get16()
             sh.get8()
+            if not retry and legacyVersion == 0x0303 and selectedVersion(body) == 0 {
+                let s12 = suites12().find { it.code == code }
+                if s12 != null and config.versions.contains("TLS 1.2") and not retried {
+                    if config.versions.contains("TLS 1.3") and serverRandom.drop(24).hex() == DOWNGRADE_12 {
+                        return Err(protocol("the server speaks TLS 1.3 but answered with 1.2, as an attacker in the middle would make it"))
+                    }
+                    let exts12 = In(sh.vec16())
+                    var ems = false
+                    while exts12.left > 0 and not exts12.bad {
+                        let t = exts12.get16()
+                        let data = In(exts12.vec16())
+                        if t == 23 {
+                            ems = true
+                        } else if t == 16 {
+                            let l = In(data.vec16())
+                            alpn = l.vec8().decodeUtf8()
+                        }
+                    }
+                    if not ems {
+                        return Err(protocol("the server does not use the extended master secret, which TLS 1.2 needs to be safe"))
+                    }
+                    return clientHandshake12(random, serverRandom, s12, config)
+                }
+            }
             let s = suites().find { it.code == code } ?? return Err(protocol("the server chose cipher suite $code"))
             let earlier = agreed
             if earlier != null and earlier.code != code {
