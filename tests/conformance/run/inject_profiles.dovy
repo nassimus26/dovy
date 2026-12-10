@@ -6,7 +6,7 @@
 // `prod` ones do not), `@Init` methods run once a component is built, one
 // of them fallible, `List<any T>` receiving every implementation by
 // `@Order`, `@Named` choosing among several, and `Lazy<T>` building its
-// value at the first `get()`.
+// value at the first `get()`, and `Map<String, any T>` keyed by name.
 
 trait Mailer {
     fun send(to: String): String
@@ -81,9 +81,9 @@ class Builder() {
 fun builder(): Builder = Builder()
 
 @Component
-class Job(builder: Lazy<Builder>, cache: Cache) {
+class Job(builder: Lazy<Builder>, cache: Cache, byName: Map<String, any Exporter>) {
     pub fun run(): String {
-        print("job running")
+        print("job running with ${byName.keys.sorted()}, fast gives ${byName["fast"]?.export() ?? "?"}")
         return builder.get().build()
     }
 }
