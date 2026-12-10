@@ -231,7 +231,8 @@ fn build(root: &Path, b: &Bench, d: &Defaults, work: &Path) -> Result<(PathBuf, 
         .arg(dir.join("reference.c"))
         .arg("-o")
         .arg(&reference)
-        .args(&d.libs)
+        // Windows has the math functions in its C runtime and no `libm`.
+        .args(d.libs.iter().filter(|l| !(cfg!(windows) && l.as_str() == "-lm")))
         .output()
         .map_err(|e| format!("cannot run {}: {e}", d.cc))?;
     if !out.status.success() {
