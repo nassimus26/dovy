@@ -1,0 +1,16 @@
+error: `findByAddressTown`: `Person` has no field `addressTown`; did you mean `addressCity`?
+  --> object_mapping.dovy:18:9
+   |
+18 |     fun findByAddressTown(town: String): Result<List<Person>>
+   |         ^^^^^^^^^^^^^^^^^
+error: the repository `GroupRepo`: the relation `people` of `Group` is `@ManyToMany`, so its type is `Rel<List<Person>>`, not `Rel<Person>`
+  --> object_mapping.dovy:25:7
+   |
+25 | trait GroupRepo : Crud<Group, Int> {
+   |       ^^^^^^^^^
+error: the repository `TeamRepo`: the relation `people` of `Team` names the table linking the rows: `@ManyToMany(through = "...")`
+  --> object_mapping.dovy:32:7
+   |
+32 | trait TeamRepo : Crud<Team, Int> {
+   |       ^^^^^^^^
+error: could not compile `object_mapping`: 3 errors

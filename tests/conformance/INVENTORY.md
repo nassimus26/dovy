@@ -247,7 +247,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 24.3 Configuration | run/config.dovy |
 | 24.4 Dependency injection | run/inject.dovy, run/inject_profiles.dovy, errors/inject.dovy |
 | 24.5 HTTP endpoints and clients | run/controllers.dovy, run/controllers_wire.dovy, run/http_clients.dovy, errors/controllers.dovy |
-| 24.6 Databases | run/paging.dovy, run/relations.dovy, run/repositories.dovy, run/sql.dovy, run/transactional.dovy, errors/paging.dovy, errors/relations.dovy, errors/repositories.dovy, errors/transactional.dovy |
+| 24.6 Databases | run/object_mapping.dovy, run/paging.dovy, run/relations.dovy, run/repositories.dovy, run/sql.dovy, run/transactional.dovy, errors/object_mapping.dovy, errors/paging.dovy, errors/relations.dovy, errors/repositories.dovy, errors/transactional.dovy |
 | 24.7 Caching, scheduling and resilience | run/cache.dovy, run/resilience.dovy, run/schedule.dovy, run/wrapping.dovy |
 | 24.8 Observability | run/observability.dovy, run/wrapping.dovy |
 | 24.9 Events | run/events.dovy, run/events_on.dovy |

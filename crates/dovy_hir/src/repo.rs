@@ -22,6 +22,9 @@ struct Field {
     id: bool,
     generated: bool,
     version: bool,
+    /// How the field is read from a row: `address.city` for the column
+    /// `addressCity` of an `@Embedded` value.
+    path: String,
 }
 
 /// A relation of a row type: `@HasMany`, `@HasOne` or `@BelongsTo`.
@@ -30,6 +33,10 @@ struct Relation {
     field: String,
     kind: &'static str,
     by: String,
+    /// `@ManyToMany`: the table linking the rows, and its column holding
+    /// the related row's key.
+    through: String,
+    to: String,
     /// The type the relation holds, as written: `Rel<List<Order>>`.
     ty: String,
 }
@@ -89,6 +96,23 @@ fn name_of(node: &SyntaxNode) -> Option<String> {
 /// The value or class named `name` in any of `files`, with its table and
 /// fields.
 fn row_type(files: &[Parse], name: &str) -> Option<RowType> {
+    row_type_in(files, name, "", "", 0)
+}
+
+fn lower_first(s: &str) -> String {
+    let mut cs = s.chars();
+    match cs.next() {
+        Some(c) => c.to_lowercase().collect::<String>() + cs.as_str(),
+        None => String::new(),
+    }
+}
+
+/// The fields of `name` as columns, each named `prefix` then the field's
+/// name and read through `path`, for an `@Embedded` value inside a row.
+fn row_type_in(files: &[Parse], name: &str, prefix: &str, path: &str, depth: usize) -> Option<RowType> {
+    if depth > 8 {
+        return None;
+    }
     for parse in files {
         for decl in parse.tree().decls() {
             if !matches!(decl.kind(), VALUE_DECL | CLASS_DECL) || name_of(&decl).as_deref() != Some(name) {
@@ -103,19 +127,55 @@ fn row_type(files: &[Parse], name: &str) -> Option<RowType> {
                 let Some(fname) = name_of(&f) else { continue };
                 order.push(fname.clone());
                 let ty = f.children().find(is_type).map(|t| t.text().to_string()).unwrap_or_default();
-                let rel = ["HasMany", "HasOne", "BelongsTo"]
+                let rel = ["HasMany", "HasOne", "BelongsTo", "ManyToMany"]
                     .into_iter()
                     .find_map(|k| annotation_named(&f, k).map(|a| (k, a)));
                 if let Some((kind, a)) = rel {
-                    let by = arg_named(&a, "by").unwrap_or_default();
-                    rels.push(Relation { field: fname, kind, by, ty });
+                    let named = |n: &str| {
+                        let list = a.children().find(|c| c.kind() == ARG_LIST);
+                        list.iter().flat_map(|l| l.children()).filter(|c| c.kind() == ARG).find_map(|arg| {
+                            let given = arg.children().find(|c| c.kind() == NAME)?.text().to_string();
+                            if given != n {
+                                return None;
+                            }
+                            arg.descendants()
+                                .find(|c| c.kind() == STRING_LIT)
+                                .map(|l| l.text().to_string().trim_matches('"').to_string())
+                        })
+                    };
+                    let mut r = Relation {
+                        field: fname,
+                        kind,
+                        by: String::new(),
+                        through: String::new(),
+                        to: String::new(),
+                        ty,
+                    };
+                    if kind == "ManyToMany" {
+                        r.through = arg_named(&a, "through").unwrap_or_default();
+                        r.by = named("by").unwrap_or_else(|| format!("{}Id", lower_first(name)));
+                        r.to = named("to").unwrap_or_else(|| format!("{}Id", lower_first(&r.target())));
+                    } else {
+                        r.by = arg_named(&a, "by").unwrap_or_default();
+                    }
+                    if prefix.is_empty() {
+                        rels.push(r);
+                    }
+                    continue;
+                }
+                let column = if prefix.is_empty() { fname.clone() } else { format!("{prefix}{}", upper_first(&fname)) };
+                let at = if path.is_empty() { fname.clone() } else { format!("{path}.{fname}") };
+                if annotation_named(&f, "Embedded").is_some() {
+                    let inner = ty.trim().trim_end_matches('?').to_string();
+                    let e = row_type_in(files, &inner, &column, &at, depth + 1)?;
+                    fields.extend(e.fields);
                     continue;
                 }
                 let id = annotation_named(&f, "Id");
                 let generated =
                     id.as_ref().is_some_and(|a| a.text().to_string().replace(' ', "").contains("generated=true"));
                 let version = annotation_named(&f, "Version").is_some();
-                fields.push(Field { name: fname, ty, id: id.is_some(), generated, version });
+                fields.push(Field { name: column, ty, id: id.is_some(), generated, version, path: at });
             }
             return Some(RowType { table, fields, rels, order });
         }
@@ -715,6 +775,25 @@ fn repository(
                 None => format!("`{row}` is mapped to the table `{table}`, which no migration creates"),
             });
         };
+        for r in rt.rels.iter().filter(|r| r.kind == "ManyToMany") {
+            let Some(link) = s.table(&r.through) else {
+                return Err(format!(
+                    "the relation `{}` of `{row}` is through the table `{}`, which no migration creates",
+                    r.field, r.through
+                ));
+            };
+            for c in [&r.by, &r.to] {
+                if !link.columns.iter().any(|x| x.eq_ignore_ascii_case(c)) {
+                    return Err(format!(
+                        "the relation `{}` of `{row}` reads the column `{c}` of `{}`, which has not (its columns, from {}: {})",
+                        r.field,
+                        r.through,
+                        link.from,
+                        link.columns.join(", ")
+                    ));
+                }
+            }
+        }
         for f in &rt.fields {
             if !t.columns.iter().any(|c| c.eq_ignore_ascii_case(&f.name)) {
                 return Err(format!(
@@ -994,7 +1073,7 @@ fn crud_methods(row: &str, key: &str, table: &str, fields: &[Field], k: usize) -
                 .iter()
                 .map(|i| {
                     if *i == vk {
-                        format!("sql.SqlValue.Integer(x.{} + 1)", fields[vk].name)
+                        format!("sql.SqlValue.Integer(x.{} + 1)", fields[vk].path)
                     } else {
                         format!("v[{i}]")
                     }
@@ -1100,6 +1179,30 @@ fn check_relations(row: &str, rt: &RowType, files: &[Parse]) -> Result<(), Strin
             return Err(format!("the relation `{}` of `{row}` holds `{target}`, which has no `@Table`", r.field));
         }
         let ty = r.ty.replace(' ', "");
+        if r.kind == "ManyToMany" {
+            let want = format!("Rel<List<{target}>>");
+            if ty != want {
+                return Err(format!(
+                    "the relation `{}` of `{row}` is `@ManyToMany`, so its type is `{want}`, not `{}`",
+                    r.field, r.ty
+                ));
+            }
+            if r.through.is_empty() {
+                return Err(format!(
+                    "the relation `{}` of `{row}` names the table linking the rows: `@ManyToMany(through = \"...\")`",
+                    r.field
+                ));
+            }
+            for (side, side_name) in [(rt, row), (&t, target.as_str())] {
+                if side.id().is_none() {
+                    return Err(format!(
+                        "the relation `{}` of `{row}` needs the key of `{side_name}`: mark one field `@Id`",
+                        r.field
+                    ));
+                }
+            }
+            continue;
+        }
         let (want, side, side_name) = match r.kind {
             "HasMany" => (format!("Rel<List<{target}>>"), &t, target.as_str()),
             "HasOne" => (format!("Rel<{target}?>"), &t, target.as_str()),
@@ -1197,6 +1300,60 @@ impl Loaders {
         let table = t.table.clone().unwrap_or_default();
         let cols = t.fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>().join(", ");
         let deeper = if subs.is_empty() { None } else { Some(self.node(&target, subs, files)?) };
+        if r.kind == "ManyToMany" {
+            let id = rt.id().map(|f| f.path.clone()).unwrap_or_default();
+            let tid = t.id().map(|f| f.name.clone()).unwrap_or_default();
+            let tpath = t.id().map(|f| f.path.clone()).unwrap_or_default();
+            let args: Vec<String> = rt
+                .order
+                .iter()
+                .map(|f| if *f == r.field { format!("{f} = sql.loaded(mine)") } else { format!("{f} = x.{f}") })
+                .collect();
+            let deeper = deeper.map(|d| format!("        found = {d}(found)?\n")).unwrap_or_default();
+            let name = format!("__load{}", self.functions.len());
+            self.functions.push(format!(
+                r#"    fun {name}(xs: List<{row}>): Result<List<{row}>> {{
+        if xs.count == 0 {{
+            return Ok(xs)
+        }}
+        var keys: List<sql.SqlValue> = []
+        for x in xs {{
+            keys.add(sql.toValue(x.{id}))
+        }}
+        let links = db.query("select {by}, {to} from {through} where {by} in (?)", [sql.SqlValue.Many(keys)])?
+        var others: List<sql.SqlValue> = []
+        for link in links.rows {{
+            others.add(link[1])
+        }}
+        var found: List<{target}> = []
+        if others.count > 0 {{
+            found = sql.list<{target}>(db, "select {cols} from {table} where {tid} in (?)", [sql.SqlValue.Many(others)])?
+        }}
+{deeper}        var out: List<{row}> = []
+        for x in xs {{
+            let mineKey = sql.toValue(x.{id})
+            var mine: List<{target}> = []
+            for link in links.rows {{
+                if sql.same(link[0], mineKey) {{
+                    for c in found {{
+                        if sql.same(sql.toValue(c.{tpath}), link[1]) {{
+                            mine.add(c)
+                        }}
+                    }}
+                }}
+            }}
+            out.add({row}({args}))
+        }}
+        return Ok(out)
+    }}
+"#,
+                by = r.by,
+                to = r.to,
+                through = r.through,
+                args = args.join(", ")
+            ));
+            return Ok(name);
+        }
         let (key_of_row, column, key_of_found) = match r.kind {
             "BelongsTo" => {
                 let tid = t.id().map(|f| f.name.clone()).unwrap_or_default();
@@ -1341,6 +1498,102 @@ pub(crate) fn queries(files: &[Parse]) -> Vec<(String, Vec<(String, Vec<String>)
                 }
             }
             out.push((name, methods));
+        }
+    }
+    out
+}
+
+/// The SQL type of a column for a field's type, as written, and whether it
+/// may be null.
+fn sql_type(ty: &str) -> (&'static str, bool) {
+    let t = ty.trim();
+    let nullable = t.ends_with('?');
+    let base = t.trim_end_matches('?').trim();
+    let kind = match base {
+        "Int" | "i64" | "i32" | "i16" | "i8" | "u64" | "u32" | "u16" | "u8" => "integer",
+        "f64" | "f32" | "Decimal" => "real",
+        "Bool" => "boolean",
+        _ => "text",
+    };
+    (kind, nullable)
+}
+
+/// `dovy db diff` (24.6): the statements that bring the schema built from
+/// the migrations to the mapped types of `files`: a table for each
+/// `@Table` type and `@ManyToMany` link that has none, and the columns
+/// missing, renamed (`@Renamed("old")`) or no longer mapped, the last
+/// as a comment, since dropping data is a decision to write by hand.
+pub(crate) fn diff(files: &[Parse], schema: &crate::schema::Schema) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut made: Vec<String> = Vec::new();
+    for parse in files {
+        for decl in parse.tree().decls().filter(|d| matches!(d.kind(), VALUE_DECL | CLASS_DECL)) {
+            let Some(name) = name_of(&decl) else { continue };
+            let Some(rt) = row_type(files, &name) else {
+                continue;
+            };
+            let Some(table) = rt.table.clone() else { continue };
+            let renamed: Vec<(String, String)> = decl
+                .children()
+                .filter(|n| n.kind() == HEADER)
+                .flat_map(|h| h.children())
+                .filter_map(|f| {
+                    let a = annotation_named(&f, "Renamed")?;
+                    Some((annotation_string(&a)?, name_of(&f)?))
+                })
+                .collect();
+            let column = |f: &Field| {
+                let (kind, nullable) = sql_type(&f.ty);
+                let mut c = format!("{} {kind}", f.name);
+                if f.id {
+                    c.push_str(" primary key");
+                } else if !nullable {
+                    c.push_str(" not null");
+                }
+                c
+            };
+            match schema.table(&table) {
+                None => {
+                    let cols: Vec<String> = rt.fields.iter().map(column).collect();
+                    out.push(format!("create table {table} ({});", cols.join(", ")));
+                }
+                Some(t) => {
+                    for (old, new) in &renamed {
+                        if t.columns.iter().any(|c| c.eq_ignore_ascii_case(old))
+                            && !t.columns.iter().any(|c| c.eq_ignore_ascii_case(new))
+                        {
+                            out.push(format!("alter table {table} rename column {old} to {new};"));
+                        }
+                    }
+                    for f in &rt.fields {
+                        let renamed_here = renamed
+                            .iter()
+                            .any(|(old, new)| *new == f.name && t.columns.iter().any(|c| c.eq_ignore_ascii_case(old)));
+                        if !renamed_here && !t.columns.iter().any(|c| c.eq_ignore_ascii_case(&f.name)) {
+                            let (kind, _) = sql_type(&f.ty);
+                            out.push(format!("alter table {table} add column {} {kind};", f.name));
+                        }
+                    }
+                    for c in &t.columns {
+                        let mapped = rt.fields.iter().any(|f| f.name.eq_ignore_ascii_case(c))
+                            || renamed.iter().any(|(old, _)| old.eq_ignore_ascii_case(c));
+                        if !mapped {
+                            out.push(format!(
+                                "-- `{name}` no longer maps the column `{c}`: alter table {table} drop column {c};"
+                            ));
+                        }
+                    }
+                }
+            }
+            for r in rt.rels.iter().filter(|r| r.kind == "ManyToMany") {
+                if schema.table(&r.through).is_none() && !made.contains(&r.through) {
+                    made.push(r.through.clone());
+                    out.push(format!(
+                        "create table {} ({} integer not null, {} integer not null);",
+                        r.through, r.by, r.to
+                    ));
+                }
+            }
         }
     }
     out

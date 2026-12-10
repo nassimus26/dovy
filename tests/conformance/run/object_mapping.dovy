@@ -1,0 +1,65 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Object mapping (chapter 24.6): an @Embedded value stored as prefixed
+// columns and queried by its path, and @ManyToMany relations through a
+// table of links, loaded both ways and nested.
+
+import sql
+import sql.{Crud, Migration, Rel}
+
+value Address(street: String, city: String)
+
+@Table("customers")
+value Customer(@Id id: Int, name: String, @Embedded address: Address, @Version version: Int = 0)
+
+@Table("posts")
+value Post(@Id id: Int, title: String, @ManyToMany(through = "post_tags") tags: Rel<List<Tag>> = Rel())
+
+@Table("tags")
+value Tag(@Id id: Int, label: String, @ManyToMany(through = "post_tags") posts: Rel<List<Post>> = Rel())
+
+@Repository
+trait CustomerRepo : Crud<Customer, Int> {
+    fun findByAddressCity(city: String): Result<List<Customer>>
+}
+
+@Repository
+trait PostRepo : Crud<Post, Int> {
+    @Load("tags")
+    fun findByTitleStartingWith(prefix: String): Result<List<Post>>
+}
+
+@Repository
+trait TagRepo : Crud<Tag, Int> {
+    @Load("posts.tags")
+    fun getById(id: Int): Result<Tag>
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table customers (id integer primary key, name text, addressStreet text, addressCity text, version integer); create table posts (id integer primary key, title text); create table tags (id integer primary key, label text); create table post_tags (postId integer, tagId integer)")])?
+    let customers: any CustomerRepo = CustomerRepoImpl(db)
+    customers.insert(Customer(1, "Ada", Address("1 Lovelace Way", "London")))?
+    customers.insert(Customer(2, "Grace", Address("2 Hopper St", "Arlington")))?
+    let c = customers.get(1)?
+    print("${c.name} lives at ${c.address.street}, ${c.address.city}")
+    print((customers.findByAddressCity("Arlington")?).map { it.name })
+    customers.update(Customer(2, "Grace", Address("3 Navy Rd", "Arlington")))?
+    print((customers.get(2)?).address.street)
+    let posts: any PostRepo = PostRepoImpl(db)
+    let tags: any TagRepo = TagRepoImpl(db)
+    posts.insertAll([Post(1, "Dovy one"), Post(2, "Dovy two"), Post(3, "Other")])?
+    tags.insertAll([Tag(1, "lang"), Tag(2, "db"), Tag(3, "web")])?
+    db.execute("insert into post_tags (postId, tagId) values (1, 1), (1, 2), (2, 2), (3, 3)")?
+    for p in posts.findByTitleStartingWith("Dovy")? {
+        print("${p.title}: ${p.tags.value.map { it.label }}")
+    }
+    let t = tags.getById(2)?
+    for p in t.posts.value {
+        print("db -> ${p.title} -> ${p.tags.value.map { it.label }}")
+    }
+    let lone = posts.load(posts.get(3)?, "tags")?
+    print(lone.tags.value.map { it.label })
+    return Ok(())
+}

@@ -1,0 +1,36 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What object mapping refuses (chapter 24.6): a @ManyToMany that is not a
+// list, one without its table of links, and a derived query on a path of
+// an @Embedded value that does not exist.
+
+import sql
+import sql.{Crud, Rel}
+
+value Address(street: String, city: String)
+
+@Table("people")
+value Person(@Id id: Int, @Embedded address: Address)
+
+@Repository
+trait PersonRepo : Crud<Person, Int> {
+    fun findByAddressTown(town: String): Result<List<Person>>
+}
+
+@Table("groups")
+value Group(@Id id: Int, @ManyToMany(through = "members") people: Rel<Person> = Rel())
+
+@Repository
+trait GroupRepo : Crud<Group, Int> {
+}
+
+@Table("teams")
+value Team(@Id id: Int, @ManyToMany(through = "") people: Rel<List<Person>> = Rel())
+
+@Repository
+trait TeamRepo : Crud<Team, Int> {
+}
+
+fun main() {
+}
