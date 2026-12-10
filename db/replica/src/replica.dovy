@@ -1,0 +1,248 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A database replicated on every node of a Raft group: the full-copy case
+// of db/docs/replication.md, one range holding the whole database.
+//
+// Each node keeps its own `Database`. A transaction runs on the leader's
+// copy as on one node, with its locks and its snapshot; at commit the
+// leader validates it (`Transaction.prepare`), proposes its writes to the
+// group, and every replica, the leader too, applies them in the order the
+// group agreed (`Database.applyWrites`). The commit returns once a
+// majority holds the writes and the leader has applied them, so a commit
+// that was acknowledged survives the loss of any minority of nodes.
+//
+// Commits on the leader pass one at a time through `CommitGate`, so each
+// is validated against all that were agreed before it; a new leader first
+// commits an empty entry of its term and applies what came before it, so
+// it never validates against a state it has not caught up to. Replicas
+// serve reads of what they have applied, and refuse writes with SQLSTATE
+// 25006, naming the leader.
+
+import cluster.{Cluster}
+import cluster.consensus.{RaftService, RaftPeer, RaftConfig, Proposed, Committed}
+import dovydb.*
+
+// The Raft group that holds the whole database.
+internal const WHOLE: Int = 1
+
+pub shared class ReplicatedDatabase(
+    pub database: Database,
+    internal service: RaftService,
+    pub id: Int,
+    internal progress: Applied,
+    internal feed: Channel<Committed>,
+) : Closeable {
+    let applier = TaskScope()
+
+    // Open the copy in `dir` of node `id` and join it to the group of
+    // `peers`, over `on`. Every node starts from the same state: empty, or
+    // a copy of the same backup.
+    pub static fun start(
+        dir: String,
+        on: Cluster,
+        id: Int,
+        peers: List<RaftPeer>,
+        options: Options = Options(),
+        config: RaftConfig = RaftConfig(),
+    ): Result<ReplicatedDatabase, DbError> {
+        let db = Database.open(dir, options)?
+        let feed = Channel<Committed>(capacity = 256)
+        let progress = Applied()
+        let service = RaftService.start(on, id, peers, [WHOLE], feed, config)
+        let gate = CommitGate(db, service, id, progress)
+        db.commitThrough { t -> gate.commit(t) }
+        let replica = ReplicatedDatabase(db, service, id, progress, feed)
+        replica.applier.spawn {
+            for c in feed {
+                applyEntry(db, c.data)
+                progress.reached(c.index)
+            }
+        }
+        return Ok(replica)
+    }
+
+    // The node that leads the group as this node knows it, 0 while there
+    // is none.
+    pub fun leader(): Int = service.leader(WHOLE)
+
+    pub fun isLeader(): Bool = leader() == id
+
+    // The index of the last entry this replica applied: a reader that
+    // must see a commit waits until its replica reached the commit's index.
+    pub fun applied(): Int = progress.index()
+
+    pub fun begin(isolation: Isolation = Isolation.Serializable): Transaction = database.begin(isolation)
+
+    pub fun transact<T>(isolation: Isolation = Isolation.Serializable, attempts: Int = 50, body: (Transaction) -> Result<T, DbError>): Result<T, DbError> =
+        database.transact(isolation, attempts, body)
+
+    pub fun close() {
+        database.commitThrough(null)
+        service.close()
+        feed.close()
+        applier.close()
+        database.close()
+    }
+}
+
+// The index of the last entry this replica applied.
+shared class Applied() {
+    var last = 0
+
+    internal fun reached(index: Int) {
+        last = index
+    }
+
+    internal fun index(): Int = last
+
+    // Wait until the entry at `index` is applied here.
+    internal fun waitFor(index: Int) {
+        waitUntil { last >= index }
+    }
+}
+
+// The leader's commits, one at a time: each waits for agreement and for
+// this replica to apply it while holding the gate, so the next one is
+// validated against it.
+shared class CommitGate(internal db: Database, internal service: RaftService, internal id: Int, internal progress: Applied) {
+    // The term in which this node, as leader, has applied every entry of
+    // earlier terms.
+    var caughtUp = 0
+
+    @ParksLocked
+    internal fun commit(txn: Transaction): Result<Int, DbError> {
+        let status = service.status(WHOLE) ?? return Err(DbError(DbErrorKind.Closed, "the replica stopped"))
+        if status.leader != id {
+            // A transaction that wrote nothing read a committed state of
+            // this replica and needs no agreement.
+            let writes = txn.prepare()?
+            if writes.count == 0 {
+                return Ok(0)
+            }
+            return Err(notLeader(status.leader))
+        }
+        if caughtUp != status.term {
+            let p = service.propose(WHOLE, Bytes.empty(), term = status.term)
+            if p.error != null {
+                return Err(refused(p, status.leader))
+            }
+            progress.waitFor(p.index)
+            caughtUp = status.term
+        }
+        let writes = txn.prepare()?
+        if writes.count == 0 {
+            return Ok(0)
+        }
+        let p = service.propose(WHOLE, encodeWrites(writes), term = status.term)
+        if p.error != null {
+            return Err(refused(p, status.leader))
+        }
+        progress.waitFor(p.index)
+        return Ok(p.index)
+    }
+}
+
+internal fun notLeader(leader: Int): DbError =
+    DbError(DbErrorKind.Schema, "this replica does not take writes; the leader is node $leader", code = "25006")
+
+internal fun refused(p: Proposed, leader: Int): DbError =
+    DbError(DbErrorKind.Conflict, "the commit was not agreed: ${p.error ?? ""}; run it again on the leader", code = "40001")
+
+// An agreed entry, applied on this replica; an empty one only moves the
+// applied index.
+internal fun applyEntry(db: Database, data: Bytes) {
+    if data.count == 0 {
+        return
+    }
+    let writes = decodeWrites(data) ?? fail("a replicated entry that does not decode")
+    match db.applyWrites(writes) {
+        Ok(_) -> {}
+        // A replica that cannot apply an agreed entry would diverge: it
+        // stops, and is replaced or restored.
+        Err(e) -> fail("the replica cannot apply an agreed commit: ${e.message}")
+    }
+}
+
+// Writes as a Raft entry: a version byte, the count, then each key and,
+// after a flag, its value (absent for a delete).
+pub fun encodeWrites(writes: List<Change>): Bytes {
+    let out = ByteBuffer()
+    out.add(u8(1))
+    putFixed(out, writes.count)
+    for w in writes {
+        putFixed(out, w.key.count)
+        out.addBytes(w.key)
+        let v = w.value
+        if v == null {
+            out.add(u8(0))
+        } else {
+            out.add(u8(1))
+            putFixed(out, v.count)
+            out.addBytes(v)
+        }
+    }
+    return out.toBytes()
+}
+
+pub fun decodeWrites(data: Bytes): List<Change>? {
+    if data.count < 9 or Int(data[0]) != 1 {
+        return null
+    }
+    var at = 1
+    let n = fixedAt(data, at)
+    at += 8
+    var out = List<Change>()
+    var i = 0
+    while i < n {
+        if at + 8 > data.count {
+            return null
+        }
+        let kl = fixedAt(data, at)
+        at += 8
+        if kl < 0 or at + kl + 1 > data.count {
+            return null
+        }
+        let key = data.slice(at, at + kl)
+        at += kl
+        let flag = Int(data[at])
+        at += 1
+        if flag == 0 {
+            out.add(Change(key, null))
+        } else {
+            if at + 8 > data.count {
+                return null
+            }
+            let vl = fixedAt(data, at)
+            at += 8
+            if vl < 0 or at + vl > data.count {
+                return null
+            }
+            out.add(Change(key, data.slice(at, at + vl)))
+            at += vl
+        }
+        i += 1
+    }
+    if at != data.count {
+        return null
+    }
+    return out
+}
+
+internal fun putFixed(out: ByteBuffer, v: Int) {
+    var i = 0
+    while i < 8 {
+        out.add(u8((v >> (8 * (7 - i))) & 0xFF))
+        i += 1
+    }
+}
+
+internal fun fixedAt(data: Bytes, at: Int): Int {
+    var v = 0
+    var i = 0
+    while i < 8 {
+        v = (v << 8) | Int(data[at + i])
+        i += 1
+    }
+    return v
+}

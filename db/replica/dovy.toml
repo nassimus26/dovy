@@ -1,0 +1,12 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Dovy-DB replicated: the whole database on 3 or 5 nodes, its commits
+# agreed by Raft over the cluster runtime (db/docs/replication.md).
+[package]
+name = "dovydb_replica"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+dovydb = { path = "../core" }

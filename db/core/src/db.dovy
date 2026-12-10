@@ -457,6 +457,14 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         if txn.writes.count == 0 {
             return Ok(txn.readTs)
         }
+        validate(txn)?
+        return write(txn)
+    }
+
+    // Refuse `txn` when a commit after its snapshot changed what it used:
+    // under `RepeatableRead` a key it wrote, under `Serializable` a key it
+    // read, wrote or scanned.
+    internal fun validate(txn: Txn): Result<Unit, DbError> {
         for r in recent {
             let (ts, keys) = r
             if ts <= txn.readTs or txn.isolation == Isolation.ReadCommitted {
@@ -472,6 +480,37 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 }
             }
         }
+        return Ok(Unit)
+    }
+
+    // The writes of `txn` once it is validated, as another node applies
+    // them; `txn` stays open until it is rolled back.
+    internal fun prepare(txn: Txn): Result<List<Change>, DbError> {
+        if closed {
+            return Err(DbError(DbErrorKind.Closed, ""))
+        }
+        if txn.writes.count == 0 {
+            return Ok([])
+        }
+        validate(txn)?
+        var out = List<Change>()
+        for (k, s) in txn.writes.entries {
+            out.add(Change(k, s.value))
+        }
+        return Ok(out)
+    }
+
+    // Commit `changes` as they are, with no validation: the writes of a
+    // transaction validated where it ran, in the order the replicas agreed.
+    internal fun applyChanges(changes: List<Change>): Result<Int, DbError> {
+        let txn = begin(Isolation.ReadCommitted)
+        for ch in changes {
+            txn.writes.set(ch.key, Slot(ch.value))
+        }
+        return txn.commit()
+    }
+
+    internal fun write(txn: Txn): Result<Int, DbError> {
         // Values under an encrypted object's prefix are sealed, with keys
         // this transaction made too.
         var pending = ObjectKeys()
