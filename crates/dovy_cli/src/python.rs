@@ -1139,24 +1139,44 @@ pub fn build_extension(
     out: &Path,
     libs: &[String],
 ) -> Result<Vec<PathBuf>, String> {
-    if crate::targets::cross() {
-        return Err("a Python extension module is built on the machine it is for, with its Python".into());
-    }
-    let python = pin.map_or_else(|| PathBuf::from(interpreter()), Pinned::python);
-    if cfg!(windows) {
-        return build_extension_msvc(&python, ext, object, runtime, name, out, libs);
-    }
-    let info = python_output(
-        &python,
-        &[
-            "-c",
-            "import sysconfig; print(sysconfig.get_config_var('EXT_SUFFIX')); print(sysconfig.get_paths()['include'])",
-        ],
-    )
-    .map_err(|e| format!("a Python extension module needs Python: {e}"))?;
-    let mut lines = info.lines();
-    let suffix = lines.next().unwrap_or(".so").trim().to_string();
-    let include = lines.next().unwrap_or_default().trim().to_string();
+    let target = crate::targets::name_of(crate::targets::current()).to_string();
+    let (suffix, include) = if crate::targets::cross() {
+        // Another target: the headers of the pinned interpreter downloaded
+        // for it, and the suffix its Python imports.
+        let Some(p) = pin else {
+            return Err(format!(
+                "a Python extension module for {target} needs that target's Python headers: pin the interpreter \
+                 with `[python] version` in dovy.toml, and dovy downloads its build for {target}"
+            ));
+        };
+        if target.starts_with("windows") {
+            return Err(
+                "a Python extension module for Windows is built on Windows, where the MSVC tools link it against \
+                 the interpreter's import library"
+                    .into(),
+            );
+        }
+        let suffix = ext_suffix(&target, &p.minor)
+            .ok_or_else(|| format!("dovy builds no Python extension modules for {target}"))?;
+        (suffix, p.prefix.join("include").join(format!("python{}", p.minor)).display().to_string())
+    } else {
+        let python = pin.map_or_else(|| PathBuf::from(interpreter()), Pinned::python);
+        if cfg!(windows) {
+            return build_extension_msvc(&python, ext, object, runtime, name, out, libs);
+        }
+        let info = python_output(
+            &python,
+            &[
+                "-c",
+                "import sysconfig; print(sysconfig.get_config_var('EXT_SUFFIX')); print(sysconfig.get_paths()['include'])",
+            ],
+        )
+        .map_err(|e| format!("a Python extension module needs Python: {e}"))?;
+        let mut lines = info.lines();
+        let suffix = lines.next().unwrap_or(".so").trim().to_string();
+        let include = lines.next().unwrap_or_default().trim().to_string();
+        (suffix, include)
+    };
     std::fs::create_dir_all(out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
     let c_file = out.join(format!("{name}-python.c"));
     std::fs::write(&c_file, &ext.c).map_err(|e| format!("cannot write {}: {e}", c_file.display()))?;
@@ -1164,7 +1184,7 @@ pub fn build_extension(
     let tc = crate::toolchain::current()?;
     let mut cmd = tc.linker();
     cmd.arg("-shared").arg("-fPIC").arg(format!("-I{include}")).arg(&c_file);
-    if cfg!(target_os = "macos") {
+    if target.starts_with("macos") {
         let list = out.join(format!("{name}.exports"));
         std::fs::write(&list, format!("_PyInit_{name}\n")).map_err(|e| e.to_string())?;
         cmd.arg("-Wl,-undefined,dynamic_lookup")
@@ -1188,6 +1208,19 @@ pub fn build_extension(
         ));
     }
     Ok(vec![module])
+}
+
+/// The `EXT_SUFFIX` CPython `minor` (`3.13`) imports extension modules
+/// with on `target`, for modules built on another machine; free-threaded
+/// builds are not pinned, so the ABI tag has no `t`.
+fn ext_suffix(target: &str, minor: &str) -> Option<String> {
+    let tag = minor.replace('.', "");
+    Some(match target {
+        "linux-x64" => format!(".cpython-{tag}-x86_64-linux-gnu.so"),
+        "linux-arm64" => format!(".cpython-{tag}-aarch64-linux-gnu.so"),
+        "macos-x64" | "macos-arm64" => format!(".cpython-{tag}-darwin.so"),
+        _ => return None,
+    })
 }
 
 /// The module on Windows: the C code compiled with `cl.exe`, and a DLL
