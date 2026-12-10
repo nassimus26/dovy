@@ -335,6 +335,105 @@ pub fun removeBackup(dir: String, others: List<String> = []): Result<Unit, DbErr
     return match fs.removeDir(dir) { Ok(_) -> Ok(Unit), Err(e) -> Err(io(e)) }
 }
 
+// What `restoreObject` brought back: the objects written (the one asked
+// for, then a table's indexes) under their new names, and how many keys.
+pub value ObjectRestore(pub names: List<String>, pub keys: Int)
+
+// Restores one object of a backup (a table with its indexes, a
+// collection, a graph, any model's object) into the running database
+// `db`, as it was at `target`, under `rename` or its own name, which must
+// be free; the rest of `db` is left as it is. The backup is restored
+// whole into `scratch`, an empty directory, which is removed afterwards.
+// A table's indexes come back too, named `<rename>_<index>` when renamed.
+// The copy is one transaction.
+pub fun restoreObject(
+    backup: String,
+    db: Database,
+    name: String,
+    scratch: String,
+    rename: String? = null,
+    target: RecoveryTarget = RecoveryTarget.Latest,
+    archive: String? = null,
+): Result<ObjectRestore, DbError> {
+    restoreBackup(backup, scratch, target, archive)?
+    let old = Database.open(scratch)?
+    let r = old.begin(Isolation.RepeatableRead)
+    let result = copyObject(r, db, name, rename ?? name)
+    r.rollback()
+    old.close()
+    removeTree(scratch)
+    return result
+}
+
+internal fun removeTree(dir: String) {
+    for entry in fs.list(dir).ok() ?? [] {
+        let path = "$dir/$entry"
+        if fs.isDirectory(path) {
+            removeTree(path)
+        } else {
+            _ = fs.remove(path)
+        }
+    }
+    _ = fs.removeDir(dir)
+}
+
+// Whether `key` is one of the keys of the object stored under `physical`:
+// a one-letter model prefix, then `/<physical>/`. Catalog keys never are.
+internal fun keyOfObject(key: Bytes, marker: Bytes): Bool {
+    if key.count < marker.count + 1 {
+        return false
+    }
+    return compareBytes(key.slice(1, 1 + marker.count), marker) == 0 and compareBytes(key.take(CATALOG.byteCount), CATALOG.bytes()) != 0
+}
+
+internal fun copyObject(r: Transaction, db: Database, name: String, newName: String): Result<ObjectRestore, DbError> {
+    let raw = r.kvGet(entryKey(name))? ?? return Err(schemaError("`$name` is not in the backup", "42P01"))
+    let e = decodeEntry(raw)
+    var copies = [(e, CatalogEntry(newName, e.model, "$newName~${__wallNanos()}", e.definition))]
+    if e.model == "table" {
+        let low = CATALOG.bytes()
+        for (_, v) in r.kvScan(low, after(low))? {
+            let ix = decodeEntry(v)
+            let parts = (ix.definition.decodeUtf8() ?? "").split("\n")
+            if ix.model == "index" and parts.count == 2 and parts[0] == name {
+                let ixName = if newName == name { ix.name } else { "${newName}_${ix.name}" }
+                copies.add((ix, CatalogEntry(ixName, "index", "$ixName~${__wallNanos()}", "$newName\n${parts[1]}".bytes())))
+            }
+        }
+    }
+    let everything = r.kvScan(Bytes.empty(), null)?
+    let t = db.begin()
+    let done = writeCopies(t, copies, everything)
+    match done {
+        Ok(_) -> {
+            t.commit()?
+        }
+        Err(_) -> t.rollback()
+    }
+    return done
+}
+
+internal fun writeCopies(t: Transaction, copies: List<(CatalogEntry, CatalogEntry)>, everything: List<(Bytes, Bytes)>): Result<ObjectRestore, DbError> {
+    var keys = 0
+    var names = List<String>()
+    for (from, to) in copies {
+        if t.kvGet(entryKey(to.name))? != null {
+            return Err(schemaError("`${to.name}` already exists: restore it under another name", "42P07"))
+        }
+        t.kvPut(entryKey(to.name), encodeEntry(to))?
+        names.add(to.name)
+        let marker = "/${from.physical}/".bytes()
+        let renamed = "/${to.physical}/".bytes()
+        for (k, v) in everything {
+            if keyOfObject(k, marker) {
+                t.kvPut(k.take(1).add(renamed).add(k.drop(1 + marker.count)), v)?
+                keys += 1
+            }
+        }
+    }
+    return Ok(ObjectRestore(names, keys))
+}
+
 // Backups of `db` into `dir`, every `interval`, keeping the newest
 // `keep`; a failed backup is handed to `alert`.
 pub shared class BackupSchedule(internal db: Database, internal dir: String, internal keep: Int, internal alert: shared (DbError) -> Unit) : Closeable {

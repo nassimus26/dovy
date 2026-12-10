@@ -332,3 +332,34 @@ test "collections of documents read and written through SQL, with JSON operators
     assert code(s, "select 'x'::int") == "22P02"
     assert code(s, "select 1::money") == "42704"
 }
+
+test "a table restored from a backup comes back with its indexes" {
+    let db = open("restore-table")
+    let s = Session(db)
+    ok(s, "create table items (id int, name text)")
+    ok(s, "create index items_name on items (name)")
+    ok(s, "insert into items values (1, 'pen'), (2, 'ink'), (3, 'cap')")
+    let dir = ".dovy-build/sql-test-restore-${__wallNanos()}"
+    match db.backup("$dir/full") {
+        Ok(_) -> {}
+        Err(e) -> fail(e.message)
+    }
+    ok(s, "drop table items")
+    assert code(s, "select * from items") == "42P01"
+    let back = match restoreObject("$dir/full", db, "items", "$dir/scratch") {
+        Ok(r) -> r
+        Err(e) -> fail(e.message)
+    }
+    assert back.names == ["items", "items_name"]
+    let s2 = Session(db)
+    assert q(s2, "select id from items where name = 'ink'") == ["2"]
+    ok(s2, "insert into items values (4, 'ink')")
+    assert q(s2, "select id from items where name = 'ink' order by id") == ["2", "4"]
+    // Renamed beside the live table, with its index renamed too.
+    let copy = match restoreObject("$dir/full", db, "items", "$dir/scratch2", rename = "items_old") {
+        Ok(r) -> r
+        Err(e) -> fail(e.message)
+    }
+    assert copy.names == ["items_old", "items_old_items_name"]
+    assert q(s2, "select count(*) from items_old where name = 'ink'") == ["1"]
+}

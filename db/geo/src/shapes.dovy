@@ -18,9 +18,9 @@
 // fewer than 6 entries and inserts their shapes again.
 //
 // Keys, under the index's physical name `p`:
-// - `S/p/m`: the root's node number, the next node number, the height.
-// - `S/p/n/<node>`: a node.
-// - `S/p/o/<id>`: the shape and its payload.
+// - `P/p/m`: the root's node number, the next node number, the height.
+// - `P/p/n/<node>`: a node.
+// - `P/p/o/<id>`: the shape and its payload.
 
 import dovydb.*
 
@@ -325,7 +325,7 @@ pub shared class Shapes() : DataModel {
     pub get model: String = "shape index"
 
     pub fun dropData(kv: any Kv, physical: String): Result<Unit, DbError> {
-        let low = "S/$physical/".bytes()
+        let low = "P/$physical/".bytes()
         for (k, _) in kv.kvScan(low, after(low))? {
             kv.kvDelete(k)?
         }
@@ -347,9 +347,9 @@ pub fun shapeIndex(catalog: Catalog, kv: any Kv, name: String): Result<ShapeInde
 }
 
 pub value ShapeIndex(pub name: String, pub physical: String) {
-    internal fun metaKey(): Bytes = "S/$physical/m".bytes()
-    internal fun nodeKey(n: Int): Bytes = "S/$physical/n/$n".bytes()
-    internal fun shapeKey(id: String): Bytes = "S/$physical/o/$id".bytes()
+    internal fun metaKey(): Bytes = "P/$physical/m".bytes()
+    internal fun nodeKey(n: Int): Bytes = "P/$physical/n/$n".bytes()
+    internal fun shapeKey(id: String): Bytes = "P/$physical/o/$id".bytes()
 
     internal fun meta(kv: any Kv): Result<Meta, DbError> {
         let raw = kv.kvGet(metaKey())? ?? return Ok(Meta(0, 1, 0))
@@ -393,7 +393,7 @@ pub value ShapeIndex(pub name: String, pub physical: String) {
     }
 
     pub fun count(kv: any Kv): Result<Int, DbError> {
-        let low = "S/$physical/o/".bytes()
+        let low = "P/$physical/o/".bytes()
         return Ok((kv.kvScan(low, after(low))?).count)
     }
 
@@ -656,7 +656,7 @@ pub value ShapeIndex(pub name: String, pub physical: String) {
 
     pub fun stats(kv: any Kv): Result<RTreeStats, DbError> {
         let m = meta(kv)?
-        let low = "S/$physical/n/".bytes()
+        let low = "P/$physical/n/".bytes()
         let nodes = (kv.kvScan(low, after(low))?).count
         return Ok(RTreeStats(m.height, nodes, count(kv)?))
     }
