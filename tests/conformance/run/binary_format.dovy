@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The binary format of chapter 29.3: values, enums, collections and
+// nullables go through bytes and come back equal; the encoding is
+// canonical, and damaged bytes are an error, never a crash.
+import binary
+
+enum Color { Red, Green, Blue }
+
+value Point(x: Int, y: Int)
+
+value Shape(name: String, color: Color, points: List<Point>, tags: Set<String>, scale: Int, note: String?, sizes: Map<String, Int>, data: Bytes, live: Bool)
+
+fun roundTrip<T>(x: T): Bool {
+    let back: T = binary.decode<T>(binary.encode(x)).ok() ?? return false
+    return "$back" == "$x"
+}
+
+fun numbers() {
+    print(binary.encode(0).hex())
+    print(binary.encode(-1).hex())
+    print(binary.encode(300).hex())
+    print(binary.encode(-9223372036854775807 - 1).hex())
+    var all = true
+    for n in [0, 1, -1, 63, -64, 64, 127, 128, 1 << 40, -(1 << 40), 9223372036854775807, -9223372036854775807 - 1] {
+        all = all and roundTrip(n)
+    }
+    print(all)
+    print(roundTrip(u8(255)) and roundTrip(i32(-5)) and roundTrip(2.5) and roundTrip(-0.125) and roundTrip(true) and roundTrip('é'))
+}
+
+fun sizes(): Map<String, Int> {
+    var m: Map<String, Int> = Map()
+    m["w"] = 2
+    m["h"] = -3
+    return m
+}
+
+fun shapes() {
+    let s = Shape("tri", Color.Blue, [Point(0, 0), Point(3, -4)], Set.of(["a", "b"]), 15, null, sizes(), Bytes.of([u8(1), u8(2)]), true)
+    print(roundTrip(s))
+    print(roundTrip(Shape("", Color.Red, [], Set(), 0, "n", Map(), Bytes.empty(), false)))
+    print(binary.encode(s) == binary.encode(s))
+    print(binary.encode(Point(1, -1)).hex())
+    let nested: List<List<String?>> = [["x", null], [], [null]]
+    print(roundTrip(nested))
+    let maybe: Int? = null
+    print(roundTrip(maybe))
+}
+
+fun damaged() {
+    let good = binary.encode(Point(1000, 2000))
+    for cut in [0, 1, good.count - 1] {
+        match binary.decode<Point>(good.take(cut)) {
+            Ok(_) -> print("decoded?")
+            Err(e) -> print(e.message)
+        }
+    }
+    match binary.decode<Point>(good + Bytes.of([u8(0)])) {
+        Ok(_) -> print("decoded?")
+        Err(e) -> print(e.message)
+    }
+    match binary.decode<Color>(Bytes.of([u8(7)])) {
+        Ok(_) -> print("decoded?")
+        Err(e) -> print(e.message)
+    }
+    match binary.decode<String>(Bytes.of([u8(2), u8(0xFF), u8(0xFE)])) {
+        Ok(_) -> print("decoded?")
+        Err(e) -> print(e.message)
+    }
+    match binary.decode<List<Int>>(Bytes.of([u8(0xFF), u8(0xFF), u8(0x7F)])) {
+        Ok(_) -> print("decoded?")
+        Err(e) -> print(e.message)
+    }
+}
+
+fun main() {
+    numbers()
+    shapes()
+    damaged()
+}

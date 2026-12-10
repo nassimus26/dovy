@@ -1,0 +1,623 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The cluster runtime (chapter 29): nodes of one program that find each
+// other, keep a membership by gossip with failure detection (SWIM, 29.2),
+// and call each other's named entry points over one connection per pair
+// of nodes. Remote tasks, remote objects and channels across machines
+// are built on `call` and `handle`.
+//
+// This first part speaks TCP without TLS and encodes its own messages as
+// text; the generated wire format, mutual TLS, QUIC and shared memory
+// come with the later parts of 29.
+
+import net.{TcpListener, TcpStream}
+import sync.{ConcurrentMap}
+import binary
+
+// A member of the cluster: a running process of the program. `id` is
+// unique for the life of the process, so a node that was declared lost
+// and comes back is a new node (29.2).
+pub value Node(pub id: String, pub host: String, pub port: Int, pub labels: List<String> = []) {
+    pub fun hasLabel(label: String): Bool = labels.contains(label)
+
+    pub fun show(): String = "$id@$host:$port"
+}
+
+pub enum RemoteErrorKind {
+    NodeLost, Unreachable, TimedOut, Gone, Incompatible, Rejected, Cancelled, Failed
+}
+
+// What can go wrong with work that crosses machines (29.6). `detail` is
+// the entry point, the reason or the remote failure's message.
+pub value RemoteError(pub kind: RemoteErrorKind, pub node: Node? = null, pub detail: String = "") : Error {
+    pub get message: String {
+        let at = if node == null { "" } else { " (${node})" }
+        let what = match kind {
+            RemoteErrorKind.NodeLost -> "the node was lost"
+            RemoteErrorKind.Unreachable -> "the node could not be reached"
+            RemoteErrorKind.TimedOut -> "timed out"
+            RemoteErrorKind.Gone -> "no such entry point or object"
+            RemoteErrorKind.Incompatible -> "the builds disagree"
+            RemoteErrorKind.Rejected -> "rejected"
+            RemoteErrorKind.Cancelled -> "cancelled by the remote side"
+            RemoteErrorKind.Failed -> "failed on the remote node"
+        }
+        return if detail == "" { "$what$at" } else { "$what$at: $detail" }
+    }
+
+    override get isTransient: Bool = match kind {
+        RemoteErrorKind.NodeLost | RemoteErrorKind.Unreachable | RemoteErrorKind.TimedOut -> true
+        else -> false
+    }
+}
+
+pub value ClusterError(pub message: String) : Error
+
+// How a node joins: where it listens, the nodes it asks first, its labels
+// and the timing of failure detection.
+pub value ClusterConfig(
+    pub name: String = "dovy",
+    pub host: String = "127.0.0.1",
+    pub port: Int = 0,
+    pub seeds: List<String> = [],
+    pub labels: List<String> = [],
+    pub probeInterval: Duration = Duration(200000000),
+    pub probeTimeout: Duration = Duration(150000000),
+    pub suspectTimeout: Duration = Duration(1000000000),
+    pub callTimeout: Duration = Duration(10000000000),
+)
+
+// What a node knows of a member: `incarnation` increases when the member
+// refutes a suspicion, and a later state of the same incarnation wins:
+// alive, then suspect, then lost (SWIM).
+pub enum MemberState { Alive, Suspect, Lost }
+
+internal value Member(node: Node, state: MemberState, incarnation: Int, since: Int)
+
+fun rank(s: MemberState): Int = match s {
+    MemberState.Alive -> 0
+    MemberState.Suspect -> 1
+    MemberState.Lost -> 2
+}
+
+fun stateName(s: MemberState): String = match s {
+    MemberState.Alive -> "alive"
+    MemberState.Suspect -> "suspect"
+    MemberState.Lost -> "lost"
+}
+
+fun stateOf(s: String): MemberState = match s {
+    "suspect" -> MemberState.Suspect
+    "lost" -> MemberState.Lost
+    else -> MemberState.Alive
+}
+
+// A member as one line of text: id, host, port, incarnation, state, labels.
+fun encodeMember(m: Member): String =
+    "${m.node.id} ${m.node.host} ${m.node.port} ${m.incarnation} ${stateName(m.state)} ${m.node.labels.join(",")}"
+
+fun decodeMember(line: String, now: Int): Member? {
+    let parts = line.split(" ")
+    if parts.count < 5 {
+        return null
+    }
+    let labels = if parts.count > 5 and parts[5] != "" { parts[5].split(",") } else { [] }
+    let node = Node(parts[0], parts[1], parts[2].toInt() ?? return null, labels)
+    return Member(node, stateOf(parts[4]), parts[3].toInt() ?? return null, now)
+}
+
+// Frame kinds: a request, a reply, a failed call; LOST stands for a
+// connection that closed before the reply came.
+const REQUEST: Int = 0
+const REPLY: Int = 1
+const FAILED: Int = 2
+const LOST: Int = 3
+
+// One message: kind, the call's id, the entry point and the payload.
+internal value Frame(kind: Int, id: Int, name: String, payload: Bytes)
+
+fun encodeFrame(f: Frame): Bytes {
+    let name = f.name.bytes()
+    let out = ByteBuffer()
+    out.addU32(1 + 8 + 2 + name.count + f.payload.count)
+    out.add(u8(f.kind))
+    out.addI64(f.id)
+    out.addU16(name.count)
+    out.addBytes(name)
+    out.addBytes(f.payload)
+    return out.toBytes()
+}
+
+// Reads frames from a stream, keeping what arrived past the last one.
+internal class FrameReader(stream: TcpStream) {
+    var pending: Bytes = Bytes.empty()
+
+    // The next frame, or null when the peer closed the connection.
+    internal fun next(): Frame? {
+        while true {
+            if pending.count >= 4 {
+                let size = pending.readU32(0)
+                if pending.count >= 4 + size {
+                    let kind = pending.readU8(4)
+                    let id = pending.readI64(5)
+                    let nameLen = pending.readU16(13)
+                    let name = pending.slice(15, 15 + nameLen).decodeUtf8() ?? ""
+                    let payload = pending.slice(15 + nameLen, 4 + size)
+                    pending = pending.slice(4 + size, pending.count)
+                    return Frame(kind, id, name, payload)
+                }
+            }
+            let more = stream.read().ok() ?? return null
+            if more.count == 0 {
+                return null
+            }
+            pending = pending + more
+        }
+    }
+}
+
+// The writing side of a connection: one frame at a time.
+internal shared class Writer(stream: TcpStream) {
+    var frames = 0
+
+    @ParksLocked
+    internal fun send(f: Frame): Bool {
+        frames += 1
+        return match stream.write(encodeFrame(f)) {
+            Ok(_) -> true
+            Err(_) -> false
+        }
+    }
+}
+
+// A connection to a peer for this node's calls: replies are matched to
+// calls by id.
+internal shared class Peer(internal node: Node, internal stream: TcpStream) {
+    internal let writer: Writer = Writer(stream)
+    internal let waiting: ConcurrentMap<Int, Channel<Frame>> = ConcurrentMap()
+    internal let ids: PeerState = PeerState()
+
+    internal fun nextId(): Int = ids.next()
+
+    internal fun isOpen(): Bool = ids.isOpen()
+
+    internal fun close() {
+        if ids.shut() {
+            stream.close()
+            for ch in waiting.values {
+                ch.close()
+            }
+        }
+    }
+}
+
+internal shared class PeerState() {
+    var ids = 0
+    var open = true
+
+    internal fun next(): Int {
+        ids += 1
+        return ids
+    }
+
+    internal fun isOpen(): Bool = open
+
+    // True for the first call only.
+    internal fun shut(): Bool {
+        let was = open
+        open = false
+        return was
+    }
+}
+
+// What changes on a node: its incarnation, and whether it was closed.
+internal shared class NodeState() {
+    var incarnation = 0
+    var closed = false
+
+    internal fun current(): Int = incarnation
+
+    // Refutes a rumour about this node made at incarnation `seen`.
+    internal fun refute(seen: Int) {
+        if seen >= incarnation {
+            incarnation = seen + 1
+        }
+    }
+
+    internal fun isClosed(): Bool = closed
+
+    // True for the first call only.
+    internal fun close(): Bool {
+        let was = closed
+        closed = true
+        return not was
+    }
+}
+
+// A call of an entry point as the called node sees it: the calling node
+// and the payload.
+pub value Request(pub from: Node, pub payload: Bytes)
+
+// An entry point: given the request, the reply or the message of a
+// failure.
+internal value Handler(run: shared (Request) -> Result<Bytes, String>)
+
+// A node of the cluster: the handle `cluster.join` gives. Closing it
+// leaves the cluster.
+pub shared class Cluster(pub node: Node, config: ClusterConfig, listener: TcpListener) : Closeable {
+    let members: ConcurrentMap<String, Member> = ConcurrentMap()
+    let handlers: ConcurrentMap<String, Handler> = ConcurrentMap()
+    let peers: ConcurrentMap<String, Peer> = ConcurrentMap()
+    let scope: TaskScope = TaskScope()
+    let state: NodeState = NodeState()
+
+    // The live members, this node included, optionally with a label,
+    // ordered by id.
+    pub fun nodes(label: String? = null): List<Node> {
+        var out: List<Node> = []
+        if label == null or node.hasLabel(label) {
+            out.add(node)
+        }
+        for m in members.values {
+            if m.state != MemberState.Lost and (label == null or m.node.hasLabel(label)) {
+                out.add(m.node)
+            }
+        }
+        return out.sortedBy { it.id }
+    }
+
+    // What this node believes of `other`: alive, suspect or lost; null for
+    // a node it never heard of.
+    pub fun stateOf(other: Node): MemberState? {
+        if other.id == node.id {
+            return MemberState.Alive
+        }
+        let m = members[other.id] ?? return null
+        return m.state
+    }
+
+    // Makes `name` callable from every node.
+    pub fun handle(name: String, run: shared (Request) -> Result<Bytes, String>): Unit {
+        handlers[name] = Handler(run)
+    }
+
+    // Calls `name` on `target` with `payload`, parking until the reply.
+    pub fun call(target: Node, name: String, payload: Bytes, limit: Duration? = null): Result<Bytes, RemoteError> {
+        if target.id == node.id {
+            return local(node, name, payload)
+        }
+        let known = members[target.id]
+        if known != null and known.state == MemberState.Lost {
+            return Err(RemoteError(RemoteErrorKind.NodeLost, target))
+        }
+        let peer = peerFor(target) ?? return Err(RemoteError(RemoteErrorKind.Unreachable, target))
+        let id = peer.nextId()
+        let ch = Channel<Frame>(1)
+        peer.waiting[id] = ch
+        if not peer.writer.send(Frame(REQUEST, id, name, payload)) {
+            _ = peer.waiting.remove(id)
+            forget(target)
+            return Err(RemoteError(RemoteErrorKind.Unreachable, target))
+        }
+        let got = timeout(limit ?? config.callTimeout) { ch.receive() ?? Frame(LOST, id, "", Bytes.empty()) }
+        _ = peer.waiting.remove(id)
+        let frame = got ?? return Err(RemoteError(RemoteErrorKind.TimedOut, target, name))
+        if frame.kind == REPLY {
+            return Ok(frame.payload)
+        }
+        if frame.kind == LOST {
+            forget(target)
+            return Err(RemoteError(RemoteErrorKind.NodeLost, target))
+        }
+        let text = frame.payload.decodeUtf8() ?? ""
+        if text.startsWith("gone:") {
+            return Err(RemoteError(RemoteErrorKind.Gone, target, name))
+        }
+        return Err(RemoteError(RemoteErrorKind.Failed, target, text))
+    }
+
+    // Runs an entry point of this node; a failure in it fails the call,
+    // not the node.
+    fun local(from: Node, name: String, payload: Bytes): Result<Bytes, RemoteError> {
+        let h = handlers[name] ?? return Err(RemoteError(RemoteErrorKind.Gone, node, name))
+        let outcome = catchFailure { h.run(Request(from, payload)) }
+        return match outcome {
+            Ok(Ok(b)) -> Ok(b)
+            Ok(Err(m)) -> Err(RemoteError(RemoteErrorKind.Failed, node, m))
+            Err(f) -> Err(RemoteError(RemoteErrorKind.Failed, node, f.message))
+        }
+    }
+
+    // The connection to `target`, made on first use.
+    fun peerFor(target: Node): Peer? {
+        let have = peers[target.id]
+        if have != null and have.isOpen() {
+            return have
+        }
+        let stream = TcpStream.connect(target.host, target.port).ok() ?? return null
+        let peer = Peer(target, stream)
+        // Say who calls, so the other side knows the node of each call.
+        if not peer.writer.send(Frame(REQUEST, 0, "cluster.hello", encodeMember(Member(node, MemberState.Alive, state.current(), 0)).bytes())) {
+            peer.close()
+            return null
+        }
+        let old = peers.put(target.id, peer)
+        if old != null {
+            old.close()
+        }
+        scope.spawn {
+            readReplies(peer)
+        }
+        return peer
+    }
+
+    fun readReplies(peer: Peer) {
+        let reader = FrameReader(peer.stream)
+        while true {
+            let f = reader.next() ?? break
+            let ch = peer.waiting[f.id] ?? continue
+            _ = ch.trySend(f)
+        }
+        peer.close()
+    }
+
+    // Forgets the connection to a node that stopped answering.
+    fun forget(target: Node) {
+        let p = peers.remove(target.id) ?? return
+        p.close()
+    }
+
+    // Serves one accepted connection: requests in, replies out.
+    fun serve(stream: TcpStream) {
+        let reader = FrameReader(stream)
+        let writer = Writer(stream)
+        var from = Node("?", "", 0)
+        while true {
+            let f = reader.next() ?? break
+            if f.id == 0 and f.name == "cluster.hello" {
+                let m = decodeMember(f.payload.decodeUtf8() ?? "", __monotonicNanos()) ?? continue
+                from = m.node
+                continue
+            }
+            let caller = from
+            scope.spawn {
+                let reply = match local(caller, f.name, f.payload) {
+                    Ok(b) -> Frame(REPLY, f.id, "", b)
+                    Err(e) -> Frame(FAILED, f.id, "", (if e.kind == RemoteErrorKind.Gone { "gone:${f.name}" } else { e.detail }).bytes())
+                }
+                _ = writer.send(reply)
+            }
+        }
+        stream.close()
+    }
+
+    // The member table as text, this node first.
+    fun table(): Bytes {
+        var lines: List<String> = [encodeMember(Member(node, MemberState.Alive, state.current(), 0))]
+        for m in members.values {
+            lines.add(encodeMember(m))
+        }
+        return lines.join("\n").bytes()
+    }
+
+    // Merges what another node knows: a later incarnation wins, and in one
+    // incarnation the later state. A rumour that this node is suspect is
+    // refuted by a new incarnation. A lost node stays lost.
+    fun merge(text: Bytes) {
+        let t = __monotonicNanos()
+        for line in (text.decodeUtf8() ?? "").split("\n") {
+            let m = decodeMember(line, t) ?? continue
+            if m.node.id == node.id {
+                if m.state != MemberState.Alive {
+                    state.refute(m.incarnation)
+                }
+                continue
+            }
+            let h = members[m.node.id]
+            if h == null {
+                members[m.node.id] = m
+                continue
+            }
+            if h.state == MemberState.Lost {
+                continue
+            }
+            if m.incarnation > h.incarnation or (m.incarnation == h.incarnation and rank(m.state) > rank(h.state)) {
+                members[m.node.id] = m
+                if m.state == MemberState.Lost {
+                    forget(m.node)
+                }
+            }
+        }
+    }
+
+    fun mark(m: Member, to: MemberState) {
+        let have = members[m.node.id] ?? return
+        if have.incarnation != m.incarnation or rank(have.state) >= rank(to) {
+            return
+        }
+        members[m.node.id] = Member(m.node, to, m.incarnation, __monotonicNanos())
+        if to == MemberState.Lost {
+            forget(m.node)
+        }
+    }
+
+    // One round of failure detection: ping a member; without an answer,
+    // ask two others to ping it; without one either, suspect it. A suspect
+    // that stays silent past `suspectTimeout` is lost.
+    fun probe(round: Int) {
+        var live: List<Member> = []
+        for m in members.values {
+            if m.state != MemberState.Lost {
+                live.add(m)
+            }
+        }
+        let t = __monotonicNanos()
+        for m in live {
+            if m.state == MemberState.Suspect and t - m.since > config.suspectTimeout.nanos {
+                mark(m, MemberState.Lost)
+            }
+        }
+        if live.isEmpty {
+            return
+        }
+        let sorted = live.sortedBy { it.node.id }
+        let target = sorted[round % sorted.count]
+        if ping(target.node) {
+            return
+        }
+        var helped = false
+        var asked = 0
+        for m in sorted {
+            if asked >= 2 or helped {
+                break
+            }
+            if m.node.id == target.node.id or m.state != MemberState.Alive {
+                continue
+            }
+            asked += 1
+            let body = call(m.node, "cluster.pingReq", target.node.id.bytes(), Duration(config.probeTimeout.nanos * 2)).ok() ?? continue
+            helped = (body.decodeUtf8() ?? "") == "ack"
+        }
+        if not helped {
+            mark(target, MemberState.Suspect)
+        }
+    }
+
+    fun ping(target: Node): Bool {
+        let body = call(target, "cluster.ping", table(), config.probeTimeout).ok() ?? return false
+        merge(body)
+        return true
+    }
+
+    // Asks for `id` to be pinged on this node's behalf.
+    fun pingFor(id: String): Bytes {
+        let m = members[id] ?? return "nack".bytes()
+        return (if ping(m.node) { "ack" } else { "nack" }).bytes()
+    }
+
+    internal fun start() {
+        handle("cluster.join") { r ->
+            merge(r.payload)
+            Ok(table())
+        }
+        handle("cluster.ping") { r ->
+            merge(r.payload)
+            Ok(table())
+        }
+        handle("cluster.pingReq") { r -> Ok(pingFor(r.payload.decodeUtf8() ?? "")) }
+        handle("cluster.leave") { r ->
+            merge(r.payload)
+            Ok(Bytes.empty())
+        }
+        scope.spawn {
+            while true {
+                let s = listener.accept().ok() ?? break
+                scope.spawn {
+                    serve(s)
+                }
+            }
+        }
+        scope.spawn {
+            var round = 0
+            while not state.isClosed() {
+                sleep(config.probeInterval)
+                probe(round)
+                round += 1
+            }
+        }
+    }
+
+    // Asks the seeds for the members; the first that answers is enough.
+    internal fun contactSeeds(): Bool {
+        if config.seeds.isEmpty {
+            return true
+        }
+        for seed in config.seeds {
+            let parts = seed.split(":")
+            if parts.count < 2 {
+                continue
+            }
+            let port = parts[parts.count - 1].toInt() ?? continue
+            let host = parts.take(parts.count - 1).join(":")
+            let target = Node("seed:$seed", host, port)
+            let r = call(target, "cluster.join", table(), Duration(config.probeTimeout.nanos * 10))
+            forget(target)
+            let body = r.ok() ?? continue
+            merge(body)
+            return true
+        }
+        return false
+    }
+
+    // Leaves the cluster: the members hear that this node is lost, and its
+    // work stops.
+    pub fun close() {
+        if not state.close() {
+            return
+        }
+        let leaving = encodeMember(Member(node, MemberState.Lost, state.current() + 1, 0)).bytes()
+        for m in members.values {
+            if m.state != MemberState.Lost {
+                _ = call(m.node, "cluster.leave", leaving, config.probeTimeout)
+            }
+        }
+        listener.close()
+        for p in peers.values {
+            p.close()
+        }
+        scope.close()
+        // The entry points capture this node: let them go, or the node
+        // and they keep each other alive.
+        handlers.clear()
+        peers.clear()
+        members.clear()
+    }
+}
+
+// Starts this process as a node: it listens, asks the seeds for the
+// members and starts failure detection.
+pub fun join(config: ClusterConfig = ClusterConfig()): Result<Cluster, ClusterError> {
+    let listener = match TcpListener.bind(config.host, config.port) {
+        Ok(l) -> l
+        Err(e) -> return Err(ClusterError("cannot listen: ${e.message}"))
+    }
+    let address = listener.localAddress().ok() ?? return Err(ClusterError("no local address"))
+    // The port tells apart the nodes of one host, the start time a node
+    // from an earlier one on the same port.
+    let id = "${config.name}-${address.port}-${__clockWallNanos()}"
+    let c = Cluster(Node(id, config.host, address.port, config.labels), config, listener)
+    c.start()
+    if not c.contactSeeds() {
+        c.close()
+        return Err(ClusterError("no seed answered: ${config.seeds.join(", ")}"))
+    }
+    return Ok(c)
+}
+
+// An entry point with a typed argument and result, sent in the binary
+// format of 29.3: one value names it on every node, so the caller and the
+// served side agree on the types. The types must be able to cross
+// machines, which the compiler checks where `serve` and `request` are
+// called.
+pub value Endpoint<A, R>(pub name: String)
+
+// Serves `endpoint` on `on`: `run` gets the argument; a failure in it
+// fails the call, not the node.
+pub fun serve<A, R>(on: Cluster, endpoint: Endpoint<A, R>, run: shared (A) -> R): Unit {
+    on.handle(endpoint.name) { r ->
+        match binary.decode<A>(r.payload) {
+            Ok(arg) -> Ok(binary.encode(run(arg)))
+            Err(e) -> Err("incompatible: ${e.reason}")
+        }
+    }
+}
+
+// Calls `endpoint` on `node`, parking until the reply.
+pub fun request<A, R>(on: Cluster, node: Node, endpoint: Endpoint<A, R>, arg: A, limit: Duration? = null): Result<R, RemoteError> {
+    let reply = on.call(node, endpoint.name, binary.encode(arg), limit)?
+    return match binary.decode<R>(reply) {
+        Ok(r) -> Ok(r)
+        Err(e) -> Err(RemoteError(RemoteErrorKind.Incompatible, node, e.reason))
+    }
+}

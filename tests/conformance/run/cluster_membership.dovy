@@ -1,0 +1,73 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Three nodes of a cluster in one process (chapter 29.2): they find each
+// other through a seed, call each other's entry points, and see a node
+// that leaves as lost.
+import cluster
+import cluster.{Cluster, ClusterConfig, Endpoint, RemoteErrorKind, MemberState, Node}
+
+// Waits up to ten seconds for `ready`, polling.
+fun waitFor(ready: () -> Bool): Bool {
+    var tries = 0
+    while tries < 200 {
+        if ready() {
+            return true
+        }
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    return false
+}
+
+fun lost(on: Cluster, node: Node): Bool = (on.stateOf(node) ?? MemberState.Alive) == MemberState.Lost
+
+fun ids(nodes: List<Node>): String = nodes.map { it.id.split("-")[0] }.join(",")
+
+value Order(item: String, count: Int, rush: Bool)
+
+value Quote(total: Int, notes: List<String>)
+
+fun pricing(): Endpoint<Order, Quote> = Endpoint<Order, Quote>("pricing.quote")
+
+fun main() {
+    let a = cluster.join(ClusterConfig(name = "a", labels = ["seed"])).ok() ?? fail("a")
+    let seed = "127.0.0.1:${a.node.port}"
+    let b = cluster.join(ClusterConfig(name = "b", seeds = [seed], labels = ["worker"])).ok() ?? fail("b")
+    let c = cluster.join(ClusterConfig(name = "c", seeds = [seed], labels = ["worker"])).ok() ?? fail("c")
+    print(waitFor { a.nodes().count == 3 and b.nodes().count == 3 and c.nodes().count == 3 })
+    print("${ids(b.nodes(label = "worker"))} ${ids(a.nodes(label = "seed"))} ${ids(c.nodes(label = "none"))}")
+
+    b.handle("double") { r -> Ok("${((r.payload.decodeUtf8() ?? "0").toInt() ?? 0) * 2}".bytes()) }
+    b.handle("who") { r -> Ok(r.from.id.split("-")[0].bytes()) }
+    b.handle("refuse") { r -> Err("not today") }
+    b.handle("crash") { r -> fail("boom") }
+    print(a.call(b.node, "double", "21".bytes()).ok()?.decodeUtf8())
+    print(c.call(b.node, "who", Bytes.empty()).ok()?.decodeUtf8())
+    print(b.call(b.node, "double", "5".bytes()).ok()?.decodeUtf8())
+    for name in ["nothing", "refuse", "crash"] {
+        match a.call(b.node, name, Bytes.empty()) {
+            Ok(_) -> print("$name ok?")
+            Err(e) -> print("$name ${e.kind == RemoteErrorKind.Gone} ${e.kind == RemoteErrorKind.Failed} ${e.isTransient}")
+        }
+    }
+
+    cluster.serve(b, pricing()) { o -> Quote(o.count * (if o.rush { 15 } else { 10 }), [o.item]) }
+    let q = cluster.request(a, b.node, pricing(), Order("pen", 3, true)).ok()
+    print("${q?.total} ${q?.notes}")
+    let wrong = Endpoint<String, Int>("pricing.quote")
+    match cluster.request(a, b.node, wrong, "pen") {
+        Ok(_) -> print("decoded?")
+        Err(e) -> print("${e.kind == RemoteErrorKind.Failed} ${e.detail.startsWith("incompatible")}")
+    }
+
+    c.close()
+    print(waitFor { lost(a, c.node) and lost(b, c.node) })
+    print("${a.nodes().count} ${b.nodes().count}")
+    match a.call(c.node, "who", Bytes.empty()) {
+        Ok(_) -> print("lost ok?")
+        Err(e) -> print("${e.kind == RemoteErrorKind.NodeLost} ${e.isTransient}")
+    }
+    b.close()
+    a.close()
+}
