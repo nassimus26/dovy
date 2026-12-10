@@ -725,8 +725,14 @@ struct Exported {
     name: String,
     python: String,
     params: Vec<(String, PyTy)>,
+    /// Which parameters have a default value.
+    optional: Vec<bool>,
     ret: Option<PyTy>,
 }
+
+/// The most parameters with defaults an exported function can have: the
+/// glue calls it once for each combination Python can pass.
+const MAX_OPTIONAL: usize = 6;
 
 /// The `@Export` functions and values of the module's own files.
 fn exported(files: &[&crate::project::File]) -> Result<(Vec<Exported>, Vec<Exported>), String> {
@@ -755,8 +761,10 @@ fn exported(files: &[&crate::project::File]) -> Result<(Vec<Exported>, Vec<Expor
             match decl.kind() {
                 FUN_DECL => {
                     let mut params = Vec::new();
+                    let mut optional = Vec::new();
                     if let Some(list) = decl.children().find(|n| n.kind() == PARAM_LIST) {
                         for p in list.children().filter(|n| n.kind() == PARAM) {
+                            optional.push(p.children_with_tokens().any(|t| t.kind() == EQ));
                             params.push(typed(&p).ok_or_else(|| {
                                 format!(
                                     "{}: the exported function `{name}` needs a written type for each parameter",
@@ -770,7 +778,13 @@ fn exported(files: &[&crate::project::File]) -> Result<(Vec<Exported>, Vec<Expor
                         .find(|n| n.kind() == RET_TYPE)
                         .and_then(|r| r.children().next())
                         .map(|t| PyTy::of(&t));
-                    funs.push(Exported { name, python, params, ret });
+                    if optional.iter().filter(|o| **o).count() > MAX_OPTIONAL {
+                        return Err(format!(
+                            "{}: the exported function `{name}` has more than {MAX_OPTIONAL} parameters with defaults",
+                            f.display
+                        ));
+                    }
+                    funs.push(Exported { name, python, params, optional, ret });
                 }
                 VALUE_DECL => {
                     let mut params = Vec::new();
@@ -784,7 +798,8 @@ fn exported(files: &[&crate::project::File]) -> Result<(Vec<Exported>, Vec<Expor
                             })?);
                         }
                     }
-                    values.push(Exported { name, python, params, ret: None });
+                    let optional = vec![false; params.len()];
+                    values.push(Exported { name, python, params, optional, ret: None });
                 }
                 _ => {
                     return Err(format!(
@@ -850,42 +865,65 @@ pub fn add_extension(unit: &mut Unit) -> Result<Extension, String> {
     for (i, f) in funs.iter().enumerate() {
         let n = &f.name;
         dovy.push_str(&format!("fun __pyCall_{i}(__args: List<dyn>): Result<dyn, PyError> {{\n"));
-        for (k, (p, t)) in f.params.iter().enumerate() {
+        let convert = |k: usize, p: &str, t: &PyTy| {
             let err = format!("return Err(python.__argumentError(\"{}\", \"{p}\", \"{}\"))", f.python, t.show());
-            dovy.push_str(&format!("    let {p} = {}\n", in_expr(t, &format!("__args[{k}]"), &value_names, &err)));
+            format!("let {p} = {}\n", in_expr(t, &format!("__args[{k}]"), &value_names, &err))
+        };
+        let optional: Vec<usize> = (0..f.params.len()).filter(|k| f.optional[*k]).collect();
+        for (k, (p, t)) in f.params.iter().enumerate() {
+            if f.optional[k] {
+                dovy.push_str(&format!("    let __has_{k} = not python.__isMissing(__args[{k}])\n"));
+            } else {
+                dovy.push_str(&format!("    {}", convert(k, p, t)));
+            }
         }
-        let args: Vec<&str> = f.params.iter().map(|(p, _)| p.as_str()).collect();
-        let call = format!("{n}({})", args.join(", "));
-        match &f.ret {
-            None => dovy.push_str(&format!("    {call}\n    let none: dyn = null\n    return Ok(none)\n")),
-            Some(PyTy::Named(r, targs)) if r == "Result" => {
-                dovy.push_str(&format!(
-                    "    let v = match {call} {{\n        Ok(x) -> x\n        Err(e) -> return Err(python.__errorOf(e))\n    }}\n"
-                ));
-                match targs.first() {
-                    Some(PyTy::Named(u, a)) if u == "Unit" && a.is_empty() => {
-                        dovy.push_str("    let none: dyn = null\n    return Ok(none)\n")
-                    }
-                    Some(t) => dovy
-                        .push_str(&format!("    let d: dyn = {}\n    return Ok(d)\n", out_expr(t, "v", &value_names))),
-                    None => dovy.push_str("    let none: dyn = null\n    return Ok(none)\n"),
+        // One call for each set of defaulted parameters Python passed, the
+        // others left to their defaults: arguments after a skipped one go
+        // by name.
+        for set in (0..1usize << optional.len()).rev() {
+            let present = |k: usize| optional.iter().position(|o| *o == k).is_none_or(|j| set & (1 << j) != 0);
+            let mut by_name = false;
+            let mut args = Vec::new();
+            for (k, (p, _)) in f.params.iter().enumerate() {
+                if !present(k) {
+                    by_name = true;
+                } else if by_name {
+                    args.push(format!("{p} = {p}"));
+                } else {
+                    args.push(p.clone());
                 }
             }
-            Some(PyTy::Named(u, a)) if u == "Unit" && a.is_empty() => {
-                dovy.push_str(&format!("    {call}\n    let none: dyn = null\n    return Ok(none)\n"))
+            let call = format!("{n}({})", args.join(", "));
+            let last = set == 0;
+            let indent = if last { "    " } else { "        " };
+            if !last {
+                let conds: Vec<String> = optional
+                    .iter()
+                    .enumerate()
+                    .map(|(j, k)| if set & (1 << j) != 0 { format!("__has_{k}") } else { format!("not __has_{k}") })
+                    .collect();
+                dovy.push_str(&format!("    if {} {{\n", conds.join(" and ")));
             }
-            Some(t) => dovy.push_str(&format!(
-                "    let v = {call}\n    let d: dyn = {}\n    return Ok(d)\n",
-                out_expr(t, "v", &value_names)
-            )),
+            for (j, k) in optional.iter().enumerate() {
+                if set & (1 << j) != 0 {
+                    let (p, t) = &f.params[*k];
+                    dovy.push_str(&format!("{indent}{}", convert(*k, p, t)));
+                }
+            }
+            dovy.push_str(&call_tail(&f.ret, &call, &value_names, indent));
+            if !last {
+                dovy.push_str("    }\n");
+            }
         }
         dovy.push_str("}\n\n");
         let names: Vec<String> = f.params.iter().map(|(p, _)| format!("\"{p}\"")).collect();
+        let defaults: Vec<String> = optional.iter().map(|k| format!("\"{}\"", f.params[*k].0)).collect();
         let symbol = format!("dovy_py_{}_{i}", c_ident(&module));
         dovy.push_str(&format!(
-            "@Export(\"{symbol}\")\nfun __py_{i}(args: Ptr<Unit>, kwargs: Ptr<Unit>?): Ptr<Unit>? =\n    python.__exportCall(args, kwargs, \"{}\", [{}], {{ a -> __pyCall_{i}(a) }})\n\n",
+            "@Export(\"{symbol}\")\nfun __py_{i}(args: Ptr<Unit>, kwargs: Ptr<Unit>?): Ptr<Unit>? =\n    python.__exportCall(args, kwargs, \"{}\", [{}], [{}], {{ a -> __pyCall_{i}(a) }})\n\n",
             f.python,
-            names.join(", ")
+            names.join(", "),
+            defaults.join(", ")
         ));
         c_decls.push_str(&format!(
             "extern PyObject *{symbol}(PyObject *args, PyObject *kwargs);\nstatic PyObject *w_{i}(PyObject *self, PyObject *args, PyObject *kwargs) {{\n    (void)self;\n    return dovy_call({symbol}, args, kwargs);\n}}\n\n"
@@ -965,6 +1003,28 @@ PyMODINIT_FUNC PyInit_{module}(void) {{
 "#
     );
     Ok(Extension { c })
+}
+
+/// The end of an exported function's glue: the call, and its answer as
+/// `dyn` or as the Python error of its `Err`.
+fn call_tail(ret: &Option<PyTy>, call: &str, values: &[&str], indent: &str) -> String {
+    let none = "let none: dyn = null\n{i}return Ok(none)\n";
+    let body = match ret {
+        None => format!("{call}\n{{i}}{none}"),
+        Some(PyTy::Named(r, targs)) if r == "Result" => {
+            let head = format!(
+                "let v = match {call} {{\n{{i}}    Ok(x) -> x\n{{i}}    Err(e) -> return Err(python.__errorOf(e))\n{{i}}}}\n"
+            );
+            match targs.first() {
+                Some(PyTy::Named(u, a)) if u == "Unit" && a.is_empty() => format!("{head}{{i}}{none}"),
+                Some(t) => format!("{head}{{i}}let d: dyn = {}\n{{i}}return Ok(d)\n", out_expr(t, "v", values)),
+                None => format!("{head}{{i}}{none}"),
+            }
+        }
+        Some(PyTy::Named(u, a)) if u == "Unit" && a.is_empty() => format!("{call}\n{{i}}{none}"),
+        Some(t) => format!("let v = {call}\n{{i}}let d: dyn = {}\n{{i}}return Ok(d)\n", out_expr(t, "v", values)),
+    };
+    format!("{indent}{}", body.replace("{i}", indent))
 }
 
 /// A name as a C identifier.
