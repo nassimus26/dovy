@@ -181,7 +181,7 @@ Calls into Python run on a dedicated thread holding the interpreter lock, so the
     - `Bytes` cross to Python with one copy from Dovy's buffer, and `bytes` and `bytearray` come back with one copy through the buffer protocol.
     - `PyObject.toBytes()`, `toInts()` and `toFloats()` read any object with the buffer protocol (`memoryview`, `array.array`, NumPy arrays) with one copy, by its format.
   - `[python]` and `[python-dependencies]` (12.11): see the status there.
-  - Extension modules from `@Export`, `[lib] type = "python"`, on macOS, Linux and Windows (with the MSVC tools: `cl.exe` compiles the module's C code and `link.exe` links the `.pyd` against the interpreter's import library), as *Exposing Dovy to Python* describes.
+  - Extension modules from `@Export`, `[lib] type = "python"`, on macOS, Linux and Windows (with the MSVC tools: `cl.exe` compiles the module's C code and `link.exe` links the `.pyd` against the interpreter's import library; not yet run in CI), as *Exposing Dovy to Python* describes.
   - The bridge is written in Dovy over CPython's C API (`@Foreign`, 15.2). It needs Python 3.12 or newer. It is linked only into programs that use it: with the interpreter `[python] version` pins (12.11), or with the flags `python3-config --ldflags --embed` gives for the installed one, where `DOVY_PYTHON_CONFIG` or `DOVY_PYTHON` choose another Python.
 - The interpreter lock:
   - One fiber at a time enters Python, through a `shared` lock object, so other fibers park instead of blocking their carrier.
