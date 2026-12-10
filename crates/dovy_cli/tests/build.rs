@@ -1054,10 +1054,19 @@ fn the_database_packages_pass_their_tests() {
         return;
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let out = dovy(&root, &["test", "--group", "db"]);
+    // These tests check the database, not the compiler: the MIR verifier,
+    // which a debug `dovy` runs on every function, would take over an
+    // hour on the database's packages, and the conformance suite runs it.
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(["test", "--group", "db"])
+        .current_dir(&root)
+        .env("NO_COLOR", "1")
+        .env("DOVY_VERIFY_MIR", "0")
+        .output()
+        .expect("dovy runs");
     let both = stdout(&out) + &stderr(&out);
     assert!(out.status.success(), "{both}");
-    assert!(both.contains("passed, 0 failed"), "{both}");
+    assert!(both.contains("passed, 0 failed") && !both.contains("FAILED"), "{both}");
 }
 
 /// Whether `DOVY_MODULES` (`core,db,...`) asks for the module `name`'s

@@ -1,0 +1,144 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Graphs: nodes, edges and labels; following edges both ways; breadth
+// first reach and shortest paths; patterns of steps with tests on nodes;
+// removal that takes the edges along; and a graph changed in one
+// transaction with a table.
+
+import dovydb.*
+import fs
+import json
+import json.{JsonValue}
+
+internal fun Result<T, DbError>.ok2<T>(): T = match self {
+    Ok(v) -> v
+    Err(e) -> fail(e.message)
+}
+
+internal fun Result<T, DbError>.why<T>(): String = match self {
+    Ok(_) -> "ok"
+    Err(e) -> e.sqlState
+}
+
+fun graphModels(): Catalog = Catalog([Tables(), Buckets(), Graphs()])
+
+fun props(text: String): JsonValue = json.parse(text).ok() ?? JsonValue.Null
+
+fun sortedNames(xs: List<String>): List<String> = xs.sortedWith { a, b -> if a < b { -1 } else if a > b { 1 } else { 0 } }
+
+// A small social graph: people who know each other, and where they work.
+fun social(g: Graph, kv: any Kv) {
+    for (id, age) in [("ann", 31), ("bob", 45), ("cat", 27), ("dan", 52), ("eve", 38)] {
+        g.addNode(kv, id, ["Person"], props("{\"age\": $age}")).ok2()
+    }
+    g.addNode(kv, "acme", ["Company"], props("{\"city\": \"Oslo\"}")).ok2()
+    g.addNode(kv, "globex", ["Company", "Public"]).ok2()
+    for (a, b) in [("ann", "bob"), ("bob", "cat"), ("cat", "dan"), ("ann", "eve"), ("eve", "dan")] {
+        _ = g.addEdge(kv, a, "KNOWS", b, props("{\"since\": 2020}")).ok2()
+    }
+    _ = g.addEdge(kv, "ann", "WORKS_AT", "acme", id = "w1").ok2()
+    _ = g.addEdge(kv, "bob", "WORKS_AT", "acme", id = "w2").ok2()
+    _ = g.addEdge(kv, "dan", "WORKS_AT", "globex", id = "w3").ok2()
+}
+
+fun ageOf(n: GraphNode): Int = match n.properties.get("age") {
+    JsonValue.Integer(a) -> a
+    else -> 0
+}
+
+test "nodes, edges and following them" {
+    let db = Db.open(".dovy-build/graph-test-basic-${__wallNanos()}").ok2()
+    let t = db.begin()
+    let g = createGraph(graphModels(), t, "social").ok2()
+    social(g, t)
+    assert sortedNames(g.neighbours(t, "ann").ok2()) == ["acme", "bob", "eve"]
+    assert g.neighbours(t, "ann", type = "KNOWS").ok2() == ["bob", "eve"]
+    assert g.neighbours(t, "dan", Direction.In).ok2() == ["cat", "eve"]
+    assert sortedNames(g.neighbours(t, "dan", Direction.Both).ok2()) == ["cat", "eve", "globex"]
+    assert g.neighbours(t, "acme", Direction.In, "WORKS_AT").ok2() == ["ann", "bob"]
+    assert sortedNames(g.withLabel(t, "Company").ok2()) == ["acme", "globex"]
+    assert g.withLabel(t, "Public").ok2() == ["globex"]
+    let e = g.edge(t, "w1").ok2() ?? fail("no edge")
+    assert e.from == "ann" and e.to == "acme" and e.type == "WORKS_AT"
+    assert g.addEdge(t, "ann", "KNOWS", "nobody").why() == "23503"
+    assert g.addEdge(t, "ann", "KNOWS", "bob", id = "w1").why() == "23505"
+    assert g.addNode(t, "a/b").why() == "22023"
+    // Replacing a node's labels moves it in the label index.
+    g.addNode(t, "globex", ["Company"]).ok2()
+    assert g.withLabel(t, "Public").ok2().isEmpty
+    _ = t.commit().ok2()
+    db.close()
+}
+
+test "reach, shortest paths and patterns" {
+    let db = Db.open(".dovy-build/graph-test-paths-${__wallNanos()}").ok2()
+    let t = db.begin()
+    let g = createGraph(graphModels(), t, "social").ok2()
+    social(g, t)
+    assert g.reachable(t, "ann", 2, type = "KNOWS").ok2() == [("ann", 0), ("bob", 1), ("eve", 1), ("cat", 2), ("dan", 2)]
+    assert g.reachable(t, "ann", 1, type = "KNOWS").ok2().count == 3
+    let p = g.shortestPath(t, "ann", "dan", type = "KNOWS").ok2() ?? fail("no path")
+    assert p.nodes == ["ann", "eve", "dan"]
+    assert p.edges.count == 2
+    assert g.shortestPath(t, "dan", "ann", type = "KNOWS").ok2() == null
+    assert (g.shortestPath(t, "dan", "ann", Direction.In, "KNOWS").ok2()?.nodes ?? []) == ["dan", "eve", "ann"]
+    // People ann knows who know someone older than 50.
+    let older = g.follow(t, "ann", [
+        Step("KNOWS", Direction.Out, ["Person"]),
+        Step("KNOWS", Direction.Out, ["Person"], { n -> ageOf(n) > 50 }),
+    ]).ok2()
+    assert older.map { it.nodes } == [["ann", "eve", "dan"]]
+    // Colleagues: out to a company, back in from it.
+    let colleagues = g.follow(t, "ann", [Step("WORKS_AT"), Step("WORKS_AT", Direction.In)]).ok2()
+    assert colleagues.map { it.nodes[2] } == ["bob"]
+    assert g.follow(t, "ann", [Step("KNOWS"), Step("KNOWS"), Step("KNOWS")]).ok2().map { it.nodes[3] } == ["dan"]
+    _ = t.commit().ok2()
+    db.close()
+}
+
+test "removing a node removes its edges" {
+    let db = Db.open(".dovy-build/graph-test-remove-${__wallNanos()}").ok2()
+    let t = db.begin()
+    let g = createGraph(graphModels(), t, "social").ok2()
+    social(g, t)
+    assert g.removeNode(t, "eve").ok2()
+    assert not g.removeNode(t, "eve").ok2()
+    assert g.neighbours(t, "ann", type = "KNOWS").ok2() == ["bob"]
+    assert g.neighbours(t, "dan", Direction.In).ok2() == ["cat"]
+    assert (g.shortestPath(t, "ann", "dan", type = "KNOWS").ok2()?.nodes ?? []) == ["ann", "bob", "cat", "dan"]
+    assert g.removeEdge(t, "w1").ok2()
+    assert g.edge(t, "w1").ok2() == null
+    assert g.neighbours(t, "acme", Direction.In).ok2() == ["bob"]
+    _ = t.commit().ok2()
+    db.close()
+}
+
+test "a graph and a table in one transaction" {
+    let dir = ".dovy-build/graph-test-txn-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    let db = Database.open(dir).ok2()
+    let catalog = graphModels()
+    let setup = db.begin()
+    let g = createGraph(catalog, setup, "follows").ok2()
+    let log = catalog.createTable(setup, "log", [Column("what", ColumnType.Text)]).ok2()
+    g.addNode(setup, "a").ok2()
+    g.addNode(setup, "b").ok2()
+    setup.commit().ok2()
+    let undone = db.begin()
+    _ = g.addEdge(undone, "a", "FOLLOWS", "b").ok2()
+    _ = log.insert(undone, [Datum.S("a follows b")]).ok2()
+    undone.rollback()
+    let done = db.begin()
+    assert g.neighbours(done, "a").ok2().isEmpty
+    assert log.scan(done).ok2().0.isEmpty
+    _ = g.addEdge(done, "a", "FOLLOWS", "b").ok2()
+    _ = log.insert(done, [Datum.S("a follows b")]).ok2()
+    done.commit().ok2()
+    let r = db.begin()
+    assert g.neighbours(r, "a").ok2() == ["b"]
+    assert log.scan(r).ok2().0.count == 1
+    assert graph(catalog, r, "follows").ok2().physical == g.physical
+    r.commit().ok2()
+    db.close()
+}

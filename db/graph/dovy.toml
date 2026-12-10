@@ -1,0 +1,13 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Dovy-DB's graph model: nodes and edges with labels and properties,
+# adjacency indexes in both directions, traversals and path patterns, in
+# the core's transactions.
+[package]
+name = "dovydb_graph"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+dovydb = { path = "../core" }
