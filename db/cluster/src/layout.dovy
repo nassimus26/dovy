@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Ranges of the ordered key space and the nodes that hold them.
+//
+// `Layout.spread` is the automatic distribution of the replication design
+// (db/docs/replication.md): given only the nodes and a replication factor,
+// it gives each range `factor` replicas, rotating over the nodes so every
+// node holds as many ranges as any other. No shard key is declared.
+
+// The keys from `start` (included) to `end` (excluded; null is the end of
+// the key space), held by the nodes `replicas`. `id` is its Raft group.
+pub value RangeDef(pub id: Int, pub start: Bytes, pub end: Bytes?, pub replicas: List<Int>) {
+    pub fun holds(key: Bytes): Bool {
+        if compareKeys(key, start) < 0 {
+            return false
+        }
+        let e = end ?? return true
+        return compareKeys(key, e) < 0
+    }
+}
+
+pub value Layout(pub ranges: List<RangeDef>) {
+    // The range that holds `key`.
+    pub fun rangeOf(key: Bytes): RangeDef {
+        for r in ranges {
+            if r.holds(key) {
+                return r
+            }
+        }
+        fail("no range holds the key")
+    }
+
+    pub fun range(id: Int): RangeDef? = ranges.find { it.id == id }
+
+    // The ranges node `node` holds.
+    pub fun rangesOf(node: Int): List<RangeDef> = ranges.filter { it.replicas.contains(node) }
+
+    // Ranges split at `splits` (in order), spread over `nodes` with
+    // `factor` replicas each.
+    pub static fun spread(splits: List<Bytes>, nodes: List<Int>, factor: Int): Layout {
+        let copies = if factor > nodes.count { nodes.count } else { factor }
+        var out = List<RangeDef>()
+        var start = Bytes.empty()
+        for i in 0..splits.count {
+            let end: Bytes? = if i < splits.count { splits[i] } else { null }
+            var replicas = List<Int>()
+            for k in 0..<copies {
+                replicas.add(nodes[(i + k) % nodes.count])
+            }
+            out.add(RangeDef(i + 1, start, end, replicas))
+            if i < splits.count {
+                start = splits[i]
+            }
+        }
+        return Layout(out)
+    }
+}
+
+internal fun compareKeys(a: Bytes, b: Bytes): Int {
+    let n = if a.count < b.count { a.count } else { b.count }
+    var i = 0
+    while i < n {
+        let x = Int(a[i])
+        let y = Int(b[i])
+        if x != y {
+            return x - y
+        }
+        i += 1
+    }
+    return a.count - b.count
+}

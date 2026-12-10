@@ -1,0 +1,185 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A transaction across ranges, run from one node.
+//
+// Reads go to each key's range leader and remember the version they saw;
+// writes stay here until commit. A commit that touches one range is one
+// entry of that range (`OnePhase`). Otherwise it is two-phase: every range
+// touched votes on a `Prepare`, the anchor (the range of the first write,
+// or of the first read) first; when all vote yes the anchor records the
+// commit, then the others apply it; on any no, every range that voted yes
+// drops the transaction's intents. A no means a key read changed or a
+// concurrent transaction holds a conflicting intent: a serialization
+// failure (40001), which `transact` runs again.
+//
+// Serializable: each prepare checks the reads of its range and leaves
+// intents that make any later conflicting prepare vote no until the
+// decision, so committed transactions are ordered by their prepares.
+
+import binary
+import dovydb.*
+
+pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) {
+    internal var reads = Map<String, ReadMark>()
+    internal var writes = Map<String, Change>()
+    // Keys in the order first used, by their hex form.
+    internal var order = List<String>()
+    internal var done = false
+
+    // The value of `key`, null when it has none.
+    pub fun get(key: Bytes): Result<Bytes?, DbError> {
+        let k = key.hex()
+        let own = writes[k]
+        if own != null {
+            return Ok(own.value)
+        }
+        let range = node.layout.rangeOf(key)
+        let bytes = node.callLeader(range.id, "dovydb.get", binary.encode(GetRequest(range.id, key)))?
+        let reply = binary.decode<GetReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
+        if reply.error != "" {
+            return Err(DbError(DbErrorKind.Io, reply.error))
+        }
+        if not reads.containsKey(k) {
+            reads[k] = ReadMark(key, reply.version)
+            note(k)
+        }
+        return Ok(if reply.present { reply.value } else { null })
+    }
+
+    pub fun put(key: Bytes, value: Bytes) {
+        let k = key.hex()
+        writes[k] = Change(key, value)
+        note(k)
+    }
+
+    pub fun delete(key: Bytes) {
+        let k = key.hex()
+        writes[k] = Change(key, null)
+        note(k)
+    }
+
+    internal fun note(k: String) {
+        if not order.contains(k) {
+            order.add(k)
+        }
+    }
+
+    pub fun rollback() {
+        done = true
+    }
+
+    // Commit; the error 40001 when a concurrent transaction got in the way.
+    pub fun commit(): Result<Unit, DbError> {
+        if done {
+            return Err(DbError(DbErrorKind.Closed, "the transaction already ended"))
+        }
+        done = true
+        // What each range saw, ranges in the order their keys were first used.
+        var ranges = List<Int>()
+        var rangeReads = Map<Int, List<ReadMark>>()
+        var rangeWrites = Map<Int, List<Change>>()
+        for k in order {
+            let w = writes[k]
+            let r = reads[k]
+            let key = if w != null { w.key } else { (r ?? fail("a key neither read nor written")).key }
+            let id = node.layout.rangeOf(key).id
+            if not ranges.contains(id) {
+                ranges.add(id)
+            }
+            if r != null {
+                var list = rangeReads.remove(id) ?? []
+                list.add(r)
+                rangeReads[id] = list
+            }
+            if w != null {
+                var list = rangeWrites.remove(id) ?? []
+                list.add(w)
+                rangeWrites[id] = list
+            }
+        }
+        if ranges.isEmpty {
+            return Ok(Unit)
+        }
+        if ranges.count == 1 {
+            let id = ranges[0]
+            let p = PrepareEntry(txn, false, rangeReads[id] ?? [], rangeWrites[id] ?? [])
+            let v = vote(id, RangeEntry(3, prepare = p))?
+            return if v { Ok(Unit) } else { Err(conflict()) }
+        }
+        // The anchor: the range of the first write, else of the first read.
+        var anchor = ranges[0]
+        for id in ranges {
+            if rangeWrites.containsKey(id) {
+                anchor = id
+                break
+            }
+        }
+        var prepared = List<Int>()
+        var yes = true
+        var failure: DbError? = null
+        var prepareOrder = [anchor]
+        prepareOrder.addAll(ranges.filter({ it != anchor }))
+        for id in prepareOrder {
+            let p = PrepareEntry(txn, id == anchor, rangeReads[id] ?? [], rangeWrites[id] ?? [])
+            match vote(id, RangeEntry(1, prepare = p)) {
+                Ok(v) -> {
+                    if v {
+                        prepared.add(id)
+                    } else {
+                        yes = false
+                    }
+                }
+                Err(e) -> {
+                    // No answer: the prepare may have happened, so it is
+                    // undone like one that did.
+                    prepared.add(id)
+                    yes = false
+                    failure = e
+                }
+            }
+            if not yes {
+                break
+            }
+        }
+        // The anchor decides first; the others follow it.
+        var decisionOrder = List<Int>()
+        if prepared.contains(anchor) {
+            decisionOrder.add(anchor)
+        }
+        decisionOrder.addAll(prepared.filter({ it != anchor }))
+        for id in decisionOrder {
+            let d = DecideEntry(txn, yes, id == anchor, keysOf(rangeReads[id] ?? []), changedKeys(rangeWrites[id] ?? []))
+            match vote(id, RangeEntry(2, decide = d)) {
+                Ok(_) -> {}
+                Err(e) -> {
+                    if yes and id == anchor {
+                        // The outcome is not recorded anywhere yet.
+                        return Err(DbError(DbErrorKind.Io, "the commit decision was not recorded: ${e.message}", "08007"))
+                    }
+                    // A later range keeps the intents until the outcome is
+                    // looked up on the anchor (not yet automatic).
+                }
+            }
+        }
+        if yes {
+            return Ok(Unit)
+        }
+        return Err(failure ?? conflict())
+    }
+
+    internal fun vote(range: Int, entry: RangeEntry): Result<Bool, DbError> {
+        let bytes = node.callLeader(range, "dovydb.propose", binary.encode(ProposeRequest(range, entry)))?
+        let reply = binary.decode<VoteReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
+        if reply.unknown {
+            return Err(DbError(DbErrorKind.Io, "no majority agreed in time; the outcome is unknown", "08007"))
+        }
+        return Ok(reply.vote)
+    }
+}
+
+internal fun conflict(): DbError = DbError(DbErrorKind.Conflict, "a concurrent transaction changed or holds a key this one used")
+
+internal fun keysOf(marks: List<ReadMark>): List<Bytes> = marks.map { it.key }
+
+internal fun changedKeys(changes: List<Change>): List<Bytes> = changes.map { it.key }

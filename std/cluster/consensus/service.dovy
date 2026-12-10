@@ -61,6 +61,9 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         // A node added to running groups: it starts with empty logs and
         // learns the group from its leader, once `changeMembers` adds it.
         join: Bool = false,
+        // The voters of each group that does not have all of `peers` as its
+        // voters, when groups are spread over the nodes (ranges).
+        layout: Map<Int, List<Int>> = Map(),
     ): Result<RaftService, IoError> {
         let inbox = Channel<ServiceCommand>(capacity = 1024)
         let service = RaftService(inbox, id)
@@ -75,7 +78,7 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         // caller; the service's fiber opens it again for itself.
         if logs != null {
             for g in groups {
-                let log = FileLog.open("$logs/group-$g", voters, learners)?
+                let log = FileLog.open("$logs/group-$g", if join { voters } else { layout[g] ?? voters }, if layout.containsKey(g) { [] } else { learners })?
                 log.close()
             }
         }
@@ -83,10 +86,12 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         service.scope.spawn {
             let host = RaftHost(id, config)
             for g in groups {
+                let gv = if join { voters } else { layout[g] ?? voters }
+                let gl = if layout.containsKey(g) { List<Int>() } else { learners }
                 if files {
-                    _ = host.open(g, FileLog.open("$logs/group-$g", voters, learners).ok() ?? fail("the log of group $g cannot be opened"))
+                    _ = host.open(g, FileLog.open("$logs/group-$g", gv, gl).ok() ?? fail("the log of group $g cannot be opened"))
                 } else {
-                    _ = host.open(g, if join { MemoryLog() } else { MemoryLog.bootstrap(voters, learners) })
+                    _ = host.open(g, if join { MemoryLog() } else { MemoryLog.bootstrap(gv, gl) })
                 }
             }
             service.serve(on, host, peers, committed)
