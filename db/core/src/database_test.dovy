@@ -478,3 +478,56 @@ test "group commit: concurrent commits share log syncs, and all survive a reopen
     t.rollback()
     again.close()
 }
+
+// A committer that ships each transaction's writes to a second database,
+// as a replicated database ships them to its replicas, then applies them.
+shared class Shipper(internal leader: Database, internal follower: Database) {
+    internal fun commit(txn: Transaction): Result<Int, DbError> {
+        let writes = txn.prepare()?
+        if writes.count == 0 {
+            return Ok(0)
+        }
+        _ = follower.applyWrites(writes)?
+        return leader.applyWrites(writes)
+    }
+}
+
+test "a committer validates with prepare and applies the same writes on two databases" {
+    let a = open("ship-a")
+    let b = open("ship-b")
+    seed(a, [("x", "1"), ("y", "1")])
+    seed(b, [("x", "1"), ("y", "1")])
+    let shipper = Shipper(a, b)
+    a.commitThrough { t -> shipper.commit(t) }
+    let t = a.begin()
+    t.put(k("x"), k("2")).must()
+    t.delete(k("y")).must()
+    _ = t.commit().must()
+    assert value(a, "x") == "2" and value(b, "x") == "2"
+    assert value(a, "y") == "-" and value(b, "y") == "-"
+    // A transaction that lost a race is refused by prepare, on neither.
+    let t1 = a.begin()
+    let t2 = a.begin()
+    assert num(t1, "x") == 2 and num(t2, "x") == 2
+    t1.put(k("x"), k("3")).must()
+    _ = t1.commit().must()
+    assert t2.put(k("x"), k("4")).failed(DbErrorKind.Conflict)
+    t2.rollback()
+    let t3 = a.begin()
+    assert num(t3, "x") == 3
+    let t4 = a.begin()
+    t3.put(k("z"), k("s")).must()
+    assert num(t4, "x") == 3
+    t4.put(k("w"), k("1")).must()
+    _ = t3.commit().must()
+    _ = t4.commit().must()
+    assert value(b, "x") == "3" and value(b, "z") == "s" and value(b, "w") == "1"
+    // Row locks of the original transaction are released.
+    let t5 = a.begin()
+    t5.put(k("x"), k("5"), wait = LockWait.NoWait).must()
+    _ = t5.commit().must()
+    assert value(b, "x") == "5"
+    a.commitThrough(null)
+    a.close()
+    b.close()
+}

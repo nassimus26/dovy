@@ -1,6 +1,8 @@
 # Replication and distribution
 
-> Status: specified on 2026-12-10. Built on the cluster runtime and `cluster.consensus`; it lands with Phase 4's replication and D2 rows of the [roadmap](../../spec/roadmap.md).
+> Status: specified on 2026-12-10. The full-copy case runs: `db/replica` (`ReplicatedDatabase`) keeps the whole database on 3 or 5 nodes as one Raft group over the cluster runtime, and is tested with three nodes in one process (writes reach every replica, replicas refuse writes with 25006 and name the leader, concurrent transfers keep their total on every replica, and no acknowledged commit is lost when the leader's node goes). Raft logs are kept on disk under the database's `raft/` folder, and a replica that restarts at the same address keeps its copy, skips the entries it applied (each replica stores its applied index in the same commit as the entry's writes) and catches up. Read replicas run as Raft learners (`RaftPeer(id, node, learner = true)`): they apply every commit, never vote, lead or take a write (25006), and serve read-your-writes by waiting for the commit token the leader returned (`waitFor(token)`); `behind()` tells how many agreed entries they have not applied. Still to come: seeding a new replica from table files, changing the factor and promoting a learner online, ranges and balancing (D2). See the [roadmap](../../spec/roadmap.md).
+
+How a commit is replicated: the transaction runs on the leader's copy as on one node; at commit the leader validates it (`Transaction.prepare`), proposes its writes to the group, and once a majority holds them every replica applies them in log order (`Database.applyWrites`). Commits pass one at a time through the leader's commit gate, so each is validated against every commit agreed before it, and a new leader first commits an empty entry of its term so it never validates against a state it has not caught up to.
 
 Dovy-DB has **one** replication design, not a menu of topologies: the key space is split into ranges, each range is copied on as many nodes as its replication factor (3 by default, set per database and per table) and kept identical by its own Raft group, and ranges balance themselves across the nodes. Everything else is a consequence of the numbers.
 
@@ -43,6 +45,8 @@ The one addition: a **read replica** is a non-voting member (a Raft learner) of 
 ## Change feed
 
 `changes(since = token)` streams every committed change, with its commit token, in commit order, for caches, search indexes and event pipelines. It reads the same log the replicas do.
+
+Done on one node and on each replica: `Database.changes(since = token, capacity = 1024)` gives a `ChangeFeed` whose `next()` returns each commit (`ChangeEvent`: commit token, wall-clock time, writes with values as written, decrypted) once, in commit order: first what the log still holds after the token, then each new commit. A reader that falls a channel's worth behind is dropped by the engine and starts again from the log after its last token, so a slow consumer never slows commits and never misses or repeats one. A token older than the log (segments are dropped after a flush unless an archive keeps them) fails with SQLSTATE 55000: start again from a backup. Tokens are per replica for now; one token for the whole group comes with ranges.
 
 ## Later, if needed
 

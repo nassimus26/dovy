@@ -382,8 +382,28 @@ test "encrypted tables and columns through SQL" {
     assert q(s, "select owner from plain") == ["grace"]
     ok(s, "update cards set pan = '4970-9' where id = 2")
     assert q(s, "select pan from cards where id = 2") == ["4970-9"]
-    assert code(s, "create index cards_owner on cards (owner)") == "0A000"
+    // Indexes on encrypted data are blind: their keys hold tokens.
+    ok(s, "create index cards_owner on cards (owner)")
+    ok(s, "create index cards_note on cards (note)")
     assert code(s, "create index plain_owner on plain (owner)") == "0A000"
     ok(s, "create index plain_id on plain (id)")
+    assert q(s, "select id from cards where owner = 'ada' order by id") == ["1", "3"]
+    ok(s, "insert into cards values (4, 'ada', '4970-4', 'y')")
+    ok(s, "update cards set owner = 'grace' where id = 1")
+    ok(s, "delete from cards where id = 3")
+    assert q(s, "select id from cards where owner = 'ada' order by id") == ["4"]
+    assert q(s, "select id from cards where owner = 'grace'") == ["1"]
+    assert q(s, "select id from cards where note = 'y' order by id") == ["2", "4"]
+    // No index key holds a value in plain.
+    let t = db.begin()
+    for (k, _) in t.scan("I/".bytes(), "I0".bytes()).ok() ?? [] {
+        let text = k.hex()
+        if text.startsWith("I/cards".bytes().hex()) {
+            assert not text.contains("ada".bytes().hex()) and not text.contains("grace".bytes().hex())
+        }
+    }
+    t.rollback()
+    ok(s, "drop index cards_owner")
+    assert q(s, "select id from cards where owner = 'ada' order by id") == ["4"]
     db.close()
 }

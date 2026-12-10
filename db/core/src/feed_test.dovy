@@ -1,0 +1,104 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The change feed: every commit once, in order, from the log and then
+// live; a reader that falls behind starts again from the log without
+// losing or repeating a commit; a token the log no longer reaches fails.
+
+import fs
+
+internal fun feedDb(name: String): Database {
+    let dir = ".dovy-build/feed-test-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return Database.open(dir).must()
+}
+
+internal fun putOne(db: Database, key: String, value: String): Int {
+    let t = db.begin()
+    t.put(key.bytes(), value.bytes()).must()
+    return t.commit().must()
+}
+
+internal fun describe(e: ChangeEvent): String =
+    e.writes.map { "${it.key.decodeUtf8() ?? "?"}=${it.value?.decodeUtf8() ?? "-"}" }.join(",")
+
+internal fun nextEvent(feed: ChangeFeed): ChangeEvent {
+    let r = feed.next() ?? fail("the feed ended")
+    return r.must()
+}
+
+test "a feed gives the commits the log holds, then each new one, in order" {
+    let db = feedDb("order")
+    let first = putOne(db, "a", "1")
+    _ = putOne(db, "b", "2")
+    let feed = db.changes().must()
+    assert nextEvent(feed).commit == first
+    assert describe(nextEvent(feed)) == "b=2"
+    let t = db.begin()
+    t.put("c".bytes(), "3".bytes()).must()
+    t.delete("a".bytes()).must()
+    let third = t.commit().must()
+    let e = nextEvent(feed)
+    assert e.commit == third and describe(e) == "a=-,c=3"
+    assert e.wall > 0
+    assert feed.token == third
+    // A read-only or rolled-back transaction gives nothing.
+    let r = db.begin()
+    r.put("z".bytes(), "no".bytes()).must()
+    r.rollback()
+    _ = putOne(db, "d", "4")
+    assert describe(nextEvent(feed)) == "d=4"
+    // From a token: only what came after it.
+    let later = db.changes(since = third).must()
+    assert describe(nextEvent(later)) == "d=4"
+    later.close()
+    assert later.next() == null
+    feed.close()
+    db.close()
+}
+
+test "a reader that falls behind starts again from the log and misses nothing" {
+    let db = feedDb("lag")
+    let feed = db.changes(capacity = 2).must()
+    for i in 1..20 {
+        _ = putOne(db, "k$i", "v$i")
+    }
+    for i in 1..20 {
+        let e = nextEvent(feed)
+        assert e.commit == i and describe(e) == "k$i=v$i"
+    }
+    _ = putOne(db, "after", "yes")
+    assert describe(nextEvent(feed)) == "after=yes"
+    feed.close()
+    db.close()
+}
+
+test "a token older than the log fails with 55000; the current one still works" {
+    let db = feedDb("old")
+    _ = putOne(db, "a", "1")
+    _ = putOne(db, "b", "2")
+    _ = db.flush().must()
+    let last = putOne(db, "c", "3")
+    match db.changes(since = 0) {
+        Ok(_) -> fail("an old token was accepted")
+        Err(e) -> {
+            assert e.sqlState == "55000"
+        }
+    }
+    let feed = db.changes(since = last - 1).must()
+    assert describe(nextEvent(feed)) == "c=3"
+    feed.close()
+    db.close()
+}
+
+test "closing the database ends a feed waiting for commits" {
+    let db = feedDb("end")
+    let feed = db.changes().must()
+    let scope = TaskScope()
+    scope.spawn {
+        sleep(Duration(20000000))
+        db.close()
+    }
+    assert feed.next() == null
+    scope.close()
+}

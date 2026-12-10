@@ -14,7 +14,7 @@
 // once with a serialization failure, as PostgreSQL's "could not serialize
 // access due to concurrent update".
 
-internal enum Op { Stats, Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close, BackupStart, BackupEnd, Rotate, Flush, RotateKey, Rewrap }
+internal enum Op { Stats, Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close, BackupStart, BackupEnd, Rotate, Flush, RotateKey, Rewrap, Prepare, Apply, Follow }
 
 internal value Call(
     internal op: Op,
@@ -25,6 +25,8 @@ internal value Call(
     internal value: Bytes = Bytes.empty(),
     internal point: Int = 0,
     internal master: MasterKey? = null,
+    internal changes: List<Change> = [],
+    internal feed: Channel<ChangeEvent>? = null,
     internal reply: Channel<Answer>
 )
 
@@ -34,7 +36,9 @@ internal value Answer(
     internal value: Bytes? = null,
     internal rows: List<(Bytes, Bytes)> = [],
     internal flag: Bool = false,
-    internal point: BackupPoint? = null
+    internal point: BackupPoint? = null,
+    internal changes: List<Change> = [],
+    internal events: List<ChangeEvent> = []
 )
 
 // Hands out transaction ids, which also order transactions by age.
@@ -54,8 +58,25 @@ shared class Counter() {
     internal get isClosed: Bool = closed
 }
 
+// Where the commits of a database go instead of straight to its engine:
+// a replicated database (db/replica) validates each transaction with
+// `Transaction.prepare`, has the replicas agree on its writes, and applies
+// them on every replica with `Database.applyWrites`.
+// The committer of a database; a class of its own, so that setting it
+// does not make every call of `Database` take a lock.
+shared class Hooks() {
+    var committer: (shared (Transaction) -> Result<Int, DbError>)? = null
+
+    internal fun set(c: (shared (Transaction) -> Result<Int, DbError>)?) {
+        committer = c
+    }
+
+    internal fun get(): (shared (Transaction) -> Result<Int, DbError>)? = committer
+}
+
 pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, internal encryption: Encryption? = null) : Closeable {
     let ids = Counter()
+    let hooks = Hooks()
     let scope = TaskScope()
 
     // Open the database in `dir` and start the fiber that serves it.
@@ -123,6 +144,43 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
         return call.reply.receive() ?? Answer(error = DbError(DbErrorKind.Closed, "the database is closed"))
     }
 
+    // Send every commit through `c` from now on, or straight to the
+    // engine again when `c` is null.
+    pub fun commitThrough(c: (shared (Transaction) -> Result<Int, DbError>)?) {
+        hooks.set(c)
+    }
+
+    internal fun committer(): (shared (Transaction) -> Result<Int, DbError>)? = hooks.get()
+
+    // Commit `writes` as they are, with no validation and no row locks:
+    // the writes of a transaction prepared on the replica that ran it, in
+    // the order the replicas agreed on. Commits are grouped as usual.
+    pub fun applyWrites(writes: List<Change>): Result<Int, DbError> {
+        let a = ask(Call(Op.Apply, 0, changes = writes, reply = Channel<Answer>(capacity = 1)))
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        return Ok(a.number)
+    }
+
+    // Every commit after the commit token `since` (0 for all the log
+    // holds), in commit order, then each new one as it commits.
+    pub fun changes(since: Int = 0, capacity: Int = 1024): Result<ChangeFeed, DbError> {
+        let feed = ChangeFeed(self, since, capacity)
+        feed.subscribe()?
+        return Ok(feed)
+    }
+
+    internal fun follow(since: Int, live: Channel<ChangeEvent>): Result<List<ChangeEvent>, DbError> {
+        let a = ask(Call(Op.Follow, 0, point = since, feed = live, reply = Channel<Answer>(capacity = 1)))
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        return Ok(a.events)
+    }
+
     // How many times the log was synced: fewer than the commits when
     // concurrent commits were grouped.
     pub fun syncs(): Int = ask(Call(Op.Stats, 0, reply = Channel<Answer>(capacity = 1))).number
@@ -188,8 +246,12 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
         if ids.isClosed {
             return
         }
-        _ = ask(Call(Op.Close, 0, reply = Channel<Answer>(capacity = 1)))
+        // Closed first, so a call made while the engine stops (a change
+        // feed starting again) is refused instead of waiting forever.
         ids.close()
+        let reply = Channel<Answer>(capacity = 1)
+        calls.send(Call(Op.Close, 0, reply = reply))
+        _ = reply.receive()
         scope.close()
     }
 }
@@ -208,7 +270,7 @@ internal fun serve(db: Db, calls: Channel<Call>) {
     while true {
         let call = carried ?? calls.receive() ?? break
         carried = null
-        if call.op == Op.Commit {
+        if call.op == Op.Commit or call.op == Op.Apply {
             // Group commit: this commit and every commit already waiting
             // are written, then made durable by one sync.
             db.deferSync = true
@@ -216,12 +278,14 @@ internal fun serve(db: Db, calls: Channel<Call>) {
             var next: Call? = call
             while true {
                 let c = next ?? break
-                if c.op != Op.Commit {
+                if c.op != Op.Commit and c.op != Op.Apply {
                     carried = c
                     break
                 }
                 let t = txns[c.txn]
-                if t == null {
+                if c.op == Op.Apply {
+                    group.add((c, answer(db.applyChanges(c.changes))))
+                } else if t == null {
                     group.add((c, gone))
                 } else {
                     let r = t.commit()
@@ -291,6 +355,17 @@ internal fun serve(db: Db, calls: Channel<Call>) {
             })
             continue
         }
+        if call.op == Op.Follow {
+            let live = call.feed ?? fail("a follow call without a channel")
+            call.reply.send(match db.follow(call.point, live) {
+                Ok(events) -> Answer(events = events)
+                Err(e) -> {
+                    live.close()
+                    Answer(error = e)
+                }
+            })
+            continue
+        }
         if call.op == Op.Stats {
             call.reply.send(Answer(number = db.syncCount))
             continue
@@ -332,6 +407,10 @@ internal fun serve(db: Db, calls: Channel<Call>) {
                 }
             }
             Op.Changed -> Answer(flag = t.changedSince(call.key))
+            Op.Prepare -> match db.prepare(t) {
+                Ok(changes) -> Answer(changes = changes)
+                Err(e) -> Answer(error = e)
+            }
             Op.Savepoint -> {
                 var list = points[call.txn] ?? []
                 list.add(t.savepoint())
@@ -458,6 +537,10 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
 
     // Make the writes durable and visible, then release the locks.
     pub fun commit(): Result<Int, DbError> {
+        let hooked = commitThroughHook()
+        if hooked != null {
+            return hooked
+        }
         let a = call(Op.Commit)
         finish()
         let e = a.error
@@ -465,6 +548,28 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
             return Err(e)
         }
         return Ok(a.number)
+    }
+
+    // The commit by the database's committer, null when it has none; the
+    // transaction ends either way.
+    internal fun commitThroughHook(): Result<Int, DbError>? {
+        let f = db.committer() ?? return null
+        let r = f(self)
+        _ = call(Op.Rollback)
+        finish()
+        return r
+    }
+
+    // Validate the transaction as a commit would, and give its writes,
+    // without committing them; it stays open, holding its locks, until
+    // it is rolled back. A committer uses it (see `commitThrough`).
+    pub fun prepare(): Result<List<Change>, DbError> {
+        let a = call(Op.Prepare)
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        return Ok(a.changes)
     }
 
     pub fun kvGet(key: Bytes): Result<Bytes?, DbError> = get(key)
@@ -493,5 +598,64 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
             return Err(e)
         }
         return Ok(Unit)
+    }
+}
+
+// A change feed (`Database.changes`): for caches, search indexes and event
+// pipelines. Read by one fiber. When it falls too far behind the commits,
+// the engine drops it, and it starts again from the log after the last
+// commit it gave, so a reader sees each commit once, in order.
+pub class ChangeFeed(internal db: Database, internal var last: Int, internal capacity: Int) : Closeable {
+    internal var backlog = List<ChangeEvent>()
+    internal var at = 0
+    internal var live = Channel<ChangeEvent>(capacity = 1)
+    internal var stopped = false
+
+    internal fun subscribe(): Result<Unit, DbError> {
+        live = Channel<ChangeEvent>(capacity = capacity)
+        backlog = db.follow(last, live)?
+        at = 0
+        return Ok(Unit)
+    }
+
+    // The commit token of the last commit given.
+    pub get token: Int = last
+
+    // The next commit, waiting for one; null once the feed or the database
+    // is closed, or an error when the feed cannot go on.
+    pub fun next(): Result<ChangeEvent, DbError>? {
+        while not stopped {
+            if at < backlog.count {
+                let e = backlog[at]
+                at += 1
+                if e.commit > last {
+                    last = e.commit
+                    return Ok(e)
+                }
+                continue
+            }
+            let e = live.receive()
+            if e != null {
+                if e.commit > last {
+                    last = e.commit
+                    return Ok(e)
+                }
+                continue
+            }
+            if stopped {
+                return null
+            }
+            // Dropped for lagging, or the database closed.
+            match subscribe() {
+                Ok(_) -> {}
+                Err(err) -> return if err.kind == DbErrorKind.Closed { null } else { Err(err) }
+            }
+        }
+        return null
+    }
+
+    pub fun close() {
+        stopped = true
+        live.close()
     }
 }

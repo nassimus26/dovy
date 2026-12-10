@@ -127,10 +127,10 @@ pub class MemoryLog() : LogStore {
     var syncs = 0
 
     // A log for one of the first replicas of a group: its membership is
-    // the voters given, as if a snapshot at index 0 held it.
-    pub static fun bootstrap(voters: List<Int>): MemoryLog {
+    // the voters (and learners) given, as if a snapshot at index 0 held it.
+    pub static fun bootstrap(voters: List<Int>, learners: List<Int> = []): MemoryLog {
         let m = MemoryLog()
-        m.install(Snapshot(0, 0, Membership(voters), Bytes.empty()))
+        m.install(Snapshot(0, 0, Membership(voters, [], learners), Bytes.empty()))
         return m
     }
 

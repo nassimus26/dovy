@@ -1,0 +1,83 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Mixed-precision groundwork (14.7, 14.9): rounding to `f16` and
+// `bfloat16` (nearest, ties to even, as NumPy and PyTorch round),
+// checkpoints written as F16 or BF16, and dynamic loss scaling.
+
+import fs
+import tensor.{Tensor, tensor, randn, floatToHalf, floatToBf16, halfToFloat, roundedToHalf, roundedToBf16}
+import ml.{Parameter, Sequential, Linear, Tanh, Adam, LossScaler, mse, save, load}
+
+fun main(): Result<Unit> {
+    // Ties to even, overflow, subnormals.
+    let xs = [f32(1), f32(1.00048828125), f32(1.00146484375), f32(65504), f32(65520), f32(6e-8), f32(-3.14159), f32(0.1)]
+    print(xs.map { floatToHalf(it) })
+    print(xs.map { floatToBf16(it) })
+    print(xs.map { halfToFloat(floatToHalf(it)) })
+    let t: Tensor<f32> = tensor([f32(0.1), f32(1000.7)], [2])
+    print(roundedToHalf(t))
+    print(roundedToBf16(t))
+
+    // Checkpoints at half the size.
+    let net = Sequential([Linear(32, 64, seed = 1), Tanh(), Linear(64, 2, seed = 2)])
+    let dir = fs.join("/tmp", "dovy-mixed-${__wallNanos()}")
+    fs.createDir(dir, parents = true)?
+    let full = fs.join(dir, "full.safetensors")
+    let half = fs.join(dir, "half.safetensors")
+    let brain = fs.join(dir, "brain.safetensors")
+    save(net, full)?
+    save(net, half, dtype = "F16")?
+    save(net, brain, dtype = "BF16")?
+    let fullSize = fs.size(full)?
+    let halfSize = fs.size(half)?
+    print(halfSize < fullSize * 6 / 10)
+    let copy = Sequential([Linear(32, 64), Tanh(), Linear(64, 2)])
+    load(copy, half)?
+    let w = net.named()[0].1.value
+    print(copy.named()[0].1.value.toList() == roundedToHalf(w).toList())
+    load(copy, brain)?
+    print(copy.named()[0].1.value.toList() == roundedToBf16(w).toList())
+    match save(net, full, dtype = "F8") {
+        Ok(_) -> print("saved")
+        Err(e) -> print(e.message)
+    }
+
+    // Loss scaling: an overflow skips the step and halves the scale.
+    let p = Parameter(tensor([f32(1)], [1]))
+    let scaler = LossScaler(scale = f32(1024), interval = 2)
+    p.grad = tensor([f32(2048)], [1])
+    print(scaler.unscale([p]))
+    print(p.grad)
+    p.grad = tensor([f32(1) / f32(0)], [1])
+    print(scaler.unscale([p]))
+    print(scaler.scale)
+    print(p.grad)
+    p.grad = tensor([f32(1)], [1])
+    print(scaler.unscale([p]))
+    p.grad = tensor([f32(1)], [1])
+    print(scaler.unscale([p]))
+    print(scaler.scale)
+
+    // Training with scaled losses reaches what unscaled training reaches.
+    let x: Tensor<f32> = randn([8, 4], seed = 3)
+    let y = x.slice(1, 0, 2)
+    let model = Sequential([Linear(4, 8, seed = 4), Tanh(), Linear(8, 2, seed = 5)])
+    let adam = Adam(model.parameters(), rate = f32(0.02))
+    let loss = LossScaler(scale = f32(256))
+    var last = f32(0)
+    for step in 0..<200 {
+        let l = mse(model.forward(x), y)
+        last = l.value
+        model.backward(loss.scaled(l.grad))
+        if loss.unscale(model.parameters()) {
+            adam.step()
+        }
+    }
+    print(last < f32(0.01))
+    fs.remove(full)?
+    fs.remove(half)?
+    fs.remove(brain)?
+    fs.removeDir(dir)?
+    return Ok(())
+}
