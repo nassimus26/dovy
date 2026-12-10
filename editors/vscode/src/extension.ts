@@ -17,7 +17,17 @@ import {
 let client: LanguageClient | undefined;
 let output: vscode.LogOutputChannel;
 
-export async function activate(context: vscode.ExtensionContext): Promise<void> {
+/** What the extension tells other extensions and its tests. */
+export interface DovyApi {
+  /** Whether `dovy lsp` is running. */
+  serverRunning(): boolean;
+  /** Why the server last failed to start, if it did. */
+  serverError(): string | undefined;
+}
+
+let lastError: string | undefined;
+
+export async function activate(context: vscode.ExtensionContext): Promise<DovyApi> {
   output = vscode.window.createOutputChannel("Dovy", { log: true });
   context.subscriptions.push(output);
 
@@ -41,6 +51,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   );
 
   await startServer(context);
+  return {
+    serverRunning: () => client?.isRunning() ?? false,
+    serverError: () => lastError,
+  };
 }
 
 export async function deactivate(): Promise<void> {
@@ -93,6 +107,8 @@ async function startServer(context: vscode.ExtensionContext): Promise<void> {
     await client.start();
   } catch (e) {
     client = undefined;
+    lastError = `${command} lsp: ${e}`;
+    output.error(`Could not start the Dovy language server: ${lastError}`);
     // Not awaited: activation must not wait for someone to answer.
     void vscode.window
       .showErrorMessage(
