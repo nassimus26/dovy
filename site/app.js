@@ -181,6 +181,7 @@ const HINTS = {
   "binary-trees": "Builds and discards millions of small binary trees: the cost of allocating and freeing memory.",
   "dot": "The dot product of two long lists of numbers, written as a plain loop.",
   "simd-dot": "The same dot product written with explicit vector instructions (SIMD).",
+  "quantized-dot": "The dot product of two lists of small integers (bytes), as used to compare compressed AI embeddings.",
   "simd-clamp": "Clamps every number of a long list to a range, with explicit vector instructions (SIMD).",
   "hashmap": "Counts pseudo-random integer keys in a hash map, then looks each one up: inserts, updates and lookups.",
   "sort": "Sorts a million records by a key, then a million integers.",

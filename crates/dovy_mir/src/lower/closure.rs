@@ -280,6 +280,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             field_at: Default::default(),
             list_blocks: Default::default(),
             elem_ranges: Default::default(),
+            idiom: None,
         };
         let mut f = FnLower {
             l,
