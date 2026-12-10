@@ -1,0 +1,462 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A node of a Dovy-DB cluster: its copy of the ranges it holds, in one
+// local `Database`, kept by one Raft group per range, and the entry points
+// other nodes call to read and to commit.
+//
+// What each range's log holds, applied in order by every replica of it:
+//
+// - `Prepare`: a transaction's reads in this range, with the version of
+//   each key it read, and its writes. The replica votes yes when no key
+//   read changed since and no other transaction holds an intent that
+//   conflicts; a yes leaves intents (a write intent on each key written,
+//   a read intent on each key read) that make later conflicting prepares
+//   vote no. The range of the first write (the anchor) also records the
+//   transaction as pending.
+// - `Decide`: commit or abort. A commit writes the values held by the
+//   transaction's write intents, each with the version of this entry, and
+//   every intent of the transaction goes. The anchor records the outcome
+//   first, so it is where the outcome is known.
+// - `OnePhase`: a transaction that touches one range only, validated and
+//   written by one entry.
+//
+// Every replica applies the same entries in the same order, so they all
+// vote the same. Versions are the index of the entry that wrote the key.
+//
+// Local keys: `U/<key>` the value (8-byte version, a presence byte, the
+// bytes); `Q/i/<hex key>` a write intent; `Q/r/<hex key>/<txn>` a read
+// intent; `Q/t/<txn>` a transaction's state on its anchor; `Q/a/<range>`
+// the last entry applied, written with the entry.
+
+import cluster
+import cluster.{Cluster, Node, Request}
+import cluster.consensus.{RaftService, RaftPeer, RaftConfig, Committed, Proposed}
+import binary
+import dovydb.*
+
+pub value ReadMark(pub key: Bytes, pub version: Int)
+
+internal value PrepareEntry(txn: String, anchor: Bool, reads: List<ReadMark>, writes: List<Change>)
+
+internal value DecideEntry(txn: String, commit: Bool, anchor: Bool, reads: List<Bytes>, writes: List<Bytes>)
+
+// One entry of a range's log: `kind` 1 prepare, 2 decide, 3 one phase.
+internal value RangeEntry(kind: Int, prepare: PrepareEntry? = null, decide: DecideEntry? = null)
+
+internal value GetRequest(range: Int, key: Bytes)
+
+internal value GetReply(leader: Int, served: Bool, present: Bool, value: Bytes, version: Int, error: String = "")
+
+internal value ProposeRequest(range: Int, entry: RangeEntry)
+
+internal value VoteReply(leader: Int, served: Bool, vote: Bool, error: String = "", unknown: Bool = false)
+
+// Each range's last applied entry, and the votes of recent entries.
+shared class RangeState() {
+    var applied = Map<Int, Int>()
+    var votes = Map<Int, Bool>()
+
+    internal fun appliedOf(range: Int): Int = applied[range] ?? 0
+
+    internal fun reached(range: Int, index: Int, vote: Bool) {
+        applied[range] = index
+        votes[range * 1099511627776 + index] = vote
+    }
+
+    internal fun setApplied(range: Int, index: Int) {
+        applied[range] = index
+    }
+
+    @ParksLocked
+    internal fun waitFor(range: Int, index: Int) {
+        waitUntil { (applied[range] ?? 0) >= index }
+    }
+
+    internal fun takeVote(range: Int, index: Int): Bool = votes.remove(range * 1099511627776 + index) ?? false
+}
+
+// The leader each range last named, so calls go to it first.
+shared class Leaders() {
+    var known = Map<Int, Int>()
+
+    internal fun get(range: Int): Int = known[range] ?? 0
+
+    internal fun set(range: Int, node: Int) {
+        known[range] = node
+    }
+}
+
+pub shared class ClusterDatabase(
+    pub id: Int,
+    pub layout: Layout,
+    internal on: Cluster,
+    internal local: Database,
+    internal service: RaftService,
+    internal state: RangeState,
+    internal feed: Channel<Committed>,
+    internal peers: List<RaftPeer>,
+    internal leaders: Leaders,
+    internal limit: Duration,
+) : Closeable {
+    let applier = TaskScope()
+    let ids = TxnIds()
+
+    // Start node `id` of the cluster `peers` (every node of it, by Raft
+    // id) with `layout`, keeping its copy in `dir`.
+    pub static fun start(
+        dir: String,
+        on: Cluster,
+        id: Int,
+        peers: List<RaftPeer>,
+        layout: Layout,
+        options: Options = Options(),
+        config: RaftConfig = RaftConfig(),
+        commitTimeout: Duration = Duration(10000000000),
+    ): Result<ClusterDatabase, DbError> {
+        let db = Database.open(dir, options)?
+        let state = RangeState()
+        let mine = layout.rangesOf(id)
+        var voters = Map<Int, List<Int>>()
+        for r in mine {
+            voters[r.id] = r.replicas
+            state.setApplied(r.id, appliedIn(db, r.id)?)
+        }
+        let feed = Channel<Committed>(capacity = 256)
+        let service = match RaftService.start(on, id, peers, mine.map { it.id }, feed, config, logs = "$dir/raft", layout = voters) {
+            Ok(s) -> s
+            Err(e) -> {
+                db.close()
+                return Err(DbError(DbErrorKind.Io, "the node's Raft logs: ${e.message}"))
+            }
+        }
+        let node = ClusterDatabase(id, layout, on, db, service, state, feed, peers, Leaders(), commitTimeout)
+        node.applier.spawn {
+            for c in feed {
+                if c.index > state.appliedOf(c.group) {
+                    let vote = applyRangeEntry(db, c.group, c.index, c.data)
+                    state.reached(c.group, c.index, vote)
+                }
+            }
+        }
+        on.handle("dovydb.get") { r -> node.serveGet(r) }
+        on.handle("dovydb.propose") { r -> node.serveProposal(r) }
+        return Ok(node)
+    }
+
+    // Start a transaction, run from this node over every range.
+    pub fun begin(): ClusterTransaction = ClusterTransaction(self, "${id}-${ids.take()}")
+
+    // Run `body` in a transaction and commit it, again after a
+    // serialization failure, up to `attempts` times.
+    pub fun transact<T>(attempts: Int = 50, body: (ClusterTransaction) -> Result<T, DbError>): Result<T, DbError> {
+        var tries = 0
+        while true {
+            let txn = begin()
+            let result = match body(txn) {
+                Ok(v) -> match txn.commit() {
+                    Ok(_) -> return Ok(v)
+                    Err(e) -> e
+                }
+                Err(e) -> e
+            }
+            tries += 1
+            if not result.isTransient or tries >= attempts {
+                return Err(result)
+            }
+            sleep(Duration(nanos = 200000 * tries * (1 + id % 3)))
+        }
+        return Err(DbError(DbErrorKind.Conflict, "gave up"))
+    }
+
+    // Whether this node leads range `range` now.
+    pub fun leads(range: Int): Bool = (service.status(range)?.leader ?? 0) == id
+
+    // The index of the last entry of `range` this node applied.
+    pub fun applied(range: Int): Int = state.appliedOf(range)
+
+    // Fault injection for tests: cut this node off from `ids`.
+    pub fun partition(ids: List<Int>) {
+        service.partition(ids)
+    }
+
+    pub fun close() {
+        service.close()
+        feed.close()
+        applier.close()
+        local.close()
+    }
+
+    // --- served for other nodes ---
+
+    internal fun serveGet(r: Request): Result<Bytes, String> {
+        let req = binary.decode<GetRequest>(r.payload).ok() ?? return Err("not a get request")
+        let leader = service.status(req.range)?.leader ?? 0
+        if leader != id {
+            return Ok(binary.encode(GetReply(leader, false, false, Bytes.empty(), 0)))
+        }
+        let t = local.begin(Isolation.ReadCommitted)
+        let got = t.get(dataKey(req.key))
+        t.rollback()
+        let raw = match got {
+            Ok(v) -> v
+            Err(e) -> return Ok(binary.encode(GetReply(id, false, false, Bytes.empty(), 0, e.message)))
+        }
+        let s = decodeStored(raw)
+        return Ok(binary.encode(GetReply(id, true, s.present, s.value, s.version)))
+    }
+
+    internal fun serveProposal(r: Request): Result<Bytes, String> {
+        let req = binary.decode<ProposeRequest>(r.payload).ok() ?? return Err("not a proposal")
+        let status = service.status(req.range) ?? return Ok(binary.encode(VoteReply(0, false, false, "no range ${req.range} here")))
+        if status.leader != id {
+            return Ok(binary.encode(VoteReply(status.leader, false, false)))
+        }
+        let p = service.propose(req.range, binary.encode(req.entry), term = status.term, limit = limit)
+        if p.unknown {
+            return Ok(binary.encode(VoteReply(id, true, false, p.error ?? "", unknown = true)))
+        }
+        if p.error != null {
+            return Ok(binary.encode(VoteReply(status.leader, false, false, p.error ?? "")))
+        }
+        state.waitFor(req.range, p.index)
+        return Ok(binary.encode(VoteReply(id, true, state.takeVote(req.range, p.index))))
+    }
+
+    // --- called by transactions ---
+
+    internal fun nodeOf(id: Int): Node? = peers.find({ it.id == id })?.node
+
+    // Call `name` on the leader of `range`, finding it: the hinted leader
+    // first, then each replica, following redirects, for up to the commit
+    // time limit.
+    internal fun callLeader(range: Int, name: String, payload: Bytes): Result<Bytes, DbError> {
+        let def = layout.range(range) ?? return Err(DbError(DbErrorKind.Schema, "no range $range"))
+        let started = __wallNanos()
+        var turn = 0
+        while __wallNanos() - started < limit.nanos {
+            var target = leaders.get(range)
+            if target == 0 {
+                target = def.replicas[turn % def.replicas.count]
+            }
+            turn += 1
+            let node = nodeOf(target) ?? return Err(DbError(DbErrorKind.Schema, "no node $target"))
+            match on.call(node, name, payload, Duration(2000000000)) {
+                Ok(bytes) -> {
+                    let hint = leaderIn(name, bytes)
+                    if hint.served {
+                        leaders.set(range, target)
+                        return Ok(bytes)
+                    }
+                    leaders.set(range, if hint.leader != target { hint.leader } else { 0 })
+                }
+                Err(_) -> leaders.set(range, 0)
+            }
+            if leaders.get(range) == 0 {
+                sleep(Duration(30000000))
+            }
+        }
+        return Err(DbError(DbErrorKind.Io, "range $range has no reachable leader", "08006"))
+    }
+}
+
+internal value Hint(leader: Int, served: Bool)
+
+internal fun leaderIn(name: String, bytes: Bytes): Hint {
+    if name == "dovydb.get" {
+        let r = binary.decode<GetReply>(bytes).ok() ?? return Hint(0, false)
+        return Hint(r.leader, r.served)
+    }
+    let r = binary.decode<VoteReply>(bytes).ok() ?? return Hint(0, false)
+    return Hint(r.leader, r.served)
+}
+
+shared class TxnIds() {
+    var next = 0
+
+    internal fun take(): Int {
+        next += 1
+        return next
+    }
+}
+
+// --- the state machine of a range, on every replica ---
+
+internal value Stored(present: Bool, value: Bytes, version: Int)
+
+internal fun dataKey(key: Bytes): Bytes = "U/".bytes().add(key)
+
+internal fun intentKey(key: Bytes): Bytes = "Q/i/${key.hex()}".bytes()
+
+internal fun readIntentPrefix(key: Bytes): Bytes = "Q/r/${key.hex()}/".bytes()
+
+internal fun appliedKey(range: Int): Bytes = "Q/a/$range".bytes()
+
+internal fun encodeStored(s: Stored): Bytes {
+    let out = ByteBuffer()
+    putFixed8(out, s.version)
+    out.add(u8(if s.present { 1 } else { 0 }))
+    out.addBytes(s.value)
+    return out.toBytes()
+}
+
+internal fun decodeStored(raw: Bytes?): Stored {
+    let b = raw ?? return Stored(false, Bytes.empty(), 0)
+    if b.count < 9 {
+        return Stored(false, Bytes.empty(), 0)
+    }
+    return Stored(Int(b[8]) == 1, b.slice(9, b.count), fixed8At(b, 0))
+}
+
+// A write intent: the transaction and the value it would write.
+internal value Intent(txn: String, change: Change)
+
+internal fun appliedIn(db: Database, range: Int): Result<Int, DbError> {
+    let t = db.begin(Isolation.ReadCommitted)
+    let v = t.get(appliedKey(range))
+    t.rollback()
+    let raw = v? ?? return Ok(0)
+    return Ok(if raw.count == 8 { fixed8At(raw, 0) } else { 0 })
+}
+
+// Apply entry `index` of `range`; its vote.
+internal fun applyRangeEntry(db: Database, range: Int, index: Int, data: Bytes): Bool {
+    let t = db.begin(Isolation.ReadCommitted)
+    let vote = if data.count == 0 { true } else { match binary.decode<RangeEntry>(data) {
+        Ok(e) -> match applyIn(t, e, index) {
+            Ok(v) -> v
+            Err(err) -> fail("a range cannot apply an agreed entry: ${err.message}")
+        }
+        Err(_) -> fail("a range entry that does not decode")
+    } }
+    let mark = ByteBuffer()
+    putFixed8(mark, index)
+    must(t.put(appliedKey(range), mark.toBytes()))
+    match t.commit() {
+        Ok(_) -> {}
+        Err(e) -> fail("a range cannot apply an agreed entry: ${e.message}")
+    }
+    return vote
+}
+
+internal fun must(r: Result<Unit, DbError>) {
+    match r {
+        Ok(_) -> {}
+        Err(e) -> fail(e.message)
+    }
+}
+
+internal fun applyIn(t: Transaction, e: RangeEntry, index: Int): Result<Bool, DbError> {
+    if e.kind == 2 {
+        let d = e.decide ?? return Ok(false)
+        decide(t, d, index)?
+        return Ok(true)
+    }
+    let p = e.prepare ?? return Ok(false)
+    if not (valid(t, p)?) {
+        if e.kind == 1 and p.anchor {
+            t.put("Q/t/${p.txn}".bytes(), "A".bytes())?
+        }
+        return Ok(false)
+    }
+    if e.kind == 3 {
+        for w in p.writes {
+            t.put(dataKey(w.key), encodeStored(Stored(w.value != null, w.value ?? Bytes.empty(), index)))?
+        }
+        return Ok(true)
+    }
+    for m in p.reads {
+        t.put(readIntentPrefix(m.key).add(p.txn.bytes()), Bytes.empty())?
+    }
+    for w in p.writes {
+        t.put(intentKey(w.key), binary.encode(Intent(p.txn, w)))?
+    }
+    if p.anchor {
+        t.put("Q/t/${p.txn}".bytes(), "P".bytes())?
+    }
+    return Ok(true)
+}
+
+// Whether `p` may go on: every key it read is still at the version it
+// read, and no other transaction holds a conflicting intent.
+internal fun valid(t: Transaction, p: PrepareEntry): Result<Bool, DbError> {
+    for m in p.reads {
+        if decodeStored(t.get(dataKey(m.key))?).version != m.version {
+            return Ok(false)
+        }
+        if writeIntentOther(t, m.key, p.txn)? {
+            return Ok(false)
+        }
+    }
+    for w in p.writes {
+        if writeIntentOther(t, w.key, p.txn)? {
+            return Ok(false)
+        }
+        let low = readIntentPrefix(w.key)
+        for (k, _) in t.scan(low, upTo(low))? {
+            if k.slice(low.count, k.count) != p.txn.bytes() {
+                return Ok(false)
+            }
+        }
+    }
+    return Ok(true)
+}
+
+internal fun writeIntentOther(t: Transaction, key: Bytes, txn: String): Result<Bool, DbError> {
+    let raw = t.get(intentKey(key))? ?? return Ok(false)
+    let i = binary.decode<Intent>(raw).ok() ?? return Ok(true)
+    return Ok(i.txn != txn)
+}
+
+internal fun decide(t: Transaction, d: DecideEntry, index: Int): Result<Unit, DbError> {
+    if d.anchor {
+        let rec = "Q/t/${d.txn}".bytes()
+        let now = t.get(rec)?
+        if now != null and (now.decodeUtf8() ?? "") != "P" {
+            // Decided already: a decision is applied once.
+            return Ok(Unit)
+        }
+        t.put(rec, (if d.commit { "C" } else { "A" }).bytes())?
+    }
+    for k in d.writes {
+        let raw = t.get(intentKey(k))? ?? continue
+        let i = binary.decode<Intent>(raw).ok() ?? continue
+        if i.txn != d.txn {
+            continue
+        }
+        if d.commit {
+            let v = i.change.value
+            t.put(dataKey(k), encodeStored(Stored(v != null, v ?? Bytes.empty(), index)))?
+        }
+        t.delete(intentKey(k))?
+    }
+    for k in d.reads {
+        t.delete(readIntentPrefix(k).add(d.txn.bytes()))?
+    }
+    return Ok(Unit)
+}
+
+internal fun upTo(b: Bytes): Bytes {
+    let out = ByteBuffer()
+    out.addBytes(b)
+    out.add(u8(255))
+    return out.toBytes()
+}
+
+internal fun putFixed8(out: ByteBuffer, v: Int) {
+    var i = 0
+    while i < 8 {
+        out.add(u8((v >> (8 * (7 - i))) & 0xFF))
+        i += 1
+    }
+}
+
+internal fun fixed8At(data: Bytes, at: Int): Int {
+    var v = 0
+    var i = 0
+    while i < 8 {
+        v = (v << 8) | Int(data[at + i])
+        i += 1
+    }
+    return v
+}
