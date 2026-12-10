@@ -42,4 +42,18 @@ class DovyLexerTest {
             t,
         )
     }
+
+    @Test
+    fun reservedWordsAreKeywordsAndOperatorsTakeTheLongestMatch() {
+        val t = tokens("pub fun f(value: Int?) = value ?: 0 ..< x ??= y !== z **= 2 as? T")
+        assertEquals("KEYWORD" to "pub", t[0])
+        assertEquals("KEYWORD" to "fun", t[1])
+        assertEquals("IDENTIFIER" to "value", t[4])
+        assertEquals(
+            listOf("..<", "??=", "!==", "**="),
+            t.filter { it.first == "OPERATOR" && it.second.length == 3 }.map { it.second },
+        )
+        assertEquals("KEYWORD" to "as", t[t.size - 3])
+        assertEquals("OPERATOR" to "?", t[t.size - 2])
+    }
 }

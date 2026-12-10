@@ -54,6 +54,17 @@ pub struct TestArgs {
     /// In a workspace, test this one member.
     #[arg(short = 'p', long = "package", value_name = "MEMBER")]
     pub package: Option<String>,
+    /// How results are reported: `human`, or `teamcity` service messages on
+    /// standard output, one tree node per file and per test, as each test
+    /// ends (IDE test trees read them).
+    #[arg(long, value_enum, default_value_t = Format::Human)]
+    pub format: Format,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Format {
+    Human,
+    Teamcity,
 }
 
 /// A marker the runner starts its result lines with.
@@ -142,15 +153,49 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     let exe = out_dir.join(project::exe_name(&format!("{}_test", unit.name), crate::targets::host_triple()));
     crate::emit(&view_unit, &mir, &exe, false, &crate::Extra::default())?;
 
+    let tree = (args.format == Format::Teamcity).then(|| Tree::start(&unit, &tests, &to_run, &ignored));
     let started = std::time::Instant::now();
-    let output = std::process::Command::new(&exe)
+    let mut child = std::process::Command::new(&exe)
         .current_dir(&root)
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::inherit())
-        .output()
+        .spawn()
         .map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
+    // Read the results as the tests end, so a test tree fills in live.
+    let mut stdout = String::new();
+    {
+        use std::io::BufRead as _;
+        let pipe = child.stdout.take().expect("piped stdout");
+        let mut reader = std::io::BufReader::new(pipe);
+        let mut line = Vec::new();
+        let mut pending = String::new();
+        while reader.read_until(b'\n', &mut line).map_err(|e| format!("cannot read the test runner: {e}"))? > 0 {
+            let text = String::from_utf8_lossy(&line).into_owned();
+            line.clear();
+            stdout.push_str(&text);
+            let Some(tree) = &tree else { continue };
+            let bare = text.trim_end_matches(['\n', '\r']);
+            if bare.starts_with(MARK) || !pending.is_empty() {
+                pending.push_str(&text);
+                let done = bare.starts_with(&format!("{MARK}pass ")) || bare == format!("{MARK}end");
+                if done {
+                    for r in read_results(&pending) {
+                        tree.result(&unit, &tests, &r);
+                    }
+                    pending.clear();
+                }
+            } else {
+                tree.output(&text);
+            }
+        }
+    }
+    let status = child.wait().map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
+    let output = std::process::Output { status, stdout: Vec::new(), stderr: Vec::new() };
     let elapsed = started.elapsed();
-    let stdout = String::from_utf8_lossy(&output.stdout);
     let results = read_results(&stdout);
+    if let Some(tree) = &tree {
+        tree.finish(&unit, &tests, &to_run, &results);
+    }
 
     let mut failed = Vec::new();
     let mut passed = 0;
@@ -399,6 +444,128 @@ fn junit(unit: &project::Unit, tests: &[TestDecl], results: &[Outcome], ignored:
     }
     x.push_str("</testsuite>\n");
     x
+}
+
+/// TeamCity service messages for an IDE's test tree, in the id-based form:
+/// node 0 is the run, each file a suite under it, each test a node under its
+/// file. Tests run in parallel, so a test's node opens when its result comes.
+struct Tree {
+    /// The suite node of each file that has selected tests, by file index.
+    suites: std::collections::BTreeMap<usize, usize>,
+}
+
+impl Tree {
+    fn start(unit: &project::Unit, tests: &[TestDecl], to_run: &[usize], ignored: &[usize]) -> Tree {
+        let mut suites = std::collections::BTreeMap::new();
+        for k in to_run.iter().chain(ignored) {
+            let file = tests[*k].file;
+            if !suites.contains_key(&file) {
+                let id = suites.len() + 1;
+                suites.insert(file, id);
+            }
+        }
+        println!("##teamcity[enteredTheMatrix]");
+        println!("##teamcity[testingStarted]");
+        for (file, id) in &suites {
+            let f = &unit.files[*file];
+            println!(
+                "##teamcity[testSuiteStarted nodeId='{id}' parentNodeId='0' name='{}' locationHint='dovy://{}']",
+                tc(&f.display),
+                tc(&f.path.to_string_lossy())
+            );
+        }
+        let tree = Tree { suites };
+        for k in ignored {
+            let (id, parent) = tree.ids(tests, *k);
+            println!(
+                "##teamcity[testStarted nodeId='{id}' parentNodeId='{parent}' name='{}' locationHint='{}']",
+                tc(&tests[*k].name),
+                tc(&location(unit, &tests[*k]))
+            );
+            println!(
+                "##teamcity[testIgnored nodeId='{id}' message='{}']",
+                tc(tests[*k].ignore.as_deref().unwrap_or("ignored"))
+            );
+            println!("##teamcity[testFinished nodeId='{id}']");
+        }
+        tree
+    }
+
+    /// The node of test `k` and of its file.
+    fn ids(&self, tests: &[TestDecl], k: usize) -> (String, usize) {
+        (format!("t{k}"), self.suites.get(&tests[k].file).copied().unwrap_or(0))
+    }
+
+    fn result(&self, unit: &project::Unit, tests: &[TestDecl], r: &Outcome) {
+        let (id, parent) = self.ids(tests, r.k);
+        let t = &tests[r.k];
+        println!(
+            "##teamcity[testStarted nodeId='{id}' parentNodeId='{parent}' name='{}' locationHint='{}']",
+            tc(&t.name),
+            tc(&location(unit, t))
+        );
+        if !r.passed {
+            let first = r.message.lines().next().unwrap_or("failed");
+            println!("##teamcity[testFailed nodeId='{id}' message='{}' details='{}']", tc(first), tc(&r.message));
+        }
+        println!("##teamcity[testFinished nodeId='{id}' duration='{}']", r.ms);
+    }
+
+    /// A line the tests printed, outside any test's node.
+    fn output(&self, text: &str) {
+        print!("{text}");
+    }
+
+    /// Closes the suites; tests that never reported (the runner stopped)
+    /// show as failed.
+    fn finish(&self, unit: &project::Unit, tests: &[TestDecl], to_run: &[usize], results: &[Outcome]) {
+        for k in to_run {
+            if !results.iter().any(|r| r.k == *k) {
+                let missing = Outcome {
+                    k: *k,
+                    passed: false,
+                    ms: 0,
+                    message: "the test runner stopped before this test finished".to_string(),
+                };
+                self.result(unit, tests, &missing);
+            }
+        }
+        for id in self.suites.values() {
+            println!("##teamcity[testSuiteFinished nodeId='{id}']");
+        }
+        println!("##teamcity[testingFinished]");
+        use std::io::Write as _;
+        let _ = std::io::stdout().flush();
+    }
+}
+
+/// Where a test is written: `dovy://FILE:LINE`, the line counted from 1.
+fn location(unit: &project::Unit, t: &TestDecl) -> String {
+    let f = &unit.files[t.file];
+    let offset = usize::from(t.range.start()).min(f.text.len());
+    let line = f.text[..offset].matches('\n').count() + 1;
+    format!("dovy://{}:{line}", f.path.to_string_lossy())
+}
+
+/// Escapes a value of a TeamCity service message.
+fn tc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '|' => out.push_str("||"),
+            '\'' => out.push_str("|'"),
+            '\n' => out.push_str("|n"),
+            '\r' => out.push_str("|r"),
+            '[' => out.push_str("|["),
+            ']' => out.push_str("|]"),
+            '\u{85}' => out.push_str("|x"),
+            '\u{2028}' => out.push_str("|l"),
+            '\u{2029}' => out.push_str("|p"),
+            '\u{1}' => {}
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 fn package_or_root(package: &str, name: &str) -> String {

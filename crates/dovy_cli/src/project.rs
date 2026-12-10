@@ -496,8 +496,13 @@ pub fn package_name(raw: &str) -> String {
 
 /// `dovy new <name>`: a project that prints a greeting.
 pub fn create(dir: &Path) -> Result<(), String> {
+    // An existing directory is fine while it holds no project and no
+    // sources: an IDE's new-project wizard makes the directory first.
     if dir.exists() {
-        return Err(format!("{} already exists", dir.display()));
+        let taken = |rel: &str| dir.join(rel).exists();
+        if !dir.is_dir() || taken("dovy.toml") || taken("src") {
+            return Err(format!("{} already exists", dir.display()));
+        }
     }
     let raw = dir.file_name().ok_or("give the project a name")?.to_string_lossy();
     let name = package_name(&raw);

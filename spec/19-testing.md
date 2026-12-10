@@ -246,11 +246,13 @@ bench "parsing a large document" {
 | `dovy test --coverage-min 80` | Fail when coverage is below 80% |
 | `dovy test --doc` | Only documentation examples |
 | `dovy test --tag slow`, `--skip-tag slow` | Select by `@Tag` |
+| `dovy test --format teamcity` | Results as TeamCity service messages on standard output, as each test ends, for IDE test trees |
 
 - `@Ignore("reason")` skips a test. `@When(...)` restricts it to a platform.
 - Every test has a time limit of 60 seconds, changed per test with `@Timeout(d)` or for the project in `dovy.toml`. A test that hits it fails with the stack of every fiber it started.
 - Services are tested in process with `TestClient`, `test.database()` and `wire` overrides ([chapter 24](24-conveniences.md#2410-testing-these-features)).
 - Output is quiet on success and detailed on failure. Results are also written as JUnit XML for continuous integration.
+- `--format teamcity` prints the id-based form of TeamCity service messages: node `0` is the run, each file with selected tests a suite under it, each test a node under its file. Tests run in parallel, so a test's `testStarted` comes with its result, carrying its `duration`; a failure carries the first line of the message and the whole message as details; ignored tests come first. Each node's `locationHint` is `dovy://FILE:LINE` (a file's suite has no line). What the tests print goes to standard output between the messages, and the summary stays on standard error.
 
 ## 19.13 Migrated tests
 

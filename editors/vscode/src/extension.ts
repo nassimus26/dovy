@@ -28,6 +28,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
     vscode.commands.registerCommand("dovy.runFile", (uri?: vscode.Uri) => runFile(uri)),
     vscode.commands.registerCommand("dovy.debugFile", (uri?: vscode.Uri) => debugFile(uri)),
+    vscode.commands.registerCommand("dovy.showGeneratedCode", () => showGeneratedCode()),
     vscode.debug.registerDebugAdapterDescriptorFactory("dovy", new DovyDebugAdapterFactory()),
     vscode.debug.registerDebugConfigurationProvider("dovy", new DovyDebugConfigurationProvider()),
     vscode.tasks.registerTaskProvider("dovy", new DovyTaskProvider()),
@@ -112,6 +113,37 @@ async function stopServer(): Promise<void> {
       // The server may already be gone.
     }
   }
+}
+
+/**
+ * Opens, beside the editor, what the compiler wrote for the type around the
+ * cursor (`@Data`, `@Derive` and the other generators), from the server's
+ * `dovy/generatedCode` request.
+ */
+export async function showGeneratedCode(): Promise<vscode.TextDocument | undefined> {
+  const editor = vscode.window.activeTextEditor;
+  if (editor === undefined || editor.document.languageId !== "dovy") {
+    void vscode.window.showWarningMessage("Put the cursor in a Dovy type first.");
+    return undefined;
+  }
+  if (client === undefined) {
+    void vscode.window.showWarningMessage("The Dovy language server is not running.");
+    return undefined;
+  }
+  const result = await client.sendRequest<{ type: string; code: string } | null>("dovy/generatedCode", {
+    textDocument: { uri: editor.document.uri.toString() },
+    position: editor.selection.active,
+  });
+  if (result === null || result === undefined) {
+    void vscode.window.showInformationMessage("The compiler generates nothing for the type here.");
+    return undefined;
+  }
+  const doc = await vscode.workspace.openTextDocument({
+    language: "dovy",
+    content: `// Generated for ${result.type}\n\n${result.code}\n`,
+  });
+  await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.Beside, preview: true });
+  return doc;
 }
 
 function currentDovyFile(uri?: vscode.Uri): vscode.Uri | undefined {
