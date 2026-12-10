@@ -7,8 +7,9 @@
 //! server with a user (`mongodb://user:secret@127.0.0.1:27018/dovy`):
 //! SCRAM-SHA-256, inserts, finds, updates, deletes, unique indexes,
 //! aggregation, cursors read in batches, transactions in a session, a
-//! change stream, and the pool shared by fibers. Without them the test
-//! says so and passes; `run/mongo_bson.dovy` covers BSON.
+//! change stream, and the pool shared by fibers; and a `DocumentRepository`
+//! with queries derived from its method names. Without them the tests
+//! say so and pass; `run/mongo_bson.dovy` covers BSON.
 
 use std::process::Command;
 
@@ -133,4 +134,105 @@ fn the_driver_talks_to_real_servers() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{}{}", stdout, String::from_utf8_lossy(&out.stderr));
     assert_eq!(stdout, EXPECTED);
+}
+
+const REPOSITORY: &str = r#"import docs
+import docs.{DocumentRepository, Changes}
+import mongo
+
+value Author(name: String, country: String)
+
+@Collection("articles")
+value Article(@Id id: String = "", title: String, tags: List<String>, author: Author, views: Int, published: Bool = true)
+
+@Repository
+trait ArticleRepo : DocumentRepository<Article, String> {
+    fun findByTagsContaining(tag: String): Result<List<Article>>
+    fun findByAuthorNameOrderByViewsDesc(name: String): Result<List<Article>>
+    fun findFirstByOrderByViewsDesc(): Result<Article?>
+    fun findByViewsBetween(low: Int, high: Int): Result<List<Article>>
+    fun findByTitleStartingWithIgnoreCase(prefix: String): Result<List<Article>>
+    fun findByViewsGreaterThanOrAuthorCountry(views: Int, country: String): Result<List<Article>>
+    fun getByTitle(title: String): Result<Article>
+    fun countByPublishedTrue(): Result<Int>
+    fun existsByAuthorCountry(country: String): Result<Bool>
+    fun deleteByViewsLessThan(views: Int): Result<Int>
+}
+
+fun main(): Result<Unit> {
+    let client = mongo.Client.connect(mongo.Config.url("URL")?)?
+    let db = client.database("dovy_test")
+    db.collection("articles").drop()?
+    let repo: any ArticleRepo = ArticleRepoImpl(db)
+    let a = repo.insert(Article(title = "Fibers", tags = ["dovy", "runtime"], author = Author("Ana", "PT"), views = 10))?
+    print("key made: ${a.id.byteCount == 24}")
+    repo.insertAll([
+        Article(title = "Regions", tags = ["dovy"], author = Author("Bo", "SE"), views = 50),
+        Article(title = "fiber pools", tags = ["runtime"], author = Author("Ana", "PT"), views = 5, published = false),
+    ])?
+    print("count ${repo.count()?}")
+    print((repo.findByTagsContaining("dovy")?).map { it.title })
+    print((repo.findByAuthorNameOrderByViewsDesc("Ana")?).map { it.title })
+    print((repo.findFirstByOrderByViewsDesc()?)?.title ?? "none")
+    print((repo.findByViewsBetween(5, 10)?).map { it.title })
+    print((repo.findByTitleStartingWithIgnoreCase("FIB")?).map { it.title })
+    print((repo.findByViewsGreaterThanOrAuthorCountry(40, "PT")?).map { it.title }.count)
+    print((repo.getByTitle("Regions")?).author.name)
+    match repo.getByTitle("Nothing") {
+        Ok(_) -> print("unexpected")
+        Err(e) -> print(e.message)
+    }
+    print("published ${repo.countByPublishedTrue()?}, from SE ${repo.existsByAuthorCountry("SE")?}, from US ${repo.existsByAuthorCountry("US")?}")
+    print(repo.patch(a.id, Changes().increment("views", by = 5).push("tags", "fibers").set("author.country", "BR"))?)
+    let b = repo.get(a.id)?
+    print("${b.views} ${b.tags} ${b.author.country}")
+    repo.update(Article(b.id, "Fibers, again", b.tags, b.author, b.views))?
+    print((repo.find(a.id)?)?.title ?? "none")
+    print((repo.findByExample(mongo.Document().with("title", "Regions"))?).count)
+    print(repo.exists(a.id)?)
+    print(repo.deleteByViewsLessThan(10)?)
+    print(repo.delete(a.id)?)
+    print("left ${(repo.all()?).map { it.title }}")
+    return Ok(())
+}
+"#;
+
+const REPOSITORY_EXPECTED: &str = "key made: true
+count 3
+[Fibers, Regions]
+[Fibers, fiber pools]
+Regions
+[Fibers, fiber pools]
+[Fibers, fiber pools]
+3
+Bo
+no `Article` matches
+published 2, from SE true, from US false
+true
+15 [dovy, runtime, fibers] BR
+Fibers, again
+1
+true
+1
+true
+left [Regions]
+";
+
+#[test]
+fn document_repositories_run_on_a_real_server() {
+    let Ok(url) = std::env::var("DOVY_MONGO_URL") else {
+        eprintln!("DOVY_MONGO_URL is not set: no MongoDB server to test against");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("main.dovy"), REPOSITORY.replace("\"URL\"", &format!("\"{url}\""))).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(["run", "main.dovy"])
+        .current_dir(tmp.path())
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("dovy runs");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{}{}", stdout, String::from_utf8_lossy(&out.stderr));
+    assert_eq!(stdout, REPOSITORY_EXPECTED);
 }

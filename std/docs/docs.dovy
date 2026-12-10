@@ -1,0 +1,254 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The document kind of the repository family (chapter 24.6): a
+// `@Repository` trait that extends `docs.DocumentRepository<T, K>`, for a
+// type with `@Collection("name")` and an `@Id` field, gets a generated
+// class `<Trait>Impl(db: mongo.MongoDatabase)` with the common operations,
+// `patch`, `findByExample`, and queries derived from method names, read
+// into MongoDB filters. The functions below are what that code calls.
+
+import mongo
+import mongo.{Document, Bson, Collection, FindOptions, Field}
+import sql
+
+// A repository of documents: the operations of `sql.Crud`, then
+// `patch(id, changes)` and `findByExample(example)`. Its members are
+// given to the trait that extends it.
+pub trait DocumentRepository<T, K> {
+}
+
+// Changes to some fields of a document, applied by `patch` in one update:
+// each names a field by its path (`author.name`).
+pub value Changes(internal ops: List<Change> = []) {
+    // Set `path` to `value`.
+    pub fun set<V>(path: String, value: V): Changes = adding(Change("set", path, mongo.toBson(value)))
+
+    // Remove `path`.
+    pub fun unset(path: String): Changes = adding(Change("unset", path, Bson.Str("")))
+
+    // Add `by` to the number at `path`.
+    pub fun increment(path: String, by: Int = 1): Changes = adding(Change("inc", path, Bson.Int64(by)))
+
+    // Append `value` to the list at `path`.
+    pub fun push<V>(path: String, value: V): Changes = adding(Change("push", path, mongo.toBson(value)))
+
+    // Remove every element equal to `value` from the list at `path`.
+    pub fun pull<V>(path: String, value: V): Changes = adding(Change("pull", path, mongo.toBson(value)))
+
+    pub get isEmpty: Bool = ops.isEmpty
+
+    internal fun adding(c: Change): Changes {
+        var out = ops
+        out.add(c)
+        return Changes(out)
+    }
+
+    // The update document: one `$set`, `$unset`... per kind of change.
+    pub fun toUpdate(): Document {
+        var out = Document()
+        for kind in ["set", "unset", "inc", "push", "pull"] {
+            var fields: List<Field> = []
+            for op in ops {
+                if op.kind == kind {
+                    fields.add(Field(op.path, op.value))
+                }
+            }
+            if not fields.isEmpty {
+                out = out.with("\$" + kind, Document(fields))
+            }
+        }
+        return out
+    }
+}
+
+internal value Change(kind: String, path: String, value: Bson)
+
+// ---------------------------------------------------------------- filters
+
+// A value as BSON, as documents store it.
+pub fun value<V>(v: V): Bson = mongo.toBson(v)
+
+// A key as `_id` stores it: the hex of an ObjectId as one.
+pub fun key<K>(id: K): Bson = mongo.idValue(mongo.toBson(id))
+
+// The filter for one document by its key.
+pub fun byKey<K>(id: K): Document = Document().with("_id", key(id))
+
+// Keys as `_id` stores them.
+pub fun keys<K>(ids: List<K>): Bson = Bson.Array(ids.map { key(it) })
+
+// `path` null or absent, or with `negate` present and not null.
+pub fun isNull(path: String, negate: Bool): Document =
+    if negate { compare(path, "ne", Bson.Null) } else { Document().with(path, Bson.Null) }
+
+// A sort by paths, each 1 (ascending) or -1 (descending).
+pub fun sortBy(keys: List<(String, Int)>): Document? {
+    var fields: List<Field> = []
+    for (path, dir) in keys {
+        fields.add(Field(path, Bson.Int32(dir)))
+    }
+    return Document(fields)
+}
+
+// `path` equal to `v`; on a list, any element equal to it.
+pub fun equal(path: String, v: Bson): Document = Document().with(path, v)
+
+// `path` compared with `v` by the operator `op`: `ne`, `lt`, `lte`, `gt`,
+// `gte`, `in` or `nin`.
+pub fun compare(path: String, op: String, v: Bson): Document =
+    Document().with(path, Document().with("\$" + op, v))
+
+// `path` matching the text `text` literally: anywhere, at the start
+// (`start`), at the end (`end`), or whole (both), with case ignored or not.
+pub fun matching(path: String, text: String, start: Bool, end: Bool, ignoreCase: Bool, negate: Bool = false): Document {
+    var p = StringBuilder()
+    if start {
+        p.append("^")
+    }
+    for c in text.chars() {
+        if ['\\', '^', '$', '.', '|', '?', '*', '+', '(', ')', '[', ']', '{', '}'].contains(c) {
+            p.appendChar('\\')
+        }
+        p.appendChar(c)
+    }
+    if end {
+        p.append("\$")
+    }
+    let regex = Bson.Regex(p.build(), if ignoreCase { "i" } else { "" })
+    if negate {
+        return Document().with(path, Document().with("\$not", regex))
+    }
+    return Document().with(path, regex)
+}
+
+// Every filter of `parts`.
+pub fun allOf(parts: List<Document>): Document {
+    if parts.isEmpty {
+        return Document()
+    }
+    if parts.count == 1 {
+        return parts[0]
+    }
+    return Document().with("\$and", Bson.Array(parts.map { Bson.Doc(it) }))
+}
+
+// Any filter of `parts`.
+pub fun anyOf(parts: List<Document>): Document {
+    if parts.count == 1 {
+        return parts[0]
+    }
+    return Document().with("\$or", Bson.Array(parts.map { Bson.Doc(it) }))
+}
+
+// ------------------------------------------------------------- operations
+
+pub fun findKey<T, K>(c: Collection, id: K): Result<T?> {
+    let found = decoded<T>(c.findDocuments(byKey(id), FindOptions(limit = 1))?)?
+    if found.isEmpty {
+        return Ok(null)
+    }
+    return Ok(found[0])
+}
+
+pub fun getKey<T, K>(c: Collection, id: K, typeName: String): Result<T> {
+    let found = findKey<T, K>(c, id)?
+    if found == null {
+        return Err(sql.DbError(sql.DbErrorKind.NotFound, "no `$typeName` has the key ${key(id).show()}"))
+    }
+    let one: T = found
+    return Ok(one)
+}
+
+// Insert `x`, its key made when it has none: `x` as stored.
+pub fun insert<T>(c: Collection, x: T): Result<T> {
+    let d = mongo.withId(mongo.toDocument(x))
+    c.insert(d)?
+    return Ok(mongo.fromDocument<T>(d)?)
+}
+
+pub fun insertAll<T>(c: Collection, xs: List<T>): Result<List<T>> {
+    if xs.isEmpty {
+        return Ok([])
+    }
+    let docs = xs.map { mongo.withId(mongo.toDocument(it)) }
+    c.insertMany(docs)?
+    var out: List<T> = []
+    for d in docs {
+        out.add(mongo.fromDocument<T>(d)?)
+    }
+    return Ok(out)
+}
+
+// Replace the stored document with `x`; `NotFound` when none has its key.
+pub fun update<T>(c: Collection, x: T, typeName: String): Result<Unit> {
+    let d = mongo.toDocument(x)
+    let id = d.get("_id") ?? Bson.Null
+    let r = c.replaceOne(Document().with("_id", id), d)?
+    if r.matched == 0 {
+        return Err(sql.DbError(sql.DbErrorKind.NotFound, "no `$typeName` has the key ${id.show()}"))
+    }
+    return Ok(())
+}
+
+// Insert `x` if it has no key or no document has it, else replace it.
+pub fun save<T>(c: Collection, x: T): Result<T> {
+    let d = mongo.withId(mongo.toDocument(x))
+    c.replaceOne(Document().with("_id", d.get("_id") ?? Bson.Null), d, upsert = true)?
+    return Ok(mongo.fromDocument<T>(d)?)
+}
+
+pub fun delete<K>(c: Collection, id: K): Result<Bool> = Ok(c.deleteOne(byKey(id))? > 0)
+
+pub fun deleteAll<K>(c: Collection, ids: List<K>): Result<Int> {
+    if ids.isEmpty {
+        return Ok(0)
+    }
+    return Ok(c.deleteMany(compare("_id", "in", keys(ids)))?)
+}
+
+pub fun exists(c: Collection, filter: Document): Result<Bool> =
+    Ok(not (c.findDocuments(filter, FindOptions(limit = 1))?).isEmpty)
+
+// Apply `changes` to the document with this key: whether one was found.
+pub fun patch<K>(c: Collection, id: K, changes: Changes): Result<Bool> {
+    if changes.isEmpty {
+        return Ok(c.count(byKey(id))? > 0)
+    }
+    return Ok((c.updateOne(byKey(id), changes.toUpdate())?).matched > 0)
+}
+
+// The documents that match `filter`, sorted and limited, as `T`.
+pub fun list<T>(c: Collection, filter: Document, sort: Document?, limit: Int): Result<List<T>> =
+    decoded<T>(c.findDocuments(filter, FindOptions(sort = sort, limit = limit))?)
+
+// Documents as `T`.
+pub fun decoded<T>(found: List<Document>): Result<List<T>> {
+    var out: List<T> = []
+    for d in found {
+        out.add(mongo.fromDocument<T>(d)?)
+    }
+    return Ok(out)
+}
+
+// The one document that matches, or null; with `first`, the first of several.
+pub fun one<T>(c: Collection, filter: Document, sort: Document?, first: Bool, typeName: String): Result<T?> {
+    let found = decoded<T>(c.findDocuments(filter, FindOptions(sort = sort, limit = if first { 1 } else { 2 }))?)?
+    if found.count > 1 {
+        return Err(sql.DbError(sql.DbErrorKind.NotUnique, "more than one `$typeName` matches"))
+    }
+    if found.isEmpty {
+        return Ok(null)
+    }
+    return Ok(found[0])
+}
+
+// Exactly one document that matches.
+pub fun exactlyOne<T>(c: Collection, filter: Document, sort: Document?, first: Bool, typeName: String): Result<T> {
+    let found = one<T>(c, filter, sort, first, typeName)?
+    if found == null {
+        return Err(sql.DbError(sql.DbErrorKind.NotFound, "no `$typeName` matches"))
+    }
+    let x: T = found
+    return Ok(x)
+}

@@ -197,7 +197,7 @@ pub fn update(names: &[String], offline: bool) -> Result<(), String> {
     let g = project::graph(&root, &opts)?;
     // The C libraries `dovy` builds move too.
     project::c_libraries(&root, &g, crate::targets::host_triple(), &opts)?;
-    crate::python::environment(&root, &g, &opts)?;
+    crate::python::environment(&root, &g, crate::targets::host_triple(), &opts)?;
     let after = std::fs::read_to_string(root.join("dovy.lock")).unwrap_or_default();
     for f in dovy_pkg::lock::parse_foreign(&after)? {
         let label = |x: &dovy_pkg::lock::Foreign| {

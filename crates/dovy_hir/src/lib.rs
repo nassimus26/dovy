@@ -29,6 +29,7 @@ mod init_cycles;
 pub mod inject;
 mod packages;
 mod reflect;
+mod docrepo;
 mod repo;
 pub mod schema;
 pub mod testing;

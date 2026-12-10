@@ -301,7 +301,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
     };
     let c_libs = c_libraries(&root, &graph, triple, deps)?;
     let migrations = migrations(&root)?;
-    let python = crate::python::environment(&root, &graph, deps)?;
+    let python = crate::python::environment(&root, &graph, triple, deps)?;
     let mut unit = Unit {
         executable: out_dir.join(exe_name(&name, triple)),
         name,

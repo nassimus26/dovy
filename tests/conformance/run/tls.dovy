@@ -4,9 +4,11 @@
 // TLS 1.3 written in Dovy (chapter 17.8): a server and a client on fibers
 // of their own, the chain checked against a root and the host name, ALPN,
 // data both ways and close_notify; refusals for an untrusted root and a
-// wrong name; certificates read from DER and PEM.
+// wrong name; the key exchange groups, with a HelloRetryRequest when the
+// client sent no share the server takes; certificates read from DER and
+// PEM.
 
-import tls.{TlsStream, TlsConfig, TlsServerConfig, TlsError, TrustStore, Certificate}
+import tls.{TlsStream, TlsConfig, TlsServerConfig, TlsError, TlsGroup, TrustStore, Certificate}
 import tls
 import crypto.{SigningKey, SignatureAlgorithm}
 import net.{TcpListener}
@@ -92,6 +94,40 @@ fun main(): Result<Unit, TlsError> {
         }
         match await serving {
             Ok(_) -> print("unexpected")
+            Err(e) -> print("server: ${e.message}")
+        }
+    }
+
+    // The groups: the hybrid by default, X25519 or P-256 from the first
+    // ClientHello's shares, P-256 by a HelloRetryRequest, and none.
+    let all = [TlsGroup.X25519MlKem768, TlsGroup.X25519, TlsGroup.P256]
+    let cases = [
+        (all, all),
+        (all, [TlsGroup.X25519, TlsGroup.P256]),
+        ([TlsGroup.P256], all),
+        (all, [TlsGroup.P256]),
+        ([TlsGroup.X25519, TlsGroup.P256], [TlsGroup.X25519MlKem768, TlsGroup.P256]),
+        ([TlsGroup.X25519], [TlsGroup.P256])
+    ]
+    for (offered, accepted) in cases {
+        let config = TlsServerConfig([hex(LEAF), hex(CA)], key, groups = accepted)
+        let serving = async { serveOne(listener, config) }
+        let tcp = match net.TcpStream.connect("127.0.0.1", port) {
+            Ok(t) -> t
+            Err(e) -> fail(e.message)
+        }
+        match TlsStream.over(tcp, "localhost", TlsConfig(roots = roots, groups = offered)) {
+            Ok(conn) -> {
+                conn.write("hi".bytes())?
+                let reply = conn.readAll()?
+                let g = conn.session.group
+                print("${g.name} (quantum-safe ${g.quantumSafe}): ${reply.decodeUtf8() ?? ""}")
+                conn.close()
+            }
+            Err(e) -> print("client: ${e.message}")
+        }
+        match await serving {
+            Ok(_) -> {}
             Err(e) -> print("server: ${e.message}")
         }
     }

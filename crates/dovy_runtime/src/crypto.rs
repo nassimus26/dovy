@@ -32,6 +32,8 @@ const VERIFY: i64 = 71;
 const PUBLIC_KEY: i64 = 72;
 const PBKDF2: i64 = 73;
 const CIPHER: i64 = 74;
+const ENCAPSULATE: i64 = 75;
+const DECAPSULATE: i64 = 76;
 
 /// What failed: data that does not authenticate or parse, or an algorithm
 /// this build does not have.
@@ -113,8 +115,8 @@ mod imp {
     type Pkey = c_void;
 
     aws_lc! {
-        fn EVP_sha1() -> *const Md;
         fn EVP_md5() -> *const Md;
+        fn EVP_sha1() -> *const Md;
         fn EVP_sha256() -> *const Md;
         fn EVP_sha384() -> *const Md;
         fn EVP_sha512() -> *const Md;
@@ -166,6 +168,144 @@ mod imp {
         fn EVP_CipherInit_ex(ctx: *mut c_void, cipher: *const c_void, engine: *mut c_void, key: *const u8, iv: *const u8, enc: c_int) -> c_int;
         fn EVP_CipherUpdate(ctx: *mut c_void, out: *mut u8, out_len: *mut c_int, input: *const u8, in_len: c_int) -> c_int;
         fn EVP_CipherFinal_ex(ctx: *mut c_void, out: *mut u8, out_len: *mut c_int) -> c_int;
+        fn EC_KEY_new_by_curve_name(nid: c_int) -> *mut c_void;
+        fn EC_KEY_free(key: *mut c_void);
+        fn EC_KEY_generate_key(key: *mut c_void) -> c_int;
+        fn EC_KEY_get0_group(key: *const c_void) -> *const c_void;
+        fn EC_KEY_get0_public_key(key: *const c_void) -> *const c_void;
+        fn EC_KEY_get0_private_key(key: *const c_void) -> *const c_void;
+        fn EC_KEY_set_private_key(key: *mut c_void, private: *const c_void) -> c_int;
+        fn EC_POINT_new(group: *const c_void) -> *mut c_void;
+        fn EC_POINT_free(point: *mut c_void);
+        fn EC_POINT_point2oct(group: *const c_void, point: *const c_void, form: c_int, buf: *mut u8, len: usize, ctx: *mut c_void) -> usize;
+        fn EC_POINT_oct2point(group: *const c_void, point: *mut c_void, buf: *const u8, len: usize, ctx: *mut c_void) -> c_int;
+        fn ECDH_compute_key(out: *mut c_void, out_len: usize, peer: *const c_void, key: *const c_void, kdf: *const c_void) -> c_int;
+        fn BN_bin2bn(input: *const u8, len: usize, out: *mut c_void) -> *mut c_void;
+        fn BN_bn2bin_padded(out: *mut u8, len: usize, n: *const c_void) -> c_int;
+        fn BN_free(n: *mut c_void);
+        fn EVP_PKEY_CTX_new(key: *mut Pkey, engine: *mut c_void) -> *mut c_void;
+        fn EVP_PKEY_CTX_new_id(id: c_int, engine: *mut c_void) -> *mut c_void;
+        fn EVP_PKEY_CTX_free(ctx: *mut c_void);
+        fn EVP_PKEY_CTX_kem_set_params(ctx: *mut c_void, nid: c_int) -> c_int;
+        fn EVP_PKEY_keygen_init(ctx: *mut c_void) -> c_int;
+        fn EVP_PKEY_keygen(ctx: *mut c_void, out: *mut *mut Pkey) -> c_int;
+        fn EVP_PKEY_get_raw_public_key(key: *const Pkey, out: *mut u8, len: *mut usize) -> c_int;
+        fn EVP_PKEY_get_raw_private_key(key: *const Pkey, out: *mut u8, len: *mut usize) -> c_int;
+        fn EVP_PKEY_kem_new_raw_public_key(nid: c_int, input: *const u8, len: usize) -> *mut Pkey;
+        fn EVP_PKEY_kem_new_raw_secret_key(nid: c_int, input: *const u8, len: usize) -> *mut Pkey;
+        fn EVP_PKEY_encapsulate(ctx: *mut c_void, ct: *mut u8, ct_len: *mut usize, ss: *mut u8, ss_len: *mut usize) -> c_int;
+        fn EVP_PKEY_decapsulate(ctx: *mut c_void, ss: *mut u8, ss_len: *mut usize, ct: *const u8, ct_len: usize) -> c_int;
+    }
+
+    const NID_X9_62_PRIME256V1: c_int = 415;
+    const NID_KEM: c_int = 970;
+    const NID_MLKEM768: c_int = 989;
+    const NID_MLKEM1024: c_int = 990;
+    const POINT_CONVERSION_UNCOMPRESSED: c_int = 4;
+
+    fn kem(name: &[u8]) -> Result<c_int, i64> {
+        match name {
+            b"ml-kem-768" => Ok(NID_MLKEM768),
+            b"ml-kem-1024" => Ok(NID_MLKEM1024),
+            _ => Err(UNSUPPORTED),
+        }
+    }
+
+    /// A P-256 key pair: the 32-byte private scalar, then the 65-byte
+    /// uncompressed public point.
+    unsafe fn p256_keypair(job: &mut Job) -> Result<(), i64> {
+        // SAFETY: the key is freed before returning; buffers are sized.
+        unsafe {
+            let key = EC_KEY_new_by_curve_name(NID_X9_62_PRIME256V1);
+            if key.is_null() {
+                return bad();
+            }
+            let (mut private, mut public) = ([0u8; 32], [0u8; 65]);
+            let ok = EC_KEY_generate_key(key) == 1
+                && BN_bn2bin_padded(private.as_mut_ptr(), 32, EC_KEY_get0_private_key(key)) == 1
+                && EC_POINT_point2oct(
+                    EC_KEY_get0_group(key),
+                    EC_KEY_get0_public_key(key),
+                    POINT_CONVERSION_UNCOMPRESSED,
+                    public.as_mut_ptr(),
+                    65,
+                    core::ptr::null_mut(),
+                ) == 65;
+            EC_KEY_free(key);
+            if !ok {
+                return bad();
+            }
+            job.push(&private);
+            job.push(&public);
+            Ok(())
+        }
+    }
+
+    /// The P-256 shared secret of a private scalar and a peer's
+    /// uncompressed point: the point's x coordinate.
+    unsafe fn p256_agree(job: &mut Job, private: &[u8], peer: &[u8]) -> Result<(), i64> {
+        if private.len() != 32 || peer.len() != 65 || peer[0] != 4 {
+            return bad();
+        }
+        // SAFETY: every object made is freed before returning.
+        unsafe {
+            let key = EC_KEY_new_by_curve_name(NID_X9_62_PRIME256V1);
+            if key.is_null() {
+                return bad();
+            }
+            let group = EC_KEY_get0_group(key);
+            let scalar = BN_bin2bn(private.as_ptr(), 32, core::ptr::null_mut());
+            let point = EC_POINT_new(group);
+            let mut out = [0u8; 32];
+            let ok = !scalar.is_null()
+                && !point.is_null()
+                && EC_KEY_set_private_key(key, scalar) == 1
+                && EC_POINT_oct2point(group, point, peer.as_ptr(), 65, core::ptr::null_mut()) == 1
+                && ECDH_compute_key(out.as_mut_ptr().cast(), 32, point, key, core::ptr::null()) == 32;
+            if !point.is_null() {
+                EC_POINT_free(point);
+            }
+            if !scalar.is_null() {
+                BN_free(scalar);
+            }
+            EC_KEY_free(key);
+            if !ok {
+                return bad();
+            }
+            job.push(&out);
+            Ok(())
+        }
+    }
+
+    /// An ML-KEM key pair: the decapsulation key, then the encapsulation
+    /// key, both in the raw encodings of FIPS 203.
+    unsafe fn kem_keypair(job: &mut Job, nid: c_int) -> Result<(), i64> {
+        // SAFETY: the context and key are freed before returning.
+        unsafe {
+            let ctx = EVP_PKEY_CTX_new_id(NID_KEM, core::ptr::null_mut());
+            if ctx.is_null() {
+                return bad();
+            }
+            let mut key = core::ptr::null_mut();
+            let ok = EVP_PKEY_CTX_kem_set_params(ctx, nid) == 1
+                && EVP_PKEY_keygen_init(ctx) == 1
+                && EVP_PKEY_keygen(ctx, &mut key) == 1;
+            EVP_PKEY_CTX_free(ctx);
+            if !ok || key.is_null() {
+                return bad();
+            }
+            let (mut private, mut public) = ([0u8; 3168], [0u8; 1568]);
+            let (mut np, mut nq) = (private.len(), public.len());
+            let ok = EVP_PKEY_get_raw_private_key(key, private.as_mut_ptr(), &mut np) == 1
+                && EVP_PKEY_get_raw_public_key(key, public.as_mut_ptr(), &mut nq) == 1;
+            EVP_PKEY_free(key);
+            if !ok {
+                return bad();
+            }
+            job.push(&private[..np]);
+            job.push(&public[..nq]);
+            Ok(())
+        }
     }
 
     const EVP_PKEY_ED25519: c_int = 949;
@@ -175,10 +315,10 @@ mod imp {
         // SAFETY: these give static tables.
         unsafe {
             Ok(match name {
-                // For `crypto.legacy` alone.
-                b"sha1" => EVP_sha1(),
-                // For the Java key stores of `keystore-java` alone.
+                // For `crypto.legacy` (old PostgreSQL passwords and the
+                // Java key stores of `keystore-java`) alone.
                 b"md5" => EVP_md5(),
+                b"sha1" => EVP_sha1(),
                 b"sha256" => EVP_sha256(),
                 b"sha384" => EVP_sha384(),
                 b"sha512" => EVP_sha512(),
@@ -365,6 +505,55 @@ mod imp {
                         return bad();
                     }
                     job.len = n;
+                }
+                // Key pairs and agreement name their algorithm; X25519
+                // when none is named.
+                X25519_KEYPAIR if alg == b"p-256" => p256_keypair(job)?,
+                X25519_KEYPAIR if alg.starts_with(b"ml-kem-") => kem_keypair(job, kem(alg)?)?,
+                X25519_AGREE if alg == b"p-256" => p256_agree(job, f[0], f[1])?,
+                X25519_KEYPAIR | X25519_AGREE if !alg.is_empty() && alg != b"x25519" => return Err(UNSUPPORTED),
+                ENCAPSULATE => {
+                    // A random secret for the holder of the encapsulation
+                    // key: the ciphertext, then the secret.
+                    let nid = kem(alg)?;
+                    let key = EVP_PKEY_kem_new_raw_public_key(nid, f[0].as_ptr(), f[0].len());
+                    if key.is_null() {
+                        return bad();
+                    }
+                    let ctx = EVP_PKEY_CTX_new(key, core::ptr::null_mut());
+                    let (mut ct, mut ss) = ([0u8; 1568], [0u8; 32]);
+                    let (mut nc, mut ns) = (ct.len(), ss.len());
+                    let ok = !ctx.is_null()
+                        && EVP_PKEY_encapsulate(ctx, ct.as_mut_ptr(), &mut nc, ss.as_mut_ptr(), &mut ns) == 1;
+                    if !ctx.is_null() {
+                        EVP_PKEY_CTX_free(ctx);
+                    }
+                    EVP_PKEY_free(key);
+                    if !ok {
+                        return bad();
+                    }
+                    job.push(&ct[..nc]);
+                    job.push(&ss[..ns]);
+                }
+                DECAPSULATE => {
+                    let nid = kem(alg)?;
+                    let key = EVP_PKEY_kem_new_raw_secret_key(nid, f[0].as_ptr(), f[0].len());
+                    if key.is_null() {
+                        return bad();
+                    }
+                    let ctx = EVP_PKEY_CTX_new(key, core::ptr::null_mut());
+                    let mut ss = [0u8; 32];
+                    let mut ns = ss.len();
+                    let ok = !ctx.is_null()
+                        && EVP_PKEY_decapsulate(ctx, ss.as_mut_ptr(), &mut ns, f[1].as_ptr(), f[1].len()) == 1;
+                    if !ctx.is_null() {
+                        EVP_PKEY_CTX_free(ctx);
+                    }
+                    EVP_PKEY_free(key);
+                    if !ok {
+                        return bad();
+                    }
+                    job.push(&ss[..ns]);
                 }
                 X25519_KEYPAIR => {
                     let (mut public, mut private) = ([0u8; 32], [0u8; 32]);

@@ -1,0 +1,20 @@
+enum V {
+    I(n: Int)
+    Many(items: List<V>)
+}
+
+value Tree(label: String, kids: List<Tree>)
+
+fun main() {
+    print(V.I(1) == V.I(1))
+    print(V.Many([V.I(1), V.Many([])]) == V.Many([V.I(1), V.Many([])]))
+    print(V.Many([V.I(1)]) == V.Many([V.I(2)]))
+    print(V.Many([V.I(1)]) != V.I(1))
+    let t = Tree("a", [Tree("b", [])])
+    print(t == Tree("a", [Tree("b", [])]))
+    print(t == Tree("a", [Tree("c", [])]))
+    print(t.hash() == Tree("a", [Tree("b", [])]).hash())
+    print(V.Many([V.I(3)]).hash() == V.Many([V.I(3)]).hash())
+    let s: Map<V, String> = [V.Many([V.I(1)]): "x"]
+    print(s[V.Many([V.I(1)])])
+}

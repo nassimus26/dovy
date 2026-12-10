@@ -8,7 +8,7 @@ error: `wire<Notifier>()` cannot build it: `Smtp` and `Console` provide `any Mai
    |
 41 |     let _ = wire<Notifier>()
    |             ^^^^^^^^^^^^^^^^
-error: `wire<Chicken>()` cannot build it: `Chicken` needs itself: Chicken → Egg → Chicken; `Lazy<T>`, which breaks a cycle, is not compiled yet
+error: `wire<Chicken>()` cannot build it: `Chicken` needs itself: Chicken → Egg → Chicken; take one side as `Lazy<T>` to break the cycle
   --> inject.dovy:42:13
    |
 42 |     let _ = wire<Chicken>()

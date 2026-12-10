@@ -3,9 +3,9 @@
 
 // The crypto package (chapter 17.8) over AWS-LC: digests, HMAC and HKDF
 // against published test vectors, sealing and opening with each AEAD,
-// X25519 agreement, and signatures with Ed25519, ECDSA and RSA keys.
+// X25519 and P-256 agreement, ML-KEM encapsulation, and signatures with Ed25519, ECDSA and RSA keys.
 
-import crypto.{Hash, Aead, AeadKey, X25519Key, SigningKey, SignatureAlgorithm, CryptoError}
+import crypto.{Hash, Aead, AeadKey, X25519Key, P256Key, MlKem, MlKemKey, SigningKey, SignatureAlgorithm, CryptoError}
 import crypto
 
 fun hex(text: String): Bytes = Bytes.fromHex(text) ?? Bytes.empty()
@@ -74,6 +74,30 @@ fun main(): Result<Unit, CryptoError> {
     let ab = a.agree(b.publicKey)?
     print("x25519: ${ab.count} ${ab == b.agree(a.publicKey)?}")
     match a.agree(hex("00")) {
+        Ok(_) -> print("unexpected")
+        Err(e) -> print(e.message)
+    }
+
+    let p = P256Key.generate()
+    let q = P256Key.generate()
+    let pq = p.agree(q.publicKey)?
+    print("p-256: ${p.publicKey.count} ${pq.count} ${pq == q.agree(p.publicKey)?}")
+    // A point not on the curve.
+    match p.agree(hex("04") + Bytes.zeros(64)) {
+        Ok(_) -> print("unexpected")
+        Err(e) -> print(e.message)
+    }
+
+    for kind in [MlKem.MlKem768, MlKem.MlKem1024] {
+        let k = MlKemKey.generate(kind)
+        let sent = crypto.encapsulate(k.publicKey, kind)?
+        let got = k.decapsulate(sent.ciphertext)?
+        // An altered ciphertext decapsulates to another secret.
+        let altered = Bytes.of([u8(Int(sent.ciphertext.get(0)) ^ 1)]) + sent.ciphertext.drop(1)
+        let other = k.decapsulate(altered)?
+        print("${kind.name}: ${k.publicKey.count} ${sent.ciphertext.count} ${got.count} ${got == sent.secret} ${other == got}")
+    }
+    match crypto.encapsulate(hex("00")) {
         Ok(_) -> print("unexpected")
         Err(e) -> print(e.message)
     }

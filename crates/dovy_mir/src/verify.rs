@@ -2705,6 +2705,7 @@ mod tests {
                     "mysql",
                     "sqlite",
                     "mongo",
+                    "docs",
                 ]
                 .iter()
                 .any(|p| src.contains(&format!("\nimport {p}\n")))

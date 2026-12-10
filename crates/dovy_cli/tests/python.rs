@@ -482,3 +482,84 @@ fun main() {
         .unwrap();
     assert_eq!(text(&out.stdout), format!("true\ntrue\n{}", text(&free.stdout)));
 }
+
+/// Two wheels of one module, `fast`: one for this machine's platform and
+/// one for another target's, each saying which it is.
+const MAKE_PLATFORM_WHEELS: &str = r#"import zipfile, os, hashlib, base64, sys, sysconfig
+root, other = sys.argv[1], sys.argv[2]
+os.makedirs(root, exist_ok=True)
+host = sysconfig.get_platform().replace("-", "_").replace(".", "_")
+for tag in (host, other):
+    files = {
+        "fast/__init__.py": f"def place():\n    return '{tag}'\n",
+        "fast-1.0.dist-info/METADATA": "Metadata-Version: 2.1\nName: fast\nVersion: 1.0\n",
+        "fast-1.0.dist-info/WHEEL": f"Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: false\nTag: py3-none-{tag}\n",
+    }
+    rec = []
+    with zipfile.ZipFile(os.path.join(root, f"fast-1.0-py3-none-{tag}.whl"), "w") as z:
+        for n, t in files.items():
+            z.writestr(n, t)
+            h = base64.urlsafe_b64encode(hashlib.sha256(t.encode()).digest()).rstrip(b"=").decode()
+            rec.append(f"{n},sha256={h},{len(t)}")
+        rec.append("fast-1.0.dist-info/RECORD,,")
+        z.writestr("fast-1.0.dist-info/RECORD", "\n".join(rec) + "\n")
+"#;
+
+#[test]
+fn each_target_gets_its_own_wheel_in_the_lock_file() {
+    if !python() {
+        return;
+    }
+    let (target, tag) = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        ("macos-arm64", "macosx_11_0_arm64")
+    } else {
+        ("linux-x64", "manylinux_2_17_x86_64")
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let wheels = tmp.path().join("wheels");
+    let python = std::env::var("DOVY_PYTHON").unwrap_or_else(|_| "python3".into());
+    let made =
+        Command::new(&python).arg("-I").arg("-c").arg(MAKE_PLATFORM_WHEELS).arg(&wheels).arg(tag).status().unwrap();
+    assert!(made.success());
+    let project = tmp.path().join("app");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    let index = format!("file://{}", wheels.display());
+    std::fs::write(
+        project.join("dovy.toml"),
+        format!("[package]\nname = \"app\"\n\n[python-dependencies]\nfast = {{ version = \"1.0\", index = \"{index}\" }}\n"),
+    )
+    .unwrap();
+    std::fs::write(project.join("src/main.dovy"), "import py \"fast\"\n\nfun main() {\n    print(fast.place())\n}\n")
+        .unwrap();
+    let dovy = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_dovy")).args(args).current_dir(&project).env("NO_COLOR", "1").output().unwrap()
+    };
+    let out = dovy(&["run"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(!text(&out.stdout).contains(tag), "{}", text(&out.stdout));
+    let lock = std::fs::read_to_string(project.join("dovy.lock")).unwrap();
+    assert!(lock.contains("artifacts = [") && !lock.contains(tag), "{lock}");
+    // A build for another target adds that target's wheel next to this
+    // machine's, and unpacks it for that target. Whether the rest of the
+    // cross build links depends on the toolchains installed.
+    let _ = dovy(&["build", "--target", target]);
+    let lock = std::fs::read_to_string(project.join("dovy.lock")).unwrap();
+    let line = format!("{{ target = \"{target}\", file = \"fast-1.0-py3-none-{tag}.whl\", sha256 = ");
+    assert!(lock.contains(&line), "{lock}");
+    assert_eq!(lock.matches("{ target = ").count(), 2, "{lock}");
+    let version =
+        Command::new(&python).args(["-c", "import sys; print('%d.%d' % sys.version_info[:2])"]).output().unwrap();
+    let site = project.join("target/python").join(format!("{}-{target}", text(&version.stdout).trim())).join("site");
+    let module = std::fs::read_to_string(site.join("fast/__init__.py")).unwrap();
+    assert!(module.contains(tag), "{module}");
+    // Locked, the wheel is checked against its hash and unpacked again.
+    std::fs::remove_dir_all(&site).unwrap();
+    let _ = dovy(&["build", "--target", target]);
+    assert!(site.join("fast/__init__.py").is_file());
+    assert_eq!(std::fs::read_to_string(project.join("dovy.lock")).unwrap(), lock);
+    // The machine's own environment still installs from the lock file.
+    std::fs::remove_dir_all(project.join("target/python")).unwrap();
+    let out = dovy(&["run"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(!text(&out.stdout).contains(tag), "{}", text(&out.stdout));
+}

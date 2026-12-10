@@ -77,6 +77,9 @@ pub fn lower(
         closed_fns: HashMap::new(),
         drops: HashMap::new(),
         closers: HashMap::new(),
+        eq_fns: HashMap::new(),
+        hash_fns: HashMap::new(),
+        recursive_tys: HashMap::new(),
         ffi: HashMap::new(),
         callbacks: HashMap::new(),
         callback_entries: HashMap::new(),
@@ -138,6 +141,8 @@ pub fn lower(
             Work::EnvGlue(slots, trace) => l.env_glue(&slots, trace, id, package),
             Work::TaskEntry(ty) => l.task_entry(ty, id, package),
             Work::Close(ty) => l.close_glue(ty, id, package),
+            Work::Eq(ty) => l.eq_glue(ty, id, package),
+            Work::Hash(ty) => l.hash_glue(ty, id, package),
             Work::FfiThunk(f) => l.ffi_thunk(f, package),
             Work::Callback(f) => l.callback_wrapper(f, package),
             Work::FfiPtrThunk(id) => l.ffi_ptr_thunk(id, package),
@@ -220,6 +225,12 @@ enum Work {
     TaskEntry(Ty),
     /// What the runtime calls to close a dying `Closeable` instance.
     Close(Ty),
+    /// The comparison of two values of a recursive value or enum type, by
+    /// their addresses: 1 when equal.
+    Eq(Ty),
+    /// The hash of a value of a recursive value or enum type, by its
+    /// address.
+    Hash(Ty),
     /// The thunk of a C function, run on the carrier's stack.
     FfiThunk(hir::FuncId),
     /// A function of the C convention that calls a Dovy function: what C
@@ -260,6 +271,12 @@ struct Lower<'a> {
     drops: HashMap<Ty, Option<FuncId>>,
     /// Per `Closeable` class: what the runtime calls to close an instance.
     closers: HashMap<Ty, FuncId>,
+    /// Per recursive value or enum type: the function comparing two of
+    /// them, and the one hashing one (see `eq`).
+    eq_fns: HashMap<Ty, FuncId>,
+    hash_fns: HashMap<Ty, FuncId>,
+    /// Per value or enum type: whether its fields reach it again.
+    recursive_tys: HashMap<Ty, bool>,
     /// Each C function called: its description, thunk and slots.
     ffi: HashMap<hir::FuncId, (crate::ForeignId, FuncId, crate::LayoutId)>,
     callbacks: HashMap<hir::FuncId, FuncId>,

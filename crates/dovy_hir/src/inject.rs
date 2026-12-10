@@ -192,6 +192,7 @@ pub(crate) fn wire(cx: &mut Cx, files: &[Parse]) {
                 fallible: false,
                 named: 0,
                 closers: Vec::new(),
+                pending: Vec::new(),
             };
             if let Err(message) = plan.resolve(ty) {
                 cx.error(
@@ -316,6 +317,9 @@ struct Plan<'a> {
     named: usize,
     /// What closes each value built, as lambdas, in creation order.
     closers: Vec<String>,
+    /// Cells of `Lazy<T>` parameters that break a cycle, each set once its
+    /// component is built.
+    pending: Vec<(Ty, String)>,
 }
 
 impl Plan<'_> {
@@ -352,6 +356,20 @@ impl Plan<'_> {
     fn resolve_lazy(&mut self, inner: Ty) -> Result<String, String> {
         if let Some(v) = self.made.get(&inner) {
             return Ok(format!("Lazy {{ {v} }}"));
+        }
+        // A cycle: the component is being built, so the `Lazy` reads a cell
+        // set once it is.
+        let (comps, _) = self.candidates(inner);
+        if let [c] = comps.as_slice() {
+            let name = self.cx.hir.adts[c.adt.0 as usize].name.clone();
+            if self.making.contains(&name) {
+                let own = self.cx.hir.app(c.adt, vec![]);
+                let cell = self.fresh();
+                let shown = self.show(inner);
+                self.lines.push(format!("    let {cell} = LazyCell<{shown}>()"));
+                self.pending.push((own, cell.clone()));
+                return Ok(format!("Lazy {{ {cell}.get() }}"));
+            }
         }
         let (outer_lines, outer_made, outer_fallible) =
             (std::mem::take(&mut self.lines), self.made.clone(), std::mem::replace(&mut self.fallible, false));
@@ -514,7 +532,7 @@ impl Plan<'_> {
         }
         if self.making.contains(&def.name) {
             return Err(format!(
-                "`{}` needs itself: {} → {}; `Lazy<T>`, which breaks a cycle, is not compiled yet",
+                "`{}` needs itself: {} → {}; take one side as `Lazy<T>` to break the cycle",
                 def.name,
                 self.making.join(" → "),
                 def.name
@@ -553,6 +571,7 @@ impl Plan<'_> {
         self.lines.push(format!("    let {v} = {call}"));
         let own = self.cx.hir.app(adt, vec![]);
         self.closable(own, &v);
+        self.fill(own, &v);
         for (method, fallible) in inits {
             self.fallible |= fallible;
             self.lines.push(format!("    {v}.{method}(){}", if fallible { "?" } else { "" }));
@@ -627,7 +646,17 @@ impl Plan<'_> {
         }
         self.made.insert(ty, v.clone());
         self.closable(ty, &v);
+        self.fill(ty, &v);
         v
+    }
+
+    /// Set the cells waiting for `ty`.
+    fn fill(&mut self, ty: Ty, v: &str) {
+        let waiting: Vec<String> = self.pending.iter().filter(|(t, _)| *t == ty).map(|(_, c)| c.clone()).collect();
+        for cell in waiting {
+            self.lines.push(format!("    {cell}.set({v})"));
+        }
+        self.pending.retain(|(t, _)| *t != ty);
     }
 
     /// Record how `v`, of type `ty`, is closed: its `@Destroy` methods,
@@ -692,6 +721,7 @@ fn generate_with(
         fallible: false,
         named: 0,
         closers: Vec::new(),
+        pending: Vec::new(),
     };
     let root = match plan.resolve(ty) {
         Ok(v) => v,

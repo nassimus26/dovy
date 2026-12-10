@@ -89,7 +89,7 @@ fn arg_strings(a: &SyntaxNode) -> Vec<String> {
         .collect()
 }
 
-fn name_of(node: &SyntaxNode) -> Option<String> {
+pub(crate) fn name_of(node: &SyntaxNode) -> Option<String> {
     node.children().find(|n| n.kind() == NAME).map(|n| n.text().to_string())
 }
 
@@ -183,7 +183,7 @@ fn row_type_in(files: &[Parse], name: &str, prefix: &str, path: &str, depth: usi
     None
 }
 
-fn is_type(n: &SyntaxNode) -> bool {
+pub(crate) fn is_type(n: &SyntaxNode) -> bool {
     format!("{:?}", n.kind()).ends_with("_TYPE")
 }
 
@@ -206,7 +206,7 @@ fn unescape(raw: &str) -> String {
     out
 }
 
-fn upper_first(s: &str) -> String {
+pub(crate) fn upper_first(s: &str) -> String {
     let mut c = s.chars();
     match c.next() {
         Some(f) => f.to_uppercase().chain(c).collect(),
@@ -214,7 +214,7 @@ fn upper_first(s: &str) -> String {
     }
 }
 
-fn distance(a: &str, b: &str) -> usize {
+pub(crate) fn distance(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
     let mut prev: Vec<usize> = (0..=b.len()).collect();
@@ -230,12 +230,12 @@ fn distance(a: &str, b: &str) -> usize {
 }
 
 /// Text put inside a Dovy string literal.
-fn literal(s: &str) -> String {
+pub(crate) fn literal(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$")
 }
 
 /// The type `T` of `Result<T>` or `Result<T, E>`, as written.
-fn result_ok(text: &str) -> Option<String> {
+pub(crate) fn result_ok(text: &str) -> Option<String> {
     let inner = text.trim().strip_prefix("Result<")?.strip_suffix('>')?;
     let mut depth = 0;
     for (i, c) in inner.char_indices() {
@@ -305,13 +305,13 @@ fn run(shape: &Shape, sql: &str, params: &[String], first: bool, select: bool) -
 
 /// A parameter of a method: its name and type, as written.
 #[derive(Clone)]
-struct Param {
-    name: String,
-    ty: String,
-    text: String,
+pub(crate) struct Param {
+    pub(crate) name: String,
+    pub(crate) ty: String,
+    pub(crate) text: String,
 }
 
-fn params_of(fun: &SyntaxNode) -> Vec<Param> {
+pub(crate) fn params_of(fun: &SyntaxNode) -> Vec<Param> {
     let list = fun.children().filter(|n| n.kind() == PARAM_LIST).flat_map(|l| l.children());
     list.filter(|n| n.kind() == PARAM)
         .filter_map(|p| {
@@ -324,7 +324,7 @@ fn params_of(fun: &SyntaxNode) -> Vec<Param> {
         .collect()
 }
 
-const OPERATORS: [&str; 24] = [
+pub(crate) const OPERATORS: [&str; 24] = [
     "GreaterThanEqual",
     "LessThanEqual",
     "NotContaining",
@@ -359,6 +359,17 @@ struct Derived {
     params: Vec<String>,
     first: bool,
     verb: &'static str,
+}
+
+/// The name of `names` closest to `word`, if close enough.
+pub(crate) fn closest_field_name(word: &str, names: &[String]) -> Option<String> {
+    let w = word.to_lowercase();
+    names
+        .iter()
+        .map(|n| (distance(&w, &n.to_lowercase()), n.clone()))
+        .filter(|(d, n)| *d <= n.len().max(2) / 2)
+        .min()
+        .map(|(_, n)| n)
 }
 
 fn closest_field(word: &str, fields: &[Field]) -> Option<String> {
@@ -714,6 +725,15 @@ pub(crate) fn repository_classes(parse: &Parse, files: &[Parse], errors: &mut Ve
             continue;
         }
         let Some(name) = name_of(&decl) else { continue };
+        if let Some((row, key)) = crate::docrepo::parent(&decl) {
+            inherited.push((name.clone(), crate::docrepo::signatures(&row, &key)));
+            let at = decl.children().find(|n| n.kind() == NAME).map(|n| n.text_range()).unwrap_or(decl.text_range());
+            match crate::docrepo::repository(&decl, &name, &row, &key, parse, files, errors) {
+                Ok(text) => out.push_str(&text),
+                Err(message) => errors.push((at, format!("the repository `{name}`: {message}"))),
+            }
+            continue;
+        }
         match parent_of(&decl) {
             Some((true, row, key)) if row_type(files, &row).is_some() => {
                 let mut sigs = crud_signatures(&row, &key);
@@ -1334,9 +1354,9 @@ impl Loaders {
             let mineKey = sql.toValue(x.{id})
             var mine: List<{target}> = []
             for link in links.rows {{
-                if sql.same(link[0], mineKey) {{
+                if link[0] == mineKey {{
                     for c in found {{
-                        if sql.same(sql.toValue(c.{tpath}), link[1]) {{
+                        if sql.toValue(c.{tpath}) == link[1] {{
                             mine.add(c)
                         }}
                     }}

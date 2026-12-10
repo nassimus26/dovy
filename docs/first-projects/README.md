@@ -2,7 +2,7 @@
 
 [Back to the index](../../SPEC.md) · [Roadmap](../../spec/roadmap.md)
 
-Two projects are planned as the first real software written in Dovy. The database is Dovy's first proof of concept and has a phase of its own in the roadmap, Phase 4; genta is the real-world test of the second, Dovy AI, which is Phase 5. These designs exist now so that the work on the compiler, runtime and standard library knows which features those projects lean on hardest, and so that gaps in the specification are found before the code is written, not after.
+Two projects are planned as the first real software written in Dovy. The database is Dovy's first proof of concept and has a phase of its own in the roadmap, Phase 4; genta is the real-world test of the second, Dovy-AI, which is Phase 5. These designs exist now so that the work on the compiler, runtime and standard library knows which features those projects lean on hardest, and so that gaps in the specification are found before the code is written, not after.
 
 | Project | What it proves | Design |
 |---|---|---|
@@ -31,7 +31,7 @@ Phase 4 is the database's own phase and Phase 5 the AI stack's; the rest:
 - **Phase 1** stays as it is. Every remaining step (packages, `dovy test`, `dovy fmt`, annotations and compile-time evaluation, C interop, the rest of the core language) is needed by both projects from their first day.
 - **Phase 2** is where both projects first start, so its standard library includes gaps G1 to G5 below: half-precision numbers, durable file I/O, zero-copy views, optimistic reads and memory budgets. Each is small next to the phase and is listed in the step it belongs to (G1 with `Simd` in step 2, G2 to G5 with the library core in step 3).
 - **Phase 4** builds the cluster runtime and replicated state with consensus (G6 to G9, G11) together with the database, which is their acceptance workload.
-- **Phase 5** builds differentiation with per-task gradients (G10), with the rest of Dovy AI.
+- **Phase 5** builds differentiation with per-task gradients (G10), with the rest of Dovy-AI.
 
 ## Gaps found, now in the specification
 
