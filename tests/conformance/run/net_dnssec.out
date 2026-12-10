@@ -2,3 +2,8 @@ www.example: authenticated true, [192.0.2.1, 192.0.2.2]
 bad.example: Bogus: DNSSEC: no signature over `bad.example.` A verifies
 plain.example: authenticated false, [192.0.2.9]
 another anchor: Bogus: DNSSEC: no DNSKEY of `.` matches its DS records
+www.example TXT: code 0, authenticated true, 0 records
+nope.example A: code 3, authenticated true, 0 records
+gone.example A: Bogus: DNSSEC: no NSEC record proves that `gone.example.` does not exist
+nsec3 0p9mhaveqvm6t7vbl5lop2u3t2rp3tom 35mthgpgcu1qg68fab165klnsnk3dpvl
+order -1 1 0
