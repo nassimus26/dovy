@@ -70,6 +70,7 @@ pub fn lower(
         task_entries: HashMap::new(),
         class_ids: HashMap::new(),
         pending_classes: Vec::new(),
+        bits_layout: None,
         vtables: HashMap::new(),
         type_ids: HashMap::new(),
         next_func: 0,
@@ -313,6 +314,8 @@ struct Lower<'a> {
     /// a class can describe a field of its own type.
     class_ids: HashMap<Ty, LayoutId>,
     pending_classes: Vec<Ty>,
+    /// The layout of `bits_intrinsic`, once made.
+    bits_layout: Option<LayoutId>,
     /// The method table of each type for each trait type.
     vtables: HashMap<(Ty, Ty), VTableId>,
     /// A number for each type stored in a trait type.
@@ -564,6 +567,25 @@ impl<'a> Lower<'a> {
         self.program.layouts[l.0 as usize].refs =
             vec![crate::RefSlot { offset: p, kind: crate::RcKind::Strong, guards: Vec::new() }];
         self.fn_layout = Some(l);
+        l
+    }
+
+    /// Eight bytes, read and written as any scalar (`bits_intrinsic`).
+    fn bits_layout(&mut self) -> LayoutId {
+        if let Some(l) = self.bits_layout {
+            return l;
+        }
+        let l = LayoutId(self.program.layouts.len() as u32);
+        self.program.layouts.push(Layout {
+            size: 8,
+            align: 8,
+            name: "bits".into(),
+            class: false,
+            variants: Vec::new(),
+            refs: Vec::new(),
+            fields: vec![LayoutField { name: "bits".into(), offset: 0, ty: DbgTy::Int { bits: 64, signed: false } }],
+        });
+        self.bits_layout = Some(l);
         l
     }
 
@@ -1393,6 +1415,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     f.text_intrinsic(&def.name)
                 }
                 FuncKind::Extension { .. } if def.name.rsplit('.').next() == Some("sqrt") => f.sqrt_intrinsic(),
+                FuncKind::Free
+                    if matches!(def.name.as_str(), "__f64Bits" | "__f64FromBits" | "__f32Bits" | "__f32FromBits") =>
+                {
+                    f.bits_intrinsic(&def.name)
+                }
                 _ => f.intrinsic(&def.name),
             }
         } else if let Some(root) = body.root {
@@ -2969,7 +2996,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
             hir::Builtin::FromC => self.c_string(false, args[0]),
             hir::Builtin::Address => {
                 let ty = self.ty(args[0]);
-                if !self.l.is_class(ty) {
+                // A list's address is its block's, for the runtime's use
+                // (huge pages under `Bytes.allocate`): 0 when empty.
+                if !self.l.is_class(ty) && self.l.list_elem(ty).is_none() {
                     // Only a class instance has an identity: an identity
                     // collection of values fails when it is first used.
                     let shown = self.l.hir.show_with(&self.l.tys, ty);
@@ -3117,6 +3146,30 @@ impl<'l, 'a> FnLower<'l, 'a> {
             let v = self.take(rc::at(Place::local(l, m)), ty);
             let rm = self.func.locals[r.0 as usize];
             self.store(Place::local(r, rm), v);
+        }
+        self.term(Terminator::Return);
+    }
+
+    /// The bits of a float as an `Int` and back (`__f64Bits`,
+    /// `__f64FromBits` and the `f32` forms): stored through eight bytes of
+    /// the stack in one type and read in the other, zeroed first so an
+    /// `f32`'s bits read as a non-negative `Int` (every target is
+    /// little-endian).
+    fn bits_intrinsic(&mut self, name: &str) {
+        let l = self.locals[self.body.params[0].0 as usize].expect("a number");
+        let (from, to) = match name {
+            "__f64Bits" => (MTy::F64, MTy::I64),
+            "__f64FromBits" => (MTy::I64, MTy::F64),
+            "__f32Bits" => (MTy::F32, MTy::I64),
+            _ => (MTy::I64, MTy::F32),
+        };
+        let layout = self.l.bits_layout();
+        let t = self.temp(MTy::Agg(layout));
+        self.assign(t.field(0, MTy::I64), Rvalue::Use(self.int(0, MTy::I64)));
+        self.assign(t.field(0, from), Rvalue::Use(Operand::Copy(Place::local(l, from))));
+        let r = self.compute(to, Rvalue::Use(Operand::Copy(t.field(0, to))));
+        if let Some(ret) = self.func.ret_local {
+            self.assign(Place::local(ret, to), Rvalue::Use(r));
         }
         self.term(Terminator::Return);
     }

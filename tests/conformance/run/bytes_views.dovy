@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Views of values over bytes (chapter 17.10): a value of fixed-size
+// numbers written into a `ByteBuffer` in its canonical little-endian
+// layout, each field at the next multiple of its alignment, read back in
+// place with `view`, and a list of them read without a copy through
+// `viewList`; and a large buffer asked for on huge pages.
+
+value Point(pub x: i32, pub y: i32)
+
+value Header(pub magic: u32, pub flags: u8, pub size: Int, pub ratio: f64, pub at: Point, pub ok: Bool)
+
+value Sample(pub a: i8, pub b: i16, pub c: u64, pub d: f32, pub e: u16)
+
+fun main() {
+    let buf = ByteBuffer()
+    buf.addBytes(Bytes.zeros(72))
+    let h = Header(0xCAFE, 3, 1234567890123, 2.5, Point(-7, 9), true)
+    buf.write(0, h)
+    buf.write(40, Point(1, 2))
+    buf.write(48, Sample(-3, -300, 1 << 40, f32(0.75), 65535))
+    let b = buf.toBytes()
+    print(b.slice(0, 40).hex())
+    let back: Header = b.view(0)
+    print(back)
+    print(back == h)
+    let pts = b.viewList<Point>(at = 32, count = 2)
+    print("${pts.count} ${pts[1]} ${pts.toList()}")
+    print(b.view<Sample>(at = 48))
+    print(b.slice(48, 72).hex())
+    // A large buffer, on huge pages where the system gives them.
+    let big = Bytes.allocate(4 << 20, hugePages = true)
+    print("${big.count} ${big[4 << 19]}")
+}
