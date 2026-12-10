@@ -91,12 +91,21 @@ An **LSM tree** per node, shared by all its ranges: writes go to a write-ahead l
 | Compaction | Background fibers at low priority, `compress` (zstd, LZ4) | Uses the preemption and work stealing of 11.1 so compaction never starves queries |
 | Bloom and ribbon filters | Bit operations on `List<u64>`, `Simd` for probing | |
 
+**Row and column tables.** Every relational table is declared `row` (the default) or `column` (`create table t (...) with (storage = column)`), and both live under the same transactions, snapshots, locks, backups and SQL:
+
+- A **row table** keeps each row as one versioned key, `(table, primary key) -> encoded row`, which is best for point reads and writes (OLTP).
+- A **column table** keeps each column as its own sequence of **column chunks** of up to 64 Ki rows: plain, dictionary, run-length, delta and bit-packed encodings chosen per chunk, with min, max and null count per chunk for pruning. New rows go to a small row-format **delta store** under MVCC and are moved into chunks by a background tuple mover; deletes and updates are a **delete vector** per chunk with the commit timestamp of each mark, so a snapshot sees exactly the rows that were live at its timestamp. Scans read only the columns a query names and skip chunks by their statistics, and the vectorized executor (3.5) works on the decoded chunk directly.
+- `alter table t set storage = column` converts a table online, in the background, at one snapshot.
+
 Index pages and other read-mostly structures want **optimistic reads**: read without a lock, then validate a version. Doing that safely in a language with no data races needs a primitive in `sync`: gap [G4](README.md#g4-optimistic-reads).
 
 ### 3.4 Transactions
 
 - **MVCC** with hybrid logical clock timestamps; every key holds versions, old versions are removed by compaction after a garbage-collection window.
 - **Serializable snapshot isolation.** Writes are provisional intents; a transaction across ranges commits by a parallel two-phase commit whose record lives in one range's Raft log.
+- **Isolation levels.** `serializable` (the default, serializable snapshot isolation with read-write conflict detection), `repeatable read` (snapshot isolation: write-write conflicts only, so write skew is possible and documented), and `read committed` (a fresh snapshot per statement). Read-only transactions never block and never abort. Every level is checked by the isolation checker of section 4 against the anomalies it must forbid (dirty write, dirty read, lost update, read skew, and write skew at `serializable`).
+- **Locking.** Optimistic by default; pessimistic where asked: `select ... for update`, `for no key update`, `for share` and `for key share` take **row locks** recorded in the row's intent, and `lock table ... in <mode>` takes **table locks** in the eight PostgreSQL modes with their conflict matrix. `nowait` fails at once, `skip locked` skips locked rows, and `lock_timeout` bounds every wait. Locks are held to commit or rollback, released by savepoint rollback when taken after the savepoint, and advisory locks (`pg_advisory_lock` and friends) are kept in the same lock table.
+- **Deadlock detection.** Waiters form a wait-for graph; a waiter that has waited longer than `deadlock_timeout` (1 s) starts a cycle search, and the youngest transaction of a cycle is aborted with SQLSTATE `40P01`; across nodes, the graph is found by edge chasing through the transaction records. Serialization failures are `40001`; both are retried by `transact` and `@Transactional`.
 - **Clock uncertainty.** Nodes measure their clock offset through the membership protocol; a node whose offset exceeds the configured bound leaves the cluster. This is library code over `time.Instant` and needs nothing new from the language.
 - **Errors.** Every cross-node step returns `Result<_, RemoteError>` ([29.6](../../spec/29-distributed-execution.md#296-failure)). Retries are explicit and keyed: the transaction coordinator is `@Idempotent` only where the protocol makes it so, and the compiler shows every place where a lost reply must be handled.
 
@@ -136,6 +145,7 @@ Correctness is the product, so the test plan is part of the design.
 
 - **Deterministic simulation from the first commit.** Every component runs inside `test.cluster` ([29.11](../../spec/29-distributed-execution.md#2911-observability-debugging-and-testing)) with a seeded network, the virtual clock and injected faults; a failure prints its seed and replays exactly. A database also needs a **simulated disk** that tears writes, loses data written but not synced, returns read errors and fills up: gap [G8](README.md#g8-simulated-storage-in-tests).
 - **Linearizability and isolation checkers** over recorded histories (in the manner of Knossos and Elle), run against the simulated cluster on every merge.
+- **Transaction and lock tests.** For each isolation level, a test per anomaly showing it forbidden (or, where the level allows it, observed); row locks of every strength against each other and against writers, table-lock conflict matrices, `nowait`, `skip locked`, `lock_timeout`, savepoint release, advisory locks; deadlocks of two, three and many transactions, across tables and across nodes, each resolved by one abort; long randomized histories of concurrent transactions on fibers, with row and column tables mixed, checked by the isolation checker; row and column tables giving the same answers to the same generated queries.
 - **Property tests** ([19](../../spec/19-testing.md)) for the storage engine against a model (`SortedMap`), for the SQL engine against SQLite on generated queries, and for vector search recall against exact search.
 - **Benchmarks** as gates, like the language's own ([27.9](../../spec/27-performance.md#279-benchmark-gates)): YCSB, TPC-C, TPC-H, ANN-benchmarks recall and throughput, and a geo workload. They join the language's benchmark suite as real-world workloads.
 
