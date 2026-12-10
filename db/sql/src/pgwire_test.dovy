@@ -1,0 +1,217 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The server through the standard library's PostgreSQL driver, as any
+// PostgreSQL client would use it: typed parameters and results in both
+// formats, errors with their SQLSTATE, pipelines as implicit
+// transactions, transaction blocks, row locks between connections, and
+// the simple query protocol over a raw socket.
+
+import dovydb.*
+import fs
+import net.{TcpStream}
+import postgres
+import sql
+
+fun serverFor(name: String): (Database, PgServer) {
+    let dir = ".dovy-build/pgwire-test-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    let db = match Database.open(dir) {
+        Ok(d) -> d
+        Err(e) -> fail(e.message)
+    }
+    let server = match PgServer.start(db) {
+        Ok(s) -> s
+        Err(e) -> fail(e.detail)
+    }
+    return (db, server)
+}
+
+fun client(server: PgServer): sql.Database =
+    match postgres.connect(postgres.Config(host = "127.0.0.1", port = server.port, tls = postgres.TlsMode.Disable)) {
+        Ok(c) -> c
+        Err(e) -> fail(e.message)
+    }
+
+fun cell(v: sql.SqlValue): String = match v {
+    sql.SqlValue.Null -> "null"
+    sql.SqlValue.Integer(n) -> "i$n"
+    sql.SqlValue.Real(x) -> "r$x"
+    sql.SqlValue.Text(s) -> "s$s"
+    sql.SqlValue.Boolean(b) -> "b$b"
+    else -> "?"
+}
+
+fun rowsOf(c: sql.Database, text: String, params: List<sql.SqlValue> = []): List<String> = match c.query(text, params) {
+    Ok(rows) -> {
+        var out = List<String>()
+        for r in rows.rows {
+            var parts = List<String>()
+            for v in r {
+                parts.add(cell(v))
+            }
+            out.add(parts.join("|"))
+        }
+        out
+    }
+    Err(e) -> ["error ${e.message}"]
+}
+
+fun run(c: sql.Database, text: String, params: List<sql.SqlValue> = []): Int = match c.execute(text, params) {
+    Ok(e) -> e.rows
+    Err(e) -> fail("$text: ${e.message}")
+}
+
+fun refused(c: sql.Database, text: String, params: List<sql.SqlValue> = []): String = match c.execute(text, params) {
+    Ok(_) -> "ok"
+    Err(e) -> e.message
+}
+
+test "a PostgreSQL driver runs typed statements" {
+    let (db, server) = serverFor("typed")
+    let c = client(server)
+    _ = run(c, "create table items (id int, name text, price float, sold boolean)")
+    assert run(c, "insert into items values (?, ?, ?, ?)", [sql.SqlValue.Integer(1), sql.SqlValue.Text("pen"), sql.SqlValue.Real(1.5), sql.SqlValue.Boolean(false)]) == 1
+    assert run(c, "insert into items values (?, ?, ?, ?)", [sql.SqlValue.Integer(2), sql.SqlValue.Text("ink"), sql.SqlValue.Real(4.25), sql.SqlValue.Boolean(true)]) == 1
+    assert run(c, "insert into items (id, name) values (3, 'cap')") == 1
+    // Twice: the first run describes the columns and reads text, the
+    // second asks for integers, reals and booleans in the binary format.
+    for _ in 0..<2 {
+        assert rowsOf(c, "select id, name, price, sold from items where id >= ? order by id", [sql.SqlValue.Integer(1)]) ==
+            ["i1|spen|r1.5|bfalse", "i2|sink|r4.25|btrue", "i3|scap|null|null"]
+    }
+    assert rowsOf(c, "select count(*), sum(price), avg(id), max(name) from items") == ["i3|r5.75|r2|spen"]
+    assert rowsOf(c, "select name from items where price > ? and sold = ?", [sql.SqlValue.Real(2.0), sql.SqlValue.Boolean(true)]) == ["sink"]
+    assert rowsOf(c, "select id * 2, name || '!' from items where name like ? order by id", [sql.SqlValue.Text("%n%")]) == ["i2|spen!", "i4|sink!"]
+    assert rowsOf(c, "select * from items order by id limit ? offset ?", [sql.SqlValue.Integer(1), sql.SqlValue.Integer(1)]) == ["i2|sink|r4.25|btrue"]
+    assert run(c, "update items set price = ? where id = ?", [sql.SqlValue.Real(2.0), sql.SqlValue.Integer(3)]) == 1
+    assert run(c, "delete from items where sold = ?", [sql.SqlValue.Boolean(true)]) == 1
+    assert rowsOf(c, "select id, price from items order by id") == ["i1|r1.5", "i3|r2"]
+    server.close()
+    db.close()
+}
+
+test "errors carry their SQLSTATE and the connection goes on" {
+    let (db, server) = serverFor("errors")
+    let c = client(server)
+    assert refused(c, "select * from missing").contains("[42P01]")
+    assert refused(c, "selec 1").contains("[42601]")
+    _ = run(c, "create table t (n int)")
+    assert refused(c, "create table t (n int)").contains("[42P07]")
+    assert refused(c, "select nope from t").contains("[42703]")
+    assert refused(c, "select 1 / 0").contains("[22012]")
+    assert run(c, "insert into t values (1)") == 1
+    assert rowsOf(c, "select n from t") == ["i1"]
+    server.close()
+    db.close()
+}
+
+test "a pipeline is one implicit transaction" {
+    let (db, server) = serverFor("pipeline")
+    let c = client(server)
+    _ = run(c, "create table t (n int)")
+    let done = c.pipeline([sql.Statement("insert into t values (?)", [sql.SqlValue.Integer(1)]), sql.Statement("insert into t values (?)", [sql.SqlValue.Integer(2)])])
+    assert done.ok() != null
+    // The second statement fails, so the first is undone.
+    let failed = c.pipeline([sql.Statement("insert into t values (3)"), sql.Statement("insert into missing values (4)")])
+    assert failed.ok() == null
+    assert rowsOf(c, "select n from t order by n") == ["i1", "i2"]
+    server.close()
+    db.close()
+}
+
+test "transaction blocks commit and roll back" {
+    let (db, server) = serverFor("blocks")
+    let c = client(server)
+    _ = run(c, "create table t (n int)")
+    _ = run(c, "begin")
+    _ = run(c, "insert into t values (1)")
+    _ = run(c, "rollback")
+    assert rowsOf(c, "select count(*) from t") == ["i0"]
+    _ = run(c, "begin")
+    _ = run(c, "insert into t values (2)")
+    _ = run(c, "savepoint a")
+    _ = run(c, "insert into t values (3)")
+    _ = run(c, "rollback to savepoint a")
+    _ = run(c, "commit")
+    assert rowsOf(c, "select n from t") == ["i2"]
+    // After an error, the block refuses statements until it ends.
+    _ = run(c, "begin")
+    assert refused(c, "select * from missing").contains("[42P01]")
+    assert refused(c, "select n from t").contains("[25P02]")
+    _ = run(c, "rollback")
+    assert rowsOf(c, "select n from t") == ["i2"]
+    server.close()
+    db.close()
+}
+
+test "row locks hold between connections" {
+    let (db, server) = serverFor("locks")
+    let a = client(server)
+    let b = client(server)
+    _ = run(a, "create table stock (item text, n int)")
+    _ = run(a, "insert into stock values ('pen', 5), ('ink', 2)")
+    _ = run(a, "begin")
+    assert rowsOf(a, "select n from stock where item = ? for update", [sql.SqlValue.Text("pen")]) == ["i5"]
+    _ = run(b, "begin")
+    assert refused(b, "select n from stock where item = 'pen' for update nowait").contains("[55P03]")
+    _ = run(b, "rollback")
+    _ = run(b, "begin")
+    assert rowsOf(b, "select item from stock order by item for update skip locked") == ["sink"]
+    _ = run(b, "commit")
+    _ = run(a, "update stock set n = n - 1 where item = 'pen'")
+    _ = run(a, "commit")
+    assert rowsOf(b, "select n from stock where item = 'pen'") == ["i4"]
+    server.close()
+    db.close()
+}
+
+// The simple query protocol, as `psql` speaks it: a start-up message, then
+// `Q` with two statements, read back message by message.
+test "the simple query protocol" {
+    let (db, server) = serverFor("simple")
+    let tcp = match TcpStream.connect("127.0.0.1", server.port) {
+        Ok(t) -> t
+        Err(e) -> fail(e.message)
+    }
+    let start = ByteBuffer()
+    start.addU32(196608, true)
+    start.addBytes("user".bytes()).add(u8(0)).addBytes("me".bytes()).add(u8(0)).add(u8(0))
+    let packet = ByteBuffer().addU32(start.count + 4, true)
+    packet.addBytes(start.toBytes())
+    _ = tcp.write(packet.toBytes())
+    assert readKinds(tcp, 90) == "RSSSSSSSKZ"
+    let text = "create table t (n int); insert into t values (7); select n, n > 5 from t"
+    let q = ByteBuffer()
+    q.add(u8(81)).addU32(text.bytes().count + 5, true).addBytes(text.bytes()).add(u8(0))
+    _ = tcp.write(q.toBytes())
+    assert readKinds(tcp, 90) == "CCTDCZ"
+    tcp.close()
+    server.close()
+    db.close()
+}
+
+// The types of the messages read until one of type `last`.
+fun readKinds(tcp: TcpStream, last: Int): String {
+    var kinds = ""
+    var buffer = Bytes.empty()
+    while true {
+        while buffer.count < 5 or buffer.count < 1 + buffer.readU32(1, true) {
+            let got = match tcp.read(65536) {
+                Ok(b) -> b
+                Err(e) -> fail(e.message)
+            }
+            if got.count == 0 {
+                return kinds + "<closed>"
+            }
+            buffer = buffer.add(got)
+        }
+        let kind = buffer.readU8(0)
+        kinds = kinds + "${Char(kind)}"
+        buffer = buffer.drop(1 + buffer.readU32(1, true))
+        if kind == last {
+            return kinds
+        }
+    }
+    return kinds
+}
