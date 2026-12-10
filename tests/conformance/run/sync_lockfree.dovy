@@ -141,8 +141,115 @@ fun maps() {
     print("${map.isEmpty} ${map.snapshot().count}")
 }
 
+fun sorted() {
+    let map = ConcurrentSortedMap<Int, Item>()
+    let pq = ConcurrentPriorityQueue<Int>()
+    let popped = Counter()
+    let popSum = Counter()
+    var tasks: List<Task<Unit>> = []
+    for w in 0..<8 {
+        tasks.add(async {
+            for i in 0..<400 {
+                let k = (i * 37 + w * 11) % 1000
+                _ = map.put(k, Item(k))
+                if i % 4 == 0 {
+                    _ = map.remove((k + 500) % 1000)
+                }
+                pq.push(i)
+                if i % 2 == 0 {
+                    let x = pq.pop()
+                    if x != null {
+                        popped.increment()
+                        popSum.add(x)
+                    }
+                }
+            }
+        })
+    }
+    for t in tasks {
+        await t
+    }
+    let entries = map.entries
+    var ordered = true
+    var right = true
+    for i in 1..<entries.count {
+        if entries[i - 1].0 >= entries[i].0 {
+            ordered = false
+        }
+    }
+    for (k, v) in entries {
+        if v.n != k {
+            right = false
+        }
+    }
+    print("sorted ${entries.count == map.count} $ordered $right ${(map.first?.0 ?? -1) == entries[0].0}")
+    var rest: List<Int> = []
+    while true {
+        rest.add(pq.pop() ?? break)
+    }
+    var inOrder = true
+    for i in 1..<rest.count {
+        if rest[i - 1] > rest[i] {
+            inOrder = false
+        }
+    }
+    let total = popSum.sum() + rest.fold(0) { a, b -> a + b }
+    print("pq ${popped.sum() + rest.count} $total $inOrder ${pq.isEmpty}")
+    let ss = ConcurrentSortedSet<Int>()
+    for x in [5, 1, 9, 3] {
+        ss.add(x)
+    }
+    print("${ss.floor(4)} ${ss.ceiling(4)} ${ss.pollLast()} ${ss.last} $ss")
+    print("${map.lower(0)} ${map.higher(998)?.0} ${map.floor(-1)} ${map.ceiling(1000)}")
+    map.clear()
+    print(map.isEmpty)
+}
+
+fun stealing() {
+    let deque = WorkStealingDeque<Item>()
+    let stolen = Counter()
+    let stolenSum = Counter()
+    let done = Atomic<Bool>(false)
+    var thieves: List<Task<Unit>> = []
+    for t in 0..<3 {
+        thieves.add(async {
+            while not done.load() or not deque.isEmpty {
+                let x = deque.steal()
+                if x != null {
+                    stolen.increment()
+                    stolenSum.add(x.n)
+                }
+            }
+        })
+    }
+    var own = 0
+    var ownSum = 0
+    for i in 0..<6000 {
+        deque.push(Item(i))
+        if i % 3 == 0 {
+            let x = deque.pop()
+            if x != null {
+                own += 1
+                ownSum += x.n
+            }
+        }
+    }
+    while true {
+        let x = deque.pop() ?? break
+        own += 1
+        ownSum += x.n
+    }
+    done.store(true)
+    for t in thieves {
+        await t
+    }
+    print("stealing ${own + stolen.sum()} ${ownSum + stolenSum.sum()} ${deque.isEmpty}")
+}
+
 fun main() {
     queues()
     readers()
     maps()
+    sorted()
+    stealing()
 }

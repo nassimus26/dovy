@@ -1,0 +1,398 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The lock-free skip list under `ConcurrentSortedMap`, `ConcurrentSortedSet`
+// and `ConcurrentPriorityQueue` (chapter 28.4), after Herlihy, Lev,
+// Luchangco and Shavit. Each node has a word per level for its next node;
+// removing a node marks its words, top level first, by setting their low
+// bit (objects are aligned, so addresses never have it), and the level-0
+// mark is the instant of removal. Every traversal that meets a marked
+// node unlinks it with one compare-and-swap, so all operations are
+// lock-free; readers never write. Words hold counted references: a node
+// unlinked is retired, and freed once no operation can still read it.
+// The order is a function passed to each call, as for `SortedTree`.
+
+// Levels of the list: enough for 4^16 elements.
+const LEVELS: Int = 16
+
+// A node: its key (null for the head), its height, then its words: the
+// value, in a `Boxed`, and the next node at each level.
+internal shared class SkipNode<K>(internal let key: K?, internal let height: Int) : Closeable {
+    internal let words: List<Int> = zeroWords(height + 1)
+
+    pub fun close() {
+        let at = __address(words)
+        for i in 0..<words.count {
+            __wordRelease(__atomicSwap(at, i, 0) & -2)
+        }
+    }
+}
+
+// Where a key goes: at each level, the last node before it and the first
+// node not before it, as words.
+internal value SkipWindow<K>(preds: List<SkipNode<K>>, succs: List<Int>, found: Bool)
+
+internal shared class SkipList<K, V>() : Closeable {
+    // The head node, the count and the seed of the levels.
+    let words: List<Int> = zeroWords(3)
+
+    init {
+        let at = __address(words)
+        __atomicStore(at, 0, __wordOf(SkipNode<K>(null, LEVELS)))
+        __atomicStore(at, 2, 88172645463325252)
+    }
+
+    fun head(): SkipNode<K> = loadRef(words, 0)
+
+    internal get count: Int = __atomicLoad(__address(words), 1)
+
+    // The next word of `n` at `level`, with its mark.
+    fun next(n: SkipNode<K>, level: Int): Int = __atomicLoad(__address(n.words), 1 + level)
+
+    fun node(w: Int): SkipNode<K>? = if w == 0 { null } else { __wordRef<SkipNode<K>>(w & -2) }
+
+    fun keyOf(n: SkipNode<K>): K = n.key ?? fail("the head of a skip list has no key")
+
+    internal fun valueOf(n: SkipNode<K>): V = __wordRef<Boxed<V>>(__atomicLoad(__address(n.words), 0)).value
+
+    // A height from 1 to LEVELS, each level half as likely as the one below.
+    fun height(): Int {
+        var x = __atomicAdd(__address(words), 2, 7046029254386353131)
+        x = x ^ (x << 13)
+        x = x ^ (x >> 7)
+        x = x ^ (x << 17)
+        var h = 1
+        while h < LEVELS and (x & 1) != 0 {
+            h += 1
+            x = x >> 1
+        }
+        return h
+    }
+
+    // A word naming the same node as `w`, unmarked, that owns a reference.
+    fun retain(w: Int): Int {
+        let n = node(w) ?? return 0
+        return __wordOf(n)
+    }
+
+    // Replaces `old` with `new` in `n`'s word at `level`, if it is still
+    // `old`: `n` then refers to `new`, and its reference to `old` is
+    // retired.
+    fun swing(n: SkipNode<K>, level: Int, old: Int, new: Int): Bool {
+        let w = retain(new)
+        if __atomicCas(__address(n.words), 1 + level, old, w) == old {
+            __wordRetire(old & -2)
+            return true
+        }
+        __wordRelease(w)
+        return false
+    }
+
+    // The window of `key`, unlinking the marked nodes met on the way.
+    // Inside an epoch.
+    fun find(order: (K, K) -> Int, key: K): SkipWindow<K> {
+        let head = head()
+        while true {
+            var preds: List<SkipNode<K>> = []
+            var succs: List<Int> = []
+            var retry = false
+            var pred = head
+            var level = LEVELS - 1
+            while level >= 0 and not retry {
+                var cw = next(pred, level) & -2
+                while true {
+                    let curr = node(cw) ?? break
+                    let sw = next(curr, level)
+                    if (sw & 1) != 0 {
+                        if not swing(pred, level, cw, sw & -2) {
+                            retry = true
+                            break
+                        }
+                        cw = sw & -2
+                    } else if order(keyOf(curr), key) < 0 {
+                        pred = curr
+                        cw = sw
+                    } else {
+                        break
+                    }
+                }
+                preds.add(pred)
+                succs.add(cw)
+                level -= 1
+            }
+            if retry {
+                continue
+            }
+            // Listed top-down: put level 0 first.
+            preds = preds.reversed()
+            succs = succs.reversed()
+            let first = node(succs[0])
+            let found = first != null and order(keyOf(first), key) == 0
+            return SkipWindow(preds, succs, found)
+        }
+    }
+
+    internal fun get(order: (K, K) -> Int, key: K): V? {
+        __epochEnter()
+        let found = seek(order, key).1
+        var out: V? = null
+        if found != null and order(keyOf(found), key) == 0 {
+            out = valueOf(found)
+        }
+        __epochLeave()
+        return out
+    }
+
+    // At level 0, the last live node before `key` (or the head) and the
+    // first live node not before it, without unlinking anything: what
+    // the reading operations use. Inside an epoch.
+    fun seek(order: (K, K) -> Int, key: K): (SkipNode<K>, SkipNode<K>?) {
+        var pred = head()
+        var level = LEVELS - 1
+        var at: SkipNode<K>? = null
+        while level >= 0 {
+            var cw = next(pred, level) & -2
+            at = null
+            while true {
+                let curr = node(cw) ?? break
+                let sw = next(curr, level)
+                if (sw & 1) != 0 {
+                    cw = sw & -2
+                } else if order(keyOf(curr), key) < 0 {
+                    pred = curr
+                    cw = sw
+                } else {
+                    at = curr
+                    break
+                }
+            }
+            level -= 1
+        }
+        return (pred, at)
+    }
+
+    // Puts `value` under `key`; with `onlyIfAbsent`, a key already there
+    // keeps its value. Returns the value that was there, or null.
+    internal fun put(order: (K, K) -> Int, key: K, value: V, onlyIfAbsent: Bool): V? {
+        __epochEnter()
+        let h = height()
+        while true {
+            let w = find(order, key)
+            if w.found {
+                let n = node(w.succs[0]) ?? continue
+                let at = __address(n.words)
+                if onlyIfAbsent {
+                    let old = valueOf(n)
+                    __epochLeave()
+                    return old
+                }
+                let oldWord = __atomicSwap(at, 0, __wordOf(Boxed(value)))
+                let old = __wordRef<Boxed<V>>(oldWord).value
+                __wordRetire(oldWord)
+                __epochLeave()
+                return old
+            }
+            let n = SkipNode<K>(key, h)
+            let na = __address(n.words)
+            __atomicStore(na, 0, __wordOf(Boxed(value)))
+            for l in 0..<h {
+                __atomicStore(na, 1 + l, retain(w.succs[l]))
+            }
+            let nw = __wordOf(n)
+            if __atomicCas(__address(w.preds[0].words), 1, w.succs[0], nw) != w.succs[0] {
+                __wordRelease(nw)
+                continue
+            }
+            // The predecessor's reference to its old next node goes: the
+            // node holds its own.
+            __wordRetire(w.succs[0])
+            _ = __atomicAdd(__address(words), 1, 1)
+            var win = w
+            var l = 1
+            while l < h {
+                let mine = next(n, l)
+                if (mine & 1) != 0 {
+                    break
+                }
+                let succ = win.succs[l]
+                if mine != succ and not swing(n, l, mine, succ) {
+                    continue
+                }
+                if swing(win.preds[l], l, succ, nw) {
+                    l += 1
+                } else {
+                    win = find(order, key)
+                    if win.succs[0] != nw {
+                        break
+                    }
+                }
+            }
+            __epochLeave()
+            return null
+        }
+    }
+
+    // Removes `key`; the removed node's key and value, or null.
+    internal fun remove(order: (K, K) -> Int, key: K): (K, V)? {
+        __epochEnter()
+        let w = find(order, key)
+        let n = if w.found { node(w.succs[0]) } else { null }
+        if n == null {
+            __epochLeave()
+            return null
+        }
+        let target = n
+        let at = __address(target.words)
+        var l = target.height - 1
+        while l >= 1 {
+            let cur = __atomicLoad(at, 1 + l)
+            if (cur & 1) != 0 or __atomicCas(at, 1 + l, cur, cur | 1) == cur {
+                l -= 1
+            }
+        }
+        while true {
+            let cur = __atomicLoad(at, 1)
+            if (cur & 1) != 0 {
+                __epochLeave()
+                return null
+            }
+            if __atomicCas(at, 1, cur, cur | 1) == cur {
+                _ = __atomicAdd(__address(words), 1, -1)
+                let out = (keyOf(target), valueOf(target))
+                _ = find(order, key)
+                __epochLeave()
+                return out
+            }
+        }
+    }
+
+    // The live nodes at level 0, first to last, as entries.
+    internal fun entries(): List<(K, V)> {
+        var out: List<(K, V)> = []
+        __epochEnter()
+        var w = next(head(), 0)
+        while true {
+            let n = node(w) ?? break
+            let nw = next(n, 0)
+            if (nw & 1) == 0 {
+                out.add((keyOf(n), valueOf(n)))
+            }
+            w = nw
+        }
+        __epochLeave()
+        return out
+    }
+
+    internal fun first(): (K, V)? {
+        __epochEnter()
+        var w = next(head(), 0)
+        var out: (K, V)? = null
+        while true {
+            let n = node(w) ?? break
+            let nw = next(n, 0)
+            if (nw & 1) == 0 {
+                out = (keyOf(n), valueOf(n))
+                break
+            }
+            w = nw
+        }
+        __epochLeave()
+        return out
+    }
+
+    internal fun last(): (K, V)? {
+        __epochEnter()
+        var pred = head()
+        var level = LEVELS - 1
+        while level >= 0 {
+            var cw = next(pred, level) & -2
+            while true {
+                let curr = node(cw) ?? break
+                let sw = next(curr, level)
+                if (sw & 1) == 0 {
+                    pred = curr
+                }
+                cw = sw & -2
+            }
+            level -= 1
+        }
+        var out: (K, V)? = null
+        if pred.key != null {
+            out = (keyOf(pred), valueOf(pred))
+        }
+        __epochLeave()
+        return out
+    }
+
+    // The first entry whose key is at least `key` (`strict`: after it).
+    internal fun ceiling(order: (K, K) -> Int, key: K, strict: Bool): (K, V)? {
+        __epochEnter()
+        var n = seek(order, key).1
+        var out: (K, V)? = null
+        while true {
+            let c = n ?? break
+            let nw = next(c, 0)
+            if (nw & 1) == 0 and not (strict and order(keyOf(c), key) == 0) {
+                out = (keyOf(c), valueOf(c))
+                break
+            }
+            n = node(nw)
+        }
+        __epochLeave()
+        return out
+    }
+
+    // The last entry whose key is at most `key` (`strict`: before it).
+    internal fun floor(order: (K, K) -> Int, key: K, strict: Bool): (K, V)? {
+        __epochEnter()
+        let (pred, at) = seek(order, key)
+        var out: (K, V)? = null
+        if not strict and at != null {
+            let c = at
+            if order(keyOf(c), key) == 0 {
+                out = (keyOf(c), valueOf(c))
+            }
+        }
+        if out == null and pred.key != null {
+            out = (keyOf(pred), valueOf(pred))
+        }
+        __epochLeave()
+        return out
+    }
+
+    // Removes and returns the first entry, or null when empty.
+    internal fun pollFirst(order: (K, K) -> Int): (K, V)? {
+        while true {
+            let e = first() ?? return null
+            let gone = remove(order, e.0)
+            if gone != null {
+                return gone
+            }
+        }
+    }
+
+    internal fun pollLast(order: (K, K) -> Int): (K, V)? {
+        while true {
+            let e = last() ?? return null
+            let gone = remove(order, e.0)
+            if gone != null {
+                return gone
+            }
+        }
+    }
+
+    // Frees the nodes one after another, rather than each within the
+    // destruction of the one before.
+    pub fun close() {
+        var w = __atomicSwap(__address(words), 0, 0)
+        while w != 0 {
+            let n = __wordRef<SkipNode<K>>(w & -2)
+            __wordRelease(w & -2)
+            let at = __address(n.words)
+            for l in 1..<n.height {
+                __wordRelease(__atomicSwap(at, 1 + l, 0) & -2)
+            }
+            w = __atomicSwap(at, 1, 0)
+        }
+    }
+}
