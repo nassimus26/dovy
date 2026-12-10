@@ -740,6 +740,9 @@ pub enum BinOp {
     /// code the compiler writes and has proven, such as a vectorized sum
     /// whose block cannot overflow (14.5).
     AddWrap,
+    /// Subtraction and multiplication that wrap, on the same condition.
+    SubWrap,
+    MulWrap,
     Sub,
     Mul,
     Div,

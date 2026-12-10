@@ -80,8 +80,25 @@ impl FnLower<'_, '_> {
             }
             source = r;
         }
-        // One stage is one loop already.
-        if stages.is_empty() || (matches!(end, End::Collect) && stages.len() < 2) {
+        // A sum of terms without a filter is computed by blocks (27.4).
+        if matches!(end, End::Sum | End::SumOf(_)) && stages.iter().all(|s| matches!(s, Stage::Map(_))) {
+            let mut lambdas: Vec<ExprId> = stages
+                .iter()
+                .rev()
+                .map(|s| match s {
+                    Stage::Map(f) | Stage::Filter(f) => *f,
+                })
+                .collect();
+            if let End::SumOf(f) = end {
+                lambdas.push(f);
+            }
+            if let Some(v) = self.sum_chain(e, source, &lambdas) {
+                return Some(v);
+            }
+        }
+        // One stage is one loop already, but a count written here needs no
+        // overflow check, which the library's own loop has.
+        if (stages.is_empty() && !matches!(end, End::Count(_))) || (matches!(end, End::Collect) && stages.len() < 2) {
             return None;
         }
         stages.reverse();
@@ -236,8 +253,12 @@ impl FnLower<'_, '_> {
                 let keep = self.op(keep, MTy::I8);
                 let go = self.new_block();
                 self.term_to(Terminator::Branch { cond: keep, then: go, els: next }, go);
-                let one = Val::Op(self.int(1, MTy::I64));
-                Some(self.add_to(acc, acc_ty, one))
+                // At most the list's length: it cannot leave `Int`.
+                let one = self.int(1, MTy::I64);
+                let num = Num::Int { bits: 64, signed: true };
+                let site = self.l.program.add_data(Vec::new());
+                let more = self.compute(MTy::I64, Rvalue::Bin(BinOp::AddWrap, num, Operand::Copy(acc), one, site));
+                Some(Val::Op(more))
             }
             End::ForEach(f) => {
                 let action = action.expect("made above");
@@ -442,7 +463,7 @@ impl FnLower<'_, '_> {
 
     /// The body of the lambda `f`, written here with its parameters set to
     /// `values`.
-    fn apply(&mut self, f: ExprId, values: &[Place]) -> Val {
+    pub(super) fn apply(&mut self, f: ExprId, values: &[Place]) -> Val {
         let ExprKind::Lambda { params, body, .. } = &self.body.expr(f).kind else { unreachable!("a lambda") };
         let (params, body) = (params.clone(), *body);
         for (p, v) in params.iter().zip(values) {
