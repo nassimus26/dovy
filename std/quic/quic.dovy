@@ -1,0 +1,1333 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// QUIC version 1 (RFC 9000, 9001 and 9002), written in Dovy over a UDP
+// socket: packet protection with the keys `tls.QuicHandshake` derives,
+// the CRYPTO stream that carries the TLS 1.3 handshake, acknowledgements
+// and retransmission after a probe timeout, bidirectional and
+// unidirectional streams with flow control, and the connection close.
+// HTTP/3 (`http.h3`) runs on it.
+//
+// A `QuicConnection` is driven by the fiber that uses it: a client's
+// calls send what is due and read the socket until they can answer; a
+// `QuicServer` reads its socket for all of its connections in `poll`.
+// Not implemented yet: connection migration, 0-RTT, Retry, ECN, key
+// updates started by this side and the server's anti-amplification
+// limit.
+
+import tls
+import tls.{QuicHandshake, QuicKeys, TlsConfig, TlsServerConfig}
+import crypto
+import crypto.{Aead, AeadKey}
+import crypto.x509 as described
+import net.{UdpSocket, SocketAddress, NetError}
+
+pub enum QuicErrorKind { Handshake, Protocol, Network, TimedOut, Closed }
+
+pub value QuicError(pub kind: QuicErrorKind, pub detail: String) : Error {
+    pub get message: String = match kind {
+        QuicErrorKind.Handshake -> "QUIC handshake failed: $detail"
+        QuicErrorKind.Protocol -> "QUIC protocol violation: $detail"
+        QuicErrorKind.Network -> detail
+        QuicErrorKind.TimedOut -> "QUIC timed out: $detail"
+        QuicErrorKind.Closed -> "QUIC connection closed: $detail"
+    }
+}
+
+// The QUIC version this package speaks.
+pub const QUIC_VERSION: Int = 1
+
+// The packet number spaces (RFC 9000, 12.3), named by the encryption
+// level whose packets they number.
+const INITIAL: Int = 0
+const HANDSHAKE: Int = 1
+const APPLICATION: Int = 2
+
+// The largest datagram this side sends, the size every client datagram
+// with an Initial packet is padded to.
+const DATAGRAM: Int = 1200
+// The most bytes of one CRYPTO or STREAM frame.
+const CHUNK: Int = 1000
+// The length of the connection IDs this side picks.
+const ID_LENGTH: Int = 8
+
+// The most packets of one space in flight, unacknowledged: a fixed
+// window in place of congestion control, which keeps a burst within what
+// a socket buffer takes.
+const IN_FLIGHT: Int = 32
+
+// How long a server keeps a connection that hears nothing, the idle
+// timeout both sides announce.
+const IDLE: Duration = 30s
+
+// The flow control windows this side gives.
+const WINDOW: Int = 16777216
+const STREAM_WINDOW: Int = 1048576
+const STREAMS: Int = 100
+
+// Variable-length integers (RFC 9000, 16).
+
+// `v` as a variable-length integer.
+pub fun putVarint(out: ByteBuffer, v: Int) {
+    if v < 64 {
+        out.add(u8(v))
+    } else if v < 16384 {
+        out.add(u8(0x40 | (v >> 8)))
+        out.add(u8(v & 0xFF))
+    } else if v < 1073741824 {
+        out.add(u8(0x80 | (v >> 24)))
+        putBig(out, v & 0xFFFFFF, 3)
+    } else {
+        out.add(u8(0xC0 | ((v >> 56) & 0x3F)))
+        putBig(out, v & 0xFFFFFFFFFFFFFF, 7)
+    }
+}
+
+// The bytes of `v` as a variable-length integer.
+pub fun varint(v: Int): Bytes {
+    let out = ByteBuffer()
+    putVarint(out, v)
+    return out.toBytes()
+}
+
+internal fun putBig(out: ByteBuffer, v: Int, n: Int) {
+    for i in 0..<n {
+        out.add(u8((v >> (8 * (n - 1 - i))) & 0xFF))
+    }
+}
+
+// A cursor over received bytes; a read past the end sets `bad`.
+pub class QuicReader(pub data: Bytes, pub var at: Int = 0) {
+    pub var bad = false
+
+    pub get left: Int = data.count - at
+
+    pub fun byte(): Int {
+        if at >= data.count {
+            bad = true
+            return 0
+        }
+        let b = Int(data[at])
+        at += 1
+        return b
+    }
+
+    pub fun uint(n: Int): Int {
+        var v = 0
+        for i in 0..<n {
+            v = v * 256 + byte()
+        }
+        return v
+    }
+
+    pub fun varint(): Int {
+        let first = byte()
+        var v = first & 0x3F
+        let length = 1 << (first >> 6)
+        for i in 1..<length {
+            v = v * 256 + byte()
+        }
+        return v
+    }
+
+    pub fun take(n: Int): Bytes {
+        if n < 0 or n > left {
+            bad = true
+            at = data.count
+            return Bytes.empty()
+        }
+        let b = data.slice(at, at + n)
+        at += n
+        return b
+    }
+
+    pub fun rest(): Bytes = take(left)
+}
+
+// One direction's keys at one level, ready for use.
+internal value Keys(aead: Aead, key: AeadKey, iv: Bytes, hp: Bytes) {
+    internal static fun of(k: QuicKeys): Keys =
+        Keys(k.aead, AeadKey.from(k.aead, k.key).orFail("QUIC key"), k.iv, k.hp)
+
+    // The nonce of packet `pn` (RFC 9001, 5.3).
+    internal fun nonce(pn: Int): Bytes {
+        var out = iv.toList()
+        for i in 0..<8 {
+            let at = out.count - 1 - i
+            out[at] = u8(Int(out[at]) ^ ((pn >> (8 * i)) & 0xFF))
+        }
+        return Bytes(out)
+    }
+
+    internal fun mask(sample: Bytes): Bytes = crypto.headerMask(aead, hp, sample).orFail("QUIC header protection")
+}
+
+// The frames this side sends again when the packet carrying them is lost.
+internal enum Frame {
+    Crypto(offset: Int, data: Bytes)
+    Stream(id: Int, offset: Int, data: Bytes, fin: Bool)
+    MaxData(limit: Int)
+    MaxStreamData(id: Int, limit: Int)
+    MaxStreams(bidi: Bool, limit: Int)
+    PathResponse(data: Bytes)
+    HandshakeDone
+    Ping
+}
+
+internal fun encodeFrame(out: ByteBuffer, frame: Frame) {
+    match frame {
+        Crypto(offset, data) -> {
+            out.add(u8(0x06))
+            putVarint(out, offset)
+            putVarint(out, data.count)
+            out.addBytes(data)
+        }
+        Stream(id, offset, data, fin) -> {
+            out.add(u8(0x08 | 0x04 | 0x02 | (if fin { 1 } else { 0 })))
+            putVarint(out, id)
+            putVarint(out, offset)
+            putVarint(out, data.count)
+            out.addBytes(data)
+        }
+        MaxData(limit) -> {
+            out.add(u8(0x10))
+            putVarint(out, limit)
+        }
+        MaxStreamData(id, limit) -> {
+            out.add(u8(0x11))
+            putVarint(out, id)
+            putVarint(out, limit)
+        }
+        MaxStreams(bidi, limit) -> {
+            out.add(u8(if bidi { 0x12 } else { 0x13 }))
+            putVarint(out, limit)
+        }
+        PathResponse(data) -> {
+            out.add(u8(0x1b))
+            out.addBytes(data)
+        }
+        HandshakeDone -> out.add(u8(0x1e))
+        Ping -> out.add(u8(0x01))
+    }
+}
+
+// What one packet number space keeps: its keys, the packets sent and not
+// yet acknowledged, the packet numbers received, and its CRYPTO stream.
+internal class Space(internal level: Int) {
+    internal var send: Keys? = null
+    internal var receive: Keys? = null
+    internal var discarded = false
+    internal var nextNumber = 0
+    internal var largest = -1
+    // Packet numbers received, largest first, the last few hundred.
+    internal var received = List<Int>()
+    internal var ackDue = false
+    internal var pending = List<Frame>()
+    internal var unacked = List<(Int, List<Frame>)>()
+    internal var cryptoSent = 0
+    internal var cryptoRead = 0
+    internal var cryptoIn = Map<Int, Bytes>()
+
+    internal fun queueCrypto(data: Bytes) {
+        var at = 0
+        while at < data.count {
+            let n = if data.count - at < CHUNK { data.count - at } else { CHUNK }
+            pending.add(Frame.Crypto(cryptoSent, data.slice(at, at + n)))
+            cryptoSent += n
+            at += n
+        }
+    }
+
+    // The CRYPTO bytes that now follow on from those read, in order.
+    internal fun cryptoArrived(offset: Int, data: Bytes): Bytes {
+        if offset + data.count > cryptoRead {
+            cryptoIn.set(offset, data)
+        }
+        let out = ByteBuffer()
+        while true {
+            var progressed = false
+            for (at, chunk) in cryptoIn.entries {
+                if at <= cryptoRead and at + chunk.count > cryptoRead {
+                    out.addBytes(chunk.drop(cryptoRead - at))
+                    cryptoRead = at + chunk.count
+                    progressed = true
+                }
+            }
+            if not progressed {
+                break
+            }
+        }
+        var stale = List<Int>()
+        for (at, chunk) in cryptoIn.entries {
+            if at + chunk.count <= cryptoRead {
+                stale.add(at)
+            }
+        }
+        for at in stale {
+            _ = cryptoIn.remove(at)
+        }
+        return out.toBytes()
+    }
+
+    // Whether `pn` was received before; records it otherwise.
+    internal fun seen(pn: Int): Bool {
+        if received.contains(pn) {
+            return true
+        }
+        var at = 0
+        while at < received.count and received[at] > pn {
+            at += 1
+        }
+        received.insert(at, pn)
+        if received.count > 512 {
+            received.removeLast()
+        }
+        if pn > largest {
+            largest = pn
+        }
+        return false
+    }
+
+    // An ACK frame for the packets received (RFC 9000, 19.3).
+    internal fun ack(out: ByteBuffer) {
+        var ranges = List<(Int, Int)>()
+        var high = received[0]
+        var low = high
+        for i in 1..<received.count {
+            let pn = received[i]
+            if pn == low - 1 {
+                low = pn
+            } else {
+                ranges.add((high, low))
+                if ranges.count == 32 {
+                    break
+                }
+                high = pn
+                low = pn
+            }
+        }
+        if ranges.count < 32 {
+            ranges.add((high, low))
+        }
+        out.add(u8(0x02))
+        let (top, bottom) = ranges[0]
+        putVarint(out, top)
+        putVarint(out, 0)
+        putVarint(out, ranges.count - 1)
+        putVarint(out, top - bottom)
+        var previous = bottom
+        for i in 1..<ranges.count {
+            let (h, l) = ranges[i]
+            putVarint(out, previous - h - 2)
+            putVarint(out, h - l)
+            previous = l
+        }
+    }
+
+    // Forget the packets an ACK frame acknowledges.
+    internal fun acknowledged(ranges: List<(Int, Int)>) {
+        unacked.removeWhere { sent ->
+            let (pn, _) = sent
+            ranges.any { r ->
+                let (high, low) = r
+                pn >= low and pn <= high
+            }
+        }
+    }
+
+    // Send again the frames of every packet not acknowledged.
+    internal fun requeue() {
+        var again = List<Frame>()
+        for sent in unacked {
+            let (_, frames) = sent
+            again.addAll(frames)
+        }
+        again.addAll(pending)
+        pending = again
+        unacked = List()
+    }
+
+    internal fun discard() {
+        discarded = true
+        pending = List()
+        unacked = List()
+        ackDue = false
+    }
+}
+
+// One stream's state on this side (RFC 9000, 2 and 3).
+internal class StreamState(internal id: Int) {
+    // Bytes received in order and not yet read.
+    internal var readable = ByteBuffer()
+    internal var received = 0
+    internal var chunks = Map<Int, Bytes>()
+    internal var finalSize: Int? = null
+    internal var reset = false
+    internal var announced = false
+    // Bytes written and not yet framed, and how far the frames got.
+    internal var output = List<u8>()
+    internal var sent = 0
+    internal var finQueued = false
+    internal var finSent = false
+    internal var peerLimit = 0
+    internal var localLimit = STREAM_WINDOW
+
+    internal get isFinished: Bool {
+        let size = finalSize
+        return reset or (size != null and received == size)
+    }
+
+    // Stream data that arrived; the bytes now in order join `readable`.
+    internal fun arrived(offset: Int, data: Bytes): Int {
+        let before = received
+        if offset + data.count > received {
+            chunks.set(offset, data)
+        }
+        while true {
+            var progressed = false
+            for (at, chunk) in chunks.entries {
+                if at <= received and at + chunk.count > received {
+                    readable.addBytes(chunk.drop(received - at))
+                    received = at + chunk.count
+                    progressed = true
+                }
+            }
+            if not progressed {
+                break
+            }
+        }
+        var stale = List<Int>()
+        for (at, chunk) in chunks.entries {
+            if at + chunk.count <= received {
+                stale.add(at)
+            }
+        }
+        for at in stale {
+            _ = chunks.remove(at)
+        }
+        return received - before
+    }
+}
+
+// The transport parameters (RFC 9000, 18) this side sends.
+internal fun transportParameters(source: Bytes, original: Bytes?): Bytes {
+    let out = ByteBuffer()
+    if original != null {
+        param(out, 0x00, original)
+    }
+    param(out, 0x01, varint(30000))
+    param(out, 0x04, varint(WINDOW))
+    param(out, 0x05, varint(STREAM_WINDOW))
+    param(out, 0x06, varint(STREAM_WINDOW))
+    param(out, 0x07, varint(STREAM_WINDOW))
+    param(out, 0x08, varint(STREAMS))
+    param(out, 0x09, varint(STREAMS))
+    param(out, 0x0c, Bytes.empty())
+    param(out, 0x0f, source)
+    return out.toBytes()
+}
+
+internal fun param(out: ByteBuffer, id: Int, value: Bytes) {
+    putVarint(out, id)
+    putVarint(out, value.count)
+    out.addBytes(value)
+}
+
+// The peer's transport parameters this side uses.
+internal value PeerParameters(
+    original: Bytes? = null,
+    source: Bytes? = null,
+    maxData: Int = 0,
+    bidiLocal: Int = 0,
+    bidiRemote: Int = 0,
+    uni: Int = 0,
+    bidiStreams: Int = 0,
+    uniStreams: Int = 0
+) {
+    internal static fun parse(data: Bytes): PeerParameters? {
+        let r = QuicReader(data)
+        var p = PeerParameters()
+        while r.left > 0 {
+            let id = r.varint()
+            let value = r.take(r.varint())
+            if r.bad {
+                return null
+            }
+            let v = QuicReader(value)
+            p = match id {
+                0x00 -> p.copy(original = value)
+                0x04 -> p.copy(maxData = v.varint())
+                0x05 -> p.copy(bidiLocal = v.varint())
+                0x06 -> p.copy(bidiRemote = v.varint())
+                0x07 -> p.copy(uni = v.varint())
+                0x08 -> p.copy(bidiStreams = v.varint())
+                0x09 -> p.copy(uniStreams = v.varint())
+                0x0f -> p.copy(source = value)
+                else -> p
+            }
+            if v.bad {
+                return null
+            }
+        }
+        return p
+    }
+}
+
+// A QUIC connection, a client's or one a `QuicServer` accepted.
+pub class QuicConnection(
+    pub isServer: Bool,
+    internal handshake: QuicHandshake,
+    internal socket: UdpSocket,
+    // Where its datagrams go.
+    pub peerHost: String,
+    pub peerPort: Int,
+    internal localId: Bytes,
+    internal var remoteId: Bytes,
+    internal originalId: Bytes
+) {
+    internal var spaces: List<Space> = [Space(INITIAL), Space(HANDSHAKE), Space(APPLICATION)]
+    internal var streams = Map<Int, StreamState>()
+    internal var opened = List<Int>()
+    internal var nextBidi = 0
+    internal var nextUni = 0
+    internal var peer = PeerParameters()
+    internal var remoteIdSet = false
+    internal var dataSent = 0
+    internal var dataReceived = 0
+    internal var localMaxData = WINDOW
+    internal var peerBidiOpened = 0
+    internal var peerUniOpened = 0
+    internal var localMaxBidi = STREAMS
+    internal var localMaxUni = STREAMS
+    internal var closeQueued: (Int, String)? = null
+    internal var idle = 0ms
+    // Why the connection ended, once it did.
+    pub var closed: QuicError? = null
+    // True once both sides know the handshake is over.
+    pub var confirmed = false
+
+    // The application protocol the handshake agreed on.
+    pub get alpn: String? = handshake.alpn
+
+    pub get isEstablished: Bool = handshake.complete and closed == null
+
+    // The peer's certificate chain, checked, for a client.
+    pub get verifiedChain: described.VerifiedChain? = handshake.verifiedChain
+
+    internal fun begin() {
+        let (client, server) = tls.quicInitialSecrets(originalId)
+        let mine = if isServer { server } else { client }
+        let theirs = if isServer { client } else { server }
+        let initial = spaces[INITIAL]
+        initial.send = Keys.of(QuicKeys.derive(Aead.Aes128Gcm, crypto.Hash.Sha256, mine))
+        initial.receive = Keys.of(QuicKeys.derive(Aead.Aes128Gcm, crypto.Hash.Sha256, theirs))
+        nextBidi = if isServer { 1 } else { 0 }
+        nextUni = if isServer { 3 } else { 2 }
+        collectCrypto()
+    }
+
+    // A client connection to `host` and `port`, handshake done.
+    pub static fun connect(host: String, port: Int, config: TlsConfig = TlsConfig(), wait: Duration = 10s): Result<QuicConnection, QuicError> {
+        let local = if host.contains(":") { "::" } else { "0.0.0.0" }
+        let socket = match UdpSocket.bind(local, 0) {
+            Ok(s) -> s
+            Err(e) -> {
+                return Err(QuicError(QuicErrorKind.Network, e.message))
+            }
+        }
+        let source = crypto.random(ID_LENGTH)
+        let destination = crypto.random(ID_LENGTH)
+        let hs = QuicHandshake.forClient(host, config, transportParameters(source, null))
+        let conn = QuicConnection(false, hs, socket, host, port, source, destination, destination)
+        conn.begin()
+        conn.driveUntil(wait) { conn.handshake.complete }?
+        conn.checkPeer()?
+        return Ok(conn)
+    }
+
+    // The client checks that the server's parameters name the
+    // connection IDs that were used (RFC 9000, 7.3).
+    internal fun checkPeer(): Result<Unit, QuicError> {
+        if isServer {
+            return Ok(Unit)
+        }
+        if (peer.original ?? Bytes.empty()) != originalId or (peer.source ?? Bytes.empty()) != remoteId {
+            return Err(fault(QuicErrorKind.Protocol, "the server's transport parameters name other connection IDs"))
+        }
+        return Ok(Unit)
+    }
+
+    internal fun fault(kind: QuicErrorKind, detail: String): QuicError {
+        let e = QuicError(kind, detail)
+        if closed == null {
+            closed = e
+            closeQueued = (if kind == QuicErrorKind.Protocol { 0x0a } else { 0x01 }, detail)
+        }
+        return e
+    }
+
+    // Streams.
+
+    // A new bidirectional stream, by its ID.
+    pub fun openStream(): Int {
+        let id = nextBidi
+        nextBidi += 4
+        let s = stream(id)
+        s.peerLimit = peer.bidiRemote
+        return id
+    }
+
+    // A new unidirectional stream, by its ID.
+    pub fun openUniStream(): Int {
+        let id = nextUni
+        nextUni += 4
+        let s = stream(id)
+        s.peerLimit = peer.uni
+        return id
+    }
+
+    internal fun stream(id: Int): StreamState {
+        let existing = streams.get(id)
+        if existing != null {
+            return existing
+        }
+        let s = StreamState(id)
+        streams.set(id, s)
+        return s
+    }
+
+    // The streams it has, by ID.
+    pub get streamIds: List<Int> = streams.keys
+
+    // Whether this side opened stream `id`.
+    pub fun isLocal(id: Int): Bool = ((id & 1) == 1) == isServer
+
+    // Whether stream `id` carries data both ways.
+    pub fun isBidirectional(id: Int): Bool = (id & 2) == 0
+
+    // Queue `data` on stream `id`, and its end when `fin`; `flush` or a
+    // read sends it.
+    pub fun write(id: Int, data: Bytes, fin: Bool = false) {
+        let s = stream(id)
+        s.output.addAll(data.toList())
+        if fin {
+            s.finQueued = true
+        }
+    }
+
+    // The bytes that arrived on stream `id` in order, taken.
+    pub fun take(id: Int): Bytes {
+        let s = streams.get(id) ?? return Bytes.empty()
+        let out = s.readable.toBytes()
+        s.readable = ByteBuffer()
+        return out
+    }
+
+    // Whether every byte of stream `id` arrived, up to its end.
+    pub fun isFinished(id: Int): Bool = streams.get(id)?.isFinished ?? false
+
+    // The streams the peer opened since the last call.
+    pub fun acceptStreams(): List<Int> {
+        let out = opened
+        opened = List()
+        return out
+    }
+
+    // All of stream `id`, waiting for its end.
+    pub fun readAll(id: Int, wait: Duration = 30s): Result<Bytes, QuicError> {
+        let out = ByteBuffer()
+        driveUntil(wait) {
+            out.addBytes(take(id))
+            isFinished(id)
+        }?
+        out.addBytes(take(id))
+        return Ok(out.toBytes())
+    }
+
+    // Send what is queued and wait until the peer acknowledged it.
+    pub fun drain(wait: Duration = 10s): Result<Unit, QuicError> =
+        driveUntil(wait) { spaces[APPLICATION].unacked.isEmpty and spaces[APPLICATION].pending.isEmpty }
+
+    // Close with `code` and `reason` (RFC 9000, 10.2).
+    pub fun close(code: Int = 0, reason: String = "") {
+        if closed == null {
+            closeQueued = (code, reason)
+            closed = QuicError(QuicErrorKind.Closed, "closed by this side")
+            _ = flush()
+        }
+    }
+
+    // Driving.
+
+    // Send what is due, read datagrams until `done`, and send again after
+    // a probe timeout when nothing arrives (RFC 9002, 6.2).
+    internal fun driveUntil(wait: Duration, done: () -> Bool): Result<Unit, QuicError> {
+        var pto = 100ms
+        var idle = 0ms
+        while true {
+            if done() {
+                flush()?
+                return Ok(Unit)
+            }
+            let e = closed
+            if e != null {
+                return Err(e)
+            }
+            flush()?
+            let got = timeout(pto) { socket.receive(65536) }
+            if got == null {
+                idle = idle + pto
+                if idle >= wait {
+                    return Err(fault(QuicErrorKind.TimedOut, "no answer from $peerHost:$peerPort"))
+                }
+                pto = if pto < 1s { pto + pto } else { pto }
+                lost()
+                continue
+            }
+            let received = got
+            match received {
+                Ok(d) -> {
+                    datagram(d.data)
+                    pto = 100ms
+                    idle = 0ms
+                }
+                Err(e) -> {
+                    return Err(fault(QuicErrorKind.Network, e.message))
+                }
+            }
+        }
+        return Ok(Unit)
+    }
+
+    // A probe timeout: what was sent and not acknowledged goes again; a
+    // PING keeps the handshake alive when nothing is waiting.
+    internal fun lost() {
+        var any = false
+        for space in spaces {
+            if not space.discarded and space.send != null {
+                space.requeue()
+                if not space.pending.isEmpty {
+                    any = true
+                }
+            }
+        }
+        if not any and not confirmed {
+            for level in [APPLICATION, HANDSHAKE, INITIAL] {
+                let space = spaces[level]
+                if not space.discarded and space.send != null {
+                    space.pending.add(Frame.Ping)
+                    break
+                }
+            }
+        }
+    }
+
+    // Packets.
+
+    // A datagram from the peer: each packet in it, opened and handled.
+    internal fun datagram(data: Bytes) {
+        var at = 0
+        while at < data.count and closed == null {
+            let next = packet(data, at)
+            if next <= at {
+                break
+            }
+            at = next
+        }
+    }
+
+    // The packet at `start`; where the next one starts.
+    internal fun packet(data: Bytes, start: Int): Int {
+        let r = QuicReader(data, start)
+        let first = r.byte()
+        var level = APPLICATION
+        var end = data.count
+        var sourceId = Bytes.empty()
+        if (first & 0x80) != 0 {
+            let version = r.uint(4)
+            let destination = r.take(r.byte())
+            sourceId = r.take(r.byte())
+            if version != QUIC_VERSION {
+                return data.count
+            }
+            let kind = (first >> 4) & 3
+            if kind == 0 {
+                _ = r.take(r.varint())
+                level = INITIAL
+            } else if kind == 2 {
+                level = HANDSHAKE
+            } else {
+                // 0-RTT and Retry are not used.
+                let length = r.varint()
+                return r.at + length
+            }
+            let length = r.varint()
+            end = r.at + length
+            if r.bad or end > data.count or destination.count == 0 {
+                return data.count
+            }
+        } else {
+            _ = r.take(localId.count)
+        }
+        if r.bad {
+            return data.count
+        }
+        let space = spaces[level]
+        let keys = space.receive ?? return end
+        if space.discarded {
+            return end
+        }
+        let pnOffset = r.at
+        if pnOffset + 4 + 16 > end {
+            return end
+        }
+        let mask = keys.mask(data.slice(pnOffset + 4, pnOffset + 20))
+        let long = (first & 0x80) != 0
+        let plain = first ^ (Int(mask[0]) & (if long { 0x0f } else { 0x1f }))
+        let pnLength = (plain & 3) + 1
+        var header = data.slice(start, pnOffset).toList()
+        header[0] = u8(plain)
+        var truncated = 0
+        for i in 0..<pnLength {
+            let b = Int(data[pnOffset + i]) ^ Int(mask[1 + i])
+            header.add(u8(b))
+            truncated = truncated * 256 + b
+        }
+        let pn = decodeNumber(space.largest, truncated, pnLength * 8)
+        let sealed = data.slice(pnOffset + pnLength, end)
+        let payload = match keys.key.open(keys.nonce(pn), sealed, Bytes(header)) {
+            Ok(p) -> p
+            Err(_) -> {
+                return end
+            }
+        }
+        if space.seen(pn) {
+            return end
+        }
+        if level == INITIAL and not isServer and not remoteIdSet {
+            remoteId = sourceId
+            remoteIdSet = true
+        }
+        if level == HANDSHAKE and isServer and not spaces[INITIAL].discarded {
+            spaces[INITIAL].discard()
+        }
+        frames(space, payload)
+        return end
+    }
+
+    // The frames of one packet (RFC 9000, 19).
+    internal fun frames(space: Space, payload: Bytes) {
+        let r = QuicReader(payload)
+        var eliciting = false
+        while r.left > 0 and closed == null {
+            let kind = r.varint()
+            if kind != 0x00 and kind != 0x02 and kind != 0x03 and kind != 0x1c and kind != 0x1d {
+                eliciting = true
+            }
+            if kind == 0x00 or kind == 0x01 {
+                continue
+            } else if kind == 0x02 or kind == 0x03 {
+                let largest = r.varint()
+                _ = r.varint()
+                let count = r.varint()
+                var low = largest - r.varint()
+                var ranges: List<(Int, Int)> = [(largest, low)]
+                for i in 0..<count {
+                    let high = low - r.varint() - 2
+                    low = high - r.varint()
+                    ranges.add((high, low))
+                }
+                if kind == 0x03 {
+                    _ = r.varint()
+                    _ = r.varint()
+                    _ = r.varint()
+                }
+                space.acknowledged(ranges)
+            } else if kind == 0x04 {
+                let id = r.varint()
+                _ = r.varint()
+                let size = r.varint()
+                let s = peerStream(id) ?? return
+                s.finalSize = size
+                s.reset = true
+            } else if kind == 0x05 {
+                _ = r.varint()
+                _ = r.varint()
+            } else if kind == 0x06 {
+                let offset = r.varint()
+                let data = r.take(r.varint())
+                let ready = space.cryptoArrived(offset, data)
+                if not ready.isEmpty {
+                    let level = if space.level == INITIAL {
+                        tls.QUIC_INITIAL
+                    } else if space.level == HANDSHAKE {
+                        tls.QUIC_HANDSHAKE
+                    } else {
+                        tls.QUIC_APPLICATION
+                    }
+                    match handshake.receive(level, ready) {
+                        Ok(_) -> collectCrypto()
+                        Err(e) -> {
+                            _ = fault(QuicErrorKind.Handshake, e.message)
+                            return
+                        }
+                    }
+                }
+            } else if kind == 0x07 {
+                _ = r.take(r.varint())
+            } else if kind >= 0x08 and kind <= 0x0f {
+                let id = r.varint()
+                let offset = if (kind & 0x04) != 0 { r.varint() } else { 0 }
+                let data = if (kind & 0x02) != 0 { r.take(r.varint()) } else { r.rest() }
+                let s = peerStream(id) ?? return
+                let fresh = s.arrived(offset, data)
+                if (kind & 0x01) != 0 {
+                    s.finalSize = offset + data.count
+                }
+                credit(s, fresh)
+            } else if kind == 0x10 {
+                let limit = r.varint()
+                if limit > peer.maxData {
+                    peer = peer.copy(maxData = limit)
+                }
+            } else if kind == 0x11 {
+                let id = r.varint()
+                let limit = r.varint()
+                let s = streams.get(id)
+                if s != null and limit > s.peerLimit {
+                    s.peerLimit = limit
+                }
+            } else if kind == 0x12 or kind == 0x13 or kind == 0x14 or kind == 0x16 or kind == 0x17 {
+                _ = r.varint()
+            } else if kind == 0x15 {
+                _ = r.varint()
+                _ = r.varint()
+            } else if kind == 0x18 {
+                _ = r.varint()
+                _ = r.varint()
+                _ = r.take(r.byte())
+                _ = r.take(16)
+            } else if kind == 0x19 {
+                _ = r.varint()
+            } else if kind == 0x1a {
+                space.pending.add(Frame.PathResponse(r.take(8)))
+            } else if kind == 0x1b {
+                _ = r.take(8)
+            } else if kind == 0x1c or kind == 0x1d {
+                let code = r.varint()
+                if kind == 0x1c {
+                    _ = r.varint()
+                }
+                let reason = r.take(r.varint()).decodeUtf8() ?? ""
+                closed = QuicError(QuicErrorKind.Closed, "the peer closed with code $code${if reason.isEmpty { "" } else { ": $reason" }}")
+                return
+            } else if kind == 0x1e {
+                if isServer {
+                    _ = fault(QuicErrorKind.Protocol, "HANDSHAKE_DONE from a client")
+                    return
+                }
+                confirm()
+            } else {
+                _ = fault(QuicErrorKind.Protocol, "unknown frame type $kind")
+                return
+            }
+            if r.bad {
+                _ = fault(QuicErrorKind.Protocol, "a frame runs past its packet")
+                return
+            }
+        }
+        if eliciting {
+            space.ackDue = true
+        }
+    }
+
+    // The state of stream `id` for data from the peer; null after a
+    // protocol error.
+    internal fun peerStream(id: Int): StreamState? {
+        let existing = streams.get(id)
+        if existing != null {
+            return existing
+        }
+        if isLocal(id) {
+            if isBidirectional(id) and id < nextBidi {
+                return null
+            }
+            _ = fault(QuicErrorKind.Protocol, "data on stream $id, which this side did not open")
+            return null
+        }
+        if not isBidirectional(id) and isLocal(id) {
+            return null
+        }
+        let s = stream(id)
+        s.peerLimit = peer.bidiLocal
+        opened.add(id)
+        if isBidirectional(id) {
+            peerBidiOpened += 1
+            if peerBidiOpened > localMaxBidi - STREAMS / 2 {
+                localMaxBidi += STREAMS
+                spaces[APPLICATION].pending.add(Frame.MaxStreams(true, localMaxBidi))
+            }
+        } else {
+            peerUniOpened += 1
+            if peerUniOpened > localMaxUni - STREAMS / 2 {
+                localMaxUni += STREAMS
+                spaces[APPLICATION].pending.add(Frame.MaxStreams(false, localMaxUni))
+            }
+        }
+        return s
+    }
+
+    // Give the peer more credit as data arrives (RFC 9000, 4.2).
+    internal fun credit(s: StreamState, fresh: Int) {
+        dataReceived += fresh
+        if s.received > s.localLimit - STREAM_WINDOW / 2 and not s.isFinished {
+            s.localLimit += STREAM_WINDOW
+            spaces[APPLICATION].pending.add(Frame.MaxStreamData(s.id, s.localLimit))
+        }
+        if dataReceived > localMaxData - WINDOW / 2 {
+            localMaxData += WINDOW
+            spaces[APPLICATION].pending.add(Frame.MaxData(localMaxData))
+        }
+    }
+
+    // Install the keys and queue the handshake bytes the TLS handshake
+    // has ready.
+    internal fun collectCrypto() {
+        let initial = handshake.take(tls.QUIC_INITIAL)
+        if not initial.isEmpty {
+            spaces[INITIAL].queueCrypto(initial)
+        }
+        let hs = spaces[HANDSHAKE]
+        if hs.send == null {
+            let c = handshake.clientHandshakeSecret
+            let s = handshake.serverHandshakeSecret
+            if c != null and s != null {
+                hs.send = Keys.of(QuicKeys.derive(handshake.aead, handshake.hash, if isServer { s } else { c }))
+                hs.receive = Keys.of(QuicKeys.derive(handshake.aead, handshake.hash, if isServer { c } else { s }))
+            }
+        }
+        let more = handshake.take(tls.QUIC_HANDSHAKE)
+        if not more.isEmpty {
+            hs.queueCrypto(more)
+        }
+        let app = spaces[APPLICATION]
+        if app.send == null {
+            let c = handshake.clientApplicationSecret
+            let s = handshake.serverApplicationSecret
+            if c != null and s != null {
+                app.send = Keys.of(QuicKeys.derive(handshake.aead, handshake.hash, if isServer { s } else { c }))
+                app.receive = Keys.of(QuicKeys.derive(handshake.aead, handshake.hash, if isServer { c } else { s }))
+            }
+        }
+        let parameters = handshake.peerTransportParameters
+        if parameters != null and peer.source == null {
+            match PeerParameters.parse(parameters) {
+                null -> {
+                    _ = fault(QuicErrorKind.Protocol, "malformed transport parameters")
+                }
+                else -> {
+                    peer = PeerParameters.parse(parameters) ?? PeerParameters()
+                    for (id, s) in streams.entries {
+                        s.peerLimit = if isBidirectional(id) { peer.bidiRemote } else { peer.uni }
+                    }
+                }
+            }
+        }
+        if handshake.complete and isServer and not confirmed {
+            app.pending.add(Frame.HandshakeDone)
+            confirm()
+        }
+    }
+
+    // The handshake is confirmed: the Handshake keys go (RFC 9001, 4.9.2).
+    internal fun confirm() {
+        confirmed = true
+        spaces[INITIAL].discard()
+        spaces[HANDSHAKE].discard()
+    }
+
+    // Frame the stream data the peer's credit allows.
+    internal fun frameStreams() {
+        let app = spaces[APPLICATION]
+        if app.send == null {
+            return
+        }
+        for (id, s) in streams.entries {
+            while s.sent < s.output.count or (s.finQueued and not s.finSent) {
+                let room = minimum(s.peerLimit - s.sent, peer.maxData - dataSent)
+                let left = s.output.count - s.sent
+                let n = minimum(minimum(left, CHUNK), room)
+                if n <= 0 and left > 0 {
+                    break
+                }
+                var chunk = List<u8>()
+                for i in 0..<n {
+                    chunk.add(s.output[s.sent + i])
+                }
+                let fin = s.finQueued and s.sent + n == s.output.count
+                app.pending.add(Frame.Stream(id, s.sent, Bytes(chunk), fin))
+                s.sent += n
+                dataSent += n
+                if fin {
+                    s.finSent = true
+                }
+            }
+            if s.sent == s.output.count and s.sent > 0 {
+                s.output = List()
+                s.sent = 0
+            }
+        }
+    }
+
+    // Send everything due: acknowledgements, CRYPTO and stream frames,
+    // and a close.
+    pub fun flush(): Result<Unit, QuicError> {
+        frameStreams()
+        var sendFailed: NetError? = null
+        var datagram = ByteBuffer()
+        var padTo = 0
+        for level in [INITIAL, HANDSHAKE, APPLICATION] {
+            let space = spaces[level]
+            let keys = space.send ?? continue
+            if space.discarded {
+                continue
+            }
+            while space.ackDue or (not space.pending.isEmpty and space.unacked.count < IN_FLIGHT) or closeQueued != null {
+                let payload = ByteBuffer()
+                var carried = List<Frame>()
+                if space.ackDue and not space.received.isEmpty {
+                    space.ack(payload)
+                }
+                space.ackDue = false
+                let close = closeQueued
+                if close != null {
+                    let (code, reason) = close
+                    payload.add(u8(if level == APPLICATION { 0x1d } else { 0x1c }))
+                    putVarint(payload, if level == APPLICATION { code } else { 0x0c })
+                    if level != APPLICATION {
+                        putVarint(payload, 0)
+                    }
+                    let text = if level == APPLICATION { reason.bytes() } else { Bytes.empty() }
+                    putVarint(payload, text.count)
+                    payload.addBytes(text)
+                }
+                while not space.pending.isEmpty and space.unacked.count < IN_FLIGHT and payload.count < CHUNK + 40 {
+                    let frame = space.pending[0]
+                    let probe = ByteBuffer()
+                    encodeFrame(probe, frame)
+                    if payload.count + probe.count > DATAGRAM - 80 and payload.count > 0 {
+                        break
+                    }
+                    payload.addBytes(probe.toBytes())
+                    carried.add(frame)
+                    space.pending.removeAt(0)
+                }
+                if payload.count == 0 {
+                    break
+                }
+                let isInitial = level == INITIAL
+                if isInitial and not isServer {
+                    padTo = DATAGRAM
+                }
+                let packet = seal(space, keys, payload.toBytes(), if isInitial and not isServer { DATAGRAM - datagram.count } else { 0 })
+                if not carried.isEmpty {
+                    space.unacked.add((space.nextNumber - 1, carried))
+                }
+                if datagram.count + packet.count > DATAGRAM {
+                    match send(datagram.toBytes()) {
+                        Ok(_) -> {}
+                        Err(e) -> {
+                    sendFailed = e
+                }
+                    }
+                    datagram = ByteBuffer()
+                }
+                datagram.addBytes(packet)
+                if close != null {
+                    break
+                }
+            }
+            if level == HANDSHAKE and not isServer and not spaces[INITIAL].discarded and space.nextNumber > 0 {
+                // A client drops its Initial keys once it sends a
+                // Handshake packet (RFC 9001, 4.9.1).
+                spaces[INITIAL].discard()
+            }
+        }
+        if datagram.count > 0 {
+            match send(datagram.toBytes()) {
+                Ok(_) -> {}
+                Err(e) -> {
+                    sendFailed = e
+                }
+            }
+        }
+        if closeQueued != null {
+            closeQueued = null
+        }
+        let e = sendFailed
+        if e != null {
+            return Err(QuicError(QuicErrorKind.Network, e.message))
+        }
+        return Ok(Unit)
+    }
+
+    internal fun send(data: Bytes): Result<Unit, NetError> = socket.sendTo(data, peerHost, peerPort)
+
+    // One protected packet (RFC 9000, 17 and RFC 9001, 5.4), padded to
+    // at least `minimum` bytes.
+    internal fun seal(space: Space, keys: Keys, payload: Bytes, minimum: Int): Bytes {
+        let pn = space.nextNumber
+        space.nextNumber += 1
+        let header = ByteBuffer()
+        var body = payload
+        if space.level == APPLICATION {
+            header.add(u8(0x40 | 0x03))
+            header.addBytes(remoteId)
+        } else {
+            let kind = if space.level == INITIAL { 0 } else { 2 }
+            header.add(u8(0xC0 | (kind << 4) | 0x03))
+            putBig(header, QUIC_VERSION, 4)
+            header.add(u8(remoteId.count))
+            header.addBytes(remoteId)
+            header.add(u8(localId.count))
+            header.addBytes(localId)
+            if space.level == INITIAL {
+                putVarint(header, 0)
+            }
+            // The Length field always takes two bytes here.
+            let fixed = header.count + 2 + 4 + 16
+            if minimum > fixed + body.count {
+                body = body + Bytes.zeros(minimum - fixed - body.count)
+            }
+            let length = 4 + body.count + 16
+            header.add(u8(0x40 | (length >> 8)))
+            header.add(u8(length & 0xFF))
+        }
+        let pnOffset = header.count
+        putBig(header, pn, 4)
+        let aad = header.toBytes()
+        let sealed = keys.key.sealWith(keys.nonce(pn), body, aad)
+        var packet = (aad + sealed).toList()
+        let mask = keys.mask(Bytes(packet).slice(pnOffset + 4, pnOffset + 20))
+        let bits = if space.level == APPLICATION { 0x1f } else { 0x0f }
+        packet[0] = u8(Int(packet[0]) ^ (Int(mask[0]) & bits))
+        for i in 0..<4 {
+            packet[pnOffset + i] = u8(Int(packet[pnOffset + i]) ^ Int(mask[1 + i]))
+        }
+        return Bytes(packet)
+    }
+}
+
+internal fun minimum(a: Int, b: Int): Int = if a < b { a } else { b }
+
+// The full packet number from its last `bits` bits (RFC 9000, A.3).
+pub fun decodeNumber(largest: Int, truncated: Int, bits: Int): Int {
+    let expected = largest + 1
+    let window = 1 << bits
+    let half = window / 2
+    let candidate = expected - (expected & (window - 1)) + truncated
+    if candidate <= expected - half and candidate < (1 << 62) - window {
+        return candidate + window
+    }
+    if candidate > expected + half and candidate >= window {
+        return candidate - window
+    }
+    return candidate
+}
+
+// A QUIC server on one UDP socket: it accepts connections from the
+// Initial packets that arrive and hands each datagram to its connection.
+pub class QuicServer(internal socket: UdpSocket, internal config: TlsServerConfig) {
+    internal var connections = Map<String, QuicConnection>()
+    internal var all = List<QuicConnection>()
+
+    // A server on `port` of `host`; port 0 for one the system picks.
+    pub static fun bind(host: String, port: Int, config: TlsServerConfig): Result<QuicServer, QuicError> {
+        return match UdpSocket.bind(host, port) {
+            Ok(s) -> Ok(QuicServer(s, config))
+            Err(e) -> Err(QuicError(QuicErrorKind.Network, e.message))
+        }
+    }
+
+    // The port it listens on.
+    pub fun port(): Int = match socket.localAddress() {
+        Ok(a) -> a.port
+        Err(_) -> 0
+    }
+
+    // The connections it has, open or closed.
+    pub get connectionList: List<QuicConnection> = all
+
+    // Wait up to `wait` for a datagram, hand it to its connection and
+    // send what is due; the connection, or null when nothing arrived.
+    pub fun poll(wait: Duration): Result<QuicConnection?, QuicError> {
+        let got = timeout(wait) { socket.receive(65536) }
+        if got == null {
+            for conn in all {
+                if conn.closed == null {
+                    conn.idle = conn.idle + wait
+                    if conn.idle >= IDLE {
+                        conn.closed = QuicError(QuicErrorKind.TimedOut, "the client went quiet")
+                        continue
+                    }
+                    conn.lost()
+                    _ = conn.flush()
+                }
+            }
+            return Ok(null)
+        }
+        let received = got
+        let d = match received {
+            Ok(d) -> d
+            Err(e) -> {
+                return Err(QuicError(QuicErrorKind.Network, e.message))
+            }
+        }
+        let conn = route(d.data, d.sender) ?? return Ok(null)
+        conn.idle = 0ms
+        conn.datagram(d.data)
+        _ = conn.flush()
+        return Ok(conn)
+    }
+
+    // The connection a datagram belongs to, a new one for a client's
+    // first Initial packet.
+    internal fun route(data: Bytes, sender: SocketAddress): QuicConnection? {
+        let r = QuicReader(data)
+        let first = r.byte()
+        if (first & 0x80) == 0 {
+            let id = r.take(ID_LENGTH)
+            return connections.get(id.hex())
+        }
+        let version = r.uint(4)
+        let destination = r.take(r.byte())
+        let source = r.take(r.byte())
+        if r.bad {
+            return null
+        }
+        let known = connections.get(destination.hex())
+        if known != null {
+            return known
+        }
+        if version != QUIC_VERSION or ((first >> 4) & 3) != 0 or data.count < DATAGRAM or destination.count < 8 {
+            return null
+        }
+        let local = crypto.random(ID_LENGTH)
+        let hs = QuicHandshake.forServer(config, transportParameters(local, destination))
+        let conn = QuicConnection(true, hs, socket, sender.host, sender.port, local, source, destination)
+        conn.remoteIdSet = true
+        conn.begin()
+        connections.set(destination.hex(), conn)
+        connections.set(local.hex(), conn)
+        all.add(conn)
+        return conn
+    }
+
+    // Close every connection and the socket.
+    pub fun close() {
+        for conn in all {
+            conn.close()
+        }
+        socket.close()
+    }
+}

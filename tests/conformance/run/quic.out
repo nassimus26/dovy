@@ -1,0 +1,9 @@
+25 7bbd 9d7f3e7d c2197c5eff14e88c
+true
+client: connected, alpn echo, verified true
+client: echo: hello over QUIC
+client: 208896 bytes back, the same true
+server: stream 0 opened
+server: stream 4 opened
+server: QUIC connection closed: the peer closed with code 0
+no server: true
