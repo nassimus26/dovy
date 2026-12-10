@@ -459,6 +459,11 @@ impl Hir {
         self.annotations.iter().filter(move |u| u.owner == owner)
     }
 
+    /// The name of a prelude annotation, for the uses of it.
+    pub(crate) fn builtin_name_of(&self, ann: AnnId) -> Option<&str> {
+        self.builtin_name(ann)
+    }
+
     fn builtin_name(&self, ann: AnnId) -> Option<&str> {
         let d = &self.annotation_defs[ann.0 as usize];
         d.builtin.then_some(d.name.as_str())

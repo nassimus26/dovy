@@ -122,19 +122,74 @@ pub(crate) fn wire(cx: &mut Cx, files: &[Parse]) {
     if calls.is_empty() {
         return;
     }
-    let graph = bindings(cx);
+    let current = profile();
+    let graph = bindings(cx, current.as_deref());
+    // Every other profile named is checked too, so a binding missing in
+    // one is an error before a build for it.
+    let others: Vec<(String, Graph)> = profiles_named(cx)
+        .into_iter()
+        .filter(|p| Some(p) != current.as_ref())
+        .map(|p| {
+            let g = bindings(cx, Some(&p));
+            (p, g)
+        })
+        .collect();
     for (file, targ, range) in calls {
         let ty = cx.resolve_type(file, &targ, None);
         if ty == Ty::Error || cx.wires.iter().any(|w| w.file == file && w.ty == ty) {
             continue;
         }
         let func = generate(cx, &graph, file, ty, range);
+        let ok = func.is_some();
         cx.wires.push(Wire { file, ty, func });
+        if !ok {
+            continue;
+        }
+        for (name, g) in &others {
+            let shown = cx.hir.show(ty);
+            let mut plan = Plan {
+                cx,
+                graph: g,
+                file,
+                lines: Vec::new(),
+                made: HashMap::new(),
+                making: Vec::new(),
+                fallible: false,
+                named: 0,
+            };
+            if let Err(message) = plan.resolve(ty) {
+                cx.error(
+                    file,
+                    range,
+                    format!("`wire<{shown}>()` cannot build it in profile `{name}`: {message}"),
+                    None,
+                );
+            }
+        }
     }
 }
 
-fn bindings(cx: &Cx) -> Graph {
-    let current = profile();
+/// The profiles that `profile = ...` arguments name, `!` removed.
+fn profiles_named(cx: &Cx) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for u in &cx.hir.annotations {
+        let index = match cx.hir.builtin_name_of(u.ann) {
+            Some("Component") => 1,
+            Some("Provides") => 0,
+            _ => continue,
+        };
+        for p in arg_str(cx, u, index).unwrap_or_default().split(',') {
+            let p = p.trim().trim_start_matches('!').trim();
+            if !p.is_empty() && !out.iter().any(|q| q == p) {
+                out.push(p.to_string());
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+fn bindings(cx: &Cx, current: Option<&str>) -> Graph {
     let mut components = Vec::new();
     for a in 0..cx.hir.adts.len() {
         let id = AdtId(a as u32);
@@ -142,7 +197,7 @@ fn bindings(cx: &Cx) -> Graph {
         let order = cx.hir.builtin_on(Annotated::Adt(id), "Order").and_then(|u| arg_int(cx, u, 0)).unwrap_or(0);
         if let Some(u) = cx.hir.builtin_on(Annotated::Adt(id), "Component") {
             let each = u.args.first().is_some_and(|f| matches!(&cx.sources[f.0 as usize], Source::Default { expr, .. } if expr.text().to_string().ends_with("Each")));
-            if !in_profile(&arg_str(cx, u, 1).unwrap_or_default(), current.as_deref()) {
+            if !in_profile(&arg_str(cx, u, 1).unwrap_or_default(), current) {
                 continue;
             }
             components.push(Comp { adt: id, each, primary, order });
@@ -157,7 +212,7 @@ fn bindings(cx: &Cx) -> Graph {
     for f in 0..cx.hir.funcs.len() {
         let id = FuncId(f as u32);
         if let Some(u) = cx.hir.builtin_on(Annotated::Func(id), "Provides") {
-            if !in_profile(&arg_str(cx, u, 0).unwrap_or_default(), current.as_deref()) {
+            if !in_profile(&arg_str(cx, u, 0).unwrap_or_default(), current) {
                 continue;
             }
             let ret = cx.hir.funcs[f].ret;
