@@ -1,0 +1,165 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// DNSSEC validation (chapter 17.11): a server on this machine, played by
+// a fiber, serves a root and an `example.` zone signed with Ed25519 keys
+// made here, and the resolver validates from its own trust anchor down:
+// a signed answer is authenticated, a changed record is bogus, an
+// unsigned answer stays unauthenticated, and another anchor fails.
+
+import net.{UdpSocket, NetError}
+import net.dns.{Resolver, RecordType, RecordData, Record, signedData, keyTagOf, dsDigest, canonicalName}
+import crypto.{SigningKey, CryptoError}
+import time.{Instant}
+
+value Zone(pub name: String, pub key: SigningKey, pub dnskey: Record, pub tag: Int)
+
+fun rdataOf(data: RecordData): Bytes {
+    let out = ByteBuffer()
+    match data {
+        A(address) -> {
+            for part in address.split(".") {
+                out.add(u8(part.toInt() ?? 0))
+            }
+        }
+        Dnskey(flags, protocol, algorithm, key) -> {
+            out.addU16(flags, true)
+            out.add(u8(protocol))
+            out.add(u8(algorithm))
+            out.addBytes(key)
+        }
+        Ds(tag, algorithm, digestType, digest) -> {
+            out.addU16(tag, true)
+            out.add(u8(algorithm))
+            out.add(u8(digestType))
+            out.addBytes(digest)
+        }
+        Rrsig(covered, algorithm, labels, ttl, expiration, inception, tag, signer, signature) -> {
+            out.addU16(covered, true)
+            out.add(u8(algorithm))
+            out.add(u8(labels))
+            out.addU32(ttl, true)
+            out.addU32(expiration, true)
+            out.addU32(inception, true)
+            out.addU16(tag, true)
+            out.addBytes(canonicalName(signer))
+            out.addBytes(signature)
+        }
+        _ -> {}
+    }
+    return out.toBytes()
+}
+
+fun record(name: String, type: RecordType, data: RecordData): Record = Record(name, type, 300, data, rdataOf(data))
+
+fun zone(name: String): Result<Zone, CryptoError> {
+    let key = SigningKey.generateEd25519()
+    let spki = key.publicKeyInfo()?
+    let raw = spki.drop(spki.count - 32)
+    let data = RecordData.Dnskey(257, 3, 15, raw)
+    return Ok(Zone(name, key, record(name, RecordType.Dnskey, data), keyTagOf(257, 3, 15, raw)))
+}
+
+// The RRSIG of `zone` over `records`, valid for an hour either side of now.
+fun sign(z: Zone, records: List<Record>): Result<Record, CryptoError> {
+    let now = Instant.now().nanos / 1000000000
+    let labels = records[0].name.split(".").filter { not it.isEmpty }.count
+    let unsigned = RecordData.Rrsig(records[0].recordType.code, 15, labels, 300, now + 3600, now - 3600, z.tag, z.name, Bytes.empty())
+    let signature = z.key.sign(signedData(unsigned, records))?
+    let data = RecordData.Rrsig(records[0].recordType.code, 15, labels, 300, now + 3600, now - 3600, z.tag, z.name, signature)
+    return Ok(record(records[0].name, RecordType.Rrsig, data))
+}
+
+fun encodeRecord(out: ByteBuffer, r: Record) {
+    out.addBytes(canonicalName(r.name))
+    out.addU16(r.recordType.code, true)
+    out.addU16(1, true)
+    out.addU32(r.ttl, true)
+    out.addU16(r.rdata.count, true)
+    out.addBytes(r.rdata)
+}
+
+// The question's name, lower case with its final dot, and type.
+fun question(query: Bytes): (String, Int, Int) {
+    var labels: List<String> = []
+    var at = 12
+    while query[at] != u8(0) {
+        let n = Int(query[at])
+        labels.add(query.slice(at + 1, at + 1 + n).decodeUtf8() ?? "")
+        at += n + 1
+    }
+    let name = if labels.isEmpty { "." } else { labels.join(".").lower() + "." }
+    return (name, query.readU16(at + 1, true), at + 5)
+}
+
+fun serve(server: UdpSocket, table: List<Record>, queries: Int): Result<Unit, NetError> {
+    for _ in 0..<queries {
+        let d = server.receive(4096)?
+        let (name, type, end) = question(d.data)
+        let found = table.filter {
+            it.name == name and (it.recordType.code == type or (it.recordType.code == 46 and (match it.data {
+                Rrsig(covered, _, _, _, _, _, _, _, _) -> covered == type
+                _ -> false
+            })))
+        }
+        let out = ByteBuffer()
+        out.addU16(d.data.readU16(0, true), true)
+        out.addU16(0x8180, true)
+        out.addU16(1, true)
+        out.addU16(found.count, true)
+        out.addU16(0, true)
+        out.addU16(0, true)
+        out.addBytes(d.data.slice(12, end))
+        for r in found {
+            encodeRecord(out, r)
+        }
+        server.sendTo(out.toBytes(), d.sender.host, d.sender.port)?
+    }
+    return Ok(Unit)
+}
+
+fun main(): Result<Unit, CryptoError> {
+    let root = zone(".")?
+    let example = zone("example.")?
+    let dsData = RecordData.Ds(example.tag, 15, 2, dsDigest("example.", example.dnskey.data, 2) ?? Bytes.empty())
+    let ds = record("example.", RecordType.Ds, dsData)
+    let www = [record("www.example.", RecordType.A, RecordData.A("192.0.2.1")), record("www.example.", RecordType.A, RecordData.A("192.0.2.2"))]
+    let badSigned = [record("bad.example.", RecordType.A, RecordData.A("192.0.2.3"))]
+    let badServed = record("bad.example.", RecordType.A, RecordData.A("203.0.113.66"))
+    var table: List<Record> = [root.dnskey, sign(root, [root.dnskey])?, example.dnskey, sign(example, [example.dnskey])?, ds, sign(root, [ds])?]
+    table.addAll(www)
+    table.add(sign(example, www)?)
+    table.add(badServed)
+    table.add(sign(example, badSigned)?)
+    table.add(record("plain.example.", RecordType.A, RecordData.A("192.0.2.9")))
+
+    let server = match UdpSocket.bind("127.0.0.1") {
+        Ok(s) -> s
+        Err(e) -> fail(e.message)
+    }
+    let port = match server.localAddress() {
+        Ok(a) -> a.port
+        Err(e) -> fail(e.message)
+    }
+    let served = table
+    let serving = async { serve(server, served, 13) }
+    let resolver = Resolver(["127.0.0.1"], port = port)
+    let anchor = [RecordData.Ds(root.tag, 15, 2, dsDigest(".", root.dnskey.data, 2) ?? Bytes.empty())]
+    for name in ["www.example", "bad.example", "plain.example"] {
+        match resolver.queryValidated(name, RecordType.A, anchors = anchor) {
+            Ok(a) -> print("$name: authenticated ${a.authenticated}, ${a.ofType(RecordType.A).map { it.text }}")
+            Err(e) -> print("$name: ${e.kind}: ${e.reason}")
+        }
+    }
+    let other = zone(".")?
+    let otherAnchor = [RecordData.Ds(other.tag, 15, 2, dsDigest(".", other.dnskey.data, 2) ?? Bytes.empty())]
+    match resolver.queryValidated("www.example", RecordType.A, anchors = otherAnchor) {
+        Ok(a) -> print("another anchor: authenticated ${a.authenticated}")
+        Err(e) -> print("another anchor: ${e.kind}: ${e.reason}")
+    }
+    match await serving {
+        Ok(_) -> {}
+        Err(e) -> print("server: ${e.message}")
+    }
+    return Ok(Unit)
+}

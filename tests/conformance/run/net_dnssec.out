@@ -1,0 +1,4 @@
+www.example: authenticated true, [192.0.2.1, 192.0.2.2]
+bad.example: Bogus: DNSSEC: no signature over `bad.example.` A verifies
+plain.example: authenticated false, [192.0.2.9]
+another anchor: Bogus: DNSSEC: no DNSKEY of `.` matches its DS records

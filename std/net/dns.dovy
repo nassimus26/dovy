@@ -14,6 +14,10 @@ import net.{UdpSocket, TcpStream, NetError}
 import tls.{TlsStream, TlsConfig}
 import http.{Client, Headers}
 import crypto
+import crypto.{SignatureAlgorithm, Hash}
+import encoding.der.{DerWriter}
+import math.{BigInt}
+import time.{Instant}
 import fs
 
 // The kinds of records, with their numbers.
@@ -112,7 +116,8 @@ pub enum RecordData {
 }
 
 // A record: its owner name, type, time to live in seconds, and data.
-pub value Record(pub name: String, pub recordType: RecordType, pub ttl: Int, pub data: RecordData) {
+// `rdata` is the record's data as it came, which DNSSEC signs.
+pub value Record(pub name: String, pub recordType: RecordType, pub ttl: Int, pub data: RecordData, pub rdata: Bytes = Bytes.empty()) {
     // The data in the presentation format of zone files.
     pub get text: String = match data {
         A(a) -> a
@@ -211,7 +216,8 @@ pub value Answer(
     pub fun ofType(t: RecordType): List<Record> = records.filter { it.recordType.code == t.code }
 }
 
-pub enum DnsErrorKind { TimedOut, ServerFailure, Refused, Malformed, Network, NoServers }
+// `Bogus`: DNSSEC signatures that are present but do not validate.
+pub enum DnsErrorKind { TimedOut, ServerFailure, Refused, Malformed, Network, NoServers, Bogus }
 
 // Why a query failed.
 pub value DnsError(pub kind: DnsErrorKind, pub reason: String) : Error {
@@ -238,7 +244,10 @@ pub value Resolver(
     // Ask for DNSSEC records (the DO bit).
     pub dnssec: Bool = false,
     // How TLS and HTTPS servers are checked.
-    pub tls: TlsConfig = TlsConfig()
+    pub tls: TlsConfig = TlsConfig(),
+    // Ask the server not to validate (the CD bit), so that this resolver
+    // sees what a validating server would refuse to give.
+    pub checkingDisabled: Bool = false
 ) {
     // Queries over TLS to `servers`, by name so their certificates can be
     // checked, on port 853.
@@ -273,6 +282,55 @@ pub value Resolver(
         return Resolver(v4)
     }
 
+    // The records of `type` for `name`, validated with DNSSEC by this
+    // resolver from `anchors` (the root's keys by default) down: the answer
+    // is `authenticated` when every record set in it is signed by keys that
+    // chain to an anchor, and a `Bogus` error when signatures are present
+    // but do not validate. An unsigned answer comes back unauthenticated.
+    pub fun queryValidated(name: String, type: RecordType, anchors: List<RecordData> = rootAnchors(), at: Instant = Instant.now()): Result<Answer, DnsError> {
+        let asking = Resolver(servers, transport, port, waitMillis, true, tls, true)
+        let answer = asking.query(name, type)?
+        let validator = Validator(asking, anchors, at.nanos / 1000000000)
+        var groups: List<List<Record>> = []
+        for rec in answer.records {
+            if rec.recordType.code == 46 {
+                continue
+            }
+            var placed = false
+            for i in 0..<groups.count {
+                let g = groups[i]
+                if g[0].recordType.code == rec.recordType.code and g[0].name.lower() == rec.name.lower() {
+                    var grown = g
+                    grown.add(rec)
+                    groups[i] = grown
+                    placed = true
+                }
+            }
+            if not placed {
+                groups.add([rec])
+            }
+        }
+        if groups.isEmpty {
+            return Ok(answer)
+        }
+        for g in groups {
+            let sigs = signaturesOf(answer.records, g[0].name, g[0].recordType.code)
+            if sigs.isEmpty {
+                return Ok(answer)
+            }
+        }
+        for g in groups {
+            let sigs = signaturesOf(answer.records, g[0].name, g[0].recordType.code)
+            let signer = match sigs[0].data {
+                Rrsig(_, _, _, _, _, _, _, sname, _) -> sname
+                _ -> "."
+            }
+            let keys = validator.zoneKeys(signer)?
+            validator.verifySet(g, sigs, keys)?
+        }
+        return Ok(Answer(answer.records, answer.authority, answer.additional, answer.rcode, true, answer.upstreamAuthenticated))
+    }
+
     // The records of `type` for `name`.
     pub fun query(name: String, type: RecordType): Result<Answer, DnsError> {
         if servers.isEmpty {
@@ -282,7 +340,7 @@ pub value Resolver(
         for server in servers {
             // RFC 8484 asks for ID 0 over HTTPS, so answers can be cached.
             let id = if transport == Transport.Https { 0 } else { (crypto.random(2)).readU16(0, true) }
-            let message = encodeQuery(id, name, type.code, dnssec)
+            let message = encodeQuery(id, name, type.code, dnssec, checkingDisabled)
             let reply = match transport {
                 Transport.Tcp -> exchangeTcp(server, port, message, waitMillis)
                 Transport.Tls -> exchangeTls(server, port, message, waitMillis, tls)
@@ -468,10 +526,10 @@ internal fun netFailure(server: String, e: NetError): DnsError = DnsError(DnsErr
 
 // A query for `name` and `type`, asking for recursion, with an EDNS
 // record that allows answers of 1232 bytes over UDP.
-pub fun encodeQuery(id: Int, name: String, type: Int, dnssec: Bool = false): Bytes {
+pub fun encodeQuery(id: Int, name: String, type: Int, dnssec: Bool = false, checkingDisabled: Bool = false): Bytes {
     let out = ByteBuffer()
     out.addU16(id, true)
-    out.addU16(0x0100, true)
+    out.addU16(if checkingDisabled { 0x0110 } else { 0x0100 }, true)
     out.addU16(1, true)
     out.addU16(0, true)
     out.addU16(0, true)
@@ -540,7 +598,7 @@ pub fun decodeMessage(b: Bytes, id: Int = -1): Result<Answer, DnsError> {
                 continue
             }
             let data = readData(b, type, start, start + length)?
-            list.add(Record(name, RecordType.of(type), ttl, data))
+            list.add(Record(name, RecordType.of(type), ttl, data, b.slice(start, start + length)))
         }
         sections.add(list)
     }
@@ -754,4 +812,333 @@ internal fun hexGroup(v: Int): String {
         n = n / 16
     }
     return s
+}
+
+// The root zone's key-signing keys as DS records (KSK-2017 and KSK-2024),
+// the trust anchors IANA publishes.
+pub fun rootAnchors(): List<RecordData> = [
+    RecordData.Ds(20326, 8, 2, Bytes.fromHex("E06D44B80B8F1D39A95C0B0D7C65D08458E880409BBC683457104237C7F8EC8D") ?? Bytes.empty()),
+    RecordData.Ds(38696, 8, 2, Bytes.fromHex("683D2D0ACB8C9B712A1948B27F741219298D0A450D612C483AF444A4C0FB2B16") ?? Bytes.empty())
+]
+
+// The signatures in `records` over the set of `type` at `owner`.
+internal fun signaturesOf(records: List<Record>, owner: String, type: Int): List<Record> = records.filter {
+    it.recordType.code == 46 and it.name.lower() == owner.lower() and (match it.data {
+        Rrsig(covered, _, _, _, _, _, _, _, _) -> covered == type
+        _ -> false
+    })
+}
+
+// Keys of the zones met so far, each validated.
+internal class Validator(internal resolver: Resolver, internal anchors: List<RecordData>, internal now: Int) {
+    internal var keys: Map<String, List<Record>> = [:]
+
+    // The set of `type` at `name` and its signatures.
+    internal fun fetch(name: String, type: RecordType): Result<(List<Record>, List<Record>), DnsError> {
+        let answer = resolver.query(name, type)?
+        let set = answer.records.filter { it.recordType.code == type.code and it.name.lower() == name.lower() }
+        return Ok((set, signaturesOf(answer.records, name, type.code)))
+    }
+
+    // The validated keys of `zone`, by the DS records of its parent, or
+    // the anchors for the root.
+    internal fun zoneKeys(zone: String): Result<List<Record>, DnsError> {
+        let key = canonicalText(zone)
+        let known = keys[key]
+        if known != null {
+            return Ok(known)
+        }
+        let (dnskeys, sigs) = fetch(zone, RecordType.Dnskey)?
+        if dnskeys.isEmpty {
+            return Err(bogus("`$zone` has no DNSKEY records"))
+        }
+        var ds: List<RecordData> = []
+        if key == "." {
+            ds = anchors
+        } else {
+            let (dsSet, dsSigs) = fetch(zone, RecordType.Ds)?
+            if dsSet.isEmpty or dsSigs.isEmpty {
+                return Err(bogus("`$zone` is signed but its parent has no signed DS record for it"))
+            }
+            let parent = match dsSigs[0].data {
+                Rrsig(_, _, _, _, _, _, _, sname, _) -> sname
+                _ -> "."
+            }
+            if canonicalText(parent) == key or not isAncestor(parent, zone) {
+                return Err(bogus("the DS records of `$zone` are signed by `$parent`, which is not its parent"))
+            }
+            let parentKeys = zoneKeys(parent)?
+            verifySet(dsSet, dsSigs, parentKeys)?
+            ds = dsSet.map { it.data }
+        }
+        let trusted = dnskeys.filter { k -> ds.any { d -> dsMatches(d, zone, k) } }
+        if trusted.isEmpty {
+            return Err(bogus("no DNSKEY of `$zone` matches its DS records"))
+        }
+        verifySet(dnskeys, sigs, trusted)?
+        keys[key] = dnskeys
+        return Ok(dnskeys)
+    }
+
+    // Some signature in `sigs`, current, verifies `records` with a key.
+    internal fun verifySet(records: List<Record>, sigs: List<Record>, zoneKeys: List<Record>): Result<Unit, DnsError> {
+        var why = "no signature over `${records[0].name}` ${records[0].recordType.show()} verifies"
+        for sig in sigs {
+            match sig.data {
+                Rrsig(covered, algorithm, labels, originalTtl, expiration, inception, keyTag, signer, signature) -> {
+                    if now < inception or now > expiration {
+                        why = "the signature over `${records[0].name}` ${records[0].recordType.show()} is not valid now"
+                        continue
+                    }
+                    let signed = signedData(sig.data, records)
+                    for k in zoneKeys {
+                        match k.data {
+                            Dnskey(flags, protocol, alg, material) -> {
+                                if alg == algorithm and (flags & 0x0100) != 0 and keyTagOf(flags, protocol, alg, material) == keyTag {
+                                    if verifySignature(alg, material, signed, signature) {
+                                        return Ok(Unit)
+                                    }
+                                }
+                            }
+                            _ -> {}
+                        }
+                    }
+                }
+                _ -> {}
+            }
+        }
+        return Err(bogus(why))
+    }
+}
+
+internal fun bogus(why: String): DnsError = DnsError(DnsErrorKind.Bogus, "DNSSEC: $why")
+
+// The name in lower case with its final dot: `example.com.`.
+internal fun canonicalText(name: String): String {
+    let l = name.lower()
+    if l == "" or l == "." {
+        return "."
+    }
+    return if l.endsWith(".") { l } else { "$l." }
+}
+
+internal fun labelsOf(name: String): List<String> = canonicalText(name).split(".").filter { not it.isEmpty }
+
+// Whether `a` is `b` or one of its ancestors.
+internal fun isAncestor(a: String, b: String): Bool {
+    let ca = canonicalText(a)
+    let cb = canonicalText(b)
+    return ca == "." or cb == ca or cb.endsWith(".$ca")
+}
+
+// The name in canonical wire form: lower case, uncompressed.
+pub fun canonicalName(name: String): Bytes {
+    let out = ByteBuffer()
+    encodeName(out, canonicalText(name))
+    return out.toBytes()
+}
+
+// The record's data in canonical form (RFC 4034, 6.2): names in it written
+// out in lower case, the rest as it came.
+pub fun canonicalRdata(rec: Record): Bytes {
+    let out = ByteBuffer()
+    match rec.data {
+        Ns(h) -> out.addBytes(canonicalName(h))
+        Cname(t) -> out.addBytes(canonicalName(t))
+        Ptr(h) -> out.addBytes(canonicalName(h))
+        Mx(p, e) -> {
+            out.addU16(p, true)
+            out.addBytes(canonicalName(e))
+        }
+        Srv(p, w, port, t) -> {
+            out.addU16(p, true)
+            out.addU16(w, true)
+            out.addU16(port, true)
+            out.addBytes(canonicalName(t))
+        }
+        Soa(m, rname, serial, refresh, retry, expire, minimum) -> {
+            out.addBytes(canonicalName(m))
+            out.addBytes(canonicalName(rname))
+            out.addU32(serial, true)
+            out.addU32(refresh, true)
+            out.addU32(retry, true)
+            out.addU32(expire, true)
+            out.addU32(minimum, true)
+        }
+        _ -> out.addBytes(rec.rdata)
+    }
+    return out.toBytes()
+}
+
+// What an RRSIG signs: its own data without the signature, then each
+// record of the set in canonical form and order (RFC 4034, 3.1.8.1).
+pub fun signedData(sig: RecordData, records: List<Record>): Bytes {
+    let out = ByteBuffer()
+    var ttl = 0
+    var labelCount = 0
+    match sig {
+        Rrsig(covered, algorithm, labels, originalTtl, expiration, inception, keyTag, signer, _) -> {
+            out.addU16(covered, true)
+            out.add(u8(algorithm))
+            out.add(u8(labels))
+            out.addU32(originalTtl, true)
+            out.addU32(expiration, true)
+            out.addU32(inception, true)
+            out.addU16(keyTag, true)
+            out.addBytes(canonicalName(signer))
+            ttl = originalTtl
+            labelCount = labels
+        }
+        _ -> {}
+    }
+    // A wildcard's expansion is signed as the wildcard.
+    let ownerLabels = labelsOf(records[0].name)
+    let owner = if ownerLabels.count > labelCount {
+        canonicalName("*." + ownerLabels.drop(ownerLabels.count - labelCount).join("."))
+    } else {
+        canonicalName(records[0].name)
+    }
+    var datas: List<Bytes> = []
+    var seen: List<String> = []
+    for rec in records {
+        let d = canonicalRdata(rec)
+        let h = d.hex()
+        if not seen.contains(h) {
+            seen.add(h)
+            datas.add(d)
+        }
+    }
+    let ordered = datas.sortedBy { it.hex() }
+    for d in ordered {
+        out.addBytes(owner)
+        out.addU16(records[0].recordType.code, true)
+        out.addU16(1, true)
+        out.addU32(ttl, true)
+        out.addU16(d.count, true)
+        out.addBytes(d)
+    }
+    return out.toBytes()
+}
+
+// The key tag of a DNSKEY (RFC 4034, appendix B).
+pub fun keyTagOf(flags: Int, protocol: Int, algorithm: Int, key: Bytes): Int {
+    let out = ByteBuffer()
+    out.addU16(flags, true)
+    out.add(u8(protocol))
+    out.add(u8(algorithm))
+    out.addBytes(key)
+    let data = out.toBytes()
+    var ac = 0
+    for i in 0..<data.count {
+        ac += if (i & 1) == 0 { Int(data[i]) << 8 } else { Int(data[i]) }
+    }
+    ac += (ac >> 16) & 0xFFFF
+    return ac & 0xFFFF
+}
+
+// The digest a DS record holds for the DNSKEY `key` of `owner`.
+pub fun dsDigest(owner: String, key: RecordData, digestType: Int): Bytes? {
+    let out = ByteBuffer()
+    out.addBytes(canonicalName(owner))
+    match key {
+        Dnskey(flags, protocol, algorithm, material) -> {
+            out.addU16(flags, true)
+            out.add(u8(protocol))
+            out.add(u8(algorithm))
+            out.addBytes(material)
+        }
+        _ -> return null
+    }
+    let data = out.toBytes()
+    return match digestType {
+        2 -> crypto.sha256(data)
+        4 -> crypto.sha384(data)
+        _ -> null
+    }
+}
+
+internal fun dsMatches(ds: RecordData, owner: String, key: Record): Bool {
+    match ds {
+        Ds(tag, algorithm, digestType, digest) -> {
+            match key.data {
+                Dnskey(flags, protocol, alg, material) -> {
+                    if alg != algorithm or keyTagOf(flags, protocol, alg, material) != tag {
+                        return false
+                    }
+                    let mine = dsDigest(owner, key.data, digestType) ?? return false
+                    return crypto.equal(mine, digest)
+                }
+                _ -> return false
+            }
+        }
+        _ -> return false
+    }
+}
+
+// Verify a DNSSEC signature: RSA with SHA-256 or SHA-512 (8, 10), ECDSA
+// on P-256 or P-384 (13, 14), and Ed25519 (15).
+pub fun verifySignature(algorithm: Int, key: Bytes, data: Bytes, signature: Bytes): Bool {
+    if algorithm == 8 or algorithm == 10 {
+        if key.count < 3 {
+            return false
+        }
+        var at = 1
+        var expLength = Int(key[0])
+        if expLength == 0 {
+            expLength = key.readU16(1, true)
+            at = 3
+        }
+        if at + expLength >= key.count {
+            return false
+        }
+        let e = BigInt.fromBytes(key.slice(at, at + expLength))
+        let n = BigInt.fromBytes(key.drop(at + expLength))
+        let inner = DerWriter()
+        inner.sequence { s ->
+            s.integer(n)
+            s.integer(e)
+        }
+        let spki = DerWriter()
+        spki.sequence { s ->
+            s.sequence { a ->
+                a.oid("1.2.840.113549.1.1.1")
+                a.nullValue()
+            }
+            s.bitString(inner.bytes())
+        }
+        let alg = if algorithm == 8 { SignatureAlgorithm.RsaPkcs1Sha256 } else { SignatureAlgorithm.RsaPkcs1Sha512 }
+        return crypto.verify(alg, spki.bytes(), data, signature)
+    }
+    if algorithm == 13 or algorithm == 14 {
+        let size = if algorithm == 13 { 32 } else { 48 }
+        if key.count != 2 * size or signature.count != 2 * size {
+            return false
+        }
+        let spki = DerWriter()
+        spki.sequence { s ->
+            s.sequence { a ->
+                a.oid("1.2.840.10045.2.1")
+                a.oid(if algorithm == 13 { "1.2.840.10045.3.1.7" } else { "1.3.132.0.34" })
+            }
+            s.bitString(Bytes.of([u8(4)]) + key)
+        }
+        let sig = DerWriter()
+        sig.sequence { s ->
+            s.integer(BigInt.fromBytes(signature.slice(0, size)))
+            s.integer(BigInt.fromBytes(signature.drop(size)))
+        }
+        let alg = if algorithm == 13 { SignatureAlgorithm.EcdsaSha256 } else { SignatureAlgorithm.EcdsaSha384 }
+        return crypto.verify(alg, spki.bytes(), data, sig.bytes())
+    }
+    if algorithm == 15 {
+        let spki = DerWriter()
+        spki.sequence { s ->
+            s.sequence { a ->
+                a.oid("1.3.101.112")
+            }
+            s.bitString(key)
+        }
+        return crypto.verify(SignatureAlgorithm.Ed25519, spki.bytes(), data, signature)
+    }
+    return false
 }
