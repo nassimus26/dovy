@@ -18,6 +18,7 @@ use std::process::Command;
 /// knows where that runtime is.
 pub fn link(
     object: &Path,
+    extra: &[&Path],
     runtime: &Path,
     output: &Path,
     triple: &str,
@@ -47,6 +48,7 @@ pub fn link(
     } else {
         linker_command(object, runtime, output, triple)?
     };
+    cmd.args(extra);
     if !crate::targets::cross() {
         add_libs(&mut cmd, libs);
     }

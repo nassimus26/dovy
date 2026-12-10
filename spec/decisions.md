@@ -335,6 +335,7 @@ These questions were open during the design and were all settled on 2026-12-06 o
 | Seda | SEDA is a well-known server concurrency architecture |
 | Rock, Rokk | Sound like the Roc language and AMD ROCm |
 | Weft, Brio, Tela | Existing languages |
+| 2026-12-10 | Java's key stores live in `packages/keystore-java`, outside the core, and reuse the types of `crypto.keystore` (`Format` gained `Jks`, `Jceks` and `Bks`) so a scanner handles every store the same way. Every Java format is protected with obsolete algorithms, so `open` always refuses with `Legacy` and `openLegacy` opens. MD5 and HMAC-SHA1 come from AWS-LC through `crypto.legacy` rather than being written in Dovy. The bill inside a program (`[build] embed-sbom`) is made by linking twice: the bill lists the runtime components read from the linked program, so it is made from a first link, and a second link adds it as a section; it omits the program's own hash, which the file beside the program still gives. The Kafka client is postponed: librdkafka is not installed here, and installing it needs the owner's approval. | [17.11](17-standard-library.md), [18.12](18-tooling.md) |
 
 ---
 

@@ -114,6 +114,7 @@ mod imp {
 
     aws_lc! {
         fn EVP_sha1() -> *const Md;
+        fn EVP_md5() -> *const Md;
         fn EVP_sha256() -> *const Md;
         fn EVP_sha384() -> *const Md;
         fn EVP_sha512() -> *const Md;
@@ -176,6 +177,8 @@ mod imp {
             Ok(match name {
                 // For `crypto.legacy` alone.
                 b"sha1" => EVP_sha1(),
+                // For the Java key stores of `keystore-java` alone.
+                b"md5" => EVP_md5(),
                 b"sha256" => EVP_sha256(),
                 b"sha384" => EVP_sha384(),
                 b"sha512" => EVP_sha512(),

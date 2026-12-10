@@ -521,12 +521,89 @@ pub fn provenance(unit: &Unit, exe: &Path, opts: &Options, command: &[String]) -
     std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
-/// `dovy sbom <binary>`: the bill of materials of a built program.
+/// The section that holds the bill inside a program: in its own segment
+/// on macOS, and on Linux a section no segment loads.
+const SECTION_MACHO: &str = "__sbom";
+const SECTION_ELF: &str = ".dovy_sbom";
+
+/// `[build] embed-sbom`: the CycloneDX bill of the program as linked,
+/// gzipped. It lists everything the file beside it lists but the hash of
+/// the program, which a file cannot hold of itself.
+pub fn embedded(unit: &Unit, program: &dovy_mir::Program, exe: &Path, opts: &Options) -> Result<Vec<u8>, String> {
+    use std::io::Write;
+    let mut bill = collect(unit, program, exe, opts)?;
+    bill.root.sha256 = None;
+    let text = serde_json::to_vec(&cyclonedx(&bill)).map_err(|e| e.to_string())?;
+    // No name and no time in the header, so the bytes are reproducible.
+    let mut gz = flate2::GzBuilder::new().mtime(0).write(Vec::new(), flate2::Compression::best());
+    gz.write_all(&text).map_err(|e| e.to_string())?;
+    gz.finish().map_err(|e| e.to_string())
+}
+
+/// An object file whose one section holds `bill`, written beside `object`
+/// and assembled with the C compiler driver.
+pub fn section_object(bill: &[u8], object: &Path) -> Result<std::path::PathBuf, String> {
+    let triple = crate::targets::current();
+    if crate::targets::cross() || triple.contains("windows") {
+        return Err(format!("[build] embed-sbom is not supported for {triple} yet; the bill beside the program lists the same"));
+    }
+    let data = object.with_extension("sbom.gz");
+    let asm = object.with_extension("sbom.s");
+    let out = object.with_extension("sbom.o");
+    std::fs::write(&data, bill).map_err(|e| format!("cannot write {}: {e}", data.display()))?;
+    let section = if triple.contains("apple") {
+        format!(".section __DOVY,{SECTION_MACHO},regular,no_dead_strip")
+    } else {
+        // No flags: the section is in the file and in no segment.
+        format!(".section {SECTION_ELF},\"\",@progbits")
+    };
+    let path = data.to_string_lossy().replace('\\', "/").replace('"', "\\\"");
+    std::fs::write(&asm, format!("{section}\n.incbin \"{path}\"\n"))
+        .map_err(|e| format!("cannot write {}: {e}", asm.display()))?;
+    let cc = std::env::var("DOVY_LINKER").unwrap_or_else(|_| "cc".to_string());
+    let result = std::process::Command::new(&cc)
+        .arg("-c")
+        .arg(&asm)
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .map_err(|e| format!("cannot run {cc}: {e}"))?;
+    if !result.status.success() {
+        return Err(format!("assembling the bill of materials failed:\n{}", String::from_utf8_lossy(&result.stderr)));
+    }
+    Ok(out)
+}
+
+/// The bill stored inside `bytes`, a program, if it has one.
+pub fn read_embedded(bytes: &[u8]) -> Result<Option<String>, String> {
+    use object::{Object, ObjectSection};
+    use std::io::Read;
+    let Ok(file) = object::File::parse(bytes) else { return Ok(None) };
+    let Some(section) =
+        file.sections().find(|s| matches!(s.name(), Ok(n) if n == SECTION_MACHO || n == SECTION_ELF))
+    else {
+        return Ok(None);
+    };
+    let data = section.data().map_err(|e| e.to_string())?;
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(data)
+        .read_to_string(&mut text)
+        .map_err(|e| format!("the bill of materials inside the program is damaged: {e}"))?;
+    let doc: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    Ok(Some(serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())? + "\n"))
+}
+
+/// `dovy sbom <binary>`: the bill of materials of a built program, from
+/// inside it (`embed-sbom`), or else from the file beside it.
 pub fn show(binary: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(binary).map_err(|e| format!("cannot read {}: {e}", binary.display()))?;
+    if let Some(text) = read_embedded(&bytes)? {
+        return Ok(text);
+    }
     let path = beside(binary, "sbom.json");
     std::fs::read_to_string(&path).map_err(|_| {
         format!(
-            "{} has no bill of materials beside it ({}); `dovy build --release` writes one",
+            "{} has no bill of materials inside it or beside it ({}); `dovy build --release` writes one, and `[build] embed-sbom = true` stores one inside",
             binary.display(),
             path.display()
         )

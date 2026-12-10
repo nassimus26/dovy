@@ -195,8 +195,9 @@ The compiler knows every input of a build, so it writes them down.
     - The same build writes the same bytes. The serial number is a hash of the content, and the date comes only from `SOURCE_DATE_EPOCH` (SPDX, which requires one, otherwise says 1970-01-01).
     - `--provenance` writes `<output>.provenance.json`, an in-toto statement with an SLSA 1.0 predicate: the output's hash, the hash of `dovy.toml`, `dovy.lock` and each source file, the compiler and the command.
     - `dovy sign <output> --key <file>` signs the output and whichever of its bill of materials and provenance are beside it, with ML-DSA-65 and Ed25519 (AWS-LC), into `<output>.sig`. `dovy sign --new-key <file>` makes a key pair, and `--key-command` hands the text to sign to another program. `dovy verify` fails when a signed file changed, when a bill or provenance beside the output is not signed, or when either signature does not match.
-    - `dovy sbom <binary>` prints the bill beside the binary.
-  - Not yet: `embed-sbom` (the bill inside the executable), the algorithms of `crypto` in its entry, the licences of C libraries and Python packages, the hash of the C libraries as linked rather than as fetched, and a bill for C libraries built with `[lib] type = "c"`.
+    - `dovy sbom <binary>` prints the bill inside the binary, or else the one beside it.
+    - `[build] embed-sbom = true` links the program a second time with its CycloneDX bill, gzipped, in a section of its own: `.dovy_sbom` on Linux, which no segment loads, and `__DOVY,__sbom` on macOS, which the program never reads. The bill inside lists everything the one beside lists but the program's own hash. Windows and cross builds refuse it for now.
+  - Not yet: `embed-sbom` on Windows and in cross builds, the algorithms of `crypto` in its entry, the licences of C libraries and Python packages, the hash of the C libraries as linked rather than as fetched, and a bill for C libraries built with `[lib] type = "c"`.
 
 ---
 

@@ -645,6 +645,7 @@ dependencies = [
  "dovy_mir",
  "dovy_pkg",
  "dovy_syntax",
+ "flate2",
  "object",
  "serde_json",
  "tempfile",

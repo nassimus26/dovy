@@ -38,6 +38,9 @@ pub struct Manifest {
     /// `[inject] profile` (chapter 24.4): the dependency-injection
     /// profile builds use when `--profile` names none.
     pub inject_profile: Option<String>,
+    /// `[build] embed-sbom = true` (chapter 18.12): the bill of materials
+    /// is stored inside the executable as well.
+    pub embed_sbom: bool,
 }
 
 /// `[python]`: which interpreter, and whether packages may be built from
@@ -412,6 +415,20 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
             }
         }
     };
+    let embed_sbom = match table.get("build") {
+        None => false,
+        Some(t) => {
+            let t = t.as_table().ok_or("[build] must be a table")?;
+            if let Some(k) = t.keys().find(|k| *k != "embed-sbom") {
+                return Err(format!("[build]: unknown key `{k}`; [build] takes `embed-sbom`"));
+            }
+            match t.get("embed-sbom") {
+                None => false,
+                Some(toml::Value::Boolean(b)) => *b,
+                Some(v) => return Err(format!("[build] embed-sbom = {v}: write true or false")),
+            }
+        }
+    };
     let mut size_budget = None;
     let release_deps = match table.get("profile") {
         None => false,
@@ -468,6 +485,7 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         release_deps,
         size_budget,
         inject_profile,
+        embed_sbom,
     })
 }
 

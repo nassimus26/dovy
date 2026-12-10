@@ -3,23 +3,44 @@
 
 // Obsolete algorithms (chapter 17.8), for protocols and data that still
 // name them, never for new security: SHA-1, which the WebSocket handshake
-// uses as a checksum, and block ciphers in CBC mode, which key stores
-// and old files are protected with.
+// uses as a checksum, MD5 and HMAC-SHA1, which Java's key stores are
+// protected with, and block ciphers in CBC mode, which key stores and old
+// files are protected with.
 
 // The SHA-1 digest of `data`.
-pub fun sha1(data: Bytes): Bytes {
-    var packed = List<u8>()
-    let n = data.count
-    packed.add(u8((n >> 24) & 255))
-    packed.add(u8((n >> 16) & 255))
-    packed.add(u8((n >> 8) & 255))
-    packed.add(u8(n & 255))
-    packed.addAll(data.toList())
-    let out = __fs(60, "sha1", __string(packed))
+pub fun sha1(data: Bytes): Bytes = digestOf("sha1", data)
+
+// The MD5 digest of `data`.
+pub fun md5(data: Bytes): Bytes = digestOf("md5", data)
+
+// HMAC with SHA-1.
+pub fun hmacSha1(key: Bytes, data: Bytes): Bytes {
+    let out = __fs(61, "sha1", packed([key, data]))
     if __fsStatus() != 0 {
-        fail("sha1 is not available")
+        fail("hmac-sha1 is not available")
     }
     return out.bytes()
+}
+
+internal fun digestOf(name: String, data: Bytes): Bytes {
+    let out = __fs(60, name, packed([data]))
+    if __fsStatus() != 0 {
+        fail("$name is not available")
+    }
+    return out.bytes()
+}
+
+internal fun packed(inputs: List<Bytes>): String {
+    var packed = List<u8>()
+    for input in inputs {
+        let n = input.count
+        packed.add(u8((n >> 24) & 255))
+        packed.add(u8((n >> 16) & 255))
+        packed.add(u8((n >> 8) & 255))
+        packed.add(u8(n & 255))
+        packed.addAll(input.toList())
+    }
+    return __string(packed)
 }
 
 // A block cipher in CBC mode with PKCS#7 padding: `aes-128-cbc`,
