@@ -76,7 +76,7 @@ fn merge_archives(
     scratch: &std::path::Path,
 ) -> bool {
     if cfg!(windows) {
-        return false;
+        return merge_with_lib_exe(first, second, out);
     }
     let _ = std::fs::remove_dir_all(scratch);
     std::fs::create_dir_all(scratch).unwrap();
@@ -95,6 +95,21 @@ fn merge_archives(
     let ok = Command::new("ar").arg("rs").arg(out).args(&objects).status().is_ok_and(|s| s.success());
     let _ = std::fs::remove_dir_all(scratch);
     ok
+}
+
+/// On Windows, `lib.exe` makes one library of two.
+#[cfg(windows)]
+fn merge_with_lib_exe(first: &std::path::Path, second: &std::path::Path, out: &std::path::Path) -> bool {
+    let target = std::env::var("TARGET").unwrap_or_default();
+    let Some(tool) = cc::windows_registry::find_tool(&target, "lib.exe") else { return false };
+    let mut out_arg = std::ffi::OsString::from("/OUT:");
+    out_arg.push(out);
+    tool.to_command().arg("/NOLOGO").arg(out_arg).arg(first).arg(second).status().is_ok_and(|s| s.success())
+}
+
+#[cfg(not(windows))]
+fn merge_with_lib_exe(_: &std::path::Path, _: &std::path::Path, _: &std::path::Path) -> bool {
+    false
 }
 
 /// Build the runtime for one target: the path of its static library.
