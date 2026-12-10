@@ -1,0 +1,213 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `ml` package (chapters 17.2 and 27.8), first stage: layers, losses
+// and optimizers over `Tensor<f32>` on the CPU. Until `@Differentiable` is
+// compiled, each layer writes its own backward pass: `forward` keeps what
+// `backward` reads, and `backward` adds the gradients of its parameters
+// and returns the gradient of its input. No tape is recorded; the
+// compiled derivatives of 27.8 replace these hand-written ones later,
+// behind the same layers.
+
+import tensor.{Tensor, zeros, randn, tensor}
+
+// A trained value and the gradient gathered for it.
+pub class Parameter(pub var value: Tensor<f32>) {
+    pub var grad: Tensor<f32> = zerosLike(value)
+
+    // Adds `g` to the gradient.
+    pub fun accumulate(g: Tensor<f32>) {
+        grad = grad + g
+    }
+
+    pub fun zeroGrad() {
+        grad = zerosLike(value)
+    }
+}
+
+// A step of a network.
+pub trait Layer {
+    // The output for a batch `x`, keeping what `backward` needs.
+    fun forward(x: Tensor<f32>): Tensor<f32>
+    // From the gradient of the output, the gradient of the input; the
+    // parameters' gradients grow by theirs.
+    fun backward(grad: Tensor<f32>): Tensor<f32>
+    fun parameters(): List<Parameter>
+}
+
+// `x @ w + b`, with `w` of shape `[inputs, outputs]`, initialized for
+// ReLU networks (He: normal with variance 2 / inputs), and `b` zero.
+pub class Linear(inputs: Int, outputs: Int, seed: Int = 0) : Layer {
+    pub let weight: Parameter = Parameter(scaledNormal([inputs, outputs], (2.0 / f64(inputs)).sqrt(), seed))
+    pub let bias: Parameter = Parameter(zeros([outputs]))
+    var input: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        input = x
+        return x @ weight.value + bias.value
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        weight.accumulate(input.t @ grad)
+        bias.accumulate(grad.sum(0))
+        return grad @ weight.value.t
+    }
+
+    pub fun parameters(): List<Parameter> = [weight, bias]
+}
+
+// `max(x, 0)`.
+pub class ReLU() : Layer {
+    var input: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        input = x
+        return x.relu()
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        let zero = f32(0)
+        return grad.zip(input, { g, x -> if x > zero { g } else { zero } })
+    }
+
+    pub fun parameters(): List<Parameter> = []
+}
+
+// The hyperbolic tangent.
+pub class Tanh() : Layer {
+    var output: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        output = x.tanh()
+        return output
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        let one = f32(1)
+        return grad.zip(output, { g, y -> g * (one - y * y) })
+    }
+
+    pub fun parameters(): List<Parameter> = []
+}
+
+// Layers one after the other.
+pub class Sequential(layers: List<any Layer>) : Layer {
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        var y = x
+        for layer in layers {
+            y = layer.forward(y)
+        }
+        return y
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        var g = grad
+        var i = layers.count - 1
+        while i >= 0 {
+            g = layers[i].backward(g)
+            i -= 1
+        }
+        return g
+    }
+
+    pub fun parameters(): List<Parameter> = layers.flatMap { it.parameters() }
+}
+
+// --- Losses: the loss of a batch, and its gradient with respect to the
+// prediction. ---
+
+// A loss and the gradient of the prediction.
+pub value Loss(pub value: f32, pub grad: Tensor<f32>)
+
+// The mean of the squared differences.
+pub fun mse(prediction: Tensor<f32>, target: Tensor<f32>): Loss {
+    let diff = prediction - target
+    let n = f32(diff.count)
+    let value = (diff * diff).sum().item() / n
+    return Loss(value, diff * (f32(2) / n))
+}
+
+// Cross-entropy of the softmax of `logits` (`[batch, classes]`) against
+// the right class of each row.
+pub fun crossEntropy(logits: Tensor<f32>, labels: List<Int>): Loss {
+    let rows = logits.shape[0]
+    let classes = logits.shape[1]
+    if labels.count != rows {
+        fail("crossEntropy: ${labels.count} labels for ${rows} rows")
+    }
+    let p = logits.softmax(1)
+    var hot: List<f32> = []
+    var picked: List<f32> = []
+    for (i, label) in labels.indexed() {
+        for c in 0..<classes {
+            hot.add(if c == label { f32(1) } else { f32(0) })
+        }
+        picked.add(p.at([i, label]) + f32(1e-12))
+    }
+    let chosen: Tensor<f32> = tensor(picked, [rows])
+    let total = chosen.log().sum().item()
+    let onehot: Tensor<f32> = tensor(hot, [rows, classes])
+    return Loss(f32(0) - total / f32(rows), (p - onehot) / f32(rows))
+}
+
+// --- Optimizers ---
+
+// Gradient descent, with momentum when `momentum` > 0.
+pub class SGD(parameters: List<Parameter>, rate: f32 = f32(0.01), momentum: f32 = f32(0)) {
+    var velocity: List<Tensor<f32>> = parameters.map { zerosLike(it.value) }
+
+    // Moves every parameter against its gradient, then clears it.
+    pub fun step() {
+        for (i, p) in parameters.indexed() {
+            velocity[i] = velocity[i] * momentum + p.grad
+            p.value = p.value - velocity[i] * rate
+            p.zeroGrad()
+        }
+    }
+}
+
+// Adam (Kingma and Ba), with bias correction.
+pub class Adam(
+    parameters: List<Parameter>,
+    rate: f32 = f32(0.001),
+    beta1: f32 = f32(0.9),
+    beta2: f32 = f32(0.999),
+    epsilon: f32 = f32(1e-8),
+) {
+    var first: List<Tensor<f32>> = parameters.map { zerosLike(it.value) }
+    var second: List<Tensor<f32>> = parameters.map { zerosLike(it.value) }
+    var steps: Int = 0
+
+    pub fun step() {
+        steps += 1
+        let one = f32(1)
+        let c1 = one - power(beta1, steps)
+        let c2 = one - power(beta2, steps)
+        for (i, p) in parameters.indexed() {
+            let g = p.grad
+            first[i] = first[i] * beta1 + g * (one - beta1)
+            second[i] = second[i] * beta2 + g * g * (one - beta2)
+            let m = first[i] / c1
+            let v = second[i] / c2
+            p.value = p.value - m.zip(v, { a, b -> a / (b.sqrt() + epsilon) }) * rate
+            p.zeroGrad()
+        }
+    }
+}
+
+// --- Helpers ---
+
+fun zerosLike(t: Tensor<f32>): Tensor<f32> = zeros(t.shape)
+
+fun scaledNormal(shape: List<Int>, scale: f64, seed: Int): Tensor<f32> {
+    let n: Tensor<f32> = randn(shape, seed = seed)
+    return n * f32(scale)
+}
+
+fun power(x: f32, n: Int): f32 {
+    var r = f32(1)
+    for i in 0..<n {
+        r = r * x
+    }
+    return r
+}
