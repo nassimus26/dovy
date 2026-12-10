@@ -13,11 +13,11 @@
 // process: a summary is for one run of a program, and two summaries are
 // merged only within it.
 
-// A set that may answer yes for an element never added, at about the
-// rate it was made for, and never answers no for one that was.
+/// A set that may answer yes for an element never added, at about the
+/// rate it was made for, and never answers no for one that was.
 pub value BloomFilter<T: Hash>(bits: List<u64> = [], size: Int = 64, hashes: Int = 1, added: Int = 0) {
-    // A filter for about `expected` elements that answers yes wrongly for
-    // a fraction `falsePositiveRate` of the others.
+    /// A filter for about `expected` elements that answers yes wrongly for
+    /// a fraction `falsePositiveRate` of the others.
     pub static fun create(expected: Int, falsePositiveRate: f64 = 0.01): BloomFilter<T> {
         require(expected > 0, "a Bloom filter needs a positive expected count, not $expected")
         require(falsePositiveRate > 0.0 and falsePositiveRate < 1.0, "a false positive rate is between 0 and 1")
@@ -31,15 +31,16 @@ pub value BloomFilter<T: Hash>(bits: List<u64> = [], size: Int = 64, hashes: Int
         return BloomFilter(filled(u64(0), (size + 63) / 64), size, k, 0)
     }
 
-    // The number of bits.
+    /// The number of bits.
     pub get bitCount: Int = size
 
-    // The number of hashes an element.
+    /// The number of hashes an element.
     pub get hashCount: Int = hashes
 
-    // How many times `add` was called.
+    /// How many times `add` was called.
     pub get insertions: Int = added
 
+    /// Adds the element.
     pub mut fun add(element: T) {
         let h = hashPair(element)
         let a = h.0 % size
@@ -51,7 +52,7 @@ pub value BloomFilter<T: Hash>(bits: List<u64> = [], size: Int = 64, hashes: Int
         added += 1
     }
 
-    // False when `element` was never added; true when it probably was.
+    /// False when `element` was never added; true when it probably was.
     pub fun mightContain(element: T): Bool {
         let h = hashPair(element)
         let a = h.0 % size
@@ -65,7 +66,7 @@ pub value BloomFilter<T: Hash>(bits: List<u64> = [], size: Int = 64, hashes: Int
         return true
     }
 
-    // The rate of wrong yes answers to expect now, from the bits set.
+    /// The rate of wrong yes answers to expect now, from the bits set.
     pub get expectedFalsePositiveRate: f64 {
         var set = 0
         for w in bits {
@@ -79,8 +80,8 @@ pub value BloomFilter<T: Hash>(bits: List<u64> = [], size: Int = 64, hashes: Int
         return p
     }
 
-    // A filter holding the elements of both. Fails unless both were made
-    // with the same size.
+    /// A filter holding the elements of both. Fails unless both were made
+    /// with the same size.
     pub fun union(other: BloomFilter<T>): BloomFilter<T> {
         require(size == other.size and hashes == other.hashes, "only Bloom filters of the same size merge")
         var out: List<u64> = []
@@ -90,13 +91,15 @@ pub value BloomFilter<T: Hash>(bits: List<u64> = [], size: Int = 64, hashes: Int
         return BloomFilter(out, size, hashes, added + other.added)
     }
 
+    /// The contents as text.
     pub fun show(): String = "BloomFilter(bits=$size, hashes=$hashes, insertions=$added)"
 }
 
-// Counts of elements, estimated: `estimate(x)` is never below the number
-// of times `x` was added, and is above it by at most `epsilon` times the
-// total, with probability `confidence`.
+/// Counts of elements, estimated: `estimate(x)` is never below the number
+/// of times `x` was added, and is above it by at most `epsilon` times the
+/// total, with probability `confidence`.
 pub value CountMinSketch<T: Hash>(table: List<Int> = [], width: Int = 1, depth: Int = 1, sum: Int = 0) {
+    /// A sketch sized for the given error bound.
     pub static fun create(epsilon: f64 = 0.001, confidence: f64 = 0.99): CountMinSketch<T> {
         require(epsilon > 0.0 and epsilon < 1.0, "epsilon is between 0 and 1")
         require(confidence > 0.0 and confidence < 1.0, "confidence is between 0 and 1")
@@ -108,10 +111,10 @@ pub value CountMinSketch<T: Hash>(table: List<Int> = [], width: Int = 1, depth: 
         return CountMinSketch(filled(0, w * d), w, d, 0)
     }
 
-    // The number of additions, counted with their `n`.
+    /// The number of additions, counted with their `n`.
     pub get total: Int = sum
 
-    // Counts `n` more of `element`.
+    /// Counts `n` more of `element`.
     pub mut fun add(element: T, n: Int = 1) {
         require(n >= 0, "cannot add $n of an element")
         let h = hashPair(element)
@@ -124,7 +127,7 @@ pub value CountMinSketch<T: Hash>(table: List<Int> = [], width: Int = 1, depth: 
         sum += n
     }
 
-    // How many times `element` was added, estimated from above.
+    /// How many times `element` was added, estimated from above.
     pub fun estimate(element: T): Int {
         let h = hashPair(element)
         let a = h.0 % width
@@ -139,8 +142,8 @@ pub value CountMinSketch<T: Hash>(table: List<Int> = [], width: Int = 1, depth: 
         return best
     }
 
-    // A sketch counting the elements of both. Fails unless both were made
-    // with the same size.
+    /// A sketch counting the elements of both. Fails unless both were made
+    /// with the same size.
     pub fun merge(other: CountMinSketch<T>): CountMinSketch<T> {
         require(width == other.width and depth == other.depth, "only sketches of the same size merge")
         var out: List<Int> = []
@@ -150,18 +153,21 @@ pub value CountMinSketch<T: Hash>(table: List<Int> = [], width: Int = 1, depth: 
         return CountMinSketch(out, width, depth, sum + other.sum)
     }
 
+    /// The contents as text.
     pub fun show(): String = "CountMinSketch(width=$width, depth=$depth, total=$sum)"
 }
 
-// The number of distinct elements added, estimated within about
-// 1.04 / sqrt(2^precision): 0.8% with the default precision of 14, in
-// 16 KiB.
+/// The number of distinct elements added, estimated within about
+/// 1.04 / sqrt(2^precision): 0.8% with the default precision of 14, in
+/// 16 KiB.
 pub value HyperLogLog<T: Hash>(registers: List<u8> = [], precision: Int = 14) {
+    /// A sketch sized for the given error bound.
     pub static fun create(precision: Int = 14): HyperLogLog<T> {
         require(precision >= 4 and precision <= 18, "the precision of a HyperLogLog is from 4 to 18, not $precision")
         return HyperLogLog(filled(u8(0), 1 << precision), precision)
     }
 
+    /// Adds the element.
     pub mut fun add(element: T) {
         if registers.isEmpty {
             registers = filled(u8(0), 1 << precision)
@@ -178,7 +184,7 @@ pub value HyperLogLog<T: Hash>(registers: List<u8> = [], precision: Int = 14) {
         }
     }
 
-    // The number of distinct elements added, estimated.
+    /// The number of distinct elements added, estimated.
     pub get estimate: Int {
         if registers.isEmpty {
             return 0
@@ -200,8 +206,8 @@ pub value HyperLogLog<T: Hash>(registers: List<u8> = [], precision: Int = 14) {
         return roundOf(raw)
     }
 
-    // An estimator of the elements of both. Fails unless both have the
-    // same precision.
+    /// An estimator of the elements of both. Fails unless both have the
+    /// same precision.
     pub fun merge(other: HyperLogLog<T>): HyperLogLog<T> {
         require(precision == other.precision, "only HyperLogLogs of the same precision merge")
         if registers.isEmpty {
@@ -217,6 +223,7 @@ pub value HyperLogLog<T: Hash>(registers: List<u8> = [], precision: Int = 14) {
         return HyperLogLog(out, precision)
     }
 
+    /// The contents as text.
     pub fun show(): String = "HyperLogLog(precision=$precision, estimate=$estimate)"
 }
 

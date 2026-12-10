@@ -1,0 +1,271 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The thread-safe collections (chapter 28.4), one file each: shared
+// objects that any number of fibers change at once, each operation atomic.
+// Iteration and `snapshot()` give a plain collection as it was at one
+// instant, so they never fail and never hold writers back. They keep their
+// state behind atomic words (`atomic.dovy`): readers take no lock, and
+// most writers none either.
+
+import collections.{ListCursor, PersistentMap}
+
+// One of the 16 bins of a `ConcurrentMap`: a word refers to a persistent
+// map of the bin's entries. Readers load the word and read that map, with
+// no lock; writers take the bin's lock in turn (each writing method
+// counts its `turns`), build the next map, which shares all but one path
+// with the last, and publish it. A reader that loaded the last map keeps
+// it until it is done.
+internal shared class MapBin<K: Hash, V>() : Closeable {
+    let words: List<Int> = zeroWords(1)
+    var turns = 0
+
+    init {
+        __atomicStore(__address(words), 0, __wordOf(Boxed(PersistentMap<K, V>())))
+    }
+
+    internal fun map(): PersistentMap<K, V> = loadRef<Boxed<PersistentMap<K, V>>>(words, 0).value
+
+    fun publish(next: PersistentMap<K, V>) {
+        _ = swapRef(words, 0, Boxed(next))
+    }
+
+    internal fun put(key: K, value: V): V? {
+        turns += 1
+        var m = map()
+        let old = m.put(key, value)
+        publish(m)
+        return old
+    }
+
+    internal fun putIfAbsent(key: K, value: V): V? {
+        turns += 1
+        var m = map()
+        let old = m.get(key)
+        if old == null {
+            m.set(key, value)
+            publish(m)
+        }
+        return old
+    }
+
+    internal fun getOrPut(key: K, make: () -> V): V {
+        turns += 1
+        var m = map()
+        let found = m.get(key)
+        if found != null {
+            return found
+        }
+        let value = make()
+        m.set(key, value)
+        publish(m)
+        return value
+    }
+
+    internal fun compute(key: K, change: (V?) -> V?): V? {
+        turns += 1
+        var m = map()
+        let next = change(m.get(key))
+        if next == null {
+            _ = m.remove(key)
+        } else {
+            m.set(key, next)
+        }
+        publish(m)
+        return next
+    }
+
+    internal fun merge(key: K, value: V, combine: (V, V) -> V): V {
+        turns += 1
+        var m = map()
+        let old = m.get(key)
+        let next = if old == null { value } else { combine(old, value) }
+        m.set(key, next)
+        publish(m)
+        return next
+    }
+
+    internal fun replace(key: K, value: V): V? {
+        turns += 1
+        var m = map()
+        let old = m.get(key) ?? return null
+        m.set(key, value)
+        publish(m)
+        return old
+    }
+
+    internal fun remove(key: K): V? {
+        turns += 1
+        var m = map()
+        let old = m.remove(key) ?? return null
+        publish(m)
+        return old
+    }
+
+    internal fun removeIf(remove: (K, V) -> Bool): Int {
+        turns += 1
+        var m = map()
+        var gone = 0
+        for (k, v) in m.entries {
+            if remove(k, v) {
+                _ = m.remove(k)
+                gone += 1
+            }
+        }
+        if gone > 0 {
+            publish(m)
+        }
+        return gone
+    }
+
+    internal fun clear() {
+        turns += 1
+        publish(PersistentMap())
+    }
+
+    /// Releases what the collection still holds; called when the last reference goes.
+    pub fun close() {
+        __wordRelease(__atomicSwap(__address(words), 0, 0))
+    }
+}
+
+// The bin of a key: the hash's low bits folded with its higher ones, so
+// that keys whose hashes differ only above the fourth bit spread too.
+internal fun binOf(h: Int): Int = (h ^ (h >> 4) ^ (h >> 8) ^ (h >> 16) ^ (h >> 32)) & 15
+
+internal fun makeBins<K: Hash, V>(): List<MapBin<K, V>> {
+    var out: List<MapBin<K, V>> = []
+    for i in 0..<16 {
+        out.add(MapBin())
+    }
+    return out
+}
+
+/// A hash map for many fibers: `get`, `put`, `remove` and the compound
+/// operations on one key are atomic. The keys are spread over 16 bins,
+/// each a persistent map that a word refers to: reads load the word and
+/// take no lock; a write takes only its bin's lock, for the few steps of
+/// building the bin's next map and publishing it.
+pub shared class ConcurrentMap<K: Hash, V>() : ConcurrentKeyed<K, V> {
+    /// Built from a literal too (chapter 28.3): `let x: ConcurrentMap<String, Int> = ["a": 1]`.
+    pub static fun of(entries: List<(K, V)>): ConcurrentMap<K, V> {
+        let out = ConcurrentMap<K, V>()
+        for (k, v) in entries {
+            _ = out.put(k, v)
+        }
+        return out
+    }
+
+    let bins: List<MapBin<K, V>> = makeBins()
+
+    fun bin(key: K): MapBin<K, V> = bins[binOf(key.hash())]
+
+    /// Exact when no write is in progress; otherwise a count the map had
+    /// while it was being read.
+    pub get count: Int {
+        var n = 0
+        for b in bins {
+            n += b.map().count
+        }
+        return n
+    }
+
+    /// Whether there are no elements.
+    pub get isEmpty: Bool = count == 0
+
+    /// `map[key]`: the value for `key`, or null.
+    pub fun get(key: K): V? = bin(key).map().get(key)
+
+    /// The value of `key`, or `default` when it has none.
+    pub fun getOrDefault(key: K, default: V): V = get(key) ?? default
+
+    /// Whether `key` has a value.
+    pub fun containsKey(key: K): Bool = bin(key).map().containsKey(key)
+
+    /// `map[key] = value`.
+    pub fun set(key: K, value: V) {
+        _ = bin(key).put(key, value)
+    }
+
+    /// Puts `value` under `key` and returns the value it replaces, or null.
+    pub fun put(key: K, value: V): V? = bin(key).put(key, value)
+
+    /// Puts `value` only when `key` is absent, and returns the value that
+    /// was there, or null when it put it.
+    pub fun putIfAbsent(key: K, value: V): V? = bin(key).putIfAbsent(key, value)
+
+    /// The value for `key`; when absent, `make()` is called once and its
+    /// result stored and returned. Atomic: two fibers asking for the same
+    /// key get the same value. A key already there is found with no lock.
+    pub fun getOrPut(key: K, make: () -> V): V {
+        let b = bin(key)
+        return b.map().get(key) ?? b.getOrPut(key, make)
+    }
+
+    /// Replaces the value of `key` with `change(old)`, or puts
+    /// `change(null)` when absent; a null result removes the key. Returns
+    /// the new value.
+    pub fun compute(key: K, change: (V?) -> V?): V? = bin(key).compute(key, change)
+
+    /// Puts `value` when `key` is absent, and otherwise `combine(old,
+    /// value)`. Returns the value stored.
+    pub fun merge(key: K, value: V, combine: (V, V) -> V): V = bin(key).merge(key, value, combine)
+
+    /// Replaces the value of `key` only when it has one; returns the old
+    /// value, or null.
+    pub fun replace(key: K, value: V): V? = bin(key).replace(key, value)
+
+    /// Removes `key` and returns its value, or null: of two fibers
+    /// removing the same key, one gets the value.
+    pub fun remove(key: K): V? = bin(key).remove(key)
+
+    /// Removes the entries `remove` accepts and returns how many; each
+    /// removal is atomic, not the whole.
+    pub fun removeIf(remove: (K, V) -> Bool): Int {
+        var n = 0
+        for b in bins {
+            n += b.removeIf(remove)
+        }
+        return n
+    }
+
+    /// Adds every entry of the argument.
+    pub fun putAll(entries: Map<K, V>) {
+        for (k, v) in entries {
+            _ = bin(k).put(k, v)
+        }
+    }
+
+    /// Removes every element.
+    pub fun clear() {
+        for b in bins {
+            b.clear()
+        }
+    }
+
+    /// The entries as a plain map: each bin as it was at one instant.
+    pub fun snapshot(): Map<K, V> {
+        var out: Map<K, V> = Map()
+        for b in bins {
+            for (k, v) in b.map().entries {
+                out[k] = v
+            }
+        }
+        return out
+    }
+
+    /// The keys, in the map's order, as a snapshot.
+    pub get keys: List<K> = snapshot().keys
+
+    /// The values, in the map's order, as a snapshot.
+    pub get values: List<V> = snapshot().values
+
+    /// The entries, `(key, value)`, in the map's order, as a snapshot.
+    pub get entries: List<(K, V)> = snapshot().entries
+
+    /// `for (k, v) in map` goes over a snapshot.
+    pub fun iterator(): ListCursor<(K, V)> = ListCursor(entries, 0)
+
+    /// The contents as text.
+    pub fun show(): String = snapshot().show()
+}

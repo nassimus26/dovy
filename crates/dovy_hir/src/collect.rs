@@ -1384,7 +1384,13 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                     d.2.push(self_param);
                 }
             }
-            cx.hir.traits.push(TraitDef { name: name.clone(), generics, self_param, members: Vec::new() });
+            cx.hir.traits.push(TraitDef {
+                name: name.clone(),
+                generics,
+                self_param,
+                members: Vec::new(),
+                supers: Vec::new(),
+            });
             cx.insert_item(file, name, Item::Trait(id));
             traits.push((id, file, decl));
         }
@@ -2005,6 +2011,20 @@ fn resolve_bounds(cx: &mut Cx) {
         }
     }
     cx.scope = saved;
+    // A bound brings the traits its trait extends (chapter 5.2): `T:
+    // Collection<Int>` is also `T: Iterable<Int>`. A trait's `Self` too.
+    for i in 0..cx.hir.params.len() {
+        let bounds = cx.hir.params[i].bounds.clone();
+        let mut all = bounds.clone();
+        for b in &bounds {
+            for s in cx.hir.with_supers(b, Some(Ty::Param(ParamId(i as u32)))).into_iter().skip(1) {
+                if !all.iter().any(|a| a.trait_ == s.trait_) {
+                    all.push(s);
+                }
+            }
+        }
+        cx.hir.params[i].bounds = all;
+    }
 }
 
 /// Declare the value, class or enum `decl`.
@@ -2559,14 +2579,14 @@ fn extend_with_traits(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: AdtId) {
             cx.error(file, tnode.text_range(), format!("`{adt_name}` implements `{tname}` already"), None);
             continue;
         }
-        let members: Vec<(String, FuncId, bool, bool)> = cx.hir.traits[tr.trait_.0 as usize]
+        let members: Vec<(String, FuncId, bool, bool, bool)> = cx.hir.traits[tr.trait_.0 as usize]
             .members
             .iter()
-            .map(|m| (m.name.clone(), m.func, m.required, m.getter))
+            .map(|m| (m.name.clone(), m.func, m.required, m.getter, m.mutates))
             .collect();
         let mut funcs = Vec::new();
         let mut missing = Vec::new();
-        for (mname, mfunc, required, getter) in members {
+        for (mname, mfunc, required, getter, _) in members {
             match names.get(&mname).copied() {
                 Some(Member::Method(f)) if !getter => {
                     if cx.ret_state[f.0 as usize] == RetState::Infer
@@ -3257,16 +3277,33 @@ fn trait_members(cx: &mut Cx, id: TraitId, file: usize, node: &SyntaxNode) {
             }
             p.tree().decls().flat_map(|d| child(&d, BODY)).flat_map(|b| b.children().collect::<Vec<_>>()).collect()
         }
-        None => {
-            if let Some(p) = child(node, PARENTS) {
-                cx.not_yet(file, p.text_range(), "a trait that extends other traits");
-            }
-            Vec::new()
-        }
+        None => Vec::new(),
     };
     let t = &cx.hir.traits[id.0 as usize];
     cx.scope = t.generics.clone();
     cx.scope.push(t.self_param);
+    // The traits it extends: a type implementing it implements them too,
+    // and their members are its members (chapter 5.2).
+    if !cx.inherited.contains_key(&(file, tname.clone()))
+        && let Some(ps) = child(node, PARENTS)
+    {
+        let mut supers: Vec<TraitRef> = Vec::new();
+        for parent in ps.children().filter(|n| n.kind() == PARENT) {
+            if let Some(a) = child(&parent, ARG_LIST) {
+                cx.error(file, a.text_range(), "a trait extends a trait, which takes no arguments", None);
+                continue;
+            }
+            let Some(tnode) = parent.children().find(|n| is_type_node(n.kind())) else { continue };
+            let Some(tr) = cx.resolve_trait_ref(file, &tnode, None) else { continue };
+            if tr.trait_ == id || supers.iter().any(|s| s.trait_ == tr.trait_) {
+                let n = cx.hir.traits[tr.trait_.0 as usize].name.clone();
+                cx.error(file, tnode.text_range(), format!("`{tname}` extends `{n}` twice, or itself"), None);
+                continue;
+            }
+            supers.push(tr);
+        }
+        cx.hir.traits[id.0 as usize].supers = supers;
+    }
     where_bounds(cx, file, node);
     let mut members: Vec<TraitMember> = Vec::new();
     let own: Vec<SyntaxNode> = child(node, BODY).map(|b| b.children().collect()).unwrap_or_default();
@@ -3292,10 +3329,7 @@ fn trait_members(cx: &mut Cx, id: TraitId, file: usize, node: &SyntaxNode) {
                                 cx.not_yet(file, t.text_range(), "a static function in a trait");
                                 ok = false;
                             }
-                            MUT_KW => {
-                                cx.not_yet(file, t.text_range(), "a `mut fun` in a trait");
-                                ok = false;
-                            }
+                            MUT_KW if m.kind() == FUN_DECL => {}
                             _ => {
                                 cx.not_yet(file, t.text_range(), &format!("`{}` in a trait", t.text()));
                                 ok = false;
@@ -3324,7 +3358,8 @@ fn trait_members(cx: &mut Cx, id: TraitId, file: usize, node: &SyntaxNode) {
                     let target = if getter { Target::Property } else { Target::Function };
                     annotations::note(cx, file, &m, Annotated::Func(func), target);
                     let required = child(&m, FUN_BODY).is_none();
-                    members.push(TraitMember { name: mname, func, required, getter });
+                    let mutates = modifiers(&m).iter().any(|t| t.kind() == MUT_KW);
+                    members.push(TraitMember { name: mname, func, required, getter, mutates });
                 }
                 BODY_FIELD | INIT_BLOCK => cx.not_yet(file, m.text_range(), "a trait with fields"),
                 ERROR => {}
@@ -3514,37 +3549,55 @@ fn adt_impls(
     // Names that replace a trait's default.
     let mut replaced: HashSet<String> = HashSet::new();
     let backing = backing_parent(cx, id, node);
-    for parent in parents.children().filter(|n| n.kind() == PARENT) {
-        if backing.as_ref() == Some(&parent) {
-            continue;
-        }
-        if superclass.as_ref() == Some(&parent) {
-            continue;
-        }
-        // A superclass refused already (a cycle) is not a trait either.
-        if superclass.is_none() && crate::inherit::superclass_entry(cx, file, &parent).is_some() {
-            continue;
-        }
-        if let Some(class) = superclass.as_ref().and_then(|_| crate::inherit::superclass_entry(cx, file, &parent)) {
-            let cname = cx.hir.adts[class.0 as usize].name.clone();
-            cx.error(
-                file,
-                parent.text_range(),
-                format!("`{adt_name}` already has a superclass, and a class has at most one"),
-                Some(format!("implement a trait that `{cname}` implements, or delegate to a part: `Trait by field`")),
-            );
-            continue;
-        }
-        if let Some(d) = child(&parent, DELEGATE) {
-            cx.not_yet(file, d.text_range(), "delegation with `by`");
-            continue;
-        }
-        if let Some(a) = child(&parent, ARG_LIST) {
-            cx.not_yet(file, a.text_range(), "a trait with fields");
-            continue;
-        }
-        let Some(tnode) = parent.children().find(|n| is_type_node(n.kind())) else { continue };
-        let Some(tr) = cx.resolve_trait_ref(file, &tnode, Some(id)) else { continue };
+    // The traits listed, then those they extend (chapter 5.2), which the
+    // type implements with the same members.
+    let mut queue: Vec<(Option<SyntaxNode>, Option<(TraitRef, TextRange)>)> =
+        parents.children().filter(|n| n.kind() == PARENT).map(|p| (Some(p), None)).collect();
+    let mut next = 0;
+    while next < queue.len() {
+        let (listed, implied) = queue[next].clone();
+        next += 1;
+        let (tr, trange) = if let Some((tr, r)) = implied {
+            if impls.iter().chain(inherited.iter()).any(|i| i.trait_ref.trait_ == tr.trait_) {
+                continue;
+            }
+            (tr, r)
+        } else {
+            let Some(parent) = listed else { continue };
+            if backing.as_ref() == Some(&parent) {
+                continue;
+            }
+            if superclass.as_ref() == Some(&parent) {
+                continue;
+            }
+            // A superclass refused already (a cycle) is not a trait either.
+            if superclass.is_none() && crate::inherit::superclass_entry(cx, file, &parent).is_some() {
+                continue;
+            }
+            if let Some(class) = superclass.as_ref().and_then(|_| crate::inherit::superclass_entry(cx, file, &parent)) {
+                let cname = cx.hir.adts[class.0 as usize].name.clone();
+                cx.error(
+                    file,
+                    parent.text_range(),
+                    format!("`{adt_name}` already has a superclass, and a class has at most one"),
+                    Some(format!(
+                        "implement a trait that `{cname}` implements, or delegate to a part: `Trait by field`"
+                    )),
+                );
+                continue;
+            }
+            if let Some(d) = child(&parent, DELEGATE) {
+                cx.not_yet(file, d.text_range(), "delegation with `by`");
+                continue;
+            }
+            if let Some(a) = child(&parent, ARG_LIST) {
+                cx.not_yet(file, a.text_range(), "a trait with fields");
+                continue;
+            }
+            let Some(tnode) = parent.children().find(|n| is_type_node(n.kind())) else { continue };
+            let Some(tr) = cx.resolve_trait_ref(file, &tnode, Some(id)) else { continue };
+            (tr, tnode.text_range())
+        };
         let tname = cx.hir.traits[tr.trait_.0 as usize].name.clone();
         // An operator trait may be implemented again with another right
         // operand (4.7); `Out` is not part of an implementation's identity.
@@ -3554,27 +3607,27 @@ fn adt_impls(
         let same =
             |i: &Impl| i.trait_ref.trait_ == tr.trait_ && (!operator || i.trait_ref.args.first() == tr.args.first());
         if impls.iter().any(same) {
-            cx.error(file, tnode.text_range(), format!("`{tname}` is listed twice"), None);
+            cx.error(file, trange, format!("`{tname}` is listed twice"), None);
             continue;
         }
         let again = impls.iter().any(|i| i.trait_ref.trait_ == tr.trait_);
         if inherited.iter().any(|i| i.trait_ref.trait_ == tr.trait_) {
             cx.error(
                 file,
-                tnode.text_range(),
+                trange,
                 format!("`{adt_name}` implements `{tname}` through its superclass already"),
                 Some(format!("remove `{tname}` here; override the members to change them")),
             );
             continue;
         }
-        let members: Vec<(String, FuncId, bool, bool)> = cx.hir.traits[tr.trait_.0 as usize]
+        let members: Vec<(String, FuncId, bool, bool, bool)> = cx.hir.traits[tr.trait_.0 as usize]
             .members
             .iter()
-            .map(|m| (m.name.clone(), m.func, m.required, m.getter))
+            .map(|m| (m.name.clone(), m.func, m.required, m.getter, m.mutates))
             .collect();
         let mut funcs = Vec::new();
         let mut missing = Vec::new();
-        for (mname, mfunc, required, getter) in members {
+        for (mname, mfunc, required, getter, _) in members {
             let what = if getter { "property" } else { "method" };
             // Several implementations of one operator trait: each takes the
             // method whose operand is its right operand.
@@ -3597,7 +3650,7 @@ fn adt_impls(
                     let shown = rhs.map(|t| cx.show(t)).unwrap_or_default();
                     cx.error(
                         file,
-                        tnode.text_range(),
+                        trange,
                         format!("`{adt_name}` has no `{mname}` taking `{shown}` for this `{tname}`"),
                         Some(format!("add `fun {mname}(other: {shown})`")),
                     );
@@ -3608,11 +3661,11 @@ fn adt_impls(
             let imp = match own.get(&mname).copied() {
                 Some(Member::Method(f)) if !getter => Some(f),
                 Some(Member::Getter(f)) if getter => Some(f),
-                Some(Member::Field(index)) if getter => Some(field_getter(cx, id, file, index, tnode.text_range())),
+                Some(Member::Field(index)) if getter => Some(field_getter(cx, id, file, index, trange)),
                 Some(_) => {
                     cx.error(
                         file,
-                        tnode.text_range(),
+                        trange,
                         format!("`{tname}` needs `{mname}` to be a {what}, and in `{adt_name}` it is not"),
                         None,
                     );
@@ -3687,10 +3740,13 @@ fn adt_impls(
             let s = if missing.len() == 1 { "" } else { "s" };
             cx.error(
                 file,
-                tnode.text_range(),
+                trange,
                 format!("`{adt_name}` does not implement the member{s} {list} that `{tname}` requires"),
                 None,
             );
+        }
+        for s in cx.hir.with_supers(&tr, Some(self_ty)).into_iter().skip(1) {
+            queue.push((None, Some((s, trange))));
         }
         impls.push(Impl { trait_ref: tr, funcs });
     }

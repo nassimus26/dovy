@@ -1,18 +1,17 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// `RecencyMap<K, V>` (chapter 28.3): a map that keeps its entries in the
-// order they were last used, least recently used first. `get` moves the
-// entry it finds to the newest end, so it is a `mut fun`; `peek` reads
-// without moving. With a `capacity`, putting a new key into a full map
-// evicts the least recently used entry and passes it to `onEvict`: an LRU
-// cache with no class to write. `onEvict` is a `shared` function so that
-// a map holding one can still be kept in a `shared class`.
-//
-// Entries live in parallel lists linked into a doubly linked list by
-// position; a `Map` finds a key's position. A removed entry's place is
-// filled with the last one, so the lists never hold a removed entry.
-
+/// `RecencyMap<K, V>` (chapter 28.3): a map that keeps its entries in the
+/// order they were last used, least recently used first. `get` moves the
+/// entry it finds to the newest end, so it is a `mut fun`; `peek` reads
+/// without moving. With a `capacity`, putting a new key into a full map
+/// evicts the least recently used entry and passes it to `onEvict`: an LRU
+/// cache with no class to write. `onEvict` is a `shared` function so that
+/// a map holding one can still be kept in a `shared class`.
+///
+/// Entries live in parallel lists linked into a doubly linked list by
+/// position; a `Map` finds a key's position. A removed entry's place is
+/// filled with the last one, so the lists never hold a removed entry.
 pub value RecencyMap<K: Hash, V>(
     capacity: Int = 0,
     onEvict: (shared (K, V) -> Unit)? = null,
@@ -23,9 +22,9 @@ pub value RecencyMap<K: Hash, V>(
     next: List<Int> = [],
     oldest: Int = -1,
     newest: Int = -1,
-) {
-    // Built from a literal too (chapter 28.3): `let x: RecencyMap<String, Int> = ["a": 1]`.
-    // The first entry is the least recently used; the map has no bound.
+) : MutableCollection<(K, V)> {
+    /// Built from a literal too (chapter 28.3): `let x: RecencyMap<String, Int> = ["a": 1]`.
+    /// The first entry is the least recently used; the map has no bound.
     pub static fun of(entries: List<(K, V)>): RecencyMap<K, V> {
         var out = RecencyMap<K, V>()
         for (k, v) in entries {
@@ -34,37 +33,40 @@ pub value RecencyMap<K: Hash, V>(
         return out
     }
 
+    /// The number of elements.
     pub get count: Int = ks.count
 
+    /// Whether there are no elements.
     pub get isEmpty: Bool = ks.count == 0
 
-    // The most entries the map holds; 0 when it has no bound.
+    /// The most entries the map holds; 0 when it has no bound.
     pub get limit: Int = capacity
 
-    // `map[key]`: the value for `key`, or null. The entry becomes the most
-    // recently used.
+    /// `map[key]`: the value for `key`, or null. The entry becomes the most
+    /// recently used.
     pub mut fun get(key: K): V? {
         let at = index[key] ?? return null
         touch(at)
         return vs[at]
     }
 
-    // The value for `key`, or null, without changing the order.
+    /// The value for `key`, or null, without changing the order.
     pub fun peek(key: K): V? {
         let at = index[key] ?? return null
         return vs[at]
     }
 
+    /// Whether `key` has a value.
     pub fun containsKey(key: K): Bool = index.containsKey(key)
 
-    // `map[key] = value`.
+    /// `map[key] = value`.
     pub mut fun set(key: K, value: V) {
         put(key, value)
     }
 
-    // Puts `value` under `key`, making it the most recently used, and
-    // returns the value it replaces, or null. A new key in a full map
-    // evicts the least recently used entry first.
+    /// Puts `value` under `key`, making it the most recently used, and
+    /// returns the value it replaces, or null. A new key in a full map
+    /// evicts the least recently used entry first.
     pub mut fun put(key: K, value: V): V? {
         let found = index[key]
         if found != null {
@@ -94,8 +96,8 @@ pub value RecencyMap<K: Hash, V>(
         return null
     }
 
-    // The value for `key`, made with `make` and put when absent; the
-    // entry becomes the most recently used either way.
+    /// The value for `key`, made with `make` and put when absent; the
+    /// entry becomes the most recently used either way.
     pub mut fun getOrPut(key: K, make: () -> V): V {
         let found = index[key]
         if found != null {
@@ -107,7 +109,7 @@ pub value RecencyMap<K: Hash, V>(
         return value
     }
 
-    // Removes `key` and returns its value, or null.
+    /// Removes `key` and returns its value, or null.
     pub mut fun remove(key: K): V? {
         let at = index[key] ?? return null
         let value = vs[at]
@@ -115,6 +117,7 @@ pub value RecencyMap<K: Hash, V>(
         return value
     }
 
+    /// Removes every element.
     pub mut fun clear() {
         index = Map()
         ks = []
@@ -125,13 +128,13 @@ pub value RecencyMap<K: Hash, V>(
         newest = -1
     }
 
-    // The least recently used entry, or null when empty.
+    /// The least recently used entry, or null when empty.
     pub get eldest: (K, V)? = if oldest < 0 { null } else { (ks[oldest], vs[oldest]) }
 
-    // The most recently used entry, or null when empty.
+    /// The most recently used entry, or null when empty.
     pub get youngest: (K, V)? = if newest < 0 { null } else { (ks[newest], vs[newest]) }
 
-    // The keys from least to most recently used.
+    /// The keys from least to most recently used.
     pub get keys: List<K> {
         var out: List<K> = []
         out.reserve(ks.count)
@@ -143,7 +146,7 @@ pub value RecencyMap<K: Hash, V>(
         return out
     }
 
-    // The values from least to most recently used.
+    /// The values from least to most recently used.
     pub get values: List<V> {
         var out: List<V> = []
         out.reserve(ks.count)
@@ -155,7 +158,7 @@ pub value RecencyMap<K: Hash, V>(
         return out
     }
 
-    // The entries from least to most recently used.
+    /// The entries from least to most recently used.
     pub get entries: List<(K, V)> {
         var out: List<(K, V)> = []
         out.reserve(ks.count)
@@ -167,11 +170,11 @@ pub value RecencyMap<K: Hash, V>(
         return out
     }
 
-    // `for (k, v) in map` goes from least to most recently used, without
-    // changing the order.
+    /// `for (k, v) in map` goes from least to most recently used, without
+    /// changing the order.
     pub fun iterator(): ListCursor<(K, V)> = ListCursor(entries, 0)
 
-    // `[a: 1, b: 2]`, least recently used first.
+    /// `[a: 1, b: 2]`, least recently used first.
     pub fun show(): String {
         if ks.count == 0 {
             return "[:]"

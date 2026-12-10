@@ -1,0 +1,83 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import collections.{ListCursor}
+
+/// A set that many fibers read without waiting; writers take turns and
+/// replace it whole, as `CopyOnWriteList` does.
+pub shared class CopyOnWriteSet<T: Hash>() : Closeable, MutableDistinct<T> {
+    /// Built from a literal too (chapter 28.3): `let x: CopyOnWriteSet<Int> = [1, 2]`.
+    pub static fun of(elements: List<T>): CopyOnWriteSet<T> {
+        let out = CopyOnWriteSet<T>()
+        for e in elements {
+            _ = out.add(e)
+        }
+        return out
+    }
+
+    let words: List<Int> = zeroWords(1)
+    var turns = 0
+
+    init {
+        __atomicStore(__address(words), 0, __wordOf(Boxed<Set<T>>(Set())))
+    }
+
+    fun set(): Set<T> = loadRef<Boxed<Set<T>>>(words, 0).value
+
+    fun publish(next: Set<T>) {
+        _ = swapRef(words, 0, Boxed(next))
+    }
+
+    /// The number of elements.
+    pub get count: Int = set().count
+
+    /// Whether there are no elements.
+    pub get isEmpty: Bool = set().isEmpty
+
+    /// Whether the element is in the collection.
+    pub fun contains(element: T): Bool = set().contains(element)
+
+    /// Adds the element.
+    pub fun add(element: T): Bool {
+        turns += 1
+        if set().contains(element) {
+            return false
+        }
+        var copy = set()
+        copy.add(element)
+        publish(copy)
+        return true
+    }
+
+    /// Removes the element or key, telling what was removed.
+    pub fun remove(element: T): Bool {
+        turns += 1
+        if not set().contains(element) {
+            return false
+        }
+        var copy = set()
+        copy.remove(element)
+        publish(copy)
+        return true
+    }
+
+    /// Removes every element.
+    pub fun clear() {
+        turns += 1
+        publish(Set())
+    }
+
+    /// The elements at one instant, as a plain collection.
+    pub fun snapshot(): Set<T> = set()
+
+    /// A cursor over the elements as they are now; `for` uses it.
+    pub fun iterator(): ListCursor<T> = ListCursor(set().elements, 0)
+
+    /// Releases what the collection still holds; called when the last reference goes.
+    pub fun close() {
+        __wordRelease(__atomicSwap(__address(words), 0, 0))
+    }
+
+    /// The contents as text.
+    pub fun show(): String = set().show()
+}

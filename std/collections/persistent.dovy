@@ -16,11 +16,11 @@
 // up to 32 `items`.
 shared class VectorNode<T>(internal kids: List<VectorNode<T>>, internal items: List<T>)
 
-// A list as a 32-way tree of its elements with the last up to 32 kept
-// apart, so that adding at the end is O(1) amortized and reading,
-// changing and removing at the end are O(log32 n).
-pub value PersistentList<T>(size: Int = 0, shift: Int = 5, root: VectorNode<T>? = null, tail: List<T> = []) {
-    // A list of the elements of `list`.
+/// A list as a 32-way tree of its elements with the last up to 32 kept
+/// apart, so that adding at the end is O(1) amortized and reading,
+/// changing and removing at the end are O(log32 n).
+pub value PersistentList<T>(size: Int = 0, shift: Int = 5, root: VectorNode<T>? = null, tail: List<T> = []) : MutableIndexed<T> {
+    /// A list of the elements of `list`.
     pub static fun of(list: List<T>): PersistentList<T> {
         var p = PersistentList<T>()
         for e in list {
@@ -29,15 +29,19 @@ pub value PersistentList<T>(size: Int = 0, shift: Int = 5, root: VectorNode<T>? 
         return p
     }
 
+    /// The number of elements.
     pub get count: Int = size
 
+    /// Whether there are no elements.
     pub get isEmpty: Bool = size == 0
 
+    /// The first element, or `null` when empty.
     pub get first: T? = if size == 0 { null } else { get(0) }
 
+    /// The last element, or `null` when empty.
     pub get last: T? = if size == 0 { null } else { get(size - 1) }
 
-    // `list[index]`. Fails when the index is out of range.
+    /// `list[index]`. Fails when the index is out of range.
     pub fun get(index: Int): T {
         require(index >= 0 and index < size, "index $index is out of range for a list of $size")
         let offset = tailOffset()
@@ -53,7 +57,7 @@ pub value PersistentList<T>(size: Int = 0, shift: Int = 5, root: VectorNode<T>? 
         return node.items[index & 31]
     }
 
-    // `list[index] = element`: a new version sharing all but one path.
+    /// `list[index] = element`: a new version sharing all but one path.
     pub mut fun set(index: Int, element: T) {
         require(index >= 0 and index < size, "index $index is out of range for a list of $size")
         let offset = tailOffset()
@@ -68,7 +72,7 @@ pub value PersistentList<T>(size: Int = 0, shift: Int = 5, root: VectorNode<T>? 
         root = setIn(r, shift, index, element)
     }
 
-    // Adds at the end, in amortized constant time.
+    /// Adds at the end, in amortized constant time.
     pub mut fun add(element: T) {
         if tail.count < 32 {
             var t = tail
@@ -94,13 +98,14 @@ pub value PersistentList<T>(size: Int = 0, shift: Int = 5, root: VectorNode<T>? 
         size += 1
     }
 
+    /// Adds every element of the argument, in order.
     pub mut fun addAll(elements: List<T>) {
         for e in elements {
             add(e)
         }
     }
 
-    // Removes the last element and returns it, or null when empty.
+    /// Removes the last element and returns it, or null when empty.
     pub mut fun removeLast(): T? {
         if size == 0 {
             return null
@@ -135,6 +140,7 @@ pub value PersistentList<T>(size: Int = 0, shift: Int = 5, root: VectorNode<T>? 
         return removed
     }
 
+    /// Removes every element.
     pub mut fun clear() {
         size = 0
         shift = 5
@@ -142,7 +148,7 @@ pub value PersistentList<T>(size: Int = 0, shift: Int = 5, root: VectorNode<T>? 
         tail = []
     }
 
-    // The elements in a plain list.
+    /// The elements in a plain list.
     pub fun toList(): List<T> {
         var out: List<T> = []
         out.reserve(size)
@@ -152,10 +158,10 @@ pub value PersistentList<T>(size: Int = 0, shift: Int = 5, root: VectorNode<T>? 
         return out
     }
 
-    // `for x in list` goes over the elements in order.
+    /// `for x in list` goes over the elements in order.
     pub fun iterator(): PersistentListCursor<T> = PersistentListCursor(self, 0)
 
-    // `[1, 2, 3]`.
+    /// `[1, 2, 3]`.
     pub fun show(): String = toList().show()
 
     fun tailOffset(): Int = if size < 32 { 0 } else { ((size - 1) >> 5) << 5 }
@@ -228,8 +234,9 @@ pub value PersistentList<T>(size: Int = 0, shift: Int = 5, root: VectorNode<T>? 
     }
 }
 
-// The elements of a persistent list, in order.
-pub value PersistentListCursor<T>(list: PersistentList<T>, at: Int) {
+/// The elements of a persistent list, in order.
+pub value PersistentListCursor<T>(list: PersistentList<T>, at: Int) : Iterator<T> {
+    /// The next element, or `null` at the end.
     pub mut fun next(): T? {
         if at >= list.count {
             return null
@@ -250,10 +257,11 @@ shared class HashNode<K, V>(
     internal kids: List<HashNode<K, V>>,
 )
 
-// A hash map as a compressed hash array mapped trie: lookups, puts and
-// removals cost O(log32 n) and share all but one path with the version
-// before. Iteration order is unspecified.
-pub value PersistentMap<K: Hash, V>(root: HashNode<K, V> = HashNode(0, 0, [], []), size: Int = 0) {
+/// A hash map as a compressed hash array mapped trie: lookups, puts and
+/// removals cost O(log32 n) and share all but one path with the version
+/// before. Iteration order is unspecified.
+pub value PersistentMap<K: Hash, V>(root: HashNode<K, V> = HashNode(0, 0, [], []), size: Int = 0) : MutableKeyed<K, V> {
+    /// Built from the elements of the list, in order.
     pub static fun of(entries: List<(K, V)>): PersistentMap<K, V> {
         var m = PersistentMap<K, V>()
         for (k, v) in entries {
@@ -262,11 +270,13 @@ pub value PersistentMap<K: Hash, V>(root: HashNode<K, V> = HashNode(0, 0, [], []
         return m
     }
 
+    /// The number of elements.
     pub get count: Int = size
 
+    /// Whether there are no elements.
     pub get isEmpty: Bool = size == 0
 
-    // `map[key]`: the value for `key`, or null.
+    /// `map[key]`: the value for `key`, or null.
     pub fun get(key: K): V? {
         var node = root
         let h = key.hash()
@@ -293,14 +303,15 @@ pub value PersistentMap<K: Hash, V>(root: HashNode<K, V> = HashNode(0, 0, [], []
         }
     }
 
+    /// Whether `key` has a value.
     pub fun containsKey(key: K): Bool = get(key) != null
 
-    // `map[key] = value`.
+    /// `map[key] = value`.
     pub mut fun set(key: K, value: V) {
         put(key, value)
     }
 
-    // Puts `value` under `key` and returns the value it replaces, or null.
+    /// Puts `value` under `key` and returns the value it replaces, or null.
     pub mut fun put(key: K, value: V): V? {
         let old = get(key)
         root = putIn(root, key, key.hash(), value, 0)
@@ -310,7 +321,7 @@ pub value PersistentMap<K: Hash, V>(root: HashNode<K, V> = HashNode(0, 0, [], []
         return old
     }
 
-    // Removes `key` and returns its value, or null.
+    /// Removes `key` and returns its value, or null.
     pub mut fun remove(key: K): V? {
         let old = get(key) ?? return null
         root = removeIn(root, key, key.hash(), 0)
@@ -318,12 +329,13 @@ pub value PersistentMap<K: Hash, V>(root: HashNode<K, V> = HashNode(0, 0, [], []
         return old
     }
 
+    /// Removes every element.
     pub mut fun clear() {
         root = HashNode(0, 0, [], [])
         size = 0
     }
 
-    // The entries, in no particular order.
+    /// The entries, in no particular order.
     pub get entries: List<(K, V)> {
         var out: List<(K, V)> = []
         out.reserve(size)
@@ -331,13 +343,16 @@ pub value PersistentMap<K: Hash, V>(root: HashNode<K, V> = HashNode(0, 0, [], []
         return out
     }
 
+    /// The keys, in the map's order, as a snapshot.
     pub get keys: List<K> = entries.map { it.0 }
 
+    /// The values, in the map's order, as a snapshot.
     pub get values: List<V> = entries.map { it.1 }
 
-    // `for (k, v) in map` goes over the entries in no particular order.
+    /// `for (k, v) in map` goes over the entries in no particular order.
     pub fun iterator(): ListCursor<(K, V)> = ListCursor(entries, 0)
 
+    /// The contents as text.
     pub fun show(): String {
         if size == 0 {
             return "[:]"
@@ -439,8 +454,9 @@ pub value PersistentMap<K: Hash, V>(root: HashNode<K, V> = HashNode(0, 0, [], []
 // what `bit` marks.
 fun below(map: Int, bit: Int): Int = onesIn(u64(map & (bit - 1)))
 
-// A hash set sharing structure between versions, as `PersistentMap`.
-pub value PersistentSet<T: Hash>(map: PersistentMap<T, Bool> = PersistentMap()) {
+/// A hash set sharing structure between versions, as `PersistentMap`.
+pub value PersistentSet<T: Hash>(map: PersistentMap<T, Bool> = PersistentMap()) : MutableDistinct<T> {
+    /// Built from the elements of the list, in order.
     pub static fun of(list: List<T>): PersistentSet<T> {
         var s = PersistentSet<T>()
         for e in list {
@@ -449,26 +465,32 @@ pub value PersistentSet<T: Hash>(map: PersistentMap<T, Bool> = PersistentMap()) 
         return s
     }
 
+    /// The number of elements.
     pub get count: Int = map.count
 
+    /// Whether there are no elements.
     pub get isEmpty: Bool = map.isEmpty
 
+    /// Whether the element is in the collection.
     pub fun contains(element: T): Bool = map.containsKey(element)
 
-    // Adds `element`; false when it was already there.
+    /// Adds `element`; false when it was already there.
     pub mut fun add(element: T): Bool = map.put(element, true) == null
 
-    // Removes `element`; false when it was not there.
+    /// Removes `element`; false when it was not there.
     pub mut fun remove(element: T): Bool = map.remove(element) != null
 
+    /// Removes every element.
     pub mut fun clear() {
         map.clear()
     }
 
-    // The elements, in no particular order.
+    /// The elements, in no particular order.
     pub get elements: List<T> = map.keys
 
+    /// A cursor over the elements as they are now; `for` uses it.
     pub fun iterator(): ListCursor<T> = ListCursor(map.keys, 0)
 
+    /// The contents as text.
     pub fun show(): String = map.keys.show()
 }

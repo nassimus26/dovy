@@ -1,0 +1,54 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import collections.{ListCursor}
+
+/// A hash set for many fibers: a `ConcurrentMap` without values.
+pub shared class ConcurrentSet<T: Hash>() : MutableDistinct<T> {
+    /// Built from a literal too (chapter 28.3): `let x: ConcurrentSet<Int> = [1, 2]`.
+    pub static fun of(elements: List<T>): ConcurrentSet<T> {
+        let out = ConcurrentSet<T>()
+        for e in elements {
+            _ = out.add(e)
+        }
+        return out
+    }
+
+    let map: ConcurrentMap<T, Bool> = ConcurrentMap()
+
+    /// The number of elements.
+    pub get count: Int = map.count
+
+    /// Whether there are no elements.
+    pub get isEmpty: Bool = map.isEmpty
+
+    /// Whether the element is in the collection.
+    pub fun contains(element: T): Bool = map.containsKey(element)
+
+    /// Adds `element`; false when it was already there: of two fibers
+    /// adding the same element, one gets true.
+    pub fun add(element: T): Bool = map.putIfAbsent(element, true) == null
+
+    /// Removes the element or key, telling what was removed.
+    pub fun remove(element: T): Bool = map.remove(element) != null
+
+    /// Removes every element.
+    pub fun clear() {
+        map.clear()
+    }
+
+    /// The elements at one instant, as a plain collection.
+    pub fun snapshot(): Set<T> {
+        var out: Set<T> = Set()
+        for k in map.keys {
+            out.add(k)
+        }
+        return out
+    }
+
+    /// A cursor over the elements as they are now; `for` uses it.
+    pub fun iterator(): ListCursor<T> = ListCursor(map.keys, 0)
+
+    /// The contents as text.
+    pub fun show(): String = snapshot().show()
+}

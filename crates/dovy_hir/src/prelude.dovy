@@ -3,17 +3,17 @@
 
 // Declarations every package sees (chapter 17).
 
-// An error: anything a `Result` fails with (chapter 9.5). `any Error`
-// holds any error, and `Result<T>` is `Result<T, any Error>`.
+/// An error: anything a `Result` fails with (chapter 9.5). `any Error`
+/// holds any error, and `Result<T>` is `Result<T, any Error>`.
 pub trait Error {
     get message: String
     get cause: any Error? = null
     get isTransient: Bool = false
 }
 
-// Operator traits (chapter 2.14): a type gets an operator by implementing
-// its trait, and `a + b` is `a.add(b)`. The right operand and the result
-// default to the type itself.
+/// Operator traits (chapter 2.14): a type gets an operator by implementing
+/// its trait, and `a + b` is `a.add(b)`. The right operand and the result
+/// default to the type itself.
 pub trait Add<Rhs = Self, Out = Self> {
     fun add(other: Rhs): Out
 }
@@ -30,7 +30,7 @@ pub trait Div<Rhs = Self, Out = Self> {
     fun div(other: Rhs): Out
 }
 
-// `a @ b`, the matrix product (chapter 14.2).
+/// `a @ b`, the matrix product (chapter 14.2).
 pub trait MatMul<Rhs = Self, Out = Self> {
     fun matmul(other: Rhs): Out
 }
@@ -71,9 +71,9 @@ pub trait Shr<Rhs = Int, Out = Self> {
     fun shr(bits: Rhs): Out
 }
 
-// `<`, `<=`, `>` and `>=` for types compared element by element, whose
-// result is not a `Bool` (chapter 14): a `Simd` gives a `Mask`. A type
-// ordered as a whole implements `Ord` instead.
+/// `<`, `<=`, `>` and `>=` for types compared element by element, whose
+/// result is not a `Bool` (chapter 14): a `Simd` gives a `Mask`. A type
+/// ordered as a whole implements `Ord` instead.
 pub trait Compare<Rhs = Self, Out = Bool> {
     fun lt(other: Rhs): Out
 
@@ -84,21 +84,26 @@ pub trait Compare<Rhs = Self, Out = Bool> {
     fun ge(other: Rhs): Out
 }
 
-// A resource with something to release (chapters 9.7 and 10.12): `use`
-// closes it when its block ends, and its last reference going away closes
-// it otherwise. `close()` runs at most once per object and cannot fail.
+/// A resource with something to release (chapters 9.7 and 10.12): `use`
+/// closes it when its block ends, and its last reference going away closes
+/// it otherwise. `close()` runs at most once per object and cannot fail.
 pub trait Closeable {
     fun close()
 }
 
-// A growable array (chapter 28.3). A list is a value: copies share their
-// elements until one of them changes, so passing or storing a list costs
-// nothing. The members whose body is `intrinsic()` are built into the
-// compiler; the others are written here.
-pub value List<T>() {
+/// A growable array (chapter 28.3). A list is a value: copies share their
+/// elements until one of them changes, so passing or storing a list costs
+/// nothing. The members whose body is `intrinsic()` are built into the
+/// compiler; the others are written here.
+pub value List<T>() : MutableIndexed<T> {
+    /// The number of elements, in O(1).
     pub get count: Int = intrinsic()
 
-    // `[1, 2, 3]`.
+    /// A cursor over the elements as they are now. A `for` loop over a
+    /// list needs none; this is for code generic over `Iterable`.
+    pub fun iterator(): ListIterator<T> = ListIterator(self, 0)
+
+    /// `[1, 2, 3]`.
     pub fun show(): String {
         var out = "["
         var i = 0
@@ -109,23 +114,26 @@ pub value List<T>() {
         return "$out]"
     }
 
+    /// Whether there are no elements.
     pub get isEmpty: Bool = count == 0
 
+    /// The first element, or `null` when empty.
     pub get first: T? = if count == 0 { null } else { get(0) }
 
+    /// The last element, or `null` when empty.
     pub get last: T? = if count == 0 { null } else { get(count - 1) }
 
-    // `list[index]`. Fails when the index is out of range.
+    /// `list[index]`. Fails when the index is out of range.
     pub fun get(index: Int): T = intrinsic()
 
-    // `list[index] = element`.
+    /// `list[index] = element`.
     pub mut fun set(index: Int, element: T): Unit = intrinsic()
 
-    // Adds at the end, in amortized constant time.
+    /// Adds at the end, in amortized constant time.
     pub mut fun add(element: T): Unit = intrinsic()
 
-    // Makes room for `extra` more elements, so that adding that many
-    // allocates at most once.
+    /// Makes room for `extra` more elements, so that adding that many
+    /// allocates at most once.
     pub mut fun reserve(extra: Int) {
         if extra > 0 {
             reserveExtra(extra)
@@ -137,31 +145,33 @@ pub value List<T>() {
     // `n` copies of `element`, which holds no reference, at the end.
     internal mut fun appendCopies(element: T, n: Int): Unit = intrinsic()
 
+    /// Adds every element of `elements` at the end, in order.
     pub mut fun addAll(elements: List<T>) {
         for e in elements {
             add(e)
         }
     }
 
-    // Removes the last element and returns it, or null when empty.
+    /// Removes the last element and returns it, or null when empty.
     pub mut fun removeLast(): T? = intrinsic()
 
+    /// Removes every element.
     pub mut fun clear(): Unit = intrinsic()
 
-    // The bytes of `s` added at the end, on a `List<u8>` (17.4).
+    /// The bytes of `s` added at the end, on a `List<u8>` (17.4).
     pub mut fun __appendString(s: String): Unit = intrinsic()
 
-    // Writes the lanes of `v` to the elements from `start` (27.5). Fails
-    // unless all of them exist.
+    /// Writes the lanes of `v` to the elements from `start` (27.5). Fails
+    /// unless all of them exist.
     pub mut fun store<N: Int>(start: Int, v: Simd<T, N>): Unit = intrinsic()
 
-    // Writes the lanes of `v` to the elements from `start` that exist,
-    // and nothing beyond the list.
+    /// Writes the lanes of `v` to the elements from `start` that exist,
+    /// and nothing beyond the list.
     pub mut fun storePartial<N: Int>(start: Int, v: Simd<T, N>): Unit = intrinsic()
 
-    // Writes lane `i` of `v` to element `indices.get(i)`, in lane order,
-    // so the last of two equal indices wins. Fails if an index is outside
-    // the list, before writing anything.
+    /// Writes lane `i` of `v` to element `indices.get(i)`, in lane order,
+    /// so the last of two equal indices wins. Fails if an index is outside
+    /// the list, before writing anything.
     pub mut fun scatter<N: Int>(indices: Simd<Int, N>, v: Simd<T, N>) {
         var i = 0
         while i < N {
@@ -176,11 +186,12 @@ pub value List<T>() {
         }
     }
 
-    // The elements as vectors as wide as `like` (27.5): full vectors, then
-    // one tail whose lanes past the end are zero. Reads nothing beyond
-    // the list, which it sees as it was when the loop started.
+    /// The elements as vectors as wide as `like` (27.5): full vectors, then
+    /// one tail whose lanes past the end are zero. Reads nothing beyond
+    /// the list, which it sees as it was when the loop started.
     pub fun lanes<N: Int>(like: Simd<T, N>): Lanes<T, N> = Lanes(self)
 
+    /// Inserts `element` at `index`, moving the later elements up: O(n).
     pub mut fun insert(index: Int, element: T) {
         require(index >= 0 and index <= count, "index $index is out of range for a list of $count")
         add(element)
@@ -192,6 +203,7 @@ pub value List<T>() {
         set(index, element)
     }
 
+    /// Removes and returns the element at `index`, moving the later elements down: O(n).
     pub mut fun removeAt(index: Int): T {
         let removed = get(index)
         var i = index
@@ -203,8 +215,8 @@ pub value List<T>() {
         return removed
     }
 
-    // Removes the elements `predicate` holds for, keeping the order of the
-    // others.
+    /// Removes the elements `predicate` holds for, keeping the order of the
+    /// others.
     pub mut fun removeWhere(predicate: (T) -> Bool) {
         var kept = 0
         var i = 0
@@ -221,12 +233,14 @@ pub value List<T>() {
         }
     }
 
+    /// Runs `action` on each element, in order.
     pub fun forEach(action: (T) -> Unit) {
         for e in self {
             action(e)
         }
     }
 
+    /// A list of what `transform` gives for each element.
     pub fun map<R>(transform: (T) -> R): List<R> {
         var out: List<R> = []
         out.reserve(count)
@@ -236,6 +250,7 @@ pub value List<T>() {
         return out
     }
 
+    /// The lists `transform` gives for each element, joined.
     pub fun flatMap<R>(transform: (T) -> List<R>): List<R> {
         var out: List<R> = []
         for e in self {
@@ -244,6 +259,7 @@ pub value List<T>() {
         return out
     }
 
+    /// What `transform` gives for each element, without the nulls.
     pub fun mapNotNull<R>(transform: (T) -> R?): List<R> {
         var out: List<R> = []
         for e in self {
@@ -253,6 +269,7 @@ pub value List<T>() {
         return out
     }
 
+    /// The elements `predicate` accepts, in order.
     pub fun filter(predicate: (T) -> Bool): List<T> {
         var out: List<T> = []
         for e in self {
@@ -263,8 +280,10 @@ pub value List<T>() {
         return out
     }
 
+    /// The elements `predicate` rejects, in order.
     pub fun filterNot(predicate: (T) -> Bool): List<T> = filter { not predicate(it) }
 
+    /// Combines the elements from `initial`, left to right, with `operation`.
     pub fun fold<A>(initial: A, operation: (A, T) -> A): A {
         var acc = initial
         for e in self {
@@ -273,7 +292,7 @@ pub value List<T>() {
         return acc
     }
 
-    // Combines the elements from the first; null when the list is empty.
+    /// Combines the elements from the first; null when the list is empty.
     pub fun reduce(operation: (T, T) -> T): T? {
         if count == 0 {
             return null
@@ -287,6 +306,7 @@ pub value List<T>() {
         return acc
     }
 
+    /// The number of elements `predicate` accepts.
     pub fun countWhere(predicate: (T) -> Bool): Int {
         var n = 0
         for e in self {
@@ -297,7 +317,7 @@ pub value List<T>() {
         return n
     }
 
-    // The first element `predicate` holds for, or null.
+    /// The first element `predicate` holds for, or null.
     pub fun find(predicate: (T) -> Bool): T? {
         for e in self {
             if predicate(e) {
@@ -307,6 +327,7 @@ pub value List<T>() {
         return null
     }
 
+    /// Whether `predicate` accepts some element.
     pub fun any(predicate: (T) -> Bool): Bool {
         for e in self {
             if predicate(e) {
@@ -316,11 +337,13 @@ pub value List<T>() {
         return false
     }
 
+    /// Whether `predicate` accepts every element.
     pub fun all(predicate: (T) -> Bool): Bool = not any { not predicate(it) }
 
+    /// Whether `predicate` accepts no element.
     pub fun none(predicate: (T) -> Bool): Bool = not any(predicate)
 
-    // The first `n` elements, or all of them when there are fewer.
+    /// The first `n` elements, or all of them when there are fewer.
     pub fun take(n: Int): List<T> {
         var out: List<T> = []
         var i = 0
@@ -331,7 +354,7 @@ pub value List<T>() {
         return out
     }
 
-    // All but the first `n` elements.
+    /// All but the first `n` elements.
     pub fun drop(n: Int): List<T> {
         var out: List<T> = []
         var i = if n < 0 then 0 else n
@@ -342,6 +365,7 @@ pub value List<T>() {
         return out
     }
 
+    /// The leading elements `predicate` accepts.
     pub fun takeWhile(predicate: (T) -> Bool): List<T> {
         var out: List<T> = []
         for e in self {
@@ -353,6 +377,7 @@ pub value List<T>() {
         return out
     }
 
+    /// The elements after the leading ones `predicate` accepts.
     pub fun dropWhile(predicate: (T) -> Bool): List<T> {
         var out: List<T> = []
         var dropping = true
@@ -366,7 +391,7 @@ pub value List<T>() {
         return out
     }
 
-    // Each element with its position: `for (i, x) in xs.indexed()`.
+    /// Each element with its position: `for (i, x) in xs.indexed()`.
     pub fun indexed(): List<(Int, T)> {
         var out: List<(Int, T)> = []
         for i in 0..<count {
@@ -375,7 +400,7 @@ pub value List<T>() {
         return out
     }
 
-    // Pairs of the elements at the same position, as long as the shorter.
+    /// Pairs of the elements at the same position, as long as the shorter.
     pub fun zip<U>(other: List<U>): List<(T, U)> {
         var out: List<(T, U)> = []
         var i = 0
@@ -386,6 +411,7 @@ pub value List<T>() {
         return out
     }
 
+    /// The elements in reverse order.
     pub fun reversed(): List<T> {
         var out: List<T> = []
         var i = count - 1
@@ -396,9 +422,9 @@ pub value List<T>() {
         return out
     }
 
-    // Sorts in place by `compare`, which is negative, zero or positive as
-    // its first argument comes before, with or after its second. Stable:
-    // equal elements keep their order (chapter 17.3).
+    /// Sorts in place by `compare`, which is negative, zero or positive as
+    /// its first argument comes before, with or after its second. Stable:
+    /// equal elements keep their order (chapter 17.3).
     pub mut fun sortWith(compare: (T, T) -> Int) {
         let sorted = __mergeSort(self, compare)
         var i = 0
@@ -408,7 +434,7 @@ pub value List<T>() {
         }
     }
 
-    // Sorts in place by a key, stable.
+    /// Sorts in place by a key, stable.
     pub mut fun sortBy<K: Ord>(key: (T) -> K) {
         let sorted = sortedBy(key)
         var i = 0
@@ -418,10 +444,10 @@ pub value List<T>() {
         }
     }
 
-    // A sorted copy, by `compare`, stable.
+    /// A sorted copy, by `compare`, stable.
     pub fun sortedWith(compare: (T, T) -> Int): List<T> = __mergeSort(self, compare)
 
-    // A copy sorted by a key, stable.
+    /// A copy sorted by a key, stable.
     pub fun sortedBy<K: Ord>(key: (T) -> K): List<T> {
         var keys = List<K>()
         keys.reserve(count)
@@ -434,7 +460,7 @@ pub value List<T>() {
         return __gather(self, __orderOf(keys))
     }
 
-    // The sum of `selector` over the elements.
+    /// The sum of `selector` over the elements.
     pub fun sumOf(selector: (T) -> Int): Int {
         var total = 0
         for item in self {
@@ -443,8 +469,8 @@ pub value List<T>() {
         return total
     }
 
-    // The element with the smallest key, the first of them; null when the
-    // list is empty.
+    /// The element with the smallest key, the first of them; null when the
+    /// list is empty.
     pub fun minBy<K: Ord>(key: (T) -> K): T? {
         if count == 0 {
             return null
@@ -464,8 +490,8 @@ pub value List<T>() {
         return best
     }
 
-    // The element with the largest key, the first of them; null when the
-    // list is empty.
+    /// The element with the largest key, the first of them; null when the
+    /// list is empty.
     pub fun maxBy<K: Ord>(key: (T) -> K): T? {
         if count == 0 {
             return null
@@ -485,7 +511,7 @@ pub value List<T>() {
         return best
     }
 
-    // The elements shown and joined with `separator`.
+    /// The elements shown and joined with `separator`.
     pub fun join(separator: String = ", "): String {
         var out = ""
         var i = 0
@@ -653,13 +679,13 @@ fun __orderOf<K: Ord>(keys: List<K>): List<Int> {
 // generic function, so the path not taken is dead code.
 fun __sameType<A, B>(): Bool = intrinsic()
 
-// `value` as a `B`; only on a path where `__sameType<A, B>()` holds, or
-// where `A` and `B` are instances of one class whose layout does not
-// depend on the type argument (the `events` package's topics by type).
+/// `value` as a `B`; only on a path where `__sameType<A, B>()` holds, or
+/// where `A` and `B` are instances of one class whose layout does not
+/// depend on the type argument (the `events` package's topics by type).
 pub fun __as<A, B>(value: A): B = intrinsic()
 
-// A text naming `T`, the same for one type and different for two: a key
-// for tables by type.
+/// A text naming `T`, the same for one type and different for two: a key
+/// for tables by type.
 pub fun __typeKey<T>(): String = intrinsic()
 
 // Radix sorts for `Int`, which `sorted()` and `sortedBy` with `Int` keys
@@ -909,22 +935,22 @@ fun __mergeSort<T>(list: List<T>, compare: (T, T) -> Int): List<T> {
     return src
 }
 
-// A sorted copy, in the order of `Ord` (chapter 25: floats by totalOrder).
+/// A sorted copy, in the order of `Ord` (chapter 25: floats by totalOrder).
 pub fun List<T>.sorted<T: Ord>(): List<T> = __mergeSortOrd(self)
 
-// A copy sorted from the largest to the smallest.
+/// A copy sorted from the largest to the smallest.
 pub fun List<T>.sortedDescending<T: Ord>(): List<T> = __mergeSort(self) { a, b -> b.compare(a) }
 
-// The smallest element, the first of them; null when the list is empty.
+/// The smallest element, the first of them; null when the list is empty.
 pub fun List<T>.min<T: Ord>(): T? = minBy { it }
 
-// The largest element, the first of them; null when the list is empty.
+/// The largest element, the first of them; null when the list is empty.
 pub fun List<T>.max<T: Ord>(): T? = maxBy { it }
 
-// Whether an element equals `element`.
+/// Whether an element equals `element`.
 pub fun List<T>.contains<T: Eq>(element: T): Bool = any { it == element }
 
-// The position of the first element equal to `element`, or null.
+/// The position of the first element equal to `element`, or null.
 pub fun List<T>.indexOf<T: Eq>(element: T): Int? {
     var i = 0
     while i < count {
@@ -936,7 +962,7 @@ pub fun List<T>.indexOf<T: Eq>(element: T): Int? {
     return null
 }
 
-// The sum of the elements.
+/// The sum of the elements.
 pub fun List<Int>.sum(): Int {
     var total = 0
     for item in self {
@@ -945,7 +971,7 @@ pub fun List<Int>.sum(): Int {
     return total
 }
 
-// The sum of the elements, added in order.
+/// The sum of the elements, added in order.
 pub fun List<f64>.sum(): f64 {
     var total = 0.0
     for item in self {
@@ -954,31 +980,270 @@ pub fun List<f64>.sum(): f64 {
     return total
 }
 
-// `==` and `!=` (chapter 2.14). Values, enums, strings, the other built-in
-// types and collections of them have it generated, comparing contents.
+/// `==` and `!=` (chapter 2.14). Values, enums, strings, the other built-in
+/// types and collections of them have it generated, comparing contents.
 pub trait Eq {
 }
 
-// Text for interpolation and `print` (chapter 2.14). Generated for every
-// type: values and enums show their contents, `Point(x=1, y=2)`; classes
-// their name and identity, or their contents with `@Data` or
-// `@Derive(Show)`. Writing `show()` replaces the generated one.
+/// Text for interpolation and `print` (chapter 2.14). Generated for every
+/// type: values and enums show their contents, `Point(x=1, y=2)`; classes
+/// their name and identity, or their contents with `@Data` or
+/// `@Derive(Show)`. Writing `show()` replaces the generated one.
 pub trait Show {
     fun show(): String = intrinsic()
 }
 
-// An order (chapter 2.14): `<`, `<=`, `>` and `>=`. `a.compare(b)` is
-// negative when `a` comes first, zero when neither does, and positive
-// otherwise. Numbers, characters and text have it; a type gets it with
-// `@Derive(Ord)`, or by implementing `compare`.
+/// An order (chapter 2.14): `<`, `<=`, `>` and `>=`. `a.compare(b)` is
+/// negative when `a` comes first, zero when neither does, and positive
+/// otherwise. Numbers, characters and text have it; a type gets it with
+/// `@Derive(Ord)`, or by implementing `compare`.
 pub trait Ord {
     fun compare(other: Self): Int = intrinsic()
 }
 
-// A hash consistent with `==`: equal values have equal hashes. Generated
-// along with `Eq`.
+/// A hash consistent with `==`: equal values have equal hashes. Generated
+/// along with `Eq`.
 pub trait Hash {
     fun hash(): Int = intrinsic()
+}
+
+/// The cursor of a list: each element in index order. It holds the list
+/// as it was when made (chapter 28.1).
+pub value ListIterator<T>(items: List<T>, at: Int) : Iterator<T> {
+    /// The next element, or `null` at the end.
+    pub mut fun next(): T? {
+        if at >= items.count {
+            return null
+        }
+        at += 1
+        return items[at - 1]
+    }
+}
+
+// ------------------------------------------------------------------
+// The collection traits (chapter 28.2). One tree, read-only at each
+// level and mutable below it:
+//
+//   Iterable
+//   └─ Collection ─────────────── MutableCollection
+//      ├─ Indexed ──────────────── MutableIndexed      (lists)
+//      ├─ Distinct ─────────────── MutableDistinct     (sets)
+//      │  └─ SortedDistinct ────── MutableSortedDistinct
+//      ├─ Keyed ────────────────── MutableKeyed        (maps)
+//      │  └─ SortedKeyed ───────── MutableSortedKeyed
+//      │                           └─ ConcurrentKeyed  (sync maps)
+//      └─ Queue (mutable only) ─── DoubleEnded         (deques)
+//
+// A mutable trait has every member of its read-only one, so code that
+// only reads takes the read-only trait and accepts both. Every member is
+// supported by every implementation: there is no "optional" member that
+// fails at run time. A value type implements the `mut` members with
+// `mut fun`, so they need a `var` or an `inout` parameter; a shared class
+// implements them with plain methods, safe from any fiber.
+
+/// A cursor over elements: `next()` gives each in turn, then `null`.
+pub trait Iterator<T> {
+    /// The next element, or `null` once there are no more.
+    mut fun next(): T?
+}
+
+/// Something a `for` loop goes over: every collection, range and sequence.
+pub trait Iterable<T> {
+    /// A new cursor at the first element. Changing the collection
+    /// afterwards does not change what the cursor gives (chapter 28.1).
+    fun iterator(): any Iterator<T>
+}
+
+/// A finite group of elements that knows its size.
+pub trait Collection<T> : Iterable<T> {
+    /// The number of elements, in O(1).
+    get count: Int
+
+    /// Whether there are no elements, in O(1).
+    get isEmpty: Bool
+}
+
+/// A collection whose elements can be removed.
+pub trait MutableCollection<T> : Collection<T> {
+    /// Removes every element.
+    mut fun clear()
+}
+
+/// Elements in positions `0 ..< count`, read by index in O(1).
+pub trait Indexed<T> : Collection<T> {
+    /// `xs[index]`: the element at `index`. Fails when it is out of range.
+    fun get(index: Int): T
+
+    /// The element at index 0, or `null` when empty.
+    get first: T?
+
+    /// The element at index `count - 1`, or `null` when empty.
+    get last: T?
+}
+
+/// An indexed collection that grows at its end and changes in place.
+pub trait MutableIndexed<T> : Indexed<T>, MutableCollection<T> {
+    /// `xs[index] = element`. Fails when `index` is out of range.
+    mut fun set(index: Int, element: T)
+
+    /// Appends at the end, in amortized O(1).
+    mut fun add(element: T)
+
+    /// Removes and returns the last element, or `null` when empty.
+    mut fun removeLast(): T?
+}
+
+/// Elements without duplicates, by `==`: a set.
+pub trait Distinct<T> : Collection<T> {
+    /// Whether `element` is in the set.
+    fun contains(element: T): Bool
+}
+
+/// A set that changes in place.
+pub trait MutableDistinct<T> : Distinct<T>, MutableCollection<T> {
+    /// Adds `element`; `false` when it was already there.
+    mut fun add(element: T): Bool
+
+    /// Removes `element`; `false` when it was not there.
+    mut fun remove(element: T): Bool
+}
+
+/// A set kept in order, with navigation: the nearest element below or
+/// above any value, in O(log n).
+pub trait SortedDistinct<T> : Distinct<T> {
+    /// The smallest element, or `null` when empty.
+    get first: T?
+
+    /// The largest element, or `null` when empty.
+    get last: T?
+
+    /// The largest element `<= value`.
+    fun floor(value: T): T?
+
+    /// The smallest element `>= value`.
+    fun ceiling(value: T): T?
+
+    /// The largest element `< value`.
+    fun lower(value: T): T?
+
+    /// The smallest element `> value`.
+    fun higher(value: T): T?
+}
+
+/// A sorted set that changes in place.
+pub trait MutableSortedDistinct<T> : SortedDistinct<T>, MutableDistinct<T> {
+    /// Removes and returns the smallest element.
+    mut fun pollFirst(): T?
+
+    /// Removes and returns the largest element.
+    mut fun pollLast(): T?
+}
+
+/// Values found by key: a map. Its elements are `(key, value)` pairs.
+pub trait Keyed<K, V> : Collection<(K, V)> {
+    /// `map[key]`: the value of `key`, or `null` when it has none.
+    fun get(key: K): V?
+
+    /// Whether `key` has a value.
+    fun containsKey(key: K): Bool
+
+    /// The keys, in the map's order, as a snapshot.
+    get keys: List<K>
+
+    /// The values, in the map's order, as a snapshot.
+    get values: List<V>
+}
+
+/// A map that changes in place.
+pub trait MutableKeyed<K, V> : Keyed<K, V>, MutableCollection<(K, V)> {
+    /// `map[key] = value`: adds or replaces the value of `key`.
+    mut fun set(key: K, value: V)
+
+    /// Removes `key`, returning the value it had.
+    mut fun remove(key: K): V?
+}
+
+/// A map kept in key order, with navigation, each in O(log n).
+pub trait SortedKeyed<K, V> : Keyed<K, V> {
+    /// The entry with the smallest key.
+    get first: (K, V)?
+
+    /// The entry with the largest key.
+    get last: (K, V)?
+
+    /// The smallest key.
+    get firstKey: K?
+
+    /// The largest key.
+    get lastKey: K?
+
+    /// The entry with the largest key `<= key`.
+    fun floor(key: K): (K, V)?
+
+    /// The entry with the smallest key `>= key`.
+    fun ceiling(key: K): (K, V)?
+
+    /// The entry with the largest key `< key`.
+    fun lower(key: K): (K, V)?
+
+    /// The entry with the smallest key `> key`.
+    fun higher(key: K): (K, V)?
+}
+
+/// A sorted map that changes in place.
+pub trait MutableSortedKeyed<K, V> : SortedKeyed<K, V>, MutableKeyed<K, V> {
+    /// Removes and returns the entry with the smallest key.
+    mut fun pollFirst(): (K, V)?
+
+    /// Removes and returns the entry with the largest key.
+    mut fun pollLast(): (K, V)?
+}
+
+/// A map that many fibers and threads change at once (chapter 28.4),
+/// with the read-and-change steps done as one atomic operation. Only
+/// shared classes implement it, so its own members need no `var`.
+pub trait ConcurrentKeyed<K, V> : MutableKeyed<K, V> {
+    /// Sets `value` unless `key` has one; returns the value it had.
+    fun putIfAbsent(key: K, value: V): V?
+
+    /// The value of `key`, made with `make` and stored when it has none;
+    /// of two fibers making one at once, both get the value stored first.
+    fun getOrPut(key: K, make: () -> V): V
+}
+
+/// Elements taken out in the queue's order: first in first out for a
+/// deque, smallest first for a priority queue.
+pub trait Queue<T> : MutableCollection<T> {
+    /// The element `pop()` would return, without removing it.
+    fun peek(): T?
+
+    /// Adds `element`. Unbounded queues always return `true`; a bounded
+    /// or closed one returns `false` when it refuses it.
+    mut fun offer(element: T): Bool
+
+    /// Removes and returns the next element, or `null` when empty.
+    mut fun pop(): T?
+}
+
+/// A queue open at both ends.
+pub trait DoubleEnded<T> : Queue<T> {
+    /// The element at the front.
+    get first: T?
+
+    /// The element at the back.
+    get last: T?
+
+    /// Adds at the front.
+    mut fun addFirst(element: T)
+
+    /// Adds at the back.
+    mut fun addLast(element: T)
+
+    /// Removes and returns the front element.
+    mut fun removeFirst(): T?
+
+    /// Removes and returns the back element.
+    mut fun removeLast(): T?
 }
 
 // A fixed number of elements stored inline (chapter 2.8): an
@@ -990,16 +1255,16 @@ pub(read) value Array<T, N: Int>() {
 
     pub get isEmpty: Bool = N == 0
 
-    // Every element `element`.
+    /// Every element `element`.
     pub static fun filled(element: T): Array<T, N> = intrinsic()
 
-    // `array[index]`. Fails when the index is out of range.
+    /// `array[index]`. Fails when the index is out of range.
     pub fun get(index: Int): T = intrinsic()
 
-    // `array[index] = element`.
+    /// `array[index] = element`.
     pub mut fun set(index: Int, element: T): Unit = intrinsic()
 
-    // `[1, 2, 3]`.
+    /// `[1, 2, 3]`.
     pub fun show(): String {
         var out = "["
         var i = 0
@@ -1010,7 +1275,7 @@ pub(read) value Array<T, N: Int>() {
         return "$out]"
     }
 
-    // The elements in a new list.
+    /// The elements in a new list.
     pub fun toList(): List<T> {
         var out: List<T> = []
         var i = 0
@@ -1028,32 +1293,32 @@ pub(read) value Array<T, N: Int>() {
 pub(read) value Simd<T, N: Int>() : Add, Add<T, Simd<T, N>>, Sub, Sub<T, Simd<T, N>>, Mul, Mul<T, Simd<T, N>>, Div, Div<T, Simd<T, N>>, Rem, Neg, BitAnd, BitOr, BitXor, BitNot, Shl, Shr, Compare<Simd<T, N>, Mask<N>> {
     pub get count: Int = N
 
-    // Every lane `value`.
+    /// Every lane `value`.
     pub static fun splat(value: T): Simd<T, N> = intrinsic()
 
-    // The lanes of `lanes`, in order.
+    /// The lanes of `lanes`, in order.
     pub static fun of(lanes: Array<T, N>): Simd<T, N> = intrinsic()
 
-    // `N` elements of `list` from `start`. Fails unless all are there.
+    /// `N` elements of `list` from `start`. Fails unless all are there.
     pub static fun load(list: List<T>, start: Int): Simd<T, N> = intrinsic()
 
-    // The elements of `list` from `start` that exist, up to `N`; the
-    // lanes past its end are zero. Reads nothing beyond the list.
+    /// The elements of `list` from `start` that exist, up to `N`; the
+    /// lanes past its end are zero. Reads nothing beyond the list.
     pub static fun loadPartial(list: List<T>, start: Int): Simd<T, N> = intrinsic()
 
-    // Lane `i` from element `indices.get(i)` of `list`. Fails if an index
-    // is outside the list.
+    /// Lane `i` from element `indices.get(i)` of `list`. Fails if an index
+    /// is outside the list.
     pub static fun gather(list: List<T>, indices: Simd<Int, N>): Simd<T, N> = intrinsic()
 
-    // Lane `index`.
+    /// Lane `index`.
     pub fun get(index: Int): T = intrinsic()
 
-    // Lane `i` from lane `order[i]` of `self`. Fails if an index is not a
-    // lane.
+    /// Lane `i` from lane `order[i]` of `self`. Fails if an index is not a
+    /// lane.
     pub fun shuffle(order: Array<Int, N>): Simd<T, N> = intrinsic()
 
-    // Every lane converted to `U`, as `U(x)` converts one number: fails
-    // if a lane loses its value.
+    /// Every lane converted to `U`, as `U(x)` converts one number: fails
+    /// if a lane loses its value.
     pub fun convert<U>(): Simd<U, N> = intrinsic()
 
     pub fun add(other: Simd<T, N>): Simd<T, N> = intrinsic()
@@ -1068,8 +1333,8 @@ pub(read) value Simd<T, N: Int>() : Add, Add<T, Simd<T, N>>, Sub, Sub<T, Simd<T,
 
     pub fun neg(): Simd<T, N> = intrinsic()
 
-    // `v + k`, `v - k`, `v * k` and `v / k` with a scalar `k`: every lane
-    // with `k`.
+    /// `v + k`, `v - k`, `v * k` and `v / k` with a scalar `k`: every lane
+    /// with `k`.
     pub fun add(other: T): Simd<T, N> = intrinsic()
 
     pub fun sub(other: T): Simd<T, N> = intrinsic()
@@ -1078,9 +1343,9 @@ pub(read) value Simd<T, N: Int>() : Add, Add<T, Simd<T, N>>, Sub, Sub<T, Simd<T,
 
     pub fun div(other: T): Simd<T, N> = intrinsic()
 
-    // `&`, `|`, `^`, `~`, `<<` and `>>`, lane by lane, on integer lanes
-    // only. A shift moves every lane by `bits`, which must be below the
-    // lane's width.
+    /// `&`, `|`, `^`, `~`, `<<` and `>>`, lane by lane, on integer lanes
+    /// only. A shift moves every lane by `bits`, which must be below the
+    /// lane's width.
     pub fun bitAnd(other: Simd<T, N>): Simd<T, N> = intrinsic()
 
     pub fun bitOr(other: Simd<T, N>): Simd<T, N> = intrinsic()
@@ -1093,31 +1358,31 @@ pub(read) value Simd<T, N: Int>() : Add, Add<T, Simd<T, N>>, Sub, Sub<T, Simd<T,
 
     pub fun shr(bits: Int): Simd<T, N> = intrinsic()
 
-    // `self * a + b`, lane by lane.
+    /// `self * a + b`, lane by lane.
     pub fun fma(a: Simd<T, N>, b: Simd<T, N>): Simd<T, N> = intrinsic()
 
-    // The smaller of each pair of lanes.
+    /// The smaller of each pair of lanes.
     pub fun min(other: Simd<T, N>): Simd<T, N> = intrinsic()
 
-    // The larger of each pair of lanes.
+    /// The larger of each pair of lanes.
     pub fun max(other: Simd<T, N>): Simd<T, N> = intrinsic()
 
     pub fun abs(): Simd<T, N> = intrinsic()
 
-    // The sum of the lanes, added in a fixed order.
+    /// The sum of the lanes, added in a fixed order.
     pub fun sum(): T = intrinsic()
 
-    // The product of the lanes.
+    /// The product of the lanes.
     pub fun product(): T = intrinsic()
 
-    // The smallest lane.
+    /// The smallest lane.
     pub fun reduceMin(): T = intrinsic()
 
-    // The largest lane.
+    /// The largest lane.
     pub fun reduceMax(): T = intrinsic()
 
-    // Lane comparisons: which lanes of `self` are `<`, `<=`, `>`, `>=`,
-    // `==` or `!=` those of `other`.
+    /// Lane comparisons: which lanes of `self` are `<`, `<=`, `>`, `>=`,
+    /// `==` or `!=` those of `other`.
     pub fun lt(other: Simd<T, N>): Mask<N> = intrinsic()
 
     pub fun le(other: Simd<T, N>): Mask<N> = intrinsic()
@@ -1130,10 +1395,10 @@ pub(read) value Simd<T, N: Int>() : Add, Add<T, Simd<T, N>>, Sub, Sub<T, Simd<T,
 
     pub fun ne(other: Simd<T, N>): Mask<N> = intrinsic()
 
-    // The lanes as an array.
+    /// The lanes as an array.
     pub fun toArray(): Array<T, N> = intrinsic()
 
-    // `<1, 2, 3, 4>`.
+    /// `<1, 2, 3, 4>`.
     pub fun show(): String {
         var out = "<"
         var i = 0
@@ -1145,7 +1410,7 @@ pub(read) value Simd<T, N: Int>() : Add, Add<T, Simd<T, N>>, Sub, Sub<T, Simd<T,
     }
 }
 
-// The vectors of a list, from `list.lanes(like)` (27.5).
+/// The vectors of a list, from `list.lanes(like)` (27.5).
 pub class Lanes<T, N: Int>(list: List<T>) {
     var at: Int = 0
 
@@ -1160,14 +1425,14 @@ pub class Lanes<T, N: Int>(list: List<T>) {
         return v
     }
 
-    // Each vector with the index of its first element, for `list.store`.
+    /// Each vector with the index of its first element, for `list.store`.
     pub fun indexed(): IndexedLanes<T, N> = IndexedLanes(list)
 
-    // The vectors of two lists side by side, as long as the shorter.
+    /// The vectors of two lists side by side, as long as the shorter.
     pub fun zip<U>(other: Lanes<U, N>): ZippedLanes<T, U, N> = ZippedLanes(list, other.list)
 }
 
-// `lanes.indexed()`: `(start, vector)` pairs.
+/// `lanes.indexed()`: `(start, vector)` pairs.
 pub class IndexedLanes<T, N: Int>(list: List<T>) {
     var at: Int = 0
 
@@ -1184,8 +1449,8 @@ pub class IndexedLanes<T, N: Int>(list: List<T>) {
     }
 }
 
-// `a.lanes(w).zip(b.lanes(w))`: vectors of both lists, as long as the
-// shorter; the tail of each is zero past its end.
+/// `a.lanes(w).zip(b.lanes(w))`: vectors of both lists, as long as the
+/// shorter; the tail of each is zero past its end.
 pub class ZippedLanes<T, U, N: Int>(first: List<T>, second: List<U>) {
     var at: Int = 0
 
@@ -1252,24 +1517,24 @@ extend<T, N: Int> T : Add<Simd<T, N>, Simd<T, N>>, Sub<Simd<T, N>, Simd<T, N>>, 
 pub(read) value Mask<N: Int>() : BitAnd, BitOr, BitXor, BitNot {
     pub get count: Int = N
 
-    // The first `n` lanes set: the active lanes of a tail of `n` elements.
+    /// The first `n` lanes set: the active lanes of a tail of `n` elements.
     pub static fun firstN(n: Int): Mask<N> = intrinsic()
 
-    // Every lane `value`.
+    /// Every lane `value`.
     pub static fun splat(value: Bool): Mask<N> = intrinsic()
 
     pub fun get(index: Int): Bool = intrinsic()
 
-    // Whether any lane is set.
+    /// Whether any lane is set.
     pub fun any(): Bool = intrinsic()
 
-    // Whether every lane is set.
+    /// Whether every lane is set.
     pub fun all(): Bool = intrinsic()
 
-    // How many lanes are set.
+    /// How many lanes are set.
     pub fun trueCount(): Int = intrinsic()
 
-    // For each lane, the lane of `yes` where set and of `no` where not.
+    /// For each lane, the lane of `yes` where set and of `no` where not.
     pub fun select<T>(yes: Simd<T, N>, no: Simd<T, N>): Simd<T, N> = intrinsic()
 
     pub fun bitAnd(other: Mask<N>): Mask<N> = intrinsic()
@@ -1280,7 +1545,7 @@ pub(read) value Mask<N: Int>() : BitAnd, BitOr, BitXor, BitNot {
 
     pub fun bitNot(): Mask<N> = intrinsic()
 
-    // `<true, false>`.
+    /// `<true, false>`.
     pub fun show(): String {
         var out = "<"
         var i = 0
@@ -1292,13 +1557,13 @@ pub(read) value Mask<N: Int>() : BitAnd, BitOr, BitXor, BitNot {
     }
 }
 
-// A hash map that keeps insertion order (chapter 28.3): the entries in
-// dense lists, and an open-addressing index of their positions, probed
-// linearly. A removed entry leaves a hole that the next rebuild reclaims.
-//
-// The fields are the entries' keys, values and liveness, then the index:
-// per slot, -1 when empty, -2 when its entry was removed, otherwise the
-// entry's position; its size is 0 or a power of two.
+/// A hash map that keeps insertion order (chapter 28.3): the entries in
+/// dense lists, and an open-addressing index of their positions, probed
+/// linearly. A removed entry leaves a hole that the next rebuild reclaims.
+///
+/// The fields are the entries' keys, values and liveness, then the index:
+/// per slot, -1 when empty, -2 when its entry was removed, otherwise the
+/// entry's position; its size is 0 or a power of two.
 pub value Map<K: Hash, V>(
     // Each key beside its value, so that a lookup that finds a key finds
     // its value in the same cache line.
@@ -1307,12 +1572,18 @@ pub value Map<K: Hash, V>(
     entryLive: List<Bool> = [],
     slots: List<Int> = [],
     live: Int = 0,
-) {
+) : MutableKeyed<K, V> {
+    /// A cursor over the entries, `(key, value)`, in insertion order, as
+    /// they are now. Made in O(1).
+    pub fun iterator(): MapIterator<K, V> = MapIterator(pairs, entryLive, 0)
+
+    /// The number of elements, in O(1).
     pub get count: Int = live
 
+    /// Whether there are no elements.
     pub get isEmpty: Bool = live == 0
 
-    // `[a: 1, b: 2]`, in insertion order; `[:]` when empty.
+    /// `[a: 1, b: 2]`, in insertion order; `[:]` when empty.
     pub fun show(): String {
         if live == 0 {
             return "[:]"
@@ -1331,20 +1602,22 @@ pub value Map<K: Hash, V>(
         return "$out]"
     }
 
-    // `map[key]`: the value for `key`, or null.
+    /// `map[key]`: the value for `key`, or null.
     pub fun get(key: K): V? {
         let at = find(key)
         return if at < 0 { null } else { pairs[at].1 }
     }
 
+    /// The value of `key`, or `default` when it has none.
     pub fun getOrDefault(key: K, default: V): V {
         let at = find(key)
         return if at < 0 { default } else { pairs[at].1 }
     }
 
+    /// Whether `key` has a value, in O(1) on average.
     pub fun containsKey(key: K): Bool = find(key) >= 0
 
-    // `map[key] = value`: adds the entry, or replaces its value.
+    /// `map[key] = value`: adds the entry, or replaces its value.
     pub mut fun set(key: K, value: V) {
         let at = find(key)
         if at >= 0 {
@@ -1372,10 +1645,10 @@ pub value Map<K: Hash, V>(
         live += 1
     }
 
-    // `map[key] = change(map[key])` with one lookup: `change` receives
-    // the value for `key`, or null, and its result is stored. The
-    // compiler writes `map[k] = ... map[k] ...` as this call when nothing
-    // else in the expression mentions `map` (chapter 27.4).
+    /// `map[key] = change(map[key])` with one lookup: `change` receives
+    /// the value for `key`, or null, and its result is stored. The
+    /// compiler writes `map[k] = ... map[k] ...` as this call when nothing
+    /// else in the expression mentions `map` (chapter 27.4).
     pub mut fun update(key: K, change: (V?) -> V) {
         if (pairs.count + 1) * 4 > slots.count * 3 {
             rebuild()
@@ -1410,7 +1683,7 @@ pub value Map<K: Hash, V>(
         live += 1
     }
 
-    // Removes the entry for `key` and returns its value, or null.
+    /// Removes the entry for `key` and returns its value, or null.
     pub mut fun remove(key: K): V? {
         let at = find(key)
         if at < 0 {
@@ -1434,6 +1707,7 @@ pub value Map<K: Hash, V>(
         return removed
     }
 
+    /// Removes every element.
     pub mut fun clear() {
         pairs = []
         entryLive = []
@@ -1441,7 +1715,7 @@ pub value Map<K: Hash, V>(
         live = 0
     }
 
-    // The keys, in insertion order.
+    /// The keys, in insertion order.
     pub get keys: List<K> {
         var out: List<K> = []
         for i in 0..<pairs.count {
@@ -1452,7 +1726,7 @@ pub value Map<K: Hash, V>(
         return out
     }
 
-    // The values, in the order of their keys.
+    /// The values, in the order of their keys.
     pub get values: List<V> {
         var out: List<V> = []
         for i in 0..<pairs.count {
@@ -1463,8 +1737,8 @@ pub value Map<K: Hash, V>(
         return out
     }
 
-    // The entries as `(key, value)`, in insertion order. `for (k, v) in
-    // map` goes over them.
+    /// The entries as `(key, value)`, in insertion order. `for (k, v) in
+    /// map` goes over them.
     pub get entries: List<(K, V)> {
         var out: List<(K, V)> = []
         for i in 0..<pairs.count {
@@ -1543,13 +1817,36 @@ pub value Map<K: Hash, V>(
     fun isLive(at: Int): Bool = entryLive.count == 0 or entryLive[at]
 }
 
+/// The cursor of a `Map`: its live entries in insertion order.
+pub value MapIterator<K, V>(pairs: List<(K, V)>, entryLive: List<Bool>, at: Int) : Iterator<(K, V)> {
+    /// The next entry, or `null` at the end.
+    pub mut fun next(): (K, V)? {
+        while at < pairs.count {
+            at += 1
+            if entryLive.count == 0 or entryLive[at - 1] {
+                return pairs[at - 1]
+            }
+        }
+        return null
+    }
+}
+
+/// The cursor of a `Set`: its elements in insertion order.
+pub value SetIterator<T>(entries: MapIterator<T, Bool>) : Iterator<T> {
+    /// The next element, or `null` at the end.
+    pub mut fun next(): T? = entries.next()?.0
+}
+
 // What a slot of a `Map` holds for the entry at `at` whose key hashes to
 // `keyHash`.
 fun mapSlot(keyHash: Int, at: Int): Int = (((keyHash >> 32) & 2147483647) << 32) | at
 
-// A hash set that keeps insertion order (chapter 28.3).
-pub value Set<T: Hash>(map: Map<T, Bool> = Map()) {
-    // Built from a literal too (chapter 28.3): `let x: Set<Int> = [1, 2]`.
+/// A hash set that keeps insertion order (chapter 28.3).
+pub value Set<T: Hash>(map: Map<T, Bool> = Map()) : MutableDistinct<T> {
+    /// A cursor over the elements in insertion order, as they are now.
+    pub fun iterator(): SetIterator<T> = SetIterator(map.iterator())
+
+    /// Built from a literal too (chapter 28.3): `let x: Set<Int> = [1, 2]`.
     pub static fun of(elements: List<T>): Set<T> {
         var out = Set<T>()
         for e in elements {
@@ -1559,16 +1856,19 @@ pub value Set<T: Hash>(map: Map<T, Bool> = Map()) {
     }
 
 
+    /// The number of elements, in O(1).
     pub get count: Int = map.count
 
+    /// Whether there are no elements.
     pub get isEmpty: Bool = map.isEmpty
 
-    // `[1, 2, 3]`, in insertion order.
+    /// `[1, 2, 3]`, in insertion order.
     pub fun show(): String = elements.show()
 
+    /// Whether `element` is in the set, in O(1) on average.
     pub fun contains(element: T): Bool = map.containsKey(element)
 
-    // Adds `element`; false when it was already there.
+    /// Adds `element`; false when it was already there.
     pub mut fun add(element: T): Bool {
         if map.containsKey(element) {
             return false
@@ -1577,20 +1877,21 @@ pub value Set<T: Hash>(map: Map<T, Bool> = Map()) {
         return true
     }
 
-    // Removes `element`; false when it was not there.
+    /// Removes `element`; false when it was not there.
     pub mut fun remove(element: T): Bool = map.remove(element) != null
 
+    /// Removes every element.
     pub mut fun clear() {
         map.clear()
     }
 
-    // The elements, in insertion order.
+    /// The elements, in insertion order.
     pub get elements: List<T> = map.keys
 }
 
-// A fiber started by `async { ... }` (chapter 11.2). `await` gives its
-// result. A task belongs to the block that started it, which waits for it
-// at its end.
+/// A fiber started by `async { ... }` (chapter 11.2). `await` gives its
+/// result. A task belongs to the block that started it, which waits for it
+/// at its end.
 pub class Task<T>()
 
 // The command line, for a `main` that takes it (chapter 3.9): the
@@ -1606,10 +1907,10 @@ fun __programArgs(): List<String> {
     return out
 }
 
-// The command line after the program's name, for the `config` package.
+/// The command line after the program's name, for the `config` package.
 pub fun __arguments(): List<String> = __programArgs()
 
-// The program's name as it was started, `argv[0]`.
+/// The program's name as it was started, `argv[0]`.
 pub fun __programName(): String = if __argCount() > 0 { __argAt(0) } else { "" }
 
 fun __argCount(): Int = intrinsic()
@@ -1620,9 +1921,9 @@ fun __setExitStatus(code: Int): Unit = intrinsic()
 
 fun __printError(text: String): Unit = intrinsic()
 
-// The argument of a `lazy` parameter (chapter 3.4): the call passes the
-// argument's code, and the first read of the parameter runs it, once.
-// Dependency injection gives one for a `Lazy<T>` parameter (chapter 24.4).
+/// The argument of a `lazy` parameter (chapter 3.4): the call passes the
+/// argument's code, and the first read of the parameter runs it, once.
+/// Dependency injection gives one for a `Lazy<T>` parameter (chapter 24.4).
 pub class Lazy<T>(compute: () -> T) {
     var slot: List<T> = []
 
@@ -1678,8 +1979,8 @@ value Tuple7<A, B, C, D, E, F, G>(pub item0: A, pub item1: B, pub item2: C, pub 
 value Tuple8<A, B, C, D, E, F, G, H>(pub item0: A, pub item1: B, pub item2: C, pub item3: D, pub item4: E, pub item5: F, pub item6: G, pub item7: H) {
     pub fun show(): String = "(${item0}, ${item1}, ${item2}, ${item3}, ${item4}, ${item5}, ${item6}, ${item7})"
 }
-// An exact length of time (chapter 17.6), written `250ms`, `5s`, `2min`.
-// An exact length of time, in nanoseconds (17.6): `250ms`, `2h + 30min`.
+/// An exact length of time (chapter 17.6), written `250ms`, `5s`, `2min`.
+/// An exact length of time, in nanoseconds (17.6): `250ms`, `2h + 30min`.
 pub value Duration(pub nanos: Int) : Add, Sub, Neg, Mul<Int, Duration>, Div<Int, Duration>, Ord {
     fun add(other: Duration): Duration = Duration(nanos + other.nanos)
 
@@ -1693,8 +1994,8 @@ pub value Duration(pub nanos: Int) : Add, Sub, Neg, Mul<Int, Duration>, Div<Int,
 
     override fun compare(other: Duration): Int = nanos.compare(other.nanos)
 
-    // The whole hours, minutes, seconds and milliseconds in it, rounded
-    // toward zero.
+    /// The whole hours, minutes, seconds and milliseconds in it, rounded
+    /// toward zero.
     pub get hours: Int = nanos / 3600000000000
 
     pub get minutes: Int = nanos / 60000000000
@@ -1705,19 +2006,19 @@ pub value Duration(pub nanos: Int) : Add, Sub, Neg, Mul<Int, Duration>, Div<Int,
 
     pub get micros: Int = nanos / 1000
 
-    // The length in seconds, as a float.
+    /// The length in seconds, as a float.
     pub fun toSeconds(): f64 = f64(nanos) / 1000000000.0
 
-    // Whether it is shorter than nothing.
+    /// Whether it is shorter than nothing.
     pub get isNegative: Bool = nanos < 0
 
     pub fun abs(): Duration = if nanos < 0 { Duration(-nanos) } else { self }
 
     pub fun show(): String = iso()
 
-    // ISO 8601 as `iso()` writes it, and with days of exactly 24 hours
-    // and a sign on any number: `PT1H30M`, `-PT0.5S`, `P2DT3H`,
-    // `PT-6H3M`; null for anything else, or a length that does not fit.
+    /// ISO 8601 as `iso()` writes it, and with days of exactly 24 hours
+    /// and a sign on any number: `PT1H30M`, `-PT0.5S`, `P2DT3H`,
+    /// `PT-6H3M`; null for anything else, or a length that does not fit.
     pub static fun parse(text: String): Duration? {
         let n = text.byteCount
         var at = 0
@@ -1827,7 +2128,7 @@ pub value Duration(pub nanos: Int) : Add, Sub, Neg, Mul<Int, Duration>, Div<Int,
         return Duration(if negate { -total } else { total })
     }
 
-    // ISO 8601: `PT1H30M`, `PT0.25S`, `-PT5S`, `PT0S`.
+    /// ISO 8601: `PT1H30M`, `PT0.25S`, `-PT5S`, `PT0S`.
     pub fun iso(): String {
         if nanos == 0 {
             return "PT0S"
@@ -1876,8 +2177,8 @@ fun __secondsText(ns: Int): String {
     "$whole.$digits"
 }
 
-// Parks the current fiber for `duration`; other fibers run meanwhile.
-// Under a `TestClock`, it waits until the test moves the clock past it.
+/// Parks the current fiber for `duration`; other fibers run meanwhile.
+/// Under a `TestClock`, it waits until the test moves the clock past it.
 pub fun sleep(duration: Duration) {
     match __testClock.get() {
         null -> __sleepFor(duration)
@@ -1888,8 +2189,8 @@ pub fun sleep(duration: Duration) {
 // Parks the current fiber for `duration` of real time.
 fun __sleepFor(duration: Duration): Unit = intrinsic()
 
-// The next line of the standard input, without its line ending, or null
-// at its end. Only the calling fiber waits for the input.
+/// The next line of the standard input, without its line ending, or null
+/// at its end. Only the calling fiber waits for the input.
 pub fun readLine(): String? = intrinsic()
 
 // A failure caught by `catchFailure` (chapter 9.6): its message, and the
@@ -1902,9 +2203,9 @@ pub(read) class Failure() : Error {
 // Runs `body`; the failure that ended it, if it failed.
 fun runCaught(body: () -> Unit): Failure? = intrinsic()
 
-// Runs `body`, turning a failure into an `Err`. It is for boundaries that
-// must survive a bug in the code they run, such as a server handling one
-// request, not for control flow.
+/// Runs `body`, turning a failure into an `Err`. It is for boundaries that
+/// must survive a bug in the code they run, such as a server handling one
+/// request, not for control flow.
 pub fun catchFailure<T>(body: () -> T): Result<T, Failure> {
     var out = List<T>()
     let failure = runCaught { out.add(body()) } ?? return Ok(out[0])
@@ -1965,16 +2266,16 @@ class ContextRestore(saved: ContextFrame?) : Closeable {
     }
 }
 
-// A context value: set for a block with `with`, read with `get` anywhere
-// below it, in the fiber and in every task started there, which replaces
-// thread-local variables. A key has identity, so it is a `lazy let`:
-// `lazy let requestId = ContextKey<String>()`.
+/// A context value: set for a block with `with`, read with `get` anywhere
+/// below it, in the fiber and in every task started there, which replaces
+/// thread-local variables. A key has identity, so it is a `lazy let`:
+/// `lazy let requestId = ContextKey<String>()`.
 pub shared class ContextKey<T>() {
     let id: Int = __contextIds.next()
     let store: ContextValues<T> = ContextValues<T>()
 
-    // Runs `body` with this key set to `value`; an inner `with` of the same
-    // key hides it until it ends.
+    /// Runs `body` with this key set to `value`; an inner `with` of the same
+    /// key hides it until it ends.
     pub fun with<R>(value: T, body: () -> R): R {
         let frame = __contextIds.next()
         store.put(frame, value)
@@ -1984,7 +2285,7 @@ pub shared class ContextKey<T>() {
         return body()
     }
 
-    // The value of the innermost `with` around the caller, or null.
+    /// The value of the innermost `with` around the caller, or null.
     pub fun get(): T? {
         var cur = __contextGet()
         while true {
@@ -2079,17 +2380,17 @@ class ScopeTaskEnd(tasks: ScopeTasks, id: Int) : Closeable {
     }
 }
 
-// The owner of long-lived background work (chapter 11.3): `spawn` starts a
-// task that outlives the block starting it and belongs to the scope
-// instead. Closing the scope cancels its tasks and waits for them. A task
-// that fails is counted and its failure written to the standard error;
-// the others go on. The program's root scope, `TaskScope.root`, lives as
-// long as `main`.
+/// The owner of long-lived background work (chapter 11.3): `spawn` starts a
+/// task that outlives the block starting it and belongs to the scope
+/// instead. Closing the scope cancels its tasks and waits for them. A task
+/// that fails is counted and its failure written to the standard error;
+/// the others go on. The program's root scope, `TaskScope.root`, lives as
+/// long as `main`.
 pub shared class TaskScope() : Closeable {
     let state: ScopeTasks = ScopeTasks()
 
-    // Starts `body` on a fiber of its own, owned by this scope; the
-    // context values around the call are seen by it.
+    /// Starts `body` on a fiber of its own, owned by this scope; the
+    /// context values around the call are seen by it.
     pub fun spawn(body: shared () -> Unit) {
         let id = state.open()
         let tasks = state
@@ -2109,7 +2410,7 @@ pub shared class TaskScope() : Closeable {
         let _ = state.takeFinished()
     }
 
-    // Runs `body` once, after `delay`, in a task of this scope.
+    /// Runs `body` once, after `delay`, in a task of this scope.
     pub fun after(delay: Duration, body: shared () -> Unit) {
         spawn {
             sleep(delay)
@@ -2117,8 +2418,8 @@ pub shared class TaskScope() : Closeable {
         }
     }
 
-    // Runs `body` every `interval`, in a task of this scope, until the
-    // scope closes.
+    /// Runs `body` every `interval`, in a task of this scope, until the
+    /// scope closes.
     pub fun every(interval: Duration, body: shared () -> Unit) {
         spawn {
             while true {
@@ -2128,27 +2429,27 @@ pub shared class TaskScope() : Closeable {
         }
     }
 
-    // Runs `body` with this scope as `TaskScope.current`, so work it starts
-    // with `TaskScope.current.spawn` belongs to this scope.
+    /// Runs `body` with this scope as `TaskScope.current`, so work it starts
+    /// with `TaskScope.current.spawn` belongs to this scope.
     pub fun within<R>(body: () -> R): R = __currentScope.with(self, body)
 
-    // Waits until every task started so far has finished, without
-    // cancelling any.
+    /// Waits until every task started so far has finished, without
+    /// cancelling any.
     pub fun join() {
         for t in state.takeAll(false) {
             await t
         }
     }
 
-    // How many tasks are running.
+    /// How many tasks are running.
     pub get active: Int = state.running()
 
-    // How many tasks failed, and the last failure's message.
+    /// How many tasks failed, and the last failure's message.
     pub get failed: Int = state.failed()
     pub get lastFailure: String = state.lastError()
 
-    // Cancels every task, and waits for them to finish; no task can start
-    // in the scope afterwards.
+    /// Cancels every task, and waits for them to finish; no task can start
+    /// in the scope afterwards.
     pub fun close() {
         let tasks = state.takeAll(true)
         for t in tasks {
@@ -2159,12 +2460,12 @@ pub shared class TaskScope() : Closeable {
         }
     }
 
-    // The program's root scope: closed, cancelling what still runs, when
-    // `main` returns.
+    /// The program's root scope: closed, cancelling what still runs, when
+    /// `main` returns.
     pub static get root: TaskScope = __rootScope
 
-    // The scope of the innermost `within` around the caller, else the
-    // root scope.
+    /// The scope of the innermost `within` around the caller, else the
+    /// root scope.
     pub static get current: TaskScope = __currentScope.get() ?? __rootScope
 }
 
@@ -2172,13 +2473,13 @@ lazy let __rootScope: TaskScope = TaskScope()
 
 lazy let __currentScope: ContextKey<TaskScope> = ContextKey<TaskScope>()
 
-// Fails with `cancelled` if the current fiber is cancelled. Parking
-// (sleeping, awaiting, waiting on a channel) checks this already; long
-// computations call it between steps (chapter 11.4).
+/// Fails with `cancelled` if the current fiber is cancelled. Parking
+/// (sleeping, awaiting, waiting on a channel) checks this already; long
+/// computations call it between steps (chapter 11.4).
 pub fun checkCancelled(): Unit = intrinsic()
 
-// Runs `body`, cancelling it once `limit` has passed; null if it was.
-// Under a `TestClock`, the limit is on that clock.
+/// Runs `body`, cancelling it once `limit` has passed; null if it was.
+/// Under a `TestClock`, the limit is on that clock.
 pub fun timeout<T>(limit: Duration, body: () -> T): T? {
     let clock = __testClock.get()
     if clock != null {
@@ -2224,12 +2525,12 @@ fun fireTimeout(timer: Int): Unit = intrinsic()
 // Raises a caught failure again.
 fun raise(failure: Failure): Unit = intrinsic()
 
-// A queue between fibers (chapter 11.7). `send` parks while the channel is
-// full; `receive` parks while it is empty, and gives null once it is
-// closed and empty. With a capacity of 0, each `send` waits for a
-// `receive`.
-// What a `select` parks on (chapter 11.7): the channels it receives from
-// ping it when they change.
+/// A queue between fibers (chapter 11.7). `send` parks while the channel is
+/// full; `receive` parks while it is empty, and gives null once it is
+/// closed and empty. With a capacity of 0, each `send` waits for a
+/// `receive`.
+/// What a `select` parks on (chapter 11.7): the channels it receives from
+/// ping it when they change.
 pub shared class Selector() {
     var pinged = false
 
@@ -2245,8 +2546,8 @@ pub shared class Selector() {
         waitUntil { pinged }
     }
 
-    // Waits for a ping until `deadline` (on `nowNanos()`'s clock); false
-    // if the deadline came first.
+    /// Waits for a ping until `deadline` (on `nowNanos()`'s clock); false
+    /// if the deadline came first.
     pub fun waitTill(deadline: Int): Bool {
         let left = deadline - nowNanos()
         if left <= 0 {
@@ -2263,55 +2564,55 @@ pub shared class Selector() {
 // The time on a clock that only goes forward, in nanoseconds.
 fun nowNanos(): Int = intrinsic()
 
-// The time on a clock that only goes forward, in nanoseconds, for the
-// packages that measure durations and wait (`resilience`, `schedule`,
-// `cache`, `metrics`, `trace`); the test clock's when one is set.
+/// The time on a clock that only goes forward, in nanoseconds, for the
+/// packages that measure durations and wait (`resilience`, `schedule`,
+/// `cache`, `metrics`, `trace`); the test clock's when one is set.
 pub fun __monotonicNanos(): Int = match __testClock.get() {
     null -> nowNanos()
     c -> c.now
 }
 
-// Nanoseconds since 1970-01-01 UTC on the system's clock, for the `time`
-// package (17.6).
+/// Nanoseconds since 1970-01-01 UTC on the system's clock, for the `time`
+/// package (17.6).
 pub fun __wallNanos(): Int = intrinsic()
 
-// `__wallNanos()`, or the test clock's when one is set: what
-// `Instant.now()` reads.
+/// `__wallNanos()`, or the test clock's when one is set: what
+/// `Instant.now()` reads.
 pub fun __clockWallNanos(): Int = match __testClock.get() {
     null -> __wallNanos()
     c -> c.wallBase + c.now
 }
 
-// A clock that moves only when a test moves it (19.7). Inside `run { }`,
-// and in every task started there, `sleep`, `timeout`, `Instant.now()`
-// and the clock of `cache`, `schedule`, `resilience`, `metrics` and
-// `trace` read it, so a test of an expiry, a retry with backoff, a rate
-// limit or a scheduled job runs without waiting:
-//
-//     let clock = TestClock()
-//     clock.run {
-//         val job = async { retrying() }
-//         clock.advance(5.seconds)
-//         ...
-//     }
-//
-// It starts at `startNanos` on the wall clock, 2026-01-01T00:00:00Z unless
-// given.
+/// A clock that moves only when a test moves it (19.7). Inside `run { }`,
+/// and in every task started there, `sleep`, `timeout`, `Instant.now()`
+/// and the clock of `cache`, `schedule`, `resilience`, `metrics` and
+/// `trace` read it, so a test of an expiry, a retry with backoff, a rate
+/// limit or a scheduled job runs without waiting:
+///
+///     let clock = TestClock()
+///     clock.run {
+///         val job = async { retrying() }
+///         clock.advance(5.seconds)
+///         ...
+///     }
+///
+/// It starts at `startNanos` on the wall clock, 2026-01-01T00:00:00Z unless
+/// given.
 pub shared class TestClock(startNanos: Int = 1_767_225_600_000_000_000) {
     let state: ClockState = ClockState(1_000_000_000, startNanos - 1_000_000_000)
 
-    // Runs `body` with this clock in place of the real one.
+    /// Runs `body` with this clock in place of the real one.
     pub fun run<R>(body: () -> R): R = __testClock.with(state, body)
 
-    // The monotonic time, in nanoseconds.
+    /// The monotonic time, in nanoseconds.
     pub get nanos: Int = state.now
 
-    // The wall time, in nanoseconds since 1970-01-01 UTC.
+    /// The wall time, in nanoseconds since 1970-01-01 UTC.
     pub get wallNanos: Int = state.wallBase + state.now
 
-    // Moves the clock forward by `by`, one deadline at a time: each fiber
-    // whose sleep or timeout ends on the way wakes at its own time, and
-    // runs until it waits again before the clock moves on.
+    /// Moves the clock forward by `by`, one deadline at a time: each fiber
+    /// whose sleep or timeout ends on the way wakes at its own time, and
+    /// runs until it waits again before the clock moves on.
     pub fun advance(by: Duration) {
         let target = state.now + by.nanos
         settle()
@@ -2410,12 +2711,12 @@ shared class ClockState(start: Int, base: Int) {
 
 lazy let __testClock: ContextKey<ClockState> = ContextKey<ClockState>()
 
-// A file operation for the `fs` package (17.2): `op` names it, `a` is a
-// path, `b` a second path or the text to write. The text result is
-// returned and the status kept for `__fsStatus`.
+/// A file operation for the `fs` package (17.2): `op` names it, `a` is a
+/// path, `b` a second path or the text to write. The text result is
+/// returned and the status kept for `__fsStatus`.
 pub fun __fs(op: Int, a: String, b: String): String = intrinsic()
 
-// The status of this fiber's last `__fs`: 0, or kind * 10000 + errno.
+/// The status of this fiber's last `__fs`: 0, or kind * 10000 + errno.
 pub fun __fsStatus(): Int = intrinsic()
 
 pub shared class Channel<T>(capacity: Int = 0) {
@@ -2446,7 +2747,7 @@ pub shared class Channel<T>(capacity: Int = 0) {
         }
     }
 
-    // Sends unless the channel is full or closed; whether it sent.
+    /// Sends unless the channel is full or closed; whether it sent.
     pub fun trySend(item: T): Bool {
         if closed or items.count - head >= (if capacity > 0 then capacity else 0) {
             return false
@@ -2476,7 +2777,7 @@ pub shared class Channel<T>(capacity: Int = 0) {
         return item
     }
 
-    // The next item if one is waiting, without parking.
+    /// The next item if one is waiting, without parking.
     pub fun tryReceive(): T? {
         if items.count == head {
             return null
@@ -2495,13 +2796,13 @@ pub shared class Channel<T>(capacity: Int = 0) {
         return item
     }
 
-    // No more sends; the items already sent can still be received.
+    /// No more sends; the items already sent can still be received.
     pub fun close() {
         closed = true
         ping()
     }
 
-    // Closed, and every item received: a `select` arm for it is done.
+    /// Closed, and every item received: a `select` arm for it is done.
     pub get isDrained: Bool = closed and items.count == head
 
     pub fun watch(selector: Selector) {
@@ -2518,7 +2819,7 @@ pub shared class Channel<T>(capacity: Int = 0) {
         }
     }
 
-    // `for item in channel` receives until the channel is closed and empty.
+    /// `for item in channel` receives until the channel is closed and empty.
     pub fun iterator(): Channel<T> = self
 
     pub fun next(): T? {
@@ -2541,10 +2842,10 @@ pub shared class Channel<T>(capacity: Int = 0) {
     }
 }
 
-// Runs `body` holding the locks of `a` and `b`, two instances of `shared
-// class`es (chapter 11.6). They are taken in a fixed order, by identity, so
-// no two fibers take them in opposite orders; the compiler accepts it where
-// it would reject taking one lock while holding the other.
+/// Runs `body` holding the locks of `a` and `b`, two instances of `shared
+/// class`es (chapter 11.6). They are taken in a fixed order, by identity, so
+/// no two fibers take them in opposite orders; the compiler accepts it where
+/// it would reject taking one lock while holding the other.
 pub fun locked<A, B, R>(a: A, b: B, body: () -> R): R {
     var out = List<R>()
     lockBoth(a, b)
@@ -2558,18 +2859,18 @@ pub fun locked<A, B, R>(a: A, b: B, body: () -> R): R {
 fun lockBoth<A, B>(a: A, b: B): Unit = intrinsic()
 fun unlockBoth<A, B>(a: A, b: B): Unit = intrinsic()
 
-// Runs `block` on the receiver and gives the receiver back, for a step on
-// the side of a chain: `repo.find(id)?.also { log.info(it.name) }`.
+/// Runs `block` on the receiver and gives the receiver back, for a step on
+/// the side of a chain: `repo.find(id)?.also { log.info(it.name) }`.
 pub fun T.also<T>(block: (T) -> Unit): T {
     block(self)
     return self
 }
 
-// Runs `block` on the receiver and gives its result:
-// `user?.run { it.name } ?? "guest"`.
+/// Runs `block` on the receiver and gives its result:
+/// `user?.run { it.name } ?? "guest"`.
 pub fun T.run<T, R>(block: (T) -> R): R = block(self)
 
-// The square root, correctly rounded; NaN for a negative number.
+/// The square root, correctly rounded; NaN for a negative number.
 pub fun f64.sqrt(): f64 = intrinsic()
 
 pub fun f32.sqrt(): f32 = intrinsic()
@@ -2582,21 +2883,21 @@ pub fun bf16.sqrt(): bf16 = intrinsic()
 // meaning; the others of chapter 13.2 arrive with the features they
 // belong to.
 
-// Warn at every use of the declaration.
+/// Warn at every use of the declaration.
 pub annotation Deprecated(message: String = "")
 
-// Make an ignored result an error.
+/// Make an ignored result an error.
 pub annotation MustUse on Function, Type
 
-// Give a class equality, hashing, `show()` and `copy` by the contents of
-// its header fields, as a value has (chapter 4.8).
+/// Give a class equality, hashing, `show()` and `copy` by the contents of
+/// its header fields, as a value has (chapter 4.8).
 pub annotation Data on Type
 
-// Generate a builder: `T.builder()`, one method per header field, then
-// `build()` (chapter 4.8).
+/// Generate a builder: `T.builder()`, one method per header field, then
+/// `build()` (chapter 4.8).
 pub annotation Builder on Type
 
-// What `build()` of a generated builder reports.
+/// What `build()` of a generated builder reports.
 pub enum BuildError : Error {
     MissingField(name: String)
 
@@ -2605,20 +2906,20 @@ pub enum BuildError : Error {
     }
 }
 
-// What kind of type `T` is, in a function that reflects on it:
-// `T.kind` (chapter 13.5).
+/// What kind of type `T` is, in a function that reflects on it:
+/// `T.kind` (chapter 13.5).
 pub enum TypeKind { Value, Class, Enum, Trait, Primitive, Tuple, Function, Nullable }
 
 // The address of C memory holding a `T`, not counted (chapters 10.8 and
 // 15.2). Only `unsafe` code reads or writes through it, or moves it.
 pub(read) value Ptr<T>() {
-    // Read the `T` at the address.
+    /// Read the `T` at the address.
     pub unsafe fun read(): T = intrinsic()
-    // Write a `T` at the address.
+    /// Write a `T` at the address.
     pub unsafe fun write(value: T): Unit = intrinsic()
-    // The address `count` elements of `T` further on.
+    /// The address `count` elements of `T` further on.
     pub unsafe fun offset(count: Int): Ptr<T> = intrinsic()
-    // The same address, read as holding a `U`.
+    /// The same address, read as holding a `U`.
     pub unsafe fun cast<U>(): Ptr<U> = intrinsic()
     pub get address: Int = intrinsic()
     pub fun show(): String = "Ptr(0x${__hex(address)})"
@@ -2634,19 +2935,19 @@ pub(read) value CFunction<F>() {
 // `c.Str`: a C string, `const char*`, owned by C or made by `toC()`.
 pub(read) value CStr() {
     pub get address: Int = intrinsic()
-    // The bytes of the text, which end at a zero byte.
+    /// The bytes of the text, which end at a zero byte.
     pub unsafe fun bytes(): Ptr<u8> = intrinsic()
     pub fun show(): String = "c.Str(0x${__hex(address)})"
 }
 
-// Name a C function the binding calls; `import c` writes these
-// (chapter 15.2). The symbol is the function's name unless given.
+/// Name a C function the binding calls; `import c` writes these
+/// (chapter 15.2). The symbol is the function's name unless given.
 pub annotation Foreign(symbol: String = "") on Function
 
-// Let C call a top-level function by its symbol: the name given, or the
-// function's package path and name joined by `_` (chapters 15.2 and 25.8).
-// In a Python extension module, it exports a function or a value to
-// Python instead (15.3).
+/// Let C call a top-level function by its symbol: the name given, or the
+/// function's package path and name joined by `_` (chapters 15.2 and 25.8).
+/// In a Python extension module, it exports a function or a value to
+/// Python instead (15.3).
 pub annotation Export(name: String = "") on Function, Type
 
 // The C strings `toC()` makes in an `unsafe` block, freed when it ends.
@@ -2655,35 +2956,35 @@ class CScratch(mark: Int) : Closeable {
 }
 
 fun __cMark(): Int = intrinsic()
-// The address of a list's elements, its buffer counted once more so that
-// Dovy copies before changing it, until `__bufferRelease` (chapter 15.3):
-// what lends a list to foreign code without copying it. Null when empty.
+/// The address of a list's elements, its buffer counted once more so that
+/// Dovy copies before changing it, until `__bufferRelease` (chapter 15.3):
+/// what lends a list to foreign code without copying it. Null when empty.
 pub unsafe fun __bufferHold<T>(list: List<T>): Ptr<u8>? = intrinsic()
-// The pin of chapter 15.8: the fiber stays on its carrier until
-// `__pinLeave`; 1 on a thread of Dovy's.
+/// The pin of chapter 15.8: the fiber stays on its carrier until
+/// `__pinLeave`; 1 on a thread of Dovy's.
 pub unsafe fun __pinEnter(): u8 = intrinsic()
 pub unsafe fun __pinLeave(): Unit = intrinsic()
-// Move the fiber to the runtime's dedicated thread, outside the pool, for
-// work that holds a thread (chapter 15.3); 1 when it moved, and then
-// `__dedicatedLeave` moves it back.
+/// Move the fiber to the runtime's dedicated thread, outside the pool, for
+/// work that holds a thread (chapter 15.3); 1 when it moved, and then
+/// `__dedicatedLeave` moves it back.
 pub unsafe fun __dedicatedEnter(): u8 = intrinsic()
 pub unsafe fun __dedicatedLeave(): Unit = intrinsic()
-// Give back the count `__bufferHold` took.
+/// Give back the count `__bufferHold` took.
 pub unsafe fun __bufferRelease(data: Ptr<u8>?): Unit = intrinsic()
 fun __cRelease(mark: Int): Unit = intrinsic()
 fun __hex(n: Int): String = intrinsic()
 
-// Leave the field out of the generated `show()`, and the parameter out of
-// what a wrapping annotation records (`call.argument`).
+/// Leave the field out of the generated `show()`, and the parameter out of
+/// what a wrapping annotation records (`call.argument`).
 pub annotation Hidden on Field, Parameter
 
-// What a wrapping annotation (chapter 13.6) knows of the function it
-// wraps, when the program runs: `target.name` inside `target.wrap { }`.
+/// What a wrapping annotation (chapter 13.6) knows of the function it
+/// wraps, when the program runs: `target.name` inside `target.wrap { }`.
 pub value WrapTarget(pub name: String, pub qualifiedName: String, pub params: List<String>)
 
-// The call a wrapping annotation receives: its arguments as one value (a
-// tuple for several, `Unit` for none), and `proceed()` to call the function
-// it wraps, as many times as it needs.
+/// The call a wrapping annotation receives: its arguments as one value (a
+/// tuple for several, `Unit` for none), and `proceed()` to call the function
+/// it wraps, as many times as it needs.
 pub class WrappedCall<A, R>(
     pub args: A,
     names: List<String> = [],
@@ -2692,9 +2993,9 @@ pub class WrappedCall<A, R>(
 ) {
     pub fun proceed(): R = body()
 
-    // An argument by its parameter's name, shown; null for a `@Hidden`
-    // parameter, a name the function does not have, or arguments the
-    // annotation does not show.
+    /// An argument by its parameter's name, shown; null for a `@Hidden`
+    /// parameter, a name the function does not have, or arguments the
+    /// annotation does not show.
     pub fun argument(name: String): String? {
         let s = shown
         if s == null {
@@ -2713,23 +3014,23 @@ pub class WrappedCall<A, R>(
     }
 }
 
-// The entries a registering annotation added, in source order (chapter
-// 13.6): `comptime let jobs = Registry<Job>()`, read with `jobs.all()`.
+/// The entries a registering annotation added, in source order (chapter
+/// 13.6): `comptime let jobs = Registry<Job>()`, read with `jobs.all()`.
 pub value Registry<E>(entries: List<E> = []) {
     pub fun all(): List<E> = entries
 }
 
-// The only fields used by derived `Eq` and `Hash`.
+/// The only fields used by derived `Eq` and `Hash`.
 pub annotation Key on Field
 
-// Serialization (chapter 24.2): what every data format reads.
-// The field's name in the format.
+/// Serialization (chapter 24.2): what every data format reads.
+/// The field's name in the format.
 pub annotation Name(name: String) on Field
 
-// Neither written nor read; the field must have a default.
+/// Neither written nor read; the field must have a default.
 pub annotation Skip on Field
 
-// How every field of the type is named in the format.
+/// How every field of the type is named in the format.
 pub annotation Naming(style: NamingStyle) on Type
 
 pub enum NamingStyle {
@@ -2740,59 +3041,59 @@ pub enum NamingStyle {
     ScreamingSnake
 }
 
-// Unknown members of the input are an error; by default they are ignored.
+/// Unknown members of the input are an error; by default they are ignored.
 pub annotation Strict on Type
 
-// A variant of the enum written as an object with this member naming it.
+/// A variant of the enum written as an object with this member naming it.
 pub annotation Tagged(field: String) on Type
 
-// Constraints on fields (24.1), checked by the `validation` package and
-// by the decoders. `@Range(13..130)` and `@Length(3..30)` give both
-// bounds; `min = ` or `max = ` gives one. Bounds are inclusive.
+/// Constraints on fields (24.1), checked by the `validation` package and
+/// by the decoders. `@Range(13..130)` and `@Length(3..30)` give both
+/// bounds; `min = ` or `max = ` gives one. Bounds are inclusive.
 pub annotation Range(min: Int? = null, max: Int? = null) on Field
 
 pub annotation Length(min: Int? = null, max: Int? = null) on Field
 
 pub annotation NotBlank on Field
 
-// The whole string matches the regular expression.
+/// The whole string matches the regular expression.
 pub annotation Pattern(regex: String) on Field
 
 pub annotation Email on Field
 
 pub annotation Url on Field
 
-// The prefix of a configuration type's environment variables (24.3).
+/// The prefix of a configuration type's environment variables (24.3).
 pub annotation Prefix(name: String) on Type
 
-// Dependency injection (24.4): a type `wire<T>()` builds, under its own
-// type and the traits it implements, with its header parameters as its
-// dependencies.
-//
-// With a `profile` (`"dev"`, `"!prod"`, `"dev, test"`) it exists only in
-// the profiles named, chosen at build time. With `when`, a compile-time
-// condition (`Feature.enabled("search")`, `Target.os() == "linux"`, a
-// constant), it exists only where the condition holds.
+/// Dependency injection (24.4): a type `wire<T>()` builds, under its own
+/// type and the traits it implements, with its header parameters as its
+/// dependencies.
+///
+/// With a `profile` (`"dev"`, `"!prod"`, `"dev, test"`) it exists only in
+/// the profiles named, chosen at build time. With `when`, a compile-time
+/// condition (`Feature.enabled("search")`, `Target.os() == "linux"`, a
+/// constant), it exists only where the condition holds.
 pub annotation Component(scope: Scope = Scope.Shared, profile: String = "", when: Bool = true) on Type
 
-// What a build is for (chapters 12.7 and 13.4), known only at compile
-// time: in a `const`, an annotation's argument or a `comptime` block.
+/// What a build is for (chapters 12.7 and 13.4), known only at compile
+/// time: in a `const`, an annotation's argument or a `comptime` block.
 pub value Feature() {
-    // Whether `[features]` and `--features` enable the feature `name`.
+    /// Whether `[features]` and `--features` enable the feature `name`.
     pub static fun enabled(name: String): Bool = intrinsic()
 }
 
 pub value Target() {
-    // `linux`, `macos`, `windows`, `wasi` or `web`.
+    /// `linux`, `macos`, `windows`, `wasi` or `web`.
     pub static fun os(): String = intrinsic()
 
-    // `x64`, `arm64` or `wasm32`.
+    /// `x64`, `arm64` or `wasm32`.
     pub static fun arch(): String = intrinsic()
 }
 
-// One instance for every `wire` (`Shared`), one for each dependent
-// (`Each`), one for each request or message handled (`Request`), or one
-// for each fiber (`Fiber`).
+/// One instance for every `wire` (`Shared`), one for each dependent
+/// (`Each`), one for each request or message handled (`Request`), or one
+/// for each fiber (`Fiber`).
 pub enum Scope {
     Shared
     Each
@@ -2800,9 +3101,9 @@ pub enum Scope {
     Fiber
 }
 
-// The components of scope `Request` or `Fiber` built during one request,
-// message or fiber (chapter 24.4): they live as long as it does, and its
-// end closes them, in reverse order of creation.
+/// The components of scope `Request` or `Fiber` built during one request,
+/// message or fiber (chapter 24.4): they live as long as it does, and its
+/// end closes them, in reverse order of creation.
 pub shared class ComponentScope() : Closeable {
     let id: Int = __contextIds.next()
     var closers: List<shared () -> Unit> = []
@@ -2819,8 +3120,8 @@ pub shared class ComponentScope() : Closeable {
         return out
     }
 
-    // Each closer runs once the scope has ended, so nothing else waits
-    // for this lock.
+    /// Each closer runs once the scope has ended, so nothing else waits
+    /// for this lock.
     @ParksLocked
     pub fun close() {
         for c in takeClosers().reversed() {
@@ -2835,17 +3136,17 @@ fun __fiberScopeGet(): ComponentScope? = intrinsic()
 
 fun __fiberScopeSwap(scope: ComponentScope?): ComponentScope? = intrinsic()
 
-// Runs `body` as one request or message (chapter 24.4): the components of
-// scope `Request` built inside it, in its fiber or in the tasks it starts,
-// are its own, and are closed when it ends. The HTTP server and event
-// handlers run each request and event this way.
+/// Runs `body` as one request or message (chapter 24.4): the components of
+/// scope `Request` built inside it, in its fiber or in the tasks it starts,
+/// are its own, and are closed when it ends. The HTTP server and event
+/// handlers run each request and event this way.
 pub fun inRequest<R>(body: () -> R): R {
     use scope = ComponentScope()
     return __requestScope.with(scope, body)
 }
 
-// The instances of one component of scope `Request` or `Fiber` in one
-// wired graph (chapter 24.4), by the scope they belong to.
+/// The instances of one component of scope `Request` or `Fiber` in one
+/// wired graph (chapter 24.4), by the scope they belong to.
 pub shared class ScopedSlot<T>(name: String, scope: Scope, destroy: shared (T) -> Unit) {
     var values: Map<Int, T> = [:]
 
@@ -2871,8 +3172,8 @@ pub shared class ScopedSlot<T>(name: String, scope: Scope, destroy: shared (T) -
     internal fun destroyer(): shared (T) -> Unit = destroy
 }
 
-// The current scope's instance of the component `slot` holds, made by
-// `make` at its first use in the scope (chapter 24.4).
+/// The current scope's instance of the component `slot` holds, made by
+/// `make` at its first use in the scope (chapter 24.4).
 pub fun scoped<T>(slot: ScopedSlot<T>, make: () -> T): T {
     let scope = __componentScope(slot)
     let id = scope.scopeId()
@@ -2906,10 +3207,10 @@ fun __componentScope<T>(slot: ScopedSlot<T>): ComponentScope {
     return __requestScope.get() ?? fail("`${slot.what()}` has scope `Request`, and no request is being handled here: run the code in `inRequest { ... }`, as the HTTP server and event handlers do")
 }
 
-// What a longer-lived component asks for to reach a shorter-lived one
-// (chapter 24.4): `get()` gives the current request's or fiber's instance,
-// a new one for scope `Each`, and the one instance for `Shared`. It is
-// safe to share between fibers, as the components holding it are.
+/// What a longer-lived component asks for to reach a shorter-lived one
+/// (chapter 24.4): `get()` gives the current request's or fiber's instance,
+/// a new one for scope `Each`, and the one instance for `Shared`. It is
+/// safe to share between fibers, as the components holding it are.
 pub value Provider<T>(fetch: shared () -> T) {
     pub fun get(): T {
         let f = fetch
@@ -2917,8 +3218,8 @@ pub value Provider<T>(fetch: shared () -> T) {
     }
 }
 
-// The cell behind a `Lazy<T>` that breaks a cycle in a wired graph
-// (chapter 24.4): set once its component is built, read at `get()`.
+/// The cell behind a `Lazy<T>` that breaks a cycle in a wired graph
+/// (chapter 24.4): set once its component is built, read at `get()`.
 pub class LazyCell<T>() {
     var slot: List<T> = []
 
@@ -2929,10 +3230,10 @@ pub class LazyCell<T>() {
     pub fun get(): T = slot[0]
 }
 
-// What `wireClosing<T>()` gives (chapter 24.4): the value built, and
-// closing it runs the `@Destroy` methods and closes the `Closeable`
-// components and provided values of its graph, in reverse order of
-// creation, once.
+/// What `wireClosing<T>()` gives (chapter 24.4): the value built, and
+/// closing it runs the `@Destroy` methods and closes the `Closeable`
+/// components and provided values of its graph, in reverse order of
+/// creation, once.
 pub class Wired<T>(pub value: T, closers: List<() -> Unit>) : Closeable {
     var closed: Bool = false
 
@@ -2947,31 +3248,31 @@ pub class Wired<T>(pub value: T, closers: List<() -> Unit>) : Closeable {
     }
 }
 
-// A method `wireClosing` runs when the graph is closed.
+/// A method `wireClosing` runs when the graph is closed.
 pub annotation Destroy on Function
 
-// A function whose result `wire` uses for its type.
+/// A function whose result `wire` uses for its type.
 pub annotation Provides(profile: String = "") on Function
 
-// A component's name, and on a parameter the component it receives among
-// several implementing one trait.
+/// A component's name, and on a parameter the component it receives among
+/// several implementing one trait.
 pub annotation Named(name: String) on Type, Parameter, Field
 
-// A component's place in the `List<any T>` that `wire` gives.
+/// A component's place in the `List<any T>` that `wire` gives.
 pub annotation Order(n: Int) on Type
 
-// A method `wire` calls once the component and its dependencies are
-// built; returning `Err` makes the wiring fail.
+/// A method `wire` calls once the component and its dependencies are
+/// built; returning `Err` makes the wiring fail.
 pub annotation Init on Function
 
-// The component given for a trait several implement.
+/// The component given for a trait several implement.
 pub annotation Primary on Type
 
-// Controllers (24.5): a `shared class` whose routes the `web` package
-// serves, under the path given.
+/// Controllers (24.5): a `shared class` whose routes the `web` package
+/// serves, under the path given.
 pub annotation Controller(path: String = "") on Type
 
-// A route of a controller, at the path given after the controller's.
+/// A route of a controller, at the path given after the controller's.
 pub annotation Get(path: String = "") on Function
 
 pub annotation Post(path: String = "") on Function
@@ -2982,63 +3283,63 @@ pub annotation Patch(path: String = "") on Function
 
 pub annotation Delete(path: String = "") on Function
 
-// On a parameter of a route (24.5): read from the query string, under its
-// name or the one given. On a method of a repository (24.6): the SQL it
-// runs, with `?` or `:name` parameters.
+/// On a parameter of a route (24.5): read from the query string, under its
+/// name or the one given. On a method of a repository (24.6): the SQL it
+/// runs, with `?` or `:name` parameters.
 pub annotation Query(text: String = "") on Parameter, Function
 
-// A parameter read from a request header.
+/// A parameter read from a request header.
 pub annotation RequestHeader(name: String) on Parameter
 
-// A parameter decoded from the request's JSON body.
+/// A parameter decoded from the request's JSON body.
 pub annotation Body on Parameter
 
-// A trait whose routes a generated class `<Trait>Client` calls over HTTP
-// (24.5).
+/// A trait whose routes a generated class `<Trait>Client` calls over HTTP
+/// (24.5).
 pub annotation HttpClient on Type
 
-// Databases (24.6): a trait whose class `<Trait>Impl(db)` is generated
-// over the `sql` package.
+/// Databases (24.6): a trait whose class `<Trait>Impl(db)` is generated
+/// over the `sql` package.
 pub annotation Repository on Type
 
-// The table a row type is stored in.
+/// The table a row type is stored in.
 pub annotation Table(name: String) on Type
 
-// The collection a document type is stored in (the `docs` package).
-pub annotation Collection(name: String) on Type
+/// The collection a document type is stored in (the `docs` package).
+pub annotation Document(name: String) on Type
 
-// The key of a row type; `generated` leaves its value to the database.
+/// The key of a row type; `generated` leaves its value to the database.
 pub annotation Id(generated: Bool = false) on Field
 
-// Relations of a row type (24.6), by the key that links the rows: on the
-// related rows for `HasMany` and `HasOne`, on this row for `BelongsTo`.
+/// Relations of a row type (24.6), by the key that links the rows: on the
+/// related rows for `HasMany` and `HasOne`, on this row for `BelongsTo`.
 pub annotation HasMany(by: String, owned: Bool = false) on Field
 
 pub annotation HasOne(by: String, owned: Bool = false) on Field
 
 pub annotation BelongsTo(by: String) on Field
 
-// Rows related through a table of links: its column `by` holds this row's
-// key and `to` the related row's (by default `<row>Id` and `<related>Id`).
+/// Rows related through a table of links: its column `by` holds this row's
+/// key and `to` the related row's (by default `<row>Id` and `<related>Id`).
 pub annotation ManyToMany(through: String, by: String = "", to: String = "") on Field
 
-// A value whose fields are columns of the row's table, each named after
-// the field and then the value's field: `address.city` is `addressCity`.
+/// A value whose fields are columns of the row's table, each named after
+/// the field and then the value's field: `address.city` is `addressCity`.
 pub annotation Embedded on Field
 
-// The column this field had before it was renamed, so that `dovy db diff`
-// renames the column instead of adding one.
+/// The column this field had before it was renamed, so that `dovy db diff`
+/// renames the column instead of adding one.
 pub annotation Renamed(from: String) on Field
 
-// A field counting the updates of a row: an update needs the count it
-// read and adds one, so two writers do not overwrite each other.
+/// A field counting the updates of a row: an update needs the count it
+/// read and adds one, so two writers do not overwrite each other.
 pub annotation Version on Field
 
-// The relations a repository method loads with its rows, as paths:
-// `@Load("orders.lines", "profile")`.
+/// The relations a repository method loads with its rows, as paths:
+/// `@Load("orders.lines", "profile")`.
 pub annotation Load(first: String, second: String = "", third: String = "", fourth: String = "") on Function
 
-// How a `@Transactional` method joins the transaction it is called in.
+/// How a `@Transactional` method joins the transaction it is called in.
 pub enum Propagation {
     // Join it, or start one.
     Required
@@ -3064,30 +3365,30 @@ pub enum Isolation {
     Serializable
 }
 
-// A method run in a transaction (24.6): committed when it returns `Ok`,
-// rolled back when it returns `Err`.
+/// A method run in a transaction (24.6): committed when it returns `Ok`,
+/// rolled back when it returns `Err`.
 pub annotation Transactional(propagation: Propagation = Propagation.Required, isolation: Isolation = Isolation.Default, readOnly: Bool = false) on Function
 
-// The relations a function reads from this parameter, which its callers
-// load first.
+/// The relations a function reads from this parameter, which its callers
+/// load first.
 pub annotation Loaded(first: String, second: String = "", third: String = "", fourth: String = "") on Parameter
 
-// Guide inlining; mark as rarely called.
+/// Guide inlining; mark as rarely called.
 pub annotation Inline on Function
 pub annotation NoInline on Function
 pub annotation Cold on Function
 
-// Warn about every check, count and allocation the optimizer leaves in
-// its loops: the lint `perf-hot-loop` (chapter 27.4).
+/// Warn about every check, count and allocation the optimizer leaves in
+/// its loops: the lint `perf-hot-loop` (chapter 27.4).
 pub annotation Hot on Function
 
-// Compile with the release backend even in dev builds (chapter 21.8).
+/// Compile with the release backend even in dev builds (chapter 21.8).
 pub annotation Optimize on Function
 
-// Silence a lint inside the declaration, such as "deprecation".
+/// Silence a lint inside the declaration, such as "deprecation".
 pub annotation Suppress(lint: String)
 
-// A method that may park holding its object's lock (chapter 11.6).
+/// A method that may park holding its object's lock (chapter 11.6).
 pub annotation ParksLocked on Function
 
 // `dyn` (chapter 2.15): a value of any type, with its fields and elements
@@ -3107,7 +3408,7 @@ class Dynamic(
         return t()
     }
 
-    // `x[key]`: an element of a list or a map, or a field by its name.
+    /// `x[key]`: an element of a list or a map, or a field by its name.
     pub fun get(key: Dynamic): Dynamic {
         let f = item
         return f(key) ?? fail("this `dyn` value has no element ${key.show()}")
@@ -3378,8 +3679,8 @@ fun __toDynValue<T>(x: T): Dynamic {
     return Dynamic(x, { "$x" }, member, item, call)
 }
 
-// A value of another language as `dyn` (chapter 15.3): its members,
-// elements and methods reached through that language.
+/// A value of another language as `dyn` (chapter 15.3): its members,
+/// elements and methods reached through that language.
 pub fun __foreignDyn(
     value: any Anything,
     text: () -> String,
@@ -3388,10 +3689,10 @@ pub fun __foreignDyn(
     call: (String, List<Dynamic>) -> Dynamic?,
 ): Dynamic = Dynamic(value, text, member, item, call)
 
-// A call through `dyn` that failed (chapter 15.3): `?` passes the error
-// on, and any other use of the value fails with it.
-// `report` is what the program fails with: the message, and what the
-// other language adds, such as Python's stack.
+/// A call through `dyn` that failed (chapter 15.3): `?` passes the error
+/// on, and any other use of the value fails with it.
+/// `report` is what the program fails with: the message, and what the
+/// other language adds, such as Python's stack.
 pub class DynFailure(pub error: any Error, pub report: String)
 
 pub fun __dynFailed(error: any Error, report: String): Dynamic {
@@ -3399,7 +3700,7 @@ pub fun __dynFailed(error: any Error, report: String): Dynamic {
     return Dynamic(DynFailure(error, report), { fail(m) }, { name -> fail(m) }, { key -> fail(m) }, { name, args -> fail(m) })
 }
 
-// `d?` on a `dyn`: the error of a failed call, or the value.
+/// `d?` on a `dyn`: the error of a failed call, or the value.
 pub fun __dynTry(d: Dynamic): Result<Dynamic, any Error> {
     let f = d.value as? DynFailure
     if f != null {
@@ -3408,9 +3709,9 @@ pub fun __dynTry(d: Dynamic): Result<Dynamic, any Error> {
     return Result.Ok(d)
 }
 
-// The value, after failing with the error of a failed call: what a `dyn`
-// used as a statement, converted with `as`, or combined with an operator
-// goes through first.
+/// The value, after failing with the error of a failed call: what a `dyn`
+/// used as a statement, converted with `as`, or combined with an operator
+/// goes through first.
 pub fun __dynCheck(d: Dynamic): Dynamic {
     let f = d.value as? DynFailure
     if f != null {
@@ -3419,11 +3720,11 @@ pub fun __dynCheck(d: Dynamic): Dynamic {
     return d
 }
 
-// The value a `dyn` holds, for packages that bridge other languages.
+/// The value a `dyn` holds, for packages that bridge other languages.
 pub fun __dynHeld(d: Dynamic): (any Anything)? = d.value
 
-// Named arguments of a call through `dyn`, passed after the others: a
-// language with keyword arguments (15.3) takes them by name.
+/// Named arguments of a call through `dyn`, passed after the others: a
+/// language with keyword arguments (15.3) takes them by name.
 pub class DynKeywords(pub names: List<String>, pub values: List<Dynamic>)
 
 // Built directly rather than through `__toDyn`, whose expansions every
@@ -3431,8 +3732,8 @@ pub class DynKeywords(pub names: List<String>, pub values: List<Dynamic>)
 fun __dynKeywords(names: List<String>, values: List<Dynamic>): Dynamic =
     Dynamic(DynKeywords(names, values), { "keyword arguments" }, { name -> null }, { key -> null }, { name, args -> null })
 
-// What `for x in d` goes over when `d` is a `dyn`: the elements of a list
-// held, or what the value's own language iterates (15.3).
+/// What `for x in d` goes over when `d` is a `dyn`: the elements of a list
+/// held, or what the value's own language iterates (15.3).
 pub class DynIterator(step: () -> Dynamic?) {
     pub fun next(): Dynamic? {
         let f = step
@@ -3469,9 +3770,9 @@ pub class DynIterable(source: Dynamic) {
 
 fun __dynIterate(d: Dynamic): DynIterable = DynIterable(d)
 
-// `use x = d` on a `dyn`: what `x` is bound to, and what closes it when
-// the block ends. A value of another language enters and exits its own
-// way (Python's `with`, 15.3); a Dovy value held is closed.
+/// `use x = d` on a `dyn`: what `x` is bound to, and what closes it when
+/// the block ends. A value of another language enters and exits its own
+/// way (Python's `with`, 15.3); a Dovy value held is closed.
 pub class DynScope(pub entered: Dynamic, exit: () -> Unit) : Closeable {
     var open: Bool = true
 
@@ -3605,7 +3906,7 @@ fun __dynFillMap<K, V>(pairs: List<Dynamic>, out: Map<K, V>): Dynamic? {
     return __toDyn(map)
 }
 
-// Whether a `dyn` holds `null`.
+/// Whether a `dyn` holds `null`.
 pub fun __dynIsNull(d: Dynamic): Bool = d.value == null
 
 fun __nullDyn(): Dynamic = Dynamic(null, { "null" }, { name -> null }, { key -> null }, { name, args -> null })
@@ -3639,28 +3940,28 @@ fun __mapItem<K, V>(m: Map<K, V>, key: Dynamic): Dynamic? {
 // Text (chapters 2.3 and 17.4). The compiler gives four operations on
 // bytes; everything else on strings is written here over them.
 
-// Byte `index` of the string, as an `Int`; fails outside it.
+/// Byte `index` of the string, as an `Int`; fails outside it.
 pub fun String.__byte(index: Int): Int = intrinsic()
 
-// A copy of bytes `start..<end`; fails unless `0 <= start <= end <= byteCount`.
+/// A copy of bytes `start..<end`; fails unless `0 <= start <= end <= byteCount`.
 pub fun String.__slice(start: Int, end: Int): String = intrinsic()
 
-// Where `needle` first starts at or after byte `from`, or -1.
+/// Where `needle` first starts at or after byte `from`, or -1.
 pub fun String.__find(needle: String, from: Int): Int = intrinsic()
 
-// A string of the bytes, which the caller has checked are UTF-8.
+/// A string of the bytes, which the caller has checked are UTF-8.
 pub fun __string(bytes: List<u8>): String = intrinsic()
 
 // The `f64` nearest to text the caller has checked is a Dovy float
 // literal without `_`.
 fun __parseFloat(text: String): f64 = intrinsic()
 
-// The normalization forms of UAX #15: canonical or compatible, composed
-// or decomposed.
+/// The normalization forms of UAX #15: canonical or compatible, composed
+/// or decomposed.
 pub enum NormalForm { NFC, NFD, NFKC, NFKD }
 
-// A byte position in a string that is on a character boundary (2.3):
-// what searching returns and slicing takes.
+/// A byte position in a string that is on a character boundary (2.3):
+/// what searching returns and slicing takes.
 pub value StrIndex(pub byte: Int) : Ord {
     override fun compare(other: StrIndex): Int = byte.compare(other.byte)
 
@@ -4080,7 +4381,7 @@ fun __normalize(s: String, compose: Bool, compat: Bool): String {
     return out.build()
 }
 
-// `s.chars()`: the characters of a string, in order.
+/// `s.chars()`: the characters of a string, in order.
 pub class Chars(text: String) {
     var at: Int = 0
 
@@ -4095,7 +4396,7 @@ pub class Chars(text: String) {
         return Char(c)
     }
 
-    // The rest of them, in a list.
+    /// The rest of them, in a list.
     pub fun toList(): List<Char> {
         var out = List<Char>()
         while true {
@@ -4106,21 +4407,21 @@ pub class Chars(text: String) {
     }
 }
 
-// An immutable sequence of bytes (chapters 17.10 and 28.3): what files,
-// sockets and binary formats read and write. `==` compares the bytes;
-// `ByteBuffer` builds one, and `s.bytes()` gives a string's UTF-8 bytes.
+/// An immutable sequence of bytes (chapters 17.10 and 28.3): what files,
+/// sockets and binary formats read and write. `==` compares the bytes;
+/// `ByteBuffer` builds one, and `s.bytes()` gives a string's UTF-8 bytes.
 pub value Bytes(internal data: List<u8>) : Add {
-    // The bytes of a list.
+    /// The bytes of a list.
     pub static fun of(bytes: List<u8>): Bytes = Bytes(bytes)
 
-    // No bytes.
+    /// No bytes.
     pub static fun empty(): Bytes = Bytes(List())
 
-    // `size` zero bytes for a large buffer, such as a cache or a page
-    // pool (chapter 17.10). With `hugePages`, the system is asked to back
-    // the buffer with huge pages before it is first touched: transparent
-    // huge pages on Linux, where whole 2 MiB pages of it qualify; elsewhere
-    // the buffer is the same with ordinary pages.
+    /// `size` zero bytes for a large buffer, such as a cache or a page
+    /// pool (chapter 17.10). With `hugePages`, the system is asked to back
+    /// the buffer with huge pages before it is first touched: transparent
+    /// huge pages on Linux, where whole 2 MiB pages of it qualify; elsewhere
+    /// the buffer is the same with ordinary pages.
     pub static fun allocate(size: Int, hugePages: Bool = false): Bytes {
         var out = List<u8>()
         out.reserve(size)
@@ -4131,15 +4432,15 @@ pub value Bytes(internal data: List<u8>) : Add {
         return Bytes(out)
     }
 
-    // `count` zero bytes.
+    /// `count` zero bytes.
     pub static fun zeros(count: Int): Bytes {
         var out = List<u8>()
         out.appendCopies(u8(0), count)
         return Bytes(out)
     }
 
-    // The bytes written as hexadecimal digits, two a byte, upper or lower
-    // case; null if `text` is anything else.
+    /// The bytes written as hexadecimal digits, two a byte, upper or lower
+    /// case; null if `text` is anything else.
     pub static fun fromHex(text: String): Bytes? {
         let n = text.byteCount
         if n % 2 != 0 {
@@ -4164,10 +4465,10 @@ pub value Bytes(internal data: List<u8>) : Add {
 
     pub get isEmpty: Bool = data.count == 0
 
-    // Byte `index`; fails outside the bytes.
+    /// Byte `index`; fails outside the bytes.
     pub fun get(index: Int): u8 = data[index]
 
-    // Bytes `from..<until`; fails unless `0 <= from <= until <= count`.
+    /// Bytes `from..<until`; fails unless `0 <= from <= until <= count`.
     pub fun slice(from: Int, until: Int): Bytes {
         if from < 0 or from > until or until > data.count {
             fail("slice $from..<$until of $count bytes")
@@ -4185,13 +4486,13 @@ pub value Bytes(internal data: List<u8>) : Add {
         return Bytes(out)
     }
 
-    // The first `n` bytes, or all of them if there are fewer.
+    /// The first `n` bytes, or all of them if there are fewer.
     pub fun take(n: Int): Bytes = slice(0, if n < data.count { if n < 0 { 0 } else { n } } else { data.count })
 
-    // All but the first `n` bytes.
+    /// All but the first `n` bytes.
     pub fun drop(n: Int): Bytes = slice(if n < data.count { if n < 0 { 0 } else { n } } else { data.count }, data.count)
 
-    // These bytes, then `other`'s: `a + b`.
+    /// These bytes, then `other`'s: `a + b`.
     pub fun add(other: Bytes): Bytes {
         if data.count == 0 {
             return other
@@ -4201,7 +4502,7 @@ pub value Bytes(internal data: List<u8>) : Add {
         return Bytes(out)
     }
 
-    // Where `byte` first is at or after `from`, or null.
+    /// Where `byte` first is at or after `from`, or null.
     pub fun indexOf(byte: u8, from: Int = 0): Int? {
         var i = if from < 0 { 0 } else { from }
         while i < data.count {
@@ -4213,7 +4514,7 @@ pub value Bytes(internal data: List<u8>) : Add {
         return null
     }
 
-    // Whether the bytes begin with `prefix`.
+    /// Whether the bytes begin with `prefix`.
     pub fun startsWith(prefix: Bytes): Bool {
         if prefix.count > data.count {
             return false
@@ -4232,10 +4533,10 @@ pub value Bytes(internal data: List<u8>) : Add {
 
     pub fun iterator(): ByteIterator = ByteIterator(data)
 
-    // The text the bytes encode in UTF-8, or null if they are not UTF-8.
+    /// The text the bytes encode in UTF-8, or null if they are not UTF-8.
     pub fun decodeUtf8(): String? = data.decodeUtf8()
 
-    // Two lower-case hexadecimal digits a byte.
+    /// Two lower-case hexadecimal digits a byte.
     pub fun hex(): String {
         let digits = "0123456789abcdef"
         var out = List<u8>()
@@ -4248,7 +4549,7 @@ pub value Bytes(internal data: List<u8>) : Add {
         return __string(out)
     }
 
-    // `Bytes(0a1b2c)`, the first 32 bytes of longer ones.
+    /// `Bytes(0a1b2c)`, the first 32 bytes of longer ones.
     pub fun show(): String {
         if data.count <= 32 {
             return "Bytes(${hex()})"
@@ -4284,36 +4585,36 @@ pub value Bytes(internal data: List<u8>) : Add {
 
     pub fun readI32(at: Int, bigEndian: Bool = false): Int = __signed(unsigned(at, 4, bigEndian), 32)
 
-    // The 64-bit two's-complement integer at `at`.
+    /// The 64-bit two's-complement integer at `at`.
     pub fun readI64(at: Int, bigEndian: Bool = false): Int = unsigned(at, 8, bigEndian)
 
-    // The `T` stored at `at` in its canonical layout (chapter 17.10): `T`
-    // is a value whose fields are fixed-size numbers, `Bool` or such
-    // values, and anything else is a compile-time error naming the field.
-    // `at` must be a multiple of `T`'s alignment and the bytes must hold
-    // it; both are checked once.
+    /// The `T` stored at `at` in its canonical layout (chapter 17.10): `T`
+    /// is a value whose fields are fixed-size numbers, `Bool` or such
+    /// values, and anything else is a compile-time error naming the field.
+    /// `at` must be a multiple of `T`'s alignment and the bytes must hold
+    /// it; both are checked once.
     pub fun view<T>(at: Int = 0): T {
         __viewCheck<T>(data.count, at, 1)
         return __viewRead<T>(self, at)
     }
 
-    // The `count` values of `T` stored one after another from `at`, as a
-    // read-only list over these bytes: nothing is copied, and each element
-    // is read when it is asked for.
+    /// The `count` values of `T` stored one after another from `at`, as a
+    /// read-only list over these bytes: nothing is copied, and each element
+    /// is read when it is asked for.
     pub fun viewList<T>(at: Int = 0, count: Int): ViewList<T> {
         __viewCheck<T>(data.count, at, count)
         return ViewList(self, at, count, __viewSize<T>(), { b, i -> __viewRead<T>(b, i) })
     }
 }
 
-// A read-only list of values over bytes (`Bytes.viewList`): the bytes are
-// shared, not copied, and each element is read when asked for.
+/// A read-only list of values over bytes (`Bytes.viewList`): the bytes are
+/// shared, not copied, and each element is read when asked for.
 pub value ViewList<T>(bytes: Bytes, start: Int, size: Int, stride: Int, read: (Bytes, Int) -> T) {
     pub get count: Int = size
 
     pub get isEmpty: Bool = size == 0
 
-    // `list[i]`: the element read from the bytes.
+    /// `list[i]`: the element read from the bytes.
     pub fun get(index: Int): T {
         if index < 0 or index >= size {
             fail("index $index of $size elements")
@@ -4321,7 +4622,7 @@ pub value ViewList<T>(bytes: Bytes, start: Int, size: Int, stride: Int, read: (B
         return read(bytes, start + index * stride)
     }
 
-    // The elements, copied into a list.
+    /// The elements, copied into a list.
     pub fun toList(): List<T> {
         var out = List<T>()
         out.reserve(size)
@@ -4349,8 +4650,8 @@ fun __viewCheck<T>(length: Int, at: Int, count: Int) {
     }
 }
 
-// The alignment of `T` in the canonical layout of views (17.10): a
-// number's size, and for a value the largest of its fields'.
+/// The alignment of `T` in the canonical layout of views (17.10): a
+/// number's size, and for a value the largest of its fields'.
 pub fun __viewAlign<T>(): Int {
     comptime if T.name == "Int" or T.name == "i64" or T.name == "u64" or T.name == "f64" {
         return 8
@@ -4377,8 +4678,8 @@ pub fun __viewAlign<T>(): Int {
     }
 }
 
-// The size of `T` in the canonical layout of views: each field in order at
-// the next multiple of its alignment, the whole rounded up to `T`'s.
+/// The size of `T` in the canonical layout of views: each field in order at
+/// the next multiple of its alignment, the whole rounded up to `T`'s.
 pub fun __viewSize<T>(): Int {
     comptime if T.kind == Value and T.name != "Int" {
         var off = 0
@@ -4393,7 +4694,7 @@ pub fun __viewSize<T>(): Int {
     }
 }
 
-// The `T` at `at` in `b`, which holds it.
+/// The `T` at `at` in `b`, which holds it.
 pub fun __viewRead<T>(b: Bytes, at: Int): T {
     comptime if T.name == "Int" or T.name == "i64" {
         return b.readI64(at)
@@ -4431,7 +4732,7 @@ pub fun __viewRead<T>(b: Bytes, at: Int): T {
     }
 }
 
-// Writes `value` at `at` of `buffer` in the canonical layout.
+/// Writes `value` at `at` of `buffer` in the canonical layout.
 pub fun __viewWrite<T>(buffer: ByteBuffer, at: Int, value: T) {
     comptime if T.name == "Int" or T.name == "i64" {
         buffer.writeI64(at, value)
@@ -4468,7 +4769,7 @@ fun __hexDigit(c: Int): Int =
 // `v`, the low `bits` bits of a two's-complement number, as a signed number.
 fun __signed(v: Int, bits: Int): Int = if v >= 1 << (bits - 1) { v - (1 << bits) } else { v }
 
-// The bytes of a `Bytes`, in order.
+/// The bytes of a `Bytes`, in order.
 pub class ByteIterator(data: List<u8>) {
     var at: Int = 0
 
@@ -4483,7 +4784,7 @@ pub class ByteIterator(data: List<u8>) {
         return b
     }
 
-    // The bytes not taken yet.
+    /// The bytes not taken yet.
     pub fun toList(): List<u8> {
         if at == 0 {
             at = data.count
@@ -4498,18 +4799,18 @@ pub class ByteIterator(data: List<u8>) {
     }
 }
 
-// Bytes built piece by piece (chapter 28.3): appends are amortized O(1),
-// integers are written little-endian unless `bigEndian`, and `toBytes()`
-// shares the bytes until either side changes.
+/// Bytes built piece by piece (chapter 28.3): appends are amortized O(1),
+/// integers are written little-endian unless `bigEndian`, and `toBytes()`
+/// shares the bytes until either side changes.
 pub class ByteBuffer(capacity: Int = 0) {
     var data: List<u8> = List()
 
     pub get count: Int = data.count
 
-    // Byte `index`; fails outside the buffer.
+    /// Byte `index`; fails outside the buffer.
     pub fun get(index: Int): u8 = data[index]
 
-    // Replace byte `index`; fails outside the buffer.
+    /// Replace byte `index`; fails outside the buffer.
     pub fun set(index: Int, byte: u8) {
         data.set(index, byte)
     }
@@ -4539,7 +4840,7 @@ pub class ByteBuffer(capacity: Int = 0) {
         return self
     }
 
-    // The UTF-8 bytes of `text`.
+    /// The UTF-8 bytes of `text`.
     pub fun addText(text: String): ByteBuffer {
         ready(text.byteCount)
         data.__appendString(text)
@@ -4580,8 +4881,8 @@ pub class ByteBuffer(capacity: Int = 0) {
         writeInt(at, v, 1, false)
     }
 
-    // Writes `value` at `at` in the canonical layout of views of bytes
-    // (chapter 17.10), over bytes the buffer already holds.
+    /// Writes `value` at `at` in the canonical layout of views of bytes
+    /// (chapter 17.10), over bytes the buffer already holds.
     pub fun write<T>(at: Int, value: T) {
         __viewCheck<T>(data.count, at, 1)
         __viewWrite<T>(self, at, value)
@@ -4603,16 +4904,16 @@ pub class ByteBuffer(capacity: Int = 0) {
         data.clear()
     }
 
-    // The bytes so far.
+    /// The bytes so far.
     pub fun toBytes(): Bytes = Bytes(data)
 }
 
-// Text made piece by piece in a loop (2.3): appends are amortized O(1),
-// and `build()` copies the bytes once.
+/// Text made piece by piece in a loop (2.3): appends are amortized O(1),
+/// and `build()` copies the bytes once.
 pub class StringBuilder(capacity: Int = 0) {
     var bytes: List<u8> = List()
 
-    // How many bytes so far.
+    /// How many bytes so far.
     pub get byteCount: Int = bytes.count
 
     pub fun append(text: String): StringBuilder {
@@ -4643,7 +4944,7 @@ pub class StringBuilder(capacity: Int = 0) {
         return self
     }
 
-    // `"$value"` appended.
+    /// `"$value"` appended.
     pub fun appendShown<T>(value: T): StringBuilder = append("$value")
 
     pub fun clear() {
@@ -4664,7 +4965,7 @@ extend List<u8> {
 extend String {
     pub get isEmpty: Bool = byteCount == 0
 
-    // Whether it is empty or only whitespace.
+    /// Whether it is empty or only whitespace.
     pub get isBlank: Bool {
         var i = 0
         while i < byteCount {
@@ -4676,7 +4977,7 @@ extend String {
         return true
     }
 
-    // The positions of its start and end.
+    /// The positions of its start and end.
     pub get startIndex: StrIndex = StrIndex(0)
 
     pub get endIndex: StrIndex = StrIndex(byteCount)
@@ -4689,7 +4990,7 @@ extend String {
         return Bytes(out)
     }
 
-    // The grapheme clusters: what a reader sees as one character each.
+    /// The grapheme clusters: what a reader sees as one character each.
     pub fun graphemes(): List<String> {
         var out = List<String>()
         var i = 0
@@ -4711,13 +5012,13 @@ extend String {
         return n
     }
 
-    // Where `needle` first starts at or after `from`, or null.
+    /// Where `needle` first starts at or after `from`, or null.
     pub fun indexOf(needle: String, from: StrIndex = StrIndex(0)): StrIndex? {
         let at = __find(needle, from.byte)
         return if at < 0 { null } else { StrIndex(at) }
     }
 
-    // Where `needle` last starts, or null.
+    /// Where `needle` last starts, or null.
     pub fun lastIndexOf(needle: String): StrIndex? {
         var found = -1
         var at = __find(needle, 0)
@@ -4735,8 +5036,8 @@ extend String {
     pub fun endsWith(suffix: String): Bool =
         suffix.byteCount <= byteCount and __sameBytes(self, byteCount - suffix.byteCount, suffix)
 
-    // The text from `from` up to, not including, `until`: `s[from..<until]`
-    // in 2.3. Fails unless both are on character boundaries, in order.
+    /// The text from `from` up to, not including, `until`: `s[from..<until]`
+    /// in 2.3. Fails unless both are on character boundaries, in order.
     pub fun slice(from: StrIndex, until: StrIndex? = null): String {
         let end = until?.byte ?? byteCount
         require(__onBoundary(self, from.byte) and __onBoundary(self, end) and from.byte <= end,
@@ -4744,19 +5045,19 @@ extend String {
         return __slice(from.byte, end)
     }
 
-    // The first `n` characters (Unicode scalar values), or all of them.
+    /// The first `n` characters (Unicode scalar values), or all of them.
     pub fun take(n: Int): String = __slice(0, __charsEnd(self, 0, n))
 
-    // All but the first `n` characters.
+    /// All but the first `n` characters.
     pub fun drop(n: Int): String = __slice(__charsEnd(self, 0, n), byteCount)
 
-    // The last `n` characters, or all of them.
+    /// The last `n` characters, or all of them.
     pub fun takeLast(n: Int): String = __slice(__charsBack(self, n), byteCount)
 
-    // All but the last `n` characters.
+    /// All but the last `n` characters.
     pub fun dropLast(n: Int): String = __slice(0, __charsBack(self, n))
 
-    // Text with every `old` replaced by `new`, left to right.
+    /// Text with every `old` replaced by `new`, left to right.
     pub fun replace(old: String, new: String): String {
         require(old.byteCount > 0, "replace needs text to look for")
         var at = __find(old, 0)
@@ -4774,8 +5075,8 @@ extend String {
         return out.build()
     }
 
-    // The pieces between each `separator`: `"a,,b".split(",")` is
-    // `["a", "", "b"]`.
+    /// The pieces between each `separator`: `"a,,b".split(",")` is
+    /// `["a", "", "b"]`.
     pub fun split(separator: String): List<String> {
         require(separator.byteCount > 0, "split needs a separator that is not empty")
         var out = List<String>()
@@ -4790,8 +5091,8 @@ extend String {
         return out
     }
 
-    // The lines, without `\n` or `\r\n`; a final line ending adds no
-    // empty line.
+    /// The lines, without `\n` or `\r\n`; a final line ending adds no
+    /// empty line.
     pub fun lines(): List<String> {
         var out = List<String>()
         var done = 0
@@ -4808,7 +5109,7 @@ extend String {
         return out
     }
 
-    // Without whitespace at either end, at the start, or at the end.
+    /// Without whitespace at either end, at the start, or at the end.
     pub fun trim(): String {
         let start = __spaceEnd(self)
         return if start == byteCount { "" } else { __slice(start, __spaceStart(self)) }
@@ -4818,20 +5119,20 @@ extend String {
 
     pub fun trimEnd(): String = __slice(0, __spaceStart(self))
 
-    // Full case mappings, never depending on the machine's locale: `ß`
-    // becomes `SS`, and a final `Σ` becomes `ς`.
+    /// Full case mappings, never depending on the machine's locale: `ß`
+    /// becomes `SS`, and a final `Σ` becomes `ς`.
     pub fun upper(): String = __mapCase(self, 0)
 
     pub fun lower(): String = __mapCase(self, 1)
 
-    // Unicode default case folding, for comparing without case.
+    /// Unicode default case folding, for comparing without case.
     pub fun caseFolded(): String = __mapCase(self, 2)
 
-    // Equal after full case folding: `"STRASSE"` and `"straße"` are.
+    /// Equal after full case folding: `"STRASSE"` and `"straße"` are.
     pub fun equalsIgnoringCase(other: String): Bool = self == other or caseFolded() == other.caseFolded()
 
-    // The text in a normalization form (UAX #15), NFC unless told
-    // otherwise.
+    /// The text in a normalization form (UAX #15), NFC unless told
+    /// otherwise.
     pub fun normalized(form: NormalForm = NormalForm.NFC): String = match form {
         NormalForm.NFC -> __normalize(self, true, false)
         NormalForm.NFD -> __normalize(self, false, false)
@@ -4839,7 +5140,7 @@ extend String {
         NormalForm.NFKD -> __normalize(self, false, true)
     }
 
-    // Padded with `pad` at the start until it has `width` characters.
+    /// Padded with `pad` at the start until it has `width` characters.
     pub fun padStart(width: Int, pad: Char = ' '): String {
         let missing = width - charCount()
         if missing <= 0 {
@@ -4869,7 +5170,7 @@ extend String {
         return out.build()
     }
 
-    // `times` copies, one after another.
+    /// `times` copies, one after another.
     pub fun repeat(times: Int): String {
         require(times >= 0, "repeat takes a count that is not negative, not $times")
         let out = StringBuilder(byteCount * times)
@@ -4881,8 +5182,8 @@ extend String {
         return out.build()
     }
 
-    // The grapheme clusters in reverse order, so accents stay on their
-    // letters.
+    /// The grapheme clusters in reverse order, so accents stay on their
+    /// letters.
     pub fun reversed(): String {
         let parts = graphemes()
         let out = StringBuilder(byteCount)
@@ -4894,9 +5195,9 @@ extend String {
         return out.build()
     }
 
-    // The `Int` written in Dovy literal syntax (2.2): an optional sign,
-    // then decimal, `0x`, `0o` or `0b` digits, with `_` only between
-    // digits. Null for anything else, or past the range of `Int`.
+    /// The `Int` written in Dovy literal syntax (2.2): an optional sign,
+    /// then decimal, `0x`, `0o` or `0b` digits, with `_` only between
+    /// digits. Null for anything else, or past the range of `Int`.
     pub fun toInt(): Int? {
         var i = 0
         let negative = byteCount > 0 and __byte(0) == 0x2D
@@ -4947,9 +5248,9 @@ extend String {
         return if value == smallest { null } else { -value }
     }
 
-    // The `f64` written in Dovy literal syntax: an optional sign, digits,
-    // an optional fraction and exponent, `_` only between digits; integer
-    // literals are accepted too. Rounds to nearest. Null for anything else.
+    /// The `f64` written in Dovy literal syntax: an optional sign, digits,
+    /// an optional fraction and exponent, `_` only between digits; integer
+    /// literals are accepted too. Rounds to nearest. Null for anything else.
     pub fun toFloat(): f64? {
         let out = StringBuilder(byteCount)
         var i = 0
@@ -5073,13 +5374,13 @@ fun __spaceStart(s: String): Int {
 }
 
 extend Char {
-    // Whether it is Unicode whitespace.
+    /// Whether it is Unicode whitespace.
     pub get isWhitespace: Bool = __isSpace(Int(self))
 
-    // An ASCII digit, 0 to 9.
+    /// An ASCII digit, 0 to 9.
     pub get isDigit: Bool = self >= '0' and self <= '9'
 
-    // The simple, one-character case mappings.
+    /// The simple, one-character case mappings.
     pub fun upper(): Char = Char(__caseOne(__ucdUpper(), Int(self)))
 
     pub fun lower(): Char = Char(__caseOne(__ucdLower(), Int(self)))
@@ -5090,19 +5391,19 @@ extend Char {
 // linear in the text, whatever the pattern. A pattern written as a literal
 // is checked when the program is built.
 
-// A regular expression. Compiled on first use; a pattern that is not valid
-// fails there, unless it is a literal, which the compiler checks.
+/// A regular expression. Compiled on first use; a pattern that is not valid
+/// fails there, unless it is a literal, which the compiler checks.
 pub class Regex(pub pattern: String) {
     var code: __RegexCode? = null
 
-    // Why `pattern` is not a valid regular expression, or null if it is.
+    /// Why `pattern` is not a valid regular expression, or null if it is.
     pub static fun problem(pattern: String): String? {
         let p = __RegexParser(pattern)
         p.parse()
         return p.error
     }
 
-    // The expression, or the reason it is not valid.
+    /// The expression, or the reason it is not valid.
     pub static fun parse(pattern: String): Result<Regex, RegexError> {
         let p = __RegexParser(pattern)
         let root = p.parse()
@@ -5131,20 +5432,20 @@ pub class Regex(pub pattern: String) {
         return made
     }
 
-    // Whether the whole of `text` matches.
+    /// Whether the whole of `text` matches.
     pub fun matches(text: String): Bool = __RegexVM(compiled(), text).run(0, true, true) != null
 
-    // Whether a match occurs anywhere in `text`.
+    /// Whether a match occurs anywhere in `text`.
     pub fun containsMatchIn(text: String): Bool = find(text) != null
 
-    // The first match at or after `from`, or null.
+    /// The first match at or after `from`, or null.
     pub fun find(text: String, from: StrIndex = StrIndex(0)): RegexMatch? {
         let c = compiled()
         let slots = __RegexVM(c, text).run(from.byte, false, false) ?? return null
         return RegexMatch(text, slots, c.names, c.nameGroups)
     }
 
-    // Every match, left to right, without overlaps.
+    /// Every match, left to right, without overlaps.
     pub fun findAll(text: String): List<RegexMatch> {
         let c = compiled()
         var out = List<RegexMatch>()
@@ -5164,8 +5465,8 @@ pub class Regex(pub pattern: String) {
         return out
     }
 
-    // `text` with every match replaced: `$0` is the match, `$1` a group,
-    // `${name}` a named group and `$$` a dollar sign.
+    /// `text` with every match replaced: `$0` is the match, `$1` a group,
+    /// `${name}` a named group and `$$` a dollar sign.
     pub fun replace(text: String, replacement: String): String {
         let all = findAll(text)
         if all.isEmpty {
@@ -5182,7 +5483,7 @@ pub class Regex(pub pattern: String) {
         return out.build()
     }
 
-    // The pieces between matches.
+    /// The pieces between matches.
     pub fun split(text: String): List<String> {
         var out = List<String>()
         var done = 0
@@ -5200,32 +5501,32 @@ pub class Regex(pub pattern: String) {
     pub fun show(): String = "Regex($pattern)"
 }
 
-// A pattern that is not a valid regular expression.
+/// A pattern that is not a valid regular expression.
 pub value RegexError(pub pattern: String, pub reason: String) : Error {
     pub get message: String = "invalid regular expression `$pattern`: $reason"
 }
 
-// One match: where it is, and what each group matched.
+/// One match: where it is, and what each group matched.
 pub class RegexMatch(text: String, slots: List<Int>, names: List<String>, nameGroups: List<Int>) {
     pub get start: StrIndex = StrIndex(slots[0])
 
     pub get end: StrIndex = StrIndex(slots[1])
 
-    // The text matched.
+    /// The text matched.
     pub get value: String = text.__slice(slots[0], slots[1])
 
-    // How many groups the expression has, not counting the whole match.
+    /// How many groups the expression has, not counting the whole match.
     pub get groupCount: Int = slots.count / 2 - 1
 
-    // What group `index` matched (0 is the whole match), or null if it took
-    // no part in the match.
+    /// What group `index` matched (0 is the whole match), or null if it took
+    /// no part in the match.
     pub fun group(index: Int): String? {
         require(index >= 0 and index <= groupCount, "no group $index in an expression with $groupCount groups")
         let from = slots[2 * index]
         return if from < 0 { null } else { text.__slice(from, slots[2 * index + 1]) }
     }
 
-    // What the group named `name` matched, or null if it took no part.
+    /// What the group named `name` matched, or null if it took no part.
     pub fun named(name: String): String? {
         var i = 0
         while i < names.count {
@@ -5277,10 +5578,10 @@ pub class RegexMatch(text: String, slots: List<Int>, names: List<String>, nameGr
 }
 
 extend String {
-    // Whether the whole text matches `regex`.
+    /// Whether the whole text matches `regex`.
     pub fun matches(regex: Regex): Bool = regex.matches(self)
 
-    // Where the first match of `regex` starts, or null.
+    /// Where the first match of `regex` starts, or null.
     pub fun find(regex: Regex): StrIndex? = regex.find(self)?.start
 }
 
@@ -6140,8 +6441,8 @@ class __RegexVM(code: __RegexCode, text: String) {
     }
 }
 
-// The bits of a float as an `Int`, and the float of bits (IEEE 754): what
-// views of bytes (chapter 17.10) read and write.
+/// The bits of a float as an `Int`, and the float of bits (IEEE 754): what
+/// views of bytes (chapter 17.10) read and write.
 pub fun __f64Bits(x: f64): Int = intrinsic()
 
 pub fun __f64FromBits(bits: Int): f64 = intrinsic()
@@ -6150,13 +6451,13 @@ pub fun __f32Bits(x: f32): Int = intrinsic()
 
 pub fun __f32FromBits(bits: Int): f32 = intrinsic()
 
-// Atomic words for the lock-free collections of `sync` (chapter 28.4):
-// element `index` of a `List<Int>` that only these functions change,
-// named by `__address(list)`. A word may hold a reference: `__wordOf`
-// retains an object and gives its address, `__wordRef` retains the object
-// a word names, inside `__epochEnter()` / `__epochLeave()`, and a word
-// unlinked from the collection is given up by `__wordRetire`, which waits
-// until no operation can still hold it.
+/// Atomic words for the lock-free collections of `sync` (chapter 28.4):
+/// element `index` of a `List<Int>` that only these functions change,
+/// named by `__address(list)`. A word may hold a reference: `__wordOf`
+/// retains an object and gives its address, `__wordRef` retains the object
+/// a word names, inside `__epochEnter()` / `__epochLeave()`, and a word
+/// unlinked from the collection is given up by `__wordRetire`, which waits
+/// until no operation can still hold it.
 pub fun __atomicLoad(list: Int, index: Int): Int = intrinsic()
 pub fun __atomicStore(list: Int, index: Int, value: Int): Unit = intrinsic()
 pub fun __atomicSwap(list: Int, index: Int, value: Int): Int = intrinsic()

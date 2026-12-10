@@ -6,15 +6,15 @@
 // `IdentityMap` and `IdentitySet`, keyed by the identity of a class
 // instance (`===`), not by `==`.
 
-// A map from the variants of an enum, held in a list indexed by the
-// variant, with no hashing. Iteration is in variant order.
+/// A map from the variants of an enum, held in a list indexed by the
+/// variant, with no hashing. Iteration is in variant order.
 pub value EnumMap<E, V>(
     // The position in `ks` and `vs` of each variant's entry, or -1.
     slots: List<Int> = [],
     ks: List<E> = [],
     vs: List<V> = [],
-) {
-    // Built from a literal too (chapter 28.3): `let x: EnumMap<Color, Int> = [Color.Red: 1]`.
+) : MutableKeyed<E, V> {
+    /// Built from a literal too (chapter 28.3): `let x: EnumMap<Color, Int> = [Color.Red: 1]`.
     pub static fun of(entries: List<(E, V)>): EnumMap<E, V> {
         var out = EnumMap<E, V>()
         for (k, v) in entries {
@@ -23,29 +23,33 @@ pub value EnumMap<E, V>(
         return out
     }
 
+    /// The number of elements.
     pub get count: Int = ks.count
 
+    /// Whether there are no elements.
     pub get isEmpty: Bool = ks.count == 0
 
-    // `map[key]`: the value for `key`, or null.
+    /// `map[key]`: the value for `key`, or null.
     pub fun get(key: E): V? {
         let at = slotOf(key)
         return if at < 0 { null } else { vs[at] }
     }
 
+    /// The value of `key`, or `default` when it has none.
     pub fun getOrDefault(key: E, default: V): V {
         let at = slotOf(key)
         return if at < 0 { default } else { vs[at] }
     }
 
+    /// Whether `key` has a value.
     pub fun containsKey(key: E): Bool = slotOf(key) >= 0
 
-    // `map[key] = value`.
+    /// `map[key] = value`.
     pub mut fun set(key: E, value: V) {
         put(key, value)
     }
 
-    // Puts `value` under `key` and returns the value it replaces, or null.
+    /// Puts `value` under `key` and returns the value it replaces, or null.
     pub mut fun put(key: E, value: V): V? {
         let tag = variantOf(key)
         while slots.count <= tag {
@@ -63,7 +67,7 @@ pub value EnumMap<E, V>(
         return null
     }
 
-    // Removes `key` and returns its value, or null.
+    /// Removes `key` and returns its value, or null.
     pub mut fun remove(key: E): V? {
         let at = slotOf(key)
         if at < 0 {
@@ -82,13 +86,14 @@ pub value EnumMap<E, V>(
         return value
     }
 
+    /// Removes every element.
     pub mut fun clear() {
         slots = []
         ks = []
         vs = []
     }
 
-    // The keys in variant order.
+    /// The keys in variant order.
     pub get keys: List<E> {
         var out: List<E> = []
         for at in slots {
@@ -99,7 +104,7 @@ pub value EnumMap<E, V>(
         return out
     }
 
-    // The values in the order of their keys.
+    /// The values in the order of their keys.
     pub get values: List<V> {
         var out: List<V> = []
         for at in slots {
@@ -110,7 +115,7 @@ pub value EnumMap<E, V>(
         return out
     }
 
-    // The entries in variant order.
+    /// The entries in variant order.
     pub get entries: List<(E, V)> {
         var out: List<(E, V)> = []
         for at in slots {
@@ -121,10 +126,10 @@ pub value EnumMap<E, V>(
         return out
     }
 
-    // `for (k, v) in map` goes over the entries in variant order.
+    /// `for (k, v) in map` goes over the entries in variant order.
     pub fun iterator(): ListCursor<(E, V)> = ListCursor(entries, 0)
 
-    // `[Red: 1, Blue: 2]`, in variant order.
+    /// `[Red: 1, Blue: 2]`, in variant order.
     pub fun show(): String {
         if ks.count == 0 {
             return "[:]"
@@ -151,11 +156,11 @@ pub value EnumMap<E, V>(
     }
 }
 
-// A set of the variants of an enum: one bit each, in 64-bit words.
-// Iteration is in variant order.
-pub value EnumSet<E>(words: List<u64> = [], variants: List<E?> = []) {
-    // A set of the variants of `list`: `EnumSet.of(Color.all)` has every
-    // variant.
+/// A set of the variants of an enum: one bit each, in 64-bit words.
+/// Iteration is in variant order.
+pub value EnumSet<E>(words: List<u64> = [], variants: List<E?> = []) : MutableDistinct<E> {
+    /// A set of the variants of `list`: `EnumSet.of(Color.all)` has every
+    /// variant.
     pub static fun of(list: List<E>): EnumSet<E> {
         var s = EnumSet<E>()
         for e in list {
@@ -164,6 +169,7 @@ pub value EnumSet<E>(words: List<u64> = [], variants: List<E?> = []) {
         return s
     }
 
+    /// The number of elements.
     pub get count: Int {
         var n = 0
         for w in words {
@@ -172,14 +178,16 @@ pub value EnumSet<E>(words: List<u64> = [], variants: List<E?> = []) {
         return n
     }
 
+    /// Whether there are no elements.
     pub get isEmpty: Bool = count == 0
 
+    /// Whether the element is in the collection.
     pub fun contains(element: E): Bool {
         let tag = variantOf(element)
         return tag / 64 < words.count and (words[tag / 64] >> u64(tag % 64)) & u64(1) == u64(1)
     }
 
-    // Adds `element`; false when it was already there.
+    /// Adds `element`; false when it was already there.
     pub mut fun add(element: E): Bool {
         if contains(element) {
             return false
@@ -196,13 +204,14 @@ pub value EnumSet<E>(words: List<u64> = [], variants: List<E?> = []) {
         return true
     }
 
+    /// Adds every element of the argument, in order.
     pub mut fun addAll(elements: List<E>) {
         for e in elements {
             add(e)
         }
     }
 
-    // Removes `element`; false when it was not there.
+    /// Removes `element`; false when it was not there.
     pub mut fun remove(element: E): Bool {
         if not contains(element) {
             return false
@@ -212,18 +221,19 @@ pub value EnumSet<E>(words: List<u64> = [], variants: List<E?> = []) {
         return true
     }
 
+    /// Removes every element.
     pub mut fun clear() {
         words = []
     }
 
-    // The variants in either set.
+    /// The variants in either set.
     pub fun union(other: EnumSet<E>): EnumSet<E> {
         var out = self
         out.addAll(other.toList())
         return out
     }
 
-    // The variants in both sets.
+    /// The variants in both sets.
     pub fun intersect(other: EnumSet<E>): EnumSet<E> {
         var out = EnumSet<E>()
         for e in toList() {
@@ -234,7 +244,7 @@ pub value EnumSet<E>(words: List<u64> = [], variants: List<E?> = []) {
         return out
     }
 
-    // The variants of this set that are not in `other`.
+    /// The variants of this set that are not in `other`.
     pub fun subtract(other: EnumSet<E>): EnumSet<E> {
         var out = EnumSet<E>()
         for e in toList() {
@@ -245,8 +255,8 @@ pub value EnumSet<E>(words: List<u64> = [], variants: List<E?> = []) {
         return out
     }
 
-    // The variants of `all` that are not in this set:
-    // `set.complement(Color.all)`.
+    /// The variants of `all` that are not in this set:
+    /// `set.complement(Color.all)`.
     pub fun complement(all: List<E>): EnumSet<E> {
         var out = EnumSet<E>()
         for e in all {
@@ -257,7 +267,7 @@ pub value EnumSet<E>(words: List<u64> = [], variants: List<E?> = []) {
         return out
     }
 
-    // The variants in variant order.
+    /// The variants in variant order.
     pub fun toList(): List<E> {
         var out: List<E> = []
         for w in 0..<words.count {
@@ -276,10 +286,10 @@ pub value EnumSet<E>(words: List<u64> = [], variants: List<E?> = []) {
         return out
     }
 
-    // `for e in set` goes over the variants in variant order.
+    /// `for e in set` goes over the variants in variant order.
     pub fun iterator(): ListCursor<E> = ListCursor(toList(), 0)
 
-    // `[Red, Blue]`.
+    /// `[Red, Blue]`.
     pub fun show(): String = toList().show()
 }
 
@@ -290,12 +300,12 @@ fun variantOf<E>(e: E): Int {
     return tag
 }
 
-// A map keyed by the identity of class instances: two instances are the
-// same key only when they are the same instance (`===`), whatever their
-// `==` says. The map holds its keys, so an instance stays alive while it
-// is a key and its address names it. Iteration is in insertion order.
-pub value IdentityMap<K, V>(map: Map<Int, (K, V)> = Map()) {
-    // Built from a literal too (chapter 28.3): `let x: IdentityMap<Node, Int> = [a: 1]`.
+/// A map keyed by the identity of class instances: two instances are the
+/// same key only when they are the same instance (`===`), whatever their
+/// `==` says. The map holds its keys, so an instance stays alive while it
+/// is a key and its address names it. Iteration is in insertion order.
+pub value IdentityMap<K, V>(map: Map<Int, (K, V)> = Map()) : MutableKeyed<K, V> {
+    /// Built from a literal too (chapter 28.3): `let x: IdentityMap<Node, Int> = [a: 1]`.
     pub static fun of(entries: List<(K, V)>): IdentityMap<K, V> {
         var out = IdentityMap<K, V>()
         for (k, v) in entries {
@@ -304,21 +314,24 @@ pub value IdentityMap<K, V>(map: Map<Int, (K, V)> = Map()) {
         return out
     }
 
+    /// The number of elements.
     pub get count: Int = map.count
 
+    /// Whether there are no elements.
     pub get isEmpty: Bool = map.isEmpty
 
-    // `map[key]`: the value for `key`, or null.
+    /// `map[key]`: the value for `key`, or null.
     pub fun get(key: K): V? = map[__address(key)]?.1
 
+    /// Whether `key` has a value.
     pub fun containsKey(key: K): Bool = map.containsKey(__address(key))
 
-    // `map[key] = value`.
+    /// `map[key] = value`.
     pub mut fun set(key: K, value: V) {
         put(key, value)
     }
 
-    // Puts `value` under `key` and returns the value it replaces, or null.
+    /// Puts `value` under `key` and returns the value it replaces, or null.
     pub mut fun put(key: K, value: V): V? {
         let address = __address(key)
         let old = map[address]?.1
@@ -326,23 +339,27 @@ pub value IdentityMap<K, V>(map: Map<Int, (K, V)> = Map()) {
         return old
     }
 
-    // Removes `key` and returns its value, or null.
+    /// Removes `key` and returns its value, or null.
     pub mut fun remove(key: K): V? = map.remove(__address(key))?.1
 
+    /// Removes every element.
     pub mut fun clear() {
         map.clear()
     }
 
+    /// The keys, in the map's order, as a snapshot.
     pub get keys: List<K> = map.values.map { it.0 }
 
+    /// The values, in the map's order, as a snapshot.
     pub get values: List<V> = map.values.map { it.1 }
 
+    /// The entries, `(key, value)`, in the map's order, as a snapshot.
     pub get entries: List<(K, V)> = map.values
 
-    // `for (k, v) in map` goes over the entries in insertion order.
+    /// `for (k, v) in map` goes over the entries in insertion order.
     pub fun iterator(): ListCursor<(K, V)> = ListCursor(map.values, 0)
 
-    // `[key: value]`, in insertion order.
+    /// `[key: value]`, in insertion order.
     pub fun show(): String {
         if map.isEmpty {
             return "[:]"
@@ -362,9 +379,9 @@ pub value IdentityMap<K, V>(map: Map<Int, (K, V)> = Map()) {
     }
 }
 
-// A set of class instances by identity (`===`), in insertion order.
-pub value IdentitySet<T>(map: IdentityMap<T, Bool> = IdentityMap()) {
-    // Built from a literal too (chapter 28.3): `let x: IdentitySet<Node> = [a, b]`.
+/// A set of class instances by identity (`===`), in insertion order.
+pub value IdentitySet<T>(map: IdentityMap<T, Bool> = IdentityMap()) : MutableDistinct<T> {
+    /// Built from a literal too (chapter 28.3): `let x: IdentitySet<Node> = [a, b]`.
     pub static fun of(elements: List<T>): IdentitySet<T> {
         var out = IdentitySet<T>()
         for e in elements {
@@ -373,13 +390,16 @@ pub value IdentitySet<T>(map: IdentityMap<T, Bool> = IdentityMap()) {
         return out
     }
 
+    /// The number of elements.
     pub get count: Int = map.count
 
+    /// Whether there are no elements.
     pub get isEmpty: Bool = map.isEmpty
 
+    /// Whether the element is in the collection.
     pub fun contains(element: T): Bool = map.containsKey(element)
 
-    // Adds `element`; false when that instance was already there.
+    /// Adds `element`; false when that instance was already there.
     pub mut fun add(element: T): Bool {
         if map.containsKey(element) {
             return false
@@ -388,17 +408,21 @@ pub value IdentitySet<T>(map: IdentityMap<T, Bool> = IdentityMap()) {
         return true
     }
 
-    // Removes `element`; false when that instance was not there.
+    /// Removes `element`; false when that instance was not there.
     pub mut fun remove(element: T): Bool = map.remove(element) != null
 
+    /// Removes every element.
     pub mut fun clear() {
         map.clear()
     }
 
+    /// The elements, in the set's order, as a snapshot.
     pub get elements: List<T> = map.keys
 
+    /// A cursor over the elements as they are now; `for` uses it.
     pub fun iterator(): ListCursor<T> = ListCursor(map.keys, 0)
 
+    /// The contents as text.
     pub fun show(): String = map.keys.show()
 }
 
@@ -411,30 +435,32 @@ class WeakEntry<K, V>(internal let value: V) {
     internal weak var key: K? = null
 }
 
-// A map keyed by the identity of class instances that does not keep its
-// keys alive (chapter 28.3): an entry goes once its key is freed, and a
-// later instance at the same address is a different key. Dead entries
-// are swept by `put` once the puts since the last sweep reach half the
-// entries, so a put costs O(1) amortized; `count` and the
-// views check each entry. Keys that are not class instances are held as
-// `IdentityMap` holds them.
-pub value WeakMap<K, V>(map: Map<Int, WeakEntry<K, V>> = Map(), puts: Int = 0) {
-    // The live entries.
+/// A map keyed by the identity of class instances that does not keep its
+/// keys alive (chapter 28.3): an entry goes once its key is freed, and a
+/// later instance at the same address is a different key. Dead entries
+/// are swept by `put` once the puts since the last sweep reach half the
+/// entries, so a put costs O(1) amortized; `count` and the
+/// views check each entry. Keys that are not class instances are held as
+/// `IdentityMap` holds them.
+pub value WeakMap<K, V>(map: Map<Int, WeakEntry<K, V>> = Map(), puts: Int = 0) : MutableKeyed<K, V> {
+    /// The live entries.
     pub get count: Int = map.values.countWhere { it.key != null }
 
+    /// Whether there are no elements.
     pub get isEmpty: Bool = count == 0
 
-    // `map[key]`: the value for `key`, or null.
+    /// `map[key]`: the value for `key`, or null.
     pub fun get(key: K): V? = entryOf(key)?.value
 
+    /// Whether `key` has a value.
     pub fun containsKey(key: K): Bool = entryOf(key) != null
 
-    // `map[key] = value`.
+    /// `map[key] = value`.
     pub mut fun set(key: K, value: V) {
         put(key, value)
     }
 
-    // Puts `value` under `key` and returns the value it replaces, or null.
+    /// Puts `value` under `key` and returns the value it replaces, or null.
     pub mut fun put(key: K, value: V): V? {
         let old = entryOf(key)?.value
         let e = WeakEntry<K, V>(value)
@@ -447,19 +473,20 @@ pub value WeakMap<K, V>(map: Map<Int, WeakEntry<K, V>> = Map(), puts: Int = 0) {
         return old
     }
 
-    // Removes `key` and returns its value, or null.
+    /// Removes `key` and returns its value, or null.
     pub mut fun remove(key: K): V? {
         let old = entryOf(key) ?? return null
         _ = map.remove(__address(key))
         return old.value
     }
 
+    /// Removes every element.
     pub mut fun clear() {
         map.clear()
         puts = 0
     }
 
-    // Drop the entries whose keys were freed.
+    /// Drop the entries whose keys were freed.
     pub mut fun sweep() {
         var dead: List<Int> = []
         for (address, e) in map {
@@ -473,6 +500,7 @@ pub value WeakMap<K, V>(map: Map<Int, WeakEntry<K, V>> = Map(), puts: Int = 0) {
         puts = 0
     }
 
+    /// The keys, in the map's order, as a snapshot.
     pub get keys: List<K> {
         var out: List<K> = []
         for e in map.values {
@@ -484,8 +512,10 @@ pub value WeakMap<K, V>(map: Map<Int, WeakEntry<K, V>> = Map(), puts: Int = 0) {
         return out
     }
 
+    /// The values, in the map's order, as a snapshot.
     pub get values: List<V> = entries.map { it.1 }
 
+    /// The entries, `(key, value)`, in the map's order, as a snapshot.
     pub get entries: List<(K, V)> {
         var out: List<(K, V)> = []
         for e in map.values {
@@ -497,9 +527,10 @@ pub value WeakMap<K, V>(map: Map<Int, WeakEntry<K, V>> = Map(), puts: Int = 0) {
         return out
     }
 
-    // `for (k, v) in map` goes over the live entries in insertion order.
+    /// `for (k, v) in map` goes over the live entries in insertion order.
     pub fun iterator(): ListCursor<(K, V)> = ListCursor(entries, 0)
 
+    /// The contents as text.
     pub fun show(): String = "WeakMap(${count} entries)"
 
     // The live entry of `key`: one at its address whose key is still
