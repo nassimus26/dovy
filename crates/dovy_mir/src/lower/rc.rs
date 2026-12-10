@@ -146,7 +146,25 @@ impl Lower<'_> {
         d
     }
 
-    /// The function made by `Work::Drop(ty)`: takes the block's address.
+    /// For a field of type `ty` that holds a reference to an instance of
+    /// exactly one class (not `open`, with no superclass) that has no
+    /// `close()`: that class's drop function, which is `None` when its
+    /// instances hold nothing. A drop function destroys such a field's
+    /// instance in place when it holds the last reference.
+    fn exact_plain_class(&mut self, ty: Ty) -> Option<Option<FuncId>> {
+        let class = match ty {
+            Ty::Nullable(_) if self.niche(ty) => self.tys.inner(ty)?,
+            Ty::Nullable(_) => return None,
+            _ => ty,
+        };
+        if !self.is_class(class) || self.in_line(class) || self.close_method(class).is_some() || self.is_task(class) {
+            return None;
+        }
+        Some(self.drop_fn(class))
+    }
+
+    /// The function made by `Work::Drop(ty)`: takes the block's address,
+    /// the work list and the depth of the destruction.
     pub(super) fn drop_glue(&mut self, ty: Ty, id: FuncId, package: &[&str]) -> Function {
         let shown = self.show(ty);
         let plain: String = shown.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
@@ -159,8 +177,10 @@ impl Lower<'_> {
         let mut func = Function {
             name: format!("drop {shown}"),
             symbol: mangle(package, &format!("drop$${}$${plain}", id.0)),
-            locals: vec![MTy::Ptr, MTy::Ptr],
-            params: vec![LocalId(0), LocalId(1)],
+            // The block, the work list of the destruction under way or
+            // null, and how many drop functions deep it is.
+            locals: vec![MTy::Ptr, MTy::Ptr, MTy::I64],
+            params: vec![LocalId(0), LocalId(1), LocalId(2)],
             ret: None,
             ret_local: None,
             blocks: vec![Block::default()],
@@ -175,6 +195,8 @@ impl Lower<'_> {
             inline: crate::Inline::Default,
             hot: false,
             fields: Default::default(),
+            vcalls: Default::default(),
+            field_at: Default::default(),
         };
         let mut b = Builder { func: &mut func, cur: BlockId(0), loc };
         let block = Place { base: Base::Deref(LocalId(0)), offset: OBJECT_HEADER, ty: MTy::I64 };
@@ -190,6 +212,14 @@ impl Lower<'_> {
                 let Some((off, mty)) = self.field(ty, i) else { continue };
                 if self.is_weak(ty, i) {
                     b.call(RuntimeFn::WeakRelease, vec![Operand::Copy(block.field(off, mty))]);
+                } else if let Some(drop) = self.exact_plain_class(fty) {
+                    let drop = match drop {
+                        Some(f) => Operand::Const(Const::FuncAddr(f)),
+                        None => Operand::Const(Const::Int(0, MTy::Ptr)),
+                    };
+                    let list = Operand::Copy(Place::local(LocalId(1), MTy::Ptr));
+                    let depth = Operand::Copy(Place::local(LocalId(2), MTy::I64));
+                    b.call(RuntimeFn::ReleaseExact, vec![Operand::Copy(block.field(off, mty)), list, depth, drop]);
                 } else {
                     self.rc(&mut b, at(block.field(off, mty)), fty, true);
                 }
@@ -952,6 +982,8 @@ impl Lower<'_> {
             inline: crate::Inline::Default,
             hot: false,
             fields: Default::default(),
+            vcalls: Default::default(),
+            field_at: Default::default(),
         };
         let mut b = Builder { func: &mut func, cur: BlockId(0), loc };
         let visit = Place::local(LocalId(1), MTy::Ptr);

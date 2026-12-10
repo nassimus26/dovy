@@ -240,6 +240,11 @@ struct Module<'p> {
     /// `var` field are never the same memory (MIR `Function::fields`).
     fixed_field: usize,
     var_field: usize,
+    /// The types under them, and the tags of scalar fields by `let` or
+    /// `var`, offset and type: fields at different offsets, or of
+    /// different types, are never the same memory (`Function::field_at`).
+    field_types: (usize, usize),
+    field_tags: HashMap<(bool, u32, &'static str), usize>,
     /// In a mixed build: which functions this part holds, and whether it is
     /// the first part, which defines the shared data.
     part: Option<(Vec<bool>, bool)>,
@@ -264,6 +269,8 @@ impl<'p> Module<'p> {
             likely: 0,
             fixed_field: 0,
             var_field: 0,
+            field_types: (0, 0),
+            field_tags: HashMap::new(),
             part: options.part.as_ref().map(|p| (p.functions.clone(), p.index == 0)),
         };
         m.no_file = m.md("!DIFile(filename: \"<generated>\", directory: \"\")".into());
@@ -284,6 +291,7 @@ impl<'p> Module<'p> {
         let var = m.md(format!("!{{!\"var field\", !{root}, i64 0}}"));
         m.fixed_field = m.md(format!("!{{!{fixed}, !{fixed}, i64 0}}"));
         m.var_field = m.md(format!("!{{!{var}, !{var}, i64 0}}"));
+        m.field_types = (fixed, var);
         m
     }
 
@@ -332,6 +340,77 @@ impl<'p> Module<'p> {
     /// candidate for the collector. Everything else calls the runtime,
     /// which decides the same way (chapter 10.4).
     fn counting(&mut self, rt: RuntimeFn) -> Option<&'static str> {
+        // A trait type's value: its block starts the table's offset before
+        // its data, and is counted as any block is.
+        if matches!(rt, RuntimeFn::RetainDyn | RuntimeFn::ReleaseDyn) {
+            let retain = rt == RuntimeFn::RetainDyn;
+            let plain = if retain { RuntimeFn::Retain } else { RuntimeFn::Release };
+            self.runtime(plain.symbol(), &["ptr"], None, false);
+            let inner = self.counting(plain)?;
+            let name = if retain { "@\"dovy.rc.retain_dyn\"" } else { "@\"dovy.rc.release_dyn\"" };
+            self.declare(
+                name,
+                format!(
+                    "define internal void {name}(ptr %data, ptr %table) #3 {{\n\
+                     entry:\n\
+                     \x20 %none = icmp eq ptr %table, null\n\
+                     \x20 br i1 %none, label %done, label %go\n\
+                     done:\n\
+                     \x20 ret void\n\
+                     go:\n\
+                     \x20 %op = getelementptr i8, ptr %table, i64 8\n\
+                     \x20 %off = load i64, ptr %op, align 8\n\
+                     \x20 %neg = sub i64 0, %off\n\
+                     \x20 %p = getelementptr i8, ptr %data, i64 %neg\n\
+                     \x20 call void {inner}(ptr %p)\n\
+                     \x20 ret void\n}}"
+                ),
+            );
+            return Some(name);
+        }
+        // A field's instance of a class known exactly, released by a drop
+        // function: with one plain reference and nothing else in its count
+        // word, it dies here. Its fields are released by its class's own
+        // drop function, called directly, and its memory is freed. Past a
+        // depth, or with any other count, it is released as any block is,
+        // so a long chain never deepens the stack.
+        if rt == RuntimeFn::ReleaseExact {
+            self.runtime("dovy_rt_release_into", &["ptr", "ptr"], None, false);
+            self.runtime("dovy_rt_free_dead", &["ptr"], None, false);
+            let inner = self.counting(RuntimeFn::ReleaseInto)?;
+            let name = "@\"dovy.rc.release_exact\"";
+            self.declare(
+                name,
+                format!(
+                    "define internal void {name}(ptr %p, ptr %list, i64 %depth, ptr %drop) #3 {{\n\
+                     entry:\n\
+                     \x20 %null = icmp eq ptr %p, null\n\
+                     \x20 br i1 %null, label %done, label %load\n\
+                     done:\n\
+                     \x20 ret void\n\
+                     load:\n\
+                     \x20 %c = load i64, ptr %p, align 8\n\
+                     \x20 %one = icmp eq i64 %c, 1\n\
+                     \x20 %shallow = icmp ult i64 %depth, 48\n\
+                     \x20 %ok = and i1 %one, %shallow\n\
+                     \x20 br i1 %ok, label %direct, label %generic\n\
+                     direct:\n\
+                     \x20 %none = icmp eq ptr %drop, null\n\
+                     \x20 br i1 %none, label %free, label %fields\n\
+                     fields:\n\
+                     \x20 %d = add i64 %depth, 1\n\
+                     \x20 call void %drop(ptr %p, ptr %list, i64 %d)\n\
+                     \x20 br label %free\n\
+                     free:\n\
+                     \x20 call void @\"dovy_rt_free_dead\"(ptr %p)\n\
+                     \x20 ret void\n\
+                     generic:\n\
+                     \x20 call void {inner}(ptr %p, ptr %list)\n\
+                     \x20 ret void\n}}"
+                ),
+            );
+            return Some(name);
+        }
         let (name, body) = match rt {
             RuntimeFn::Retain => (
                 "@\"dovy.rc.retain\"",
@@ -1065,12 +1144,28 @@ impl<'m, 'p> FnGen<'m, 'p> {
     /// The alias tag of an access to a class field: `let` and `var` fields
     /// never overlap, so a store to one does not make LLVM reload the
     /// other. Every other access carries no tag and may alias anything.
-    fn tbaa(&self, p: Place) -> String {
+    fn tbaa(&mut self, p: Place) -> String {
         let Base::Deref(l) = p.base else { return String::new() };
-        match self.func.fields.get(&l) {
-            Some(true) => format!(", !tbaa !{}", self.m.fixed_field),
-            Some(false) => format!(", !tbaa !{}", self.m.var_field),
-            None => String::new(),
+        let Some(fixed) = self.func.fields.get(&l).copied() else { return String::new() };
+        // The field itself, a scalar: its own tag under its kind's.
+        if self.func.field_at.get(&l) == Some(&p.offset) && !p.ty.is_agg() && !p.ty.is_vec() {
+            let key = (fixed, p.offset, ty(p.ty));
+            let tag = match self.m.field_tags.get(&key) {
+                Some(t) => *t,
+                None => {
+                    let parent = if fixed { self.m.field_types.0 } else { self.m.field_types.1 };
+                    let kind = if fixed { "let" } else { "var" };
+                    let node = self.m.md(format!("!{{!\"{kind} {} at {}\", !{parent}, i64 0}}", key.2, p.offset));
+                    let tag = self.m.md(format!("!{{!{node}, !{node}, i64 0}}"));
+                    self.m.field_tags.insert(key, tag);
+                    tag
+                }
+            };
+            return format!(", !tbaa !{tag}");
+        }
+        match fixed {
+            true => format!(", !tbaa !{}", self.m.fixed_field),
+            false => format!(", !tbaa !{}", self.m.var_field),
         }
     }
 
@@ -1261,7 +1356,11 @@ impl<'m, 'p> FnGen<'m, 'p> {
             Stmt::Call { dest, callee, args } => match callee {
                 Callee::Foreign(id) | Callee::ForeignPtr(id, _) => self.c_call(*id, callee, *dest, args)?,
                 Callee::Runtime(rt) => self.runtime_call(*rt, *dest, args),
-                Callee::Func(_) | Callee::Indirect(_) => self.dovy_call(callee, *dest, args),
+                Callee::Indirect(place) if !self.devirtualize(*place, *dest, args) => {
+                    self.dovy_call(callee, *dest, args)
+                }
+                Callee::Indirect(_) => {}
+                Callee::Func(_) => self.dovy_call(callee, *dest, args),
                 Callee::IndirectC(place) => {
                     let target = self.load(*place).text;
                     let vals = self.args(args);
@@ -1283,6 +1382,52 @@ impl<'m, 'p> FnGen<'m, 'p> {
 
     fn args(&mut self, args: &[Operand]) -> Vec<V> {
         args.iter().map(|a| self.operand(a)).collect()
+    }
+
+    /// A call through the method table of a trait type that few types
+    /// implement: the address in the table is compared with each function
+    /// it can be, and the one that matches is called directly, so the
+    /// optimizer inlines it. Any other address is called as before. False
+    /// when the call is not such a call, and nothing was written.
+    fn devirtualize(&mut self, slot: Place, dest: Option<Place>, args: &[Operand]) -> bool {
+        const MOST: usize = 4;
+        let p = self.m.program;
+        let Base::Deref(l) = slot.base else { return false };
+        let Some(key) = self.func.vcalls.get(&l).copied() else { return false };
+        let Some(index) = (slot.offset / p.ptr_bytes).checked_sub(VTABLE_HEADER_WORDS) else { return false };
+        let mut targets: Vec<dovy_mir::FuncId> = Vec::new();
+        for vt in p.vtables.iter().filter(|vt| vt.dyn_key == key) {
+            let Some(f) = vt.funcs.get(index as usize).copied() else { return false };
+            if !targets.contains(&f) {
+                targets.push(f);
+            }
+        }
+        if targets.is_empty() || targets.len() > MOST {
+            return false;
+        }
+        // The arguments must fit each function as they fit the call.
+        let ret = dest.map(|d| d.ty);
+        for f in &targets {
+            let func = p.function(*f);
+            if func.params.len() != args.len() || func.ret != ret {
+                return false;
+            }
+        }
+        let address = self.load(slot).text;
+        let join = self.label();
+        for f in targets {
+            let (direct, next) = (self.label(), self.label());
+            let same = self.ins(format!("icmp eq ptr {address}, {}", sym(&p.function(f).symbol)));
+            self.term_line(format!("br i1 {same}, label %{direct}, label %{next}"));
+            self.start(&direct);
+            self.dovy_call(&Callee::Func(f), dest, args);
+            self.term_line(format!("br label %{join}"));
+            self.start(&next);
+        }
+        self.dovy_call(&Callee::Indirect(slot), dest, args);
+        self.term_line(format!("br label %{join}"));
+        self.start(&join);
+        true
     }
 
     fn dovy_call(&mut self, callee: &Callee, dest: Option<Place>, args: &[Operand]) {
