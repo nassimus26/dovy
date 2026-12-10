@@ -21,18 +21,52 @@ import fs
 import fs.{File, IoError}
 import collections.*
 
-pub enum DbErrorKind { Io, Corruption, Conflict, Closed }
+pub enum DbErrorKind { Io, Corruption, Conflict, Deadlock, Locked, LockTimeout, Closed }
 
 pub value DbError(pub kind: DbErrorKind, pub detail: String) : Error {
     pub get message: String = match kind {
         DbErrorKind.Io -> "database I/O failed: $detail"
         DbErrorKind.Corruption -> "database corrupt: $detail"
-        DbErrorKind.Conflict -> "transaction conflict: $detail"
-        DbErrorKind.Closed -> "database closed"
+        DbErrorKind.Conflict -> "could not serialize access: $detail"
+        DbErrorKind.Deadlock -> "deadlock detected: $detail"
+        DbErrorKind.Locked -> "could not obtain lock: $detail"
+        DbErrorKind.LockTimeout -> "lock timeout: $detail"
+        DbErrorKind.Closed -> "database closed: $detail"
     }
 
-    // A conflict goes away when the transaction is run again.
-    override get isTransient: Bool = kind == DbErrorKind.Conflict
+    // The SQLSTATE PostgreSQL gives the same failure.
+    pub get sqlState: String = match kind {
+        DbErrorKind.Io -> "58030"
+        DbErrorKind.Corruption -> "XX001"
+        DbErrorKind.Conflict -> "40001"
+        DbErrorKind.Deadlock -> "40P01"
+        DbErrorKind.Locked -> "55P03"
+        DbErrorKind.LockTimeout -> "55P03"
+        DbErrorKind.Closed -> "08003"
+    }
+
+    // A serialization failure or a deadlock goes away when the transaction
+    // is run again.
+    override get isTransient: Bool = kind == DbErrorKind.Conflict or kind == DbErrorKind.Deadlock
+}
+
+// How much of other transactions' work a transaction may see.
+pub enum Isolation {
+    // As if the transactions ran one at a time: a commit is refused when a
+    // later commit changed anything it read, scanned or wrote.
+    Serializable,
+    // Snapshot isolation: one snapshot for the whole transaction, and a
+    // commit refused only when a later commit wrote a key it wrote, so
+    // write skew is possible.
+    RepeatableRead,
+    // Each read sees what is committed when it runs; nothing is refused.
+    ReadCommitted
+}
+
+internal fun locked(e: LockError): DbError = match e.kind {
+    LockErrorKind.Deadlock -> DbError(DbErrorKind.Deadlock, e.detail)
+    LockErrorKind.NotAvailable -> DbError(DbErrorKind.Locked, e.detail)
+    LockErrorKind.Timeout -> DbError(DbErrorKind.LockTimeout, e.detail)
 }
 
 internal fun io(e: IoError): DbError = DbError(DbErrorKind.Io, e.message)
@@ -176,17 +210,17 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     pub get tableCount: Int = tables.count
 
     // Start a transaction on a snapshot of what is committed now.
-    pub fun begin(): Txn {
+    pub fun begin(isolation: Isolation = Isolation.Serializable): Txn {
         active.add(clock)
-        return Txn(self, clock)
+        return Txn(self, clock, isolation)
     }
 
     // Run `body` in a transaction and commit it, running it again, up to
     // `attempts` times, while it conflicts.
-    pub fun transact<T>(attempts: Int = 10, body: (Txn) -> Result<T, DbError>): Result<T, DbError> {
+    pub fun transact<T>(isolation: Isolation = Isolation.Serializable, attempts: Int = 10, body: (Txn) -> Result<T, DbError>): Result<T, DbError> {
         var tries = 0
         while true {
-            let txn = begin()
+            let txn = begin(isolation)
             let result = body(txn)
             match result {
                 Ok(v) -> {
@@ -304,14 +338,24 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         if closed {
             return Err(DbError(DbErrorKind.Closed, ""))
         }
+        // A transaction that wrote nothing read a committed snapshot, the
+        // state after a prefix of the commits in timestamp order, so it
+        // is serializable as it is and is never refused.
+        if txn.writes.count == 0 {
+            return Ok(txn.readTs)
+        }
         for r in recent {
             let (ts, keys) = r
-            if ts <= txn.readTs {
+            if ts <= txn.readTs or txn.isolation == Isolation.ReadCommitted {
                 continue
             }
             for k in keys {
-                if txn.touched(k) {
-                    return Err(DbError(DbErrorKind.Conflict, "a key it used was written by a later commit"))
+                if txn.isolation == Isolation.RepeatableRead {
+                    if txn.writes.containsKey(k) {
+                        return Err(DbError(DbErrorKind.Conflict, "a key it wrote was written by a concurrent commit"))
+                    }
+                } else if txn.touched(k) {
+                    return Err(DbError(DbErrorKind.Conflict, "a key it used was written by a concurrent commit"))
                 }
             }
         }
@@ -320,9 +364,6 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         for (k, s) in txn.writes.entries {
             changes.add(Change(k, s.value))
             keys.add(k)
-        }
-        if changes.isEmpty {
-            return Ok(txn.readTs)
         }
         let c = Commit(clock + 1, changes)
         match wal.append(encodeCommit(c)) {
@@ -458,9 +499,11 @@ internal fun tableName(dir: String, id: Int): String {
     return "$dir/$digits.sst"
 }
 
+pub value Savepoint(internal writes: SortedMap<Bytes, Slot>, internal reads: Int, internal scans: Int)
+
 // A transaction: reads see the snapshot it began on and its own writes;
 // writes stay in it until `commit`.
-pub class Txn(internal db: Db, pub readTs: Int) {
+pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isolation.Serializable) {
     internal var writes = SortedMap<Bytes, Slot>(order = { a, b -> compareBytes(a, b) })
     internal var reads = List<Bytes>()
     internal var scans = List<(Bytes, Bytes?)>()
@@ -471,8 +514,10 @@ pub class Txn(internal db: Db, pub readTs: Int) {
         if own != null {
             return Ok(own.value)
         }
-        reads.add(key)
-        return db.read(key, readTs)
+        if isolation == Isolation.Serializable {
+            reads.add(key)
+        }
+        return db.read(key, snapshot())
     }
 
     pub fun put(key: Bytes, value: Bytes) {
@@ -486,8 +531,10 @@ pub class Txn(internal db: Db, pub readTs: Int) {
     // The keys in `low..<high` (to the end when `high` is null) and their
     // values, in order, with this transaction's own writes.
     pub fun scan(low: Bytes, high: Bytes? = null): Result<List<(Bytes, Bytes)>, DbError> {
-        scans.add((low, high))
-        let base = db.scan(low, high, readTs)?
+        if isolation == Isolation.Serializable {
+            scans.add((low, high))
+        }
+        let base = db.scan(low, high, snapshot())?
         var merged = SortedMap<Bytes, Slot>(order = { a, b -> compareBytes(a, b) })
         for (k, v) in base {
             merged.set(k, Slot(v))
@@ -505,6 +552,33 @@ pub class Txn(internal db: Db, pub readTs: Int) {
             }
         }
         return Ok(out)
+    }
+
+    // Read committed reads what is committed now; the others, their
+    // snapshot.
+    internal fun snapshot(): Int = if isolation == Isolation.ReadCommitted { db.clock } else { readTs }
+
+    // Whether a commit after this transaction's snapshot wrote `key`.
+    pub fun changedSince(key: Bytes): Bool {
+        for r in db.recent {
+            let (ts, keys) = r
+            if ts > readTs {
+                for k in keys {
+                    if compareBytes(k, key) == 0 {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    // A savepoint: the writes so far.
+    pub fun savepoint(): Savepoint = Savepoint(writes, reads.count, scans.count)
+
+    // Undo the writes made after `point`.
+    pub fun rollbackTo(point: Savepoint) {
+        writes = point.writes
     }
 
     // Whether this transaction read, wrote or scanned over `key`.

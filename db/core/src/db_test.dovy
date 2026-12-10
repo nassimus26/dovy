@@ -7,9 +7,9 @@
 import fs
 import collections.*
 
-fun Result<T, DbError>.must<T>(): T = match self {
+internal fun Result<T, DbError>.must<T>(): T = match self {
     Ok(v) -> v
-    Err(e) -> fail(e.message)
+    Err(e) -> fail("${e.sqlState} ${e.message}")
 }
 
 fun b(s: String): Bytes = s.bytes()

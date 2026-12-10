@@ -1,0 +1,336 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The database as many fibers use it: one fiber owns the storage engine
+// (`Db`) and serves the others' calls in turn, and the lock table is
+// shared, so a transaction waiting for a lock parks only its own fiber
+// and never the engine.
+//
+// Writes lock their row, as PostgreSQL's do: `put` takes `NoKeyUpdate`,
+// `delete` takes `Update`, so two transactions writing one row wait for
+// each other, and a cycle of such waits is a deadlock that aborts one of
+// them. Under `RepeatableRead` and `Serializable`, a row a concurrent
+// commit changed after the snapshot cannot be written: the write fails at
+// once with a serialization failure, as PostgreSQL's "could not serialize
+// access due to concurrent update".
+
+internal enum Op { Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close }
+
+internal value Call(
+    internal op: Op,
+    internal txn: Int,
+    internal isolation: Isolation = Isolation.Serializable,
+    internal key: Bytes = Bytes.empty(),
+    internal high: Bytes? = null,
+    internal value: Bytes = Bytes.empty(),
+    internal point: Int = 0,
+    internal reply: Channel<Answer>
+)
+
+internal value Answer(
+    internal error: DbError? = null,
+    internal number: Int = 0,
+    internal value: Bytes? = null,
+    internal rows: List<(Bytes, Bytes)> = [],
+    internal flag: Bool = false
+)
+
+// Hands out transaction ids, which also order transactions by age.
+shared class Counter() {
+    var next = 0
+    var closed = false
+
+    internal fun take(): Int {
+        next += 1
+        return next
+    }
+
+    internal fun close() {
+        closed = true
+    }
+
+    internal get isClosed: Bool = closed
+}
+
+pub shared class Database(internal calls: Channel<Call>, pub locks: Locks) : Closeable {
+    let ids = Counter()
+    let scope = TaskScope()
+
+    // Open the database in `dir` and start the fiber that serves it.
+    pub static fun open(dir: String, options: Options = Options()): Result<Database, DbError> {
+        let calls = Channel<Call>(capacity = 64)
+        let ready = Channel<Answer>(capacity = 1)
+        let db = Database(calls, Locks())
+        db.scope.spawn {
+            match Db.open(dir, options) {
+                Ok(engine) -> {
+                    ready.send(Answer())
+                    serve(engine, calls)
+                }
+                Err(e) -> ready.send(Answer(error = e))
+            }
+        }
+        let answer = ready.receive() ?? return Err(DbError(DbErrorKind.Closed, "the engine did not start"))
+        let e = answer.error
+        if e != null {
+            return Err(e)
+        }
+        return Ok(db)
+    }
+
+    // Start a transaction.
+    pub fun begin(isolation: Isolation = Isolation.Serializable): Transaction {
+        let id = ids.take()
+        _ = ask(Call(Op.Begin, id, isolation, reply = Channel<Answer>(capacity = 1)))
+        return Transaction(self, id, isolation)
+    }
+
+    // Run `body` in a transaction and commit it; run it again, up to
+    // `attempts` times, after a serialization failure or a deadlock.
+    pub fun transact<T>(isolation: Isolation = Isolation.Serializable, attempts: Int = 50, body: (Transaction) -> Result<T, DbError>): Result<T, DbError> {
+        var tries = 0
+        while true {
+            let txn = begin(isolation)
+            let id = txn.id
+            let result = match body(txn) {
+                Ok(v) -> match txn.commit() {
+                    Ok(_) -> return Ok(v)
+                    Err(e) -> e
+                }
+                Err(e) -> {
+                    txn.rollback()
+                    e
+                }
+            }
+            tries += 1
+            if not result.isTransient or tries >= attempts {
+                return Err(result)
+            }
+            // Back off a little longer each time, so the transactions that
+            // collided do not collide again in step.
+            sleep(Duration(nanos = 50000 * tries * (1 + id % 3)))
+        }
+        return Err(DbError(DbErrorKind.Conflict, "gave up"))
+    }
+
+    internal fun ask(call: Call): Answer {
+        if ids.isClosed {
+            return Answer(error = DbError(DbErrorKind.Closed, "the database is closed"))
+        }
+        calls.send(call)
+        return call.reply.receive() ?? Answer(error = DbError(DbErrorKind.Closed, "the database is closed"))
+    }
+
+    // Stop the engine once the calls sent are served, and close its files.
+    pub fun close() {
+        if ids.isClosed {
+            return
+        }
+        _ = ask(Call(Op.Close, 0, reply = Channel<Answer>(capacity = 1)))
+        ids.close()
+        scope.close()
+    }
+}
+
+internal fun answer(r: Result<Int, DbError>): Answer = match r {
+    Ok(n) -> Answer(number = n)
+    Err(e) -> Answer(error = e)
+}
+
+// The engine's fiber: one call at a time.
+internal fun serve(db: Db, calls: Channel<Call>) {
+    var txns = Map<Int, Txn>()
+    var points = Map<Int, List<Savepoint>>()
+    let gone = Answer(error = DbError(DbErrorKind.Closed, "the transaction has ended"))
+    while true {
+        let call = calls.receive() ?? break
+        if call.op == Op.Close {
+            for (_, t) in txns {
+                t.rollback()
+            }
+            db.close()
+            call.reply.send(Answer())
+            calls.close()
+            break
+        }
+        if call.op == Op.Begin {
+            txns[call.txn] = db.begin(call.isolation)
+            points[call.txn] = []
+            call.reply.send(Answer())
+            continue
+        }
+        let t = txns[call.txn]
+        if t == null {
+            call.reply.send(gone)
+            continue
+        }
+        let reply = match call.op {
+            Op.Get -> match t.get(call.key) {
+                Ok(v) -> Answer(value = v)
+                Err(e) -> Answer(error = e)
+            }
+            Op.Scan -> match t.scan(call.key, call.high) {
+                Ok(rows) -> Answer(rows = rows)
+                Err(e) -> Answer(error = e)
+            }
+            Op.Put -> {
+                t.put(call.key, call.value)
+                Answer()
+            }
+            Op.Delete -> {
+                t.delete(call.key)
+                Answer()
+            }
+            Op.Changed -> Answer(flag = t.changedSince(call.key))
+            Op.Savepoint -> {
+                var list = points[call.txn] ?? []
+                list.add(t.savepoint())
+                points[call.txn] = list
+                Answer(number = list.count - 1)
+            }
+            Op.RollbackTo -> {
+                var list = points[call.txn] ?? []
+                if call.point < list.count {
+                    t.rollbackTo(list[call.point])
+                    list = list.take(call.point + 1)
+                    points[call.txn] = list
+                }
+                Answer()
+            }
+            Op.Rollback -> {
+                t.rollback()
+                txns.remove(call.txn)
+                points.remove(call.txn)
+                Answer()
+            }
+            Op.Commit -> {
+                let r = t.commit()
+                txns.remove(call.txn)
+                points.remove(call.txn)
+                answer(r)
+            }
+            else -> Answer()
+        }
+        call.reply.send(reply)
+    }
+}
+
+// A savepoint of a `Transaction`: its writes and its locks so far.
+pub value Mark(internal writes: Int, internal locks: Int)
+
+// A transaction of a `Database`. It is usually used by one fiber, and
+// may be handed to others: each call waits for its own answer.
+pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: Isolation) {
+    internal fun call(op: Op, key: Bytes = Bytes.empty(), high: Bytes? = null, value: Bytes = Bytes.empty(), point: Int = 0): Answer =
+        db.ask(Call(op, id, isolation, key, high, value, point, Channel<Answer>(capacity = 1)))
+
+    pub fun get(key: Bytes): Result<Bytes?, DbError> {
+        let a = call(Op.Get, key)
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        return Ok(a.value)
+    }
+
+    // The keys in `low..<high` (to the end when `high` is null) with
+    // their values, in order.
+    pub fun scan(low: Bytes, high: Bytes? = null): Result<List<(Bytes, Bytes)>, DbError> {
+        let a = call(Op.Scan, low, high)
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        return Ok(a.rows)
+    }
+
+    // Write `key`, after locking its row.
+    pub fun put(key: Bytes, value: Bytes, wait: LockWait = LockWait.Block, limit: Duration? = null): Result<Unit, DbError> {
+        writable(key, RowLock.NoKeyUpdate, wait, limit)?
+        return check(call(Op.Put, key, value = value))
+    }
+
+    // Delete `key`, after locking its row.
+    pub fun delete(key: Bytes, wait: LockWait = LockWait.Block, limit: Duration? = null): Result<Unit, DbError> {
+        writable(key, RowLock.Update, wait, limit)?
+        return check(call(Op.Delete, key))
+    }
+
+    internal fun writable(key: Bytes, mode: RowLock, wait: LockWait, limit: Duration?): Result<Unit, DbError> {
+        let got = lockRow("", key, mode, wait, limit)?
+        if not got {
+            return Err(DbError(DbErrorKind.Locked, "the row is locked"))
+        }
+        if isolation != Isolation.ReadCommitted and call(Op.Changed, key).flag {
+            return Err(DbError(DbErrorKind.Conflict, "the row was changed by a concurrent update"))
+        }
+        return Ok(Unit)
+    }
+
+    // `select ... for update | no key update | share | key share` on the
+    // row `key` of `table`: true when locked, false when `SkipLocked`
+    // skipped it.
+    pub fun lockRow(table: String, key: Bytes, mode: RowLock, wait: LockWait = LockWait.Block, limit: Duration? = null): Result<Bool, DbError> {
+        return match db.locks.lockRow(id, table, key, mode, wait, limit) {
+            Ok(b) -> Ok(b)
+            Err(e) -> Err(locked(e))
+        }
+    }
+
+    // `lock table ... in <mode> mode`.
+    pub fun lockTable(table: String, mode: TableLock, wait: LockWait = LockWait.Block, limit: Duration? = null): Result<Bool, DbError> {
+        return match db.locks.lockTable(id, table, mode, wait, limit) {
+            Ok(b) -> Ok(b)
+            Err(e) -> Err(locked(e))
+        }
+    }
+
+    // `pg_advisory_xact_lock(id)`, shared or not.
+    pub fun lockAdvisory(key: Int, shared: Bool = false, wait: LockWait = LockWait.Block, limit: Duration? = null): Result<Bool, DbError> {
+        return match db.locks.lockAdvisory(id, key, shared, wait, limit) {
+            Ok(b) -> Ok(b)
+            Err(e) -> Err(locked(e))
+        }
+    }
+
+    // `savepoint`: what `rollbackTo` returns to.
+    pub fun savepoint(): Mark {
+        let a = call(Op.Savepoint)
+        return Mark(a.number, db.locks.mark(id))
+    }
+
+    // `rollback to savepoint`: drop the writes and the locks taken since.
+    pub fun rollbackTo(mark: Mark) {
+        _ = call(Op.RollbackTo, point = mark.writes)
+        db.locks.releaseSince(id, mark.locks)
+    }
+
+    // Make the writes durable and visible, then release the locks.
+    pub fun commit(): Result<Int, DbError> {
+        let a = call(Op.Commit)
+        finish()
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        return Ok(a.number)
+    }
+
+    // Drop the writes and release the locks; nothing when it has ended.
+    pub fun rollback() {
+        _ = call(Op.Rollback)
+        finish()
+    }
+
+    internal fun finish() {
+        db.locks.releaseAll(id)
+    }
+
+    internal fun check(a: Answer): Result<Unit, DbError> {
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        return Ok(Unit)
+    }
+}
